@@ -11,6 +11,8 @@
   window.renderMarkdown = function(node, text, files = [], fileUrl = () => '', options = {}) {
     const body = document.createElement('div');
     body.className = 'markdown-body';
+    const documents = new Map((options.documents || []).filter(doc => doc.reference && options.onDocument)
+      .map(doc => [markdown.normalizeLink(doc.reference), doc]));
     const artifacts = new Map(files.filter(file => !file.visualization).flatMap(file =>
       [file.reference, ...(file.references || [])].flatMap(reference =>
         [reference, markdown.utils.unescapeAll(reference)].map(value => [markdown.normalizeLink(value), file]))));
@@ -18,7 +20,7 @@
       const validate = markdown.validateLink;
       // Only server-authorized file URLs may pass the parser's local-URL filter.
       // Rendering still replaces them with authenticated gateway routes below.
-      markdown.validateLink = reference => validate(reference) || /^file:\/\//i.test(reference) && artifacts.has(reference);
+      markdown.validateLink = reference => validate(reference) || /^file:\/\//i.test(reference) && (artifacts.has(reference) || documents.has(reference));
       try { return markdown.parse(source, {chatAssistant:node.__visualizeAssistant===true,chatImagePaths:(node.__chatAttachments||[]).filter(item=>/image/i.test(item.type||item.kind||'')).map(item=>item.path).filter(Boolean)}); }
       finally { markdown.validateLink = validate; }
     }
@@ -161,8 +163,14 @@
         } else {
           let element;
           if (token.type === 'link_open') {
-            const destination = target(token.attrGet('href') || '');
-            element = destination ? link(destination.url, token.attrGet('title')) : document.createElement('span');
+            const reference = token.attrGet('href') || '', doc = documents.get(reference);
+            const destination = doc ? null : target(reference);
+            if (doc) {
+              element = document.createElement('button');
+              element.type = 'button';
+              element.className = 'ds-document-link';
+              element.onclick = () => options.onDocument(doc);
+            } else element = destination ? link(destination.url, token.attrGet('title')) : document.createElement('span');
             if(destination?.file){element.dataset.chatFilePath=destination.file.reference||destination.file.path||'';element.dataset.chatFileName=destination.file.name||'';}
             if (destination?.file?.image) { element.dataset.imagePreview = destination.url; element.dataset.imageName = destination.file.name; }
             const player=destination?.file && window.BridgeChatMedia?.create(destination.file.name,destination.url);

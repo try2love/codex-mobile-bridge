@@ -50,7 +50,7 @@ class ComposerCommands {
     const scope=this.scope();if(!scope){this.close();return;}
     this.openScope=scope;
     const lower=query.toLocaleLowerCase();
-    this.rows=this.actions().filter(row=>[row.id,BridgeI18n.t(row.label),row.description||''].some(value=>String(value).toLocaleLowerCase().includes(lower)));
+    this.rows=this.actions().filter(row=>[row.id,...(row.aliases||[]),BridgeI18n.t(row.label),row.description||''].some(value=>String(value).toLocaleLowerCase().includes(lower)));
     if(!this.rows.length){this.close();return;}
     this.index=Math.min(this.index,this.rows.length-1);this.menu.replaceChildren();
     this.rows.forEach((row,index)=>{
@@ -99,7 +99,7 @@ class ComposerCommands {
   consume(){
     const match=/^\/([A-Za-z][A-Za-z0-9_-]*)(?:[ \t\r\n]+([\s\S]*))?$/.exec(this.input.value);
     if(!match)return false;
-    const action=this.actions().find(row=>row.id===match[1]);
+    const actions=this.actions(),action=actions.find(row=>row.id===match[1])||actions.find(row=>row.aliases?.includes(match[1]));
     if(!action&&!ComposerCommands.known.has(match[1]))return false;
     if(!action?.enabled||(match[2]&&!action.args&&!action.native)){this.onError?.(BridgeI18n.t(action?.disabledReason||'此指令当前不可用，请使用菜单中的可用选项。'));return true;}
     if(action.native)return false;

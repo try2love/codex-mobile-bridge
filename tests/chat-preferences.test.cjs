@@ -10,8 +10,14 @@ test('legacy appearance migrates without resetting font, spacing or list prefere
 test('layout overrides round trip independently and invalid values cannot hide unknown actions',()=>{
   const value=appearance.normalize({chatLayouts:{narrow:{fontSize:19,actionOrder:['time','time','delete','copy'],hiddenActions:['delete','quote'],processHeight:100},wide:{fontSize:24,workspaceMode:'auto'}}});
   assert.equal(value.chatLayouts.narrow.fontSize,19);assert.equal(value.chatLayouts.wide.fontSize,24);
-  assert.deepEqual(value.chatLayouts.narrow.actionOrder,['time','copy','quote','edit','fork']);assert.deepEqual(value.chatLayouts.narrow.hiddenActions,['quote']);
+  assert.deepEqual(value.chatLayouts.narrow.actionOrder,['time','copy','quote','edit','fork','revert']);assert.deepEqual(value.chatLayouts.narrow.hiddenActions,['quote']);
   assert.equal(value.chatLayouts.narrow.processHeight,35);assert.deepEqual(appearance.normalize(JSON.parse(JSON.stringify(value))),value);
+});
+test('undo fits before trailing timestamps and respects saved ordering and visibility',()=>{
+  const layout=preferences.normalize({actionOrder:['quote','copy','edit','fork','time']},'narrow');
+  assert.deepEqual(layout.actionOrder,['quote','copy','edit','fork','revert','time']);
+  const stored={...layout,actionOrder:['revert','quote','time','copy','edit','fork'],hiddenActions:['revert']};
+  assert.deepEqual(preferences.normalize(stored,'narrow'),stored);
 });
 test('completed process group expansion is opt in and survives shared appearance serialization',()=>{
   for(const input of [undefined,null,0,1,'true',false])assert.equal(preferences.normalize({expandProcessGroups:input},'narrow').expandProcessGroups,false);

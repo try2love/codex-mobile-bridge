@@ -4,6 +4,7 @@
     copy:'M8 8h12v12H8zM16 5V3H3v13h2',
     edit:'m4 16 12-12 4 4-12 12H4zm10-10 4 4',
     fork:'M3 17h18m-4-4 4 4-4 4M7 17 19 5m-6 0h6v6',
+    revert:'m9 4-6 6 6 6M3 10h11a7 7 0 0 1 7 7v2',
     quote:'M4 5h6v8H4zM10 13c0 4-2 6-5 6M14 5h6v8h-6zM20 13c0 4-2 6-5 6',
     time:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3 2',
     workspace:'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM3 10h18M10 10v10',
@@ -21,7 +22,7 @@
   if(typeof module!=='undefined')module.exports={paths};
   if(typeof document==='undefined')return;
   window.BridgeUIIcons={create,paths};
-  for(const name of ['copy','edit','fork','quote']){
+  for(const name of ['copy','edit','fork','quote','revert']){
     const svg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="'+paths[name]+'" fill="none" stroke="black" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
     document.documentElement.style.setProperty('--bridge-ui-'+name,'url("data:image/svg+xml,'+encodeURIComponent(svg)+'")');
   }

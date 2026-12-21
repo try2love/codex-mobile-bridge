@@ -59,7 +59,7 @@ function fixture({storage=new Map(),sessionStore=new Map()}={}){
  const root=new Node('div');root.className='app';document.body.append(root);const select=new Node('select'),calls=[],notices=[];let uploadHandler=async()=>({ok:true,status:200,json:async()=>({image:true,size:16,name:'image.png'})}),handler=async(url,body)=>body?{status:'accepted'}:url.includes('/detail')?{session:{id:'a',title:'Chat',model:'model-a',effort:'high',status:'idle',capabilities:{send:true,queue:true,steer:true}},messages:[]}:url.includes('/workspace')?{entries:[],total:0,project:'/project'}:{sessions:[]};
  const context=vm.createContext({ComposerToolbar:class{addChoices(){return [];}requestSync(){}resizeInput(){}actionMode(){return this.sendState?.().running?this.controls.sendMode.value:'send';}constructor({input,controls,sendState}){this.input=input;this.controls=controls;this.sendState=sendState;}sync(){}setCollapsed(value){this.input.closest('.ds-composer-body').hidden=value;}anchor(id){return this.controls[id];}},document,window:{addEventListener:(type,fn)=>listeners['window:'+type]=fn,removeEventListener:(type,fn)=>{if(listeners['window:'+type]===fn)delete listeners['window:'+type];},dispatchEvent:event=>listeners['window:'+event.type]?.(event)},navigator:{},location:{pathname:'/'},history:{replaceState(){}},localStorage:{get length(){return storage.size;},key:i=>[...storage.keys()][i],getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},sessionStorage:{get length(){return sessionStore.size;},key:i=>[...sessionStore.keys()][i],getItem:k=>sessionStore.get(k),setItem:(k,v)=>sessionStore.set(k,v),removeItem:k=>sessionStore.delete(k)},crypto:{getRandomValues:array=>webcrypto.getRandomValues(array)},Uint8Array,TextEncoder,Option:class extends Node{constructor(text,value){super('option');this.textContent=text;this.value=value;this.setAttribute('value',value);}},ResizeObserver:class{observe(){}},MutationObserver:class{observe(){}},AbortController,URLSearchParams,requestAnimationFrame:fn=>fn(),cancelAnimationFrame(){},getComputedStyle:()=>({getPropertyValue:()=>8}),setTimeout(){return 1;},clearTimeout(){},fetch:async(url,options)=>{calls.push({url,upload:options});return uploadHandler(url,options);},renderMarkdown:(node,text)=>node.textContent=text,CustomEvent:class{constructor(type,options){this.type=type;Object.assign(this,options);}}});
  vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/shell/app.js'),'utf8').match(/^function uuid\(\).*$/m)[0],context);
- for(const file of ['web/shared/interface-icons.js','web/layouts/viewport.js','web/features/chat/activity.js','web/shared/process-icons.js','web/features/chat/activity-icons.js','web/features/chat/turn-presentation.js','web/features/chat/approval-ui.js','web/features/chat/composer-drafts.js','web/features/chat/composer-quotes.js','web/features/chat/attachments.js','web/shared/i18n.js','web/features/accounts/quota-display.js','web/features/clients/client-lifecycle.js','web/features/chat/message-actions.js','web/shared/composer-icons.js','web/features/chat/permissions.js','web/features/chat/modes.js','web/shared/splitter.js','web/features/workspace/workbench.js','web/features/chat/list-sync.js','web/shared/creation-model-picker.js','web/features/clients/desktop-sessions.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'..',file),'utf8'),context);
+ for(const file of ['web/shared/interface-icons.js','web/layouts/viewport.js','web/features/chat/activity.js','web/shared/process-icons.js','web/features/chat/activity-icons.js','web/features/chat/turn-presentation.js','web/features/chat/approval-ui.js','web/features/chat/composer-drafts.js','web/features/chat/composer-quotes.js','web/features/chat/attachments.js','web/shared/i18n.js','web/features/accounts/quota-display.js','web/features/clients/client-lifecycle.js','web/features/chat/message-actions.js','web/shared/composer-icons.js','web/features/chat/permissions.js','web/features/chat/modes.js','web/shared/splitter.js','web/features/workspace/workbench.js','web/features/chat/list-sync.js','web/shared/creation-model-picker.js','web/features/clients/desktop-review.js','web/features/clients/desktop-sessions.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'..',file),'utf8'),context);
  require('./fixtures/codex-entry-predicates.cjs')(context);
  const View=vm.runInContext('DesktopSessionsView',context),view=new View({root,select,request:(url,body,signal)=>{calls.push({url,body});return handler(url,body,signal);},notify:text=>notices.push(text),onSelect(){},csrf:()=>'csrf-test',onUnauthorized(){}});
  return {view,root,document,calls,notices,storage,sessionStore,setHandler:fn=>handler=fn,setUploadHandler:fn=>uploadHandler=fn,run:s=>vm.runInContext(s,context),text:n=>n.textContent};
@@ -142,6 +142,65 @@ test('native revert rejects a stale dialog and does not restore text into a late
  const pending=form.onsubmit({preventDefault(){}});view.prepareChat('b');view.input.value='';
  finish({status:'accepted'});await pending;
  assert.equal(writes.length,1);assert.equal(view.input.value,'');assert.equal(view.sid,'b');
+});
+test('Antigravity undo binds a scoped preview to the confirmed write, never replays or replaces a draft',async()=>{
+ const ui=fixture(),view=ui.view;await view.choose('antigravity');await view.open('a');
+ const message={id:'prompt',role:'user',text:'Do this',revertStepIndex:0,revertMessageId:'a'.repeat(64)};
+ const detail={session:{id:'a',title:'Test',status:'idle'},capabilities:{revert:true,revertPreview:true},messages:[message]};
+ view.applyDetail(detail);
+ let finish;const writes=[];
+ view.mutate=async(action,data)=>{writes.push({action,...data});return {status:'accepted',verified:true,revertedUris:['file:///a']};};
+ view.input.value='  ';ui.setHandler(()=>new Promise(resolve=>finish=resolve));
+ const opening=view.revert(message);
+ const dialog=ui.document.body.querySelector('dialog'),form=dialog.querySelector('form'),check=form.querySelector('input');
+ assert.equal(form.querySelector('.primary').disabled,true);
+ await form.onsubmit({preventDefault(){}});assert.equal(writes.length,0);
+ const url=new URL(ui.calls.at(-1).url,'http://fixture');
+ assert.equal(url.pathname,'/api/desktop-sessions/antigravity/revert-preview');
+ assert.equal(url.searchParams.get('stepIndex'),'0');assert.equal(url.searchParams.get('sessionId'),'a');
+ finish({stepIndex:0,messageId:message.revertMessageId,revision:'d'.repeat(64),complete:false,
+   laterPrompts:2,fileCount:1,files:[{name:'a.txt',added:2,removed:1}]});
+ await opening;
+ assert.match(form.textContent,/a.txt/);assert.match(form.textContent,/无法列出全部文件/);
+ check.checked=true;check.onchange();
+ await form.onsubmit({preventDefault(){}});await form.onsubmit({preventDefault(){}});
+ assert.deepEqual(writes,[{action:'revert',stepIndex:0,messageId:message.revertMessageId,revision:'d'.repeat(64),conversationOnly:false}]);
+ assert.equal(view.input.value,'  ');assert.match(ui.notices.at(-1),/回退 1 个文件/);
+ for(const state of [{status:'active'},{requests:[{}]}]){
+   view.applyDetail({...detail,session:{...detail.session,...state}});
+   assert.equal(view.messageList.querySelector('.message-revert').disabled,true);
+ }
+ view.applyDetail({...detail,queued:[{id:'q',text:'later'}]});
+ assert.equal(view.messageList.querySelector('.message-revert').disabled,true);
+});
+test('Antigravity undo has no write fallback after a failed or mismatched preview',async()=>{
+ const ui=fixture(),view=ui.view;await view.choose('antigravity');await view.open('a');
+ const message={id:'prompt',role:'user',text:'partial',truncated:true,revertStepIndex:0,revertMessageId:'a'.repeat(64)};
+ view.applyDetail({session:{id:'a',title:'Test',status:'idle'},capabilities:{revert:true,revertPreview:true},messages:[message]});
+ let writes=0;view.mutate=async()=>{writes++;return {status:'accepted',verified:true};};
+ const valid={stepIndex:0,messageId:message.revertMessageId,revision:'d'.repeat(64),complete:true,files:[],fileCount:0};
+ for(const invalid of [{...valid,messageId:'e'.repeat(64)},{...valid,revision:''},null]){
+   ui.setHandler(async()=>{if(invalid)return invalid;throw Error('Network');});await view.revert(message);
+   const d=ui.document.body.querySelector('dialog'),form=d.querySelector('form');
+   assert.equal(form.querySelector('.primary').disabled,true);
+   await form.onsubmit({preventDefault(){}});assert.equal(writes,0);d.close();
+ }
+ ui.setHandler(async()=>valid);await view.revert(message);
+ const form=ui.document.body.querySelector('dialog').querySelector('form');
+ assert.equal(form.querySelector('input').disabled,true);
+ await form.onsubmit({preventDefault(){}});assert.equal(view.input.value,'');assert.equal(writes,1);
+});
+test('stale document reads cannot publish into a different Antigravity chat or append feedback',async()=>{
+ const ui=fixture(),view=ui.view;await view.choose('antigravity');await view.open('a');
+ const item={id:'plan',name:'implementation_plan.md',version:'d'.repeat(64)};
+ const detail={session:{id:'a',title:'Test',status:'idle',artifacts:[item]},capabilities:{send:true,artifacts:true},messages:[]};
+ view.applyDetail(detail);
+ let finish;ui.setHandler(()=>new Promise(resolve=>finish=resolve));
+ const pending=view.documentsButton.onclick();view.prepareChat('b');
+ finish({...item,text:'old private document'});await pending;
+ assert.equal(ui.document.body.querySelector('dialog'),null);
+ assert.doesNotMatch(ui.document.body.textContent,/old private document/);
+ assert.equal(view.input.value,'');
 });
 test('native details expose each intermediate row without process-directory requests',async()=>{
  const ui=await opened(),view=ui.view;const rows=[
@@ -2539,9 +2598,9 @@ test('bindListCache preloads antigravity snapshots, renderMessages updates mutab
  await view.choose('antigravity');await view.open('a');
  const msg={id:'m1',role:'user',text:'hi',revertStepIndex:0,revertMessageId:'c'.repeat(64)};
  view.applyDetail({session:{id:'a',title:'A',status:'idle'},capabilities:{revert:true},messages:[msg]});
- assert.equal(view.messageList.querySelector('.message-actions').querySelectorAll('button').find(b=>b.textContent==='撤回').disabled,false);
+ assert.equal(view.messageList.querySelector('.message-revert').disabled,false);
  view.busy=true;view.renderMessages([msg]);
- assert.equal(view.messageList.querySelector('.message-actions').querySelectorAll('button').find(b=>b.textContent==='撤回').disabled,true);
+ assert.equal(view.messageList.querySelector('.message-revert').disabled,true);
  view.busy=false;view.setStatus('重新连接中');
  ui.run("BridgeI18n.setLanguage('en')");view.relabel();
  assert.equal(view.status.textContent,'Reconnecting');

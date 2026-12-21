@@ -214,10 +214,12 @@ test('workspace and sorting labels pair each icon with text on one row',async({p
   await page.getByRole('button',{name:'自定义界面',exact:true}).click();
   const dialog=page.getByRole('dialog',{name:'自定义界面'}),rows=dialog.locator('.chat-customization-order-row');
   await rows.first().scrollIntoViewIfNeeded();
-  await expect(rows).toHaveCount(10);expect(await horizontal(rows)).toEqual(Array(10).fill(true));
+  await expect(rows).toHaveCount(11);
+  await expect(dialog.locator('[data-item="revert"]')).toHaveCount(1);
+  expect(await horizontal(rows)).toEqual(Array(11).fill(true));
   await dialog.getByRole('button',{name:'上移 时间',exact:true}).click();
   await dialog.getByLabel('显示 引用',{exact:true}).uncheck();
-  expect(await horizontal(rows)).toEqual(Array(10).fill(true));
+  expect(await horizontal(rows)).toEqual(Array(11).fill(true));
   await page.screenshot({animations:'disabled',path:info.outputPath('action-order-icons.png')});
   await rows.last().scrollIntoViewIfNeeded();await page.screenshot({animations:'disabled',path:info.outputPath('tool-order-icons.png')});
   expect(await dialog.evaluate(n=>n.scrollWidth-n.clientWidth)).toBeLessThanOrEqual(1);
@@ -258,7 +260,7 @@ test('preview cancels without writing and save survives reload with separate lay
   await dialog.getByLabel('跟随外观设置',{exact:true}).first().uncheck();await dialog.getByLabel('正文字号',{exact:true}).fill('21');await dialog.getByLabel('正文字号',{exact:true}).dispatchEvent('input');
   await dialog.getByLabel('按钮样式').selectOption('both');await dialog.getByRole('button',{name:'上移 时间',exact:true}).click();
   await dialog.getByRole('button',{name:'保存',exact:true}).click();await expect(dialog).toHaveCount(0);
-  expect(await page.evaluate(layout=>JSON.parse(localStorage.getItem('bridge-appearance')).chatLayouts[layout],layout)).toMatchObject({fontSize:21,actionStyle:'both',actionOrder:['copy','quote','edit','time','fork']});
+  expect(await page.evaluate(layout=>JSON.parse(localStorage.getItem('bridge-appearance')).chatLayouts[layout],layout)).toMatchObject({fontSize:21,actionStyle:'both',actionOrder:['copy','quote','edit','fork','time','revert']});
   await expect(page.locator('#message')).toHaveValue('保留未发送草稿');
   await page.reload();await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);await chat(page);
   await expect(page.locator('[data-key=user] .message-body')).toHaveCSS('font-size','21px');
@@ -351,9 +353,9 @@ test('one pointer drag crosses multiple action rows without losing capture',asyn
   await page.mouse.move(x,from.y+from.height/2);await page.mouse.down();
   await page.mouse.move(x,fourth.y+fourth.height/2);
   await page.mouse.move(x,third.y+third.height/2);await page.mouse.up();
-  expect(await dialog.locator('.chat-customization-order').first().locator('[data-item]').evaluateAll(nodes=>nodes.map(n=>n.dataset.item)),JSON.stringify(await page.evaluate(()=>dragTrace))).toEqual(['copy','quote','time','edit','fork']);
+  expect(await dialog.locator('.chat-customization-order').first().locator('[data-item]').evaluateAll(nodes=>nodes.map(n=>n.dataset.item)),JSON.stringify(await page.evaluate(()=>dragTrace))).toEqual(['copy','quote','time','edit','fork','revert']);
   await dialog.getByRole('button',{name:'保存',exact:true}).click();await expect(dialog).toHaveCount(0);
-  expect(await page.evaluate(()=>BridgeAppearance.get().chatLayouts[document.getElementById('chat').dataset.chatLayout].actionOrder)).toEqual(['copy','quote','time','edit','fork']);
+  expect(await page.evaluate(()=>BridgeAppearance.get().chatLayouts[document.getElementById('chat').dataset.chatLayout].actionOrder)).toEqual(['copy','quote','time','edit','fork','revert']);
 });
 
 test('sample chat supports full preview, tools, local sends and safe exit',async({page},info)=>{

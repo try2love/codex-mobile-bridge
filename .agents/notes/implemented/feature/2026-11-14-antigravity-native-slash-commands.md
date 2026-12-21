@@ -8,6 +8,8 @@ Antigravity 原生客户端（Language Server）通过 `GetSlashCommands` 提供
 
 ## 决策
 
+历史和文档指令在远程界面处理。`/undo`（别名 `/rewind`）选择保留的提问并预览撤销范围，`/fork` 只列出已加载的可分支回复，`/artifacts` 打开当前会话文档。三者按原会话能力启用，缺少可选项时留在输入框，不向模型发送。其他原生指令仍按当前目录动态获取。
+
 1. **后端原生能力发现与结构化发送**：
    - 在 `bridge/clients/antigravity/cli_session.py` 开放只读白名单 RPC `GetSlashCommands`，按 `conversation_id`、`cwd` 和当前所选模型（通过 `defaultOverrideModelConfig` 与已启用 `clientModelConfigs` 动态解析）实时拉取原生指令，按 `info.type` 归一化为 `system` / `skill` / `workflow`。
    - 在 `bridge/clients/antigravity/adapter.py` 中：

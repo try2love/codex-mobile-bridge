@@ -19,7 +19,9 @@ class DesktopSessionsView {
     this.back=this.iconButton('返回聊天列表','m15 5-7 7 7 7',()=>this.backToList());this.back.classList.add('ds-back');
     this.clientIcon=this.node('span','client-icon');const info=this.node('div','chat-info');this.title=this.node('span','ds-title');this.titleButton=this.button('',()=>this.chatDetails());this.titleButton.className='chat-title-button';this.label(this.titleButton,'查看聊天详情');this.titleButton.append(this.title);info.append(this.titleButton);
     this.status=this.node('span','status');this.status.setAttribute('role','status');this.activeTasksButton=this.button('',()=>this.workbench?.agents?.());this.activeTasksButton.className='tool-button ds-active-tasks';this.activeTasksButton.hidden=true;const settings=this.iconButton('设置','M5 12h.01M12 12h.01M19 12h.01',()=>{document.getElementById('appearance-dialog')?.showModal();window.loadNotificationDefaults?.();});settings.className='ds-settings appearance-button';settings.setAttribute('data-open-appearance','');
-    const head=this.node('header','ds-head chat-head');head.append(this.back,this.clientIcon,info,this.status,this.activeTasksButton,settings);
+    this.documentsButton=this.iconButton('会话文档','M6 3h8l5 5v13H5V3h1M14 3v6h5M9 13h6M9 17h4',()=>DesktopReview.documents(this));
+    this.documentsButton.classList.add('ds-documents');this.documentsButton.hidden=true;
+    const head=this.node('header','ds-head chat-head');head.append(this.back,this.clientIcon,info,this.status,this.activeTasksButton,this.documentsButton,settings);
     this.messages=this.node('div','ds-messages timeline');this.messages.tabIndex=-1;this.progress=this.node('div','working');this.progress.hidden=true;this.requests=this.node('div','ds-requests');this.notice=this.node('p','notice');this.notice.hidden=true;dismissibleChatNotice(this.notice,()=>this.writeScope());this.resumeButton=this.button('继续会话',()=>this.continueChat());this.resumeButton.hidden=true;
     this.messageList=this.node('div');this.messages.append(this.messageList);
     this.messages.addEventListener('click',event=>{
@@ -461,6 +463,7 @@ class DesktopSessionsView {
     }
   }
   stopSync(){
+    this.reviewDialog?.close();
     this.readFeedback?.dispose();this.readFeedback=null;
     this.unlistenDetail?.();this.unlistenDetail=null;
     const timeline=this.syncTimeline;if(!timeline)return;
@@ -697,7 +700,9 @@ class DesktopSessionsView {
     return result;
   }
   buildCommandActions(){
-    const native=this.nativeCommandActions();
+    const review=ClientIdentity.family(this.provider)==='antigravity'?DesktopReview.commands(this):[];
+    const reserved=new Set(review.flatMap(row=>[row.id,...(row.aliases||[])]));
+    const native=[...review,...this.nativeCommandActions().filter(row=>!reserved.has(row.id))];
     const nativeIds=new Set(native.map(row=>row.id));
     const controls=ComposerCommands.controls({model:this.modelButton,skills:this.skillsButton,permissions:this.permissionsButton,context:this.contextUsage,workMode:this.workMode})
       .filter(row=>!nativeIds.has(row.id));
@@ -713,6 +718,7 @@ class DesktopSessionsView {
     const reader=globalThis.window?.OfflineChatReader;
     this.toolbar?.setOfflineRoute?.(this.offlineRoute(),!!reader?.enabled,this.offlineDraft,this.draftScope?.account||this.contextAccount,!reader?.enabled||reader.composerWritable!==false);
     this.renderLiveProgress();
+    this.documentsButton.hidden=!this.chatDocuments().length;
     if(this.state){renderChatProgress(this.progress,{liveProgress:this.liveProgressStrip.hidden?this.state.liveProgress:null,agentName:this.clientStates?.find(row=>row.id===this.provider)?.name||this.provider,active:this.state.status==='active',waiting:!!this.state.requests?.length,blocked:['blocked','failed','error'].includes(this.state.turnStatus||this.state.status),connected:this.canMutate(),fresh:this.freshDetail});}else this.progress.hidden=true;
     this.renderQueuedStrip();
     this.renderSendFeedback();
@@ -966,7 +972,9 @@ class DesktopSessionsView {
       }:undefined});
     const {node,content,activity}=presentation;if(presentation.complete)return node;
     const readText=()=>this.syncMessageText(message);
-    const display=!activity&&message.role==='assistant'&&timeline&&window.BridgeChatReading?.reply(presentation,previous,timeline,readText,this.sessionFiles?.length);
+    const docs=message.role==='assistant'?this.chatDocuments():[];
+    const hasFiles=this.sessionFiles?.length||docs.length;
+    const display=!activity&&message.role==='assistant'&&timeline&&window.BridgeChatReading?.reply(presentation,previous,timeline,readText,hasFiles);
     const body=display?.body||presentation.body;
     body.__mermaidScope=this.mermaidScope;body.__mermaidIdentity=String(message.id);body.__visualizeAssistant=message.role==='assistant';
     node.__paintMessageBody=(text,meta=message)=>{
@@ -974,8 +982,14 @@ class DesktopSessionsView {
       if(activity)renderChatActivityBody(body,text,meta,readText,this.messageList);
       else{
         body.replaceChildren();body.__chatAttachments=message.attachments;
-        const fullText=display?display.reader(this.sessionFiles?.length):readText;
-        renderMarkdown(body,text,this.sessionFiles||[],file=>this.workbench.url(this.workbench.current,'download',file.path),{fullText});
+        const fullText=display?display.reader(hasFiles):readText;
+        const options={fullText};
+        if(docs.length){
+          const scope=this.writeScope();
+          options.documents=docs;
+          options.onDocument=doc=>{if(this.writeScope()===scope)DesktopReview.documents(this,doc.id);};
+        }
+        renderMarkdown(body,text,this.sessionFiles||[],file=>this.workbench.url(this.workbench.current,'download',file.path),options);
       }
       if(activity)body.hidden=!text;
       restoreChatActivityState(node,reading);
@@ -990,9 +1004,9 @@ class DesktopSessionsView {
     }else{
       if(!display?.reused)node.__paintMessageBody(display?display.text:message.text||'');
       const actions=[],disabled=!this.freshDetail||!this.canMutate()||!!this.busy;
-      if(message.role==='assistant'&&message.forkMessageId&&this.state?.capabilities?.fork===true)actions.push({className:'message-fork',label:'从这里分支',onClick:()=>this.fork(message.forkMessageId),disabled});
+      if(message.role==='assistant'&&message.forkMessageId&&this.state?.capabilities?.fork===true)actions.push({className:'message-fork',label:'从这里分支',onClick:()=>this.fork(message.forkMessageId),disabled:!this.canChangeHistory()});
       if(message.role==='user'&&message.editMessageId&&this.state?.capabilities?.editMessage===true)actions.push({className:'message-edit',label:'编辑并重新发送',onClick:()=>this.editMessage(message,readText),disabled});
-      if(message.role==='user'&&Number.isInteger(message.revertStepIndex)&&this.state?.capabilities?.revert===true)actions.push({className:'message-revert',label:'撤回',onClick:()=>this.revert(message),disabled});
+      if(message.role==='user'&&Number.isInteger(message.revertStepIndex)&&message.revertMessageId&&this.state?.capabilities?.revert===true)actions.push({className:'message-revert',label:'撤销',onClick:()=>this.revert(message),disabled:!this.canChangeHistory()});
       renderChatMessageActions(node,message,{readText,actions,onQuote:()=>{this.quotes?.quoteMessage(readText,message.id,node);this.resizeInput();}});
     }
     return node;
@@ -1001,7 +1015,7 @@ class DesktopSessionsView {
     this.rememberReading();this.lastMessages=messages;this.compact=(this.conversation.clientWidth||this.messages.clientWidth)<=720;const nodes=[],next=new Map();
     for(const [index,message] of messages.entries()){
       const hasMutableAction=!!(message.role==='assistant'&&message.forkMessageId&&this.state?.capabilities?.fork===true||message.role==='user'&&message.editMessageId&&this.state?.capabilities?.editMessage===true||message.role==='user'&&Number.isInteger(message.revertStepIndex)&&this.state?.capabilities?.revert===true);
-      const key=String(message.id??index),stamp=JSON.stringify([message,BridgeI18n.language(),this.sessionFiles,this.state?.capabilities?.fork,this.state?.capabilities?.editMessage,this.state?.capabilities?.revert,this.freshDetail,hasMutableAction&&this.canMutate(),hasMutableAction&&!!this.busy,this.syncTimeline?.cached,document.documentElement.dataset.showToolImages]);const prior=this.messageNodes.get(key);let node=prior?.stamp===stamp?prior.node:null;
+      const key=String(message.id??index),stamp=JSON.stringify([message,BridgeI18n.language(),this.sessionFiles,message.role==='assistant'&&this.chatDocuments(),this.state?.capabilities?.fork,this.state?.capabilities?.editMessage,this.state?.capabilities?.revert,this.freshDetail,hasMutableAction&&this.canMutate(),hasMutableAction&&this.canChangeHistory(),this.syncTimeline?.cached,document.documentElement.dataset.showToolImages]);const prior=this.messageNodes.get(key);let node=prior?.stamp===stamp?prior.node:null;
       if(!node)node=this.renderMessage(message,prior?.node);
       if(!prior||prior.node!==node)this.bindSyncMessageDetails(node,message);
       if(!prior||prior.node!==node)renderChatAttachments(node,message.attachments,{offlineTurnId:message.turnId,showToolImages:document.documentElement.dataset.showToolImages!=='false'||message.role==='user',deferOriginals:!!this.syncTimeline?.cached&&!this.syncTimeline.syncTarget.offline,fileUrl:item=>{const file=(this.sessionFiles||[]).find(file=>file.reference===item.path||file.references?.includes(item.path));return file?this.workbench.url(this.workbench.current,'download',file.path):null;},url:item=>{if(message.role==='activity'&&document.documentElement.dataset.showToolImages==='false')return null;if(this.syncTimeline?.syncTarget.offline)return item.offlineImage?{preview:item.offlineImage,original:item.offlineImage}:null;if(!/^[0-9a-f]{64}$/.test(item.desktopId||''))return null;const source=this.path('images/'+item.desktopId,this.sid,this.provider);return {preview:source,original:source};}});
@@ -1027,31 +1041,16 @@ class DesktopSessionsView {
     }
     syncChatMessageNodes(this.messageList,nodes);this.restoreReading();
   }
-  revert(message){
-    const sid=this.sid,stepIndex=message?.revertStepIndex,messageId=message?.revertMessageId,scope=this.writeScope();
-    if(!sid||!this.freshDetail||!this.canMutate()||this.state?.capabilities?.revert!==true||this.busy||!Number.isInteger(stepIndex)||stepIndex<0||!messageId)return;
-    const dialog=this.dialog('撤回到此消息'),form=this.node('form','ds-model-form'),tip=this.translated('p','将撤销这条消息及之后的对话内容。默认保留文件；勾选文件回退后，由原客户端撤销对应工作区改动，Bridge 无法恢复。','muted');
-    const option=this.node('label','skill-option'),check=this.node('input'),label=this.node('span','',BridgeI18n.t('同时回退这条消息之后的文件改动'));
-    check.type='checkbox';option.append(check,label);
-    const footer=this.node('div','ds-model-actions'),cancel=this.button('取消',()=>dialog.close()),confirm=this.button('确认撤回',()=>{});
-    cancel.type='button';confirm.type='submit';confirm.className='primary';footer.append(cancel,confirm);
-    form.append(tip,option,footer);dialog.append(form);dialog.showModal();
-    form.onsubmit=async e=>{
-      e.preventDefault();const conversationOnly=!check.checked;dialog.close();
-      if(scope!==this.writeScope())return;
-      let draftText=typeof message.text==='string'?message.text:'';
-      if(!this.input.value.trim()&&message.truncated&&message.detailCursor&&this.syncTimeline){
-        try{draftText=await this.syncMessageText(message);}catch{}
-        if(scope!==this.writeScope())return;
-      }
-      const result=await this.mutate('revert',{stepIndex,messageId,conversationOnly},sid);
-      if(!result||scope!==this.writeScope())return;
-      this.notify(BridgeI18n.t('原客户端已接受撤回'));
-      if(!this.input.value.trim()&&typeof draftText==='string'&&draftText.trim()){
-        this.restoringDraft=true;this.input.value=draftText;this.restoringDraft=false;
-        this.draftTouched=true;this.saveDraft();this.resizeInput();this.updateComposer();
-      }
-    };
+  canChangeHistory(){
+    if(!this.sid||!this.freshDetail||!this.canMutate()||this.busy)return false;
+    return ClientIdentity.family(this.provider)!=='antigravity'||
+      (this.state.status!=='active'&&!this.state.requests?.length&&!this.queued?.length&&!this.state.queuedCount);
+  }
+  revert(message){return DesktopReview.revert(this,message);}
+  chatDocuments(){
+    if(this.provider!=='antigravity'||!this.freshDetail||this.state?.capabilities?.artifacts!==true
+        ||!Array.isArray(this.state.artifacts)||window.OfflineChatReader?.enabled)return [];
+    return this.state.artifacts;
   }
   editMessage(message,loadFullText=()=>this.syncMessageText(message)){
     if(!this.messageActions||!this.freshDetail||!this.canMutate()||this.state?.capabilities?.editMessage!==true||this.busy)return;
@@ -1067,7 +1066,7 @@ class DesktopSessionsView {
     });
   }
   async fork(messageId){
-    if(!this.freshDetail||!this.canMutate()||this.state?.capabilities?.fork!==true||this.busy)return;
+    if(!this.canChangeHistory()||this.state?.capabilities?.fork!==true)return;
     const sid=this.sid,provider=this.provider,generation=this.generation;this.saveDraft();
     const result=await this.mutate('fork',{messageId},sid);
     if(result?.result?.id&&provider===this.provider&&sid===this.sid&&generation===this.generation){
@@ -1194,6 +1193,7 @@ class DesktopSessionsView {
     return result;
   }
   async submit(){
+    if(this.commands?.consume?.())return;
     if(this.toolbar.localCompose){
       if(this.busy||this.composerDrafts?.pending(this.draftScope)||[...this.pending.keys()].some(key=>key.startsWith(this.provider+':'+this.sid+':send:'))){
         this.error.textContent=BridgeI18n.t('上次发送结果尚未确认，请检查聊天记录或先处理未确认记录。');return;

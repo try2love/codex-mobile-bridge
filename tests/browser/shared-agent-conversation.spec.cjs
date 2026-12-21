@@ -28,6 +28,109 @@ test.beforeEach(async({context,baseURL})=>{
   await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
 });
 
+async function reviewChat(page){
+  await openAgent(page,'antigravity',{completed:true});
+  await page.evaluate(()=>{
+    const fixture=agentFixture,{view}=fixture,detail=fixture.detail();
+    const doc={id:'plan',name:'implementation_plan.md',reference:'file:///session/implementation_plan.md',needsFeedback:true,version:'d'.repeat(64)};
+    Object.assign(detail.capabilities,{fork:true,revert:true,revertPreview:true,artifacts:true});
+    detail.session.title='更新网关连接配置';
+    detail.session.artifacts=[doc,{id:'tasks',name:'task.md',version:'e'.repeat(64)}];
+    const prompt=fixture.messages[0],answer=fixture.messages.at(-1);
+    Object.assign(prompt,{text:'请把配置中的 beta 改为 gamma，再整理一份实施计划。',revertStepIndex:0,revertMessageId:'c'.repeat(64)});
+    Object.assign(answer,{text:'已更新配置，请审阅[实施计划]('+doc.reference+')。',forkMessageId:'6'});
+    detail.messages=[prompt,answer];
+    fixture.detail=()=>detail;
+    const previous=view.request;
+    view.request=async(url,body,...args)=>{
+      const uri=new URL(url,location.origin);
+      if(uri.pathname.endsWith('/revert-preview')){
+        fixture.calls.push({url,body});
+        return {stepIndex:0,messageId:prompt.revertMessageId,revision:'f'.repeat(64),laterPrompts:1,complete:true,
+          fileCount:1,files:[{name:'bridge-probe.txt',added:1,removed:1}]};
+      }
+      if(uri.pathname.endsWith('/artifact')){
+        fixture.calls.push({url,body});
+        const id=uri.searchParams.get('id');
+        return {id,version:uri.searchParams.get('version'),text:id==='plan'
+          ?'# 配置更新计划\n\n1. 修改配置并保留已有的项目设置。\n2. 验证连接是否恢复。\n\n[未授权文件](file:///other/private.md)':'# 任务清单\n\n- 检查项目配置'};
+      }
+      return previous(url,body,...args);
+    };
+    view.applyDetail(detail);
+  });
+}
+
+test('Antigravity undo uses the shared icon and previews the exact target before submitting',async({page})=>{
+  await reviewChat(page);
+  const root=page.locator('[data-agent-fixture]'),undo=root.getByRole('button',{name:'撤销',exact:true});
+  await expect(undo).toBeEnabled();
+  await expect(undo).toHaveCSS('text-indent','-10000px');
+  const size=await undo.evaluate(button=>{
+    const mask=getComputedStyle(button,'::before');
+    return {width:parseFloat(mask.width),image:mask.maskImage||mask.webkitMaskImage};
+  });
+  expect(size.width).toBeGreaterThan(12);expect(size.image).toContain('image/svg+xml');
+  await undo.click();
+  const form=page.locator('dialog[open] .ds-undo');
+  await expect(form).toContainText('bridge-probe.txt');
+  await expect(form.locator('.ds-added')).toHaveText('+1');
+  await expect(form.getByRole('checkbox')).not.toBeChecked();
+  await expect(form.locator('.ds-revert-warning')).toBeHidden();
+  expect(await form.evaluate(node=>node.scrollWidth<=node.clientWidth+1)).toBeTruthy();
+  await form.getByRole('checkbox').check();
+  await expect(form.locator('.ds-revert-warning')).toBeVisible();
+  await form.getByRole('button',{name:'取消'}).click();
+  expect(await page.evaluate(()=>agentFixture.calls.filter(call=>call.body))).toEqual([]);
+  await undo.click();await form.getByRole('button',{name:'确认撤销'}).click();
+  await expect.poll(()=>page.evaluate(()=>agentFixture.calls.filter(call=>call.body).length)).toEqual(1);
+  expect(await page.evaluate(()=>agentFixture.calls.find(call=>call.body).body)).toMatchObject({
+    sessionId:'fixture-chat',stepIndex:0,messageId:'c'.repeat(64),revision:'f'.repeat(64),conversationOnly:true});
+  expect(await page.evaluate(()=>agentFixture.view.input.value)).toBe('保留本地草稿');
+});
+
+test('Antigravity documents open from verified links and stage feedback in the current draft',async({page})=>{
+  await reviewChat(page);
+  const root=page.locator('[data-agent-fixture]'),docs=root.getByRole('button',{name:'会话文档'});
+  await expect(docs).toBeVisible();
+  await root.getByRole('button',{name:'实施计划'}).click();
+  const dialog=page.locator('.ds-documents-dialog[open]');
+  await expect(dialog.locator('h1')).toHaveText('配置更新计划');
+  await expect(dialog.locator('a[href^="file:"],button.ds-document-link')).toHaveCount(0);
+  expect(await dialog.evaluate(node=>node.scrollWidth<=node.clientWidth+1)).toBe(true);
+  const text=dialog.getByRole('textbox',{name:'文档反馈'});
+  await text.fill('请补充验收步骤。');
+  await dialog.getByRole('button',{name:'任务清单'}).click();
+  await expect(dialog.locator('h1')).toHaveText('任务清单');
+  await expect(text).toHaveValue('');
+  await dialog.getByRole('button',{name:'实施计划'}).click();
+  await expect(text).toHaveValue('请补充验收步骤。');
+  await dialog.getByRole('button',{name:'加入草稿'}).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await page.evaluate(()=>agentFixture.view.input.value)).toBe('保留本地草稿\n\n关于《实施计划》的反馈\n请补充验收步骤。');
+  expect(await page.evaluate(()=>agentFixture.calls.filter(call=>call.body))).toEqual([]);
+  await docs.click();await expect(dialog.locator('h1')).toHaveText('配置更新计划');
+});
+
+test('Antigravity slash actions choose a loaded step locally and never send a command to the model',async({page})=>{
+  await reviewChat(page);
+  const root=page.locator('[data-agent-fixture]'),input=root.locator('.ds-conversation textarea').last();
+  await input.fill('/rewind');
+  const menu=root.locator('.composer-commands');
+  await expect(menu.getByRole('option')).toHaveCount(1);
+  await expect(menu).toContainText('/undo');
+  await page.evaluate(()=>agentFixture.view.submit());
+  await page.locator('dialog[open] .ds-review-point').click();
+  await expect(page.locator('dialog[open] .ds-undo')).toBeVisible();
+  await page.getByRole('button',{name:'取消',exact:true}).click();
+  await input.fill('/fork');
+  await input.press('Enter');
+  await expect(page.locator('dialog[open] .ds-review-point')).toHaveCount(1);
+  await expect(page.locator('dialog[open]')).toContainText('选择分支起点');
+  await page.locator('dialog[open] .ds-review-point').click();
+  await expect.poll(()=>page.evaluate(()=>agentFixture.calls.filter(call=>call.body).map(call=>[call.url.split('/').pop(),call.body.messageId]))).toEqual([['fork','6']]);
+});
+
 test('Antigravity keeps its steps above the composer and yields to an approval',async({page})=>{
   await openAgent(page,'antigravity');
   await page.evaluate(()=>{
