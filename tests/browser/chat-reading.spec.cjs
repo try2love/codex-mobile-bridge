@@ -208,6 +208,31 @@ test('cached first screen stays readable under slow refresh and failed retry',as
   expect(await page.locator('#timeline').evaluate(n=>n.scrollWidth<=n.clientWidth+1)).toBe(true);expect(errors).toEqual([]);
 });
 
+test('chat diagnostics survive a failed read, show only local state and clear on demand',async({page})=>{
+  await mount(page);
+  await page.evaluate(async()=>{
+    const f=readingFixture;f.fail();await f.start;
+    BridgeReadDiagnostics.record('inactive',{provider:'private-account',mode:'private-session'});
+    document.getElementById('appearance-dialog').showModal();
+  });
+  await page.locator('#open-read-diagnostics').click();
+  const summary=page.locator('#read-diagnostics-summary');
+  await expect(summary).toBeVisible();
+  await expect(summary).toContainText('inactive');
+  await expect(summary).not.toContainText(/private|保留这份|缓存里的|fixture|\/api/);
+  expect(await page.locator('#read-diagnostics-dialog').evaluate(node=>node.scrollWidth<=node.clientWidth+1)).toBe(true);
+  await page.locator('#read-diagnostics-clear').click();
+  await expect(summary).not.toContainText('inactive');
+  await page.evaluate(()=>BridgeReadDiagnostics.record('resume'));
+  await page.locator('#read-diagnostics-refresh').click();await expect(summary).toContainText('resume');
+  await page.locator('[data-close="read-diagnostics-dialog"]').click();
+  await page.evaluate(()=>document.getElementById('appearance-dialog').close());
+  await page.locator('.chat-reading-feedback.is-visible button').click();
+  await expect(page.locator('.chat-reading-feedback.is-visible')).toHaveCount(0);
+  expect(await page.evaluate(()=>BridgeReadDiagnostics.summary())).toContain('retry');
+  await expect(page.locator('#message')).toHaveValue('保留这份未发送草稿');
+});
+
 test('native online reports let the selected chat retry despite a stale WebView offline flag',async({page})=>{
   await mount(page);
   await expect(page.locator('#messages')).toContainText('缓存里的完整回答。');

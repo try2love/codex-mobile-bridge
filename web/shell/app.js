@@ -880,6 +880,19 @@ $('sessions').addEventListener('touchmove',event=>{
 $('sessions').addEventListener('touchend',()=>{listTouch=null;},{passive:true});
 $('sessions').addEventListener('touchcancel',()=>{listTouch=null;},{passive:true});
 $('search').oninput=()=>{clearTimeout(loadList.timer);loadList.timer=setTimeout(()=>loadList(true).catch(e=>toast(e)),300);};$('refresh').onclick=()=>loadList(true).catch(e=>toast(e));
+function showReadDiagnostics(){
+  const summary=$('read-diagnostics-summary');
+  summary.textContent=window.BridgeReadDiagnostics.summary();
+  summary.scrollTop=summary.scrollHeight;
+}
+$('open-read-diagnostics').onclick=()=>{
+  $('read-diagnostics-dialog').showModal();
+  showReadDiagnostics();
+};
+$('read-diagnostics-refresh').onclick=showReadDiagnostics;
+$('read-diagnostics-clear').onclick=()=>{window.BridgeReadDiagnostics.clear();showReadDiagnostics();};
+$('read-diagnostics-copy').onclick=()=>window.BridgeClipboard.copyWithFeedback(
+  ()=>$('read-diagnostics-summary').textContent,$('read-diagnostics-copy'),toast);
 let sessionDiagnosticsText='';
 const diagnosticsPath='/api/sessions/diagnostics';
 function diagnosticsSummary(value){

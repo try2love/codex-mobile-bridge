@@ -58,6 +58,7 @@
 .host-error-row>span{min-width:0;overflow-wrap:anywhere}
 .host-error-row button{flex:none;min-width:32px;min-height:32px;margin:-6px -8px -6px 0;font-size:18px}
 .session-diagnostics-summary{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.6}
+#read-diagnostics-summary{max-height:42vh;overflow:auto;user-select:text;font-family:monospace;}
 #session-diagnostics-export[hidden]{display:none}
 
 #webhook-dialog .webhook-fields{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 10px;font-size:11px;line-height:1.5}#webhook-dialog .webhook-fields dt{font-family:ui-monospace,monospace}#webhook-dialog .webhook-fields dd{min-width:0;margin:0;color:var(--muted)}#webhook-url-eye{min-height:36px}
