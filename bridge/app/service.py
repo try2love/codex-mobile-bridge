@@ -4198,7 +4198,7 @@ class Bridge:
 
     @operation
     def rebuild_connection(self, thread_id):
-        session = self.session(thread_id, background=True)
+        session = self.session(thread_id, background=True, attach=False)
         self._load_session_origin(session)
         if session.origin != 'desktop' or self.host != 'local':
             raise IPCError('此会话不使用桌面连接，请使用继续会话。')
@@ -4263,7 +4263,7 @@ class Bridge:
             if (plan and plan['before']['id'] == thread_id and record.get('phase') == 'complete'
                     and record.get('providerPhase') == 'authorized'):
                 return self._activate_cli_recovery(thread_id, plan)
-        session = (self.session(thread_id, background=True, attach=False) if _ssh_desktop else
+        session = (self.session(thread_id, background=True, attach=False) if _ssh_desktop or _transport_rebuilt else
                    self.session(thread_id, background=True))
         with session.condition:
             if _ssh_desktop and (session.origin != 'desktop' or session.runtime != 'desktop'):
@@ -4319,8 +4319,8 @@ class Bridge:
                     _transport_rebuilt = True
                 if session.connected:
                     return session
-                # Reuse this in-flight passive owner probe once. If none is
-                # running, the explicit action performs its own fresh probe.
+                # A passive probe may still be waiting for a snapshot from the
+                # retired router. Its negative result says nothing about the new one.
                 with session.condition:
                     probe_inflight = session.owner_probe_inflight
                 if probe_inflight:
@@ -4332,7 +4332,7 @@ class Bridge:
                             timeout=20 if session.origin in ('cli', 'ide') else 8)
                     if not ready:
                         raise IPCError('桌面连接检查未完成，请稍后重试。')
-                else:
+                if not probe_inflight or (_transport_rebuilt and session.origin == 'desktop' and not session.connected):
                     self._attach(session)
                 if session.connected:
                     return session

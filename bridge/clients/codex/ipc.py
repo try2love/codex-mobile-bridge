@@ -149,8 +149,10 @@ class DesktopIPC:
             except (OSError, ValueError, KeyError, TypeError):
                 return False  # An unverified replacement cannot select a route.
             with self.lock:
-                if self.socket and hosted and (not self.hosted or self.path != hosted['path'] or
-                                               self.hosted_generation != hosted['generation']):
+                # The previous App may have exited before the replacement
+                # published its endpoint. No open chat is needed to reconnect.
+                if hosted and (not self.socket or not self.hosted or self.path != hosted['path'] or
+                               self.hosted_generation != hosted['generation']):
                     return True
         current = endpoint_identity(self.path)
         with self.lock:

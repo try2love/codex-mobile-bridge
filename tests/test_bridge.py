@@ -430,6 +430,20 @@ class IntegrationTests(unittest.TestCase):
             self.assertTrue(ipc.endpoint_changed())
         self.assertIs(ipc.socket, original)
 
+    def test_verified_native_host_recovers_without_an_open_chat_or_old_socket(self):
+        ipc = self.bridge.ipc
+        ipc.codex_home = self.root
+        endpoint = {'path': self.fixture.path, 'generation': 'replacement', 'controlToken': 'fixture'}
+        with patch('bridge.clients.codex.desktop_runtime.hosted_endpoint', return_value=endpoint), \
+                patch('bridge.clients.codex.desktop_runtime.verify_hosted_peer') as verify:
+            self.assertFalse(self.bridge.desktop_connection_ready())
+            self.bridge._recover_desktop_transport()
+            self.assertTrue(self.bridge.desktop_connection_ready())
+            self.bridge._recover_desktop_transport()
+            verify.assert_called_once_with(ipc.socket, endpoint)
+            self.assertFalse(self.bridge.live)
+            self.opened_desktop.assert_not_called()
+
     def test_native_chat_unload_does_not_invalidate_another_chat_with_same_owner(self):
         session = self.bridge.session(THREAD)
         another = self.bridge.live['other'] = LiveSession('other')

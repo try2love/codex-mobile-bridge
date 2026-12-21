@@ -410,6 +410,12 @@ class RecoveryTests(unittest.TestCase):
             closer.join(1)
 
     def test_rebuild_leaves_native_running_and_uses_replacement_router(self):
+        self._replace_live_router(probing=False)
+
+    def test_rebuild_rechecks_owner_after_passive_probe_on_retired_router(self):
+        self._replace_live_router(probing=True)
+
+    def _replace_live_router(self, *, probing):
         if os.name == 'nt':
             self.skipTest('Unix pathname replacement; Windows reconnect covered separately')
         session = self.bridge.session(THREAD)
@@ -426,7 +432,18 @@ class RecoveryTests(unittest.TestCase):
         original_socket = self.bridge.ipc.socket
         self.bridge._attach(session, timeout=.01)
         self.assertFalse(session.connected, 'Existing connection still reaches retired router')
-        with patch('bridge.app.service.open_in_desktop') as navigate:
+        old_follow = threading.Event()
+        follow = self.bridge.ipc.follow
+        def observe_follow(*args, **kwargs):
+            follow(*args, **kwargs)
+            if self.bridge.ipc.socket is original_socket:
+                old_follow.set()
+
+        with patch.object(self.bridge.ipc, 'follow', side_effect=observe_follow), \
+                patch('bridge.app.service.open_in_desktop') as navigate:
+            if probing:
+                self.bridge._refresh_async(session, force=True)
+                self.assertTrue(old_follow.wait(2))
             result = self.bridge.rebuild_connection(THREAD)
         self.assertTrue(result.connected)
         self.assertIsNot(self.bridge.ipc.socket, original_socket)
