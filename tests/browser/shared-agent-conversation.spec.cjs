@@ -135,6 +135,82 @@ test('Antigravity sends and applies models on one watch and reopens without a re
   expect(trace).toMatchObject({writes:2,ready:true,opens:2,closes:1});
 });
 
+async function sideQuestionFixture(page){
+  await openAgent(page,'antigravity',{completed:true});
+  await page.evaluate(()=>{
+    const f=agentFixture,v=f.view;
+    f.writes=[];
+    const request=async(url,body)=>{
+      if(body){
+        f.writes.push({url,body});
+        if(url.includes('/create-side-chat'))return {status:'accepted',sessionId:'side-new'};
+        return {status:'accepted'};
+      }
+      if(url.includes('/side-chat?'))return {chats:[{id:'side-first',title:'第一次提问',host:'local'}]};
+      const sid=new URL(url,location.origin).searchParams.get('sessionId');
+      return url.includes('/detail')?f.chat(sid):{connected:true,sessions:[{id:'fixture-chat',title:'主聊天'}]};
+    };
+    f.chat=id=>{
+      const child=id.startsWith('side-'),detail=f.detail();
+      return {...detail,session:{...detail.session,id,title:child?'独立提问':'主聊天',
+        ...(child?{sideChatParent:{id:'fixture-chat'}}:{})},capabilities:{send:true,sideChat:!child}};
+    };
+    v.request=v.workbench.request=request;
+    v.applyDetail(f.chat('fixture-chat'));
+  });
+}
+
+test('Antigravity opens native side chats in the workbench with separate drafts and source IDs',async({page})=>{
+  await sideQuestionFixture(page);
+  await page.evaluate(()=>agentFixture.view.workbench.newTab());
+  const button=page.locator('.wb-new-tab[open] [data-workspace-tool="sideChat"]');
+  await expect(button).toBeEnabled();
+  await button.click();
+  const panel=page.locator('[data-agent-fixture] .wb-side-content');
+  await expect(panel.getByText('新建临时侧聊')).toHaveCount(0);
+  await panel.getByText('第一次提问').click();
+  await expect.poll(()=>page.evaluate(()=>agentFixture.view.sid)).toBe('side-first');
+  await expect.poll(()=>page.evaluate(()=>agentFixture.view.state?.sideChatParent?.id)).toBe('fixture-chat');
+  const root=page.locator('[data-agent-fixture]'),tabs=root.locator('.wb-tab');
+  await expect(tabs.locator('[role=tab]').filter({hasText:'独立提问'})).toHaveCount(1);
+  await page.evaluate(()=>{const v=agentFixture.view;v.input.value='子聊天草稿';v.input.dispatchEvent(new Event('input',{bubbles:true}));});
+  await root.locator('[data-tab="chat"] [role=tab]').click({timeout:3500});
+  await expect.poll(()=>page.evaluate(()=>agentFixture.view.input.value)).toBe('保留本地草稿');
+  await root.locator('[data-tab="child:side-first"] [role=tab]').click();
+  await expect.poll(()=>page.evaluate(()=>agentFixture.view.input.value)).toBe('子聊天草稿');
+  await root.locator('.ds-back').click({timeout:3500});
+  await root.locator('[data-tab="sidechat"] [role=tab]').click();
+  await panel.getByText('新建侧边聊天').click({timeout:3500});
+  await panel.locator('textarea').fill('面板问题');
+  await panel.getByRole('button',{name:'发送'}).click();
+  await expect.poll(()=>page.evaluate(()=>agentFixture.view.sid)).toBe('side-new');
+  const writes=await page.evaluate(()=>agentFixture.writes);
+  expect(writes).toHaveLength(1);
+  expect(writes[0].url).toContain('/antigravity/create-side-chat');
+  expect(writes[0].body).toMatchObject({sessionId:'fixture-chat',text:'面板问题'});
+});
+
+test('Antigravity /btw sends only a side question and preserves the main draft on errors',async({page})=>{
+  await sideQuestionFixture(page);
+  const root=page.locator('[data-agent-fixture]'),input=root.locator('.ds-conversation textarea').last();
+  await input.fill('/btw');
+  await expect(root.locator('.composer-commands')).toContainText('侧边聊天');
+  await page.evaluate(()=>{const v=agentFixture.view,send=v.request;v.request=async(url,body,...rest)=>{
+    if(body&&!agentFixture.firstId){agentFixture.firstId=body.id;throw Error('offline');}
+    return send(url,body,...rest);
+  };});
+  await input.fill('/btw 继续分析');
+  await page.evaluate(()=>agentFixture.view.submit());
+  await expect.poll(()=>page.evaluate(()=>agentFixture.notices.includes('offline'))).toBe(true);
+  await expect(input).toHaveValue('/btw 继续分析');
+  await page.evaluate(()=>agentFixture.view.submit());
+  await expect.poll(()=>page.evaluate(()=>agentFixture.view.sid)).toBe('side-new');
+  const {writes,firstId}=await page.evaluate(()=>({writes:agentFixture.writes,firstId:agentFixture.firstId}));
+  expect(writes).toHaveLength(1);
+  expect(writes[0].body).toMatchObject({text:'继续分析',sessionId:'fixture-chat',id:firstId});
+  expect(writes[0].url).toContain('/create-side-chat');
+});
+
 test('Antigravity local permission presets keep inherited state and hook approvals separate',async({page})=>{
   await openAgent(page,'antigravity',{completed:true});
   await page.evaluate(async()=>{

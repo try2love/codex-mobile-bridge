@@ -10,6 +10,9 @@
 .workbench-panel{flex:1;min-height:0;overflow:hidden;background:var(--page)}
 .wb-browser,.wb-preview{height:100%;display:flex;flex-direction:column;min-height:0}
 .wb-toolbar{display:flex;align-items:center;gap:8px;padding:14px 20px 8px;flex:none}
+.wb-question:not([hidden]){display:flex;align-items:flex-end;gap:8px;margin:4px 14px 12px}
+.wb-question textarea{flex:1;min-width:0;max-height:32vh;resize:vertical;padding:10px;background:var(--surface);color:var(--text);font:inherit;border:1px solid var(--line);border-radius:12px}
+.wb-question button{min-height:40px;flex:none}
 .wb-toolbar button,.wb-search button{min-height:38px;padding:5px 12px;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--text);flex:none}
 .wb-path{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;font-weight:600}
 .wb-address{display:flex;flex:1;min-width:0;gap:6px}.wb-address input{width:0;min-height:38px;padding:5px 8px;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--text);box-sizing:border-box;text-overflow:clip}

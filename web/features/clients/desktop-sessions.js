@@ -17,7 +17,7 @@ class DesktopSessionsView {
     this.connectionNotice=this.node('p','muted');this.connectionNotice.hidden=true;this.connectionRefresh=this.button('刷新状态',async()=>{if(this.refreshingClient||!this.refreshClients)return;this.refreshingClient=true;this.renderConnectionStatus();try{await this.refreshClients();}finally{this.refreshingClient=false;this.renderConnectionStatus();}});this.connectionRefresh.hidden=true;this.rowsRoot=this.node('div','sessions');const toolbar=this.node('div','chat-list-toolbar');toolbar.append(this.search,filters);this.list.append(toolbar,this.listStatus,this.connectionNotice,this.connectionRetry,this.connectionReconnect,this.connectionInitialize,this.connectionRefresh,this.rowsRoot);if(typeof bindChatListToolbar==='function')bindChatListToolbar(toolbar);
     this.welcome=this.node('div','welcome ds-welcome');const logo=this.node('img','mark large');logo.src=(window.BridgeRelayBase||'')+'/icon-ui.png';logo.dataset.iconLight=(window.BridgeRelayBase||'')+'/icon-ui.png';logo.dataset.iconDark=(window.BridgeRelayBase||'')+'/icon-ui-dark.png';window.BridgeBrandIcons?.apply(logo);logo.alt='';logo.width=72;logo.height=72;this.welcome.append(logo,this.translated('h1','从一条聊天继续'),this.translated('p','选择电脑上的聊天，查看进度或发送消息。','muted'));
     this.conversation=this.node('section','ds-conversation chat');this.conversation.hidden=true;this.main.append(this.welcome,this.conversation);
-    this.back=this.iconButton('返回聊天列表','m15 5-7 7 7 7',()=>this.backToList());this.back.classList.add('ds-back');
+    this.back=this.iconButton('返回聊天列表','m15 5-7 7 7 7',()=>this.state?.sideChatParent&&this.workbench.back()||this.backToList());this.back.classList.add('ds-back');
     this.clientIcon=this.node('span','client-icon');const info=this.node('div','chat-info');this.title=this.node('span','ds-title');this.titleButton=this.button('',()=>this.chatDetails());this.titleButton.className='chat-title-button';this.label(this.titleButton,'查看聊天详情');this.titleButton.append(this.title);info.append(this.titleButton);
     this.status=this.node('span','status');this.status.setAttribute('role','status');this.activeTasksButton=this.button('',()=>this.workbench?.agents?.());this.activeTasksButton.className='tool-button ds-active-tasks';this.activeTasksButton.hidden=true;const settings=this.iconButton('设置','M5 12h.01M12 12h.01M19 12h.01',()=>{document.getElementById('appearance-dialog')?.showModal();window.loadNotificationDefaults?.();});settings.className='ds-settings appearance-button';settings.setAttribute('data-open-appearance','');
     this.documentsButton=this.iconButton('会话文档','M6 3h8l5 5v13H5V3h1M14 3v6h5M9 13h6M9 17h4',()=>DesktopReview.documents(this));
@@ -30,7 +30,7 @@ class DesktopSessionsView {
       const activity=control||event.target?.closest?.('summary')?.closest?.('.activity');
       if(!activity||this.messageNode(activity.dataset.key)!==activity)return;
       this.reading={top:this.messages.scrollTop,following:false,anchor:{key:activity.dataset.key,offset:activity.getBoundingClientRect().top-this.messages.getBoundingClientRect().top}};
-      if(this.workbench.current)this.workbench.current.reading=this.reading;
+      const target=this.readingTarget();if(target)target.reading=this.reading;
     },true);
     observeChatViewport(this.messages,this.messageList,()=>this.rememberReading(),()=>{
       const compact=(this.conversation.clientWidth||this.messages.clientWidth)<=720;
@@ -56,7 +56,10 @@ class DesktopSessionsView {
     this.quotes=typeof ComposerQuotes==='function'?new ComposerQuotes({messages:this.messages,input:this.input,container:this.composerBody,canQuote:()=>!!this.state,scope:()=>this.sid&&this.provider!=='codex'&&this.draftScope?.gateway===this.draftGateway&&this.draftScope?.provider===this.provider&&this.draftScope?.session===this.sid?this.draftScope:null,onChange:()=>{this.draftTouched=true;this.saveDraft();this.toolbar?.saveOfflineDraft?.();this.syncDraftSend();},onError:text=>{this.error.textContent=text;},onPrompt:text=>{const start=this.input.selectionStart,end=this.input.selectionEnd;this.input.value+=(this.input.value?'\n\n':'')+text;this.input.setSelectionRange(start,end);this.input.oninput();this.toolbar.setCollapsed(false);this.resizeInput();},translate:text=>BridgeI18n.t(text)}):null;
     this.attachments=new ChatAttachments({root:this.attachmentList,button:this.attachButton,anchor:()=>this.toolbar.anchor('attachments'),menuChoices:()=>this.toolbar.addChoices(),canReference:()=>!!this.state?.cwd&&this.state?.capabilities?.projectReferences===true,input:this.attachmentInput,canUpload:()=>this.state?.capabilities?.attachments===true,chooseReference:()=>this.state?.capabilities?.projectReferences===true&&window.BridgeFileActions.pickReference(this.workbench),paste:this.input,drop:this.form,onChange:()=>this.updateComposer(),upload:(key,id,file)=>this.uploadAttachment(key,id,file),preview:(key,id)=>this.attachmentUrl(key,id,'preview'),thumbnail:async(key,id,file)=>{const image=await this.attachments.thumbnailBlob(file);return this.uploadBinary(this.attachmentUrl(key,id,'thumb')+'&width='+image.width+'&height='+image.height,image.data,image.mime);}});
     const addAttachments=this.attachments.add.bind(this.attachments);this.attachments.add=files=>{if(!this.attachments.key||this.attachments.locked)return;if(this.overRequestLimit([...this.attachments.rows,...files])){this.attachments.error=this.requestLimitMessage();this.attachments.render();return;}if(this.state?.capabilities?.uploadFiles!==true&&(ClientIdentity.family(this.provider)!=='claude'||this.state?.backend!=='cli')){if(files.some(file=>!file.type?.startsWith('image/'))){this.attachments.error='此应用的消息附件仅支持图片；其他文件请使用文件传输。';this.attachments.render();return;}}addAttachments(files);};
-    this.conversation.append(head,this.notice,this.messages,this.requests,this.goalRoot,this.liveProgressStrip,this.form);this.workbench=new Workbench({chat:this.conversation,request,csrf,notify,onUnauthorized,composer:this.input,onReference:()=>this.resizeInput()});this.workbench.quoteMessage=(text,source,target)=>{if(target.provider===this.provider&&target.id===this.sid&&target.host==='local')this.quotes?.add(text,source);};select.onchange=()=>this.choose(select.value);this.workbench.attachReference=info=>this.state?.capabilities?.projectReferences===true&&this.attachments.addReference(info);
+    this.conversation.append(head,this.notice,this.messages,this.requests,this.goalRoot,this.liveProgressStrip,this.form);this.workbench=new Workbench({chat:this.conversation,request,csrf,notify,onUnauthorized,composer:this.input,onReference:()=>this.resizeInput()});
+    this.workbench.openChat=(...args)=>this.openWorkbenchChat(...args);
+    this.workbench.createSideQuestion=(...args)=>this.createSideQuestion(...args);
+    this.workbench.quoteMessage=(text,source,target)=>{if(target.provider===this.provider&&target.id===this.sid&&target.host==='local')this.quotes?.add(text,source);};select.onchange=()=>this.choose(select.value);this.workbench.attachReference=info=>this.state?.capabilities?.projectReferences===true&&this.attachments.addReference(info);
     document.addEventListener('bridge-language',()=>this.relabel());
     const resume=()=>{if(document.hidden)this.listSync.reset();else this.prefetchLists();};
     const wakeResume=()=>{
@@ -415,7 +418,7 @@ class DesktopSessionsView {
       const following=top>=(this.reading?.top??top)&&chatFollowsLatest(this.messages);
       this.reading={top,following,anchor:following?null:captureChatScrollAnchor(this.messages,this.messageList)};
     }
-    this.workbench.current.reading=this.reading;
+    const target=this.readingTarget();if(target)target.reading=this.reading;
   }
   restoreReading(){
     if(!this.reading||!this.isChatOpen||!this.lastMessages?.length||!this.messages.clientHeight)return;
@@ -424,21 +427,33 @@ class DesktopSessionsView {
     else if(!restoreChatScrollAnchor(this.messages,this.messageNode(anchor?.key),anchor))this.messages.scrollTop=top;
     this.reading={following,top:this.messages.scrollTop,anchor:following?null:captureChatScrollAnchor(this.messages,this.messageList)};
   }
-  prepareChat(sid){
+  readingTarget(){
+    const current=this.workbench.current;
+    return current?.id===this.sid?current:current?.files.find(tab=>tab.chatId===this.sid);
+  }
+  openWorkbenchChat(sid,host,title){
+    const session=this.workbench.current;
+    if(!session||this.provider!==session.provider||host!==session.host)return;
+    return this.open(sid,{workbenchChat:{rootId:session.id,title,cwd:this.state?.cwd}});
+  }
+  prepareChat(sid,workbenchChat){
     this.toolbar.setCollapsed(false);
     this.stopSync();this.resetResume();this.rememberReading();this.detailFailure='';this.resetMermaidScope();
-    this.modelDialog?.close();this.quotaDialog?.close();this.saveDraft();this.sid=sid;this.queued=[];this.notificationRead=null;this.contextOffline=false;this.contextPreview=null;this.contextAccount=null;this.workModes.open(JSON.stringify([this.draftGateway,this.provider,sid]));this.historyPage=null;this.historyMessages=[];this.deferredHistory=null;this.initialHistoryExpanded=false;this.historyBusy=false;this.historyRetry=false;this.draftScope=null;this.draftTouched=false;this.quotes?.reset();this.state=null;this.notificationPolicy=null;this.freshDetail=false;this.detailRevision++;this.modelSelectionRevision++;const row=this.rows.find(r=>r.id===sid);if(row)this.state={...row,readOnly:true,capabilities:{send:false,stop:false}};this.title.textContent=row?.title||BridgeI18n.t('正在读取聊天…');this.setStatus(this.warmVisit()?'已连接':'正在连接…');this.input.value=this.draftGateway&&this.composerDrafts?'':this.drafts.get(this.provider+':'+sid)||'';this.requestStamp='';this.error.textContent='';this.notice.hidden=true;this.messageList.replaceChildren();this.resetMessageRows();this.lastMessages=[];this.requests.replaceChildren();this.showSelection(true);this.attachments.open(JSON.stringify([this.provider,sid]));this.workbench.open(sid,'local');this.reading=this.workbench.current.reading||{top:0,following:true};const cached=this.detailCache.get(JSON.stringify([this.provider,sid]));if(cached&&typeof renderMarkdown==='function'){this.applyDetail(cached,true);}this.activity.read(this.provider+'|'+sid);this.updateComposer();this.renderList();this.resizeInput();this.rememberView();this.onNavigation?.();
+    this.modelDialog?.close();this.quotaDialog?.close();this.saveDraft();this.sid=sid;this.queued=[];this.notificationRead=null;this.contextOffline=false;this.contextPreview=null;this.contextAccount=null;this.workModes.open(JSON.stringify([this.draftGateway,this.provider,sid]));this.historyPage=null;this.historyMessages=[];this.deferredHistory=null;this.initialHistoryExpanded=false;this.historyBusy=false;this.historyRetry=false;this.draftScope=null;this.draftTouched=false;this.quotes?.reset();this.state=null;this.notificationPolicy=null;this.freshDetail=false;this.detailRevision++;this.modelSelectionRevision++;const row=this.rows.find(r=>r.id===sid);if(row)this.state={...row,readOnly:true,capabilities:{send:false,stop:false}};this.title.textContent=row?.title||BridgeI18n.t('正在读取聊天…');this.setStatus(this.warmVisit()?'已连接':'正在连接…');this.input.value=this.draftGateway&&this.composerDrafts?'':this.drafts.get(this.provider+':'+sid)||'';this.requestStamp='';this.error.textContent='';this.notice.hidden=true;this.messageList.replaceChildren();this.resetMessageRows();this.lastMessages=[];this.requests.replaceChildren();this.showSelection(true);this.attachments.open(JSON.stringify([this.provider,sid]));this.workbench.open(sid,'local',workbenchChat);this.reading=this.readingTarget().reading||{top:0,following:true};const cached=this.detailCache.get(JSON.stringify([this.provider,sid]));if(cached&&typeof renderMarkdown==='function'){this.applyDetail(cached,true);}this.activity.read(this.provider+'|'+sid);this.updateComposer();this.renderList();this.resizeInput();this.rememberView();this.onNavigation?.();
     const scope=this.historyCacheScope(),revision=this.detailRevision,token={};this.historyCachePending=token;
     if(!cached&&scope)window.BridgeChatHistoryCache?.read(scope,'timeline-recent-v1').then(value=>{
       if(value&&this.historyCachePending===token&&revision===this.detailRevision&&scope===this.historyCacheScope()&&typeof renderMarkdown==='function')this.applyDetail(value,true);
     });
   }
   historyCacheScope(){return this.listCacheIdentity&&this.listCacheHost&&this.sid?JSON.stringify([this.listCacheIdentity,this.listCacheHost,this.provider,this.sid]):'';}
-  async open(sid,{continueSelected=false}={}){
+  async open(sid,{continueSelected=false,workbenchChat}={}){
     if(this.previewOnly)return;
     const generation=this.generation;
-    if(this.sid===sid&&this.isChatOpen){if(this.workbench.current?.active!=='chat')this.workbench.select('chat');this.activity.read(this.provider+'|'+sid);this.renderIndicators();this.onNavigation?.();}
-    else this.prepareChat(sid);
+    if(this.sid===sid&&this.isChatOpen){
+      const tab=this.workbench.current?.id===sid?'chat':'child:'+sid;
+      if(this.workbench.current?.active!==tab)this.workbench.select(tab);
+      this.activity.read(this.provider+'|'+sid);this.renderIndicators();this.onNavigation?.();
+    }else this.prepareChat(sid,workbenchChat);
     if(this.resumeAttempt)return;
     if(continueSelected)this.resumeSelected=sid;
     try{
@@ -645,7 +660,16 @@ class DesktopSessionsView {
     if(!cached&&!this.syncTimeline&&(value.loadingHistory||value.session.loadingHistory))this.readFeedback?.pending?.();
     if(!cached&&!this.syncTimeline&&!value.loadingHistory&&!value.session.loadingHistory)this.readFeedback?.finish();
     const requests=this.canMutate()?this.state.requests||[]:[],stamp=JSON.stringify([requests,BridgeI18n.language()]);if(stamp!==this.requestStamp){this.renderRequests(requests);this.requestStamp=stamp;}
-    if(this.workbench.current)this.workbench.current.capabilities={...this.workbench.current.capabilities,tasks:this.state.capabilities.tasks===true};
+    const parent=this.state.sideChatParent?.id;
+    this.label(this.back,parent?'返回主聊天':'返回聊天列表');
+    if(!cached&&parent&&parent!==this.sid&&this.workbench.current?.id!==parent){
+      this.workbench.open(this.sid,'local',{rootId:parent,title:this.state.title,cwd:this.state.cwd});
+    }
+    if(this.workbench.current){
+      const active=this.workbench.current,tab=active.files.find(row=>row.chatId===this.sid);
+      if(tab&&this.state.title&&tab.name!==this.state.title){tab.name=this.state.title;this.workbench.paint();}
+      active.capabilities={...active.capabilities,tasks:this.state.capabilities.tasks===true,sideChat:!cached&&this.state.capabilities.sideChat===true};
+    }
     this.detailNotice=value.notice||'';this.renderNotice();if(!cached)this.updateActivity([this.state]);this.renderIndicators();
     if(!cached){
       const reads=window.BridgeOfflineReads,route=this.offlineRoute();
@@ -725,9 +749,37 @@ class DesktopSessionsView {
     }
     return result;
   }
+  async createSideQuestion(session,text,fromInput=false){
+    if(!session||this.workbench.current!==session||session.id!==this.sid||!this.canMutate()||this.busy||
+      !this.state?.capabilities?.sideChat||this.toolbar.localCompose){
+      this.notify(BridgeI18n.t('请在在线主聊天中发起侧边提问'));return false;
+    }
+    if(fromInput&&(this.attachments.rows?.length||this.selectedSkills().size||this.quotes?.quotes?.length)){
+      this.notify(BridgeI18n.t('侧边问题仅支持纯文本，请先移除附件、引用和 Skill'));return false;
+    }
+    const scope=this.writeScope(),raw=this.input.value,active=session.active;
+    const result=await this.mutate('create-side-chat',{text:text.trim()});
+    if(!result?.sessionId||scope!==this.writeScope()||this.workbench.current!==session)return false;
+    if(fromInput&&this.input.value===raw){this.input.value='';this.input.dispatchEvent(new Event('input',{bubbles:true}));}
+    if(result.notice)this.notify(BridgeI18n.t(result.notice));
+    if(session.active!==active||!this.isChatOpen)return true;
+    await this.openWorkbenchChat(result.sessionId,session.host,text.trim().slice(0,60));
+    return true;
+  }
   buildCommandActions(){
-    const review=ClientIdentity.family(this.provider)==='antigravity'?DesktopReview.commands(this):[];
+    const agy=ClientIdentity.family(this.provider)==='antigravity';
+    const review=agy?DesktopReview.commands(this):[];
+    if(agy&&this.state?.capabilities?.sideChat===true){
+      review.push({id:'btw',aliases:['side'],label:'侧边聊天',args:true,enabled:this.canMutate()&&!this.busy&&!this.toolbar.localCompose,
+        handle:question=>{
+          const session=this.workbench.current;
+          if(question.trim())return this.createSideQuestion(session,question,true);
+          this.input.value='';this.input.dispatchEvent(new Event('input',{bubbles:true}));
+          this.workbench.sideChat();
+        }});
+    }
     const reserved=new Set(review.flatMap(row=>[row.id,...(row.aliases||[])]));
+    if(agy){reserved.add('side');reserved.add('btw');}
     const native=[...review,...this.nativeCommandActions().filter(row=>!reserved.has(row.id))];
     const nativeIds=new Set(native.map(row=>row.id));
     const controls=ComposerCommands.controls({model:this.modelButton,skills:this.skillsButton,permissions:this.permissionsButton,context:this.contextUsage,workMode:this.workMode})

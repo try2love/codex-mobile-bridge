@@ -3,7 +3,7 @@
 // A shared picker for existing UI actions. Never turn a local command into a model prompt.
 class ComposerCommands {
   static serial=0;
-  static known=new Set(['model','reasoning','skills','permissions','context','compact','default','plan','goal','status','rename','archive','delete','fork','new','side']);
+  static known=new Set(['model','reasoning','skills','permissions','context','compact','default','plan','goal','status','rename','archive','delete','fork','new','side','btw']);
   static controls({model,skills,permissions,context,workMode}){
     const rows=[];
     for(const [id,label,button] of [['model','模型',model],['reasoning','思考强度',model],['skills','Skill',skills],['permissions','权限',permissions]]){
@@ -84,6 +84,10 @@ class ComposerCommands {
       return false;
     }
     this.close();
+    if(action.handle){
+      try{Promise.resolve(action.handle(remainder)).catch(error=>this.onError?.(error.message));}catch(error){this.onError?.(error.message);}
+      return true;
+    }
     if(action.native){
       const next='/'+action.id+' '+remainder;
       this.input.value=next;

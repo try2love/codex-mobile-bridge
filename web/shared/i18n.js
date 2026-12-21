@@ -2,6 +2,16 @@
 // UI messages only. Never translate chat content, commands, model IDs or user input.
 const BridgeI18n=(()=>{
 const en={
+  "输入侧边问题，保留主聊天的上下文": "Ask a side question without interrupting the main chat",
+  "侧边问题": "Side question",
+  "请在在线主聊天中发起侧边提问": "Open the main chat while online to ask a side question.",
+  "侧边问题仅支持纯文本，请先移除附件、引用和 Skill": "Side questions take text only. Remove attachments, quotes and skills first.",
+  "侧边聊天请求无效": "Invalid side chat request.",
+  "请在原生主会话中输入侧边问题": "Ask a side question from the original main chat.",
+  "侧边聊天已创建，请核对问题是否送达": "Side chat created. Check whether the question arrived.",
+  "请在侧边聊天中重新确认模型设置": "Check the model settings in the side chat.",
+  "请在 Antigravity 核对侧边聊天的归属和运行状态": "Check the side chat’s parent and running state in Antigravity.",
+  "无法核验侧边聊天的主会话和项目，请在 Antigravity 中检查": "Could not verify the parent chat and project. Check the side chat in Antigravity.",
   "本地权限": "Local Permissions",
   "在沙箱中运行命令，敏感操作前先征求确认。": "Run commands in the sandbox and ask before sensitive operations.",
   "自动判断是否允许运行命令。": "Automatically decide if commands run.",

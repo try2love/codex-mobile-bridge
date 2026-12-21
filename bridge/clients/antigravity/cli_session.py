@@ -20,7 +20,7 @@ from bridge.clients.errors import BridgeUnavailable, ResumePreflightBlocked
 from bridge.platforms.antigravity import endpoint, invalidate_endpoint_cache, verify_endpoint
 from .model import SURFACE_LABELS, format_tool_call, _parse_iso_seconds
 from .store import SURFACE_DIRS, local_file_path
-from . import permissions, review
+from . import permissions, review, side_chats
 from .quota import quota_groups, model_windows, overlay as overlay_quota
 
 _CONFIRM_INTERACTION_LABELS = {
@@ -638,6 +638,7 @@ class AntigravityCli:
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
         self._trajectories_cache = {}
         self._annotations_cache = {}
+        self._side_chats = ({}, {})
         self._step_counts_cache = {}
         self._known_trajectories_cache = {}
         self._active_tasks_cache = {}
@@ -785,6 +786,7 @@ class AntigravityCli:
             if surface is None:
                 self._trajectories_cache.clear()
                 self._annotations_cache.clear()
+                self._side_chats = ({}, {})
                 self._step_counts_cache.clear()
                 self._known_trajectories_cache.clear()
                 self._active_tasks_cache.clear()
@@ -800,6 +802,8 @@ class AntigravityCli:
             else:
                 self._trajectories_cache.pop(surface, None)
                 self._annotations_cache.pop(surface, None)
+                if surface == 'app':
+                    self._side_chats = ({}, {})
                 self._step_counts_cache.pop(surface, None)
                 self._known_trajectories_cache.pop(surface, None)
                 self._active_tasks_cache.pop(surface, None)
@@ -924,14 +928,14 @@ class AntigravityCli:
         )
         return found
 
-    def waiting_state_by_cid(self, *, surface='app', max_age=2.0, expected_identity=None):
+    def waiting_state_by_cid(self, *, surface='app', max_age=2.0, expected_identity=None, with_side_chats=False):
         """Return (waiting_requests_by_cid, active_cids) for a surface."""
         with self._trajectories_lock:
             now = time.monotonic()
             with self._cache_lock:
                 cache_gen = self._cache_generation
                 cached = self._trajectories_cache.get(surface)
-                if expected_identity is None and max_age > 0 and cached and (now - cached[0]) < max_age:
+                if not with_side_chats and expected_identity is None and max_age > 0 and cached and (now - cached[0]) < max_age:
                     return {k: [dict(r) for r in v] for k, v in cached[1].items()}, set(cached[2])
 
             res = self.call_ls_rpc('GetAllCascadeTrajectories', {}, surface=surface,
@@ -1041,6 +1045,7 @@ class AntigravityCli:
                         if not any(item['id'] == req_id for item in requests):
                             requests.append(dict(public))
 
+            side_index = side_chats.index(summaries) if surface == 'app' else None
             active_tasks_by_cid = {}
             for cid_key in set(active_children_by_owner) | set(bg_counts_by_owner) | own_active_flag:
                 total = len(active_children_by_owner.get(cid_key, ())) + bg_counts_by_owner.get(cid_key, 0)
@@ -1053,6 +1058,8 @@ class AntigravityCli:
                 if self._cache_generation == cache_gen:
                     self._trajectories_cache[surface] = (time.monotonic(), {k: [dict(r) for r in v] for k, v in waiting_by_cid.items()}, set(active_cids))
                     self._annotations_cache[surface] = {k: dict(v) for k, v in annotations_by_cid.items()}
+                    if side_index is not None:
+                        self._side_chats = side_index
                     self._step_counts_cache[surface] = step_counts_by_cid
                     self._known_trajectories_cache[surface] = known_cids
                     self._active_tasks_cache[surface] = active_tasks_by_cid
@@ -1063,7 +1070,13 @@ class AntigravityCli:
                             if stale_key not in fresh_cache:
                                 self._waiting_cache.pop(stale_key, None)
 
+            if with_side_chats:
+                return waiting_by_cid, active_cids, side_index
             return waiting_by_cid, active_cids
+
+    def side_chat_index(self):
+        with self._cache_lock:
+            return self._side_chats
 
     def annotations_for(self, conversation_id, *, surface='app', fresh=False):
         """Return cached or freshly read native annotations (title/archived) for a conversation."""

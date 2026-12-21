@@ -17,7 +17,7 @@ from bridge.features.sessions.create import ArchiveNotSent
 from bridge.features.workspace.uploads import MAX_FILE, MAX_FILES, MAX_TOTAL, image_type
 from bridge.platforms.antigravity import profile_lease
 from .cli_session import AntigravityCli
-from . import artifacts, permissions, review
+from . import artifacts, permissions, review, side_chats
 from .hook_ipc import HookIPCServer
 from .model import COMPOSER_PRESENTATION, PERMISSION_OPTIONS, SURFACE_LABELS, gateway_id, revert_message_id
 from .quota import account_usage
@@ -25,7 +25,7 @@ from .setup import disable_plugin, ensure_plugin, inspect_plugin, plugin_directo
 from .store import AntigravityStore, read_annotation_pbtxt, sqlite_read_error_code
 
 _UNSET = object()
-_LOCAL_REVIEW_COMMANDS = frozenset({'undo', 'rewind', 'fork', 'artifacts'})
+_LOCAL_REVIEW_COMMANDS = frozenset({'undo', 'rewind', 'fork', 'artifacts', 'btw', 'side'})
 _SLASH_PREFIX_RE = re.compile(r'^/([A-Za-z0-9_-]+)(?:$|([ \t\r\n][\s\S]*))')
 _KNOWN_NATIVE_SYSTEM_COMMANDS = frozenset({
     'goal', 'compact', 'schedule', 'browser', 'plan', 'grill-me', 'teamwork', 'learn', 'boost',
@@ -796,6 +796,34 @@ class Antigravity:
             return self.cli.send_user_message(cid, prompt, model=model, surface=surface, items=items, **selection)
         return self.cli.send_user_message(cid, prompt, model=model, surface=surface, **selection)
 
+    def _create_side_chat(self, row, text):
+        if (not isinstance(text, str) or not 1 <= len(text.strip()) <= 100000
+                or row['surfaceDirKey'] != 'app' or not row.get('runtimeKnown')):
+            raise ResumePreflightBlocked('请在原生主会话中输入侧边问题')
+        try:
+            identity = self.cli.source_identity('app')
+            with self._lock:
+                settings = dict(self._settings.get(row['id']) or {})
+            model = settings.get('model') or self.cli.default_planner_model('app')
+            effort = settings.get('effort') or None
+        except (OSError, ValueError, BridgeUnavailable) as exc:
+            raise ResumePreflightBlocked(str(exc)) from exc
+        child = side_chats.start(self.cli, row, identity)
+        key = gateway_id('app', child)
+        result = {'status': 'accepted', 'sessionId': key, 'id': key, 'host': 'local'}
+        try:
+            self._send_prompt_or_items(child, text.strip(), model=model, effort=effort, surface='app',
+                                       items=[{'text': text.strip()}], expected_identity=identity)
+        except (OSError, ValueError, BridgeUnavailable):
+            # The question may have arrived. Preserve the new ID in the receipt.
+            return {**result, 'status': 'unknown', 'message': '侧边聊天已创建，请核对问题是否送达'}
+        if settings.get('model'):
+            try:
+                self._update_session_settings(key, model=model, effort=effort or _UNSET)
+            except OSError:
+                result['notice'] = '请在侧边聊天中重新确认模型设置'
+        return result
+
     def _undo(self, action, row, body):
         key, cid, surface = row['id'], row['nativeId'], row['surfaceDirKey']
         index, conversation_only = body.get('stepIndex'), body.get('conversationOnly', True)
@@ -963,6 +991,12 @@ class Antigravity:
         if row is None:
             raise ValueError('找不到此 Antigravity 会话')
         key, cid, surface = row['id'], row['nativeId'], row['surfaceDirKey']
+        if action in ('side-chat', 'create-side-chat'):
+            if surface != 'app' or not self._available(surface):
+                raise ResumePreflightBlocked('请先在电脑打开原会话所属的 Antigravity 应用')
+            if action == 'side-chat':
+                return side_chats.listing(self.cli, row)
+            return self._create_side_chat(row, body.get('text'))
         # Stop does not need the model/catalog or activity reads held by a send.
         if action == 'stop':
             if self.hooks:
@@ -1075,6 +1109,17 @@ class Antigravity:
         if action == 'detail':
             background = body.get('background') is True
             history_before = bool(body.get('historyBefore'))
+            if surface == 'app' and not session['readOnly'] and isinstance(self.cli, AntigravityCli):
+                if row.get('runtimeKnown') is False:
+                    child = side_chats.binding(self.cli, self.store, row)
+                    if child:
+                        session.update({k: child[k] for k in ('cwd', 'projectId', 'projectName', 'title',
+                                                              'stepCount', 'sideChatParent')})
+                        session['capabilities'].update(sideChat=False, fork=False, revert=False, revertPreview=False,
+                                                       archive=False, rename=False, goal=False, compact=False,
+                                                       compactSupported=False)
+                elif not background and not history_before:
+                    session['capabilities']['sideChat'] = side_chats.can_create(self.cli, row)
             # UI detail retains its write-preflight identity; notification and
             # history pagination scans never authorize a write.
             draft_account_identity = '' if (background or history_before) else self.account_scope()
@@ -1482,7 +1527,9 @@ class Antigravity:
                 raise ResumePreflightBlocked('排队消息已发送或移除')
             return {'status': 'accepted', **({'text': item['text']} if operation == 'edit' else {})}
         if action == 'send':
-            native_busy = self._is_native_busy(row['surfaceRoot'], cid)
+            side = surface == 'app' and row.get('runtimeKnown') is False
+            identity = None
+            native_busy = False if side else self._is_native_busy(row['surfaceRoot'], cid)
             try:
                 media, _ = self._build_media(body)
                 scope_items, _ = self._build_scope_items(body)
@@ -1491,7 +1538,16 @@ class Antigravity:
                 plugins = self._validate_plugins_arg(body.get('plugins'))
                 if (not prompt and not media and not scope_items) or mode not in ('send', 'queue', 'steer'):
                     raise ResumePreflightBlocked('Antigravity 消息或发送方式无效')
-                waiting_by_cid, active_cids = self._waiting_state(surface, live=True, fresh=True)
+                if side:
+                    identity = self.cli.source_identity(surface)
+                    waiting_by_cid, active_cids, evidence = self.cli.waiting_state_by_cid(
+                        surface=surface, expected_identity=identity, with_side_chats=True)
+                    bound = side_chats.binding(self.cli, self.store, row, evidence=evidence)
+                    if not bound or bound['status'] != 'idle' or mode != 'send':
+                        raise ResumePreflightBlocked('请在 Antigravity 核对侧边聊天的归属和运行状态')
+                    row = bound
+                else:
+                    waiting_by_cid, active_cids = self._waiting_state(surface, live=True, fresh=True)
             except (OSError, ValueError, BridgeUnavailable) as exc:
                 raise ResumePreflightBlocked(str(exc)) from exc
             has_waiting = bool(waiting_by_cid.get(cid) or (self.hooks and self.hooks.has_pending_approvals(key)))
@@ -1525,7 +1581,8 @@ class Antigravity:
             before_send = begin_turn if self.hooks and not waiting_by_cid.get(cid) and not self.hooks.has_pending_approvals(key) else None
             self._send_prompt_or_items(cid, prompt, model=send_model, effort=session['effort'] or None,
                                        surface=surface, items=items, media=media,
-                                       turn_generation=turn_generation, before_send=before_send)
+                                       turn_generation=turn_generation, before_send=before_send,
+                                       expected_identity=identity)
             return {'status': 'accepted', 'delivery': 'native'}
         if action in ('revert-preview', 'revert'):
             return self._undo(action, row, body)
