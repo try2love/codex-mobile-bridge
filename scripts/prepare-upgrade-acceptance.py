@@ -32,6 +32,7 @@ ACCEPTANCE_FILES = {'scripts/prepare-upgrade-acceptance.py', 'scripts/smoke-publ
                     'mobile/ios/BridgeActivity/Info.plist',  # iOS-only metadata is absent from desktop packages.
                     'tests/published-upgrade.test.cjs', 'tests/test_published_upgrade.py',
                     'tests/test_ci_test_scope.py', 'tests/test_bridge.py', 'tests/test_hosted_desktop.py',
+                    'tests/test_antigravity_review.py', 'tests/test_antigravity_revert.py',
                     'tests/test_antigravity_reading.py', 'tests/test_retained_index_history.py',
                     'tests/test_history_control_separation.py', 'tests/test_progressive_loading.py',
                     'tests/browser/session-transfer-http.spec.cjs', 'tests/browser/chat-prefetch.spec.cjs',

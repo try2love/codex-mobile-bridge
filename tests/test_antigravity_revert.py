@@ -2,6 +2,7 @@ import json
 import sqlite3
 import unittest
 import uuid
+from contextlib import closing
 from unittest import mock
 
 import test_bridge
@@ -276,7 +277,7 @@ class AntigravityRevertTests(unittest.TestCase):
                 mock.patch.object(self.adapter, 'account_scope', return_value='test'):
             initial = self.manager.history_sync('antigravity', self.sid, 'recent', {})
             self.assertIn('Turn 2 answer', json.dumps(initial))
-            with sqlite3.connect(self.root / 'conversation_summaries.db') as db:
+            with closing(sqlite3.connect(self.root / 'conversation_summaries.db')) as db, db:
                 db.execute('ALTER TABLE conversation_summaries ADD COLUMN last_user_input_time TEXT')
                 db.execute('ALTER TABLE conversation_summaries ADD COLUMN last_user_input_step_index INTEGER')
                 stamp = '2026-11-19T10:01:00.654321Z'
@@ -295,6 +296,6 @@ class AntigravityRevertTests(unittest.TestCase):
                 result = self.manager.call('antigravity', 'fork', self.sid, {'messageId': '6', 'id': str(uuid.uuid4())})
                 self.assertEqual(result['status'], 'blocked')
                 fork.assert_not_called()
-            with sqlite3.connect(self.root / 'conversation_summaries.db') as db:
+            with closing(sqlite3.connect(self.root / 'conversation_summaries.db')) as db, db:
                 db.execute('UPDATE conversation_summaries SET last_modified_time=?', ('2026-11-19T10:01:04Z',))
             self.assertIn('Turn 2 answer', json.dumps(self.adapter.call('detail', self.sid)))

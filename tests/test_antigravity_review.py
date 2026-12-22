@@ -156,7 +156,7 @@ class NativeArtifacts(unittest.TestCase):
         self.directory = self.root / 'brain' / CID
         self.directory.mkdir(parents=True)
         self.plan = self.directory / 'implementation_plan.md'
-        self.plan.write_text('# Title\nTest document')
+        self.plan.write_bytes(b'# Title\r\nTest document')
         self.meta = self.directory / 'implementation_plan.md.metadata.json'
         self.meta.write_text(json.dumps({'userFacing': True, 'requestFeedback': True, 'summary': 'private'}))
         self.version = artifacts.documents(self.row, [])[0]['version']
@@ -175,7 +175,7 @@ class NativeArtifacts(unittest.TestCase):
         ref = self.plan.as_uri()
         docs = artifacts.documents(self.row, [{'role': 'assistant', 'text': '[Plan](' + ref + ')'}])
         self.assertEqual(docs[0]['reference'], ref)
-        self.assertEqual(artifacts.read_document(self.row, 'plan', self.version)['text'], self.plan.read_text())
+        self.assertEqual(artifacts.read_document(self.row, 'plan', self.version)['text'].encode('utf-8'), self.plan.read_bytes())
         for name in ['../implementation_plan.md', 'other', '/tmp/x', None, 0]:
             with self.assertRaises(ValueError):
                 artifacts.read_document(self.row, name, self.version)
