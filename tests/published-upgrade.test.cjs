@@ -214,7 +214,7 @@ test('channel acceptance waits for the real renderer to settle before and after 
   const {changeUpdateChannel}=require('../scripts/smoke-published-upgrade.cjs');
   const source=sync.readFileSync(path.join(__dirname,'../desktop/features/maintenance/updates.js'),'utf8');
   const handler=source.slice(source.indexOf('async function checkUpdateChannel(channel) {'),source.indexOf("$('refresh-update').onclick"));
-  const calls=[],channel={value:'preview'},context=vm.createContext({
+  const calls=[],channel={tagName:'SELECT',value:'preview'},context=vm.createContext({
     updateBusy:false,updateCacheState:{deleting:false},updateChannel:'preview',snapshot:{update:{state:'current',channel:'preview'}},
     $:()=>channel,document:{getElementById:()=>channel},Event:class{},renderUpdate(){},feedback(){},
     api:{checkUpdate:async({channel})=>{calls.push(channel);context.snapshot.update={state:channel==='stable'?'error':'current',channel};}},
@@ -237,7 +237,11 @@ test('Preview 1 waits for the updates panel and switches channels with its visib
   let active;
   const element=()=>({scrollIntoView(){this.shown=true;},getBoundingClientRect(){return {x:0,y:0,width:90,height:24};},contains(node){return this===node;}});
   const buttons=Object.fromEntries(['channel-stable','channel-preview','refresh-update','check-update'].map(id=>[id,element()]));
-  const calls=[],context=vm.createContext({innerWidth:900,innerHeight:700,snapshot:{update:{}},
+  const html=sync.readFileSync(path.join(__dirname,'../desktop/index.html'),'utf8');
+  const group=html.match(/<(\w+)[^>]* id="update-channel"/);
+  assert.equal(group[1],'div');
+  buttons['update-channel']={tagName:group[1].toUpperCase(),dispatchEvent(){}};
+  const calls=[],context=vm.createContext({innerWidth:900,innerHeight:700,Event:class{},snapshot:{update:{channel:'preview'}},
     $:id=>buttons[id],document:{getElementById:id=>buttons[id]||null,elementFromPoint:()=>active},
     renderUpdate(){},feedback(){},api:{checkUpdate:async({channel})=>{calls.push(channel);context.snapshot.update={channel};}},
     refresh:()=>new Promise(resolve=>setTimeout(resolve,25))});

@@ -53,11 +53,14 @@ async function changeUpdateChannel(ui,channel){
   assert.ok(['stable','preview'].includes(channel));
   // Snapshot publication can precede the renderer's refresh/finally completion.
   await until(()=>ui.evaluate(updateReady),'update channel UI ready');
-  if(await ui.evaluate("!!document.getElementById('update-channel')")){
+  // Preview 1 retains the legacy id on the div containing the two buttons.
+  if(await ui.evaluate("document.getElementById('update-channel')?.tagName==='SELECT'")){
     await ui.evaluate(`document.getElementById('update-channel').value=${JSON.stringify(channel)};document.getElementById('update-channel').dispatchEvent(new Event('change',{bubbles:true}));`);
   }else await click(ui,'channel-'+channel);
   await until(()=>ui.evaluate(updateReady),'update channel UI settled');
-  return ui.evaluate('snapshot.update');
+  const value=await ui.evaluate('snapshot.update');
+  assert.equal(value.channel,channel,'The installed updater must switch to the requested channel');
+  return value;
 }
 async function freePort(){const s=net.createServer();await new Promise(r=>s.listen(0,'127.0.0.1',r));const p=s.address().port;await new Promise(r=>s.close(r));return p;}
 async function install(archive,target,work,phase,reinstall=false){
