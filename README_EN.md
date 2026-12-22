@@ -22,7 +22,7 @@
 
 # Codex Mobile Bridge · A remote workbench for desktop agents
 
-> **v2.2.4-preview.1** lets you add accounts before switching and improves Codex SSH reconnection, Antigravity quota tracking and long chats. Read the [upgrade notes](RELEASE_NOTES.md#v224-preview1) before trying it. v2.2.3 remains the latest stable release.
+> **v2.2.4-preview.2** adds Antigravity side chats and undo previews, improves Codex reconnection and long replies, and lets you start WSL distributions on demand. Read the [upgrade notes](RELEASE_NOTES.md#v224-preview2) before trying it. v2.2.3 remains the latest stable release.
 
 > **v2.2.3 stable:** Cloud access and HarmonyOS packages, a new gateway overview, better chat reading and custom layouts, and improved native connections, live updates and mobile recovery. Update the gateway and mobile app together. See the [release notes](RELEASE_NOTES.md#v223).
 
@@ -655,6 +655,8 @@ npm run test:desktop
 Report the OS, App/runtime version, branch/commit and redacted reproduction steps when opening an issue. Include logs without credentials or private chat content. Current verification boundaries are recorded in [VERIFICATION.md](VERIFICATION.md).
 
 ## Acknowledgements
+
+v2.2.4-preview.2 thanks [@dzrdzrdzr](https://github.com/dzrdzrdzr) for reducing PowerShell launches during background process checks on Windows. [PR #337](https://github.com/try2love/codex-mobile-bridge/pull/337) · [Release notes](RELEASE_NOTES.md#v224-preview2)
 
 v2.2.4-preview.1 thanks [@mc373906408](https://github.com/mc373906408) for SSH, cloud connections and host file references, [@windowmmk](https://github.com/windowmmk) for Antigravity and long chats, and [@heiqiu47](https://github.com/heiqiu47) for gateway settings and device management. See the [release notes](RELEASE_NOTES.md#v224-preview1).
 

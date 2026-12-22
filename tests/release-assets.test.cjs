@@ -174,7 +174,9 @@ test('publication requires the frozen main source for stable and keeps same-vers
   assert.throws(()=>run('2.2.4'));
   assert.doesNotThrow(()=>run('2.2.4-preview.1',{main:'b'.repeat(40)}));
   assert.throws(()=>run('2.2.4-preview.1',{hotfix:true}));
-  assert.throws(()=>run('2.2.4-preview.2'));
+  assert.doesNotThrow(()=>run('2.2.4-preview.2',{main:'b'.repeat(40)}));
+  assert.throws(()=>run('2.2.4-preview.2',{hotfix:true}));
+  assert.throws(()=>run('2.2.4-preview.3'));
   assert.doesNotThrow(()=>run('2.2.3-preview.4',{hotfix:true,main:'b'.repeat(40)}));
   const publish=workflow.jobs.publish.steps.find(step=>step.name==='Assemble, verify remote readback and publish the approved release').run;
   assert.ok(publish.includes("stable?['--prerelease=false','--latest=true']:['--prerelease','--latest=false']"));

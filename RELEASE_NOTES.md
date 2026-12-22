@@ -1,5 +1,78 @@
-<a id="v224-preview1"></a>
+<a id="v224-preview2"></a>
+## v2.2.4-preview.2 · Antigravity 原生交互增强、Codex 连接恢复与聊天体验优化
+
+在手机上用 Antigravity 时，可以先开侧聊追问，也可以在撤销前看清哪些文件会受影响。切回正在生成的对话时，网关会补读最新内容，长回复也能保持在刚才读到的位置。
+
+### Antigravity
+
+- **在主对话旁追问。** 用 `/btw` 发起侧聊，之后还能回来继续提问。主对话里的草稿会保留，也可以从已有对话创建分支。
+- **撤销前先看范围。** 查看受影响的消息和文件，选择只撤销对话，或同时回退文件。范围不完整时，页面会提示你到原客户端核实。
+- **查看计划和回复详情。** 打开实施计划、任务清单和完成说明，把反馈加入草稿。每条回复按原生记录显示模型和思考强度。
+- **单独设置当前会话的权限。** 主会话可切换本地权限或恢复继承，与网关审批分开显示。侧聊中的权限仅供查看。
+
+### Codex 接入与快捷指令
+
+- Codex 在外部重启后，网关会重新核对连接。若本次启动未加载接入组件，页面会提示你检查桌面任务后再初始化。桌面端可以分开保存官方登录和 API 接入，保存官方登录时保留正在使用的 API。
+- 快捷指令新增中文说明，按当前会话列出可用指令与技能。Claude 支持每条消息调用一个原生技能。
+
+### 聊天加载与阅读
+
+- **回到聊天后继续接收回复。** 修复切换网络或从后台返回时，会话列表正常更新、正文却留在旧内容或空白页的问题。读取超时后可以点「重试」，草稿会保留，已发送的消息不会因此重发。
+- **长回复保持阅读位置。** 在底部阅读时继续跟随输出。上翻后再从列表返回，或加载更早的执行步骤时，尽量保持在你正在读的段落。
+- **新增「设置 → 会话读取诊断」。** 如果正文再次卡住，请先保留当前页面，重试一次后复制摘要。最近 64 条状态和计时仅保存在当前页面内存中，不含聊天原文、地址、账号或会话标识，不会自动上传。刷新页面会清空记录。
+
+### Windows 与 WSL
+
+- **改善 Codex 原生接入。** 修复 Microsoft Store 更新后，多个启动入口指向同一程序时网关可能无法重新连接的问题。改进运行时识别和退出确认，避免重复发出结果未明的退出请求。
+- **减少后台 PowerShell 启动。** 网关查找桌面客户端和 Antigravity 时，仅需进程路径的查询优先使用 Windows 原生接口。感谢 [@dzrdzrdzr](https://github.com/dzrdzrdzr) 的 [PR #337](https://github.com/try2love/codex-mobile-bridge/pull/337)。
+- **按需启动 WSL。** 已停止的发行版也会出现在列表中。设置网关密码后，可在电脑端「客户端与接入」或手机端「应用管理」选择发行版，点击「启动并扫描」查找 Codex 和 Claude Code。普通刷新不会启动发行版。
+
+### 升级提示
+
+建议先更新网关，再覆盖安装手机 App。如果仍显示旧页面，请在手机上选择「更多 → 刷新页面」。iOS 和鸿蒙提供未签名安装包及源码，覆盖安装请沿用原签名。手机构建号 **173**，iOS 显示版本 **2.2.4**。
+
+如果安装了 Android Test 172（`2.2.4-preview.2026122103`），应用内检查更新不会提示本版。请下载本页的 Android APK 直接覆盖安装，无需卸载或清除数据。
+
+**v2.2.3 仍为最新稳定版。** 试用前请备份网关数据。预览版保存会话筛选或分组后，直接用 v2.2.3 打开同一数据目录可能导致网关启动失败。需要随时退回稳定版的用户，建议暂留 v2.2.3。
+
+### English
+
+Ask a follow-up in an Antigravity side chat or review the files an undo would affect, right from your phone. When you return to an active conversation, the gateway catches up on new content and keeps your place in long replies.
+
+#### Antigravity
+
+- **Ask a side question.** Start a side chat with `/btw` and return to it later without losing your main draft. You can also branch from an existing conversation.
+- **Preview an undo.** Review affected messages and files, then undo the conversation alone or include file changes. If the preview is incomplete, the app prompts you to check the original client.
+- **Review plans and replies.** Open implementation plans, task lists and completion summaries. Add feedback to your draft and see the model and reasoning effort recorded for each reply.
+- **Set permissions per conversation.** Change local permissions on the main chat or restore inherited settings. Gateway approvals appear separately. Side chat permissions are read-only.
+
+#### Codex connections and commands
+
+- The gateway rechecks its connection when Codex restarts externally. If the app started without the integration, you can review desktop tasks before initializing it. The desktop panel lets you save an official sign-in separately while keeping the active API connection.
+- Slash commands now have Chinese descriptions. The menu shows commands and skills available in the current session. Claude supports one native skill per message.
+
+#### Chat loading and reading
+
+- **Catch up when you return.** Fixed cases where the conversation list refreshed but the chat stayed blank or out of date after a network change or a switch back to the app. Retry a stalled read without losing your draft or resending a message.
+- **Keep your place in long replies.** Text already on screen stays visible as new chunks arrive. The view follows the latest output at the bottom and preserves your reading position when you scroll up, reopen a chat or load earlier steps.
+- **Diagnose a stalled chat.** Before reloading the page, retry once and copy the summary from Settings → Chat loading diagnostics. The page keeps the latest 64 status and timing events in memory. The summary excludes chat text, addresses, accounts and session IDs. Nothing is uploaded automatically. Reloading clears the report.
+
+#### Windows and WSL
+
+- **Reconnect to Codex after Microsoft Store updates.** The gateway identifies the default app when several launch entries share one executable. It also checks the active runtime and avoids repeating a quit request while its outcome is unknown.
+- **Fewer background PowerShell launches.** Desktop client and Antigravity scans use native Windows APIs when only process paths are needed. Thanks to [@dzrdzrdzr](https://github.com/dzrdzrdzr) for [PR #337](https://github.com/try2love/codex-mobile-bridge/pull/337).
+- **Start WSL on demand.** Stopped distributions appear in the list. With password protection enabled, select a distribution and choose Start and scan to find Codex and Claude Code. Refreshing the list leaves stopped distributions alone.
+
+#### Upgrade notes
+
+Update the gateway first, then install the mobile update in place. If you still see the old interface, choose More → Reload page. The iOS and HarmonyOS downloads include unsigned packages and source code. Keep your existing signing identity. Mobile build **173**. iOS displays **2.2.4**.
+
+If you installed Android Test 172 (`2.2.4-preview.2026122103`), the in-app updater will not offer this release. Download the Android APK from this page and install it over the existing app. Keep your app data in place.
+
+**v2.2.3 remains the latest stable release.** Back up your gateway data before trying this preview. After the preview saves session filters or grouping, v2.2.3 may fail to start with the same data directory. Stay on v2.2.3 if you need an immediate return to stable.
+
 ## v2.2.4-preview.1 · 多账号接入、远程会话与网关体验升级
+<a id="v224-preview1"></a>
 
 现在可以先在网关里添加账号，等手头的任务结束后再切换。用手机接续电脑上的 Codex SSH 聊天、查看 Antigravity 任务和翻阅长对话也更方便了。**建议网关与手机 App 配套更新。**
 

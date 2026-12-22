@@ -22,7 +22,7 @@
 
 # Codex Mobile Bridge · 多客户端远程工作台
 
-> **v2.2.4-preview.1** 支持先添加账号再切换，改善 Codex SSH 原会话接续、Antigravity 额度与长会话阅读。试用前请阅读[升级提示](RELEASE_NOTES.md#v224-preview1)。v2.2.3 仍为最新稳定版。
+> **v2.2.4-preview.2** 支持在手机上使用 Antigravity 侧聊、预览撤销范围，改善 Codex 重连和长回复阅读，并可按需启动 WSL。试用前请阅读[升级提示](RELEASE_NOTES.md#v224-preview2)。v2.2.3 仍为最新稳定版。
 
 > **v2.2.3 正式版**：新增云接入与鸿蒙安装包，升级网关概览、聊天阅读与布局自定义，完善原生连接、实时同步和手机恢复。建议网关与手机 App 配套更新。详见[发布说明](RELEASE_NOTES.md#v223)。
 
@@ -951,6 +951,8 @@ python3 -B -m unittest discover -s tests -v
 欢迎提交 [Issue](https://github.com/try2love/codex-mobile-bridge/issues) 或 Pull Request。请附上系统、App/运行时版本、连接方式和脱敏后的错误信息。不要提交 API key、网关密码、完整聊天记录或私有配置文件。
 
 ## 致谢
+
+v2.2.4-preview.2 感谢 [@dzrdzrdzr](https://github.com/dzrdzrdzr) 优化 Windows 后台进程查询，减少重复启动 PowerShell。[PR #337](https://github.com/try2love/codex-mobile-bridge/pull/337) · [发布说明](RELEASE_NOTES.md#v224-preview2)
 
 v2.2.4-preview.1 感谢 [@mc373906408](https://github.com/mc373906408) 对 SSH、云连接与宿主机文件引用的贡献，[@windowmmk](https://github.com/windowmmk) 对 Antigravity 和长会话的改进，以及 [@heiqiu47](https://github.com/heiqiu47) 对网关设置与设备管理的改进。详见[发布说明](RELEASE_NOTES.md#v224-preview1)。
 

@@ -56,11 +56,11 @@ test('upgrade receipts cannot report success without the real matching ACK and r
   await assert.rejects(verifyUpgradeReceipt(path.join(directory,'plan.json'),async()=>({runtime:{running:false}})),/restored gateway/);
   assert.equal((await verifyUpgradeReceipt(path.join(directory,'plan.json'),async()=>({runtime:{running:true}}))).acknowledged,true);
 });
-for(const version of ['2.2.2-preview.4','2.2.3-preview.4'])test(version+' baseline proof rejects identical candidate bytes or mismatched official metadata',async t=>{
-  const {originalPreview4Proof}=require('../scripts/smoke-published-upgrade.cjs');
+for(const version of ['2.2.2-preview.4','2.2.3-preview.4','2.2.4-preview.1'])test(version+' baseline proof rejects identical candidate bytes or mismatched official metadata',async t=>{
+  const {originalPreviewProof}=require('../scripts/smoke-published-upgrade.cjs');
   const directory=await fs.mkdtemp(path.join(__dirname,'../.tmp/acceptance-original-preview4-'));
   t.after(()=>fs.rm(directory,{recursive:true,force:true}));
-  const folder=version==='2.2.3-preview.4'?'current-preview':'preview4';
+  const folder=version==='2.2.4-preview.1'?'preview-224-1':version==='2.2.3-preview.4'?'current-preview':'preview4';
   await fs.mkdir(path.join(directory,folder));
   const keys=generateKeyPairSync('ed25519'),bytes=Buffer.from('Original official Preview4 ZIP');
   const name=`Codex-Mobile-Bridge-${version}-Windows-x64.zip`,sha256=createHash('sha256').update(bytes).digest('hex');
@@ -71,10 +71,10 @@ for(const version of ['2.2.2-preview.4','2.2.3-preview.4'])test(version+' baseli
   const file=path.join(directory,folder,'release.json');
   await fs.writeFile(file,JSON.stringify({tag_name:'v'+version,assets:[asset]}));
   const candidate={sha256:'a'.repeat(64)};
-  assert.equal((await originalPreview4Proof(directory,candidate,'win32','x64',keys.publicKey,version)).sha256,sha256);
-  await assert.rejects(originalPreview4Proof(directory,{sha256},'win32','x64',keys.publicKey,version),/different from original/);
+  assert.equal((await originalPreviewProof(directory,candidate,'win32','x64',keys.publicKey,version)).sha256,sha256);
+  await assert.rejects(originalPreviewProof(directory,{sha256},'win32','x64',keys.publicKey,version),/different from original/);
   await fs.writeFile(file,JSON.stringify({tag_name:'v'+version,assets:[{...asset,digest:'sha256:'+'b'.repeat(64)}]}));
-  await assert.rejects(originalPreview4Proof(directory,candidate,'win32','x64',keys.publicKey,version),/official API digest/);
+  await assert.rejects(originalPreviewProof(directory,candidate,'win32','x64',keys.publicKey,version),/official API digest/);
 });
 test('same-version UI refresh replaces cached catalogue metadata before selection',async()=>{
   const {selectSameVersionHotfix}=require('../scripts/smoke-published-upgrade.cjs');
@@ -230,6 +230,32 @@ test('channel acceptance waits for the real renderer to settle before and after 
   const preview=await changeUpdateChannel(ui,'preview');assert.equal(preview.state,'current');assert.equal(preview.channel,'preview');
   assert.deepEqual(calls,['preview','stable','preview']);
 });
+test('Preview 1 waits for the updates panel and switches channels with its visible buttons',async()=>{
+  const {changeUpdateChannel}=require('../scripts/smoke-published-upgrade.cjs');
+  const source=sync.readFileSync(path.join(__dirname,'../desktop/features/maintenance/updates.js'),'utf8');
+  const handler=source.slice(source.indexOf('async function checkUpdateChannel(channel) {'),source.indexOf("$('skip-update').onclick"));
+  let active;
+  const element=()=>({scrollIntoView(){this.shown=true;},getBoundingClientRect(){return {x:0,y:0,width:90,height:24};},contains(node){return this===node;}});
+  const buttons=Object.fromEntries(['channel-stable','channel-preview','refresh-update','check-update'].map(id=>[id,element()]));
+  const calls=[],context=vm.createContext({innerWidth:900,innerHeight:700,snapshot:{update:{}},
+    $:id=>buttons[id],document:{getElementById:id=>buttons[id]||null,elementFromPoint:()=>active},
+    renderUpdate(){},feedback(){},api:{checkUpdate:async({channel})=>{calls.push(channel);context.snapshot.update={channel};}},
+    refresh:()=>new Promise(resolve=>setTimeout(resolve,25))});
+  vm.runInContext(`const updates=(()=>{let updateBusy=true,updateChannel='preview',updateCacheState={deleting:false};
+    ${handler}
+    return {get busy(){return updateBusy},settle(){updateBusy=false}};})();`,context);
+  const evaluate=expression=>vm.runInContext(expression,context);
+  const ui={evaluate:expression=>{
+    const match=expression.match(/channel-(stable|preview)/);if(match)active=buttons[match[0]];
+    return evaluate(expression);
+  },call:async(method,event)=>{if(event.type==='mouseReleased'){assert.ok(active.shown);assert.equal(evaluate('updates.busy'),false);void active.onclick();}}};
+  setTimeout(()=>evaluate('updates.settle()'),25);
+  for(const channel of ['stable','preview']){
+    assert.equal((await changeUpdateChannel(ui,channel)).channel,channel);
+    assert.equal(evaluate('updates.busy'),false);
+  }
+  assert.deepEqual(calls,['stable','preview']);
+});
 test('baseline fixture waits for an in-flight production update check before requiring its own directory read',async()=>{
   const {Updater}=require('../desktop/features/updates/updater.cjs');
   const {checkFixtureUpdate,acceptanceBaselines}=require('../scripts/smoke-published-upgrade.cjs');
@@ -247,7 +273,8 @@ test('baseline fixture waits for an in-flight production update check before req
   setTimeout(()=>release(new Response('[]')),25);
   assert.equal((await checkFixtureUpdate(ui,{evaluate})).state,'current');await pending;
   assert.equal(requests.length,1,'the concurrent original check cannot count as fixture verification');
-  assert.equal(acceptanceBaselines().length,8);
+  assert.equal(acceptanceBaselines().length,9);
+  assert.deepEqual(acceptanceBaselines().at(-1),['2.2.4-preview.1','preview-224-1']);
   assert.deepEqual(acceptanceBaselines('previous-preview'),[['2.2.3-preview.3','previous-preview']]);
   assert.deepEqual(acceptanceBaselines('current-preview'),[['2.2.3-preview.4','current-preview']]);
   assert.throws(()=>acceptanceBaselines('unknown'),/baseline scope/);
@@ -261,7 +288,7 @@ test('baseline expectations respect old Linux support and published preview mani
   for(const version of ['2.2.2-preview.2','2.2.2-preview.3','2.2.2-preview.4'])for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy(version,platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true});
   for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy('2.2.3',platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false});
   for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy('2.2.3-preview.3',platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true,stableChannelRejected:true});
-  for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy('2.2.3-preview.4',platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true,stableChannelRejected:true});
+  for(const version of ['2.2.3-preview.4','2.2.4-preview.1'])for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy(version,platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true,stableChannelRejected:true});
   assert.throws(()=>baselinePolicy('2.2.2-preview.5','darwin'),/Unknown official baseline/);
 });
 test('credential acceptance runs the production source worker and blocks stable and preview3 before any backup',async t=>{
