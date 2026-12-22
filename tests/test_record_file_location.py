@@ -60,10 +60,11 @@ class RecordFileLocationTests(TestCase):
         source = self.root/'agy-ide'; source.mkdir()
         summary = source/'conversation_summaries.db'; summary.write_bytes(b'fixture')
         store = Mock(); store.resolve_session.return_value = {'surfaceRoot': str(source), 'nativeId': 'native'}
-        adapter = SimpleNamespace(store=store)
-        self.assertEqual(Antigravity.record_path(adapter, 'gateway-id'), str(summary))
+        adapter = Antigravity(self.root/'gateway', home=self.root)
+        adapter.store = store
+        self.assertEqual(adapter.record_path('gateway-id'), str(summary))
         log = source/'brain/native/.system_generated/logs/transcript.jsonl'; log.parent.mkdir(parents=True); log.write_text('{}')
-        self.assertEqual(Antigravity.record_path(adapter, 'gateway-id'), str(log))
+        self.assertEqual(adapter.record_path('gateway-id'), str(log))
         store.resolve_session.assert_called_with('gateway-id')
 
     def test_host_browse_falls_back_without_granting_a_project_or_changing_cwd(self):
