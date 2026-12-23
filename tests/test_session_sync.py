@@ -386,6 +386,24 @@ class DesktopProviderSyncTests(unittest.TestCase):
                 scan.assert_not_called()
                 self.assertEqual(page['files'], [])
 
+    def test_partial_first_turn_must_not_serve_another_files_patch_at_the_same_index(self):
+        def edit(name):
+            return {'id': name, 'role': 'activity', 'turnId': 'large', 'turnStatus': 'completed',
+                    'text': 'step', '_turnFileChanges': [{'path': name, 'added': 1, 'removed': 0, 'diff': '+' + name}]}
+        messages = [{'id': 'input', 'role': 'user', 'text': 'edit', 'turnId': 'large'}, edit('first')] + [
+            dict(id=f'm{i}', turnId='large', role='activity', text='step') for i in range(80)
+        ] + [edit('second'), {'id': 'done', 'role': 'assistant', 'text': 'done', 'turnId': 'large'}]
+        for provider in ('claude', 'deepseek', 'zcode', 'antigravity'):
+            with self.subTest(provider=provider):
+                recent = self.resume(self.manager(provider, messages), provider, 'recent')
+                row, = [r for r in recent['rows'] if r.get('fileSummary')]
+                self.assertEqual(row['fileSummary']['count'], 2)
+                for index, expected in enumerate(('+first', '+second')):
+                    cold = self.manager(provider, messages)
+                    part = self.resume(cold, provider, 'body', key=row['detailCursor'], version=row['version'], fileIndex=index)
+                    self.assertEqual((part['text'], part['version']), (expected, row['version']))
+                    self.assertEqual(cold.call.call_count, 2)
+
     def test_older_desktop_patch_can_require_multiple_scan_requests(self):
         edit = {'id': 'done', 'role': 'assistant', 'turnId': 'edit', 'turnStatus': 'completed',
                 'text': 'Done', '_turnFileChanges': [

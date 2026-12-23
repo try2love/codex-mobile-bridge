@@ -8,6 +8,23 @@ from bridge.features.sessions.store import native_file_changes
 
 
 class TurnEvidenceTests(unittest.TestCase):
+    def test_only_settled_codex_changes_can_claim_a_completed_edit(self):
+        item = {'type': 'fileChange', 'changes': [{'path': 'a.py', 'diff': '+attempt'}]}
+        for fields in [{'status': status} for status in
+                       ('running', 'pending', 'declined', 'denied', 'cancelled', 'canceled', 'failed', 'error',
+                        'rejected', 'skipped', 'interrupted', 'inProgress', 'pendingApproval', 'futureState')] + [
+                {'status': 'completed', 'success': False}, {'status': 'completed', 'error': 'cancelled'}]:
+            with self.subTest(fields=fields):
+                self.assertFalse(native_file_changes([{**item, **fields}]))
+        self.assertEqual(native_file_changes([item])[0]['diff'], '+attempt')
+        for flag in ({'status': 'unknown'}, {'success': False}, {'truncated': True}, {'error': 'stopped'}, {'is_error': True}):
+            with self.subTest(flag=flag):
+                self.assertFalse(native_file_changes([{**item, 'changes': [{**item['changes'][0], **flag}]}]))
+        timeline = Timeline()
+        timeline.update({'sequence': 1, 'turns': [{'id': 'stale', 'status': 'unknown', 'messages': [],
+                        'fileChanges': native_file_changes([item]), 'fileChangesBasis': 'recorded'}]})
+        self.assertFalse(timeline.rows)
+
     def test_native_add_delete_diff_is_file_content_not_patch_syntax(self):
         source = '# Notes\n-item\n+++literal\n@@ source, not a hunk\nlast'
         for kind, prefix in [('add', '+'), ('delete', '-')]:

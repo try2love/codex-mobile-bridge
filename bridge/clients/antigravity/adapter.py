@@ -1185,7 +1185,10 @@ class Antigravity:
                             reuse_compact=True, boundary=boundary,
                         )
             changes = {}
-            if not (session['readOnly'] or history_before or background) and session['status'] == 'idle':
+            # A clicked patch may outlive the projection that supplied its row.
+            # Only this explicit read can revalidate receipts on a background slice.
+            if (not session['readOnly'] and session['status'] == 'idle'
+                    and (body.get('fileReview') is True or not (history_before or background))):
                 candidates = [item for turn in page['turns'] for item in turn.get('_editCandidates', ())]
                 if candidates:
                     try:

@@ -5,7 +5,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from bridge.clients.antigravity.model import _diff_hunk, format_tool_call, normalize_steps, summarize_tool_title
+from bridge.clients.antigravity.model import format_tool_call, normalize_steps, summarize_tool_title
+from bridge.features.sessions.file_changes import diff_hunk as _diff_hunk
 from bridge.clients.manager import DesktopSessions
 from test_antigravity_adapter import CID, ROOT, _create_surface_db, _write_transcript, gateway_id
 
@@ -69,7 +70,7 @@ class AntigravityProcessAndDiffTests(unittest.TestCase):
         self.assertEqual(sys_msg['text'], '[swarm] worker finished')
         self.assertNotIn('not actually sent by the user', sys_msg['text'])
 
-    def test_context_is_not_churn_and_counts_survive_preview_limits(self):
+    def test_context_is_not_churn_and_changes_are_not_previews(self):
         before = 'one\ntwo\nold\nfour\n  five  '
         self.assertEqual(_diff_hunk(before, before), (0, 0, ''))
         self.assertEqual(_diff_hunk(before, before.replace('old', 'new'), start_line=10),
@@ -77,11 +78,11 @@ class AntigravityProcessAndDiffTests(unittest.TestCase):
         added, removed, text = _diff_hunk('', '\n'.join(map(str, range(180))), start_line=1)
         self.assertEqual((added, removed), (180, 0))
         self.assertTrue(text.startswith('@@ -0,0 +1,180 @@\n+0\n'))
-        self.assertEqual(sum(line.startswith('+') for line in text.splitlines()), 160)
-        self.assertIn('省略', text)
+        self.assertEqual(sum(line.startswith('+') for line in text.splitlines()), 180)
+        self.assertTrue(text.endswith('+179'))
         self.assertEqual(_diff_hunk('a', '', start_line=7), (0, 1, '@@ -7,1 +6,0 @@\n-a'))
         repeated = 'same\n' * 250
-        added, removed, text = _diff_hunk(repeated+'old\n'+repeated, repeated+'new\n'+repeated)
+        added, removed, text = _diff_hunk(repeated+'old\n'+repeated, repeated+'new\n'+repeated, start_line=1)
         self.assertEqual((added, removed), (1, 1))
         self.assertTrue(text.startswith('@@ -248,7 +248,7 @@'))
 
@@ -104,6 +105,16 @@ class AntigravityProcessAndDiffTests(unittest.TestCase):
         self.assertFalse(changes(write))
         write['args']['OldContent'] = 'old'
         self.assertEqual(changes(write)[0]['removed'], 1)
+        many = [{'Target': 'old', 'Replacement': f'new {i}'} for i in range(24)]
+        batch = dict(edit, status='DONE', args={'Path': '/app', 'Edits': many})
+        self.assertEqual(changes(batch)[0]['added'], 24)
+        self.assertIn('+new 23', changes(batch)[0]['diff'])
+        many[-1]['truncated'] = True
+        self.assertEqual(changes(batch)[0]['added'], 23)
+        self.assertNotIn('+new 23', changes(batch)[0]['diff'])
+        self.assertFalse(changes(dict(edit, status='DONE', args={'Path': '/app', 'Target': 'not a delete'})))
+        self.assertFalse(changes(dict(edit, status='DONE', args={'Path': '/app', 'Target': 'old', 'Replacement': '"partial'})))
+        self.assertIn('+  new  ', changes(dict(edit, status='DONE', args={'Path': '/app', 'Target': 'old', 'Replacement': '  new  '}))[0]['diff'])
 
     def test_completed_turn_file_changes_and_live_progress_round_trip_through_manager_sync(self):
         (ROOT / '.tmp').mkdir(exist_ok=True)

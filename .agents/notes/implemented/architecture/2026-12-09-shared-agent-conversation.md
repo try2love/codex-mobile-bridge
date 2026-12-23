@@ -27,6 +27,10 @@ DSH 的调用事件、ZCode 的工具行和 Antigravity 的单个工具调用有
 
 `_history_turns` 不再用 idle 或较早的 `final_answer` 推导成功；明确 `turnCompletionKnown=false` 优先保留未知事实。缺失证据的内容保持可读。共享文件摘要仅在原生 sync body 可按行版本和文件序号读取时打开 `ChatTurnReview`；不存在补丁时不能用当前 Git/workspace 差异冒充。子 Agent 行没有可信详情回调时是状态文字，不是空按钮。任务列表、原生能力和生命周期获取继续由各适配器负责。
 
+共享层在同一轮的历史页拼齐后，按原生调用标识配对编辑和回执，核对来源、路径与成功状态。证据不足、回执截断、同一标识对应多个调用或路径冲突时跳过该项。文件按首次出现排序，重复编辑保留各段内容。公开消息剥离工具入参和内部回执，摘要只给路径与增删数。可以展示已核实的单次编辑，同时保留整轮完成状态未知。
+
+Codex 读取原生文件变更。Claude 优先使用 `structuredPatch`，成功回执确认的单次原文替换可显示局部内容。桌面连接组件修订号 17 只传递编辑复核需要的回执字段。DeepSeek 使用工具结果 `meta.diffs`。ZCode 分别从成功工具显示和已完成历史记录读取 `file_diff` 与 `filediff`。Antigravity 以已完成编辑步骤或成功工具记录为准。共用层不扫描磁盘补全历史。
+
 ### 请求卡片
 
 `ChatApprovalUI.question` 共用紧凑下拉框、自由填写区、真正的多选和显式跳过。各控制器继续持有请求 ID、问题 ID、提交去重和决策范围；选项不会在选择时自动提交。`exclusiveWriteIn` 只允许固定选项与自由填写二者之一，其余原生请求允许补充回答；`allowCustom=false` 不增加填写入口，`canSkip/canCancel` 不被视觉复用扩大。

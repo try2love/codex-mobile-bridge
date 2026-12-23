@@ -360,7 +360,14 @@ def read(timeline, mode, **options):
 def needs_older(timeline, mode, options):
     """Check whether the loaded source can serve the requested interval."""
     if mode == 'body':
-        return options['key'] not in timeline.positions
+        position = timeline.positions.get(options['key'])
+        if position is None:
+            return True
+        # A file summary keeps the same key when only the end of its turn is
+        # loaded. Earlier edits can change both the file order and the hunks.
+        row = timeline.rows[position]
+        return (options.get('fileIndex') is not None and bool(timeline.meta.get('syncPartialHead'))
+                and row['turnId'] == timeline.rows[0]['turnId'] and row['version'] != options.get('version'))
     if mode == 'process':
         group = timeline.process_groups.get(options['key'])
         return not group or (bool(timeline.meta.get('syncPartialHead')) and

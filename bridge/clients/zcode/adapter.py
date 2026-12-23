@@ -10,6 +10,7 @@ import uuid
 from pathlib import Path
 
 from bridge.clients.errors import BridgeUnavailable, ResumePreflightBlocked
+from bridge.features.sessions.file_changes import incomplete_edit, structured_change
 from bridge.features.sessions.identity import same_cwd
 from bridge.features.workspace.workspace import MAX_TRANSFER, Workspace
 from .attachments import attachments, read_image
@@ -116,6 +117,13 @@ def project_snapshot(snapshot, workspace, reply_models=None):
         if row['kind'] == 'toolCall':
             if isinstance(row.get('status'), str):
                 message['status'] = row['status']
+            output = _dict(row.get('output'))
+            display = _dict(output.get('display'))
+            if (row.get('status') == 'success' and display.get('kind') == 'file_diff'
+                    and not incomplete_edit(row, output, display)):
+                change = structured_change(display.get('filePath'), display.get('structuredPatch'))
+                if change and (change['added'], change['removed']) == (display.get('additions'), display.get('deletions')):
+                    message['_turnFileChanges'] = [change]
             fields = [value if isinstance(value, str) else json.dumps(value, ensure_ascii=False) if value else ''
                       for value in (row.get('inputText') or row.get('input'), row.get('output'), row.get('error'))]
             message.update(title=row.get('toolName', '执行过程'), text='\n'.join(value for value in fields if value),

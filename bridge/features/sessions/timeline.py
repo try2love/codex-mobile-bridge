@@ -109,7 +109,11 @@ class Timeline:
                 ordinal = message.get('_timelineOrdinal', occurrences.get(identity, 0))
                 occurrences[identity] = ordinal + 1
                 entries.append((identity + (ordinal,), turn, message, message.get('_firstUser', message is first_user)))
-            if turn.get('status') == 'completed' and turn.get('fileChanges'):
+            # A settled tool can be proven even when a saved transcript lacks
+            # the turn's completion event. Never infer completion for the turn.
+            if turn.get('fileChanges') and (turn.get('status') == 'completed' or
+                    turn.get('status') == 'unknown' and turn.get('completionKnown') is False
+                    and turn.get('fileChangesBasis') == 'recorded'):
                 changes = turn['fileChanges']
                 added = sum(change['added'] for change in changes)
                 removed = sum(change['removed'] for change in changes)

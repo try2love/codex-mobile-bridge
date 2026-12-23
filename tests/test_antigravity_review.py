@@ -56,6 +56,46 @@ class RecordedEdits(unittest.TestCase):
             self.assertIsNone(review.native_change(raw))
         self.assertFalse(self.path.exists())
 
+    def test_split_lines_count_as_displayed_and_partial_receipts_are_not_edits(self):
+        data = self.raw['codeAction']['actionResult']['edit']['diff']['unifiedDiff']
+        data['lines'][-1]['text'] = 'after\nsecond'
+        self.assertEqual(review.native_change(self.raw), {
+            'path': str(self.path), 'added': 2, 'removed': 1,
+            'diff': '@@ -5,2 +5,3 @@\n context\n-before\n+after\n+second'})
+        data['truncated'] = True
+        self.assertIsNone(review.native_change(self.raw))
+        del data['truncated']
+        data['lines'][-1]['truncated'] = True
+        self.assertIsNone(review.native_change(self.raw))
+        del data['lines'][-1]['truncated']
+        self.raw['codeAction']['actionResult']['success'] = False
+        self.assertIsNone(review.native_change(self.raw))
+
+    def test_rejected_planner_never_qualifies_a_proposal_for_review(self):
+        for status in ('REJECTED', 'INTERRUPTED', 'DECLINED', 'CANCELED', 'SKIPPED'):
+            for tool in ({'status': 'DONE'}, {}):
+                call = dict(tool, name='edit_file', args={'Path': str(self.path), 'Target': 'a', 'Replacement': 'b'})
+                _, turns, _ = normalize_steps([
+                    {'type': 'USER_INPUT', 'step_index': 0, 'content': 'edit'},
+                    {'type': 'PLANNER_RESPONSE', 'step_index': 1, 'tool_calls': [call], 'status': status},
+                    {'type': 'GENERIC', 'step_index': 2, 'status': 'DONE', 'created_at': STAMP},
+                ])
+                self.assertFalse(turns[0].get('fileChanges') or turns[0].get('_editCandidates'), status)
+
+    def test_full_receipt_survives_paging_and_repeated_edits(self):
+        payload = self.raw['codeAction']['actionResult']['edit']['diff']['unifiedDiff']
+        payload['lines'] = [{'type': 'UNIFIED_DIFF_LINE_TYPE_INSERT', 'text': str(n) + '字' * 63}
+                            for n in range(410)]
+        item = review.native_change(self.raw)
+        self.assertEqual(item['added'], 410)
+        self.assertEqual(len(item['diff'].splitlines()), 411)
+        page = {'turns': [{'messages': [{'id': 'last'}], 'status': 'completed',
+                           '_editCandidates': [(1, 0, ()), (2, 0, ())]}], 'messages': [{'id': 'last'}]}
+        review.apply_changes(page, {1: item, 2: item})
+        change, = page['turns'][0]['fileChanges']
+        self.assertEqual(change['diff'], item['diff'] + '\n' + item['diff'])
+        self.assertEqual(change['added'], 820)
+
     def test_generic_review_is_bounded_cached_and_never_reads_a_workspace_file(self):
         cli = AntigravityCli(home=ROOT / '.tmp')
         with mock.patch.object(cli, 'source_identity', return_value='owner') as owner, \

@@ -3,6 +3,7 @@ import hashlib
 import json
 
 from bridge.features.workspace.paths import file_uri_path, native_path
+from bridge.features.sessions.file_changes import incomplete_edit, merge_changes
 from .model import extract_user_text, revert_message_id
 from .store import parse_timestamp
 
@@ -29,7 +30,7 @@ def native_change(raw):
     action = _mapping(raw.get('codeAction'))
     result = _mapping(action.get('actionResult'))
     if (raw.get('type') != 'CORTEX_STEP_TYPE_CODE_ACTION' or raw.get('status') != 'CORTEX_STEP_STATUS_DONE'
-            or raw.get('error') or action.get('isArtifactFile') or result.get('error') or action.get('error')):
+            or action.get('isArtifactFile') or incomplete_edit(raw, action, result)):
         return None
     edit = _mapping(result.get('edit'))
     uri = edit.get('absoluteUri')
@@ -40,31 +41,32 @@ def native_change(raw):
         return None
     diff = _mapping(edit.get('diff'))
     start = diff.get('startLine', 0)
-    lines = _mapping(diff.get('unifiedDiff')).get('lines')
-    if not isinstance(lines, list) or type(start) is not int or start < 0:
+    unified = _mapping(diff.get('unifiedDiff'))
+    lines = unified.get('lines')
+    if not isinstance(lines, list) or type(start) is not int or start < 0 or incomplete_edit(edit, diff, unified):
         return None
-    added = removed = context = size = 0
-    preview = []
+    added = removed = context = 0
+    patch = []
     for line in lines:
-        if not isinstance(line, dict):
+        if not isinstance(line, dict) or incomplete_edit(line):
             return None
         kind, text = line.get('type'), line.get('text', '')
         if not isinstance(kind, str) or kind not in _LINE_TYPES or not isinstance(text, str):
             return None
         prefix = _LINE_TYPES[kind]
-        added += prefix == '+'
-        removed += prefix == '-'
-        context += prefix == ' '
-        size += len(text) + 2
-        if size <= 23800 and len(preview) < 320:
-            preview.append(prefix + text.replace('\n', '\n' + prefix))
+        parts = text.split('\n')
+        if prefix == '+':
+            added += len(parts)
+        elif prefix == '-':
+            removed += len(parts)
+        else:
+            context += len(parts)
+        patch.extend(prefix + part for part in parts)
     if not (added or removed):
         return None
-    if len(lines) != len(preview):
-        preview.append('\\ ...（补丁过长，已省略部分内容）')
     old, new = removed + context, added + context
     header = f'@@ -{start + bool(old)},{old} +{start + bool(new)},{new} @@'
-    return {'path': str(path), 'added': added, 'removed': removed, 'diff': '\n'.join([header, *preview])}
+    return {'path': str(path), 'added': added, 'removed': removed, 'diff': '\n'.join([header, *patch])}
 
 
 def matched_changes(candidates, offset, raw_steps):
@@ -89,17 +91,9 @@ def apply_changes(page, changes):
         messages = turn.get('messages') or []
         if not candidates or not messages or turn.get('status') == 'inProgress':
             continue
-        bucket = {native_path(f['path']): dict(f) for f in turn.get('fileChanges', ())}
-        for index, _, _ in candidates:
-            change = changes.get(index)
-            if not change:
-                continue
-            item = bucket.setdefault(native_path(change['path']), {'path': change['path'], 'added': 0, 'removed': 0, 'diff': ''})
-            item['added'] += change['added']
-            item['removed'] += change['removed']
-            item['diff'] = (item['diff'] + '\n' + change['diff']).lstrip('\n')[:24000]
-        if bucket:
-            turn['fileChanges'] = list(bucket.values())
+        edits = merge_changes([*turn.get('fileChanges', ()), *(changes.get(index) for index, _, _ in candidates)])
+        if edits:
+            turn['fileChanges'] = edits
             turn['fileChangesBasis'] = 'recorded'
             # Cached pages store independent copies of messages and turns.
             for group in (messages, page['messages']):

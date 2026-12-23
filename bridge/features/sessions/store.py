@@ -217,11 +217,20 @@ def native_patch_counts(diff):
     return added, removed
 
 
+def _settled_file_change(record):
+    # Older saved FileChange records omit the status. If an item or one
+    # of its operations supplies one, require affirmative completion.
+    return (isinstance(record, dict) and not record.get('error') and not record.get('truncated')
+            and record.get('success') is not False and not record.get('isError') and not record.get('is_error')
+            and ('status' not in record or str(record['status']).casefold() in
+                 ('completed', 'succeeded', 'success', 'done', 'applied')))
+
+
 def native_file_changes(items):
     """Keep native patch evidence separate from tool prose and workspace state."""
     files, seen = {}, set()
     for item in items:
-        if item.get('type') not in ('fileChange', 'FileChange') or item.get('status') in ('failed', 'declined', 'inProgress'):
+        if not _settled_file_change(item) or item.get('type') not in ('fileChange', 'FileChange'):
             continue
         identity = item.get('id')
         if identity and identity in seen:
@@ -232,7 +241,7 @@ def native_file_changes(items):
         if isinstance(changes, dict):
             changes = [dict(change, path=path) for path, change in changes.items() if isinstance(change, dict)]
         for change in changes:
-            if not isinstance(change, dict) or not isinstance(change.get('path'), str):
+            if not _settled_file_change(change) or not isinstance(change.get('path'), str):
                 continue
             diff = change.get('diff', change.get('unified_diff', ''))
             # Native App add/delete events put the entire file in `diff`.

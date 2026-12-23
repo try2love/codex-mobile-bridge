@@ -4,6 +4,7 @@ import uuid
 import json
 import re
 from bridge.clients.file_mentions import display_file_mentions
+from bridge.features.sessions.file_changes import incomplete_edit, structured_change, text_change, valid_path
 from bridge.clients.claude.history import local_command_text
 
 NAMESPACE = uuid.UUID('6b9ab66b-a02a-4074-a7d6-fde5a3115173')
@@ -81,6 +82,11 @@ def respond_answers(pending_input, raw_answers, *, error_cls=ValueError):
     return updated
 
 
+def _primary_event(event):
+    return event.get('parent_tool_use_id') is None and not any(event.get(key) is True for key in (
+        'isSidechain', 'isSyntheticResult', 'isSynthetic', 'isMeta', 'isCompactSummary'))
+
+
 def turns(value):
     """Use native terminal result IDs, never infer success from an idle session.
 
@@ -90,9 +96,7 @@ def turns(value):
     """
     result = {}
     for event in rows(value):
-        if event.get('type') != 'result' or event.get('parent_tool_use_id') is not None:
-            continue
-        if any(event.get(key) is True for key in ('isSidechain', 'isSyntheticResult', 'isSynthetic', 'isMeta', 'isCompactSummary')):
+        if event.get('type') != 'result' or not _primary_event(event):
             continue
         identifier = event.get('uuid')
         if not isinstance(identifier, str) or not identifier.strip():
@@ -106,6 +110,45 @@ def turns(value):
             continue
         result[identifier] = {'turnId': identifier, 'status': status}
     return list(result.values())
+
+
+def _edit_call(name, identifier, params):
+    path = params.get('file_path')
+    if not valid_path(path):
+        return None
+    call = {'id': identifier, 'path': path}
+    if name == 'Write':
+        call['create'] = params.get('content')
+    else:
+        edits = params.get('edits') if name == 'MultiEdit' else [params]
+        # replace_all doesn't say how many matches were actually replaced.
+        if isinstance(edits, list) and all(isinstance(e, dict) and not e.get('replace_all') for e in edits):
+            call['changes'] = [text_change(path, e.get('old_string'), e.get('new_string')) for e in edits]
+    return call
+
+
+def _edit_result(block, evidence):
+    identifier = block['tool_use_id']
+    receipt = {'id': identifier, 'success': block.get('is_error') is False}
+    if not isinstance(evidence, dict) or ('is_error' in block and not receipt['success']):
+        return receipt
+    if incomplete_edit(evidence):
+        return {'id': identifier, 'success': False}
+    path = evidence.get('filePath') or evidence.get('file_path')
+    if ('filePath' in evidence or 'file_path' in evidence or evidence.get('type') == 'create') and not valid_path(path):
+        return {'id': identifier, 'success': False}
+    if valid_path(path):
+        receipt['path'] = path
+    if evidence.get('structuredPatch'):
+        # Some native serializers omit false. A complete result hunk still
+        # proves the edit, but a proposal or ordinary result text cannot.
+        change = structured_change(path, evidence['structuredPatch'])
+        receipt.update(changes=[change], success=bool(change))
+    elif evidence.get('type') == 'create':
+        receipt['created'] = True
+    elif isinstance(evidence.get('originalFile'), str) and isinstance(evidence.get('content'), str):
+        receipt['changes'] = [text_change(path, evidence['originalFile'], evidence['content'], 1)]
+    return receipt
 
 
 def transcript(value):
@@ -136,6 +179,13 @@ def transcript(value):
         if not isinstance(blocks, list):
             continue
         first_part = len(result)
+        # This envelope belongs to one result only. Parallel results must
+        # still match their own tool_use_id and never share another's diff.
+        primary = (_primary_event(event) and not event.get('isVirtual') and not event.get('is_virtual')
+                   and not event.get('cut_for_size') and not incomplete_edit(event, message))
+        evidence = event.get('toolUseResult', event.get('tool_use_result'))
+        if evidence and sum(isinstance(b, dict) and b.get('type') == 'tool_result' for b in blocks) != 1:
+            evidence = None
         texts = []
         text_part = 0
         reply_label = {key: message[key] for key in ('model', 'effort') if isinstance(message.get(key), str)}
@@ -181,6 +231,13 @@ def transcript(value):
                 if isinstance(block.get('id'), str) and block['id']:
                     tool_calls[block['id']] = result[-1]
                 if isinstance(params,dict) and name in ('Write','Edit','MultiEdit'):
+                    if (primary and role == 'assistant' and isinstance(block.get('id'), str) and block['id']
+                            and not incomplete_edit(block)):
+                        edit = _edit_call(name, block['id'], params)
+                        if edit:
+                            edit['source'] = event.get('uuid')
+                            edit['cwd'] = event.get('cwd')
+                            result[-1]['_editCall'] = edit
                     content=params.get('content')
                     if content is None and 'new_string' in params:
                         content='\n'.join('-'+s for s in str(params.get('old_string','')).splitlines())+'\n'+'\n'.join('+'+s for s in str(params['new_string']).splitlines())
@@ -203,7 +260,13 @@ def transcript(value):
                         except (ValueError,TypeError,AttributeError):native=None
                         key=str(native or (match.group(1) if match else ''))
                         if key:tasks[key]=tasks.pop(created)
-                if content:result.append({'id':str(event_id)+':result:'+str(part),'role':'activity','kind':'step','title':'执行结果','text':str(content)[:30000],
+                receipt = None
+                if (primary and role == 'user' and isinstance(block.get('tool_use_id'), str) and block['tool_use_id']
+                        and not incomplete_edit(block) and (call is None or call.get('_editCall'))):
+                    receipt = _edit_result(block, evidence)
+                    receipt['source'] = event.get('sourceToolAssistantUUID')
+                if content or receipt:result.append({'id':str(event_id)+':result:'+str(part),'role':'activity','kind':'step','title':'执行结果','text':str(content or '')[:30000],
+                                          **({'_editResult':receipt} if receipt else {}),
                                           **({'status':status} if status else {}),
                                           'activityInputLength':0, 'activityOutputOffset':0,
                                           **({'toolName':call['toolName']} if call is not None and call.get('toolName') else {'activityType':'tool-output'}), **({'tasks':task_snapshot()} if created else {})})

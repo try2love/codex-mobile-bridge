@@ -8,6 +8,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 from bridge.clients.errors import BridgeUnavailable
+from bridge.features.sessions.file_changes import incomplete_edit, same_target, text_change
 from bridge.features.sessions.identity import same_cwd
 from .presentation import composer_presentation
 
@@ -162,7 +163,7 @@ _VISIBLE_PROCESS = """
 """
 
 
-def _process_part(part, parent):
+def _process_part(part, parent, *, cwd=None):
     value = json.loads(part['data'])
     row = {'id': 'part:' + str(part['id']), 'role': 'reasoning', 'kind': 'reasoning',
            'title': '思考摘要', 'text': value.get('text') if isinstance(value.get('text'), str) else ''}
@@ -175,6 +176,17 @@ def _process_part(part, parent):
                    status=state.get('status'), text='\n\n'.join(field for field in fields if field),
                    activityInputLength=len(fields[0]),
                    activityOutputOffset=len(fields[0]) + (2 if fields[0] and any(fields[1:]) else 0))
+        meta = state.get('metadata')
+        applied = meta.get('filediff') if isinstance(meta, dict) else None
+        if (isinstance(applied, dict) and state.get('status') == 'completed'
+                and not incomplete_edit(state, meta, applied)):
+            path = applied.get('file') or applied.get('filePath') or applied.get('path')
+            request = state.get('input')
+            target = request.get('filePath') if isinstance(request, dict) else None
+            if target is None or same_target(path, target, cwd):
+                change = text_change(path, applied.get('before'), applied.get('after'), 1)
+                if change:
+                    row['_turnFileChanges'] = [change]
     if parent.get('turnId'):
         row['turnId'] = parent['turnId']
     return row
@@ -260,7 +272,7 @@ def saved_detail(home, sid, body=None):
                 if part['kind'] == 'text' and isinstance(part['text'], str):
                     texts[part['message_id']].append(part['text'])
                 elif include_process and by_id[part['message_id']]['role'] == 'assistant':
-                    process[part['message_id']].append(_process_part(part, by_id[part['message_id']]))
+                    process[part['message_id']].append(_process_part(part, by_id[part['message_id']], cwd=session.get('cwd')))
             from .reply_metadata import reply_models
             models = reply_models(db, sid, (m['id'] for m in messages if m['role'] == 'assistant'))
             for message in messages:

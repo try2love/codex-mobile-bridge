@@ -37,6 +37,25 @@ class ClaudeCliHistory(unittest.TestCase):
                                          'message': {'role': 'assistant', 'model': 'model-a',
                                                      'content': [{'type': 'text', 'text': str(index)}]}}) + '\n')
 
+    def test_applied_hunk_survives_a_real_file_page_boundary(self):
+        from agent_edit_fixture import claude, HUNK, PATH
+        from bridge.clients.manager import DesktopSessions
+        from bridge.features.sessions import sync
+        events = claude({'filePath': PATH, 'structuredPatch': [HUNK]}, replace_all=True)
+        del events[2]['message']['content'][0]['is_error']
+        events[2]['sourceToolAssistantUUID'] = events[1]['uuid']
+        self.path.write_text(''.join(json.dumps({**event, 'cwd': str(self.root)}) + '\n' for event in events))
+        self.cli.listing()
+        newest = self.cli.call('detail', self.sid, {'historyLimit': 2})
+        older = self.cli.call('detail', self.sid, {'historyLimit': 2, 'historyBefore': newest['history']['before']})
+        timeline = DesktopSessions._project_history([newest['messages'], older['messages']], newest, False, True)
+        recent = sync.read(timeline, 'recent')
+        self.assertNotIn('structuredPatch', json.dumps(recent))
+        footer, = [row for row in recent['rows'] if row.get('fileSummary')]
+        self.assertEqual(footer['fileSummary']['files'], [{'path': PATH, 'added': 1, 'removed': 1}])
+        patch = sync.read(timeline, 'body', key=footer['detailCursor'], version=footer['version'], fileIndex=0)
+        self.assertIn('@@ -12,2 +12,2 @@\n context\n-before\n+after', patch['text'])
+
     def test_recent_then_older_pages_and_cached_metadata(self):
         self.write(280)
         with patch('bridge.clients.claude.cli_session._saved', wraps=_saved) as scan:

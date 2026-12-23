@@ -36,6 +36,7 @@ from bridge.features.sessions.archive import ArchiveCommands
 from bridge.features.sessions.projects import Projects
 from bridge.features.sessions.timeline import Timeline
 from bridge.features.sessions.tool_images import public_turns
+from bridge.features.sessions.file_changes import PRIVATE_FIELDS, recorded_changes
 from bridge.features.sessions import sync as history_sync
 from bridge.features.sessions.display_metadata import DisplayMetadata, RenameCommands
 from bridge.features.sessions.organization_commands import OrganizationCommands
@@ -663,8 +664,8 @@ class DesktopSessions:
             # contain independent copies of the same message under each turn.
             for group in [result, *(result.get('turns') or [])]:
                 for message in group.get('messages') or []:
-                    message.pop('_turnFileChanges', None)
-                    message.pop('_turnFileChangesBasis', None)
+                    for field in PRIVATE_FIELDS:
+                        message.pop(field, None)
             if result.get('turns'):
                 result['turns'] = public_turns(result['turns'])
         with self.read_lock:
@@ -1708,34 +1709,6 @@ class DesktopSessions:
         return result
 
     @staticmethod
-    def _merge_turn_file_changes(turn, changes, basis='recorded'):
-        existing = turn.get('fileChanges')
-        by_path = {row['path']: dict(row) for row in existing} if isinstance(existing, list) else {}
-        order = list(by_path.keys())
-        for item in changes:
-            if not isinstance(item, dict) or not item.get('path'):
-                continue
-            path = item['path']
-            added = int(item.get('added') or 0)
-            removed = int(item.get('removed') or 0)
-            diff = str(item.get('diff') or '')
-            if path not in by_path:
-                by_path[path] = {'path': path, 'added': added, 'removed': removed, 'diff': diff}
-                order.append(path)
-            else:
-                prev = by_path[path]
-                prev['added'] += added
-                prev['removed'] += removed
-                if diff:
-                    joined = f"{prev['diff']}\n{diff}" if prev['diff'] else diff
-                    if len(joined) > 24000:
-                        joined = joined[:24000].rsplit('\n', 1)[0] + '\n ...（补丁过长，已截断）'
-                    prev['diff'] = joined
-        if by_path:
-            turn['fileChanges'] = [by_path[path] for path in order]
-            turn['fileChangesBasis'] = basis or 'recorded'
-
-    @staticmethod
     def _history_turns(messages, session):
         # Native adapters may expose only one loaded window. Do not invent an
         # older source cursor or connect/resume a writer to obtain one.
@@ -1758,13 +1731,7 @@ class DesktopSessions:
                 turns[-1]['status'] = message['turnStatus']
                 turns[-1]['completionKnown'] = (message.get('turnCompletionKnown') is not False and
                                                message['turnStatus'] in ('completed', 'interrupted', 'failed'))
-            raw_changes = message.get('_turnFileChanges')
-            raw_basis = message.get('_turnFileChangesBasis')
-            normalized = {k: v for k, v in message.items() if k not in ('_turnFileChanges', '_turnFileChangesBasis')}
-            normalized['kind'] = message.get('kind') or message.get('type') or message.get('role', 'unknown')
-            turns[-1]['messages'].append(normalized)
-            if isinstance(raw_changes, list) and raw_changes:
-                DesktopSessions._merge_turn_file_changes(turns[-1], raw_changes, raw_basis)
+            turns[-1]['messages'].append(message)
             for source, target in (('turnStartedAt', 'startedAt'), ('turnCompletedAt', 'completedAt')):
                 if message.get(source) is not None:
                     turns[-1][target] = message[source]
@@ -1773,6 +1740,12 @@ class DesktopSessions:
         for turn in turns:
             if not turn.get('status'):
                 turn['status'] = 'unknown'
+            changes = recorded_changes(turn['messages'])
+            if changes:
+                turn.update(fileChanges=changes, fileChangesBasis='recorded')
+            turn['messages'] = [{**{k: v for k, v in row.items() if k not in PRIVATE_FIELDS},
+                                 'kind': row.get('kind') or row.get('type') or row.get('role', 'unknown')}
+                                for row in turn['messages']]
         return turns
 
     def sync_watch_source(self, provider, sid):
@@ -1926,6 +1899,8 @@ class DesktopSessions:
         else:
             if slice_read:
                 native_options['background'] = True
+                if mode == 'body' and options.get('fileIndex') is not None:
+                    native_options['fileReview'] = True
             prev_skip_files = getattr(_HISTORY_SYNC_LOCAL, 'skip_files', False)
             _HISTORY_SYNC_LOCAL.skip_files = True
             try:

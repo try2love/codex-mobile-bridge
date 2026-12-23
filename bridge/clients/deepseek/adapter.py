@@ -12,6 +12,7 @@ from bridge.features.accounts.models import NoRedirect
 from bridge.app.lifecycle import private_json
 from bridge.clients.errors import BridgeUnavailable, DesktopInternalError, ResumePreflightBlocked
 from bridge.clients.file_mentions import file_mentions, display_file_mentions
+from bridge.features.sessions.file_changes import incomplete_edit, text_change, valid_path
 from bridge.features.sessions.create import ArchiveNotSent
 from bridge.clients.deepseek.setup import MARKER, insertion, require_directory, connector_identity, legacy_account_configured, without_empty_array
 from bridge.clients.deepseek import provenance
@@ -300,7 +301,7 @@ class DeepSeek:
             raise ArchiveNotSent(value.get('message') or '原生客户端拒绝归档，操作未发送')
         if action == 'detail':
             records = value.pop('records', [])
-            value['messages'] = messages(records)
+            value['messages'] = messages(records, cwd=(value.get('session') or {}).get('cwd'))
             value['turns'] = turns(records)
             if not isinstance(value.get('capabilities'), dict):
                 # Older connectors still provide readable history. Do not imply
@@ -360,7 +361,49 @@ def turns(records):
     return sorted(result.values(), key=lambda value: value['sequence'])
 
 
-def messages(records):
+def _edit_evidence(kind, data, cwd):
+    if kind == 'tool/call':
+        call_id, name = data.get('callId'), data.get('name')
+        if (not isinstance(call_id, str) or not call_id or incomplete_edit(data)
+                or name not in ('edit', 'write', 'apply_patch', 'str_replace_editor')):
+            return {}
+        call = {'id': call_id}
+        if name in ('write', 'edit'):
+            args = data.get('arguments')
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    args = None
+            if isinstance(args, dict) and valid_path(args.get('file_path')):
+                call.update(path=args['file_path'], cwd=cwd)
+                if name == 'write':
+                    call['create'] = args.get('content')
+        return {'_editCall': call}
+    if kind != 'tool/result':
+        return {}
+    message, meta = data.get('message'), data.get('meta')
+    source = message.get('source') if isinstance(message, dict) else None
+    if not isinstance(source, dict) or source.get('kind') != 'tool' or not isinstance(source.get('callId'), str):
+        return {}
+    result = {'id': source['callId'], 'success': message.get('isError') is False and not incomplete_edit(data, message, meta)}
+    if result['success'] and isinstance(meta, dict):
+        # A stopped multi-file patch can include earlier applied hunks.
+        # Never fill a missing hunk from the proposed patch text.
+        hunks = meta.get('diffs')
+        if isinstance(hunks, list) and hunks:
+            result['changes'] = [text_change(h.get('path'), h['oldText'] or '', h.get('newText'))
+                                 for h in hunks if isinstance(h, dict) and 'oldText' in h and not incomplete_edit(h)
+                                 and ('status' not in h or h['status'] == 'completed')
+                                 and (h['oldText'] is None or isinstance(h['oldText'], str))]
+        elif hunks == [] and meta.get('operation') == 'create' and not meta.get('stopped'):
+            result['created'] = True
+            if valid_path(meta.get('path')):
+                result['path'] = meta['path']
+    return {'_editResult': result}
+
+
+def messages(records, *, cwd=None):
     result = []
     final_assistant = None
     current_turn = None
@@ -433,6 +476,7 @@ def messages(records):
             tool = data.get('name') or data.get('toolName')
             text = json.dumps(data, ensure_ascii=False, indent=2)
             result.append({'id': str(event.get('seq')), 'role': 'activity', 'kind': kind,
+                           **_edit_evidence(kind, data, cwd),
                            'title': tool or kind, 'text': text,
                            **({'status': data['status']} if kind == 'tool/call' and isinstance(data.get('status'), str) else {}),
                            **({'activityType': 'tool-output'} if kind == 'tool/result' and not (isinstance(tool, str) and tool) else {'activityType': 'plan'} if kind == 'todo/write' else {}),

@@ -1,6 +1,47 @@
 'use strict';
 const {test,expect}=require('@playwright/test');
 
+for(const provider of ['claude','deepseek','zcode','antigravity'])test(provider+' opens applied edits from the desktop chat footer',async({page,context,baseURL})=>{
+  await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
+  const errors=[],reads=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  page.on('request',request=>{
+    const url=new URL(request.url());
+    if(url.pathname==='/__turn_review/'+provider&&url.searchParams.get('mode')==='body')reads.push(Object.fromEntries(url.searchParams));
+  });
+  await page.goto('/?case=success');
+  await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);
+  await page.evaluate(async provider=>{
+    await BridgeFeatures.load('chat');BridgeUpdates.suspend();
+    const root=document.createElement('div');root.className='app';root.dataset.reviewAgent='';
+    root.style.cssText='position:fixed;inset:0;background:var(--page);z-index:20';document.body.append(root);
+    const view=new DesktopSessionsView({root,select:document.createElement('select'),notify(){},onSelect(){},csrf:()=>'',onUnauthorized(){},
+      request:async()=>({sessions:[],connected:true})});
+    view.setClientStates([{id:provider,name:provider,enabled:true,connected:true,historyAvailable:true}]);
+    await view.choose(provider);view.prepareChat('fixture');
+    await BridgeChatSyncCache.bind({sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)},listCacheIdentity:'edit-fixture'});
+    const target={scope:BridgeChatSync.scope(provider,'local','fixture'),provider,url:'/__turn_review/'+provider,
+      offline:true,request:async url=>(await fetch(url)).json()};
+    const initial={promise:BridgeChatSync.read(target,'recent').then(page=>({page})),valid:()=>true,close(){},cancel(){}};
+    await view.startHistorySync(target,initial,()=>true,view.generation,view.detailRevision);
+  },provider);
+  const root=page.locator('[data-review-agent]');
+  await root.locator('.edited-files-label').click();
+  const button=root.locator('button.edited-files-path');
+  await expect(button).toContainText('名字.py');
+  expect(reads).toHaveLength(0);
+  await button.click();
+  await expect(root.locator('.chat-diff-line.removed')).toContainText('before');
+  await expect(root.locator('.chat-diff-line.added')).toContainText('after');
+  const addedNumber=root.locator('.chat-diff-line.added .chat-diff-number').last();
+  if(['deepseek','antigravity'].includes(provider))await expect(addedNumber).toBeHidden();
+  else await expect(addedNumber).toHaveText('13');
+  expect(reads).toHaveLength(1);
+  expect(reads[0]).toMatchObject({fileIndex:'0',offset:'0'});
+  expect(reads[0].key&&reads[0].version&&!reads[0].path).toBeTruthy();
+  expect(errors).toEqual([]);
+});
+
 test('edited files fetch only the selected native patch through session sync',async({page,context,baseURL},testInfo)=>{
   await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
   const reads=[];
@@ -179,7 +220,7 @@ test('native patch syntax, change colors and shared message spacing survive wrap
     const timeline=new ChatTimeline({viewport:document.getElementById('timeline'),container:document.getElementById('messages'),request:async()=>({}),url:()=>'',renderText:renderMarkdown});
     const container=document.getElementById('messages');container.replaceChildren();container.classList.toggle('chat-compact-layout',compact);
     for(const role of ['user','assistant'])container.append(timeline.renderRow({key:role,role,kind:role==='user'?'userMessage':'agentMessage',text:'First paragraph.\n\nSecond paragraph.',model:'gpt-5',effort:'high',timestamp:1700000000000},false));
-    window.patchSource=['diff --git a/source.cjs b/source.cjs','--- a/source.cjs','+++ b/source.cjs','@@ -1,4 +1,4 @@','-/* previous comment','-const retired = 1;','-*/','-const label = "old";','+const next = `first','+second`;','+// current comment','+const label = "<img src=x onerror=alert(1)>";','@@ -5 +5 @@','---old;','+++next;'].join('\n');
+    window.patchSource=['diff --git a/source.cjs b/source.cjs','--- a/source.cjs','+++ b/source.cjs','@@ -1,4 +1,4 @@','-/* previous comment','-const retired = 1;','-*/','-const label = "old";','+const next = `first','+second`;','+// current comment','+const label = "<img src=x onerror=alert(1)>";','@@ -5 +5 @@','---old;','+++next;','@@ @@','--- previous;','+++ current;'].join('\n');
     window.patchReads=0;window.patchSplit=patchSource.indexOf('onerror')+3;
     workbench.reviewTurn({row:{key:'colors',version:'v1',fileSummary:{basis:'recorded',files:[{path:'source.cjs',added:5,removed:5}]}},index:0,readPatch:async()=>{
       const first=++patchReads===1;return {available:true,text:first?patchSource.slice(0,patchSplit):patchSource.slice(patchSplit),next:first?patchSplit:null};
@@ -189,11 +230,14 @@ test('native patch syntax, change colors and shared message spacing survive wrap
   await expect(page.getByRole('button',{name:'复制补丁',exact:true})).toBeDisabled();
   await page.getByRole('button',{name:'加载后续补丁',exact:true}).click();
   await expect(page.getByRole('button',{name:'复制补丁',exact:true})).toBeEnabled();
-  await expect(page.locator('.chat-diff-line.added')).toHaveCount(5);
-  await expect(page.locator('.chat-diff-line.removed')).toHaveCount(5);
+  await expect(page.locator('.chat-diff-line.added')).toHaveCount(6);
+  await expect(page.locator('.chat-diff-line.removed')).toHaveCount(6);
   await expect(page.locator('.chat-diff-line.removed').nth(1).locator('.token.comment')).toContainText('const retired');
   await expect(page.locator('.chat-diff-line.added').nth(1).locator('.token.string').first()).toContainText('second');
-  await expect(page.locator('.chat-diff-line.added').last()).toContainText('+++next;');
+  await expect(page.locator('.chat-diff-line.added').nth(4)).toContainText('+++next;');
+  await expect(page.locator('.chat-diff-line.added').last()).toContainText('+++ current;');
+  await expect(page.locator('.chat-diff-line.removed').last()).toContainText('--- previous;');
+  await expect(page.locator('.chat-diff-line.added .chat-diff-number').last()).toBeHidden();
   expect(await page.locator('.chat-diff-content img').count()).toBe(0);
   for(const theme of ['light','dark']){
     await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);

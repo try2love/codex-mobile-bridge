@@ -99,6 +99,30 @@ class ZCodeSavedHistoryTests(unittest.TestCase):
         self.assertNotIn('secret', json.dumps(body))
         self.assertNotIn('private tool result', json.dumps(messages))
 
+    def test_saved_edit_receipt_is_available_only_in_its_own_file_detail(self):
+        from bridge.clients.manager import DesktopSessions
+        from bridge.features.sessions import sync
+        with closing(sqlite3.connect(self.transcript)) as db:
+            db.execute("UPDATE message SET data=json_set(data,'$.anchor.turnId','turn-a') WHERE id IN ('0','2')")
+            middle = {'role': 'assistant', 'semantics': {'uiVisibility': 'visible'},
+                      'anchor': {'turnId': 'turn-a'}, 'finish': 'tool-calls'}
+            db.execute("INSERT INTO message VALUES ('middle','sess_ok',1,10,?)", (json.dumps(middle),))
+            for index, status in enumerate(('completed', 'error')):
+                detail = {'file': 'src/' + status, 'before': 'private_old', 'after': 'private_new'}
+                part = {'type': 'tool', 'tool': 'edit', 'state': {
+                    'status': status, 'output': 'done', 'metadata': {'filediff': detail}}}
+                db.execute("INSERT INTO part VALUES (?, 'sess_ok', 'middle', ?, 0, ?)",
+                           ('edit-' + status, index, json.dumps(part)))
+            db.commit()
+        saved = saved_detail(self.home, 'sess_ok', {'historySync': True})
+        timeline = DesktopSessions._project_history([saved['messages']], saved, False, True)
+        recent = sync.read(timeline, 'recent')
+        self.assertNotIn('private_old', json.dumps(recent))
+        row, = [r for r in recent['rows'] if r.get('fileSummary')]
+        self.assertEqual([c['path'] for c in row['fileSummary']['files']], ['src/completed'])
+        patch = sync.read(timeline, 'body', key=row['detailCursor'], version=row['version'], fileIndex=0)
+        self.assertIn('-private_old\n+private_new', patch['text'])
+
     def test_saved_composer_labels_preserve_routing_ids_without_live_permissions(self):
         for model, display, effort in [
                 ('account:zai-start-plan/GLM-5.3-Flash$low', 'GLM-5.3-Flash', 'low'),

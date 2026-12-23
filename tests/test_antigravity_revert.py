@@ -250,6 +250,15 @@ class AntigravityRevertTests(unittest.TestCase):
             self.assertIn('-before\n+after', result['text'])
             self.assertEqual(native, [{'cascadeId': CID, 'stepOffset': 2}])
 
+            # The summary can remain on screen long after both caches expire.
+            self.manager.history_views.clear()
+            cli._edit_cache.clear()
+            again = self.manager.history_sync('antigravity', self.sid, 'body', {
+                'key': row['detailCursor'], 'version': row['version'], 'fileIndex': 0})
+            self.assertEqual(again['text'], result['text'])
+            self.assertEqual(len(native), 2)
+            self.assertFalse(self.calls)
+
     def test_native_watch_ignores_writes_to_other_conversations_and_catches_rewind(self):
         db = sqlite3.connect(self.root / 'conversation_summaries.db')
         self.addCleanup(db.close)

@@ -165,6 +165,49 @@ const waitFor = async predicate => {
     {type:'tool_result',tool_use_id:'malformed-tool',content:'unclassified result'},
   ]);
   assert.ok(!JSON.stringify(response).includes('PRIVATE_'));
+  const editBlock = {type:'tool_result', tool_use_id:'tool-edit', is_error:false, content:'ok'};
+  const hunk = {oldStart:1, oldLines:1, newStart:1, newLines:1, lines:['-before','+after']};
+  const applied = {filePath:'a.py', originalFile:'PRIVATE_FILE', structuredPatch:[{...hunk, private:'PRIVATE_HUNK'}]};
+  const edited = {type:'user', uuid:'tool-row', message:{role:'user', content:[editBlock]}};
+  api.getTranscript=async()=>[
+    {...edited, toolUseResult:applied},
+    {...edited, tool_use_result:{type:'create',file_path:'b.py',private:'PRIVATE_TOOL'}},
+    {...edited, toolUseResult:{...applied,truncated:true}},
+    {...edited, toolUseResult:{...applied,structuredPatch:[{...hunk,lines:[{raw:'PRIVATE_LINE'}]}]}},
+    {...edited, toolUseResult:applied,message:{role:'user',content:[editBlock,{...editBlock,tool_use_id:'other'}]}},
+    {...edited, toolUseResult:applied, isSidechain:true},
+    {...edited, toolUseResult:applied, isCompactSummary:true},
+    {...edited, toolUseResult:applied, message:{role:'user',content:[{...editBlock,is_error:true}]}},
+    {...edited, toolUseResult:applied, message:{role:'user',content:[{...editBlock,is_error:undefined}]}},
+    {...edited, toolUseResult:applied, message:{role:'user',content:[{...editBlock,is_error:'false'}]}},
+    {...edited, toolUseResult:applied, isVirtual:true},
+    {...edited, toolUseResult:applied, cut_for_size:'throughout'},
+    {...edited, toolUseResult:applied, error:'PRIVATE_ERROR'},
+    {...edited, toolUseResult:applied, message:{...edited.message,success:false}},
+    {...edited, toolUseResult:applied, message:{role:'user',content:[{...editBlock,truncated:true}]}},
+    {...edited, toolUseResult:{...applied,structuredPatch:[{...hunk,isError:true}]}},
+    {type:'assistant',message:{role:'assistant',content:[{type:'tool_use',name:'Edit',id:'edit',input:{},error:'PRIVATE_ERROR'}]}},
+    {type:'assistant',cwd:'/original',message:{role:'assistant',content:[{type:'tool_use',name:'Edit',id:'edit',input:{file_path:'a.py'}}]}},
+    {...edited,cwd:'PRIVATE_UNRELATED'},
+  ];
+  request=pack({generation:'next',type:'request',seq:++seq,surface:'code',method:'getTranscript',args:['local_test'],expires:Date.now()/1000+10});
+  await waitFor(()=>response.seq===seq&&response.done);
+  assert.deepEqual(response.result.map(row=>row.toolUseResult),[
+    {filePath:'a.py',structuredPatch:[hunk]}, {type:'create',filePath:'b.py'}, {error:true}, {error:true},
+    undefined, undefined, undefined, undefined,
+    {filePath:'a.py',structuredPatch:[hunk]},undefined,undefined,undefined,
+    undefined,undefined,undefined,{error:true},undefined,undefined,undefined,
+  ]);
+  assert.equal(response.result[6].isCompactSummary,true);
+  assert.equal(response.result[10].isVirtual,true);
+  assert.equal(response.result[11].truncated,true);
+  assert.equal(response.result[12].error,true);
+  assert.equal(response.result[13].error,true);
+  assert.equal(response.result[14].message.content[0].truncated,true);
+  assert.equal(response.result[16].message.content[0].error,true);
+  assert.equal(response.result[17].cwd,'/original');
+  assert.equal(response.result[18].cwd,undefined);
+  assert.ok(!JSON.stringify(response).includes('PRIVATE_'));
   api.getTranscript=semanticsTranscript;
   const imageData='iVBORw0KGgo=',originalTranscript=api.getTranscript;
   api.getTranscript=async()=>[{type:'user',uuid:'native-image',message:{role:'user',content:[{type:'unknown',secret:'PRIVATE'},

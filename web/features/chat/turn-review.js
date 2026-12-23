@@ -81,16 +81,18 @@ class ChatTurnReview {
       const chunks=entry.text.split(/(?=^@@ )/m);
       chunks.forEach((chunk,index)=>{
         const hunk=this.node('details','chat-diff-hunk'),lines=chunk.split('\n');hunk.open=states[index]??true;
-        const heading=this.node('summary','chat-diff-hunk-heading',lines[0].startsWith('@@')?lines.shift():BridgeI18n.t('补丁'));
+        const header=lines[0].startsWith('@@')?lines.shift():'';
+        const heading=this.node('summary','chat-diff-hunk-heading',header&&header!=='@@ @@'?header:BridgeI18n.t('补丁'));
         const code=this.node('div','chat-diff-lines');
         let old=0,current=0;const match=heading.textContent.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);if(match){old=Number(match[1]);current=Number(match[2]);}
         const headers=/^(diff --git |index |--- |\+\+\+ |new file mode |deleted file mode |rename (from|to) )/;
-        const patch=!!match||lines.some(line=>line.startsWith('+')||line.startsWith('-'))&&lines.every(line=>!line||/^[ +\-\\]/.test(line)||headers.test(line));
+        const inHunk=!!match||header==='@@ @@';
+        const patch=inHunk||lines.some(line=>line.startsWith('+')||line.startsWith('-'))&&lines.every(line=>!line||/^[ +\-\\]/.test(line)||headers.test(line));
         const records=[];
         code.classList.toggle('is-unlocated',!match);
         if(lines.at(-1)==='')lines.pop();
         for(const line of lines){
-          const meta=(!match&&headers.test(line))||line.startsWith('\\ No newline');
+          const meta=(!inHunk&&headers.test(line))||line.startsWith('\\ No newline');
           const type=meta?'meta':patch&&line.startsWith('+')?'added':patch&&line.startsWith('-')?'removed':patch&&!line.startsWith(' ')?'meta':'context';
           const prefix=patch&&!meta&&/^[ +\-]/.test(line)?line[0]:'',source=prefix?line.slice(1):line;
           const row=this.node('div','chat-diff-line '+type);

@@ -53,8 +53,8 @@ test('foreign gateway takes over only after the old writer acknowledges the idle
  ui.window.__claudeMobileBridge.stop();await Promise.all([oldRunning,newRunning]);
  assert.equal(ui.api.setAvailableCodeModels,ui.original);
 });
-for(const revision of [14,15])test('staging recovery revision accepts the verified idle handoff from '+revision,async()=>{
- const first={...config('/gateway-a','first'),connectorRevision:revision},second={...config('/gateway-b','second'),connectorRevision:16},ui=runtime([first,second]);
+for(const [from,to] of [[14,15],[14,16],[15,16],[14,17],[15,17],[16,17]])test('verified idle file handoff from '+from+' to '+to,async()=>{
+ const first={...config('/gateway-a','first'),connectorRevision:from},second={...config('/gateway-b','second'),connectorRevision:to},ui=runtime([first,second]);
  const oldRunning=ui.inject(first);await waitFor(()=>ui.writes.length>0);
  const newRunning=ui.inject(second);await waitFor(()=>ui.writes.some(row=>row.handoffId));
  const offer=ui.writes.findLast(row=>row.handoffId);

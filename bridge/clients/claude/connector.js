@@ -33,9 +33,12 @@
       safeLegacyStatus = state?.transport === 'file' ?
         typeof state.suspended === 'boolean' && typeof state.writing === 'boolean' :
         state?.transport === 'cdp' && typeof state.busy === 'boolean';
-      canHandoff = state?.transport === 'file' &&
-        (state.connectorRevision === config.connectorRevision || state.connectorRevision === 14 && config.connectorRevision === 15 ||
-          [14,15].includes(state.connectorRevision) && config.connectorRevision === 16) && typeof existing.handoff === 'function';
+      // These bridge revisions share the signed idle handoff protocol.
+      const compatible = [14,15,16,17];
+      canHandoff = state?.transport === 'file' && typeof existing.handoff === 'function' &&
+        (state.connectorRevision === config.connectorRevision ||
+          compatible.includes(state.connectorRevision) && compatible.includes(config.connectorRevision) &&
+          state.connectorRevision < config.connectorRevision);
       if (typeof existing.owns === 'function') sameOwner = existing.owns(config.cwd) === true;
       else if (state?.transport === 'file' && state.sessionId) {
         // Legacy connectors expose only a session ID. Check Desktop's live
@@ -256,10 +259,14 @@
         let content = typeof source.content === 'string' ? source.content :
           (Array.isArray(source.content) ? source.content : []).filter(b =>
             ['text','input_text','output_text','tool_use','tool_result','image','input_image','thinking_summary'].includes(b.type))
-          .map(b => b.type === 'tool_use' ? {type:b.type,name:b.name,input:b.input,id:b.id} :
-            b.type === 'tool_result' ? {type:b.type,content:b.content,tool_use_id:b.tool_use_id,
+          .map(b => b.type === 'tool_use' ? {type:b.type,name:b.name,input:b.input,id:b.id,...editFlags(b)} :
+            b.type === 'tool_result' ? {type:b.type,content:b.content,tool_use_id:b.tool_use_id,...editFlags(b),
               ...(typeof b.is_error==='boolean'?{is_error:b.is_error}:{})} :
             ['image','input_image'].includes(b.type) ? {type:b.type,imageRef:{event:row.uuid||source.id,part:source.content.indexOf(b)}} : b.type === 'thinking_summary' ? {type:b.type,text:b.text || b.summary} : {type:b.type,text:b.text});
+        const editCall = Array.isArray(content) && content.some(b => b.type==='tool_use' &&
+          ['Write','Edit','MultiEdit'].includes(b.name) && typeof b.input?.file_path==='string');
+        const flags = editFlags(row,source);
+        const receipt = flags ? undefined : editReceipt(row,source.content);
         const result = row.toolUseResult;
         if (result && typeof result === 'object') {
           const detail = ['stdout','stderr','output','content'].filter(k => typeof result[k] === 'string' && result[k]).map(k => result[k]).join('\n');
@@ -276,10 +283,16 @@
             .map(key=>[key,source.usage[key]])):null;
         return {type:row.type||source.role,uuid:row.uuid,isSynthetic:row.isSynthetic === true,isMeta:row.isMeta === true,
           isSidechain:row.isSidechain === true,
+          ...(row.isCompactSummary === true ? {isCompactSummary:true} : {}),
+          ...(row.isSyntheticResult === true ? {isSyntheticResult:true} : {}),
+          ...(row.isVirtual || row.is_virtual ? {isVirtual:true} : {}),
+          ...flags,
+          ...(editCall && typeof row.cwd==='string' ? {cwd:row.cwd} : {}),
+          ...(receipt ? {toolUseResult:receipt} : {}),
           ...Object.fromEntries(['entrypoint','promptId','parentUuid','sessionId','sourceToolAssistantUUID']
             .filter(key=>typeof row[key]==='string').map(key=>[key,row[key]])),
           ...(typeof row.timestamp==='string'||typeof row.timestamp==='number'?{timestamp:row.timestamp}:{}),
-          ...(typeof row.parent_tool_use_id==='string'?{parent_tool_use_id:row.parent_tool_use_id}:{}),
+          ...(row.parent_tool_use_id != null ? {parent_tool_use_id:typeof row.parent_tool_use_id==='string'?row.parent_tool_use_id:'nested'}:{}),
           message:{id:source.id,role:source.role || row.type,content,
             ...(['tool_use','end_turn'].includes(source.stop_reason)?{stop_reason:source.stop_reason}:{}),
             ...(typeof source.model==='string'?{model:source.model}:{}),
@@ -287,6 +300,39 @@
             ...(typeof source.effort==='string'?{effort:source.effort}:{})}};
       });
     return result ?? null;
+  }
+  // Preserve negative evidence without relaying the original error payload.
+  function editFlags(...parts) {
+    if (parts.some(p => p?.truncated || p?.cut_for_size)) return {truncated:true};
+    if (parts.some(p => p?.error || p?.success === false || p?.isError ||
+        (p?.is_error && p.type !== 'tool_result'))) return {error:true};
+  }
+  function editReceipt(row, content) {
+    const value = row.toolUseResult ?? row.tool_use_result;
+    if (!value || typeof value !== 'object' || !Array.isArray(content) ||
+        row.parent_tool_use_id != null || row.isSidechain || row.isSynthetic || row.isSyntheticResult ||
+        row.isCompactSummary || row.isMeta || row.isVirtual || row.is_virtual) return;
+    const tools = content.filter(block => block?.type === 'tool_result');
+    if (tools.length !== 1 || !tools[0].tool_use_id || editFlags(tools[0]) ||
+        tools[0].is_error !== undefined && tools[0].is_error !== false) return;
+    // Never pass originalFile, arbitrary tool metadata or partially sanitized hunks.
+    // An invalid receipt must also prevent falling back to the proposed edit.
+    const filePath = value.filePath ?? value.file_path;
+    if (editFlags(value) ||
+        filePath != null && (typeof filePath !== 'string' || !filePath.trim())) return {error:true};
+    const patch = value.structuredPatch;
+    if (patch != null && !Array.isArray(patch)) return {error:true};
+    if (!filePath) return patch?.length || value.type === 'create' ? {error:true} : undefined;
+    if (!patch?.length) return value.type === 'create' ? {filePath,type:'create'} : {filePath};
+    const structuredPatch = [];
+    for (const hunk of patch) {
+      if (!Array.isArray(hunk?.lines) || editFlags(hunk) ||
+          !hunk.lines.every(line => typeof line === 'string')) return {error:true};
+      const {oldStart,oldLines,newStart,newLines,lines} = hunk;
+      if (![oldStart,oldLines,newStart,newLines].every(Number.isSafeInteger)) return {error:true};
+      structuredPatch.push({oldStart,oldLines,newStart,newLines,lines});
+    }
+    return {filePath,structuredPatch};
   }
   function callArgs(method, args) {
     // JSON cannot encode holes/undefined. Claude's optional IPC positional

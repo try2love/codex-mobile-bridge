@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(1, str(ROOT / 'tests'))
 from bridge.api.assets import STATIC, served_asset_bytes  # noqa: E402
 from bridge.api.updates import KINDS, parse_specs  # noqa: E402
 from bridge.api.visualize import shell_bytes as visualize_shell, SHELL_CSP as VISUALIZE_CSP  # noqa: E402
@@ -61,6 +62,17 @@ def turn_review_page(query, *, summary_only=False):
     return sync.read(timeline, mode, **options)
 
 
+def desktop_review_page(provider, query):
+    from agent_edit_fixture import agent_edits
+    from bridge.clients.manager import DesktopSessions
+    from bridge.features.sessions import sync
+
+    mode, options = sync.parse_query(query)
+    session = {'id': 'fixture', 'status': 'idle', 'title': '文件变更'}
+    timeline = DesktopSessions._project_history([agent_edits(provider)], {'session': session}, False, True)
+    return {'connected': True, 'session': session, **sync.read(timeline, mode, **options)}
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
@@ -87,6 +99,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == '/__fixture_health':
             self.output('{"fixture":"cmb-browser-regression"}', 'application/json')
+            return
+        if re.fullmatch(r'/__turn_review/(claude|deepseek|zcode|antigravity)', path):
+            query = parse_qs(urlsplit(self.path).query)
+            self.output(json.dumps(desktop_review_page(path.rsplit('/', 1)[1], query)), 'application/json')
             return
         if path in ('/__turn_review', '/__turn_review_legacy'):
             query = parse_qs(urlsplit(self.path).query)
