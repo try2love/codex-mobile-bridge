@@ -19,6 +19,31 @@ async function fixture(){
 }
 const message=(key,text,order,extra={})=>({key,version:'v1',role:extra.role||'assistant',text,order,row:{role:'assistant',order,...extra}});
 
+test('viewed diffs are separate by file and offset and disappear with the owning version or turn',async()=>{
+ const f=await fixture();
+ try{
+  const main=message('summary','',1,{role:'fileChanges',fileSummary:{files:[{path:'a'},{path:'b'}]}});
+  const save=(version,syncedAt)=>f.merge({syncedAt,turns:[{id:'one',questionTime:25,messages:[{...main,version}]}]});
+  const patch={turnId:'one',key:'summary',version:'v1',fileIndex:1,offset:0,text:'+图',next:2,available:true};
+  const read=fields=>f.archive.page(f.account,f.session,{mode:'body',key:patch.key,version:'v1',fileIndex:1,offset:0,...fields});
+  await f.merge({patch});assert.equal((await f.archive.list(f.account)).sessions.length,0);
+  await save('v1',100);
+  await f.merge({patch});await f.merge({patch:{...patch,fileIndex:0,text:'+a'}});
+  await f.merge({patch:{...patch,offset:2,text:'🙂',next:null}});
+  await save('v1',101);
+  assert.equal((await read()).text,'+图');assert.equal((await read({fileIndex:0})).text,'+a');
+  assert.equal((await read({offset:2})).text,'🙂');assert.equal(await read({fileIndex:2}),null);
+  assert.equal(await f.archive.page(f.account,f.session,{mode:'body',key:patch.key,version:'v1',offset:0}),null);
+  await save('v2',102);await f.merge({patch});
+  assert.equal(await read({version:'v2'}),null);
+  const count=()=>f.sql.prepare('SELECT count(*) AS n FROM patches').get().n;
+  assert.equal(count(),0);
+  await f.merge({patch:{...patch,version:'v2'}});assert.equal(count(),1);
+  await f.archive.clear(f.account,10,30);assert.equal(count(),0);
+  await assert.rejects(f.merge({patch}));
+ }finally{f.close();}
+});
+
 test('listed titles survive without a body and never restore cleared turns',async()=>{
  const f=await fixture();
  try{

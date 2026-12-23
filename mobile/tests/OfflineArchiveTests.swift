@@ -97,9 +97,45 @@ struct OfflineArchiveTests {
         let old = try archive.recordPage(account,session:"records",event:["mode":"process","key":"process-saved"])!
         check((old["rows"] as! [[String:Any]]).map { $0["key"] as! String } == ["saved-step"], "late final answer cannot hide earlier saved steps")
     }
+    static func patchChecks(_ archive: OfflineArchive) throws {
+        let owner = try archive.bind(address: "https://patch.example", name: "Diff", gateway: "patch", identity: "owner")
+        func merge(_ fields: [String: Any]) throws {
+            var event: [String: Any] = ["sessionId":"files", "clearRevision":owner.clearRevision, "syncedAt":Int64(200), "turns":[]]
+            event.merge(fields) { _,new in new }
+            let wire = try JSONSerialization.jsonObject(with: JSONSerialization.data(withJSONObject: event)) as! [String:Any]
+            try archive.merge(owner,event:wire,manual:true)
+        }
+        func save(_ version: String) throws {
+            let row: [String: Any] = ["key":"files","turnId":"t","role":"fileChanges","order":1,"version":version,"text":"",
+                                      "fileSummary":["files":[["path":"a"],["path":"b"]]]]
+            let message = row.merging(["row": row]) { _,new in new }
+            try merge(["turns":[["id":"t","questionTime":100,"messages":[message]]]])
+        }
+        func read(_ file: Int64?, _ offset: Int64 = 0, _ version: String = "v") throws -> String? {
+            var query: [String:Any] = ["mode":"body","key":"files","version":version,"offset":offset]
+            if let file { query["fileIndex"] = file }
+            return try archive.recordPage(owner,session:"files",event:query)?["text"] as? String
+        }
+        var part: [String: Any] = ["key":"files","turnId":"t","version":"v","fileIndex":1,"offset":0,"text":"+图","next":2,"available":true]
+        try merge(["patch":part])
+        check(try archive.sessions(owner).isEmpty, "patch without a parent created a session")
+        try save("v")
+        try merge(["patch":part])
+        part["offset"] = 2; part["text"] = "🙂"; part["next"] = NSNull()
+        try merge(["patch":part])
+        try save("v")
+        check(try read(1) == "+图" && read(1,2) == "🙂", "patch pages did not survive a same-version sync")
+        check(try read(0) == nil && read(nil) == nil, "patch leaked across file or body keys")
+        try save("changed")
+        try merge(["patch":part])
+        check(try read(1,2,"changed") == nil, "stale patch survived a new version")
+        _ = try archive.clearTurns([owner.id],from:.min,before:.max)
+        do { try merge(["patch":part]); fatalError("patch restored a cleared turn") } catch OfflineArchive.Failure.invalidContent {}
+    }
     static func main() throws {
         let testURL = URL(fileURLWithPath: CommandLine.arguments[1])
         let archive = OfflineArchive(url: testURL)
+        try patchChecks(archive)
         let catalogOwner = try archive.bind(address:"https://catalog.example",name:"Catalog",gateway:"catalog",identity:"owner")
         let listing: [String: Any] = ["clearRevision":catalogOwner.clearRevision, "sessions":[["id":"listed","title":"Unread"]]]
         try archive.catalog(catalogOwner, event: listing)

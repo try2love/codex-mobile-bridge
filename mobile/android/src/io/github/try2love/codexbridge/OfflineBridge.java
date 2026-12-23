@@ -131,7 +131,7 @@ final class OfflineBridge {
  private JSONObject state(OfflineArchive.Account account,String session)throws Exception {
   JSONObject result=new JSONObject().put("recordPages",1).put("foreground",foreground).put("allowPrefetch",eligible&&foreground).put("networkAvailable",networkAvailable).put("allowTransfer",transferAllowed).put("networkEpoch",networkEpoch);
   if(account!=null){
-   result.put("sessionCatalog",1).put("clearRevision",Long.toString(account.clearRevision)).put("tombstones",archive.tombstones(account,session));
+   result.put("sessionCatalog",1).put("filePatches",1).put("clearRevision",Long.toString(account.clearRevision)).put("tombstones",archive.tombstones(account,session));
    if(!session.isEmpty())result.put("hasCachedSession",archive.hasCachedSession(account,session));
   }
   return result;

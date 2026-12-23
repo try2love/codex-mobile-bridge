@@ -46,7 +46,7 @@ final class OfflineArchive extends SQLiteOpenHelper {
 
 
  OfflineArchive(Context context) {
-  super(context, new File(context.getNoBackupFilesDir(), "offline-archive.db").getPath(), null, 6);
+  super(context, new File(context.getNoBackupFilesDir(), "offline-archive.db").getPath(), null, 7);
   this.context=context;
  }
  @Override public void onConfigure(SQLiteDatabase db) {
@@ -64,13 +64,16 @@ final class OfflineArchive extends SQLiteOpenHelper {
   createTransfers(db);
   createTransferAliases(db);
   createRecords(db);
+  createPatches(db);
   createComposer(db);
  }
  @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-  if(newVersion!=6||oldVersion<1||oldVersion>5)throw new IllegalStateException("Unsupported offline archive version");
+  if(newVersion!=7||oldVersion<1||oldVersion>6)throw new IllegalStateException("Unsupported offline archive version");
   if(oldVersion==1){createOfflinePreferences(db);createTransfers(db);}
   if(oldVersion<3)createTransferAliases(db);
   if(oldVersion<4)createRecords(db);
+  createPatches(db);
+  if(oldVersion==6)return;
   if(oldVersion<5)createComposer(db);
   createChannels(db);
   // Each verified bind used INSERT OR REPLACE. Prior versions did not keep a separate label.
@@ -166,6 +169,9 @@ final class OfflineArchive extends SQLiteOpenHelper {
   db.execSQL("CREATE TABLE IF NOT EXISTS archive_deleted(account INTEGER NOT NULL,session TEXT NOT NULL,key TEXT NOT NULL,synced INTEGER NOT NULL,PRIMARY KEY(account,session,key),FOREIGN KEY(account,session) REFERENCES sessions(account,id) ON DELETE CASCADE);");
   db.execSQL("CREATE TABLE IF NOT EXISTS archive_parts(account INTEGER NOT NULL,session TEXT NOT NULL,key TEXT NOT NULL,offset INTEGER NOT NULL,version TEXT NOT NULL,content TEXT NOT NULL,PRIMARY KEY(account,session,key,offset),FOREIGN KEY(account,session,key) REFERENCES archive_records(account,session,key) ON DELETE CASCADE);");
  }
+ private static void createPatches(SQLiteDatabase db) {
+  db.execSQL("CREATE TABLE IF NOT EXISTS archive_patches(account INTEGER NOT NULL,session TEXT NOT NULL,key TEXT NOT NULL,file_index INTEGER NOT NULL,offset INTEGER NOT NULL,version TEXT NOT NULL,content TEXT NOT NULL,PRIMARY KEY(account,session,key,file_index,offset),FOREIGN KEY(account,session,key) REFERENCES archive_records(account,session,key) ON DELETE CASCADE);");
+ }
  private static double order(JSONObject message) {
   return message.has("order")?message.optDouble("order"):message.optJSONObject("row")==null?0:message.optJSONObject("row").optDouble("order",0);
  }
@@ -207,7 +213,10 @@ final class OfflineArchive extends SQLiteOpenHelper {
   String preview=text.substring(0,end);
   row.put("text",preview);message.put("text",preview).put("row",row);message.remove("_syncedAt");
   if(priorVersion==null||synced>=priorSynced){
-   if(!version.equals(priorVersion))db.execSQL("DELETE FROM archive_parts WHERE account=? AND session=? AND key=?",new Object[]{account.id,session,key});
+   if(priorVersion!=null&&!version.equals(priorVersion)){
+    db.execSQL("DELETE FROM archive_parts WHERE account=? AND session=? AND key=?",new Object[]{account.id,session,key});
+    db.execSQL("DELETE FROM archive_patches WHERE account=? AND session=? AND key=?",new Object[]{account.id,session,key});
+   }
    String role=row.optString("role");
    boolean process=row.optString("kind").equals("processPage")||row.optString("phase").equals("commentary")||row.optString("interaction").equals("response")||
       !java.util.Arrays.asList("assistant","user","error","fileChanges").contains(role);
@@ -527,6 +536,15 @@ final class OfflineArchive extends SQLiteOpenHelper {
   JSONArray turns=event.getJSONArray("turns");
   long synced=event.getLong("syncedAt");
   SQLiteDatabase db=getWritableDatabase();
+  if(event.has("patch")){
+   JSONObject part=event.getJSONObject("patch");
+   long index=part.getLong("fileIndex"),offset=part.getLong("offset");
+   if(index<0||offset<0||!part.optBoolean("available")||part.getString("text").isEmpty())throw new JSONException("Invalid patch");
+   // A late read must not recreate the parent, move a turn or advance the session watermark.
+   db.execSQL("INSERT OR REPLACE INTO archive_patches(account,session,key,file_index,offset,version,content) SELECT account,session,key,?,?,version,? FROM archive_records WHERE account=? AND session=? AND key=? AND turn=? AND version=? AND visible=1",
+      new Object[]{index,offset,part.toString(),account.id,session,part.getString("key"),part.getString("turnId"),part.getString("version")});
+   return;
+  }
   db.beginTransaction();
   try {
    db.execSQL("INSERT OR IGNORE INTO sessions(account,id,title,synced,complete,epoch) VALUES(?,?,?,?,?,?)",new Object[]{account.id,session,event.optString("title"),synced,event.optBoolean("complete")?1:0,account.epoch});
@@ -586,8 +604,9 @@ final class OfflineArchive extends SQLiteOpenHelper {
   long bytes=DatabaseUtils.longForQuery(db,"SELECT "+
     "(SELECT COALESCE(SUM(bytes),0) FROM archive_records WHERE account=?)+"+
     "(SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM archive_parts WHERE account=?)+"+
+    "(SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM archive_patches WHERE account=?)+"+
     "(SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM turns WHERE account=? AND content IS NOT NULL)+"+
-    "(SELECT COALESCE(SUM(length(data)),0) FROM transfer_chunks WHERE account=?)",new String[]{id,id,id,id});
+    "(SELECT COALESCE(SUM(length(data)),0) FROM transfer_chunks WHERE account=?)",new String[]{id,id,id,id,id});
   return (channel.isEmpty()?"":channel+"\n")+amount+(english?", ~":"，约 ")+storageSize(bytes);
  }
  static String storageSize(long bytes) {
@@ -670,6 +689,12 @@ final class OfflineArchive extends SQLiteOpenHelper {
   String key=wanted.getString("key"),version=wanted.getString("version"),session=command.getString("sessionId");
   JSONObject message=storedRecord(account,session,key,false);
   if(message==null||!version.equals(message.optString("version")))return null;
+  if(wanted.has("fileIndex")){
+   try(Cursor row=getReadableDatabase().rawQuery("SELECT content FROM archive_patches WHERE account=? AND session=? AND key=? AND file_index=? AND offset=? AND version=?",
+      new String[]{""+account.id,session,key,""+wanted.getLong("fileIndex"),""+wanted.getLong("offset"),version})){
+    return row.moveToFirst()?new JSONObject(row.getString(0)):null;
+   }
+  }
   try(Cursor row=getReadableDatabase().rawQuery("SELECT content FROM archive_parts WHERE account=? AND session=? AND key=? AND offset=? AND version=?",new String[]{""+account.id,session,key,""+wanted.getLong("offset"),version})){
    return row.moveToFirst()?new JSONObject(row.getString(0)).put("key",key).put("version",version):null;
   }

@@ -10,7 +10,7 @@
     return new Promise((resolve,reject)=>{
       const id=String(++serial),message={id,action,...fields};
       const timer=setTimeout(()=>{pending.delete(id);reject(Error('Offline reader unavailable'));},10000);
-      pending.set(id,{resolve,reject,timer});
+      pending.set(id,{resolve,reject,timer,patch:action==='session'&&fields.mode==='body'&&fields.fileIndex!==undefined});
       try{
         if(window.OfflineChatHost?.postMessage)window.OfflineChatHost.postMessage(JSON.stringify(message));
         else window.webkit.messageHandlers.offlineChat.postMessage(message);
@@ -22,6 +22,7 @@
     pending.delete(String(id));clearTimeout(task.timer);
     try{
       const reply=typeof value==='string'?JSON.parse(value):value;
+      if(!reply&&task.patch){task.resolve(null);return;}
       if(!reply||reply.error)throw Error(reply?.error||'Offline reader unavailable');
       task.resolve(reply);
     }catch(error){task.reject(error);}
@@ -128,7 +129,7 @@
     return {rows,index,turns,readOnly:true,connected:false,before:state.before,hasMore:!!state.before,files:[],meta:state.meta,session:state.meta};
   }
   function recordRow(row){
-    return {...row,id:row.id||row.key,editable:false,forkable:false,detailCursor:row.detailCursor||(row.truncated?row.key:undefined),
+    return {...row,id:row.id||row.key,editable:false,forkable:false,detailCursor:row.detailCursor||(row.truncated||row.fileSummary?row.key:undefined),
       phase:row.phase||(row.role==='assistant'&&row.forkable===true?'final_answer':undefined),
       attachments:(row.attachments||[]).map(item=>({...item,offlineImage:raster(item.dataUrl)||raster(item.previewData)}))};
   }
@@ -222,6 +223,17 @@
     }
     if(mode==='body'){
       const saved=archived(state.messages,params.get('key')),offset=Number(params.get('offset')||0);
+      if(params.has('fileIndex')){
+        const fileIndex=Number(params.get('fileIndex')),row=saved?.row;
+        const missing=()=>Object.assign(Error('此补丁尚未保存在离线记录中'),{code:'offline_patch_missing'});
+        if(!state.native||!Number.isSafeInteger(fileIndex)||fileIndex<0||!Number.isSafeInteger(offset)||offset<0||
+           !row?.fileSummary?.files?.[fileIndex]||row.version!==params.get('version'))throw missing();
+        const part=await host('session',{sessionId:item.archiveId,mode:'body',key:row.key,version:row.version,fileIndex,offset});
+        if(part?.key!==row.key||part.version!==row.version||part.offset!==offset||part.fileIndex!==fileIndex||
+           part.available!==true||typeof part.text!=='string'||!part.text||
+           part.next!==null&&(!Number.isSafeInteger(part.next)||part.next<=offset))throw missing();
+        return {...part,files:[]};
+      }
       if(!saved||saved.row.version!==params.get('version')||!Number.isSafeInteger(offset)||offset<0)
         throw Error('此段正文未保存到本机，请联网上看。');
       if(state.native){

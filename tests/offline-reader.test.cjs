@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
-function fixture({withGeneratedImage=false}={}){
-  const window={},document={documentElement:{hasAttribute:()=>false,dataset:{}},dispatchEvent(){}};
+function fixture({withGeneratedImage=false,cold=false}={}){
+  const window={},document={documentElement:{hasAttribute:name=>cold&&name==='data-bridge-offline',dataset:{}},dispatchEvent(){}};
   class CustomEvent{constructor(type,options){this.type=type;this.detail=options?.detail;}}
   const context=vm.createContext({window,document,CustomEvent,URL,URLSearchParams,setTimeout,clearTimeout});
   vm.runInContext(fs.readFileSync('web/features/chat/offline-reader/offline-reader.js','utf8'),context);
@@ -19,14 +19,14 @@ function fixture({withGeneratedImage=false}={}){
   if(withGeneratedImage)entries.push({...message('generated','activity',3.5,{kind:'imageGeneration'}),
     attachments:[{type:'toolImage',dataUrl:image}]});
   const reader=window.OfflineChatReader;
-  reader.enableHot(async(action,fields)=>{
+  if(!cold)reader.enableHot(async(action,fields)=>{
     calls.push({action,...fields});
     if(action==='list')return {sessions:[{id:archiveId,title:'Saved complete chat',syncedAt:2000}]};
     if(action==='session')return {id:archiveId,title:'Saved complete chat',turns:[{id:'turn',content:{messages:Object.fromEntries(entries.map(row=>[row.key,row]))}}],before:null};
     throw Error('Unexpected native request '+action);
   });
   const request=(mode,params={})=>reader.request('/api/sessions/saved/sync?'+new URLSearchParams({mode,...params}));
-  return {reader,request,calls,long,archiveId};
+  return {window,reader,request,calls,long,archiveId};
 }
 test('old native process headers cannot override an explicit finished answer or sit beyond it',()=>{
   const {reader}=fixture();
@@ -74,6 +74,46 @@ test('missing offline process is reported rather than silently returned as compl
   const f=fixture();await f.request('recent');await assert.rejects(f.request('process',{key:'other-epoch.missing'}));
 });
 
+
+test('cold archive treats missing patch replies separately from access failures',async()=>{
+  const {window,reader,archiveId,request}=fixture({cold:true});
+  const row={key:'summary',version:'v',turnId:'turn',role:'fileChanges',order:1,fileSummary:{files:[{path:'a'}]}};
+  const body={key:'summary',version:'v',fileIndex:0,offset:0};
+  let reply;
+  window.OfflineChatHost={postMessage(raw){
+    const {id,action,mode}=JSON.parse(raw);
+    reader.receive(id,action==='list'?{sessions:[{id:archiveId}]}:mode==='body'?reply:
+      {recordPage:1,id:archiveId,rows:[row],turns:[{id:'turn'}]});
+  }};
+  assert.equal(reader.cold,true);
+  await request('recent');
+  for(reply of [null,'null',{}])
+    await assert.rejects(()=>request('body',body),{code:'offline_patch_missing'});
+  reply={error:'archive locked'};
+  await assert.rejects(()=>request('body',body),/archive locked/);
+  reply={...body,text:'+restored',available:true,next:null};
+  assert.equal((await request('body',body)).text,'+restored');
+});
+
+test('offline file clicks stay on the requested summary, version, file and offset even with a legacy phone',async()=>{
+ const f=fixture(),calls=[];
+ const row={key:'summary',version:'v',turnId:'turn',role:'fileChanges',text:'',order:1,fileSummary:{files:[{path:'a'},{path:'b'}]}};
+ const body={key:'summary',version:'v',fileIndex:1,offset:0};
+ let part={...body,text:'+B',next:2,available:true};
+ f.reader.enableHot(async(action,input)=>{
+  if(action==='list')return {sessions:[{id:f.archiveId,title:'Diff'}]};
+  if(input.mode==='body'){calls.push(input);return part;}
+  return {recordPage:1,id:f.archiveId,rows:[row],turns:[{id:'turn'}]};
+ });
+ const page=await f.request('recent');assert.equal(page.rows[0].detailCursor,'summary');
+ const found=await f.request('body',body);
+ assert.equal(found.text,'+B');assert.equal(found.next,2);assert.equal(calls[0].fileIndex,1);
+ for(const invalid of [{fileIndex:0},{offset:2},{fileIndex:2},{fileIndex:-1},{version:'different'}])
+  await assert.rejects(()=>f.request('body',{...body,...invalid}),/此补丁尚未保存在离线记录中/);
+ for(const bad of [{...part,key:'other'},{...part,next:0},{key:'summary',version:'v',offset:0,text:'ordinary body'},null]){
+  part=bad;await assert.rejects(()=>f.request('body',body),/此补丁尚未保存在离线记录中/);
+ }
+});
 
 test('message pages keep first screen bounded and fetch process/body pages on demand',async()=>{
  const f=fixture(),reader=f.reader;

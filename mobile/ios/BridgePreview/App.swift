@@ -991,7 +991,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                     let tombstones = try archive.tombstones(entry, session: session)
                     let hasCache = session.isEmpty ? nil : try archive.hasCachedSession(entry, session: session)
                     DispatchQueue.main.async {
-                        var state: [String: Any] = ["recordPages": 1, "sessionCatalog": 1, "foreground": self.offlineForeground, "allowPrefetch": self.offlinePrefetch,
+                        var state: [String: Any] = ["recordPages": 1, "sessionCatalog": 1, "filePatches": 1, "foreground": self.offlineForeground, "allowPrefetch": self.offlinePrefetch,
                                                     "allowTransfer": self.allowHistoryTransfer, "networkEpoch": self.networkEpoch,
                                                     "clearRevision": entry.clearRevision, "tombstones": tombstones]
                         if let hasCache { state["hasCachedSession"] = hasCache }
@@ -4004,7 +4004,9 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             return ["name": account.name, "lang": language, "sessions": sessions, "composerWritable": account.status == "valid"]
         }
         guard let id = input["sessionId"] as? String, id.utf8.count <= 4096 else { return nil }
-        return try archive.recordPage(account, session: id, event: input)
+        let page = try archive.recordPage(account, session: id, event: input)
+        if page == nil, input["mode"] as? String == "body", input["fileIndex"] != nil { return [:] }
+        return page
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {

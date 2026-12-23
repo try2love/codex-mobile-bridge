@@ -19,19 +19,20 @@ class MessageArchiveQueries(unittest.TestCase):
             db.execute("INSERT INTO turns VALUES(1,'s','t',1,'旧',0)")
             db.execute("INSERT INTO archive_records VALUES(1,'s','a','t',1,0,1,'v',1,'abc',3)")
             db.execute("INSERT INTO archive_parts VALUES(1,'s','a',0,'v','图📁')")
+            db.execute("INSERT INTO archive_patches VALUES(1,'s','a',0,0,'v','+图')")
             db.executemany("INSERT INTO transfer_chunks VALUES(1,'v',?,?)", [(0, b'abc'), (1, b'd')])
             db.execute("INSERT INTO transfer_chunks VALUES(2,'v',0,zeroblob(1048576))")
             for query in (ios, android):
-                self.assertEqual(db.execute(query, (1,) * 4).fetchone(), (17,))
-                self.assertEqual(db.execute(query, (2,) * 4).fetchone(), (1048576,))
-                self.assertEqual(db.execute(query, (3,) * 4).fetchone(), (0,))
+                self.assertEqual(db.execute(query, (1,) * 5).fetchone(), (21,))
+                self.assertEqual(db.execute(query, (2,) * 5).fetchone(), (1048576,))
+                self.assertEqual(db.execute(query, (3,) * 5).fetchone(), (0,))
 
     def test_native_schema_and_bounded_recent_lookup(self):
         swift = (ROOT / 'mobile/ios/BridgePreview/OfflineArchive.swift').read_text(encoding='utf-8')
         java = (ROOT / 'mobile/android/src/io/github/try2love/codexbridge/OfflineArchive.java').read_text(encoding='utf-8')
         schema = [line.strip() for line in swift.splitlines()
                   if line.strip().startswith('CREATE ') and 'IF NOT EXISTS' in line]
-        names = ('archive_records', 'archive_parts', 'archive_deleted', 'turns_recent', 'turns_legacy')
+        names = ('archive_records', 'archive_parts', 'archive_patches', 'archive_deleted', 'turns_recent', 'turns_legacy')
         records = {line for line in schema if any(name in line for name in names)}
         android = set(re.findall(r'db.execSQL\("(CREATE (?:TABLE|INDEX) IF NOT EXISTS [^"\n]+)"\);', java))
         self.assertEqual(records, android)

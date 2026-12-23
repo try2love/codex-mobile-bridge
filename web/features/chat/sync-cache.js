@@ -646,6 +646,17 @@
       if(isPhone()&&!state)return wire.notModified||wire.unchanged?.length?null:wire;
       const sessionId=this.scopes.get(scope).sessionId,bans=new Set([...(removed||[]),...(state?.tombstones?.[sessionId]||[])]);
       const options={source,legacyScope:this.scopes.get(scope)?.legacyScope,title:title||wire.session?.title||wire.meta?.title||'',sessionId,clearRevision:state?.clearRevision};
+      if(mode==='body'&&params.fileIndex!==undefined){
+        if(!native()||state.filePatches!==1||!displayed||wire.available!==true||typeof wire.text!=='string'||!wire.text||
+           wire.key!==params.key||wire.version!==params.version||wire.fileIndex!==params.fileIndex||wire.offset!==params.offset||
+           !Number.isSafeInteger(wire.fileIndex)||wire.fileIndex<0||!Number.isSafeInteger(wire.offset)||wire.offset<0||
+           wire.next!==null&&(!Number.isSafeInteger(wire.next)||wire.next<=wire.offset))return wire;
+        const [owner]=await this.disk.get(scope,'row',[wire.key]);
+        if(!current()||owner?.version!==wire.version||!owner?.fileSummary?.files?.[wire.fileIndex]||bans.has(owner.turnId))return wire;
+        const patch={turnId:owner.turnId,...fields(wire,['key','version','fileIndex','offset','text','next','available'])};
+        await this.event('merge',{...options,syncedAt:Date.now(),turns:[],deletedKeys:[],patch}).then(()=>this.deferred.delete(retryKey),defer);
+        return wire;
+      }
       if(mode==='body'){
         const memory=this.memory(scope),priorRevision=memory.revision,epoch=this.epoch;
         const [part]=await this.disk.get(scope,'chunk',[key]);

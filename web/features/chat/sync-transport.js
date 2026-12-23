@@ -52,14 +52,9 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
     }
     return blocked();
   };
-  // Per-file turn patches are not ordinary message bodies. Never read or write
-  // them using the message-body cache key. Older turns still need scan cursors.
-  if(patch){
-    if(reader?.enabled)throw Error(BridgeI18n.t('此补丁尚未保存在离线记录中'));
-    return fetchPage();
-  }
   if(reader?.enabled){
     if(source!=='manual'||mode==='watch'||signal?.aborted||!active()||target.authorized?.()===false)return blocked();
+    if(patch&&!reader.request)throw Error(BridgeI18n.t('此补丁尚未保存在离线记录中'));
     const query=new URLSearchParams({mode,...params});
     note('offline-read');
     return reader.request(target.url+(target.url.includes('?')?'&':'?')+query);
@@ -70,6 +65,15 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
     return target.request(target.url+(target.url.includes('?')?'&':'?')+query,undefined,signal,target.authorized);
   }
   const cache=window.BridgeChatSyncCache;
+  // File patches have their own cursor and storage. Keep normal body lookups,
+  // validators and background prefetch away from this explicitly viewed file.
+  if(patch){
+    const validation=source==='manual'&&target.scope&&window.CodexBridgeNativeOffline&&cache?.onlineKnown?.(target.scope,mode,params,source);
+    const wire=await fetchPage();
+    if(validation&&!validation.skip&&wire&&active()&&target.authorized?.()!==false&&!signal?.aborted&&!window.OfflineChatReader?.enabled)
+      void cache.write(target.scope,mode,params,wire,{source,validation,displayed:true}).catch(()=>{});
+    return wire;
+  }
   const independent=source!=='prefetch'&&cache?.onlineKnown;
   let known=independent&&target.scope?cache.onlineKnown(target.scope,mode,params,source):undefined;
   const saved=independent&&target.scope&&(mode==='body'||!window.CodexBridgeNativeOffline&&(source==='manual'||mode==='process'&&known.cold))

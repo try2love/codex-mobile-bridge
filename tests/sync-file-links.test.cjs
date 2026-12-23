@@ -474,6 +474,42 @@ test('turn patch reads follow desktop history scans without changing the file or
  assert.equal(requests.length,4);
 });
 
+test('only viewed file chunks with a current summary reach a capable phone, outside the ordinary body cache',async()=>{
+ const f=await fixture(),saved=[];
+ let revision='0',supported=true,hidden=false;
+ f.window.CodexBridgeNativeOffline={request:async event=>{
+  if(event.type==='merge')saved.push(event);
+  return {recordPages:1,filePatches:supported?1:undefined,clearRevision:revision,
+    tombstones:hidden?{[event.sessionId]:['turn']}:{}};
+ }};
+ await f.cache.nativeChanged();
+ const row={key:'summary',version:'v',role:'fileChanges',turnId:'turn',order:1,text:'',
+   fileSummary:{files:[{path:'a'},{path:'b'}]}};
+ const page={...f.page,rows:[row],index:[row]};
+ const params={key:row.key,version:row.version,fileIndex:1,offset:0};
+ const wire={...params,available:true,text:'+B 🚀',next:4,other:'private'};
+ const target={scope:f.scope,url:'/sync',request:async()=>page};
+ await f.read(target,'recent',{},'manual',()=>true);
+ target.request=async()=>wire;
+ const read=async()=>{
+  const value=await f.read(target,'body',params,'manual',()=>true);
+  await Promise.all(f.cache.pending.values());return value;
+ };
+ assert.equal((await read()).text,wire.text);
+ const patches=()=>saved.filter(x=>x.patch);
+ assert.equal(patches().length,1);
+ assert.deepEqual({...patches()[0].patch},{...params,turnId:'turn',text:wire.text,available:true,next:4});
+ assert.equal(patches()[0].turns.length,0);
+ assert.equal(await f.cache.read(f.scope,'body',{key:'summary',version:'v',offset:0}),null);
+ for(const invalid of [{fileIndex:0},{key:'answer'},{version:'old'},{offset:4},{next:0},{available:false}]){
+   target.request=async()=>({...wire,...invalid});await read();
+ }
+ target.request=async()=>wire;supported=false;await read();supported=true;
+ target.request=async()=>{revision='1';return wire;};await read();
+ hidden=true;await read();
+ assert.equal(patches().length,1);
+});
+
 test('patch scans stop on cancellation, lost authorization, offline transition or repeated scan cursor',async()=>{
  for(const reason of ['aborted','unauthorized','inactive','offline','repeated','late']){
   const f=await fixture(),signal={aborted:false};

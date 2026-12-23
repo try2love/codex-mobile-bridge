@@ -85,6 +85,7 @@ final class OfflineArchive {
         CREATE INDEX IF NOT EXISTS turns_legacy_session ON turns(account,session) WHERE suppressed=0 AND content IS NOT NULL AND content<>'';
         CREATE TABLE IF NOT EXISTS archive_deleted(account INTEGER NOT NULL,session TEXT NOT NULL,key TEXT NOT NULL,synced INTEGER NOT NULL,PRIMARY KEY(account,session,key),FOREIGN KEY(account,session) REFERENCES sessions(account,id) ON DELETE CASCADE);
         CREATE TABLE IF NOT EXISTS archive_parts(account INTEGER NOT NULL,session TEXT NOT NULL,key TEXT NOT NULL,offset INTEGER NOT NULL,version TEXT NOT NULL,content TEXT NOT NULL,PRIMARY KEY(account,session,key,offset),FOREIGN KEY(account,session,key) REFERENCES archive_records(account,session,key) ON DELETE CASCADE);
+        CREATE TABLE IF NOT EXISTS archive_patches(account INTEGER NOT NULL,session TEXT NOT NULL,key TEXT NOT NULL,file_index INTEGER NOT NULL,offset INTEGER NOT NULL,version TEXT NOT NULL,content TEXT NOT NULL,PRIMARY KEY(account,session,key,file_index,offset),FOREIGN KEY(account,session,key) REFERENCES archive_records(account,session,key) ON DELETE CASCADE);
         """
         guard sqlite3_exec(connection, schema, nil, nil, nil) == SQLITE_OK else {
             sqlite3_close(connection)
@@ -318,6 +319,15 @@ final class OfflineArchive {
               let synced = event["syncedAt"] as? Int64, let turns = event["turns"] as? [[String: Any]] else {
             throw Failure.invalidContent
         }
+        if let value = event["patch"] {
+            guard let part = value as? [String: Any], let key = part["key"] as? String, let turn = part["turnId"] as? String,
+                  let version = part["version"] as? String, let index = part["fileIndex"] as? Int64, index >= 0,
+                  let offset = part["offset"] as? Int64, offset >= 0, part["available"] as? Bool == true,
+                  let text = part["text"] as? String, !text.isEmpty else { throw Failure.invalidContent }
+            try run("INSERT OR REPLACE INTO archive_patches(account,session,key,file_index,offset,version,content) SELECT account,session,key,?,?,version,? FROM archive_records WHERE account=? AND session=? AND key=? AND turn=? AND version=? AND visible=1",
+                    [index, offset, try encode(part), account.id, session, key, turn, version])
+            return
+        }
         let complete: Int64 = event["complete"] as? Bool == true ? 1 : 0
         let title = event["title"] as? String ?? ""
         let canRestore = manual
@@ -428,7 +438,10 @@ final class OfflineArchive {
         row["text"]=preview;message["text"]=preview;message["row"]=row
         message.removeValue(forKey:"_syncedAt")
         if previous == nil || synced >= previous!.1 {
-            if previous?.0 != version { try run("DELETE FROM archive_parts WHERE account=? AND session=? AND key=?", [account.id,session,key]) }
+            if let previous, previous.0 != version {
+                try run("DELETE FROM archive_parts WHERE account=? AND session=? AND key=?", [account.id,session,key])
+                try run("DELETE FROM archive_patches WHERE account=? AND session=? AND key=?", [account.id,session,key])
+            }
             let process = row["kind"] as? String=="processPage" || row["phase"] as? String=="commentary" ||
                 row["interaction"] as? String=="response" || !["assistant","user","error","fileChanges"].contains(row["role"] as? String ?? "")
             let visible: Int64 = row["kind"] as? String=="processPage" || !process ? 1 : 0
@@ -483,8 +496,7 @@ final class OfflineArchive {
         let mode=event["mode"] as? String ?? "recent"
         var values:[Any]=[account.id,session,account.epoch],filter="",sort="r.asked DESC,r.turn DESC,r.position DESC,r.key DESC"
         if mode=="body" {
-            guard let key=event["key"] as? String,let version=event["version"] as? String,let offset=event["offset"] as? Int64 else { return nil }
-            return try body(account,event:["sessionId":session,"body":["key":key,"version":version,"offset":offset]])
+            return try body(account,event:["sessionId":session,"body":event])
         }
         if mode=="process" {
             guard let key=event["key"] as? String,let header=try rows("SELECT turn,position FROM archive_records WHERE account=? AND session=? AND key=? AND visible=1",
@@ -574,9 +586,10 @@ final class OfflineArchive {
         let bytes = try rows("""
             SELECT (SELECT COALESCE(SUM(bytes),0) FROM archive_records WHERE account=?)+
                    (SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM archive_parts WHERE account=?)+
+                   (SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM archive_patches WHERE account=?)+
                    (SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM turns WHERE account=? AND content IS NOT NULL)+
                    (SELECT COALESCE(SUM(length(data)),0) FROM transfer_chunks WHERE account=?)
-            """, [account.id, account.id, account.id, account.id]) { sqlite3_column_int64($0, 0) }
+            """, [account.id, account.id, account.id, account.id, account.id]) { sqlite3_column_int64($0, 0) }
         return (channel, chats, turns, bytes.first ?? 0)
     }
 
@@ -644,6 +657,11 @@ final class OfflineArchive {
         guard account.status == "valid", let session = event["sessionId"] as? String, let body = event["body"] as? [String: Any],
               let key = body["key"] as? String, let version = body["version"] as? String, let offset = body["offset"] as? Int64 else { return nil }
         guard let message=try storedRecord(account,session:session,key:key),message["version"] as? String==version else { return nil }
+        if let value = body["fileIndex"] {
+            guard let index = value as? Int64 else { return nil }
+            return try rows("SELECT content FROM archive_patches WHERE account=? AND session=? AND key=? AND file_index=? AND offset=? AND version=?",
+                            [account.id, session, key, index, offset, version]) { try decode(text($0, 0)) }.first
+        }
         return try rows("SELECT content FROM archive_parts WHERE account=? AND session=? AND key=? AND offset=? AND version=?",
             [account.id,session,key,offset,version]) { row in
                 var part=try decode(text(row,0));part["key"]=key;part["version"]=version;return part

@@ -69,8 +69,8 @@ class ChatTurnReview {
     try{
       const result=await this.readPatch(this.row,entry.index,entry.next);
       if(this.disposed)return;
-      entry.text+=result.text;entry.next=result.next;entry.loaded=true;entry.available=result.available;entry.error=null;
-    }catch(error){if(!this.disposed)entry.error=error.message;}
+      entry.text+=result.text;entry.next=result.next;entry.loaded=true;entry.available=result.available;entry.error=null;entry.missing=false;
+    }catch(error){if(!this.disposed){entry.error=error.message;entry.missing=error.code==='offline_patch_missing';}}
     finally{entry.loading=false;if(!this.disposed)this.paintPatch(entry);}
   }
   paintPatch(entry){
@@ -109,7 +109,7 @@ class ChatTurnReview {
     }else if(entry.loaded&&!entry.available)content.append(this.node('p','chat-review-state',BridgeI18n.t('此记录未保存补丁')));
     const actions=this.node('div','chat-review-actions');
     if(entry.error){actions.append(this.node('span','error',BridgeI18n.t(entry.error)));}
-    if(entry.next!==null){
+    if(entry.next!==null&&!entry.missing){
       const more=this.button(BridgeI18n.t(entry.loading?'正在读取…':entry.error?'重试':entry.loaded?'加载后续补丁':'读取补丁'),()=>this.loadPatch(entry));more.disabled=entry.loading;actions.append(more);
     }
     if(entry.text){const copy=this.button(BridgeI18n.t('复制补丁'),()=>window.BridgeClipboard?.copy(()=>entry.text,copy));copy.disabled=entry.next!==null;actions.append(copy);}
