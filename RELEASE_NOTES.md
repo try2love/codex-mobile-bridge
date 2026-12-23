@@ -1,5 +1,52 @@
-<a id="v224-preview2"></a>
+<a id="v224-preview3"></a>
+## v2.2.4-preview.3 · 文件修改审阅、离线查看与工具等待倒计时
+
+在手机上点开一轮对话里改过的文件，就能对照新增和删除的内容。想知道一行代码为什么改，可以向上或向下展开当时的上下文。工具还在等待时，收起执行过程也能看到剩余时间。
+
+### 在对话中逐个查看文件修改
+
+- **从文件列表打开修改详情。** Codex、Claude、DeepSeek、ZCode 和 Antigravity 都支持按文件查看有记录的修改。修复长对话翻页后部分修改详情为空或显示不全的问题。
+- **展开修改前后的代码。** 能确认文件当时的版本时，可以继续展开上下文，或查看当时的完整文件。历史记录只有片段时，只显示能核实的内容，避免混入后来写入的代码。
+- **离线继续阅读。** 新版 Android、iOS 和鸿蒙 App 会保存在线打开过的修改片段。断网后仍可查看已保存的部分，尚未加载的内容需要联网后再打开。读完整份修改后可以复制。
+
+### 工具等待倒计时
+
+- 工具明确给出等待时长和开始时间时，聊天中会显示剩余时间。展开执行过程仍可查看原始命令。
+- 手机短暂断网时，最近一次运行的任务会继续估算用时和剩余等待时间。回到前台时重新计算，恢复连接后同步实际进度。倒计时归零只表示预定等待时间已到，任务是否完成以工具返回的状态为准。
+
+### 升级提示
+
+建议先更新网关，再覆盖安装手机 App。离线查看文件修改需要新版 App。如果仍显示旧页面，请选择「更多 → 刷新页面」。手机构建号 **174**，iOS 显示版本 **2.2.4**。iOS 和鸿蒙提供未签名安装包及源码，覆盖安装请沿用原签名。
+
+如果安装了 Android Test 172（`2.2.4-preview.2026122103`），应用内检查更新不会提示本版。请下载本页的 Android APK 直接覆盖安装，无需卸载或清除数据。
+
+**v2.2.3 仍为最新稳定版。** 试用前请备份网关数据。预览版保存会话筛选或分组后，直接用 v2.2.3 打开同一数据目录可能导致网关启动失败。需要随时退回稳定版的用户，建议暂留 v2.2.3。
+
+### English
+
+Tap a file in a conversation to compare additions and deletions. Expand the surrounding lines to see what the code looked like at the time. When a tool pauses, you can see how much time is left even with the steps collapsed.
+
+#### Review changes file by file
+
+- **Open a file from the list of changes.** Review recorded edits from Codex, Claude, DeepSeek, ZCode and Antigravity. This fixes missing or incomplete changes when loading older pages in long conversations.
+- **Read the surrounding code.** When the historical version can be verified, expand the lines above and below an edit or view the entire file as it was then. If only a fragment is available, the viewer shows the verified portion and leaves out later edits.
+- **Keep reading offline.** The updated Android, iOS and HarmonyOS apps save the parts of a change you open online. You can revisit those parts offline and load the rest after reconnecting. Copy the full change once it has finished loading.
+
+#### Tool countdowns
+
+- When a tool provides a clear wait duration and start time, the chat shows the time remaining. Expand the steps to see the original command.
+- If your phone loses its connection, elapsed time and the countdown for the latest active task continue as estimates. The app recalculates them when you return and syncs progress after reconnecting. At zero, the planned wait has elapsed. The tool still reports when the task actually finishes.
+
+#### Upgrading
+
+Update the gateway first, then install the mobile update in place. Offline file review requires the updated app. If you still see the old interface, choose More → Reload page. Mobile build **174**. iOS displays **2.2.4**. The iOS and HarmonyOS downloads include unsigned packages and source code. Keep your existing signing identity.
+
+If you installed Android Test 172 (`2.2.4-preview.2026122103`), the in-app updater will not offer this release. Download the Android APK from this page and install it over the existing app. Keep your app data in place.
+
+**v2.2.3 remains the latest stable release.** Back up your gateway data before trying this preview. After the preview saves session filters or grouping, v2.2.3 may fail to start with the same data directory. Stay on v2.2.3 if you need an immediate return to stable.
+
 ## v2.2.4-preview.2 · Antigravity 原生交互增强、Codex 连接恢复与聊天体验优化
+<a id="v224-preview2"></a>
 
 在手机上用 Antigravity 时，可以先开侧聊追问，也可以在撤销前看清哪些文件会受影响。切回正在生成的对话时，网关会补读最新内容，长回复也能保持在刚才读到的位置。
 
