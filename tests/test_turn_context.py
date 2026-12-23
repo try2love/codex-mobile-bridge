@@ -151,7 +151,7 @@ class TurnContextTests(unittest.TestCase):
             def load(path):
                 return operate(str(src), 'review-snapshot', dict(path=path, before=version(old), after=version(new)))
             path = src / 'a.py'
-            path.write_text(old)
+            path.write_bytes(old.encode('utf-8'))
             subprocess.run(['git', 'init', '-q', str(root)], check=True)
             subprocess.run(['git', '-C', str(root), 'add', 'sub/a.py'], check=True)
             path.write_text('subsequent change')
@@ -185,7 +185,7 @@ class TurnContextTests(unittest.TestCase):
                f'--- a/a.py\n+++ b/a.py\n{body}\n')
         with TemporaryDirectory() as root:
             path = Path(root) / 'a.py'
-            path.write_text(new)
+            path.write_bytes(new.encode('utf-8'))
             timeline, cursor = timeline_for(*native_turn_file_changes({'diff': raw}), basis='net')
             reader = Reader(timeline, root)
             reader.timeline_read('id', 'sync', sync_mode='recent')
@@ -193,22 +193,22 @@ class TurnContextTests(unittest.TestCase):
             first = reader.timeline_read('id', 'sync', sync_mode='body', **cursor)
             self.assertEqual(first['context'], {'gaps': [22, 27, 37], 'complete': True})
             self.assertEqual(first['text'], raw)
-            path.write_text(new.replace('line 8 ', 'unrelated '))
+            path.write_bytes(new.replace('line 8 ', 'unrelated ').encode('utf-8'))
             page = reader.timeline_read('id', 'sync', sync_mode='body', **cursor, fileContext=1)
             self.assertIn('line 8 ', page['text'])
             self.assertEqual(reader.reads, 1)
             for content, diff, basis, reads in [
-                (path.read_text(), raw, 'net', 1), (new, raw.replace('line 26 ', 'wrong '), 'net', 1),
+                (path.read_text(encoding='utf-8'), raw, 'net', 1), (new, raw.replace('line 26 ', 'wrong '), 'net', 1),
                 (old, raw.replace('+new 60', '+bad'), 'net', 1),
                 (new, raw.replace(version(new), version(new)[:7]), 'net', 0),
                 (new, raw, 'recorded', 0), (new, raw.replace('a.py', '../a.py'), 'net', 0),
             ]:
-                path.write_text(content)
+                path.write_bytes(content.encode('utf-8'))
                 timeline, cursor = timeline_for(*native_turn_file_changes({'diff': diff}), basis=basis)
                 reader = Reader(timeline, root)
                 self.assertNotIn('context', reader.timeline_read('id', 'sync', sync_mode='body', **cursor))
                 self.assertEqual(reader.reads, reads)
-            path.write_text(old)
+            path.write_bytes(old.encode('utf-8'))
             timeline, cursor = timeline_for(*native_turn_file_changes({'diff': raw}), basis='net')
             self.assertTrue(Reader(timeline, root).timeline_read('id', 'sync', sync_mode='body', **cursor)['context']['complete'])
 
