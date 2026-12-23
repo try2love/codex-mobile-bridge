@@ -18,23 +18,17 @@ class ComposerCommands {
   static nativeLabel(row){
     return (row.category==='system'&&this.systemLabels.get(row.id))||row.description||row.name||row.id;
   }
-  static skillActions(skills,{select,enabled=true}){
-    const names=new Map();
+  // Resolve a typed shortcut only on submission. Skill discovery belongs to the picker.
+  static skillActions(skills,{name,select,enabled=true}){
+    if(!name||this.known.has(name)||!/^[\p{L}\p{N}_-][\p{L}\p{N}_.:-]{0,127}$/u.test(name))return [];
+    let match;
     for(const item of skills||[]){
-      if(!item?.id||typeof item.name!=='string'||item.selectable===false||item.enabled===false||item.kind==='plugin')continue;
-      const id=item.name;
-      if(!/^[\p{L}\p{N}_-][\p{L}\p{N}_.:-]{0,127}$/u.test(id)||this.known.has(id))continue;
-      // Two native IDs can have the same short name. Leave those to the full picker.
-      if(names.has(id)&&names.get(id)?.id!==item.id)names.set(id,null);
-      else names.set(id,item);
+      if(item?.name!==name||!item.id||item.selectable===false||item.enabled===false||item.kind==='plugin')continue;
+      // Ambiguous short names must be selected by native ID in the picker.
+      if(match&&match.id!==item.id)return [];
+      match=item;
     }
-    const rows=[];
-    for(const [id,item] of names){
-      if(!item)continue;
-      rows.push({id,skillId:item.id,category:'skill',label:item.description||item.displayName||id,
-        description:item.displayName||'',enabled,args:true,select:()=>select(item)});
-    }
-    return rows;
+    return match?[{id:name,skillId:match.id,category:'skill',enabled,args:true,select:()=>select(match)}]:[];
   }
   static controls({model,skills,permissions,context,workMode}){
     const rows=[];
@@ -61,21 +55,19 @@ class ComposerCommands {
     }
     return rows;
   }
-  constructor({input,scope,actions,onQuery,onError}){
-    Object.assign(this,{input,scope,actions,onQuery,onError});this.index=0;this.rows=[];
+  constructor({input,scope,actions,onQuery,lookup,onError}){
+    Object.assign(this,{input,scope,actions,onQuery,lookup,onError});this.index=0;this.rows=[];
     this.menu=document.createElement('div');this.menu.className='composer-commands';this.menu.id='composer-commands-'+(++ComposerCommands.serial);this.menu.hidden=true;
     this.menu.setAttribute('role','listbox');this.menu.setAttribute('aria-label',BridgeI18n.t('聊天指令'));input.before(this.menu);
     input.setAttribute('aria-controls',this.menu.id);input.setAttribute('aria-autocomplete','list');input.setAttribute('aria-expanded','false');
     input.addEventListener('input',()=>{
+      this.pendingLookup=null;
       if(this.selectedNative&&this.command()?.[1]!==this.selectedNative.id)this.selectedNative=null;
       this.dismissed=null;this.index=0;this.refresh();
     });
     input.addEventListener('focus',()=>this.refresh());
     input.addEventListener('blur',()=>this.close());
     input.addEventListener('keydown',event=>this.keydown(event),true);
-    input.form?.addEventListener('submit',event=>{
-      if(this.consume()){event.preventDefault();event.stopImmediatePropagation();}
-    },true);
   }
   query(){return /^\/([^\s/]*)$/.exec(this.input.value)?.[1]??null;}
   command(){return /^\/([\p{L}\p{N}_-][\p{L}\p{N}_.:-]*)(?:[ \t\r\n]+([\s\S]*))?$/u.exec(this.input.value);}
@@ -85,18 +77,17 @@ class ComposerCommands {
     if(query===null||this.input.disabled||document.activeElement!==this.input||this.dismissed===this.input.value){this.close();return;}
     const scope=this.scope();if(!scope){this.close();return;}
     this.openScope=scope;
-    this.onQuery?.(query);
+    this.onQuery?.();
     const lower=query.toLocaleLowerCase();
-    this.rows=this.actions().filter(row=>[row.id,...(row.aliases||[]),BridgeI18n.t(row.label),row.description||''].some(value=>String(value).toLocaleLowerCase().includes(lower)));
+    this.rows=this.actions().filter(row=>row.category!=='skill'&&[row.id,...(row.aliases||[]),BridgeI18n.t(row.label),row.description||''].some(value=>String(value).toLocaleLowerCase().includes(lower)));
     if(!this.rows.length){this.close();return;}
     this.index=Math.min(this.index,this.rows.length-1);this.menu.replaceChildren();
     this.rows.forEach((row,index)=>{
       const button=document.createElement('button');button.type='button';button.id=this.menu.id+'-'+index;button.setAttribute('role','option');button.setAttribute('aria-disabled',String(!row.enabled));button.tabIndex=-1;
       const name=document.createElement('span'),label=document.createElement('span');name.textContent='/'+row.id;
-      const prefix=row.category==='skill'?BridgeI18n.t('技能 · '):row.category==='workflow'?BridgeI18n.t('工作流')+' · ':'';
-      label.textContent=prefix+(prefix?row.label:BridgeI18n.t(row.label));button.append(name,label);
+      label.textContent=row.category==='workflow'?BridgeI18n.t('工作流')+' · '+row.label:BridgeI18n.t(row.label);button.append(name,label);
       if(row.description&&row.description!==row.label)button.title=row.description;
-      button.onpointerdown=event=>event.preventDefault();button.onclick=()=>this.choose(row.id,scope,'',row.skillId);this.menu.append(button);
+      button.onpointerdown=event=>event.preventDefault();button.onclick=()=>this.choose(row.id,scope);this.menu.append(button);
     });
     this.menu.hidden=false;this.input.setAttribute('aria-expanded','true');this.highlight();
   }
@@ -112,13 +103,13 @@ class ComposerCommands {
     }
     if((event.key==='Enter'&&!event.shiftKey)||event.key==='Tab'){
       const row=this.rows[this.index];
-      event.preventDefault();event.stopImmediatePropagation();this.choose(row?.id,this.openScope,'',row?.skillId);
+      event.preventDefault();event.stopImmediatePropagation();this.choose(row?.id,this.openScope);
     }
   }
   choose(id,scope,remainder='',skillId){
     if(!scope||scope!==this.scope()){this.close();return false;}
-    const action=this.actions().find(row=>row.id===id);
-    if(skillId!==action?.skillId){this.close();return false;}
+    const action=this.actions(skillId?id:undefined).find(row=>row.id===id);
+    if(skillId!==action?.skillId||!skillId&&action?.category==='skill'){this.close();return false;}
     if(!action?.enabled){
       if(action?.disabledReason)this.onError?.(BridgeI18n.t(action.disabledReason));
       return false;
@@ -143,16 +134,33 @@ class ComposerCommands {
     try{Promise.resolve(action.run()).catch(error=>this.onError?.(error.message));}catch(error){this.onError?.(error.message);}
     return true;
   }
-  consume(){
+  // A pasted shortcut can arrive before the catalog. Never resume an edited or replaced draft.
+  async resolveTyped(name){
+    const scope=this.scope(),value=this.input.value;
+    if(!scope)return false;
+    if(this.pendingLookup?.scope===scope&&this.pendingLookup.value===value)return true;
+    const pending=this.pendingLookup={scope,value};
+    let resolved=false;
+    try{resolved=await this.lookup(name);}catch{/* Keep the draft if the catalog is unavailable. */}
+    if(this.pendingLookup!==pending)return true;
+    this.pendingLookup=null;
+    if(scope!==this.scope()||value!==this.input.value)return true;
+    if(resolved)return this.consume(false);
+    this.onError?.(BridgeI18n.t('无法核对技能，请重试或从加号中选择技能'));
+    return true;
+  }
+  consume(allowLookup=true){
     const match=this.command();
     this.nativeIntent=null;
     if(!match)return false;
-    const actions=this.actions(),action=actions.find(row=>row.id===match[1])||actions.find(row=>row.aliases?.includes(match[1]));
+    const actions=this.actions(match[1]),action=actions.find(row=>row.id===match[1])||actions.find(row=>row.aliases?.includes(match[1]));
     if(this.selectedNative?.id===match[1]&&this.selectedNative.scope===this.scope()&&
        (!action?.native||action.category!==this.selectedNative.category)){
       this.onError?.(BridgeI18n.t('原生指令已变化，请重新选择'));return true;
     }
-    if(!action&&!ComposerCommands.known.has(match[1]))return false;
+    if(!action&&!ComposerCommands.known.has(match[1])){
+      return allowLookup&&this.lookup&&match[1].length<=128?this.resolveTyped(match[1]):false;
+    }
     if(!action?.enabled||(match[2]&&!action.args&&!action.native)){this.onError?.(BridgeI18n.t(action?.disabledReason||'此指令当前不可用，请使用菜单中的可用选项。'));return true;}
     if(action.native){this.nativeIntent={id:action.id,category:action.category};return false;}
     // An unavailable known command must remain a draft, never fall through to send.

@@ -3,7 +3,7 @@
 const BridgeI18n=(()=>{
 const en={
   "原生指令已变化，请重新选择": "The native command changed. Select it again.",
-  "技能 · ": "Skill · ",
+  "无法核对技能，请重试或从加号中选择技能": "Could not check skills. Retry or choose a skill from the + menu.",
   "持续执行，直到完成指定目标": "Run until the specified goal is complete",
   "总结聊天记录，释放上下文空间": "Summarize chat history to free up context",
   "安排定时或周期任务": "Schedule a one-time or recurring task",

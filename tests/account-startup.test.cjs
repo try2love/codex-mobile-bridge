@@ -185,25 +185,23 @@ test('skill catalog preloads one page, renders full descriptions, and repeated o
   await ui.nodes.get('skills-button').onclick();
   assert.equal(ui.requests.filter(url=>url.includes('/catalog?kind=skills')).length,1);
 });
-test('Codex slash skills reuse the catalog, search later pages and never overwrite the picker or cross accounts',async()=>{
+test('Codex keeps skills out of suggestions but resolves typed names across pages in the current account',async()=>{
   const rows=Array.from({length:211},(_,i)=>({id:'key-'+i,name:'skill-'+i,displayName:'Skill '+i,description:'Fixture '+i}));
   const ui=await fixture(r=>r(official),'api',{models:[],skills:rows,modelSource:'codex',fastMode:{allowed:false}});
   ui.run("uuid=()=>'fixture';currentId='11111111-1111-4111-8111-111111111111';currentHost='local';state={connected:true,draftAccountIdentity:'a'};desktopSessions.provider='codex';$('chat').hidden=false;$('skills-button').hidden=false;");
   await ui.run('loadSkills()');
   const hits=()=>ui.requests.filter(url=>url.includes('kind=skills')).length;
-  const find=id=>ui.run("composerCommands.actions().find(row=>row.id==='"+id+"')?.skillId");
+  assert.equal(ui.run("composerCommands.actions().some(row=>row.category==='skill')"),false);
+  assert.equal(ui.run("composerCommands.actions().filter(row=>row.id==='skills').length"),1);
+  const find=id=>ui.run("composerCommands.actions('"+id+"').find(row=>row.id==='"+id+"')?.skillId");
   assert.equal(find('skill-50'),'key-50');assert.equal(find('skill-209'),undefined);
   assert.equal(hits(),1);
-  const search=async text=>{
-    ui.nodes.get('message').value='/'+text;
-    ui.run('composerCommands.onQuery(composerCommands.query())');
-    const timer=[...ui.timers.entries()].find(([,t])=>t.delay===200);assert.ok(timer);
-    ui.timers.delete(timer[0]);await timer[1].fn();
-  };
+  const search=text=>ui.run("lookupCommandSkill('"+text+"')");
   await search('skill-209');
   assert.equal(find('skill-209'),'key-209');assert.equal(hits(),2);
+  assert.equal(ui.run("composerCommands.actions().some(row=>row.category==='skill')"),false);
   assert.equal(ui.run("skillQuery.q"),'');assert.equal(ui.run("skillPages.length"),200);
-  assert.equal(ui.run("composerCommands.actions().find(s=>s.id==='skill-209').select()"),true);
+  assert.equal(ui.run("composerCommands.actions('skill-209').find(s=>s.id==='skill-209').select()"),true);
   assert.equal(ui.run("selectedSkills.has('key-209')"),true);
   await search('skill-50');
   assert.equal(ui.run("selectCodexSkill(skillPages[50],true)"),true);

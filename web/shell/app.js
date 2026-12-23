@@ -1819,6 +1819,7 @@ async function resumeCodexTask(){
 }
 $('composer').onsubmit=async event=>{
   event.preventDefault();
+  if($('message').value.startsWith('/')&&await composerCommands.consume())return;
   if(composerToolbar.localCompose){
     const key='pending:'+chatKey();
     let provisional=composerDrafts?.temporaryPending.get(key);
@@ -1926,12 +1927,12 @@ for(const event of ['bridge-auth-lost','bridge-logged-out'])document.addEventLis
 workModes.onRender=()=>composerToolbar.requestSync();
 const composerCommands=new ComposerCommands({input:$('message'),
   scope:()=>currentId&&desktopSessions.provider==='codex'&&!$('chat').hidden?skillScope():null,
-  onQuery:query=>searchCommandSkills(query),
-  actions:()=>[...ComposerCommands.controls({model:$('model-button'),skills:$('skills-button'),permissions:$('permissions-button'),context:contextUsageControl,workMode:$('work-mode')}),
+  lookup:lookupCommandSkill,
+  actions:name=>[...ComposerCommands.controls({model:$('model-button'),skills:$('skills-button'),permissions:$('permissions-button'),context:contextUsageControl,workMode:$('work-mode')}),
     ...chatCommandActions({...state,id:currentId,host:currentHost},'codex',$('message')),
     {id:'new',label:'新聊天',enabled:!$('new-chat').disabled,run:()=>$('new-chat').click()},
     {id:'side',label:'侧边聊天',enabled:!!state&&currentAccess().canUseSideChat,run:()=>workbench.sideChat()},
-    ...commandSkills()],onError:toast});
+    ...commandSkills(name)],onError:toast});
 desktopSessions.commandActions=()=>[...chatCommandActions({...desktopSessions.state,id:desktopSessions.sid},desktopSessions.provider,desktopSessions.input),
   {id:'new',label:'新聊天',enabled:!$('new-chat').disabled,run:()=>$('new-chat').click()}];
 
@@ -1988,44 +1989,31 @@ async function loadCatalogKind(kind,refresh=false){
   request.identity=identity;catalogTasks[kind]=request;
   return request;
 }
-let skillCatalogScope='',commandSearch=null;
+let skillCatalogScope='';
 function skillScope(){
   return JSON.stringify([listIdentity,currentHost,currentId,state?.draftAccountIdentity||codexActiveAccountId,state?.cwd||'',state?.provider||'']);
 }
 function canPickCommandSkill(){
   return !!state&&!!currentId&&currentAccess().canSelectSkills&&!$('skills-button').hidden&&!$('skills-button').disabled&&!composerToolbar.localCompose;
 }
-function commandSkills(){
-  if(!canPickCommandSkill()||skillCatalogScope!==skillScope())return [];
-  return ComposerCommands.skillActions(skillIndex.values(),{enabled:!sending,select:skill=>selectCodexSkill(skill,true)});
+function commandSkills(name){
+  if(!name||!canPickCommandSkill()||skillCatalogScope!==skillScope())return [];
+  return ComposerCommands.skillActions(skillIndex.values(),{name,enabled:!sending,select:skill=>selectCodexSkill(skill,true)});
 }
 // The dialog owns its scroll position, paging and filter. Search later pages without replacing it.
-function searchCommandSkills(query){
-  if(!canPickCommandSkill())return;
-  const scope=skillScope();
-  if(skillCatalogScope!==scope||!catalogResults.skills){
-    if(skillCatalogScope!==scope||!catalogTasks.skills)loadSkills().catch(()=>{});
-    return;
-  }
-  if(!query||query.length>128||!skillQuery.q&&skillPages.length>=skillTotal)return;
-  const generation=skillRequest;
-  if(commandSearch?.scope===scope&&commandSearch.generation===generation&&commandSearch.query===query)return;
-  clearTimeout(commandSearch?.timer);
-  const search=commandSearch={scope,generation,query};
-  const current=()=>search===commandSearch&&generation===skillRequest&&scope===composerCommands.scope()&&
-    composerCommands.query()===query&&canPickCommandSkill();
-  search.timer=setTimeout(async()=>{
-    if(!current()){if(search===commandSearch)commandSearch=null;return;}
-    try{
-      const value=await api('/api/sessions/'+currentId+'/catalog?kind=skills&q='+encodeURIComponent(query)+'&limit='+skillQuery.limit+'&offset=0');
-      if(!current()||!Array.isArray(value?.skills)){if(search===commandSearch)commandSearch=null;return;}
-      for(const skill of value.skills)if(skill?.id)skillIndex.set(skill.id,skill);
-      composerCommands.refresh();
-    }catch{if(search===commandSearch)commandSearch=null;}
-  },200);
+async function lookupCommandSkill(name){
+  if(!canPickCommandSkill())return true;
+  const scope=skillScope(),generation=skillRequest;
+  if(skillCatalogScope===scope&&catalogResults.skills&&!skillQuery.q&&skillPages.length>=skillTotal)return true;
+  const value=await api('/api/sessions/'+currentId+'/catalog?kind=skills&q='+encodeURIComponent(name)+'&limit='+skillQuery.limit+'&offset=0');
+  if(generation!==skillRequest||scope!==skillScope()||!canPickCommandSkill()||!Array.isArray(value?.skills))return false;
+  if(skillCatalogScope&&scope!==skillCatalogScope)return false;
+  skillCatalogScope=scope;
+  for(const skill of value.skills)if(skill?.id&&skill.name===name)skillIndex.set(skill.id,skill);
+  return true;
 }
 function resetSkillCatalog(){
-  clearTimeout(commandSearch?.timer);commandSearch=null;skillCatalogScope='';
+  skillCatalogScope='';
   clearTimeout(skillSearchTimer);$('skill-search').value='';$('skill-list').scrollTop=0;skillRequest++;
   catalogData.skills=[];catalogResults.skills=null;catalogTasks.skills=null;
   skillIndex=new Map();skillTotal=0;skillPages=[];skillQuery={q:'',offset:0,limit:200};invalidSkills=new Set();

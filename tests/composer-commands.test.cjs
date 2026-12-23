@@ -27,6 +27,28 @@ test('stale menu callbacks cannot affect the next session or newly disabled capa
   const f=fixture('/plan');f.changeScope();assert.equal(f.picker.choose('plan','original'),false);assert.equal(f.input.value,'/plan');assert.deepEqual(f.calls,[]);
   f.action.enabled=false;assert.equal(f.picker.choose('plan','another'),false);assert.deepEqual(f.calls,[]);
 });
+test('a pending typed skill only selects once and never resumes a stale or failed draft',async()=>{
+  for(const change of ['unchanged','scope','draft','failed','unknown']){
+    const f=fixture('/lookup task');
+    let release,reads=0,found=false;
+    f.picker.lookup=async name=>{
+      assert.equal(name,'lookup');reads++;
+      await new Promise(resolve=>release=resolve);
+      if(change==='failed')throw Error('offline');
+      found=change!=='unknown';return true;
+    };
+    f.picker.actions=name=>ComposerCommands.skillActions(found?[{id:'key',name:'lookup'}]:[],{name,select:row=>f.calls.push(row.id)});
+    const pending=f.picker.consume();
+    assert.equal(await f.picker.consume(),true);assert.equal(reads,1);
+    if(change==='draft')f.input.value='新的草稿';
+    if(change==='scope')f.changeScope();
+    release();assert.equal(await pending,change!=='unknown',change);
+    assert.equal(f.picker.pendingLookup,null);
+    assert.deepEqual(f.calls,change==='unchanged'?['key','input']:[]);
+    assert.equal(f.input.value,change==='unchanged'?'task':change==='draft'?'新的草稿':'/lookup task');
+    assert.equal(f.notices.length,change==='failed'?1:0);
+  }
+});
 test('destructive shortcuts open the existing confirmation pages without mutating',()=>{
   const pages=[],context={rename(){throw Error('no write');},archive(){throw Error('no write');},deletion(){throw Error('no write');}};
   const actions=ComposerCommands.session(context,page=>pages.push(page));
@@ -86,9 +108,14 @@ test('native slash commands insert on choose, preserve underscores, pass through
 
   input.value='/';
   picker.refresh();
-  assert.equal(menu.children[1].children[0].textContent,'/generative_ui');
-  assert.equal(menu.children[1].children[1].textContent,'技能 · Render widgets');
-  assert.equal(menu.children[2].children[1].textContent,'工作流 · Deploy workflow');
+  assert.deepEqual(picker.rows.map(row=>row.id),['boost','deploy-flow','plan','compact']);
+  assert.equal(menu.children[1].children[1].textContent,'工作流 · Deploy workflow');
+  for(const token of ['/generative','/generative_ui','/widgets']){
+    input.value=token;picker.refresh();
+    assert.equal(menu.hidden,true);
+    assert.deepEqual(picker.rows,[]);
+  }
+  assert.equal(picker.choose('generative_ui','agy-1'),false);
 
   for(const text of ['/boost refactor auth','/generative_ui chart','/plan api','/compact','/compact keep summary','/boost ']){
     input.value=text;
@@ -132,17 +159,19 @@ test('a unique skill becomes a verified selection with the remainder left in the
     {id:'disabled',name:'disabled',selectable:false},{id:'installed:p',kind:'plugin',name:'package'},
     {id:'bad',name:'path/to/file'},{id:'collision',name:'plan'},{id:'local',name:'btw'},
     {id:'first',name:'same'},{id:'second',name:'same'}];
-  const actions=()=>ComposerCommands.skillActions(rows,{select:skill=>f.calls.push(skill.id)});
+  const actions=name=>ComposerCommands.skillActions(rows,{name,select:skill=>f.calls.push(skill.id)});
   f.picker.actions=actions;
-  assert.deepEqual(actions().map(row=>row.id),['tools:check']);
+  for(const name of [undefined,'','tools','disabled','package','path/to/file','plan','btw','same']){
+    assert.deepEqual(actions(name),[]);
+  }
+  assert.deepEqual(actions('tools:check').map(row=>row.id),['tools:check']);
   assert.equal(f.picker.consume(),true);
   assert.equal(f.input.value,'配置\n继续');
   assert.equal(f.calls.includes('native-id'),true);
-  assert.equal(actions()[0].label,'Check project');
   f.input.value='/tools:check';
   rows[0].id='another-id';
   assert.equal(f.picker.choose('tools:check','original','','native-id'),false);
   assert.equal(f.input.value,'/tools:check');
-  f.picker.actions=()=>ComposerCommands.skillActions(rows,{select:()=>false});
+  f.picker.actions=name=>ComposerCommands.skillActions(rows,{name,select:()=>false});
   assert.equal(f.picker.consume(),true);assert.equal(f.input.value,'/tools:check');
 });

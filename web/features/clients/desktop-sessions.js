@@ -79,7 +79,15 @@ class DesktopSessionsView {
     this.rowsRoot.addEventListener('scroll',()=>this.saveListSnapshot(this.provider),{passive:true});
     this.commands=typeof ComposerCommands==='function'?new ComposerCommands({input:this.input,
       scope:()=>this.isChatOpen&&this.sid?JSON.stringify([this.provider,this.sid,this.generation,this.draftGateway,this.draftScope?.account]):null,
-      actions:()=>this.buildCommandActions(),onQuery:()=>this.ensureNativeCommands(),onError:text=>this.notify(text)}):null;
+      actions:name=>this.buildCommandActions(name),
+      onQuery:()=>{if(this.state?.capabilities?.slashCommands===true)this.ensureNativeCommands();},
+      lookup:async()=>{
+        const key=this.nativeCommandKey();
+        if(!key||this.nativeCommands.has(key)||!this.canMutate()||this.busy||this.toolbar.localCompose)return true;
+        const catalog=await this.ensureNativeCommands();
+        return !!catalog&&key===this.nativeCommandKey()&&this.canMutate()&&!this.toolbar.localCompose;
+      },
+      onError:text=>this.notify(text)}):null;
     this.toolbar=new ComposerToolbar({form:this.form,tools:this.tools,bottom:actions,actions:sendActions,input:this.input,body:this.composerBody,hint:this.modeHint,onPreferenceChange:()=>this.syncWorkModes(),sendState:()=>({running:this.state?.status==='active'||this.state?.capabilities?.stop===true&&this.hasPendingWrite('send'),hasDraft:!!this.input.value.trim()||this.attachments.rows.length>0||!!this.quotes?.quotes.length,pending:!!this.busy,sending:this.sendingHere()}),workMode:this.workMode,controls:{model:this.modelButton,quota:this.quotaButton,skills:this.skillsButton,permissions:this.permissionsButton,context:this.contextButton,attachments:this.attachButton,sendMode:this.mode}});
     this.offlineDraft={read:()=>this.draftFields(),restore:fields=>this.restoreOfflineDraft(fields)};
     this.attachments.onDraftChange=()=>this.toolbar.saveOfflineDraft?.();
@@ -700,11 +708,18 @@ class DesktopSessionsView {
   rememberCommands(key,value){
     if(!key||value?.pluginError)return;
     const native=this.state?.capabilities?.slashCommands===true;
-    if(native&&Array.isArray(value?.commands))this.nativeCommands.set(key,{commands:value.commands});
+    if(native&&Array.isArray(value?.commands)){
+      const commands=[],shortcuts=new Map();
+      for(const row of value.commands){
+        if(row.category==='skill')shortcuts.set(row.id,row);
+        else commands.push(row);
+      }
+      this.nativeCommands.set(key,{commands,shortcuts});
+    }
     if(!native&&Array.isArray(value?.skills)){
       const legacy=ClientIdentity.family(this.provider)==='deepseek'&&value.nativeSkillCommands!==true;
       const skills=legacy||value.capabilities?.skills===false?[]:value.skills.filter(row=>row?.id&&row.kind!=='plugin'&&row.selectable!==false&&row.enabled!==false)
-        .map(({id,name,description,displayName})=>({id,name,description,displayName}));
+        .map(({id,name})=>({id,name}));
       this.nativeCommands.set(key,{skills});
     }
     if(this.nativeCommands.size>32)this.nativeCommands.delete(this.nativeCommands.keys().next().value);
@@ -733,15 +748,15 @@ class DesktopSessionsView {
     this.nativeCommandsLoading.set(key,task);
     return task;
   }
-  nativeCommandActions(){
+  nativeCommandActions(name){
     if(this.state?.capabilities?.slashCommands!==true)return [];
     const cached=this.nativeCommands.get(this.nativeCommandKey());
     const ready=this.canMutate()&&!this.busy&&!this.toolbar.localCompose&&this.state?.capabilities?.send===true;
     const active=this.state?.status==='active';
     const disabledReason=active?'原会话运行中，排队或插话暂不支持 /指令 与 Skill，请等待当前回复结束后直接发送':!ready?'此指令当前不可用，请使用菜单中的可用选项。':'';
     const enabled=ready&&!active;
-    const rows=cached?.commands||[];
-    const result=rows.map(cmd=>({
+    const rows=cached?.commands||[],shortcut=name&&cached?.shortcuts?.get(name);
+    const result=(shortcut?[...rows,shortcut]:rows).map(cmd=>({
       id:cmd.id,
       label:typeof ComposerCommands==='function'?ComposerCommands.nativeLabel(cmd):cmd.description||cmd.name||cmd.id,
       description:cmd.description,
@@ -776,7 +791,7 @@ class DesktopSessionsView {
     await this.openWorkbenchChat(result.sessionId,session.host,text.trim().slice(0,60));
     return true;
   }
-  buildCommandActions(){
+  buildCommandActions(name){
     const agy=ClientIdentity.family(this.provider)==='antigravity';
     const review=agy?DesktopReview.commands(this):[];
     if(agy&&this.state?.capabilities?.sideChat===true){
@@ -790,18 +805,20 @@ class DesktopSessionsView {
     }
     const reserved=new Set(review.flatMap(row=>[row.id,...(row.aliases||[])]));
     if(agy){reserved.add('side');reserved.add('btw');}
-    const native=[...review,...this.nativeCommandActions().filter(row=>!reserved.has(row.id)&&
+    const native=[...review,...this.nativeCommandActions(name).filter(row=>!reserved.has(row.id)&&
       (row.category==='system'||!ComposerCommands.known.has(row.id)))];
     const nativeIds=new Set(native.map(row=>row.id));
     const controls=ComposerCommands.controls({model:this.modelButton,skills:this.skillsButton,permissions:this.permissionsButton,context:this.contextUsage,workMode:this.workMode})
       .filter(row=>!nativeIds.has(row.id)&&!(this.state?.capabilities?.slashCommands===true&&['plan','goal'].includes(row.id)));
     const extra=(this.commandActions?.()||[]).filter(row=>!nativeIds.has(row.id));
+    if(!name||nativeIds.has(name)||reserved.has(name))return [...native,...controls,...extra];
     const skills=this.nativeCommands.get(this.nativeCommandKey())?.skills;
     const picks=ComposerCommands.skillActions(skills,{
+      name,
       enabled:this.canMutate()&&!this.busy&&!this.toolbar.localCompose&&this.state?.capabilities?.send===true,
       select:skill=>this.selectSkill(skill,true),
     });
-    return [...native,...controls,...extra,...picks.filter(row=>!nativeIds.has(row.id)&&!reserved.has(row.id))];
+    return [...native,...controls,...extra,...picks];
   }
   renderNotice(){
     if(this.resumeAttempt){const message=this.resumeAttempt.waitingNetwork?'正在等待网络恢复…':'正在接续原会话…';this.setStatus(message);this.notice.textContent=BridgeI18n.t(message);this.notice.hidden=false;return;}
@@ -1324,7 +1341,8 @@ class DesktopSessionsView {
     return prefix+' '+this.quotes.serialize(raw.slice(prefix.length).trimStart());
   }
   async submit(){
-    if(this.commands?.consume?.())return;
+    const consumed=this.commands?.consume();
+    if(consumed&&await consumed)return;
     if(this.toolbar.localCompose){
       if(this.busy||this.composerDrafts?.pending(this.draftScope)||[...this.pending.keys()].some(key=>key.startsWith(this.provider+':'+this.sid+':send:'))){
         this.error.textContent=BridgeI18n.t('上次发送结果尚未确认，请检查聊天记录或先处理未确认记录。');return;

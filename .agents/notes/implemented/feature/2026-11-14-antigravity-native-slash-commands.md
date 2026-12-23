@@ -21,7 +21,7 @@ Antigravity 原生客户端（Language Server）通过 `GetSlashCommands` 提供
      - 新增 `compact`、`goal`（`operation='set'`）及 `work-mode`（`default` / `plan`，持久化于 session settings 并仅在空闲且无待审批确认时应用；进入计划模式前核验当前模型的原生 `/plan` 能力，缺失或读取失败不修改既有设置，回到普通模式不依赖指令目录）；
      - 忙碌状态下通过 hook 执行 `queue` / `steer` 时，显式拒绝包含 `/` 指令、`plugins` 或 `plan`/`goal` 模式的后续消息，避免在原生会话运行期间旁路丢弃结构化字段。此检查同时读取已保存的计划模式；指令目录不可读时，不能证明未知 `/指令` 是普通文本，因此拒绝排队/插话，正常文字与明确的多级路径仍可排队。
 2. **共享前后端与 Relay 协议适配**：
-   - `web/features/chat/composer-commands.js` 在中文菜单使用 `技能 ·` 和 `工作流 ·` 前缀，选择后填入 `/<id> `。
+   - `web/features/chat/composer-commands.js` 最初在中文菜单使用 `技能 ·` 和 `工作流 ·` 前缀。[技能选择入口调整](../simplification/2026-12-24-command-menu-skills.md)后，菜单保留系统指令和带 `工作流 ·` 前缀的工作流。选择原生指令后填入 `/<id> `，手输完整技能名时仍按原生类别核验。
    - `web/features/clients/desktop-sessions.js` 按当前作用域缓存原生目录，`/plan` 和 `/goal` 只在目录提供时显示。`/compact` 还需符合上下文压缩条件。仅在 `capabilities.multiSkills === true` 时允许多选。
    - 在 `relay/protocol.py` 将 Antigravity 的 `compact`、`goal` POST 动作加入 shared relay 白名单，并在 `web/shared/i18n.js` 补齐对应中英翻译。
 

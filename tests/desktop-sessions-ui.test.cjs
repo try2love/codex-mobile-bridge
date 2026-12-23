@@ -2108,14 +2108,23 @@ test('Antigravity live session enables native slash commands, multi-select skill
  if(!view.input.setAttribute)view.input.setAttribute=()=>{};
  if(!view.input.removeAttribute)view.input.removeAttribute=()=>{};
  const Commands=ui.run('ComposerCommands');
- const picker=new Commands({input:view.input,scope:()=>view.sid,actions:()=>view.buildCommandActions(),onError:text=>view.notify(text)});
+ const picker=new Commands({input:view.input,scope:()=>view.sid,actions:name=>view.buildCommandActions(name),onError:text=>view.notify(text)});
  view.commands=picker;
  const actions=view.buildCommandActions();
- for(const id of ['boost','teamwork','plan','goal','compact','gdrive','generative_ui','deploy-flow']){
+ assert.equal(actions.some(row=>row.category==='skill'),false);
+ assert.equal(view.nativeCommands.get(view.nativeCommandKey()).commands.some(row=>row.category==='skill'),false);
+ for(const id of ['boost','teamwork','plan','goal','compact','deploy-flow']){
   const matches=actions.filter(row=>row.id===id);
   assert.equal(matches.length,1,id);
   assert.equal(matches[0].native,true,id);
   assert.equal(matches[0].enabled,true,id);
+ }
+
+ for(const id of ['gdrive','generative_ui']){
+  view.input.value='/'+id+' check';
+  assert.equal(picker.consume(),false);
+  assert.equal(picker.nativeIntent?.category,'skill');
+  assert.equal(picker.nativeIntent?.id,id);
  }
 
  // Native /plan and /boost pass straight through consume() to send without switching local workMode dropdown

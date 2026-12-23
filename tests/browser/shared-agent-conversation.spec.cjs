@@ -345,7 +345,7 @@ test('Antigravity keeps only verified Windows document aliases clickable',async(
   expect(requests[0].url).not.toContain('User');
 });
 
-test('Codex slash skills use native skill IDs and preserve unsent text across a page search',async({page})=>{
+test('Codex slash menu keeps one picker, preserves the plus entry and resolves typed skills across pages',async({page},info)=>{
   await page.goto('/?case=success');await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);
   await page.evaluate(async()=>{
     await BridgeFeatures.load('chat');BridgeUpdates.suspend();
@@ -354,22 +354,44 @@ test('Codex slash skills use native skill IDs and preserve unsent text across a 
     workbench.open(currentId,currentHost,{cwd:'/fixture'});
     state={id:currentId,connected:true,status:'idle',cwd:'/fixture',draftAccountIdentity:'first'};
     $('message').disabled=false;$('skills-button').hidden=false;$('skills-button').disabled=false;
+    attachments.open(chatKey());attachments.setLocked(false);$('attach-button').disabled=false;composerToolbar.sync();
     window.mockSkillCalls=[];
     api=async(url,body)=>{
       mockSkillCalls.push({url,body});
       const query=new URL(url,location.href).searchParams.get('q');
       const skills=query?[{id:'selected-native-id',name:'review-project',displayName:'Review Project',description:'核对项目'}]:
-        [{id:'first-page',name:'ordinary',displayName:'Another',description:'普通技能'}];
-      return {skills,selectedSkills:[],total:query?1:210};
+        Array.from({length:200},(_,i)=>({id:'first-'+i,name:'ordinary-'+i,displayName:'Another '+i,description:'普通技能'}));
+      return {skills,selectedSkills:skills.filter(s=>selectedSkills.has(s.id)),total:query?1:210};
     };
     await loadSkills();
   });
   const input=page.locator('#message'),menu=page.locator('#composer .composer-commands');
+  await input.fill('/');
+  const shortcut=menu.getByRole('option').filter({hasText:'/skills'});
+  await expect(shortcut).toHaveCount(1);
+  await expect(menu).not.toContainText('/ordinary');
+  await page.screenshot({path:info.outputPath('command-only.png')});
+  await shortcut.click();
+  const picker=page.locator('#skills-dialog');
+  await expect(picker).toBeVisible();
+  await expect(picker.locator('.skill-option')).toHaveCount(200);
+  await picker.locator('[data-close="skills-dialog"]').last().click();
+  await expect(input).toHaveValue('');
   await input.fill('/review');
-  await expect(menu).toContainText('核对项目');
-  await menu.getByRole('option').filter({hasText:'核对项目'}).click();
+  await expect(menu).toBeHidden();
+  expect(await page.evaluate(()=>mockSkillCalls.filter(c=>c.url.includes('kind=skills')&&new URL(c.url,location.href).searchParams.get('q')))).toEqual([]);
+  await input.fill('/review-project 继续输入草稿');
+  await page.evaluate(()=>$('composer').requestSubmit());
   await expect(page.locator('#skill-pills')).toContainText('Review Project');
-  await input.fill('继续输入草稿');
+  await page.locator('#attach-button').click();
+  await page.locator('.attachment-menu[open]').getByRole('button',{name:'Skill (1)',exact:true}).click();
+  await expect(picker).toBeVisible();
+  await picker.locator('#skill-search').fill('review-project');
+  await expect(picker.locator('.skill-option input[value="selected-native-id"]')).toBeChecked();
+  await picker.locator('.skill-option input').uncheck();
+  await expect(page.locator('#skill-pills .skill-pill')).toHaveCount(0);
+  await picker.locator('.skill-option input').check();
+  await picker.locator('[data-close="skills-dialog"]').last().click();
   expect(await page.evaluate(()=>[...selectedSkills])).toEqual(['selected-native-id']);
   expect(await page.evaluate(()=>mockSkillCalls.filter(call=>call.body))).toEqual([]);
   await expect(input).toHaveValue('继续输入草稿');
@@ -381,13 +403,22 @@ test('Antigravity system slash descriptions are localized while workflow names a
     const {view}=agentFixture,request=view.request;
     view.request=async(url,body)=>url.includes('/catalog')?{commands:[
       {id:'teamwork',category:'system',description:'Invoke the multi-agent team'},
+      {id:'gdrive',category:'skill',description:'Drive access'},
       {id:'deploy-flow',category:'workflow',description:'Publish staging build'},
     ]}:request(url,body);
-    Object.assign(view.state.capabilities,{slashCommands:true,skills:true});
+    const detail=agentFixture.detail;
+    const capabilities={...view.state.capabilities,slashCommands:true,skills:true};
+    agentFixture.detail=()=>({...detail(),capabilities});
+    view.state.capabilities=capabilities;
     await view.ensureNativeCommands();
   });
   const root=page.locator('[data-agent-fixture]'),input=root.locator('.ds-conversation textarea').last();
   const menu=root.locator('.composer-commands');
+  await input.fill('/');
+  await expect(menu).toContainText('/teamwork');
+  await expect(menu).not.toContainText('/gdrive');
+  await input.fill('/gdrive');
+  await expect(menu).toBeHidden();
   await input.fill('/协作');
   await expect(menu.getByRole('option')).toHaveCount(1);
   await expect(menu).toContainText('让多个智能体协作完成任务');
@@ -406,9 +437,15 @@ test('Antigravity system slash descriptions are localized while workflow names a
   await page.evaluate(()=>agentFixture.view.submit());
   expect(await page.evaluate(()=>agentFixture.calls.filter(c=>c.body).map(c=>[c.body.text,c.body.nativeCommand])))
     .toEqual([['/teamwork > reference\n\ncheck files',{id:'teamwork',category:'system'}]]);
+  await input.fill('/gdrive explain this');
+  await page.evaluate(()=>agentFixture.view.submit());
+  expect(await page.evaluate(()=>agentFixture.calls.filter(c=>c.body).at(-1).body.nativeCommand)).toEqual({id:'gdrive',category:'skill'});
+  await input.fill('ordinary text');
+  await page.evaluate(()=>agentFixture.view.submit());
+  expect(await page.evaluate(()=>agentFixture.calls.filter(c=>c.body).at(-1).body.nativeCommand)).toBeUndefined();
 });
 
-for(const provider of ['claude','deepseek','zcode'])test(provider+' slash skills load on demand, keep IDs and stay out of a model prompt',async({page})=>{
+for(const provider of ['claude','deepseek','zcode'])test(provider+' slash suggestions omit skills and explicit selection keeps native IDs out of the prompt',async({page})=>{
   await openAgent(page,provider,{completed:true});
   const token=provider==='claude'?'package:check':'check-project';
   await page.evaluate(({provider,token})=>{
@@ -432,19 +469,22 @@ for(const provider of ['claude','deepseek','zcode'])test(provider+' slash skills
   const menu=root.locator('.composer-commands');
   await input.fill('普通草稿');
   expect(await page.evaluate(()=>agentFixture.catalog)).toEqual([]);
-  await input.fill('/check');
-  await expect(menu.getByRole('option')).toHaveCount(2);
-  await expect(menu).toContainText('技能 · 项目检查');
-  await expect(menu).not.toContainText('private-path');
-  expect(await menu.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
-  await menu.getByRole('option').filter({hasText:'项目检查'}).click();
-  await expect(input).toHaveValue('');
-  await expect(root.locator('.skill-pill')).toContainText(token);
-  expect(await page.evaluate(()=>agentFixture.calls.some(c=>c.body))).toBe(false);
-  expect(await page.evaluate(()=>agentFixture.catalog)).toEqual([expect.stringContaining('section=skills')]);
+  await input.fill('/');
+  await expect(menu).toContainText('/skills');
+  await expect(menu).not.toContainText('/check');
+  expect(await page.evaluate(()=>agentFixture.catalog)).toEqual([]);
   await input.fill('/'+token+' 检查这份文件');
   await page.evaluate(()=>agentFixture.view.submit());
   await expect(input).toHaveValue('检查这份文件');
+  await expect(root.locator('.skill-pill')).toContainText(token);
+  expect(await page.evaluate(()=>agentFixture.catalog)).toEqual([expect.stringContaining('section=skills')]);
+  expect(await page.evaluate(()=>agentFixture.calls.some(c=>c.body))).toBe(false);
+  await input.fill('/check');
+  await expect(menu).toBeHidden();
+  await input.fill('/');
+  await expect(menu).not.toContainText('项目检查');
+  await expect(menu).not.toContainText('private-path');
+  await input.fill('检查这份文件');
   await page.evaluate(()=>agentFixture.view.submit());
   expect(await page.evaluate(()=>agentFixture.calls.filter(c=>c.body).map(c=>[c.body.text,c.body.plugins]))).toEqual([['检查这份文件',['selected-id']]]);
 });
