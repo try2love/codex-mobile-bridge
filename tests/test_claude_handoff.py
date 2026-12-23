@@ -130,6 +130,40 @@ class ClaudeHandoff(unittest.IsolatedAsyncioTestCase):
             acknowledgement = await self.wait_request('handoff-ack')
             self.assertEqual(acknowledgement['handoffId'], 'offer-3')
 
+    async def test_close_fences_an_inflight_and_a_queued_idle_write(self):
+        entered, release = threading.Event(), threading.Event()
+        closing, stopped = threading.Event(), threading.Event()
+        original = self.desktop.write
+        idle = {'generation': self.desktop.generation, 'type': 'idle', 'seq': 0}
+
+        def hold_idle(value):
+            if value['type'] == 'idle':
+                entered.set()
+                if not release.wait(3):
+                    raise TimeoutError('idle write was not released')
+            original(value)
+            if value['type'] == 'stop':
+                stopped.set()
+
+        def close():
+            closing.set()
+            self.desktop.close()
+
+        with patch.object(self.desktop, 'write', side_effect=hold_idle):
+            writer = asyncio.create_task(self.desktop._write_locked(idle))
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 1))
+                shutdown = asyncio.create_task(asyncio.to_thread(close))
+                self.assertTrue(await asyncio.to_thread(closing.wait, 1))
+                await asyncio.to_thread(stopped.wait, .2)
+            finally:
+                release.set()
+            await asyncio.gather(writer, shutdown)
+        self.assertEqual(self.request()['type'], 'stop')
+        with self.assertRaises(OSError):
+            await self.desktop._write_locked(idle)
+        self.assertEqual(self.request()['type'], 'stop')
+
     async def test_failed_idle_write_does_not_stop_the_monitor(self):
         original = self.desktop.write
         def failed(value):

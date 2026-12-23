@@ -10,6 +10,7 @@ import hmac
 import json
 import re
 import secrets
+import threading
 import time
 from pathlib import Path
 
@@ -51,6 +52,7 @@ class FileDesktop:
         self.generation = secrets.token_hex(16)
         self.seq = 0
         self.lock = asyncio.Lock()
+        self._writer = threading.Lock()
         self.cached = {}
         self.stamp = None
         self.message = ''
@@ -104,7 +106,6 @@ class FileDesktop:
                             request.get('type') != 'idle' or request.get('seq') != self.seq or
                             value.get('seq') != self.seq):
                         continue
-                    self.stopped = True
                     try:
                         await self._write_locked({'generation': self.generation,
                             'seq': self.seq, 'type': 'handoff-ack', 'handoffId': offer})
@@ -118,7 +119,17 @@ class FileDesktop:
 
     async def _write_locked(self, value):
         """Keep the mailbox lock until a submitted filesystem write settles."""
-        task = asyncio.create_task(asyncio.to_thread(self.write, value))
+        # close() can run on another thread without acquiring the asyncio lock.
+        # Serialize the complete temp-file replacement with its final stop packet.
+        def publish():
+            with self._writer:
+                if self.stopped:
+                    raise OSError('Claude 文件桥接已停止')
+                if value['type'] == 'handoff-ack':
+                    self.stopped = True
+                self.write(value)
+
+        task = asyncio.create_task(asyncio.to_thread(publish))
         try:
             return await asyncio.shield(task)
         except asyncio.CancelledError:
@@ -268,9 +279,10 @@ class FileDesktop:
                 self.lock.release()
 
     def close(self):
-        if not self.stopped:
-            self.write({'generation': self.generation, 'seq': self.seq + 1, 'type': 'stop'})
-        self.stopped = True
+        with self._writer:
+            if not self.stopped:
+                self.write({'generation': self.generation, 'seq': self.seq + 1, 'type': 'stop'})
+                self.stopped = True
         if self.monitor and not self.monitor.done():
             loop = self.monitor.get_loop()
             try:

@@ -19,6 +19,10 @@
 - 输入 `/` 时，Codex、Claude、DeepSeek、ZCode 和 Antigravity 不再逐项列出技能。点左下角的「＋」或输入 `/skills`，都能打开同一个技能选择器。Antigravity 的系统指令和工作流仍在菜单里。
 - 记得技能名时，仍可直接输入支持的完整名称。如果查询期间改了草稿或切换了会话，稍后返回的结果不会覆盖新输入或触发发送。
 
+### Claude 连接
+
+- 修复关闭 Claude Desktop 连接时，较晚返回的消息确认可能干扰断开连接的问题。
+
 ### 升级提示
 
 建议先更新网关，再覆盖安装手机 App。离线查看文件修改需要新版 App。如果仍显示旧页面，请选择「更多 → 刷新页面」。手机构建号 **174**，iOS 显示版本 **2.2.4**。iOS 和鸿蒙提供未签名安装包及源码，覆盖安装请沿用原签名。
@@ -46,6 +50,10 @@ Tap a file in a conversation to compare additions and deletions. Expand the surr
 
 - Typing `/` in Codex, Claude, DeepSeek, ZCode or Antigravity no longer lists every skill. Tap **+** or type `/skills` to open the same skill picker. Antigravity system commands and workflows stay in the menu.
 - You can still type a supported skill’s full name. If you edit the draft or switch conversations while the app looks it up, a late result won’t replace your text or send a message.
+
+#### Claude connections
+
+- Fixed a race where a late message acknowledgement could interfere with disconnecting from Claude Desktop.
 
 #### Upgrading
 
