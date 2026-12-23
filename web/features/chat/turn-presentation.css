@@ -27,6 +27,15 @@
 .chat-process-group:not(.is-wide) .activity>summary{display:flex;align-items:center;gap:8px;min-height:28px;padding:0;list-style:none;color:var(--muted);font-size:var(--message-size)}
 .chat-process-group:not(.is-wide) .activity>summary::-webkit-details-marker{display:none}
 .activity>summary .chat-activity-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-process-group-toggle,.activity>summary .chat-activity-text{font-variant-numeric:tabular-nums}
+.chat-process-group-toggle{max-width:100%}
+.chat-process-group-toggle>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.timeline .chat-clock-parts{display:flex;flex-wrap:wrap;min-width:0;column-gap:.85em;line-height:1.45;text-align:start;overflow:hidden}
+.timeline .chat-clock-parts>span{min-width:0;white-space:normal;overflow-wrap:anywhere}
+.timeline .chat-clock-parts>span:first-child{text-wrap:balance}
+.timeline .chat-clock-parts>span:last-child{position:relative}
+.timeline .chat-clock-parts>span:last-child>span{position:absolute;inset-inline-end:100%;width:.85em;text-align:center}
+.timeline .chat-clock-parts>span:last-child::after{content:attr(data-reserve);display:block;white-space:nowrap;visibility:hidden;height:0;overflow:hidden}
 .chat-process-group.is-wide .chat-process-group-toggle{display:none}
 .chat-process-group.is-wide .chat-process-group-region{display:block;overflow:visible}
 .chat-process-group.is-wide .chat-process-group-body{block-size:auto;max-height:none;overflow:visible;border:0;padding:0}

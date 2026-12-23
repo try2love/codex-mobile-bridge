@@ -85,6 +85,20 @@ test('Harmony archive pages native records and preserves Unicode body chunks wit
   assert.equal((await f.archive.list(f.account)).sessions.length,1);
  }finally{f.close();}
 });
+test('Harmony retains a running wait in a folded descriptor and drops it on native completion',async()=>{
+ const f=await fixture();
+ try{
+  const sleep={durationMs:60000,startedAt:1798000000000,running:true};
+  const save=async(active)=>{
+   const marker=message('group','',1,{role:'activity',kind:'processPage',turnStatus:active?'inProgress':'completed',...(active?{sleep}:{})});
+   marker.version=active?'v1':'v2';
+   await f.merge({turns:[{id:'turn',questionTime:123,messages:[message('q','Question',0,{role:'user'}),marker]}]});
+   return (await f.archive.page(f.account,f.session,{})).turns[0].processes[0];
+  };
+  assert.deepEqual({... (await save(true)).sleep},sleep);
+  assert.equal((await save(false)).sleep,undefined);
+ }finally{f.close();}
+});
 test('Harmony process paging keeps source positions and complete expanded process rows',async()=>{
  const f=await fixture();
  try{

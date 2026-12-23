@@ -18,6 +18,7 @@ from pathlib import Path
 
 from bridge.features.sessions.create import runtime_environment
 from bridge.features.sessions.model import attachment_prompt, normalize_state, normalize_request
+from bridge.features.sessions.sleep import record_tool_timing
 from bridge.features.sessions.tool_images import TOOL_IMAGE_CACHE, public_turns
 from bridge.features.workspace.uploads import Uploads
 from bridge.features.workspace.workspace import Workspace
@@ -231,6 +232,7 @@ class SideChat:
                 source = params['turn']
                 turn = self._turn(source['id'])
                 if method == 'turn/started':
+                    turn.pop('_sleepTimings', None)
                     pending = next((row for row in self.submissions.values() if row['status'] == 'unknown' and row.get('mode') != 'steer' and not row.get('turnId')), None)
                     if pending is not None:
                         pending['turnId'] = source['id']
@@ -248,6 +250,7 @@ class SideChat:
                     self.state['requests'] = [r for r in self.state['requests'] if r['params'].get('turnId') != source['id']]
             elif method in ('item/started', 'item/completed'):
                 turn = self._turn(params['turnId'])
+                record_tool_timing(turn, method, params)
                 item = copy.deepcopy(params['item'])
                 index = next((i for i, x in enumerate(turn['items']) if x['id'] == item['id']), None)
                 if index is None:

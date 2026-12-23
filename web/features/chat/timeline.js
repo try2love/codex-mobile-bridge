@@ -91,7 +91,7 @@ class ChatTimeline {
       this.restore(this.anchor,this.following);
     });
   }
-  dispose(){this.abort.abort();this.readFeedback?.dispose();this.unlisten?.();this.sync?.dispose();window.BridgeMermaidCards?.clearScope(this.mermaidScope);this.stopObserving();this.viewport.removeEventListener('click',this.onActivityClick,true);this.viewport.removeEventListener('wheel',this.onWheel);this.viewport.removeEventListener('touchstart',this.onTouchStart);this.viewport.removeEventListener('touchmove',this.onTouchMove);this.newer.hidden=true;}
+  dispose(){this.abort.abort();stopChatTurnClocks(this.container);this.readFeedback?.dispose();this.unlisten?.();this.sync?.dispose();window.BridgeMermaidCards?.clearScope(this.mermaidScope);this.stopObserving();this.viewport.removeEventListener('click',this.onActivityClick,true);this.viewport.removeEventListener('wheel',this.onWheel);this.viewport.removeEventListener('touchstart',this.onTouchStart);this.viewport.removeEventListener('touchmove',this.onTouchMove);this.newer.hidden=true;}
   atBottom(){return chatFollowsLatest(this.viewport);}
   compactLayout(){return (this.viewport.closest?.('.chat')?.clientWidth||this.viewport.clientWidth)<=720;}
   nearTop(){return this.viewport.scrollTop<=160;}
@@ -135,7 +135,9 @@ class ChatTimeline {
     this.refreshActions();
     this.restore(anchor,bottom);
   }
-  foldOptions(following=this.following){return {viewport:this.viewport,following,responsive:true,compact:this.compact,live:!this.cached&&this.active()&&!globalThis.window?.OfflineChatReader?.enabled,onDisclosure:(id,open,manual)=>this.sync?.disclosure(id,open,manual)};}
+  foldOptions(following=this.following){return {viewport:this.viewport,following,responsive:true,compact:this.compact,
+    live:!this.cached&&this.active()&&!globalThis.window?.OfflineChatReader?.enabled,offline:!!this.syncTarget?.offline,
+    onDisclosure:(id,open,manual)=>this.sync?.disclosure(id,open,manual)};}
   collapseRetained(){
     for(const control of this.container.children)if(control.__chatRetained)control.__chatCollapse();
   }

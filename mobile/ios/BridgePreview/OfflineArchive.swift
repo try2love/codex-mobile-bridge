@@ -531,7 +531,9 @@ final class OfflineArchive {
             }
             if row["kind"] as? String=="processPage" && mode != "process" {
                 var groups=meta["processes"] as! [[String:Any]]
-                groups.append(["key":row["key"]!,"version":row["version"]!,"order":index,"processCursor":row["key"]!]);meta["processes"]=groups
+                var group:[String:Any]=["key":row["key"]!,"version":row["version"]!,"order":index,"processCursor":row["key"]!]
+                group["sleep"]=row["sleep"] as? [String:Any]
+                groups.append(group);meta["processes"]=groups
             } else { output.append(row) }
             turns[turn]=meta
         }

@@ -246,6 +246,7 @@ function groupChatProcessNodes(container,nodes,{compact}){
         if(owner)(owner.__chatGroupChoices??=new Map()).set(group.__choiceKey,!group.__open);
         else group.__manual=!group.__open;
         group.__applyDefaults();
+        owner?.__chatPaintClock?.();
       };
     }
     group.dataset.key=key;group.__prose=prose;
@@ -255,7 +256,7 @@ function groupChatProcessNodes(container,nodes,{compact}){
       const open=!group.__compact||group.__prose||group.__count<2||group.__open;
       group.classList.toggle('is-wide',!group.__compact);group.classList.toggle('is-closed',!open);
       group.__toggle.setAttribute('aria-expanded',String(open));group.__region.inert=!open;
-      const text=BridgeI18n.t('思考与执行')+' '+group.__count;
+      const text=group.__label=BridgeI18n.t('思考与执行')+' '+group.__count;
       if(group.__toggle.lastElementChild?.textContent!==text){
         const label=document.createElement('span');label.textContent=text;group.__toggle.replaceChildren(chatProcessIcon('process'),label);
       }

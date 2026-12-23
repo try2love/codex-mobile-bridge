@@ -8,6 +8,7 @@ import re
 import uuid
 
 from bridge.features.workspace.paths import native_path
+from bridge.features.sessions.sleep import end_tool_sleep, project_tool_sleep
 
 _USER_REQUEST_RE = re.compile(r'<USER_REQUEST>\s?(.*?)\s?</USER_REQUEST>', re.DOTALL)
 _SYSTEM_TAGS_RE = re.compile(
@@ -824,6 +825,7 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
     current_turn = None
     last_usage = None
     pending_tool_msgs = []
+    active_waits = {}
     edit_targets = set()
     confirmed = _confirmed_edits(steps)
     prev_ts = None
@@ -942,6 +944,7 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
 
         if step_type == 'PLANNER_RESPONSE':
             pending_tool_msgs.clear()
+            active_waits.clear()
             edit_targets.clear()
             in_tok = step.get('input_tokens')
             cache_tok = step.get('cache_read_tokens') or 0
@@ -995,6 +998,10 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
                         msg['status'] = tc['status']
                     if isinstance(tc, dict) and isinstance(tc.get('name'), str) and tc['name']:
                         msg['toolName'] = tc['name'][:160]
+                        if tc['name'] == 'run_command':
+                            project_tool_sleep(msg, tc['name'], _clean_args(tc.get('args')), tc)
+                            if msg.get('sleep', {}).get('running') and isinstance(tc.get('id'), str) and tc['id']:
+                                active_waits[tc['id']] = msg
                     messages.append(msg)
                     turn['messages'].append(msg)
                     pending_tool_msgs.append(msg)
@@ -1025,6 +1032,12 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
                 turn['messages'].append(msg)
 
         elif step_type in ('GENERIC', 'TOOL_RESPONSE'):
+            call_id = step.get('tool_call_id') or step.get('toolCallId')
+            if step_type == 'TOOL_RESPONSE' and step_status not in ('RUNNING', 'PENDING', 'IN_PROGRESS'):
+                if isinstance(call_id, str) and call_id:
+                    end_tool_sleep(active_waits.pop(call_id, None))
+                elif len(pending_tool_msgs) == 1:
+                    end_tool_sleep(pending_tool_msgs[0])
             content = step.get('content')
             preview = content.strip() if isinstance(content, str) and content.strip() else ''
             if (step_type == 'GENERIC' and edit_targets and step_status == 'DONE' and step_ts

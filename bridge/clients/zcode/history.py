@@ -9,6 +9,7 @@ from pathlib import Path
 
 from bridge.clients.errors import BridgeUnavailable
 from bridge.features.sessions.identity import same_cwd
+from bridge.features.sessions.sleep import project_tool_sleep
 from .presentation import composer_presentation
 
 
@@ -169,6 +170,7 @@ def _process_part(part, parent):
     if value['type'] == 'tool':
         state = value.get('state') if isinstance(value.get('state'), dict) else {}
         tool = str(value.get('tool') or '工具')
+        project_tool_sleep(row, tool, state.get('input'))
         fields = [field if isinstance(field, str) else json.dumps(field, ensure_ascii=False) if field else ''
                   for field in (state.get('input'), state.get('output'), state.get('error'))]
         row.update(role='activity', kind='toolCall', toolName=tool[:160], title=tool[:160],

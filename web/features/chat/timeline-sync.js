@@ -352,7 +352,14 @@ class ChatTimelineSync {
       const earlier=!!group.previous||group.error==='earlier';
       append({...marker,key:'process-earlier:'+row.key,pageDirection:'earlier',pageVisible:earlier,
         pageLoading:!!filling&&earlier,pageError:group.error==='earlier'});
-      for(const step of group.rows)append(step);
+      for(const step of group.rows){
+        // A newer summary may have ended the wait before the open page
+        // catches up. Keep its readable body without reviving the old clock.
+        if(step.sleep?.running&&group.loadedVersion!==group.version&&
+           (row.sleep?.startedAt!==step.sleep.startedAt||row.sleep.durationMs!==step.sleep.durationMs))
+          append({...step,sleep:{...step.sleep,running:false}});
+        else append(step);
+      }
       const laterError=!!group.error&&group.error!=='earlier';
       append({...marker,key:'process-later:'+row.key,pageDirection:'later',pageVisible:!!group.next||laterError,
         pageLoading:!!filling&&!earlier,pageError:laterError});

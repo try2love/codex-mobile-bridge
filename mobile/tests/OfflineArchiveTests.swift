@@ -70,7 +70,9 @@ struct OfflineArchiveTests {
         }
         // The explicit process marker precedes children but is not itself a tool step.
         var marker = messages[1]; var markerRow = marker["row"] as! [String: Any]
-        markerRow["role"] = "activity";marker["row"] = markerRow;messages[1] = marker
+        markerRow["role"] = "activity"
+        markerRow["sleep"] = ["durationMs": 60000, "startedAt": 1798000000000, "running": true]
+        marker["row"] = markerRow;messages[1] = marker
         let event: [String: Any] = ["sessionId": "records", "title": "Records", "clearRevision": account.clearRevision,
             "syncedAt": Int64(100), "complete": true, "turns": [["id": "large", "questionTime": Int64(100), "messages": messages]]]
         try archive.merge(account, event: event, manual: true)
@@ -78,6 +80,10 @@ struct OfflineArchiveTests {
         let rows = page["rows"] as! [[String: Any]]
         check(rows.count <= 40 && rows.contains { $0["key"] as? String == "record-1999" }, "first page contains the final message without loading process children")
         check(page["readRecords"] as? Int == 3, "first screen reads three visible records rather than two thousand")
+        let groups = (page["turns"] as! [[String:Any]])[0]["processes"] as! [[String:Any]]
+        let sleep = groups[0]["sleep"] as? [String:Any]
+        check(sleep?["durationMs"] as? Int == 60000 && sleep?["startedAt"] as? Int == 1798000000000,
+              "folded wait timing is available without loading child steps")
         let process = try archive.recordPage(account, session: "records", event: ["mode": "process", "key": "record-1"])!
         check((process["rows"] as! [[String: Any]]).count <= 40 && process["next"] is String, "process is directly pageable")
         let keys = try archive.seed(account, event: ["sessionId": "records", "keys": ["record-1998"]])

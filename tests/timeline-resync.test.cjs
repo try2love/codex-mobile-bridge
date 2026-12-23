@@ -29,6 +29,20 @@ function syncProjection(){
  return vm.runInContext('({mergeChatSyncRows,carryChatSyncContext,ChatTimelineSync,window,document,navigator})',context);
 }
 
+test('a newer folded summary can end a wait before an already open page catches up',()=>{
+ const {ChatTimelineSync}=syncProjection();
+ const sleep={durationMs:90000,startedAt:1798000000000,running:true};
+ const row={key:'g',kind:'processPage',turnId:'turn',sleep};
+ const step={key:'s',turnId:'turn',kind:'sleep',sleep,text:'details'};
+ const group={loadedVersion:'1',version:'2',rows:[step]};
+ const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{host:{},turns:new Map(),rows:[row],processes:new Map([['g',group]])});
+ assert.equal(sync.project()[1].sleep.running,true);
+ delete row.sleep;
+ assert.equal(sync.project()[1].sleep.running,false);
+ assert.equal(sync.project()[1].text,'details');
+ assert.equal(step.sleep.running,true);
+});
+
 test('a recovered original input precedes its running process before and after hydration',()=>{
  const {ChatTimelineSync}=syncProjection(),frames=[];
  const host={renderSync(page){this.cached=page.cached;frames.push(page.rows.map(row=>row.key));}};

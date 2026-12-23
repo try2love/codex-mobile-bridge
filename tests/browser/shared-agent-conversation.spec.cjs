@@ -571,6 +571,64 @@ async function openFoldingRun(page,provider,preferences){
   return page.locator('[data-agent-fixture]');
 }
 
+test('live sleep follows disclosure without losing the original command, step choice or draft',async({page})=>{
+  const root=await openFoldingRun(page,'antigravity',{processDefault:'closed',runningGroupsOpen:false,runningDetails:'closed'});
+  await page.evaluate(()=>{
+    const f=agentFixture;f.now=Date.now();Date.now=()=>f.now;
+    const sleep={durationMs:5400000,startedAt:f.now-10000,running:true};
+    f.messages=f.messages.map(row=>({...row,turnStartedAt:f.now-12000,...(row.id==='second'?{
+      sleep,activityType:'wait',text:'sleep 5400',activityInputLength:10,activityOutputOffset:10}: {})}));
+    f.view.renderMessages(f.messages);
+  });
+  const turn=root.locator('.chat-turn-completion'),group=root.locator('.chat-process-group-toggle');
+  const step=root.locator('[data-key=second]'),heading=step.locator('summary').first();
+  await expect(turn).toHaveText('用时 00:12 · 等待 1小时30分钟 · 剩余 1小时29分50秒');
+  await turn.click();
+  await expect(turn).not.toContainText('剩余');
+  if(page.viewportSize().width<=720){
+    await expect(group).toHaveText('思考与执行 3 · 等待 1小时30分钟 · 剩余 1小时29分50秒');
+    await group.click();
+    await expect(group).not.toContainText('剩余');
+  }
+  await expect(heading).toHaveText('等待 1小时30分钟 · 剩余 1小时29分50秒');
+  await heading.click();
+  await expect(step.locator('pre').first()).toHaveText('sleep 5400');
+  await page.evaluate(()=>{
+    const f=agentFixture;f.node=f.view.messageList.querySelector('[data-key=second]');
+    f.top=f.view.messages.scrollTop;f.now+=12000;
+    Object.defineProperty(navigator,'onLine',{value:false,configurable:true});window.dispatchEvent(new Event('offline'));
+  });
+  await expect(heading).toHaveText('等待 1小时30分钟 · 预计剩余 1小时29分38秒');
+  expect(await heading.locator('.chat-activity-text').evaluate(element=>
+    [element,...element.children].every(n=>n.scrollWidth<=n.clientWidth+1))).toBe(true);
+  expect(await heading.locator('.chat-clock-parts').evaluate(element=>{
+    const row=element.getBoundingClientRect(),left=element.firstChild.getBoundingClientRect();
+    const part=element.lastChild,separator=part.firstChild.getBoundingClientRect();
+    return part.getBoundingClientRect().top>left.top+2?separator.right<=row.left+1:separator.left>=left.right-1;
+  })).toBe(true);
+  expect(await step.evaluate(n=>n===agentFixture.node&&Math.abs(agentFixture.view.messages.scrollTop-agentFixture.top)<2)).toBe(true);
+  await expect(step).toHaveAttribute('open');
+  await expect(root.locator('.ds-composer textarea')).toHaveValue('保留本地草稿');
+  const heights=await heading.evaluate(node=>{
+    const f=agentFixture,original=f.now;
+    const heights=[0,1778000,1779000,5319000,5377000].map(delta=>{
+      f.now=original+delta;document.dispatchEvent(new Event('visibilitychange'));
+      return node.getBoundingClientRect().height;
+    });
+    f.now=original;document.dispatchEvent(new Event('visibilitychange'));
+    return heights;
+  });
+  expect(new Set(heights).size).toBe(1);
+  await page.evaluate(()=>{
+    const f=agentFixture;delete navigator.onLine;
+    f.messages=f.messages.map(row=>row.id==='second'?{...row,status:'completed',sleep:{durationMs:5400000,elapsedMs:22000}}:row);
+    f.view.renderMessages(f.messages);
+  });
+  await expect(heading).toHaveText('已等待 22秒 · 计划 1小时30分钟');
+  await expect(turn).not.toContainText('剩余');
+  expect(await page.evaluate(()=>agentFixture.calls.filter(call=>call.body))).toEqual([]);
+});
+
 test('deepseek follows parallel steps while preserving manual overrides across output changes',async({page})=>{
   const root=await openFoldingRun(page,'deepseek',{runningDetails:'active'});
   const past=root.locator('[data-key=past]'),first=root.locator('[data-key=first]'),second=root.locator('[data-key=second]');

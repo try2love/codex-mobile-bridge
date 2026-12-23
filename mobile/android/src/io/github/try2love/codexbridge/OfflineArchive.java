@@ -339,7 +339,11 @@ final class OfflineArchive extends SQLiteOpenHelper {
    if(meta==null){meta=new JSONObject().put("id",turn).put("processes",new JSONArray());turns.put(turn,meta);}
    String[][] fields={{"turnStatus","status"},{"turnCompletionKnown","completionKnown"},{"turnStartedAt","startedAt"},{"turnCompletedAt","completedAt"},{"turnError","error"}};
    for(String[] field:fields)if(row.has(field[0]))meta.put(field[1],row.get(field[0]));
-   if(row.optString("kind").equals("processPage")&&!mode.equals("process"))meta.getJSONArray("processes").put(new JSONObject().put("key",row.getString("key")).put("version",row.getString("version")).put("order",row.getInt("order")).put("processCursor",row.getString("key")));
+   if(row.optString("kind").equals("processPage")&&!mode.equals("process")){
+    JSONObject group=new JSONObject().put("key",row.getString("key")).put("version",row.getString("version")).put("order",row.getInt("order")).put("processCursor",row.getString("key"));
+    group.putOpt("sleep",row.optJSONObject("sleep"));
+    meta.getJSONArray("processes").put(group);
+   }
    else result.put(row);
   }
   JSONArray metas=new JSONArray();for(java.util.Iterator<String> keys=turns.keys();keys.hasNext();)metas.put(turns.getJSONObject(keys.next()));

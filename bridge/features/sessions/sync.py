@@ -192,7 +192,7 @@ def page(timeline, mode, *, known=None, ifVersion=None, omitTurn=(), indexOnly=F
     index_fields = ('key', 'version', 'role', 'kind', 'turnId', 'turnStatus', 'turnStartedAt', 'turnCompletedAt',
                     'turnCompletionKnown', 'timestamp', 'originalQuestion', 'phase', 'interaction', 'editable', 'forkable',
                     'editMessageId', 'forkMessageId', 'revertMessageId', 'revertStepIndex', 'order',
-                    'detailCursor', 'processCursor', 'model', 'effort', 'activityType', 'commandActions')
+                    'detailCursor', 'processCursor', 'model', 'effort', 'activityType', 'commandActions', 'sleep')
     index = [{**{key: row[key] for key in index_fields if key in row},
               **({'model': row.get('model'), 'effort': row.get('effort')} if assistant_output(row) else {})}
              for row in rows]
@@ -207,7 +207,7 @@ def page(timeline, mode, *, known=None, ifVersion=None, omitTurn=(), indexOnly=F
         if row.get('role') == 'error' and row.get('text'):
             turn['error'] = row['text'][:500]
         if row.get('processCursor'):
-            turn['processes'].append({key: row[key] for key in ('key', 'version', 'processCursor', 'order', 'title')})
+            turn['processes'].append({key: row[key] for key in ('key', 'version', 'processCursor', 'order', 'title', 'sleep') if key in row})
     coverage = {'start': selected[0]['key'] if selected else None, 'end': selected[-1]['key'] if selected else None,
                 'complete': complete and mode == 'range'}
     # An ordinary recent or older page cannot prove absence. For an exact
@@ -269,7 +269,7 @@ def process(timeline, *, key, before=None, after=None, limit=20, known=None, ifV
         while first and known.get(group[first - 1]['key']) == group[first - 1]['version']:
             row = group[first - 1]
             item = {field: row[field] for field in
-                    ('key', 'version', 'role', 'kind', 'title', 'toolName', 'activityType', 'commandActions', 'status', 'turnId', 'turnStatus',
+                    ('key', 'version', 'role', 'kind', 'title', 'toolName', 'activityType', 'commandActions', 'sleep', 'status', 'turnId', 'turnStatus',
                      'phase', 'timestamp', 'interaction', 'originalQuestion', 'turnStartedAt', 'turnCompletedAt', 'turnCompletionKnown', 'model', 'effort', 'agentEvent') if field in row}
             item.update({field: row[field] for field in ('activityInputLength', 'activityOutputOffset') if field in row})
             if assistant_output(row):
@@ -301,7 +301,7 @@ def body(timeline, *, key, offset=0, version=None, ifVersion=None, fileIndex=Non
         detail = timeline.detail(timeline.cursor(key), offset=offset, version=version)
         reused_bytes = len(detail['text'].encode('utf-8'))
         return {'key': key, 'version': ifVersion, 'notModified': True, 'files': [],
-                **{field: detail[field] for field in ('activityType', 'commandActions') if field in detail},
+                **{field: detail[field] for field in ('activityType', 'commandActions', 'sleep') if field in detail},
                 **({'reusedBytes': reused_bytes} if reused_bytes else {})}
     return timeline.detail(timeline.cursor(key), offset=offset, version=version)
 
