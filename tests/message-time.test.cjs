@@ -45,6 +45,30 @@ test('only a verified live turn measures elapsed time from its native start',()=
  assert.equal(label({status:'completed',start,end:start+4000},{live:true,now:start+125000}),'已完成，用时 4 秒');
 });
 
+test('sleep labels separate planned duration, estimated remaining and native receipts',()=>{
+ const context=vm.createContext({Date,BridgeI18n:{t:s=>s}});
+ vm.runInContext(fs.readFileSync('web/features/chat/activity.js','utf8'),context);
+ const start=1700000000000,sleep={durationMs:5400000,startedAt:start,running:true};
+ const label=plan=>context.chatActivityLabel({role:'activity',kind:'sleep',sleep:plan,title:'sleep'});
+ assert.equal(label(sleep),'等待 1小时30分钟');
+ assert.equal(label({durationMs:500}),'计划等待 0.5秒');
+ assert.equal(label({durationMs:1500}),'计划等待 1.5秒');
+ assert.equal(label({durationMs:60250}),'计划等待 1分钟0.25秒');
+ assert.equal(label({durationMs:90000,elapsedMs:17000}),'已等待 17秒 · 计划 1分钟30秒');
+ assert.equal(label({durationMs:60000,elapsedMs:60400}),'已等待 1分钟');
+ assert.equal(label({durationMs:'5000'}),'sleep');
+ assert.equal(context.chatSleepRemaining(sleep,start+1313000,false),'剩余 1小时08分07秒');
+ assert.equal(context.chatSleepRemaining(sleep,start+5305000,true),'预计剩余 1分35秒');
+ assert.equal(context.chatSleepRemaining(sleep,start+5399999,false),'剩余 1秒');
+ assert.equal(context.chatSleepRemaining(sleep,start+5400000,false),'等待时间已到');
+ assert.equal(context.chatSleepRemaining(sleep,start+9400000,true),'等待时间已到 · 待同步');
+ assert.equal(context.chatSleepRemaining({...sleep,running:false},start+1000,true),'');
+ assert.equal(context.chatSleepRemaining({...sleep,startedAt:null},start+1000,true),'');
+ assert.equal(context.chatSleepRemaining(sleep,start-5000,true),'');
+ assert.equal(context.chatActivityLabel({role:'activity',kind:'commandExecution',text:'sleep 3 && date',
+   sleep:{durationMs:3000,prefix:true}}),'计划等待 3秒 · sleep 3 && date');
+});
+
 test('the visible turn clock corrects immediately on foreground return and stops for removed controls',()=>{
  const events=new Map(),timers=new Map();let seq=0,paints=0;
  const on=(name,callback)=>events.set(name,callback),document={hidden:false,addEventListener:on};
@@ -57,6 +81,11 @@ test('the visible turn clock corrects immediately on foreground return and stops
  document.hidden=false;events.get('visibilitychange')();assert.equal(paints,1);assert.equal(timers.size,1);
  window.BridgeChatForeground=false;events.get('bridge-chat-foreground')();assert.equal(timers.size,0);
  window.BridgeChatForeground=true;events.get('bridge-chat-foreground')();assert.equal(paints,2);
+ context.navigator={onLine:false};events.get('offline')();assert.equal(paints,3);assert.equal(timers.size,1);
+ window.OfflineChatReader={enabled:true,historyOnly:false};events.get('bridge-hot-offline')();
+ assert.equal(timers.size,1);assert.equal(paints,4);
+ events.get('pagehide')();assert.equal(timers.size,0);events.get('pageshow')();assert.equal(paints,5);
+ window.OfflineChatReader.historyOnly=true;events.get('bridge-hot-offline')();assert.equal(timers.size,0);
  node.isConnected=false;events.get('visibilitychange')();assert.equal(timers.size,0);
 });
 

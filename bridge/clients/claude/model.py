@@ -7,6 +7,7 @@ from bridge.clients.file_mentions import display_file_mentions
 from bridge.features.sessions.file_changes import incomplete_edit, structured_change, text_change, valid_path
 from bridge.features.sessions.review_context import snapshot_context
 from bridge.clients.claude.history import local_command_text
+from bridge.features.sessions.sleep import end_tool_sleep, project_tool_sleep
 
 NAMESPACE = uuid.UUID('6b9ab66b-a02a-4074-a7d6-fde5a3115173')
 EMPTY_RETRY = '[Your previous response had no visible output. Please continue and produce a user-visible response.]'
@@ -233,6 +234,7 @@ def transcript(value):
                 result.append({'id':str(event_id)+':tool:'+str(part),'role':'activity','kind':'step','title':title,'text':body or name,'status':block.get('status',''), 'tool':name,
                                **({'toolName':name[:160]} if isinstance(block.get('name'), str) and block['name'] else {}),
                                'activityInputLength':len(body or name), 'activityOutputOffset':len(body or name), **({'tasks':task_snapshot()} if task_changed else {})})
+                project_tool_sleep(result[-1], name, params, block)
                 if isinstance(block.get('id'), str) and block['id']:
                     tool_calls[block['id']] = result[-1]
                 if isinstance(params,dict) and name in ('Write','Edit','MultiEdit'):
@@ -256,6 +258,7 @@ def transcript(value):
                 status = 'failed' if block.get('is_error') is True else 'completed' if block.get('is_error') is False else None
                 if call is not None and status:
                     call['status'] = status
+                end_tool_sleep(call)
                 created=task_creations.pop(str(block.get('tool_use_id')),None)
                 if created in tasks:
                     if block.get('is_error'):tasks.pop(created)

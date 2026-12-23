@@ -359,7 +359,9 @@ export class OfflineArchive {
         if (row[pair[0]] !== undefined) { turn[pair[1]] = row[pair[0]]; }
       }
       if (row['kind'] === 'processPage' && mode !== 'process') {
-        (turn['processes'] as ArchiveObject[]).push({ 'key': row['key'], 'version': row['version'], 'order': row['order'], 'processCursor': row['key'] });
+        const group: ArchiveObject = { 'key': row['key'], 'version': row['version'], 'order': row['order'], 'processCursor': row['key'] };
+        if (row['sleep']) { group['sleep'] = row['sleep']; }
+        (turn['processes'] as ArchiveObject[]).push(group);
       } else { rows.push(row); }
       turns[id] = turn;
     }

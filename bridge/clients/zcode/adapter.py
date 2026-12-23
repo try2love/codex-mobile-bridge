@@ -12,6 +12,7 @@ from pathlib import Path
 from bridge.clients.errors import BridgeUnavailable, ResumePreflightBlocked
 from bridge.features.sessions.file_changes import incomplete_edit, structured_change
 from bridge.features.sessions.identity import same_cwd
+from bridge.features.sessions.sleep import project_tool_sleep
 from bridge.features.workspace.workspace import MAX_TRANSFER, Workspace
 from .attachments import attachments, read_image
 from .installation import installation, listener_identity
@@ -131,6 +132,7 @@ def project_snapshot(snapshot, workspace, reply_models=None):
                            activityOutputOffset=len(fields[0]) + (1 if fields[0] and any(fields[1:]) else 0))
             if isinstance(row.get('toolName'), str) and row['toolName']:
                 message['toolName'] = row['toolName'][:160]
+                project_tool_sleep(message, row['toolName'], row.get('input') or row.get('inputText'), row)
         if row.get('attachments'):
             message['attachments'] = attachments(snapshot['sessionId'], row['attachments'], row.get('sourceCommandId'))
         if row.get('entityId'):

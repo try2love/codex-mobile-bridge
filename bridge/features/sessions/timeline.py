@@ -162,7 +162,7 @@ class Timeline:
                                for a in (message.get('attachments') or [])[:20]]
                 version_fields = [_content_identity(text), _activity_parts(message), turn.get('model'), turn.get('effort'), attachments, message.get('fileSummary'), message.get('activityFiles'),
                                   _content_identity(message.get('_detailSource')), _content_identity(message.get('_filePatches')), message.get('agentEvent')]
-                activity_metadata = {field: message[field] for field in ('toolName', 'activityType', 'commandActions') if field in message}
+                activity_metadata = {field: message[field] for field in ('toolName', 'activityType', 'commandActions', 'sleep') if field in message}
                 if activity_metadata:
                     version_fields.append(activity_metadata)
                 contexts = message.get('_fileContexts')
@@ -170,7 +170,8 @@ class Timeline:
                     version_fields.append(_content_identity(contexts))
                     file_contexts[key] = contexts
                 version = hashlib.sha256(encoded(version_fields)).hexdigest()[:24]
-                row = {k: message[k] for k in ('role', 'kind', 'status', 'title', 'phase', 'requestId', 'interaction', 'toolName', 'activityType', 'commandActions', 'activityFiles', 'agentEvent', 'forkMessageId', 'editMessageId', 'revertStepIndex', 'revertMessageId') if k in message}
+                row = {k: message[k] for k in ('role', 'kind', 'status', 'title', 'phase', 'requestId', 'interaction', 'activityFiles', 'agentEvent', 'forkMessageId', 'editMessageId', 'revertStepIndex', 'revertMessageId') if k in message}
+                row.update(activity_metadata)
                 row.update(key=key, turnId=turn['id'], order=len(rows), version=version,
                            text=_text_slice(parts, 0, preview_limit),
                            truncated=(activity and bool(text)) or size > TEXT_PREVIEW, turnStatus=turn.get('status'),
@@ -290,6 +291,8 @@ class Timeline:
                 self.conversation_rows.append(summary)
                 self.process_groups[key] = []
             self.process_groups[key].append(row)
+            if row.get('turnStatus') == 'inProgress' and row.get('sleep', {}).get('running'):
+                self.conversation_rows[-1]['sleep'] = row['sleep']
         for row in self.conversation_rows:
             if row.get('processCursor'):
                 entries = [(r['key'], r['version'], r.get('status'), r.get('title'), r.get('toolName'),
@@ -401,7 +404,7 @@ class Timeline:
         offset = max(0, min(offset, size)) if version == row['version'] else 0
         end = min(size, offset + DETAIL_CHARS)
         return {'key': row['key'], 'version': row['version'], 'text': _text_slice(parts, offset, end),
-                **{field: row[field] for field in ('activityType', 'commandActions') if field in row},
+                **{field: row[field] for field in ('activityType', 'commandActions', 'sleep') if field in row},
                 **{key: row[key] for key in ('activityInputLength', 'activityOutputOffset') if key in row},
                 **({'attachments': row['attachments']} if row.get('attachments') else {}),
                 'offset': offset, 'next': end if end < size else None}
@@ -430,7 +433,7 @@ class Timeline:
         candidates = reversed(rows[max(0, end - limit):end]) if backward else rows[start:start + limit]
         selected, size = [], 0
         for row in candidates:
-            entry = {field: row[field] for field in ('key', 'version', 'role', 'kind', 'title', 'toolName', 'activityType', 'commandActions', 'status', 'turnId', 'turnStatus', 'timestamp', 'interaction', 'phase', 'originalQuestion', 'model', 'effort', 'turnStartedAt', 'turnCompletedAt', 'turnCompletionKnown', 'agentEvent') if field in row}
+            entry = {field: row[field] for field in ('key', 'version', 'role', 'kind', 'title', 'toolName', 'activityType', 'commandActions', 'sleep', 'status', 'turnId', 'turnStatus', 'timestamp', 'interaction', 'phase', 'originalQuestion', 'model', 'effort', 'turnStartedAt', 'turnCompletedAt', 'turnCompletionKnown', 'agentEvent') if field in row}
             entry['detailCursor'] = self.cursor(row['key'])
             entry.update({field: row[field] for field in ('activityInputLength', 'activityOutputOffset') if field in row})
             key = row['key']

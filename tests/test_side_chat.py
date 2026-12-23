@@ -66,6 +66,17 @@ class SideChatTests(unittest.TestCase):
         rows = self.chat.view()['turns'][0]['messages']
         self.assertEqual([row.get('timestamp') for row in rows], [stamp, stamp + 1000])
 
+    def test_sleep_timing_survives_completion_and_snapshot_replacement(self):
+        stamp = 1794211440000
+        item = {'id': 'sleep', 'type': 'sleep', 'durationMs': 60000}
+        self.runtime.emit('turn/started', turn={'id': 't', 'status': 'inProgress', 'startedAt': stamp / 1000})
+        self.runtime.emit('item/started', turnId='t', item=item, startedAtMs=stamp + 5000)
+        sleep = self.chat.view()['turns'][0]['messages'][0]['sleep']
+        self.assertEqual(sleep, {'durationMs': 60000, 'startedAt': stamp + 5000, 'running': True})
+        self.runtime.emit('item/completed', turnId='t', item=item, completedAtMs=stamp + 12000)
+        self.runtime.emit('turn/completed', turn={'id': 't', 'status': 'completed', 'items': [item]})
+        self.assertEqual(self.chat.view()['turns'][0]['messages'][0]['sleep'], {'durationMs': 60000, 'elapsedMs': 7000})
+
     def test_fork_boundary_goal_and_no_parent_execution(self):
         calls = self.runtime.calls
         self.assertEqual([m for m, _ in calls], ['thread/fork', 'thread/inject_items'])

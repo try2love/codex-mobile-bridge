@@ -46,6 +46,8 @@ Status: implemented
 
 ## Related decisions
 
+- [工具等待倒计时与断网用时](2026-12-23-sleep-countdown.md) 随当前展开层级移动，保留原有布局偏好。
+
 - [窄宽屏过程与当轮审阅](2026-12-08-codex-responsive-turn-review.md)：部分重叠，本篇让其展示默认值可定制；原生轮次、补丁来源、阅读保护和状态身份不变。
 - [原生消息时间](2026-11-09-native-message-time.md)：部分重叠，时间的数据来源不变，仅迁移其展示容器、对齐和字号。
 - [独立列表阅读设置](2026-11-29-independent-list-reading-and-project-folders.md)：部分重叠，列表偏好不受会话默认恢复影响。

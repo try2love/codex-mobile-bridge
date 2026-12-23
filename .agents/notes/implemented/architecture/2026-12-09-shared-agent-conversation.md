@@ -16,6 +16,8 @@ Codex 已形成可配置的窄宽屏阅读、过程折叠、命令与输出卡�
 
 ### 原生证据
 
+[工具等待倒计时与断网用时](../feature/2026-12-23-sleep-countdown.md) 共用过程摘要和前台时钟，各接入独立提供执行时间与结果。
+
 - Claude 的输入与结果仍为独立事件，按 `tool_use_id` 关联真实工具名；明确布尔 `is_error` 才提供工具终态。`compact_boundary` 使用中性的“上下文已压缩”，没有 trigger 证据时不声称自动压缩。CLI 与桌面导出保留已有正文和稳定 ID。
 - DSH 的 `tool/call` 与 `tool/result` 保留完整原 JSON；没有关联身份时不猜工具名，也不从正文抽取虚构子 Agent 事件。
 - ZCode V4 和保存历史从现有 input/output/error 字段给出分界，保持原单/双换行连接方式。没有可信轮次结束证据时不自动折叠。

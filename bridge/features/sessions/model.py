@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 import ntpath
 from bridge.clients.codex.ipc_json import StoredString, join_text, json_body
+from bridge.features.sessions.sleep import native_sleep, project_tool_sleep
 from bridge.features.sessions.tool_images import extract_tool_images, generated_image_content
 from bridge.features.sessions.store import items_array, native_file_changes, native_turn_file_changes, native_patch_counts
 from bridge.features.workspace.paths import file_uri_path
@@ -200,12 +201,15 @@ def reasoning_parts(item):
     return [part for part in content if isinstance(part, str) and part.strip()] if isinstance(content, list) else []
 
 
-def normalize_item(item, *, image_cache=None, include_body=True, retain_transfer_attachments=False):
+def normalize_item(item, *, image_cache=None, include_body=True, retain_transfer_attachments=False,
+                   turn=None, last=False):
     kind = item.get("type", "unknown")
     row = {"id": item.get("id"), "kind": kind, "status": item.get("status")}
     activity_type = native_activity_type(item)
     if activity_type:
         row['activityType'] = activity_type
+    if sleep := native_sleep(item, turn, last=last):
+        row.update(sleep=sleep, activityType='wait')
     if kind == 'commandExecution' and isinstance(item.get('commandActions'), list):
         # The native parser is best-effort. Preserve all positions, including
         # unknown actions, without copying the command body into metadata.
@@ -517,19 +521,21 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
     # Native reasoning placeholders can receive text later. Keep them in the
     # patch base, but never let them consume the phone's bounded history window.
     def visible_items(turn):
-        return [item for item in items_array(turn.get('items'))
-                if item.get('type') != 'reasoning' or reasoning_parts(item)]
+        items = items_array(turn.get('items'))
+        # A hidden reasoning placeholder still advances the native tail.
+        return ([item for item in items if item.get('type') != 'reasoning' or reasoning_parts(item)],
+                items[-1] if items else None)
     # Select bodies before normalization (tool results can contain megabytes).
     # The original state remains intact for revisions, approvals and commands.
     windows = [visible_items(turn) for turn in turns] if item_limit is not None else []
-    counts = [len(items) for items in windows]
+    counts = [len(items) for items, _ in windows]
     skip = max(0, sum(counts) - item_limit) if item_limit is not None else 0
     window_more = skip > 0
     result = []
     for ordinal, turn in enumerate(turns):
         started_at = turn.get('turnStartedAtMs') or turn.get('startedAt')
         completed_at = turn.get('turnCompletedAtMs') or turn.get('completedAt')
-        items = windows[ordinal] if windows else visible_items(turn)
+        items, tail = windows[ordinal] if windows else visible_items(turn)
         if skip >= len(items) and skip:
             skip -= len(items)
             continue
@@ -585,6 +591,8 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
                     message['_detailSource'] = [item]
                 if isinstance(item.get('name'), str) and item['name']:
                     message['toolName'] = item['name'][:160]
+                    if item.get('namespace') in (None, 'clock'):
+                        project_tool_sleep(message, item['name'], arguments)
                 calls[message['id']] = message
             elif kind in ('function_call_output', 'custom_tool_call_output') and item.get('call_id') in calls:
                 if not process_bodies:
@@ -600,7 +608,8 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
                 continue
             else:
                 message = normalize_item(item, image_cache=image_cache, include_body=process_bodies,
-                                         retain_transfer_attachments=retain_transfer_attachments)
+                                         retain_transfer_attachments=retain_transfer_attachments,
+                                         turn=turn, last=item is tail and ordinal == len(turns) - 1)
             if (kind in ('agentMessage', 'assistantMessage') and message.get('role') == 'assistant'
                     and not str(message.get('text') or '').strip() and not message.get('attachments')):
                 # Codex can persist whitespace-only assistant items around a

@@ -253,6 +253,17 @@ test('operation identity survives saved history and lazy body metadata without s
  assert.equal(body.activityType,'file-read');assert.equal(recent.activityType,'file-read');assert.deepEqual(Array.from(recent.commandActions,action=>action.type),['read']);
 });
 
+test('sleep timing survives cached page validation and disappears when the step ends',async()=>{
+ const f=await fixture(),sleep={durationMs:61000,startedAt:1780000000000,running:true};
+ const row={...f.row,role:'activity',kind:'processPage',turnStatus:'inProgress',sleep};
+ await f.cache.write(f.scope,'recent',{}, {...f.page,version:'waiting',rows:[row],index:[row]});
+ const first=await f.cache.read(f.scope,'recent',{});
+ assert.deepEqual({...first.rows[0].sleep},sleep);
+ const finished={...row,version:'finished'};delete finished.sleep;
+ await f.cache.write(f.scope,'recent',{}, {...f.page,version:'awake',rows:[finished],index:[finished]});
+ assert.equal((await f.cache.read(f.scope,'recent',{})).rows[0].sleep,undefined);
+});
+
 test('a changed body version cannot persist new chunks with the old cached row preview',async()=>{
  const f=await fixture();let writes=0;
  f.cache.write=async()=>{writes++;};

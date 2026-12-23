@@ -104,6 +104,7 @@
             process={key,version:row.version,processCursor:row.kind==='processPage'?(row.processCursor||key):key,rows:[]};
             processes.push(process);rows.push({process});
           }
+          if(row.sleep?.running)process.sleep=row.sleep;
           if(row.kind!=='processPage')process.rows.push(row);
         }else{process=null;rows.push(row);}
       }

@@ -15,6 +15,7 @@ from pathlib import Path, PurePosixPath
 
 from bridge.features.sessions.identity import same_cwd
 from bridge.features.sessions.model import codex_compaction_ready, context_usage, resumable_turn
+from bridge.features.sessions.sleep import record_tool_timing
 from bridge.clients.codex.app_server import (
     AppServerError, AppServerUnavailable, AppServerReadTimeout, AppServerUnknownResult, AppServerUnsupported, CodexAppServer)
 from bridge.clients.codex.catalog import Catalog, CatalogError, ModelStore, normalize_native_skills
@@ -780,6 +781,9 @@ class CliSessions:
                         continue
                     if not (turn.get('params') or {}).get('model') and (prior.get('params') or {}).get('model'):
                         turn['params'] = copy.deepcopy(prior['params'])
+                    # thread/read can omit the item event envelope.
+                    if prior.get('_sleepTimings') and prior.get('turnStartedAtMs') == turn.get('turnStartedAtMs'):
+                        turn['_sleepTimings'] = copy.deepcopy(prior['_sleepTimings'])
                 for turn_id, prior in previous_turns.items():
                     if turn_id in updated_turns and turn_id not in read_turn_ids:
                         state['turns'].append(copy.deepcopy(prior))
@@ -1232,6 +1236,9 @@ class CliSessions:
             row = {'turnId': turn.get('id'), 'status': turn.get('status'),
                           'turnStartedAtMs': (turn.get('startedAt') or 0) * 1000,
                           'items': turn.get('items') or [], 'error': turn.get('error')}
+            for field in ('itemTimingsById', 'commandExecutionStartedAtMsById', 'completedItemIds'):
+                if isinstance(turn.get(field), dict):
+                    row[field] = turn[field]
             if turn.get('completedAt') is not None:
                 row['turnCompletedAtMs'] = turn['completedAt'] * 1000
             if turn.get('willRetry'):
@@ -1365,6 +1372,7 @@ class CliSessions:
                     state['turns'].append(row)
                 if method == 'turn/started':
                     row.pop('turnCompletedAtMs', None)
+                    row.pop('_sleepTimings', None)
                     model = turn.get('model') or state.get('latestModel')
                     effort = turn.get('reasoningEffort') or state.get('latestReasoningEffort')
                     if model:
@@ -1399,6 +1407,7 @@ class CliSessions:
                 turn = next((item for item in state['turns'] if item['turnId'] == params.get('turnId')), None)
                 if turn and isinstance(params.get('item'), dict):
                     item = params['item']
+                    record_tool_timing(turn, method, params)
                     items = turn['items']
                     for index, existing in enumerate(items):
                         if existing.get('id') == item.get('id'):

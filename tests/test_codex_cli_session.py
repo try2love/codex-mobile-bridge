@@ -172,6 +172,40 @@ class CliSessionTests(unittest.TestCase):
         self.assertEqual((turns[0]['startedAt'], turns[0]['completedAt']), (stamp, stamp + 125000))
         self.assertIsNone(turns[1]['completedAt'])
 
+    def test_native_sleep_clock_uses_event_envelopes_and_stops_on_item_completion(self):
+        self.sessions.attach('thread-a', explicit=True)
+        item = {'id': 'pause', 'type': 'sleep', 'durationMs': 90000}
+        stamp = 1794211440000
+        self.sessions._event({'method': 'turn/started', 'params': {'threadId': 'thread-a',
+                              'turn': {'id': 'turn-1', 'status': 'inProgress', 'startedAt': stamp / 1000}}})
+        for method, timing, expected in [
+                ('item/started', {'startedAtMs': stamp}, {'startedAt': stamp, 'running': True}),
+                ('item/completed', {'completedAtMs': stamp + 12345}, {'elapsedMs': 12345})]:
+            self.sessions._event({'method': method, 'params': {'threadId': 'thread-a', 'turnId': 'turn-1',
+                                                             'item': item, **timing}})
+            turn = normalize_state(self.states[-1][1])['turns'][0]
+            self.assertEqual(turn['messages'][-1]['sleep'], {'durationMs': 90000, **expected})
+            self.fake.thread.update(status={'type': 'active'}, turns=[
+                {'id': 'turn-1', 'status': 'inProgress', 'startedAt': stamp / 1000, 'items': [dict(item)]}])
+            self.sessions.refresh('thread-a')
+            refreshed = normalize_state(self.states[-1][1])['turns'][0]['messages'][-1]
+            self.assertEqual(refreshed['sleep'], {'durationMs': 90000, **expected})
+        # A thread/read snapshot can lag the item's completion event.
+        stale = {'startedAtMs': stamp, 'isInProgress': True}
+        self.fake.thread['turns'][0]['itemTimingsById'] = {'pause': stale}
+        self.sessions.refresh('thread-a')
+        refreshed = normalize_state(self.states[-1][1])['turns'][0]['messages'][-1]
+        self.assertEqual(refreshed['sleep'], {'durationMs': 90000, 'elapsedMs': 12345})
+        stale['startedAtMs'] = stamp + 15000
+        self.sessions.refresh('thread-a')
+        restarted = normalize_state(self.states[-1][1])['turns'][0]['messages'][-1]
+        self.assertEqual(restarted['sleep'], {'durationMs': 90000, 'startedAt': stamp + 15000, 'running': True})
+        del self.fake.thread['turns'][0]['itemTimingsById']
+        self.fake.thread['turns'][0]['items'] = [dict(item, durationMs=15000)]
+        self.sessions.refresh('thread-a')
+        self.assertEqual(normalize_state(self.states[-1][1])['turns'][0]['messages'][-1]['sleep'], {'durationMs': 15000})
+        self.assertNotIn('startedAtMs', item)
+
     def test_resuming_same_native_turn_clears_previous_completion_clock(self):
         self.sessions.attach('thread-a', explicit=True)
         for method, turn in (

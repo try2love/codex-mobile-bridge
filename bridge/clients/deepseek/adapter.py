@@ -14,6 +14,7 @@ from bridge.clients.errors import BridgeUnavailable, DesktopInternalError, Resum
 from bridge.clients.file_mentions import file_mentions, display_file_mentions
 from bridge.features.sessions.file_changes import incomplete_edit, text_change, valid_path
 from bridge.features.sessions.create import ArchiveNotSent
+from bridge.features.sessions.sleep import end_tool_sleep, project_tool_sleep
 from bridge.clients.deepseek.setup import MARKER, insertion, require_directory, connector_identity, legacy_account_configured, without_empty_array
 from bridge.clients.deepseek import provenance
 
@@ -405,6 +406,7 @@ def _edit_evidence(kind, data, cwd):
 
 def messages(records, *, cwd=None):
     result = []
+    active_waits = {}
     final_assistant = None
     current_turn = None
     states = {turn['turnId']: turn['status'] for turn in turns(records)}
@@ -426,6 +428,7 @@ def messages(records, *, cwd=None):
         first_row = len(result)
         if kind == 'turn/start':
             final_assistant = None
+            active_waits.clear()
         if kind == 'turn/end':
             if (final_assistant is not None and isinstance(data.get('reason'), dict)
                     and data['reason'].get('kind') == 'completed'
@@ -483,6 +486,13 @@ def messages(records, *, cwd=None):
                            **({'activityInputLength': len(text), 'activityOutputOffset': len(text)} if kind == 'tool/call' else
                               {'activityInputLength': 0, 'activityOutputOffset': 0} if kind == 'tool/result' else {}),
                            **({'toolName': tool[:160]} if isinstance(tool, str) and tool else {})})
+            call_id = data.get('toolCallId') or data.get('callId')
+            if kind == 'tool/call':
+                project_tool_sleep(result[-1], tool, data.get('input') or data.get('arguments') or data.get('args'), data)
+                if result[-1].get('sleep', {}).get('running') and isinstance(call_id, str) and call_id:
+                    active_waits[call_id] = result[-1]
+            elif kind == 'tool/result' and isinstance(call_id, str):
+                end_tool_sleep(active_waits.pop(call_id, None))
         # Presentation metadata follows native boundaries, including a user
         # supplement inside a turn. It does not change write/approval routing.
         for row in result[first_row:]:
