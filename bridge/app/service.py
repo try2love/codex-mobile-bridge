@@ -67,7 +67,7 @@ from bridge.features.sessions.projects import Projects
 from bridge.features.sessions.timeline import Timeline
 from bridge.features.sessions import sync as history_sync
 from bridge.features.sessions.retention import IdleLease
-from bridge.features.sessions.tool_images import TOOL_IMAGE_CACHE, public_turns
+from bridge.features.sessions.tool_images import TOOL_IMAGE_CACHE, public_turns, timeline_turns
 from bridge.features.accounts.account import Account
 from bridge.features.accounts.accounts import Accounts, operation
 from bridge.features.accounts.operation_gate import OperationGate
@@ -244,8 +244,11 @@ class LiveSession:
                     self.timeline_limit = max(self.timeline_limit, after)
             source_limit = (self.timeline_limit, conversation, sync_history)
             if self.timeline_source is None or self.timeline_source_limit != source_limit:
-                self.timeline_source = self.view(item_limit=None if conversation else self.timeline_limit,
-                                                 process_bodies=not conversation, sync_history=sync_history)
+                # Timeline builds its own bounded response. Give it the per-file
+                # evidence before the public state projection removes patches.
+                self.timeline_source = self._snapshot(
+                    timeline_turns, item_limit=None if conversation else self.timeline_limit,
+                    process_bodies=not conversation, sync_history=sync_history)
                 self.timeline_source_limit = source_limit
             return dict(self.timeline_source)
 
@@ -277,6 +280,9 @@ class LiveSession:
                 for answer in self.recorded_question_answers.get(turn.get('turnId'), ())}
 
     def view(self, *, item_limit=None, process_bodies=True, sync_history=False):
+        return self._snapshot(public_turns, item_limit=item_limit, process_bodies=process_bodies, sync_history=sync_history)
+
+    def _snapshot(self, project_turns, *, item_limit, process_bodies, sync_history):
         with self.condition:
             source = (self.state if self.connected else self.history_state or self.state) or {"id": self.id}
             result = normalize_state(source, self.connected,
@@ -390,7 +396,7 @@ class LiveSession:
             }
             self.tool_images_sequence = self.sequence
             # Base64 stays in the private index; state, polls and SSE carry ids only.
-            result['turns'] = public_turns(result['turns'])
+            result['turns'] = project_turns(result['turns'])
             return result
 
     def tool_image(self, image_id):
@@ -5568,9 +5574,7 @@ class Bridge:
                 return {**projection.process(**options), 'files': []}
             if sync_mode:
                 result = history_sync.read(projection, sync_mode, **options)
-                if sync_mode == 'body' and options.get('fileIndex') is not None:
-                    return {**result, 'files': []}
-                if sync_mode == 'watch' or sync_mode == 'body' and result.get('notModified'):
+                if not history_sync.needs_file_references(sync_mode, result):
                     return result
             detail = mode == 'detail' or sync_mode == 'body'
             if detail:

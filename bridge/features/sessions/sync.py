@@ -240,6 +240,11 @@ def page(timeline, mode, *, known=None, ifVersion=None, omitTurn=(), indexOnly=F
             'reset': not complete and not index, 'meta': meta}
 
 
+def needs_file_references(mode, result):
+    """Only message text can introduce links. A patch is literal source code."""
+    return mode != 'watch' and not (mode == 'body' and ('fileIndex' in result or result.get('notModified')))
+
+
 def reference_rows(timeline, result):
     """File metadata follows the authorized page, including reused text rows."""
     return [timeline.rows[timeline.positions[item['key']]] for item in result['index']
@@ -296,7 +301,8 @@ def body(timeline, *, key, offset=0, version=None, ifVersion=None, fileIndex=Non
         raise SyncCursorChanged('这条内容已更新，正在更新聊天')
     entry = timeline.rows[position]
     if fileIndex is not None:
-        return timeline.detail(timeline.cursor(key), offset=offset, version=version, fileIndex=fileIndex)
+        detail = timeline.detail(timeline.cursor(key), offset=offset, version=version, fileIndex=fileIndex)
+        return {**detail, 'files': []}
     if ifVersion == entry['version']:
         detail = timeline.detail(timeline.cursor(key), offset=offset, version=version)
         reused_bytes = len(detail['text'].encode('utf-8'))

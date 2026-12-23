@@ -450,18 +450,49 @@ test('process lookup includes page manifests whose persistence is still pending'
  assert.equal(known.probe,true);assert.equal(known.get('indexOnly'),'1');
 });
 
-test('turn patch reads bypass message-body cache and retain the exact file index',async()=>{
+test('turn patch reads follow desktop history scans without changing the file or touching the body cache',async()=>{
  const f=await fixture(),requests=[];
  const target={scope:f.scope,url:'/api/sessions/chat/sync?host=fixture',request:async url=>{
-   requests.push(new URL(url,'http://fixture'));return {text:'+turn patch',fileIndex:2,version:'v'};
+   const query=new URL(url,'http://fixture').searchParams;
+   requests.push(query);
+   if(requests.length===1)return {pending:true,scan:'older'};
+   if(requests.length===2)return {pending:true,scanReset:true};
+   if(requests.length===3)return {pending:true,scan:'retry'};
+   return {key:'native-summary',fileIndex:2,version:'v',offset:16000,text:'+turn patch',available:true,next:null};
  }};
  f.cache.read=()=>{throw Error('patch must not read ordinary body cache');};
  f.cache.write=()=>{throw Error('patch must not overwrite ordinary body cache');};
- const result=await f.read(target,'body',{key:'native-summary',version:'v',offset:0,fileIndex:2},'manual',()=>true);
- assert.equal(result.text,'+turn patch');assert.equal(requests[0].searchParams.get('fileIndex'),'2');
+ const result=await f.read(target,'body',{key:'native-summary',version:'v',offset:16000,fileIndex:2},'manual',()=>true);
+ assert.equal(result.text,'+turn patch');
+ assert.deepEqual(requests.map(q=>q.get('scan')),[null,'older',null,'retry']);
+ for(const q of requests){
+  q.delete('scan');
+  assert.deepEqual(Object.fromEntries(q),{host:'fixture',mode:'body',key:'native-summary',version:'v',offset:'16000',fileIndex:'2'});
+ }
  f.window.OfflineChatReader={enabled:true};
  await assert.rejects(()=>f.read(target,'body',{fileIndex:2},'manual',()=>true),/离线/);
- assert.equal(requests.length,1);
+ assert.equal(requests.length,4);
+});
+
+test('patch scans stop on cancellation, lost authorization, offline transition or repeated scan cursor',async()=>{
+ for(const reason of ['aborted','unauthorized','inactive','offline','repeated','late']){
+  const f=await fixture(),signal={aborted:false};
+  let calls=0,authorized=true,active=true;
+  const target={url:'/sync',authorized:()=>authorized,request:async()=>{
+   calls++;
+   if(reason==='aborted')signal.aborted=true;
+   if(reason==='unauthorized')authorized=false;
+   if(reason==='inactive')active=false;
+   if(reason==='offline')f.window.OfflineChatReader={enabled:true};
+   if(reason==='late'){authorized=false;return {text:'+stale'};}
+   return {pending:true,scan:'same'};
+  }};
+  const read=()=>f.read(target,'body',{key:'file',version:'v',offset:0,fileIndex:0},'manual',()=>active,signal);
+  if(reason==='repeated')await assert.rejects(read,/读取失败/);
+  else if(reason==='offline')await assert.rejects(read,/离线/);
+  else assert.equal(await read(),null);
+  assert.equal(calls,reason==='repeated'?2:1);
+ }
 });
 
 test('browser first screen prefers an authorized resident page over stalled persistence',async()=>{

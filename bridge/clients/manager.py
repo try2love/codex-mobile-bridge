@@ -35,6 +35,7 @@ from bridge.features.sessions.pins import SessionPins
 from bridge.features.sessions.archive import ArchiveCommands
 from bridge.features.sessions.projects import Projects
 from bridge.features.sessions.timeline import Timeline
+from bridge.features.sessions.tool_images import public_turns
 from bridge.features.sessions import sync as history_sync
 from bridge.features.sessions.display_metadata import DisplayMetadata, RenameCommands
 from bridge.features.sessions.organization_commands import OrganizationCommands
@@ -664,6 +665,8 @@ class DesktopSessions:
                 for message in group.get('messages') or []:
                     message.pop('_turnFileChanges', None)
                     message.pop('_turnFileChangesBasis', None)
+            if result.get('turns'):
+                result['turns'] = public_turns(result['turns'])
         with self.read_lock:
             if self.closed.is_set() or self.binding_epochs[provider] != binding or self.adapters.get(provider) is not adapter:
                 raise BridgeUnavailable('客户端状态已变化，请重试')
@@ -2083,7 +2086,7 @@ class DesktopSessions:
             result['transferAttachments'] = {row['key']: timeline.source_attachments[row['key']]
                                              for row in result.get('rows', ()) if row['key'] in timeline.source_attachments}
             result['transferSourceComplete'] = timeline.meta.get('syncSourceComplete', False)
-        if mode == 'watch' or result.get('notModified') and mode == 'body':
+        if not history_sync.needs_file_references(mode, result):
             return result
         from bridge.features.workspace.files import workspace_references
         session = newest.get('session') or {}

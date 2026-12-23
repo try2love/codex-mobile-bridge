@@ -187,6 +187,10 @@ class AntigravityProcessAndDiffTests(unittest.TestCase):
                 'fileIndex': 1,
             })
             self.assertIn('+line 1', patch_note['text'])
+            self.assertTrue(patch_app['available'] and patch_note['available'])
+            for turn in raw_detail['turns']:
+                for change in turn.get('fileChanges', []):
+                    self.assertNotIn('diff', change)
 
         # Active turn exposes liveProgress (focus + latest steps), omitted once idle.
         active_steps = [

@@ -30,13 +30,33 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
   const note=label=>{if(selected)window.BridgeReadDiagnostics?.record(label,selected);return null;};
   const blocked=()=>note(signal?.aborted?'cancelled':target.authorized?.()===false?'unauthorized':'inactive');
   if(selected)note('read');
+  const patch=mode==='body'&&params.fileIndex!==undefined;
+  const fetchPage=async known=>{
+    let scan='',restarted=false;
+    while(!signal?.aborted&&active()&&(!target.authorized||target.authorized())){
+      const query=new URLSearchParams({mode,...params});
+      for(const [key,value] of known||[])query.append(key,value);
+      if(scan)query.set('scan',scan);
+      const value=await target.request(target.url+(target.url.includes('?')?'&':'?')+query,undefined,signal,target.authorized,false,selected);
+      if(value)target.onTransfer?.(new TextEncoder().encode(JSON.stringify(value)).byteLength);
+      if(patch){
+        if(signal?.aborted||target.authorized?.()===false)return blocked();
+        if(window.OfflineChatReader?.enabled)throw Error(BridgeI18n.t('此补丁尚未保存在离线记录中'));
+        if(!active())return blocked();
+      }
+      if(!value?.pending)return value;
+      note('scan');
+      if(value.scanReset&&!restarted){scan='';restarted=true;continue;}
+      if(!value.scan||value.scan===scan)throw Error(BridgeI18n.t('读取失败，点击重试'));
+      scan=value.scan;
+    }
+    return blocked();
+  };
   // Per-file turn patches are not ordinary message bodies. Never read or write
-  // them using the message-body cache key, which deliberately has no file index.
-  if(mode==='body'&&params.fileIndex!==undefined){
+  // them using the message-body cache key. Older turns still need scan cursors.
+  if(patch){
     if(reader?.enabled)throw Error(BridgeI18n.t('此补丁尚未保存在离线记录中'));
-    if(signal?.aborted||!active()||target.authorized?.()===false)return blocked();
-    const query=new URLSearchParams({mode,...params});
-    return target.request(target.url+(target.url.includes('?')?'&':'?')+query,undefined,signal,target.authorized,false,selected);
+    return fetchPage();
   }
   if(reader?.enabled){
     if(source!=='manual'||mode==='watch'||signal?.aborted||!active()||target.authorized?.()===false)return blocked();
@@ -62,22 +82,6 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
     if(page&&!page.discarded)note('cache-hit');
     return page?.discarded?note('discarded'):page;
   }
-  const fetchPage=async known=>{
-    let scan='',restarted=false;
-    while(active()&&(!target.authorized||target.authorized())){
-      const query=new URLSearchParams({mode,...params});
-      for(const [key,value] of known||[])query.append(key,value);
-      if(scan)query.set('scan',scan);
-      const value=await target.request(target.url+(target.url.includes('?')?'&':'?')+query,undefined,signal,target.authorized,false,selected);
-      if(value)target.onTransfer?.(new TextEncoder().encode(JSON.stringify(value)).byteLength);
-      if(!value?.pending)return value;
-      note('scan');
-      if(value.scanReset&&!restarted){scan='';restarted=true;continue;}
-      if(!value.scan||value.scan===scan)throw Error(BridgeI18n.t('读取失败，点击重试'));
-      scan=value.scan;
-    }
-    return null;
-  };
   if(target.scope){
     if(!independent)known=await cache?.known(target.scope,mode,params,source,{legacyScope:target.legacyScope});
     if(known?.skip)return note('skipped');

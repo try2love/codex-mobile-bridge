@@ -18,7 +18,7 @@ from pathlib import Path
 
 from bridge.features.sessions.create import runtime_environment
 from bridge.features.sessions.model import attachment_prompt, normalize_state, normalize_request
-from bridge.features.sessions.tool_images import TOOL_IMAGE_CACHE, public_turns
+from bridge.features.sessions.tool_images import TOOL_IMAGE_CACHE, public_turns, timeline_turns
 from bridge.features.workspace.uploads import Uploads
 from bridge.features.workspace.workspace import Workspace
 from bridge.features.accounts.models import valid_model_id
@@ -278,6 +278,12 @@ class SideChat:
             self.condition.notify_all()
 
     def view(self):
+        return self._snapshot(public_turns)
+
+    def timeline_view(self):
+        return self._snapshot(timeline_turns)
+
+    def _snapshot(self, project_turns):
         with self.lock:
             result = normalize_state(self.state, self.ready and not self.closed and not self.error,
                                      image_cache=TOOL_IMAGE_CACHE)
@@ -306,7 +312,7 @@ class SideChat:
                     request['supported'] = False
                     request['params'] = {'message': '此请求暂不支持在侧边聊天处理，请停止本次回复。'}
             # Side-chat screenshots have no preview route; omit their descriptors.
-            return {**result, 'sequence': self.sequence, 'turns': public_turns(result['turns'], image_previews=False), 'parentId': self.parent, 'error': self.error,
+            return {**result, 'sequence': self.sequence, 'turns': project_turns(result['turns'], image_previews=False), 'parentId': self.parent, 'error': self.error,
                     'submissions': [{'id': k, 'status': v['status'], 'text': v['text'], 'mode': v.get('mode', 'send'), 'workMode': v.get('workMode', 'default'), 'attachments': v.get('attachments', []), 'error': v.get('error')} for k, v in self.submissions.items()]}
 
     def settings(self, model, effort, catalog):

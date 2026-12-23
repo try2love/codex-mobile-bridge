@@ -37,6 +37,30 @@ new MutationObserver(records=>{for(const record of records)for(const node of rec
 function sample(){const root=document.getElementById('bootstrap-status');if(root){if(root.hidden){__startupTest.readyAt=performance.now()-__startupTest.started;return;}const style=getComputedStyle(root);__startupTest.visibilitySamples.push({at:performance.now()-__startupTest.started,visible:style.visibility!=='hidden',styled:style.position==='fixed'});}setTimeout(sample,25);}setTimeout(sample,25);"""
 
 
+def turn_review_page(query, *, summary_only=False):
+    """Exercise the session-to-timeline projection instead of mocking readPatch."""
+    from bridge.app.service import LiveSession
+    from bridge.features.sessions import sync
+
+    mode, options = sync.parse_query(query)
+    session = LiveSession('review-fixture')
+    session.connected = True
+    session.state = {'id': session.id, 'turns': [{
+        'turnId': 'review', 'status': 'completed', 'items': [
+            {'type': 'userMessage', 'id': 'input', 'content': [{'type': 'text', 'text': '修改文件。'}]},
+            {'type': 'fileChange', 'id': 'edit', 'status': 'completed', 'changes': [
+                {'path': 'src/title.py', 'diff': '@@ -1 +1 @@\n-old_title\n+new_title\n'},
+                {'path': 'src/状态.py', 'diff': '@@ -2 +2 @@\n-ready = False\n+ready = True\n'},
+                {'path': 'empty.txt', 'diff': ''}]},
+            {'type': 'agentMessage', 'id': 'answer', 'text': '文件已更新。'},
+        ]}]}
+    timeline = session.sync_timeline
+    # Previous gateways projected the public summary before building the timeline.
+    view = session.view(process_bodies=False, sync_history=True) if summary_only else session.timeline_view(True, sync_history=True)
+    timeline.update(view, conversation=True)
+    return sync.read(timeline, mode, **options)
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
@@ -63,6 +87,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == '/__fixture_health':
             self.output('{"fixture":"cmb-browser-regression"}', 'application/json')
+            return
+        if path in ('/__turn_review', '/__turn_review_legacy'):
+            query = parse_qs(urlsplit(self.path).query)
+            self.output(json.dumps(turn_review_page(query, summary_only=path.endswith('_legacy'))), 'application/json')
             return
         if path in BROWSER_CHECKS:
             self.output(BROWSER_CHECKS[path].read_bytes())

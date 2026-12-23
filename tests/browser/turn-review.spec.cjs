@@ -1,6 +1,54 @@
 'use strict';
 const {test,expect}=require('@playwright/test');
 
+test('edited files fetch only the selected native patch through session sync',async({page,context,baseURL},testInfo)=>{
+  await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
+  const reads=[];
+  page.on('request',request=>{
+    const url=new URL(request.url());
+    if(url.pathname==='/__turn_review'&&url.searchParams.get('mode')==='body')reads.push(Object.fromEntries(url.searchParams));
+  });
+  await page.goto('/?case=success');await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);
+  const refreshed=await page.evaluate(async()=>{
+    await BridgeFeatures.load('chat');BridgeUpdates.suspend();
+    document.getElementById('login').hidden=true;document.getElementById('app').hidden=false;
+    document.getElementById('welcome').hidden=true;document.getElementById('chat').hidden=false;document.getElementById('app').classList.add('chat-open');
+    workbench.open('review-fixture','local',{cwd:'/fixture'});
+    await BridgeChatSyncCache.bind({sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)},listCacheIdentity:'review-fixture'});
+    const target={scope:BridgeChatSync.scope('codex','local','review-fixture'),url:'/__turn_review',request:async url=>(await fetch(url)).json()};
+    const timeline=new ChatTimeline({url:()=>target.url,request:target.request,syncTarget:target,renderMeta(){},status(){},renderText:renderMarkdown,
+      onFile:(path,row,index,reader)=>workbench.reviewTurn({row,index,readPatch:(...args)=>reader.readPatch(...args)})});
+    const legacy=await target.request('/__turn_review_legacy?mode=recent');
+    await BridgeChatSyncCache.write(target.scope,'recent',{},legacy);
+    timeline.sync.accept(legacy,{cached:true});
+    const old=legacy.rows.find(row=>row.fileSummary);
+    const recent=await timeline.sync.read('recent');
+    timeline.sync.accept(recent);
+    const current=recent.rows.find(row=>row.fileSummary);
+    return current.key===old.key&&current.version!==old.version;
+  });
+  expect(refreshed).toBe(true);
+  await page.locator('.edited-files-label').click();
+  const files=page.locator('button.edited-files-path');
+  await expect(files).toHaveCount(3);
+  expect(reads).toHaveLength(0);
+  await files.nth(1).click();
+  const cards=page.locator('.chat-diff-file');
+  await expect(cards.nth(1).locator('.chat-diff-line.removed')).toContainText('ready = False');
+  await expect(cards.nth(1).locator('.chat-diff-line.added')).toContainText('ready = True');
+  await expect(page.locator('.chat-diff-line')).toHaveCount(2);
+  await cards.first().locator('summary').first().click();
+  await expect(cards.first().locator('.chat-diff-line.added')).toContainText('new_title');
+  await expect.poll(()=>cards.first().evaluate(node=>node.getAnimations().length)).toBe(0);
+  await expect(cards.first().locator('.chat-diff-line.added')).toBeVisible();
+  await expect(page.locator('.chat-review-state')).toHaveCount(0);
+  await page.screenshot({path:testInfo.outputPath('native-patches.png')});
+  await cards.last().locator('summary').first().click();
+  await expect(cards.last().locator('.chat-review-state')).toHaveText('此记录未保存补丁');
+  expect(reads.map(r=>r.fileIndex)).toEqual(['1','0','2']);
+  expect(reads.every(r=>r.key&&r.version&&r.offset==='0'&&!r.path)).toBe(true);
+});
+
 test('process cards use density, exact copies, bounded scrolling and safe native trailers',async({page,context,baseURL},testInfo)=>{
   await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
   await page.goto('/?case=success');await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);

@@ -384,6 +384,7 @@ class ToolImageCacheTests(unittest.TestCase):
             self.session.changed()
         view = self.session.view()
         self.assertNotIn(PNG, json.dumps(view))
+        self.assertNotIn(PNG, json.dumps(self.session.timeline_view()))
         attachment = view['turns'][0]['messages'][0]['attachments'][0]
         self.assertEqual((attachment['type'], attachment['desktopId']), ('toolImage', self.identifier))
         self.assertEqual(self.session.saved_view['turns'][0]['messages'][0]['attachments'][0]['data'], PNG)

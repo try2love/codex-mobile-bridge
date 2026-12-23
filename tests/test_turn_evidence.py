@@ -42,6 +42,7 @@ class TurnEvidenceTests(unittest.TestCase):
             page = body(timeline, key=row['key'], fileIndex=0, offset=offset, version=row['version'])
             self.assertLessEqual(len(page['text']), DETAIL_CHARS)
             self.assertEqual(page['fileIndex'], 0)
+            self.assertEqual(page['files'], [])
             parts.append(page['text']);offset = page['next']
         self.assertEqual(''.join(parts), patch)
         self.assertEqual(body(timeline, key=row['key'], fileIndex=1)['text'], '-deleted')

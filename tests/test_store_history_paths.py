@@ -96,7 +96,7 @@ class StoreHistoryPathTests(unittest.TestCase):
 
     def test_native_index_recovers_complete_patch_evidence_outside_the_body_window(self):
         from bridge.app.service import LiveSession
-        from bridge.features.sessions.timeline import Timeline
+        from bridge.features.sessions import sync
         database=self.home/'thread_history_1.sqlite'
         with closing(sqlite3.connect(database)) as db,db:
             db.execute('CREATE TABLE thread_items(thread_id,turn_id,rollout_ordinal,item_json,item_id,item_type)')
@@ -105,7 +105,7 @@ class StoreHistoryPathTests(unittest.TestCase):
             db.execute('INSERT INTO thread_history_projection_state VALUES(?,?)',('thread',self.rollout.stat().st_size))
             db.executemany('INSERT INTO thread_turns VALUES(?,?,?,?,?,?)',[
                 ('thread','edited','completed',None,1,'user'),('thread','current','inProgress',None,2,'next')])
-            patches=[{'type':'fileChange','id':name,'changes':[{'path':name+'.py','diff':'+new'}]} for name in ('earlier','tail')]
+            patches=[{'type':'fileChange','id':name,'changes':[{'path':name+'.py','diff':'+'+name}]} for name in ('earlier','tail')]
             older=[patches[0],*[{'type':'commandExecution','id':'cmd-'+str(i),'output':'UNREAD_OLDER_COMMAND'} for i in range(100)],patches[1],
                    {'type':'agentMessage','id':'final','text':'Done'}]
             current=[{'type':'commandExecution','id':'current-tool','output':'Current'},
@@ -128,10 +128,14 @@ class StoreHistoryPathTests(unittest.TestCase):
                 {'turnId':'edited','status':'completed','items':older[-2:],'itemsPagination':{'hasLoadedOldest':False}},
                 {'turnId':'current','status':'inProgress','items':current}], 'turnsPagination':{'hasLoadedOldest':False}}
             session.connected=True
-            view=session.view()
-        timeline=Timeline();timeline.update(view)
-        footer=next(row for row in timeline.rows if row.get('fileSummary'))
+            view=session.timeline_view(True, sync_history=True)
+        timeline=session.sync_timeline
+        timeline.update(view, conversation=True)
+        footer=next(row for row in sync.page(timeline, 'recent')['rows'] if row.get('fileSummary'))
         self.assertEqual([file['path'] for file in footer['fileSummary']['files']],['earlier.py','tail.py'])
+        for index, name in enumerate(('earlier', 'tail')):
+            page = sync.body(timeline, key=footer['detailCursor'], version=footer['version'], fileIndex=index)
+            self.assertEqual(page['text'], '+' + name)
 
     @unittest.skipUnless(os.name == 'nt', 'Windows extended-length paths')
     def test_windows_extended_path_uses_same_existing_rollout(self):

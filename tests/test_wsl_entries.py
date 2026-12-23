@@ -623,6 +623,24 @@ class WslSessionTests(unittest.TestCase):
         self.assertEqual(failures, [])
         self.assertEqual(acquired, [True], 'timeline inverted the session and write locks')
 
+    def test_wsl_turn_patch_is_private_to_the_selected_file(self):
+        self.entry.server.turns = [{'id': 'turn', 'status': 'completed', 'items': [
+            {'id': 'answer', 'type': 'agentMessage', 'text': 'Done'}],
+            'diff': 'diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-old\n+changed\n'}]
+        public = self.entry.view(self.identifier)
+        read = lambda mode, **options: self.entry.timeline_read(self.identifier, 'sync', sync_mode=mode, **options)
+        recent = read('recent')
+        footer = next(row for row in recent['rows'] if row.get('fileSummary'))
+        with patch('bridge.features.endpoints.wsl.workspace_references', return_value=[]) as scan:
+            patch_page = read('body', key=footer['detailCursor'], version=footer['version'], fileIndex=0)
+            scan.assert_not_called()
+        self.assertEqual(patch_page['text'], self.entry.server.turns[0]['diff'])
+        self.assertEqual(patch_page['files'], [])
+        self.assertNotIn('+changed', str(recent))
+        self.assertNotIn('diff', public['turns'][0])
+        self.assertEqual(public['turns'][0]['fileChanges'], footer['fileSummary']['files'])
+        self.assertFalse(any(method in ('thread/resume', 'turn/start') for method, _ in self.entry.server.calls))
+
     def test_delayed_timeline_snapshot_cannot_replace_a_newer_projection(self):
         session = self.entry.session(self.identifier, attach=False)
         session.refreshing = True
@@ -632,7 +650,7 @@ class WslSessionTests(unittest.TestCase):
             with session.condition:
                 session.timeline.update(newer)
             return older
-        with patch.object(self.entry, 'view', side_effect=delayed_view):
+        with patch.object(self.entry, '_snapshot', side_effect=delayed_view):
             page = self.entry.timeline_read(self.identifier)
         self.assertEqual(page['sequence'], newer['sequence'])
         self.assertEqual(page['meta']['title'], 'Newer state')

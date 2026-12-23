@@ -27,12 +27,14 @@ class TemporarySession:
 
     def view(self, identifier, **options):
         chat = self.session(identifier)
-        value = chat.view()
+        return self._session_view(chat, chat.view())
+
+    def _session_view(self, chat, value):
         value['submissions'] = [{**row, 'attachments': [item['name'] for item in row['attachments']]}
                                 for row in value['submissions'] if row['status'] in ('queued', 'unknown')]
         writable = value['connected']
         return {**value, 'title': '临时侧边聊天', 'temporary': True, 'host': self.host,
-                'draftAccountIdentity': 'temporary:' + identifier,
+                'draftAccountIdentity': 'temporary:' + chat.id,
                 'hostLabel': self.host_label, 'connectionError': value.get('error'),
                 'attachedParent': {'id': chat.parent, 'host': self.host, 'title': '主聊天', 'available': True},
                 'access': {'source': 'temporary', 'runtime': 'temporary', 'readOnly': not writable,
@@ -58,7 +60,7 @@ class TemporarySession:
         if mode == 'detail':
             options.pop('projection', None)
         with chat.condition:
-            view = self.view(identifier)
+            view = self._session_view(chat, chat.timeline_view())
             # The standard timeline expects preview descriptors, not raw uploads.
             for turn in view['turns']:
                 turn['actionable'] = False
@@ -71,7 +73,7 @@ class TemporarySession:
             if sync_mode:
                 timeline.meta['syncSourceComplete'] = True
                 result = history_sync.read(timeline, sync_mode, **options)
-                if sync_mode in ('watch', 'process') or result.get('notModified') and sync_mode == 'body':
+                if sync_mode == 'process' or not history_sync.needs_file_references(sync_mode, result):
                     return result
             else:
                 result = (timeline.detail(**options) if mode == 'detail' else

@@ -51,7 +51,7 @@ class HostFileLinksTests(TestCase):
         snapshot = {'sequence': 1, 'cwd': '/linux/project', 'turns': [{'id': 'turn', 'messages': [
             {'id': 'reply', 'kind': 'agentMessage', 'role': 'assistant', 'text': '[report](/linux/outside/report.txt)'}]}], 'requests': []}
         session = SimpleNamespace(condition=threading.RLock(), timeline=Timeline())
-        entry = SimpleNamespace(session=lambda *a, **kw: session, view=lambda *a, **kw: snapshot)
+        entry = SimpleNamespace(session=lambda *a, **kw: session, _snapshot=lambda *a, **kw: snapshot)
         page = WslEntry.timeline_read(entry, 'native-session')
         self.assertEqual(page['files'][0]['path'], '/linux/outside/report.txt')
         detail = WslEntry.timeline_read(entry, 'native-session', 'detail', cursor=session.timeline.cursor(page['rows'][0]['key']))

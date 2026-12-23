@@ -24,6 +24,7 @@ from bridge.features.sessions import linux_permissions
 from bridge.features.accounts.draft_identity import draft_identity
 from bridge.features.sessions.model import normalize_state, normalize_request, computer_use_approval, context_usage, codex_compaction_ready
 from bridge.features.sessions.timeline import Timeline
+from bridge.features.sessions.tool_images import public_turns, timeline_turns
 from bridge.features.sessions import sync as history_sync
 from bridge.features.sessions.store import StoreUnavailable
 from bridge.features.sessions.archive import ArchiveCommands
@@ -538,6 +539,12 @@ class WslEntry(WslFeatures):
             return None
 
     def view(self, identifier, **options):
+        result = self._snapshot(identifier, project_turns=public_turns, **options)
+        messages = [message for turn in result['turns'] for message in turn['messages']]
+        result['files'] = workspace_references(messages, result.get('cwd'), host_files=True)
+        return result
+
+    def _snapshot(self, identifier, *, project_turns, **options):
         process_bodies = options.pop('process_bodies', True)
         session = self.session(identifier, **options)
         result = session.view(process_bodies=process_bodies)
@@ -550,7 +557,7 @@ class WslEntry(WslFeatures):
                       files=[], queue=self._queue(identifier), submissions=self._submissions(identifier), goalRuntimeAvailable=False,
                       access=self._access(session),
                       accessManagement='external', forkedFrom=None)
-        result['files'] = workspace_references([message for turn in result['turns'] for message in turn['messages']], result.get('cwd'), host_files=True)
+        result['turns'] = project_turns(result['turns'])
         for turn in result['turns']:
             turn['actionable'] = False
         if result['submissions'] or result['requests']:
@@ -610,9 +617,9 @@ class WslEntry(WslFeatures):
             with session.action_lock:
                 session.history_limit += 50
             self._refresh(session)
-        # view() reads write receipts; do not take the entry write gate while
+        # _snapshot() reads write receipts; do not take the entry write gate while
         # holding the session condition (writers acquire them in reverse order).
-        snapshot = self.view(identifier, attach=False, process_bodies=not conversation)
+        snapshot = self._snapshot(identifier, project_turns=timeline_turns, attach=False, process_bodies=not conversation)
         if sync_mode:
             while not snapshot.get('historyComplete'):
                 with session.condition:
@@ -628,7 +635,7 @@ class WslEntry(WslFeatures):
                     self._refresh(session)
                 else:
                     self._sync_saved_history(session, refresh=True)
-                snapshot = self.view(identifier, attach=False, process_bodies=False)
+                snapshot = self._snapshot(identifier, project_turns=timeline_turns, attach=False, process_bodies=False)
                 if len(snapshot.get('turns', ())) <= loaded_turns:
                     break
         with session.condition:
@@ -638,9 +645,7 @@ class WslEntry(WslFeatures):
                 timeline.meta['syncSourceComplete'] = bool(snapshot.get('historyComplete') and not snapshot.get('loadingHistory'))
                 timeline.meta['syncSourceRevision'] = history_sync.digest(session.sync_source_revision)
                 result = history_sync.read(timeline, sync_mode, **options)
-                if sync_mode == 'body' and options.get('fileIndex') is not None:
-                    return {**result, 'files': []}
-                if sync_mode in ('watch', 'process') or result.get('notModified') and sync_mode == 'body':
+                if sync_mode == 'process' or not history_sync.needs_file_references(sync_mode, result):
                     return result
                 messages = result['rows'] if sync_mode != 'body' else [{'role': 'assistant', 'text': result['text']}]
                 return {**result, 'files': workspace_references(messages, snapshot.get('cwd'), host_files=True)}

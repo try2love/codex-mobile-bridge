@@ -335,7 +335,8 @@ class ChatTimeline {
     if(this.rows.get(row.key)?.row.version!==row.version)throw Error(timelineText('文件变更已更新，请重新打开'));
     if(!this.sync||!row.detailCursor)throw Error(timelineText('请重新连接以读取本轮补丁'));
     const page=await this.sync.read('body',{key:row.detailCursor,version:row.version,fileIndex,offset});
-    if(!page||this.abort.signal.aborted||this.rows.get(row.key)?.row.version!==row.version||page.fileIndex!==fileIndex||page.offset!==offset)throw Error(timelineText('文件变更已更新，请重新打开'));
+    if(!page||this.abort.signal.aborted||this.rows.get(row.key)?.row.version!==row.version||
+       page.key!==row.key||page.version!==row.version||page.fileIndex!==fileIndex||page.offset!==offset)throw Error(timelineText('文件变更已更新，请重新打开'));
     return page;
   }
   renderRow(row,open,previous){

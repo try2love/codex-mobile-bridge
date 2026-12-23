@@ -369,6 +369,39 @@ class DesktopProviderSyncTests(unittest.TestCase):
             self.assertLessEqual(manager.call.call_count - before, 6)
         return result
 
+    def test_desktop_patch_text_is_never_scanned_for_workspace_links(self):
+        for provider in ('claude', 'deepseek', 'zcode', 'antigravity'):
+            with self.subTest(provider=provider):
+                content = '@@ -0,0 +1 @@\n+[example](/workspace/example.md)\n'
+                messages = [{'id': 'a', 'role': 'assistant', 'turnId': 'edit', 'turnStatus': 'completed',
+                             'text': 'Done', '_turnFileChanges': [
+                                 {'path': 'notes.md', 'added': 1, 'removed': 0, 'diff': content}]}]
+                manager = self.manager(provider, messages)
+                recent = self.resume(manager, provider, 'recent')
+                footer = next(row for row in recent['rows'] if row.get('fileSummary'))
+                with patch('bridge.features.workspace.files.workspace_references') as scan:
+                    page = self.resume(manager, provider, 'body', key=footer['detailCursor'],
+                                       version=footer['version'], fileIndex=0)
+                self.assertEqual(page['text'], content)
+                scan.assert_not_called()
+                self.assertEqual(page['files'], [])
+
+    def test_older_desktop_patch_can_require_multiple_scan_requests(self):
+        edit = {'id': 'done', 'role': 'assistant', 'turnId': 'edit', 'turnStatus': 'completed',
+                'text': 'Done', '_turnFileChanges': [
+                    {'path': 'old.py', 'added': 1, 'removed': 0, 'diff': '+history'}]}
+        recent = self.resume(self.manager('antigravity', [edit]), 'antigravity', 'recent')
+        footer = next(row for row in recent['rows'] if row.get('fileSummary'))
+        messages = [edit] + [dict(id=f'm{i}', turnId=f't{i}', role='assistant', text='Later',
+                                 turnStatus='completed') for i in range(805)]
+        manager = self.manager('antigravity', messages)
+        query = dict(key=footer['detailCursor'], version=footer['version'], fileIndex=0, offset=0)
+        first = DesktopSessions.history_sync(manager, 'antigravity', 'chat', 'body', query)
+        self.assertTrue(first['pending'])
+        patch_page = self.resume(manager, 'antigravity', 'body', scan=first['scan'], **query)
+        self.assertEqual({key: patch_page[key] for key in query}, query)
+        self.assertEqual(patch_page['text'], '+history')
+
     def test_recent_and_older_conditional_transfer_across_provider_instances(self):
         turns = example_turns()
         messages = [dict(row, turnId=turn['id'], turnStatus=turn['status'])
@@ -481,7 +514,7 @@ class WslProviderSyncTests(unittest.TestCase):
         read_store.history_revision.return_value = [7, 8, 9]
         read_store.history.return_value = {'id': test_bridge.THREAD, 'turns': raw_example()}
         endpoint = SimpleNamespace(store=read_store, session=Mock(return_value=session),
-                                   view=lambda sid, **opts: session.view(process_bodies=opts['process_bodies']),
+                                   _snapshot=lambda sid, **opts: session.view(process_bodies=opts['process_bodies']),
                                    _refresh=Mock())
         endpoint._sync_saved_history = lambda current, **opts: WslEntry._sync_saved_history(endpoint, current, **opts)
         read = lambda mode, **opts: WslEntry.timeline_read(endpoint, test_bridge.THREAD, 'sync', sync_mode=mode, **opts)
@@ -506,7 +539,7 @@ class WslProviderSyncTests(unittest.TestCase):
             'id': sid, 'turns': turns[-turn_limit:],
             'turnsPagination': {'hasLoadedOldest': turn_limit >= len(turns)}}
         endpoint = SimpleNamespace(store=store, session=Mock(return_value=session),
-                                   view=lambda sid, **opts: session.view(process_bodies=opts['process_bodies']),
+                                   _snapshot=lambda sid, **opts: session.view(process_bodies=opts['process_bodies']),
                                    _refresh=Mock())
         endpoint._sync_saved_history = lambda current, **opts: WslEntry._sync_saved_history(endpoint, current, **opts)
         key = projection([{'id': 't-0', 'messages': [
@@ -520,6 +553,67 @@ class WslProviderSyncTests(unittest.TestCase):
 class CodexProviderSyncTests(unittest.TestCase):
     setUp = test_bridge.IntegrationTests.setUp
     tearDown = test_bridge.IntegrationTests.tearDown
+
+    def test_turn_review_retains_private_patches_across_live_and_saved_sync(self):
+        from bridge.app.service import LiveSession
+        from bridge.features.sessions.timeline import DETAIL_CHARS
+
+        long_patch = '@@ -1 +1 @@\n-old\n+private-' + '新🚀' * DETAIL_CHARS + '\n'
+        for connected in (True, False):
+            session = LiveSession(test_bridge.THREAD)
+            first = 'diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n' + long_patch
+            second = 'diff --git a/b.py b/b.py\n--- a/b.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-private-deleted\n'
+            turn = {'turnId': 'edited', 'status': 'completed', 'items': [
+                {'type': 'agentMessage', 'id': 'answer', 'text': 'Done'}]}
+            if connected:
+                turn['diff'] = first + second
+                session.state = {'id': session.id, 'turns': [turn]}
+                session.connected = True
+            else:
+                turn['items'].insert(0, {'type': 'FileChange', 'id': 'action', 'changes': {
+                    'a.py': {'type': 'update', 'unified_diff': long_patch},
+                    'b.py': {'type': 'delete', 'content': 'private-deleted'}}})
+            def read(mode, **options):
+                return self.bridge.timeline_read(session.id, 'sync', sync_mode=mode, **options)
+            with self.subTest(connected=connected), patch.object(self.bridge, 'session', return_value=session), \
+                    patch.object(self.bridge.store, 'history', return_value={'id': session.id, 'turns': [turn]}), \
+                    patch.object(self.bridge, '_attach', side_effect=AssertionError('review must stay passive')):
+                recent = read('recent')
+                footer = next(row for row in recent['rows'] if row.get('fileSummary'))
+                self.assertEqual([f['path'] for f in footer['fileSummary']['files']], ['a.py', 'b.py'])
+                self.assertNotIn('private-', json.dumps(recent))
+                public_view = session.view(process_bodies=False, sync_history=True)
+                public = public_view['turns'][0]
+                self.assertNotIn('diff', public)
+                self.assertNotIn('diff', session.timeline_view(True, sync_history=True)['turns'][0])
+                self.assertEqual(public['fileChanges'], footer['fileSummary']['files'])
+                # Older gateways built the cached row from the public summary.
+                previous = sync.page(projection(public_view['turns']), 'recent')
+                known = {item['key']: item['version'] for item in previous['index']}
+                refreshed = read('recent', known=known, ifVersion=previous['version'])
+                self.assertNotEqual(known[footer['key']], footer['version'])
+                self.assertIn(footer, refreshed['rows'])
+                cursor = {'key': footer['detailCursor'], 'version': footer['version']}
+                self.assertEqual(read('body', **cursor)['text'], '')
+                deleted = read('body', **cursor, fileIndex=1)
+                self.assertTrue(deleted['available'])
+                self.assertEqual(deleted['text'], second if connected else '-private-deleted')
+                parts, offset = [], 0
+                while offset is not None:
+                    part = read('body', **cursor, fileIndex=0, offset=offset)
+                    self.assertEqual((part['fileIndex'], part['offset'], part['files']), (0, offset, []))
+                    self.assertLessEqual(len(part['text']), DETAIL_CHARS)
+                    parts.append(part['text'])
+                    offset = part['next']
+                self.assertEqual(''.join(parts), first if connected else long_patch)
+                if connected:
+                    with session.condition:
+                        turn['diff'] = first.replace('private-', 'changed-') + second
+                        session.changed()
+                    revised = read('body', **cursor, fileIndex=0, offset=DETAIL_CHARS)
+                    self.assertNotEqual(revised['version'], footer['version'])
+                    self.assertEqual(revised['offset'], 0)
+                    self.assertIn('+changed-', revised['text'])
 
     def test_ssh_recent_reads_revision_and_window_together_without_an_owner(self):
         from bridge.app.service import LiveSession
