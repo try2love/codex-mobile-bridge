@@ -98,14 +98,20 @@ def remove_login_environment(root):
             or arguments[1] != '--register-environment' or not isinstance(arguments[0], str)
             or not owned_launcher(arguments[0], root)):
         raise ValueError('Codex 登录启动配置已被其他程序更改，已保留')
-    if target.lstat() != info or target.read_bytes() != raw:
-        raise ValueError('Codex 登录启动配置正在变化，已保留')
+
+    def verify_unchanged():
+        # The verification read can update atime without changing the job.
+        current = target.lstat()
+        fields = ('st_dev', 'st_ino', 'st_mode', 'st_nlink', 'st_uid', 'st_gid', 'st_size', 'st_mtime_ns', 'st_ctime_ns')
+        if any(getattr(current, k) != getattr(info, k) for k in fields) or target.read_bytes() != raw:
+            raise ValueError('Codex 登录启动配置正在变化，已保留')
+
+    verify_unchanged()
     service = _login_service(target, root)
     if service:
         subprocess.run(['/bin/launchctl', 'bootout', f'gui/{os.getuid()}/{LABEL}'],
                        check=True, capture_output=True, timeout=5)
-    if target.lstat() != info or target.read_bytes() != raw:
-        raise ValueError('Codex 登录启动配置正在变化，已保留')
+    verify_unchanged()
     target.unlink()
     return True
 
