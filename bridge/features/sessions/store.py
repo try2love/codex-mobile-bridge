@@ -262,7 +262,13 @@ def native_file_changes(items):
             if not isinstance(diff, str):
                 continue
             path = change['path']
+            first = path not in files
             entry = files.setdefault(path, {'path': path, 'added': 0, 'removed': 0, 'diff': ''})
+            if first and diff and (content_diff or kind in ('add', 'delete')):
+                entry['_context'] = {'gaps': [0, 0], 'lines': [], 'complete': True,
+                                     **({'contentKind': change['type']} if content_diff else {})}
+            elif not first:
+                entry.pop('_context', None)
             if content_diff:
                 lines = len(change['content'].splitlines())
                 added, removed = (lines, 0) if change['type'] == 'add' else (0, lines)
@@ -274,6 +280,19 @@ def native_file_changes(items):
     return list(files.values())
 
 
+def git_diff_path(token):
+    """Git quotes paths with C escapes, including octal UTF-8 bytes."""
+    if not token.startswith('"'):
+        return token
+    try:
+        # Preserve escaped backslashes. A literal \\123 is not an octal byte.
+        raw = re.sub(rb'\\\\|\\([0-3][0-7]{2})',
+                     lambda m: bytes([int(m[1], 8)]) if m[1] else m[0], token.encode())
+        return json.loads(raw.decode())
+    except ValueError:
+        return None
+
+
 def native_turn_file_changes(turn):
     if '_nativeFileChanges' in turn:
         return turn['_nativeFileChanges']
@@ -283,19 +302,20 @@ def native_turn_file_changes(turn):
         for section in re.split(r'(?=^diff --git )', diff, flags=re.MULTILINE):
             if not section:
                 continue
-            target = re.search(r'^\+\+\+ (.+)$', section, re.MULTILINE)
-            original = re.search(r'^--- (.+)$', section, re.MULTILINE)
-            path = target.group(1) if target and target.group(1) != '/dev/null' else original.group(1) if original else None
-            if not path:
-                renamed = re.search(r'^rename to (.+)$', section, re.MULTILINE)
-                path = renamed.group(1) if renamed else None
-            if path and path.startswith('"'):
-                try:
-                    path = json.loads(path)
-                except ValueError:
-                    continue
+            boundary = section.find('\n@@ ')
+            header = section[:boundary] if boundary != -1 else section
+            target = re.search(r'^\+\+\+ (.+)$', header, re.MULTILINE)
+            original = re.search(r'^--- (.+)$', header, re.MULTILINE)
+            if target or original:
+                selected = target if target and target[1].removesuffix('\t') != '/dev/null' else original
+                path = git_diff_path(selected[1].removesuffix('\t')) if selected else None
+                if path and path.startswith(('a/', 'b/')):
+                    path = path[2:]
+            else:
+                renamed = re.search(r'^rename to (.+)$', header, re.MULTILINE)
+                path = git_diff_path(renamed[1]) if renamed else None
             if path:
-                changes.append({'path': path[2:] if path.startswith(('a/', 'b/')) else path, 'diff': section})
+                changes.append({'path': path, 'diff': section})
         if changes:
             return native_file_changes([{'type': 'fileChange', 'changes': changes}])
     return native_file_changes(items_array(turn.get('items', [])))
@@ -1556,6 +1576,15 @@ class SessionStore:
                 items = current["items"]
             elif record.get("type") == "event_msg" and payload.get("type") == "token_count":
                 token_usage = _recorded_token_usage(payload) or token_usage
+            elif (record.get("type") == "event_msg" and payload.get("type") == "turn_diff"
+                  and current and current['status'] == 'inProgress' and current.get('turnId')
+                  and payload.get('thread_id', thread_id) == thread_id
+                  and payload.get('turn_id', current['turnId']) == current['turnId']):
+                # A TurnDiffEvent replaces the full turn diff, including when
+                # later work cancels earlier edits. Keep it out of message text.
+                value = payload.get('unified_diff')
+                if isinstance(value, str) and (not value or value.startswith('diff --git ')):
+                    current['diff'] = value
             elif record.get("type") == "turn_context" and current is not None:
                 settings = (payload.get('collaboration_mode') or {}).get('settings') or {}
                 current['params'] = {'model':payload.get('model') or settings.get('model'),
@@ -1630,8 +1659,10 @@ class SessionStore:
         # Rollout parsing already visited these records. Retain the native patch
         # projection once so a later bounded item window need not reopen bodies.
         for turn in turns:
-            turn['_nativeFileChanges'] = native_turn_file_changes(turn)
-            turn['_nativeFileChangesBasis'] = 'recorded'
+            net = 'diff' in turn
+            turn['_nativeFileChanges'] = [] if net and not turn['diff'] else native_turn_file_changes(turn)
+            turn['_nativeFileChangesBasis'] = 'net' if net else 'recorded'
+            turn.pop('diff', None)
         return {"id": thread_id, "title": meta.get("name") or meta.get("title"), "cwd": meta["cwd"],
                 "latestModel": meta.get('model') or next((t['params']['model'] for t in reversed(turns) if (t.get('params') or {}).get('model')), None),
                 "latestReasoningEffort": next((t['params']['effort'] for t in reversed(turns) if (t.get('params') or {}).get('effort')), None),

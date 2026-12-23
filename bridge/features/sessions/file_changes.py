@@ -32,7 +32,7 @@ def same_target(path, requested, cwd=None):
             and absolute == base / relative)
 
 
-def diff_hunk(target, replacement, *, start_line=None):
+def diff_hunk(target, replacement, *, start_line=None, gaps=None):
     """Only the UI paginates an applied edit. Do not truncate the stored hunks."""
     old = target.splitlines() if isinstance(target, str) else []
     new = replacement.splitlines() if isinstance(replacement, str) else []
@@ -46,6 +46,7 @@ def diff_hunk(target, replacement, *, start_line=None):
         first += 1
     while tail < common - first and old[-1 - tail] == new[-1 - tail]:
         tail += 1
+    original = old
     skip = max(0, first - 3)
     trim = max(0, tail - 3)
     old, new = old[skip:len(old) - trim], new[skip:len(new) - trim]
@@ -57,7 +58,11 @@ def diff_hunk(target, replacement, *, start_line=None):
 
     added = removed = 0
     lines = []
+    previous = 0
     for group in difflib.SequenceMatcher(None, old, new).get_grouped_opcodes(3):
+        if gaps is not None:
+            gaps.append(original[previous:skip + group[0][1]])
+            previous = skip + group[-1][2]
         # An applied snippet establishes the contents, not its position in
         # the file. Only number whole files or explicitly located edits.
         if start_line is not None:
@@ -72,15 +77,37 @@ def diff_hunk(target, replacement, *, start_line=None):
                 removed += b - a
                 lines.extend('-' + line for line in old[a:b])
                 lines.extend('+' + line for line in new[c:d])
+    if gaps is not None:
+        gaps.append(original[previous:])
     return added, removed, '\n'.join(lines)
 
 
-def text_change(path, before, after, start_line=None):
+def context_record(gaps, complete):
+    """Unchanged rows omitted from a single edit. No file path or new authority."""
+    counts = [len(group) for group in gaps]
+    if not complete and not any(counts):
+        return None
+    if len(counts) > 2048 or sum(counts) > 50000:
+        return None
+    lines = [line for group in gaps for line in group]
+    if any('\0' in line or len(line) >= 16000 for line in lines):
+        return None
+    if sum(map(len, lines)) + len(lines) > 512 * 1024:
+        return None
+    return {'gaps': counts, 'complete': complete, 'lines': lines}
+
+
+def text_change(path, before, after, start_line=None, *, whole=False):
     if not valid_path(path) or not isinstance(before, str) or not isinstance(after, str):
         return None
-    added, removed, diff = diff_hunk(before, after, start_line=start_line)
+    gaps = []
+    added, removed, diff = diff_hunk(before, after, start_line=start_line, gaps=gaps)
     if diff:
-        return {'path': path, 'added': added, 'removed': removed, 'diff': diff}
+        change = {'path': path, 'added': added, 'removed': removed, 'diff': diff}
+        context = context_record(gaps, whole and start_line == 1)
+        if context:
+            change['_context'] = context
+        return change
 
 
 def structured_change(path, hunks):
@@ -133,6 +160,12 @@ def merge_changes(changes):
         row = files.setdefault(key, {'path': path, 'added': 0, 'removed': 0, 'parts': []})
         row['added'] += change['added']
         row['removed'] += change['removed']
+        # Consecutive edits need not share a baseline. Never stitch their
+        # surrounding lines into an invented single version of the file.
+        if row['parts']:
+            row.pop('_context', None)
+        elif change.get('_context'):
+            row['_context'] = change['_context']
         row['parts'].append(change['diff'])
     for row in files.values():
         row['diff'] = '\n'.join(row.pop('parts'))
@@ -171,7 +204,7 @@ def recorded_changes(messages):
                 changes.extend(change for change in result['changes'] if change and
                                (not call.get('path') or same_target(change['path'], call['path'], call.get('cwd'))))
             elif result.get('created') and call.get('create') is not None:
-                changes.append(text_change(result.get('path') or call.get('path'), '', call['create'], 1))
+                changes.append(text_change(result.get('path') or call.get('path'), '', call['create'], 1, whole=True))
             else:
                 changes.extend(call.get('changes', ()))
         changes.extend(message.get('_turnFileChanges') or ())

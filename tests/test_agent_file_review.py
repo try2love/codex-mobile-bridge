@@ -23,6 +23,33 @@ def summaries(timeline):
 
 
 class AgentFileReview(unittest.TestCase):
+    def test_four_providers_keep_omitted_lines_private_and_preserve_their_scope(self):
+        from bridge.clients.antigravity.model import normalize_steps
+        old = ''.join(f'marker-{i}\n' for i in range(15))
+        new = old.replace('marker-7\n', 'new\n')
+        agy = normalize_steps([
+            {'type': 'USER_INPUT', 'content': 'edit'},
+            {'type': 'PLANNER_RESPONSE', 'tool_calls': [{'id': 'e', 'name': 'write_file', 'status': 'DONE',
+             'args': {'Path': PATH, 'OldContent': old, 'Content': new}}]},
+            {'type': 'PLANNER_RESPONSE', 'content': 'done'}])[0]
+        saved = _process_part({'id': 'p', 'data': json.dumps({'type': 'tool', 'tool': 'edit', 'state': {
+            'status': 'completed', 'input': {'filePath': PATH}, 'output': 'done',
+            'metadata': {'filediff': {'file': PATH, 'before': old, 'after': new}}}})}, {'turnId': 't'})
+        entries = [('claude', transcript(claude({'filePath': PATH, 'originalFile': old, 'content': new})), True),
+                   ('deepseek', messages(harness({'diffs': [{'path': PATH, 'oldText': old, 'newText': new}]})), False),
+                   ('antigravity', agy, True), ('zcode', [saved], True)]
+        for provider, rows, whole in entries:
+            with self.subTest(provider=provider):
+                timeline = project(rows)
+                footer, = summaries(timeline)
+                cursor = dict(key=footer['detailCursor'], version=footer['version'], fileIndex=0)
+                raw = sync.read(timeline, 'body', **cursor)
+                self.assertNotIn('marker-0', json.dumps(footer))
+                self.assertNotIn('marker-0', raw['text'])
+                self.assertEqual(raw['context'], {'complete': whole, 'gaps': [4, 4]})
+                self.assertEqual(sync.read(timeline, 'body', **cursor, fileContext=1)['text'].splitlines(),
+                                 old.splitlines()[:4] + old.splitlines()[11:])
+
     def read(self, timeline, index=0):
         row, = summaries(timeline)
         self.assertNotIn('diff', row['fileSummary']['files'][index])

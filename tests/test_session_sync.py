@@ -524,7 +524,44 @@ def raw_example():
     ]} for turn in example_turns() for user, tool, assistant in [turn['messages']]]
 
 
+def check_net_review(case, session, endpoint, read):
+    from test_turn_context import example, version
+    from bridge.features.sessions.file_changes import text_change
+    old, new = example()
+    raw = (f'diff --git a/a.py b/a.py\nindex {version(old)}..{version(new)}\n'
+           '--- a/a.py\n+++ b/a.py\n' + text_change('a.py', old, new, 1)['diff'] + '\n')
+    session.connected = True
+    session.state = {'id': session.id, 'turns': [{'turnId': 'review', 'status': 'completed', 'diff': raw,
+                                                'items': [{'type': 'agentMessage', 'id': 'answer', 'text': 'done'}]}]}
+    def load(identifier, action, params):
+        case.assertFalse(session.condition._is_owned())
+        case.assertEqual((identifier, action, params), (session.id, 'review-snapshot',
+                         {'path': 'a.py', 'before': version(old), 'after': version(new)}))
+        return new
+    with patch.object(endpoint, 'workspace', side_effect=load) as loader:
+        recent = read('recent')
+        loader.assert_not_called()
+        footer = next(row for row in recent['rows'] if row.get('fileSummary'))
+        cursor = {'key': footer['detailCursor'], 'version': footer['version'], 'fileIndex': 0}
+        first = read('body', **cursor)
+        case.assertEqual(first.get('context'), {'gaps': [22, 27, 37], 'complete': True})
+        case.assertNotIn('line 1 ', json.dumps(first))
+        page = read('body', **cursor, fileContext=1)
+        case.assertEqual(page['text'].splitlines(), old.splitlines()[:20])
+        case.assertEqual(page['files'], [])
+        case.assertEqual(loader.call_count, 1)
+
+
 class WslProviderSyncTests(unittest.TestCase):
+    def test_native_review_uses_the_wsl_workspace_outside_the_session_lock(self):
+        from bridge.features.endpoints.wsl import Session, WslEntry
+        session = Session(test_bridge.THREAD)
+        endpoint = SimpleNamespace(session=Mock(return_value=session), workspace=Mock(),
+                                   _snapshot=lambda sid, **opts: session.view(process_bodies=opts['process_bodies']))
+        read = lambda mode, **opts: WslEntry.timeline_read(endpoint, test_bridge.THREAD, 'sync', sync_mode=mode, **opts)
+        check_net_review(self, session, endpoint, read)
+        endpoint.session.assert_called_with(test_bridge.THREAD, attach=False)
+
     def test_wsl_passive_follow_and_remote_revision_do_not_activate_a_writer(self):
         from bridge.features.endpoints.wsl import Session, WslEntry
         session = Session(test_bridge.THREAD)
@@ -571,6 +608,14 @@ class WslProviderSyncTests(unittest.TestCase):
 class CodexProviderSyncTests(unittest.TestCase):
     setUp = test_bridge.IntegrationTests.setUp
     tearDown = test_bridge.IntegrationTests.tearDown
+
+    def test_native_review_reuses_verified_lines_outside_the_session_lock(self):
+        from bridge.app.service import LiveSession
+        session = LiveSession(test_bridge.THREAD)
+        read = lambda mode, **opts: self.bridge.timeline_read(session.id, 'sync', sync_mode=mode, **opts)
+        with patch.object(self.bridge, 'session', return_value=session), \
+                patch.object(self.bridge, '_attach', side_effect=AssertionError('passive read')):
+            check_net_review(self, session, self.bridge, read)
 
     def test_turn_review_retains_private_patches_across_live_and_saved_sync(self):
         from bridge.app.service import LiveSession

@@ -598,6 +598,7 @@ class WslEntry(WslFeatures):
                 if changed:
                     session.changed()
 
+    @history_sync.with_file_context
     def timeline_read(self, identifier, mode='page', **options):
         sync_mode = options.pop('sync_mode', None)
         session = (self.session(identifier, attach=False) if sync_mode

@@ -10,6 +10,7 @@ from collections import OrderedDict
 
 from bridge.clients.codex.ipc_json import StoredString
 from bridge.features.sessions.model import reasoning_parts
+from bridge.features.sessions.review_context import ReviewCache
 
 PAGE_BYTES = 192 * 1024
 TEXT_PREVIEW = 8000
@@ -79,6 +80,8 @@ class Timeline:
         self.details = {}
         self.detail_sources = {}
         self.file_patches = {}
+        self.file_contexts = {}
+        self.review_cache = ReviewCache()
         self.detail_image_evidence = {}
         self.source_attachments = {}
         self.initial_users = set()
@@ -121,7 +124,8 @@ class Timeline:
                            'activityType': 'file-diff',
                            'fileSummary': {'count': len(changes), 'added': added, 'removed': removed, 'basis': turn.get('fileChangesBasis', 'recorded'),
                                            'files': [{k: c[k] for k in ('path', 'added', 'removed')} for c in changes]},
-                           'text': '', '_filePatches': [c.get('diff', '') for c in changes]}
+                           'text': '', '_filePatches': [c.get('diff', '') for c in changes],
+                           '_fileContexts': [c.get('_context') for c in changes]}
                 entries.append(((turn['id'], summary['id'], summary['kind'], 0), turn, summary, False))
             if turn.get('error'):
                 entries.append(((turn['id'], 'error'), turn, None, False))
@@ -142,7 +146,7 @@ class Timeline:
         self.source_anchor = next((entry[0] for entry in entries[start:]
                                    if entry[2] is not None and entry[2].get('kind') != 'fileChanges' and not entry[2].get('_historyCarry')), None)
         rows, details, detail_sources, initial_users = [], {}, {}, set()
-        file_patches = {}
+        file_patches, file_contexts = {}, {}
         self.source_attachments = {}
         for identity, turn, message, first_user in entries[start:]:
             if message is not None:
@@ -161,6 +165,10 @@ class Timeline:
                 activity_metadata = {field: message[field] for field in ('toolName', 'activityType', 'commandActions') if field in message}
                 if activity_metadata:
                     version_fields.append(activity_metadata)
+                contexts = message.get('_fileContexts')
+                if contexts and any(contexts):
+                    version_fields.append(_content_identity(contexts))
+                    file_contexts[key] = contexts
                 version = hashlib.sha256(encoded(version_fields)).hexdigest()[:24]
                 row = {k: message[k] for k in ('role', 'kind', 'status', 'title', 'phase', 'requestId', 'interaction', 'toolName', 'activityType', 'commandActions', 'activityFiles', 'agentEvent', 'forkMessageId', 'editMessageId', 'revertStepIndex', 'revertMessageId') if k in message}
                 row.update(key=key, turnId=turn['id'], order=len(rows), version=version,
@@ -252,6 +260,7 @@ class Timeline:
             row['order'] = self.order_origin + index
         self.sequence = view['sequence']
         self.file_patches = file_patches
+        self.file_contexts = file_contexts
         # Keep native image evidence separate from response attachments, whose
         # private paths are removed by the authenticated presentation layer.
         self.image_views = {row['key']: [a['path'] for a in row.get('attachments', [])

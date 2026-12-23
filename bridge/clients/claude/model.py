@@ -5,6 +5,7 @@ import json
 import re
 from bridge.clients.file_mentions import display_file_mentions
 from bridge.features.sessions.file_changes import incomplete_edit, structured_change, text_change, valid_path
+from bridge.features.sessions.review_context import snapshot_context
 from bridge.clients.claude.history import local_command_text
 
 NAMESPACE = uuid.UUID('6b9ab66b-a02a-4074-a7d6-fde5a3115173')
@@ -143,11 +144,15 @@ def _edit_result(block, evidence):
         # Some native serializers omit false. A complete result hunk still
         # proves the edit, but a proposal or ordinary result text cannot.
         change = structured_change(path, evidence['structuredPatch'])
+        if change and isinstance(evidence.get('originalFile'), str):
+            context = snapshot_context(change['diff'], evidence['originalFile'])
+            if context:
+                change['_context'] = context
         receipt.update(changes=[change], success=bool(change))
     elif evidence.get('type') == 'create':
         receipt['created'] = True
     elif isinstance(evidence.get('originalFile'), str) and isinstance(evidence.get('content'), str):
-        receipt['changes'] = [text_change(path, evidence['originalFile'], evidence['content'], 1)]
+        receipt['changes'] = [text_change(path, evidence['originalFile'], evidence['content'], 1, whole=True)]
     return receipt
 
 

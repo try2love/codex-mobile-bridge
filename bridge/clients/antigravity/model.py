@@ -249,7 +249,7 @@ def _tool_file_changes(tool_call):
     path = args.get('Path') or args.get('TargetFile')
     if name in ('write_file', 'write_to_file'):
         old = '' if args.get('IsNewFile') is True else args.get('OldContent')
-        return [text_change(path, old, args.get('Content', args.get('CodeContent')), 1)]
+        return [text_change(path, old, args.get('Content', args.get('CodeContent')), 1, whole=True)]
 
     field = 'ReplacementChunks' if name == 'multi_replace_file_content' else 'Edits'
     chunks = args.get(field, [args] if field == 'Edits' else [])

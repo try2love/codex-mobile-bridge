@@ -184,7 +184,7 @@ def _process_part(part, parent, *, cwd=None):
             request = state.get('input')
             target = request.get('filePath') if isinstance(request, dict) else None
             if target is None or same_target(path, target, cwd):
-                change = text_change(path, applied.get('before'), applied.get('after'), 1)
+                change = text_change(path, applied.get('before'), applied.get('after'), 1, whole=True)
                 if change:
                     row['_turnFileChanges'] = [change]
     if parent.get('turnId'):

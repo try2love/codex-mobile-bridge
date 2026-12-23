@@ -284,6 +284,46 @@ class Workspace:
             snapshot.seek(0)
             yield {**download_range(size, '"' + digest.hexdigest() + '"'), 'name': parts[-1] + '.zip'}, snapshot
 
+    def working(self, path):
+        parts = self.parts(path)
+        with self.directory(parts[:-1]) as (directory, fd):
+            handle = self.open_file(directory, fd, parts[-1], os.O_RDONLY)
+            with os.fdopen(handle, 'rb') as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode): raise ValueError('此文件类型暂不支持差异预览')
+                data = stream.read(MAX_PREVIEW + 1)
+                return data if len(data) <= MAX_PREVIEW else None
+
+    def review_snapshot(self, path, before, after):
+        """Internal only. Even over SSH, never return unrelated working bytes."""
+        parts = self.parts(path)
+        if not parts or _has_git_component(parts) or any(p.endswith((' ', '.')) for p in parts):
+            return None
+
+        def match(data):
+            if data is not None and b'\0' not in data:
+                oid = hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
+                if oid in (before, after):
+                    return data.decode('utf-8')
+
+        try:
+            result = match(self.working(path))
+            if result is not None:
+                return result
+        except FileNotFoundError:
+            pass
+        # A later edit may have replaced the working copy. Look only at
+        # this exact repository path, never at arbitrary refs from a patch.
+        git = GitWorkspace(self)
+        if git.repository_context()['available']:
+            for prefix in (':', 'HEAD:'):
+                try:
+                    result = match(git.blob(prefix + git.prefix + path))
+                except ValueError:
+                    continue
+                if result is not None:
+                    return result
+        return None
+
     def read(self, path, download=False):
         parts = self.parts(path)
         if not parts: raise ValueError('请选择文件')
@@ -741,15 +781,6 @@ class GitWorkspace:
         if code: raise ValueError('文件状态已变化或 Git 对象不可用，请刷新 Git 面板')
         return data
 
-    def working(self, path):
-        parts = self.workspace.parts(path)
-        with self.workspace.directory(parts[:-1]) as (directory, fd):
-            handle = self.workspace.open_file(directory, fd, parts[-1], os.O_RDONLY)
-            with os.fdopen(handle, 'rb') as stream:
-                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode): raise ValueError('此文件类型暂不支持差异预览')
-                data = stream.read(MAX_PREVIEW + 1)
-                return data if len(data) <= MAX_PREVIEW else None
-
     def diff(self, path, section):
         self.workspace.parts(path)
         if section not in ('staged', 'unstaged', 'untracked', 'conflict'): raise ValueError('Git 差异类型无效')
@@ -762,14 +793,14 @@ class GitWorkspace:
         result = {'path': path, 'section': section, 'oldPath': entry['oldPath'], 'kind': 'diff'}
         if entry['submodule']: return {**result, 'kind': 'submodule'}
         if section in ('untracked', 'conflict'):
-            before, after = b'', self.working(path)
+            before, after = b'', self.workspace.working(path)
         elif section == 'staged':
             old = entry['oldPath'] or path
             before = b'' if entry['index'] == 'A' or (entry['index'] == 'R' and not entry['oldPath']) else self.blob('HEAD:' + self.prefix + old)
             after = b'' if entry['index'] == 'D' else self.blob(':' + self.prefix + path)
         else:
             before = b'' if entry['worktree'] == 'A' else self.blob(':' + self.prefix + path)
-            after = b'' if entry['worktree'] == 'D' else self.working(path)
+            after = b'' if entry['worktree'] == 'D' else self.workspace.working(path)
         return self.text_diff(before, after, result)
 
     @staticmethod
@@ -1033,6 +1064,7 @@ def operate(root, action, params, history_path=None):
         if params.get('scope') == 'host':
             return host_operation(root, action, params, history_path)
         workspace = Workspace(root)
+        if action == 'review-snapshot': return workspace.review_snapshot(**params)
         if action == 'git-status': return GitWorkspace(workspace).status(**params)
         if action == 'git-diff': return GitWorkspace(workspace).diff(**params)
         if action == 'git-history': return GitWorkspace(workspace).history(**params)

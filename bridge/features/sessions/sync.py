@@ -2,6 +2,7 @@
 import hashlib
 import re
 import time
+from functools import wraps
 
 from .timeline import PAGE_BYTES, assistant_output, encoded
 
@@ -28,7 +29,7 @@ def parse_query(query):
         'older': {'limit', 'before', 'ifVersion', 'known', 'omitTurn', 'indexOnly'},
         'range': {'limit', 'start', 'end', 'ifVersion', 'known', 'omitTurn', 'indexOnly'},
         'process': {'key', 'limit', 'before', 'after', 'ifVersion', 'known', 'indexOnly'},
-        'body': {'key', 'offset', 'version', 'ifVersion', 'fileIndex'},
+        'body': {'key', 'offset', 'version', 'ifVersion', 'fileIndex', 'fileContext'},
         'watch': {'ifVersion', 'waitMs'},
     }
     if mode in fields and mode != 'watch':
@@ -46,6 +47,10 @@ def parse_query(query):
         if name == 'scan':
             if not re.fullmatch(r'[0-9a-f]{32}', value):
                 raise ValueError('无效同步续页')
+        elif name == 'fileContext':
+            if value != '1' or not {'fileIndex', 'version'} <= query.keys():
+                raise ValueError('无效同步参数')
+            value = 1
         elif name == 'indexOnly':
             if value != '1':
                 raise ValueError('无效同步参数')
@@ -295,14 +300,41 @@ def process(timeline, *, key, before=None, after=None, limit=20, known=None, ifV
             'hasMore': bool(result['next']), 'deleted': deleted, 'files': []}
 
 
-def body(timeline, *, key, offset=0, version=None, ifVersion=None, fileIndex=None):
+def with_file_context(read):
+    """Capture immutable edit evidence under the session lock, then resolve it outside."""
+    @wraps(read)
+    def resolve(self, *args, **options):
+        if options.get('sync_mode') != 'body' or 'fileIndex' not in options:
+            return read(self, *args, **options)
+        pending = []
+        result = read(self, *args, **options, _review=pending)
+        if not pending:
+            return result
+        identifier = args[0] if args else options.get('thread_id', options.get('identifier'))
+        cache, path, patch = pending[0]
+        identity = (result['key'], result['version'], result['fileIndex'])
+        context = cache.resolve(identity, path, patch, lambda params: self.workspace(identifier, 'review-snapshot', params))
+        return _file_page(result, context, options.get('fileContext'), options.get('offset', 0))
+    return resolve
+
+
+def body(timeline, *, key, offset=0, version=None, ifVersion=None, fileIndex=None, fileContext=None, _review=None):
     position = timeline.positions.get(key)
     if position is None:
         raise SyncCursorChanged('这条内容已更新，正在更新聊天')
     entry = timeline.rows[position]
+    if fileContext is not None and (fileContext != 1 or fileIndex is None or version != entry['version']):
+        raise SyncCursorChanged('文件变更已更新，请重新打开')
     if fileIndex is not None:
         detail = timeline.detail(timeline.cursor(key), offset=offset, version=version, fileIndex=fileIndex)
-        return {**detail, 'files': []}
+        records = timeline.file_contexts.get(key)
+        context = records[fileIndex] if records else None
+        if (_review is not None and not context and (fileContext or not detail['offset'])
+                and entry['fileSummary']['basis'] == 'net' and version == entry['version']):
+            _review.append((timeline.review_cache, entry['fileSummary']['files'][fileIndex]['path'],
+                            timeline.file_patches[key][fileIndex]))
+            return detail
+        return _file_page(detail, context, fileContext, offset)
     if ifVersion == entry['version']:
         detail = timeline.detail(timeline.cursor(key), offset=offset, version=version)
         reused_bytes = len(detail['text'].encode('utf-8'))
@@ -310,6 +342,27 @@ def body(timeline, *, key, offset=0, version=None, ifVersion=None, fileIndex=Non
                 **{field: detail[field] for field in ('activityType', 'commandActions') if field in detail},
                 **({'reusedBytes': reused_bytes} if reused_bytes else {})}
     return timeline.detail(timeline.cursor(key), offset=offset, version=version)
+
+
+def _file_page(detail, context, file_context, offset):
+    """Line offsets in the omitted rows are independent of raw patch characters."""
+    from .timeline import DETAIL_CHARS
+    if not file_context:
+        if context and detail['offset'] == 0:
+            detail['context'] = {field: context[field] for field in ('gaps', 'complete', 'contentKind') if field in context}
+        return {**detail, 'files': []}
+    lines = context['lines'] if context else ()
+    if type(offset) is not int or offset < 0 or (context and offset > len(lines)):
+        raise ValueError('无效同步参数')
+    rows, size = [], 0
+    for line in lines[offset:offset + (20 - offset % 20)]:
+        if size + len(line) + 1 > DETAIL_CHARS:
+            break
+        rows.append(line + '\n')
+        size += len(line) + 1
+    end = offset + len(rows)
+    return {**detail, 'fileContext': 1, 'text': ''.join(rows), 'offset': offset,
+            'next': end if end < len(lines) else None, 'available': bool(rows), 'files': []}
 
 
 def watch_file(path):

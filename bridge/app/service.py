@@ -5524,6 +5524,7 @@ class Bridge:
         with session.sync_history_lock:
             return self._sync_history_source(session, mode, options)
 
+    @history_sync.with_file_context
     def timeline_read(self, thread_id, mode='page', **options):
         sync_mode = options.pop('sync_mode', None)
         session = (self.session(thread_id, background=True, attach=False) if sync_mode
