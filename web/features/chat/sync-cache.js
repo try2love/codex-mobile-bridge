@@ -649,11 +649,21 @@
       if(mode==='body'&&params.fileIndex!==undefined){
         if(!native()||state.filePatches!==1||!displayed||wire.available!==true||typeof wire.text!=='string'||!wire.text||
            wire.key!==params.key||wire.version!==params.version||wire.fileIndex!==params.fileIndex||wire.offset!==params.offset||
-           !Number.isSafeInteger(wire.fileIndex)||wire.fileIndex<0||!Number.isSafeInteger(wire.offset)||wire.offset<0||
+           !Number.isSafeInteger(wire.fileIndex)||wire.fileIndex<0||!Number.isSafeInteger(wire.offset)||wire.offset<0||wire.offset>=1e9||
+           wire.fileContext!==params.fileContext||wire.fileContext!==undefined&&wire.fileContext!==1||
            wire.next!==null&&(!Number.isSafeInteger(wire.next)||wire.next<=wire.offset))return wire;
         const [owner]=await this.disk.get(scope,'row',[wire.key]);
         if(!current()||owner?.version!==wire.version||!owner?.fileSummary?.files?.[wire.fileIndex]||bans.has(owner.turnId))return wire;
         const patch={turnId:owner.turnId,...fields(wire,['key','version','fileIndex','offset','text','next','available'])};
+        // Wire offsets have at most nine digits. Use a separate range for
+        // omitted lines in all three native archives, keeping next on the wire scale.
+        if(wire.fileContext===1){
+          patch.fileContext=1;patch.offset+=1e9;
+        }else if(wire.offset===0&&Array.isArray(wire.context?.gaps)&&wire.context.gaps.length<=2048&&
+                 wire.context.gaps.every(n=>Number.isSafeInteger(n)&&n>=0)&&wire.context.gaps.reduce((a,b)=>a+b,0)<=50000){
+          patch.context={gaps:wire.context.gaps,complete:wire.context.complete===true};
+          if(['add','delete'].includes(wire.context.contentKind))patch.context.contentKind=wire.context.contentKind;
+        }
         await this.event('merge',{...options,syncedAt:Date.now(),turns:[],deletedKeys:[],patch}).then(()=>this.deferred.delete(retryKey),defer);
         return wire;
       }

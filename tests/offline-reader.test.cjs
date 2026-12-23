@@ -108,6 +108,16 @@ test('offline file clicks stay on the requested summary, version, file and offse
  const page=await f.request('recent');assert.equal(page.rows[0].detailCursor,'summary');
  const found=await f.request('body',body);
  assert.equal(found.text,'+B');assert.equal(found.next,2);assert.equal(calls[0].fileIndex,1);
+ const original=part;
+ const context={...body,fileContext:1};
+ await assert.rejects(()=>f.request('body',context),/这段上下文尚未保存在本机/);
+ part={...context,offset:1e9,text:'kept\n',next:1,available:true};
+ const lines=await f.request('body',context);
+ assert.equal(lines.offset,0);assert.equal(lines.next,1);assert.equal(lines.text,'kept\n');
+ assert.equal(calls.at(-1).offset,1e9);
+ await assert.rejects(()=>f.request('body',{...body,offset:1e9}),/此补丁尚未/);
+ await assert.rejects(()=>f.request('body',body),/此补丁尚未/);
+ part=original;
  for(const invalid of [{fileIndex:0},{offset:2},{fileIndex:2},{fileIndex:-1},{version:'different'}])
   await assert.rejects(()=>f.request('body',{...body,...invalid}),/此补丁尚未保存在离线记录中/);
  for(const bad of [{...part,key:'other'},{...part,next:0},{key:'summary',version:'v',offset:0,text:'ordinary body'},null]){

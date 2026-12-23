@@ -331,12 +331,12 @@ class ChatTimeline {
     if(this.sync&&row.detailCursor)return this.sync.read('body',{key:row.detailCursor,offset,version:row.version});
     return this.read('detail',{key:this.epoch+'.'+row.key,offset,version:row.version});
   }
-  async readPatch(row,fileIndex,offset=0){
+  async readPatch(row,fileIndex,offset=0,fileContext){
     if(this.rows.get(row.key)?.row.version!==row.version)throw Error(timelineText('文件变更已更新，请重新打开'));
     if(!this.sync||!row.detailCursor)throw Error(timelineText('请重新连接以读取本轮补丁'));
-    const page=await this.sync.read('body',{key:row.detailCursor,version:row.version,fileIndex,offset});
+    const page=await this.sync.read('body',{key:row.detailCursor,version:row.version,fileIndex,offset,...(fileContext?{fileContext}:{})});
     if(!page||this.abort.signal.aborted||this.rows.get(row.key)?.row.version!==row.version||
-       page.key!==row.key||page.version!==row.version||page.fileIndex!==fileIndex||page.offset!==offset)throw Error(timelineText('文件变更已更新，请重新打开'));
+       page.key!==row.key||page.version!==row.version||page.fileIndex!==fileIndex||page.offset!==offset||page.fileContext!==fileContext)throw Error(timelineText('文件变更已更新，请重新打开'));
     return page;
   }
   renderRow(row,open,previous){

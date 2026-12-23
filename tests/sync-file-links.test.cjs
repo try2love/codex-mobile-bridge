@@ -500,6 +500,16 @@ test('only viewed file chunks with a current summary reach a capable phone, outs
  assert.equal(patches().length,1);
  assert.deepEqual({...patches()[0].patch},{...params,turnId:'turn',text:wire.text,available:true,next:4});
  assert.equal(patches()[0].turns.length,0);
+ target.request=async()=>({...wire,context:{gaps:[2,0],complete:true,extra:'private'}});
+ await read();
+ assert.deepEqual({...patches().at(-1).patch.context},{gaps:[2,0],complete:true});
+ target.request=async()=>({...wire,text:'kept\n',next:1,fileContext:1});
+ await read();
+ assert.equal(patches().length,2);
+ await f.read(target,'body',{...params,fileContext:1},'manual',()=>true);
+ await Promise.all(f.cache.pending.values());
+ assert.deepEqual({...patches().at(-1).patch},{...params,offset:1e9,turnId:'turn',text:'kept\n',fileContext:1,available:true,next:1});
+ assert.equal(patches().length,3);
  assert.equal(await f.cache.read(f.scope,'body',{key:'summary',version:'v',offset:0}),null);
  for(const invalid of [{fileIndex:0},{key:'answer'},{version:'old'},{offset:4},{next:0},{available:false}]){
    target.request=async()=>({...wire,...invalid});await read();
@@ -507,7 +517,7 @@ test('only viewed file chunks with a current summary reach a capable phone, outs
  target.request=async()=>wire;supported=false;await read();supported=true;
  target.request=async()=>{revision='1';return wire;};await read();
  hidden=true;await read();
- assert.equal(patches().length,1);
+ assert.equal(patches().length,3);
 });
 
 test('patch scans stop on cancellation, lost authorization, offline transition or repeated scan cursor',async()=>{

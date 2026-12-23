@@ -90,6 +90,70 @@ test('edited files fetch only the selected native patch through session sync',as
   expect(reads.every(r=>r.key&&r.version&&r.offset==='0'&&!r.path)).toBe(true);
 });
 
+test('turn context expands in both directions and shows only the historical file',async({page,context,baseURL},testInfo)=>{
+  const errors=[],reads=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
+  page.on('request',request=>{
+    const url=new URL(request.url());
+    if(url.pathname==='/__turn_context'&&url.searchParams.has('fileContext'))reads.push(Object.fromEntries(url.searchParams));
+  });
+  await page.goto('/?case=success');await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);
+  await page.evaluate(async()=>{
+    await BridgeFeatures.load('chat');BridgeUpdates.suspend();
+    document.getElementById('login').hidden=true;document.getElementById('app').hidden=false;
+    document.getElementById('welcome').hidden=true;document.getElementById('chat').hidden=false;document.getElementById('app').classList.add('chat-open');
+    workbench.open('context-fixture','local',{cwd:'/fixture'});
+    const target={url:'/__turn_context',request:async url=>(await fetch(url)).json()};
+    const timeline=new ChatTimeline({url:()=>target.url,request:target.request,syncTarget:target,renderMeta(){},status(){},renderText:renderMarkdown,
+      onFile:(path,row,index,reader)=>workbench.reviewTurn({row,index,readPatch:(...args)=>reader.readPatch(...args)})});
+    timeline.sync.accept(await timeline.sync.read('recent'));
+  });
+  await page.locator('.edited-files-label').click();
+  await page.locator('button.edited-files-path').click();
+  const root=page.locator('.chat-diff-file[open]');
+  const click=name=>root.getByRole('button',{name,exact:true}).click();
+  const code=root.locator('.chat-diff-line code');
+  await expect(code).toHaveCount(17);
+  await expect(code.first()).toContainText('line 23');
+  await expect(code.last()).toContainText('line 63');
+  await expect(root).not.toContainText('@@');
+  await expect(root.locator('.chat-diff-gap')).toHaveCount(3);
+  expect(reads).toHaveLength(0);
+  await expect.poll(()=>root.evaluate(node=>node.closest('.chat-review').getAnimations().length)).toBe(0);
+  await page.screenshot({path:testInfo.outputPath('context.png')});
+  await click('展开上方 20 行');
+  await expect(code.first()).toContainText('line 3');
+  await click('展开上方 2 行');
+  await expect(code.first()).toContainText('line 1"');
+  await click('向上展开 20 行');
+  await expect(code.filter({hasText:'line 37"'})).toHaveCount(1);
+  await click('展开中间 7 行');
+  await click('展开下方 20 行');
+  await expect(code.last()).toContainText('line 83');
+  const last=root.locator('.chat-diff-line').last();
+  await expect(last.locator('.chat-diff-number')).toHaveText(['83','84']);
+  await click('文件选项');await click('查看完整文件');
+  await expect(code).toHaveCount(101);
+  await expect(root.locator('.chat-diff-line.removed,.chat-diff-line.added')).toHaveCount(0);
+  await expect(code.nth(25)).toContainText('changed 26');
+  await expect(code.nth(60)).toContainText('extra');
+  await expect(code.last()).toContainText('line 100');
+  await click('返回差异');
+  await expect(code.last()).toContainText('line 83');
+  await click('文件选项');await click('收起未修改的行');
+  await expect(code).toHaveCount(17);
+  expect(reads.map(r=>r.offset).sort()).toEqual(['0','20','40','60','80']);
+  expect(reads.every(r=>r.key&&r.version&&r.fileIndex==='0'&&!r.path&&r.fileContext==='1')).toBe(true);
+  await page.evaluate(()=>document.documentElement.dataset.theme='dark');
+  await click('文件选项');
+  await page.screenshot({path:testInfo.outputPath('context-dark.png')});
+  await page.keyboard.press('Escape');
+  await expect(root.locator('.chat-diff-menu')).toHaveCount(0);
+  await expect(root).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
 test('process cards use density, exact copies, bounded scrolling and safe native trailers',async({page,context,baseURL},testInfo)=>{
   await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
   await page.goto('/?case=success');await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);
@@ -227,9 +291,12 @@ test('native patch syntax, change colors and shared message spacing survive wrap
     }});
   },compact);
   await expect(page.locator('.chat-diff-line.added .token.keyword').first()).toHaveText('const');
-  await expect(page.getByRole('button',{name:'复制补丁',exact:true})).toBeDisabled();
+  const options=page.getByRole('button',{name:'文件选项',exact:true});
+  const copy=page.getByRole('button',{name:'复制差异文本',exact:true});
+  await expect(copy).toHaveCount(0);
+  await options.click();await expect(copy).toBeDisabled();await options.click();
   await page.getByRole('button',{name:'加载后续补丁',exact:true}).click();
-  await expect(page.getByRole('button',{name:'复制补丁',exact:true})).toBeEnabled();
+  await options.click();await expect(copy).toBeEnabled();await options.click();
   await expect(page.locator('.chat-diff-line.added')).toHaveCount(6);
   await expect(page.locator('.chat-diff-line.removed')).toHaveCount(6);
   await expect(page.locator('.chat-diff-line.removed').nth(1).locator('.token.comment')).toContainText('const retired');
@@ -249,8 +316,10 @@ test('native patch syntax, change colors and shared message spacing survive wrap
     expect(colors.removed).toBe(theme==='light'?'rgb(251, 233, 235)':'rgb(67, 41, 41)');
     expect(colors.keyword).not.toBe(colors.code);
   }
-  await page.evaluate(()=>{window.BridgeClipboard.copy=getText=>{window.copiedPatch=getText();};});
-  await page.getByRole('button',{name:'复制补丁',exact:true}).click();
+  await page.evaluate(()=>{window.BridgeClipboard.copy=getText=>{window.copiedPatch=getText();return true;};});
+  await options.click();await copy.click();
+  await expect(options.locator('svg')).toHaveCount(1);
+  await expect(page.locator('.chat-diff-copied')).toHaveText('已复制');
   expect(await page.evaluate(()=>copiedPatch===patchSource&&patchReads===2)).toBe(true);
   await page.locator('.chat-review-head button[aria-label="关闭"]').click();await expect(page.locator('.chat-review')).toHaveCount(0);
   const gaps=await page.evaluate(()=>{

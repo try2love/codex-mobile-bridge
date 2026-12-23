@@ -38,7 +38,7 @@ new MutationObserver(records=>{for(const record of records)for(const node of rec
 function sample(){const root=document.getElementById('bootstrap-status');if(root){if(root.hidden){__startupTest.readyAt=performance.now()-__startupTest.started;return;}const style=getComputedStyle(root);__startupTest.visibilitySamples.push({at:performance.now()-__startupTest.started,visible:style.visibility!=='hidden',styled:style.position==='fixed'});}setTimeout(sample,25);}setTimeout(sample,25);"""
 
 
-def turn_review_page(query, *, summary_only=False):
+def turn_review_page(query, *, summary_only=False, context=False):
     """Exercise the session-to-timeline projection instead of mocking readPatch."""
     from bridge.app.service import LiveSession
     from bridge.features.sessions import sync
@@ -58,6 +58,12 @@ def turn_review_page(query, *, summary_only=False):
     timeline = session.sync_timeline
     # Previous gateways projected the public summary before building the timeline.
     view = session.view(process_bodies=False, sync_history=True) if summary_only else session.timeline_view(True, sync_history=True)
+    if context:
+        from bridge.features.sessions.file_changes import text_change
+        before = ''.join(f'const text{i} = "line {i}";\n' for i in range(1, 101))
+        after = before.replace('line 26', 'changed 26').replace('line 60";', 'changed 60";\nconst extra = true;')
+        view['turns'][0].update(fileChanges=[text_change('src/labels.js', before, after, 1, whole=True)],
+                                fileChangesBasis='recorded')
     timeline.update(view, conversation=True)
     return sync.read(timeline, mode, **options)
 
@@ -104,9 +110,10 @@ class Handler(BaseHTTPRequestHandler):
             query = parse_qs(urlsplit(self.path).query)
             self.output(json.dumps(desktop_review_page(path.rsplit('/', 1)[1], query)), 'application/json')
             return
-        if path in ('/__turn_review', '/__turn_review_legacy'):
+        if path in ('/__turn_review', '/__turn_review_legacy', '/__turn_context'):
             query = parse_qs(urlsplit(self.path).query)
-            self.output(json.dumps(turn_review_page(query, summary_only=path.endswith('_legacy'))), 'application/json')
+            self.output(json.dumps(turn_review_page(query, summary_only=path.endswith('_legacy'),
+                                                    context=path.endswith('_context'))), 'application/json')
             return
         if path in BROWSER_CHECKS:
             self.output(BROWSER_CHECKS[path].read_bytes())

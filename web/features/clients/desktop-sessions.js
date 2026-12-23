@@ -1055,11 +1055,11 @@ class DesktopSessionsView {
       onProcess:(...args)=>this.syncTimeline?.sync.processAction(...args),toolImages,
       onFile:timeline&&message.detailCursor?(path,row,index)=>{
         if(this.syncTimeline!==timeline||this.workbench.current!==session)return;
-        this.workbench.reviewTurn({row,index,readPatch:async(value,fileIndex,offset=0)=>{
+        this.workbench.reviewTurn({row,index,readPatch:async(value,fileIndex,offset=0,fileContext)=>{
           const valid=()=>this.syncTimeline===timeline&&this.messageNodes.get(String(value.id))?.version===value.version;
           if(!valid())throw Error(BridgeI18n.t('文件变更已更新，请重新打开'));
-          const page=await timeline.sync.read('body',{key:value.detailCursor,version:value.version,fileIndex,offset});
-          if(!valid()||!page||page.key!==value.key||page.version!==value.version||page.fileIndex!==fileIndex||page.offset!==offset)throw Error(BridgeI18n.t('文件变更已更新，请重新打开'));
+          const page=await timeline.sync.read('body',{key:value.detailCursor,version:value.version,fileIndex,offset,...(fileContext?{fileContext}:{})});
+          if(!valid()||!page||page.key!==value.key||page.version!==value.version||page.fileIndex!==fileIndex||page.offset!==offset||page.fileContext!==fileContext)throw Error(BridgeI18n.t('文件变更已更新，请重新打开'));
           return page;
         }});
       }:undefined});

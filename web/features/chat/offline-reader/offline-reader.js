@@ -225,14 +225,17 @@
       const saved=archived(state.messages,params.get('key')),offset=Number(params.get('offset')||0);
       if(params.has('fileIndex')){
         const fileIndex=Number(params.get('fileIndex')),row=saved?.row;
-        const missing=()=>Object.assign(Error('此补丁尚未保存在离线记录中'),{code:'offline_patch_missing'});
-        if(!state.native||!Number.isSafeInteger(fileIndex)||fileIndex<0||!Number.isSafeInteger(offset)||offset<0||
+        const context=params.has('fileContext'),stored=offset+(context?1e9:0);
+        const missing=()=>Object.assign(Error(context?'这段上下文尚未保存在本机':'此补丁尚未保存在离线记录中'),{code:'offline_patch_missing'});
+        if(!state.native||!Number.isSafeInteger(fileIndex)||fileIndex<0||!Number.isSafeInteger(offset)||offset<0||offset>=1e9||
+           context&&params.get('fileContext')!=='1'||
            !row?.fileSummary?.files?.[fileIndex]||row.version!==params.get('version'))throw missing();
-        const part=await host('session',{sessionId:item.archiveId,mode:'body',key:row.key,version:row.version,fileIndex,offset});
-        if(part?.key!==row.key||part.version!==row.version||part.offset!==offset||part.fileIndex!==fileIndex||
+        const part=await host('session',{sessionId:item.archiveId,mode:'body',key:row.key,version:row.version,fileIndex,offset:stored});
+        if(part?.key!==row.key||part.version!==row.version||part.offset!==stored||part.fileIndex!==fileIndex||
+           part.fileContext!==(context?1:undefined)||
            part.available!==true||typeof part.text!=='string'||!part.text||
            part.next!==null&&(!Number.isSafeInteger(part.next)||part.next<=offset))throw missing();
-        return {...part,files:[]};
+        return {...part,offset,files:[]};
       }
       if(!saved||saved.row.version!==params.get('version')||!Number.isSafeInteger(offset)||offset<0)
         throw Error('此段正文未保存到本机，请联网上看。');

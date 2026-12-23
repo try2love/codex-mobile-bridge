@@ -55,6 +55,7 @@
   "web/features/chat/reading-state.js",
   "web/features/chat/turn-presentation.js",
   "web/features/chat/turn-presentation.css",
+  "web/features/chat/turn-diff.js",
   "web/features/chat/turn-review.js",
   "web/shared/code-syntax.js",
   "web/shared/code-syntax.css",

@@ -67,7 +67,7 @@
     "shared/composer-icons.js",
     "features/chat/permissions.js"
   ],
-  "/timeline.js": ["features/chat/timeline-sync.js", "features/chat/timeline.js", "features/chat/turn-review.js"],
+  "/timeline.js": ["features/chat/timeline-sync.js", "features/chat/timeline.js", "features/chat/turn-diff.js", "features/chat/turn-review.js"],
   "/account.css": ["features/accounts/account.css", "features/accounts/quota-display.css"],
   "/account.js": ["features/accounts/quota-display.js", "features/accounts/account.js"],
   "/accounts.js": ["features/accounts/api-editor.js", "features/accounts/accounts.js"],
