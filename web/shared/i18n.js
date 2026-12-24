@@ -2106,6 +2106,8 @@ const en={
 "全部会话":"All",
 "此应用的消息附件仅支持图片；其他文件请使用文件传输。":"This app accepts image attachments. Use file transfer for other files.",
 "没有匹配的聊天":"No matching conversations",
+"（不可用）":" (unavailable)",
+"当前模型可能不可用，请切换模型后应用。":"The current model may be unavailable. Switch to another model and apply.",
 "这条聊天还没有消息":"No messages yet",
 "首条消息":"First message",
 "创建并发送":"Create and send",
