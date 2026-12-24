@@ -218,6 +218,66 @@ class RemoteWorkerContract(unittest.TestCase):
         self.assertEqual([event['uuid'] for event in history['events']], ['tail'])
         self.assertGreater(self.path.stat().st_size, 20_000_000)
 
+    def test_worker_history_skips_recordless_blob_region(self):
+        from bridge.clients.claude import history
+        path = self.root/'blobs.jsonl'
+        with path.open('w', encoding='utf-8') as target:
+            target.write(json.dumps({'type': 'user', 'uuid': 'old-user', 'cwd': str(self.cwd),
+                                     'message': {'content': 'old question'}}) + '\n')
+            target.write(json.dumps({'type': 'assistant', 'uuid': 'old-answer', 'cwd': str(self.cwd),
+                                     'message': {'role': 'assistant', 'content': 'old answer'}}) + '\n')
+            blob = json.dumps({'type': 'api-request-blob', 'payload': 'x' * (1024 * 1024)}) + '\n'
+            for _ in range(6):
+                target.write(blob)
+            target.write(json.dumps({'type': 'user', 'uuid': 'new-user', 'cwd': str(self.cwd),
+                                     'message': {'content': 'new question'}}) + '\n')
+            target.write(json.dumps({'type': 'assistant', 'uuid': 'new-answer', 'cwd': str(self.cwd),
+                                     'message': {'role': 'assistant', 'content': 'new answer'}}) + '\n')
+        for reader in ('worker', 'bridge'):
+            seen, before, more = [], None, True
+            for _ in range(10):
+                if reader == 'worker':
+                    page = remote_worker.history_page(path, 'fixture', before=before, limit=40)
+                    events, before, more = page['events'], page['history']['before'], page['history']['hasMore']
+                else:
+                    events, before, more = history.page(path, 'fixture', before, 40)
+                seen = [event['uuid'] for event in events] + seen
+                if not more:
+                    break
+            self.assertEqual(seen, ['old-user', 'old-answer', 'new-user', 'new-answer'], reader)
+
+    def test_page_closes_at_scan_cap_instead_of_failing(self):
+        # Several ~1.2MB records: one 100-record page would scan past the 4MB cap.
+        from bridge.clients.claude import history
+        path = self.root/'big.jsonl'
+        with path.open('w') as target:
+            for index in range(6):
+                target.write(json.dumps({'type': 'assistant', 'uuid': f'big{index}', 'cwd': str(self.cwd),
+                    'message': {'role': 'assistant', 'content': 'x' * 1_200_000}}) + '\n')
+        for reader in ('worker', 'bridge'):
+            seen, before = [], None
+            for _ in range(10):
+                if reader == 'worker':
+                    page = remote_worker.history_page(path, 'fixture', before=before, limit=100)
+                    events, before, more = page['events'], page['history']['before'], page['history']['hasMore']
+                else:
+                    events, before, more = history.page(path, 'fixture', before, 100)
+                self.assertTrue(events)
+                seen = [event['uuid'] for event in events] + seen
+                if not more:
+                    break
+            self.assertEqual(seen, [f'big{index}' for index in range(6)], reader)
+
+    def test_single_record_over_scan_cap_still_fails(self):
+        from bridge.clients.claude import history
+        path = self.root/'huge.jsonl'
+        path.write_text(json.dumps({'type': 'assistant', 'uuid': 'huge', 'cwd': str(self.cwd),
+            'message': {'role': 'assistant', 'content': 'x' * 5_000_000}}) + '\n', encoding='utf-8')
+        with self.assertRaises(ValueError):
+            remote_worker.history_page(path, 'fixture', limit=100)
+        with self.assertRaises(ValueError):
+            history.page(path, 'fixture', None, 100)
+
     def test_remote_page_reads_valid_final_line_and_ignores_saved_approval(self):
         with self.path.open('a') as target:
             target.write(json.dumps({'type': 'control_request', 'request_id': 'old-approval'}) + '\n')

@@ -52,6 +52,11 @@ ANTIGRAVITY_MODEL_REFRESH_SECONDS = 60
 
 LIFECYCLE_GATE_WAIT = 2
 
+# 最近一页最多往回读多少字节。普通会话一两页就凑够 20 条消息；超大会话里
+# 一个回合可能横跨几十 MB 工具输出，按字节封顶后返回已读到的部分，让用户
+# 先看到最新内容，再按需加载更早的历史，而不是一直等 20 条消息凑齐。
+RECENT_SYNC_SCAN_BYTES = 16 * 1024 * 1024
+
 
 CLIENT_SETTINGS_UNREADABLE = '网关客户端设置无法读取。请恢复当前用户对 {path} 的读取权限，然后重启网关。'
 CLIENT_SETTINGS_FALLBACK = 'settings.user.json'
@@ -1746,23 +1751,37 @@ class DesktopSessions:
         return probe, lambda old, delay: time.sleep(delay), .2
 
     @staticmethod
+    def _history_file_cursor(provider, page):
+        """Decode a Claude CLI transcript cursor: origin, file stamp, byte offset."""
+        if provider != 'claude':
+            return None
+        before = (page.get('history') or {}).get('before')
+        # Claude CLI local and remote cursors bind every page to the transcript
+        # file's identity and modification stamp. Desktop UUID cursors do not.
+        if not isinstance(before, str) or len(before) > 1024 or '.' in before:
+            return None
+        try:
+            origin, fingerprint, end = json.loads(base64.urlsafe_b64decode(before + '=' * (-len(before) % 4)))
+        except (ValueError, TypeError):
+            return None
+        if (isinstance(origin, str) and isinstance(fingerprint, list) and len(fingerprint) == 5
+                and all(type(value) is int for value in fingerprint) and type(end) is int and end > 0):
+            return origin, tuple(fingerprint), end
+        return None
+
+    @staticmethod
     def _history_source_revision(provider, page):
         history = page.get('history') or {}
         revision = history.get('revision')
         if isinstance(revision, (str, int)) and not isinstance(revision, bool) and revision != '':
             return 'native', revision
-        before = history.get('before')
-        # Claude CLI local and remote cursors bind every page to the transcript
-        # file's identity and modification stamp. Desktop UUID cursors do not.
-        if provider == 'claude' and isinstance(before, str) and len(before) <= 1024 and '.' not in before:
-            try:
-                origin, fingerprint, end = json.loads(base64.urlsafe_b64decode(before + '=' * (-len(before) % 4)))
-                if (isinstance(origin, str) and isinstance(fingerprint, list) and len(fingerprint) == 5
-                        and all(type(value) is int for value in fingerprint) and type(end) is int and end > 0):
-                    return 'claude-file', origin, tuple(fingerprint)
-            except (ValueError, TypeError):
-                pass
-        return None
+        cursor = DesktopSessions._history_file_cursor(provider, page)
+        return ('claude-file', cursor[0], cursor[1]) if cursor else None
+
+    @staticmethod
+    def _history_cursor_offset(provider, page):
+        cursor = DesktopSessions._history_file_cursor(provider, page)
+        return cursor[2] if cursor else None
 
     @staticmethod
     def _history_transcript_revision(provider, adapter, sid):
@@ -1881,12 +1900,17 @@ class DesktopSessions:
 
         proved_view = cached and cached['tail'] == tail and cached['revision'] == revision
         if proved_view:
-            proved_view = not history_sync.needs_older(cached['timeline'], mode, options) if mode != 'watch' else False
+            # 已按字节封顶收下的最近页可以直接复用；否则仍要求它已凑够可展示的行。
+            proved_view = (mode == 'recent' and cached.get('recent_partial') is True) or (
+                not history_sync.needs_older(cached['timeline'], mode, options) if mode != 'watch' else False)
+        recent_partial = False
         if proved_view and cached['revision_bound']:
             timeline = cached['timeline']
+            recent_partial = cached.get('recent_partial') is True
 
         if timeline is None:
             matches_view = bool(proved_view and tuple(signatures) == cached['signatures'][:len(signatures)])
+            start_offset = DesktopSessions._history_cursor_offset(provider, newest)
             # Checkpoints grow geometrically while looking for an anchor.
             # A long turn is not projected again for every native 100-row page.
             budget = 5 if record else 6
@@ -1918,6 +1942,10 @@ class DesktopSessions:
                 stalled = not native_cursor or native_cursor in seen
                 if native_cursor:
                     seen.add(native_cursor)
+                page_offset = DesktopSessions._history_cursor_offset(provider, native)
+                scanned = (start_offset - page_offset if start_offset is not None and page_offset is not None else 0)
+                # 最近一页按字节封顶：超大会话先给最新一段，更早的按需再取。
+                exhausted = mode == 'recent' and scanned >= RECENT_SYNC_SCAN_BYTES
                 if matches_view:
                     position = len(signatures) - 1
                     matches_view = (position < len(cached['signatures']) and
@@ -1927,11 +1955,12 @@ class DesktopSessions:
                         # native pages before its existing projection is reused.
                         timeline = cached['timeline']
                         break
-                if not more or stalled or len(batches) >= checkpoint and not matches_view:
+                if not more or stalled or exhausted or len(batches) >= checkpoint and not matches_view:
                     candidate = (watch_timeline if mode == 'recent' and len(batches) == 1 else
                                  DesktopSessions._project_history(batches, newest, more, complete))
-                    if not more or stalled or not history_sync.needs_older(candidate, mode, options):
+                    if not more or stalled or exhausted or not history_sync.needs_older(candidate, mode, options):
                         timeline = candidate
+                        recent_partial = exhausted
                         break
                     checkpoint = len(batches) * 2
             if timeline is None:
@@ -1957,7 +1986,7 @@ class DesktopSessions:
                 raise BridgeUnavailable('客户端连接已关闭')
             if mode != 'watch':
                 view = cached if cached and timeline is cached['timeline'] else {
-                    'timeline': timeline, 'revision': revision, 'tail': tail,
+                    'timeline': timeline, 'revision': revision, 'tail': tail, 'recent_partial': recent_partial,
                     'revision_bound': revision_bound, 'signatures': tuple(signatures), 'lock': threading.RLock()}
                 self.history_views[identity] = {**view, 'expires': time.monotonic() + 45}
                 self.history_views.move_to_end(identity)

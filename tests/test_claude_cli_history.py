@@ -191,6 +191,34 @@ class ClaudeCliHistory(unittest.TestCase):
         self.assertEqual(result['messages'][0]['eventId'], 'tail')
         self.assertTrue(result['history']['hasMore'])
 
+    def test_blob_region_between_messages_does_not_block_older_pages(self):
+        # 真实会话里夹着成片的 api-request-blob（单条几百 KB、总计几十 MB）。
+        # 一页 4MB 扫下来可能一条可展示记录都没有，此时必须前移游标，而不是报错。
+        with self.path.open('w', encoding='utf-8') as target:
+            target.write(json.dumps({'type': 'user', 'uuid': 'old-user', 'cwd': str(self.root),
+                                     'message': {'content': 'old question'}}) + '\n')
+            target.write(json.dumps({'type': 'assistant', 'uuid': 'old-answer', 'cwd': str(self.root),
+                                     'message': {'role': 'assistant', 'content': 'old answer'}}) + '\n')
+            blob = json.dumps({'type': 'api-request-blob', 'payload': 'x' * (1024 * 1024)}) + '\n'
+            for _ in range(6):
+                target.write(blob)
+            target.write(json.dumps({'type': 'user', 'uuid': 'new-user', 'cwd': str(self.root),
+                                     'message': {'content': 'new question'}}) + '\n')
+            target.write(json.dumps({'type': 'assistant', 'uuid': 'new-answer', 'cwd': str(self.root),
+                                     'message': {'role': 'assistant', 'content': 'new answer'}}) + '\n')
+        self.cli.listing()
+        page = self.cli.call('detail', self.sid, {'historyLimit': 40})
+        self.assertEqual([message['eventId'] for message in page['messages']], ['new-user', 'new-answer'])
+        self.assertTrue(page['history']['hasMore'])
+        seen = []
+        for _ in range(6):
+            page = self.cli.call('detail', self.sid, {'historyLimit': 40,
+                                                      'historyBefore': page['history']['before']})
+            seen.extend(message['eventId'] for message in page['messages'])
+            if not page['history']['hasMore']:
+                break
+        self.assertEqual(seen, ['old-user', 'old-answer'])
+
     def test_sidechain_display_and_compaction_context_match_native_records(self):
         self.write(2)
         with self.path.open('a') as target:
