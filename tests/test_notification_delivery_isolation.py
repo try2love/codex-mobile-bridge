@@ -57,7 +57,9 @@ class DeliveryIsolation(unittest.TestCase):
                 with patch.object(adapter, 'status', return_value={'connected': False, 'cliAvailable': True}), \
                      patch.object(adapter, 'call', return_value={'connected': True, 'sessions': [{'id': 'cli-chat', 'backend': 'cli'}]}) as call:
                     self.assertEqual([r['id'] for r in manager.notification_rows()], ['cli-chat'])
-                    call.assert_called_once_with('list', None, {})
+                    # Notifications must not read the cached list; a stale row
+                    # would delay an approval by up to the cache TTL.
+                    call.assert_called_once_with('list', None, {'fresh': True})
             finally:
                 manager.close()
 

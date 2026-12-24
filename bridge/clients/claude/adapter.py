@@ -24,6 +24,12 @@ from bridge.platforms.windows.session import DesktopUnavailable
 
 DESKTOP_WAIT_STATES = {'needs-screen-saver', 'needs-unlock', 'needs-desktop'}
 
+# Mobile list polling asks every 5 s; one Desktop mobileList RPC costs ~1 s.
+# Serve the last composed list and refresh it in the background instead.
+LIST_CACHE_TTL = 2.5
+LIST_CACHE_MAX_STALE = 30.0
+PROJECTS_CACHE_TTL = 30.0
+
 
 def metadata_record_path(home, surface, native):
     """Locate one existing native metadata file; never guess a Cowork VM path."""
@@ -74,6 +80,15 @@ class Claude:
             self.remote_cli = RemoteClaudeCli(hosts)
         self.desktop = None
         self.index = {}
+        self.index_at = 0.0
+        self.desktop_cli_links = {}
+        self.list_cache = None
+        self.list_cache_at = 0.0
+        self.list_cache_lock = threading.Lock()
+        self.projects_cache = None
+        self.projects_cache_at = 0.0
+        self.projects_cache_lock = threading.Lock()
+        self.list_refresh = None
         self.loop = None
         self.thread = None
         self.discovery = {}
@@ -169,6 +184,7 @@ class Claude:
     def _setup_state(self, state, reason, **values):
         with self.setup_lock:
             self.discovery.update(setupState=state, reason=reason, **values)
+        self.invalidate_listing()
 
     def reconnect(self, *, launch=False):
         """Recover a signed handoff without macOS foreground initialization."""
@@ -642,10 +658,166 @@ class Claude:
         for kind in ('code', 'cowork'):
             if 'getAll' in self.desktop.capabilities.get(kind, []):
                 raw = batch[kind] if batch is not None else await self.desktop.call(kind, 'getAll')
-                rows.extend({**model.session(kind, row), 'capabilities': self.session_capabilities(kind)} for row in model.rows(raw))
+                skipped = 0
+                for row in model.rows(raw):
+                    try:
+                        converted = model.session(kind, row)
+                    except ValueError:
+                        # 一行坏数据（如缺 sessionId）不能拖垮整张列表，否则后台刷新永远失败、手机一直看旧缓存。
+                        skipped += 1
+                        continue
+                    rows.append({**converted, 'capabilities': self.session_capabilities(kind)})
+                if skipped:
+                    print(f'CMBLIST {kind} skipped {skipped} malformed rows', file=sys.stderr, flush=True)
                 coverage[kind] = True
         self.index = {row['id']: row for row in rows}
+        self.index_at = time.monotonic()
         return {'connected': True, 'sessions': rows, 'coverage': coverage, 'complete': all(coverage.values())}
+
+    @staticmethod
+    def _copy_listing(value):
+        return {**value, 'sessions': [dict(row) for row in value.get('sessions', [])]}
+
+    def _cached_listing(self, max_age=LIST_CACHE_TTL):
+        with self.list_cache_lock:
+            if self.list_cache is not None and time.monotonic() - self.list_cache_at <= max_age:
+                return self._copy_listing(self.list_cache)
+        return None
+
+    def _store_listing(self, value):
+        with self.list_cache_lock:
+            self.list_cache, self.list_cache_at = value, time.monotonic()
+
+    def invalidate_listing(self):
+        with self.list_cache_lock:
+            self.list_cache, self.list_cache_at = None, 0.0
+
+    def _compose_cli_listing(self):
+        cli = self.cli.listing()
+        remote = self.remote_cli.listing()
+        return {'connected': cli['connected'] or remote['connected'],
+                'sessions': cli['sessions'] + remote['sessions'],
+                'coverage': {'code': False, 'cowork': False, 'cli': cli['connected']},
+                'complete': (cli['connected'] or remote['connected']) and cli.get('complete', True) and remote['complete']}
+
+    def _cli_session_ids(self, native):
+        """Desktop 的 code 会话对应的 Claude Code CLI 会话 id（含压缩前的旧 id）。
+
+        两边共用同一份 JSONL：Desktop 侧记在元数据文件的 cliSessionId / priorCliSessionIds 里。
+        按元数据文件的 stat 缓存，文件没变就不重读。
+        """
+        if not isinstance(native, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,200}', native):
+            return frozenset()
+        link = self.desktop_cli_links.get(native)
+        path = None
+        if isinstance(link, dict):
+            candidate = Path(link['meta'])
+            if candidate.is_file():
+                path = candidate
+        if path is None:
+            home = self.discovery.get('dataHome') if isinstance(self.discovery, dict) else None
+            found = metadata_record_path(home, 'code', native)
+            if not found:
+                return frozenset()
+            path = Path(found)
+        try:
+            current = path.stat()
+            stamp = (current.st_ino, current.st_size, current.st_mtime_ns, current.st_ctime_ns)
+        except OSError:
+            return frozenset()
+        if isinstance(link, dict) and link.get('stamp') == stamp:
+            return link.get('ids') or frozenset()
+        try:
+            meta = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return link.get('ids', frozenset()) if isinstance(link, dict) else frozenset()
+        ids = set()
+        if isinstance(meta, dict):
+            current_id = meta.get('cliSessionId')
+            if isinstance(current_id, str) and current_id:
+                ids.add(current_id)
+            prior = meta.get('priorCliSessionIds')
+            if isinstance(prior, list):
+                ids.update(item for item in prior if isinstance(item, str) and item)
+        result = frozenset(ids)
+        self.desktop_cli_links[native] = {'meta': str(path), 'stamp': stamp, 'ids': result}
+        return result
+
+    def _without_desktop_cli_duplicates(self, desktop_rows, cli_rows):
+        """Desktop 的 code 会话在 ~/.claude/projects 里也有同一份 JSONL，CLI 列表会再出一条同标题记录。
+        按 Desktop 元数据里的 CLI id 认出这些行并丢掉，保留 Desktop 行（带回复数和桌面写操作入口）。"""
+        if not desktop_rows or not cli_rows:
+            return cli_rows
+        owned = set()
+        for row in desktop_rows:
+            if row.get('backend') != 'code':
+                continue
+            owned.update(self._cli_session_ids(row.get('nativeId')))
+        if not owned:
+            return cli_rows
+        return [row for row in cli_rows if row.get('nativeId') not in owned]
+
+    async def _compose_mobile_listing(self):
+        cli = await asyncio.to_thread(self.cli.listing)
+        remote = await asyncio.to_thread(self.remote_cli.listing)
+        if self.status()['connected']:
+            desktop = await self.listing()
+            cli_rows = self._without_desktop_cli_duplicates(desktop['sessions'], cli['sessions'])
+            return {'connected': True, 'sessions': desktop['sessions'] + cli_rows + remote['sessions'],
+                    'coverage': {**desktop['coverage'], 'cli': cli['connected']},
+                    'complete': desktop['complete'] and cli.get('complete', True) and remote['complete']}
+        return {'connected': cli['connected'] or remote['connected'], 'sessions': cli['sessions'] + remote['sessions'],
+                'coverage': {'code': False, 'cowork': False, 'cli': cli['connected']},
+                'complete': (cli['connected'] or remote['connected']) and cli.get('complete', True) and remote['complete']}
+
+    def _adopt_listing_index(self, value):
+        """Keep the detail fast path's index as fresh as the list we just served."""
+        with self.list_cache_lock:
+            at = self.list_cache_at
+        if at <= self.index_at:
+            return
+        rows = [row for row in value.get('sessions', []) if row.get('backend') in ('code', 'cowork')]
+        self.index = {row['id']: row for row in rows}
+        self.index_at = at
+
+    async def mobile_listing(self, *, fresh=False):
+        """Serve the last composed list; a stale one refreshes off the request path.
+
+        The Desktop mobileList RPC costs ~1 s for 1000+ sessions and the phone
+        polls every 5 s. Returning the previous result makes each poll instant;
+        the background refresh keeps it within one poll cycle of the desktop.
+        Callers that must see live state — notifications, and the idle check
+        before quitting the app — pass fresh=True and pay for the RPC.
+        """
+        if fresh:
+            value = await self._compose_mobile_listing()
+            self._store_listing(value)
+            return self._copy_listing(value)
+        cached = self._cached_listing()
+        if cached is not None:
+            self._adopt_listing_index(cached)
+            return cached
+        stale = self._cached_listing(LIST_CACHE_MAX_STALE)
+        if stale is not None:
+            self._adopt_listing_index(stale)
+            if self.loop is not None and (self.list_refresh is None or self.list_refresh.done()):
+                self.list_refresh = self.loop.create_task(self._refresh_mobile_listing())
+            return stale
+        value = await self._compose_mobile_listing()
+        self._store_listing(value)
+        return self._copy_listing(value)
+
+    async def _refresh_mobile_listing(self):
+        try:
+            value = await self._compose_mobile_listing()
+        except Exception as error:
+            # Keep the stale list, but leave a trace: a silent failure here froze the
+            # phone list on an old snapshot with a clean log.
+            print(f'CMBLIST refresh failed: {type(error).__name__}: {error}', file=sys.stderr, flush=True)
+            return
+        finally:
+            self.list_refresh = None
+        self._store_listing(value)
 
     def desktop_listing(self):
         """Read Desktop sessions without scanning Claude Code CLI history."""
@@ -673,6 +845,19 @@ class Claude:
                 'contextUsage': any(method in methods for method in ('getContextUsageSummary', 'getContextUsage'))}
 
     def cli_projects(self, include_remote=True):
+        # 扫描 ~/.claude/projects 下的 JSONL 与远程主机 RPC 都不便宜；手机打开「新话题」
+        # 和提交新建都会读项目列表，短时缓存一份，避免每次点击都重扫。
+        with self.projects_cache_lock:
+            now = time.monotonic()
+            cached = self.projects_cache
+            if cached is not None and cached[0] == include_remote and now - self.projects_cache_at < PROJECTS_CACHE_TTL:
+                return [dict(row) for row in cached[1]]
+            rows = self._cli_projects(include_remote)
+            self.projects_cache = (include_remote, rows)
+            self.projects_cache_at = time.monotonic()
+            return [dict(row) for row in rows]
+
+    def _cli_projects(self, include_remote=True):
         projects = []
         profile = self.cli.profile_resolver()
         if profile and self.cli._ready(profile):
@@ -767,16 +952,7 @@ class Claude:
                 options['userSelectedFolders'] = [project['cwd']]
             return await self._start_desktop_project(project, options)
         if action == 'list':
-            cli = await asyncio.to_thread(self.cli.listing)
-            remote = await asyncio.to_thread(self.remote_cli.listing)
-            if self.status()['connected']:
-                desktop = await self.listing()
-                return {'connected': True, 'sessions': desktop['sessions'] + cli['sessions'] + remote['sessions'],
-                        'coverage': {**desktop['coverage'], 'cli': cli['connected']},
-                        'complete': desktop['complete'] and cli.get('complete', True) and remote['complete']}
-            return {'connected': cli['connected'] or remote['connected'], 'sessions': cli['sessions'] + remote['sessions'],
-                    'coverage': {'code': False, 'cowork': False, 'cli': cli['connected']},
-                    'complete': (cli['connected'] or remote['connected']) and cli.get('complete', True) and remote['complete']}
+            return await self.mobile_listing(fresh=body.get('fresh') is True)
         if action == 'resume':
             if await asyncio.to_thread(self.remote_cli.contains, sid):
                 return await asyncio.to_thread(self.remote_cli.call, action, sid, body)
@@ -803,7 +979,10 @@ class Claude:
         if action == 'account':
             return await self.desktop.call('code', 'mobileAccount')
         if action in ('projects', 'create'):
-            rows = (await self.listing())['sessions']
+            # 用手机列表的短时缓存，不为了拼项目列表再等一次 Desktop mobileList RPC；
+            # 缓存还没热时只读 Desktop 行，不为了拼项目列表去扫 CLI 历史。
+            cached = self._cached_listing()
+            rows = cached['sessions'] if cached is not None else (await self.listing())['sessions']
             projects = {}
             for row in rows:
                 kind = row['backend']
@@ -1079,6 +1258,10 @@ class Claude:
                 raise ValueError('请等待当前任务结束后再切换模式')
             return self._call('access', sid, {**(body or {}), 'mode': 'plan' if mode == 'plan' else 'default'}, timeout=timeout)
         result = self._call(action, sid, body, timeout=timeout)
+        if action in ('create', 'rename', 'archive', 'resume', 'access', 'work-mode'):
+            # The next list must reflect the write; fall back to a fresh compose
+            # instead of serving the pre-write rows.
+            self.invalidate_listing()
         if action == 'detail':
             result.setdefault('capabilities', {}).update(plan=result.get('capabilities', {}).get('permissions') is True, goal=False)
             result['session']['collaborationMode'] = 'plan' if result['session'].get('permissionMode') == 'plan' else 'default'
@@ -1089,12 +1272,12 @@ class Claude:
             return self.create_cli(body['directoryProject'], body)
         if self.loop is None:
             if action == 'list':
-                cli = self.cli.listing()
-                remote = self.remote_cli.listing()
-                return {'connected': cli['connected'] or remote['connected'],
-                        'sessions': cli['sessions'] + remote['sessions'],
-                        'coverage': {'code': False, 'cowork': False, 'cli': cli['connected']},
-                        'complete': (cli['connected'] or remote['connected']) and cli.get('complete', True) and remote['complete']}
+                cached = None if body.get('fresh') is True else self._cached_listing()
+                if cached is not None:
+                    return cached
+                value = self._compose_cli_listing()
+                self._store_listing(value)
+                return self._copy_listing(value)
             if action == 'resume':
                 if self.remote_cli.contains(sid):
                     return self.remote_cli.call(action, sid, body or {})
