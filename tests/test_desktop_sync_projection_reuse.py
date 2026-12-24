@@ -1,4 +1,6 @@
+import base64
 import copy
+import json
 import tempfile
 import threading
 import unittest
@@ -107,6 +109,45 @@ class DesktopProjectionReuseTests(unittest.TestCase):
         rebound = self.read(manager, 'process', key=key, ifVersion=second['version'])
         self.assertFalse(rebound['notModified'])
         self.assertEqual(rebound['rows'][0]['text'], 'change of binding')
+
+    def test_recent_page_stops_at_byte_budget_for_a_giant_turn(self):
+        # 超大会话里一个回合可能横跨几十 MB，凑不齐 20 条消息。按字节封顶后
+        # 返回已读到的最近一段，而不是让客户端反复 scan 直到超时。
+        stamp = [1, 2, 3, 4, 5]
+        entries = [{'id': str(i), 'turnId': 'long', 'role': 'activity',
+                    'kind': 'commandExecution', 'text': 'command ' + str(i)} for i in range(1000)]
+        entries.append({'id': 'answer', 'turnId': 'long', 'role': 'assistant', 'text': 'answer'})
+
+        def cursor(end):
+            return base64.urlsafe_b64encode(json.dumps(['origin', stamp, end]).encode()).decode().rstrip('=')
+
+        index_by_end = {100_000_000: len(entries)}
+
+        def native(_provider, action, sid, options):
+            self.assertEqual(action, 'detail')
+            before = options.get('historyBefore')
+            end = (100_000_000 if not before else
+                   json.loads(base64.urlsafe_b64decode(before + '=' * (-len(before) % 4)))[2])
+            index = index_by_end[end]
+            start = max(0, index - options['historyLimit'])
+            next_end = end - 4 * 1024 * 1024 if start else 0
+            index_by_end[next_end] = start
+            return {'session': {'status': 'idle'}, 'messages': copy.deepcopy(entries[start:index]),
+                    'history': {'before': cursor(next_end) if start else None, 'hasMore': bool(start)}}
+
+        manager = SimpleNamespace(read_lock=threading.Lock(), history_scans=OrderedDict(), history_views=OrderedDict(),
+                                  binding_epochs={'claude': 1}, require_enabled=Mock(), adapters={'claude': object()},
+                                  call=Mock(side_effect=native))
+        page = DesktopSessions.history_sync(manager, 'claude', 'test', 'recent', {})
+        self.assertFalse(page.get('pending'))
+        self.assertTrue(page['index'])
+        self.assertTrue(page['hasMore'])
+        self.assertLessEqual(manager.call.call_count, 5)
+        calls = manager.call.call_count
+        # 同样的尾部直接复用封顶后的投影：只重新读一次最新页，不再往回扫这 16 MB。
+        again = DesktopSessions.history_sync(manager, 'claude', 'test', 'recent', {})
+        self.assertFalse(again.get('pending'))
+        self.assertEqual(manager.call.call_count, calls + 1)
 
     def test_renderer_only_session_without_saved_record_keeps_watch_fallback(self):
         adapter = SimpleNamespace(record_path=Mock(side_effect=KeyError('no saved record')))
