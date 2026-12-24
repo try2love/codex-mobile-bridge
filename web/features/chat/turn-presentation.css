@@ -122,3 +122,11 @@
 }
 @keyframes chat-review-enter{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
 @media(prefers-reduced-motion:reduce){.chat-process-group,.chat-process-group-region,.chat-process-group-toggle::after,.chat-process-group .activity>summary::after,.chat-review,.chat-review-info{transition-duration:.001ms;animation-duration:.001ms}}
+/* 回合错误：模型不可用等失败单独成卡，给标题、说明与「重试 / 切换模型」。 */
+.chat-error-message{padding:0!important;border:0!important;background:none!important;max-width:none!important}
+.chat-error-card{display:flex;flex-direction:column;gap:6px;padding:12px 14px;border:1px solid color-mix(in srgb,var(--error,#c0392b) 35%,transparent);border-radius:12px;background:color-mix(in srgb,var(--error,#c0392b) 8%,transparent)}
+.chat-error-title{font-size:var(--message-size,14px);font-weight:600;color:var(--error,#c0392b)}
+.chat-error-detail{margin:0;font-size:var(--message-size,14px);line-height:1.55;color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere}
+.chat-error-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:4px}
+.chat-error-actions>button{min-height:34px;padding:0 14px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--text);font:inherit;font-size:13px}
+.chat-error-actions>button.chat-error-retry{border-color:transparent;background:var(--ld-accent,var(--accent));color:var(--accent-ink,#111);font-weight:600}

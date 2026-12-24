@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock
 
 from bridge.clients.claude.adapter import Claude
 import bridge.clients.claude.model as claude_model
+from bridge.clients.manager import DesktopSessions
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -53,6 +54,28 @@ class ClaudeTurns(unittest.TestCase):
     def test_failed_result_does_not_become_success_when_no_model_turn_ran(self):
         self.assertEqual(claude_model.turns([result('failure', is_error=True, num_turns=0)]),
                          [{'turnId': 'failure', 'status': 'failed'}])
+
+
+class ClaudeErrorTurns(unittest.TestCase):
+    def test_api_error_event_becomes_error_row_and_failed_turn(self):
+        transcript = [
+            {'type': 'user', 'uuid': 'prompt', 'message': {'role': 'user', 'content': 'task'}},
+            {'type': 'assistant', 'uuid': 'api-error', 'isApiErrorMessage': True, 'error': 'not_found_error',
+             'message': {'role': 'assistant', 'content': [
+                 {'type': 'text', 'text': "There's an issue with the selected model (claude-x)"}]}},
+        ]
+        messages = claude_model.transcript(transcript)
+        self.assertEqual(messages[-1]['role'], 'error')
+        self.assertIn('claude-x', messages[-1]['text'])
+        turns = DesktopSessions._history_turns(messages, {'status': 'idle', 'error': True})
+        self.assertEqual(turns[-1]['status'], 'failed')
+        self.assertTrue(turns[-1]['completionKnown'])
+
+    def test_session_error_marks_failed_turn_without_assistant_text(self):
+        messages = [{'id': 'u', 'role': 'user', 'text': 'hi'}]
+        turns = DesktopSessions._history_turns(messages, {'status': 'idle', 'error': True})
+        self.assertEqual(turns[-1]['status'], 'failed')
+        self.assertTrue(turns[-1]['completionKnown'])
 
 
 class ClaudeDetailTurns(unittest.IsolatedAsyncioTestCase):

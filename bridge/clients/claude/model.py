@@ -122,6 +122,21 @@ def transcript(value):
             continue
         kind = event.get('type')
         message = event.get('message') if isinstance(event.get('message'), dict) else event
+        if event.get('isApiErrorMessage') is True or message.get('isApiErrorMessage') is True:
+            content = message.get('content', [])
+            if isinstance(content, str):
+                error_text = content
+            elif isinstance(content, list):
+                error_text = '\n'.join(str(block.get('text', '')) for block in content
+                                      if isinstance(block, dict) and block.get('type') == 'text')
+            else:
+                error_text = ''
+            error_text = error_text.strip() or str(event.get('error') or '模型调用失败')
+            event_id = event.get('uuid') or message.get('id') or str(index)
+            result.append({'id': str(event_id) + ':error', 'eventId': str(event_id), 'role': 'error', 'kind': 'error',
+                           'text': error_text, 'errorType': str(event.get('error') or ''),
+                           **({'timestamp': event['timestamp']} if event.get('timestamp') is not None else {})})
+            continue
         if kind == 'system' and event.get('subtype') == 'compact_boundary':
             event_id = event.get('uuid') or message.get('id') or gateway_id('compact', json.dumps(event, sort_keys=True))
             result.append({'id': str(event_id), 'eventId': str(event_id), 'role': 'activity', 'kind': 'contextCompaction',

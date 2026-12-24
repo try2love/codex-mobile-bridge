@@ -1705,11 +1705,20 @@ class DesktopSessions:
                                                message['turnStatus'] in ('completed', 'interrupted', 'failed'))
             normalized = dict(message, kind=message.get('kind') or message.get('type') or message.get('role', 'unknown'))
             turns[-1]['messages'].append(normalized)
+            if message.get('role') == 'error' or message.get('kind') == 'error':
+                # 模型访问失败等错误事件没有原生 result；有错误行就是终态，运行态必须复位。
+                turns[-1]['status'] = 'failed'
+                turns[-1]['completionKnown'] = True
             for source, target in (('turnStartedAt', 'startedAt'), ('turnCompletedAt', 'completedAt')):
                 if message.get(source) is not None:
                     turns[-1][target] = message[source]
         if turns and not turns[-1].get('status'):
             turns[-1]['status'] = session.get('turnStatus') or ('inProgress' if session.get('status') == 'active' else 'unknown')
+        if (turns and session.get('error') and session.get('status') != 'active'
+                and not turns[-1].get('completionKnown')
+                and not any(m.get('role') == 'assistant' and str(m.get('text') or '').strip() for m in turns[-1]['messages'])):
+            turns[-1]['status'] = 'failed'
+            turns[-1]['completionKnown'] = True
         for turn in turns:
             if not turn.get('status'):
                 turn['status'] = 'unknown'
@@ -1787,7 +1796,7 @@ class DesktopSessions:
     def _history_page_fingerprint(page):
         session = page.get('session') or {}
         return history_sync.digest([page.get('history'), page.get('messages', []),
-                                    session.get('status'), session.get('turnStatus')])
+                                    session.get('status'), session.get('turnStatus'), session.get('error')])
 
     @staticmethod
     def _project_history(batches, newest, more, complete):
@@ -1800,7 +1809,7 @@ class DesktopSessions:
                          'syncPartialHead': not complete,
                          'syncSourceRevision': history.get('revision') or history.get('before'),
                          'syncControl': {key: session.get(key) for key in
-                                         ('status', 'turnStatus', 'requests', 'connected', 'queue', 'access', 'model', 'effort',
+                                         ('status', 'error', 'turnStatus', 'requests', 'connected', 'queue', 'access', 'model', 'effort',
                                           *history_sync.CONTEXT_FIELDS)},
                          **{key: session[key] for key in history_sync.CONTEXT_FIELDS if key in session}},
                         conversation=True, retain_attachments=True)
