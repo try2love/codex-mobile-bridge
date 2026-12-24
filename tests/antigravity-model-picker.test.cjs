@@ -486,3 +486,30 @@ test('refresh removing every effort explains the disabled choice and lets users 
   assert.equal(dialog.querySelector('.ds-effort-error').hidden,true);
   assert.equal(dialog.querySelector('button.primary').disabled,false);
 });
+
+test('recently failed model is marked and disabled in the creation picker and reply model dialog',async()=>{
+  const ui=fixture();
+  ui.run("window.BridgeModelAvailability.mark('gemini-4-neon[1m]')");
+  assert.equal(ui.run("window.BridgeModelAvailability.is('gemini-4-neon')"),true);
+  const Picker=ui.run('window.BridgeCreationModelPicker'),picker=new Picker({root:ui.document.createElement('section')});
+  await picker.load('agy:app',async()=>sampleCatalog());
+  const option=picker.model.querySelector('option[value="gemini-4-neon"]');
+  assert.equal(option.disabled,true);
+  assert.match(option.textContent,/不可用/);
+
+  ui.run('window.BridgeModelAvailability.clearAll()');
+  ui.view.listCacheIdentity='gw';ui.view.listCacheHost='local';
+  ui.setHandler(async url=>{
+    if(url.includes('/catalog'))return sampleCatalog();
+    if(url.includes('/detail'))return {session:{id:'a1',title:'AGY',status:'idle',model:'gemini-4-neon',effort:'medium'},capabilities:{send:true,models:true,effort:true,manualModels:true},modelCatalogIdentity:'agy-account-1',messages:[{id:'err',role:'assistant',text:"There's an issue with the selected model (gemini-4-neon)."}]};
+    return {sessions:[{id:'a1',title:'AGY'}]};
+  });
+  await ui.view.choose('antigravity');await ui.view.open('a1');
+  assert.equal(ui.run("window.BridgeModelAvailability.is('gemini-4-neon')"),true);
+  await ui.view.models();
+  const dialog=ui.view.modelDialog,choice=dialog.querySelector('input[value="gemini-4-neon"]');
+  assert.equal(choice.disabled,true);
+  assert.match(choice.parentElement.querySelector('.model-choice-name').textContent,/不可用/);
+  assert.equal(dialog.querySelector('button.primary').disabled,true);
+  assert.match(dialog.textContent,/当前模型可能不可用/);
+});
