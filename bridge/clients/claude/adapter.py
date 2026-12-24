@@ -24,6 +24,15 @@ from bridge.platforms.windows.session import DesktopUnavailable
 
 DESKTOP_WAIT_STATES = {'needs-screen-saver', 'needs-unlock', 'needs-desktop'}
 
+# 手机底部的模型按钮要显示目录里的名字；目录只在下拉打开时才读，所以列表先出 id，
+# 后台补一次目录并回填，10 分钟内复用。
+MODEL_NAMES_TTL = 600.0
+MODEL_NAMES_RETRY = 30.0
+
+# 手机打开模型弹窗时会先读一次目录；应用设置不必再走一遍 Desktop 往返。
+# 目录两分钟内复用，显式刷新（refresh=true）仍会重新读。
+MODEL_CATALOG_TTL = 120.0
+
 
 def metadata_record_path(home, surface, native):
     """Locate one existing native metadata file; never guess a Cowork VM path."""
@@ -74,6 +83,10 @@ class Claude:
             self.remote_cli = RemoteClaudeCli(hosts)
         self.desktop = None
         self.index = {}
+        self.model_names = {}
+        self.model_names_at = {}
+        self.model_names_tasks = {}
+        self.model_catalogs = {}
         self.loop = None
         self.thread = None
         self.discovery = {}
@@ -642,10 +655,119 @@ class Claude:
         for kind in ('code', 'cowork'):
             if 'getAll' in self.desktop.capabilities.get(kind, []):
                 raw = batch[kind] if batch is not None else await self.desktop.call(kind, 'getAll')
-                rows.extend({**model.session(kind, row), 'capabilities': self.session_capabilities(kind)} for row in model.rows(raw))
+                rows.extend({**model.session(kind, row), 'capabilities': self.session_capabilities(kind),
+                             'modelDisplayName': self._model_name(kind, row.get('model'))} for row in model.rows(raw))
                 coverage[kind] = True
         self.index = {row['id']: row for row in rows}
+        self._schedule_model_names({row['backend'] for row in rows})
         return {'connected': True, 'sessions': rows, 'coverage': coverage, 'complete': all(coverage.values())}
+
+    def _invalidate_listing(self):
+        """列表缓存（若启用）在模型写入后失效，下一次列表按 Desktop 现状重组。"""
+        invalidate = getattr(self, 'invalidate_listing', None)
+        if invalidate is not None:
+            invalidate()
+
+    def _store_model_names(self, kind, models):
+        """记住目录 id → 名字。空结果也记时间，避免列表每次轮询都重读目录。"""
+        names = {}
+        for item in models or []:
+            if not isinstance(item, dict):
+                continue
+            identifier, name = item.get('id'), item.get('name')
+            if isinstance(identifier, str) and identifier and isinstance(name, str) and name.strip():
+                names[identifier] = name.strip()
+        self.model_names_at[kind] = time.monotonic()
+        if names:
+            self.model_names[kind] = names
+
+    def _model_name(self, kind, value):
+        if not isinstance(value, str):
+            return None
+        names = self.model_names.get(kind) or {}
+        return names.get(value) or names.get(value.removesuffix('[1m]'))
+
+    def _remember_catalog(self, kind, native, value):
+        if isinstance(value, dict) and isinstance(value.get('models'), list):
+            self.model_catalogs[kind] = (native, time.monotonic(), value)
+
+    async def _selection_catalog(self, kind, native):
+        """模型设置只需校验 id 和强度；手机打开弹窗时刚读过同一会话的目录就复用，
+        省掉每次应用设置的一趟 Desktop 往返（约 1 秒）。"""
+        cached = self.model_catalogs.get(kind)
+        if (cached is not None and cached[0] == native
+                and time.monotonic() - cached[1] < MODEL_CATALOG_TTL):
+            return cached[2]
+        value = await self.desktop.call(kind, 'mobileCatalog', native)
+        self._remember_catalog(kind, native, value)
+        return value
+
+    def _apply_model_selection(self, kind, sid, identifier, effort):
+        """把刚写入的选择回填到索引行，详情快路径立刻返回新模型。"""
+        row = self.index.get(sid)
+        if row is None:
+            return
+        row['model'] = identifier
+        row['modelDisplayName'] = self._model_name(kind, identifier)
+        if effort is not None:
+            row['effort'] = effort
+        self._invalidate_listing()
+
+    async def _settle_model_selection(self, kind, native, sid, expected, effort):
+        """后台回读确认模型写入。桌面写偶尔晚于调用返回，多试几次；
+        回读可能是基础 id 加 [1m]，按 same_selection 比较，确认后写回真实值。"""
+        for attempt in range(6):
+            if attempt:
+                await asyncio.sleep(0.5)
+            try:
+                observed = model.session(kind, await self.desktop.call(kind, 'getSession', native))
+            except Exception as error:
+                print(f'CMBSETTLE {kind} failed: {error}', flush=True)
+                return
+            if not (model.same_selection(expected, observed.get('model'))
+                    and (effort is None or observed.get('effort') == effort)):
+                continue
+            observed['modelDisplayName'] = self._model_name(kind, observed.get('model'))
+            if sid in self.index:
+                self.index[sid] = {**self.index[sid], **observed}
+            self._invalidate_listing()
+            return
+        print(f'CMBSETTLE {kind} unsettled {expected!r} effort={effort!r}', flush=True)
+
+    def _schedule_model_names(self, kinds):
+        if self.loop is None or self.desktop is None or not self.desktop.connected:
+            return
+        now = time.monotonic()
+        for kind in kinds:
+            if self.model_names.get(kind) and now - self.model_names_at.get(kind, 0.0) < MODEL_NAMES_TTL:
+                continue
+            task = self.model_names_tasks.get(kind)
+            if task is not None and not task.done():
+                continue
+            self.model_names_tasks[kind] = self.loop.create_task(self._load_model_names(kind))
+
+    def _retry_model_names(self, kind):
+        """失败/空目录不要把 10 分钟锁死，半分钟后跟着列表刷新再试。"""
+        self.model_names_at[kind] = time.monotonic() - MODEL_NAMES_TTL + MODEL_NAMES_RETRY
+
+    async def _load_model_names(self, kind):
+        try:
+            value = await self.desktop.call(kind, 'mobileCatalog', None, timeout=10)
+        except Exception as error:
+            self._retry_model_names(kind)
+            print(f'CMBNAMES {kind} failed: {error}', flush=True)
+            return
+        finally:
+            self.model_names_tasks.pop(kind, None)
+        self._store_model_names(kind, value.get('models') if isinstance(value, dict) else None)
+        if not self.model_names.get(kind):
+            self._retry_model_names(kind)
+            return
+        for row in self.index.values():
+            if row.get('backend') == kind:
+                row['modelDisplayName'] = self._model_name(kind, row.get('model'))
+        self._invalidate_listing()
+
 
     def desktop_listing(self):
         """Read Desktop sessions without scanning Claude Code CLI history."""
@@ -901,6 +1023,8 @@ class Claude:
         row = model.session(kind, detail['session'] if detail is not None else await self.desktop.call(kind, 'getSession', native))
         if row['id'] != sid:
             raise BridgeUnavailable('桌面返回的会话标识不一致')
+        if row.get('modelDisplayName') is None:
+            row['modelDisplayName'] = self._model_name(kind, row.get('model'))
         if action == 'detail':
             raw = detail['transcript'] if detail is not None else await self.desktop.call(kind, 'getTranscript', native)
             row['contextUsage'] = detail.get('contextUsage') if detail is not None else None
@@ -949,6 +1073,8 @@ class Claude:
             if body.get('section') == 'selection':
                 return {'currentModel': row.get('model'), 'currentEffort': row.get('effort')}
             value = await self.desktop.call(kind, 'mobileCatalog', native)
+            self._remember_catalog(kind, native, value)
+            self._store_model_names(kind, value.get('models'))
             value.update(currentModel=row.get('model'), currentEffort=row.get('effort'))
             native = self.session_capabilities(kind)
             value['capabilities'] = {**value.get('capabilities', {}), 'models': native['models'],
@@ -996,12 +1122,15 @@ class Claude:
             result = await self.desktop.call(kind, 'interrupt' if kind == 'code' else 'stop', native)
         elif action == 'settings':
             try:
-                catalog = {'models': []} if body.get('manualModel') is True else await self.desktop.call(kind, 'mobileCatalog', native)
+                catalog = ({'models': []} if body.get('manualModel') is True
+                           else await self._selection_catalog(kind, native))
             except (OSError, ValueError, BridgeUnavailable):
                 if not isinstance(body.get('model'), str):
                     raise
                 catalog = {'models': []}
-            selected = next((m for m in catalog['models'] if m['id'] == body.get('model', row.get('model'))), None)
+            models = catalog.get('models') or []
+            self._store_model_names(kind, models)
+            selected = next((m for m in models if isinstance(m, dict) and m.get('id') == body.get('model', row.get('model'))), None)
             identifier = body.get('model', row.get('model'))
             if not isinstance(identifier, str) or not re.fullmatch(r'[^\s\x00-\x1f\x7f]{1,256}', identifier):
                 raise ValueError('请输入有效的模型名称')
@@ -1018,13 +1147,18 @@ class Claude:
             effort = body.get('effort') or (selected.get('defaultEffort') if kind == 'cowork' else None)
             if 'effort' in body and (not self.session_capabilities(kind)['effort'] or kind == 'cowork' and not effort):
                 raise ValueError('当前客户端未提供此思考强度设置')
-            if selected['id'] != row.get('model'):
-                await self.desktop.call(kind, 'setModel', native, selected['id'])
-            if 'effort' in body:
-                await self.desktop.call(kind, 'setEffort', native, effort)
-            observed = model.session(kind, await self.desktop.call(kind, 'getSession', native))
-            if observed.get('model') != selected['id'] or ('effort' in body and observed.get('effort') != effort):
-                raise BridgeUnavailable('桌面未确认模型设置，请刷新后检查')
+            if not model.same_selection(selected['id'], row.get('model')):
+                if await self.desktop.call(kind, 'setModel', native, selected['id']) is False:
+                    raise BridgeUnavailable('桌面未确认模型设置，请刷新后检查')
+            if 'effort' in body and effort != row.get('effort'):
+                if await self.desktop.call(kind, 'setEffort', native, effort) is False:
+                    raise BridgeUnavailable('桌面未确认思考强度设置，请刷新后检查')
+            # 列表索引是详情快路径的数据源；先按桌面已接受的写入回填，
+            # 手机不用等回读就能看到新选择，回读确认放到后台（每次 Desktop 往返约 1 秒）。
+            self._apply_model_selection(kind, sid, selected['id'], effort if 'effort' in body else None)
+            if self.loop is not None:
+                self.loop.create_task(self._settle_model_selection(kind, native, sid, selected['id'],
+                                                                   effort if 'effort' in body else None))
             result = True
         elif action == 'access':
             options = [{'value': mode, 'label': label, 'description': description} for mode, label, description in (
@@ -1079,6 +1213,9 @@ class Claude:
                 raise ValueError('请等待当前任务结束后再切换模式')
             return self._call('access', sid, {**(body or {}), 'mode': 'plan' if mode == 'plan' else 'default'}, timeout=timeout)
         result = self._call(action, sid, body, timeout=timeout)
+        if action == 'settings':
+            # 模型选择写入后让列表缓存失效，下一次列表按 Desktop 现状重组。
+            self._invalidate_listing()
         if action == 'detail':
             result.setdefault('capabilities', {}).update(plan=result.get('capabilities', {}).get('permissions') is True, goal=False)
             result['session']['collaborationMode'] = 'plan' if result['session'].get('permissionMode') == 'plan' else 'default'

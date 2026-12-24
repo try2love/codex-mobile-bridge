@@ -97,6 +97,76 @@ class ClaudeContract(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(BridgeUnavailable, '未确认模型设置'):
             await self.adapter.dispatch('settings', self.sid(), {'model': 'unconfirmed-model'})
 
+    async def test_desktop_1m_variant_is_accepted_without_a_blocking_readback(self):
+        # 目录发布基础 id，Desktop 对 1M 上下文存成 <id>[1m]；设置响应不再等回读，
+        # 先按写入值回填索引，后台确认再换成桌面真实值。
+        async def call(kind, method, *args, **kwargs):
+            if method == 'mobileCatalog':
+                return {'models': [{'id': 'oracle/group/claude-awsquick', 'name': 'AWS Quick', 'efforts': []}],
+                        'capabilities': {'models': True}}
+            if method == 'setModel':
+                self.rows[kind]['model'] = args[1] + '[1m]'
+                return True
+            return await self.call(kind, method, *args, **kwargs)
+        self.adapter.desktop.call.side_effect = call
+        await self.adapter.listing()
+        result = await self.adapter.dispatch('settings', self.sid(), {'model': 'oracle/group/claude-awsquick'})
+        self.assertEqual(result, {'status': 'accepted'})
+        self.assertEqual(self.rows['code']['model'], 'oracle/group/claude-awsquick[1m]')
+        self.assertEqual(self.adapter.index[self.sid()]['model'], 'oracle/group/claude-awsquick')
+        await self.adapter._settle_model_selection('code', 'code-native', self.sid(), 'oracle/group/claude-awsquick', None)
+        self.assertEqual(self.adapter.index[self.sid()]['model'], 'oracle/group/claude-awsquick[1m]')
+
+    async def test_model_settings_reuse_the_catalog_the_dialog_already_read(self):
+        # 打开弹窗时已经读过目录；点「应用」不该再等一次 mobileCatalog 往返。
+        await self.adapter.dispatch('catalog', self.sid(), {'section': 'models'})
+        before = sum(1 for _, method, _ in self.calls if method == 'mobileCatalog')
+        await self.adapter.dispatch('settings', self.sid(), {'model': 'api/code'})
+        self.assertEqual(sum(1 for _, method, _ in self.calls if method == 'mobileCatalog'), before)
+
+    async def test_unchanged_effort_is_not_written_again(self):
+        await self.adapter.dispatch('catalog', self.sid(), {'section': 'models'})
+        await self.adapter.dispatch('settings', self.sid(), {'model': 'api/code', 'effort': 'high'})
+        self.assertFalse(any(method == 'setEffort' for _, method, _ in self.calls))
+
+    async def test_listing_rows_carry_the_catalog_model_name(self):
+        # 手机底部按钮显示目录中文名；目录只给 id 的会话回落到底层 id。
+        self.adapter._store_model_names('code', [{'id': 'api/code', 'name': '编码模型'}])
+        value = await self.adapter.listing()
+        row = next(row for row in value['sessions'] if row['backend'] == 'code')
+        self.assertEqual(row['modelDisplayName'], '编码模型')
+        self.assertEqual(self.adapter._model_name('code', 'api/code[1m]'), '编码模型')
+        self.assertIsNone(self.adapter._model_name('code', '未收录模型'))
+
+    async def test_model_write_updates_the_cached_listing_row(self):
+        # 详情快路径直接吃列表索引；写入确认后索引必须同步，否则手机刷新仍是旧模型。
+        async def call(kind, method, *args, **kwargs):
+            if method == 'mobileCatalog':
+                return {'models': [{'id': 'oracle/group/claude-awsquick', 'name': 'AWS Quick', 'efforts': []}],
+                        'capabilities': {'models': True}}
+            if method == 'setModel':
+                self.rows[kind]['model'] = args[1] + '[1m]'
+                return True
+            return await self.call(kind, method, *args, **kwargs)
+        self.adapter.desktop.call.side_effect = call
+        await self.adapter.listing()
+        self.assertEqual(self.adapter.index[self.sid()]['model'], 'api/code')
+        await self.adapter.dispatch('settings', self.sid(), {'model': 'oracle/group/claude-awsquick'})
+        self.assertEqual(self.adapter.index[self.sid()]['model'], 'oracle/group/claude-awsquick')
+        self.assertEqual(self.adapter.index[self.sid()]['modelDisplayName'], 'AWS Quick')
+
+    async def test_selecting_the_current_1m_variant_skips_the_write(self):
+        self.rows['code']['model'] = 'oracle/group/claude-awsquick[1m]'
+
+        async def call(kind, method, *args, **kwargs):
+            if method == 'mobileCatalog':
+                return {'models': [{'id': 'oracle/group/claude-awsquick', 'name': 'AWS Quick', 'efforts': []}],
+                        'capabilities': {'models': True}}
+            return await self.call(kind, method, *args, **kwargs)
+        self.adapter.desktop.call.side_effect = call
+        await self.adapter.dispatch('settings', self.sid(), {'model': 'oracle/group/claude-awsquick'})
+        self.assertFalse(any(method == 'setModel' for _, method, _ in self.calls))
+
     async def test_effort_only_update_does_not_require_resubmitting_model(self):
         await self.adapter.dispatch('settings', self.sid(), {'effort': 'low'})
         self.assertEqual(self.rows['code']['effort'], 'low')

@@ -14,6 +14,19 @@ def gateway_id(surface, native_id):
     return str(uuid.uuid5(NAMESPACE, surface + ':' + native_id))
 
 
+def same_selection(requested, observed):
+    """判断桌面回读的模型是否就是刚写入的选择。
+
+    模型选择器目录只发布基础 id（例如 ``oracle/group/claude-awsquick``），
+    而 Desktop 对开启了 1M 上下文的模型会把选择存成 ``<id>[1m]``。回读时
+    多出这一个标记并不表示写入被拒绝，按同一选择处理。
+    """
+    if requested == observed:
+        return True
+    return (isinstance(requested, str) and isinstance(observed, str)
+            and observed == requested + '[1m]')
+
+
 def rows(value):
     if isinstance(value, list):
         return [x for x in value if isinstance(x, dict)]
@@ -25,6 +38,9 @@ def rows(value):
 
 
 def session(surface, raw):
+    if not isinstance(raw, dict):
+        from bridge.clients.errors import BridgeUnavailable
+        raise BridgeUnavailable('Claude 未返回会话数据，请确认 Claude Desktop 连接已初始化')
     native = raw.get('sessionId')
     if not isinstance(native, str) or not native:
         raise ValueError('Claude 会话缺少 sessionId')
