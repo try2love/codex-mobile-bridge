@@ -36,12 +36,22 @@ const OfflineComposerReads={
       ?t('最后同步')+' · '+new Date(stamp).toLocaleString(BridgeI18n.locale())
       :t('本机暂无记录');
   },
+  // 原生离线存储往返会重排对象 key 顺序，判重不能用裸 JSON.stringify（键序不同会永远判定为「变了」，
+  // 导致 saveContext → bridge-offline-composer-change → renderContext → saveUsage → saveContext 死循环）。
+  stable(value){
+    if(Array.isArray(value))return value.map(item=>this.stable(item));
+    if(!value||typeof value!=='object')return value;
+    const out={};
+    for(const key of Object.keys(value).sort())if(value[key]!==undefined)out[key]=this.stable(value[key]);
+    return out;
+  },
+  same(a,b){return JSON.stringify(this.stable(a))===JSON.stringify(this.stable(b));},
   save(route,account,key,value,stamp){
     if(!route||!account||this.active())return;
     const previous=window.BridgeOfflineComposer?.peek(route);
     const reading=previous?.account===account?previous.context?.[key]:undefined,syncedAt=this.stamp(stamp);
     if(reading&&(stamp&&reading.syncedAt>syncedAt||
-       JSON.stringify({...reading,syncedAt:undefined})===JSON.stringify(value)&&(!stamp||reading.syncedAt===syncedAt)))return;
+       this.same({...reading,syncedAt:undefined},value)&&(!stamp||reading.syncedAt===syncedAt)))return;
     void window.BridgeOfflineComposer?.saveContext(route,{[key]:{...value,syncedAt}},account)?.catch(()=>{});
   },
   saveUsage(route,account,view){
