@@ -223,11 +223,24 @@ def history_page(path, identity, before=None, limit=40):
                     raise ValueError('Claude 历史游标无效')
         pos, pending, consumed, selected, boundary, visible = end, b'', 0, [], end, 0
         has_more = False
+        # 本页已扫过的最早完整行起点。整段都是不入历史的记录（例如 Claude 会话里
+        # 成片的 api-request-blob）时，靠它把游标推过这段，而不是报错。
+        oldest = None
         while pos or pending:
             if pos:
                 size = min(65536, pos, 4 * 1024 * 1024 - consumed)
                 if size <= 0:
-                    raise ValueError('Claude 历史单页扫描超过限制，请缩小分页范围')
+                    if boundary != end:
+                        # 已达扫描上限：在最后一条完整记录的边界收页，游标指向更早的记录。
+                        has_more = boundary > 0
+                    elif oldest is not None and oldest < end:
+                        # 这段没有可展示的记录，但行边界是有效的：返回空页并前移游标，
+                        # 否则中间夹着几十 MB 附件记录的会话永远读不到更早的历史。
+                        boundary = oldest
+                        has_more = oldest > 0
+                    else:
+                        raise ValueError('Claude 历史单页扫描超过限制，请缩小分页范围')
+                    break
                 pos -= size
                 stream.seek(pos)
                 block = stream.read(size)
@@ -258,6 +271,8 @@ def history_page(path, identity, before=None, limit=40):
                 if visible >= limit:
                     has_more = boundary > 0
                     break
+            if lines:
+                oldest = offset
             pending = keep
             if has_more:
                 break
