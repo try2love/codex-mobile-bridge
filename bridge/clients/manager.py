@@ -2191,8 +2191,15 @@ class DesktopSessions:
         if action in READS and not (action == 'access' and 'mode' in body):
             result = self._read(provider, action, sid, body)
             if action == 'list':
-                result['sessions'] = [self.display_metadata.decorate(self._display_scope(provider, row), row)
-                                      for row in result.get('sessions', [])]
+                # One file read for the whole list; per-row reads cost 30+ ms at 1000 sessions.
+                data = self.display_metadata.read_all()
+                scopes = {}
+                def decorated(row):
+                    key = (row.get('host', 'local'), row.get('backend', 'desktop'))
+                    if key not in scopes:
+                        scopes[key] = self._display_scope(provider, row)
+                    return self.display_metadata.decorate(scopes[key], row, data)
+                result['sessions'] = [decorated(row) for row in result.get('sessions', [])]
             if action == 'detail' and result.get('session'):
                 if callable(getattr(type(adapter), 'resume_step', None)) and result.get('capabilities', {}).get('resume'):
                     result['capabilities'] = {**result['capabilities'], 'progressiveResume': True}
@@ -2445,7 +2452,9 @@ class DesktopSessions:
                 status = self._client_status(provider)
                 if status.get('connected') is not True and not (provider == 'claude' and status.get('cliAvailable') is True):
                     continue
-                listing = self._read(provider, 'list')
+                # Notifications must reflect the native state at poll time; the
+                # cached list would hide an approval for up to LIST_CACHE_TTL.
+                listing = self._read(provider, 'list', body={'fresh': True} if provider == 'claude' else {})
                 if listing.get('connected') is False:
                     continue
                 for row in listing.get('sessions', []):
@@ -2997,7 +3006,9 @@ class DesktopSessions:
             if status.get('bridgeRevision') not in LIFECYCLE_REVISIONS:
                 raise ValueError('当前 Harness 接入版本无法核对任务状态，请在电脑端退出 Harness 后再连接')
         try:
-            listing = (adapter.call('list', timeout=8) if native_confirmation else
+            # native_confirmation is Claude-on-Windows only; the idle check must
+            # not read the list cache, or a task started seconds ago looks idle.
+            listing = (adapter.call('list', body={'fresh': True}, timeout=8) if native_confirmation else
                        adapter.desktop_listing() if provider == 'claude' else
                        adapter.call('lifecycle'))
         except (ValueError, OSError, BridgeUnavailable):

@@ -647,7 +647,8 @@ class ClientLifecycleTests(unittest.TestCase):
     def test_windows_claude_exit_probe_timeout_uses_native_confirmation_without_readiness_scan(self):
         def call(action, *args, **kwargs):
             self.assertEqual(action, 'list')
-            self.assertEqual(kwargs, {'timeout': 8})
+            # The exit check must read live state, never the mobile list cache.
+            self.assertEqual(kwargs, {'body': {'fresh': True}, 'timeout': 8})
             raise TimeoutError('stale connector')
         self.claude.call.side_effect = call
         with patch('bridge.clients.manager.sys.platform', 'win32'), \

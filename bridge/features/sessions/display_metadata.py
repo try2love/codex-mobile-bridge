@@ -57,21 +57,27 @@ class DisplayMetadata:
                 del row['title']
                 self.save(self.path, data)
 
-    def decorate(self, scope, row):
+    def read_all(self):
+        """One parsed copy of the display metadata for a whole list request."""
         with self.lock:
-            data = self._read()
-            saved = data.get(scope, {}).get('sessions', {}).get(row['id'], {})
-            result = dict(row)
-            if saved.get('title') and (row.get('capabilities') or {}).get('rename') is not True:
-                result.update(title=saved['title'], nativeTitle=row.get('title'), renameScope='bridge')
-            for kind in ('project', 'section'):
-                if kind + 'Id' in saved:
-                    identifier = saved[kind + 'Id']
-                    title = next((item['title'] for item in data[scope].get(kind + 's', [])
-                                  if item['id'] == identifier), None)
-                    result.update({kind + 'Id': identifier, kind + 'Name': title,
-                                   kind + 'Scope': 'bridge'})
-            return result
+            return self._read()
+
+    def decorate(self, scope, row, data=None):
+        if data is None:
+            with self.lock:
+                data = self._read()
+        saved = data.get(scope, {}).get('sessions', {}).get(row['id'], {})
+        result = dict(row)
+        if saved.get('title') and (row.get('capabilities') or {}).get('rename') is not True:
+            result.update(title=saved['title'], nativeTitle=row.get('title'), renameScope='bridge')
+        for kind in ('project', 'section'):
+            if kind + 'Id' in saved:
+                identifier = saved[kind + 'Id']
+                title = next((item['title'] for item in data[scope].get(kind + 's', [])
+                              if item['id'] == identifier), None)
+                result.update({kind + 'Id': identifier, kind + 'Name': title,
+                               kind + 'Scope': 'bridge'})
+        return result
 
     def change(self, scope, sid, change):
         if not isinstance(change, dict) or not isinstance(change.get('id'), str):

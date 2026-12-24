@@ -1,0 +1,176 @@
+import asyncio
+import json
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock, patch
+
+from bridge.clients.claude.adapter import Claude
+from bridge.clients.claude.model import gateway_id
+
+
+def write_transcript(path, count):
+    with path.open('w', encoding='utf-8') as out:
+        for index in range(count):
+            out.write(json.dumps({
+                'type': 'user' if index % 2 == 0 else 'assistant',
+                'uuid': f'u{index}', 'sessionId': 'native-one',
+                'message': {'role': 'user' if index % 2 == 0 else 'assistant',
+                            'content': f'message {index}'},
+            }) + '\n')
+
+
+class ClaudeListCache(unittest.IsolatedAsyncioTestCase):
+    """列表轮询直接复用上次结果，Desktop mobileList 不再挡在请求路径上。"""
+
+    def setUp(self):
+        root = Path(__file__).resolve().parents[1] / '.tmp'
+        root.mkdir(exist_ok=True)
+        self.temporary = tempfile.TemporaryDirectory(dir=root)
+        self.folder = Path(self.temporary.name)
+        self.adapter = Claude(self.folder/'claude', auto_connect=False)
+        self.adapter.desktop = Mock(connected=True)
+        self.adapter.status = lambda: {'connected': True}
+        self.adapter.cli.listing = lambda: {'connected': True, 'sessions': [{'id': 'cli-1'}], 'complete': True}
+        self.adapter.remote_cli.listing = lambda: {'connected': True, 'sessions': [], 'complete': True}
+        self.calls = 0
+
+        async def listing():
+            self.calls += 1
+            return {'connected': True, 'sessions': [{'id': 'desktop-1', 'round': self.calls, 'backend': 'code'}],
+                    'coverage': {'code': True, 'cowork': True}, 'complete': True}
+
+        self.adapter.listing = listing
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    async def test_repeated_polls_reuse_the_composed_list(self):
+        first = await self.adapter.dispatch('list', None, {})
+        second = await self.adapter.dispatch('list', None, {})
+        self.assertEqual(self.calls, 1)
+        self.assertEqual(first['sessions'][0]['id'], 'desktop-1')
+        self.assertEqual(second['sessions'][0]['id'], 'desktop-1')
+        # A cached list must still refresh the index the detail fast path reads.
+        self.assertIn('desktop-1', self.adapter.index)
+        self.assertGreater(self.adapter.index_at, 0)
+        # Callers must not be able to mutate the cached rows.
+        second['sessions'][0]['title'] = 'mutated'
+        third = await self.adapter.dispatch('list', None, {})
+        self.assertNotIn('title', third['sessions'][0])
+
+    async def test_stale_list_returns_immediately_and_refreshes_behind(self):
+        self.adapter.loop = __import__('asyncio').get_running_loop()
+        await self.adapter.dispatch('list', None, {})
+        self.adapter.list_cache_at -= 10
+        stale = await self.adapter.dispatch('list', None, {})
+        self.assertEqual(stale['sessions'][0]['round'], 1)
+        self.assertEqual(self.calls, 1)
+        await self.adapter.list_refresh
+        refreshed = await self.adapter.dispatch('list', None, {})
+        self.assertEqual(self.calls, 2)
+        self.assertEqual(refreshed['sessions'][0]['round'], 2)
+
+    async def test_failed_refresh_keeps_the_last_good_list(self):
+        self.adapter.loop = __import__('asyncio').get_running_loop()
+        await self.adapter.dispatch('list', None, {})
+        original = self.adapter.listing
+
+        async def broken():
+            self.calls += 1
+            raise RuntimeError('desktop busy')
+
+        self.adapter.listing = broken
+        self.adapter.list_cache_at -= 10
+        stale = await self.adapter.dispatch('list', None, {})
+        await self.adapter.list_refresh
+        self.assertEqual(stale['sessions'][0]['round'], 1)
+        self.assertEqual((await self.adapter.dispatch('list', None, {}))['sessions'][0]['round'], 1)
+
+    async def test_invalidation_forces_a_fresh_compose(self):
+        await self.adapter.dispatch('list', None, {})
+        self.adapter.invalidate_listing()
+        fresh = await self.adapter.dispatch('list', None, {})
+        self.assertEqual(self.calls, 2)
+        self.assertEqual(fresh['sessions'][0]['round'], 2)
+
+    async def test_fresh_list_bypasses_the_cache_for_notifications(self):
+        await self.adapter.dispatch('list', None, {})
+        self.assertEqual(self.calls, 1)
+        # Notifications must see the native state at poll time, not the cached rows.
+        fresh = await self.adapter.dispatch('list', None, {'fresh': True})
+        self.assertEqual(self.calls, 2)
+        self.assertEqual(fresh['sessions'][0]['round'], 2)
+        # The fresh compose also feeds the next cached poll.
+        polled = await self.adapter.dispatch('list', None, {})
+        self.assertEqual(self.calls, 2)
+        self.assertEqual(polled['sessions'][0]['round'], 2)
+
+    def test_cli_only_listing_honors_fresh(self):
+        self.assertIsNone(self.adapter.loop)
+        self.assertEqual(self.adapter._call('list', None, {})['sessions'][0]['id'], 'cli-1')
+        self.adapter.cli.listing = lambda: {'connected': True, 'sessions': [{'id': 'cli-2'}], 'complete': True}
+        self.assertEqual(self.adapter._call('list', None, {})['sessions'][0]['id'], 'cli-1')
+        self.assertEqual(self.adapter._call('list', None, {'fresh': True})['sessions'][0]['id'], 'cli-2')
+
+
+class ClaudeListingDedupe(unittest.IsolatedAsyncioTestCase):
+    """Desktop code 会话和 CLI 历史共用同一份 JSONL，手机列表只保留 Desktop 那一条。"""
+
+    def setUp(self):
+        root = Path(__file__).resolve().parents[1] / '.tmp'
+        root.mkdir(exist_ok=True)
+        self.temporary = tempfile.TemporaryDirectory(dir=root)
+        self.folder = Path(self.temporary.name)
+        self.adapter = Claude(self.folder/'claude', auto_connect=False)
+        self.adapter.status = lambda: {'connected': True}
+        self.meta = self.folder/'local-one.json'
+        self.meta.write_text(json.dumps({'cliSessionId': 'cli-current', 'priorCliSessionIds': ['cli-old']}),
+                             encoding='utf-8')
+        self.adapter.cli.listing = lambda: {'connected': True, 'complete': True, 'sessions': [
+            {'id': 'cli-row-current', 'nativeId': 'cli-current', 'backend': 'cli'},
+            {'id': 'cli-row-old', 'nativeId': 'cli-old', 'backend': 'cli'},
+            {'id': 'cli-row-only', 'nativeId': 'cli-only', 'backend': 'cli'},
+        ]}
+        self.adapter.remote_cli.listing = lambda: {'connected': True, 'complete': True, 'sessions': []}
+
+        async def listing():
+            return {'connected': True, 'complete': True, 'coverage': {'code': True, 'cowork': True}, 'sessions': [
+                {'id': 'desk-one', 'nativeId': 'local-one', 'backend': 'code'},
+                {'id': 'desk-two', 'nativeId': 'local-two', 'backend': 'code'},
+            ]}
+
+        self.adapter.listing = listing
+        self.patches = [patch('bridge.clients.claude.adapter.metadata_record_path',
+                              side_effect=lambda home, surface, native: str(self.meta) if native == 'local-one' else None)]
+        for item in self.patches:
+            item.start()
+            self.addCleanup(item.stop)
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    async def test_cli_rows_matching_desktop_metadata_are_hidden(self):
+        value = await self.adapter._compose_mobile_listing()
+        self.assertEqual([row['id'] for row in value['sessions']],
+                         ['desk-one', 'desk-two', 'cli-row-only'])
+
+    async def test_dedupe_follows_metadata_rewrite_after_compaction(self):
+        await self.adapter._compose_mobile_listing()
+        self.meta.write_text(json.dumps({'cliSessionId': 'cli-new', 'priorCliSessionIds': ['cli-current']}),
+                             encoding='utf-8')
+        self.adapter.cli.listing = lambda: {'connected': True, 'complete': True, 'sessions': [
+            {'id': 'cli-row-new', 'nativeId': 'cli-new', 'backend': 'cli'},
+            {'id': 'cli-row-current', 'nativeId': 'cli-current', 'backend': 'cli'},
+            {'id': 'cli-row-only', 'nativeId': 'cli-only', 'backend': 'cli'},
+        ]}
+        value = await self.adapter._compose_mobile_listing()
+        self.assertEqual([row['id'] for row in value['sessions']],
+                         ['desk-one', 'desk-two', 'cli-row-only'])
+
+
+
+if __name__ == '__main__':
+    unittest.main()
