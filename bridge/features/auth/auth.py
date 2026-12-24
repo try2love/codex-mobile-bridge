@@ -289,6 +289,13 @@ class Auth:
                        'trustedDevice': trusted, 'remembered': remember is True and not trusted,
                        'created': now, 'lastSeen': now, 'userAgent': user_agent[:512], 'clientInfo': describe_device(user_agent),
                        **(client or {'ip': address, 'peer': address, 'source': 'direct'})}
+            if client and client.get('source') == 'direct' and address not in ('127.0.0.1', '::1'):
+                # Plain-HTTP LAN cookies can be captured by anyone on the same
+                # network. Bind the session to the address that logged in so a
+                # replayed cookie from another host is refused. HTTPS, proxy and
+                # loopback sessions stay unbound so phones can roam between
+                # networks and tunnels.
+                session['lanBound'] = True
             self.sessions[self.key(token)] = session
             # Password login and one-use pairing are both successful authentication.
             self.failures.pop(address, None)
@@ -299,6 +306,12 @@ class Auth:
         with self.lock:
             session = self.sessions.get(self.key(token))
             if client and not self.permitted(client['ip']):
+                return None
+            if session and session.get('lanBound') and client and client['ip'] != session['ip']:
+                # The plaintext LAN session is being presented from a different
+                # address; drop it instead of letting a sniffed cookie continue.
+                self.sessions.pop(self.key(token), None)
+                self.persist()
                 return None
             if session and self.valid(session):
                 if client:
