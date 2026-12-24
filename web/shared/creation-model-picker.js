@@ -1,4 +1,21 @@
 'use strict';
+// Models that recently failed upstream (404 / model_not_found). A failed request
+// usually means the account has no access to that model, so keep it marked across
+// the reply sheet and the new-chat picker until it succeeds or the TTL expires.
+window.BridgeModelAvailability=(()=>{
+  const KEY='cmb-unavailable-models-v1',TTL=24*60*60*1000;
+  const normalize=id=>String(id||'').trim().replace(/\[1m\]$/,'');
+  const read=()=>{try{const value=JSON.parse(localStorage.getItem(KEY)||'{}');return value&&typeof value==='object'?value:{};}catch(_){return{};}};
+  const write=value=>{try{localStorage.setItem(KEY,JSON.stringify(value));}catch(_){}};
+  const prune=()=>{const now=Date.now(),value=read();let changed=false;for(const key of Object.keys(value)){if(!Number.isFinite(value[key])||now-value[key]>TTL){delete value[key];changed=true;}}if(changed)write(value);return value;};
+  return {
+    normalize,
+    mark(id){const key=normalize(id);if(!key)return;const value=prune();value[key]=Date.now();write(value);},
+    is(id){const key=normalize(id);if(!key)return false;const value=prune();return Number.isFinite(value[key]);},
+    clear(id){const key=normalize(id);if(!key)return;const value=prune();if(key in value){delete value[key];write(value);}},
+    clearAll(){try{localStorage.removeItem(KEY);}catch(_){}}
+  };
+})();
 // Only catalog data is shared. Selection, permissions and connection state belong
 // to the requesting view; an older in-flight read must not undo a newer refresh.
 window.BridgeModelCatalogCache={
@@ -58,15 +75,22 @@ class CreationModelPicker {
     this.manualModel.oninput=this.manualEffort.oninput=()=>{this.selectionRevision++;this.changed();};this.show(null);
   }
   option(label,value){const option=this.node('option',label);option.value=value;return option;}
+  unavailable(id){return !!id&&id!=='__manual__'&&window.BridgeModelAvailability?.is?.(id)===true;}
+  modelOption(row){
+    const blocked=this.unavailable(row.id),label=row.orchestrator===true?(row.plannerName||row.name||row.id):(row.name||row.id);
+    const option=this.option(blocked?label+BridgeI18n.t('（不可用）'):label,row.id);
+    if(blocked)option.disabled=true;
+    return option;
+  }
   show(catalog,preserve=false,allowDefault=true){
     const previousModel=this.model.value,previousEffort=this.effortValue;
     this.catalog=catalog;this.rows=Array.isArray(catalog?.models)?catalog.models.filter(row=>row&&typeof row.id==='string'):[];this.capabilities=catalog?.capabilities||{};
     const modelNodes=this.rows.some(row=>row.orchestrator===true)?(()=>{
       const regular=this.rows.filter(row=>row.orchestrator!==true),orchestrators=this.rows.filter(row=>row.orchestrator===true),group=document.createElement('optgroup');
       group.label='Orchestrator';group.setAttribute('label','Orchestrator');
-      group.append(...orchestrators.map(row=>this.option(row.plannerName||row.name||row.id,row.id)));
-      return [...regular.map(row=>this.option(row.name||row.id,row.id)),group];
-    })():this.rows.map(row=>this.option(row.name||row.id,row.id));
+      group.append(...orchestrators.map(row=>this.modelOption(row)));
+      return [...regular.map(row=>this.modelOption(row)),group];
+    })():this.rows.map(row=>this.modelOption(row));
     this.model.replaceChildren(this.option('请选择模型',''),...modelNodes,...(this.capabilities.manualModels?[this.option('手动输入模型','__manual__')]:[]));
     const defaults=this.rows.filter(row=>row.isDefault===true),proposed=preserve?previousModel:allowDefault?(catalog?.currentModel||(defaults.length===1?defaults[0].id:'')):'';
     this.model.value=this.rows.some(row=>row.id===proposed)||proposed==='__manual__'&&this.capabilities.manualModels?proposed:'';
