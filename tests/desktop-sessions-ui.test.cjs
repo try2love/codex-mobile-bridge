@@ -701,6 +701,17 @@ test('closing a side-chat tab preserves the native chat and updates only its ori
 test('model picker preserves current effort only for compatible models',async()=>{
  const ui=await opened();ui.setHandler(async()=>({models:[{id:'model-a',efforts:[{id:'high',name:'Native Strong'},'low']},{id:'model-b',efforts:['low'],defaultEffort:'low'}],currentModel:'model-a',currentEffort:'high'}));await ui.view.models();const dialog=ui.document.querySelector('dialog'),selects=dialog.querySelectorAll('select');assert.equal(selects[1].value,'high');assert.equal(dialog.querySelector('.effort-options').querySelector('input:checked').parentElement.textContent,'Native Strong');assert.equal(dialog.querySelector('.model-options').querySelector('input:checked').value,'model-a');const choice=dialog.querySelector('.model-options').querySelectorAll('input')[1];choice.checked=true;choice.onchange();assert.equal(selects[1].value,'low');assert.equal(dialog.querySelector('.effort-options').querySelector('input:checked').value,'low');
 });
+test('Claude 1M model variant matches its base catalog entry and updates the composer immediately',async()=>{
+ const ui=await opened(),view=ui.view;view.state.model='model-a[1m]';view.state.modelDisplayName=null;view.updateComposer();
+ assert.equal(view.modelName.textContent,'model-a');
+ ui.setHandler(async()=>({models:[{id:'model-a',name:'Model A',efforts:['high']}],currentModel:'model-a[1m]',currentEffort:'high',capabilities:{models:true,effort:true}}));
+ await view.models();const dialog=ui.document.querySelector('dialog');
+ assert.equal(dialog.querySelector('.model-options').querySelector('input:checked').value,'model-a');
+ assert.doesNotMatch(dialog.textContent,/不在可用列表中/);
+ assert.equal(dialog.querySelector('.primary').disabled,false);
+ view.applyModelSelection('model-a',null,[{id:'model-a',name:'Model A'}]);
+ assert.equal(view.modelName.textContent,'Model A');assert.equal(view.state.modelDisplayName,'Model A');
+});
 test('model picker paints only the matching account catalog before a delayed read',async()=>{
  const ui=await opened(),a='a'.repeat(64),b='b'.repeat(64),catalog=identity=>({models:[{id:identity===a?'model-a':'model-b',efforts:['high']}],cache:{identity,updatedAt:1000},capabilities:{models:true,effort:true}});
  ui.view.state.modelCatalogIdentity=a;ui.setHandler(async()=>catalog(a));await ui.view.models();assert.match(ui.document.querySelector('dialog').textContent,/更新于：/);
