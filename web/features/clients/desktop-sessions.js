@@ -1,5 +1,22 @@
 'use strict';
 // Desktop providers use the same conversation, composer and workspace presentation as Codex.
+// 上游错误原文多为英文；抽模型 id 并给出可读标题、说明与可用动作。
+function chatModelErrorInfo(text){
+  const raw=String(text||'');
+  const selected=raw.match(/There(?:'|’)s an issue with the selected model \(([^)]+)\)/i);
+  if(selected){
+    const modelId=selected[1].trim();
+    return {title:'当前模型不可用',message:'模型 '+modelId+' 不存在，或当前账号没有访问权限。请切换模型后重试。',modelId};
+  }
+  if(/model[^\n]*(not found|does not exist|not exist|no access)|not_found_error/i.test(raw)){
+    const id=(raw.match(/model[\s:]+([A-Za-z0-9._\/\[\]-]+)/i)||[])[1]||'';
+    return {title:'当前模型不可用',message:(id?'模型 '+id+' ':'')+'不存在，或当前账号没有访问权限。请切换模型后重试。',modelId:id};
+  }
+  if(/rate.?limit|too many requests|\b429\b/i.test(raw))return {title:'请求过于频繁',message:'上游限流，请稍后重试。',modelId:''};
+  if(/overloaded|\b529\b|service unavailable|\b503\b/i.test(raw))return {title:'服务暂时不可用',message:'模型服务繁忙或暂时不可用，请稍后重试。',modelId:''};
+  if(/timed?\s*out|timeout|connection|network|fetch failed|ECONN/i.test(raw))return {title:'网络或连接失败',message:'无法连接模型服务，请检查网络后重试。',modelId:''};
+  return {title:'运行失败',message:raw||'模型调用失败',modelId:''};
+}
 class DesktopSessionsView {
   constructor({root,select,request,notify,onSelect,csrf,onUnauthorized,pinPreferences=null,onSessionMenu=null,onOpenSessionMenu=null}) {
     Object.assign(this,{root,select,request,notify,onSelect,csrf,onUnauthorized,pinPreferences,onSessionMenu,onOpenSessionMenu});this.provider='codex';this.generation=0;this.detailRevision=0;this.modelSelectionRevision=0;this.drafts=new Map();this.provisionalDrafts=new Map();this.accountDrafts=new Map();this.skillSelections=new Map();this.composerDrafts=typeof ComposerDrafts==='function'?new ComposerDrafts():null;this.draftGateway='';this.draftScope=null;this.draftTouched=false;this.restoringDraft=false;this.pending=new Map();this.rows=[];this.messageNodes=new Map();this.providerViews=new Map();this.detailCache=new Map();this.activity=new SessionActivity({key:'bridge-desktop-session-activity'});try{this.collapsedGroups=new Set(JSON.parse(localStorage.getItem('bridge-desktop-session-groups')||'[]'));}catch{this.collapsedGroups=new Set();}
@@ -497,7 +514,7 @@ class DesktopSessionsView {
   }
   writeScope(sid=this.sid){return JSON.stringify([this.provider,sid,this.draftGateway,this.draftScope?.account||'',this.generation]);}
   hasPendingWrite(action=null){const scope=this.writeScope();return [...this.pendingWrites].some(write=>write.scope===scope&&(!action||write.action===action));}
-  canStop(){const caps=this.state?.capabilities||{};return !this.stopping&&this.canMutate(true)&&caps.stop!==false&&(this.state?.status==='active'||caps.stop===true&&this.hasPendingWrite('send'));}
+  canStop(){const caps=this.state?.capabilities||{};return !this.stopping&&this.canMutate(true)&&caps.stop!==false&&((this.state?.status==='active'&&this.state?.error!==true)||caps.stop===true&&this.hasPendingWrite('send'));}
   canMutate(allowInFlightWrite=false){const client=this.clientStates?.find(row=>row.id===this.provider);if(globalThis.window?.OfflineChatReader?.enabled||!allowInFlightWrite&&this.stopping||this.resumeAttempt||!this.state||this.state.readOnly||!this.freshDetail&&!(allowInFlightWrite&&this.hasPendingWrite())||client?.enabled===false||this.state.connectionState==='detached'&&this.state.capabilities?.resume===true)return false;if(ClientIdentity.family(this.provider)==='claude'&&this.state.backend==='cli')return ['ready','active','awaiting'].includes(this.state.connectionState);return !client||client.connected===true||this.state.controlScope==='session'&&this.state.connectionState==='ready'&&client.historyAvailable===true;}
   canResume(){const client=this.clientStates?.find(row=>row.id===this.provider);return !globalThis.window?.OfflineChatReader?.enabled&&this.freshDetail&&client?.enabled!==false&&this.state?.capabilities?.resume===true&&(this.state.connectionState==='detached'||ClientIdentity.family(this.provider)==='claude'&&this.state.backend==='cli');}
   resumeStorageKey(){
@@ -595,7 +612,7 @@ class DesktopSessionsView {
         gateway:this.draftGateway||window.BridgeChatSyncCache?.owner?.gatewayId,account:value.draftAccountIdentity,canSend:this.canMutate()&&this.state.capabilities.send===true,title:this.state.title,
       }).catch(()=>{});
     }
-    this.title.textContent=this.state.title;this.setStatus(value.readOnly?'本机历史（只读）':cached?'正在连接…':!this.canMutate()?(this.state.backend==='cli'?'历史记录':'尚未连接'):this.state.requests?.length?'等待回应':this.state.status==='active'?'运行中':'已连接');this.updateComposer();if(!this.syncTimeline&&!(value.loadingHistory&&!value.messages?.length&&this.historyMessages?.length))this.applyHistory(value,cached);
+    this.title.textContent=this.state.title;this.setStatus(value.readOnly?'本机历史（只读）':cached?'正在连接…':!this.canMutate()?(this.state.backend==='cli'?'历史记录':'尚未连接'):this.state.requests?.length?'等待回应':this.state.status==='active'&&!this.state.error?'运行中':'已连接');this.updateComposer();if(!this.syncTimeline&&!(value.loadingHistory&&!value.messages?.length&&this.historyMessages?.length))this.applyHistory(value,cached);
     this.readFeedback?.contentChanged();
     if(!cached&&!this.syncTimeline&&!value.loadingHistory&&!value.session.loadingHistory)this.readFeedback?.finish();
     const requests=this.canMutate()?this.state.requests||[]:[],stamp=JSON.stringify([requests,BridgeI18n.language()]);if(stamp!==this.requestStamp){this.renderRequests(requests);this.requestStamp=stamp;}
@@ -693,7 +710,7 @@ class DesktopSessionsView {
     this.renderQueuedStrip();
     this.renderSendFeedback();
 
-    const state=this.state,caps=state?.capabilities||{},active=state?.status==='active',ready=this.canMutate();this.modelName.textContent=(state?.modelDisplayName??state?.model)||BridgeI18n.t('模型');delete this.modelName.dataset.i18n;this.modelEffort.textContent=state?.effort?'· '+state.effort:'';this.modelEffort.hidden=!state?.effort;this.modelButton.title=[(state?.modelDisplayName??state?.model)||BridgeI18n.t('模型'),state?.effort].filter(Boolean).join(' · ');this.modelButton.disabled=!this.sid||!window.BridgeOfflineReads?.active()&&(!ready||!!this.busy||caps.models!==true);
+    const state=this.state,caps=state?.capabilities||{},active=state?.status==='active'&&state?.error!==true,ready=this.canMutate();this.modelName.textContent=(state?.modelDisplayName??state?.model)||BridgeI18n.t('模型');delete this.modelName.dataset.i18n;this.modelEffort.textContent=state?.effort?'· '+state.effort:'';this.modelEffort.hidden=!state?.effort;this.modelButton.title=[(state?.modelDisplayName??state?.model)||BridgeI18n.t('模型'),state?.effort].filter(Boolean).join(' · ');this.modelButton.disabled=!this.sid||!window.BridgeOfflineReads?.active()&&(!ready||!!this.busy||caps.models!==true);
     const permission=state?.permissionLabel||({'default':'默认权限','acceptEdits':'允许文件编辑','plan':'计划模式','bypassPermissions':'完全访问'}[state?.permissionMode])||state?.permissionMode||'权限';this.permissionsButton.dataset.permissionMode=state?.permissionMode||'';const permissionText=BridgeI18n.t(permission);if(this.permissionsButton.textContent!==permissionText)this.permissionsButton.textContent=permissionText;this.permissionsButton.dataset.i18n=permission;this.renderContext();
     this.resumeButton.textContent=BridgeI18n.t('继续会话');this.resumeButton.hidden=!this.canResume();this.resumeButton.disabled=!!this.busy||!this.canResume();
     const canAttach=caps.attachments===true,canReference=!!state?.cwd&&caps.projectReferences===true;this.attachmentInput.accept=(caps.uploadFiles===true||ClientIdentity.family(this.provider)==='claude'&&state?.backend==='cli')?'':'image/png,image/jpeg,image/gif,image/webp';this.attachButton.hidden=false;this.form.classList.add('ds-has-attachments');if(this.attachments){const locked=!ready||!!this.busy||!canAttach&&!canReference&&caps.skills!==true;if(this.attachments.locked!==locked)this.attachments.setLocked(locked);this.attachmentList.hidden=!this.attachments.rows.length&&!this.attachments.error;}
@@ -884,7 +901,42 @@ class DesktopSessionsView {
     const activity=node.tagName==='DETAILS'?node:node.querySelector('details.activity');
     if(activity)activity.addEventListener('toggle',()=>{if(activity.open&&offset===0)more.click();});
   }
+  renderErrorMessage(message){
+    const info=chatModelErrorInfo(message.text);
+    const node=this.node('div','message timeline-row error chat-error-message'),card=this.node('div','chat-error-card');
+    const title=this.node('strong','chat-error-title',BridgeI18n.t(info.title));
+    const detail=this.node('p','chat-error-detail',info.message);
+    detail.dir='auto';
+    const actions=this.node('div','chat-error-actions');
+    const canAct=this.freshDetail&&this.canMutate()&&!this.busy;
+    if(canAct&&this.state?.capabilities?.send===true){
+      const retry=this.button('重试',()=>this.retryErrorMessage(message));
+      retry.className='plain chat-error-retry';
+      actions.append(retry);
+    }
+    if(canAct&&this.state?.capabilities?.models!==false){
+      const switchModel=this.button('切换模型',()=>this.models());
+      switchModel.className='plain chat-error-switch';
+      actions.append(switchModel);
+    }
+    if(actions.children.length)card.append(title,detail,actions);
+    else card.append(title,detail);
+    node.append(card);
+    node.__paintMessageBody=()=>{};
+    return node;
+  }
+  retryErrorMessage(message){
+    if(!this.freshDetail||!this.canMutate()||this.busy)return;
+    const rows=this.lastMessages||[],index=rows.indexOf(message);
+    const previous=[...rows.slice(0,index<0?rows.length:index)].reverse().find(row=>
+      row.role==='user'&&row.interaction!=='response'&&row.kind!=='steeringUserMessage'&&String(row.text||'').trim());
+    if(!previous){this.input.focus({preventScroll:true});return;}
+    this.input.value=String(previous.text);this.draftTouched=true;this.saveDraft();this.resizeInput();
+    this.toolbar?.setCollapsed?.(false);this.updateComposer();
+    this.submit().catch(()=>{});
+  }
   renderMessage(message){
+    if(message.role==='error')return this.renderErrorMessage(message);
     const toolImages=message.attachments?.some(item=>item.type==='toolImage'||message.role==='activity'&&['localImage','image'].includes(item.type));
     const timeline=this.syncTimeline,session=this.workbench.current;
     const presentation=createChatMessagePresentation(message,{provider:ClientIdentity.family(this.provider),agentName:this.clientStates?.find(client=>client.id===this.provider)?.name||this.provider,

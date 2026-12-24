@@ -331,7 +331,7 @@ def wait_for_watch(read, wait_ms, source=None):
 
 def watch(timeline, *, ifVersion=None):
     control = timeline.meta.get('syncControl', {key: timeline.meta.get(key) for key in
-        ('status', 'connected', 'connecting', 'requests', 'goal', 'access', 'permissionMode', *CONTEXT_FIELDS)})
+        ('status', 'error', 'connected', 'connecting', 'requests', 'goal', 'access', 'permissionMode', *CONTEXT_FIELDS)})
     version = digest([timeline.meta.get('syncSourceRevision'), control,
                       [(row['key'], row['version'], row.get('turnStatus'), row.get('status'), row.get('timestamp'), row.get('model'), row.get('effort'))
                        for row in timeline.rows[-20:]]])
