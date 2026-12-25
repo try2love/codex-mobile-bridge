@@ -214,9 +214,9 @@ class ChatTimeline {
     const gap=offline&&!this.busy&&(this.retryCount||!this.hasMore&&(this.offlineGaps||this.meta?.offlineGaps));
     this.older.hidden=(!this.hasMore&&!gap)||!!this.cached;
     this.older.disabled=!!(this.busy||gap);
-    this.older.textContent=this.busy?timelineText('正在读取更早内容…'):gap
-      ?timelineText(this.rows.size?'本机仅保存了部分历史记录':'此会话尚未保存到本机')
-      :this.retryCount?timelineText('历史加载失败，点击重试'):timelineText('查看更早内容');
+    this.older.textContent=timelineText(gap
+      ?this.rows.size?'本机仅保存了部分历史记录':'此会话尚未保存到本机'
+      :chatOlderLabel(this.busy,this.retryCount));
   }
   async loadOlder(count){
     if(this.cached||this.busy||!this.hasMore||this.abort.signal.aborted)return;

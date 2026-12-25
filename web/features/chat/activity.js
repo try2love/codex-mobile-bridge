@@ -562,17 +562,20 @@ function renderChatActivityLabel(heading,row,provider='codex'){
     heading.append(label,stats);
   }else heading.append(label);
 }
+function chatOlderLabel(busy,retry){
+  return busy?'正在读取更早内容…':retry?'历史加载失败，点击重试':'查看更早内容';
+}
 // One history gesture backfills bounded native rows until ordinary dialogue appears.
 // Native pages stay bounded; collect before rendering once, preserving a manual
 // continuation after four pages or a transport failure.
 async function readChatHistoryBatch(read,before,{known=new Set(),current=()=>true}={}){
-  const pages=[],seen=new Set();let cursor=before;
+  const pages=[],seen=new Set([before]);let cursor=before;
   for(let count=0;count<4;count++){
     let page;
     try{page=await read(cursor);}catch(error){return current()?{pages,error}:{pages:[],cancelled:true};}
     if(!current())return {pages:[],cancelled:true};
     if(page.reset||pages.length&&page.epoch!==pages[0].epoch)return {pages:[],reset:page};
-    if(page.hasMore&&(!page.rows.length||page.before===cursor||seen.has(page.before)))return {pages,stalled:true};
+    if(page.hasMore&&(!page.before||seen.has(page.before)))return {pages,stalled:true};
     pages.push(page);seen.add(page.before);
     if(!page.hasMore||page.rows.some(row=>!known.has(row.key??row.id)&&!chatActivityKind(row)))break;
     cursor=page.before;

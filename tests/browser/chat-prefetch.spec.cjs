@@ -2,8 +2,12 @@
 const {test,expect}=require('@playwright/test');
 const {spawn}=require('node:child_process'),{createInterface}=require('node:readline'),path=require('node:path');
 
-for(const provider of ['codex','claude','deepseek','zcode','antigravity'])test(provider+' prefetches two turns through production HTTP and shows them before a delayed manual read',async({page,context})=>{
-  const server=spawn('python3',['-B','tests/browser/session-transfer-http-fixture.py','--provider',provider],{cwd:path.resolve(__dirname,'../..')});
+for(const provider of ['codex','claude','deepseek','zcode','antigravity'])for(const large of [false,true])
+test(provider+(large?' shows a bounded recent page after prefetch and opens older history without duplicate messages':
+  ' prefetches two turns through production HTTP and shows them before a delayed manual read'),async({page,context})=>{
+  const args=['-B','tests/browser/session-transfer-http-fixture.py','--provider',provider];
+  if(large)args.push('--small-recent-budget');
+  const server=spawn(process.platform==='win32'?'python':'python3',args,{cwd:path.resolve(__dirname,'../..')});
   const lines=createInterface({input:server.stdout});let release;
   try{
     const origin=await new Promise((resolve,reject)=>{lines.once('line',resolve);server.once('error',reject);});
@@ -43,7 +47,33 @@ for(const provider of ['codex','claude','deepseek','zcode','antigravity'])test(p
     // Keep its response blocked until both independent events have occurred.
     await expect.poll(()=>held).toBeGreaterThan(0);
     await expect(chat).not.toContainText('Question 80');
-    hold=false;release();await expect(chat).toContainText('Question 80');
+    const manual=page.waitForResponse(response=>{
+      const url=new URL(response.url());
+      return url.pathname.endsWith('/sync')&&url.searchParams.get('mode')==='recent'&&!url.searchParams.has('turnLimit');
+    });
+    hold=false;release();
+    const recent=await (await manual).json();
+    if(large){
+      expect(recent.before).toBeTruthy();
+      expect(recent.hasMore).toBe(true);
+      expect(recent.index[0].originalQuestion).toBe(true);
+      expect(recent.index[0].key).toBe(recent.before);
+      expect(recent.index.filter(row=>row.role==='user')).toHaveLength(new Set(recent.index.map(row=>row.turnId)).size);
+      expect(recent.index.filter(row=>row.role==='user').length).toBeLessThan(10);
+      const button=page.locator(codex?'#older':'.ds-history-older');
+      await expect(button).toHaveText('查看更早内容');
+      await expect(chat).not.toContainText('Question 80');
+      const older=page.waitForResponse(response=>{
+        const url=new URL(response.url());
+        return url.pathname.endsWith('/sync')&&url.searchParams.get('mode')==='older'&&url.searchParams.get('before')===recent.before;
+      });
+      await button.click();
+      expect((await older).status()).toBe(200);
+      await expect(chat).toContainText('Question 60');
+      await expect(chat.locator('.message.user').filter({hasText:'Question 89'})).toHaveCount(1);
+      await expect(chat.locator('.message.assistant').filter({hasText:'Answer 89'})).toHaveCount(1);
+    }
+    await expect(chat).toContainText('Question 80');
     await expect(chat).toContainText('Answer 89');
   }finally{release?.();lines.close();server.kill();await new Promise(resolve=>{server.once('exit',resolve);if(server.exitCode!==null)resolve();});}
 });

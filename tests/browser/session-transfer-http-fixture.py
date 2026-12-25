@@ -224,5 +224,9 @@ if __name__ == '__main__':
     parser.add_argument('--legacy', action='store_true')
     parser.add_argument('--steps', type=int, choices=range(1, 33), default=24)
     parser.add_argument('--live-watch', action='store_true')
+    parser.add_argument('--small-recent-budget', action='store_true')
     args = parser.parse_args()
+    if args.small_recent_budget:
+        from bridge.features.sessions import sync
+        sync.RECENT_SCAN_BYTES = 12000
     serve(args.provider, args.legacy, args.steps, args.live_watch)
