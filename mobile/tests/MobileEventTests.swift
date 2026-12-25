@@ -73,6 +73,19 @@ push.registerNativePush()
 push.pushSupported = true
 push.registerNativePush()
 precondition(phone.registrationRequests == 0)
+let localDocument = "http://127.0.0.1:51900/d/" + String(repeating:"a", count:32)
+push.directBase = localDocument
+push.web?.url = try! GatewayURL.connection(localDocument)
+precondition(push.testedPushAddress == nil)
+push.directPushDocument = push.offlineDocument
+precondition(push.testedPushAddress == first, "verified direct view must register its physical gateway")
+push.web?.url = URL(string:localDocument + "/assets")
+precondition(push.testedPushAddress == nil)
+push.web?.url = try! GatewayURL.connection(localDocument)
+push.offlineDocument += 1
+precondition(push.testedPushAddress == nil)
+push.directBase = nil
+push.web?.url = try! GatewayURL.connection(first)
 var pushed: Bool?
 push.optIntoPush(true) { pushed = $0 }
 spin { phone.registrationRequests == 1 }

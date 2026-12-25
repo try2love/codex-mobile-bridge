@@ -1721,6 +1721,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private var pendingEntry:(address:String,url:URL,interrupted:Bool)?
     private func hideEntryProgress(){entryProgress?.removeFromSuperview();entryProgress=nil}
     private var directBase: String?
+    private var directPushDocument: Int?
     private var documentAddress="",pageReady=false
     private var pendingPeer:RoutePeer?
     private var peerViews=[WKWebView:RoutePeer]()
@@ -2410,8 +2411,9 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
 
     private func rememberDirect(_ base: String, view: WKWebView) {
         let ticket = generation, address = origin, revision = bindingRevision, token = clipboardToken
+        let document = offlineDocument
         func current() -> Bool {
-            ticket == generation && revision == bindingRevision && base == directBase && token == clipboardToken &&
+            document == offlineDocument && ticket == generation && revision == bindingRevision && base == directBase && token == clipboardToken &&
                 address == origin && web === view && saved.contains(address) && view.url.map { GatewayURL.same($0, base) } == true
         }
         MobileCloud.run(["op":"directCookie","base":base,"origin":address]) { result in
@@ -2425,8 +2427,10 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             WKWebsiteDataStore.default().httpCookieStore.setCookie(cookie) {
                 guard current() else { return }
                 self.defaults.set(parts[0],forKey:"cookieName:" + address)
+                self.directPushDocument = document
                 view.evaluateJavaScript("window.BridgeDirect?.saved()",completionHandler:nil)
                 self.rememberConnection()
+                self.registerNativePush()
                 self.pushOfflineState()
             }
         }
@@ -2839,6 +2843,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             markOfflineStatus(cloudArchive(documentAddress), "loggedOut")
             if cloudView { completionHandler("cleared"); home(); return }
             bindingRevision += 1
+            directPushDocument = nil
             clearChannels(origin);DeviceBinding.clear(origin)
             binding(origin) { cookie in if let cookie { WKWebsiteDataStore.default().httpCookieStore.delete(cookie) } }
             completionHandler("cleared"); return
@@ -4805,7 +4810,11 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private var pushSupported: Bool { Bundle.main.object(forInfoDictionaryKey: "BridgePushEnabled") as? Bool == true }
     private var pushAddress: String? {
         guard pushSupported, !cloudView, pageReady, saved.contains(origin), let url = web?.url,
-              GatewayURL.same(url, documentAddress), GatewayURL.same(url, origin) else { return nil }
+              GatewayURL.same(url, documentAddress) else { return nil }
+        if let directBase {
+            guard directBase == documentAddress, directPushDocument == offlineDocument,
+                  GatewayURL.apiPath(url, directBase) == "/" else { return nil }
+        } else if !GatewayURL.same(url, origin) { return nil }
         return origin
     }
     private var currentPushToken: String?
