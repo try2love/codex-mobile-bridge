@@ -850,3 +850,112 @@ test('slow connections use small windows and a denied reply is never tried as a 
  await assert.rejects(b.read(row,32000),/denied/);
  assert.equal(calls,1);
 });
+
+async function coldNativeReply(f,b,read){
+ const text='a'.repeat(63999)+'尾';
+ f.window.CodexBridgeNativeOffline={request:async event=>{
+  if(event.body){
+   const {offset}=event.body,index=offset/16000;
+   const part={...event.body,text:text.slice(offset,offset+16000),noReferences:true,next:index===3?null:offset+16000};
+   return {body:await read(index,part)};
+  }
+  return {recordPages:1,clearRevision:'0',tombstones:{},hasCachedSession:true};
+ }};
+ await f.cache.nativeChanged();
+ f.cache.scopes.get(f.scope).nativeHasHistory=true;
+ const row=await b.show(text,{turnStatus:'completed'},'manual');
+ await b.settle();
+ return {text,row};
+}
+
+test('a progressing native archive keeps a slow window local across a cold WebView reopen',async()=>{
+ const f=await fixture(),b=bodyFixture(f);
+ const {text,row}=await coldNativeReply(f,b,(i,part)=>new Promise(resolve=>setTimeout(()=>resolve(part),140*(i+1))));
+ const result=await b.read(row);
+ assert.equal(result.text,text);
+ assert.equal(b.requests.length,1,'the validated recent page was the only network read');
+});
+
+test('a blocked native part does not make its readable neighbours cross the network',async()=>{
+ const f=await fixture(),b=bodyFixture(f);
+ const {text,row}=await coldNativeReply(f,b,(i,part)=>i===1?new Promise(()=>{}):part);
+ const loaded=[];
+ let offset=0;
+ do{
+  const result=await b.read(row,offset);loaded.push(result.text);offset=result.next;
+ }while(offset!==null);
+ assert.equal(loaded.join(''),text);
+ assert.deepEqual(b.requests.slice(1).map(q=>[q.get('offset'),q.get('blocks')]),[['16000','1']]);
+});
+
+test('the read-only preview and authorized window share only the same native block lookup',async()=>{
+ const f=await fixture(),b=bodyFixture(f),reads=[];
+ let release;
+ const hold=new Promise(resolve=>{release=resolve;});
+ const {text,row}=await coldNativeReply(f,b,async(i,part)=>{
+  reads.push(i);await hold;return {...part,files:[{id:'stale'}]};
+ });
+ const preview=f.cache.previewBody(f.scope,{key:row.key,version:row.version,offset:0});
+ const read=b.read(row);await new Promise(setImmediate);release();
+ assert.equal((await preview).text,text.slice(0,16000));
+ const result=await read;
+ assert.equal(result.text,text);assert.equal(result.files.length,0);
+ assert.equal(reads.filter(i=>!i).length,1);
+});
+
+test('a completed native preview cannot authorize links or actions on an online response',async()=>{
+ const f=await fixture(),b=bodyFixture(f),reads=[];
+ const {text,row}=await coldNativeReply(f,b,(i,part)=>{
+  reads.push(i);
+  return i?part:{...part,noReferences:false,files:[{id:'old'}],requests:[{id:'old'}]};
+ });
+ const first=await f.cache.previewBody(f.scope,{key:row.key,version:row.version,offset:0});
+ assert.equal(first.files.length,0);
+ const page=await b.read(row);
+ assert.equal(page.requests,undefined);assert.equal(page.files.length,0);
+ assert.equal(page.text,text.slice(0,16000));
+ assert.equal(b.requests.length,2);
+ assert.equal(b.requests[1].get('blocks'),'1');
+ assert.ok(b.requests[1].get('reuse').startsWith('0:16000:'));
+ assert.equal(reads.filter(i=>!i).length,1);
+});
+
+test('late native blocks are discarded on clearing or revalidation and cannot seed a different session',async()=>{
+ for(const action of ['clear','validate','switch']){
+  const f=await fixture(),b=bodyFixture(f);
+  let release,started;
+  const hold=new Promise(resolve=>{release=resolve;}),ready=new Promise(resolve=>{started=resolve;});
+  const {row}=await coldNativeReply(f,b,async(i,part)=>{started();await hold;return part;});
+  const params={key:row.key,version:row.version,offset:0};
+  const local=f.cache.previewBody(f.scope,params);
+  await ready;
+  const other=f.cache.scope('zcode','local','chat');
+  if(action==='switch')f.cache.onlineKnown(other,'recent');
+  if(action==='clear')f.cache.cleared({[f.scope]:['turn']});
+  if(action==='validate')f.cache.requireValidation();
+  release();
+  const result=await local;
+  if(action!=='switch')assert.equal(result,null);
+  assert.equal(f.cache.memory(other).nativeReply,undefined);
+  assert.equal(f.cache.memory(f.scope).nativeReply,undefined);
+ }
+});
+
+test('a cold native page cannot send old version hints after its login needs revalidation',async()=>{
+ const f=await fixture(),scope=f.cache.scope('deepseek','local','other');
+ const row={...f.row,key:'a'.repeat(24)+'-0',version:'b'.repeat(24)};
+ let release,started,requests=0;
+ const hold=new Promise(resolve=>{release=resolve;}),ready=new Promise(resolve=>{started=resolve;});
+ f.window.OfflineChatReader={projectPage:x=>x};
+ f.window.CodexBridgeNativeOffline={request:async event=>{
+  if(event.page){started();await hold;return {page:{recordPage:1,rows:[row]}};}
+  return {recordPages:1,clearRevision:'0',tombstones:{}};
+ }};
+ await f.cache.nativeChanged();
+ const target={scope,url:'/fixture/sync',authorized:()=>true,request:async()=>{requests++;return f.page;}};
+ const start=f.window.BridgeChatSync.begin(target,()=>true);
+ await ready;f.cache.requireValidation();release();
+ const result=await start.promise;
+ start.close();assert.equal(result.error,undefined);
+ assert.equal(requests,0);assert.equal(result.page,null);
+});

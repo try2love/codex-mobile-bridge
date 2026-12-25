@@ -119,7 +119,7 @@
     requireValidation(){
       this.epoch++;this.verified.clear();this.runningScope=null;
       for(const memory of this.resident.values()){
-        memory.bodyEpoch=null;delete memory.frame;delete memory.retained;
+        memory.bodyEpoch=null;delete memory.frame;delete memory.retained;delete memory.nativeReply;
         for(const key of memory.pages.keys())if(JSON.parse(key)[0]==='body')memory.pages.delete(key);
       }
       try{sessionStorage.setItem('bridge-cache-access-epoch',String(this.epoch));}catch{}
@@ -169,7 +169,10 @@
     event(type,extra={}){return native().request({type,...this.owner,...extra});}
     updateNativeState(state){
       const changed=this.nativeState?.clearRevision!==undefined&&this.nativeState.clearRevision!==state.clearRevision;
-      if(changed){this.deferred.clear();this.titles.clear();this.catalogQueue.clear();}
+      if(changed){
+        this.deferred.clear();this.titles.clear();this.catalogQueue.clear();
+        for(const memory of this.resident.values())delete memory.nativeReply;
+      }
       this.nativeState=state;
       return changed;
     }
@@ -215,7 +218,8 @@
         clearRevision:this.nativeState?.clearRevision,nativeBinding:this.nativeReady,resident:new Map(memory.rows),bans:new Set(memory.bans)});
       if(!this.active(scope)){out.skip=true;return out;}
       if(source==='manual'&&(mode==='recent'||mode==='body')&&this.runningScope!==scope){
-        this.resident.get(this.runningScope)?.pages.delete(runningPage);
+        const previous=this.resident.get(this.runningScope);
+        if(previous){previous.pages.delete(runningPage);delete previous.nativeReply;}
         this.runningScope=scope;
       }
       if(source!=='manual')for(const turn of memory.bans)out.append('omitTurn',turn);
@@ -355,7 +359,38 @@
       const part=held&&held.key===key?held.parts.get(offset):null;
       return part||pages?.get(pageKey('body',{key,offset}));
     }
-    async bodyWindow(scope,row,offset,count,validation){
+    async nativePart(scope,body,source){
+      const {key,version,offset}=body,memory=this.memory(scope),revision=this.nativeState?.clearRevision;
+      // The preview and the online reader can advance at different rates.
+      // Share only one foreground reply and drop each block once both used it.
+      const preview=source==='preview';
+      let reply;
+      if(scope===this.runningScope&&source!=='prefetch'&&revision!==undefined){
+        reply=memory.nativeReply;
+        if(!reply||reply.key!==key||reply.version!==version||reply.revision!==revision){
+          reply=null;
+          if(preview)reply=memory.nativeReply={key,version,revision,parts:new Map()};
+        }
+      }
+      const held=reply?.parts.get(offset);
+      if(held){
+        if(held.preview!==preview)reply.parts.delete(offset);
+        return held.read;
+      }
+      const read=this.event('read',{sessionId:this.scopes.get(scope).sessionId,body}).then(seed=>{
+        const part=seed?.body;
+        if(revision!==this.nativeState?.clearRevision||!part||part.key!==key||part.version!==version||
+           part.offset!==offset||typeof part.text!=='string')return null;
+        const value=fields(part,['key','version','offset','next','text']);
+        if(part.noReferences===true)value.files=[];
+        return value;
+      }).catch(()=>null);
+      reply?.parts.set(offset,{preview,read});
+      const part=await read;
+      if(!part&&reply?.parts.get(offset)?.read===read)reply.parts.delete(offset);
+      return part;
+    }
+    async bodyWindow(scope,row,offset,count,validation,progress){
       const memory=this.memory(scope),info=this.scopes.get(scope);
       const valid=()=>this.active(scope)&&validation.generation===this.generation&&validation.epoch===this.epoch&&
         validation.revision===memory.revision&&this.resident.get(scope)===memory&&!memory.bans.has(row.turnId);
@@ -378,15 +413,14 @@
       });
       // A new WebView origin can have an empty IndexedDB and an intact native archive.
       if(native()&&state.recordPages===1&&state.hasCachedSession!==false&&info.nativeHasHistory){
+        progress?.(parts);
         await Promise.all(parts.map(async(part,i)=>{
           if(part||!valid())return;
           const body={key:row.key,version:row.version,offset:offset+i*blockChars};
-          const seed=await this.event('read',{sessionId:info.sessionId,body}).catch(()=>null);
-          if(seed?.body?.key===row.key&&seed.body.version===row.version&&seed.body.offset===body.offset){
-            const value=fields(seed.body,['key','version','offset','next','text']);
-            if(seed.body.noReferences===true)value.files=[];
-            parts[i]=value;
-          }
+          const value=await this.nativePart(scope,body,validation.source);
+          if(!valid())return;
+          parts[i]=value;
+          progress?.(parts);
         }));
       }
       return valid()?parts:null;
@@ -394,14 +428,16 @@
 
     async previewBody(scope,params){
       if(!this.active(scope))return null;
-      const owner=this.owner,gen=this.generation,epoch=this.epoch,revision=this.memory(scope).revision;
+      const owner=this.owner,gen=this.generation,epoch=this.epoch,memory=this.memory(scope),revision=memory.revision;
+      const current=()=>this.active(scope)&&owner===this.owner&&gen===this.generation&&epoch===this.epoch&&
+        memory===this.resident.get(scope)&&revision===memory.revision;
       let body;
       if(native()){
         const state=await this.nativeReady;
-        if(state?.recordPages!==1||owner!==this.owner||gen!==this.generation||epoch!==this.epoch)return null;
-        body=(await this.event('read',{sessionId:this.scopes.get(scope)?.sessionId,body:fields(params,['key','version','offset'])}))?.body;
+        if(state?.recordPages!==1||!current())return null;
+        body=await this.nativePart(scope,fields(params,['key','version','offset']),'preview');
       }else body=await this.read(scope,'body',params);
-      if(!this.active(scope)||owner!==this.owner||gen!==this.generation||epoch!==this.epoch||revision!==this.memory(scope).revision)return null;
+      if(!current())return null;
       if(body?.key!==params.key||body.version!==params.version||body.offset!==params.offset)return null;
       // Archive text is a read-only preview, never fresh file or action authority.
       return {...fields(body,['key','version','offset','text','next']),files:[]};
@@ -440,7 +476,7 @@
         const memory=this.resident.get(scope);if(!memory)continue;
         memory.revision++;for(const turn of turns)memory.bans.add(turn);
         for(const [key,row] of memory.rows)if(memory.bans.has(row.turnId))memory.rows.delete(key);
-        memory.pages.clear();delete memory.frame;delete memory.retained;
+        memory.pages.clear();delete memory.frame;delete memory.retained;delete memory.nativeReply;
       }
       const detail={turnsByScope};
       if(broadcast)this.channel?.postMessage(detail);

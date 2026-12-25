@@ -7,22 +7,32 @@ const chatSyncForeground=()=>chatSyncVisible()&&
 function chatSyncScope(provider,host,id,legacyScope){
   return window.BridgeChatSyncCache?.scope(provider,host,id,legacyScope)||'';
 }
+// Cold archive reads cross the native message port and decrypt local records.
+// Only grant this inactivity budget to a foreground read with an archive.
+const chatArchiveWait=350;
 async function chatSyncWithin(lookup,budget=50){
-  let timer;
-  try{return await Promise.race([lookup.catch(()=>null),new Promise(resolve=>{timer=setTimeout(()=>resolve(null),budget);})]);}
-  finally{clearTimeout(timer);}
+  let timer,progress;
+  const timeout=new Promise(resolve=>{
+    progress=parts=>{
+      clearTimeout(timer);
+      // A native port can return a window one block at a time. Snapshot only
+      // the completed neighbours if the next block stops making progress.
+      timer=setTimeout(()=>resolve(parts?.slice()||null),budget);
+    };
+    progress();
+  });
+  try{return await Promise.race([lookup(parts=>progress?.(parts)).catch(()=>null),timeout]);}
+  finally{progress=null;clearTimeout(timer);}
 }
 async function chatSyncSaved(cache,scope,mode,params,source,legacyScope){
-  const lookup=(async()=>{
+  return chatSyncWithin(async()=>{
     if(mode==='body'){
       const body=await cache.read(scope,mode,params);
       if(body?.version===params.version&&body.offset===params.offset&&Array.isArray(body.files))return {body};
       return null;
     }
     return {known:await cache.known(scope,mode,params,source,{legacyScope})};
-  })();
-  // Bound cache work for a manual read or a process not yet opened in this page.
-  return chatSyncWithin(lookup);
+  });
 }
 // A network window contains independent 16,000 Unicode character archive
 // records. An unmodified page or a verified prefix never authorizes a write.
@@ -92,7 +102,9 @@ async function chatReadWindow(cache,target,params,source,known,fetchPage,allowed
   const valid=()=>allowed()&&cache.generation===known.generation&&cache.epoch===known.epoch&&
     memory===cache.resident.get(scope)&&memory.revision===known.revision&&memory.rows.get(key)?.version===version;
   const count=Math.min(chatBodyWindowSize(memory,offset,source),Math.ceil((row.bodyChars-offset)/chatBodyChars));
-  const saved=await chatSyncWithin(cache.bodyWindow(scope,row,offset,count,known),200);
+  const archive=source!=='prefetch'&&cache.nativeState?.recordPages===1&&cache.scopes.get(scope)?.nativeHasHistory;
+  const saved=await chatSyncWithin(report=>cache.bodyWindow(scope,row,offset,count,known,archive?report:null),
+    archive?chatArchiveWait:200);
   if(!valid())return null;
   if(saved===false||!saved&&source==='prefetch')return null;
   const pieces=saved||Array.from({length:count},(_,i)=>cache.residentBody(scope,key,offset+i*chatBodyChars)),parts=[];
@@ -261,10 +273,11 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
   }
   if(!active())return blocked();
   if(mode!=='body'&&known?.network&&known.cold&&source==='manual'&&window.CodexBridgeNativeOffline&&cache.localHints)
-    known=await chatSyncWithin(cache.localHints(target.scope,mode,params,known,preview))||known;
-  if(mode!=='body'&&known?.resident&&cache?.resident?.get(target.scope)?.bodyEpoch!==null&&
-     [...known.resident.values()].some(row=>row.bodyHash)){
-    await chatPrefixHints(known,cache,target.scope);
+    known=await chatSyncWithin(()=>cache.localHints(target.scope,mode,params,known,preview),
+      preview&&known.nativeBinding?chatArchiveWait:50)||known;
+  if(mode!=='body'&&known?.resident){
+    if(cache?.resident?.get(target.scope)?.bodyEpoch!==null&&[...known.resident.values()].some(row=>row.bodyHash))
+      await chatPrefixHints(known,cache,target.scope);
     if(known.generation!==cache.generation||known.epoch!==cache.epoch||!cache.active(target.scope)||
        known.network&&known.revision!==cache.memory(target.scope).revision)return note('discarded');
   }
@@ -296,7 +309,7 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
   if(known?.probe){
     if(!active()||target.authorized&&!target.authorized())return blocked();
     const validation=known;
-    known=independent?await chatSyncWithin(cache.afterProbe(known,wire)):await cache.afterProbe(known,wire);
+    known=independent?await chatSyncWithin(()=>cache.afterProbe(known,wire)):await cache.afterProbe(known,wire);
     if(!known&&independent){
       if(validation.generation!==cache.generation||validation.epoch!==cache.epoch)return note('discarded');
       known=cache.onlineKnown(target.scope,mode,params,source);
@@ -316,7 +329,7 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
     let page=cache.onlinePage(target.scope,mode,params,wire,known);
     if(page?.discarded)return note('discarded');
     if(!page&&!window.CodexBridgeNativeOffline){
-      const hydrated=await chatSyncWithin(cache.hydrateOnline(target.scope,wire,known));
+      const hydrated=await chatSyncWithin(()=>cache.hydrateOnline(target.scope,wire,known));
       if(hydrated){known=hydrated;page=cache.onlinePage(target.scope,mode,params,wire,known);}
       if(page?.discarded)return note('discarded');
     }
