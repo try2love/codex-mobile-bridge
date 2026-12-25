@@ -590,3 +590,206 @@ test('native background blocks local preview while foreground offline can still 
  f.window.BridgeChatForeground=false;assert.equal(pending.mayPreview(),false,'an in-flight preview cannot enter a background App');
  f.window.BridgeChatForeground=true;f.document.hidden=true;assert.equal(pending.mayPreview(),false);pending.close();
 });
+
+function bodyFixture(f){
+ const requests=[],key='a'.repeat(24)+'-0';
+ const stamp=text=>require('node:crypto').createHash('sha256').update(text).digest('hex').slice(0,24);
+ const target={scope:f.scope,url:'/fixture/sync',authorized:()=>true,request:async url=>{
+  const query=new URL(url,'https://fixture.invalid').searchParams;
+  requests.push(query);
+  if(query.get('mode')==='recent')return recent(query);
+  return detail(query);
+ }};
+ let recent,detail;
+ const show=async(text,delta={},source='live')=>{
+  const version=stamp(text),row={key,version,role:'assistant',turnId:'turn',turnStatus:'inProgress',
+   bodyChars:[...text].length,bodyHash:version,text:Array.from(text).slice(0,6000).join(''),truncated:true,...delta};
+  recent=()=>({bodySync:1,rows:[{...row}],index:[{key,version,turnId:'turn',role:row.role}],version,files:[]});
+  detail=q=>{
+   const offset=+q.get('offset'),width=+(q.get('blocks')||1)*16000;
+   const chars=Array.from(text).slice(offset,offset+width);
+   const parts=[],kept=[];
+   for(let i=0;i<chars.length;i+=16000){
+    const chunk=chars.slice(i,i+16000);
+    const hint=q.getAll('reuse').map(item=>item.split(':')).find(([index])=>+index===i/16000);
+    const size=hint&&stamp(chunk.slice(0,+hint[1]).join(''))===hint[2]?+hint[1]:0;
+    kept.push(size);parts.push(chunk.slice(size).join(''));
+   }
+   return {key,version,offset,next:offset+width<row.bodyChars?offset+width:null,text:parts.join(''),kept,files:[]};
+  };
+  return (await f.read(target,'recent',{},source,()=>true)).rows[0];
+ };
+ const read=(row,offset=0,source='manual')=>f.read(target,'body',{key,version:row.version,offset},source,()=>true);
+ return {requests,key,target,show,read,stamp,settle:()=>Promise.all(f.cache.pending.values())};
+}
+
+test('a verified live suffix crosses a Unicode block boundary without a second request',async()=>{
+ const f=await fixture(),b=bodyFixture(f);
+ let text='a😀'.repeat(15999)+'尾',row=await b.show(text);
+ assert.equal((await b.read(row)).text,text);
+ assert.equal(b.requests[1].get('blocks'),'2');
+ assert.equal(b.requests[1].get('reuse'),'0:6000:'+b.stamp(row.text));
+ for(const append of ['好🪐','a','\n','第二行']){
+  const prior=row;text+=append;
+  row=await b.show(text,{textOffset:6000,text:'',bodyBase:prior.version,bodyTail:append});
+  const q=b.requests.at(-1);
+  assert.equal(q.get('prefix'),[b.key,6000,b.stamp(prior.text),prior.bodyChars,prior.bodyHash,1].join(':'));
+  assert.equal(row.text,prior.text);
+  const part=await b.read(row);
+  assert.equal(part.next,null);assert.equal(part.text,text);
+ }
+ assert.equal(b.requests.length,6);
+ await b.settle();
+ f.cache.resident.clear();
+ const saved=await f.cache.read(f.scope,'body',{key:b.key,version:row.version,offset:32000});
+ assert.equal(saved.text,Array.from(text).slice(32000).join(''));
+});
+
+test('an edit in the middle uses block checks, and an evicted block alone is fetched again',async()=>{
+ const f=await fixture(),b=bodyFixture(f);
+ const first='😀'.repeat(16000),last='旧尾部',original=first+'a'.repeat(16000)+last;
+ const old=await b.show(original);await b.read(old);await b.settle();
+ const changed=first+'b'.repeat(16000)+last,row=await b.show(changed,{textOffset:6000,text:''});
+ assert.equal((await b.read(row)).text,changed);
+ assert.equal(b.requests.at(-1).getAll('reuse').length,3);
+ await b.settle();
+ const missing=(await f.cache.disk.list('chunk',f.scope)).find(item=>item.value.offset===16000);
+ await f.cache.disk.change(f.scope,[{remove:missing.id}],0);
+ f.cache.memory(f.scope).pages.clear();
+ const calls=b.requests.length;
+ for(const [offset,text] of [[0,first],[16000,'b'.repeat(16000)],[32000,last]])
+  assert.equal((await b.read(row,offset)).text,text);
+ assert.equal(b.requests.length,calls+1);
+ assert.equal(b.requests.at(-1).get('offset'),'16000');
+ assert.equal(b.requests.at(-1).get('blocks'),'1');
+});
+
+test('a late window after a clear, lost authorization or a connection change never commits',async()=>{
+ for(const action of ['clear','auth','epoch']){
+  const f=await fixture(),b=bodyFixture(f),row=await b.show('z'.repeat(40000));await b.settle();
+  const fetch=b.target.request;
+  b.target.request=async url=>{
+   const page=await fetch(url);
+   if(action==='clear')f.cache.cleared({[f.scope]:['turn']});
+   if(action==='auth')b.target.authorized=()=>false;
+   if(action==='epoch')f.cache.requireValidation();
+   return page;
+  };
+  assert.equal(await b.read(row),null);
+  await b.settle();
+  assert.equal((await f.cache.disk.list('chunk',f.scope)).length,0);
+ }
+});
+
+test('invalid acknowledgements never splice unoffered bytes into a reply, legacy reads remain available',async()=>{
+ const f=await fixture(),b=bodyFixture(f),row=await b.show('🪐'.repeat(32001)),fetch=b.target.request;
+ b.target.request=async url=>({...await fetch(url),kept:[5999,1,0]});
+ await assert.rejects(b.read(row),/读取完整正文失败/);
+ await b.settle();assert.equal((await f.cache.disk.list('chunk',f.scope)).length,0);
+ b.target.request=async url=>{
+  if(url.includes('blocks='))throw Object.assign(Error('unsupported'),{status:400});
+  return fetch(url);
+ };
+ const part=await b.read(row);
+ assert.equal(part.next,16000);assert.equal(part.text,'🪐'.repeat(16000));
+ assert.equal(b.requests.at(-1).has('blocks'),false);
+});
+
+test('phone archive writes keep independent scalar offsets and prefetch never expands its budget',async()=>{
+ const f=await fixture(),b=bodyFixture(f),saved=[];
+ f.window.CodexBridgeNativeOffline={request:async event=>{
+  if(event.type==='merge')saved.push(event);
+  return {recordPages:1,allowPrefetch:true,clearRevision:'0',tombstones:{}};
+ }};
+ await f.cache.nativeChanged();
+ const row=await b.show('x😀'.repeat(24001));await b.settle();
+ assert.equal((await b.read(row,0,'prefetch')).next,16000);
+ assert.equal(b.requests.at(-1).get('blocks'),'1');
+ assert.equal((await b.read(row,16000)).next,null);
+ await b.settle();
+ const pieces=saved.filter(event=>event.turns[0]?.messages[0].bodyParts).flatMap(event=>Object.values(event.turns[0].messages[0].bodyParts));
+ assert.deepEqual(pieces.map(p=>[p.offset,p.next,[...p.text].length]),[[0,16000,16000],[16000,32000,16000],[32000,48000,16000],[48000,null,2]]);
+ f.cache.resident.clear();await b.show('x😀'.repeat(24001),{},'manual');
+ assert.ok(b.requests.at(-1).getAll('known').includes(b.key+':'+row.version));
+});
+
+test('only native acknowledgements for this revision can omit unchanged full archive blocks',async()=>{
+ for(const accepted of [true,false]){
+  const f=await fixture(),b=bodyFixture(f),saved=[];
+  f.window.CodexBridgeNativeOffline={request:async event=>{
+   const state={recordPages:1,allowPrefetch:true,clearRevision:'0',tombstones:{}};
+   if(event.type==='merge'){
+    const message=event.turns[0]?.messages[0];
+    saved.push(message);
+    if(accepted&&message?.reuseBody)state.retained={[message.key]:message.reuseBody.before};
+   }
+   return state;
+  }};
+  await f.cache.nativeChanged();
+  const text='a'.repeat(64003),old=await b.show(text);await b.read(old);await b.read(old,64000);
+  await b.settle();saved.length=0;
+  const row=await b.show(text+'!',{textOffset:6000,text:'',bodyBase:old.version,bodyTail:'!'});
+  await b.read(row);await b.read(row,64000);await b.settle();
+  assert.equal(saved[0].reuseBody.version,old.version);
+  assert.equal(saved[0].reuseBody.before,64000);
+  assert.deepEqual(saved.flatMap(item=>Object.keys(item.bodyParts||{}).map(Number)),accepted?[64000]:[0,16000,32000,48000,64000]);
+  assert.equal(saved.at(-1).bodyParts[64000].text,'aaa!');
+  assert.equal((await f.cache.disk.list('chunk',f.scope)).filter(item=>item.value.version===row.version).length,5);
+ }
+});
+
+test('an in-memory page frame reuses its index and turns without carrying over approval or file authority',async()=>{
+ const f=await fixture(),stamp='b'.repeat(24),token='d'.repeat(24);
+ const recent=[{...f.page,index:[{key:f.row.key,version:f.row.version,role:'assistant',turnId:'turn'}],
+  bodySync:1,frame:stamp,meta:{requests:[{id:'old'}]},turns:[{id:'turn',status:'inProgress'}]},
+  {bodySync:1,frame:token,baseFrame:stamp,version:'v2',rows:[{...f.row,version:'edit',text:'changed'}],
+   meta:{requests:[]},files:[]},f.page];
+ const queries=[],target={scope:f.scope,url:'/fixture/sync',authorized:()=>true,request:async url=>{
+  queries.push(new URL(url,'https://fixture.invalid').searchParams);return recent.shift();
+ }};
+ const read=()=>f.read(target,'recent',{},'live',()=>true);
+ await read();const reply=await read();
+ assert.equal(queries[1].get('frame'),stamp);assert.equal(reply.index[0].version,'edit');
+ assert.equal(reply.turns[0].status,'inProgress');assert.equal(reply.rows[0].text,'changed');
+ assert.deepEqual(reply.files,[]);assert.deepEqual(reply.meta.requests,[]);
+ f.cache.requireValidation();await read();
+ assert.equal(queries[2].has('frame'),false);
+});
+
+test('a new WebView reuses a native-only reply after a current authorized index, with no archived grants',async()=>{
+ const f=await fixture(),b=bodyFixture(f);
+ const scope=f.cache.scope('codex','local','another'),text='🪐好'.repeat(9000),version=b.stamp(text);
+ const row={key:b.key,version,role:'assistant',turnId:'turn',text:'🪐好'.repeat(800),truncated:true,bodyChars:18000,bodyHash:version};
+ const page={recordPage:1,rows:[row],index:[row],turns:[]},seen=[];
+ f.window.OfflineChatReader={projectPage:page=>page};
+ f.window.CodexBridgeNativeOffline={request:async event=>{
+  if(event.page)return {page};
+  if(event.body){
+   const {offset}=event.body;
+   return {body:{...event.body,text:Array.from(text).slice(offset,offset+16000).join(''),next:offset===0?16000:null,noReferences:true,
+    files:[{id:'old'}]}};
+  }
+  return {recordPages:1,clearRevision:'0',tombstones:{},hasCachedSession:true};
+ }};
+ await f.cache.nativeChanged();
+ const target={scope,url:'/fixture/sync',authorized:()=>true,request:async url=>{
+  const params=new URL(url,'https://fixture.invalid').searchParams;seen.push(params);
+  return {bodySync:1,index:[{key:b.key,version,role:'assistant',turnId:'turn'}],rows:[],version,meta:{requests:[]},files:[]};
+ }};
+ const start=f.window.BridgeChatSync.begin(target,()=>true),reply=await start.promise;
+ start.close();assert.equal(seen[0].get('known'),b.key+':'+version);
+ assert.equal(reply.page.rows[0].text,row.text);
+ const body=await f.read(target,'body',{key:b.key,version,offset:0},'manual',()=>true);
+ assert.equal(body.text,text);assert.equal(body.files.length,0);assert.equal(seen.length,1);
+});
+
+test('slow connections use small windows and a denied reply is never tried as a legacy request',async()=>{
+ const f=await fixture(),b=bodyFixture(f);
+ f.navigator.connection={effectiveType:'2g'};
+ const row=await b.show('x'.repeat(75000));
+ const first=await b.read(row);assert.equal(first.next,32000);
+ assert.equal(b.requests.at(-1).get('blocks'),'2');
+ let calls=0;b.target.request=async()=>{calls++;throw Object.assign(Error('denied'),{status:403});};
+ await assert.rejects(b.read(row,32000),/denied/);
+ assert.equal(calls,1);
+});

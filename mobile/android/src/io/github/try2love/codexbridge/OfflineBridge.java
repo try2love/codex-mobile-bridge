@@ -197,9 +197,9 @@ final class OfflineBridge {
     if("merge".equals(type)){
      String source=command.optString("source");
      if(!"manual".equals(source)&&!"live".equals(source)&&!("prefetch".equals(source)&&eligible))throw new IllegalArgumentException();
-     archive.merge(account,command,"manual".equals(source),legacyScope(local,command));
-    }
-    if(TRANSFER_COMMANDS.contains(type))result=transferResult(account,type,command);
+     JSONObject retained=archive.merge(account,command,"manual".equals(source),legacyScope(local,command));
+     result=state(account,command.optString("sessionId")).put("retained",retained);
+    }else if(TRANSFER_COMMANDS.contains(type))result=transferResult(account,type,command);
     else if("catalog".equals(type)){archive.catalog(account,command);result=new JSONObject().put("saved",true);}
     else if("appearance".equals(type))result=new JSONObject().put("saved",true);
     else if("list".equals(type)){

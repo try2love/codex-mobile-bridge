@@ -321,3 +321,32 @@ test('a retained record has one last verified channel across migration, switchin
   assert.equal((await f.archive.page(saved,f.session,{})).rows.length,1);
  }finally{f.close();}
 });
+
+test('only complete same-turn archive prefixes survive a verified version advance',async()=>{
+ for(const scenario of ['verified','missing','different-turn','wrong-version','late']){
+  const f=await fixture();
+  try{
+   const key='running',first='一'.repeat(16000),second='🪐'.repeat(16000);
+   const old={...message(key,'一',1,{truncated:true,bodyChars:32001}),bodyParts:{
+    0:{offset:0,text:first,next:16000},16000:{offset:16000,text:second,next:32000},32000:{offset:32000,text:'x',next:null}
+   }};
+   if(scenario==='missing')delete old.bodyParts[16000];
+   await f.merge({turns:[{id:'turn',questionTime:1,messages:[old]}]});
+   const fresh={...message(key,'一',1,{truncated:true,bodyChars:32002}),version:'v2',
+    reuseBody:{version:scenario==='wrong-version'?'other':'v1',before:32000}};
+   const next={id:scenario==='different-turn'?'other':'turn',questionTime:1,messages:[fresh]};
+   const retained=await f.merge({turns:[next],syncedAt:scenario==='late'?50:101});
+   const read=offset=>f.archive.page(f.account,f.session,{mode:'body',key,offset,version:'v2'});
+   if(scenario!=='verified'){
+    assert.equal(retained?.[key],undefined);
+    assert.equal(await read(0),null);continue;
+   }
+   assert.equal(retained[key],32000);
+   assert.equal((await read(0)).text,first);assert.equal((await read(16000)).text,second);
+   assert.equal(await read(32000),null);
+   await f.merge({turns:[{...next,messages:[{...fresh,bodyPart:{offset:32000,text:'x!',next:null}}]}],syncedAt:102});
+   assert.equal((await read(32000)).text,'x!');
+   assert.equal(await f.archive.hasGaps(f.account,f.session),false);
+  }finally{f.close();}
+ }
+});

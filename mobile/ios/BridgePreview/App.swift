@@ -995,11 +995,12 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                         DispatchQueue.main.async { respond(["saved": true]) }
                         return
                     }
+                    let retained: [String:Int64]
                     if type == "merge" {
                         let source = event["source"] as? String
                         guard source == "manual" || source == "live" || (source == "prefetch" && prefetch) else { DispatchQueue.main.async { respond(nil) }; return }
-                        try archive.merge(entry, event: event, manual: source == "manual", legacyScope: authorizedLegacyScope)
-                    }
+                        retained = try archive.merge(entry, event: event, manual: source == "manual", legacyScope: authorizedLegacyScope)
+                    } else { retained = [:] }
                     if type == "list" || type == "session" {
                         let payload = try self.offlinePayload(archive, account: entry, action: type, input: event)
                         DispatchQueue.main.async { respond(payload) }
@@ -1028,6 +1029,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                                                     "allowTransfer": self.allowHistoryTransfer, "networkEpoch": self.networkEpoch,
                                                     "clearRevision": entry.clearRevision, "tombstones": tombstones]
                         if let hasCache { state["hasCachedSession"] = hasCache }
+                        if !retained.isEmpty { state["retained"] = retained }
                         if let network = self.webNetworkHint { state["networkAvailable"] = network }
                         respond(state)
                     }

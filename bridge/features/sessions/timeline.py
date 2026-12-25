@@ -76,6 +76,7 @@ class Timeline:
         self.details = {}
         self.source_chars = 0
         self.detail_sources = {}
+        self.text_hashes = {}
         self.file_patches = {}
         self.file_contexts = {}
         self.review_cache = ReviewCache()
@@ -143,6 +144,7 @@ class Timeline:
         self.source_anchor = next((entry[0] for entry in entries[start:]
                                    if entry[2] is not None and entry[2].get('kind') != 'fileChanges' and not entry[2].get('_historyCarry')), None)
         rows, details, detail_sources, initial_users = [], {}, {}, set()
+        text_hashes = {}
         source_chars = 0
         file_patches, file_contexts = {}, {}
         self.source_attachments = {}
@@ -169,6 +171,8 @@ class Timeline:
                     version_fields.append(content_identity(contexts))
                     file_contexts[key] = contexts
                 version = hashlib.sha256(encoded(version_fields)).hexdigest()[:24]
+                if isinstance(text, str) and isinstance(version_fields[0], dict):
+                    text_hashes[key] = version_fields[0]['ipcTextSha256'][:24]
                 row = {k: message[k] for k in ('role', 'kind', 'status', 'title', 'phase', 'requestId', 'interaction', 'activityFiles', 'agentEvent', 'forkMessageId', 'editMessageId', 'revertStepIndex', 'revertMessageId') if k in message}
                 row.update(activity_metadata)
                 row.update(key=key, turnId=turn['id'], order=len(rows), version=version,
@@ -263,6 +267,7 @@ class Timeline:
         for index, row in enumerate(rows):
             row['order'] = self.order_origin + index
         self.sequence = view['sequence']
+        self.text_hashes = text_hashes
         self.file_patches = file_patches
         self.file_contexts = file_contexts
         # Keep native image evidence separate from response attachments, whose
@@ -374,7 +379,7 @@ class Timeline:
             return {**self.page(projection=projection), 'reset': True}
         return {'epoch': self.epoch, 'sequence': self.sequence, 'rows': rows, 'meta': self.meta}
 
-    def detail(self, cursor, offset=0, version=None, fileIndex=None):
+    def detail(self, cursor, offset=0, version=None, fileIndex=None, *, blocks=1):
         position = self.position(cursor)
         if position is None:
             raise ValueError('这条内容已更新，请重新打开聊天')
@@ -406,7 +411,7 @@ class Timeline:
         parts = text if isinstance(text, tuple) else (text,)
         size = sum(text_length(part) for part in parts)
         offset = max(0, min(offset, size)) if version == row['version'] else 0
-        end = min(size, offset + DETAIL_CHARS)
+        end = min(size, offset + DETAIL_CHARS * blocks)
         return {'key': row['key'], 'version': row['version'], 'text': _text_slice(parts, offset, end),
                 **{field: row[field] for field in ('activityType', 'commandActions', 'sleep') if field in row},
                 **{key: row[key] for key in ('activityInputLength', 'activityOutputOffset') if key in row},

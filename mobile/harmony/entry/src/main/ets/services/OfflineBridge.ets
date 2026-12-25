@@ -156,7 +156,8 @@ export class OfflineBridge {
       }
       if (type === 'merge') {
         if (!['manual', 'live'].includes(event['source'] as string) && !(event['source'] === 'prefetch' && this.network?.unmetered)) { throw new Error('不允许后台预取'); }
-        await this.archive.merge(current, event); return { 'saved': true } as ArchiveObject;
+        const retained = await this.archive.merge(current, event);
+        return { 'saved': true, 'retained': retained } as ArchiveObject;
       }
       if (type === 'appearance' || type === 'auth') {
         if (event['appearance']) { await this.archive.db.run('INSERT OR REPLACE INTO appearance VALUES(?,?)', [current.id, JSON.stringify(event['appearance'])]); }

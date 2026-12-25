@@ -7,9 +7,9 @@ const chatSyncForeground=()=>chatSyncVisible()&&
 function chatSyncScope(provider,host,id,legacyScope){
   return window.BridgeChatSyncCache?.scope(provider,host,id,legacyScope)||'';
 }
-async function chatSyncWithin(lookup){
+async function chatSyncWithin(lookup,budget=50){
   let timer;
-  try{return await Promise.race([lookup.catch(()=>null),new Promise(resolve=>{timer=setTimeout(()=>resolve(null),50);})]);}
+  try{return await Promise.race([lookup.catch(()=>null),new Promise(resolve=>{timer=setTimeout(()=>resolve(null),budget);})]);}
   finally{clearTimeout(timer);}
 }
 async function chatSyncSaved(cache,scope,mode,params,source,legacyScope){
@@ -24,7 +24,167 @@ async function chatSyncSaved(cache,scope,mode,params,source,legacyScope){
   // Bound cache work for a manual read or a process not yet opened in this page.
   return chatSyncWithin(lookup);
 }
-async function readChatSync(target,mode,params={},source='manual',active=chatSyncForeground,signal){
+// A network window contains independent 16,000 Unicode character archive
+// records. An unmodified page or a verified prefix never authorizes a write.
+const chatBodyChars=window.BridgeChatSyncCache?.blockChars||16000;
+const chatScalarLength=text=>/[\uD800-\uDBFF]/.test(text)?Array.from(text).length:text.length;
+async function chatTextHash(text){
+  const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)));
+  return [...hash.subarray(0,12)].map(b=>b.toString(16).padStart(2,'0')).join('');
+}
+async function chatPrefixHints(known,cache,scope){
+  if(!known?.resident||known.probe||!globalThis.crypto?.subtle)return;
+  const candidates=known.getAll('known').map(pair=>known.resident.get(pair.split(':')[0]))
+    .filter(row=>row?.bodyHash&&row.text&&row.bodyChars&&!known.bans?.has(row.turnId))
+    .sort((a,b)=>Number(['inProgress','active'].includes(a.turnStatus))-Number(['inProgress','active'].includes(b.turnStatus)));
+  for(const row of candidates.slice(-4)){
+    if(known.toString().length>6300)break;
+    const count=chatScalarLength(row.text);
+    if(count>chatBodyChars||count>row.bodyChars||!Number.isSafeInteger(row.bodyChars)||!/^[0-9a-f]{24}$/.test(row.bodyHash))continue;
+    const hint=[row.key,count,await chatTextHash(row.text),row.bodyChars,row.bodyHash];
+    const offset=Math.floor((row.bodyChars-1)/chatBodyChars)*chatBodyChars;
+    const last=cache.residentBody(scope,row.key,offset);
+    if(row.truncated&&last?.version===row.version&&last.next===null&&!last.attachments&&
+       chatScalarLength(last.text)===row.bodyChars-offset)hint.push(1);
+    known.append('prefix',hint.join(':'));
+  }
+}
+function chatRestoreFrame(wire,known){
+  if(!wire.baseFrame)return true;
+  const prior=known?.frame;
+  if(prior?.token!==wire.baseFrame||!Array.isArray(wire.rows))return false;
+  const edits=new Map(wire.rows.map(row=>[row.key,row.version]));
+  if(edits.size!==wire.rows.length||wire.rows.some(row=>!prior.index.some(item=>item.key===row.key)))return false;
+  wire.index=prior.index.map(item=>edits.has(item.key)?{...item,version:edits.get(item.key)}:item);
+  wire.turns=prior.turns;
+  wire.unchanged=wire.index.filter(item=>!edits.has(item.key)).map(item=>item.key);
+  return true;
+}
+function chatRestorePrefixes(wire,known){
+  for(const row of wire.rows||[]){
+    if(row.textOffset===undefined)continue;
+    const prior=known?.resident?.get(row.key);
+    if(!prior||prior.turnId!==row.turnId||prior.role!==row.role||!prior.text||
+       chatScalarLength(prior.text)!==row.textOffset||typeof row.text!=='string')return false;
+    row.text=prior.text+row.text;delete row.textOffset;
+    if(row.bodyBase===prior.version&&row.bodyChars>=prior.bodyChars){
+      row.baseChars=prior.bodyChars;
+      if(row.bodyTail!==undefined&&(typeof row.bodyTail!=='string'||chatScalarLength(row.bodyTail)!==row.bodyChars-row.baseChars))
+        return false;
+    }else{delete row.bodyBase;delete row.bodyTail;}
+  }
+  return true;
+}
+function chatBodyWindowSize(memory,offset,source){
+  if(source==='prefetch')return 1;
+  const net=globalThis.navigator?.connection;
+  if(['slow-2g','2g'].includes(net?.effectiveType))return 2;
+  // Save-Data already suppresses speculative reads. Once the user opens a
+  // reply, smaller batches would only increase signed round trips.
+  return offset?memory.bodyBlocks||16:4;
+}
+async function chatReadWindow(cache,target,params,source,known,fetchPage,allowed,note){
+  const {scope}=target,{key,version,offset}=params,memory=cache.memory(scope);
+  const row=known.resident?.get(key);
+  if(memory.bodyEpoch!==cache.epoch||!row?.bodyHash||row.version!==version||!row.truncated||
+     !Number.isSafeInteger(row.bodyChars)||!Number.isSafeInteger(offset)||offset<0||offset%chatBodyChars||
+     offset>=row.bodyChars||memory.bans.has(row.turnId))return;
+  const valid=()=>allowed()&&cache.generation===known.generation&&cache.epoch===known.epoch&&
+    memory===cache.resident.get(scope)&&memory.revision===known.revision&&memory.rows.get(key)?.version===version;
+  const count=Math.min(chatBodyWindowSize(memory,offset,source),Math.ceil((row.bodyChars-offset)/chatBodyChars));
+  const saved=await chatSyncWithin(cache.bodyWindow(scope,row,offset,count,known),200);
+  if(!valid())return null;
+  if(saved===false||!saved&&source==='prefetch')return null;
+  const pieces=saved||Array.from({length:count},(_,i)=>cache.residentBody(scope,key,offset+i*chatBodyChars)),parts=[];
+  const end=i=>Math.min(row.bodyChars,offset+(i+1)*chatBodyChars);
+  const size=i=>end(i)-offset-i*chatBodyChars;
+  const complete=(part,i)=>part&&typeof part.text==='string'&&Array.isArray(part.files)&&
+    (part.version===version||part.version===row.bodyBase&&end(i)<=row.baseChars&&!part.files.length&&!part.attachments)&&
+    chatScalarLength(part.text)===size(i);
+  let changed=false;
+  // A small verified append can arrive on the page itself. Rebuild only the
+  // affected end blocks and keep their archive boundaries in Unicode scalars.
+  if(row.bodyTail&&offset+count*chatBodyChars>row.baseChars){
+    const tail=Array.from(row.bodyTail);
+    for(let i=0;i<count;i++){
+      const part=pieces[i],start=offset+i*chatBodyChars,prior=row.baseChars-start;
+      if(end(i)<=row.baseChars||part?.version===version)continue;
+      if(prior>0&&(part?.version!==row.bodyBase||part.next!==null||
+         part.attachments||chatScalarLength(part.text)!==prior))continue;
+      const text=(prior>0?part.text:'')+tail.slice(Math.max(0,-prior),end(i)-row.baseChars).join('');
+      pieces[i]={key,version,offset:start,text,files:row.tailFiles||[]};
+      changed=true;
+    }
+  }
+  for(const [i,part] of pieces.entries()){
+    if(!complete(part,i))break;
+    if(part.version!==version)changed=true;
+    parts.push({...part,version,next:end(i)===row.bodyChars?null:end(i)});
+  }
+  if(parts.length)note('cache-hit');
+  else{
+    const hit=pieces.findIndex(complete),blocks=hit<0?count:hit;
+    const hints=new URLSearchParams({blocks}),offered=[];
+    if(globalThis.crypto?.subtle){
+      for(let i=0;i<blocks;i++){
+        let text=pieces[i]?.text;
+        if(!i&&!offset&&row.text&&(!text||!text.startsWith(row.text)))text=row.text;
+        if(!text||typeof text!=='string')continue;
+        let length=chatScalarLength(text);
+        if(length>size(i)){text=Array.from(text).slice(0,size(i)).join('');length=size(i);}
+        offered[i]={text,length};
+        hints.append('reuse',[i,length,await chatTextHash(text)].join(':'));
+      }
+    }
+    if(!valid())return null;
+    const started=Date.now();
+    let wire;
+    try{wire=await fetchPage(hints);}
+    catch(error){
+      // A rolling downgrade can leave a newer document talking to an older gateway.
+      if(error.status!==400)throw error;
+      memory.bodyEpoch=null;return;
+    }
+    if(!valid()||!wire)return null;
+    if(wire.key!==key||wire.version!==version||wire.offset!==offset)return wire;
+    const last=end(blocks-1);
+    const fail=()=>{throw Error(BridgeI18n.t('读取完整正文失败，请重试'));};
+    if(wire.next!==(last===row.bodyChars?null:last)||typeof wire.text!=='string'||
+       wire.kept!==undefined&&(!Array.isArray(wire.kept)||wire.kept.length!==blocks))fail();
+    const unicode=/[\uD800-\uDBFF]/.test(wire.text),text=unicode?Array.from(wire.text):wire.text;
+    let cursor=0;
+    for(let i=0;i<blocks;i++){
+      const skip=wire.kept?.[i]??0;
+      if(skip!==0&&(!offered[i]||offered[i].length!==skip))fail();
+      const suffix=text.slice(cursor,cursor+size(i)-skip);
+      if(suffix.length!==size(i)-skip)fail();
+      cursor+=suffix.length;
+      parts.push({key,version,offset:offset+i*chatBodyChars,next:end(i)===row.bodyChars?null:end(i),
+        text:(skip?offered[i].text:'')+(unicode?suffix.join(''):suffix),files:wire.files||[],
+        ...(wire.attachments?{attachments:wire.attachments}:{})});
+    }
+    if(cursor!==text.length)fail();
+    if(source!=='prefetch'&&blocks===count&&last<row.bodyChars){
+      const elapsed=Date.now()-started;
+      memory.bodyBlocks=elapsed>2000?Math.max(2,Math.floor(count/2)):elapsed<650?Math.min(16,count*2):count;
+    }
+    changed=true;
+  }
+  const files=new Map();
+  for(const part of parts){
+    for(const file of part.files)files.set(file.id,file);
+    cache.onlinePage(scope,'body',{key,offset:part.offset,version},part,known);
+  }
+  const value={...parts[0],text:parts.map(part=>part.text).join(''),next:parts.at(-1).next,files:[...files.values()]};
+  if(changed){
+    const job=cache.write(scope,'body',params,value,
+      {source,validation:known,displayed:!!window.CodexBridgeNativeOffline,bodyParts:parts});
+    if(source==='prefetch')await job;
+    else void job.catch(()=>{});
+  }
+  return valid()?value:null;
+}
+async function readChatSync(target,mode,params={},source='manual',active=chatSyncForeground,signal,preview){
   const reader=window.OfflineChatReader;
   const selected=source!=='prefetch'&&mode!=='watch'?{mode,source}:undefined;
   const note=label=>{if(selected)window.BridgeReadDiagnostics?.record(label,selected);return null;};
@@ -76,6 +236,13 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
   }
   const independent=source!=='prefetch'&&cache?.onlineKnown;
   let known=independent&&target.scope?cache.onlineKnown(target.scope,mode,params,source):undefined;
+  if(mode==='body'&&target.scope&&cache?.bodyWindow&&cache.active(target.scope)){
+    const allowed=()=>!signal?.aborted&&active()&&target.authorized?.()!==false&&!window.OfflineChatReader?.enabled;
+    if(!allowed())return blocked();
+    const validation=known||cache.onlineKnown(target.scope,mode,params,source);
+    const page=await chatReadWindow(cache,target,params,source,validation,fetchPage,allowed,note);
+    if(page!==undefined)return page;
+  }
   const saved=independent&&target.scope&&(mode==='body'||!window.CodexBridgeNativeOffline&&(source==='manual'||mode==='process'&&known.cold))
     ?await chatSyncSaved(cache,target.scope,mode,params,source,target.legacyScope):null;
   if(saved?.known)known=Object.assign(saved.known,{network:true,revision:known.revision,body:known.body});
@@ -91,8 +258,34 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
     if(known?.skip)return note('skipped');
   }
   if(!active())return blocked();
-  let wire=await fetchPage(known);
+  if(mode!=='body'&&known?.network&&known.cold&&source==='manual'&&window.CodexBridgeNativeOffline&&cache.localHints)
+    known=await chatSyncWithin(cache.localHints(target.scope,mode,params,known,preview))||known;
+  if(mode!=='body'&&known?.resident&&cache?.resident?.get(target.scope)?.bodyEpoch!==null&&
+     [...known.resident.values()].some(row=>row.bodyHash)){
+    await chatPrefixHints(known,cache,target.scope);
+    if(known.generation!==cache.generation||known.epoch!==cache.epoch||!cache.active(target.scope)||
+       known.network&&known.revision!==cache.memory(target.scope).revision)return note('discarded');
+  }
+  if(mode==='recent'&&known?.network&&!known.probe&&!known.bans?.size){
+    const frame=cache?.resident?.get(target.scope)?.frame;
+    if(frame&&frame.index.every(item=>known.resident?.get(item.key)?.version===item.version)){
+      known.frame=frame;known.set('frame',frame.token);
+    }
+  }
+  let wire;
+  try{wire=await fetchPage(known);}
+  catch(error){
+    if(error.status!==400||!known?.has('prefix')&&!known?.has('frame'))throw error;
+    known.delete('prefix');known.delete('frame');
+    const memory=cache.memory(target.scope);memory.bodyEpoch=null;delete memory.frame;
+    wire=await fetchPage(known);
+  }
   if(!wire)return null;
+  if(mode!=='body'&&(!chatRestoreFrame(wire,known)||!chatRestorePrefixes(wire,known))){
+    if(!active()||target.authorized?.()===false)return null;
+    wire=await fetchPage();
+    if(!wire||!chatRestorePrefixes(wire,null))return null;
+  }
   // A body edit resets the server's chunk offset/version. Let the renderer
   // refresh its row, but never persist that reply against the old row preview.
   if(mode==='body'&&(wire.key!==params.key||wire.version!==params.version||wire.offset!==params.offset))return wire;
@@ -142,7 +335,14 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
     source,title:target.title,legacyScope:target.legacyScope,validation:known
   });
   if(page?.discarded)return note('discarded');
-  if(page)return {...wire,...page,meta:wire.meta,session:wire.session};
+  if(page){
+    if(source==='prefetch'&&mode==='recent'&&page.bodySync===1&&active()&&!signal?.aborted&&target.authorized?.()!==false){
+      const validation=cache.onlineKnown(target.scope,mode,params,source);
+      if(!validation.skip&&validation.generation===known.generation&&validation.epoch===known.epoch)
+        cache.onlinePage(target.scope,mode,params,page,validation);
+    }
+    return {...wire,...page,meta:wire.meta,session:wire.session};
+  }
   if(!wire.notModified&&!wire.unchanged?.length)return wire;
   if(source!=='manual'||!active())return null;
   // A cache record may have been evicted between conditional request and commit.
@@ -163,14 +363,14 @@ function beginSelectedChatSync(target,active){
   const close=()=>{if(target.scope)window.removeEventListener('bridge-cache-cleared',cleared);};
   window.BridgeSyncPrefetch?.focus(target.scope,token);
   const valid=()=>!cancelled&&!removedTurns&&(!target.authorized||target.authorized());
-  const promise=readChatSync(target,'recent',{},'manual',()=>valid()&&active()&&chatSyncForeground())
-    .then(page=>({page}),error=>({error}));
   const cache=window.BridgeChatSyncCache,epoch=cache?.epoch,generation=cache?.generation;
   // An already authorized tab can read its local preview while loading the renderer.
   const mayPreview=()=>valid()&&chatSyncVisible()&&cache?.active(target.scope)&&cache.epoch===epoch&&
     cache.generation===generation;
   const preview=target.scope&&active()&&mayPreview()
     ?cache.localPreview(target.scope).catch(()=>null):null;
+  const promise=readChatSync(target,'recent',{},'manual',()=>valid()&&active()&&chatSyncForeground(),undefined,preview)
+    .then(page=>({page}),error=>({error}));
   return {
     promise,preview,mayPreview,close,get removedTurns(){return removedTurns;},
     valid,

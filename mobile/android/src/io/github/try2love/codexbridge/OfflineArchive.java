@@ -175,23 +175,24 @@ final class OfflineArchive extends SQLiteOpenHelper {
  private static double order(JSONObject message) {
   return message.has("order")?message.optDouble("order"):message.optJSONObject("row")==null?0:message.optJSONObject("row").optDouble("order",0);
  }
- private void storeRecord(SQLiteDatabase db,Account account,String session,String turn,long asked,JSONObject original,long synced)throws JSONException {
+ private long storeRecord(SQLiteDatabase db,Account account,String session,String turn,long asked,JSONObject original,long synced)throws JSONException {
   String key=original.getString("key"),version=original.getString("version");
   if(version.isEmpty())throw new JSONException("Missing record version");
   try(Cursor deleted=db.rawQuery("SELECT synced FROM archive_deleted WHERE account=? AND session=? AND key=?",new String[]{""+account.id,session,key})){
    if(deleted.moveToFirst()){
-    if(synced<=deleted.getLong(0))return;
+    if(synced<=deleted.getLong(0))return 0;
     db.execSQL("DELETE FROM archive_deleted WHERE account=? AND session=? AND key=?",new Object[]{account.id,session,key});
    }
   }
-  String priorVersion=null;long priorSynced=Long.MIN_VALUE;
-  try(Cursor previous=db.rawQuery("SELECT version,synced FROM archive_records WHERE account=? AND session=? AND key=?",new String[]{""+account.id,session,key})){
-   if(previous.moveToFirst()){priorVersion=previous.getString(0);priorSynced=previous.getLong(1);}
+  String priorVersion=null,priorTurn=null;long priorSynced=Long.MIN_VALUE,kept=0;
+  try(Cursor previous=db.rawQuery("SELECT version,synced,turn FROM archive_records WHERE account=? AND session=? AND key=?",new String[]{""+account.id,session,key})){
+   if(previous.moveToFirst()){priorVersion=previous.getString(0);priorSynced=previous.getLong(1);priorTurn=previous.getString(2);}
   }
   JSONObject message=new JSONObject(original.toString()),row=message.optJSONObject("row");
   if(row==null)row=new JSONObject();
   row.put("key",key).put("version",version).put("turnId",turn).put("role",message.optString("role",row.optString("role","assistant")));
   double position=order(message);
+  JSONObject base=message.optJSONObject("reuseBody");message.remove("reuseBody");
   JSONObject parts=message.optJSONObject("bodyParts");message.remove("bodyParts");
   if(parts==null)parts=new JSONObject();
   JSONObject part=message.optJSONObject("bodyPart");message.remove("bodyPart");
@@ -214,7 +215,16 @@ final class OfflineArchive extends SQLiteOpenHelper {
   row.put("text",preview);message.put("text",preview).put("row",row);message.remove("_syncedAt");
   if(priorVersion==null||synced>=priorSynced){
    if(priorVersion!=null&&!version.equals(priorVersion)){
-    db.execSQL("DELETE FROM archive_parts WHERE account=? AND session=? AND key=?",new Object[]{account.id,session,key});
+    long before=base==null?0:base.optLong("before");
+    if(before>0&&before%16000==0&&before<row.optLong("bodyChars")&&priorVersion.equals(base.optString("version"))&&turn.equals(priorTurn)){
+     try(Cursor count=db.rawQuery("SELECT COUNT(*) FROM archive_parts WHERE account=? AND session=? AND key=? AND version=? AND offset>=0 AND offset<? AND offset%16000=0",
+        new String[]{""+account.id,session,key,priorVersion,""+before})){
+      if(count.moveToFirst()&&count.getLong(0)==before/16000)kept=before;
+     }
+    }
+    db.execSQL("DELETE FROM archive_parts WHERE account=? AND session=? AND key=? AND (offset>=? OR offset<0 OR offset%16000<>0 OR version<>?)",
+        new Object[]{account.id,session,key,kept,priorVersion});
+    if(kept>0)db.execSQL("UPDATE archive_parts SET version=? WHERE account=? AND session=? AND key=?",new Object[]{version,account.id,session,key});
     db.execSQL("DELETE FROM archive_patches WHERE account=? AND session=? AND key=?",new Object[]{account.id,session,key});
    }
    String role=row.optString("role");
@@ -237,7 +247,7 @@ final class OfflineArchive extends SQLiteOpenHelper {
       new Object[]{account.id,session,key,turn,asked,position,visible,version,synced,content,bytes});
    db.execSQL("UPDATE archive_records SET turn=?,asked=?,position=?,visible=?,version=?,synced=?,content=?,bytes=? WHERE account=? AND session=? AND key=?",
       new Object[]{turn,asked,position,visible,version,synced,content,bytes,account.id,session,key});
-  }else if(!version.equals(priorVersion))return;
+  }else if(!version.equals(priorVersion))return 0;
   for(java.util.Iterator<String> offsets=parts.keys();offsets.hasNext();){
    String offset=offsets.next();long positionOffset=Long.parseLong(offset);
    if(positionOffset<0)throw new JSONException("Invalid body offset");
@@ -252,6 +262,7 @@ final class OfflineArchive extends SQLiteOpenHelper {
     start=bodyEnd;scalarOffset+=count;remaining-=count;
    }while(start<body.length());
   }
+  return kept;
  }
  private JSONObject storedRecord(Account account,String session,String key,boolean parts)throws JSONException {
   SQLiteDatabase db=getReadableDatabase();JSONObject message;
@@ -532,7 +543,8 @@ final class OfflineArchive extends SQLiteOpenHelper {
    db.setTransactionSuccessful();
   }finally{db.endTransaction();}
  }
- void merge(Account previous,JSONObject event,boolean manual,String legacy) throws JSONException {
+ JSONObject merge(Account previous,JSONObject event,boolean manual,String legacy) throws JSONException {
+  JSONObject retained=new JSONObject();
   Account account=previous==null?null:account(previous.id);
   if(account==null||!"valid".equals(account.status))throw new JSONException("Login required");
   if(!Long.toString(account.clearRevision).equals(event.optString("clearRevision")))throw new JSONException("Archive was cleared");
@@ -547,7 +559,7 @@ final class OfflineArchive extends SQLiteOpenHelper {
    // A late read must not recreate the parent, move a turn or advance the session watermark.
    db.execSQL("INSERT OR REPLACE INTO archive_patches(account,session,key,file_index,offset,version,content) SELECT account,session,key,?,?,version,? FROM archive_records WHERE account=? AND session=? AND key=? AND turn=? AND version=? AND visible=1",
       new Object[]{index,offset,part.toString(),account.id,session,part.getString("key"),part.getString("turnId"),part.getString("version")});
-   return;
+   return retained;
   }
   db.beginTransaction();
   try {
@@ -572,7 +584,10 @@ final class OfflineArchive extends SQLiteOpenHelper {
     if(messages!=null){
      List<JSONObject> ordered=new ArrayList<>();for(int j=0;j<messages.length();j++)ordered.add(messages.getJSONObject(j));
      ordered.sort((a,b)->Double.compare(order(a),order(b)));
-     for(JSONObject message:ordered)storeRecord(db,account,session,id,asked,message,synced);
+     for(JSONObject message:ordered){
+      long kept=storeRecord(db,account,session,id,asked,message,synced);
+      if(kept>0)retained.put(message.getString("key"),kept);
+     }
     }
    }
    JSONArray deleted=event.optJSONArray("deletedKeys");
@@ -583,6 +598,7 @@ final class OfflineArchive extends SQLiteOpenHelper {
    }
    db.setTransactionSuccessful();
   } finally { db.endTransaction(); }
+  return retained;
  }
  String summary(Account account,boolean english) {
   SQLiteDatabase db=getReadableDatabase();

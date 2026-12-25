@@ -1969,7 +1969,9 @@ class DesktopSessions:
         # version without fetching the entire native reply per 16k fragment.
         # First reads, edits, invalidations and file evidence still revalidate.
         chunk = (options.get('key'), options.get('version'), options.get('offset'))
-        if (not scan and mode == 'body' and not transfer_attachments and cached and not slice_read
+        window = mode == 'body' and 'blocks' in options
+        if (not scan and mode == 'body' and not transfer_attachments and cached
+                and (not slice_read or window and cached['revision'] == file_revision)
                 and options.get('fileIndex') is None and options.get('fileContext') is None
                 and cached.get('nextBody') == chunk and options.get('ifVersion') is None):
             reuse_slice = True
@@ -2166,8 +2168,8 @@ class DesktopSessions:
             if reuse_slice and self.history_views.get(identity) is not cached:
                 return {'pending': True, 'scanReset': True}
             if (mode == 'body' and not transfer_attachments and options.get('fileIndex') is None
-                    and not slice_read and result.get('next') and result.get('text')
-                    and has_stored_text(timeline.details.get(options.get('key')))):
+                    and result.get('next') and result.get('text')
+                    and (window or not slice_read and has_stored_text(timeline.details.get(options.get('key'))))):
                 current = self.history_views.get(identity)
                 if current and current['timeline'] is timeline:
                     current['nextBody'] = (result['key'], result['version'], result['next'])

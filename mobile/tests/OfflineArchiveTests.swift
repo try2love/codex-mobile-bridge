@@ -138,10 +138,37 @@ struct OfflineArchiveTests {
         _ = try archive.clearTurns([owner.id],from:.min,before:.max)
         do { try merge(["patch":part]); fatalError("patch restored a cleared turn") } catch OfflineArchive.Failure.invalidContent {}
     }
+    static func prefixChecks(_ archive: OfflineArchive) throws {
+        let owner=try archive.bind(address:"https://prefix.example",name:"Prefix",gateway:"prefix",identity:"owner")
+        let first=String(repeating:"🪐",count:16000)
+        func save(_ key:String, version:String, fields:[String:Any], time:Int64) throws -> [String:Int64] {
+            var message:[String:Any]=["key":key,"version":version,"role":"assistant","text":"🪐","row":["truncated":true,"bodyChars":Int64(16005)]]
+            message.merge(fields) { _,new in new }
+            let event:[String:Any]=["sessionId":"reply","clearRevision":owner.clearRevision,"syncedAt":time,
+                "turns":[["id":"turn","questionTime":Int64(1),"messages":[message]]]]
+            let wire=try JSONSerialization.jsonObject(with:JSONSerialization.data(withJSONObject:event)) as! [String:Any]
+            return try archive.merge(owner,event:wire,manual:true)
+        }
+        for key in ["ok","gap","stale"] {
+            var parts:[String:[String:Any]]=["16000":["offset":16000,"text":"tail","next":NSNull()]]
+            if key != "gap" {parts["0"]=["offset":0,"text":first,"next":16000]}
+            _=try save(key,version:"a",fields:["bodyParts":parts],time:1)
+            let receipt=try save(key,version:"b",fields:["reuseBody":["version":key=="stale" ? "old":"a","before":16000]],time:2)
+            func read(_ offset:Int64) throws -> String? {
+                try archive.body(owner,event:["sessionId":"reply","body":["key":key,"version":"b","offset":offset]])?["text"] as? String
+            }
+            check(receipt[key]==(key=="ok" ? 16000:nil),"only an intact prefix can be retained")
+            check(try read(0)==(key=="ok" ? first:nil),"prefix belongs to the exact source version")
+            check(try read(16000)==nil,"the prior final block is no longer authoritative")
+            _=try save(key,version:"b",fields:["bodyPart":["offset":16000,"text":"tail!","next":NSNull()]],time:3)
+            check(try read(16000)=="tail!","latest end of response")
+        }
+    }
     static func main() throws {
         let testURL = URL(fileURLWithPath: CommandLine.arguments[1])
         let archive = OfflineArchive(url: testURL)
         try patchChecks(archive)
+        try prefixChecks(archive)
         let catalogOwner = try archive.bind(address:"https://catalog.example",name:"Catalog",gateway:"catalog",identity:"owner")
         let listing: [String: Any] = ["clearRevision":catalogOwner.clearRevision, "sessions":[["id":"listed","title":"Unread"]]]
         try archive.catalog(catalogOwner, event: listing)

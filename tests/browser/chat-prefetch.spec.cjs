@@ -52,8 +52,18 @@ test(provider+(large?' shows a bounded recent page after prefetch and opens olde
       return url.pathname.endsWith('/sync')&&url.searchParams.get('mode')==='recent'&&!url.searchParams.has('turnLimit');
     });
     hold=false;release();
-    const recent=await (await manual).json();
+    const response=await manual,recent=await response.json();
     if(large){
+      // A small recent budget can select exactly the two prefetched turns.
+      // The wire may elide that index only when the client still has it.
+      if(recent.baseFrame){
+        expect(new URL(response.url()).searchParams.get('frame')).toBe(wire.frame);
+        expect(recent.baseFrame).toBe(wire.frame);
+        expect(recent.frame).toBe(wire.frame);
+        expect(recent.rows).toEqual([]);
+        expect(recent.index).toBeUndefined();
+        recent.index=wire.index;
+      }
       expect(recent.before).toBeTruthy();
       expect(recent.hasMore).toBe(true);
       expect(recent.index[0].originalQuestion).toBe(true);

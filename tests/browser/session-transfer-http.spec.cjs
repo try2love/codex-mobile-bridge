@@ -410,13 +410,18 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
       await body();
       await longBody();
       const coldBodies=pages.filter(value=>value.mode==='body');
-      // Two tool chunks remain explicit; two reply chunks now arrive automatically.
-      expect(coldBodies).toHaveLength(4);
+      // Two tool chunks remain explicit. One automatic window carries both reply blocks.
+      expect(coldBodies).toHaveLength(3);
+      const windows=coldBodies.filter(({response})=>new URL(response.url()).searchParams.has('blocks'));
+      expect(windows).toHaveLength(1);
+      const reply=await windows[0].response.json();
+      expect(reply.kept).toEqual([6000,0]);
+      expect(reply.text).toContain('late.md');
       const requests=coldBodies.map(({response})=>{
         const query=new URL(response.url()).searchParams;
         return JSON.stringify(['key','version','offset'].map(key=>query.get(key)));
       });
-      expect(new Set(requests).size).toBe(4);
+      expect(new Set(requests).size).toBe(3);
       const coldBytes=await mappedBytes(pages);
       // Zero retransmission applies to committed records. Rendering is allowed
       // to finish before the independent persistence lane.

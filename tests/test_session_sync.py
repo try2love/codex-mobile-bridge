@@ -32,6 +32,107 @@ def projection(turns, sequence=1, **meta):
     return timeline
 
 
+class IncrementalBodyTests(unittest.TestCase):
+    @staticmethod
+    def stamp(text):
+        return hashlib.sha256(text.encode()).hexdigest()[:24]
+
+    @staticmethod
+    def live(text):
+        return projection([{'id': 'turn', 'status': 'inProgress', 'messages': [
+            {'id': 'input', 'role': 'user', 'text': 'q'},
+            {'id': 'reply', 'role': 'assistant', 'kind': 'agentMessage', 'text': text}]}])
+
+    def refresh(self, row, text, tail=False):
+        key, preview = row['key'], row['text']
+        base = f"{key}:{len(preview)}:{self.stamp(preview)}:{row['bodyChars']}:{row['bodyHash']}"
+        mode, options = sync.parse_query({'known': [key + ':' + row['version']], 'prefix': [base + (':1' if tail else '')]})
+        return sync.read(self.live(text), mode, **options)['rows'][-1]
+
+    def test_only_a_verified_prefix_can_survive_an_append(self):
+        from bridge.features.sessions.stream_json import keep_text
+        text = '界😀x' * 112345
+        row = sync.read(self.live(keep_text(text)), 'recent')['rows'][-1]
+        self.assertEqual((row['bodyChars'], row['bodyHash']), (len(text), self.stamp(text)))
+        longer = self.refresh(row, keep_text(text + '好'))
+        self.assertEqual((longer['text'], longer['textOffset']), ('', len(row['text'])))
+        self.assertEqual(longer['bodyBase'], row['version'])
+        self.assertNotEqual(longer['version'], row['version'])
+        replaced = self.refresh(row, keep_text(text[:-5] + 'edit!'))
+        self.assertEqual(replaced['text'], '')
+        self.assertNotIn('bodyBase', replaced)
+        self.assertEqual(self.refresh(row, 'changed')['text'], 'changed')
+        short = sync.read(self.live('问答😀'), 'recent')['rows'][-1]
+        self.assertEqual(self.refresh(short, '问答😀xyz')['text'], 'xyz')
+
+    def test_a_small_append_uses_the_same_read_and_resolves_links_across_the_join(self):
+        from bridge.features.sessions.stream_json import keep_text
+        text = '界😃' * 160000 + '[new](/path'
+        row = sync.read(self.live(keep_text(text)), 'recent')['rows'][-1]
+        tail = '/report.md)好'
+        self.assertNotIn('bodyTail', self.refresh(row, keep_text(text + tail)))
+        changed = self.refresh(row, keep_text(text + tail), tail=True)
+        self.assertEqual(changed['bodyTail'], tail)
+        source = self.live(keep_text(text + tail))
+        resolved = sync.reference_rows(source, {'index': [changed], 'rows': [changed]})
+        self.assertIn('[new](/path/report.md)', resolved[-1]['text'])
+        self.assertLess(len(resolved[-1]['text']), 22000)
+        self.assertNotIn('bodyTail', self.refresh(row, keep_text(text[:-1] + 'y' + tail), tail=True))
+        self.assertNotIn('bodyTail', self.refresh(row, keep_text(text + 'x' * 16000), tail=True))
+        self.assertNotIn('bodyTail', self.refresh(row, keep_text(text[:5000]), tail=True))
+
+    def test_verified_blocks_are_omitted_only_after_whole_text_file_resolution(self):
+        prefix = 'a😀' * 8000
+        text = prefix + 'b' * 16000 + '尾部新增'
+        timeline = self.live(text)
+        row = sync.read(timeline, 'recent')['rows'][-1]
+        query = {'mode': ['body'], 'key': [row['key']], 'version': [row['version']], 'blocks': ['4'],
+                 'reuse': ['0:16000:' + self.stamp(prefix), '1:16000:' + self.stamp('x' * 16000),
+                           '2:2:' + self.stamp('尾部')]}
+        mode, options = sync.parse_query(query)
+        detail = sync.read(timeline, mode, **options)
+        self.assertEqual(detail['text'], text)
+        packed = sync.pack_body({**detail, 'files': [{'id': 'fresh'}]}, options)
+        self.assertEqual((packed['text'], packed['kept'], packed['next']), ('b' * 16000 + '新增', [16000, 0, 2], None))
+        self.assertEqual(packed['files'], [{'id': 'fresh'}])
+        self.assertEqual(packed['reusedBytes'], len((prefix + '尾部').encode()))
+        old = sync.read(timeline, mode, key=row['key'], version=row['version'])
+        self.assertEqual((old['text'], old['next']), (prefix, 16000))
+        with self.assertRaises(sync.SyncCursorChanged):
+            sync.read(self.live('new'), mode, **options)
+
+    def test_page_delta_reuses_only_the_exact_index_and_keeps_current_authorization_data(self):
+        initial = sync.read(self.live('first'), 'recent')
+        frame = sync.pack_recent(initial, None, {})['frame']
+        known = {row['key']: row['version'] for row in initial['rows']}
+        new = sync.read(self.live('first!'), 'recent', known=known)
+        new.update(files=[{'id': 'rechecked'}], meta={'requests': [{'id': 'new'}]})
+        delta = sync.pack_recent(new, frame, known)
+        self.assertEqual(delta['baseFrame'], frame)
+        self.assertNotIn('index', delta)
+        self.assertNotIn('turns', delta)
+        self.assertEqual([row['text'] for row in delta['rows']], ['first!'])
+        self.assertEqual((delta['files'], delta['meta']), (new['files'], new['meta']))
+        self.assertNotIn('baseFrame', sync.pack_recent(new, frame, {}))
+        for field, value in [('order', 5), ('turnStatus', 'completed'), ('editable', True), ('model', 'new')]:
+            with self.subTest(field=field):
+                changed = dict(new, index=[*new['index'][:-1], {**new['index'][-1], field: value}])
+                self.assertNotIn('baseFrame', sync.pack_recent(changed, frame, known))
+        with self.assertRaises(ValueError):
+            sync.parse_query({'frame': ['bad']})
+
+    def test_invalid_hints_never_change_the_read_or_patch_protocol(self):
+        key, v = '0' * 24 + '-0', '1' * 24
+        query = {'mode': ['body'], 'key': [key], 'version': [v], 'blocks': ['2']}
+        for bad in ({'blocks': ['0']}, {'blocks': ['17']}, {'offset': ['3']}, {'version': []},
+                    {'fileIndex': ['0']}, {'ifVersion': [v]}, {'reuse': ['2:1:' + v]},
+                    {'reuse': ['0:1:' + v] * 2}, {'reuse': ['0:16001:' + v]}, {'reuse': ['1:2:bad']}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                sync.parse_query({**query, **bad})
+        with self.assertRaises(ValueError):
+            sync.parse_query({'prefix': [f'{key}:5:{v}:15:{v}']})
+
+
 class TimelineSyncTests(unittest.TestCase):
     def test_only_aligned_native_turns_can_supply_the_recent_window(self):
         orphan = {'role': 'user', 'id': 'orphan', 'text': 'a supplement'}

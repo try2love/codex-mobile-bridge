@@ -169,6 +169,26 @@ class DesktopProjectionReuseTests(unittest.TestCase):
         latest = self.read(manager, 'body', key=changed['key'], version=changed['version'], offset=250000)
         self.assertEqual(latest['text'], 'b')
 
+    def test_batched_reply_continuations_share_a_snapshot_but_not_a_new_read_or_binding(self):
+        self.revision = None
+        self.entries = [self.entries[0], dict(self.entries[-1], text='中' * 180000)]
+        for provider in ('claude', 'deepseek', 'zcode', 'antigravity'):
+            with self.subTest(provider=provider):
+                manager = self.manager(provider)
+                row = self.read(manager, 'recent', provider)['rows'][-1]
+                params = {'key': row['key'], 'version': row['version'], 'blocks': 4}
+                page = self.read(manager, 'body', provider, offset=0, **params)
+                manager.call.reset_mock()
+                page = self.read(manager, 'body', provider, offset=page['next'], **params)
+                self.assertEqual(page['offset'], 64000)
+                manager.call.assert_not_called()
+                manager.binding_epochs[provider] += 1
+                self.read(manager, 'body', provider, offset=page['next'], **params)
+                manager.call.assert_called_once()
+                manager.call.reset_mock()
+                self.read(manager, 'body', provider, offset=0, **params)
+                manager.call.assert_called_once()
+
     def test_versioned_scan_projects_at_sparse_checkpoints_and_hot_pages_reuse(self):
         manager = self.manager()
         with patch.object(DesktopSessions, '_project_history', wraps=DesktopSessions._project_history) as project:

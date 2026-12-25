@@ -73,7 +73,7 @@ def _prepared_static(data, content_type, use_gzip):
 
 from bridge.features.sessions.cli_release import CliConnections
 from bridge.app.lifecycle import private_json
-from bridge.features.sessions.sync import parse_query as sync_query, wait_for_watch, SyncCursorChanged
+from bridge.features.sessions.sync import pack_body, pack_recent, parse_query as sync_query, wait_for_watch, SyncCursorChanged
 from bridge.features.sessions.offline_delivery import DeliveryBlocked, request as delivery_request
 from bridge.features.sessions.history_transfer import HistoryTransfer, HistorySources, CHUNK_BYTES as HISTORY_CHUNK_BYTES
 
@@ -275,6 +275,14 @@ class GatewayServer(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def sync_response(self, mode, options, read, host, thread_id):
+        if mode == 'recent':
+            frame = options.pop('frame', None)
+            page = self.notification_page(read, host, thread_id)
+            return self.output(200, pack_recent(page, frame, options.get('known')))
+        result = read()
+        return self.output(200, pack_body(result, options) if mode == 'body' else result)
+
     def notification_page(self, read, host, thread_id):
         # Capture before the history read: a notification arriving during it
         # has not necessarily been displayed and must stay unread.
@@ -1106,7 +1114,7 @@ class Handler(BaseHTTPRequestHandler):
                         return self.sync_watch(lambda: manager.history_sync(parts[2], sid, mode, options),
                                                lambda: manager.sync_watch_source(parts[2], sid), options)
                     read = lambda: manager.history_sync(parts[2], sid, mode, options)
-                    return self.output(200, self.notification_page(read, notification_host, sid) if mode == 'recent' else read())
+                    return self.sync_response(mode, options, read, notification_host, sid)
                 body = self.read_json() if write else ({'section': query.get('section', ['all'])[0],
                                                          'refresh': query.get('refresh') == ['true']}
                                                         if parts[3] == 'catalog' else
@@ -1869,7 +1877,7 @@ class Handler(BaseHTTPRequestHandler):
                         return self.sync_watch(lambda: bridge.timeline_read(thread_id, 'sync', sync_mode=mode, **options),
                                                lambda: bridge.sync_watch_source(thread_id), options)
                     read = lambda: bridge.timeline_read(thread_id, 'sync', sync_mode=mode, **options)
-                    return self.output(200, self.notification_page(read, bridge.host, thread_id) if mode == 'recent' else read())
+                    return self.sync_response(mode, options, read, bridge.host, thread_id)
                 if action in ('timeline', 'conversation'):
                     return self.output(200, self.notification_page(
                         lambda: bridge.timeline_read(thread_id, limit=int(query.get('limit', ['20'])[0]), before=query.get('before', [None])[0],
