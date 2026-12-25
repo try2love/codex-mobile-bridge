@@ -95,10 +95,14 @@ class DesktopSessionsView {
     const updateOfflineReads=event=>{
       const reads=window.BridgeOfflineReads;reads?.draw?.();
       if(!reads||!this.isChatOpen)return;
-      if(reads.active()){
-        const route=this.offlineRoute(),snapshot=JSON.stringify([route,reads.snapshot(route,this.contextAccount)]);
-        if(event?.type==='bridge-offline-composer-change'&&(!reads.sameRoute(route,event.detail?.route)||snapshot===this.offlineReadSnapshot))return;
+      const route=this.offlineRoute();
+      // 自己写回的上下文也会派发 bridge-offline-composer-change：内容没变（同路由同快照）就不重渲染。
+      if(event?.type==='bridge-offline-composer-change'){
+        const snapshot=JSON.stringify([route,reads.snapshot(route,this.contextAccount)]);
+        if(!reads.sameRoute(route,event.detail?.route)||snapshot===this.offlineReadSnapshot)return;
         this.offlineReadSnapshot=snapshot;
+      }
+      if(reads.active()){
         this.modelDialog?.close();this.quotaDialog?.close();
       }else if(this.contextUsage.state?.readOnlyPreview)this.contextUsage.dialog?.close();
       this.modelButton.disabled=!reads.active()&&(!this.canMutate()||!!this.busy||this.state?.capabilities?.models!==true);
