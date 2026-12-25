@@ -58,14 +58,12 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   if(settingsPage!=null&&settingsPage.isShowing())settingsPage.dismiss();
   dismissGatewayMenu();cancelConnectionDeadline();stopComputerChecks();cancelChannelJobs();channelTicket++;
   root.setVisibility(View.INVISIBLE);
-  getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
   screen.addView(reader,new FrameLayout.LayoutParams(-1,-1));
   reader.requestFocus();
  }
  void dismissOffline(WebView reader){
   screen.removeView(reader);
   root.setVisibility(View.VISIBLE);
-  getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
  }
  void reconnectOffline(String address,String gateway,String identity,String session,JSONObject anchor,
                        java.util.function.BooleanSupplier current,java.util.function.Consumer<String> failure){
