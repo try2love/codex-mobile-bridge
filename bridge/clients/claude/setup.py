@@ -165,6 +165,20 @@ def console_source(source, config, *, multiline=False):
     return '\n'.join(groups)
 
 
+WAIT_DESKTOP_RECHECK = 5.0
+WAIT_DESKTOP_READY_STATES = ('ready', 'needs-permission')
+
+
+def _stop_helper(process):
+    """Stop only our helper process, never the Claude desktop process."""
+    process.terminate()
+    try:
+        process.communicate(timeout=3)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.communicate()
+
+
 def _native_action_macos(action, *, pid=None, executable=None, script=None, cancel_path=None, cancelled=None, recovered=None):
     if cancelled and cancelled.is_set():
         return {'setupState': 'cancelled', 'reason': '已取消 Claude 连接'}
@@ -177,24 +191,34 @@ def _native_action_macos(action, *, pid=None, executable=None, script=None, canc
     args, options = command
     process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', **options)
     # One read-only helper waits through screen saver/lock instead of repeatedly
-    # activating Claude or launching a fresh helper on every poll.
+    # activating Claude or launching a fresh helper on every poll. A long-lived
+    # waiter can keep a stale frontmost application after the desktop returns,
+    # so a fresh read-only check periodically confirms the desktop state.
     deadline = None if action == 'wait-desktop' else time.monotonic() + (180 if action == 'connect' else 20)
+    recheck_at = time.monotonic() + WAIT_DESKTOP_RECHECK if action == 'wait-desktop' else None
     while True:
         try:
             stdout, _ = process.communicate(timeout=1 if action == 'wait-desktop' else .2)
             break
         except subprocess.TimeoutExpired:
             connected = bool(action == 'wait-desktop' and recovered and recovered())
-            if connected or (cancelled and cancelled.is_set()) or (deadline is not None and time.monotonic() >= deadline):
-                # Stop only our input helper, never the Claude desktop process.
-                process.terminate()
-                try: process.communicate(timeout=3)
-                except subprocess.TimeoutExpired:
-                    process.kill(); process.communicate()
-                if connected and not (cancelled and cancelled.is_set()):
+            desktop_ready = False
+            if action == 'wait-desktop' and not connected and time.monotonic() >= recheck_at:
+                recheck_at = time.monotonic() + WAIT_DESKTOP_RECHECK
+                try:
+                    probe = _native_action_macos('check', cancelled=cancelled)
+                except Exception:
+                    probe = {}
+                desktop_ready = probe.get('setupState') in WAIT_DESKTOP_READY_STATES
+            stopped = bool(cancelled and cancelled.is_set())
+            if connected or desktop_ready or stopped or (deadline is not None and time.monotonic() >= deadline):
+                _stop_helper(process)
+                if connected and not stopped:
                     return {'setupState': 'connected', 'reason': '桌面连接可用'}
-                return {'setupState': 'cancelled' if cancelled and cancelled.is_set() else 'failed',
-                        'reason': '已取消 Claude 连接' if cancelled and cancelled.is_set() else 'Claude 自动连接超时，请重试'}
+                if desktop_ready and not stopped:
+                    return {'setupState': 'ready', 'reason': '桌面会话可交互'}
+                return {'setupState': 'cancelled' if stopped else 'failed',
+                        'reason': '已取消 Claude 连接' if stopped else 'Claude 自动连接超时，请重试'}
     return _native().helper_result(action, stdout, process.returncode)
 
 
