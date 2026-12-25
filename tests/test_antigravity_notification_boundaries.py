@@ -163,7 +163,29 @@ class NotificationBoundaries(unittest.TestCase):
             with self.assertRaises(ValueError):
                 cli.tail_error_steps(CID, 0, expected_step_count=1)
 
-    def test_optional_tail_rpc_has_a_small_time_and_response_budget(self):
+    def test_large_tail_step_and_next_record_are_read_in_chunks(self):
+        from bridge.features.sessions.stream_json import StoredString
+        cli = AntigravityCli(self.root / 'home')
+        text = '原生输出🙂' * 180000
+        raw = json.dumps({'steps': [
+            {'output': text, 'requestedInteraction': {'content': text}},
+            {'status': 'complete'},
+        ]}, ensure_ascii=False).encode()
+
+        class Chunks(io.BytesIO):
+            def read(self, size=-1):
+                if not 0 < size <= 128 * 1024:
+                    raise AssertionError('History must be consumed in bounded chunks')
+                return super().read(size)
+
+        with mock.patch.object(cli._opener, 'open', return_value=Chunks(raw)):
+            steps = cli.review_steps(CID, 0, 2, surface='app', expected_identity=self.native['identity'])
+        self.assertEqual(steps[1]['status'], 'complete')
+        self.assertEqual(steps[0]['requestedInteraction']['content'], text)
+        self.assertIsInstance(steps[0]['output'], StoredString)
+        self.assertEqual(steps[0]['output'].slice(0, len(text)), text)
+
+    def test_optional_tail_rpc_bounds_time_and_read_size(self):
         cli = AntigravityCli(self.root / 'home')
         response = mock.MagicMock()
         response.__enter__.return_value = response

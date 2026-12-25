@@ -267,12 +267,12 @@ class AntigravityContextWindowAndTurnTests(unittest.TestCase):
             self.assertEqual(message['turnStatus'], 'failed')
             self.assertNotEqual(message.get('phase'), 'final_answer')
 
-    def test_generator_metadata_allows_large_64mib_cap_logs_404_at_debug_and_sticky_caches(self):
+    def test_generator_metadata_streams_large_records_and_caches_404_for_the_step(self):
         import io
         import urllib.error
         cli = AntigravityCli(self.home)
         target = {'address': 'http://127.0.0.1:12345', 'token': 'tok', 'identity': 'id-1'}
-        # >8 MiB payload succeeds for GetCascadeTrajectoryGeneratorMetadata but fails for other RPCs
+        # History reads stream past the control response budget.
         padding = 'x' * (9 * 1024 * 1024)
         large_payload = json.dumps({
             'generatorMetadata': [

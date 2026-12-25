@@ -426,6 +426,52 @@ def iter_wire_json(value):
         yield json.dumps(value).encode()
 
 
+def write_history_frames(value, send, frame_size):
+    """Keep short replies compatible. NUL is never a complete JSON packet."""
+    size = min(frame_size, 128 * 1024)
+    if size < 1:
+        raise ValueError('Invalid history frame size')
+    pending = bytearray()
+    multipart = False
+    for chunk in iter_wire_json(value):
+        pending.extend(chunk)
+        while len(pending) >= size:
+            if not multipart:
+                send(b'\0')
+                multipart = True
+            send(bytes(pending[:size]))
+            del pending[:size]
+    if pending:
+        send(bytes(pending))
+    if multipart:
+        send(b'\0')
+
+
+def read_history_frames(receive):
+    """Decode verified read replies only. Requests still use one bounded frame."""
+    first = receive()
+    if first != b'\0':
+        return json.loads(first)
+
+    class Frames:
+        pending = b''
+        done = False
+
+        def recv(self, limit):
+            if not self.pending and not self.done:
+                part = receive()
+                if not part:
+                    raise EOFError('Incomplete history reply')
+                if part == b'\0':
+                    self.done = True
+                else:
+                    self.pending = part
+            data, self.pending = self.pending[:limit], self.pending[limit:]
+            return data
+
+    return JsonReader(Frames()).read()
+
+
 def json_body(value):
     """Keep exact projected JSON bodies retrievable by the bounded detail API."""
     if not has_stored_text(value):

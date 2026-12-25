@@ -17,6 +17,22 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class WindowsOrdinaryLaunchTests(unittest.TestCase):
+    def test_only_turn_reads_negotiate_multipart_receipts(self):
+        client = windows.MetadataClient(self.home, {'generation': 'active'})
+        client.service = Mock()
+        client.service._exchange.return_value = {'result': {'done': True}}
+        with patch.object(windows, '_verify'):
+            for params in ({}, {'includeTurns': False}, {'includeTurns': True}):
+                self.assertEqual(client.request('thread/read', params), {'done': True})
+                args, kwargs = client.service._exchange.call_args
+                requested = params.get('includeTurns') is True
+                self.assertEqual(args[0].get('historyFrames'), 1 if requested else None)
+                self.assertEqual(kwargs['history'], requested)
+            client.service._exchange.side_effect = EOFError()
+            with self.assertRaises(windows.AppServerUnknownResult):
+                client.request('thread/read', {'includeTurns': True})
+            self.assertEqual(client.service._exchange.call_count, 4)
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(dir=ROOT/'.tmp')
         self.addCleanup(temporary.cleanup)

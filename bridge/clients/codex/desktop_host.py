@@ -5,7 +5,6 @@ Bridge snapshots use its existing internal IPC representation, not App broadcast
 """
 import copy
 import hmac
-import io
 import json
 import logging
 import os
@@ -25,8 +24,8 @@ from bridge.features.sessions.model import retain_async_question_answers
 from .app_server import (AppServerError, AppServerRequestNotSent, AppServerUnavailable, AppServerUnsupported,
                          AppServerUnknownResult, response_result)
 from .cli_session import CliSessions
-from .desktop_stdio import DesktopStdio, MAX_LINE, METADATA_METHODS
-from .ipc_json import FrameReader, JsonLine, iter_wire_json
+from .desktop_stdio import DesktopStdio, MAX_LINE, METADATA_METHODS, _forward_native_output, emit_native
+from .ipc_json import iter_wire_json
 from .ipc import DesktopIPC, IPCError, validate_stream_state
 from .remote import AppHosts
 from . import desktop_runtime as runtime
@@ -35,18 +34,6 @@ from . import desktop_runtime as runtime
 CONTROL_METHODS = frozenset(('thread/loaded/list', 'thread/turns/list', 'thread/items/list',
     'turn/start', 'turn/steer', 'turn/interrupt', 'thread/settings/update', 'thread/compact/start',
     'thread/revert', 'thread/rollback'))
-
-
-def _forward_native_output(stream, router, stopped):
-    # Popen keeps stdin unbuffered; reading lines from its raw stdout would
-    # issue one OS read per byte and stall all replies behind large histories.
-    with io.BufferedReader(stream) as buffered:
-        while not stopped.is_set():
-            reader = FrameReader(JsonLine(buffered), None, DesktopIPC.READ_CHUNK, native_rpc=True)
-            message = reader.read(allow_eof=True)
-            if message is None:
-                return
-            router.from_native(message)
 
 
 HISTORY_TURN_LIMIT = 40
@@ -650,13 +637,7 @@ def serve(config, app, host, arguments, initialize, env=None, dispatcher=None, *
 
     def emit(message):
         with output_lock:
-            # The App still receives the complete native reply. Hold the output
-            # lock across all chunks to preserve the original JSONL boundaries.
-            output = sys.stdout.buffer
-            for chunk in iter_wire_json(message):
-                output.write(chunk)
-            output.write(b'\n')
-            output.flush()
+            emit_native(sys.stdout.buffer, message)
 
     def write(data):
         remaining = memoryview(data)

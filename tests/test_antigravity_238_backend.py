@@ -1,4 +1,5 @@
 """Tests for Antigravity 2.38 backend adaptations (placeholder models, planExecute, Swarm/subagent logs)."""
+import io
 import json
 from pathlib import Path
 import sqlite3
@@ -138,9 +139,7 @@ class Antigravity238BackendTests(unittest.TestCase):
                 body = json.dumps(trajectories_payload).encode()
             else:
                 body = b'{}'
-            resp = mock.MagicMock()
-            resp.__enter__.return_value.read.return_value = body
-            return resp
+            return io.BytesIO(body)
 
         with mock.patch('bridge.clients.antigravity.cli_session.endpoint', return_value=target), \
                 mock.patch('bridge.clients.antigravity.cli_session.verify_endpoint'), \

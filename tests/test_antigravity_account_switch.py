@@ -1,3 +1,4 @@
+import io
 import os
 import sys
 import tempfile
@@ -61,10 +62,10 @@ class NativeIdleTests(unittest.TestCase):
         cli._opener = Mock()
         with patch('bridge.clients.antigravity.cli_session.endpoint', return_value=target), \
                 patch('bridge.clients.antigravity.cli_session.verify_endpoint'):
-            cli._opener.open.return_value = nullcontext(SimpleNamespace(read=lambda _: b''))
+            cli._opener.open.return_value = io.BytesIO(b'')
             with self.assertRaises(BridgeUnavailable):
                 cli.assert_idle('app', target['identity'])
-            cli._opener.open.return_value = nullcontext(SimpleNamespace(read=lambda _: b'{}'))
+            cli._opener.open.return_value = io.BytesIO(b'{}')
             cli.assert_idle('app', target['identity'])
 
     def test_pending_hook_and_queue_are_preserved_when_switch_is_blocked(self):

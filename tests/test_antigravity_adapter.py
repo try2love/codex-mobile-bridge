@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 from contextlib import closing, contextmanager
+import io
 import json
 import os
 import re
@@ -557,7 +558,7 @@ class AntigravitySafetyTests(unittest.TestCase):
             method = request.full_url.rsplit('/', 1)[-1]
             requests.append((method, json.loads(request.data)))
             self.assertIn(method, replies)
-            yield mock.Mock(read=mock.Mock(return_value=json.dumps(replies[method]).encode()))
+            yield io.BytesIO(json.dumps(replies[method]).encode())
 
         with mock.patch('bridge.clients.antigravity.cli_session.endpoint', side_effect=find_endpoint), \
                 mock.patch('bridge.clients.antigravity.cli_session.verify_endpoint'), \

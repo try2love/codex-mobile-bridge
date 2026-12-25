@@ -10,7 +10,7 @@ import tempfile
 from contextlib import ExitStack
 import time
 
-from bridge.features.sessions.stream_json import has_stored_text, iter_wire_json, read_record
+from bridge.features.sessions.stream_json import read_history_frames, read_record, write_history_frames
 from bridge.clients.zcode.installation import renderer_url
 from bridge.clients.zcode.transport import bind_workspace_registry, expression, needs_workspace_registry, operation_timeout
 
@@ -90,44 +90,16 @@ def history_request(request):
 
 def write_packet(value, send, *, history=False):
     """Only verified history replies may span multiple private frames."""
-    if history and has_stored_text(value):
-        chunks = iter_wire_json(value)
-    else:
-        data = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
-        if len(data) <= MAX_FRAME:
-            send(data)
-            return
-        if not history:
-            raise ValueError("ZCode private packet too large")
-        chunks = (data[i:i+64*1024] for i in range(0, len(data), 64*1024))
-    # A raw NUL cannot be a complete JSON document or part of its UTF-8 text.
-    send(b"\0")
-    pending = bytearray()
-    for chunk in chunks:
-        pending.extend(chunk)
-        if len(pending) >= 256 * 1024:
-            send(bytes(pending))
-            pending.clear()
-    if pending:
-        send(bytes(pending))
-    send(b"\0")
+    if history:
+        return write_history_frames(value, send, MAX_FRAME)
+    data = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
+    if len(data) > MAX_FRAME:
+        raise ValueError("ZCode private packet too large")
+    send(data)
 
 
 def read_packet(receive, *, history=False):
-    raw = receive()
-    if raw != b"\0" or not history:
-        return json.loads(raw)
-    with tempfile.TemporaryFile() as spool:
-        while True:
-            part = receive()
-            if part == b"\0":
-                break
-            if not part:
-                raise EOFError("Incomplete ZCode history reply")
-            spool.write(part)
-        length = spool.tell()
-        spool.seek(0)
-        return read_record(spool, length)
+    return read_history_frames(receive) if history else json.loads(receive())
 
 
 class QuitUnsupported(ValueError):

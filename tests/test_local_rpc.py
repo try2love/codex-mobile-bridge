@@ -12,6 +12,32 @@ from bridge.clients.local_rpc import LocalService, LocalRequestNotSent, packet, 
 
 
 class LocalRpcTests(unittest.TestCase):
+    def test_only_negotiated_history_may_span_local_frames(self):
+        from bridge.features.sessions.stream_json import StoredString, iter_wire_json
+        text = 'history🙂' * 210000
+        record = {'ok': True, 'value': {'result': {'thread': {'turns': [{'items': [{'text': text}]}]}}}}
+        stream = io.BytesIO()
+        with patch('bridge.clients.local_rpc.MAX_FRAME', 32768):
+            with self.assertRaises(ValueError):
+                write_packet(stream.write, record)
+            self.assertEqual(stream.tell(), 0)
+            write_packet(stream.write, record, history=True)
+            end = stream.tell()
+            write_packet(stream.write, {'next': True})
+            stream.seek(0)
+            with self.assertRaises(ValueError):
+                read_packet(stream.read)
+            stream.seek(0)
+            reply = read_packet(lambda n: stream.read(min(n, 691)), history=True)
+            self.assertIsInstance(reply['value']['result']['thread']['turns'][0]['items'][0]['text'], StoredString)
+            self.assertEqual(json.loads(b''.join(iter_wire_json(reply))), record)
+            self.assertEqual(stream.tell(), end)
+            self.assertEqual(read_packet(stream.read), {'next': True})
+            stream.truncate(end-1)
+            stream.seek(0)
+            with self.assertRaises(EOFError):
+                read_packet(stream.read, history=True)
+
     def test_windows_pre_dispatch_and_explicit_peer_rejection_remain_retryable(self):
         from bridge.platforms import windows
         service = LocalService('.tmp', 'fixture')

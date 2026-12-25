@@ -17,6 +17,7 @@ import urllib.error
 import urllib.request
 
 from bridge.clients.errors import BridgeUnavailable, ResumePreflightBlocked
+from bridge.features.sessions.stream_json import JsonReader, JsonStream
 from bridge.platforms.antigravity import endpoint, invalidate_endpoint_cache, verify_endpoint
 from .model import SLASH_NAME, SURFACE_LABELS, format_tool_call, _parse_iso_seconds
 from .store import SURFACE_DIRS, local_file_path
@@ -578,11 +579,22 @@ def _split_model_variant(model_id, label):
 
 
 _DEFAULT_RPC_MAX_BYTES = 8 * 1024 * 1024
-# Optional notification enrichment uses tighter socket and response limits.
-_TAIL_STEPS_MAX_BYTES = 1024 * 1024
+# Optional notification enrichment may not hold up foreground status reads.
 _TAIL_STEPS_TIMEOUT = 2
-_GENERATOR_METADATA_MAX_BYTES = 64 * 1024 * 1024
 _USER_STATUS_CACHE_TTL = 30.0
+_TRAJECTORY_READS = frozenset({
+    'GetAllCascadeTrajectories', 'GetCascadeTrajectory',
+    'GetCascadeTrajectorySteps', 'GetCascadeTrajectoryGeneratorMetadata',
+})
+
+
+class _TrajectoryReader(JsonReader):
+    def history_leaf(self, path):
+        # Actions and review evidence must reach their validators verbatim.
+        if any(key in path for key in ('requestedInteraction', 'waitingSteps',
+                                       'subagentWaitingSteps', 'runCommand', 'unifiedDiff')):
+            return False
+        return super().history_leaf(path)
 
 
 class AntigravityCli:
@@ -715,19 +727,15 @@ class AntigravityCli:
                 timeout = 30 if method in ('StartCascade', 'SendUserCascadeMessage') else 8
                 if method == 'GetCascadeTrajectorySteps':
                     timeout = _TAIL_STEPS_TIMEOUT
-                max_bytes = (
-                    _TAIL_STEPS_MAX_BYTES if method == 'GetCascadeTrajectorySteps' else
-                    _GENERATOR_METADATA_MAX_BYTES
-                    if method == 'GetCascadeTrajectoryGeneratorMetadata'
-                    else _DEFAULT_RPC_MAX_BYTES
-                )
                 with self._opener.open(request, timeout=timeout) as response:
-                    raw = response.read(max_bytes + 1)
-                if len(raw) > max_bytes:
-                    raise ValueError('Antigravity 原生回复过大')
-                if method == 'GetAllCascadeTrajectories' and not raw:
-                    raise ValueError('Antigravity 任务状态回复为空')
-                result = json.loads(raw) if raw else {}
+                    if method in _TRAJECTORY_READS:
+                        reader = _TrajectoryReader(JsonStream(response))
+                        result = reader.read(allow_eof=method != 'GetAllCascadeTrajectories') or {}
+                    else:
+                        raw = response.read(_DEFAULT_RPC_MAX_BYTES + 1)
+                        if len(raw) > _DEFAULT_RPC_MAX_BYTES:
+                            raise ValueError('Antigravity 原生回复过大')
+                        result = json.loads(raw) if raw else {}
                 if not isinstance(result, dict):
                     raise ValueError('Antigravity 原生回复无效')
                 verify_endpoint(target)
@@ -760,16 +768,13 @@ class AntigravityCli:
                     raise BridgeUnavailable('Antigravity 原生操作未确认，请检查电脑原会话后再操作') from None
                 finally:
                     exc.close()
-            except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException) as exc:
+            except (OSError, ValueError, EOFError, urllib.error.URLError, http.client.HTTPException) as exc:
                 if targets is not None:
                     targets.pop(surface, None)
                 invalidate_endpoint_cache(surface)
                 logging.getLogger(__name__).warning('Antigravity RPC %s failed: %s', method, type(exc).__name__)
                 # Do not expose native error bodies, tokens or retry a write.
-                err = BridgeUnavailable('Antigravity 原生操作未确认，请检查电脑原会话后再操作')
-                if method == 'GetCascadeTrajectoryGeneratorMetadata' and isinstance(exc, ValueError) and str(exc) == 'Antigravity 原生回复过大':
-                    err._sticky_for_step = True
-                raise err from None
+                raise BridgeUnavailable('Antigravity 原生操作未确认，请检查电脑原会话后再操作') from None
 
     def invalidate_user_status_cache(self, surface=None):
         with self._cache_lock:

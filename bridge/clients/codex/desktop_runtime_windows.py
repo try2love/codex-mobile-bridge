@@ -19,7 +19,7 @@ from .app_server import (AppServerError, AppServerUnavailable, AppServerUnknownR
 from .desktop_runtime import (VERSION, _read, _write, directory, exclusive_lock,
                               process_identity, require_inactive, server_arguments, verify_record)
 from .desktop_runtime_host import _forward_input
-from .desktop_stdio import DesktopStdio, MAX_LINE, METADATA_METHODS
+from .desktop_stdio import DesktopStdio, MAX_LINE, METADATA_METHODS, _forward_native_output, emit_native
 
 
 NAME = 'codex-desktop'
@@ -91,8 +91,12 @@ class MetadataClient:
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise AppServerRequestNotSent('Codex 原生连接已变化') from exc
         try:
-            response = self.service._exchange({'command': 'call', 'generation': self.record['generation'],
-                                               'method': method, 'params': params}, timeout=timeout)
+            history = method == 'thread/read' and params.get('includeTurns') is True
+            request = {'command': 'call', 'generation': self.record['generation'],
+                       'method': method, 'params': params}
+            if history:
+                request['historyFrames'] = 1
+            response = self.service._exchange(request, timeout=timeout, history=history)
         except LocalRequestNotSent as exc:
             raise AppServerRequestNotSent(str(exc)) from exc
         except (OSError, ValueError, EOFError, KeyError, TypeError) as exc:
@@ -250,8 +254,7 @@ def _serve(config, app, arguments, initialize, env, native, *, dispatcher=None):
 
     def emit(message):
         with output_lock:
-            sys.stdout.buffer.write(json.dumps(message, ensure_ascii=False).encode('utf-8') + b'\n')
-            sys.stdout.buffer.flush()
+            emit_native(sys.stdout.buffer, message)
 
     def write(data):
         offset = 0
@@ -282,7 +285,7 @@ def _serve(config, app, arguments, initialize, env, native, *, dispatcher=None):
                 supplied = message.get('token')
                 if not isinstance(supplied, str) or not hmac.compare_digest(supplied, token):
                     return
-                dispatched = False
+                dispatched = history = False
                 try:
                     _verify(record)
                     request = message.get('request')
@@ -292,13 +295,16 @@ def _serve(config, app, arguments, initialize, env, native, *, dispatcher=None):
                         value = {'generation': generation, 'home': config['home'], 'ready': router.ready}
                     elif request.get('command') == 'call' and request.get('generation') == generation:
                         dispatched = True
+                        history = (request.get('historyFrames') == 1 and request.get('method') == 'thread/read'
+                                   and isinstance(request.get('params'), dict)
+                                   and request['params'].get('includeTurns') is True)
                         value = router.request_packet(request.get('method'), request.get('params'), timeout=max(.01, deadline-time.monotonic()))
                     else:
                         raise ValueError('原生元数据请求无效')
                     response = {'ok': True, 'value': value}
                 except (OSError, ValueError, AppServerError, EOFError) as exc:
                     response = {'ok': False, 'error': str(exc), 'notSent': not dispatched or isinstance(exc, AppServerRequestNotSent)}
-                write_packet(lambda data: pipe.send(data, timeout=5), response)
+                write_packet(lambda data: pipe.send(data, timeout=5), response, history=history)
         except (OSError, ValueError, EOFError, KeyError, TypeError) as exc:
             logging.getLogger(__name__).warning('Codex local metadata peer rejected: %s', exc)
         finally:
@@ -317,16 +323,7 @@ def _serve(config, app, arguments, initialize, env, native, *, dispatcher=None):
 
     def output():
         try:
-            while not stopped.is_set():
-                line = child.stdout.readline(MAX_LINE + 2)
-                if not line:
-                    return
-                if len(line.rstrip(b'\r\n')) > MAX_LINE:
-                    raise ValueError('原生回执超过消息大小限制')
-                message = json.loads(line)
-                if not isinstance(message, dict):
-                    raise ValueError('原生回执格式无效')
-                router.from_native(message)
+            _forward_native_output(child.stdout, router, stopped)
         except (OSError, ValueError, AppServerError):
             pass
         finally:

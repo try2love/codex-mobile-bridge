@@ -1,5 +1,6 @@
 """Tests for Antigravity platform process filtering, endpoint caching, and LS RPC lock separation."""
 import http.client
+import io
 import json
 import os
 from pathlib import Path
@@ -187,11 +188,9 @@ class AntigravityPerfPlatformTests(unittest.TestCase):
         def lookup(surface, home):
             return {'address': 'http://127.0.0.1:12345', 'token': 'fixture', 'surface': surface,
                     'identity': {'pid': 1 if surface == 'app' else 2}}
-        response = mock.MagicMock()
-        response.__enter__.return_value.read.return_value = b'{}'
         with mock.patch('bridge.clients.antigravity.cli_session.endpoint', side_effect=lookup) as discover, \
                 mock.patch('bridge.clients.antigravity.cli_session.verify_endpoint') as verify, \
-                mock.patch.object(cli._opener, 'open', return_value=response) as opened:
+                mock.patch.object(cli._opener, 'open', side_effect=lambda *a, **kw: io.BytesIO(b'{}')) as opened:
             with cli.detail_scope():
                 self.assertTrue(cli.available())
                 for _ in range(3):
@@ -254,9 +253,7 @@ class AntigravityPerfPlatformTests(unittest.TestCase):
                 body = json.dumps({'tasks': []}).encode()
             else:
                 body = b'{}'
-            resp = mock.MagicMock()
-            resp.__enter__.return_value.read.return_value = body
-            return resp
+            return io.BytesIO(body)
 
         with mock.patch('bridge.clients.antigravity.cli_session.endpoint', return_value=target), \
                 mock.patch('bridge.clients.antigravity.cli_session.verify_endpoint'), \
