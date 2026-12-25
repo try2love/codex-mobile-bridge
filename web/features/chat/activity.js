@@ -118,6 +118,16 @@ function chatElapsedShort(start,now,estimate){
   const text=estimate?'预计用时 {time}':'用时 {time}';
   return (typeof BridgeI18n==='undefined'?text:BridgeI18n.t(text)).replace('{time}',time);
 }
+// A page can start mid-turn. Only the original input can anchor an estimate;
+// never promote a process timestamp or a follow-up to a native turn start.
+function chatInputClock(turn,now){
+  if(turn.start!=null||turn.end!=null||turn.status!=='inProgress'||turn.answerKey)return;
+  const first=turn.rows[0]?.row;
+  if(first?.role!=='user'||first.originalQuestion===false||first.kind==='steeringUserMessage'||
+     ['steer','response','supplement'].includes(first.interaction))return;
+  const at=chatMessageDate(first.timestamp)?.getTime();
+  if(at>0&&at<=now)return at;
+}
 // One local display clock. Network loss changes certainty, never the start
 // instant or the state of an Agent. A detached archive has no running clock.
 const chatTurnClocks=(()=>{
@@ -241,6 +251,7 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
     const ticking=running&&String(latest)===turn.id&&!turn.end&&!turn.answerKey&&!window.OfflineChatReader?.historyOnly&&
       !window.BridgeHotOffline?.cloudPreview&&(live||offline||chatClockOffline());
     turn.observedAt=ticking?Date.now():existing.get(key)?.__chatTurn?.observedAt;
+    const inputAt=ticking?chatInputClock(turn,turn.observedAt):undefined;
     const duration=chatTurnCompletionLabel(turn,{live:ticking});
     const runningLabel=typeof BridgeI18n==='undefined'?'正在思考与执行…':BridgeI18n.t('正在思考与执行…');
     const label=running?duration||runningLabel:duration;
@@ -326,7 +337,8 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
       }
       const remaining=ticking&&!shown&&document.documentElement?.dataset?.showProcess!=='false'
         ?chatSleepRemaining(summary,now,estimate):'';
-      if(ticking&&(remaining||estimate))text=chatElapsedShort(turn.start,now,estimate&&!remaining)||text;
+      if(inputAt)text=chatElapsedShort(inputAt,now,true)||text;
+      else if(ticking&&(remaining||estimate))text=chatElapsedShort(turn.start,now,estimate&&!remaining)||text;
       text=chatClockText(control.__chatLabel,remaining&&text===runningLabel?'':text,remaining,summary);
       if(control.getAttribute('aria-label')!==text)control.setAttribute('aria-label',text);
     };
@@ -386,7 +398,7 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
       toggle(!control.__chatOpen);
     };
     const previousOpen=control.__chatOpen;update();
-    chatTurnClocks(control,ticking&&(turn.start||summary)?paintClock:null);
+    chatTurnClocks(control,ticking&&(turn.start||inputAt||summary)?paintClock:null);
     // A new process page may arrive before there are visible steps. Replay
     // the current choice for that page without reopening an older one.
     const pages=process.filter(({row})=>row.kind==='syncProcessPage'&&row.pageDirection==='earlier').map(({row})=>row.processKey);

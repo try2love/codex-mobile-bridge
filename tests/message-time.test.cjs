@@ -104,3 +104,16 @@ test('chat list time always includes HH:mm MM/dd using only a native clock',()=>
  const previous=new Date(2020,0,2,9,8);assert.equal(ctx.chatListTime(previous.getTime()),'09:08 01/02');
  for(const absent of [null,undefined,0,true,'yesterday','2026-11-22T03:04:05'])assert.equal(ctx.chatListTime(absent),'');
 });
+
+test('only the original user input anchors a running estimate, regardless of client',()=>{
+ const ctx=vm.createContext({Date});vm.runInContext(fs.readFileSync('web/features/chat/activity.js','utf8'),ctx);
+ const now=Date.now(),at=now-65000,turn={status:'inProgress'},row={role:'user',timestamp:at};
+ const estimate=(change={},fields={})=>ctx.chatInputClock({...turn,...fields,rows:[{row:{...row,...change}}]},now);
+ assert.equal(estimate(),at);
+ assert.equal(estimate({timestamp:new Date(at).toISOString(),originalQuestion:true}),at);
+ for(const change of [{originalQuestion:false},{role:'activity'},{role:'assistant'},{interaction:'response'},
+    {interaction:'supplement'},{interaction:'steer'},{kind:'steeringUserMessage'},{timestamp:null},{timestamp:now+1},{timestamp:'bad'}])
+   assert.equal(estimate(change),undefined);
+ for(const fields of [{start:at-1000},{end:now},{status:'completed'},{answerKey:'final'}])
+   assert.equal(estimate({},fields),undefined);
+});

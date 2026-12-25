@@ -837,3 +837,31 @@ for(const [provider,names,icons] of [
   await expect(page.locator('[data-agent-fixture] .ds-composer textarea')).toHaveValue('保留本地草稿');
   expect(await page.evaluate(()=>agentFixture.calls.filter(call=>call.body))).toEqual([]);
 });
+
+for(const provider of ['antigravity','claude','deepseek','zcode'])test(provider+' running clock estimates from the original input when native start is absent',async({page})=>{
+  const root=await openFoldingRun(page,provider,{processDefault:'open'});
+  await page.evaluate(()=>{
+    const f=agentFixture;f.now=Date.now();Date.now=()=>f.now;
+    f.messages=f.messages.map(({turnStartedAt,...row},index)=>({...row,turnCompletionKnown:false,
+      timestamp:index?f.now-1000:f.now-65000,...(!index?{originalQuestion:true}:{})}));
+    f.view.renderMessages(f.messages);
+  });
+  const timer=root.locator('.chat-turn-locator');
+  await expect(timer).toHaveText('预计用时 01:05',{timeout:3000});
+  await page.evaluate(()=>{agentFixture.now+=2000;});
+  await expect(timer).toHaveText('预计用时 01:07');
+  await page.evaluate(()=>{
+    const f=agentFixture;
+    f.view.renderMessages(f.messages.map(row=>({...row,turnStartedAt:f.now-3000})));
+  });
+  await expect(timer).toHaveText('用时 3 秒');
+  await page.evaluate(()=>{
+    const f=agentFixture;f.view.renderMessages(f.messages.slice(1));
+  });
+  await expect(timer).toHaveText('正在思考与执行…');
+  await page.evaluate(()=>{
+    const f=agentFixture;f.view.renderMessages(f.messages.map(row=>({...row,turnStatus:'completed',turnCompletionKnown:true})));
+  });
+  await expect(timer).toHaveCount(0);
+  expect(await page.evaluate(()=>agentFixture.calls.filter(call=>call.body))).toEqual([]);
+});
