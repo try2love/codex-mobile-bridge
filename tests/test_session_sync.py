@@ -682,7 +682,7 @@ class DesktopProviderSyncTests(unittest.TestCase):
                 self.resume(manager, provider, 'recent')
                 self.assertEqual(calls[0], (None, 40))
 
-    def test_only_page_size_can_retry_and_one_record_is_a_hard_stop(self):
+    def test_only_page_size_retries_and_failed_native_reads_are_not_replayed(self):
         for error, calls in ((BridgeUnavailable('not authorized'), 1), (HistoryPageTooLarge('too large'), 4)):
             manager = self.manager('claude', [])
             manager.call.side_effect = error

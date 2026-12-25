@@ -2,11 +2,7 @@ class BridgeUnavailable(ValueError):
     """The desktop adapter is disconnected or cannot confirm an operation."""
 
 
-class HistoryReadLimit(BridgeUnavailable):
-    """The next whole history record cannot fit a bounded read."""
-
-
-class HistoryPageTooLarge(HistoryReadLimit):
+class HistoryPageTooLarge(BridgeUnavailable):
     """A paged, read-only reply exceeded the connector's transport limit."""
 
 

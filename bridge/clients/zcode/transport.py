@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from bridge.clients.websocket import WebSocket
+from bridge.features.sessions.stream_json import JsonReader
 from .installation import renderer_url
 
 
@@ -110,6 +111,8 @@ def request_native(request):
     with socket.create_connection(('127.0.0.1', port), timeout=remaining()) as stream:
         with stream.makefile('rwb', buffering=0) as pipe:
             ws = WebSocket(pipe, pipe, path=path, host=f'127.0.0.1:{port}')
+            if request.get("action") in ("history", "detail"):
+                ws.message_reader = lambda source: JsonReader(source).read()
             sequence = 0
 
             def rpc(method, params):

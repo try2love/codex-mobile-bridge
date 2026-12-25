@@ -8,6 +8,7 @@ from bridge.clients.file_mentions import display_file_mentions
 from bridge.features.sessions.file_changes import incomplete_edit, structured_change, text_change, valid_path
 from bridge.features.sessions.review_context import snapshot_context
 from bridge.clients.claude.history import local_command_text
+from bridge.features.sessions.stream_json import StoredString, as_text, has_stored_text, join_text, json_body, text_length
 from bridge.features.sessions.sleep import end_tool_sleep, project_tool_sleep
 
 NAMESPACE = uuid.UUID('6b9ab66b-a02a-4074-a7d6-fde5a3115173')
@@ -143,6 +144,8 @@ def turns(value):
 
 
 def _edit_call(name, identifier, params):
+    if has_stored_text(params):
+        return None  # A preview must not serve as file-change evidence.
     path = params.get('file_path')
     if not valid_path(path):
         return None
@@ -162,7 +165,7 @@ def _edit_result(block, evidence):
     receipt = {'id': identifier, 'success': block.get('is_error') is False}
     if not isinstance(evidence, dict) or ('is_error' in block and not receipt['success']):
         return receipt
-    if incomplete_edit(evidence):
+    if incomplete_edit(evidence) or has_stored_text(evidence):
         return {'id': identifier, 'success': False}
     path = evidence.get('filePath') or evidence.get('file_path')
     if ('filePath' in evidence or 'file_path' in evidence or evidence.get('type') == 'create') and not valid_path(path):
@@ -213,14 +216,14 @@ def transcript(value):
             if isinstance(content, str):
                 error_text = content
             elif isinstance(content, list):
-                error_text = '\n'.join(block['text'] for block in content if isinstance(block, dict)
-                                       and block.get('type') == 'text' and isinstance(block.get('text'), str))
+                error_text = join_text([block['text'] for block in content if isinstance(block, dict)
+                                       and block.get('type') == 'text' and isinstance(block.get('text'), str)])
             else:
                 error_text = ''
             # Do not surface the raw error envelope or turn a nested failure into a parent outcome.
             event_id = event.get('uuid') or message.get('id') or str(index)
             failure = {'id': str(event_id) + ':error', 'eventId': str(event_id), 'role': 'error', 'kind': 'error',
-                       'text': error_text.strip() or '模型调用失败'}
+                       'text': error_text if isinstance(error_text, StoredString) else error_text.strip() or '模型调用失败'}
             if event.get('timestamp') is not None:
                 failure['timestamp'] = event['timestamp']
             if _primary_event(event) and not any(event.get(key) for key in (
@@ -247,7 +250,7 @@ def transcript(value):
         def flush():
             nonlocal text_part
             if texts:
-                result.append({'id':str(event_id)+':text:'+str(text_part), 'eventId':str(event_id), 'role':role,'text':'\n'.join(texts),
+                result.append({'id':str(event_id)+':text:'+str(text_part), 'eventId':str(event_id), 'role':role,'text':join_text(texts),
                                **reply_label})
                 text_part += 1
                 texts.clear()
@@ -255,13 +258,13 @@ def transcript(value):
             if not isinstance(block, dict):
                 continue
             if block.get('type') in ('text', 'input_text', 'output_text'):
-                texts.append(str(block.get('text', '')))
+                texts.append(as_text(block.get('text', '')))
             elif block.get('type') == 'tool_use':
                 flush();name=str(block.get('name','工具'));params=block.get('input',{})
                 title=name;body='';task_changed=False
                 if isinstance(params,dict):
                     title=params.get('description') or params.get('subject') or name
-                    body=json.dumps(params,ensure_ascii=False,indent=2)
+                    body=json_body(params)
                     if name == 'TodoWrite':
                         tasks={str(i):{'content':str(t.get('content') or t.get('subject') or ''),'status':t.get('status','pending')} for i,t in enumerate(params.get('todos',[])) if isinstance(t,dict)}
                         body='\n'.join(('✓ ' if t['status']=='completed' else '◌ ')+t['content'] for t in tasks.values()) or body
@@ -281,7 +284,7 @@ def transcript(value):
                             task_changed=True
                 result.append({'id':str(event_id)+':tool:'+str(part),'role':'activity','kind':'step','title':title,'text':body or name,'status':block.get('status',''), 'tool':name,
                                **({'toolName':name[:160]} if isinstance(block.get('name'), str) and block['name'] else {}),
-                               'activityInputLength':len(body or name), 'activityOutputOffset':len(body or name), **({'tasks':task_snapshot()} if task_changed else {})})
+                               'activityInputLength':text_length(body or name), 'activityOutputOffset':text_length(body or name), **({'tasks':task_snapshot()} if task_changed else {})})
                 project_tool_sleep(result[-1], name, params, block)
                 if isinstance(block.get('id'), str) and block['id']:
                     tool_calls[block['id']] = result[-1]
@@ -294,14 +297,14 @@ def transcript(value):
                             edit['cwd'] = event.get('cwd')
                             result[-1]['_editCall'] = edit
                     content=params.get('content')
-                    if content is None and 'new_string' in params:
+                    if content is None and 'new_string' in params and not has_stored_text(params):
                         content='\n'.join('-'+s for s in str(params.get('old_string','')).splitlines())+'\n'+'\n'.join('+'+s for s in str(params['new_string']).splitlines())
-                    if name == 'MultiEdit' and isinstance(params.get('edits'), list):
+                    if name == 'MultiEdit' and isinstance(params.get('edits'), list) and not has_stored_text(params):
                         content='\n\n'.join('\n'.join('-'+s for s in str(e.get('old_string','')).splitlines())+'\n'+'\n'.join('+'+s for s in str(e.get('new_string','')).splitlines()) for e in params['edits'] if isinstance(e,dict))
-                    if content is not None:result.append({'id':str(event_id)+':code:'+str(part),'role':'activity','kind':'code','activityType':'file-edit','title':params.get('file_path','文件变更'),'language':'diff' if name!='Write' else '', 'changeType':'write' if name=='Write' else 'edit', 'text':str(content)})
+                    if content is not None:result.append({'id':str(event_id)+':code:'+str(part),'role':'activity','kind':'code','activityType':'file-edit','title':params.get('file_path','文件变更'),'language':'diff' if name!='Write' else '', 'changeType':'write' if name=='Write' else 'edit', 'text':as_text(content)})
             elif block.get('type') == 'tool_result':
                 flush();content=block.get('content','')
-                if isinstance(content,list):content='\n'.join(str(b.get('text','')) for b in content if isinstance(b,dict))
+                if isinstance(content,list):content=join_text([as_text(b.get('text','')) for b in content if isinstance(b,dict)])
                 call = tool_calls.get(block.get('tool_use_id')) if isinstance(block.get('tool_use_id'), str) else None
                 status = 'failed' if block.get('is_error') is True else 'completed' if block.get('is_error') is False else None
                 if call is not None and status:
@@ -321,7 +324,7 @@ def transcript(value):
                         and not incomplete_edit(block) and (call is None or call.get('_editCall'))):
                     receipt = _edit_result(block, evidence)
                     receipt['source'] = event.get('sourceToolAssistantUUID')
-                if content or receipt:result.append({'id':str(event_id)+':result:'+str(part),'role':'activity','kind':'step','title':'执行结果','text':str(content or '')[:30000],
+                if content or receipt:result.append({'id':str(event_id)+':result:'+str(part),'role':'activity','kind':'step','title':'执行结果','text':as_text(content or ''),
                                           **({'_editResult':receipt} if receipt else {}),
                                           **({'status':status} if status else {}),
                                           'activityInputLength':0, 'activityOutputOffset':0,
@@ -335,7 +338,7 @@ def transcript(value):
             elif block.get('type') == 'thinking_summary':
                 flush()
                 summary=block.get('text') or block.get('summary')
-                if summary:result.append({'id':str(event_id)+':thinking:'+str(part),'role':'reasoning','kind':'reasoning','title':'思考摘要','text':str(summary), **reply_label})
+                if summary:result.append({'id':str(event_id)+':thinking:'+str(part),'role':'reasoning','kind':'reasoning','title':'思考摘要','text':as_text(summary), **reply_label})
         flush()
         # One native event can contain multiple text/image/tool blocks.
         for row in result[first_part:]:
@@ -350,7 +353,8 @@ def transcript(value):
                     row['timestamp'] = event['timestamp']
                 break
     for message in result:
-        display_file_mentions(message)
+        if not isinstance(message.get('text'), StoredString):
+            display_file_mentions(message)
     return result
 
 
@@ -374,6 +378,9 @@ def history_image(value, source):
         url = block.get('image_url') or block.get('url')
         if isinstance(url, dict):
             url = url.get('url')
+        if isinstance(url, StoredString):
+            from bridge.features.workspace.uploads import MAX_FILE
+            url = url.read(((MAX_FILE + 2) // 3) * 4 + 128)
         match = re.fullmatch(r'data:(image/(?:png|jpeg|gif|webp));base64,(.*)', url) if isinstance(url, str) else None
         if match:
             return {'mediaType': match[1], 'data': match[2]}

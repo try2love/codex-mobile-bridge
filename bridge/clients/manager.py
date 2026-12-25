@@ -24,7 +24,7 @@ from bridge.features.sessions.offline_delivery import (
     DeliveryBlocked, admit as admit_delivery, fingerprint as delivery_fingerprint, proof as delivery_proof, require_intent)
 from bridge.clients.claude.accounts import ClaudeLoginDatabaseUnavailable
 from bridge.clients.deepseek.adapter import DeepSeek, BRIDGE_REVISION, LIFECYCLE_REVISIONS, UPDATE_REASON
-from bridge.clients.errors import (BridgeUnavailable, HistoryPageTooLarge, HistoryReadLimit,
+from bridge.clients.errors import (BridgeUnavailable, HistoryPageTooLarge,
                                    TaskStateUnavailable, ResumePreflightBlocked)
 from bridge.clients.codex.catalog import ModelStore, MODEL_REFRESH_SECONDS
 from bridge.clients.discovery import DISCOVERY_REVISION
@@ -35,7 +35,8 @@ from bridge.platforms.windows import session as windows_session
 from bridge.features.sessions.pins import SessionPins
 from bridge.features.sessions.archive import ArchiveCommands
 from bridge.features.sessions.projects import Projects
-from bridge.features.sessions.timeline import Timeline, encoded
+from bridge.features.sessions.timeline import Timeline, content_identity, encoded
+from bridge.features.sessions.stream_json import has_stored_text
 from bridge.features.sessions.tool_images import public_turns
 from bridge.features.sessions.file_changes import PRIVATE_FIELDS, recorded_changes
 from bridge.features.sessions import sync as history_sync
@@ -1839,9 +1840,13 @@ class DesktopSessions:
     @staticmethod
     def _history_page_fingerprint(page):
         session = page.get('session') or {}
-        payload = encoded([page.get('history'), page.get('messages', []),
-                           session.get('status'), session.get('turnStatus'), bool(session.get('requests'))])
-        return hashlib.sha256(payload).hexdigest()[:24], len(payload)
+        fields = [page.get('history'), page.get('messages', []),
+                  session.get('status'), session.get('turnStatus'), bool(session.get('requests'))]
+        payload = encoded(fields)
+        # Stored strings serialize as previews. A tail edit must invalidate
+        # unversioned cached pages even when the first 1024 characters match.
+        identity = encoded(content_identity(fields)) if has_stored_text(fields) else payload
+        return hashlib.sha256(identity).hexdigest()[:24], len(payload)
 
     @staticmethod
     def _project_history(batches, newest, more, complete):
@@ -1945,6 +1950,14 @@ class DesktopSessions:
                        and cached.get('revision_bound') and file_revision is not None
                        and cached['revision'] == file_revision
                        and not history_sync.needs_older(cached['timeline'], mode, options))
+        # A reader that just opened a body can finish that exact immutable
+        # version without fetching the entire native reply per 16k fragment.
+        # First reads, edits, invalidations and file evidence still revalidate.
+        chunk = (options.get('key'), options.get('version'), options.get('offset'))
+        if (not scan and mode == 'body' and not transfer_attachments and cached and not slice_read
+                and options.get('fileIndex') is None and options.get('fileContext') is None
+                and cached.get('nextBody') == chunk and options.get('ifVersion') is None):
+            reuse_slice = True
         if reuse_slice:
             timeline = cached['timeline']
             newest = {'session': {'cwd': cached.get('cwd')}}
@@ -2027,13 +2040,13 @@ class DesktopSessions:
                                 native, older_limit = read_page(older_limit, native_cursor)
                                 if native is None:
                                     break
-                            except HistoryReadLimit:
+                            except HistoryPageTooLarge:
                                 # Only the optional older fill can be deferred. Never
                                 # skip the record or publish a head without its prompt.
                                 if mode != 'recent' or options.get('turnLimit'):
                                     raise
                                 candidate = DesktopSessions._project_history(batches, newest, True, False)
-                                candidate.meta['syncReadLimit'] = True
+                                candidate.meta['syncPageUnavailable'] = True
                                 if history_sync.large_recent_start(candidate) is None:
                                     raise
                                 timeline = candidate
@@ -2137,6 +2150,12 @@ class DesktopSessions:
                 raise BridgeUnavailable('客户端状态已变化，请重试')
             if reuse_slice and self.history_views.get(identity) is not cached:
                 return {'pending': True, 'scanReset': True}
+            if (mode == 'body' and not transfer_attachments and options.get('fileIndex') is None
+                    and not slice_read and result.get('next') and result.get('text')
+                    and has_stored_text(timeline.details.get(options.get('key')))):
+                current = self.history_views.get(identity)
+                if current and current['timeline'] is timeline:
+                    current['nextBody'] = (result['key'], result['version'], result['next'])
         if mode == 'recent':
             result['sourceVersion'] = watch_version
         if transfer_attachments:

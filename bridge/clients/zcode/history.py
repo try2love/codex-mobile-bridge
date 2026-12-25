@@ -8,6 +8,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 from bridge.clients.errors import BridgeUnavailable
+from bridge.features.sessions.stream_json import join_text, keep_text
 from bridge.features.sessions.file_changes import incomplete_edit, same_target, text_change
 from bridge.features.sessions.identity import same_cwd
 from bridge.features.sessions.sleep import project_tool_sleep
@@ -175,7 +176,7 @@ def _process_part(part, parent, *, cwd=None):
         fields = [field if isinstance(field, str) else json.dumps(field, ensure_ascii=False) if field else ''
                   for field in (state.get('input'), state.get('output'), state.get('error'))]
         row.update(role='activity', kind='toolCall', toolName=tool[:160], title=tool[:160],
-                   status=state.get('status'), text='\n\n'.join(field for field in fields if field),
+                   status=state.get('status'), text=join_text([keep_text(field) for field in fields if field], '\n\n'),
                    activityInputLength=len(fields[0]),
                    activityOutputOffset=len(fields[0]) + (2 if fields[0] and any(fields[1:]) else 0))
         meta = state.get('metadata')
@@ -189,6 +190,7 @@ def _process_part(part, parent, *, cwd=None):
                 change = text_change(path, applied.get('before'), applied.get('after'), 1, whole=True)
                 if change:
                     row['_turnFileChanges'] = [change]
+    row['text'] = keep_text(row['text'])
     if parent.get('turnId'):
         row['turnId'] = parent['turnId']
     return row
@@ -263,7 +265,7 @@ def saved_detail(home, sid, body=None):
             ids = [row['id'] for row in messages]
             parts = db.execute("""
                 SELECT p.id, p.message_id, json_extract(p.data, '$.text') AS text,
-                       json_extract(p.data, '$.type') AS kind, """ + ('p.data' if include_process else 'NULL AS data') + """
+                       json_extract(p.data, '$.type') AS kind, """ + ("CASE WHEN json_extract(p.data, '$.type') != 'text' THEN p.data END AS data" if include_process else 'NULL AS data') + """
                 FROM cli.part AS p WHERE p.session_id = ? AND p.message_id IN ("""
                 + ','.join('?' for _ in ids) + ') AND ' + visible_parts
                 + ' ORDER BY p.message_id, p.sequence, p.time_created, p.id', (sid, *ids))
@@ -272,14 +274,14 @@ def saved_detail(home, sid, body=None):
             by_id = {message['id']: message for message in messages}
             for part in parts:
                 if part['kind'] == 'text' and isinstance(part['text'], str):
-                    texts[part['message_id']].append(part['text'])
+                    texts[part['message_id']].append(keep_text(part['text']))
                 elif include_process and by_id[part['message_id']]['role'] == 'assistant':
                     process[part['message_id']].append(_process_part(part, by_id[part['message_id']], cwd=session.get('cwd')))
             from .reply_metadata import reply_models
             models = reply_models(db, sid, (m['id'] for m in messages if m['role'] == 'assistant'))
             for message in messages:
                 message.update(models.get(message['id'], {}))
-                message['text'] = '\n'.join(texts[message['id']])
+                message['text'] = join_text(texts[message['id']])
             if include_process:
                 messages = [row for message in messages
                             for row in (*process[message['id']], message)

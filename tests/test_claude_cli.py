@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from bridge.clients.claude import model
 from bridge.clients.claude.adapter import Claude
-from bridge.clients.claude.cli_session import ClaudeCli, ClaudeControlRejected, ResumePreflightBlocked, _Owned, _skill_catalog, _model_catalog, _cli_catalog, _cli_selection, _set_cli_settings, _auth_ready, _events, _saved
+from bridge.clients.claude.cli_session import ClaudeCli, ClaudeControlRejected, ResumePreflightBlocked, _Owned, _skill_catalog, _model_catalog, _cli_catalog, _cli_selection, _set_cli_settings, _auth_ready, _saved
 from bridge.clients.errors import BridgeUnavailable
 from bridge.clients.manager import DesktopSessions
 from bridge.clients.uploads import DesktopUploads
@@ -270,17 +270,8 @@ class ClaudeCliContract(unittest.TestCase):
         event = {'type': 'user', 'cwd': '/项目/中文目录',
                  'message': {'role': 'user', 'content': '中文标题\n正文内容'}}
         path.write_text(json.dumps(event, ensure_ascii=False)+'\n', encoding='utf-8')
-        original = Path.open
-        reads = []
-
-        def opening(target, *args, **kwargs):
-            if target == path:
-                reads.append(kwargs.get('encoding'))
-            return original(target, *args, **kwargs)
-
-        with patch.object(Path, 'open', opening):
-            self.assertEqual(_events(path), [event])
-        self.assertEqual(reads, ['utf-8'])
+        from bridge.clients.claude.history import page
+        self.assertEqual(page(path, 'fixture')[0][0]['message'], event['message'])
         saved_path = self.root/'中文项目'/(self.native + '.jsonl')
         saved_path.parent.mkdir()
         saved_path.write_text(path.read_text(encoding='utf-8'), encoding='utf-8')

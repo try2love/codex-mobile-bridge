@@ -41,6 +41,7 @@
   "bridge/clients/claude/remote_worker.py",
   "bridge/clients/claude/creation.py",
   "bridge/clients/claude/history.py",
+  "bridge/features/sessions/stream_json.py",
   "bridge/clients/claude/file_archive.py",
   "bridge/clients/deepseek/host.mjs",
   "bridge/clients/deepseek/plugin/package.json",

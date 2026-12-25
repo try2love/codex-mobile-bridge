@@ -872,7 +872,7 @@ class SessionStore:
         return result
 
     @staticmethod
-    def _recent_lines(path, turn_limit, end=None):
+    def _recent_lines(path, turn_limit, end=None, *, decoded=None):
         """Read complete turns backwards without parsing the older rollout prefix."""
         with path.open('rb') as stream:
             stream.seek(0, 2)
@@ -885,6 +885,17 @@ class SessionStore:
                     if stream.read(1) != b'\n':
                         raise ValueError('聊天历史分界点不在记录边界')
                 position = end
+            if decoded:
+                records, starts = [], 0
+                for offset, record in decoded(stream, position, position):
+                    if not isinstance(record, dict):
+                        continue
+                    records.append(record)
+                    if record.get('type') == 'event_msg' and (record.get('payload') or {}).get('type') == 'task_started':
+                        starts += 1
+                        if turn_limit is not None and starts >= turn_limit:
+                            return records[::-1], offset == 0, starts
+                return records[::-1], True, starts
             if turn_limit is None:
                 stream.seek(0)
                 return stream.read(position), True, 0
@@ -914,12 +925,12 @@ class SessionStore:
         payload = record.get('payload') if isinstance(record, dict) and record.get('type') == 'session_meta' else None
         return payload if isinstance(payload, dict) else {}
 
-    def _history_tail(self, path, thread_id, limit):
+    def _history_tail(self, path, thread_id, limit, *, decoded=None):
         # An edit starts a new physical segment of the same logical thread.
         # Only the parent's records before the recorded byte boundary survive.
         parts, seen, end = [], set(), None
         while True:
-            raw, complete, starts = self._recent_lines(path, limit, end)
+            raw, complete, starts = self._recent_lines(path, limit, end, decoded=decoded)
             parts.append(raw)
             if not complete:
                 break
@@ -946,6 +957,8 @@ class SessionStore:
             if path is None:
                 complete = False
                 break
+        if decoded:
+            return [row for part in reversed(parts) for row in part], complete
         return b''.join(reversed(parts)), complete
 
     def _parent_rollout(self, thread_id, parent):
@@ -1564,11 +1577,30 @@ class SessionStore:
                 if meta.get('model'):
                     result['latestModel'] = meta['model']
                 return result
-        raw, complete = self._history_tail(resolved, thread_id, turn_limit)
-        lines = raw.splitlines()
-        result = self._decode_history(thread_id, meta, _records(lines), complete, clock_records=_records(lines))
+        # The standalone SSH store serializes plain JSON on its own host.
+        # Local large rollouts can retain seekable bodies through projection.
+        if stat.st_size > 4 * 1024 * 1024 and __name__ == 'bridge.features.sessions.store':
+            from bridge.features.sessions.stream_json import join_text, reverse_records
+            scanned = 0
+
+            def measured(stream, end, budget):
+                nonlocal scanned
+                previous = end
+                for start, record in reverse_records(stream, end, budget):
+                    scanned += previous - start
+                    previous = start
+                    yield start, record
+
+            records, complete = self._history_tail(resolved, thread_id, turn_limit, decoded=measured)
+            result = self._decode_history(thread_id, meta, records, complete, join_text=join_text)
+            cacheable = scanned <= 4 * 1024 * 1024
+        else:
+            raw, complete = self._history_tail(resolved, thread_id, turn_limit)
+            lines = raw.splitlines()
+            result = self._decode_history(thread_id, meta, _records(lines), complete, clock_records=_records(lines))
+            cacheable = len(raw) <= 4 * 1024 * 1024
         with self.history_lock:
-            if len(raw) <= 4 * 1024 * 1024:
+            if cacheable:
                 self.history_cache[cache_key] = result
             while len(self.history_cache) > 8:
                 self.history_cache.popitem(last=False)

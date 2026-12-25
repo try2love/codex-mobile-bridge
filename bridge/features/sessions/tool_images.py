@@ -7,7 +7,7 @@ import json
 import threading
 from collections import OrderedDict
 
-from bridge.clients.codex.ipc_json import StoredString, has_stored_text
+from bridge.features.sessions.stream_json import StoredString, has_stored_text
 from bridge.features.workspace.uploads import image_type
 
 MAX_IMAGE_BYTES = 8 * 1024 * 1024

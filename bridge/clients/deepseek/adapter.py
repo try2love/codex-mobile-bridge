@@ -14,6 +14,7 @@ from bridge.clients.errors import BridgeUnavailable, DesktopInternalError, Histo
 from bridge.clients.file_mentions import file_mentions, display_file_mentions
 from bridge.features.sessions.file_changes import incomplete_edit, text_change, valid_path
 from bridge.features.sessions.create import ArchiveNotSent
+from bridge.features.sessions.stream_json import JsonReader, JsonStream, StoredString, has_stored_text, json_body, text_length
 from bridge.features.sessions.sleep import end_tool_sleep, project_tool_sleep
 from bridge.clients.deepseek.setup import MARKER, insertion, require_directory, connector_identity, legacy_account_configured, without_empty_array
 from bridge.clients.deepseek import provenance
@@ -278,12 +279,21 @@ class DeepSeek:
                 raise ValueError('Harness 端口无效')
             request = urllib.request.Request(f'http://127.0.0.1:{port}/mobile', data=json.dumps({'action': action, 'sid': sid, 'body': body or {}}).encode(), headers={'Authorization': 'Bearer '+config['token'], 'Content-Type': 'application/json'})
             with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open(request, timeout=30) as response:
-                raw = response.read(MAX_RESPONSE_BYTES + 1)
-            if len(raw) > MAX_RESPONSE_BYTES:
-                if action == 'detail' and 'historyLimit' in (body or {}):
-                    raise HistoryPageTooLarge('会话内容过大，请在桌面查看')
-                raise BridgeUnavailable('会话内容过大，请在桌面查看')
-            value = json.loads(raw)
+                paged = action == 'detail' and 'historyLimit' in (body or {})
+                if paged and body['historyLimit'] == 1:
+                    # No smaller native page exists. Keep the same cursor and
+                    # stream this read without changing the command channel.
+                    try:
+                        value = JsonReader(JsonStream(response)).read()
+                    except (ValueError, EOFError) as exc:
+                        raise BridgeUnavailable(self.connection_error()) from exc
+                else:
+                    raw = response.read(MAX_RESPONSE_BYTES + 1)
+                    if len(raw) > MAX_RESPONSE_BYTES:
+                        if paged:
+                            raise HistoryPageTooLarge('请缩小历史分页后重试')
+                        raise BridgeUnavailable('响应内容过大')
+                    value = json.loads(raw)
         except urllib.error.HTTPError as exc:
             try:
                 payload = json.loads(exc.read(4096))
@@ -494,13 +504,13 @@ def messages(records, *, cwd=None, turn_stream=False):
                     visible = True
         elif kind in ('tool/call', 'tool/result', 'todo/write'):
             tool = data.get('name') or data.get('toolName')
-            text = json.dumps(data, ensure_ascii=False, indent=2)
+            text = json_body(data)
             result.append({'id': str(event.get('seq')), 'role': 'activity', 'kind': kind,
-                           **_edit_evidence(kind, data, cwd),
+                           **({} if has_stored_text(data) else _edit_evidence(kind, data, cwd)),
                            'title': tool or kind, 'text': text,
                            **({'status': data['status']} if kind == 'tool/call' and isinstance(data.get('status'), str) else {}),
                            **({'activityType': 'tool-output'} if kind == 'tool/result' and not (isinstance(tool, str) and tool) else {'activityType': 'plan'} if kind == 'todo/write' else {}),
-                           **({'activityInputLength': len(text), 'activityOutputOffset': len(text)} if kind == 'tool/call' else
+                           **({'activityInputLength': text_length(text), 'activityOutputOffset': text_length(text)} if kind == 'tool/call' else
                               {'activityInputLength': 0, 'activityOutputOffset': 0} if kind == 'tool/result' else {}),
                            **({'toolName': tool[:160]} if isinstance(tool, str) and tool else {})})
             call_id = data.get('toolCallId') or data.get('callId')
@@ -521,5 +531,6 @@ def messages(records, *, cwd=None, turn_stream=False):
                 if row['role'] == 'assistant' and current_turn in states:
                     row['phase'] = 'commentary'
     for message in result:
-        display_file_mentions(message)
+        if not isinstance(message.get("text"), StoredString):
+            display_file_mentions(message)
     return result

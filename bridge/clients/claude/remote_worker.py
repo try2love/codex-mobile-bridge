@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 
 from bridge.clients.claude.file_archive import archive_paths, state as archive_file_state, change as archive_file_change, supported as archive_supported, assert_no_cli as archive_assert_no_cli
-from bridge.features.sessions.store import reverse_jsonl_lines
+from bridge.features.sessions.stream_json import iter_wire_json, json_records, reverse_records
 from bridge.clients.claude.history import MAX_PAGE_BYTES, image_event, session_custom_title, local_command_text, read_events
 from bridge.clients.claude.creation import creation_launch_options
 
@@ -174,21 +174,6 @@ def auth_ready(found):
     return auth_status(found['binary'], found['directory']).get('loggedIn') is True
 
 
-def events(path):
-    if path.stat().st_size > 20_000_000:
-        raise ValueError('Claude 会话记录过大')
-    result = []
-    with path.open(encoding='utf-8', errors='replace') as source:
-        for line in source:
-            try:
-                event = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(event, dict):
-                result.append(event)
-    return result
-
-
 def _file_stamp(fd):
     stat = os.fstat(fd)
     return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
@@ -199,10 +184,6 @@ def file_stamp(path):
     # stat(path) and fstat(fd) can expose different file identity metadata.
     with path.open('rb') as stream:
         return _file_stamp(stream.fileno())
-
-
-class _RecordTooLarge(ValueError):
-    """A stable but oversized line is distinct from stale or malformed cursors."""
 
 
 def history_page(path, identity, before=None, limit=40):
@@ -226,7 +207,7 @@ def history_page(path, identity, before=None, limit=40):
                 stream.seek(end - 1)
                 if stream.read(1) != b'\n':
                     raise ValueError('Claude 历史游标无效')
-        selected, boundary = read_events(reverse_jsonl_lines(stream, end, MAX_PAGE_BYTES), end, limit)
+        selected, boundary = read_events(reverse_records(stream, end, MAX_PAGE_BYTES), end, limit)
         has_more = boundary > 0
         if _file_stamp(stream.fileno()) != stamp:
             raise ValueError('Claude 历史读取期间发生变化')
@@ -236,8 +217,6 @@ def history_page(path, identity, before=None, limit=40):
             raise ValueError('Claude 历史读取期间发生变化') from exc
         if current != stamp:
             raise ValueError('Claude 历史读取期间发生变化')
-        if end and boundary == end:
-            raise _RecordTooLarge('单条历史记录超过读取限制，请在原客户端查看')
         cursor = None
         if has_more:
             data = json.dumps([identity, stamp, boundary], separators=(',', ':')).encode()
@@ -260,14 +239,8 @@ def saved(path, found, *, include_events=False):
     context = []
     history = [] if include_events else None
     try:
-        with path.open(encoding='utf-8', errors='replace') as source:
-            for line in source:
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(event, dict):
-                    continue
+        with path.open('rb') as source:
+            for _, event in json_records(source):
                 if include_events:
                     history.append(event)
                 kind = event.get('type')
@@ -604,11 +577,8 @@ def command(request):
         scope = request.get('scope')
         if not isinstance(scope, str) or not scope:
             raise ValueError('Claude 历史来源无效')
-        try:
-            return history_page(path, found['origin'] + ':' + str(uuid.UUID(request['native'])) + ':' + scope,
-                                request.get('historyBefore'), request.get('historyLimit', 40))
-        except _RecordTooLarge:
-            return {'recordTooLarge': True}
+        return history_page(path, found['origin'] + ':' + str(uuid.UUID(request['native'])) + ':' + scope,
+                            request.get('historyBefore'), request.get('historyLimit', 40))
     if operation == 'auth':
         return {'ready': auth_ready(found)}
     if operation == 'upload':
@@ -684,7 +654,12 @@ if __name__ == '__main__':
         if request.get('operation') in ('resume', 'create'):
             (resume if request['operation'] == 'resume' else create)(request)
         else:
-            print(json.dumps({'ok': True, 'value': command(request)}, ensure_ascii=False), flush=True)
+            reply = {'ok': True, 'value': command(request)}
+            if request.get('operation') in ('history', 'detail', 'image'):
+                sys.stdout.buffer.writelines(iter_wire_json(reply))
+                sys.stdout.buffer.write(b'\n')
+            else:
+                print(json.dumps(reply, ensure_ascii=False), flush=True)
     except Exception as exc:
         if 'request' in locals() and request.get('operation') in ('resume', 'create'):
             value = {'type': 'bridge_preflight', 'status': 'blocked', 'message': str(exc)[:300]}

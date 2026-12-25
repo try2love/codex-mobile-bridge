@@ -48,3 +48,33 @@ test('Code pages use native tail and UUID anchor while Cowork stays on its own t
     assert.match((await windowPage('q')).error,/游标/);
   }
 });
+
+test('an oversize desktop record is read once and pieces stay on that connection and session', async()=>{
+  let reads=0;
+  const content='z'.repeat(65535)+'🙂\n末尾'+'甲'.repeat(270000);
+  const code={getAll:async()=>[],getSession:async id=>({sessionId:id}),getTranscript:async()=>{
+    reads++;return [{type:'assistant',uuid:'one',message:{content},secret:'private-field'}];
+  }};
+  const window={'claude.web':{LocalSessions:code,LocalAgentModeSessions:{...code}}};
+  const source=fs.readFileSync('bridge/clients/claude/connector.js','utf8')
+    .replace('__BRIDGE_CONFIG__',JSON.stringify({transport:'cdp',token:'fixture',generation:'fixture'}))
+    .replace('31*1024*1024','128*1024').replace('3*1024*1024','64*1024');
+  await vm.runInNewContext(source,{window,crypto:webcrypto,TextEncoder,Uint8Array,console,setTimeout,clearTimeout});
+  let seq=0;
+  const call=(method,args,surface='code')=>window.__claudeMobileBridge.invoke({
+    token:'fixture',generation:'fixture',surface,method,args,seq:++seq,expires:Date.now()/1000+10});
+  let part=(await call('mobileDetail',['sid',{historyLimit:1}])).result.historyPart;
+  const id=part.transfer;
+  for(const [sid,index,surface] of [['other',1,'code'],['sid',2,'code'],['sid',1,'cowork']])
+    assert.ok((await call('mobileHistoryPart',[sid,id,index],surface)).error);
+  let text=part.text;
+  while(!part.done){
+    const next=(await call('mobileHistoryPart',['sid',id,part.number+1])).result.historyPart;
+    assert.equal(next.transfer,id);assert.equal(next.number,part.number+1);
+    part=next;text+=part.text;
+  }
+  assert.equal(reads,1);
+  assert.equal(JSON.parse(text).transcript[0].message.content,content);
+  assert.ok(!text.includes('private-field'));
+  assert.ok((await call('mobileHistoryPart',['sid',id,part.number])).error);
+});

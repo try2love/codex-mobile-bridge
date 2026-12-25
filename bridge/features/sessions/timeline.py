@@ -8,7 +8,7 @@ import json
 import uuid
 from collections import OrderedDict
 
-from bridge.clients.codex.ipc_json import StoredString
+from bridge.features.sessions.stream_json import StoredString, text_length
 from bridge.features.sessions.model import reasoning_parts
 from bridge.features.sessions.review_context import ReviewCache
 
@@ -21,14 +21,10 @@ def encoded(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
 
 
-def _text_size(value):
-    return value.chars if isinstance(value, StoredString) else len(value)
-
-
 def _text_slice(parts, start, end):
     result = []
     for part in parts:
-        size = _text_size(part)
+        size = text_length(part)
         if start < size and end > 0:
             result.append(part.slice(max(0, start), min(size, end)) if isinstance(part, StoredString)
                           else part[max(0, start):end])
@@ -39,15 +35,15 @@ def _text_slice(parts, start, end):
     return ''.join(result)
 
 
-def _content_identity(value):
+def content_identity(value):
     if isinstance(value, StoredString):
         return {'ipcTextSha256': value.digest, 'chars': value.chars}
     if isinstance(value, str) and len(value) > 4096:
         return {'ipcTextSha256': hashlib.sha256(value.encode(errors='surrogatepass')).hexdigest(), 'chars': len(value)}
     if isinstance(value, dict):
-        return {key: _content_identity(part) for key, part in value.items()}
+        return {key: content_identity(part) for key, part in value.items()}
     if isinstance(value, (list, tuple)):
-        return [_content_identity(part) for part in value]
+        return [content_identity(part) for part in value]
     return value
 
 
@@ -64,7 +60,7 @@ def _activity_parts(message):
         return {key: message[key] for key in ('activityInputLength', 'activityOutputOffset')}
     if 'output' not in message:
         return {}
-    length = _text_size(message.get('text') or '')
+    length = text_length(message.get('text') or '')
     return {'activityInputLength': length,
             'activityOutputOffset': length + (2 if message.get('output') else 0)}
 
@@ -159,18 +155,18 @@ class Timeline:
                 parts = text if isinstance(text, tuple) else (text,)
                 activity = message['role'] in ('activity', 'fileChanges') and not assistant_output(message)
                 preview_limit = 180 if activity else TEXT_PREVIEW
-                size = sum(_text_size(part) for part in parts)
+                size = sum(text_length(part) for part in parts)
                 source_chars += size
                 attachments = [{k: str(a[k])[:4096 if k == 'path' else 300] for k in ('type', 'name', 'path', 'desktopId') if k in a}
                                for a in (message.get('attachments') or [])[:20]]
-                version_fields = [_content_identity(text), _activity_parts(message), turn.get('model'), turn.get('effort'), attachments, message.get('fileSummary'), message.get('activityFiles'),
-                                  _content_identity(message.get('_detailSource')), _content_identity(message.get('_filePatches')), message.get('agentEvent')]
+                version_fields = [content_identity(text), _activity_parts(message), turn.get('model'), turn.get('effort'), attachments, message.get('fileSummary'), message.get('activityFiles'),
+                                  content_identity(message.get('_detailSource')), content_identity(message.get('_filePatches')), message.get('agentEvent')]
                 activity_metadata = {field: message[field] for field in ('toolName', 'activityType', 'commandActions', 'sleep') if field in message}
                 if activity_metadata:
                     version_fields.append(activity_metadata)
                 contexts = message.get('_fileContexts')
                 if contexts and any(contexts):
-                    version_fields.append(_content_identity(contexts))
+                    version_fields.append(content_identity(contexts))
                     file_contexts[key] = contexts
                 version = hashlib.sha256(encoded(version_fields)).hexdigest()[:24]
                 row = {k: message[k] for k in ('role', 'kind', 'status', 'title', 'phase', 'requestId', 'interaction', 'activityFiles', 'agentEvent', 'forkMessageId', 'editMessageId', 'revertStepIndex', 'revertMessageId') if k in message}
@@ -223,7 +219,7 @@ class Timeline:
                     detail_sources[key] = message['_detailSource']
                     # Include lazy tool output without loading stored strings or
                     # re-encoding the entire transcript just to size the window.
-                    source_chars += sum(_text_size(value) for item in detail_sources[key]
+                    source_chars += sum(text_length(value) for item in detail_sources[key]
                                         for value in item.values() if isinstance(value, (str, StoredString)))
                     row['truncated'] = True
             else:
@@ -388,7 +384,7 @@ class Timeline:
             if type(fileIndex) is not int or not 0 <= fileIndex < len(patches):
                 raise ValueError('此轮文件补丁不存在')
             text = patches[fileIndex]
-            size = _text_size(text)
+            size = text_length(text)
             offset = max(0, min(offset, size)) if version == row['version'] else 0
             end = min(size, offset + DETAIL_CHARS)
             return {'key': row['key'], 'version': row['version'], 'fileIndex': fileIndex,
@@ -408,7 +404,7 @@ class Timeline:
                 row['attachments'] = [{k: v for k, v in a.items() if k != 'data'} for a in value['attachments']]
         text = self.details[row['key']]
         parts = text if isinstance(text, tuple) else (text,)
-        size = sum(_text_size(part) for part in parts)
+        size = sum(text_length(part) for part in parts)
         offset = max(0, min(offset, size)) if version == row['version'] else 0
         end = min(size, offset + DETAIL_CHARS)
         return {'key': row['key'], 'version': row['version'], 'text': _text_slice(parts, offset, end),

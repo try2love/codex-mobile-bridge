@@ -39,6 +39,7 @@ PUBLIC_URLS = set('''
 
 SSH_SOURCES = {
     'bridge/clients/claude/history.py': ['image_event'],
+    'bridge/features/sessions/stream_json.py': ['JsonReader', 'reverse_records'],
     'bridge/clients/claude/remote_worker.py': ['profile', 'command', 'resume'],
     'bridge/clients/claude/file_archive.py': ['archive_paths', 'state', 'change', 'supported'],
     'bridge/features/sessions/store.py': ['SessionStore'],

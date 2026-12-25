@@ -8,6 +8,7 @@ import uuid
 
 from bridge.features.sessions.file_changes import incomplete_edit, merge_changes, text_change
 from bridge.features.workspace.paths import native_path
+from bridge.features.sessions.stream_json import StoredString, join_text, keep_text, text_length
 from bridge.features.sessions.sleep import end_tool_sleep, project_tool_sleep
 
 _USER_REQUEST_RE = re.compile(r'<USER_REQUEST>\s?(.*?)\s?</USER_REQUEST>', re.DOTALL)
@@ -31,7 +32,10 @@ SURFACE_LABELS = {
 
 
 def revert_message_id(step):
-    return hashlib.sha256(json.dumps([step.get('step_index'), step.get('content'), step.get('media')],
+    content = step.get('content')
+    if isinstance(content, StoredString):
+        content = {'sha256': content.digest, 'chars': content.chars}
+    return hashlib.sha256(json.dumps([step.get('step_index'), content, step.get('media')],
                                     sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 SLASH_NAME = r'[\w-][\w.:-]*'
@@ -50,10 +54,19 @@ def gateway_id(surface, conversation_id):
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f'antigravity:{surface}:{conversation_id}'))
 
 
+def _display_text(value):
+    if isinstance(value, StoredString):
+        return value
+    return value.strip() if isinstance(value, str) else ''
+
+
 def extract_user_text(raw):
     """Strip Antigravity prompt wrappers while preserving exact user input."""
     if not isinstance(raw, str) or not raw:
         return ''
+    if isinstance(raw, StoredString):
+        # Strip native metadata against the whole envelope, never a preview.
+        return keep_text(extract_user_text(raw.slice(0, raw.chars)))
     match = _USER_REQUEST_RE.search(raw)
     if match:
         return match.group(1).strip()
@@ -81,6 +94,8 @@ def _strip_system_envelope(raw):
     """Strip Antigravity <SYSTEM_MESSAGE> XML preamble and outer wrapper tags."""
     if not isinstance(raw, str):
         return ''
+    if isinstance(raw, StoredString):
+        return _strip_system_envelope(raw.slice(0, raw.chars))
     open_match = _SYSTEM_OPEN_TAG_RE.search(raw)
     if open_match:
         body = raw[open_match.end():]
@@ -886,13 +901,13 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
                     },
                 }
             thinking = step.get('thinking')
-            if isinstance(thinking, str) and thinking.strip():
+            if _display_text(thinking):
                 think_title = '思考'
                 msg = {
                     'id': f'step-{step_index}-thinking',
                     'role': 'reasoning', 'timestamp': step_ts,
                     'title': think_title,
-                    'text': thinking.strip(),
+                    'text': _display_text(thinking),
                 }
                 messages.append(msg)
                 turn['messages'].append(msg)
@@ -930,11 +945,11 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
 
             content = step.get('content')
             attachments = _media_attachments(step_index, step.get('media'))
-            if (isinstance(content, str) and content.strip()) or attachments:
+            if _display_text(content) or attachments:
                 msg = {
                     'id': f'step-{step_index}-assistant',
                     'role': 'assistant', 'timestamp': step_ts,
-                    'text': content.strip() if isinstance(content, str) else '',
+                    'text': _display_text(content),
                 }
                 recorded = recorded_planner_model(step)
                 if recorded:
@@ -961,20 +976,18 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
                 elif len(pending_tool_msgs) == 1:
                     end_tool_sleep(pending_tool_msgs[0])
             content = step.get('content')
-            preview = content.strip() if isinstance(content, str) and content.strip() else ''
+            preview = _display_text(content)
             if step_type == 'GENERIC' and edit_targets and _edit_status(step) in _EDIT_SUCCESS and step_ts:
                 turn.setdefault('_editCandidates', []).append((step_index, int(step_ts / 1000), tuple(sorted(edit_targets))))
             if not preview and step_status in ('ERROR', 'FAILED'):
                 preview = _step_error_text(step, '')
-            if len(preview) > 4000:
-                preview = preview[:4000] + '\n…（已截断）'
             attachments = _media_attachments(step_index, step.get('media'))
             if preview or attachments:
                 if pending_tool_msgs:
                     target_msg = pending_tool_msgs.pop(0)
                     if preview:
-                        target_msg['activityOutputOffset'] = len(target_msg['text']) + len('\n\n--- Output ---\n')
-                        target_msg['text'] = f"{target_msg['text']}\n\n--- Output ---\n{preview}".strip()
+                        target_msg['activityOutputOffset'] = text_length(target_msg['text']) + len('\n\n--- Output ---\n')
+                        target_msg['text'] = join_text([target_msg['text'], preview], '\n\n--- Output ---\n')
                     if attachments:
                         target_msg.setdefault('attachments', []).extend(attachments)
                 else:
@@ -1003,13 +1016,13 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
 
         elif step_type == 'CHECKPOINT':
             content = step.get('content')
-            if isinstance(content, str) and content.strip():
+            if _display_text(content):
                 msg = {
                     'id': f'step-{step_index}-checkpoint',
                     'role': 'activity', 'timestamp': step_ts,
                     'title': '检查点',
                     'activityType': 'checkpoint',
-                    'text': content.strip(),
+                    'text': _display_text(content),
                 }
                 messages.append(msg)
                 turn['messages'].append(msg)
@@ -1017,9 +1030,7 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
         elif step_type == 'SYSTEM_MESSAGE':
             content = _strip_system_envelope(_system_message_content(step))
             if isinstance(content, str) and content.strip():
-                text = content.strip()
-                if len(text) > 4000:
-                    text = text[:4000] + '\n…（已截断）'
+                text = keep_text(content.strip())
                 msg = {
                     'id': f'step-{step_index}-system',
                     'role': 'activity',

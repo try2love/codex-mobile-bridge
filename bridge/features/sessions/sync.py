@@ -152,7 +152,7 @@ def join_turn_events(rows, *, more):
 def large_recent_start(timeline):
     """Prefer a stable tail to scanning more history to fill the recent quota."""
     # Text length is a lower bound on UTF-8 bytes for sources without offsets.
-    if (not timeline.meta.get('syncReadLimit') and
+    if (not timeline.meta.get('syncPageUnavailable') and
             max(timeline.source_chars, timeline.meta.get('syncScanBytes', 0)) < RECENT_SCAN_BYTES):
         return None
     if not (timeline.window_more or timeline.meta.get('historyComplete') is False):

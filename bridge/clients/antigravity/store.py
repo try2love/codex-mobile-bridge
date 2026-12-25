@@ -13,6 +13,7 @@ import threading
 import time
 
 from bridge.features.workspace.paths import file_uri_path
+from bridge.features.sessions.stream_json import json_records, read_record
 from bridge.features.workspace.uploads import MAX_FILE, image_type
 from .model import (
     SURFACE_LABELS, advance_turn_completion_known, advance_turn_status, compute_turn_fork_points, extract_user_text, gateway_id,
@@ -26,7 +27,6 @@ SURFACE_DIRS = (
 )
 
 _FRACTION_RE = re.compile(r'\.(\d+)')
-_MAX_FULL_FIELD_CHARS = 65536
 _MAX_COMPACT_CACHE = 4
 _MAX_COMPACT_CACHE_BYTES = 16 * 1024 * 1024
 _MAX_FULL_INDEX_CACHE = 8
@@ -305,18 +305,6 @@ def _stat_sig(path):
 def _fstat_sig(fd):
     st = os.fstat(fd)
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
-
-
-def _cap_large_fields(step):
-    """Bound oversized fields from transcript_full.jsonl so mobile browsers stay responsive."""
-    if not isinstance(step, dict):
-        return step
-    copied = dict(step)
-    for key in ('content', 'thinking'):
-        val = copied.get(key)
-        if isinstance(val, str) and len(val) > _MAX_FULL_FIELD_CHARS:
-            copied[key] = val[:_MAX_FULL_FIELD_CHARS] + '\n…（内容过长，已在手机端截断预览）'
-    return copied
 
 
 class AntigravityStore:
@@ -1247,7 +1235,7 @@ class AntigravityStore:
                                     full_text = full_text[full_nl + 1:] if full_nl >= 0 else ''
                                 full_steps = self._reconcile_steps_from_text(full_text) if full_text else []
                                 hydrated = {
-                                    s['step_index']: _cap_large_fields(s)
+                                    s['step_index']: s
                                     for s in full_steps
                                     if s.get('step_index') in truncated_indices
                                 }
@@ -1316,21 +1304,11 @@ class AntigravityStore:
     @staticmethod
     def _load_reconciled_steps(compact_path, *, index_stamp=None):
         steps = []
-        offset = 0
         with compact_path.open('rb') as stream:
             if index_stamp and _fstat_sig(stream.fileno()) != index_stamp:
                 raise ValueError('历史读取期间发生变化')
-            for idx, raw in enumerate(stream):
-                start = offset
-                offset += len(raw)
-                line = raw.decode('utf-8', errors='replace').strip()
-                if not line:
-                    continue
-                try:
-                    obj = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(obj, dict):
+            for idx, (start, obj) in enumerate(json_records(stream, include_invalid=True)):
+                if obj is None:
                     continue
                 step_idx = obj.get('step_index')
                 if not isinstance(step_idx, int):
@@ -1340,7 +1318,7 @@ class AntigravityStore:
                 # the transcript rewound or branched. Prune the earlier abandoned steps.
                 while steps and steps[-1].get('step_index', 0) >= step_idx:
                     steps.pop()
-                steps.append(IndexedStep(obj, (index_stamp, start, len(raw))) if index_stamp else obj)
+                steps.append(IndexedStep(obj, (index_stamp, start, stream.tell() - start)) if index_stamp else obj)
             if index_stamp and _fstat_sig(stream.fileno()) != index_stamp:
                 raise ValueError('历史读取期间发生变化')
         return steps
@@ -1355,10 +1333,7 @@ class AntigravityStore:
             for step in page:
                 _, offset, length = step.location
                 stream.seek(offset)
-                raw = stream.read(length)
-                if len(raw) != length:
-                    raise ValueError('历史读取期间发生变化')
-                row = json.loads(raw.decode('utf-8', errors='replace').strip())
+                row = read_record(stream, length)
                 if not isinstance(row, dict):
                     raise ValueError('历史读取期间发生变化')
                 if not isinstance(row.get('step_index'), int):
@@ -1571,12 +1546,9 @@ class AntigravityStore:
                             hydrated = {}
                             for off, length, step_idx in targets:
                                 stream.seek(off)
-                                raw = stream.read(length)
-                                if len(raw) != length:
-                                    raise ValueError('short read')
-                                obj = json.loads(raw.decode('utf-8', errors='replace'))
+                                obj = read_record(stream, length)
                                 if isinstance(obj, dict):
-                                    hydrated[step_idx] = _cap_large_fields(obj)
+                                    hydrated[step_idx] = obj
                             if _fstat_sig(stream.fileno()) == stamp:
                                 return hydrated
                 except (OSError, ValueError):
@@ -1592,26 +1564,10 @@ class AntigravityStore:
                 if full_path.is_symlink():
                     return {}
                 start_sig = _fstat_sig(stream.fileno())
-                idx = 0
-                offset = 0
-                while True:
-                    raw = stream.readline()
-                    if not raw:
-                        break
-                    line_offset = offset
-                    line_len = len(raw)
-                    offset += line_len
-                    line_idx = idx
-                    idx += 1
-                    line = raw.decode('utf-8', errors='replace').strip()
-                    if not line:
+                for line_idx, (line_offset, obj) in enumerate(json_records(stream, include_invalid=True)):
+                    if obj is None:
                         continue
-                    try:
-                        obj = json.loads(line)
-                    except ValueError:
-                        continue
-                    if not isinstance(obj, dict):
-                        continue
+                    line_len = stream.tell() - line_offset
                     step_idx = obj.get('step_index')
                     if not isinstance(step_idx, int):
                         step_idx = line_idx
@@ -1623,7 +1579,7 @@ class AntigravityStore:
                         step_idx,
                         line_offset,
                         line_len,
-                        _cap_large_fields(obj) if step_idx in truncated_indices else None,
+                        obj if step_idx in truncated_indices else None,
                     ))
                 end_sig = _fstat_sig(stream.fileno())
         except OSError:

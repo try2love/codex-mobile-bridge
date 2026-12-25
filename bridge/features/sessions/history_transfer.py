@@ -17,7 +17,8 @@ from datetime import datetime
 from itertools import chain
 from pathlib import Path
 
-from bridge.clients.codex.ipc_json import FrameReader, StoredString, join_text
+from bridge.clients.codex.ipc_json import FrameReader
+from bridge.features.sessions.stream_json import StoredString, join_text
 from bridge.features.sessions.model import merge_saved_message_times, normalize_state, ordered_turns, prepend_saved_process
 from bridge.features.sessions.timeline import Timeline, encoded
 from bridge.features.workspace.uploads import image_type

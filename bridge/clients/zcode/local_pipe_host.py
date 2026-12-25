@@ -15,6 +15,7 @@ from multiprocessing.connection import Client, Listener
 
 from bridge.clients.zcode.pipe_rpc import ACTIONS, KEYS, MAX_FRAME, PipeTransport, QuitUnsupported, gateway_serve_arguments
 from bridge.clients.zcode.transport import operation_timeout
+from bridge.clients.zcode.pipe_rpc import history_request, read_packet, write_packet
 
 
 def platform_pipe():
@@ -71,17 +72,20 @@ def require_peer(conn, profile, application, *, server):
         raise PermissionError('私有连接的程序角色或资料目录不匹配')
 
 
-def receive(conn, timeout):
-    if not conn.poll(timeout):
-        raise TimeoutError('ZCode 私有连接等待超时，请核对原操作回执')
-    return json.loads(conn.recv_bytes(MAX_FRAME))
+def receive(conn, timeout, *, history=False):
+    deadline = time.monotonic() + timeout
+
+    def frame():
+        left = deadline - time.monotonic()
+        if left <= 0 or not conn.poll(left):
+            raise TimeoutError('ZCode 私有连接等待超时，请核对原操作回执')
+        return conn.recv_bytes(MAX_FRAME)
+
+    return read_packet(frame, history=history)
 
 
-def send(conn, value):
-    message = json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode()
-    if len(message) > MAX_FRAME:
-        raise ValueError('ZCode 私有请求超出大小限制')
-    conn.send_bytes(message)
+def send(conn, value, *, history=False):
+    write_packet(value, conn.send_bytes, history=history)
 
 
 class LocalPipeClient:
@@ -103,7 +107,7 @@ class LocalPipeClient:
         with conn:
             require_peer(conn, self.profile, self.application, server=False)
             send(conn, message)
-            reply = receive(conn, timeout)
+            reply = receive(conn, timeout, history=history_request(message))
             if reply.get('ok') is not True:
                 raise ValueError(reply.get('error', 'ZCode 私有连接失败'))
             return reply['value']
@@ -207,13 +211,16 @@ def serve(profile, application):
                     require_peer(conn, profile, application, server=True)
                 except (OSError, ValueError, KeyError, TypeError):
                     continue
+                history = False
                 try:
-                    result = dispatch(receive(conn, 4))
+                    message = receive(conn, 4)
+                    result = dispatch(message)
+                    history = history_request(message)
                     reply = {'ok': True, 'value': result}
                 except (OSError, EOFError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError) as exc:
                     reply = {'ok': False, 'error': str(exc)[:600]}
                 with contextlib.suppress(OSError, EOFError, ValueError):
-                    send(conn, reply)
+                    send(conn, reply, history=history)
 
     with contextlib.closing(listener):
         worker = threading.Thread(target=handle_requests, daemon=True)

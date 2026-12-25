@@ -122,6 +122,28 @@ class PipeTests(unittest.TestCase):
             with self.assertRaises(TimeoutError):
                 transport.call({'action':'list'})
 
+    def test_long_history_streams_through_native_and_private_pipes_only(self):
+        from bridge.clients.zcode.pipe_rpc import read_packet, write_packet
+        from bridge.features.sessions.stream_json import StoredString
+        body = '长消息' * 130000 + '最后一行'
+        def history(transport, msg):
+            for reply in normal(transport, msg):
+                if msg['method'] == 'Runtime.evaluate' and reply.get('sessionId') == 'target-session':
+                    reply['result']['result']['value'] = {'text': body}
+                yield reply
+        with peer(history) as (transport, _):
+            document = transport.call({'action': 'history'})
+            self.assertIsInstance(document['text'], StoredString)
+            frames = []
+            write_packet(document, frames.append, history=True)
+            self.assertGreater(len(frames), 3)
+            self.assertLess(max(map(len, frames)), 1024 * 1024)
+            with self.assertRaises(ValueError):
+                read_packet(iter(frames).__next__)
+            result = read_packet(iter(frames).__next__, history=True)
+            self.assertEqual(result['text'].slice(0, len(body)), body)
+            self.assertFalse(transport.broken)
+
     def test_parallel_calls_serialize_and_filter_foreign_sessions(self):
         with peer(normal) as (t, seen), ThreadPoolExecutor(max_workers=4) as pool:
             self.assertEqual(list(pool.map(lambda _: t.probe(), range(4))), [{"ready": True}] * 4)

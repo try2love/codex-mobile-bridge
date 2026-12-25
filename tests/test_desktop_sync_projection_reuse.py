@@ -106,29 +106,30 @@ class DesktopProjectionReuseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / 'history.jsonl'
             def row(role, text):
-                return json.dumps({'type': role, 'uuid': role, 'message': {'role': role, 'content': text}}) + '\n'
+                return json.dumps({'type': role, 'uuid': role + text[:1], 'message': {'role': role, 'content': text}}) + '\n'
 
             def native(provider, action, sid, options):
                 records, cursor, more = history.page(path, sid, options.get('historyBefore'), options['historyLimit'])
                 return {'session': {'status': 'idle'}, 'messages': model.transcript(records),
                         'history': {'before': cursor, 'hasMore': more}}
 
-            huge = row('assistant', 'x' * (history.MAX_PAGE_BYTES + 1))
-            path.write_text(huge + row('user', 'question') + row('assistant', 'answer'))
+            body = 'x' * (history.MAX_PAGE_BYTES + 1) + '结束'
+            huge = row('assistant', body)
+            path.write_text(row('user', 'previous') + huge + row('user', 'question') + row('assistant', 'answer'))
             manager = self.manager()
             manager.call.side_effect = native
-            recent = self.read(manager, 'recent')
+            recent = self.read(manager, 'recent', turnLimit=1)
             self.assertEqual([r['text'] for r in recent['rows']], ['question', 'answer'])
             self.assertTrue(recent['hasMore'])
-            self.assertEqual(recent['before'], recent['rows'][0]['key'])
-            self.assertEqual(recent['deleted'], [])
-            with self.assertRaisesRegex(ValueError, '单条'):
-                self.read(manager, 'older', before=recent['before'])
-            with self.assertRaisesRegex(ValueError, '单条'):
-                self.read(manager, 'recent', turnLimit=2)
+            older = self.read(manager, 'older', before=recent['before'])
+            self.assertEqual(older['rows'][0]['text'], 'previous')
+            answer = older['rows'][1]
+            self.assertTrue(answer['truncated'])
+            end = self.read(manager, 'body', key=answer['key'], version=answer['version'], offset=len(body) - 2)
+            self.assertEqual(end['text'], '结束')
+            self.assertIsNone(end['next'])
             path.write_text(huge + row('assistant', 'orphan'))
-            with self.assertRaisesRegex(ValueError, '单条'):
-                self.read(manager, 'recent')
+            self.assertEqual(self.read(manager, 'recent')['rows'][-1]['text'], 'orphan')
 
         # The shared rule applies to a native transport limit only after page
         # shrinking is exhausted. Other failures must never publish stale data.
@@ -150,6 +151,23 @@ class DesktopProjectionReuseTests(unittest.TestCase):
                 with self.assertRaisesRegex(BridgeUnavailable, 'access changed'):
                     self.read(manager, 'recent', provider='deepseek')
                 self.assertFalse(manager.history_views)
+
+    def test_matching_continuations_do_not_read_the_whole_message_again(self):
+        from bridge.features.sessions.stream_json import keep_text
+        self.revision = None
+        self.entries = [self.entries[0], dict(self.entries[-1], text=keep_text('x' * 250000 + 'a'))]
+        manager = self.manager()
+        row = self.read(manager, 'recent')['rows'][-1]
+        first = self.read(manager, 'body', key=row['key'], version=row['version'])
+        manager.call.reset_mock()
+        next_part = self.read(manager, 'body', key=row['key'], version=row['version'], offset=first['next'])
+        self.assertEqual(next_part['offset'], first['next'])
+        manager.call.assert_not_called()
+        self.entries[-1]['text'] = keep_text('x' * 250000 + 'b')
+        changed = self.read(manager, 'recent')['rows'][-1]
+        self.assertNotEqual(changed['version'], row['version'])
+        latest = self.read(manager, 'body', key=changed['key'], version=changed['version'], offset=250000)
+        self.assertEqual(latest['text'], 'b')
 
     def test_versioned_scan_projects_at_sparse_checkpoints_and_hot_pages_reuse(self):
         manager = self.manager()

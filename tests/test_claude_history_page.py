@@ -8,6 +8,17 @@ from bridge.clients.claude.model import gateway_id
 
 
 class ClaudeHistoryPage(unittest.IsolatedAsyncioTestCase):
+    async def test_incomplete_or_switched_desktop_fragments_are_never_published(self):
+        from bridge.clients.claude.adapter import _history_detail
+        from bridge.clients.errors import BridgeUnavailable
+        part = {'transfer': 'a' * 32, 'number': 0, 'done': False, 'text': '{"session":{},'}
+        for change in ({'transfer': 'b' * 32}, {'number': 0}, {'text': 'broken'}):
+            last = {**part, 'number': 1, 'text': '"transcript":[]}', 'done': True, **change}
+            desktop = Mock(call=AsyncMock(side_effect=[{'historyPart': part}, {'historyPart': last}]))
+            with self.assertRaises(BridgeUnavailable):
+                await _history_detail(desktop, 'cowork', 'one', {'historyLimit': 1})
+            self.assertEqual(desktop.call.await_count, 2)
+
     async def test_cowork_uses_only_explicitly_advertised_transcript_windows(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]/'.tmp') as folder:
             adapter = Claude(Path(folder), auto_connect=False)

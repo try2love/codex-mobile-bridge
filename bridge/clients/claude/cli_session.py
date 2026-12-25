@@ -20,6 +20,7 @@ from bridge.clients.claude.session_registry import assert_session_closed
 from bridge.clients.claude.creation import creation_launch_options
 from bridge.clients.errors import BridgeUnavailable, ResumePreflightBlocked
 from bridge.clients.uploads import DesktopUploads
+from bridge.features.sessions.stream_json import json_records
 from bridge.features.sessions.display_metadata import confirm_native_title
 
 
@@ -335,21 +336,6 @@ def _auth_ready(profile):
         return False
 
 
-def _events(path):
-    if path.stat().st_size > 20_000_000:
-        raise ValueError('Claude 会话记录过大，无法读取')
-    result = []
-    with path.open(encoding='utf-8', errors='replace') as source:
-        for line in source:
-            try:
-                event = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(event, dict):
-                result.append(event)
-    return result
-
-
 def _text(content):
     if isinstance(content, str):
         return content
@@ -400,14 +386,8 @@ def _saved(path, origin):
     command_title = None
     last_user_input = None
     try:
-        with path.open(encoding='utf-8', errors='replace') as source:
-            for line in source:
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(event, dict):
-                    continue
+        with path.open('rb') as source:
+            for _, event in json_records(source):
                 kind = event.get('type')
                 command = local_command_text(event, command_chain)
                 if command_title is None and command_chain.get('phase') == 'command':

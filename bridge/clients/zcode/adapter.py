@@ -12,6 +12,7 @@ from pathlib import Path
 from bridge.clients.errors import BridgeUnavailable, ResumePreflightBlocked
 from bridge.features.sessions.file_changes import incomplete_edit, structured_change
 from bridge.features.sessions.identity import same_cwd
+from bridge.features.sessions.stream_json import has_stored_text, join_text, json_body, keep_text, text_length
 from bridge.features.sessions.sleep import project_tool_sleep
 from bridge.features.workspace.workspace import MAX_TRANSFER, Workspace
 from .attachments import attachments, read_image
@@ -98,7 +99,7 @@ def project_snapshot(snapshot, workspace, reply_models=None):
             continue
         message = {'id': 'zcode:%s:%s' % (snapshot['sessionId'], row['rowId']),
                    'role': {'userInput': 'user', 'assistantText': 'assistant', 'reasoning': 'reasoning',
-                            'toolCall': 'activity'}[row['kind']], 'text': row.get('text', '')}
+                            'toolCall': 'activity'}[row['kind']], 'text': keep_text(row.get('text', ''))}
         turn_id = row.get('productTurnId') or row.get('turnId')
         if isinstance(turn_id, str) and turn_id:
             message['turnId'] = turn_id
@@ -125,11 +126,11 @@ def project_snapshot(snapshot, workspace, reply_models=None):
                 change = structured_change(display.get('filePath'), display.get('structuredPatch'))
                 if change and (change['added'], change['removed']) == (display.get('additions'), display.get('deletions')):
                     message['_turnFileChanges'] = [change]
-            fields = [value if isinstance(value, str) else json.dumps(value, ensure_ascii=False) if value else ''
+            fields = [keep_text(value) if isinstance(value, str) else json_body(value) if has_stored_text(value) else json.dumps(value, ensure_ascii=False) if value else ''
                       for value in (row.get('inputText') or row.get('input'), row.get('output'), row.get('error'))]
-            message.update(title=row.get('toolName', '执行过程'), text='\n'.join(value for value in fields if value),
-                           activityInputLength=len(fields[0]),
-                           activityOutputOffset=len(fields[0]) + (1 if fields[0] and any(fields[1:]) else 0))
+            message.update(title=row.get('toolName', '执行过程'), text=join_text([value for value in fields if value]),
+                           activityInputLength=text_length(fields[0]),
+                           activityOutputOffset=text_length(fields[0]) + (1 if fields[0] and any(fields[1:]) else 0))
             if isinstance(row.get('toolName'), str) and row['toolName']:
                 message['toolName'] = row['toolName'][:160]
                 project_tool_sleep(message, row['toolName'], row.get('input') or row.get('inputText'), row)
@@ -854,7 +855,7 @@ class ZCodePrototype(ZCodeDesktop):
                     if _dict(info.get('semantics')).get('uiVisibility') != 'visible':
                         continue
                     message = {'id': info['messageId'], 'role': info['role'],
-                               'text': '\n'.join(part.get('text', '') for part in item.get('parts', []) if part.get('type') == 'text')}
+                               'text': join_text([keep_text(part.get('text', '')) for part in item.get('parts', []) if part.get('type') == 'text'])}
                     if info['role'] == 'user':
                         metadata = info.get('metadata') or {}
                         intent = metadata.get('conversationInputIntent') or metadata.get('inputIntent') or {}

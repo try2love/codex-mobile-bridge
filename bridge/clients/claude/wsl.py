@@ -11,7 +11,7 @@ import threading
 import zlib
 
 from bridge.app.lifecycle import private_json
-from bridge.clients.claude.remote import RemoteClaudeCli, worker_source
+from bridge.clients.claude.remote import RemoteClaudeCli, worker_reply, worker_source
 from bridge.clients.errors import BridgeUnavailable
 from bridge.platforms.windows import wsl
 
@@ -320,9 +320,9 @@ class WslClaudeCli(RemoteClaudeCli):
 
     def _remote(self, alias, request, timeout=30):
         try:
-            result = subprocess.run(self._command(alias), input=json.dumps(request, ensure_ascii=False)+'\n',
-                capture_output=True, text=True, encoding='utf-8', timeout=timeout, **wsl._options())
-            value = json.loads(result.stdout.strip()) if result.returncode == 0 else {}
+            value = worker_reply(request, lambda **options: subprocess.run(
+                self._command(alias), input=json.dumps(request, ensure_ascii=False)+'\n',
+                text=True, encoding='utf-8', timeout=timeout, **options, **wsl._options()))
             if value.get('ok') is not True:
                 raise BridgeUnavailable(value.get('message') or 'WSL Claude Code 主机不可用，请检查发行版和原配置')
             return value['value']

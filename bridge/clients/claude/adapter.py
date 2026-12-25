@@ -5,6 +5,7 @@ import json
 import re
 import secrets
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -12,7 +13,8 @@ from pathlib import Path
 import bridge.clients.claude.model as model
 from bridge.clients.claude.context import context_fields
 from bridge.clients.claude.setup import inspect_installation, console_source, developer_mode_enabled, native_action, running_app, claude_data_home, background_running_app
-from bridge.clients.errors import BridgeUnavailable, ResumePreflightBlocked
+from bridge.clients.errors import BridgeUnavailable, HistoryPageTooLarge, ResumePreflightBlocked
+from bridge.features.sessions.stream_json import JsonReader, JsonStream
 from bridge.clients.file_mentions import file_mentions
 from bridge.features.sessions.create import ArchiveNotSent
 from bridge.clients.claude.mailbox import FileDesktop, MAX_REQUEST, CONNECTOR_REVISION, workspace_trust_rejection
@@ -59,6 +61,43 @@ def metadata_record_path(home, surface, native):
                 except FileNotFoundError:
                     continue
     return matches[0] if len(matches) == 1 else None
+
+
+async def _history_detail(desktop, kind, native, options):
+    result = await desktop.call(kind, 'mobileDetail', native, *([options] if options else []))
+    if not isinstance(result, dict):
+        raise BridgeUnavailable('Claude 历史格式无效')
+    if result.get('historyPageTooLarge') is True and options and options['historyLimit'] > 1:
+        raise HistoryPageTooLarge('请缩小历史分页后重试')
+    if 'historyPart' not in result:
+        return result
+    # Each fragment is authenticated by the same desktop transport. A new
+    # connection cannot resume a transfer. Never publish an incomplete reply.
+    with tempfile.TemporaryFile() as stream:
+        transfer = None
+        number = 0
+        while True:
+            part = result.get('historyPart') if isinstance(result, dict) else None
+            if (not isinstance(part, dict) or type(part.get('number')) is not int or part['number'] != number
+                    or not isinstance(part.get('transfer'), str) or not re.fullmatch('[0-9a-f]{32}', part['transfer'])
+                    or number and transfer != part['transfer'] or type(part.get('done')) is not bool
+                    or not isinstance(part.get('text'), str) or not part['text'] and not part['done']):
+                raise BridgeUnavailable('Claude 历史分段已变化，请刷新')
+            transfer = part['transfer']
+            stream.write(part['text'].encode('utf-8'))
+            if part['done']:
+                break
+            number += 1
+            result = await desktop.call(kind, 'mobileHistoryPart', native, transfer, number)
+        size = stream.tell()
+        stream.seek(0)
+        try:
+            result = JsonReader(JsonStream(stream), size).read()
+            if not isinstance(result.get('session'), dict) or not isinstance(result.get('transcript'), list):
+                raise ValueError()
+            return result
+        except (ValueError, EOFError) as exc:
+            raise BridgeUnavailable('Claude 历史分段不完整，请刷新') from exc
 
 
 class Claude:
@@ -905,8 +944,10 @@ class Claude:
                  'mobileTranscriptWindow' in methods and ('historyLimit' in body or history_before is not None))
         if action == 'detail' and native_before is not None and not paged:
             raise ValueError('当前 Claude 接入不支持历史分页')
-        detail = (await self.desktop.call(kind, 'mobileDetail', native, *([{'historyLimit': history_limit, 'historyBefore': native_before}] if paged else []))
-                  if action == 'detail' and 'mobileDetail' in self.desktop.capabilities.get(kind, []) else None)
+        detail = None
+        if action == 'detail' and 'mobileDetail' in methods:
+            options = {'historyLimit': history_limit, 'historyBefore': native_before} if paged else None
+            detail = await _history_detail(self.desktop, kind, native, options)
         row = model.session(kind, detail['session'] if detail is not None else await self.desktop.call(kind, 'getSession', native))
         if row['id'] != sid:
             raise BridgeUnavailable('桌面返回的会话标识不一致')

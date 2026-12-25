@@ -9,6 +9,9 @@ import shlex
 import subprocess
 import threading
 import time
+import tempfile
+import zlib
+from contextlib import nullcontext
 import uuid
 from pathlib import Path
 
@@ -19,7 +22,8 @@ from bridge.clients.claude.cli_session import (_Owned, _message_content, _skill_
                                                 _set_cli_settings, _compact_capabilities, _compact_cli, _supports_rename, _rename_cli, MODES,
                                                 _verify_creation_settings, PERMISSION_OPTIONS, ResumePreflightBlocked)
 from bridge.clients.codex.remote import ssh_command
-from bridge.clients.errors import BridgeUnavailable, HistoryReadLimit
+from bridge.clients.errors import BridgeUnavailable
+from bridge.features.sessions.stream_json import JsonReader, JsonStream
 from bridge.features.network.retry import ConnectionUnavailable, TransportUnavailable, ssh_connection
 from bridge.features.network.stdio import run_with_input
 from bridge.clients.uploads import DesktopUploads
@@ -47,10 +51,11 @@ def worker_source():
     helper = source_text('clients/claude/file_archive.py')
     source = source.replace(marker, helper + '\narchive_file_state = state\narchive_file_change = change\narchive_supported = supported\narchive_assert_no_cli = assert_no_cli\n')
     helpers = [f'MAX_PAGE_BYTES = {MAX_PAGE_BYTES}',
-               _history_helpers(source_text('features/sessions/store.py'), ('reverse_jsonl_lines',)),
+               source_text('features/sessions/stream_json.py'),
                _history_helpers(source_text('clients/claude/history.py'),
                                 ('image_event', 'session_custom_title', 'local_command_text', 'read_events'))]
-    marker = ('from bridge.features.sessions.store import reverse_jsonl_lines\n'
+    helpers[-1] = helpers[-1].replace('    from bridge.features.sessions.stream_json import json_records\n', '')
+    marker = ('from bridge.features.sessions.stream_json import iter_wire_json, json_records, reverse_records\n'
               'from bridge.clients.claude.history import MAX_PAGE_BYTES, image_event, session_custom_title, local_command_text, read_events')
     if source.count(marker) != 1:
         raise ValueError('Claude Code 远端历史读取模块无法加载')
@@ -58,24 +63,42 @@ def worker_source():
 
 
 def _command(alias):
-    source = worker_source()
+    # Stay below the Windows command line limit as the standalone worker grows.
+    encoded = base64.b64encode(zlib.compress(worker_source().encode())).decode('ascii')
+    source = 'import base64,zlib;exec(zlib.decompress(base64.b64decode(' + repr(encoded) + ')))'
     inner = 'exec python3 -u -c ' + shlex.quote(source)
     return ssh_command(alias)[:-1] + ['exec "$SHELL" -lc ' + shlex.quote(inner)]
 
 
+def worker_reply(request, invoke):
+    """Read only transcript replies through a private spool, also on WSL."""
+    history = request.get('operation') in ('history', 'detail', 'image')
+    with tempfile.TemporaryFile() if history else nullcontext() as stream:
+        options = {'stdout': stream, 'stderr': subprocess.PIPE} if history else {'capture_output': True}
+        result = invoke(**options)
+        if result.returncode:
+            return {}
+        if not history:
+            return json.loads(result.stdout.strip())
+        size = stream.seek(0, 2)
+        stream.seek(0)
+        return JsonReader(JsonStream(stream), size).read()
+
+
 def _remote(alias, request, timeout=30):
-    try:
+    def invoke(**options):
         with ssh_connection(alias).attempt():
             try:
                 result = run_with_input(_command(alias), json.dumps(request, ensure_ascii=False)+'\n',
-                                        capture_output=True, text=True, encoding='utf-8', timeout=timeout)
+                                        text=True, encoding='utf-8', timeout=timeout, **options)
             except (OSError, subprocess.TimeoutExpired) as exc:
                 raise TransportUnavailable('SSH Claude Code 主机不可用，请检查连接') from exc
             if result.returncode == 255:
                 raise TransportUnavailable('SSH Claude Code 主机不可用，请检查连接')
-        if result.returncode != 0:
-            raise BridgeUnavailable('SSH Claude Code 主机不可用，请检查连接')
-        value = json.loads(result.stdout.strip())
+            return result
+
+    try:
+        value = worker_reply(request, invoke)
         if value.get('ok') is not True:
             raise BridgeUnavailable(value.get('message') or 'SSH Claude Code 读取失败')
         return value['value']
@@ -486,8 +509,6 @@ class RemoteClaudeCli:
                     page = self._remote(row['alias'], {'operation': 'history', 'native': row['nativeId'],
                             'origin': row['origin'], 'scope': sid,
                             'historyBefore': before, 'historyLimit': limit})
-                    if page == {'recordTooLarge': True}:
-                        raise HistoryReadLimit('单条历史记录超过读取限制，请在原客户端查看')
                     if not isinstance(page, dict) or not isinstance(page.get('events'), list) or not isinstance(page.get('history'), dict):
                         raise BridgeUnavailable('SSH Claude Code 历史格式无效')
                     if page.get('stamp') != row.get('stamp'):

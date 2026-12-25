@@ -167,17 +167,7 @@ class RemoteWorkerContract(unittest.TestCase):
         event = {'type': 'user', 'cwd': '/项目/中文目录',
                  'message': {'role': 'user', 'content': '中文标题\n正文内容'}}
         path.write_text(json.dumps(event, ensure_ascii=False)+'\n', encoding='utf-8')
-        original = Path.open
-        reads = []
-
-        def opening(target, *args, **kwargs):
-            if target == path:
-                reads.append(kwargs.get('encoding'))
-            return original(target, *args, **kwargs)
-
-        with patch.object(Path, 'open', opening):
-            self.assertEqual(remote_worker.events(path), [event])
-        self.assertEqual(reads, ['utf-8'])
+        self.assertEqual(remote_worker.history_page(path, 'fixture')['events'][0]['message'], event['message'])
         saved_path = self.root/'中文项目'/(self.native + '.jsonl')
         saved_path.parent.mkdir()
         saved_path.write_text(path.read_text(encoding='utf-8'), encoding='utf-8')
@@ -271,23 +261,26 @@ class RemoteWorkerContract(unittest.TestCase):
                     break
             self.assertEqual(seen, [f'big{index}' for index in range(6)], reader)
 
-    def test_single_record_over_scan_cap_still_fails(self):
+    def test_single_record_streams_across_scan_budget(self):
         from bridge.clients.claude import history
         path = self.root/'huge.jsonl'
         path.write_text(json.dumps({'type': 'assistant', 'uuid': 'huge', 'cwd': str(self.cwd),
             'message': {'role': 'assistant', 'content': 'x' * 5_000_000}}) + '\n', encoding='utf-8')
-        with self.assertRaises(ValueError):
-            remote_worker.history_page(path, 'fixture', limit=100)
-        with self.assertRaises(ValueError):
-            history.page(path, 'fixture', None, 100)
+        for events in (remote_worker.history_page(path, 'fixture', limit=100)['events'],
+                       history.page(path, 'fixture', None, 100)[0]):
+            content = events[0]['message']['content']
+            self.assertEqual(content.chars, 5_000_000)
+            self.assertEqual(content.slice(4_999_998, 5_000_000), 'xx')
 
-    def test_standalone_worker_reports_an_oversized_record_without_sending_its_contents(self):
+    def test_standalone_worker_streams_entire_large_record(self):
         origin = self.run_worker({'operation': 'list'})['value']['profile']['origin']
         with self.path.open('a') as target:
             target.write(json.dumps({'type': 'assistant', 'message': {'content': 'x' * 5_000_000}}) + '\n')
         value = self.run_worker({'operation': 'history', 'origin': origin, 'native': self.native,
                                  'scope': 'test-host-session', 'historyLimit': 1})
-        self.assertEqual(value, {'ok': True, 'value': {'recordTooLarge': True}})
+        self.assertTrue(value['ok'])
+        self.assertEqual(len(value['value']['events'][0]['message']['content']), 5_000_000)
+        self.assertTrue(value['value']['history']['hasMore'])
 
     def test_remote_page_reads_valid_final_line_and_ignores_saved_approval(self):
         with self.path.open('a') as target:
@@ -614,12 +607,16 @@ class RemoteAdapterContract(unittest.TestCase):
         self.assertEqual(calls[0]['operation'], 'history')
         self.assertEqual((calls[0]['historyBefore'], calls[0]['historyLimit']), ('cursor', 10))
 
-    def test_standalone_record_limit_is_not_a_connection_failure(self):
-        from bridge.clients.errors import HistoryReadLimit
-        row = self.cli._row('ssh:test', self.hosts.hosts()['ssh:test'], {**self.row, 'stamp': [1, 2, 3, 4]})
-        self.cli.index[row['id']] = row
-        with patch.object(remote, '_remote', return_value={'recordTooLarge': True}), self.assertRaises(HistoryReadLimit):
-            self.cli.call('detail', row['id'], {'historyBefore': 'cursor', 'historyLimit': 10})
+    def test_worker_reply_retains_text_and_closes_private_spool(self):
+        body = 'first' + 'q' * 500_000 + '末尾'
+        def reply(**options):
+            self.output = options['stdout']
+            self.output.write(json.dumps({'ok': True, 'value': {'text': body}}).encode())
+            return SimpleNamespace(returncode=0)
+        result = remote.worker_reply({'operation': 'history'}, reply)
+        text = result['value']['text']
+        self.assertTrue(self.output.closed)
+        self.assertEqual(text.slice(0, text.chars), body)
 
     def test_live_detail_uses_recent_page_and_only_the_unpersisted_stream_tail(self):
         row = self.cli._row('ssh:test', self.hosts.hosts()['ssh:test'],

@@ -6,8 +6,11 @@ import os
 import secrets
 import select
 import threading
+import tempfile
+from contextlib import ExitStack
 import time
 
+from bridge.features.sessions.stream_json import has_stored_text, iter_wire_json, read_record
 from bridge.clients.zcode.installation import renderer_url
 from bridge.clients.zcode.transport import bind_workspace_registry, expression, needs_workspace_registry, operation_timeout
 
@@ -80,6 +83,53 @@ def remaining(deadline):
     return left
 
 
+def history_request(request):
+    return (request.get("command") == "operation" and isinstance(request.get("native"), dict)
+            and request["native"].get("action") in ("history", "detail"))
+
+
+def write_packet(value, send, *, history=False):
+    """Only verified history replies may span multiple private frames."""
+    if history and has_stored_text(value):
+        chunks = iter_wire_json(value)
+    else:
+        data = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
+        if len(data) <= MAX_FRAME:
+            send(data)
+            return
+        if not history:
+            raise ValueError("ZCode private packet too large")
+        chunks = (data[i:i+64*1024] for i in range(0, len(data), 64*1024))
+    # A raw NUL cannot be a complete JSON document or part of its UTF-8 text.
+    send(b"\0")
+    pending = bytearray()
+    for chunk in chunks:
+        pending.extend(chunk)
+        if len(pending) >= 256 * 1024:
+            send(bytes(pending))
+            pending.clear()
+    if pending:
+        send(bytes(pending))
+    send(b"\0")
+
+
+def read_packet(receive, *, history=False):
+    raw = receive()
+    if raw != b"\0" or not history:
+        return json.loads(raw)
+    with tempfile.TemporaryFile() as spool:
+        while True:
+            part = receive()
+            if part == b"\0":
+                break
+            if not part:
+                raise EOFError("Incomplete ZCode history reply")
+            spool.write(part)
+        length = spool.tell()
+        spool.seek(0)
+        return read_record(spool, length)
+
+
 class QuitUnsupported(ValueError):
     pass
 
@@ -129,36 +179,46 @@ class PipeTransport:
                 self._broken = True
             raise
 
-    def _read(self, deadline):
+    def _read(self, deadline, *, history=False):
         searched = 0
-        while True:
-            end = self._buffer.find(0, searched)
-            if end >= 0:
-                if end > MAX_FRAME:
+        with ExitStack() as files:
+            spool = None
+            while True:
+                end = self._buffer.find(0, searched)
+                size = end if end >= 0 else len(self._buffer)
+                if not history and size > MAX_FRAME:
                     self._broken = True
                     raise ValueError("ZCode pipe reply too large")
-                raw = self._buffer[:end]
-                del self._buffer[: end + 1]
-                return json.loads(raw)
-            searched = len(self._buffer)
-            if searched > MAX_FRAME:
-                self._broken = True
-                raise ValueError("ZCode pipe reply too large")
-            if self.stream is not None:
-                chunk = self.stream.read(64 * 1024, deadline)
-            else:
-                if not select.select([self.from_app], [], [], remaining(deadline))[0]:
-                    raise TimeoutError("ZCode pipe reply timed out")
-                try:
-                    chunk = os.read(self.from_app, 64 * 1024)
-                except BlockingIOError:
-                    continue
-            if not chunk:
-                self._broken = True
-                raise EOFError("ZCode pipe closed")
-            self._buffer.extend(chunk)
+                if history and size > 128 * 1024 and spool is None:
+                    spool = files.enter_context(tempfile.TemporaryFile())
+                if end >= 0:
+                    raw = self._buffer[:end]
+                    del self._buffer[: end + 1]
+                    if spool is None:
+                        return json.loads(raw)
+                    spool.write(raw)
+                    length = spool.tell()
+                    spool.seek(0)
+                    return read_record(spool, length)
+                if spool is not None:
+                    spool.write(self._buffer)
+                    self._buffer.clear()
+                searched = len(self._buffer)
+                if self.stream is not None:
+                    chunk = self.stream.read(64 * 1024, deadline)
+                else:
+                    if not select.select([self.from_app], [], [], remaining(deadline))[0]:
+                        raise TimeoutError("ZCode pipe reply timed out")
+                    try:
+                        chunk = os.read(self.from_app, 64 * 1024)
+                    except BlockingIOError:
+                        continue
+                if not chunk:
+                    self._broken = True
+                    raise EOFError("ZCode pipe closed")
+                self._buffer.extend(chunk)
 
-    def _rpc(self, method, params, deadline, session=None):
+    def _rpc(self, method, params, deadline, session=None, *, history=False):
         remaining(deadline)
         if self._broken or self._next_id >= (1 << 31):
             raise ValueError("ZCode pipe must be reopened and verified")
@@ -170,7 +230,7 @@ class PipeTransport:
         self._write(json.dumps(query, ensure_ascii=False, separators=(",", ":")).encode(), deadline)
         while True:
             remaining(deadline)
-            reply = self._read(deadline)
+            reply = self._read(deadline, history=history)
             if not isinstance(reply, dict) or reply.get("id") != seq or reply.get("sessionId") != session:
                 continue
             if reply.get("error"):
@@ -209,6 +269,8 @@ class PipeTransport:
                     + value
                     + "; })()",
                 }
+            if method == "Runtime.evaluate" and request["action"] in ("history", "detail"):
+                return self._rpc(method, params, deadline, session, history=True)
             return self._rpc(method, params, deadline, session)
 
         try:

@@ -391,11 +391,17 @@ class ChatTimeline {
       bodyFailed=false;more.disabled=true;more.textContent=timelineText('正在读取…');if(automatic)more.hidden=true;
       try{
         if(automatic){
+          // Keep the first and final paint immediate. Re-rendering a growing
+          // Markdown document for every transport chunk becomes quadratic.
+          let painted=0,lastPaint=0;
           await window.BridgeChatReading.complete({row,initial:prior,read:offset=>this.readDetails(row,offset),
             current:()=>!this.abort.signal.aborted&&this.active()&&node.isConnected&&this.rows.get(row.key)?.row.version===row.version,
             onPart:(detail,part)=>{
               this.details.set(row.key,detail);
+              if(detail.next!==null&&painted>=65536&&detail.text.length<painted*1.5&&
+                  Date.now()-lastPaint<1000&&!part.files?.length&&!part.attachments)return;
               if(!display.advance(detail)&&!part.files?.length&&!part.attachments)return;
+              painted=detail.text.length;lastPaint=Date.now();
               const anchor=this.capture(),bottom=this.following;
               for(const file of part.files||[])this.files.set(file.id,file);
               paint();this.restore(anchor,bottom);

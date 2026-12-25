@@ -120,7 +120,7 @@
     if(kind==='code')capabilities[kind].push('mobileList');
     if(kind==='code'&&['checkTrust','saveTrust'].every(method=>typeof api[surface]?.[method]==='function'))capabilities[kind].push('mobileProjectTrust');
     if(kind==='code'&&['getAll','getSession','archive','unarchive'].every(method=>typeof api[surface]?.[method]==='function'))capabilities[kind].push('mobileArchiveState','mobileArchive');
-    if(typeof api[surface]?.getSession==='function'&&typeof api[surface]?.getTranscript==='function')capabilities[kind].push('mobileDetail');
+    if(typeof api[surface]?.getSession==='function'&&typeof api[surface]?.getTranscript==='function')capabilities[kind].push('mobileDetail','mobileHistoryPart');
     if(kind==='code'&&typeof api[surface]?.getTranscriptTail==='function'&&typeof api[surface]?.getTranscriptPage==='function')capabilities[kind].push('mobileHistory');
     else if(capabilities[kind].includes('mobileDetail'))capabilities[kind].push('mobileTranscriptWindow');
     if(kind==='code'&&typeof api[surface]?.forkSession==='function'&&typeof api[surface]?.getTranscript==='function')capabilities[kind].push('mobileFork');
@@ -456,7 +456,68 @@
     const start=Math.max(0,end-limit);
     return {rows:rows.slice(start,end),hasMore:start>0,canShrink:true};
   }
-  async function mobileDetail(target,id,options={}){
+  // Stream the sanitized snapshot only. No second native read can mix two
+  // revisions of an answer, and no fragment can invoke a desktop action.
+  const historyTransfers = new Map();
+  function* historyJSON(value) {
+    if (typeof value === 'string') {
+      yield '"';
+      for (let start=0;start<value.length;start+=65536)
+        yield JSON.stringify(value.slice(start,start+65536)).slice(1,-1);
+      yield '"';
+    } else if (Array.isArray(value)) {
+      yield '[';
+      for (let i=0;i<value.length;i++) {
+        if (i) yield ',';
+        yield* historyJSON(value[i]);
+      }
+      yield ']';
+    } else if (value && typeof value === 'object') {
+      yield '{';
+      let first=true;
+      for (const key of Object.keys(value)) {
+        if (value[key]===undefined) continue;
+        if (!first) yield ',';
+        first=false;
+        yield JSON.stringify(key)+':';
+        yield* historyJSON(value[key]);
+      }
+      yield '}';
+    } else yield JSON.stringify(value) ?? 'null';
+  }
+  function historyPart(target,generation,id,transfer,number) {
+    const item=historyTransfers.get(transfer);
+    if (!item || target!==item.target || generation!==item.generation || id!==item.id || number!==item.next)
+      throw Error('历史内容已更新，请重新打开聊天');
+    let text='',done=false;
+    while (text.length<3*1024*1024) {
+      const part=item.source.next();
+      if (part.done) { done=true; break; }
+      text+=part.value;
+    }
+    item.next++;
+    clearTimeout(item.timer);
+    if (done) historyTransfers.delete(transfer);
+    else item.timer=setTimeout(()=>historyTransfers.delete(transfer),60000);
+    return {historyPart:{transfer,number,text,done}};
+  }
+  function historyReply(target,generation,id,detail,canShrink) {
+    // Count without building or signing a multi-hundred-megabyte envelope.
+    // Ordinary replies keep the existing one-call contract.
+    let remaining=31*1024*1024;
+    for (const piece of historyJSON(detail)) {
+      remaining-=encoder.encode(JSON.stringify(piece)).length - 2;
+      if (remaining<0) {
+        if (canShrink) return {historyPageTooLarge:true};
+        if (historyTransfers.size>=3) throw Error('正在读取其他长消息，请稍后重试');
+        const transfer=hex(crypto.getRandomValues(new Uint8Array(16)));
+        historyTransfers.set(transfer,{target,generation,id,next:0,source:historyJSON(detail)});
+        return historyPart(target,generation,id,transfer,0);
+      }
+    }
+    return detail;
+  }
+  async function mobileDetail(target,generation,id,options={}){
     const paged=target===api.LocalSessions&&capabilities.code.includes('mobileHistory');
     const limit=Number.isInteger(options.historyLimit)&&options.historyLimit>=1&&options.historyLimit<=100?options.historyLimit:40;
     const before=options.historyBefore,windowed=!paged&&options.historyLimit===limit;
@@ -470,8 +531,9 @@
       {rows:raw,hasMore:paged&&page.hasMore,canShrink:paged};
     const boundary=rows[0]?.uuid;
     if(hasMore&&(typeof boundary!=='string'||!boundary||boundary===before))throw Error('历史游标未前进');
-    return {session:sanitize('getSession',session),transcript:sanitize('getTranscript',rows),
+    const detail={session:sanitize('getSession',session),transcript:sanitize('getTranscript',rows),
       history:{before:hasMore?boundary:null,hasMore,canShrink},...context};
+    return historyReply(target,generation,id,detail,canShrink && limit>1 && rows.length>1 && options.historyLimit===limit);
   }
   async function mobileContextUsage(target,id){
     const methods=['getContextUsageSummary','getContextUsage'].filter(method=>typeof target[method]==='function');
@@ -512,7 +574,8 @@
           if (msg.method === 'mobileArchiveState' && capabilities[msg.surface].includes('mobileArchiveState')) return {result:await mobileArchiveState(target,msg.args[0])};
           if (msg.method === 'mobileArchive' && capabilities[msg.surface].includes('mobileArchive')) return {result:await mobileArchive(target,msg.args[0],msg.args[1])};
           if (msg.method === 'mobileList') return {result:await bounded(mobileList(),30000,'读取会话超时')};
-          if (msg.method === 'mobileDetail' && capabilities[msg.surface].includes('mobileDetail')) return {result:await bounded(mobileDetail(target,msg.args[0],msg.args[1]),30000,'读取会话超时')};
+          if (msg.method === 'mobileDetail' && capabilities[msg.surface].includes('mobileDetail')) return {result:await bounded(mobileDetail(target,msg.generation,msg.args[0],msg.args[1]),30000,'读取会话超时')};
+          if (msg.method === 'mobileHistoryPart' && capabilities[msg.surface].includes('mobileHistoryPart')) return {result:historyPart(target,msg.generation,...msg.args)};
           if (msg.method === 'mobileFork' && capabilities[msg.surface].includes('mobileFork')) return {result:await mobileFork(target,msg.args[0],msg.args[1])};
           if (msg.method === 'mobileRename' && capabilities[msg.surface].includes('mobileRename')) return {result:await mobileRename(target,msg.args[0],msg.args[1])};
           if (msg.method === 'mobileProgress') { const page=msg.surface==='code'&&capabilities.code.includes('mobileHistory')?await target.getTranscriptTail(msg.args[0],24):await target.getTranscript(msg.args[0]); const rows=Array.isArray(page)?page:page?.messages; return {result:sanitize('getTranscript',Array.isArray(rows)?rows.slice(-24):[])}; }
@@ -681,7 +744,8 @@
             if (target && msg.method === 'mobileArchiveState' && capabilities[msg.surface].includes('mobileArchiveState')) return mobileArchiveState(target,msg.args[0]);
             if (target && msg.method === 'mobileArchive' && capabilities[msg.surface].includes('mobileArchive')) return mobileArchive(target,msg.args[0],msg.args[1]);
             if (target && msg.method === 'mobileList') return mobileList();
-            if (target && msg.method === 'mobileDetail' && capabilities[msg.surface].includes('mobileDetail')) return mobileDetail(target,msg.args[0],msg.args[1]);
+            if (target && msg.method === 'mobileDetail' && capabilities[msg.surface].includes('mobileDetail')) return mobileDetail(target,msg.generation,msg.args[0],msg.args[1]);
+            if (target && msg.method === 'mobileHistoryPart' && capabilities[msg.surface].includes('mobileHistoryPart')) return historyPart(target,msg.generation,...msg.args);
             if (target && msg.method === 'mobileFork' && capabilities[msg.surface].includes('mobileFork')) return mobileFork(target,msg.args[0],msg.args[1]);
             if (target && msg.method === 'mobileRename' && capabilities[msg.surface].includes('mobileRename')) return mobileRename(target,msg.args[0],msg.args[1]);
             if (target && msg.method === 'mobileImage' && capabilities[msg.surface].includes('mobileImage')) return mobileImage(target,msg.args[0],msg.args[1]);

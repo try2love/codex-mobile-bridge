@@ -39,6 +39,8 @@ def local_command_text(event, chain):
             or not isinstance(message.get('content'), str)
             or not all(isinstance(event.get(key), str) and event[key] for key in ('uuid', 'promptId', 'sessionId'))):
         return None
+    if type(message['content']) is not str:
+        return None  # A stored preview cannot prove a complete command envelope.
     text = message['content'].strip()
     phase, display = None, None
     if event.get('isMeta') is True and re.fullmatch(r'<local-command-caveat>.*</local-command-caveat>', text, re.S):
@@ -72,20 +74,9 @@ def image_event(path, source):
     """Read only an evidenced event; never resolve an image's arbitrary path."""
     if not isinstance(source, dict) or not isinstance(source.get('event'), str):
         raise ValueError('图片引用无效')
+    from bridge.features.sessions.stream_json import json_records
     with Path(path).open('rb') as stream:
-        while True:
-            offset = stream.tell()
-            line = stream.readline(32 * 1024 * 1024 + 1)
-            if not line:
-                break
-            if len(line) > 32 * 1024 * 1024:
-                raise ValueError('原生图片记录超出预览大小限制')
-            try:
-                event = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(event, dict):
-                continue
+        for offset, event in json_records(stream):
             message = event.get('message') if isinstance(event.get('message'), dict) else event
             identity = event.get('uuid') or message.get('id') or 'file:' + str(offset)
             if identity == source['event'] and event.get('type') in ('user', 'assistant'):
@@ -116,15 +107,9 @@ def _cursor(identity, stamp, offset):
 def read_events(lines, end, limit):
     """Share native event filtering, stable IDs and sparse cursors with the SSH worker."""
     events, boundary, visible = [], end, 0
-    for offset, line in lines:
-        # The cursor covers all complete lines, including already scanned blobs.
+    for offset, event in lines:
+        # The cursor also covers complete non-display records.
         boundary = offset
-        if not line.strip():
-            continue
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
         if not isinstance(event, dict) or event.get('type') not in ('user', 'assistant', 'result', 'system'):
             continue
         if event['type'] in ('user', 'assistant') and not event.get('isSynthetic') and not event.get('isMeta'):
@@ -145,8 +130,7 @@ def page(path, identity, before=None, limit=40):
     require a new recent page. A byte-limited page can have no displayable
     events. Its cursor always advances past at least one complete line.
     """
-    from bridge.clients.errors import HistoryReadLimit
-    from bridge.features.sessions.store import reverse_jsonl_lines
+    from bridge.features.sessions.stream_json import reverse_records
     if type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError('Claude 历史分页大小无效')
     path = Path(path)
@@ -165,7 +149,7 @@ def page(path, identity, before=None, limit=40):
                 stream.seek(end - 1)
                 if stream.read(1) != b'\n':
                     raise ValueError('Claude 历史游标无效')
-        events, boundary = read_events(reverse_jsonl_lines(stream, end, MAX_PAGE_BYTES), end, limit)
+        events, boundary = read_events(reverse_records(stream, end, MAX_PAGE_BYTES), end, limit)
         has_more = boundary > 0
         if _stamp(os.fstat(stream.fileno()), stream.fileno()) != stamp:
             raise ValueError('Claude 历史读取期间发生变化')
@@ -175,6 +159,4 @@ def page(path, identity, before=None, limit=40):
             raise ValueError('Claude 历史读取期间发生变化') from exc
         if current != stamp:
             raise ValueError('Claude 历史读取期间发生变化')
-        if end and boundary == end:
-            raise HistoryReadLimit('单条历史记录超过读取限制，请在原客户端查看')
         return events, (_cursor(identity, stamp, boundary) if has_more else None), has_more

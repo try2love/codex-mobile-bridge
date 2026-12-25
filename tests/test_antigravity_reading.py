@@ -193,6 +193,20 @@ class AntigravityReadingTest(unittest.TestCase):
             self.assertNotIn('secret-token', logs.output[0])
             self.assertNotIn('private-text', logs.output[0])
 
+    def test_hydrated_reply_and_long_tool_result_remain_readable_past_preview(self):
+        from bridge.features.sessions.stream_json import StoredString
+        compact = [{'step_index': 0, 'type': 'USER_INPUT', 'content': 'question'},
+                   {'step_index': 1, 'type': 'PLANNER_RESPONSE', 'content': 'preview', 'truncated_fields': ['content']},
+                   {'step_index': 2, 'type': 'TOOL_RESPONSE', 'content': 'output' * 50000 + 'end'}]
+        answer = '回答' * 120000 + '终点'
+        _write_transcript(self.root, CID, compact, [{**compact[1], 'content': answer}])
+        for limit in (20, 10):
+            page = self.store.read_transcript_page(self.root, CID, limit=limit)
+            for role, expected in (('assistant', answer), ('activity', compact[2]['content'])):
+                text = next(row['text'] for row in page['messages'] if row['role'] == role)
+                self.assertIsInstance(text, StoredString)
+                self.assertEqual(text.slice(0, text.chars), expected)
+
     def test_full_transcript_hydration_applies_branch_reconciliation_stack(self):
         compact = [
             {'step_index': 0, 'type': 'USER_INPUT', 'content': 'prompt'},

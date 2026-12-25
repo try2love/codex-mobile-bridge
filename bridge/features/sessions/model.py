@@ -4,7 +4,7 @@ import json
 import re
 from pathlib import Path
 import ntpath
-from bridge.clients.codex.ipc_json import StoredString, join_text, json_body
+from bridge.features.sessions.stream_json import StoredString, join_text, json_body, keep_text
 from bridge.features.sessions.sleep import native_sleep, project_tool_sleep
 from bridge.features.sessions.tool_images import extract_tool_images, generated_image_content
 from bridge.features.sessions.store import items_array, native_file_changes, native_turn_file_changes, native_patch_counts
@@ -153,6 +153,8 @@ def user_display_text(text):
     if bounds is None:
         return text
     _, _, boundary, _ = bounds
+    if isinstance(text, StoredString):
+        return keep_text(text.slice(boundary, text.chars).strip("\r\n"))
     return text[boundary:].strip("\r\n")
 
 

@@ -19,6 +19,7 @@ import time
 from bridge.features.accounts.accounts import private_json
 from bridge.clients.zcode.pipe_rpc import ACTIONS, KEYS, MAX_FRAME, PipeTransport, gateway_serve_arguments
 from bridge.clients.zcode.transport import operation_timeout
+from bridge.clients.zcode.pipe_rpc import history_request, read_packet, write_packet
 from bridge.platforms.macos import zcode_pipe
 from bridge.platforms.macos.desktop import commands
 from bridge.platforms.macos.force_exit import Native
@@ -58,7 +59,7 @@ def profile_id(profile):
     return [st.st_dev, st.st_ino]
 
 
-def exchange_read(sock, deadline):
+def exchange_read(sock, deadline, *, history=False):
     def exact(length):
         parts = bytearray()
         while len(parts) < length:
@@ -72,19 +73,23 @@ def exchange_read(sock, deadline):
             parts.extend(data)
         return parts
 
-    size = struct.unpack("!I", exact(4))[0]
-    if not 0 < size <= MAX_FRAME:
-        raise ValueError("Invalid ZCode private packet size")
-    return json.loads(exact(size))
+    def receive():
+        size = struct.unpack("!I", exact(4))[0]
+        if not 0 < size <= MAX_FRAME:
+            raise ValueError("Invalid ZCode private packet size")
+        return exact(size)
+
+    return read_packet(receive, history=history)
 
 
-def exchange_write(sock, value, timeout):
-    data = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
-    if len(data) > MAX_FRAME:
-        raise ValueError("ZCode private packet too large")
+def exchange_write(sock, value, timeout, *, history=False):
     sock.settimeout(timeout)
-    sock.sendall(struct.pack("!I", len(data)))
-    sock.sendall(data)
+
+    def send(data):
+        sock.sendall(struct.pack("!I", len(data)))
+        sock.sendall(data)
+
+    write_packet(value, send, history=history)
 
 
 def owner(native, pid):
@@ -264,6 +269,7 @@ def serve(profile, application, launch=None):
                         break
                     with server.accept()[0] as client:
                         try:
+                            history = False
                             active_gateway(profile, signature, client)
                             value = exchange_read(client, time.monotonic() + 4)
                             if (
@@ -273,6 +279,7 @@ def serve(profile, application, launch=None):
                             ):
                                 raise PermissionError("Profile or connection changed")
                             result = holder.handle(value["request"])
+                            history = history_request(value["request"])
                             if holder.owner and session.get("owner") != holder.owner:
                                 session["owner"] = holder.owner
                                 private_json(record, session)
@@ -282,7 +289,7 @@ def serve(profile, application, launch=None):
                             # The custodian must still accept the next verified connection.
                             reply = {"ok": False, "error": str(exc)[:600]}
                         try:
-                            exchange_write(client, reply, 2)
+                            exchange_write(client, reply, 12 if history else 2, history=history)
                         except (OSError, ValueError, EOFError):
                             pass  # Action and native receipt keep their original state.
             finally:
@@ -391,7 +398,8 @@ class PipeHostClient:
             if commands([identity["pid"]]).get(identity["pid"]) != expected:
                 raise PermissionError("Wrong private ZCode service role")
             exchange_write(channel, {"nonce": record["nonce"], "request": request}, 3)
-            reply = exchange_read(channel, time.monotonic() + timeout)
+            reply = exchange_read(channel, time.monotonic() + timeout,
+                                  history=history_request(request))
         if reply.get("ok") is not True:
             raise ValueError(reply.get("error", "ZCode private request failed"))
         return reply["value"]

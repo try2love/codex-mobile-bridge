@@ -1,4 +1,5 @@
 import hashlib
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -395,6 +396,17 @@ class RecentHistoryTests(unittest.TestCase):
         state['turns'][0]['items'][1]['text']=f'![preview]({image})'
         files=artifact_paths(state,self.home)
         self.assertIn(str(image),{item['reference'] for item in files.values()})
+
+    def test_large_local_rollout_preserves_the_final_character_without_joining_raw_lines(self):
+        from bridge.features.sessions.stream_json import StoredString
+        body = '甲乙🙂' * 500000 + '结尾'
+        records = [*self.records[:2], {'type': 'response_item', 'payload': {'type': 'message', 'role': 'assistant',
+                   'content': [{'text': body}, {'text': '第二段'}]}}, self.records[3]]
+        self.path.write_text('\n'.join(json.dumps(row, ensure_ascii=False) for row in records), encoding='utf-8')
+        result = self.store.history('fixture', 1)
+        text = result['turns'][0]['items'][-1]['text']
+        self.assertIsInstance(text, StoredString)
+        self.assertEqual(text.slice(0, text.chars), body + '\n第二段')
 
     def test_cache_does_not_share_mutations_and_invalidates_after_append(self):
         import json
