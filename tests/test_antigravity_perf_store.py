@@ -426,6 +426,70 @@ class AntigravityPerfStoreTests(unittest.TestCase):
             symlnk = adapter.call('detail', sid, {'historyLimit': 40})
         self.assertNotIn('SYMLINK LEAK', json.dumps(symlnk))
 
+    def test_oversized_compact_history_reuses_a_bounded_index_and_preserves_native_pages(self):
+        steps = [{'step_index': 0, 'type': 'USER_INPUT', 'content': 'first'},
+                 {'step_index': 1, 'type': 'PLANNER_RESPONSE', 'content': 'abandoned', 'model': 'abandoned'},
+                 {'step_index': 2, 'type': 'USER_INPUT', 'content': 'rewound'},
+                 {'step_index': 1, 'type': 'PLANNER_RESPONSE', 'content': 'restored', 'model': 'original'}]
+        steps.extend({'step_index': i, 'type': 'PLANNER_RESPONSE', 'content': f'step {i}',
+                      'plannerResponse': {'model': 'latest'}, 'status': 'DONE', 'diagnostic': 'private' * 400}
+                     for i in range(2, 410))
+        steps[135] = {'step_index': 133, 'type': 'SYSTEM_MESSAGE',
+                      'content': 'Stop hook blocked termination: 手机端发来新追问，请直接继续处理并回复用户：\n\n继续'}
+        steps[152]['tool_calls'] = [{'name': 'tool'}]
+        steps[378] = {'step_index': 376, 'type': 'USER_INPUT', 'content': 'latest input',
+                      'created_at': '2026-12-20T05:00:00Z'}
+        path = _write_transcript(self.root, CID, steps) / 'transcript.jsonl'
+        store = AntigravityStore(self.bridge_dir/'indexed', home=self.home)
+        baseline = AntigravityStore(self.bridge_dir/'original', home=self.home)
+        with mock.patch.object(agy_store, '_MAX_COMPACT_CACHE_BYTES', 512 * 1024), \
+                mock.patch.object(agy_store.time, 'monotonic', return_value=10), \
+                mock.patch.object(store, '_load_reconciled_steps', wraps=store._load_reconciled_steps) as load:
+            self.assertGreater(path.stat().st_size, agy_store._MAX_COMPACT_CACHE_BYTES)
+            for active in (False, True):
+                cursor = None
+                while True:
+                    options = dict(session_active=active, before=cursor)
+                    page = store.read_transcript_page(self.root, CID, **options, reuse_compact=True)
+                    self.assertEqual(page, baseline.read_transcript_page(self.root, CID, **options))
+                    self.assertNotIn('abandoned', json.dumps(page))
+                    cursor = page['history']['before']
+                    if not cursor:
+                        break
+            self.assertEqual(load.call_count, 1)
+            self.assertNotIn('private', repr(store._compact_cache))
+            self.assertNotIn('latest input', repr(store._compact_cache))
+            boundary = (376, int(agy_store.parse_timestamp('2026-12-20T05:00:00Z')))
+            limited = store.read_transcript_page(self.root, CID, reuse_compact=True, boundary=boundary)
+            self.assertEqual(limited, baseline.read_transcript_page(self.root, CID, boundary=boundary))
+            self.assertEqual(limited['messages'][-1]['text'], 'latest input')
+            with path.open('a') as stream:
+                stream.write(json.dumps({'step_index': 406, 'type': 'USER_INPUT', 'content': 'replacement'}) + '\n')
+            latest = store.read_transcript_page(self.root, CID, reuse_compact=True)
+            self.assertEqual(latest['messages'][-1]['text'], 'replacement')
+            self.assertEqual(load.call_count, 2)
+
+    def test_replaced_compact_file_cannot_supply_an_old_indexed_page(self):
+        steps = [{'type': 'USER_INPUT', 'content': 'old input', 'data': 'x' * 10240},
+                 {'type': 'PLANNER_RESPONSE', 'content': 'old answer'}]
+        path = _write_transcript(self.root, CID, steps) / 'transcript.jsonl'
+        store = AntigravityStore(self.bridge_dir/'indexed', home=self.home)
+        original = store._read_indexed_page
+
+        def replace(source, page):
+            newer = path.with_suffix('.new')
+            newer.write_bytes(path.read_bytes().replace(b'old', b'new'))
+            newer.replace(source)
+            return original(source, page)
+
+        with mock.patch.object(agy_store, '_MAX_COMPACT_CACHE_BYTES', 8192):
+            with mock.patch.object(store, '_read_indexed_page', side_effect=replace):
+                with self.assertRaisesRegex(ValueError, '历史读取期间发生变化'):
+                    store.read_transcript_page(self.root, CID, reuse_compact=True)
+            self.assertFalse(store._transcript_cache)
+            fresh = store.read_transcript_page(self.root, CID, reuse_compact=True)
+            self.assertEqual([r['text'] for r in fresh['messages']], ['new input', 'new answer'])
+
     def test_store_cache_sweeps_idle_entries_bounds_compact_bytes_and_degrades_on_os_error(self):
         logs_dir = _write_transcript(self.root, CID, [
             {'step_index': 0, 'type': 'USER_INPUT', 'content': 'hello'},

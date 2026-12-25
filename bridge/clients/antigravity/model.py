@@ -109,10 +109,28 @@ def extract_hook_followup_text(step):
     return text or None
 
 
+class IndexedStep(dict):
+    """Turn-boundary evidence and a source location, without the message body."""
+
+    __slots__ = ('starts_turn', 'location')
+
+    def __init__(self, step, location):
+        super().__init__(step_index=step['step_index'], tool_calls=bool(step.get('tool_calls')),
+                         model=recorded_planner_model(step))
+        for name in ('type', 'status', 'created_at'):
+            value = step.get(name)
+            if isinstance(value, (str, int, float)):
+                self[name] = value
+        self.starts_turn = is_user_turn_step(step)
+        self.location = location
+
+
 def is_user_turn_step(step):
     """Return True if a transcript step starts a user turn (native input or CMB hook follow-up)."""
     if not isinstance(step, dict):
         return False
+    if isinstance(step, IndexedStep):
+        return step.starts_turn
     return str(step.get('type') or '') == 'USER_INPUT' or extract_hook_followup_text(step) is not None
 
 
@@ -691,14 +709,16 @@ def compute_turn_fork_points(steps, *, session_active=False):
                 if first_idx is not None and last_step_index >= first_idx:
                     points[first_idx] = last_step_index
         return points
-    for pos_i, pos in enumerate(native_user_positions):
+    # Both lists are sorted. Advance across each display boundary once even
+    # for transcripts with thousands of native prompts and hook follow-ups.
+    display = 0
+    for pos_i in range(len(native_user_positions)):
         next_pos = native_user_positions[pos_i + 1] if pos_i + 1 < len(native_user_positions) else len(steps)
         # Only the final display turn within a native USER_INPUT span ends at a
         # real native turn boundary eligible for ForkConversation.
-        span_starts = [p for p in all_turn_positions if pos <= p < next_pos]
-        if not span_starts:
-            continue
-        anchor_turn_start = steps[span_starts[-1]].get('step_index')
+        while display < len(all_turn_positions) and all_turn_positions[display] < next_pos:
+            display += 1
+        anchor_turn_start = steps[all_turn_positions[display - 1]].get('step_index')
         if not isinstance(anchor_turn_start, int):
             continue
         if pos_i + 1 < len(native_user_positions):

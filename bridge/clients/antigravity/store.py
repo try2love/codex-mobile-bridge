@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
+import sys
 import threading
 import time
 
@@ -15,7 +16,7 @@ from bridge.features.workspace.paths import file_uri_path
 from bridge.features.workspace.uploads import MAX_FILE, image_type
 from .model import (
     SURFACE_LABELS, advance_turn_completion_known, advance_turn_status, compute_turn_fork_points, extract_user_text, gateway_id,
-    is_user_turn_step, normalize_steps, recorded_planner_model, revert_message_id,
+    IndexedStep, is_user_turn_step, normalize_steps, recorded_planner_model, revert_message_id,
 )
 
 SURFACE_DIRS = (
@@ -1313,11 +1314,16 @@ class AntigravityStore:
         }
 
     @staticmethod
-    def _load_reconciled_steps(compact_path):
+    def _load_reconciled_steps(compact_path, *, index_stamp=None):
         steps = []
-        with compact_path.open('r', encoding='utf-8', errors='replace') as stream:
-            for idx, line in enumerate(stream):
-                line = line.strip()
+        offset = 0
+        with compact_path.open('rb') as stream:
+            if index_stamp and _fstat_sig(stream.fileno()) != index_stamp:
+                raise ValueError('历史读取期间发生变化')
+            for idx, raw in enumerate(stream):
+                start = offset
+                offset += len(raw)
+                line = raw.decode('utf-8', errors='replace').strip()
                 if not line:
                     continue
                 try:
@@ -1334,8 +1340,35 @@ class AntigravityStore:
                 # the transcript rewound or branched. Prune the earlier abandoned steps.
                 while steps and steps[-1].get('step_index', 0) >= step_idx:
                     steps.pop()
-                steps.append(obj)
+                steps.append(IndexedStep(obj, (index_stamp, start, len(raw))) if index_stamp else obj)
+            if index_stamp and _fstat_sig(stream.fileno()) != index_stamp:
+                raise ValueError('历史读取期间发生变化')
         return steps
+
+    @staticmethod
+    def _read_indexed_page(path, page):
+        stamp = page[0].location[0]
+        rows = []
+        with path.open('rb') as stream:
+            if path.is_symlink() or _fstat_sig(stream.fileno()) != stamp:
+                raise ValueError('历史读取期间发生变化')
+            for step in page:
+                _, offset, length = step.location
+                stream.seek(offset)
+                raw = stream.read(length)
+                if len(raw) != length:
+                    raise ValueError('历史读取期间发生变化')
+                row = json.loads(raw.decode('utf-8', errors='replace').strip())
+                if not isinstance(row, dict):
+                    raise ValueError('历史读取期间发生变化')
+                if not isinstance(row.get('step_index'), int):
+                    row['step_index'] = step['step_index']
+                if row['step_index'] != step['step_index']:
+                    raise ValueError('历史读取期间发生变化')
+                rows.append(row)
+            if _fstat_sig(stream.fileno()) != stamp or _stat_sig(path) != stamp:
+                raise ValueError('历史读取期间发生变化')
+        return rows
 
     @staticmethod
     def input_boundary(row, live_count=None):
@@ -1474,12 +1507,23 @@ class AntigravityStore:
                     cur['forks'][active_flag] = forks
             return entry_steps, forks
 
+        # Oversized compact files used to require a complete parse on every
+        # older page. Retain only the reconciled headers and byte positions.
+        indexed = stamp[2] > _MAX_COMPACT_CACHE_BYTES
         try:
-            all_steps = self._load_reconciled_steps(compact_path)
+            all_steps = self._load_reconciled_steps(compact_path, index_stamp=stamp if indexed else None)
         except OSError:
             return [], {}
         forks = compute_turn_fork_points(all_steps, session_active=active_flag)
-        if stamp[2] <= _MAX_COMPACT_CACHE_BYTES and _stat_sig(compact_path) == stamp:
+        size = stamp[2]
+        if indexed:
+            size = sys.getsizeof(all_steps)
+            for step in all_steps:
+                size += sys.getsizeof(step) + sys.getsizeof(step.location)
+                size += sum(sys.getsizeof(value) for value in (*step.values(), *step.location[1:]))
+                if size > _MAX_COMPACT_CACHE_BYTES:
+                    break
+        if size <= _MAX_COMPACT_CACHE_BYTES and _stat_sig(compact_path) == stamp:
             with self._cache_lock:
                 self._compact_cache[key] = {
                     'stamp': stamp,
@@ -1711,6 +1755,11 @@ class AntigravityStore:
         has_more = start_pos > 0
         page = steps[start_pos:] if has_more else steps
         next_before = str(page[0]['step_index']) if has_more and page else None
+        if page and isinstance(page[0], IndexedStep):
+            try:
+                page = self._read_indexed_page(compact_path, page)
+            except OSError as exc:
+                raise ValueError('历史读取期间发生变化') from exc
 
         truncated_indices = {
             step['step_index']
