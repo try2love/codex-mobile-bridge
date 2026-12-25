@@ -634,9 +634,53 @@ class DesktopProviderSyncTests(unittest.TestCase):
                 self.assertEqual(recovered['index'], expected['index'])
                 self.assertFalse(recovered['hasMore'])
                 key = recovered['turns'][0]['processes'][0]['key']
+                manager.call.reset_mock()
                 steps = self.resume(manager, provider, 'process', key=key)
                 self.assertEqual([r['text'] for r in steps['rows']], [str(i) for i in range(16)])
                 self.assertTrue(self.resume(manager, provider, 'watch', ifVersion=recovered['sourceVersion'])['notModified'])
+                self.assertTrue(all(call.args[3]['historyLimit'] <= 6 for call in manager.call.call_args_list))
+
+    def test_size_hints_are_scoped_to_a_verified_view_and_its_exact_native_cursor(self):
+        for provider in ('claude', 'deepseek'):
+            with self.subTest(provider=provider):
+                messages = [{'id': f'{i}', 'role': 'user' if i % 2 == 0 else 'assistant', 'text': str(i)}
+                            for i in range(128)]
+                manager = self.manager(provider, messages)
+                native = manager.call.side_effect
+                calls = []
+
+                def limited(family, action, sid, options):
+                    before, limit = options.get('historyBefore'), options['historyLimit']
+                    calls.append((before, limit))
+                    if (before is None and limit > 10) or (before == '118' and limit > 25):
+                        raise HistoryPageTooLarge('too large')
+                    return native(family, action, sid, options)
+
+                manager.call.side_effect = limited
+                recent = self.resume(manager, provider, 'recent')
+                self.assertEqual(calls, [(None, 40), (None, 10), ('118', 100), ('118', 25)])
+                calls.clear()
+                self.assertTrue(self.resume(manager, provider, 'watch', ifVersion=recent['sourceVersion'])['notModified'])
+                self.assertEqual(calls, [(None, 10)])
+                calls.clear()
+                repeated = self.resume(manager, provider, 'recent', ifVersion=recent['version'])
+                self.assertTrue(repeated['notModified'])
+                self.assertEqual(calls, [(None, 10), ('118', 25)])
+                # A different prefix on an unversioned source still needs a read.
+                messages[110]['text'] = 'edited'
+                changed = self.resume(manager, provider, 'recent', ifVersion=recent['version'])
+                self.assertIn('edited', [row['text'] for row in changed['rows']])
+                calls.clear()
+                messages.append({'id': '128', 'role': 'user', 'text': 'new question'})
+                self.assertEqual(self.resume(manager, provider, 'recent')['rows'][-1]['text'], 'new question')
+                self.assertEqual(calls, [(None, 10), ('119', 100)])
+                calls.clear()
+                self.resume(manager, provider, 'recent')
+                self.assertEqual(calls[0], (None, 40))
+                calls.clear()
+                manager.binding_epochs[provider] += 1
+                self.resume(manager, provider, 'recent')
+                self.assertEqual(calls[0], (None, 40))
 
     def test_only_page_size_can_retry_and_one_record_is_a_hard_stop(self):
         for error, calls in ((BridgeUnavailable('not authorized'), 1), (HistoryPageTooLarge('too large'), 4)):

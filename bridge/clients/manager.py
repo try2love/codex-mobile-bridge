@@ -1906,17 +1906,24 @@ class DesktopSessions:
         # Charge retries to the same per-request read budget. Keep a successful
         # tail shape across continuations so its fingerprint remains comparable.
         budget = 6
-        tail_limit, older_limit = record['limits'] if record else (40, 100)
+        tail_limit, older_limit, reductions = record['limits'] if record else (40, 100, {})
+        # A warm view can suggest a smaller read at the same cursor. A scan
+        # continuation must revalidate its own tail at the original size.
+        hints = cached['reductions'] if cached and not record else {}
 
         def read_page(limit, before=None):
             nonlocal budget
+            requested = limit
+            limit = min(limit, hints.get(before, limit))
+            page = None
             while budget:
                 budget -= 1
                 body = {'historyLimit': limit, **native_options}
                 if before is not None:
                     body['historyBefore'] = before
                 try:
-                    return self.call(provider, 'detail', sid, body), limit
+                    page = self.call(provider, 'detail', sid, body)
+                    break
                 except HistoryPageTooLarge:
                     if limit == 1:
                         raise
@@ -1925,7 +1932,10 @@ class DesktopSessions:
                                 adapter is not None and self.adapters.get(provider) is not adapter):
                             raise BridgeUnavailable('客户端状态已变化，请重试') from None
                     limit = max(1, limit // 4)
-            return None, limit
+            # Record only reductions, never every page in a long history.
+            if limit < requested:
+                reductions[before] = limit
+            return page, limit
 
         file_revision = DesktopSessions._history_transcript_revision(provider, adapter, sid)
         slice_read = provider == 'antigravity' and mode in ('process', 'body')
@@ -1991,7 +2001,14 @@ class DesktopSessions:
 
                 proved_view = cached and cached['tail'] == tail and cached['revision'] == revision
                 if proved_view:
+                    hints = cached['reductions']
                     proved_view = not history_sync.needs_older(cached['timeline'], mode, options) if mode != 'watch' else False
+                else:
+                    # Once the source changes, retire old hints. Keep a
+                    # smaller size only if this new tail also needed it.
+                    if tail_limit == hints.get(None):
+                        reductions.pop(None, None)
+                    hints = {}
                 if proved_view and cached['revision_bound']:
                     timeline = cached['timeline']
 
@@ -2073,7 +2090,7 @@ class DesktopSessions:
                 if self.binding_epochs[provider] != binding:
                     raise BridgeUnavailable('客户端状态已变化，请重试')
                 self.history_scans[token] = {'scope': scope, 'expires': time.monotonic() + 75,
-                                            'tail': tail, 'revision': revision, 'limits': (tail_limit, older_limit),
+                                            'tail': tail, 'revision': revision, 'limits': (tail_limit, older_limit, reductions),
                                             'state': (native_cursor, batches, seen, signatures, checkpoint, revision_bound)}
                 while len(self.history_scans) > 8:
                     self.history_scans.popitem(last=False)
@@ -2094,7 +2111,7 @@ class DesktopSessions:
             idle = session.get('status') == 'idle' and not session.get('requests') and not session.get('loadingHistory')
             if mode != 'watch':
                 view = cached if cached and timeline is cached['timeline'] else {
-                    'timeline': timeline, 'revision': revision, 'tail': tail,
+                    'timeline': timeline, 'revision': revision, 'tail': tail, 'reductions': reductions,
                     'revision_bound': revision_bound, 'signatures': tuple(signatures), 'lock': threading.RLock()}
                 # Do not republish a concurrent reader's invalidated projection.
                 if current is cached:
