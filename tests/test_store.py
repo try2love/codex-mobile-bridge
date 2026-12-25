@@ -6,7 +6,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from bridge.features.sessions.store import SessionStore
+from bridge.features.sessions.store import SessionStore, reverse_jsonl_lines
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -290,6 +290,23 @@ class StoreTests(unittest.TestCase):
 
 
 class RecentHistoryTests(unittest.TestCase):
+    def test_reverse_jsonl_follows_whole_lines_with_offsets_and_a_bounded_prefix(self):
+        from io import BytesIO
+        for length in (65535, 65536, 65537, 3 * 65536):
+            for ending in (b'', b'\n', b'\r\n'):
+                with self.subTest(length=length, ending=ending):
+                    lines = [b'first\n', b'\n', b'x' * length + b'\r\n', '尾部'.encode() + ending]
+                    raw = b''.join(lines)
+                    expected = [(sum(map(len, lines[:i])), line) for i, line in reversed(list(enumerate(lines)))]
+                    stream = BytesIO(raw + b'ignored append\n')
+                    self.assertEqual(list(reverse_jsonl_lines(stream, len(raw))), expected)
+                    cap = len(lines[-1]) + 2
+                    self.assertEqual(list(reverse_jsonl_lines(stream, len(raw), cap)), expected[:1])
+                    self.assertEqual(list(reverse_jsonl_lines(stream, len(raw), 1)), [])
+                    self.assertEqual(list(reverse_jsonl_lines(stream, 0)), [])
+        with self.assertRaisesRegex(ValueError, '变化'):
+            list(reverse_jsonl_lines(BytesIO(b'short'), 100))
+
     def test_backward_reader_preserves_multiblock_image_and_exact_boundary(self):
         start = b'{"type":"event_msg","payload":{"type":"task_started"}}\n'
         for length in (3 * 65536 - 1, 3 * 65536, 3 * 65536 + 1):

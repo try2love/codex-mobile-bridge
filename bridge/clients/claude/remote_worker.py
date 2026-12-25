@@ -12,7 +12,8 @@ import uuid
 from pathlib import Path
 
 from bridge.clients.claude.file_archive import archive_paths, state as archive_file_state, change as archive_file_change, supported as archive_supported, assert_no_cli as archive_assert_no_cli
-from bridge.clients.claude.history import image_event, session_custom_title, local_command_text
+from bridge.features.sessions.store import reverse_jsonl_lines
+from bridge.clients.claude.history import MAX_PAGE_BYTES, image_event, session_custom_title, local_command_text, read_events
 from bridge.clients.claude.creation import creation_launch_options
 
 MODES = {'default', 'acceptEdits', 'plan', 'dontAsk', 'auto', 'bypassPermissions'}
@@ -221,50 +222,8 @@ def history_page(path, identity, before=None, limit=40):
                 stream.seek(end - 1)
                 if stream.read(1) != b'\n':
                     raise ValueError('Claude 历史游标无效')
-        pos, pending, consumed, selected, boundary, visible = end, b'', 0, [], end, 0
-        has_more = False
-        while pos or pending:
-            if pos:
-                size = min(65536, pos, 4 * 1024 * 1024 - consumed)
-                if size <= 0:
-                    if boundary == end:
-                        raise ValueError('Claude 历史单页扫描超过限制，请缩小分页范围')
-                    has_more = boundary > 0
-                    break
-                pos -= size
-                stream.seek(pos)
-                block = stream.read(size)
-                if len(block) != size:
-                    raise ValueError('Claude 历史读取期间发生变化')
-                consumed += size
-                pending = block + pending
-            lines = pending.splitlines(keepends=True)
-            keep = lines.pop(0) if pos else b''
-            offset = pos + len(keep) + sum(map(len, lines))
-            for line in reversed(lines):
-                offset -= len(line)
-                # The cursor covers all complete lines, including already scanned blobs.
-                boundary = offset
-                if not line.strip():
-                    continue
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(event, dict) or event.get('type') not in ('user', 'assistant', 'result', 'system'):
-                    continue
-                if event['type'] in ('user', 'assistant') and not event.get('isSynthetic') and not event.get('isMeta'):
-                    visible += 1
-                    if not event.get('uuid') and not (isinstance(event.get('message'), dict)
-                                                      and event['message'].get('id')):
-                        event = {**event, 'uuid': 'file:' + str(offset)}
-                selected.append(event)
-                if visible >= limit:
-                    has_more = boundary > 0
-                    break
-            pending = keep
-            if has_more:
-                break
+        selected, boundary = read_events(reverse_jsonl_lines(stream, end, MAX_PAGE_BYTES), end, limit)
+        has_more = boundary > 0
         if _file_stamp(stream.fileno()) != stamp:
             raise ValueError('Claude 历史读取期间发生变化')
         try:
@@ -277,7 +236,7 @@ def history_page(path, identity, before=None, limit=40):
         if has_more:
             data = json.dumps([identity, stamp, boundary], separators=(',', ':')).encode()
             cursor = base64.urlsafe_b64encode(data).decode().rstrip('=')
-        return {'events': list(reversed(selected)), 'history': {'before': cursor, 'hasMore': has_more},
+        return {'events': selected, 'history': {'before': cursor, 'hasMore': has_more},
                 'stamp': stamp}
 
 

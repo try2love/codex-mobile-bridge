@@ -28,6 +28,10 @@ Claude CLI 适配器只读取本机原生历史。手机无法使用所选 SSH �
 
 ## 验证与限制
 
+Codex rollout 与 Claude 本地、SSH 的文件读取共用 `bridge/features/sessions/store.py` 中的 `reverse_jsonl_lines`。倒序读取时仅在完整行边界合并分块，并返回行起始字节位置。此前 Claude 对每个 64 KiB 分块重复拆分未完成的长行，读取成本随单行大小平方增长。Codex 仍由原生回合起点决定结束位置，Claude 的事件过滤、ID 和 4 MiB 限制共用 `history.read_events`，本地和远端分别校验文件身份。SSH 仅按源码内容缓存辅助函数提取结果，不保存会话数据。已有网关资源清单覆盖两个源模块。
+
+跨块、空行、CRLF、最后一行无换行、读取中截短和独立 SSH 脚本均有夹具验证。约 152 MiB 合成记录上，首屏和上翻的文件扫描分别约 0.51 秒和 0.94 秒，耗时只代表这次本机运行。共享分页边界见[缓存首屏与完整回复](../bug-fix/2026-12-09-chat-cache-first-screen-and-complete-replies.md)。
+
 合成 JSONL 验证本机与独立远端工作程序跨越连续隐藏记录、完整行收页、单条超限拒绝，以及跨多个扫描批次后原始问题与回答仍归同一轮。未操作真实 SSH 主机。
 
 定向 Python 测试覆盖独立配置/历史、不可变上传、主机/配置 ID、PID 复用/域不匹配、部分主机失败、后台列表延迟、账号变化及未知 SSH 写入不重放。原生验收夹具以已安装 Claude Code 2.1.287 和临时配置创建原始保存会话，再通过一次性 OpenSSH 与 localhost API 模拟服务验证恢复、原 cwd/model/permission/auth、原生模型/权限控制、Skill 展开、远程文件字节/路径、批准、中断，以及一次写入后 SSH 流被切断时报告未知。原生用户消息重放 UUID 在验收前确认发送。由于本地测试 sshd 的 `SetEnv` 未传播临时 `CLAUDE_CONFIG_DIR`，夹具显式注入它。Node 测试覆盖既有上传和会话 UI。未使用付费 Claude 请求、生产远程配置写入或原生 Linux Claude 执行。直接 SSH 子进程生命周期跟随当前网关连接；连接丢失后，用户必须检查历史并显式恢复，不自动重试。

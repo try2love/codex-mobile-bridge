@@ -2,6 +2,7 @@
 
 import base64
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from functools import lru_cache
 import hashlib
 import json
 import shlex
@@ -13,7 +14,7 @@ from pathlib import Path
 
 from bridge.clients.claude import model
 from bridge.clients.claude.context import context_fields
-from bridge.clients.claude.history import merge_live_page
+from bridge.clients.claude.history import MAX_PAGE_BYTES, merge_live_page
 from bridge.clients.claude.cli_session import (_Owned, _message_content, _skill_message, _cli_catalog,
                                                 _set_cli_settings, _compact_capabilities, _compact_cli, _supports_rename, _rename_cli, MODES,
                                                 _verify_creation_settings, PERMISSION_OPTIONS, ResumePreflightBlocked)
@@ -26,6 +27,16 @@ from bridge.resources import source_text
 import ast
 
 
+@lru_cache(maxsize=2)
+def _history_helpers(module, names):
+    # Cache only the source extraction across SSH pages. A source change
+    # invalidates the key; no transcript or account data enters this cache.
+    readers = [node for node in ast.parse(module).body if isinstance(node, ast.FunctionDef) and node.name in names]
+    if len(readers) != len(names):
+        raise ValueError('Claude Code 远端历史读取模块无法加载')
+    return '\n\n'.join(ast.get_source_segment(module, node) for node in readers)
+
+
 def worker_source():
     source = source_text('clients/claude/remote_worker.py')
     source = source.replace('from bridge.clients.claude.creation import creation_launch_options',
@@ -35,13 +46,15 @@ def worker_source():
         raise ValueError('Claude Code 远端归档模块无法加载')
     helper = source_text('clients/claude/file_archive.py')
     source = source.replace(marker, helper + '\narchive_file_state = state\narchive_file_change = change\narchive_supported = supported\narchive_assert_no_cli = assert_no_cli\n')
-    history = source_text('clients/claude/history.py')
-    readers = [node for node in ast.parse(history).body if isinstance(node, ast.FunctionDef) and
-               node.name in ('image_event', 'session_custom_title', 'local_command_text')]
-    if len(readers) != 3:
+    helpers = [f'MAX_PAGE_BYTES = {MAX_PAGE_BYTES}',
+               _history_helpers(source_text('features/sessions/store.py'), ('reverse_jsonl_lines',)),
+               _history_helpers(source_text('clients/claude/history.py'),
+                                ('image_event', 'session_custom_title', 'local_command_text', 'read_events'))]
+    marker = ('from bridge.features.sessions.store import reverse_jsonl_lines\n'
+              'from bridge.clients.claude.history import MAX_PAGE_BYTES, image_event, session_custom_title, local_command_text, read_events')
+    if source.count(marker) != 1:
         raise ValueError('Claude Code 远端历史读取模块无法加载')
-    return source.replace('from bridge.clients.claude.history import image_event, session_custom_title, local_command_text',
-                          '\n\n'.join(ast.get_source_segment(history, node) for node in readers))
+    return source.replace(marker, '\n\n'.join(helpers))
 
 
 def _command(alias):

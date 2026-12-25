@@ -113,6 +113,33 @@ def _cursor(identity, stamp, offset):
     return base64.urlsafe_b64encode(data).decode().rstrip('=')
 
 
+def read_events(lines, end, limit):
+    """Share native event filtering, stable IDs and sparse cursors with the SSH worker."""
+    events, boundary, visible = [], end, 0
+    for offset, line in lines:
+        # The cursor covers all complete lines, including already scanned blobs.
+        boundary = offset
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get('type') not in ('user', 'assistant', 'result', 'system'):
+            continue
+        if event['type'] in ('user', 'assistant') and not event.get('isSynthetic') and not event.get('isMeta'):
+            visible += 1
+            if not event.get('uuid') and not (isinstance(event.get('message'), dict) and event['message'].get('id')):
+                event = {**event, 'uuid': 'file:' + str(offset)}
+        events.append(event)
+        if visible >= limit:
+            break
+    if end and boundary == end:
+        raise ValueError('Claude 历史单页扫描超过限制，请缩小分页范围')
+    events.reverse()
+    return events, boundary
+
+
 def page(path, identity, before=None, limit=40):
     """Return chronological native events and a cursor to older complete records.
 
@@ -120,6 +147,7 @@ def page(path, identity, before=None, limit=40):
     require a new recent page. A byte-limited page can have no displayable
     events. Its cursor always advances past at least one complete line.
     """
+    from bridge.features.sessions.store import reverse_jsonl_lines
     if type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError('Claude 历史分页大小无效')
     path = Path(path)
@@ -138,54 +166,8 @@ def page(path, identity, before=None, limit=40):
                 stream.seek(end - 1)
                 if stream.read(1) != b'\n':
                     raise ValueError('Claude 历史游标无效')
-        pos, pending, consumed, events, boundary, visible = end, b'', 0, [], end, 0
-        has_more = False
-        while pos or pending:
-            if pos:
-                size = min(65536, pos, MAX_PAGE_BYTES - consumed)
-                if size <= 0:
-                    if boundary == end:
-                        raise ValueError('Claude 历史单页扫描超过限制，请缩小分页范围')
-                    has_more = boundary > 0
-                    break
-                pos -= size
-                stream.seek(pos)
-                block = stream.read(size)
-                if len(block) != size:
-                    raise ValueError('Claude 历史读取期间发生变化')
-                consumed += size
-                pending = block + pending
-            lines = pending.splitlines(keepends=True)
-            keep = lines.pop(0) if pos else b''
-            offset = pos + len(keep) + sum(map(len, lines))
-            for line in reversed(lines):
-                offset -= len(line)
-                # The cursor covers all complete lines, including already scanned blobs.
-                boundary = offset
-                if not line.strip():
-                    continue
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(event, dict):
-                    continue
-                kind = event.get('type')
-                if kind not in ('user', 'assistant', 'result', 'system'):
-                    continue
-                if kind in ('user', 'assistant') and not event.get('isSynthetic') and not event.get('isMeta'):
-                    visible += 1
-                    # Native records without IDs need a stable ID across pages.
-                    if not event.get('uuid') and not (isinstance(event.get('message'), dict)
-                                                      and event['message'].get('id')):
-                        event = {**event, 'uuid': 'file:' + str(offset)}
-                events.append(event)
-                if visible >= limit:
-                    has_more = boundary > 0
-                    break
-            pending = keep
-            if has_more:
-                break
+        events, boundary = read_events(reverse_jsonl_lines(stream, end, MAX_PAGE_BYTES), end, limit)
+        has_more = boundary > 0
         if _stamp(os.fstat(stream.fileno()), stream.fileno()) != stamp:
             raise ValueError('Claude 历史读取期间发生变化')
         try:
@@ -194,4 +176,4 @@ def page(path, identity, before=None, limit=40):
             raise ValueError('Claude 历史读取期间发生变化') from exc
         if current != stamp:
             raise ValueError('Claude 历史读取期间发生变化')
-        return list(reversed(events)), (_cursor(identity, stamp, boundary) if has_more else None), has_more
+        return events, (_cursor(identity, stamp, boundary) if has_more else None), has_more

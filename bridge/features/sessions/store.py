@@ -17,6 +17,38 @@ from pathlib import Path
 ROLLOUT_TIME_BYTES = 2 * 1024 * 1024
 
 
+def reverse_jsonl_lines(stream, end, max_bytes=None):
+    """Yield (start offset, complete line) backwards without crossing the byte budget."""
+    position = offset = end
+    floor = max(0, end - max_bytes) if max_bytes is not None else 0
+    pending = []
+    while position > floor:
+        size = min(position - floor, 65536)
+        position -= size
+        stream.seek(position)
+        chunk = stream.read(size)
+        if len(chunk) != size:
+            raise ValueError('历史读取期间发生变化')
+        # Keep split image/tool records as chunks. Re-splitting an unfinished
+        # multi-megabyte line on every backwards read would be quadratic.
+        if position and b'\n' not in chunk:
+            pending.append(chunk)
+            continue
+        lines = chunk.splitlines(keepends=True)
+        if pending:
+            suffix = b''.join(reversed(pending))
+            pending.clear()
+            if chunk.endswith(b'\n'):
+                lines.append(suffix)
+            else:
+                lines[-1] += suffix
+        if position:
+            pending.append(lines.pop(0))
+        for line in reversed(lines):
+            offset -= len(line)
+            yield offset, line
+
+
 def project_root_key(path, platform=None):
     """Compare registered roots for display without resolving filesystem paths."""
     if not isinstance(path, str) or not path:
@@ -856,39 +888,19 @@ class SessionStore:
             if turn_limit is None:
                 stream.seek(0)
                 return stream.read(position), True, 0
-            parts, pending, starts = [], [], 0
-            while position:
-                size = min(position, 65536)
-                position -= size
-                stream.seek(position)
-                # Keep split image/tool records in chunks. Re-splitting the
-                # entire unfinished line on every backwards read is quadratic.
-                chunk = stream.read(size)
-                if position and b'\n' not in chunk:
-                    pending.append(chunk)
+            parts, starts = [], 0
+            for offset, line in reverse_jsonl_lines(stream, position):
+                parts.append(line)
+                if b'"task_started"' not in line:
                     continue
-                lines = chunk.splitlines(keepends=True)
-                if pending:
-                    suffix = b''.join(reversed(pending))
-                    pending.clear()
-                    if chunk.endswith(b'\n'):
-                        lines.append(suffix)
-                    else:
-                        lines[-1] += suffix
-                if position:
-                    pending.append(lines.pop(0))
-                for line in reversed(lines):
-                    parts.append(line)
-                    if b'"task_started"' not in line:
-                        continue
-                    try:
-                        record = json.loads(line)
-                    except ValueError:
-                        continue
-                    if record.get('type') == 'event_msg' and record.get('payload', {}).get('type') == 'task_started':
-                        starts += 1
-                        if starts >= turn_limit:
-                            return b''.join(reversed(parts)), position == 0 and len(parts) == len(lines), starts
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if record.get('type') == 'event_msg' and record.get('payload', {}).get('type') == 'task_started':
+                    starts += 1
+                    if starts >= turn_limit:
+                        return b''.join(reversed(parts)), offset == 0, starts
             return b''.join(reversed(parts)), True, starts
 
     @staticmethod
