@@ -430,9 +430,6 @@ public final class MainActivity extends Activity implements SharedPreferences.On
    String expectedSource=shared?nextCookie:sourceCookie;
    java.util.function.BooleanSupplier written=()->nextCookie.equals(BindingSelection.cookie(store.getCookie(DirectTransport.secure(next)+"/"),primary.name))&&
     expectedSource.equals(EventClient.sessionCookie(store.getCookie(DirectTransport.secure(address)+"/"),address));
-   // getCookie omits an HTTP-invisible Secure cookie; use the HTTPS view only for the same storage slot.
-   String rollbackCookie=stored;
-   boolean rollbackSecure=!stored.isEmpty()&&!stored.equals(BindingSelection.cookie(store.getCookie("http://"+new java.net.URI(next).getRawAuthority()+"/"),primary.name));
    String retainedCookie=retained==null?"":retained.cookie(),owner=UUID.randomUUID().toString();
    String targetKey=primary.name+"\n"+new java.net.URI(next).getHost()+"\n/",sourceKey=primary.name+"\n"+new java.net.URI(address).getHost()+"\n"+GatewayURL.cookiePath(address);
    Runnable release=()->{for(String key:new String[]{targetKey,sourceKey})if(owner.equals(channelCookieOwners.get(key)))channelCookieOwners.remove(key);};
@@ -440,8 +437,9 @@ public final class MainActivity extends Activity implements SharedPreferences.On
    Runnable rollback=()->{
     DeviceBinding.Credential live=DeviceBinding.load(this,next);
     if(!rooted.getAsBoolean()||!owner.equals(channelCookieOwners.get(targetKey))||!written.getAsBoolean()||!retainedCookie.equals(live==null?"":live.cookie())){release.run();return;}
-    store.setCookie(rollbackSecure?secureAddress:next+"/",(rollbackCookie.isEmpty()?primary.name+"=; Max-Age=0":rollbackCookie+"; Max-Age=34560000")+
-      "; Path=/; HttpOnly; SameSite=Strict"+(rollbackSecure?"; Secure":""),ignored->{});
+    // A failed handoff must not restore a legacy login's plaintext scope.
+    store.setCookie(secureAddress,(stored.isEmpty()?primary.name+"=; Max-Age=0":stored+"; Max-Age=34560000")+
+      "; Path=/; HttpOnly; SameSite=Strict; Secure",ignored->{});
     release.run();
    };
    if(!valid.getAsBoolean())return false;

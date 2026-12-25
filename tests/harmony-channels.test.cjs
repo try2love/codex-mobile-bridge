@@ -116,3 +116,16 @@ test('a password login during first page discovery is replayed and a mode change
  const pending=session.enroll();session.command('mode:manual');await pending;
  const before=calls;await session.enroll();assert.ok(calls>before);session.stop();
 });
+
+test('a failed route keeps the original device login HTTPS-only after address migration',async()=>{
+ const f=fixture();await f.channels.init({});
+ const d=await f.channels.enroll(f.address,f.current);
+ // DeviceBinding.cookies reads the HTTPS cookie slot even for saved LAN HTTP addresses.
+ f.c.DeviceBinding.cookies=address=>f.cookies.get(f.c.DirectTransport.secure(address))||'';
+ const old=f.lan.replace('https:', 'http:'),login=f.name+'='+f.root;
+ f.cookies.set(f.lan,login);
+ const lease=await f.channels.stage(d,f.address,f.lan,f.current);
+ assert.ok(lease.valid());assert.notEqual(f.cookies.get(f.lan),login);
+ lease.rollback();
+ assert.equal(f.cookies.get(f.lan),login);assert.equal(f.cookies.has(old),false);
+});

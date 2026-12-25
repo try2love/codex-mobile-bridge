@@ -130,20 +130,20 @@ export class GatewayChannels {
   async stage(d: RouteCatalog, source: string, target: string, current: () => boolean): Promise<RouteLease | null> {
     const root = await DeviceBinding.load(GatewayChannels.vault(d.deviceId)); if (!root || !current() || !this.enabled(d).includes(target)) { return null; }
     const secret = await GatewayChannels.token(root.token, d.anchor, target), cookie = root.name + '=' + secret;
-    // All cookie slots touched by a same-host HTTP/HTTPS handoff must belong to this binding.
+    // The HTTPS view includes legacy cookies. Restore only the verified slot, always with Secure.
     const host = url.URL.parseURL(target).hostname, secure = 'https://' + url.URL.parseURL(target).host;
     const read = (base: string): string => { const found = DeviceBinding.credential(DeviceBinding.cookies(base), root.name); return found ? found.name + '=' + found.token : ''; };
-    const before = read(secure), plain = read('http://' + url.URL.parseURL(target).host), sourceCookie = read(source);
+    const before = read(secure), sourceCookie = read(source);
     const retained = await DeviceBinding.load(target), known: string[] = [];
     for (const endpoint of [...d.endpoints, d.anchor]) { known.push(root.name + '=' + await GatewayChannels.token(root.token, d.anchor, endpoint)); }
-    if (!current() || (before && !known.includes(before)) || (plain && !known.includes(plain)) || (sourceCookie && !known.includes(sourceCookie)) ||
+    if (!current() || (before && !known.includes(before)) || (sourceCookie && !known.includes(sourceCookie)) ||
       (retained && (retained.name !== root.name || !known.includes(retained.name + '=' + retained.token)))) { return null; }
     const sameHost = url.URL.parseURL(source).hostname === host;
     const expected = sameHost ? cookie : sourceCookie;
-    const write = (value: string, isSecure: boolean): void => { webview.WebCookieManager.configCookieSync(secure + '/',
-      (value || root.name + '=; Max-Age=0') + '; Path=/; HttpOnly; SameSite=Strict' + (isSecure ? '; Secure' : ''), false, true); };
-    write(cookie, DirectTransport.secure(target).startsWith('https://'));
+    const write = (value: string): void => { webview.WebCookieManager.configCookieSync(secure + '/',
+      (value || root.name + '=; Max-Age=0') + '; Path=/; HttpOnly; SameSite=Strict; Secure', false, true); };
+    write(cookie);
     const written = (): boolean => read(target) === cookie && read(source) === expected;
-    return { cookie, valid: (): boolean => current() && written(), rollback: (): void => { if (written()) { write(before, !!before && before !== plain); } } };
+    return { cookie, valid: (): boolean => current() && written(), rollback: (): void => { if (written()) { write(before); } } };
   }
 }

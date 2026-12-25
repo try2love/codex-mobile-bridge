@@ -1631,6 +1631,15 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 if view==nil,addresses(address).contains(address) {connect(requested,address:address)}
                 routeNotice(MobileStrings.text("此地址的登录绑定已变化，请重新验证"));return
             }
+            // Keep the previous login and lifetime on rollback, including when
+            // the source was saved before LAN connections used HTTPS.
+            let rollbackCookie:HTTPCookie?
+            if let previous=before.first,cookie.isSecure,!previous.isSecure {
+                guard var values=previous.properties else{return}
+                values[.secure]="TRUE"
+                guard let protected=HTTPCookie(properties:values),protected.isSecure else{return}
+                rollbackCookie=protected
+            } else {rollbackCookie=before.first}
             let shared=URL(string:address)?.host==host && GatewayURL.cookiePath(address)==cookie.path
             let expectedSource=shared ? (cookieMatches(cookie,address:address) ? cookie:nil):source
             @MainActor func written(_ values:[HTTPCookie])->Bool {
@@ -1645,7 +1654,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                         release();continuation.resume();return
                     }
                     // Enqueue synchronously on MainActor before releasing ownership; a newer write follows it.
-                    if let previous=before.first {store.setCookie(previous){continuation.resume()}}
+                    if let rollbackCookie {store.setCookie(rollbackCookie){continuation.resume()}}
                     else{store.delete(cookie){continuation.resume()}}
                     release()
                 }
