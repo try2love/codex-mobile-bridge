@@ -137,6 +137,33 @@ class AccountsTests(unittest.TestCase):
         self.assertFalse(self.manager.monitor.preferences['globalResetSignal'])
         self.assertFalse((self.manager.root/'reset-dynamic.json').exists())
 
+    def test_gemini_announcement_switch_preserves_codex_and_resets_its_own_watch(self):
+        manager = self.manager
+        manager.gemini_resets.request = Mock()
+        self.assertEqual(manager.gemini_reset({'check': 'open'}), {'enabled': False})
+        manager.gemini_resets.request.assert_not_called()
+        manager.set_reset_dynamic(True)
+        self.assertFalse(manager.gemini_reset_enabled)
+        self.assertTrue(manager.gemini_reset({'enabled': True})['enabled'])
+        self.assertFalse(manager.gemini_reset({})['reminder'])
+        manager.gemini_reset({'check': 'refresh'})
+        manager.gemini_resets.request.assert_called_once_with(refresh=True)
+        manager.gemini_reset({'reminder': True})
+        marker = manager.monitor.global_watch['globalReset']
+        manager.gemini_reset({'enabled': False})
+        with patch('bridge.features.accounts.monitor.time.time', return_value=123):
+            manager.gemini_reset({'enabled': True})
+        self.assertEqual(manager.monitor.global_watch['geminiReset'], 123)
+        self.assertEqual(manager.monitor.global_watch['globalReset'], marker)
+        self.assertTrue(manager.reset_dynamic_enabled)
+        manager.set_reset_dynamic(False)
+        restored = Accounts(self.bridge)
+        self.assertTrue(restored.control({'action': 'geminiReset'})['enabled'])
+        self.assertFalse(restored.reset_dynamic_enabled)
+        for invalid in ({'check': 'url'}, {'enabled': 1}, {'reminder': 'yes'}, {'enabled': True, 'reminder': True}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                manager.gemini_reset(invalid)
+
     def test_saved_account_catalog_follows_parent_runtime_without_recreating_its_cache(self):
         reader = self.manager.saved_model_catalog('a'*32)
         cached = {'models': ['fixture']}

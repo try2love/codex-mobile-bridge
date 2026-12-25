@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
-from bridge.features.accounts.reset_forecast import ResetForecast, normalize, retry_after, SOURCE, URL, USER_AGENT
+from bridge.features.accounts.reset_forecast import GeminiResets, ResetForecast, normalize, retry_after, SOURCE, URL, USER_AGENT
 from bridge.features.accounts.monitor import AccountMonitor
 from bridge.features.notifications.channels import save_settings
 
@@ -23,6 +23,70 @@ def iso(stamp):
 def payload(**changes):
     return {'updated_at': iso(NOW), 'last_reset_at': iso(NOW-3600), 'official_signal': None,
             'probabilities': {'rounded_24h': 19, 'rounded_48h': 34}, 'confidence': 'low', **changes}
+
+
+def gemini_payload(**changes):
+    item = {'kind': 'reset', 'announced': True, 'id': '123456', 'announced_at': iso(NOW-60),
+            'verification': 'provisional', 'scope': 'all paid tiers', 'reset_type': 'full',
+            'source': {'type': 'x_post', 'author': 'demo', 'url': 'https://x.com/demo/status/123456'},
+            'text': '<b>untrusted</b>', **changes}
+    return {'data': {'checked_at': iso(NOW), 'latest_reset': item, 'forecast': {'probability': 100},
+                     'scheduled_reset': item, 'active_watch': item, 'unannounced_reset': item}}
+
+
+class GeminiResetTests(unittest.TestCase):
+    def test_only_published_announcements_are_projected(self):
+        value = GeminiResets.normalize(gemini_payload(), NOW)
+        self.assertEqual(value['announcement'], {'at': NOW-60, 'scope': 'paid', 'provisional': True,
+                                                 'url': 'https://x.com/demo/status/123456'})
+        self.assertNotIn('untrusted', json.dumps(value))
+        self.assertNotIn('probabilities', value)
+        self.assertNotIn('lastResetAt', value)
+        curated = GeminiResets.normalize(gemini_payload(scope='all', verification='curated'), NOW)
+        self.assertFalse(curated['announcement']['provisional'])
+        self.assertEqual(curated['announcement']['scope'], 'all')
+        empty = gemini_payload()
+        empty['data']['latest_reset'] = None
+        self.assertIsNone(GeminiResets.normalize(empty, NOW)['announcement'])
+
+    def test_rejects_unverified_urls_future_timestamps_and_non_announcements(self):
+        source = gemini_payload()['data']['latest_reset']['source']
+        for change in ({'announced': False}, {'kind': 'watch'}, {'verification': 'unknown'},
+                       {'announced_at': iso(NOW+86400)}, {'id': '12345'}, {'source': None},
+                       {'source': {**source, 'author': 'other'}},
+                       {'source': {**source, 'url': 'https://x.com.evil.test/demo/status/123456'}},
+                       {'source': {**source, 'url': source['url']+'?redirect=evil'}}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                GeminiResets.normalize(gemini_payload(**change), NOW)
+
+    def test_fixed_credential_free_query_is_cached_and_errors_keep_stale_data(self):
+        feed = GeminiResets()
+        self.addCleanup(feed.close)
+        response = Mock(headers={})
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.read.return_value = json.dumps(gemini_payload()).encode()
+        with patch('bridge.features.accounts.reset_forecast.build_opener') as build, patch(
+                'bridge.features.accounts.reset_forecast.time.time', return_value=NOW) as clock:
+            call = build.return_value.open
+            call.return_value = response
+            feed.request()
+            feed.worker.join(2)
+            feed.request(refresh=True)
+            call.assert_called_once()
+            request = call.call_args.args[0]
+            self.assertEqual(request.full_url, 'https://gemini-resets.com/api/v1/status?ref=gh-codex-mobile-bridge')
+            self.assertIsNone(request.get_header('Authorization'))
+            self.assertIsNone(request.get_header('Cookie'))
+            self.assertFalse(feed.status()['stale'])
+            clock.return_value = NOW+60
+            feed.request()
+            call.assert_called_once()
+            response.read.return_value = json.dumps(gemini_payload(announced=False)).encode()
+            feed.request(refresh=True)
+            feed.worker.join(2)
+            self.assertTrue(feed.status()['stale'])
+            self.assertEqual(feed.status()['announcement']['at'], NOW-60)
 
 
 class ForecastTests(unittest.TestCase):
@@ -312,6 +376,42 @@ class GlobalReminderTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def test_gemini_alerts_are_independent_deduplicated_and_never_read_personal_quota(self):
+        self.manager.gemini_reset_enabled = True
+        self.manager.gemini_resets = Mock()
+        self.manager.bridge.observation_enabled = lambda: False
+        feed = self.manager.gemini_resets
+        item = {'at': NOW-60, 'scope': 'paid', 'provisional': True}
+        result = {'state': 'ready', 'source': 'https://gemini-resets.com/', 'announcement': item}
+        feed.status.return_value = result
+        with patch('bridge.features.accounts.monitor.time.time', return_value=NOW), patch(
+                'bridge.features.accounts.monitor.publish_bark') as publish:
+            self.monitor.scan()
+            feed.request.assert_not_called()
+            self.monitor.configure({'geminiReset': True})
+            self.assertFalse(self.monitor.preferences['globalReset'])
+            self.monitor.scan()
+            publish.assert_not_called()
+            item['at'] = NOW+60
+            result['stale'] = True
+            self.monitor.scan()
+            publish.assert_not_called()
+            result['stale'] = False
+            self.monitor.scan()
+            AccountMonitor(self.manager).scan()
+            publish.assert_called_once()
+            self.assertIn('Gemini', publish.call_args.args[1])
+            self.assertIn('待核实', publish.call_args.args[2])
+            self.assertIn('付费', publish.call_args.args[2])
+            self.manager.check_ready.assert_not_called()
+            self.manager.reset_forecast.request.assert_not_called()
+            self.manager.gemini_reset_enabled = False
+            feed.reset_mock()
+            self.monitor.scan()
+            feed.request.assert_not_called()
+            self.monitor.deliver('global', ('geminiReset', str(NOW+120), 'title', 'body'))
+            publish.assert_called_once()
 
     def test_disabled_feature_stops_requests_and_notifications(self):
         self.monitor.configure({'globalReset': True})

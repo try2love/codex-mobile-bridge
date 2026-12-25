@@ -2,6 +2,7 @@
 import copy
 import json
 import math
+import re
 import threading
 import time
 import uuid
@@ -99,6 +100,11 @@ def retry_after(value, now):
 
 
 class ResetForecast:
+    url = URL
+    source = SOURCE
+    normalize = staticmethod(normalize)
+    change_fields = ('lastResetAt', 'officialSignal', 'probabilities', 'confidence')
+
     def __init__(self):
         self.instance_id = uuid.uuid4().hex
         self.lock = threading.Lock()
@@ -110,7 +116,7 @@ class ResetForecast:
         self.request_id = 0
         self.finished_at = 0
         self.changed = False
-        self.value = {'state': 'idle', 'source': SOURCE}
+        self.value = {'state': 'idle', 'source': self.source}
 
     def status(self):
         with self.lock:
@@ -145,23 +151,22 @@ class ResetForecast:
     def _read(self):
         try:
             opener = build_opener(NoRedirect, HTTPSHandler(context=client_context()))
-            request = Request(URL, headers={'User-Agent': USER_AGENT, 'Accept': 'application/json'})
+            request = Request(self.url, headers={'User-Agent': USER_AGENT, 'Accept': 'application/json'})
             with opener.open(request, timeout=10) as response:
                 raw = response.read(262145)
                 if len(raw) > 262144:
                     raise ValueError('Forecast too large')
                 now = time.time()
-                value = normalize(json.loads(raw), now)
+                value = self.normalize(json.loads(raw), now)
                 published = timestamp(response.headers.get('x-published-checked-at'))
-                if published is not None and published <= now + 60:
+                if 'publishedAt' not in value and published is not None and published <= now + 60:
                     value['publishedAt'] = published
             signal = value.get('officialSignal')
             if signal and signal.get('url'):
                 self._read_announcement(opener, signal)
             with self.lock:
                 if not self.closed.is_set():
-                    fields = ('lastResetAt', 'officialSignal', 'probabilities', 'confidence')
-                    self.changed = any(self.value.get(key) != value.get(key) for key in fields)
+                    self.changed = any(self.value.get(key) != value.get(key) for key in self.change_fields)
                     value['checkedAt'] = time.time()
                     self.value = value
         except Exception as error:
@@ -222,3 +227,41 @@ class ResetForecast:
         self.closed.set()
         if self.worker:
             self.worker.join(timeout=2)
+
+
+class GeminiResets(ResetForecast):
+    """Public announcements only. Neither inferred resets nor predictions establish account recovery."""
+    url = 'https://gemini-resets.com/api/v1/status?ref=gh-codex-mobile-bridge'
+    source = 'https://gemini-resets.com/zh-CN?ref=gh-codex-mobile-bridge'
+    change_fields = ('announcement',)
+
+    @staticmethod
+    def normalize(value, now):
+        data = value.get('data') if isinstance(value, dict) else None
+        checked = timestamp(data.get('checked_at')) if isinstance(data, dict) else None
+        if not checked or checked > now + 60 or 'latest_reset' not in data:
+            raise ValueError('Invalid reset status')
+        result = {'state': 'ready', 'source': GeminiResets.source, 'updatedAt': checked,
+                  'publishedAt': checked, 'announcement': None}
+        item = data['latest_reset']
+        if item is None:
+            return result
+        if (not isinstance(item, dict) or item.get('kind') != 'reset' or item.get('announced') is not True
+                or item.get('verification') not in ('provisional', 'curated')):
+            raise ValueError('Not a published announcement')
+        at = timestamp(item.get('announced_at'))
+        source = item.get('source')
+        if (not at or at <= 0 or at > min(now, checked + 60) or not isinstance(source, dict)
+                or source.get('type') != 'x_post'):
+            raise ValueError('Invalid announcement')
+        author, post = source.get('author'), item.get('id')
+        if (not isinstance(author, str) or not re.fullmatch(r'[a-zA-Z0-9_]{1,15}', author)
+                or not isinstance(post, str) or not re.fullmatch(r'[0-9]{1,20}', post)
+                or source.get('url') != f'https://x.com/{author}/status/{post}'):
+            raise ValueError('Invalid announcement source')
+        scope = item.get('scope')
+        audience = ('all' if scope in ('all', 'everyone', 'all plans, paid and free') else
+                    'paid' if scope in ('all paid tiers', 'all paid plans') else 'other')
+        result['announcement'] = {'at': at, 'url': source['url'], 'scope': audience,
+                                  'provisional': item['verification'] == 'provisional'}
+        return result

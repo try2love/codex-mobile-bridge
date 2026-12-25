@@ -689,6 +689,8 @@ class DesktopConnectionsPanel {
           this.managementPages.set(entry,{panel,open:()=>panel.select(entry)});
         }else if(client.capabilities?.accounts===true){
           const provider=client.family||client.id,entry=client.kind==='desktop-profile'?client.id:null,scope=entry?{entry}:{},panel=new DesktopClientAccountsPanel({root:content,provider,desktop:true,
+            resetUpdates:provider==='antigravity'?value=>this.api.accounts({action:'geminiReset',...value}):null,
+            openResetLink:url=>this.api.open(url).catch(error=>this.feedback(error.message,true)),
             read:()=>this.api.desktopSessions({action:'accounts',provider,...scope,operation:'list'}),
             request:({action,provider:_provider,entry:_entry,...value})=>this.api.desktopSessions({action:'accounts',provider,...scope,operation:action,...value}),
             readModels:refresh=>this.api.desktopSessions({action:'account',provider,...scope,refresh}),

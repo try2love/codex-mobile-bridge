@@ -13,8 +13,9 @@ from bridge.features.sessions.quota_continue import QuotaContinuation
 
 DEFAULTS = {'lowQuota':False, 'quotaReset':False, 'resetExpiry':False,
             'subscriptionExpiry':False, 'desktopUpdate':False,
-            'globalReset':False, 'globalResetSignal':False, 'autoContinue':False}
+            'globalReset':False, 'globalResetSignal':False, 'geminiReset':False, 'autoContinue':False}
 GLOBAL_REMINDERS = ('globalReset', 'globalResetSignal')
+PUBLIC_REMINDERS = (*GLOBAL_REMINDERS, 'geminiReset')
 
 
 def account_identity(owner, fallback):
@@ -141,7 +142,7 @@ class AccountMonitor:
             enabled = any(value.get(k, False) for k in GLOBAL_REMINDERS)
             value = {**value, **{k: enabled for k in GLOBAL_REMINDERS}}
         with self.manager.lock:
-            for kind in GLOBAL_REMINDERS:
+            for kind in PUBLIC_REMINDERS:
                 if value.get(kind) is True and not self.preferences.get(kind):
                     self.global_watch[kind] = time.time()
             write_json(self.global_watch_path, self.global_watch)
@@ -157,9 +158,15 @@ class AccountMonitor:
                                                  if v.get('attempted') or v.get('state') in ('dispatching', 'unknown', 'accepted')}
                     self.continuation.save()
 
-    def reset_global_watch(self):
-        self.global_watch.update({kind: time.time() for kind in GLOBAL_REMINDERS})
+    def reset_global_watch(self, kinds=GLOBAL_REMINDERS):
+        self.global_watch.update({kind: time.time() for kind in kinds})
         write_json(self.global_watch_path, self.global_watch)
+
+    def _watch_current(self, kind, key):
+        if kind not in PUBLIC_REMINDERS:
+            return True
+        enabled = self.manager.gemini_reset_enabled if kind == 'geminiReset' else self.manager.reset_dynamic_enabled
+        return enabled and float(key) > self.global_watch.get(kind, 0)
 
     def _destinations(self, config, kind):
         targets = channels(config)
@@ -183,7 +190,7 @@ class AccountMonitor:
                 continue
             current = settings(self.notification_data_dir)
             if (self.closed.is_set() or not self.preferences[kind] or self._destinations(current, kind).get(channel) != destination or
-                    kind in GLOBAL_REMINDERS and (not self.manager.reset_dynamic_enabled or float(key) <= self.global_watch.get(kind, 0))):
+                    not self._watch_current(kind, key)):
                 continue
             try:
                 if channel == 'mobile':
@@ -233,6 +240,24 @@ class AccountMonitor:
         for event in pending:
             self.deliver('global', event)
 
+    def scan_gemini_reset(self):
+        with self.manager.lock:
+            if not self.manager.gemini_reset_enabled or not self.preferences['geminiReset']:
+                return
+            if 'geminiReset' not in self.global_watch:
+                self.reset_global_watch(('geminiReset',))
+            feed = self.manager.gemini_resets
+            feed.request()
+            value = feed.status()
+            item = value.get('announcement')
+            if (value.get('state') != 'ready' or value.get('stale') or not item
+                    or not self._watch_current('geminiReset', item['at'])):
+                return
+        audience = {'paid': '付费方案', 'all': '所有方案'}.get(item['scope'], '范围见原帖')
+        status = '，待核实' if item['provisional'] else ''
+        body = f"Gemini Resets 收录了新公告（{audience}{status}）。个人额度请查看账号卡片。\n{value['source']}"
+        self.deliver('global', ('geminiReset', str(item['at']), 'Gemini 重置动态', body))
+
     def _scan_desktop_quotas(self):
         reader = self.desktop_quota_reader
         if not callable(reader) or not (self.preferences.get('lowQuota') or self.preferences.get('quotaReset')):
@@ -256,6 +281,12 @@ class AccountMonitor:
     def scan(self):
         if self.closed.is_set() or not any(self.preferences.values()):
             return
+        # Gateway-wide public announcements do not require a running Codex client.
+        if self.preferences.get('geminiReset'):
+            if channels(settings(self.notification_data_dir)):
+                self.scan_gemini_reset()
+            if not any(self.preferences[k] for k in DEFAULTS if k != 'geminiReset'):
+                return
         quota = self.preferences.get('lowQuota') or self.preferences.get('quotaReset')
         if quota and self._destinations(settings(self.notification_data_dir), 'lowQuota'):
             self._scan_desktop_quotas()
@@ -277,7 +308,7 @@ class AccountMonitor:
             if update.get('state') == 'available':
                 self.deliver('desktop', ('desktopUpdate', str(update['targetBuild']), 'Codex Desktop 有新版本',
                                         '官方更新渠道发布了新版本，请在客户端管理的 Codex 版本与更新中查看。'))
-        if not any(self.preferences[k] for k in DEFAULTS if k not in (*GLOBAL_REMINDERS, 'desktopUpdate', 'autoContinue')):
+        if not any(self.preferences[k] for k in DEFAULTS if k not in (*PUBLIC_REMINDERS, 'desktopUpdate', 'autoContinue')):
             return
         with self.manager.lock:
             self.manager.check_ready()

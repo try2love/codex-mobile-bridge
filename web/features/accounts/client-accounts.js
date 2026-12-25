@@ -1,13 +1,14 @@
 'use strict';
 // Shared account snapshots for native clients; only the desktop host can enroll them.
 class DesktopClientAccountsPanel {
-  constructor({root,provider,read,request,readModels=null,desktop=false,toolbar=null,visible=null,onChanged=()=>{},onUpdate=()=>{}}){
+  constructor({root,provider,read,request,readModels=null,resetUpdates=null,openResetLink=null,desktop=false,toolbar=null,visible=null,onChanged=()=>{},onUpdate=()=>{}}){
     Object.assign(this,{root,provider,read,request,readModels,desktop,toolbar,onChanged,onUpdate});
     this.visible=visible||(()=>!document.hidden&&!root.closest('[hidden]')&&(!root.closest('dialog')||root.closest('dialog').open));
     this.value=null;this.generation=0;this.checkedAt=0;this.busy=false;this.loading=false;this.queryingId=null;this.error='';this.models=null;this.modelsOpen=false;this.modelsRevision=0;this.syncLocalCliIds=new Set();
-    this.languageListener=()=>{BridgeI18n.apply(this.root);this.render();};this.visibilityListener=()=>this.resume();
+    this.languageListener=()=>{BridgeI18n.apply(this.root);this.render();this.resetCard?.render();};this.visibilityListener=()=>this.resume();
     document.addEventListener('bridge-language',this.languageListener);document.addEventListener('visibilitychange',this.visibilityListener);
     this.build();this.render();
+    if(resetUpdates)this.resetCard=new GeminiResetCard(this,resetUpdates,openResetLink);
   }
   text(value){return typeof BridgeI18n==='undefined'?value:BridgeI18n.t(value);}
   node(tag,text,cls){const node=document.createElement(tag);if(text!==undefined){node.textContent=this.text(text);if(typeof BridgeI18n!=='undefined'&&Object.hasOwn(BridgeI18n.dictionary,text))node.dataset.i18n=text;}if(cls)node.className=cls;return node;}
@@ -100,8 +101,12 @@ class DesktopClientAccountsPanel {
     if(!this.desktop||this.busy||this.loading||row.saved===false)return;
     if(window.confirm(this.text('删除此已保存接入？仅删除网关保存的副本，不会退出电脑上的账号。')))return this.perform({action:'remove',id:row.id});
   }
-  dispose(){this.generation++;this.closeEditor();this.disposed=true;document.removeEventListener('bridge-language',this.languageListener);document.removeEventListener('visibilitychange',this.visibilityListener);}
-  resume(){if(this.disposed||!this.visible())return;if(!this.checkedAt||Date.now()-this.checkedAt>=300000)return this.refresh(false);}
+  dispose(){this.generation++;this.resetCard?.close();this.closeEditor();this.disposed=true;document.removeEventListener('bridge-language',this.languageListener);document.removeEventListener('visibilitychange',this.visibilityListener);}
+  resume(){
+    if(this.disposed||!this.visible())return;
+    if(!this.checkedAt||Date.now()-this.checkedAt>=300000)return this.refresh(false);
+    this.resetCard?.load({check:'open'});
+  }
   activeIds(value=this.value){return new Set(value?.activeIds||[value?.activeId].filter(Boolean));}
   accept(value,notifyChange=true){
     if(!value||!Array.isArray(value.accounts))throw Error(this.text('账号信息暂不可用'));
@@ -111,6 +116,7 @@ class DesktopClientAccountsPanel {
   }
   async refresh(force=true){
     if(this.disposed||this.loading||this.busy)return;this.loading=true;this.error='';this.render();const generation=this.generation;
+    this.resetCard?.load({check:'open'});
     try{
       const value=await this.read();if(generation!==this.generation)return;this.accept(value);
       if(this.provider!=='claude'&&this.value.capabilities?.quota!==false&&this.visible())for(const row of this.value.accounts){

@@ -1137,6 +1137,16 @@ class Handler(BaseHTTPRequestHandler):
                         raise PermissionError('免密访问不能修改 CLI 接入')
                     return self.output(200, manager.change(self.read_json()))
                 return self.output(200, manager.public())
+            if path == '/api/accounts/gemini-reset':
+                if write:
+                    body = self.read_json()
+                    if query or not isinstance(body, dict) or set(body) not in ({'enabled'}, {'reminder'}):
+                        raise ValueError('重置动态设置无效')
+                else:
+                    if query and (set(query) != {'check'} or len(query['check']) != 1):
+                        raise ValueError('重置动态设置无效')
+                    body = {'check': query['check'][0]} if query else {}
+                return self.output(200, self.server.bridge.accounts.gemini_reset(body))
             account_bridge = self.server.bridge
             if path == '/api/account' or path.startswith('/api/accounts') or path == '/api/account/reset':
                 entry = query.get('entry', ['desktop'])[0]

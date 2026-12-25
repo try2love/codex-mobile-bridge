@@ -36,7 +36,7 @@ from bridge.features.accounts.models import model_catalog, model_ids, valid_mode
 from bridge.clients.codex.catalog import Catalog, ModelStore, MODEL_REFRESH_SECONDS
 from bridge.features.accounts.info import AccountInfo
 from bridge.features.accounts.operation_gate import OperationGate
-from bridge.features.accounts.reset_forecast import ResetForecast
+from bridge.features.accounts.reset_forecast import GeminiResets, ResetForecast
 from bridge.clients.codex.configuration import magpie_managed
 from bridge.clients.codex.transport import connect_stream
 from bridge.features.notifications.channels import read_json
@@ -243,7 +243,10 @@ class Accounts:
         self.candidates = {}
         self.info = AccountInfo(self, desktop_events=desktop_events)
         self.reset_forecast = ResetForecast()
-        self.reset_dynamic_enabled = read_json(self.root/'reset-dynamic.json', {}).get('enabled') is True
+        self.gemini_resets = GeminiResets()
+        reset_settings = read_json(self.root/'reset-dynamic.json', {})
+        self.reset_dynamic_enabled = reset_settings.get('enabled') is True
+        self.gemini_reset_enabled = reset_settings.get('gemini') is True
         from bridge.features.updates.codex import DesktopUpdates
         from bridge.features.accounts.monitor import AccountMonitor
         self.updates = DesktopUpdates(self)
@@ -362,6 +365,7 @@ class Accounts:
                     'desktopRuntime': self.desktop_runtime_status(),
                     'loginAccount': copy.deepcopy(self.info.current_login()),
                     'resetDynamicEnabled':self.reset_dynamic_enabled,
+                    'geminiResetEnabled':self.gemini_reset_enabled,
                     'globalReset':self.reset_forecast.status() if self.reset_dynamic_enabled else None,
                     'reminders':dict(self.monitor.preferences), 'reminderError':self.monitor.last_error,
                     'desktopUpdate':self.updates.status(), 'management': management,
@@ -374,8 +378,31 @@ class Accounts:
         with self.lock:
             if enabled and not self.reset_dynamic_enabled:
                 self.monitor.reset_global_watch()
-            private_json(self.root/'reset-dynamic.json', {'enabled': enabled})
+            private_json(self.root/'reset-dynamic.json', {'enabled': enabled, 'gemini': self.gemini_reset_enabled})
             self.reset_dynamic_enabled = enabled
+
+    def gemini_reset(self, value):
+        if not isinstance(value, dict) or value and set(value) not in ({'check'}, {'enabled'}, {'reminder'}):
+            raise ValueError('重置动态设置无效')
+        with self.lock:
+            if 'enabled' in value:
+                enabled = value['enabled']
+                if type(enabled) is not bool:
+                    raise ValueError('重置动态设置无效')
+                if enabled and not self.gemini_reset_enabled:
+                    self.monitor.reset_global_watch(('geminiReset',))
+                private_json(self.root/'reset-dynamic.json', {'enabled': self.reset_dynamic_enabled, 'gemini': enabled})
+                self.gemini_reset_enabled = enabled
+            if 'check' in value and value['check'] not in ('open', 'refresh'):
+                raise ValueError('重置动态设置无效')
+            if not self.gemini_reset_enabled:
+                return {'enabled': False}
+            if 'reminder' in value:
+                self.monitor.configure({'geminiReset': value['reminder']})
+            if 'check' in value:
+                self.gemini_resets.request(refresh=value['check'] == 'refresh')
+            return {**self.gemini_resets.status(), 'enabled': True,
+                    'reminder': self.monitor.preferences['geminiReset']}
 
     def management(self):
         try:
@@ -1065,6 +1092,8 @@ class Accounts:
             return self.desktop_status()
         if action == 'account':
             return self.account(value)
+        if action == 'geminiReset':
+            return self.gemini_reset({k: v for k, v in value.items() if k != 'action'})
         if action == 'quotaContinuation':
             changes = {k: v for k, v in value.items() if k != 'action'}
             return self.monitor.continuation.configure(changes) if changes else self.monitor.continuation.public()

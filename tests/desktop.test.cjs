@@ -1419,6 +1419,11 @@ test('native window title and local target copy respect their fixed origins',asy
   await assert.rejects(handlers['bridge:copy'](event,'http://192.168.1.2:8787'),/地址不可用/);
   await handlers['bridge:open'](event,'setup-external');
   assert.match(opened[0],/#external$/);
+  const source='https://gemini-resets.com/zh-CN?ref=gh-codex-mobile-bridge',post='https://x.com/example/status/1234';
+  for(const link of [source,post])await handlers['bridge:open'](event,link);
+  for(const link of [source+'&next=bad',post+'?redirect=bad','https://x.com.bad/example/status/1234'])
+    await assert.rejects(handlers['bridge:open'](event,link),/地址不可用/);
+  assert.deepEqual(opened.slice(1),[source,post]);
 });
 
 

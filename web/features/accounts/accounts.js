@@ -6,6 +6,94 @@ function resetCardState(value, now){
   return {stale,resetToday,status,showAnnouncement:!stale&&!!value.officialSignal,
     showForecast:!stale&&value.state==='ready'&&!resetToday&&!value.officialSignal};
 }
+function resetUpdateHeader(panel,title,reminderEnabled,disabled,toggle){
+  const header=panel.node('div',undefined,'accounts-global-heading');
+  const reminder=panel.button('',toggle);
+  reminder.className='accounts-global-reminder';reminder.disabled=disabled;reminder.title=panel.text(reminderEnabled?'关闭重置动态提醒':'开启重置动态提醒');reminder.setAttribute('aria-label',reminder.title);reminder.setAttribute('aria-pressed',String(reminderEnabled));reminder.setAttribute('data-enabled',String(reminderEnabled));
+  reminder.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path class="accounts-global-bell" d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9Z"/><path d="M10 21h4"/></svg>';
+  reminder.append(panel.node('span',reminderEnabled?'提醒已开启':'提醒已关闭'));
+  header.append(panel.node('h3',title),reminder);return header;
+}
+function resetUpdateButton(panel,refreshing,disabled,click){
+  const refresh=panel.button('',click);refresh.className='accounts-global-refresh';
+  refresh.title=panel.text('刷新重置动态');refresh.setAttribute('aria-label',refresh.title);
+  refresh.disabled=disabled||refreshing;refresh.setAttribute('aria-busy',String(refreshing));
+  refresh.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66L20 8M20 3v5h-5"/></svg>';return refresh;
+}
+function resetUpdateFeedback(panel,value,intent){
+  const refresh=value?.refresh,now=Date.now()/1000;
+  let message;
+  if(refresh&&(refresh.id>intent.baseline||(intent.id!==null&&refresh.id>=intent.id))&&value.state==='ready'){
+    message=panel.text(refresh.changed?'已更新':'已检查，暂无新动态');
+  }else if(refresh?.retryAt>now){
+    message=panel.text('暂时无法更新，{minutes} 分钟后可重试').replace('{minutes}',Math.ceil((refresh.retryAt-now)/60));
+  }else if(refresh?.cooldownUntil>now){
+    message=panel.text('刚刚检查过，{seconds} 秒后可刷新').replace('{seconds}',Math.ceil(refresh.cooldownUntil-now));
+  }else message=panel.text(refresh?'查询失败，请稍后重试':'已读取缓存');
+  return message;
+}
+// One gateway-wide announcement, independent of per-account quota refreshes.
+class GeminiResetCard {
+  constructor(panel,request,openLink){
+    this.panel=panel;this.request=request;this.openLink=openLink;
+    this.root=panel.node('section',undefined,'accounts-global-reset');this.root.hidden=true;
+    panel.root.insertBefore(this.root,panel.rows);
+  }
+  close(){clearTimeout(this.timer);}
+  async load(action={}){
+    if(this.panel.disposed||!this.panel.visible()||this.busy)return;
+    this.close();this.busy=true;this.message='';
+    if(action.check==='refresh')this.intent={baseline:this.value?.refresh?.id||0,id:null,instanceId:this.value?.refresh?.instanceId};
+    if(action.check==='refresh'||'reminder' in action)this.render();
+    try{
+      const value=await this.request(action);
+      if(this.panel.disposed)return;
+      this.value=value;
+      if(!value?.enabled){this.intent=null;return;}
+      if(value.refresh?.checking){
+        if(this.intent)this.intent.id=value.refresh.id;
+        if(this.panel.visible())this.timer=setTimeout(()=>this.load(),1200);
+      }else if(this.intent){
+        this.message=this.intent.instanceId&&this.intent.instanceId!==value.refresh?.instanceId
+          ?this.panel.text('网关已重连，请重新刷新'):resetUpdateFeedback(this.panel,value,this.intent);
+        this.intent=null;
+      }
+    }catch{
+      this.intent=null;
+      if(this.value?.enabled){
+        this.message=this.panel.text('查询失败，请稍后重试');
+        this.value={...this.value,stale:true,refresh:{...this.value.refresh,checking:false}};
+      }
+    }finally{this.busy=false;if(!this.panel.disposed)this.render();}
+  }
+  link(label,href){
+    const a=this.panel.node('a',label);a.href=href;a.target='_blank';a.rel='noopener noreferrer';
+    if(this.openLink)a.onclick=event=>{event.preventDefault();this.openLink(href);};
+    return a;
+  }
+  render(){
+    const {root,panel,value}=this;root.hidden=!value?.enabled;if(root.hidden){root.replaceChildren();return;}
+    const item=value.announcement,checking=!!value.refresh?.checking||!!this.intent;
+    root.replaceChildren(resetUpdateHeader(panel,'Gemini 重置动态',!!value.reminder,this.busy,()=>this.load({reminder:!value.reminder})));
+    const headline=panel.node('p',undefined,'accounts-global-state');
+    headline.setAttribute('role','status');
+    if(value.stale||item?.provisional)headline.dataset.state='delayed';
+    if(item){
+      const at=new Date(item.at*1000).toLocaleString(BridgeI18n.locale(),{year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
+      const scope={all:'所有方案',paid:'付费方案'}[item.scope]||'范围见原帖';
+      headline.textContent=[at,panel.text(scope),item.provisional&&panel.text('待核实')].filter(Boolean).join(' · ');
+    }else headline.textContent=panel.text(checking?'正在读取重置动态…':value.state==='error'?'重置动态暂时加载失败':'暂无重置公告');
+    root.append(headline,panel.node('p','第三方收录的公告，个人额度以账号卡片为准。','account-muted'));
+    if(item&&value.stale)root.append(panel.node('p','数据延迟 · 等待更新','accounts-global-feedback'));
+    if(this.message)root.append(panel.node('p',this.message,'accounts-global-feedback'));
+    const footer=panel.node('div',undefined,'accounts-global-source');
+    footer.append(this.link('Gemini Resets ↗','https://gemini-resets.com/zh-CN?ref=gh-codex-mobile-bridge'));
+    if(typeof item?.url==='string'&&/^https:\/\/x\.com\/[a-zA-Z0-9_]{1,15}\/status\/[0-9]{1,20}$/.test(item.url))
+      footer.append(this.link('查看原帖 ↗',item.url));
+    footer.append(resetUpdateButton(panel,checking,this.busy,()=>this.load({check:'refresh'})));
+    root.append(footer);
+  }
+}
 class AccountsPanel {
   constructor({root,read,request,desktop=false,configurationPlaceholder='',toolbar=null,onChanged=()=>{},onUpdate=()=>{}}){
     Object.assign(this,{root,read,request,desktop,configurationPlaceholder,toolbar,onChanged,onUpdate});this.value=null;this.busy=false;this.timer=null;this.generation=0;this.visit=0;this.readFailed=false;this.resumePending=false;this.operationError=false;this.expandedModels=new Set();this.modelBoxes=new Map();this.expandedSubscriptions=new Set();
@@ -332,7 +420,6 @@ class AccountsPanel {
     const identities=new Map(this.accountRows().map(row=>[row.id,row.accountKey||JSON.stringify([row.kind,row.baseUrl,row.model,row.email])]));
     for(const [id,box] of this.modelBoxes)if(identities.get(id)!==box.identity)this.modelBoxes.delete(id);
   }
-  refreshIcon(){return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66L20 8M20 3v5h-5"/></svg>';}
   notify(message){this.globalResetMessage=message;this.globalResetKey=null;this.renderGlobalReset();}
   refreshGlobalReset(){
     if(this.busy||this.loading||this.globalResetRefreshIntent||this.value?.globalReset?.refresh?.checking)return;
@@ -341,21 +428,14 @@ class AccountsPanel {
   }
   finishGlobalResetRefresh(value,acknowledged=false){
     const intent=this.globalResetRefreshIntent;if(!intent||(!acknowledged&&intent.id===null))return;
-    const refresh=value?.refresh,now=Date.now()/1000;
+    const refresh=value?.refresh;
     if(refresh?.instanceId&&intent.instanceId&&refresh.instanceId!==intent.instanceId){
       this.globalResetRefreshIntent=null;if(this.visible())this.notify(this.text('网关已重连，请重新刷新'));return;
     }
     if(acknowledged&&refresh?.instanceId)intent.instanceId=refresh.instanceId;
     if(!acknowledged&&(!refresh||refresh.id<intent.id))return;
     if(refresh?.checking){if(acknowledged)intent.id=refresh.id;return;}
-    let message;
-    if(refresh&&(refresh.id>intent.baseline||(intent.id!==null&&refresh.id>=intent.id))&&value.state==='ready'){
-      message=this.text(refresh.changed?'已更新':'已检查，暂无新动态');
-    }else if(refresh?.retryAt>now){
-      message=this.text('暂时无法更新，{minutes} 分钟后可重试').replace('{minutes}',Math.ceil((refresh.retryAt-now)/60));
-    }else if(refresh?.cooldownUntil>now){
-      message=this.text('刚刚检查过，{seconds} 秒后可刷新').replace('{seconds}',Math.ceil(refresh.cooldownUntil-now));
-    }else message=this.text(refresh?'查询失败，请稍后重试':'已读取缓存');
+    const message=resetUpdateFeedback(this,value,intent);
     this.globalResetRefreshIntent=null;if(this.visible())this.notify(message);
   }
 
@@ -366,13 +446,9 @@ class AccountsPanel {
     const key=JSON.stringify([value,this.value.reminders,this.busy,this.loading,!!this.refreshingGlobalReset||!!this.globalResetRefreshIntent,BridgeI18n.language(),Math.floor(Date.now()/60000)]);
     if(key===this.globalResetKey)return;this.globalResetKey=key;
     this.globalReset.replaceChildren();
-    const header=this.node('div',undefined,'accounts-global-heading');
-    const reminderEnabled=!!(this.value.reminders?.globalReset||this.value.reminders?.globalResetSignal);
-    const reminder=this.button('',()=>this.perform({action:'reminders',preferences:{globalReset:!reminderEnabled,globalResetSignal:!reminderEnabled}}));
-    reminder.className='accounts-global-reminder';reminder.disabled=this.busy;reminder.title=this.text(reminderEnabled?'关闭重置动态提醒':'开启重置动态提醒');reminder.setAttribute('aria-label',reminder.title);reminder.setAttribute('aria-pressed',String(reminderEnabled));reminder.setAttribute('data-enabled',String(reminderEnabled));
-    reminder.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path class="accounts-global-bell" d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9Z"/><path d="M10 21h4"/></svg>';
-    reminder.append(this.node('span',reminderEnabled?'提醒已开启':'提醒已关闭'));
-    header.append(this.node('h3','Tibo 重置动态'),reminder);this.globalReset.append(header,this.node('p','数据来自第三方统计与预测。','account-muted'));
+    const enabled=!!(this.value.reminders?.globalReset||this.value.reminders?.globalResetSignal);
+    const header=resetUpdateHeader(this,'Tibo 重置动态',enabled,this.busy,()=>this.perform({action:'reminders',preferences:{globalReset:!enabled,globalResetSignal:!enabled}}));
+    this.globalReset.append(header,this.node('p','数据来自第三方统计与预测。','account-muted'));
     const today=new Date(Date.now()),now=today.getTime()/1000;
     const {stale,resetToday,status,showAnnouncement,showForecast}=resetCardState(value,today);
     clearTimeout(this.resetMidnightTimer);this.resetMidnightTimer=null;
@@ -406,9 +482,8 @@ class AccountsPanel {
     const footer=this.node('div',undefined,'accounts-global-source'),source=this.node('a','来源 codex-reset.com ↗');source.href='https://codex-reset.com/zh/';source.target='_blank';source.rel='noopener noreferrer';
     const actions=this.node('div',undefined,'accounts-global-footer-actions');
     if(value.updatedAt){const updated=this.node('span',this.text('更新于 ')+this.shortTime(value.updatedAt,true));if(value.checkedAt)updated.title=this.text('本次检查于 ')+this.shortTime(value.checkedAt);actions.append(updated);}
-    const refresh=this.button('',()=>this.refreshGlobalReset());refresh.className='accounts-global-refresh';refresh.title=this.text('刷新重置动态');refresh.setAttribute('aria-label',refresh.title);
-    const refreshing=!!this.refreshingGlobalReset||!!this.globalResetRefreshIntent||!!value.refresh?.checking||value.state==='loading';refresh.disabled=this.busy||this.loading||refreshing;refresh.setAttribute('aria-busy',String(refreshing));
-    refresh.innerHTML=this.refreshIcon();
+    const refreshing=!!this.refreshingGlobalReset||!!this.globalResetRefreshIntent||!!value.refresh?.checking||value.state==='loading';
+    const refresh=resetUpdateButton(this,refreshing,this.busy||this.loading,()=>this.refreshGlobalReset());
     actions.append(refresh);footer.append(source,actions);this.globalReset.append(footer);
   }
   renderGlobalAnnouncement(signal){

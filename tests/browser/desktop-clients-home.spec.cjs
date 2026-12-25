@@ -69,6 +69,7 @@ async function openClients(page, browserName) {
       accounts:async request => {
         calls.accounts.push(request);
         if(request.action==='quotaContinuation')return {enabled:false,tasks:[]};
+        if(request.action==='geminiReset')return fixture.resetAnnouncement||{enabled:false};
         return {activeId:account.id,current:{name:account.name,kind:account.kind,status:'ready'},loginAccount:structuredClone(account),
           accounts:[structuredClone(account)],desktopRuntime:{supported:true,configured:true},canManageDesktop:true,...fixture.accountState};
       },
@@ -1170,6 +1171,25 @@ test('Codex CLI settings keep SSH controls without offering desktop initializati
   await expect(page.locator('[data-client-tab=connection]')).toHaveCount(0);
   await expect(page.locator('[data-client-tab=accounts]')).toHaveAttribute('aria-pressed','true');
   expect(await page.evaluate(()=>fixture.calls.toggle)).toEqual([]);
+  await done();
+});
+
+test('desktop Gemini announcement uses one gateway request on the Antigravity accounts tab',async({page,browserName},info)=>{
+  const done=await openClients(page,browserName);
+  await page.evaluate(()=>{
+    fixture.clients.push({id:'antigravity',icon:'antigravity',name:'Antigravity',installed:true,configured:true,capabilities:{accounts:true,management:true}});
+    fixture.providerState={antigravity:{accounts:[],activeIds:[],capabilities:{addApi:false}}};
+    fixture.resetAnnouncement={enabled:true,reminder:false,state:'ready',
+      announcement:{at:Date.now()/1000,scope:'all',url:'https://x.com/example/status/12345'}};
+    fixture.pushClients();
+  });
+  await row(page,'antigravity').locator('[data-manage-client]').click();
+  const card=page.locator('[data-client-config=antigravity] .accounts-global-reset');
+  await expect(card).toBeVisible();
+  await expect(card).toContainText('所有方案');
+  await expect(card).not.toContainText('待核实');
+  expect(await page.evaluate(()=>fixture.calls.accounts.filter(request=>request.action==='geminiReset'))).toEqual([{action:'geminiReset',check:'open'}]);
+  await page.screenshot({path:info.outputPath('desktop-gemini-reset.png')});
   await done();
 });
 

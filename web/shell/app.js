@@ -1496,10 +1496,23 @@ $('notify-form').onsubmit=async event=>{
   finally{if(request===notificationRequest&&id===currentId&&host===currentHost){$('notify-save').disabled=false;}}
 };
 async function loadResetDynamicSetting(){
-  const input=$('appearance-reset-dynamic');input.disabled=true;
-  try{const value=await api('/api/accounts');input.checked=!!value.resetDynamicEnabled;input.disabled=false;}
+  const input=$('appearance-reset-dynamic'),gemini=$('appearance-gemini-reset');
+  input.disabled=gemini.disabled=true;
+  try{
+    const value=await api('/api/accounts');input.checked=!!value.resetDynamicEnabled;input.disabled=false;
+    gemini.closest('label').hidden=typeof value.geminiResetEnabled!=='boolean';
+    gemini.checked=!!value.geminiResetEnabled;gemini.disabled=false;
+  }
   catch(error){$('reset-dynamic-error').textContent=t(error.message);}
 }
+function geminiReset({check,...changes}={}){
+  return api('/api/accounts/gemini-reset'+(check?'?check='+check:''),Object.keys(changes).length?changes:undefined);
+}
+$('appearance-gemini-reset').onchange=async event=>{
+  const input=event.target;input.disabled=true;$('reset-dynamic-error').textContent='';
+  try{const value=await geminiReset({enabled:input.checked});input.checked=value.enabled;input.disabled=false;}
+  catch(error){$('reset-dynamic-error').textContent=t(error.message);await loadResetDynamicSetting();}
+};
 $('appearance-reset-dynamic').onchange=async event=>{
   const input=event.target;input.disabled=true;$('reset-dynamic-error').textContent='';
   try{const value=await api('/api/accounts/reset-dynamic',{enabled:input.checked});input.checked=value.resetDynamicEnabled;accountsPanel?.accept(value);if(value.resetDynamicEnabled&&accountsPanel?.visible())accountsPanel.refresh();}
@@ -2524,6 +2537,7 @@ function openCurrentAccounts(){
   title.classList.add('dialog-content-start');title.tabIndex=-1;title.autofocus=true;title.replaceWith(toolbar);toolbar.append(title);
   dialog.append(el('p','account-muted',name),content);
   const panel=new DesktopClientAccountsPanel({root:content,provider,toolbar,
+    resetUpdates:provider==='antigravity'&&!window.BridgeSharedRelay?geminiReset:null,
     read:()=>api(ClientIdentity.path(entry,'accounts')),
     request:value=>api(ClientIdentity.path(entry,'accounts'),value),
     readModels:async(refresh=false)=>{const namespace=[desktopSessions.listCacheIdentity,desktopSessions.listCacheHost||'local',entry],value=await api(ClientIdentity.path(entry,'account',null,refresh?{refresh:'true'}:{}));return {...value,...window.BridgeModelCatalogCache.write(desktopSessions.modelCatalogs,namespace,value)};},

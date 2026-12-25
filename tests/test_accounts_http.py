@@ -68,6 +68,22 @@ class AccountsHttpTests(unittest.TestCase):
         self.assertEqual(self.request('GET', '/api/accounts?resetForecast=1', headers=headers)[0], 200)
         manager.reset_forecast.request.assert_called_once_with(refresh=False)
 
+    def test_gemini_reset_is_gateway_scoped_and_rejects_untrusted_fields(self):
+        manager = self.manager()
+        manager.gemini_reset = Mock(return_value={'enabled': False})
+        path = '/api/accounts/gemini-reset'
+        self.assertEqual(self.request('GET', path)[0], 401)
+        headers = self.login()
+        self.assertEqual(self.request('POST', path, {'enabled': True}, {'Cookie': headers['Cookie']})[0], 403)
+        self.assertEqual(self.request('POST', path, {'check': 'open'}, headers)[0], 400)
+        self.assertEqual(self.request('GET', path+'?enabled=1', headers=headers)[0], 400)
+        self.assertEqual(self.request('GET', path+'?entry=wsl:x', headers=headers)[0], 400)
+        manager.gemini_reset.assert_not_called()
+        self.assertEqual(self.request('GET', path+'?check=open', headers=headers)[0], 200)
+        manager.gemini_reset.assert_called_once_with({'check': 'open'})
+        self.assertEqual(self.request('POST', path, {'reminder': True}, headers)[0], 200)
+        manager.gemini_reset.assert_called_with({'reminder': True})
+
     def test_switch_requires_auth_csrf_and_exact_payload(self):
         manager = self.manager()
         value = {'id': 'fixture', 'requestId': 'fixture', 'confirmed': True, 'tasksConfirmed': True}

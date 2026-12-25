@@ -845,6 +845,56 @@ test('SSH retry lives in accounts and preserves other controls',async({page},tes
   await expect(dialog.getByRole('button',{name:'刷新',exact:true})).toBeEnabled();
 });
 
+test('Gemini announcements stay separate from personal usage and Codex settings',async({page},testInfo)=>{
+  let enabled=false,reminder=false,checks=0,polls=0,checking=false,stale=false;
+  const writes=[],now=Date.now()/1000;
+  await page.route('**/api/accounts',route=>route.fulfill({json:{accounts:[],resetDynamicEnabled:true,geminiResetEnabled:enabled}}));
+  await page.route('**/api/desktop-sessions/antigravity/accounts*',route=>route.fulfill({json:{
+    accounts:[{id:'one',name:'Account A'},{id:'two',name:'Account B'}],capabilities:{quota:false},activeId:'one'
+  }}));
+  await page.route('**/api/accounts/gemini-reset*',route=>{
+    const req=route.request(),body=req.postDataJSON(),check=new URL(req.url()).searchParams.get('check');
+    if(body){writes.push(body);if('enabled'in body)enabled=body.enabled;if('reminder'in body)reminder=body.reminder;}
+    if(enabled&&check){checks++;checking=check==='refresh';}
+    else if(enabled&&!body&&!check){polls++;checking=false;}
+    return route.fulfill({json:enabled?{enabled,reminder,state:stale?'error':'ready',stale,
+      announcement:{at:now-90000,scope:'paid',provisional:true,url:stale?'javascript:bad':'https://x.com/example/status/12345'},
+      refresh:{id:checks,checking,changed:false,instanceId:'gateway'}}:{enabled}});
+  });
+  await ready(page);
+  const open=()=>page.evaluate(()=>{clientNavigation.provider='antigravity';openCurrentAccounts();});
+  const dialog=page.locator('dialog[open]').filter({has:page.locator('.provider-account')});
+  const card=dialog.locator('.accounts-global-reset');
+  await open();await expect(dialog).toContainText('Account A');await expect(card).toBeHidden();
+  expect(checks).toBe(0);
+  await page.evaluate(async()=>{
+    document.querySelector('dialog[open] .provider-account').closest('dialog').close();
+    await loadResetDynamicSetting();
+    document.querySelector('#appearance-gemini-reset').click();
+  });
+  await expect(page.locator('#appearance-gemini-reset')).toBeEnabled();
+  await expect(page.locator('#appearance-reset-dynamic')).toBeChecked();
+  await open();await expect(dialog).toContainText('Account B');
+  await expect(card).toHaveCount(1);await expect(card).toContainText('待核实');
+  await expect(card).toContainText('付费方案');await expect(card).not.toContainText('概率');
+  await expect(card.locator('a').first()).toHaveAttribute('href','https://gemini-resets.com/zh-CN?ref=gh-codex-mobile-bridge');
+  await expect(card.locator('a').last()).toHaveAttribute('href','https://x.com/example/status/12345');
+  await card.getByRole('button',{name:'开启重置动态提醒'}).click();
+  await expect(card.getByRole('button',{name:'关闭重置动态提醒'})).toHaveAttribute('aria-pressed','true');
+  expect(writes).toEqual([{enabled:true},{reminder:true}]);
+  await card.getByRole('button',{name:'刷新重置动态'}).click();
+  await expect(card).toContainText('已检查，暂无新动态');
+  expect(polls).toBe(1);expect(checks).toBe(2);
+  expect(await card.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+  await page.screenshot({path:testInfo.outputPath('gemini-reset.png')});
+  stale=true;
+  await card.getByRole('button',{name:'刷新重置动态'}).click();
+  await expect(card).toContainText('数据延迟');
+  await expect(card.locator('a')).toHaveCount(1);
+  await dialog.evaluate(el=>el.close());
+  await page.waitForTimeout(1400);expect(polls).toBe(1);
+});
+
 test('reset outlook is opt-in and fits both themes',async({page},testInfo)=>{
   await ready(page);
   await page.evaluate(()=>{

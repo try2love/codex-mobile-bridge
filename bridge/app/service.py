@@ -7004,6 +7004,7 @@ class Bridge:
             self.accounts.monitor.close()
             self.accounts.login_cancel.set()
             self.accounts.reset_forecast.close()
+            self.accounts.gemini_resets.close()
             with self.accounts.lock:
                 for timer in self.accounts.api_model_timers.values():
                     timer.cancel()

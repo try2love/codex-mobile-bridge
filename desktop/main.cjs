@@ -659,6 +659,8 @@ function register(){
     authorize(event);
     if(target==='releases')return shell.openExternal('https://github.com/try2love/codex-mobile-bridge/releases');
     if(target==='project-home')return shell.openExternal('https://github.com/try2love/codex-mobile-bridge');
+    if(target==='https://gemini-resets.com/zh-CN?ref=gh-codex-mobile-bridge'||
+       typeof target==='string'&&/^https:\/\/x\.com\/[a-zA-Z0-9_]{1,15}\/status\/[0-9]{1,20}$/.test(target))return shell.openExternal(target);
     if(target==='project-issues')return shell.openExternal('https://github.com/try2love/codex-mobile-bridge/issues');
     if(target==='project-pulls')return shell.openExternal('https://github.com/try2love/codex-mobile-bridge/pulls');
     if(target==='cloud-server-source')return shell.openExternal('https://github.com/mc373906408/codex-mobile-bridge-server');
