@@ -645,6 +645,63 @@ test('a verified live suffix crosses a Unicode block boundary without a second r
  assert.equal(saved.text,Array.from(text).slice(32000).join(''));
 });
 
+test('a growing reply larger than the page cache does not resend old windows when persistence stalls',async()=>{
+ const f=await fixture(),b=bodyFixture(f);
+ let text='头😀'.repeat(319999)+'尾',row=await b.show(text);
+ async function finish(){
+  let offset=0,body='';
+  while(offset!==null){
+   const part=await b.read(row,offset);
+   body+=part.text;offset=part.next;
+  }
+  assert.equal(body,text);
+ }
+ await finish();await b.settle();
+ const calls=b.requests.length;
+ const read=f.cache.disk.readRefs.bind(f.cache.disk);
+ let release;
+ const blocked=new Promise(resolve=>{release=resolve;});
+ f.cache.disk.readRefs=async(...args)=>{await blocked;return read(...args);};
+ try{
+  for(const append of ['🤗👍','!', '下一行']){
+   const prior=row;text+=append;
+   row=await b.show(text,{textOffset:6000,text:'',bodyBase:prior.version,bodyTail:append});
+   assert.ok(b.requests.at(-1).get('prefix')?.endsWith(':1'));
+   await finish();
+  }
+  assert.equal(b.requests.length,calls+3,'only the three live page requests');
+  assert.ok(f.cache.memory(f.scope).pages.size<=30);
+  assert.equal(f.cache.residentBody(f.scope,b.key,0)?.version,row.version);
+  f.cache.requireValidation();
+  assert.equal(f.cache.residentBody(f.scope,b.key,0),undefined);
+ }finally{
+  release();f.cache.disk.readRefs=read;await b.settle();
+ }
+});
+
+test('running blocks belong to one foreground session and leave with its authorization',async()=>{
+ for(const action of ['switch','clear','logout','tombstone']){
+  const f=await fixture(),b=bodyFixture(f),row=await b.show('a'.repeat(32001));
+  await b.read(row);await b.settle();
+  assert.equal(f.cache.residentBody(f.scope,b.key,0).version,row.version);
+  const other=f.cache.scope('codex','local','chat');
+  f.cache.onlineKnown(other,'recent',{},'prefetch');
+  assert.equal(f.cache.residentBody(f.scope,b.key,0).version,row.version);
+  assert.equal(f.cache.residentBody(other,b.key,0),undefined);
+  if(action==='switch')f.cache.onlineKnown(other,'recent',{},'manual');
+  if(action==='clear')f.cache.cleared({[f.scope]:['turn']});
+  if(action==='logout')await f.cache.suspend('signed-out');
+  if(action==='tombstone'){
+   const session=f.cache.scopes.get(f.scope).sessionId;
+   f.cache.nativeState={tombstones:{[session]:['turn']}};
+   const known=f.cache.onlineKnown(f.scope,'body',{},'live');
+   assert.equal(await f.cache.bodyWindow(f.scope,row,0,1,known),false);
+   continue;
+  }
+  assert.equal(f.cache.residentBody(f.scope,b.key,0),undefined);
+ }
+});
+
 test('an edit in the middle uses block checks, and an evicted block alone is fetched again',async()=>{
  const f=await fixture(),b=bodyFixture(f);
  const first='😀'.repeat(16000),last='旧尾部',original=first+'a'.repeat(16000)+last;

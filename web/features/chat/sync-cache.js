@@ -78,6 +78,10 @@
   };
   const dayOf=stamp=>{if(!stamp)return '日期未知';const d=new Date(stamp);return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');};
   const pageKey=(mode,p)=>JSON.stringify([mode,...Object.entries(p||{}).filter(([key])=>!['version','ifVersion','known','omitTurn','turnLimit'].includes(key)).sort()]);
+  // The reply being read is one page, regardless of how many transport blocks
+  // it takes. Keep its block references only for the active conversation.
+  const runningPage=pageKey('body',{});
+  const running=row=>row?.role==='assistant'&&row.bodyHash&&['inProgress','active'].includes(row.turnStatus);
   const native=()=>window.CodexBridgeNativeOffline;
   const isPhone=()=>!!(native()||typeof BridgeHost!=='undefined'&&BridgeHost.isNativeApp());
   // Native bridges bound each message, in bytes on iOS. Large history pages
@@ -113,7 +117,7 @@
     }
     supported(){return !!this.owner;}
     requireValidation(){
-      this.epoch++;this.verified.clear();
+      this.epoch++;this.verified.clear();this.runningScope=null;
       for(const memory of this.resident.values()){
         memory.bodyEpoch=null;delete memory.frame;delete memory.retained;
         for(const key of memory.pages.keys())if(JSON.parse(key)[0]==='body')memory.pages.delete(key);
@@ -140,7 +144,7 @@
       const sync=auth?.sessionSync,valid=sync?.version===1&&/^[a-f0-9]{32}$/.test(sync.gatewayId)&&/^[a-f0-9]{64}$/.test(sync.identity);
       const tag=auth?.listCacheIdentity||'';
       if(this.owner?.gatewayId===sync?.gatewayId&&this.owner?.identity===sync?.identity&&tag===this.login&&valid)return;
-      this.generation++;this.verified.clear();this.seeded.clear();this.scopes.clear();this.resident.clear();
+      this.generation++;this.verified.clear();this.seeded.clear();this.scopes.clear();this.resident.clear();this.runningScope=null;
       this.deferred.clear();this.titles.clear();this.catalogQueue.clear();this.nativeReady=null;
       this.owner=valid?{gatewayId:sync.gatewayId,identity:sync.identity}:null;this.login=tag;this.name=auth?.computer?.name||'';
       window.BridgeSyncPrefetch?.reset();
@@ -210,6 +214,10 @@
       Object.assign(out,{network:true,generation:this.generation,epoch:this.epoch,source,revision:memory.revision,
         clearRevision:this.nativeState?.clearRevision,nativeBinding:this.nativeReady,resident:new Map(memory.rows),bans:new Set(memory.bans)});
       if(!this.active(scope)){out.skip=true;return out;}
+      if(source==='manual'&&(mode==='recent'||mode==='body')&&this.runningScope!==scope){
+        this.resident.get(this.runningScope)?.pages.delete(runningPage);
+        this.runningScope=scope;
+      }
       if(source!=='manual')for(const turn of memory.bans)out.append('omitTurn',turn);
       const page=memory.pages.get(pageKey(mode,params));
       out.cold=!page;
@@ -235,16 +243,28 @@
       return out;
     }
     rememberPage(memory,key,value){
-      memory.pages.set(key,value);
-      while(memory.pages.size>30)memory.pages.delete(memory.pages.keys().next().value);
+      memory.pages.delete(key);memory.pages.set(key,value);
+      if(memory.pages.size>30){
+        const keys=memory.pages.keys(),first=keys.next().value;
+        memory.pages.delete(first===runningPage?keys.next().value:first);
+      }
     }
     onlinePage(scope,mode,params,wire,validation){
       if(!this.active(scope)||validation.generation!==this.generation||validation.epoch!==this.epoch)return {discarded:true};
       const memory=this.memory(scope);
       if(validation.revision!==memory.revision)return {discarded:true};
       if(mode==='body'){
-        if(wire.notModified)return memory.pages.get(pageKey(mode,params))||null;
-        this.rememberPage(memory,pageKey(mode,params),wire);
+        if(wire.notModified)return this.residentBody(scope,params.key,params.offset)||null;
+        const row=memory.rows.get(wire.key),held=memory.pages.get(runningPage);
+        if(scope===this.runningScope&&validation.source!=='prefetch'&&running(row)&&row.version===wire.version){
+          const parts=held?.key===row.key&&held.turnId===row.turnId?held.parts:new Map();
+          parts.set(wire.offset,wire);
+          this.rememberPage(memory,runningPage,{key:row.key,turnId:row.turnId,parts});
+        }else{
+          if(held?.key===wire.key&&wire.next===null&&row?.version===wire.version&&validation.source!=='prefetch')
+            memory.pages.delete(runningPage);
+          this.rememberPage(memory,pageKey(mode,params),wire);
+        }
         return wire;
       }
       const prior=memory.pages.get(pageKey(mode,params)),index=wire.index||(wire.notModified?prior?.index:null);
@@ -257,6 +277,18 @@
         const row={...content,...item};rows.push(row);kept.push(item);
       }
       for(const key of wire.deleted||[])memory.rows.delete(key);
+      const held=memory.pages.get(runningPage);
+      if(held){
+        const prev=memory.rows.get(held.key),row=rows.find(item=>item.key===held.key);
+        const replaced=row&&(!row.truncated||row.turnId!==held.turnId||row.role!=='assistant');
+        // Keep the last running version until a changed final answer has read
+        // its verified prefix. A status-only completion needs no further read.
+        if(!prev||mode==='recent'&&!row||replaced||row&&row.version===prev.version&&!running(row)){
+          memory.pages.delete(runningPage);
+        }else if(row&&row.bodyChars<prev.bodyChars){
+          for(const offset of held.parts.keys())if(offset>=row.bodyChars)held.parts.delete(offset);
+        }
+      }
       for(const row of rows){
         memory.rows.delete(row.key);
         memory.rows.set(row.key,{...safeRow(row),...fields(row,['bodyBase','baseChars','bodyTail']),
@@ -319,7 +351,9 @@
     }
 
     residentBody(scope,key,offset){
-      return this.resident.get(scope)?.pages.get(pageKey('body',{key,offset}));
+      const pages=this.resident.get(scope)?.pages,held=pages?.get(runningPage);
+      const part=held&&held.key===key?held.parts.get(offset):null;
+      return part||pages?.get(pageKey('body',{key,offset}));
     }
     async bodyWindow(scope,row,offset,count,validation){
       const memory=this.memory(scope),info=this.scopes.get(scope);
@@ -327,16 +361,19 @@
         validation.revision===memory.revision&&this.resident.get(scope)===memory&&!memory.bans.has(row.turnId);
       if(!valid())return null;
       const keys=Array.from({length:count},(_,i)=>pageKey('body',{key:row.key,offset:offset+i*blockChars}));
-      const recent=keys.map(key=>memory.pages.get(key));
-      if(validation.source!=='prefetch'&&recent.every(part=>part?.version===row.version))return recent;
+      const recent=keys.map((_,i)=>this.residentBody(scope,row.key,offset+i*blockChars));
+      if(this.nativeState?.tombstones?.[info.sessionId]?.includes(row.turnId))
+        return validation.source==='manual'?keys.map(()=>null):false;
+      if(validation.source!=='prefetch'&&recent.every((part,i)=>part?.version===row.version||
+         row.bodyBase&&(part?.version===row.bodyBase||row.bodyTail&&offset+i*blockChars>=row.baseChars)))return recent;
       const state=await this.state(scope);
       if(!valid()||isPhone()&&(!state||validation.source==='prefetch'&&!state.allowPrefetch))return null;
       const [removed,...saved]=await this.disk.readRefs(scope,[['local','removed'],...keys.map(key=>['chunk',key])]);
       if(!valid())return false;
       if(removed?.includes(row.turnId)||state?.tombstones?.[info.sessionId]?.includes(row.turnId))
         return validation.source==='manual'?keys.map(()=>null):false;
-      const parts=keys.map((key,i)=>{
-        const part=saved[i]?.version===row.version?saved[i]:memory.pages.get(key)||saved[i];
+      const parts=recent.map((candidate,i)=>{
+        const part=saved[i]?.version===row.version?saved[i]:candidate||saved[i];
         return part?.key===row.key&&part.offset===offset+i*blockChars&&(!part.turnId||part.turnId===row.turnId)?part:null;
       });
       // A new WebView origin can have an empty IndexedDB and an intact native archive.

@@ -177,7 +177,9 @@ async function chatReadWindow(cache,target,params,source,known,fetchPage,allowed
   }
   const value={...parts[0],text:parts.map(part=>part.text).join(''),next:parts.at(-1).next,files:[...files.values()]};
   if(changed){
-    const job=cache.write(scope,'body',params,value,
+    // Persistence already has the individual blocks. Don't retain a second,
+    // joined copy of every window while an earlier write is still pending.
+    const job=cache.write(scope,'body',params,parts[0],
       {source,validation:known,displayed:!!window.CodexBridgeNativeOffline,bodyParts:parts});
     if(source==='prefetch')await job;
     else void job.catch(()=>{});
