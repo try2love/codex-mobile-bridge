@@ -1144,5 +1144,72 @@ class NativeHelperProcess(unittest.TestCase):
         self.assertEqual(spawn.call_args.args[0], [__file__, '42', 'C:/script', 'C:/Claude.exe', 'C:/cancel'])
 
 
+    @patch('bridge.clients.claude.setup.sys.platform', 'darwin')
+    def test_wait_desktop_rechecks_with_fresh_helper_when_waiter_is_stale(self):
+        waiter = Mock(returncode=0); stopped = {'done': False}
+        def waiter_communicate(timeout=None):
+            if not stopped['done']:
+                raise subprocess.TimeoutExpired('helper', timeout)
+            return '', ''
+        waiter.communicate.side_effect = waiter_communicate
+        waiter.terminate.side_effect = lambda: stopped.update(done=True)
+        fresh = Mock(returncode=0)
+        fresh.communicate.return_value = (json.dumps({'setupState': 'ready', 'reason': '辅助功能已授权'}), '')
+        def spawn(args, **kwargs):
+            return fresh if args[1] == '--check' else waiter
+        with patch('bridge.clients.claude.setup.helper_path', return_value=Path(__file__)), \
+             patch('bridge.clients.claude.setup.subprocess.Popen', side_effect=spawn), \
+             patch('bridge.clients.claude.setup.WAIT_DESKTOP_RECHECK', 0):
+            result = native_action('wait-desktop')
+        self.assertEqual(result['setupState'], 'ready')
+        waiter.terminate.assert_called_once()
+        waiter.kill.assert_not_called()
+        fresh.terminate.assert_not_called()
+
+    @patch('bridge.clients.claude.setup.sys.platform', 'darwin')
+    def test_wait_desktop_keeps_waiting_while_fresh_check_still_reports_lock(self):
+        waiter = Mock(returncode=0); calls = {'n': 0}
+        def waiter_communicate(timeout=None):
+            calls['n'] += 1
+            if calls['n'] <= 2:
+                raise subprocess.TimeoutExpired('helper', timeout)
+            return json.dumps({'setupState': 'ready', 'reason': '桌面会话可交互'}), ''
+        waiter.communicate.side_effect = waiter_communicate
+        locked = Mock(returncode=0)
+        locked.communicate.return_value = (json.dumps({'setupState': 'needs-unlock', 'reason': 'locked'}), '')
+        probes = []
+        def spawn(args, **kwargs):
+            if args[1] == '--check':
+                probes.append(args); return locked
+            return waiter
+        with patch('bridge.clients.claude.setup.helper_path', return_value=Path(__file__)), \
+             patch('bridge.clients.claude.setup.subprocess.Popen', side_effect=spawn), \
+             patch('bridge.clients.claude.setup.WAIT_DESKTOP_RECHECK', 0):
+            result = native_action('wait-desktop')
+        self.assertEqual(result['setupState'], 'ready')
+        self.assertEqual(len(probes), 2)
+        waiter.terminate.assert_not_called()
+
+    @patch('bridge.clients.claude.setup.sys.platform', 'darwin')
+    def test_wait_desktop_recheck_treats_needs_permission_as_interactive_desktop(self):
+        waiter = Mock(returncode=0); stopped = {'done': False}
+        def waiter_communicate(timeout=None):
+            if not stopped['done']:
+                raise subprocess.TimeoutExpired('helper', timeout)
+            return '', ''
+        waiter.communicate.side_effect = waiter_communicate
+        waiter.terminate.side_effect = lambda: stopped.update(done=True)
+        fresh = Mock(returncode=0)
+        fresh.communicate.return_value = (json.dumps({'setupState': 'needs-permission', 'reason': 'permission required'}), '')
+        def spawn(args, **kwargs):
+            return fresh if args[1] == '--check' else waiter
+        with patch('bridge.clients.claude.setup.helper_path', return_value=Path(__file__)), \
+             patch('bridge.clients.claude.setup.subprocess.Popen', side_effect=spawn), \
+             patch('bridge.clients.claude.setup.WAIT_DESKTOP_RECHECK', 0):
+            result = native_action('wait-desktop')
+        self.assertEqual(result['setupState'], 'ready')
+        waiter.terminate.assert_called_once()
+
+
 if __name__ == '__main__':
     unittest.main()
