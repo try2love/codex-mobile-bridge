@@ -91,9 +91,11 @@ test('the visible turn clock corrects immediately on foreground return and stops
 
 test('Claude connector preserves native timestamp while sanitizing the transcript',()=>{
  const source=fs.readFileSync('bridge/clients/claude/connector.js','utf8');
- const sanitizer=source.slice(source.indexOf('  function sanitize('),source.indexOf('  function callArgs('));
+ const sanitizer=source.slice(source.indexOf('  function transcriptRecord('),source.indexOf('  function callArgs('));
  const sanitize=vm.runInNewContext(sanitizer+';sanitize');
- const rows=sanitize('getTranscript',[{type:'user',uuid:'u',timestamp:'2026-11-09T09:24:00Z',secret:'private',message:{role:'user',content:'Hello'}}]);
+ const rows=sanitize('getTranscript',[{type:'system',subtype:'internal',timestamp:1},
+  {type:'user',uuid:'u',timestamp:'2026-11-09T09:24:00Z',secret:'private',message:{role:'user',content:'Hello'}}]);
+ assert.equal(rows.length,1);
  assert.equal(rows[0].timestamp,'2026-11-09T09:24:00Z');assert.equal(rows[0].secret,undefined);
 });
 
