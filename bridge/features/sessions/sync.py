@@ -149,10 +149,11 @@ def join_turn_events(rows, *, more):
     return result
 
 
-def _large_recent_start(timeline):
+def large_recent_start(timeline):
     """Prefer a stable tail to scanning more history to fill the recent quota."""
     # Text length is a lower bound on UTF-8 bytes for sources without offsets.
-    if max(timeline.source_chars, timeline.meta.get('syncScanBytes', 0)) < RECENT_SCAN_BYTES:
+    if (not timeline.meta.get('syncReadLimit') and
+            max(timeline.source_chars, timeline.meta.get('syncScanBytes', 0)) < RECENT_SCAN_BYTES):
         return None
     if not (timeline.window_more or timeline.meta.get('historyComplete') is False):
         return None
@@ -193,7 +194,7 @@ def select_page(timeline, mode, limit=20, before=None, start=None, end=None, tur
         recent_turns = set(list(dict.fromkeys(row['turnId'] for row in source[:stop]))[-turnLimit:])
         first = next((i for i, row in enumerate(source[:stop]) if row['turnId'] in recent_turns), 0)
     elif mode == 'recent':
-        first = max(first, _large_recent_start(timeline) or 0)
+        first = max(first, large_recent_start(timeline) or 0)
     if not before and first:
         first_turn = source[first]['turnId']
         initial = next((i for i, row in enumerate(source[:first])
@@ -500,7 +501,7 @@ def needs_older(timeline, mode, options):
         turns = list(dict.fromkeys(row['turnId'] for row in source))
         return len(turns) < options['turnLimit'] or (
             len(turns) == options['turnLimit'] and bool(timeline.meta.get('syncPartialHead')))
-    if mode == 'recent' and _large_recent_start(timeline) is not None:
+    if mode == 'recent' and large_recent_start(timeline) is not None:
         return False
     anchors = [row for row in source[:stop] if primary(row)]
     if len(anchors) < limit:

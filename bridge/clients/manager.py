@@ -24,7 +24,8 @@ from bridge.features.sessions.offline_delivery import (
     DeliveryBlocked, admit as admit_delivery, fingerprint as delivery_fingerprint, proof as delivery_proof, require_intent)
 from bridge.clients.claude.accounts import ClaudeLoginDatabaseUnavailable
 from bridge.clients.deepseek.adapter import DeepSeek, BRIDGE_REVISION, LIFECYCLE_REVISIONS, UPDATE_REASON
-from bridge.clients.errors import BridgeUnavailable, HistoryPageTooLarge, TaskStateUnavailable, ResumePreflightBlocked
+from bridge.clients.errors import (BridgeUnavailable, HistoryPageTooLarge, HistoryReadLimit,
+                                   TaskStateUnavailable, ResumePreflightBlocked)
 from bridge.clients.codex.catalog import ModelStore, MODEL_REFRESH_SECONDS
 from bridge.clients.discovery import DISCOVERY_REVISION
 from bridge.features.accounts.draft_identity import draft_identity
@@ -2009,6 +2010,17 @@ class DesktopSessions:
                                 native, older_limit = read_page(older_limit, native_cursor)
                                 if native is None:
                                     break
+                            except HistoryReadLimit:
+                                # Only the optional older fill can be deferred. Never
+                                # skip the record or publish a head without its prompt.
+                                if mode != 'recent' or options.get('turnLimit'):
+                                    raise
+                                candidate = DesktopSessions._project_history(batches, newest, True, False)
+                                candidate.meta['syncReadLimit'] = True
+                                if history_sync.large_recent_start(candidate) is None:
+                                    raise
+                                timeline = candidate
+                                break
                             except BridgeUnavailable:
                                 raise
                             except ValueError:

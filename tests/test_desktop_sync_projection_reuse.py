@@ -100,6 +100,57 @@ class DesktopProjectionReuseTests(unittest.TestCase):
             self.assertEqual([r['text'] for r in older['rows']], ['previous'])
             self.assertFalse(older['hasMore'])
 
+    def test_oversized_older_record_cannot_hide_an_aligned_tail_or_be_skipped_on_scroll(self):
+        from bridge.clients.claude import history, model
+        from bridge.clients.errors import HistoryPageTooLarge, BridgeUnavailable
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'history.jsonl'
+            def row(role, text):
+                return json.dumps({'type': role, 'uuid': role, 'message': {'role': role, 'content': text}}) + '\n'
+
+            def native(provider, action, sid, options):
+                records, cursor, more = history.page(path, sid, options.get('historyBefore'), options['historyLimit'])
+                return {'session': {'status': 'idle'}, 'messages': model.transcript(records),
+                        'history': {'before': cursor, 'hasMore': more}}
+
+            huge = row('assistant', 'x' * (history.MAX_PAGE_BYTES + 1))
+            path.write_text(huge + row('user', 'question') + row('assistant', 'answer'))
+            manager = self.manager()
+            manager.call.side_effect = native
+            recent = self.read(manager, 'recent')
+            self.assertEqual([r['text'] for r in recent['rows']], ['question', 'answer'])
+            self.assertTrue(recent['hasMore'])
+            self.assertEqual(recent['before'], recent['rows'][0]['key'])
+            self.assertEqual(recent['deleted'], [])
+            with self.assertRaisesRegex(ValueError, '单条'):
+                self.read(manager, 'older', before=recent['before'])
+            with self.assertRaisesRegex(ValueError, '单条'):
+                self.read(manager, 'recent', turnLimit=2)
+            path.write_text(huge + row('assistant', 'orphan'))
+            with self.assertRaisesRegex(ValueError, '单条'):
+                self.read(manager, 'recent')
+
+        # The shared rule applies to a native transport limit only after page
+        # shrinking is exhausted. Other failures must never publish stale data.
+        for error in (HistoryPageTooLarge('oversize'), BridgeUnavailable('access changed')):
+            manager = self.manager('deepseek')
+            def detail(provider, action, sid, options):
+                if 'historyBefore' in options:
+                    raise error
+                return {'session': {'status': 'idle'}, 'history': {'before': 'cursor', 'hasMore': True},
+                        'messages': [{'id': 'q', 'role': 'user', 'text': 'question'},
+                                     {'id': 'a', 'role': 'assistant', 'text': 'answer'}]}
+            manager.call.side_effect = detail
+            if isinstance(error, HistoryPageTooLarge):
+                recent = self.read(manager, 'recent', provider='deepseek')
+                self.assertEqual([r['text'] for r in recent['rows']], ['question', 'answer'])
+                self.assertEqual(manager.call.call_args.args[3]['historyLimit'], 1)
+                self.assertTrue(recent['hasMore'])
+            else:
+                with self.assertRaisesRegex(BridgeUnavailable, 'access changed'):
+                    self.read(manager, 'recent', provider='deepseek')
+                self.assertFalse(manager.history_views)
+
     def test_versioned_scan_projects_at_sparse_checkpoints_and_hot_pages_reuse(self):
         manager = self.manager()
         with patch.object(DesktopSessions, '_project_history', wraps=DesktopSessions._project_history) as project:

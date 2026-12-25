@@ -134,8 +134,6 @@ def read_events(lines, end, limit):
         events.append(event)
         if visible >= limit:
             break
-    if end and boundary == end:
-        raise ValueError('Claude 历史单页扫描超过限制，请缩小分页范围')
     events.reverse()
     return events, boundary
 
@@ -147,6 +145,7 @@ def page(path, identity, before=None, limit=40):
     require a new recent page. A byte-limited page can have no displayable
     events. Its cursor always advances past at least one complete line.
     """
+    from bridge.clients.errors import HistoryReadLimit
     from bridge.features.sessions.store import reverse_jsonl_lines
     if type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError('Claude 历史分页大小无效')
@@ -176,4 +175,6 @@ def page(path, identity, before=None, limit=40):
             raise ValueError('Claude 历史读取期间发生变化') from exc
         if current != stamp:
             raise ValueError('Claude 历史读取期间发生变化')
+        if end and boundary == end:
+            raise HistoryReadLimit('单条历史记录超过读取限制，请在原客户端查看')
         return events, (_cursor(identity, stamp, boundary) if has_more else None), has_more

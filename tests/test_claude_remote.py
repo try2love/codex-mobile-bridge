@@ -281,6 +281,14 @@ class RemoteWorkerContract(unittest.TestCase):
         with self.assertRaises(ValueError):
             history.page(path, 'fixture', None, 100)
 
+    def test_standalone_worker_reports_an_oversized_record_without_sending_its_contents(self):
+        origin = self.run_worker({'operation': 'list'})['value']['profile']['origin']
+        with self.path.open('a') as target:
+            target.write(json.dumps({'type': 'assistant', 'message': {'content': 'x' * 5_000_000}}) + '\n')
+        value = self.run_worker({'operation': 'history', 'origin': origin, 'native': self.native,
+                                 'scope': 'test-host-session', 'historyLimit': 1})
+        self.assertEqual(value, {'ok': True, 'value': {'recordTooLarge': True}})
+
     def test_remote_page_reads_valid_final_line_and_ignores_saved_approval(self):
         with self.path.open('a') as target:
             target.write(json.dumps({'type': 'control_request', 'request_id': 'old-approval'}) + '\n')
@@ -605,6 +613,13 @@ class RemoteAdapterContract(unittest.TestCase):
         self.assertEqual(result['history'], {'before': 'older', 'hasMore': True})
         self.assertEqual(calls[0]['operation'], 'history')
         self.assertEqual((calls[0]['historyBefore'], calls[0]['historyLimit']), ('cursor', 10))
+
+    def test_standalone_record_limit_is_not_a_connection_failure(self):
+        from bridge.clients.errors import HistoryReadLimit
+        row = self.cli._row('ssh:test', self.hosts.hosts()['ssh:test'], {**self.row, 'stamp': [1, 2, 3, 4]})
+        self.cli.index[row['id']] = row
+        with patch.object(remote, '_remote', return_value={'recordTooLarge': True}), self.assertRaises(HistoryReadLimit):
+            self.cli.call('detail', row['id'], {'historyBefore': 'cursor', 'historyLimit': 10})
 
     def test_live_detail_uses_recent_page_and_only_the_unpersisted_stream_tail(self):
         row = self.cli._row('ssh:test', self.hosts.hosts()['ssh:test'],

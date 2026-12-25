@@ -19,7 +19,7 @@ from bridge.clients.claude.cli_session import (_Owned, _message_content, _skill_
                                                 _set_cli_settings, _compact_capabilities, _compact_cli, _supports_rename, _rename_cli, MODES,
                                                 _verify_creation_settings, PERMISSION_OPTIONS, ResumePreflightBlocked)
 from bridge.clients.codex.remote import ssh_command
-from bridge.clients.errors import BridgeUnavailable
+from bridge.clients.errors import BridgeUnavailable, HistoryReadLimit
 from bridge.features.network.retry import ConnectionUnavailable, TransportUnavailable, ssh_connection
 from bridge.features.network.stdio import run_with_input
 from bridge.clients.uploads import DesktopUploads
@@ -486,6 +486,8 @@ class RemoteClaudeCli:
                     page = self._remote(row['alias'], {'operation': 'history', 'native': row['nativeId'],
                             'origin': row['origin'], 'scope': sid,
                             'historyBefore': before, 'historyLimit': limit})
+                    if page == {'recordTooLarge': True}:
+                        raise HistoryReadLimit('单条历史记录超过读取限制，请在原客户端查看')
                     if not isinstance(page, dict) or not isinstance(page.get('events'), list) or not isinstance(page.get('history'), dict):
                         raise BridgeUnavailable('SSH Claude Code 历史格式无效')
                     if page.get('stamp') != row.get('stamp'):

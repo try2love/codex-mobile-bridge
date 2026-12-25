@@ -201,6 +201,10 @@ def file_stamp(path):
         return _file_stamp(stream.fileno())
 
 
+class _RecordTooLarge(ValueError):
+    """A stable but oversized line is distinct from stale or malformed cursors."""
+
+
 def history_page(path, identity, before=None, limit=40):
     """Standalone bounded reverse reader; this source runs without bridge installed."""
     if type(limit) is not int or not 1 <= limit <= 100:
@@ -232,6 +236,8 @@ def history_page(path, identity, before=None, limit=40):
             raise ValueError('Claude 历史读取期间发生变化') from exc
         if current != stamp:
             raise ValueError('Claude 历史读取期间发生变化')
+        if end and boundary == end:
+            raise _RecordTooLarge('单条历史记录超过读取限制，请在原客户端查看')
         cursor = None
         if has_more:
             data = json.dumps([identity, stamp, boundary], separators=(',', ':')).encode()
@@ -598,8 +604,11 @@ def command(request):
         scope = request.get('scope')
         if not isinstance(scope, str) or not scope:
             raise ValueError('Claude 历史来源无效')
-        return history_page(path, found['origin'] + ':' + str(uuid.UUID(request['native'])) + ':' + scope,
-                            request.get('historyBefore'), request.get('historyLimit', 40))
+        try:
+            return history_page(path, found['origin'] + ':' + str(uuid.UUID(request['native'])) + ':' + scope,
+                                request.get('historyBefore'), request.get('historyLimit', 40))
+        except _RecordTooLarge:
+            return {'recordTooLarge': True}
     if operation == 'auth':
         return {'ready': auth_ready(found)}
     if operation == 'upload':
