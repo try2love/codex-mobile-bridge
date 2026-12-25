@@ -280,9 +280,9 @@ class DeepSeek:
             request = urllib.request.Request(f'http://127.0.0.1:{port}/mobile', data=json.dumps({'action': action, 'sid': sid, 'body': body or {}}).encode(), headers={'Authorization': 'Bearer '+config['token'], 'Content-Type': 'application/json'})
             with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open(request, timeout=30) as response:
                 paged = action == 'detail' and 'historyLimit' in (body or {})
-                if paged and body['historyLimit'] == 1:
-                    # No smaller native page exists. Keep the same cursor and
-                    # stream this read without changing the command channel.
+                if action == 'detail' and (not paged or body['historyLimit'] == 1):
+                    # Unpaged clients and single-record pages have no smaller
+                    # native window. Stream the same read without changing writes.
                     try:
                         value = JsonReader(JsonStream(response)).read()
                     except (ValueError, EOFError) as exc:

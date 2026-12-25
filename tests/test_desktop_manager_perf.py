@@ -425,7 +425,7 @@ class ManagerReadAndIdentityPerfTests(unittest.TestCase):
             self.assertIn('files', synced)
             self.assertEqual(refs_spy.call_count, 1)
 
-    def test_history_sync_scan_reset_and_error_restore_skip_files_without_unbound_timeline(self):
+    def test_history_sync_scan_reset_and_error_restore_read_scope_without_unbound_timeline(self):
         sid = gateway_id('app', CID)
         tail_state = {'version': 1, 'fail_mid_scan': False}
 
@@ -450,19 +450,19 @@ class ManagerReadAndIdentityPerfTests(unittest.TestCase):
             initial = self.manager.history_sync('antigravity', sid, 'body', {'key': 'missing-key'})
             self.assertTrue(initial.get('pending'))
             self.assertTrue(initial.get('scan'))
-            self.assertFalse(getattr(manager_module._HISTORY_SYNC_LOCAL, 'skip_files', False))
+            self.assertFalse(getattr(manager_module._HISTORY_SYNC_LOCAL, 'in_history_scan', False))
 
             # Tail drift on resumed scan returns before `timeline = None` inside try; must not hit UnboundLocalError.
             tail_state['version'] = 2
             drifted = self.manager.history_sync('antigravity', sid, 'body', {'key': 'missing-key', 'scan': initial['scan']})
             self.assertEqual(drifted, {'pending': True, 'scanReset': True})
-            self.assertFalse(getattr(manager_module._HISTORY_SYNC_LOCAL, 'skip_files', False))
+            self.assertFalse(getattr(manager_module._HISTORY_SYNC_LOCAL, 'in_history_scan', False))
 
             # Mid-loop error after `timeline = None` must propagate rather than being overridden in finally.
             tail_state['fail_mid_scan'] = True
             with self.assertRaises(BridgeUnavailable):
                 self.manager.history_sync('antigravity', sid, 'body', {'key': 'missing-key'})
-            self.assertFalse(getattr(manager_module._HISTORY_SYNC_LOCAL, 'skip_files', False))
+            self.assertFalse(getattr(manager_module._HISTORY_SYNC_LOCAL, 'in_history_scan', False))
 
 
 class ActivityAndNotificationLightweightTests(unittest.TestCase):

@@ -166,6 +166,25 @@ def _claude_catalog_sources(value, account=None, *, legacy=False):
     return result
 
 
+def _read_detail_page(manager, provider, adapter, binding, body, read, budget):
+    """One cursor, one binding. Only an explicit history size signal may retry."""
+    limit = body.get('historyLimit', 40)
+    while budget:
+        budget -= 1
+        try:
+            return read(body), limit, budget
+        except HistoryPageTooLarge:
+            if type(limit) is not int or not 1 < limit <= 100:
+                raise
+            with manager.read_lock:
+                if (manager.binding_epochs[provider] != binding or
+                        adapter is not None and manager.adapters.get(provider) is not adapter):
+                    raise BridgeUnavailable('客户端状态已变化，请重试') from None
+            limit = max(1, limit // 4)
+            body = {**body, 'historyLimit': limit}
+    return None, limit, 0
+
+
 def _copy_read(value):
     # Native responses are JSON; only containers need copying, not large strings.
     if isinstance(value, dict):
@@ -606,14 +625,14 @@ class DesktopSessions:
 
     def _read(self, provider, action, sid=None, body=None):
         body = body or {}
-        skip_files = (action == 'detail' and getattr(_HISTORY_SYNC_LOCAL, 'skip_files', False) is True)
+        in_history_scan = (action == 'detail' and getattr(_HISTORY_SYNC_LOCAL, 'in_history_scan', False) is True)
         with self.read_lock:
             if self.closed.is_set():
                 raise BridgeUnavailable('客户端连接已关闭')
             adapter = self.adapters[provider]
             epoch = self.read_epochs[provider]
             binding = self.binding_epochs[provider]
-            key = (provider, id(adapter), epoch, action, sid, json.dumps(body, sort_keys=True), skip_files)
+            key = (provider, id(adapter), epoch, action, sid, json.dumps(body, sort_keys=True), in_history_scan)
             future = self.reads.get(key) if not self.read_changes[provider] else None
             owner = future is None
             if owner:
@@ -622,7 +641,14 @@ class DesktopSessions:
                     self.reads[key] = future
         if owner:
             try:
-                value = self._adapter_call(provider, action, sid, body)
+                if action == 'detail' and not in_history_scan:
+                    # The sync scan already owns its budget across pages. Other
+                    # detail consumers (including notifications) own a single page.
+                    value, _, _ = _read_detail_page(
+                        self, provider, adapter, binding, body,
+                        lambda options: self._adapter_call(provider, action, sid, options), 6)
+                else:
+                    value = self._adapter_call(provider, action, sid, body)
                 if action == 'detail' and isinstance(value, dict):
                     caps = self._composer_capabilities(value)
                     if type(caps.get('attachments')) is bool:
@@ -641,7 +667,7 @@ class DesktopSessions:
                             bind_project_files(self._receipts(adapter), sid, value.get('messages', []),
                                                value.get('session', {}).get('cwd'))
                     self.history_images.bind(provider, sid, value.get('messages', []))
-                    if not skip_files:
+                    if not in_history_scan:
                         from bridge.features.workspace.files import workspace_references
                         value['files'] = workspace_references(value.get('messages', []), value.get('session', {}).get('cwd'), host_files=True)
                     # A truncated tail or any older page can start or end in
@@ -661,7 +687,7 @@ class DesktopSessions:
         # Copy before the last generation check so a slow copy cannot publish
         # a response from an account that was switched in the meantime.
         result = _copy_read(future.result())
-        if action == 'detail' and not skip_files and isinstance(result, dict):
+        if action == 'detail' and not in_history_scan and isinstance(result, dict):
             # Keep private projection inputs in the read cache. Public details can
             # contain independent copies of the same message under each turn.
             for group in [result, *(result.get('turns') or [])]:
@@ -1920,23 +1946,12 @@ class DesktopSessions:
             nonlocal budget
             requested = limit
             limit = min(limit, hints.get(before, limit))
-            page = None
-            while budget:
-                budget -= 1
-                body = {'historyLimit': limit, **native_options}
-                if before is not None:
-                    body['historyBefore'] = before
-                try:
-                    page = self.call(provider, 'detail', sid, body)
-                    break
-                except HistoryPageTooLarge:
-                    if limit == 1:
-                        raise
-                    with self.read_lock:
-                        if (self.binding_epochs[provider] != binding or
-                                adapter is not None and self.adapters.get(provider) is not adapter):
-                            raise BridgeUnavailable('客户端状态已变化，请重试') from None
-                    limit = max(1, limit // 4)
+            body = {'historyLimit': limit, **native_options}
+            if before is not None:
+                body['historyBefore'] = before
+            page, limit, budget = _read_detail_page(
+                self, provider, adapter, binding, body,
+                lambda options: self.call(provider, 'detail', sid, options), budget)
             # Record only reductions, never every page in a long history.
             if limit < requested:
                 reductions[before] = limit
@@ -1966,8 +1981,8 @@ class DesktopSessions:
                 native_options['background'] = True
                 if mode == 'body' and options.get('fileIndex') is not None:
                     native_options['fileReview'] = True
-            prev_skip_files = getattr(_HISTORY_SYNC_LOCAL, 'skip_files', False)
-            _HISTORY_SYNC_LOCAL.skip_files = True
+            previous_scan = getattr(_HISTORY_SYNC_LOCAL, 'in_history_scan', False)
+            _HISTORY_SYNC_LOCAL.in_history_scan = True
             try:
                 newest, tail_limit = read_page(tail_limit)
                 if adapter is None:
@@ -2094,7 +2109,7 @@ class DesktopSessions:
                                 break
                             checkpoint = len(batches) * 2
             finally:
-                _HISTORY_SYNC_LOCAL.skip_files = prev_skip_files
+                _HISTORY_SYNC_LOCAL.in_history_scan = previous_scan
         if timeline is None:
             if file_revision and DesktopSessions._history_transcript_revision(provider, adapter, sid) != file_revision:
                 return {'pending': True, 'scanReset': True}

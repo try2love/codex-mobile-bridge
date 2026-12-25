@@ -107,10 +107,10 @@ class DeepSeekTransportTests(unittest.TestCase):
         with patch('bridge.clients.deepseek.adapter.MAX_RESPONSE_BYTES', 16):
             with self.assertRaises(HistoryPageTooLarge):
                 self.adapter.call('detail', 'fixture', {'historyLimit': 40})
-            for action in ('list', 'detail'):
-                with self.assertRaises(BridgeUnavailable) as failure:
-                    self.adapter.call(action, 'fixture')
-                self.assertNotIsInstance(failure.exception, HistoryPageTooLarge)
+            with self.assertRaises(BridgeUnavailable) as failure:
+                self.adapter.call('list', 'fixture')
+            self.assertNotIsInstance(failure.exception, HistoryPageTooLarge)
+            self.assertIn('messages', self.adapter.call('detail', 'fixture'))
         self.assertEqual(len(self.received), 3)
 
     def test_single_native_record_streams_past_page_budget_and_preserves_text(self):
@@ -119,11 +119,12 @@ class DeepSeekTransportTests(unittest.TestCase):
         self.response = json.dumps({'records': [{'event': {'type': 'assistant/message', 'seq': 4,
             'data': {'message': {'content': body}}}}]}, ensure_ascii=False).encode()
         with patch('bridge.clients.deepseek.adapter.MAX_RESPONSE_BYTES', 4096):
-            result = self.adapter.call('detail', 'fixture', {'historyLimit': 1})
-        text = result['messages'][0]['text']
-        self.assertIsInstance(text, StoredString)
-        self.assertEqual(text.slice(0, text.chars), body)
-        self.assertEqual(len(self.received), 1)
+            for options in ({'historyLimit': 1}, {}):
+                result = self.adapter.call('detail', 'fixture', options)
+                text = result['messages'][0]['text']
+                self.assertIsInstance(text, StoredString)
+                self.assertEqual(text.slice(0, text.chars), body)
+        self.assertEqual(len(self.received), 2)
 
     def test_malformed_http_responses_map_to_bridge_unavailable(self):
         # 半包 HTTPException、非法 JSON 响应体及非字典 HTTPError 错误体都应统一转为 BridgeUnavailable。
