@@ -138,6 +138,9 @@ class AccessTests(unittest.TestCase):
         files = self.desktop.deployment({'id':'nas'})['files']
         self.assertIn('proxy_pass http://192.168.2.30:8787;', files['nginx.conf'])
         self.assertIn('Host $http_host', files['nginx.conf'])
+        for guide in ('部署说明.md', 'DEPLOYMENT_EN.md'):
+            self.assertIn('X-CMB-Device', files[guide])
+            self.assertIn('X-Forwarded-For', files[guide])
         self.assertIn('127.0.0.1', files['compose.yaml'])
         for changes in [dict(lan=False), dict(proxyUpstream='http://127.0.0.1:8787'),
                         dict(proxyUpstream='http://192.168.2.30:80'), dict(proxyUpstream='http://x/${evil}:8787')]:
@@ -199,11 +202,12 @@ class AccessTests(unittest.TestCase):
         host = urlsplit(expected).netloc
         self.assertEqual(self.desktop.config()['origins'], ['https://'+host])
         request = Handler.__new__(Handler)
-        request.server = SimpleNamespace(hosts={host}, secure_hosts={host}, local_access=False)
+        request.server = SimpleNamespace(hosts={host}, secure_hosts={host}, local_access=False, lan_tls=None)
+        request.client_address = ('::1', 9443)
         request.headers = Message()
         request.headers['Host'] = host
         request.headers['Origin'] = 'https://'+host
-        request.connection = SimpleNamespace(getsockname=lambda: ('2001:db8::10', 8787))
+        request.connection = SimpleNamespace(getsockname=lambda: ('::1', 8787))
         request.command, request.path = 'POST', '/api/test'
         request.check_request(write=True)
         request.headers.replace_header('Origin', 'https://[2001:0db8:0:0:0:0:0:42]:8443')

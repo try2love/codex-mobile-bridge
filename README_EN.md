@@ -363,7 +363,7 @@ If an existing proxy already owns 80/443, keep it. Use the upstream printed in t
 
 #### NAS and Docker
 
-Docker hosts the access entry. The original computer still needs to stay awake with Codex App and the gateway running. If the NAS already has an HTTPS proxy that can reach the computer, direct forwarding is usually enough. The optional Nginx container is an HTTP intermediary behind the NAS's existing HTTPS termination.
+Docker hosts the access entry. The original computer still needs to stay awake with Codex App and the gateway running. Add the immediate NAS source IP to the gateway’s trusted proxies. Preserve the public Host and `X-CMB-Device` headers, and append or overwrite `X-Forwarded-For`. Keep the HTTP hop from the NAS to the gateway on a trusted network. The optional Nginx container is an HTTP intermediary behind the NAS's existing HTTPS termination.
 
 A domain alone does not make separate private networks reachable. A home NAS cannot directly reach an isolated campus computer; use a working VPN route or the own-server SSH option. See [NAS deployment instructions](deploy/nas/README.md) and the English instructions in an exported ZIP.
 

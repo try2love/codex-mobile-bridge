@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from device_signer import DeviceSigner
 from bridge.features.auth.auth import Auth, LoginRejected
 from bridge.api.httpd import GatewayServer
 from bridge.features.notifications.channels import save_settings
@@ -358,6 +359,7 @@ class LoginHttpTests(unittest.TestCase):
 
     def test_forwarded_ip_is_counted_but_direct_header_spoof_is_ignored(self):
         headers = {'Host': 'entry.example', 'Origin': 'https://entry.example', 'X-Forwarded-For': '192.0.2.99, '+IP}
+        headers['X-CMB-Device'] = DeviceSigner().sign(self.server, headers['Origin'], 'POST', '/api/login')
         self.request('/api/login', {'password': 'wrong'}, headers)
         self.assertEqual(self.server.auth.login_status(IP)['attemptsRemaining'], 4)
         self.assertEqual(self.server.auth.login_status('192.0.2.99')['attemptsRemaining'], 5)

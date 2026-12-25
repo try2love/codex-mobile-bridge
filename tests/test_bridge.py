@@ -15,6 +15,7 @@ from contextlib import closing
 from pathlib import Path, PureWindowsPath
 from unittest.mock import patch
 
+from device_signer import DeviceSigner
 from bridge.features.auth.auth import Auth, password_record
 from bridge.features.workspace.files import artifact_paths
 from bridge.api.httpd import GatewayServer
@@ -2552,11 +2553,15 @@ class HttpTests(unittest.TestCase):
         origin='https://codex.example.test:9443'
         host='codex.example.test:9443'
         self.server.origins.add(origin);self.server.hosts.add(host);self.server.secure_hosts.add(host)
-        headers={'Host':host,'Origin':origin}
+        device = DeviceSigner()
+        headers = {'Host': host, 'Origin': origin,
+                   'X-CMB-Device': device.sign(self.server, origin, 'POST', '/api/login')}
         status,response,body=self.request('POST','/api/login',{'username':'admin','password':'correct password test'},headers)
         self.assertEqual(status,200)
         self.assertIn('; Secure',response['Set-Cookie'])
         headers['Cookie']=response['Set-Cookie'].split(';')[0]
+        self.assertEqual(self.request('GET', '/api/sessions', headers=headers)[0], 401)
+        headers['X-CMB-Device'] = device.sign(self.server, origin, 'GET', '/api/sessions')
         self.assertEqual(self.request('GET','/api/sessions',headers=headers)[0],200)
         self.assertEqual(self.request('GET','/api/sessions',headers={**headers,'Host':'unconfigured.example','X-Forwarded-Host':host})[0],403)
 
@@ -2715,6 +2720,8 @@ class HttpTests(unittest.TestCase):
         headers = {'Host': host, 'Origin': origin}
         status, _, body = self.request('GET', '/api/auth', headers=headers)
         self.assertEqual(body['transport'], 'poll')
+        self.assertIn('deviceProof', body)
+        headers['X-CMB-Device'] = DeviceSigner().sign(self.server, origin, 'POST', '/api/login')
         status, response_headers, body = self.request('POST', '/api/login', {'username': 'admin', 'password': 'correct password test'}, headers)
         self.assertEqual(status, 200)
         self.assertIn('; Secure', response_headers['Set-Cookie'])

@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from bridge.features.auth.auth import password_record
 from bridge.api.httpd import GatewayServer
+from device_signer import DeviceSigner
 from bridge.features.notifications.events import MobileEvents
 from bridge.features.notifications.channels import Notifications, save_settings, settings
 
@@ -172,6 +173,7 @@ class MobileEventTests(unittest.TestCase):
         self.assertIn('host=host%20%26%20other', link)
 
     def test_http_requires_session_origin_and_revocation_and_honors_disable(self):
+        device = DeviceSigner()
         server = GatewayServer(('127.0.0.1', 0), object(), {'auth': {'mode': 'password', 'username': 'test', **password_record('long-password')}, 'origins': ['https://gateway.example']}, ROOT/'web')
         server.notifications = Notifications(None, self.path)
         save_settings(self.path, {'mobileEnabled': True})
@@ -180,11 +182,12 @@ class MobileEventTests(unittest.TestCase):
         worker = threading.Thread(target=server.serve_forever, daemon=True); worker.start()
         def request(cookie='', origin='https://gateway.example'):
             c = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
-            c.request('GET','/api/mobile/events',headers={'Host':'gateway.example','Origin':origin,'Cookie':cookie})
+            c.request('GET','/api/mobile/events',headers={'Host':'gateway.example','Origin':origin,'Cookie':cookie,
+                'X-CMB-Device': device.sign(server, 'https://gateway.example', 'GET', '/api/mobile/events')})
             r=c.getresponse(); result=r.status,json.loads(r.read());c.close();return result
         try:
             self.assertEqual(request()[0], 401)
-            token, _ = server.auth.new_session('127.0.0.1')
+            token, _ = server.auth.new_session('127.0.0.1', device_key=device.public)
             cookie = 'codex_mobile_session='+token
             self.assertEqual(request(cookie, 'https://evil.example')[0], 403)
             code, value = request(cookie)
@@ -297,10 +300,11 @@ class LongPollTests(unittest.TestCase):
         self.assertEqual(result[0]['events'], [])
 
     def test_background_receipt_is_single_use_and_never_reads_the_inbox(self):
+        device = DeviceSigner()
         server = GatewayServer(('127.0.0.1', 0), object(), {'auth': {'mode': 'password', 'username': 'test',
             **password_record('long-password')}, 'origins': ['https://gateway.example']}, ROOT/'web')
         server.notifications = manager = self.manager()
-        token, _ = server.auth.new_session('127.0.0.1')
+        token, _ = server.auth.new_session('127.0.0.1', device_key=device.public)
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         def request(endpoint, key, signed=False, followup=False):
@@ -309,6 +313,7 @@ class LongPollTests(unittest.TestCase):
                 headers['X-Bridge-Inbox-Followup'] = '1'
             if signed:
                 headers['Cookie'] = 'codex_mobile_session=' + token
+                headers['X-CMB-Device'] = device.sign(server, 'https://gateway.example', 'GET', '/api/mobile/' + endpoint)
             connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
             connection.request('GET', '/api/mobile/' + endpoint, headers=headers)
             response = connection.getresponse()
@@ -398,16 +403,18 @@ class LongPollTests(unittest.TestCase):
         self.assertEqual(results, [False])
 
     def test_http_validates_wait_and_rechecks_revocation_after_wait(self):
+        device = DeviceSigner()
         server = GatewayServer(('127.0.0.1', 0), object(), {'auth': {'mode': 'password', 'username': 'test',
             **password_record('long-password')}, 'origins': ['https://gateway.example']}, ROOT/'web')
         server.notifications = manager = self.manager()
-        token, _ = server.auth.new_session('127.0.0.1')
+        token, _ = server.auth.new_session('127.0.0.1', device_key=device.public)
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         def request(query):
             connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
             connection.request('GET', '/api/mobile/events?' + query, headers={'Host': 'gateway.example',
-                'Origin': 'https://gateway.example', 'Cookie': 'codex_mobile_session=' + token})
+                'Origin': 'https://gateway.example', 'Cookie': 'codex_mobile_session=' + token,
+                'X-CMB-Device': device.sign(server, 'https://gateway.example', 'GET', '/api/mobile/events?' + query)})
             response = connection.getresponse()
             value = response.status, json.loads(response.read())
             connection.close()
@@ -468,16 +475,20 @@ class ServerUnreadTests(unittest.TestCase):
         desktop.call.assert_not_called(); desktop.status.assert_not_called()
 
     def test_ack_endpoint_requires_csrf_and_returns_shared_counts(self):
+        device = DeviceSigner()
         server = GatewayServer(('127.0.0.1', 0), object(), {'auth': {'mode': 'password', 'username': 'test', **password_record('long-password')}, 'origins': ['https://gateway.example']}, ROOT/'web')
         server.notifications = Notifications(None, self.path)
         save_settings(self.path, {'mobileEnabled': True})
         feed = server.notifications.mobile; feed.append(['a'], {'id': THREAD, 'host': 'local'}, 'Test', 'Body', False)
-        token, session = server.auth.new_session('127.0.0.1')
+        token, session = server.auth.new_session('127.0.0.1', device_key=device.public)
         worker = threading.Thread(target=server.serve_forever, daemon=True); worker.start()
         body = {'provider': 'codex', 'streamId': feed.read()['streamId'], 'through': 1}
         def request(csrf='', origin='https://gateway.example'):
             c = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
-            c.request('POST', '/api/mobile/events/read', json.dumps(body), headers={'Host': 'gateway.example', 'Origin': origin, 'Cookie': 'codex_mobile_session='+token, 'Content-Type': 'application/json', 'X-CSRF-Token': csrf})
+            c.request('POST', '/api/mobile/events/read', json.dumps(body), headers={
+                'Host': 'gateway.example', 'Origin': origin, 'Cookie': 'codex_mobile_session='+token,
+                'Content-Type': 'application/json', 'X-CSRF-Token': csrf,
+                'X-CMB-Device': device.sign(server, 'https://gateway.example', 'POST', '/api/mobile/events/read')})
             r = c.getresponse(); result = r.status, json.loads(r.read()); c.close(); return result
         try:
             self.assertEqual(request()[0], 403)
@@ -493,13 +504,17 @@ class ServerUnreadTests(unittest.TestCase):
                 return (rows, []) if kwargs.get('include_sources') else rows
             server.bridge.list.side_effect = list_sessions
             c = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
-            c.request('GET', '/api/sessions', headers={'Host': 'gateway.example', 'Cookie': 'codex_mobile_session='+token})
+            path = '/api/sessions'
+            c.request('GET', path, headers={'Host': 'gateway.example', 'Cookie': 'codex_mobile_session='+token,
+                'X-CMB-Device': device.sign(server, 'https://gateway.example', 'GET', path)})
             response = c.getresponse(); self.assertEqual(response.status, 200); listing = json.loads(response.read()); c.close()
             self.assertEqual(listing['notificationRead']['cursor'], 1)
             feed.acknowledge('codex', listing['notificationRead']['streamId'], 1)
-            other, _ = server.auth.new_session('127.0.0.1')
+            other, _ = server.auth.new_session('127.0.0.1', device_key=device.public)
             c = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
-            c.request('GET', '/api/mobile/events?after=2', headers={'Host': 'gateway.example', 'Cookie': 'codex_mobile_session='+other})
+            path = '/api/mobile/events?after=2'
+            c.request('GET', path, headers={'Host': 'gateway.example', 'Cookie': 'codex_mobile_session='+other,
+                'X-CMB-Device': device.sign(server, 'https://gateway.example', 'GET', path)})
             response = c.getresponse(); self.assertEqual(response.status, 200); other_phone = json.loads(response.read()); c.close()
             self.assertEqual(other_phone['events'], [])
             self.assertEqual(other_phone['unread']['codex'], 1)
@@ -508,8 +523,9 @@ class ServerUnreadTests(unittest.TestCase):
             # the current boundary without fetching notification contents.
             def computer():
                 c = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
-                c.request('GET', '/api/mobile/events?after=9007199254740991',
-                          headers={'Host': 'gateway.example', 'Cookie': 'codex_mobile_session='+other})
+                path = '/api/mobile/events?after=9007199254740991'
+                c.request('GET', path, headers={'Host': 'gateway.example', 'Cookie': 'codex_mobile_session='+other,
+                    'X-CMB-Device': device.sign(server, 'https://gateway.example', 'GET', path)})
                 response = c.getresponse()
                 self.assertEqual(response.status, 200)
                 snapshot = json.loads(response.read())
@@ -563,6 +579,7 @@ class SessionUnreadTests(unittest.TestCase):
         bridge = Mock(host='local', host_errors=[])
         bridge.for_host.return_value = bridge
         bridge.side_chats.find.return_value = None
+        device = DeviceSigner()
         server = GatewayServer(('127.0.0.1', 0), bridge,
             {'auth': {'mode': 'password', 'username': 'test', **password_record('long-password')},
              'origins': ['https://gateway.example']}, ROOT/'web')
@@ -575,13 +592,14 @@ class SessionUnreadTests(unittest.TestCase):
             feed.append(['during-read'], {'id': THREAD, 'host': 'local'}, 'Late', 'Body', True)
             return {'meta': {'loadingHistory': False}, 'rows': []}
         bridge.timeline_read.side_effect = history
-        token, session = server.auth.new_session('127.0.0.1')
+        token, session = server.auth.new_session('127.0.0.1', device_key=device.public)
         worker = threading.Thread(target=server.serve_forever, daemon=True); worker.start()
         def request(method, path, body=None, csrf=None):
             c = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
             c.request(method, path, json.dumps(body) if body is not None else None,
                 headers={'Host': 'gateway.example', 'Origin': 'https://gateway.example',
                          'Cookie': 'codex_mobile_session='+token, 'Content-Type': 'application/json',
+                         'X-CMB-Device': device.sign(server, 'https://gateway.example', method, path),
                          'X-CSRF-Token': session['csrf'] if csrf is None else csrf})
             response = c.getresponse(); result = response.status, json.loads(response.read()); c.close(); return result
         try:
