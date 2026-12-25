@@ -59,6 +59,8 @@ precondition(state(true, true, true, nil) == nil)
 precondition(state(true, true, true, false, "com.apple.ScreenSaver.Engine") == "needs-screen-saver")
 precondition(state(true, true, true, nil, "com.anthropic.claudefordesktop", true) == "needs-screen-saver")
 precondition(state(true, true, true, true, "com.apple.ScreenSaver.Engine", true) == "needs-unlock")
+precondition(state(true, true, true, nil, "com.apple.SecurityAgent") == "needs-unlock")
+precondition(state(true, true, true, false, "com.apple.SecurityAgent", true) == "needs-unlock")
 precondition(state(true, true, true, nil, "com.apple.loginwindow") == "needs-desktop")
 precondition(state(false, nil, nil, nil, nil) == "needs-desktop")
 precondition(state(true, false, true, false, "com.apple.ScreenSaver.Engine") == "needs-desktop")
@@ -69,14 +71,14 @@ precondition(isScreenSaverWindow(bundle: "com.apple.ScreenSaver.Engine", layer: 
 precondition(!isScreenSaverWindow(bundle: "com.apple.ScreenSaver.Engine", layer: 0, onScreen: true, saverLevel: 1000))
 precondition(!isScreenSaverWindow(bundle: "com.apple.ScreenSaver.Engine", layer: 1000, onScreen: false, saverLevel: 1000))
 precondition(!isScreenSaverWindow(bundle: "com.apple.WallpaperAgent", layer: 1000, onScreen: true, saverLevel: 1000))
-print("15 desktop-state fixtures passed without GUI APIs")
+print("17 desktop-state fixtures passed without GUI APIs")
 '''
         with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as folder:
             folder = Path(folder); script = folder/'guards.swift'; script.write_text(fixture)
             result = subprocess.run(['swift', '-module-cache-path', str(folder/'modules'), str(script)],
                                     capture_output=True, text=True, timeout=90)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('15 desktop-state fixtures passed', result.stdout)
+        self.assertIn('17 desktop-state fixtures passed', result.stdout)
 
 
 @unittest.skipUnless(sys.platform == 'darwin' and shutil.which('swiftc'), 'macOS Swift compiler required')
