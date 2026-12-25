@@ -103,6 +103,7 @@ public final class MonitorService extends Service {
 
   @Override public void onCreate() {
     super.onCreate();
+    DirectTransport.initialize(this);
     CloudDiagnostics.initialize(this);
     receiver = new NotificationReceiver(this, () -> main.post(() -> {
       if (!destroyed && foreground) promote();

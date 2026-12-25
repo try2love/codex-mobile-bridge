@@ -227,7 +227,7 @@ server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 try:
     subprocess.run(['xcrun', 'swiftc', '-module-cache-path', str(WORK/'module-cache'),
-                    str(ROOT/'mobile/ios/BridgePreview/GatewayURL.swift'),
+                    str(ROOT / 'mobile/tests/DirectGatewayFixture.swift'), str(ROOT/'mobile/ios/BridgePreview/GatewayURL.swift'),
                     str(ROOT/'mobile/ios/BridgePreview/DownloadManager.swift'),
                     str(ROOT/'mobile/tests/DownloadManagerTests.swift'), str(WORK/'CloudCredentialController.swift'), '-o', str(WORK/'download-tests')], check=True)
     subprocess.run([str(WORK/'download-tests'), f'http://127.0.0.1:{server.server_port}', str(scratch)], check=True, timeout=60)

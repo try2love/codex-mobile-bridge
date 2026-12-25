@@ -37,6 +37,14 @@ final class CloudNative {
             }
         });
     }
+    // Use the same serializer as cloud-account mutations. Only worker threads
+    // may wait here, and creating a route performs no network I/O.
+    static JSONObject direct(Context context,JSONObject command)throws Exception{
+        return queue.submit(()->{
+            if(client==null)client=new CloudNative(context.getApplicationContext());
+            return client.run(command);
+        }).get(12,java.util.concurrent.TimeUnit.SECONDS);
+    }
     private static final String ALIAS="cmb-cloud-account-v1";
     private final AtomicFile file;
     private final File stateRoot;

@@ -233,7 +233,7 @@ async fn receive(socket:&mut Socket,cipher:&mut cloud_crypto::ControlCipher)->Re
 async fn control(socket:&mut Socket,cipher:&mut cloud_crypto::ControlCipher,binding:Uuid,channel:Uuid,value:Value)->Result<()>{let mut raw=vec![0];raw.extend(serde_json::to_vec(&value)?);send(socket,cipher,binding,channel,raw).await}
 async fn data(socket:&mut Socket,cipher:&mut cloud_crypto::ControlCipher,binding:Uuid,channel:Uuid,stream:u64,body:Vec<u8>)->Result<()>{let mut raw=vec![1];raw.extend(stream.to_be_bytes());raw.extend(body);send(socket,cipher,binding,channel,raw).await}
 async fn send(socket:&mut Socket,cipher:&mut cloud_crypto::ControlCipher,binding:Uuid,channel:Uuid,raw:Vec<u8>)->Result<()>{socket.send(Message::Binary(cloud_crypto::Frame{kind:2,binding,channel,payload:cipher.encrypt(&raw)?}.encode()?.into())).await?;Ok(())}
-fn store(profile:&str,vault:Vault)->Profiles{Profiles{profiles:BTreeMap::from([(profile.into(),vault)])}}
+fn store(profile:&str,vault:Vault)->Profiles{Profiles{profiles:BTreeMap::from([(profile.into(),vault)]),..Default::default()}}
 async fn call(op:&str,profile:&str,binding:Uuid,vault:Vault,root:&str)->Value{action(json!({"op":op,"profile":profile,"binding":binding.to_string(),"stateRoot":root}),store(profile,vault),|_|panic!("no fixture credential write expected")).await.unwrap()}
 async fn get(client:&reqwest::Client,entry:&Value,path:&str)->reqwest::Response{let base=entry["entry"].as_str().unwrap().split('#').next().unwrap();client.get(format!("{}{path}",base.trim_end_matches('/'))).header("X-CMB-Cloud-View",entry["authority"].as_str().unwrap()).send().await.unwrap()}
 
@@ -360,7 +360,7 @@ async fn notifications_use_https_without_opening_a_business_transport() {
 
 fn source(values:&Value,profile:&str)->Value { values["sources"].as_array().unwrap().iter().find(|value|value["profile"]==profile).unwrap().clone() }
 async fn snapshot(profiles:&BTreeMap<String,Vault>,active:bool)->Value {
-    action(json!({"op":"notificationSources","active":active}),Profiles{profiles:profiles.clone()},|_|panic!("unexpected fixture credential write")).await.unwrap()
+    action(json!({"op":"notificationSources","active":active}),Profiles{profiles:profiles.clone(),..Default::default()},|_|panic!("unexpected fixture credential write")).await.unwrap()
 }
 async fn gone(client:&reqwest::Client,entry:&Value)->bool {
     let base=entry["entry"].as_str().unwrap().split('#').next().unwrap();
@@ -475,7 +475,7 @@ async fn shared_binding_scopes_replace_credentials_pairing_and_logout_without_cr
     let repaired_view=call("open",profile,paired,profiles[profile].clone(),root).await;
     assert_eq!(get(&client,&repaired_view,"/api/auth").await.status(),200);
     assert_eq!(first.accepts.load(Ordering::SeqCst),3);
-    action(json!({"op":"logout","profile":profile}),Profiles{profiles:profiles.clone()},|_|Ok(())).await.unwrap();
+    action(json!({"op":"logout","profile":profile}),Profiles{profiles:profiles.clone(),..Default::default()},|_|Ok(())).await.unwrap();
     assert!(gone(&client,&repaired_view).await&&gone(&client,&repaired_a).await,"Logout closes all scopes of that profile");
     assert_eq!(get(&client,&renewed_b,"/api/mobile/events").await.status(),200);
     assert_eq!(second.accepts.load(Ordering::SeqCst),other_accepts,"Logout does not interrupt a different profile");

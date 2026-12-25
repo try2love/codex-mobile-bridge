@@ -228,6 +228,7 @@ class Desktop:
             if value.startswith('https://'):
                 quick_url = value
         urls = [url if url == quick_url else url+'/' for url in access.phone_urls(preferences, hosts, quick_url)]
+        lan_urls = [f'https://{ip}:{preferences["port"]}/' for ip in static_addresses] if preferences['lan'] else []
         external = {}
         for entry in preferences['connections']:
             status = read_status_json(self.data_dir/('ssh-status-'+entry['id']+'.json'), {})
@@ -252,7 +253,7 @@ class Desktop:
                 'networkInterfaces': rows, 'networkStatus': network_status,
                 'networkAdaptation': {**adaptation_settings(self.data_dir),
                                       'running': runtime['running']},
-                'runtime': runtime, 'urls': urls, 'externalStatus': external, 'cloudflared': cloudflared, 'quickTunnel': quick}
+                'runtime': runtime, 'urls': urls, 'lanUrls': lan_urls, 'externalStatus': external, 'cloudflared': cloudflared, 'quickTunnel': quick}
 
     def snapshot_stream(self, source, output):
         from concurrent.futures import ThreadPoolExecutor
@@ -947,7 +948,11 @@ class Desktop:
                 raise ValueError('请先启动网关，再生成二维码')
             origin = phone_origin(url)
             # Probe the actual entry, without credentials or redirects, before granting access.
-            remote = access.read_auth(origin)
+            if url in snapshot.get('lanUrls', ()):
+                from bridge.features.network.lan_tls import local_probe
+                remote = access.read_auth(origin, context=local_probe(self.data_dir))
+            else:
+                remote = access.read_auth(origin)
             if remote.get('instanceId') != snapshot['runtime']['instanceId']:
                 raise ValueError('此地址未指向当前网关，请检查连接配置')
         return request_pairing(self.data_dir, value)

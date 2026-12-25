@@ -20,6 +20,7 @@ import { DocumentGuard } from '../services/DocumentGuard';
 import { NativeBridge } from '../services/NativeBridge';
 import { NativePreferences } from '../services/NativePreferences';
 import { WebScriptLoader } from '../services/WebScriptLoader';
+import { DirectTransport } from '../services/DirectTransport';
 import { WebNavigation } from '../services/WebNavigation';
 import { AttachmentDownload, DownloadState } from '../services/AttachmentDownload';
 import { RdbArchiveDatabase } from '../services/ArchiveDatabase';
@@ -479,11 +480,45 @@ struct Index {
   private reloadCurrentPage(target: string): void {
     const base = this.activeOrigin;
     if (!this.inWeb || !this.appForeground || !this.controllerAttached || !GatewayUrl.sameOrigin(target, base)) { return; }
+    if (this.directBase) {
+      this.reopenDirect(base, target).catch(() => { this.toast('请检查电脑连接'); });
+      return;
+    }
     const script = WebScriptLoader.load(getContext(this) as common.UIAbilityContext, this.token,
       this.prefs.read('language') || 'zh', base, true, this.cloudConnection?.name || this.store.name(base), !!this.channels.record(base));
     this.scripts = [{ script, scriptRules: ['*'] }];
     this.channel.reset(base); this.peers = []; this.guard.navigate(base);
     this.navigationStarted(target); this.controller.loadUrl(target);
+  }
+  private async reopenDirect(base: string, target: string): Promise<void> {
+    const generation = this.guard.generation;
+    const page = await DeviceBinding.open(base, target);
+    if (!this.appForeground || !this.inWeb || generation !== this.guard.generation || base !== this.activeOrigin) {
+      DirectTransport.close(page); return;
+    }
+    this.loadConnection(base, target, page);
+  }
+  private loadConnection(origin: string, target: string, direct: string): void {
+    const page = direct || origin, destination = page + target.slice(origin.length);
+    const previousOrigin = this.activeOrigin, previousPage = this.guard.base, previousDirect = this.directBase;
+    try {
+      const script = WebScriptLoader.load(getContext(this) as common.UIAbilityContext, this.token,
+        this.prefs.read('language') || 'zh', page, true, this.store.name(origin), !!this.channels.record(origin));
+      this.scripts = [{ script, scriptRules: ['*'] }];
+      this.activeOrigin = origin; this.directBase = direct;
+      this.channel.reset(origin); this.peers = [];
+      this.guard.navigate(page); this.cleanupStagedUploads();
+      this.navigationStarted(destination);
+      if (this.controllerAttached) { this.controller.loadUrl(destination); }
+      else { this.webUrl = destination; }
+      DirectTransport.close(previousDirect);
+    } catch (error) {
+      DirectTransport.close(direct);
+      this.activeOrigin = previousOrigin; this.directBase = previousDirect;
+      this.channel.reset(previousOrigin);
+      if (previousPage) { this.guard.navigate(previousPage); }
+      throw error as Error;
+    }
   }
   private refreshPage(): void {
     this.closeMenu();
@@ -567,6 +602,7 @@ struct Index {
   @State addresses: string[] = [];
   @State input: string = '';
   @State activeOrigin: string = '';
+  private directBase: string = '';
   @State webUrl: string = '';
   @State inWeb: boolean = false;
   @State ready: boolean = false;
@@ -656,6 +692,7 @@ struct Index {
     context.eventHub.on('bridge-notification', this.notificationTap);
     context.eventHub.on('bridge-push', this.pushReceived);
     this.systemPush.changed = () => { this.pushEnabled = this.systemPush.enabled(); this.pushStatus = this.systemPush.status; };
+    DirectTransport.run = input => this.cloud.run(input);
     this.channel.init(context); this.downloads.init(context); this.connectUpdateReceiver(this.notifications);
     const archive = this.database.init(context).then(() => this.archive.init());
     this.offline.enableTransfers(this.transfer, this.network, context);
@@ -672,7 +709,19 @@ struct Index {
     this.network.start().catch(() => {});
     this.offline.route = () => this.activeOrigin || this.guard.base;
     this.bridge.appearanceChanged = () => { this.readAppearance(); };
-    this.bridge.channels = value => this.channel.command(value);
+    this.bridge.route = () => this.activeOrigin || this.guard.base;
+    this.bridge.channels = value => {
+      if (value !== 'authenticated' || !this.directBase) { return this.channel.command(value); }
+      const page = this.directBase, address = this.activeOrigin, generation = this.guard.generation;
+      const current = (): boolean => page === this.directBase && address === this.activeOrigin &&
+        this.guard.accepts(this.controller.getUrl(), this.controller.getUrl(), generation);
+      DeviceBinding.remember(page, address, current).then(saved => {
+        if (!saved || !current()) { return; }
+        this.controller.runJavaScript('window.BridgeDirect?.saved()').catch(() => {});
+        this.channel.command('authenticated'); this.offline.publish();
+      }).catch(() => { if (current()) { this.toast('无法保存登录，请检查设备存储'); } });
+      return 'queued';
+    };
     this.bridge.offline = value => this.offline.enqueue(value);
     this.bridge.systemBars = (top, _bottom, current) => { SystemBars.apply(context, top, current).catch(() => {}); };
     this.bridge.saveFile = (fileName, bytes, current) => { this.saveBytesWithPicker(context, fileName, bytes, current).catch(() => {}); };
@@ -691,6 +740,7 @@ struct Index {
     (getContext(this) as common.UIAbilityContext).eventHub.off('bridge-notification', this.notificationTap);
     (getContext(this) as common.UIAbilityContext).eventHub.off('bridge-push', this.pushReceived);
     clearTimeout(this.networkTimer); this.cloudRevision++; this.stopCloudNotifications(); this.closeCloud();
+    DirectTransport.close(this.directBase); this.directBase = '';
     this.guard.foreground = false; this.downloads.pause(); this.channel.stop(); this.updater.cancel(); this.offline.detach(); this.network.stop(); this.notifications.detach();
     this.cleanupStagedUploads();
   }
@@ -863,6 +913,7 @@ struct Index {
       this.cloudConnection = next; CloudScope.add(next); await this.cloud.remember(next);
       if (revision !== this.cloudRevision || !this.appForeground) { return; }
       const script = WebScriptLoader.load(getContext(this) as common.UIAbilityContext, this.token, this.prefs.read('language') || 'zh', next.origin, true, next.name);
+      DirectTransport.close(this.directBase); this.directBase = '';
       this.scripts = [{ script, scriptRules: ['*'] }]; this.activeOrigin = next.origin; this.channel.reset(next.origin); this.peers = []; this.cloudName = next.name;
       this.guard.navigate(next.origin); this.offline.detach(); this.notifications.detach(); this.cleanupStagedUploads();
       this.inWeb = true; this.cloudPage = false; this.updateForeground();
@@ -1049,25 +1100,11 @@ struct Index {
         if (thread) { await this.controller.runJavaScript('location.hash=' + JSON.stringify(target.split('#')[1])); }
         this.chooseClient(provider); if (this.connectingByUser) { await this.rememberEntry(); } return;
       }
-      this.cloudRevision++; this.closeCloud();
-      const previousOrigin = this.activeOrigin;
-      const script = WebScriptLoader.load(getContext(this) as common.UIAbilityContext, this.token,
-        this.prefs.read('language') || 'zh', origin, true, this.store.name(origin), !!this.channels.record(origin));
-      this.scripts = [{ script, scriptRules: ['*'] }];
-      this.activeOrigin = origin;
-      this.channel.reset(origin); this.peers = [];
-      this.guard.navigate(origin);
-      this.cleanupStagedUploads();
-      try {
-        if (!target.includes('#pair=')) { await DeviceBinding.restore(origin, () => this.appForeground && this.activeOrigin === origin); }
-        this.navigationStarted(target);
-        if (this.controllerAttached) { this.controller.loadUrl(target); }
-        else { this.webUrl = target; }
-      } catch (error) {
-        this.activeOrigin = previousOrigin;
-        if (previousOrigin) { this.guard.navigate(previousOrigin); }
-        throw error as Error;
-      }
+      const revision = ++this.cloudRevision;
+      const page = DirectTransport.direct(origin) ? await DeviceBinding.open(origin, target) : '';
+      if (!page && !target.includes('#pair=')) { await DeviceBinding.restore(origin, () => this.appForeground && revision === this.cloudRevision); }
+      if (!this.appForeground || revision !== this.cloudRevision) { DirectTransport.close(page); return; }
+      this.closeCloud(); this.loadConnection(origin, target, page);
       this.errorText = '';
       this.inWeb = true; this.updateForeground();
     } catch { this.toast('无法打开地址，请检查网关地址和本机存储'); }
@@ -1292,7 +1329,8 @@ struct Index {
             .onPageBegin(event => {
               if (!event || !GatewayUrl.sameOrigin(event.url, this.guard.base)) { return; }
               this.offline.detach(); this.notifications.detach(); this.alertsEnabled = false;
-              this.activeOrigin = this.guard.base || this.activeOrigin; this.channel.reset(this.activeOrigin);
+              if (!this.directBase) { this.activeOrigin = this.guard.base || this.activeOrigin; }
+              this.channel.reset(this.activeOrigin);
               this.peers = []; this.peerHandlers.clear(); this.guard.navigate(this.guard.base || this.activeOrigin); this.cleanupStagedUploads();
               this.navigationBeginning(event.url);
             })

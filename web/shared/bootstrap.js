@@ -247,7 +247,9 @@
       : phase === 'auth' && kind === 'connection'
         ? window.BridgeCloudWorkbench && (status === 401 || status === 403)
           ? text('云连接验证未通过。请返回电脑列表，重新打开这台电脑。', 'Cloud verification failed. Go back to your computers and reopen this computer.')
-          : text('无法连接网关，请检查网络后重新加载。', 'Could not reach the gateway. Check your connection and reload.')
+          : window.BridgeDirect && status === 502
+            ? text('无法验证电脑连接。请先检查网络和网关。首次连接局域网时，请扫描电脑上的配对二维码。', 'Could not verify the computer. Check the network and gateway. For your first LAN connection, scan the pairing code on the computer.')
+            : text('无法连接网关，请检查网络后重新加载。', 'Could not reach the gateway. Check your connection and reload.')
       : phase === 'auth'
         ? text('等待网关响应时间较长。请检查网络和电脑网关，再重新加载。', 'The gateway is taking longer to respond. Check your connection and computer gateway, then reload.')
         : text('页面资源加载时间较长。请检查网络后重新加载。', 'Page resources are taking longer to load. Check your connection, then reload.');

@@ -6,6 +6,7 @@ mod api {
 }
 mod cloud_crypto;
 mod diagnostics;
+mod direct;
 mod local_state;
 #[cfg(any(test, target_env = "ohos"))]
 mod sealed_vault;
@@ -109,6 +110,12 @@ fn login_origin(input: &Value) -> Result<&str> {
 #[derive(Default, Serialize, Deserialize)]
 struct Profiles {
     profiles: BTreeMap<String, Vault>,
+    // Serialized only inside the platform's sealed, app-private credential store.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    device_signer: String,
+    // Indexed by the gateway's stable cookie namespace, never by an IP address.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    lan_anchors: BTreeMap<String, String>,
 }
 
 impl Profiles {
@@ -165,6 +172,9 @@ async fn action(
     // VNT uses ring and native HTTPS uses aws-lc; select the host provider explicitly.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let op = field(&input, "op")?;
+    if matches!(op, "directOpen" | "directRoute" | "directCookie" | "directClose" | "directStage") {
+        return direct::action(&input, &mut store, &save).await;
+    }
     if op == "close" {
         web::close().await;
         return Ok(json!({}));
@@ -778,7 +788,7 @@ mod verified_open_tests {
             "preview_public":STANDARD.encode(preview),"desktop_preview_public":STANDARD.encode(desktop_preview),"device_name":"fixture","pairing_code":safety}).to_string();
         let vault=Vault{origin:origin.clone(),account:account.clone(),credentials:raw,bindings:BTreeMap::from([(binding.to_string(),(connection,saved))]),..Default::default()};
         let profile=profile_id(&origin,&account);
-        let store=Profiles{profiles:BTreeMap::from([(profile.clone(),vault)])};
+        let store=Profiles{profiles:BTreeMap::from([(profile.clone(),vault)]),..Default::default()};
         let root = fixture_root().join(format!("denied-open-{}", uuid::Uuid::new_v4()));
         let result=action(json!({"op":"open","profile":profile,"binding":binding.to_string(),"name":"fixture","stateRoot":root}),store,|_|panic!("unexpected mutation")).await.unwrap();
         let base=result["entry"].as_str().unwrap().split('#').next().unwrap();
@@ -885,7 +895,7 @@ mod logout_tests {
         let key = "composer-v1:draft:[\"gateway\",\"codex\",\"account\",\"local\",\"thread\"]";
         drafts.apply(json!({"key":key,"value":"unsent"}).to_string().as_bytes()).unwrap();
         let other = "another-profile".to_owned();
-        let store = Profiles { profiles:BTreeMap::from([(id.clone(),vault), (other.clone(),Vault {signed_out:true,..Default::default()})]) };
+        let store = Profiles { profiles:BTreeMap::from([(id.clone(),vault), (other.clone(),Vault {signed_out:true,..Default::default()})]), ..Default::default() };
         let persisted = Mutex::new(Vec::new());
         let result = action(json!({"op":"logout","profile":id}),store,|state| {
             *persisted.lock().unwrap() = serde_json::to_vec(state)?; saved.store(true,Ordering::Release); Ok(())
@@ -926,7 +936,7 @@ mod forget_binding_tests {
         let mut another = vault.clone(); another.account = "account-b".into();
         for (peer, _) in another.bindings.values_mut() { peer.account_id = another.account.clone(); }
         (Profiles { profiles: BTreeMap::from([(profile.clone(), vault),
-            (profile_id(OFFICIAL, "account-b"), another)]) }, profile, peer)
+            (profile_id(OFFICIAL, "account-b"), another)]), ..Default::default() }, profile, peer)
     }
 
     #[tokio::test]

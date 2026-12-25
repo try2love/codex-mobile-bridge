@@ -6,7 +6,7 @@ public class ChannelMoveTests extends Context {
  static final String NAME="codex_mobile_session_"+"1".repeat(24),ID="a".repeat(32),ROOT="r".repeat(64),NEW="n".repeat(64);
  static final String SOURCE="https://10.248.248.248:8788",SAME="https://10.248.248.248:8790",HTTP="http://10.248.248.248:8790",OTHER="https://other-fixture.invalid";
  final Prefs prefs=new Prefs();final WebView web=new WebView();final Handler homeHandler=new Handler();final OfflineBridge offlineBridge=new OfflineBridge();
- int channelTicket=1;String origin,pageOrigin,arrivingVia="";boolean pageReady=true;
+ int channelTicket=1;String origin,pageOrigin,directBase,arrivingVia="";boolean pageReady=true;
  final Map<String,String> channelCookieOwners=new HashMap<>();
  boolean submitted;Peer pendingPeer;final List<String> connected=new ArrayList<>();
  static class Prefs implements SharedPreferences,SharedPreferences.Editor {
@@ -43,7 +43,9 @@ public class ChannelMoveTests extends Context {
   for(boolean opening:new boolean[]{true,false})for(String[] pair:new String[][]{{SOURCE,SAME},{SOURCE,HTTP},{HTTP,SOURCE},{SOURCE,OTHER}}){
    ChannelMoveTests f=new ChannelMoveTests(pair[0],pair[1],false);f.begin(pair[1],opening);
    check(opening?f.connected.equals(List.of(pair[1]+"/#draft")):f.finish(),"known gateway moves "+Arrays.toString(pair)+" opening="+opening+" connected="+f.connected+" writes="+CookieManager.writes+" targetBound="+(DeviceBinding.load(f,pair[1])!=null));
-   check(DeviceBinding.load(f,pair[1]).token.equals(GatewayChannels.token(ROOT,pair[0],pair[1])),"exact target credential");cases++;
+   check(DeviceBinding.load(f,pair[1]).token.equals(GatewayChannels.token(ROOT,pair[0],pair[1])),"exact target credential");
+   if(HTTP.equals(pair[1]))check(cookie(HTTP).isEmpty()&&!cookie(SAME).isEmpty(),"legacy LAN destinations only receive Secure cookies");
+   cases++;
   }
   for(boolean opening:new boolean[]{true,false}){
    ChannelMoveTests foreign=new ChannelMoveTests(SOURCE,SAME,true);foreign.begin(SAME,opening);check(!foreign.submitted&&CookieManager.writes==0&&foreign.pendingPeer==null&&foreign.connected.isEmpty(),"foreign gateway never overwritten or auto-opened");cases++;

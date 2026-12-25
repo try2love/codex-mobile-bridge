@@ -193,7 +193,7 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
       }
       const kind = node.querySelector('.kind');
       kind.classList.toggle('is-jade', !!s.trustedDevice);
-      setText(kind.lastElementChild, info.kind);
+      setText(kind.lastElementChild, s.confirmationPending ? t('等待确认') : info.kind);
       setText(node.querySelector('.row-title span'), info.title);
       const meta = [info.platform, info.version && join('App', info.version), s.source === 'proxy' && t('代理 IP')];
       setText(node.querySelector('small span'), meta.filter(Boolean).join(' · ') || info.client);
@@ -265,6 +265,7 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
         <small class="device-meta ui-field-row">${meta}</small></div>${button('rename', '重命名')}</div><div class="pair identity">${identity}</div><div class="pair">${grid}</div>`,
         'box',
       ),
+      d.confirmationPending ? card(row('approve-device', '确认原手机', 'shield', t('输入确认码'))) : '',
       card(
         row('usage', '传输用量', 'chart', usage?.id === d.id ? formatSize(usage.total) : t('查看明细')) +
           row('allow', policy.allowlist.includes(d.ip) ? '查看白名单' : '加入白名单', 'shield', d.ip),
@@ -728,6 +729,15 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
     }
     if (dirty) return feedback('请先保存 IP 规则。', true);
     const {id, ip, trustedDevice} = d;
+    if (action === 'approve-device' && d.confirmationPending) {
+      const body = field('entry', '手机确认码', {maxLength: 6, placeholder: t('六位数字')}) +
+        sub('仅输入你正在使用的手机上显示的确认码。确认后，这台手机将继续使用原来的登录。');
+      const input = ask('确认原手机', body, '确认', (form) =>
+        write({action, id, code: form.elements.entry.value.trim()}, '已确认原手机。')).elements.entry;
+      input.inputMode = 'numeric';
+      input.focus();
+      return;
+    }
     if (action === 'rename') {
       const body = field('entry', '设备名称', {maxLength: 80, placeholder: t('留空恢复默认名称'), value: d.name || ''});
       const rename = (form) => write({action, id, name: form.elements.entry.value.trim()}, '设备名称已保存。');

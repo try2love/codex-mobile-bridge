@@ -62,7 +62,7 @@ print("cancel passed")
 '''
 (WORK/'main.swift').write_text('import Foundation\nfinal class GatewayReachability:' + probe + runner)
 try:
-    subprocess.run(['xcrun','swiftc','-module-cache-path',str(WORK/'cache'),str(WORK/'main.swift'),'-o',str(WORK/'probe-tests')],check=True,cwd=ROOT)
+    subprocess.run(['xcrun','swiftc','-module-cache-path',str(WORK/'cache'),str(ROOT / 'mobile/tests/DirectGatewayFixture.swift'), str(WORK/'main.swift'),'-o',str(WORK/'probe-tests')],check=True,cwd=ROOT)
     subprocess.run([str(WORK/'probe-tests'), f'http://127.0.0.1:{server.server_port}'],check=True)
     assert not redirect_hits, 'Probe followed a redirect'
     assert not any(cookie or authorization for _, cookie, authorization in requests), 'Probe sent credentials'

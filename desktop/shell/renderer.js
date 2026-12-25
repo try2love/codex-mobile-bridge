@@ -663,7 +663,9 @@ $('start').onclick=startGateway;
 $('stop').onclick=stopGateway;
 $('overview-workbench').onclick=()=>{
   if(!snapshot?.runtime.running)return;
-  const url=snapshot.urls?.find(url=>url.startsWith('https:'))||snapshot.urls?.[0];
+  const urls=snapshot.urls?.filter(url=>!snapshot.lanUrls?.includes(url));
+  const url=urls?.find(url=>url.startsWith('https:'))||urls?.[0];
+  if(!url&&snapshot.lanUrls?.length)return openNetworkPairing(snapshot.lanUrls[0]);
   if(url)api.open(url).catch(error=>feedback(error.message,true));
 };
 for(const [id,channel] of [['test-notification','ntfy'],['test-bark','bark'],['test-pushplus','pushplus'],['test-address','address']]){

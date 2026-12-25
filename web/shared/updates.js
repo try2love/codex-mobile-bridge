@@ -128,19 +128,24 @@ window.BridgeUpdates=(()=>{
       if(!await split(subset.slice(0,mid))||!await split(subset.slice(mid)))return null;
       return {rejected,healthy};
     };
-    const probeWs=subset=>new Promise(resolve=>{
-      let settled=false;
-      const done=(outcome,socket)=>{if(settled)return;settled=true;clearTimeout(probeTimer);socket?.close();resolve(outcome);};
+    const probeWs=async subset=>{
       const address=new URL(path,location.href);
       address.protocol=address.protocol==='https:'?'wss:':'ws:';
-      const socket=new WebSocket(address.href,['bridge.updates.v1',current.csrf]);
-      const probeTimer=setTimeout(()=>done('error',socket),10000);
-      stream.abort.signal.addEventListener('abort',()=>done('abort',socket),{once:true});
-      socket.onopen=()=>{if(matches()&&!settled)socket.send(JSON.stringify({specs:subset.map(value=>JSON.parse(value))}));else done('abort',socket);};
-      socket.onmessage=()=>done('ok',socket);
-      socket.onclose=event=>done(event.code===1008?'rejected':'error',socket);
-      socket.onerror=()=>done('error',socket);
-    });
+      let protocols=['bridge.updates.v1',current.csrf];
+      if(window.BridgeDevice?.protocols)protocols=await window.BridgeDevice.protocols(address,protocols);
+      if(!matches())return 'abort';
+      return new Promise(resolve=>{
+        let settled=false;
+        const done=(outcome,socket)=>{if(settled)return;settled=true;clearTimeout(probeTimer);socket?.close();resolve(outcome);};
+        const socket=new WebSocket(address.href,protocols);
+        const probeTimer=setTimeout(()=>done('error',socket),10000);
+        stream.abort.signal.addEventListener('abort',()=>done('abort',socket),{once:true});
+        socket.onopen=()=>{if(matches()&&!settled)socket.send(JSON.stringify({specs:subset.map(value=>JSON.parse(value))}));else done('abort',socket);};
+        socket.onmessage=()=>done('ok',socket);
+        socket.onclose=event=>done(event.code===1008?'rejected':'error',socket);
+        socket.onerror=()=>done('error',socket);
+      });
+    };
     const probeHttp=async subset=>{
       const controller=new AbortController(),onAbort=()=>controller.abort();
       stream.abort.signal.addEventListener('abort',onAbort,{once:true});
@@ -167,15 +172,18 @@ window.BridgeUpdates=(()=>{
       reopen=true;
     };
     try{
-      if(!window.BridgeSharedRelay&&!window.BridgeChannelLink?.alternate&&!preferStream&&typeof WebSocket==='function'){
+      if(!window.BridgeDirect&&!window.BridgeSharedRelay&&!window.BridgeChannelLink?.alternate&&!preferStream&&typeof WebSocket==='function'){
         // The ordinary gateway gives the browser an upgrade; proxies that
         // cannot upgrade can deliver the same invalidations as a stream.
         let received=false;
         try{
           const address=new URL(path,location.href);
           address.protocol=address.protocol==='https:'?'wss:':'ws:';
+          let protocols=['bridge.updates.v1',current.csrf];
+          if(window.BridgeDevice?.protocols)protocols=await window.BridgeDevice.protocols(address,protocols);
+          if(!matches())return;
           await new Promise((resolve,reject)=>{
-            const socket=stream.socket=new WebSocket(address.href,['bridge.updates.v1',current.csrf]);
+            const socket=stream.socket=new WebSocket(address.href,protocols);
             watch();
             socket.onopen=()=>{if(matches())socket.send(body);};
             socket.onmessage=event=>{

@@ -3,6 +3,7 @@ import Foundation
 import UIKit
 @preconcurrency import WebKit
 
+enum MobileClientIdentity { static let userAgent = "BridgeMobile/fixture-iOS" }
 private enum DeviceBinding {
     struct Credential {let name:String,token:String;var cookie:String{name+"="+token}}
     static var values=[String:Credential]()
@@ -57,6 +58,8 @@ private func check(_ result:Bool,_ message:String)throws{if !result{throw Failur
 
 @MainActor private final class Fixture:NSObject,WKUIDelegate,WKNavigationDelegate {
     static let name="codex_mobile_session_"+String(repeating:"1",count:24),id=String(repeating:"a",count:32),root=String(repeating:"r",count:64),newRoot=String(repeating:"n",count:64)
+    let offlineArchive=OfflineArchive(url:FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    var directBase:String?
     var origin:String,documentAddress:String,active=true,pageReady=true,generation=1,channelTicket=1,bindingRevision=1
     var channelCookieOwners=[String:UUID]()
     let defaults=MemoryDefaults(),cookies=CookieStore()

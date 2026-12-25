@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the desktop bridge with Python 3.9+; no package installation required."""
+"""Run the desktop bridge. Remote access requires the packaged crypto dependency."""
 import argparse
 import ipaddress
 import getpass
@@ -17,7 +17,8 @@ from urllib.parse import urlsplit
 from bridge.features.auth.auth import password_record
 from bridge.api.httpd import GatewayServer
 from bridge.app.cloud import create_cloud_server
-from bridge.app.lifecycle import GatewayControl
+from bridge.app.lifecycle import GatewayControl, request_pairing
+from bridge.features.auth.pairing import phone_origin
 from bridge.app.service import Bridge
 from bridge.app.network_runtime import NetworkRuntime
 from bridge.features.network.ssh_tunnel import SSHTunnel
@@ -36,6 +37,38 @@ def save_config(path, config):
     temp.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding='utf-8')
     temp.chmod(0o600)
     temp.replace(path)
+
+
+def phone_control(directory, address):
+    """Source-only users have no desktop pairing panel. Never log a grant."""
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise ValueError('请在电脑的交互式终端中操作，勿重定向配对信息')
+    if address is not None:
+        origin = phone_origin(address)
+        url = urlsplit(origin)
+        if url.scheme != 'https' or not ipaddress.ip_address(url.hostname).is_private:
+            raise ValueError('请使用当前网关显示的局域网 HTTPS 地址')
+        grant = request_pairing(directory, {'action': 'create', 'url': origin})
+        print('请将下面的链接直接粘贴到 Bridge App 中。链接仅限一次，五分钟内有效，请勿分享。')
+        print(grant['url'])
+        return
+
+    def devices(**value):
+        return request_pairing(directory, {'action': 'devices', 'value': value})
+
+    pending = [row for row in devices()['sessions'] if row.get('confirmationPending')]
+    if not pending:
+        raise ValueError('请先在原手机上打开这台电脑，等待出现确认码')
+    index = 1
+    if len(pending) > 1:
+        for number, row in enumerate(pending, 1):
+            print(f"{number}. {ipaddress.ip_address(row['ip'])}")
+        index = int(input('选择原手机的编号：'))
+        if not 1 <= index <= len(pending):
+            raise ValueError('设备编号无效')
+    code = getpass.getpass('请输入手中原手机上显示的六位确认码：').strip()
+    devices(action='approve-device', id=pending[index - 1]['id'], code=code)
+    print('已确认原手机。')
 
 
 def main(connections=None, connection_secrets=None, *, defer_legacy_credentials=False):
@@ -58,10 +91,19 @@ def main(connections=None, connection_secrets=None, *, defer_legacy_credentials=
     parser.add_argument("--codex-bin", type=Path, help="桌面 App 的 Codex 可执行文件路径")
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--origin", action="append", default=[], help="允许的 HTTPS 穿透源，例如 https://codex.example.com")
-    parser.add_argument("--set-password", action="store_true", help="交互式设置登录密码，不启动服务")
+    control = parser.add_mutually_exclusive_group()
+    control.add_argument("--set-password", action="store_true", help="交互式设置登录密码，不启动服务")
+    control.add_argument("--pair-lan", metavar="HTTPS_URL", help="为运行中的网关生成一次性局域网配对链接")
+    control.add_argument("--confirm-phone", action="store_true", help="在本机确认升级前已绑定的手机")
     parser.add_argument("--no-auth", action="store_true", help="本次运行明确关闭账号密码验证")
     parser.add_argument("--codex-home", type=Path, default=Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))))
     args = parser.parse_args()
+    if args.pair_lan is not None or args.confirm_phone:
+        try:
+            phone_control(args.config.parent, args.pair_lan)
+        except (ValueError, OSError, EOFError) as exc:
+            parser.error(str(exc))
+        return
     if not 1 <= args.port <= 65535:
         parser.error("端口必须为 1–65535")
     try:
@@ -130,7 +172,9 @@ def main(connections=None, connection_secrets=None, *, defer_legacy_credentials=
         hosts = ['127.0.0.1', 'localhost'] + network.bindings(preferences, rows)[1:]
     else:
         hosts = ['127.0.0.1', 'localhost']
-    config["origins"] = sorted(set(origins + [f"http://{host}:{args.port}" for host in hosts]))
+    # The dynamic listener owner publishes each LAN URL only once TLS is ready.
+    config["origins"] = sorted(set(origins + [f"http://{host}:{args.port}" for host in ('127.0.0.1', 'localhost')]))
+    config["origins"].extend(f'https://[{ip}]:{args.port}' for ip in ipv6_addresses if ip != '::1')
     if '::1' in ipv6_addresses:
         config['origins'].append(f'http://[::1]:{args.port}')
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -263,7 +307,9 @@ def main(connections=None, connection_secrets=None, *, defer_legacy_credentials=
         if not config.get("localAccess", True) and urlsplit(origin).hostname in ("127.0.0.1", "localhost"):
             continue
         print("  " + origin, flush=True)
-    print("登录方式：" + ("免密（已显式启用）" if config["auth"]["mode"] == "none" else "账号密码"), flush=True)
+    print("登录方式：" + ("本机免密，手机需配对" if config["auth"]["mode"] == "none" else "账号密码或手机配对"), flush=True)
+    if args.lan and sys.stdout.isatty():
+        print("首次使用局域网时，请在另一个终端运行 run.py --pair-lan 及上方的局域网 HTTPS 地址。", flush=True)
     if first_login.exists():
         print("首次登录凭据：" + str(first_login), flush=True)
     try:

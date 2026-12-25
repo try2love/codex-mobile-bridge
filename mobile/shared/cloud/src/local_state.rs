@@ -34,8 +34,11 @@ struct Change { key: String, value: Option<String> }
 pub(crate) struct Store { directory: PathBuf, values: Mutex<BTreeMap<String, String>> }
 impl Store {
     pub(crate) fn open(root: &str, profile: &str, peer: &RelayConnection) -> Result<Self> {
+        Self::scoped(root, profile, &format!("{}\0{}", peer.gateway_id, peer.desktop_public_key))
+    }
+    pub(crate) fn scoped(root: &str, profile: &str, identity: &str) -> Result<Self> {
         ensure!(Path::new(root).is_absolute(), "Invalid draft directory");
-        let directory = Path::new(root).join(hash(profile)).join(hash(&format!("{}\0{}", peer.gateway_id, peer.desktop_public_key)));
+        let directory = Path::new(root).join(hash(profile)).join(hash(identity));
         fs::create_dir_all(&directory)?;
         #[cfg(unix)] {
             use std::os::unix::fs::PermissionsExt;

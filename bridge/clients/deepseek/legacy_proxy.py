@@ -13,7 +13,7 @@ from bridge.clients.deepseek.legacy_gateway import PREFIX
 MAX_UPLOAD = 300 * 1024 * 1024
 HOP = {'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer',
        'transfer-encoding', 'upgrade', 'proxy-connection'}
-PRIVATE = {'cookie', 'authorization', 'x-csrf-token', 'host', 'origin', 'forwarded', 'content-length'}
+PRIVATE = {'cookie', 'authorization', 'x-csrf-token', 'x-cmb-device', 'host', 'origin', 'forwarded', 'content-length'}
 
 
 def redirect(handler, target):
@@ -42,8 +42,11 @@ def headers(handler, port, cookie, websocket=False):
     if websocket:
         result.update(Connection='Upgrade', Upgrade='websocket')
         for key in ('Sec-WebSocket-Key', 'Sec-WebSocket-Version', 'Sec-WebSocket-Protocol', 'Sec-WebSocket-Extensions'):
-            if handler.headers.get(key):
-                result[key] = handler.headers[key]
+            value = handler.headers.get(key)
+            if key == 'Sec-WebSocket-Protocol' and value:
+                value = ', '.join(p.strip() for p in value.split(',') if not p.strip().startswith('cmbproof.'))
+            if value:
+                result[key] = value
     else:
         result['Connection'] = 'close'
     return result

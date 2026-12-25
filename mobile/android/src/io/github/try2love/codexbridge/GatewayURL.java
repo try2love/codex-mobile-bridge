@@ -20,6 +20,21 @@ public final class GatewayURL {
         int[] n=new int[4];try{for(int i=0;i<4;i++){n[i]=Integer.parseInt(p[i]);if(n[i]<0||n[i]>255||!p[i].equals(Integer.toString(n[i])))return false;}}catch(Exception e){return false;}
         return n[0]==10||n[0]==127||n[0]==192&&n[1]==168||n[0]==172&&n[1]>=16&&n[1]<=31;
     }
+    static boolean direct(String base){
+     try{
+      URI uri=new URI(base);
+      String host=uri.getHost();
+      return host!=null&&!host.equals("127.0.0.1")&&!host.equals("localhost")&&!host.equals("[::1]")&&
+          base.equals(httpOrigin(base))&&!cloudArchive(base);
+     }catch(Exception e){return false;}
+    }
+    static boolean lan(String base){
+     try{return direct(base)&&local(new URI(base).getHost());}catch(Exception e){return false;}
+    }
+    static String secure(String address){
+     if(address!=null&&address.startsWith("http://")&&direct(httpOrigin(address)))return "https"+address.substring(4);
+     return address;
+    }
     public static String connection(String value)throws Exception {
         String base=origin(value);String fragment=new URI(value.trim()).getRawFragment();
         if(fragment!=null&&!fragment.isEmpty()&&!fragment.matches("pair=[A-Za-z0-9_-]{43}(&transfer=local)?"))throw new Exception("请使用电脑网关提供的地址或二维码");

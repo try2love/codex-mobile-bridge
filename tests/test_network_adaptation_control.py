@@ -116,9 +116,9 @@ class ControlTests(unittest.TestCase):
             'stable': False, 'error': 'bind failed'}))
         with patch('bridge.app.desktop.interfaces.enumerate_interfaces', side_effect=AssertionError('poll')):
             result = desktop.snapshot()
-        self.assertIn('http://192.168.1.7:8787/', result['urls'])
-        self.assertNotIn('http://192.168.1.8:8787/', result['urls'])
-        self.assertEqual(result['notificationUrls'], ['http://192.168.1.7:8787'])
+        self.assertIn('https://192.168.1.7:8787/', result['urls'])
+        self.assertNotIn('https://192.168.1.8:8787/', result['urls'])
+        self.assertEqual(result['notificationUrls'], ['https://192.168.1.7:8787'])
 
     def test_other_instance_status_never_advertises_unconfirmed_addresses(self):
         desktop = Desktop(self.directory)

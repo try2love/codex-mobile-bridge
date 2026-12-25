@@ -302,10 +302,12 @@ if 'private var pollGeneration' in source:
     fields += '    var pollGeneration = 0\n    var pollTasks: [String: URLSessionDataTask] = [:]\n'
 fields += section('    private var cloudNotificationConnections:', '    private var cloudArchives:').replace('private func knownConnection(', 'func knownConnection(')
 fields += section('    private func channelRecord(', '    private var lastChannelProbe')
+channels = (ROOT / 'mobile/ios/BridgePreview/ConnectionDiscovery.swift').read_text()
+platform += '\n' + channels[channels.index('enum GatewayChannels {'):channels.index('    static func vault(')] + '}\n'
 fields += section('    private func preferenceKey(', '    private func addresses(')
 fields += section('    private let redirect = NoRedirect()', '    override func viewDidLoad()')
 fields += section('    private func cookieName(', '    private let page = UIStackView()').replace('private func', 'func')
-fields += section('    private func binding(', '    private func loadWithRecovery(')
+fields += section('    private func binding(', '    private func openDirect(')
 methods = '''
     func checkComputers() {}
     func stopComputerChecks() {}
@@ -348,7 +350,7 @@ if os.environ.get('BRIDGE_IOS_CLOUD_ONLY') == '1':
 """ + methods + '\n@MainActor func runFixtures() {\n' + runner + '\n}\nMainActor.assumeIsolated { runFixtures() }\n')
 try:
     subprocess.run(['xcrun', 'swiftc', '-module-cache-path', str(WORK / 'cache'),
-                    str(ROOT / 'mobile/ios/BridgePreview/GatewayURL.swift'), str(ROOT / 'mobile/ios/BridgePreview/TaskActivity.swift'),
+                    str(ROOT / 'mobile/tests/DirectGatewayFixture.swift'), str(ROOT / 'mobile/ios/BridgePreview/GatewayURL.swift'), str(ROOT / 'mobile/ios/BridgePreview/TaskActivity.swift'),
                     str(WORK / 'main.swift'), '-o', str(WORK / 'events-tests')], check=True)
     subprocess.run([str(WORK / 'events-tests'), *[f'http://127.0.0.1:{s.server_port}' for s in servers]], check=True, timeout=60)
     for server in servers:

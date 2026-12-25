@@ -179,7 +179,7 @@ Supports macOS, Windows and experimental Ubuntu x64/ARM64. See the [Linux guide]
 
 - Copy user messages from their action row. Choose **Edit and resend** on the latest user message, or **Edit in new branch** on an older message to keep the original conversation.
 - Choose **Branch from here** under a completed answer. The new chat keeps history through that turn and waits for your next message. Chat details link back to the source.
-- Copy complete replies as Markdown, individual code blocks, or Mermaid source. Long replies load their full text. Web copy buttons write directly to the clipboard, including a compatibility attempt on LAN HTTP. Selectable text and a retry button appear only when the browser blocks automatic copying.
+- Copy complete replies as Markdown, individual code blocks, or Mermaid source. Long replies load their full text. Web copy buttons write directly to the clipboard. Selectable text and a retry button appear only when the browser blocks automatic copying.
 - In-place editing requires the turn to be stopped and generates a new answer. Editing and branching do not undo file changes; both chats share the working directory.
 - Branching requires a Codex runtime with turn-specific forking and deferred goal continuation; older versions show an update prompt. Copying and latest-message editing do not require those fork capabilities. Creating a branch does not send a model request.
 - If delivery is uncertain, check the chat list first; repeating the same request does not replay it. If a branch was created but could not connect, the replacement remains an edit draft for that branch.
@@ -201,7 +201,7 @@ Download the desktop App for everyday use. **No deployment Agent, Python, Node.j
 
 1. Install and sign in to the desktop clients you need. Open **Codex Mobile Bridge**, inspect **Clients and access**, complete required permissions and enable configured clients.
 2. Keep LAN access or add an HTTPS entry under **Network access**, save, and select **Start gateway** from Overview or Clients. Preserve your configured port.
-3. In the mobile app, select **Scan to connect** and scan the chosen entry's QR code. A browser can also scan a sign-in code or open the address manually.
+3. In the mobile app, select **Scan to connect** and scan the chosen entry's QR code. The app verifies the LAN certificate directly. No domain or system certificate installation is required. In a browser, use a trusted HTTPS address.
 4. Choose a client and chat, then continue the conversation or open workbench tabs. Keep the computer, gateway and selected client online.
 
 For remote access, choose [Tailscale HTTPS](docs/tailscale.md), bundled temporary Cloudflare HTTPS, a [fixed Cloudflare tunnel](docs/fixed-domain.md), an [existing HTTPS tunnel](docs/external-tunnel.md), [your own SSH server](docs/server-ssh.md) or an advanced NAS proxy. See [Parallel connections](#parallel-connections). Fixed addresses do not guarantee mainland China performance; test the actual cellular network.
@@ -249,11 +249,13 @@ View remaining percentages, reset times and available usage resets. In v2.0.0, r
 - Five consecutive password failures automatically block the source IP. The page shows remaining attempts; counts and blocks survive restarts. Successful authentication resets the count. Unblock and reset attempts only under **Login and devices → Automatically blocked IPs** in the desktop app.
 - **Notifications → Login security notifications** is enabled by default and uses enabled PushPlus, Bark and ntfy channels. Disabling alerts does not disable blocking.
 - Under **Sign-in & devices → Login authentication → Session duration**, set separate durations for standard web sessions, remembered logins and mobile apps. Enter 0 to 87,600 whole hours. Zero disables automatic expiry. Standard web sessions default to 12 hours. Mobile sessions have no automatic expiry by default. A finite mobile session expires a fixed time after sign-in or QR pairing, even during active use. After restarting the gateway, new logins and pairings use the new settings. Existing logins retain their original terms.
-- Normal gateway restarts and App updates preserve unexpired logins. Changing the account or login mode revokes earlier logins. A password change revokes all logins by default; uncheck **Also revoke all bound phones** to retain only current, valid logins marked as trusted phones. Ordinary browser logins must sign in again. This mark uses the existing mobile User-Agent check and is not an unforgeable device identity. Stop the gateway before saving a password change that keeps these logins. Logout, clearing browser cookies or changing hostnames requires signing in again; browsers may also remove long-unused cookies.
+- Update the gateway and mobile app together. For a phone with an existing binding, open its computer card. On the computer, go to **Sign-in & devices → Signed-in devices**, select the phone and choose **Confirm existing phone**. Enter only the six-digit code shown on the phone in your hand. It will reconnect automatically. An expired or revoked binding, or a lost key, requires a new pairing. Older browser sessions may require a fresh sign-in.
+- Direct mobile and remote browser sessions require a device key. A copied cookie alone cannot authorize requests. Changing networks does not require signing in again when a verified route is available and the IP policy permits it.
+- Normal gateway restarts and App updates preserve unexpired logins. Changing the account or login mode revokes earlier logins. A password change revokes all logins by default; uncheck **Also revoke all bound phones** to retain only current, valid logins marked as trusted phones. Ordinary browser logins must sign in again. The User-Agent classifies the login. Remote requests also require proof of possession of the device key. Stop the gateway before saving a password change that keeps these logins. Logout, clearing browser cookies or changing hostnames requires signing in again; browsers may also remove long-unused cookies.
 - **Signed-in devices** shows browser login records, IPs, browser identifiers, login/expiry times and last activity (updated at most once a minute). **Revoke login** removes one login; **Block this IP** revokes every login at that IP and prevents new logins.
 - The optional allowlist accepts only listed IPs; the blocklist takes priority. Enter exact IPv4 or IPv6 addresses, one per line. Rules apply immediately and can always be changed in the local desktop App.
 - These are browser logins, not immutable hardware identities. Web pages cannot read phone MAC addresses, and phones may use rotating private MAC addresses. IPs can change, and devices sharing a public IP share its access rules.
-- LAN connections use the peer IP. Local HTTPS tunnels are trusted automatically. For NAS or other reverse proxies, configure **Trusted proxy IPs**, and have each proxy append or overwrite `X-Forwarded-For`. Headers from untrusted peers are ignored. Missing forwarded addresses are labelled as proxy IPs; blocking a proxy IP affects all its clients.
+- LAN connections use the peer IP. Local HTTPS tunnels are trusted automatically. For a NAS or another reverse proxy, keep its HTTP upstream on a trusted network. Forward the public Host, `X-CMB-Device` and WebSocket subprotocols. Configure **Trusted proxy IPs** and have each proxy append or overwrite `X-Forwarded-For`. Headers from untrusted peers are ignored. Missing forwarded addresses are labelled as proxy IPs; blocking a proxy IP affects all its clients.
 - `auth-sessions.json` contains private session records (only hashes of bearer tokens) and IP rules. Keep it private and preserve it during updates.
 
 ### First launch on macOS: “damaged” or unidentified developer
@@ -306,10 +308,10 @@ Desktop builds bundle a pinned cloudflared binary for the target OS and architec
 
 1. Start the gateway. In **Overview → Connection addresses**, choose a LAN, remote HTTPS, or Tailscale address your phone can reach.
 2. Click **Scan** next to that address to open the **Scan to connect** dialog. **Local web** addresses such as `127.0.0.1` are for this computer only.
-3. Scan with the Bridge app to connect, or scan with your phone camera and open the link in a browser to sign in without typing a password. The desktop app generates the QR code after verifying that the address points to the running gateway.
+3. Scan LAN codes with the Bridge app. For an HTTPS site trusted by your browser, you can also use the phone camera. The desktop app generates the QR code after verifying that the address points to the running gateway.
 4. Each QR code expires after **5 minutes** and works **once**. Closing the dialog or refreshing the code revokes the old code. Restarting the gateway invalidates all codes. If the code expires or has been used, click **Refresh QR code** in the dialog. Browser logins follow the duration set in **Sign-in & devices** and survive gateway restarts. The default is 12 hours, and 0 disables automatic expiry.
 
-Treat the QR code as a short-lived login credential and keep screenshots private. It does not contain your username/password, disable password protection or create a network tunnel. Images are generated locally. Opening the ordinary URL still uses the configured login method. LAN reachability or a working public HTTPS entry is required; verify camera scanning and connectivity on your own phone.
+Treat the QR code as a short-lived login credential and keep screenshots private. It does not contain your username/password, disable password protection or create a network tunnel. Images are generated locally. If you see a certificate warning, stop and scan with Bridge instead. LAN reachability or a working public HTTPS entry is required; verify camera scanning and connectivity on your own phone.
 
 ### Parallel connections
 
@@ -435,7 +437,7 @@ Large history pages also have a byte budget, so a large reply may require multip
 
 - macOS, Windows 10/11 or experimental Ubuntu, with the desktop clients you need installed and configured. Claude automatic connection supports macOS/Windows only.
 - Release packages include the gateway runtime; no Python or Node.js installation is needed.
-- For command-line deployment: native Python 3.9+. The gateway uses only the Python standard library; no WSL or pip dependencies are needed.
+- For command-line deployment, use native Python 3.9.2 or later. LAN and remote access need the crypto dependencies. Run `python3 -m pip install -r requirements-relay.txt` first. On Windows use `py -3 -m pip install -r requirements-relay.txt`.
 - Desktop App development and packaging additionally require Node.js and the build dependencies below.
 - Keep the computer awake, network reachable and gateway running.
 - For SSH chats: the host is configured in the App, the SSH alias works non-interactively, and remote Python 3 is available. Model/Skill discovery also needs the remote Codex runtime. On Windows, OpenSSH `ssh.exe` must be on PATH.
@@ -475,7 +477,9 @@ python3 -B "$PWD/run.py" --lan
 
 Alternatively, double-click `启动手机网关.command`. Stop with `Ctrl+C`, `python3 -B stop.py`, or `停止手机网关.command`.
 
-Open the printed LAN URL on a phone on the same network, for example `http://192.168.1.10:8787`. The initial username is `admin`; the generated password is in `.local/首次登录.txt`. Select a chat and wait for **Connected** before sending.
+For a LAN connection, use the HTTPS address printed at startup in a second terminal. Run `python3 -B run.py --pair-lan https://192.168.1.10:8787` with your actual address. Paste the full one-time link into the Bridge app on the same LAN within five minutes. Keep it private. For an existing phone showing a six-digit code, run `python3 -B run.py --confirm-phone` and enter the code at the prompt. On Windows substitute `py -3` for `python3`. Use the same `--config` as the running gateway.
+
+For browser access use a trusted HTTPS domain. The initial username is `admin` and the generated password is in `.local/首次登录.txt`. Select a chat and wait for **Connected** before sending.
 
 Without `--lan`, the gateway listens only on `127.0.0.1`. It does not install a system login service. Restarting with the same data directory preserves valid sign-ins and trusted phone bindings. If a Desktop chat shows saved history only, open it in the desktop App and reconnect on the phone; the gateway does not replace its original execution owner. Use **Continue chat** to explicitly connect or resume a CLI chat after its terminal closes. Reading history does not start a runtime.
 
@@ -526,7 +530,7 @@ The default is independent username/password authentication. To change the passw
 python3 -B run.py --set-password
 ```
 
-Use `py -3 -B .\run.py --set-password` on Windows. Passwords must contain at least 12 characters. Restart the gateway for login changes to take effect. Passwordless access is explicit through the App or `--no-auth`; anyone who can reach that entry can then operate connected chats. Keep authentication for public access.
+Use `py -3 -B .\run.py --set-password` on Windows. Passwords must contain at least 12 characters. Restart the gateway for login changes to take effect. Enabling passwordless access in the App or with `--no-auth` allows local access without a password. Direct remote access still requires a pairing code and a device key.
 
 ## Architecture and stored data
 

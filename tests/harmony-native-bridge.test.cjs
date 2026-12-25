@@ -77,7 +77,13 @@ function httpFixture({status=200,effectiveUrl,parts=[Buffer.from('{"ok":true}')]
    sessions.push(session);return session;
   }
  }});
- load('GatewayUrl',context);load('CloudScope',context);const Http=load('GatewayHttp',context);
+ load('GatewayUrl',context);load('CloudScope',context);
+ const Transport=load('DirectTransport',context);
+ Transport.run=async cmd=>{
+  assert.equal(cmd.op,'directRoute');
+  return {base:'http://127.0.0.1:31234/d/'+'b'.repeat(32)};
+ };
+ const Http=load('GatewayHttp',context);
  return {http:new Http(),requests,sessions,context};
 }
 test('Harmony credential requests are bounded, exact-origin and explicitly refuse automatic redirects',async()=>{
@@ -122,4 +128,14 @@ test('the current native language can be read only on the bound foreground page'
  assert.equal(prompt(''),'zh');assert.equal(saved.size,0);
  assert.equal(prompt('en'),'saved');assert.equal(prompt(''),'en');
  guard.foreground=false;assert.equal(prompt(''),null);
+});
+test('Harmony upgrades a saved LAN address and sends credentials only through the scoped native route',async()=>{
+ const f=httpFixture(),old='http://192.168.1.10:8787',cookie='codex_mobile_session_'+'a'.repeat(24)+'='+'b'.repeat(43);
+ await f.http.json(old,'/api/auth',cookie);
+ assert.equal(f.requests[0].url,'http://127.0.0.1:31234/d/'+'b'.repeat(32)+'/api/auth');
+ assert.equal(f.requests[0].headers.Origin,'https://192.168.1.10:8787');
+ assert.equal(f.requests[0].headers.Cookie,cookie);
+ f.context.DirectTransport.run=async()=>({base:'https://foreign.example'});
+ await assert.rejects(f.http.json(old,'/api/auth',cookie));
+ assert.equal(f.requests.length,1);
 });

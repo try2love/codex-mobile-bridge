@@ -54,13 +54,13 @@ final class ConnectionDiscovery {
   if(cancelled)throw new InterruptedIOException();
   long deadline=probeDeadline!=0?probeDeadline:System.nanoTime()+10_000_000_000L;
   int budget=probeDeadline!=0?remaining(deadline):0;
-  HttpURLConnection c=(HttpURLConnection)new URL(address).openConnection();active=c;
+  HttpURLConnection c=DirectTransport.connect(address,cookie);active=c;
   c.setInstanceFollowRedirects(false);c.setUseCaches(false);c.setConnectTimeout(probeDeadline!=0?budget:4000);c.setReadTimeout(probeDeadline!=0?budget:6000);c.setRequestProperty("Accept","application/json");
   if(discoveryKey!=null)c.setRequestProperty("X-Discovery-Key",discoveryKey);
   try{
    if(cookie!=null){
     c.setRequestProperty("Cookie",cookie);c.setRequestProperty("User-Agent",EventClient.USER_AGENT);
-    if(body!=null){c.setRequestMethod("POST");c.setDoOutput(true);c.setRequestProperty("Origin",GatewayURL.httpOrigin(address));c.setRequestProperty("X-CSRF-Token",csrf);c.setRequestProperty("Content-Type","application/json");try(OutputStream out=c.getOutputStream()){out.write(body.toString().getBytes(StandardCharsets.UTF_8));}}
+    if(body!=null){c.setRequestMethod("POST");c.setDoOutput(true);c.setRequestProperty("Origin",DirectTransport.secure(GatewayURL.httpOrigin(address)));c.setRequestProperty("X-CSRF-Token",csrf);c.setRequestProperty("Content-Type","application/json");try(OutputStream out=c.getOutputStream()){out.write(body.toString().getBytes(StandardCharsets.UTF_8));}}
    }
    if(probeDeadline!=0){
     if(cancelled||Thread.currentThread().isInterrupted())throw new InterruptedIOException();
@@ -94,7 +94,7 @@ final class ConnectionDiscovery {
     if(!target.startsWith("https://")||!target.equals(GatewayURL.httpOrigin(target)))continue;
     String nonce=UUID.randomUUID().toString().replace("-","")+UUID.randomUUID().toString().replace("-","");
     try{
-     JSONObject proof=read(target+"/api/connection/prove?id="+hash(key)+"&challenge="+nonce,null);
+     JSONObject proof=read(DirectTransport.local(target+"/api/connection/prove?id="+hash(key)+"&challenge="+nonce,secret),null);
      Mac mac=Mac.getInstance("HmacSHA256");mac.init(new SecretKeySpec(key.getBytes(StandardCharsets.UTF_8),"HmacSHA256"));
      String expected=hex(mac.doFinal((device+"\n"+target+"\n"+nonce).getBytes(StandardCharsets.UTF_8)));
      if(device.equals(proof.optString("deviceId"))&&MessageDigest.isEqual(expected.getBytes(StandardCharsets.US_ASCII),proof.optString("proof").getBytes(StandardCharsets.US_ASCII)))return target;

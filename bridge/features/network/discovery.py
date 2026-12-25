@@ -1,4 +1,5 @@
 """Authenticated rendezvous metadata; a URL alone never proves computer identity."""
+import base64
 import hashlib
 import hmac
 import re
@@ -14,6 +15,40 @@ from .shared_relay import read_config
 
 def mac(key, value):
     return hmac.new(key.encode(), value.encode(), hashlib.sha256).hexdigest()
+
+
+def _replace_bindings(session, bindings):
+    # A live page may still hold the scoped credential for the former HTTP
+    # spelling. Preserve that one digest only across an in-place TLS upgrade.
+    current = session.get('routeBindings', {})
+    aliases = {}
+    if session.get('deviceKey'):
+        for target, digest in bindings.items():
+            if not target.startswith('https://'):
+                continue
+            old = 'http' + target[5:]
+            if target not in current and old in current and old not in bindings:
+                aliases[target] = current[old]
+            elif current.get(target) == digest and target in session.get('routeUpgrade', {}):
+                aliases[target] = session['routeUpgrade'][target]
+    if aliases:
+        session['routeUpgrade'] = aliases
+    else:
+        session.pop('routeUpgrade', None)
+    session['routeBindings'] = bindings
+
+
+def route_digests(session, target):
+    """The current grant and a device-bound in-place LAN upgrade, if any."""
+    bindings = session.get('routeBindings', {})
+    if target in bindings:
+        yield bindings[target]
+        if session.get('deviceKey') and target in session.get('routeUpgrade', {}):
+            yield session['routeUpgrade'][target]
+    elif target.startswith('https://'):
+        previous = 'http' + target[5:]
+        if previous in bindings:
+            yield bindings[previous]
 
 
 class ConnectionDiscovery:
@@ -59,10 +94,13 @@ class ConnectionDiscovery:
                 current = {origin: auth.key('cmbroute1_' + mac(token, 'gateway-route-v1\n' + origin)) for origin in routes}
                 if current != bindings or session.get('routeRenewal') != verifier:
                     session.pop('routeLegacyRenewal', None)
-                    session.update(routeBindings=current, routeRenewal=verifier)
+                    _replace_bindings(session, current)
+                    session['routeRenewal'] = verifier
                     auth.persist()
                 bindings = current
+            certificate = getattr(getattr(self.gateway, 'lan_identity', None), 'certificate', None)
             return {'deviceId': self.gateway_id, 'name': socket.gethostname(), 'endpoints': routes,
+                    **({'lanCertificate': base64.b64encode(certificate).decode()} if certificate and session.get('deviceKey') else {}),
                     'race': {'select': 'firstVerified', 'parallel': 4},
                     'renewal': 'paired' if session.get('routeRenewal') else 'anchor',
                     'unbound': [url for url in routes if url not in bindings]}
@@ -101,7 +139,7 @@ class ConnectionDiscovery:
             if proposed != current:
                 if not session.get('routeRenewal'):
                     session['routeLegacyRenewal'] = verifier
-                session['routeBindings'] = proposed
+                _replace_bindings(session, proposed)
                 auth.persist()
             return {'bound': True}
 
@@ -112,7 +150,7 @@ class ConnectionDiscovery:
         digest = auth.key(value)
         with auth.lock:
             for key, session in auth.sessions.items():
-                if auth.valid(session) and hmac.compare_digest(session.get('routeBindings', {}).get(target, ''), digest):
+                if auth.valid(session) and any(hmac.compare_digest(value, digest) for value in route_digests(session, target)):
                     return RouteToken(value, key)
         return ''
 
@@ -148,7 +186,7 @@ class ConnectionDiscovery:
                 for key, session in auth.sessions.items():
                     if not auth.valid(session) or not session.get('trustedDevice'):
                         continue
-                    for candidate in (key, session.get('routeBindings', {}).get(target)):
+                    for candidate in (key, *route_digests(session, target)):
                         if candidate and hmac.compare_digest(hashlib.sha256(candidate.encode()).hexdigest(), identifier):
                             return {'deviceId': device, 'proof': mac(candidate, device + '\n' + target + '\n' + challenge)}
             raise PermissionError('Binding expired or revoked')

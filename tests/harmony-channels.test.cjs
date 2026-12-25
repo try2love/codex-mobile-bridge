@@ -4,7 +4,7 @@ const {stripTypeScriptTypes}=require('node:module');
 function load(name,c){let s=fs.readFileSync('mobile/harmony/entry/src/main/ets/services/'+name+'.ets','utf8').replace(/^import .*;\r?\n/gm,'').replace(/export (class|interface)/g,'$1');vm.runInContext(stripTypeScriptTypes(s)+';globalThis.'+name+'='+name,c);return c[name];}
 const hash=s=>crypto.createHash('sha256').update(s).digest('hex'),sign=(key,s)=>crypto.createHmac('sha256',key).update(s).digest('hex');
 function fixture(){
- const address='https://gateway.example',lan='http://192.168.1.2:8787',other='https://second.example',id='a'.repeat(32),name='codex_mobile_session_'+'b'.repeat(24),root='r'.repeat(43);
+ const address='https://gateway.example',lan='https://192.168.1.2:8787',other='https://second.example',id='a'.repeat(32),name='codex_mobile_session_'+'b'.repeat(24),root='r'.repeat(43);
  const assets=new Map(),cookies=new Map([[address,name+'='+root]]),prefs=new Map(),calls=[],scripts=[],timers=new Map();let clock=0,valid=true,bad=false,cloud=false;
  const d={deviceId:id,endpoints:[address,lan,other],anchor:address,race:{parallel:2}};
  const cookieAt=base=>cookies.get(base)||'';
@@ -19,14 +19,33 @@ function fixture(){
   webview:{WebviewController:class{},WebCookieManager:{configCookieSync:(base,value)=>{const u=new URL(base),secure=value.includes('; Secure');const cookie=value.split(';')[0];const target=(secure?'https:':'http:')+'//'+u.host;
     if(value.includes('Max-Age=0')){cookies.delete(target);cookies.delete('https://'+u.host);}else{cookies.set(target,cookie);if(!secure)cookies.set('https://'+u.host,cookie);}
   },saveCookieAsync:async()=>{}}},
-  GatewayHttp:class{cancel(){} async json(base,path,cookie){calls.push({base,path,cookie});
+  GatewayHttp:class{cancel(){} async json(base,path,cookie,body,verifier){calls.push({base,path,cookie});
     if(path==='/api/auth')return {authenticated:true,trustedDevice:true,cookieName:name,csrf:'csrf',mobileRoutes:{...d}};
     const q=new URL('https://x'+path).searchParams,secret=base===d.anchor?root:'cmbroute1_'+sign(root,'gateway-route-v1\n'+base),key=hash(secret);
-    assert.equal(cookie,'');assert.equal(q.get('id'),hash(key));return {deviceId:id,proof:bad?'wrong':sign(key,id+'\n'+base+'\n'+q.get('challenge'))};
+    assert.equal(cookie,'');assert.equal(verifier,key);assert.equal(q.get('id'),hash(key));return {deviceId:id,proof:bad?'wrong':sign(key,id+'\n'+base+'\n'+q.get('challenge'))};
   }}});
- load('GatewayUrl',c);const Channels=load('GatewayChannels',c),channels=new Channels();
+ load('GatewayUrl',c);
+ const Transport=load('DirectTransport',c);
+ Transport.run=async command=>{
+  assert.equal(command.op,'directStage');assert.equal(command.origin,lan);
+  assert.equal(command.cookie,cookies.get(lan));assert.ok(command.nonce);
+  return {};
+ };
+ const Channels=load('GatewayChannels',c),channels=new Channels();
  return {c,channels,d,address,lan,other,id,name,root,assets,cookies,prefs,calls,scripts,timers,current:()=>valid,invalidate:()=>valid=false,bad:v=>bad=v,cloud:v=>cloud=v};
 }
+test('Harmony keeps the old LAN selection and binds the saved HTTP address to the verified HTTPS catalog',async()=>{
+ const f=fixture(),old=f.lan.replace('https:', 'http:');
+ await f.channels.init({});
+ f.prefs.set('disabled:'+f.id, JSON.stringify([old]));
+ assert.equal(f.channels.enabled(f.d).includes(f.lan),false);
+ assert.ok(f.channels.enabled(f.d).includes(f.other));
+ f.channels.toggle(f.d,f.lan);
+ assert.ok(f.channels.enabled(f.d).includes(f.lan));
+ f.channels.bind(f.d,old);
+ assert.equal(f.channels.record(old)?.deviceId,f.id);
+ assert.equal(f.channels.record(f.other),null);
+});
 test('Harmony enroll proves the root before saving, derives endpoint tokens and excludes cloud',async()=>{
  const f=fixture();await f.channels.init({});const d=await f.channels.enroll(f.address,f.current);assert.equal(d.deviceId,f.id);
  assert.equal(f.assets.get('https://'+f.id+'.route.invalid').token,f.root);assert.ok([...f.prefs.values()].every(v=>!String(v).includes(f.root)));

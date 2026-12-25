@@ -136,7 +136,7 @@ class LocalAccessTests(unittest.TestCase):
                 (clients/'settings.json').write_text(json.dumps({'enabled': {'codex': False, 'claude': False, 'deepseek': False}}), encoding='utf8')
                 with socket.socket() as probe:
                     probe.bind(('0.0.0.0', 0));port = probe.getsockname()[1]
-                (data/'desktop.json').write_text(json.dumps({'port': port}), encoding='utf8')
+                (data/'desktop.json').write_text(json.dumps({'port': port, 'lanAddresses': selected, 'localAccess': False}), encoding='utf8')
                 with (data/'log').open('wb') as log:
                     # Listener lifecycle does not need a discovered native account runtime.
                     child = subprocess.Popen([sys.executable, '-B', str(ROOT/'run.py'), '--lan', '--config', str(config),
@@ -151,10 +151,19 @@ class LocalAccessTests(unittest.TestCase):
                         conn = http.client.HTTPConnection(lan, port, timeout=2)
                         try:
                             if selected:
+                                from bridge.features.network.lan_tls import local_probe
+                                conn.request('GET', '/api/auth')
+                                denied = conn.getresponse()
+                                self.assertEqual(denied.status, 403)
+                                denied.read()
+                                conn.close()
+                                conn = http.client.HTTPSConnection(lan, port, context=local_probe(data), timeout=2)
                                 conn.request('GET', '/api/auth')
                                 response = conn.getresponse()
                                 self.assertEqual(response.status, 200)
                                 self.assertEqual(json.loads(response.read())['instanceId'], desktop.status()['instanceId'])
+                                grant = desktop.pairing({'action': 'create', 'url': f'https://{lan}:{port}/'})
+                                self.assertTrue(grant['url'].startswith(f'https://{lan}:{port}/#pair='))
                                 conn.request('GET', '/api/health', headers={'Host': f'127.0.0.1:{port}'})
                                 response = conn.getresponse();self.assertEqual(response.status, 403);response.read()
                             else:

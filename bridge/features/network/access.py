@@ -197,7 +197,8 @@ def public_urls(preferences):
 def phone_urls(preferences, hosts, quick_url=''):
     """Ordered entry list used by both the desktop overview and paired phones."""
     fixed = [url.rstrip('/') for url in public_urls(preferences)]
-    local = [f'http://{host}:{preferences["port"]}' for host in hosts if host != 'localhost']
+    local = [('http' if host in ('127.0.0.1', '::1') else 'https') + f'://{host}:{preferences["port"]}'
+             for host in hosts if host != 'localhost']
     return list(dict.fromkeys(fixed + ([quick_url.rstrip('/')] if quick_url else []) + local))
 
 
@@ -422,10 +423,10 @@ Administrative commands must be executed by the user. The app does not configure
     return files
 
 
-def read_auth(url):
+def read_auth(url, *, context=None):
     parsed = urlsplit(url)
     if parsed.scheme == 'https':
-        connection = http.client.HTTPSConnection(parsed.hostname, parsed.port, timeout=8, context=client_context())
+        connection = http.client.HTTPSConnection(parsed.hostname, parsed.port, timeout=8, context=context or client_context())
     else:
         connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=8)
     try:

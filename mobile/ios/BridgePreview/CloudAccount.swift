@@ -255,3 +255,125 @@ private struct CloudFailure: LocalizedError {
     init(_ message: String) { self.message = message }
     var errorDescription: String? { message }
 }
+
+// Only gateway URL sessions opt into this transport. The original URL remains
+// the identity used by cookie selection, transfer ownership and cancellation.
+final class DirectGatewayProtocol: URLProtocol, URLSessionDataDelegate, @unchecked Sendable {
+    static var configuration: URLSessionConfiguration {
+        let value = URLSessionConfiguration.ephemeral
+        value.protocolClasses = [DirectGatewayProtocol.self] + (value.protocolClasses ?? [])
+        return value
+    }
+
+    static func handles(_ address: String) -> Bool {
+        guard let url = URL(string: address), let host = url.host, address == GatewayURL.httpOrigin(address),
+              !["127.0.0.1","localhost","::1","[::1]"].contains(host),
+              !CloudConnection.isArchiveOrigin(address) else { return false }
+        return (try? GatewayURL.origin(address)) == address
+    }
+    static func lan(_ url: String) -> Bool {
+        guard handles(url), let host = URL(string: url)?.host else { return false }
+        return GatewayURL.local(host)
+    }
+    static func secure(_ address: String) -> String {
+        address.hasPrefix("http://") && handles(address) ? "https" + address.dropFirst(4) : address
+    }
+    static func close(_ base: String?) {
+        if let base { MobileCloud.run(["op":"directClose", "base":base]) { _ in } }
+    }
+    static func command(_ input: [String:Any]) async throws -> [String:Any] {
+        try await withCheckedThrowingContinuation { continuation in
+            MobileCloud.run(input) { result in continuation.resume(with: result) }
+        }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        guard let url = request.url, url.path.hasPrefix("/api/") else { return false }
+        return handles(GatewayURL.httpOrigin(url.absoluteString))
+    }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    private let lock = NSLock()
+    private var stopped = false
+    private var session: URLSession?
+    private var target: URL?
+
+    override func startLoading() {
+        guard let original = request.url else { fail(); return }
+        let origin = GatewayURL.httpOrigin(original.absoluteString)
+        let supplied = request.value(forHTTPHeaderField:"Cookie") ?? ""
+        let saved = DeviceBinding.load(origin)
+        let sessions = supplied.split(separator:";").compactMap { item -> String? in
+            let pair = item.trimmingCharacters(in:.whitespaces)
+            let fields = pair.split(separator:"=",maxSplits:1)
+            return fields.count == 2 && DeviceBinding.valid(String(fields[0])) ? pair : nil
+        }
+        let cookie = sessions.count == 1 ? sessions[0] : saved?.cookie
+        var input:[String:Any] = ["op":"directRoute", "origin":origin]
+        if let verifier = URLProtocol.property(forKey:"BridgeVerifier", in:request) as? String {
+            input["verifier"] = verifier
+        } else if let cookie { input["cookie"] = cookie }
+        MobileCloud.run(input) { [weak self] result in
+            guard let self else { return }
+            guard case .success(let value) = result, let base = value["base"] as? String,
+                  base.range(of:#"^http://127\.0\.0\.1:[0-9]+/d/[a-f0-9]{32}$"#,options:.regularExpression) != nil,
+                  let local = URL(string:base + original.absoluteString.dropFirst(origin.count)) else { self.fail(); return }
+            self.begin(local, origin:origin)
+        }
+    }
+    private func fail() {
+        client?.urlProtocol(self, didFailWithError:URLError(.cannotConnectToHost))
+    }
+    private func begin(_ url: URL, origin: String) {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCache = nil
+        configuration.urlCredentialStorage = nil
+        var local = request
+        local.url = url
+        local.setValue(nil, forHTTPHeaderField:"Host")
+        local.setValue(Self.secure(origin), forHTTPHeaderField:"Origin")
+        lock.lock()
+        defer { lock.unlock() }
+        guard !stopped else { return }
+        target = url
+        let session = URLSession(configuration:configuration, delegate:self, delegateQueue:nil)
+        self.session = session
+        session.dataTask(with:local).resume()
+    }
+    override func stopLoading() {
+        lock.lock()
+        stopped = true
+        let current = session
+        session = nil
+        lock.unlock()
+        current?.invalidateAndCancel()
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard let original = request.url, let raw = response as? HTTPURLResponse, response.url == target,
+              let restored = HTTPURLResponse(url:original,statusCode:raw.statusCode,httpVersion:"HTTP/1.1",
+                                             headerFields:raw.allHeaderFields as? [String:String]) else {
+            completionHandler(.cancel)
+            return
+        }
+        client?.urlProtocol(self,didReceive:restored,cacheStoragePolicy:.notAllowed)
+        completionHandler(.allow)
+    }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        client?.urlProtocol(self,didLoad:data)
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        session.finishTasksAndInvalidate()
+        lock.lock()
+        let active = !stopped
+        lock.unlock()
+        guard active else { return }
+        if let error { client?.urlProtocol(self, didFailWithError:error) }
+        else { client?.urlProtocolDidFinishLoading(self) }
+    }
+}

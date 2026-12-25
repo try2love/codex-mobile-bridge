@@ -44,7 +44,7 @@ class OverviewWidgets {
     const unverified = new Set(preferences.connections.filter(row => ['external', 'nas'].includes(row.accessMode))
       .map(row => row.publicUrl?.replace(/\/$/, '')));
     const remote = runtime.running ? (snapshot.notificationUrls || [])
-      .filter(url => url.startsWith('https://') && !unverified.has(url)) : [];
+      .filter(url => url.startsWith('https://') && !snapshot.lanUrls?.includes(url + '/') && !unverified.has(url)) : [];
     const directoryChanged = !previous || previous.dataDir !== dataDir;
     const runtimeChanged = directoryChanged || previous.instanceId !== runtime.instanceId || previous.running !== runtime.running;
     const accountChanged = directoryChanged || previous.codexHome !== preferences.codexHome;
@@ -65,7 +65,7 @@ class OverviewWidgets {
     }
 
     this.lanUrl = runtime.running && preferences.lan
-      ? connectionEntrances(urls, preferences.connections).find(entry => entry.kind === 'lan')?.url : undefined;
+      ? connectionEntrances(urls, preferences.connections, snapshot).find(entry => entry.kind === 'lan')?.url : undefined;
     const address = this.find('.transfer-addr');
     address.textContent = this.lanUrl ? new URL(this.lanUrl).host : '';
     address.title = address.textContent;

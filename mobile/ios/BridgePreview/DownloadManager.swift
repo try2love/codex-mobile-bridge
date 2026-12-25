@@ -30,7 +30,7 @@ final class DownloadManager: NSObject, URLSessionDataDelegate, @unchecked Sendab
         let value = OperationQueue(); value.maxConcurrentOperationCount = 1; value.underlyingQueue = queue; return value
     }()
     private lazy var session: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
+        let config = DirectGatewayProtocol.configuration
         config.httpCookieStorage = nil; config.httpShouldSetCookies = false; config.urlCredentialStorage = nil; config.urlCache = nil
         config.timeoutIntervalForRequest = 20; config.timeoutIntervalForResource = 120
         return URLSession(configuration: config, delegate: self, delegateQueue: delegateQueue)

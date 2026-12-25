@@ -49,22 +49,24 @@ class ListenerTests(unittest.TestCase):
         self.root = type('Root', (), {})()
         self.root.origins = {'http://9.0.0.1:8787', 'https://fixed.example'}
         self.root.hosts = {'9.0.0.1:8787', 'fixed.example'}
+        self.root.secure_hosts = {'fixed.example'}
         self.manager = DynamicListenerManager(self.root, 8787, None, {}, '/web', FakeServer)
 
     def tearDown(self):
         self.manager.close()
 
-    def test_selected_adapter_listeners_follow_addresses_and_own_only_http_origins(self):
+    def test_selected_adapter_listeners_follow_addresses_and_publish_only_tls_origins(self):
         active, error = self.manager.apply(['192.168.1.7'])
         self.assertEqual(active, ['192.168.1.7'])
         self.assertEqual(error, '')
-        self.assertIn('http://192.168.1.7:8787', self.root.origins)
+        self.assertIn('https://192.168.1.7:8787', self.root.origins)
         self.assertNotIn('http://9.0.0.1:8787', self.root.origins)
         self.assertIn('https://fixed.example', self.root.origins)
         active, _ = self.manager.apply(['192.168.1.8'])
         self.assertEqual(active, ['192.168.1.8'])
-        self.assertNotIn('http://192.168.1.7:8787', self.root.origins)
-        self.assertIn('http://192.168.1.8:8787', self.root.origins)
+        self.assertNotIn('https://192.168.1.7:8787', self.root.origins)
+        self.assertIn('https://192.168.1.8:8787', self.root.origins)
+        self.assertEqual(self.root.secure_hosts, {'fixed.example', '192.168.1.8:8787'})
         self.assertEqual([entry[0].address for entry in self.manager.listeners.values()],
                          ['192.168.1.8'])
 
@@ -75,7 +77,7 @@ class ListenerTests(unittest.TestCase):
         self.assertEqual(active, ['192.168.1.7'])
         self.assertEqual(
             self.root.origins,
-            {'http://192.168.1.7:8787', 'http://127.0.0.1:8787',
+            {'https://192.168.1.7:8787', 'http://127.0.0.1:8787',
              'http://localhost:8787', 'https://fixed.example'})
         self.assertEqual(
             self.root.hosts,
@@ -112,7 +114,7 @@ class ListenerTests(unittest.TestCase):
         active, error = self.manager.apply(['192.0.2.9'])
         self.assertEqual(active, ['192.168.1.7'])
         self.assertIn('192.0.2.9', error)
-        self.assertNotIn('http://192.0.2.9:8787', self.root.origins)
+        self.assertNotIn('https://192.0.2.9:8787', self.root.origins)
 
     def test_failed_close_keeps_listener_active_for_retry(self):
         original = self.manager.server_factory
@@ -400,7 +402,7 @@ class EntryTests(unittest.TestCase):
         self.assertEqual(
             entry_urls(prefs, ['127.0.0.1', 'localhost', '192.168.1.7', '192.0.2.9'],
                        lan_addresses=['192.168.1.7']),
-            ['http://192.168.1.7:8787'])
+            ['https://192.168.1.7:8787'])
 
 
 class DesktopRuntimeTests(unittest.TestCase):
@@ -422,7 +424,7 @@ class DesktopRuntimeTests(unittest.TestCase):
             with patch('bridge.app.desktop.interfaces.enumerate_interfaces',
                        return_value=[{'id': 'en0', 'name': 'Wi-Fi', 'addresses': ['192.0.2.9']}]):
                 value = desktop.snapshot()
-            self.assertIn('http://192.168.1.8:8787/', value['urls'])
-            self.assertNotIn('http://192.0.2.9:8787/', value['urls'])
-            self.assertEqual(value['notificationUrls'], ['http://192.168.1.8:8787'])
+            self.assertIn('https://192.168.1.8:8787/', value['urls'])
+            self.assertNotIn('https://192.0.2.9:8787/', value['urls'])
+            self.assertEqual(value['notificationUrls'], ['https://192.168.1.8:8787'])
             self.assertEqual(value['networkStatus']['addresses'], ['192.168.1.8'])

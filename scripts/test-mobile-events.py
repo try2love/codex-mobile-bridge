@@ -54,7 +54,7 @@ def java_tool(name):
 
 source = ROOT / 'mobile/android/src/io/github/try2love/codexbridge'
 subprocess.run([java_tool('javac'), '-encoding', 'UTF-8', '-cp', str(jar), '-d', str(WORK),
-               *[str(WORK / name) for name in stubs],
+               str(ROOT / 'mobile/tests/DirectTransportFixture.java'), *[str(WORK / name) for name in stubs],
                *[str(source / (name + '.java')) for name in
                  ('NotificationSources', 'CloudNotificationSources', 'NotificationReceiver', 'NotificationCheckpoint', 'GatewayURL', 'EventClient', 'ComputerNotifications')],
                str(ROOT / 'mobile/tests/MobileEventTests.java')], check=True)

@@ -5,6 +5,7 @@ import { GatewayChannels, RouteCatalog, RouteLease } from './GatewayChannels';
 import { DeviceBinding } from './DeviceBinding';
 import { DocumentGuard } from './DocumentGuard';
 import { NetworkPolicy } from './NetworkPolicy';
+import { DirectTransport } from './DirectTransport';
 import { CloudScope } from './CloudScope';
 
 export class ChannelPeer {
@@ -119,7 +120,7 @@ export class ChannelSession {
           if (!Array.isArray(targets)) { return null; }
           // Reapply policy natively: webpage cannot request public-to-public automatic hopping.
           const eligible = targets.filter(target => typeof target === 'string' && target !== this.active &&
-            (target.startsWith('http://') ? this.network.localNetwork : !value.startsWith('prefer:') && this.active.startsWith('http://')));
+            (DirectTransport.lan(target) ? this.network.localNetwork : !value.startsWith('prefer:') && DirectTransport.lan(this.active)));
           this.race(d, eligible, false);
         } catch { return null; }
       }
@@ -153,6 +154,12 @@ export class ChannelSession {
     const lease = await this.channels.stage(d, this.active, target, current); if (!lease) { if (manual && current()) { this.unavailable(); } return; }
     if (!lease.valid()) { lease.rollback(); return; }
     const peer = new ChannelPeer(target, '');
+    if (DirectTransport.direct(this.active)) {
+      try {
+        await DirectTransport.command({ 'op': 'directStage', 'base': this.guard.base, 'origin': target, 'cookie': lease.cookie, 'nonce': peer.id });
+      } catch { lease.rollback(); if (manual && current()) { this.unavailable(); } return; }
+      if (!lease.valid()) { lease.rollback(); return; }
+    }
     peer.script = this.source + ';window.BridgeChannelLink.worker(' + JSON.stringify(this.document) + ',' + JSON.stringify(peer.id) + ',' + JSON.stringify(d.deviceId) + ')';
     const commit = (): boolean => {
       if (!lease.valid()) { lease.rollback(); return false; }

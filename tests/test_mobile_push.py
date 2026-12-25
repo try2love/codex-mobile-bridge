@@ -92,11 +92,14 @@ class NativePushTests(unittest.TestCase):
         from bridge.features.notifications.channels import Notifications
         server=GatewayServer(('127.0.0.1',0),object(),{'auth':{'mode':'password','username':'test',**password_record('long-password')},'origins':['https://gateway.example']},ROOT/'web')
         server.notifications=Notifications(None,self.path)
-        token,session=server.auth.new_session('127.0.0.1')
+        from device_signer import DeviceSigner
+        device = DeviceSigner()
+        token,session=server.auth.new_session('127.0.0.1', device_key=device.public)
         worker=threading.Thread(target=server.serve_forever,daemon=True);worker.start()
         def request(csrf='',origin='https://gateway.example',cookie=True):
             c=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=3)
             headers={'Host':'gateway.example','Origin':origin,'Content-Type':'application/json','X-CSRF-Token':csrf}
+            headers['X-CMB-Device'] = device.sign(server, origin, 'POST', '/api/mobile/push')
             if cookie:headers['Cookie']='codex_mobile_session='+token
             c.request('POST','/api/mobile/push',json.dumps(self.body),headers);r=c.getresponse();status=r.status;r.read();c.close();return status
         try:

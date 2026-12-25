@@ -24,7 +24,7 @@ public class CookieManager {
 }''',
     'android/content/Context.java': '''package android.content; public abstract class Context {public abstract SharedPreferences getSharedPreferences(String name,int mode);}''',
     'android/content/SharedPreferences.java': '''package android.content;public interface SharedPreferences {boolean getBoolean(String key,boolean fallback);String getString(String key,String fallback);Editor edit();interface Editor{Editor putString(String key,String value);Editor putBoolean(String key,boolean value);void apply();}}''',
-    'org/json/JSONObject.java': '''package org.json; public class JSONObject {public JSONObject(){}public JSONObject(String value){}public Object opt(String key){return null;}public boolean optBoolean(String key){return false;}public String optString(String key){return "";}public String optString(String key,String fallback){return fallback;}public String getString(String key){return "";}public JSONObject put(String key,Object value){return this;}}''',
+    'org/json/JSONObject.java': '''package org.json; public class JSONObject {public JSONObject(){}public JSONObject(String value){}public boolean has(String key){return false;}public Object opt(String key){return null;}public boolean optBoolean(String key){return false;}public String optString(String key){return "";}public String optString(String key,String fallback){return fallback;}public String getString(String key){return "";}public JSONObject put(String key,Object value){return this;}}''',
 }
 for name, source in stubs.items():
     path = work / name
@@ -34,7 +34,7 @@ java_home = os.environ.get('JAVA_HOME')
 def java_tool(name):
     return str(Path(java_home) / 'bin' / name) if java_home else shutil.which(name)
 subprocess.run([java_tool('javac'), '-encoding', 'UTF-8', '-d', str(work),
-                *[str(work / name) for name in stubs],
+                str(root / 'mobile/tests/DirectTransportFixture.java'), *[str(work / name) for name in stubs],
                 str(root / 'mobile/android/src/io/github/try2love/codexbridge/GatewayURL.java'),
                 str(root / 'mobile/android/src/io/github/try2love/codexbridge/EventClient.java'),
                 str(root / 'mobile/tests/EventClientTests.java')], check=True)

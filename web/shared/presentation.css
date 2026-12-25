@@ -15,6 +15,10 @@ input[type=checkbox],input[type=range]{accent-color:var(--accent)}
 .primary{background:var(--accent);color:var(--accent-ink)}
 .error{color:var(--error)}
 .login label,.login-foot,.icon-button,.activity,.account-muted{color:var(--muted)}
+#device-code{font-size:clamp(28px,10vw,42px);font-variant-numeric:tabular-nums;letter-spacing:.14em;margin:24px 0 12px;user-select:text}
+#device-confirmation p{line-height:1.6}
+#device-confirmation .primary{justify-content:center}
+#device-login{width:100%;min-height:44px;margin-top:8px}
 .large{color:var(--muted)}
 aside{background:var(--surface)}
 :root:not([data-theme=dark]) :is(aside,.ds-list,.client-swipe-preview,.client-swipe-page){background-color:var(--page)}

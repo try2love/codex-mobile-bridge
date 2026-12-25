@@ -75,7 +75,7 @@ class DynamicListenerManager:
             self.root.hosts.discard(parsed.netloc)
 
     def _set_origins(self, addresses):
-        new_origins = {f'http://{address}:{self.port}' for address in addresses}
+        new_origins = {f'https://{address}:{self.port}' for address in addresses}
         if new_origins == self._owned_origins:
             return
         # Change only this manager's LAN entries, preserving concurrent fixed,
@@ -85,6 +85,8 @@ class DynamicListenerManager:
         self.root.origins.update(new_origins)
         self.root.hosts.difference_update(urlsplit(origin).netloc for origin in removed)
         self.root.hosts.update(urlsplit(origin).netloc for origin in new_origins)
+        self.root.secure_hosts.difference_update(urlsplit(origin).netloc for origin in removed)
+        self.root.secure_hosts.update(urlsplit(origin).netloc for origin in new_origins)
         self._owned_origins = new_origins
 
     def _start(self, address):

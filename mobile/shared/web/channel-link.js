@@ -2,11 +2,13 @@
 // one; the chat document, its origin, composer and cached timeline stay alive.
 (() => {
   if (window.BridgeCloudWorkbench || window.BridgeChannelLink) return;
-  const direct = window.fetch.bind(window);
+  const initial = window.fetch.bind(window);
+  const direct = (input,options) => (window.BridgeDirect?.send || initial)(input,options);
   const apiPath = path => {
     const url = new URL(path,location.origin);
-    if (url.origin!==location.origin || !url.pathname.startsWith('/api/') || url.username || url.password) throw Error('Invalid gateway request');
-    return url.pathname+url.search;
+    const pathname=window.BridgeDirect?window.BridgeRelayPath(url.pathname):url.pathname;
+    if (url.origin!==location.origin || !pathname.startsWith('/api/') || url.username || url.password) throw Error('Invalid gateway request');
+    return pathname+url.search;
   };
   const kept = new Set(['accept','content-type','x-csrf-token','range','if-range','if-none-match']);
   function headers(input) {return [...new Headers(input)].filter(([name])=>kept.has(name));}
@@ -17,11 +19,15 @@
   const native = action => window.prompt('codexbridge-channels:__BRIDGE_CLIPBOARD_TOKEN__',action);
   let confirmAt=0, trafficVersion=0, proofTrafficVersion=0;
   let nextLanCheck=0, lastProof=-Infinity, lastTraffic=-Infinity, lastReport=-Infinity;
-  // The gateway publishes private LAN listeners as HTTP and public entries as HTTPS.
+  function lan(address){
+    try{
+      const host=new URL(address).hostname;
+      return /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|169\.254\.)/.test(host);
+    }catch{return false;}
+  }
   function autoRoute(reason){
     let menu;try{menu=JSON.parse(native('read'));}catch{return;}
     if(!menu?.rows || !menu.current)return;
-    const lan=url=>url.startsWith('http://');
     if(reason==='network'){
       // A lost local network is enough to try a verified public candidate;
       // it is not proof that the gateway is offline. Keep slow confirmation.
@@ -36,7 +42,7 @@
     else if(first)native('unreachable');
   }
   function preferLan(){
-    if(performance.now()<nextLanCheck || down || preview || target.startsWith('http://'))return;
+    if(performance.now()<nextLanCheck || down || preview || lan(target))return;
     nextLanCheck=performance.now()+90000;
     autoRoute('prefer');
   }
@@ -198,6 +204,7 @@
       const commit=()=>{
         if(preview!==peer)return;
         if(native('ready:'+nonce)!=='accepted'){reject();return;}
+        if(window.BridgeDirect)window.BridgeDirect.select(nonce);
         detach();const prev=current;current=peer.port?peer:null;preview=null;target=next;
         ++cycle;verifying=0;clearTimeout(timer);failures=0;backoff=3000;lastRace=0;lastTraffic=-Infinity;lastProof=performance.now();nextLanCheck=0;
         for(const a of reads)a.abort();
@@ -212,6 +219,11 @@
       }
       peer.cancel=()=>{detach();if(preview===peer)preview=null;reap(peer);};
       deadline=setTimeout(reject,10000);
+      if(window.BridgeDirect){
+        window.BridgeDirect.send('/api/auth',{cache:'no-store',redirect:'error'},nonce).then(r=>r.json()).then(a=>{
+          if(a.authenticated&&a.trustedDevice&&a.mobileRoutes?.deviceId===device&&matches(a))commit();else reject();
+        }).catch(reject);return;
+      }
       if(next===location.origin){
         direct('/api/auth',{credentials:'same-origin',cache:'no-store',redirect:'error'}).then(r=>r.json()).then(a=>{
           if(a.authenticated&&a.mobileRoutes?.deviceId===device&&matches(a))commit();else reject();

@@ -1,3 +1,6 @@
 # Source cloud/shared relay transport and E2EE; bundled in desktop builds.
 aiohttp==3.13.3
 noiseprotocol==0.3.1
+
+# LAN TLS certificates and proof of device possession.
+cryptography>=50.0.2

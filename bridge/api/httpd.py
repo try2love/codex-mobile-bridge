@@ -12,6 +12,7 @@ import os
 import re
 import secrets
 import socket
+import ssl
 import platform
 import threading
 import time
@@ -33,6 +34,8 @@ from bridge.app.service import SubmissionRejected
 from bridge.clients.uploads import DesktopUploads
 from bridge.clients.deepseek.legacy_gateway import Harness
 from bridge.clients.deepseek.legacy_proxy import proxy as harness_proxy
+from bridge.features.auth.device import DeviceProofs, LOOPBACK, proof_header
+from bridge.features.network.lan_tls import LanIdentity
 from bridge.features.auth.pairing import Pairing
 from bridge.features.auth.auth import Auth, LoginRejected
 from bridge.features.updates.mobile import MobileUpdates
@@ -108,6 +111,12 @@ class GatewayServer(ThreadingHTTPServer):
     def __init__(self, address, bridge, config, web_dir, data_dir=None, shared=None, *, transfer_usage=None, updates=None, display_preferences=None):
         self.display_preferences = (shared.display_preferences if shared is not None else
                                     display_preferences if display_preferences is not None else DisplayPreferences(data_dir))
+        self.lan_identity = shared.lan_identity if shared else LanIdentity(data_dir)
+        self.lan_host = None
+        self.lan_tls = None
+        if address[0] not in LOOPBACK and address[0] not in ('', 'localhost'):
+            self.lan_tls = self.lan_identity.listener(address[0])
+            self.lan_renew = time.monotonic() + 300 * 86400
         self.address_family = socket.AF_INET6 if ':' in address[0] else socket.AF_INET
         self.transfer_directory = data_dir if shared is None else shared.transfer_directory
         self.auth_owner = shared is None
@@ -133,6 +142,7 @@ class GatewayServer(ThreadingHTTPServer):
                     and getattr(self.bridge.accounts, 'monitor', None) is not None):
                 self.bridge.accounts.monitor.desktop_quota_reader = self.desktop_sessions.antigravity_quota_snapshots
             self.instance_id = secrets.token_hex(16)
+            self.proofs = DeviceProofs(self.instance_id)
             self.auth = Auth(config["auth"], data_dir, transfer_usage=transfer_usage)
             self.origins = set(config["origins"])
             self.pairing = Pairing(self.auth, self.origins)
@@ -145,12 +155,15 @@ class GatewayServer(ThreadingHTTPServer):
         else:
             # Listeners serve one gateway: shared sessions, pairing, limits and
             # mutable tunnel origins, with a single notification manager.
-            for name in ('bridge', 'cli_connections', 'harness', 'desktop_sessions', 'desktop_uploads', 'history_transfer', 'notifications', 'network_adaptation', 'instance_id', 'auth', 'origins', 'pairing', 'hosts', 'secure_hosts', 'web_dir', 'slots', 'terminal_sockets', 'ui_language_path'):
+            for name in ('bridge', 'cli_connections', 'harness', 'desktop_sessions', 'desktop_uploads', 'history_transfer', 'notifications', 'network_adaptation', 'instance_id', 'proofs', 'auth', 'origins', 'pairing', 'hosts', 'secure_hosts', 'web_dir', 'slots', 'terminal_sockets', 'ui_language_path'):
                 setattr(self, name, getattr(shared, name))
         self.display_gateway_id = shared.display_gateway_id if shared is not None else self.auth.gateway_id
         self._resources_closed = False
         try:
             super().__init__(address, Handler)
+            if self.lan_tls:
+                name = f'[{address[0]}]' if ':' in address[0] else address[0]
+                self.lan_host = f'{name}:{self.server_port}'
         except OSError:
             if shared is None:
                 if self.harness:
@@ -211,6 +224,18 @@ class GatewayServer(ThreadingHTTPServer):
     def process_request_thread(self, request, client_address):
         self.request_slot.held = True
         try:
+            if self.lan_tls:
+                # Perform handshakes in the admitted worker, never the accept loop.
+                try:
+                    request.settimeout(8)
+                    if request.recv(1, socket.MSG_PEEK) == b'\x16':
+                        if time.monotonic() >= self.lan_renew:
+                            self.lan_tls = self.lan_identity.listener(self.server_address[0])
+                            self.lan_renew = time.monotonic() + 300 * 86400
+                        request = self.lan_tls.wrap_socket(request, server_side=True)
+                except OSError:
+                    request.close()
+                    return
             super().process_request_thread(request, client_address)
         finally:
             self.release_request_slot()
@@ -290,6 +315,9 @@ class Handler(BaseHTTPRequestHandler):
         if getattr(self, '_transport_trace', None):
             self.send_header('X-Bridge-Request-Id', self._transport_trace['id'])
         self.send_header("Cache-Control", cache_control)
+        if self.headers.get('Host') in self.server.secure_hosts and self.headers.get('X-CMB-Device'):
+            self.send_header('X-CMB-Instance', self.server.instance_id)
+            self.send_header('X-CMB-Clock', str(self.server.proofs.now()))
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Frame-Options", "SAMEORIGIN" if preview_shell or mermaid_shell or visualize_shell else "DENY")
@@ -346,7 +374,7 @@ class Handler(BaseHTTPRequestHandler):
         # including long-lived pages that do not revisit /api/auth.
         if cookie is None and 200 <= status < 300 and urlsplit(self.path).path.startswith('/api/'):
             token = self.token()
-            if token and self.server.auth.get(token):
+            if token and self._authorized_token == token and self.server.auth.get(token):
                 cookie = self.cookie(token)
         body = json.dumps(data, ensure_ascii=False).encode() if not isinstance(data, bytes) else data
         accepts_gzip = re.search(r'(?:^|,)\s*gzip\s*(?:;\s*q=([01](?:\.\d+)?))?\s*(?:,|$)',
@@ -429,10 +457,59 @@ class Handler(BaseHTTPRequestHandler):
         return f"{self.server.auth.cookie_name}={token}; Path=/; HttpOnly; SameSite=Strict{lifetime}{secure}"
 
     def client(self):
-        return self.server.auth.client(self.client_address[0], self.headers, self.headers.get('Host') in self.server.secure_hosts)
+        proxy = self.headers.get('Host') in self.server.secure_hosts and not isinstance(self.connection, ssl.SSLSocket)
+        return self.server.auth.client(self.client_address[0], self.headers, proxy)
+
+    def device_key(self, expected=None):
+        if not self._proof_checked:
+            self._proof_checked = True
+            self._device_key = self.server.proofs.verify(
+                proof_header(self.headers), self._origin, self.command, self.path, expected)
+        return self._device_key
+
+    def enrollment_key(self):
+        if self._local:
+            return None
+        key = self.device_key()
+        if not key:
+            raise PermissionError('请更新手机 App 或刷新页面后再登录')
+        return key
 
     def login_session(self):
-        return self.server.auth.get(self.token(), self.client(), self.headers.get('User-Agent', ''))
+        token = self.token()
+        if not token:
+            return None
+        auth = self.server.auth
+        known = auth.get(token)
+        if not known:
+            return None
+        expected = known.get('deviceKey')
+        if expected:
+            if self.device_key(expected) != expected:
+                return None
+        elif (not self._local or known.get('peer') not in LOOPBACK or known.get('source') != 'direct'
+              or known.get('ip') not in LOOPBACK):
+            return None
+        with auth.lock:
+            # A desktop confirmation or revocation can race signature checking.
+            if auth.sessions.get(auth.key(token)) is not known or known.get('deviceKey') != expected:
+                return None
+            session = auth.get(token, self.client(), self.headers.get('User-Agent', ''))
+            if session:
+                self._authorized_token = token
+            return session
+
+    def device_challenge(self, session):
+        if self._local:
+            return {}
+        result = {'deviceProof': self.server.proofs.challenge()}
+        token = self.token() if not session else ''
+        legacy = self.server.auth.get(token) if token else None
+        if legacy and legacy.get('trustedDevice') and not legacy.get('deviceKey'):
+            code = self.server.auth.request_device(token, self.device_key(), self.client()['ip'])
+            if code:
+                result.update(deviceConfirmation=code, authStatus='confirmationPending')
+        return result
 
     def token(self):
         cookie = SimpleCookie()
@@ -458,10 +535,21 @@ class Handler(BaseHTTPRequestHandler):
             raise PermissionError("此访问地址未在网关配置中允许")
         host = self.headers.get('Host', '')
         local_host = urlsplit('http://' + host).hostname in ('127.0.0.1', '::1', 'localhost')
+        peer = self.client_address[0]
+        self._local = not self.server.lan_tls and local_host and peer in LOOPBACK and self.connection.getsockname()[0] in LOOPBACK
+        if not self._local:
+            tls = isinstance(self.connection, ssl.SSLSocket)
+            proxy = (not self.server.lan_tls and peer in LOOPBACK) or (
+                host != self.server.lan_host and peer in self.server.auth.policy['trustedProxies'])
+            if local_host or host not in self.server.secure_hosts or not (tls or proxy):
+                raise PermissionError('远程连接需要 HTTPS')
+            if tls and host != self.server.lan_host:
+                raise PermissionError('局域网连接地址不匹配')
         if not self.server.local_access and (local_host or (self.connection.getsockname()[0] in ('127.0.0.1', '::1') and host not in self.server.secure_hosts)):
             raise PermissionError('本机网页访问已关闭')
         origin = self.headers.get("Origin")
         expected_origin = ('https://' if host in self.server.secure_hosts else 'http://') + host
+        self._origin = expected_origin
         if len(self.headers.get_all("Origin", [])) > 1 or (origin and origin != expected_origin) or (write and not origin):
             raise PermissionError("不允许跨站请求")
         # External links may open the public HTML shell. Fetches, embedded pages
@@ -582,6 +670,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(405)
 
     def handle_method(self, write):
+        self._authorized_token = self._device_key = None
+        self._proof_checked = False
         # Correlate transport boundaries without recording identities, URLs,
         # credentials or message contents. Reset for each keep-alive request.
         path = urlsplit(self.path).path
@@ -607,6 +697,18 @@ class Handler(BaseHTTPRequestHandler):
                 LOG.log(level, 'HTTP transport id=%s ray=%s route=%s stage=response status=%d written=%s elapsed_ms=%.1f',
                         self._transport_trace['id'], ray, operation or 'static', self._transport_status, self._transport_written, elapsed)
 
+    def lan_certificate(self):
+        self.close_connection = True
+        host = self.server.lan_host
+        if (not host or self.command != 'GET' or self.headers.get_all('Host') != [host]
+                or host not in self.server.secure_hosts or self.headers.get('Cookie')
+                or self.headers.get('Authorization') or self.headers.get('Origin')
+                or not self.server.auth.permitted(self.client_address[0])):
+            raise PermissionError('证书请求不可用')
+        query = parse_qs(urlsplit(self.path).query, max_num_fields=2)
+        return self.output(200, self.server.lan_identity.bootstrap(
+            self.server.pairing, 'https://' + host, query.get('id', [''])[0], query.get('challenge', [''])[0]))
+
     def _handle_method(self, write):
         try:
             if urlsplit(self.path).path == '/harness' or urlsplit(self.path).path.startswith('/harness/'):
@@ -619,6 +721,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise PermissionError('仅允许本机状态检查')
                 return self.output(200, {'service': 'codex-mobile-bridge', 'instanceId': self.server.instance_id,
                                          'notifications': self.server.notifications is not None})
+            if not write and urlsplit(self.path).path == '/api/connection/certificate':
+                return self.lan_certificate()
             self.check_request(write)
             path = urlsplit(self.path).path
             query = parse_qs(urlsplit(self.path).query)
@@ -658,8 +762,10 @@ class Handler(BaseHTTPRequestHandler):
                                          **({"computer": {"name": socket.gethostname(), "platform": platform.system()}} if session else {}),
                                          **({'mobileRoutes': discovery.mobile_routes(self.token())} if session and discovery and self.server.auth.mobile_client(self.headers.get('User-Agent', '')) else {}),
                                          **({'connection': discovery.descriptor(self.token())} if session and discovery else {}),
+                                         **self.device_challenge(session),
                                          "notifications": self.server.notifications is not None,
-                                         "passwordless": self.server.auth.config.get("mode") == "none",
+                                         "pairingOnly": not self._local and self.server.auth.config.get("mode") == "none",
+                                         "passwordless": self._local and self.server.auth.config.get("mode") == "none",
                                          "transport": "poll" if self.headers.get("Host", "").endswith(".trycloudflare.com") else "sse"},
                                    cookie=self.cookie(self.token()) if session else None)
             if not write and path == '/api/connection/prove':
@@ -678,8 +784,13 @@ class Handler(BaseHTTPRequestHandler):
                 username, password = body.get("username", ""), body.get("password", "")
                 if not isinstance(username, str) or not isinstance(password, str) or len(username) > 200 or len(password) > 1000:
                     raise ValueError("账号或密码格式不正确")
-                token, session = self.server.auth.login(username, password, self.client()['ip'], self.headers.get('User-Agent', ''), self.client(), remember=body.get('remember'))
-                self.server.auth.logout(self.token())
+                key = self.enrollment_key()
+                if key and self.server.auth.config.get('mode') == 'none':
+                    raise PermissionError('请使用电脑网关显示的二维码配对')
+                token, session = self.server.auth.login(username, password, self.client()['ip'], self.headers.get('User-Agent', ''),
+                                                        self.client(), remember=body.get('remember'), device_key=key)
+                if self.login_session():
+                    self.server.auth.logout(self.token())
                 return self.output(200, {"csrf": session["csrf"]}, cookie=self.cookie(token))
             if write and path == '/api/pair':
                 body = self.read_json()
@@ -687,8 +798,11 @@ class Handler(BaseHTTPRequestHandler):
                 origin = ('https://' if host in self.server.secure_hosts else 'http://') + host
                 if self.headers.get('Origin') != origin:
                     raise PermissionError('不允许的请求来源')
-                token, session = self.server.pairing.exchange(body.get('token'), origin, self.client()['ip'], self.headers.get('User-Agent', ''), self.client())
-                self.server.auth.logout(self.token())
+                token, session = self.server.pairing.exchange(body.get('token'), origin, self.client()['ip'],
+                                                              self.headers.get('User-Agent', ''), self.client(),
+                                                              device_key=self.enrollment_key())
+                if self.login_session():
+                    self.server.auth.logout(self.token())
                 return self.output(200, {'csrf': session['csrf']}, cookie=self.cookie(token))
             auth = self.authorized(write)
             if not auth:
@@ -2006,7 +2120,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('X-Chunk-SHA256', metadata['chunkSha256'])
         self.send_header('Content-Disposition', disposition + "; filename*=UTF-8''" + quote(metadata['name'], safe=''))
         token = self.token()
-        if token and self.server.auth.get(token): self.send_header('Set-Cookie', self.cookie(token))
+        if token and self._authorized_token == token and self.server.auth.get(token):
+            self.send_header('Set-Cookie', self.cookie(token))
         self.end_headers()
         remaining = metadata['length']
         try:

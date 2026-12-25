@@ -16,11 +16,14 @@ function connectionCheckIdentity(row){return JSON.stringify([snapshot?.dataDir,s
 function isLoopbackAddress(url){
   return ['127.0.0.1','localhost','[::1]'].includes(new URL(url).hostname);
 }
-function connectionEntrances(urls,connections=[]){
+function isLanAddress(url,value){
+  return !isLoopbackAddress(url)&&(value?.lanUrls?.includes(url)||url.startsWith('http://'));
+}
+function connectionEntrances(urls,connections=[],value=typeof snapshot==='undefined'?null:snapshot){
   const tailscale=new Set(connections.filter(row=>row.enabled&&row.accessMode==='tailscale').map(row=>row.publicUrl.replace(/\/$/,'')));
   const entries={remote:[],lan:[],local:[]};
   for(const url of urls){
-    const kind=url.startsWith('https://')?'remote':isLoopbackAddress(url)?'local':'lan';
+    const kind=isLoopbackAddress(url)?'local':isLanAddress(url,value)?'lan':'remote';
     const label=kind==='remote'?(tailscale.has(url.replace(/\/$/,''))?'Tailscale':'远程 HTTPS'):kind==='lan'?'局域网':'本机网页';
     entries[kind].push({url,kind,label});
   }
@@ -72,7 +75,7 @@ function renderAddresses(node,urls,{status='',statusAction,interactive=false}={}
 }
 function renderLocalAddresses(value){
   const {preferences,runtime}=value;
-  const urls=runtime.running?value.urls.filter(url=>url.startsWith('http://')):[];
+  const urls=runtime.running?value.urls.filter(url=>isLoopbackAddress(url)||isLanAddress(url,value)):[];
   const localUrl=urls.find(isLoopbackAddress);
   const lanUrls=urls.filter(url=>!isLoopbackAddress(url));
   const status=t(runtime.running?'暂无可用地址':'网关未启动');
@@ -92,7 +95,7 @@ function updateQuickEntry(node,enabled){
   const running=snapshot?.runtime.running;
   const fixed=new Set(snapshot?.preferences.connections.filter(row=>row.enabled).map(row=>row.publicUrl));
   const address=enabled&&running&&snapshot?.quickTunnel?.state==='ready'
-    ? snapshot.urls.find(url=>url.startsWith('https:')&&!fixed.has(url.replace(/\/$/,''))) : '';
+    ? snapshot.urls.find(url=>url.startsWith('https:')&&!isLanAddress(url,snapshot)&&!fixed.has(url.replace(/\/$/,''))) : '';
   const missingComponent=!address&&snapshot?.cloudflared?.available===false
     && (enabled||quickSetupDataDir===snapshot.dataDir);
   const status=t(missingComponent?'未找到 Cloudflare 组件'

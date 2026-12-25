@@ -69,6 +69,9 @@ final class OfflineBridge {
  void attach(WebView view,String address,String name,String token,BooleanSupplier current) {
   attach(view,address,name,token,address,null,current);
  }
+ void attachDirect(WebView view,String document,String address,String name,String token,BooleanSupplier current) {
+  attach(view,document,name,token,address,null,current);
+ }
  void attachCloud(WebView view,String address,String name,String token,String archiveAddress,CloudDownloadGrant grant,BooleanSupplier current) {
   if(grant==null||!archiveAddress.matches("https://[a-f0-9]{64}\\.cloud\\.codexbridge\\.invalid"))return;
   attach(view,address,name,token,archiveAddress,grant,current);
@@ -76,7 +79,7 @@ final class OfflineBridge {
  private void attach(WebView view,String address,String name,String token,String archiveAddress,CloudDownloadGrant grant,BooleanSupplier current) {
   if(link!=null||!current.getAsBoolean())return;
   WebMessagePort[] channel=view.createWebMessageChannel();
-  Link local=new Link(channel[0],address,name,archiveAddress,grant,current);
+  Link local=new Link(channel[0],grant==null?archiveAddress:address,name,archiveAddress,grant,current);
   link=local;
   channel[0].setWebMessageCallback(new WebMessagePort.WebMessageCallback(){
    @Override public void onMessage(WebMessagePort port,WebMessage message) {
@@ -282,13 +285,13 @@ final class OfflineBridge {
    byte[] data=null;
    String hash="",failure=null;
    try{
-    connection=(HttpURLConnection)new URL(target).openConnection();
+    connection=DirectTransport.connect(target);
     connection.setInstanceFollowRedirects(false);
     connection.setConnectTimeout(15_000);connection.setReadTimeout(20_000);
     connection.setUseCaches(false);
     if(local.grant!=null){for(java.util.Map.Entry<String,String> header:local.grant.authorize(target).entrySet())connection.setRequestProperty(header.getKey(),header.getValue());}
     else connection.setRequestProperty("Cookie",cookie);
-    connection.setRequestProperty("Origin",GatewayURL.httpOrigin(local.address));
+    connection.setRequestProperty("Origin",DirectTransport.secure(GatewayURL.httpOrigin(local.address)));
     connection.setRequestProperty("User-Agent","BridgeMobile/0.1-Android");
     connection.setRequestProperty("Accept-Encoding","identity");
     int status=connection.getResponseCode();
@@ -342,7 +345,7 @@ final class OfflineBridge {
  private OfflineArchive.Account authorize(Link local,String gateway,String identity,boolean refresh)throws Exception {
   if(local.grant!=null)return authorizeCloud(local,gateway,identity,refresh);
   CookieManager cookies=CookieManager.getInstance();
-  String header=cookies.getCookie(local.address+"/");
+  String header=cookies.getCookie(DirectTransport.secure(local.address)+"/");
   String before=EventClient.sessionCookie(header,local.address);
   if(!refresh&&!before.isEmpty()&&before.equals(local.verifiedCookie)&&same(local.account,gateway,identity)) {
    OfflineArchive.Account current=archive.account(local.account.id);
@@ -352,7 +355,7 @@ final class OfflineBridge {
   JSONObject auth=EventClient.request(local.address,"/api/auth",null,null);
   JSONObject scope=auth.optJSONObject("sessionSync");
   String authenticatedName=auth.optString("cookieName");
-  String after=EventClient.sessionCookie(cookies.getCookie(local.address+"/"),local.address);
+  String after=EventClient.sessionCookie(cookies.getCookie(DirectTransport.secure(local.address)+"/"),local.address);
   String original=BindingSelection.cookie(header,authenticatedName);
   if(original.isEmpty()&&!before.isEmpty()&&before.startsWith("codex_mobile_session="))original=authenticatedName+"="+EventClient.tokenValue(before);
   if(link!=local||!foreground||original.isEmpty()||!original.equals(after))throw new IllegalStateException("Changed login");

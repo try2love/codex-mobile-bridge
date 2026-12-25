@@ -71,7 +71,7 @@ enum MobileCloud {
     static var calls: [[String: Any]] = []
     static func run(_ input: [String: Any], _ done: @escaping (Result<[String: Any], Error>) -> Void) { calls.append(input); done(.success([:])) }
 }
-''' + section('enum MobileClientIdentity {', 'private enum DeviceBinding {') + cloud + redirect + '''
+''' + section('enum MobileClientIdentity {', 'enum DeviceBinding {') + cloud + redirect + '''
 final class Controller {
     struct UpdatePreferences { var enabled = true }
     var appUpdates = UpdatePreferences()
@@ -98,6 +98,7 @@ final class Controller {
 (WORK / 'CloudFixture.swift').write_text(fixture)
 try:
     subprocess.run(['xcrun', 'swiftc', '-module-cache-path', str(WORK / 'module-cache'),
+                    str(ROOT / 'mobile/tests/DirectGatewayFixture.swift'),
                     str(ROOT / 'mobile/ios/BridgePreview/GatewayURL.swift'),
                     str(ROOT / 'mobile/ios/BridgePreview/ConnectionDiscovery.swift'),
                     str(ROOT / 'mobile/ios/BridgePreview/DownloadManager.swift'),

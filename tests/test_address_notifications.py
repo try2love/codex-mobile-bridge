@@ -175,11 +175,11 @@ class AddressNotificationTests(unittest.TestCase):
 
     def test_manual_test_uses_current_entry_without_touching_delivery_ledger(self):
         desktop = Desktop(self.directory)
-        with patch.object(desktop, 'snapshot', return_value={'notificationUrls': [A, 'http://192.168.1.3:8787']}), \
+        with patch.object(desktop, 'snapshot', return_value={'notificationUrls': [A, 'https://192.168.1.3:8787']}), \
              patch('bridge.features.notifications.addresses.publish') as send:
             desktop.test_notification({'channel': 'address'})
             self.assertEqual(send.call_args.args[3], A)
-            self.assertIn('http://192.168.1.3:8787', send.call_args.args[2])
+            self.assertIn('https://192.168.1.3:8787', send.call_args.args[2])
             self.assertFalse(self.manager.path.exists())
         with patch.object(desktop, 'snapshot', return_value={'notificationUrls': []}):
             with self.assertRaises(ValueError):desktop.test_notification({'channel': 'address'})
@@ -205,22 +205,22 @@ class AddressNotificationTests(unittest.TestCase):
                            {'id': 'nas', 'accessMode': 'nas', 'enabled': True, 'publicUrl': 'https://nas.example'},
                            {'id': 'off', 'accessMode': 'nas', 'enabled': False, 'publicUrl': 'https://off.example'}]}
         hosts = ['127.0.0.1', 'localhost', '::1', '0.0.0.0', '192.168.1.3', '192.168.55.1']
-        self.assertEqual(entry_urls(preferences, hosts), ['https://nas.example', 'http://192.168.1.3:8787'])
+        self.assertEqual(entry_urls(preferences, hosts), ['https://nas.example', 'https://192.168.1.3:8787'])
         self.assertEqual(entry_urls(preferences, hosts, A, {'server': {'state': 'connected'}}),
-                         ['https://server.example', 'https://nas.example', A, 'http://192.168.1.3:8787'])
+                         ['https://server.example', 'https://nas.example', A, 'https://192.168.1.3:8787'])
         preferences['lan'] = False
         self.assertEqual(entry_urls(preferences, hosts, '', {'server': {'state': 'retrying'}}), ['https://nas.example'])
 
     def test_dynamic_lan_addresses_replace_stale_startup_hosts(self):
         preferences = {'port': 8787, 'lan': True, 'lanAddresses': ['192.168.5.22'], 'connections': []}
         hosts = ['127.0.0.1', 'localhost', '192.168.5.22']
-        self.assertEqual(entry_urls(preferences, hosts), ['http://192.168.5.22:8787'])
+        self.assertEqual(entry_urls(preferences, hosts), ['https://192.168.5.22:8787'])
         self.assertEqual(
             entry_urls(preferences, hosts, lan_addresses=['192.168.0.174']),
-            ['http://192.168.0.174:8787'])
+            ['https://192.168.0.174:8787'])
 
     def test_lan_and_fixed_addresses_resend_each_start_and_delayed_tunnel_updates(self):
-        urls = ['https://server.example', 'http://192.168.1.3:8787']
+        urls = ['https://server.example', 'https://192.168.1.3:8787']
         current = lambda: urls[:]
         with patch('bridge.features.notifications.addresses.publish') as send:
             manager = AddressNotifications(self.directory, current, 'first-run')
@@ -318,7 +318,7 @@ class AddressNotificationTests(unittest.TestCase):
 
     def test_manual_lan_only_requires_running_gateway(self):
         desktop = Desktop(self.directory)
-        with patch.object(desktop, 'snapshot', return_value={'notificationUrls': ['http://192.168.1.3:8787']}), \
+        with patch.object(desktop, 'snapshot', return_value={'notificationUrls': ['https://192.168.1.3:8787']}), \
              patch('bridge.features.notifications.addresses.publish') as send:
             desktop.test_notification({'channel': 'address'})
-            self.assertEqual(send.call_args.args[3], 'http://192.168.1.3:8787')
+            self.assertEqual(send.call_args.args[3], 'https://192.168.1.3:8787')

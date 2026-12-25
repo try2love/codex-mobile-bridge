@@ -26,6 +26,7 @@ export class NativeBridge {
   private displayIdentity: Promise<string> | null = null;
   channels: ((value: string) => string | null) | undefined = undefined;
   offline: ((value: string) => string | null) | undefined = undefined;
+  route: (() => string) | undefined = undefined;
   systemBars: ((top: string, bottom: string, current: () => boolean) => void) | undefined = undefined;
   saveFile: ((name: string, bytes: Uint8Array, current: () => boolean) => void) | undefined = undefined;
   appearanceChanged: (() => void) | undefined = undefined;
@@ -95,7 +96,7 @@ export class NativeBridge {
   }
 
   private async display(command: DisplayRequest, generation: number): Promise<void> {
-    const base = this.guard.base, cookie = DeviceBinding.cookies(base);
+    const base = this.route ? this.route() : this.guard.base, cookie = DeviceBinding.cookies(base);
     const current = (): boolean => this.guard.accepts(this.controller.getUrl(), this.controller.getUrl(), generation) && DeviceBinding.cookies(base) === cookie;
     let value: Object | null = null, ok = true;
     try {

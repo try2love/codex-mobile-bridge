@@ -135,6 +135,7 @@ class Auth:
         # process or its (possibly changed) login policy.
         self.cookie_name = self.COOKIE + '_' + secrets.token_hex(12)
         self.sessions = {}
+        self.pending_devices = {}
         self.usage = transfer_usage if transfer_usage is not None else TransferUsage(data_dir)
         self._owns_usage = transfer_usage is None
         self._closed = False
@@ -257,7 +258,7 @@ class Auth:
             return {'attemptsRemaining': 0 if blocked else max(0, self.MAX_FAILURES - self.failures.get(address, 0)),
                     'attemptLimit': self.MAX_FAILURES, 'blocked': blocked}
 
-    def login(self, username, password, address, user_agent='', client=None, remember=None):
+    def login(self, username, password, address, user_agent='', client=None, remember=None, *, device_key=None):
         if remember is not None and type(remember) is not bool:
             raise ValueError('记住密码选项格式不正确')
         address = canonical_ip(address)
@@ -280,9 +281,9 @@ class Auth:
                                if address in self.auto_blocks else '账号或密码不正确')
                     raise LoginRejected(message, self.login_status(address))
             self.failures.pop(address, None)
-            return self.new_session(address, user_agent, client, remember)
+            return self.new_session(address, user_agent, client, remember, device_key=device_key)
 
-    def new_session(self, address='', user_agent='', client=None, remember=None):
+    def new_session(self, address='', user_agent='', client=None, remember=None, *, device_key=None):
         with self.lock:
             if address and not self.permitted(address):
                 raise PermissionError('此 IP 已被访问规则禁止')
@@ -296,6 +297,8 @@ class Auth:
                        'trustedDevice': trusted, 'remembered': remember is True and not trusted,
                        'created': now, 'lastSeen': now, 'userAgent': user_agent[:512], 'clientInfo': describe_device(user_agent),
                        **(client or {'ip': address, 'peer': address, 'source': 'direct'})}
+            if device_key:
+                session['deviceKey'] = device_key
             if session['remembered']:
                 # A settings change must not extend or revoke an existing login on its next visit.
                 session['rememberHours'] = hours
@@ -319,7 +322,7 @@ class Auth:
             if session and self.valid(session):
                 if client:
                     now = time.time()
-                    upgrade = self.mobile_client(user_agent) and not session.get('trustedDevice')
+                    upgrade = not session.get('deviceKey') and self.mobile_client(user_agent) and not session.get('trustedDevice')
                     # Only legacy web cookies omitted the explicit remembered flag.
                     remembered = not session.get('trustedDevice') and session.get(
                         'remembered', session.get('persistent', True) and
@@ -386,6 +389,46 @@ class Auth:
         except (OSError, sqlite3.Error):
             logging.getLogger(__name__).warning('无法清理已失效登录的传输统计', exc_info=True)
 
+    def request_device(self, token, public, address):
+        """A legacy cookie may request confirmation but never enroll its own key."""
+        with self.lock:
+            session = self.get(token)
+            if (not session or not session.get('trustedDevice') or session.get('deviceKey')
+                    or not public or not self.permitted(address)):
+                return None
+            owner = self.key(token)
+            now = time.monotonic()
+            self.pending_devices = {key: row for key, row in self.pending_devices.items()
+                                    if row[1] > now and key[0] in self.sessions}
+            pair = (owner, public)
+            if pair not in self.pending_devices:
+                if sum(key[0] == owner for key in self.pending_devices) >= 4:
+                    return None
+                code = f'{secrets.randbelow(1000000):06d}'
+                if any(row[0] == code for row in self.pending_devices.values()):
+                    return None
+                self.pending_devices[pair] = (code, now + 300)
+            return self.pending_devices[pair][0]
+
+    def _approve_device(self, value):
+        owner, code = value.get('id'), value.get('code')
+        if not isinstance(owner, str) or not isinstance(code, str) or not re.fullmatch('[0-9]{6}', code):
+            raise ValueError('请输入手机上显示的六位确认码')
+        session = self.sessions.get(owner)
+        for (parent, public), (expected, deadline) in self.pending_devices.items():
+            if (owner == parent and session and self.valid(session) and not session.get('deviceKey')
+                    and session.get('trustedDevice') and deadline > time.monotonic()
+                    and hmac.compare_digest(expected, code)):
+                session['deviceKey'] = public
+                try:
+                    self.persist()
+                except Exception:
+                    session.pop('deviceKey')
+                    raise
+                self.pending_devices = {key: row for key, row in self.pending_devices.items() if key[0] != owner}
+                return
+        raise ValueError('确认码不匹配或已过期，请核对手机和所选设备')
+
     def manage(self, value):
         """Local desktop control only; never exposed as a public HTTP endpoint."""
         with self.lock:
@@ -414,6 +457,8 @@ class Auth:
                     if session:
                         self._discard_usage(value['id'])
                 self.persist()
+            elif action == 'approve-device':
+                self._approve_device(value)
             elif action == 'rename':
                 session = self.sessions.get(value.get('id'))
                 name = value.get('name')
@@ -431,8 +476,9 @@ class Auth:
                 return self.usage.summary(key)
             elif action != 'list':
                 raise ValueError('未知设备管理操作')
+            pending = {owner for (owner, _), (_, deadline) in self.pending_devices.items() if deadline > time.monotonic()}
             return {'policy': {k: list(v) if isinstance(v, list) else v for k, v in self.policy.items()},
                     'autoBlocks': sorted(self.auto_blocks.values(), key=lambda row: row['blockedAt'], reverse=True),
-                    'sessions': sorted([{'id': k, 'clientInfo': v.get('clientInfo') or describe_device(v.get('userAgent', '')), **{field: val for field, val in v.items() if field not in ('csrf', 'routeBindings', 'routeRenewal', 'routeLegacyRenewal')}}
+                    'sessions': sorted([{'id': k, **({'confirmationPending': True} if k in pending else {}), 'clientInfo': v.get('clientInfo') or describe_device(v.get('userAgent', '')), **{field: val for field, val in v.items() if field not in ('csrf', 'deviceKey', 'routeBindings', 'routeUpgrade', 'routeRenewal', 'routeLegacyRenewal')}}
                                         for k, v in self.sessions.items() if self.valid(v)],
                                        key=lambda row: row['lastSeen'], reverse=True)}

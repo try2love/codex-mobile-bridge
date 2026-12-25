@@ -6,6 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
+from device_signer import DeviceSigner
 from pathlib import Path
 from unittest.mock import patch
 
@@ -17,7 +18,8 @@ from bridge.features.auth.pairing import Pairing, phone_origin
 
 ROOT = Path(__file__).resolve().parents[1]
 (ROOT / '.tmp').mkdir(exist_ok=True)
-ORIGIN = 'http://192.0.2.1:8787'
+ORIGIN = 'https://192.0.2.1:8787'
+LOCAL = 'http://127.0.0.1:8787'
 
 
 class PairingTests(unittest.TestCase):
@@ -98,6 +100,34 @@ class PairingTests(unittest.TestCase):
         for url in ['http://localhost:8787', 'http://127.0.0.1', 'http://[::1]', 'https://a.localhost', 'https://evil.test', ORIGIN+'/?token=abc']:
             with self.assertRaises(ValueError): self.grant(url)
 
+    def test_terminal_pairing_and_legacy_approval_use_only_private_control(self):
+        from run import phone_control
+        with tempfile.TemporaryDirectory(dir=ROOT / '.tmp') as name:
+            control = GatewayControl(name)
+            control.start(lambda: None, self.pairing.control, 'fixture', self.auth)
+            try:
+                with patch('sys.stdout.isatty', return_value=False), self.assertRaises(ValueError):
+                    phone_control(name, ORIGIN)
+                self.assertFalse(self.pairing.grants)
+                with patch('sys.stdout.isatty', return_value=True), patch('sys.stdin.isatty', return_value=True), \
+                        patch('builtins.print') as output:
+                    with self.assertRaises(ValueError):
+                        phone_control(name, LOCAL)
+                    phone_control(name, ORIGIN)
+                    link = output.call_args.args[0]
+                    self.assertTrue(link.startswith(ORIGIN + '/#pair='))
+                    self.redeem({'url': link})
+                    old, session = self.auth.new_session('192.0.2.9', 'BridgeMobile/1-Android')
+                    key = DeviceSigner().public
+                    code = self.auth.request_device(old, key, '192.0.2.9')
+                    with patch('getpass.getpass', return_value=code):
+                        phone_control(name, None)
+                    self.assertEqual(session['deviceKey'], key)
+                    self.assertNotIn(code, output.call_args.args[0])
+                self.assertEqual(list(control.pairing_dir.iterdir()), [])
+            finally:
+                control.close()
+
     def test_local_control_requests_are_private_and_cleaned(self):
         with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as name:
             control = GatewayControl(name)
@@ -142,7 +172,8 @@ class PairingHTTPTests(unittest.TestCase):
         cls.password = {'mode': 'password', 'username': 'test', **password_record('test-password-long')}
 
     def setUp(self):
-        self.server = GatewayServer(('127.0.0.1', 0), object(), {'auth': self.password, 'origins': [ORIGIN, 'https://example.com']}, ROOT/'web')
+        self.device = DeviceSigner()
+        self.server = GatewayServer(('127.0.0.1', 0), object(), {'auth': self.password, 'origins': [ORIGIN, LOCAL, 'https://example.com']}, ROOT/'web')
         self.worker = threading.Thread(target=self.server.serve_forever, daemon=True); self.worker.start()
 
     def tearDown(self):
@@ -150,7 +181,7 @@ class PairingHTTPTests(unittest.TestCase):
 
     def request(self, path, body=None, origin=ORIGIN, cookie=None, host='192.0.2.1:8787', user_agent=''):
         connection = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=3)
-        headers = {'Host': host}
+        headers = {'Host': host, 'X-CMB-Device': self.device.sign(self.server, origin or ORIGIN, 'POST' if body is not None else 'GET', path)}
         if origin: headers['Origin'] = origin
         if cookie: headers['Cookie'] = cookie
         if user_agent: headers['User-Agent'] = user_agent
@@ -193,11 +224,16 @@ class PairingHTTPTests(unittest.TestCase):
     def test_legacy_mobile_cookie_upgrades_only_while_still_valid(self):
         with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as directory:
             self.server.auth = Auth(self.password, directory)
-            token, session = self.server.auth.new_session('127.0.0.1', 'Legacy mobile browser')
-            cookie = Auth.COOKIE + '=' + token
             ua = 'Mozilla/5.0 BridgeMobile/0.1-Android'
+            token, session = self.server.auth.new_session('192.0.2.2', ua)
+            cookie = Auth.COOKIE + '=' + token
             with patch('bridge.features.auth.auth.time.time', return_value=session['created'] + 11 * 3600):
                 self.server.auth = Auth(self.password, directory)
+                _, pending, refreshed = self.request('/api/auth', cookie=cookie, user_agent=ua)
+                self.assertFalse(pending['authenticated'])
+                self.assertIsNone(refreshed)
+                self.assertEqual(pending['authStatus'], 'confirmationPending')
+                self.server.auth.manage({'action': 'approve-device', 'id': Auth.key(token), 'code': pending['deviceConfirmation']})
                 _, value, refreshed = self.request('/api/auth', cookie=cookie, user_agent=ua)
                 self.assertTrue(value['trustedDevice'])
                 self.assertIn('Max-Age=34560000', refreshed)
@@ -238,7 +274,7 @@ class PairingHTTPTests(unittest.TestCase):
         self.assertEqual(self.request('/api/login', {'username': 'test', 'password': 'test-password-long'},
                                       origin=ORIGIN, host='example.com')[0], 403)
         self.assertEqual(self.request('/api/auth', origin=public, host='192.0.2.1:8787')[0], 403)
-        self.assertEqual(self.request('/api/auth', origin=ORIGIN, host='192.0.2.1:8787')[0], 403)
+        self.assertEqual(self.request('/api/auth', origin=LOCAL, host='127.0.0.1:8787')[0], 403)
         connection = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=3)
         connection.putrequest('GET', '/api/auth', skip_host=True)
         connection.putheader('Host', 'example.com')
@@ -269,7 +305,7 @@ class PairingHTTPTests(unittest.TestCase):
         self.server.local_access = False
         connection = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=3)
         try:
-            connection.request('GET', '/api/auth', headers={'Host': '192.0.2.1:8787', 'Origin': ORIGIN})
+            connection.request('GET', '/api/auth', headers={'Host': '127.0.0.1:8787', 'Origin': LOCAL})
             rejected = connection.getresponse()
             self.assertEqual(rejected.status, 403)
             self.assertEqual(rejected.getheader('Connection'), 'close')

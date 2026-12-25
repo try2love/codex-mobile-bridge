@@ -87,6 +87,6 @@ def java_tool(name):
     return str(Path(java_home) / 'bin' / name) if java_home else shutil.which(name)
 source = ROOT / 'mobile/android/src/io/github/try2love/codexbridge'
 subprocess.run([java_tool('javac'), '-encoding', 'UTF-8', '-cp', str(jar), '-d', str(WORK),
-                str(clock), str(source/'GatewayURL.java'), str(source/'GatewayProbe.java'), str(runner)], check=True)
+                str(ROOT / 'mobile/tests/DirectTransportFixture.java'), str(clock), str(source/'GatewayURL.java'), str(source/'GatewayProbe.java'), str(runner)], check=True)
 subprocess.run([java_tool('java'), '-cp', str(WORK)+os.pathsep+str(jar),
                 'io.github.try2love.codexbridge.GatewayProbeTests'], check=True)

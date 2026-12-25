@@ -70,7 +70,7 @@ def entry_urls(preferences, hosts, quick_url='', external_status=None, lan_addre
             if address.is_loopback or address.is_unspecified or address.is_multicast:
                 continue
             if selected is None or host in selected:
-                urls.append(f'http://{host}:{preferences["port"]}')
+                urls.append(f'https://{host}:{preferences["port"]}')
     return list(dict.fromkeys(urls))
 
 

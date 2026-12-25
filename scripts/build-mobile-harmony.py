@@ -18,6 +18,7 @@ SOURCE_PATHS = ('mobile/harmony', 'mobile/shared/web', 'mobile/shared/cloud', 'n
                 'scripts/build-mobile-cloud-prototype.py', 'scripts/native_build_paths.py',
                 'scripts/build-mobile-harmony.py', 'scripts/prepare-harmony.py',
                 'scripts/build-offline-shell.py', 'bridge/api/assets.py',
+                'bridge/api/html_preview.py', 'bridge/api/mermaid_render.py', 'bridge/api/visualize.py',
                 'bridge/resources.py', 'bridge/__init__.py', 'bridge/api/__init__.py',
                 'mobile/NOTICE.md', 'mobile/licenses', 'LICENSE', 'NOTICE')
 REQUIRED_SOURCES = ('scripts/harmony_native_ui.py', 'mobile/android/res/values/colors.xml',

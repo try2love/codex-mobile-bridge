@@ -326,6 +326,7 @@ dependencies = [
  "hyper-util",
  "jni",
  "reqwest",
+ "ring",
  "rustls",
  "rustls-platform-verifier",
  "serde",

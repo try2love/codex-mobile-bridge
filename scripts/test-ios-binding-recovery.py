@@ -42,7 +42,7 @@ server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 try:
     source = (ROOT / 'mobile/ios/BridgePreview/App.swift').read_text()
-    binding = source[source.index('private enum DeviceBinding'):source.index('final class BridgeNavigationController')]
+    binding = source[source.index('enum DeviceBinding'):source.index('final class BridgeNavigationController')]
     redirect = source[source.index('final class NoRedirect:'):source.index('// Foreground-only')]
     main = '''import Foundation
 import Security
@@ -79,7 +79,7 @@ dispatchMain()
 '''
     (WORK / 'main.swift').write_text(main)
     subprocess.run(['xcrun', 'swiftc', '-module-cache-path', str(WORK / 'cache'),
-                    str(ROOT / 'mobile/ios/BridgePreview/GatewayURL.swift'), str(WORK / 'main.swift'),
+                    str(ROOT / 'mobile/tests/DirectGatewayFixture.swift'), str(ROOT / 'mobile/ios/BridgePreview/GatewayURL.swift'), str(WORK / 'main.swift'),
                     '-o', str(WORK / 'binding-tests')], check=True)
     subprocess.run([str(WORK / 'binding-tests'), f'http://127.0.0.1:{server.server_port}'], check=True, timeout=30)
 finally:

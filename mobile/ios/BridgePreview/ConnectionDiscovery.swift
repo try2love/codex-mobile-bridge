@@ -12,7 +12,7 @@ final class ConnectionDiscovery: NSObject, URLSessionTaskDelegate, @unchecked Se
         set { lock.lock(); stopped = newValue; lock.unlock() }
     }
     private lazy var session: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
+        let config = DirectGatewayProtocol.configuration
         config.httpShouldSetCookies = false; config.httpCookieStorage = nil; config.urlCredentialStorage = nil; config.urlCache = nil
         config.timeoutIntervalForRequest = probeTimeout ?? 6; config.timeoutIntervalForResource = probeTimeout ?? 10
         return URLSession(configuration: config, delegate: self, delegateQueue: nil)
@@ -33,9 +33,13 @@ final class ConnectionDiscovery: NSObject, URLSessionTaskDelegate, @unchecked Se
               d["discoveryKey"]?.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil, !secret.isEmpty else { return nil }
         return d.merging(["binding": hash(secret)]) { _, new in new }
     }
-    fileprivate func read(_ address: String, key: String? = nil, cookie: String? = nil, csrf: String? = nil, body: [String:Any]? = nil) async throws -> [String: Any] {
+    fileprivate func read(_ address: String, key: String? = nil, cookie: String? = nil, csrf: String? = nil, body: [String:Any]? = nil, verifier: String? = nil) async throws -> [String: Any] {
         guard !cancelled, let url = URL(string: address) else { throw URLError(.cancelled) }
         var request = URLRequest(url: url); request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let verifier, let scoped = (request as NSURLRequest).mutableCopy() as? NSMutableURLRequest {
+            URLProtocol.setProperty(verifier, forKey:"BridgeVerifier", in:scoped)
+            request = scoped as URLRequest
+        }
         if let key { request.setValue(key, forHTTPHeaderField: "X-Discovery-Key") }
         if let cookie {
             request.setValue(cookie, forHTTPHeaderField:"Cookie")
@@ -63,7 +67,7 @@ final class ConnectionDiscovery: NSObject, URLSessionTaskDelegate, @unchecked Se
             guard !cancelled else { return old }
             guard let target = try? GatewayURL.origin(endpoint), target == GatewayURL.httpOrigin(target), target.hasPrefix("https://") else { continue }
             let nonce = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased()
-            guard let proof = try? await read(target + "/api/connection/prove?id=" + Self.hash(key) + "&challenge=" + nonce), proof["deviceId"] as? String == device, let code = proof["proof"] as? String,
+            guard let proof = try? await read(target + "/api/connection/prove?id=" + Self.hash(key) + "&challenge=" + nonce, verifier:key), proof["deviceId"] as? String == device, let code = proof["proof"] as? String,
                   code.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else { continue }
             if Self.verify(code, key: key, device: device, target: target, nonce: nonce) { return target }
         }
@@ -85,6 +89,9 @@ private actor ChannelProbeSlots {
 }
 
 enum GatewayChannels {
+    static func selectionId(_ url: String) -> String {
+        url.hasPrefix("https://") && url.hasSuffix(".trycloudflare.com") ? "quick-tunnel" : DirectGatewayProtocol.secure(url)
+    }
     static func vault(_ device: String) -> String { "https://" + device + ".route.invalid" }
     static func token(_ root: String, anchor: String, target: String) -> String {
         if target == anchor { return root }
@@ -103,9 +110,9 @@ enum GatewayChannels {
             let probe = ConnectionDiscovery(probeTimeout: remaining)
             defer { probe.cancel() }
             do {
-                let response = try await probe.read(target + "/api/connection/prove?device=" + device + "&id=" + ConnectionDiscovery.hash(key) + "&challenge=" + nonce)
+                let response = try await probe.read(target + "/api/connection/prove?device=" + device + "&id=" + ConnectionDiscovery.hash(key) + "&challenge=" + nonce, verifier:key)
                 guard response["deviceId"] as? String == device, let code = response["proof"] as? String else { return false }
-                return ConnectionDiscovery.verify(code, key: key, device: device, target: target, nonce: nonce)
+                return ConnectionDiscovery.verify(code, key: key, device: device, target: DirectGatewayProtocol.secure(target), nonce: nonce)
             } catch let error as URLError where error.code == .timedOut && budget == 4 {
                 continue
             } catch { return false }

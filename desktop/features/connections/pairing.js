@@ -71,7 +71,7 @@ function bindNetworkPairing(){
 function openNetworkPairing(url,{transfer=false}={}){
   const dialog=$('network-pairing');
   if(dialog.open||!snapshot?.runtime.running||!snapshot.urls.includes(url))return;
-  if(transfer&&(!snapshot.preferences.lan||!url.startsWith('http://')||isLoopbackAddress(url)))return;
+  if(transfer&&(!snapshot.preferences.lan||!isLanAddress(url,snapshot)))return;
   closeNetworkPairing();
   $('network-pairing-address').textContent=url;
   const entry=appendPairing($('network-pairing-content'),url,true,{dialog:true,transfer});
@@ -115,7 +115,7 @@ function renderPairingEntry(entry){
   const time=Math.floor(remaining/60)+':'+String(remaining%60).padStart(2,'0');
   const countdown=active?t('二维码剩余时间 {time}').replace('{time}',time):'';
   const session=active?pairingSessionHint(grant.mobileHours):'';
-  const hint=t(entry.transfer?'使用新版手机 App 扫码，选择要保存到手机的会话，核对下载量后开始传输。':'使用 Bridge App 或手机相机扫码登录。');
+  const hint=t(entry.transfer?'使用新版手机 App 扫码，选择要保存到手机的会话，核对下载量后开始传输。':isLanAddress(entry.url,snapshot)?'使用 Bridge App 扫码，安全直连这台电脑。':'使用 Bridge App 或手机相机扫码登录。');
   entry.error.textContent=t(entry.errorMessage||'');entry.error.hidden=!entry.errorMessage;
   entry.refresh.textContent=t('刷新二维码');entry.refresh.disabled=entry.busy||!entry.running;
   if(entry.dialog){

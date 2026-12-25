@@ -298,13 +298,19 @@ class TerminalPanel {
     }catch(e){if(!this.disposed&&!this.restarting&&this.id===id){this.inputError=true;this.status.textContent=BridgeI18n.t(e.message)+BridgeI18n.t(this.operations[0]?.sent?' · 输入结果未确认；重试不会重复输入。':' · 终端尺寸未同步；输入尚未发送。');this.retry.hidden=false;this.send.disabled=true;this.term.options.disableStdin=true;}}
     finally{this.flushing=false;if(!this.disposed&&!this.inputError){this.send.disabled=!this.running;this.layout();this.flushDuplex();if(this.hadDuplex&&!this.duplex&&!this.duplexUnsupported&&!this.reconnectTimer)this.startDuplex();}}
   }
-  startDuplex(){
-    if(window.BridgeCloudWeb||window.BridgeChannelLink?.alternate||this.disposed||!this.running||this.duplexUnsupported||this.duplex||typeof WebSocket!=='function'||!this.workbench.csrf?.())return;
+  async startDuplex(){
+    if(window.BridgeDirect||window.BridgeCloudWeb||window.BridgeChannelLink?.alternate||this.disposed||!this.running||this.duplexUnsupported||this.duplex||typeof WebSocket!=='function'||!this.workbench.csrf?.())return;
     let socket;
     try{
       const address=new URL(this.url('&id='+encodeURIComponent(this.id)+'&after='+this.cursor),location.href);
       address.protocol=address.protocol==='https:'?'wss:':'ws:';
-      socket=new WebSocket(address.href,['terminal.v1',this.workbench.csrf()]);
+      let protocols=['terminal.v1',this.workbench.csrf()];
+      if(window.BridgeDevice?.protocols){
+        const target=this.id;
+        protocols=await window.BridgeDevice.protocols(address,protocols);
+        if(this.disposed||this.restarting||!this.running||this.duplex||target!==this.id)return;
+      }
+      socket=new WebSocket(address.href,protocols);
     }catch{return;}
     this.duplex=socket;this.duplexConnecting=true;
     const id=this.id;

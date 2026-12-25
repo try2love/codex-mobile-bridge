@@ -137,7 +137,25 @@ async function api(path,body,signal,authCurrent,onlineOnly=false,chatRead){
     try{data=await response.json();}catch(error){navigation?.check();trace?.('decode-failed',response.status);throw Object.assign(error,{status:response.status});}
     navigation?.check();
     trace?.('decoded',response.status);
+    if(path==='/api/auth'&&response.ok&&data?.deviceProof&&globalThis.window?.BridgeDevice){
+      data=await window.BridgeDevice.authenticate(data,async()=>{
+        const verified=await fetch(hostUrl(path),options);
+        if(!verified.ok)throw Object.assign(Error(t('请求失败')),{status:verified.status});
+        return verified.json();
+      });
+      navigation?.check();
+    }
     if(!response.ok){
+      if(response.status===401&&data.authStatus==='unknownRejected'&&body!==undefined&&csrf
+          &&(globalThis.window?.BridgeDirect||globalThis.window?.BridgeDevice?.protocols)){
+        // A gateway restart can invalidate just the proof. Recheck the session
+        // once before clearing drafts and navigation. Never repeat the write.
+        const check=await fetch(hostUrl('/api/auth'),{signal,credentials:'same-origin',cache:'no-store'});
+        const current=check.ok&&await check.json();
+        if(current?.authenticated&&current.csrf===options.headers['X-CSRF-Token']){
+          throw Object.assign(Error(t('连接已恢复，请先检查刚才的操作结果。')),{status:409,code:'device_proof_changed'});
+        }
+      }
       if((response.status===401||data.authStatus==='revoked'||onlineOnly&&response.status===403&&['expired','unknownRejected'].includes(data.authStatus))&&(!authCurrent||authCurrent()))authLost(data.authStatus);
       throw Object.assign(Error(data.error||t('请求失败')),{loginStatus:data.loginStatus,status:response.status,code:data.code});
     }
@@ -373,6 +391,51 @@ function renderLoginStatus(status=loginStatus){
 }
 document.addEventListener('bridge-language',()=>renderLoginStatus());
 function clearCodexProvisionalDrafts(){codexProvisionalDrafts.clear();for(let i=sessionStorage.length-1;i>=0;i--){const key=sessionStorage.key(i);if(key?.startsWith('draft:')||key?.startsWith('skills:'))sessionStorage.removeItem(key);}}
+function showPairingRequired(auth){
+  showLogin(false,auth.loginStatus);
+  $('credentials').hidden=true;
+  $('remember-login').parentElement.hidden=true;
+  $('login-button').hidden=true;
+  $('login-attempts').hidden=true;
+  $('login-error').textContent=t('请使用 Bridge App 扫描电脑网关的配对二维码。');
+}
+let confirmationCheck;
+function stopConfirmation(){
+  clearTimeout(confirmationCheck);
+  confirmationCheck=null;
+  const panel=$('device-confirmation');
+  if(panel){panel.hidden=true;$('device-check').onclick=null;$('login-button').hidden=false;}
+}
+function confirmPhone(auth){
+  const panel=$('device-confirmation'),check=$('device-check'),hint=$('device-confirmation-hint');
+  $('login').hidden=true;panel.hidden=false;
+  $('device-code').textContent=auth.deviceConfirmation;
+  hint.textContent=t('确认码五分钟内有效。确认后手机会自动连接，无需重新扫码。');
+  $('device-login').hidden=auth.pairingOnly;
+  $('device-login').onclick=()=>{stopConfirmation();showLogin(false,auth.loginStatus);};
+  const verify=async()=>{
+    if(check.disabled||check.onclick!==verify)return;
+    clearTimeout(confirmationCheck);
+    check.disabled=true;
+    try{
+      const next=await api('/api/auth');
+      if(check.onclick!==verify)return;
+      if(next.authenticated){stopConfirmation();csrf=next.csrf;return enter(next);}
+      if(!next.deviceConfirmation){stopConfirmation();return startFromLink(null);}
+      if($('device-code').textContent!==next.deviceConfirmation)return confirmPhone(next);
+    }catch{hint.textContent=t('暂时无法连接，请检查网络后重试。');}
+    finally{check.disabled=false;}
+    if(check.onclick===verify)schedule();
+  };
+  const expires=Date.now()+300000;
+  function schedule(){
+    if(Date.now()>=expires){hint.textContent=t('确认码已过期，点击下方按钮重新获取。');return;}
+    confirmationCheck=setTimeout(()=>document.hidden?schedule():verify(),4000);
+  }
+  check.onclick=verify;check.disabled=false;
+  window.BridgeBootstrap?.ready();
+  schedule();
+}
 function clearQuoteComposer(){if(typeof codexQuotes!=='undefined')codexQuotes?.reset();}
 function showLogin(passwordless=false,status){window.BridgeOfflineComposer?.suspend();sessionPins.suspend();renderCodexContext(null);clearQuoteComposer();if(typeof ChatTimeline!=='undefined')ChatTimeline.clearCache?.();else window.BridgeChatHistoryCache?.forget();draftGateway='';codexDraftScope=null;clearCodexProvisionalDrafts();codexActiveAccountId=undefined;window.BridgeDownloads?.clear();$('mobile-binding-status').hidden=true;if(typeof codexCliAccessPanel!=='undefined')codexCliAccessPanel?.clear();claudeCliAccessPanel?.clear();if(window.BridgeCloudWeb){location.replace('/');return;}if(window.BridgeSharedRelay){location.replace((window.BridgeRelayBase||'')+'/relay/');return;}desktopSessions.clear();clientNavigation.clear?.();modelCatalogGeneration++;modelCatalogs.clear();catalogData.models=null;catalogResults.models=null;catalogTasks.models=null;workbench.reset();if(typeof accountsPanel!=='undefined')accountsPanel?.clear();chatTimeline?.dispose();chatTimeline=null;document.querySelectorAll('dialog[open]').forEach(d=>d.close());$('app').hidden=true;$('login').hidden=false;$('credentials').hidden=passwordless;$('noauth').hidden=!passwordless;$('username').required=!passwordless;$('password').value='';$('remember-login').parentElement.hidden=passwordless||BridgeHost.isNativeApp();$('login-attempts').hidden=passwordless;renderLoginStatus(status);if(window.BridgeBootstrap)window.BridgeBootstrap.ready();else $('bootstrap-status').hidden=true;}
 async function start(pairingToken=null){
@@ -392,15 +455,18 @@ async function start(pairingToken=null){
   rememberHours=auth.rememberHours??168;
   const language=window.BridgeNativeLanguage?.value||auth.uiLanguage;
   if(['en','zh'].includes(language)){$('phone-language').value=language;$('phone-language').onchange();}
-  if(passwordLogin){csrf=auth.csrf;showLogin(auth.passwordless,auth.loginStatus);return;}
+  if(passwordLogin&&!auth.pairingOnly){csrf=auth.csrf;showLogin(auth.passwordless,auth.loginStatus);return;}
   if(pairingToken!==null){
     try{window.BridgeBootstrap?.pairingSubmitted();const result=await api('/api/pair',{token:pairingToken});csrf=result.csrf;await enter();return;}
     catch(error){
       if(auth.authenticated){csrf=auth.csrf;await enter(auth);toast(error);}
+      else if(auth.pairingOnly)showPairingRequired(auth);
       else{showLogin(auth.passwordless,auth.loginStatus);$('login-error').textContent=t(error.message);}
       return;
     }finally{pairingToken=null;}
   }
+  if(!auth.authenticated&&auth.deviceConfirmation)return confirmPhone(auth);
+  if(!auth.authenticated&&auth.pairingOnly)return showPairingRequired(auth);
   if(!auth.authenticated){if(auth.authStatus&&auth.authStatus!=='anonymous')void window.BridgeChatSyncCache?.suspend(auth.authStatus);clearListSnapshot();showLogin(auth.passwordless,auth.loginStatus);return;}csrf=auth.csrf;await enter(auth);
 }
 async function refreshComputer(){
@@ -431,6 +497,7 @@ async function enter(authInfo,{preview=false}={}){
   const verified=authInfo?.authenticated?authInfo:await api('/api/auth');
   if(!verified.authenticated)throw Error(t('登录状态暂不可用'));
   if(!preview){
+    await window.BridgeDirect?.beforeBind();
     void window.BridgeDisplayPreferences?.bind(verified,api);
     await window.BridgeChatSyncCache?.bind(verified);
     window.BridgeHotOffline?.rememberCloud(verified);
@@ -440,7 +507,7 @@ async function enter(authInfo,{preview=false}={}){
     if(draftGateway&&draftGateway!==verified.draftIdentity){clearCodexProvisionalDrafts();if(typeof ChatTimeline!=='undefined')ChatTimeline.clearCache?.();}
     draftGateway=verified.draftIdentity||verified.sessionSync?.gatewayId||'';
     window.BridgeOfflineComposer?.bind(verified,api,proof=>{if(proof.csrf&&proof.csrf!==csrf){csrf=proof.csrf;window.BridgeUpdates?.bind(csrf,authLost,proof.updateTopics);}});
-    sessionPins.bind(draftGateway?JSON.stringify([window.BridgeRelayBase||location.origin,draftGateway]):'');
+    sessionPins.bind(draftGateway?JSON.stringify([window.BridgeDirect?'direct':window.BridgeRelayBase||location.origin,draftGateway]):'');
     desktopSessions.bindDraftGateway?.(draftGateway);
   }
   const nextListIdentity=await listAuthIdentity(verified);
@@ -2239,7 +2306,7 @@ $('skills-button').onclick=()=>openSkills();$('skills-refresh').onclick=()=>open
 $('skill-list').onscroll=skillScroll;
 $('skill-search').oninput=()=>{clearTimeout(skillSearchTimer);skillSearchTimer=setTimeout(()=>{skillRequest++;skillQuery.q=$('skill-search').value;skillQuery.offset=0;skillPages=[];catalogData.skills=[];catalogResults.skills=null;catalogTasks.skills=null;$('skill-list').scrollTop=0;renderSkills();loadSkills().catch(e=>{$('skills-error').textContent=t(e.message);});},200);};
 window.addEventListener('pagehide',saveDraft);
-function startFromLink(token){return start(token).catch(error=>{if(error.startupCancelled)return;if(window.BridgeBootstrap?.failed(error.status,error.name==='AbortError'))return;showLogin();$('login-error').textContent=t('无法连接网关，请检查网络后重新加载。');});}
+function startFromLink(token){stopConfirmation();return start(token).catch(error=>{if(error.startupCancelled)return;if(window.BridgeBootstrap?.failed(error.status,error.name==='AbortError'))return;showLogin();$('login-error').textContent=t('无法连接网关，请检查网络后重新加载。');});}
 startFromLink(initialPairingToken);initialPairingToken=null;
 window.BridgeOpenChatLink=hash=>{
   if($('app').hidden||!csrf||typeof hash!=='string'||!clientNavigation.chatTarget(hash))return false;

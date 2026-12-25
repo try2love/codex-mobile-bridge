@@ -1,6 +1,7 @@
 {
   "/": "index.html",
   "/index.html": "index.html",
+  "/device-worker.js": "shared/device-proof.js",
   "/icon.png": "icon.png",
   "/icon-ui.png": "icon-ui.png",
   "/icon-favicon.png": "icon-favicon.png",
@@ -15,6 +16,7 @@
   "/manifest.webmanifest": "manifest.webmanifest",
   "/manifest-dark.webmanifest": "manifest-dark.webmanifest",
   "/app.js": [
+    "shared/device-proof.js",
     "features/chat/offline-reader/hot-offline.js",
     "shared/dialog-dismiss.js",
     "features/chat/session-menu.js",
