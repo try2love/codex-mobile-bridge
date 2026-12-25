@@ -33,6 +33,27 @@ def projection(turns, sequence=1, **meta):
 
 
 class TimelineSyncTests(unittest.TestCase):
+    def test_only_aligned_native_turns_can_supply_the_recent_window(self):
+        orphan = {'role': 'user', 'id': 'orphan', 'text': 'a supplement'}
+        start = {'_turnBoundary': 'start', 'turnId': 't', 'time': 123}
+        question = {'role': 'user', 'id': 'q', 'text': 'first'}
+        progress = {'role': 'assistant', 'id': 'progress', 'text': 'checking'}
+        end = {'_turnBoundary': 'end', 'turnId': 't', 'turnStatus': 'completed', 'time': 456}
+        events = [orphan, start, question, progress]
+        active = sync.join_turn_events(events, more=True)
+        self.assertEqual([row['id'] for row in active], ['q', 'progress'])
+        self.assertEqual(active[0]['turnStatus'], 'inProgress')
+        self.assertEqual(active[1]['phase'], 'commentary')
+        self.assertEqual(sync.join_turn_events([orphan], more=False), [orphan])
+        for other in (dict(end, turnId='other'), dict(end, turnStatus='failed'), dict(end, turnStatus='unknown')):
+            self.assertEqual(sync.join_turn_events([*events, other], more=True)[-1]['phase'], 'commentary')
+        finished = sync.join_turn_events([*events, end], more=True)
+        self.assertEqual(finished[-1]['phase'], 'final_answer')
+        self.assertEqual(finished[-1]['turnCompletedAt'], 456)
+        self.assertEqual(active[-1]['phase'], 'commentary')
+        self.assertNotIn('turnId', question)
+        self.assertNotIn('turnStatus', progress)
+
     def test_prefetch_selects_two_turns_instead_of_two_messages(self):
         turns = example_turns()
         turns[-1]['messages'].extend([
@@ -486,6 +507,54 @@ class DesktopProviderSyncTests(unittest.TestCase):
                 prefetch = self.resume(self.manager(provider, messages), provider, 'recent', turnLimit=2)
                 self.assertEqual(len(prefetch['turns']), 2)
                 self.assertFalse(prefetch['hasMore'])
+
+    def test_native_events_join_before_assigning_supplements_or_publishing_a_large_tail(self):
+        import io
+        import tempfile
+        from pathlib import Path
+        from bridge.clients.deepseek.adapter import DeepSeek, messages
+
+        def event(seq, kind, **data):
+            return {'event': {'seq': seq, 'type': kind, 'time': 1700000000000 + seq * 1000, 'data': data}}
+
+        records = [event(1, 'turn/start', turn=3),
+                   event(2, 'user/message', content='original'),
+                   event(3, 'assistant/message', turn=3, content='progress'),
+                   *(event(i, 'tool/call', name='Read') for i in range(4, 1060)),
+                   *(event(i, 'user/message', content=f'added-{i}') for i in range(1060, 1081)),
+                   event(1081, 'assistant/message', turn=3, content='answer'),
+                   event(1082, 'turn/end', turn=3, reason={'kind': 'completed'})]
+        expected = self.resume(self.manager('deepseek', messages(records)), 'deepseek', 'recent')
+        manager = self.manager('deepseek', records)
+        native = manager.call.side_effect
+
+        def fetch(request, timeout):
+            packet = json.loads(request.data)
+            self.assertNotIn('historySync', packet['body'])
+            page = native('deepseek', packet['action'], packet['sid'], packet['body'])
+            page['records'] = page.pop('messages')
+            return io.BytesIO(json.dumps(page).encode())
+
+        with tempfile.TemporaryDirectory() as root, patch.object(sync, 'RECENT_SCAN_BYTES', 1024), \
+                patch('bridge.clients.deepseek.adapter.urllib.request.build_opener') as opener:
+            opener.return_value.open.side_effect = fetch
+            adapter = DeepSeek(Path(root), Path(root) / 'home')
+            adapter.manual = True
+            (adapter.directory / 'endpoint.json').write_text('{"port":32123}')
+            (adapter.directory / 'connection.json').write_text('{"token":"fixture"}')
+            manager.call.side_effect = lambda family, action, sid, body: adapter.call(action, sid, body)
+            recent = self.resume(manager, 'deepseek', 'recent')
+            self.assertEqual([r['text'] for r in recent['rows'] if r.get('originalQuestion')], ['original'])
+            self.assertEqual(recent['index'], expected['index'])
+            self.assertEqual(recent['turns'], expected['turns'])
+            self.assertEqual(recent['rows'][-1]['turnStartedAt'], 1700000001000)
+            self.assertEqual(recent['rows'][-1]['phase'], 'final_answer')
+            self.assertNotIn('_turnBoundary', json.dumps(recent))
+            self.assertTrue(self.resume(manager, 'deepseek', 'watch', ifVersion=recent['sourceVersion'])['notModified'])
+            records[-2]['event']['data']['content'] = 'revised'
+            self.assertFalse(self.resume(manager, 'deepseek', 'watch', ifVersion=recent['sourceVersion'])['notModified'])
+            detail = adapter.call('detail', 'chat', {'historyLimit': 40})
+            self.assertNotIn('_turnBoundary', json.dumps(detail))
 
     def test_initial_input_is_recovered_from_paged_native_long_turn(self):
         records = [{'id': 'initial', 'role': 'user', 'text': 'first'},

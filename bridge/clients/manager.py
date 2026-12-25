@@ -1847,6 +1847,8 @@ class DesktopSessions:
         session = newest.get('session') or {}
         history = newest.get('history') or {}
         messages = [message for batch in reversed(batches) for message in batch]
+        if newest.get('_turnStream'):
+            messages = history_sync.join_turn_events(messages, more=more)
         control = {key: session.get(key) for key in
                    ('status', 'turnStatus', 'requests', 'connected', 'queue', 'access', 'model', 'effort',
                     *history_sync.CONTEXT_FIELDS)}
@@ -1856,7 +1858,8 @@ class DesktopSessions:
         # A turn derived from a whole user event keeps its identity when older
         # events are prepended. A native turn ID alone does not prove that the
         # first user message isn't a supplement to an earlier prompt.
-        anchored = (messages and not messages[0].get('turnId') and messages[0].get('id')
+        anchored = (newest.get('_turnStream') or
+                    messages and not messages[0].get('turnId') and messages[0].get('id')
                     and turns[0]['id'] == 'user:' + str(messages[0]['id']))
         timeline = Timeline()
         timeline.update({'sequence': len(batches) - 1, 'turns': turns,
@@ -1898,7 +1901,7 @@ class DesktopSessions:
                 self.history_scans.pop(scan)
             cached = self.history_views.get(identity)
 
-        native_options = {'historySync': True} if provider == 'zcode' else {}
+        native_options = {'historySync': True} if provider in ('zcode', 'deepseek') else {}
         # Charge retries to the same per-request read budget. Keep a successful
         # tail shape across continuations so its fingerprint remains comparable.
         budget = 6
@@ -1978,6 +1981,9 @@ class DesktopSessions:
                     watch_timeline = DesktopSessions._project_history([newest.get('messages', [])], newest,
                         bool(native_history.get('hasMore')),
                         not native_history.get('hasMore') and native_history.get('complete', True))
+                    if newest.get('_turnStream'):
+                        # Even a wholly unresolved tail must wake a watcher on an edit.
+                        watch_timeline.meta['syncSourceRevision'] = tail[0]
                     watch_version = history_sync.watch(watch_timeline)['version']
                     if mode == 'watch':
                         timeline = watch_timeline

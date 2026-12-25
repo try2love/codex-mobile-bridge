@@ -230,6 +230,9 @@ class DeepSeek:
     def call(self, action, sid=None, body=None):
         receipt = None
         expected_endpoint = None
+        turn_stream = action == 'detail' and (body or {}).get('historySync') is True
+        if turn_stream:
+            body = {key: item for key, item in body.items() if key != 'historySync'}
         if not getattr(self, 'manual', False):
             installation = self.installation_status()
             if not installation['installed'] and not installation['conflict']:
@@ -305,7 +308,9 @@ class DeepSeek:
             raise ArchiveNotSent(value.get('message') or '原生客户端拒绝归档，操作未发送')
         if action == 'detail':
             records = value.pop('records', [])
-            value['messages'] = messages(records, cwd=(value.get('session') or {}).get('cwd'))
+            if turn_stream:
+                value['_turnStream'] = True
+            value['messages'] = messages(records, cwd=(value.get('session') or {}).get('cwd'), turn_stream=turn_stream)
             value['turns'] = turns(records)
             if not isinstance(value.get('capabilities'), dict):
                 # Older connectors still provide readable history. Do not imply
@@ -407,7 +412,7 @@ def _edit_evidence(kind, data, cwd):
     return {'_editResult': result}
 
 
-def messages(records, *, cwd=None):
+def messages(records, *, cwd=None, turn_stream=False):
     result = []
     active_waits = {}
     final_assistant = None
@@ -428,6 +433,15 @@ def messages(records, *, cwd=None):
         native_turn = data.get('turn')
         if type(native_turn) is int and native_turn >= 0:
             current_turn = str(native_turn)
+        if turn_stream and kind in ('turn/start', 'turn/end') and type(native_turn) is int and native_turn >= 0:
+            evidence = turns([item])
+            if evidence or kind == 'turn/end':
+                boundary = {'_turnBoundary': 'start' if kind == 'turn/start' else 'end',
+                            'turnId': str(native_turn), 'time': event.get('time'),
+                            'turnStatus': evidence[0]['status'] if evidence else 'unknown'}
+                if boundary['turnStatus'] == 'completed':
+                    boundary['forkMessageId'] = str(evidence[0]['sequence'])
+                result.append(boundary)
         first_row = len(result)
         if kind == 'turn/start':
             final_assistant = None

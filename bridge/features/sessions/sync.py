@@ -106,6 +106,49 @@ def cursors(row):
     return {'detailCursor': row['key']}
 
 
+def join_turn_events(rows, *, more):
+    """Resolve native start/end events after joining adjacent source pages."""
+    result = []
+    # A page starting mid-turn can contain unnumbered user supplements. Wait
+    # for an older page before assigning identities to this unresolved prefix.
+    aligned = not more
+    start = None
+    first = 0
+    for row in rows:
+        boundary = row.get('_turnBoundary')
+        if boundary == 'start':
+            aligned = True
+            start = row
+            first = len(result)
+        elif boundary == 'end':
+            aligned = True
+            if start and start['turnId'] == row['turnId'] and len(result) > first:
+                result[-1]['turnStatus'] = row['turnStatus']
+                if row.get('time') is not None:
+                    result[-1]['turnCompletedAt'] = row['time']
+                if row['turnStatus'] == 'completed':
+                    for index in range(len(result) - 1, first - 1, -1):
+                        if result[index].get('role') == 'assistant':
+                            result[index]['phase'] = 'final_answer'
+                            if row.get('forkMessageId'):
+                                result[index]['forkMessageId'] = row['forkMessageId']
+                            break
+            start = None
+        elif aligned:
+            if start and row.get('turnId') not in (None, start['turnId']):
+                start = None
+            if start:
+                row = dict(row, turnId=start['turnId'])
+                if len(result) == first:
+                    row.setdefault('turnStatus', 'inProgress')
+                    if start.get('time') is not None:
+                        row['turnStartedAt'] = start['time']
+                if row.get('role') == 'assistant':
+                    row.setdefault('phase', 'commentary')
+            result.append(row)
+    return result
+
+
 def _large_recent_start(timeline):
     """Prefer a stable tail to scanning more history to fill the recent quota."""
     # Text length is a lower bound on UTF-8 bytes for sources without offsets.
