@@ -1,6 +1,7 @@
 import json
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -25,15 +26,19 @@ class FakeServer:
     def __init__(self, address, *args, **kwargs):
         self.address = address[0]
         self.closed = False
+        self.done = threading.Event()
+        self.accept_progress = time.monotonic()
 
     def serve_forever(self, **kwargs):
-        pass
+        self.done.wait(10)
 
     def shutdown(self):
         self.closed = True
+        self.done.set()
 
     def server_close(self):
         self.server_closed = True
+        self.done.set()
 
 
 class ListenerTests(unittest.TestCase):
@@ -93,6 +98,80 @@ class ListenerTests(unittest.TestCase):
             start.assert_not_called()
         self.assertIs(self.manager.listeners['192.168.1.7'], entry)
 
+    def test_dead_accept_loop_reopens_only_that_address(self):
+        addresses = ['192.168.1.7', '192.168.1.8']
+        self.manager.apply(addresses)
+        listener, thread = self.manager.listeners[addresses[0]]
+        healthy = self.manager.listeners[addresses[1]]
+        listener.done.set()
+        thread.join(1)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(self.manager.apply(addresses), (addresses, ''))
+        self.assertIsNot(self.manager.listeners[addresses[0]][0], listener)
+        self.assertTrue(listener.server_closed)
+        self.assertIs(self.manager.listeners[addresses[1]], healthy)
+
+    def test_sleep_and_request_load_do_not_restart_a_live_accept_loop(self):
+        address = '192.168.1.7'
+        self.manager.apply([address])
+        listener, _ = self.manager.listeners[address]
+        listener.accept_progress = 10.0
+        with patch('bridge.features.network.runtime.time.monotonic', return_value=1000.0):
+            self.assertFalse(self.manager.needs_recovery())
+        listener.accept_progress = 1030.0
+        with patch('bridge.features.network.runtime.time.monotonic', return_value=1030.0):
+            self.assertFalse(self.manager.needs_recovery())
+        self.assertIs(self.manager.listeners[address][0], listener)
+        with patch('bridge.features.network.runtime.time.monotonic', return_value=1060.0):
+            self.assertFalse(self.manager.needs_recovery())
+        with patch('bridge.features.network.runtime.time.monotonic', return_value=1090.0):
+            self.assertTrue(self.manager.needs_recovery())
+            self.manager.apply([address])
+        self.assertIsNot(self.manager.listeners[address][0], listener)
+
+    def test_blocking_shutdown_cannot_hold_the_lan_port_indefinitely(self):
+        address = '192.168.1.7'
+        self.manager.apply([address])
+        listener, _ = self.manager.listeners[address]
+        listener.shutdown = lambda: listener.done.wait(2)
+        with patch.object(self.manager, 'CLOSE_TIMEOUT', 0.03):
+            with self.assertLogs('bridge.features.network.runtime', level='WARNING'):
+                self.assertEqual(self.manager.apply([]), ([], ''))
+        self.assertTrue(listener.server_closed)
+        self.assertNotIn(address + ':8787', self.root.hosts)
+
+    def test_partial_recovery_keeps_an_existing_address_that_reopened(self):
+        first, second = '192.168.1.7', '192.168.1.8'
+        self.manager.apply([first, second])
+        for listener, thread in self.manager.listeners.values():
+            listener.done.set()
+            thread.join(1)
+        factory = self.manager.server_factory
+
+        def reopen(address, *args, **kwargs):
+            if address[0] == second:
+                raise OSError('unavailable')
+            return factory(address, *args, **kwargs)
+
+        with patch.object(self.manager, 'server_factory', reopen):
+            active, error = self.manager.apply([first, second])
+        self.assertEqual(active, [first])
+        self.assertIn(second, error)
+        self.assertEqual(self.root.secure_hosts, {'fixed.example', first + ':8787'})
+
+    def test_dead_listener_failed_reopen_stops_publishing_until_retry(self):
+        address = '192.168.1.7'
+        self.manager.apply([address])
+        listener, thread = self.manager.listeners[address]
+        listener.done.set()
+        thread.join(1)
+        with patch.object(self.manager, '_start', side_effect=OSError('busy')):
+            active, error = self.manager.apply([address])
+        self.assertFalse(active)
+        self.assertIn('busy', error)
+        self.assertNotIn(address + ':8787', self.root.secure_hosts)
+        self.assertEqual(self.manager.apply([address]), ([address], ''))
+
     def test_lan_change_preserves_entries_added_by_other_owners(self):
         self.manager.apply(['192.168.1.7'])
         self.root.origins.update({'https://new.trycloudflare.com', 'http://localhost:9000'})
@@ -130,7 +209,7 @@ class ListenerTests(unittest.TestCase):
         active, error = self.manager.apply(['192.168.1.8'])
         self.assertEqual(sorted(active), ['192.168.1.7', '192.168.1.8'])
         self.assertIn('192.168.1.7', error)
-        entries[0].shutdown = lambda: None
+        entries[0].shutdown = entries[0].done.set
         active, error = self.manager.apply(['192.168.1.8'])
         self.assertEqual(active, ['192.168.1.8'])
         self.assertEqual(error, '')
@@ -149,6 +228,9 @@ class FakeRuntimeManager:
 
     def addresses(self):
         return list(self.active)
+
+    def needs_recovery(self):
+        return False
 
     def error_message(self):
         return ''

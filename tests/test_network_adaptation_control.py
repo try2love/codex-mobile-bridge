@@ -1,6 +1,8 @@
 """Recovery defaults, explicit choices and public-entry safety regressions."""
 import json
 import http.client
+import socket
+import ssl
 import sys
 import tempfile
 import unittest
@@ -8,6 +10,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import test_bridge as support
+from device_signer import DeviceSigner
 from bridge.app.desktop import Desktop
 from bridge.app.lifecycle import GatewayControl, request_pairing
 from bridge.features.network.adaptation import NetworkAdaptation, settings
@@ -169,14 +172,27 @@ class ControlHttpTests(unittest.TestCase):
         self.assertEqual(self.request('POST', '/api/network-adaptation', {'enabled': True}, headers)[0], 403)
         self.server.network_adaptation.control.assert_not_called()
 
-    @unittest.skipIf(sys.platform == 'darwin', 'macOS requires configuring additional loopback aliases; do not change host networking')
     def test_real_listener_change_and_down_up_preserve_authenticated_binding(self):
         # Simulate DHCP addresses on loopback aliases; do not alter host networking.
         clock = [0]
         rows = [{'id': 'test-adapter', 'name': 'Fixture', 'addresses': ['127.0.0.2']}]
         headers = self.login()
+        device = DeviceSigner()
+        token, _ = self.server.auth.new_session('127.0.0.1', device_key=device.public)
+
+        def create(address, *args, **kwargs):
+            if sys.platform != 'darwin':
+                return GatewayServer(address, *args, **kwargs)
+            # macOS does not assign extra loopback aliases by default. Keep
+            # the actual socket on localhost and verify the logical IP SAN.
+            listener = GatewayServer(('127.0.0.1', 0), *args, **kwargs)
+            listener.lan_tls = listener.lan_identity.listener(address[0])
+            listener.lan_host = '%s:%s' % address
+            listener.lan_renew = float('inf')
+            return listener
+
         manager = DynamicListenerManager(self.server, self.port, self.server.bridge,
-                                         {}, ROOT / 'web', GatewayServer)
+                                         {}, ROOT / 'web', create)
         with tempfile.TemporaryDirectory(dir=ROOT / '.tmp') as directory:
             monitor = RuntimeNetworkMonitor(directory, {'lan': True, 'lanInterfaces': ['test-adapter']},
                 self.port, manager, 'fixture', enumerator=lambda: rows, route_enumerator=lambda _: {},
@@ -184,10 +200,19 @@ class ControlHttpTests(unittest.TestCase):
             self.server.network_adaptation = NetworkAdaptation(directory, monitor)
 
             def state(address):
-                connection = http.client.HTTPConnection(address, self.port, timeout=2)
+                path = '/api/network-adaptation'
+                origin = f'https://{address}:{self.port}'
+                context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                context.load_verify_locations(cadata=self.server.lan_identity.certificate)
+                endpoint = manager.listeners[address][0].server_address
+                connection = http.client.HTTPConnection(address, self.port, timeout=3)
                 try:
-                    connection.request('GET', '/api/network-adaptation', headers={
-                        **headers, 'Origin': f'http://{address}:{self.port}'})
+                    stream = socket.create_connection(endpoint, timeout=3)
+                    connection.sock = context.wrap_socket(stream, server_hostname=address)
+                    connection.request('GET', path, headers={
+                        'Host': f'{address}:{self.port}', 'Origin': origin,
+                        'Cookie': self.server.auth.cookie_name + '=' + token,
+                        'X-CMB-Device': device.sign(self.server, origin, 'GET', path)})
                     response = connection.getresponse()
                     return response.status, json.loads(response.read())
                 finally:
@@ -202,6 +227,13 @@ class ControlHttpTests(unittest.TestCase):
                 clock[0] = 4
                 monitor.scan()
                 self.assertEqual(state('127.0.0.3')[1]['addresses'], ['127.0.0.3'])
+                inactive, thread = manager.listeners['127.0.0.3']
+                inactive.shutdown()
+                thread.join(2)
+                self.assertFalse(thread.is_alive())
+                monitor.scan()
+                self.assertIsNot(inactive, manager.listeners['127.0.0.3'][0])
+                self.assertEqual(state('127.0.0.3')[0], 200)
                 self.assertNotIn(f'127.0.0.2:{self.port}', self.server.hosts)
                 rows[0]['addresses'] = []
                 monitor.scan(); clock[0] = 8; monitor.scan()

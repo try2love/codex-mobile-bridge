@@ -114,6 +114,7 @@ class GatewayServer(ThreadingHTTPServer):
         self.lan_identity = shared.lan_identity if shared else LanIdentity(data_dir)
         self.lan_host = None
         self.lan_tls = None
+        self.accept_progress = time.monotonic()
         if address[0] not in LOOPBACK and address[0] not in ('', 'localhost'):
             self.lan_tls = self.lan_identity.listener(address[0])
             self.lan_renew = time.monotonic() + 300 * 86400
@@ -209,6 +210,11 @@ class GatewayServer(ThreadingHTTPServer):
         # startup on machines without working reverse DNS. Origins are explicit.
         TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address[:2]
+
+    def service_actions(self):
+        # The accept loop advances even when no phones are connected or a
+        # request worker is busy. A probe of an authenticated URL cannot tell.
+        self.accept_progress = time.monotonic()
 
     def process_request(self, request, client_address):
         if not self.slots.acquire(blocking=False):
