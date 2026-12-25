@@ -732,7 +732,13 @@ test('shared request cards keep exact native choices, scopes, focus and drafts',
   await page.evaluate(()=>agentFixture.view.renderRequests([agentFixture.questions]));await expect(reply).toBeFocused();await expect(reply).toHaveValue('平板横屏');
   await card.getByLabel('过程',{exact:true}).check();await card.getByLabel('文件',{exact:true}).check();
   await expect(card.getByRole('button',{name:'拒绝',exact:true})).toHaveCount(0);await page.screenshot({path:info.outputPath('native-question.png'),animations:'disabled'});
-  await card.getByRole('button',{name:'提交回答',exact:true}).click();
+  await card.getByRole('button',{name:'跳过',exact:true}).click();
+  await expect(card.getByLabel('过程',{exact:true})).toBeHidden();
+  await expect(reply).toHaveValue('平板横屏');
+  expect(await page.evaluate(()=>agentFixture.calls.filter(call=>call.body))).toEqual([]);
+  await card.getByRole('button',{name:'撤销跳过',exact:true}).click();
+  await expect(card.getByLabel('过程',{exact:true})).toBeChecked();
+  await card.getByRole('button',{name:'发送',exact:true}).click();
   const sent=await page.evaluate(()=>agentFixture.calls.find(call=>call.body)?.body);expect(sent.requestId).toBe('native-question');expect(sent.decision).toBe('accept');expect(sent.answers).toEqual({single:{answers:['平板横屏']},multi:{answers:['过程','文件']}});
   await page.evaluate(()=>agentFixture.view.renderRequests([{id:'native-permission',tool:'运行命令',input:{command:'npm test'},decisions:[{id:'deny-once',label:'拒绝本次'},{id:'accept_once',label:'允许本次'}]}]));
   await expect(card.getByRole('button',{name:'允许本次',exact:true})).toBeVisible();await card.getByRole('button',{name:'拒绝本次',exact:true}).click();
@@ -864,4 +870,27 @@ for(const provider of ['antigravity','claude','deepseek','zcode'])test(provider+
   });
   await expect(timer).toHaveCount(0);
   expect(await page.evaluate(()=>agentFixture.calls.filter(call=>call.body))).toEqual([]);
+});
+
+for(const provider of ['antigravity','claude','deepseek','zcode'])test(provider+' shares question actions without adding unsupported decisions',async({page},info)=>{
+  await openAgent(page,provider);
+  await page.evaluate(provider=>{
+    const options=[{label:'手机'},{label:'电脑'}],nativeSkip=provider==='antigravity';
+    agentFixture.view.renderRequests([{id:'ask',needsInput:true,canCancel:nativeSkip,cancelLabel:'取消',
+      exclusiveWriteIn:nativeSkip,input:{questions:[{id:'layout',question:'优先检查哪一种布局？',options,canSkip:nativeSkip}]}}]);
+  },provider);
+  const card=page.locator('[data-agent-fixture] .approval'),buttons=card.locator('.actions button');
+  await expect(buttons).toHaveText(provider==='antigravity'?['取消','跳过','发送']:provider==='claude'?['取消','发送']:['发送']);
+  await expect(card.getByRole('checkbox')).toHaveCount(0);
+  expect(await card.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+  if(provider==='antigravity'){
+    await page.screenshot({path:info.outputPath('question.png'),animations:'disabled'});
+    await card.getByRole('button',{name:'跳过',exact:true}).click();
+  }else{
+    await card.getByRole('combobox').selectOption('手机');
+    await card.getByRole('button',{name:'发送',exact:true}).click();
+  }
+  const writes=await page.evaluate(()=>agentFixture.calls.filter(call=>call.body));
+  expect(writes).toHaveLength(1);
+  expect(writes[0].body.answers.layout).toEqual(provider==='antigravity'?{skipped:true,answers:[]}:{answers:['手机']});
 });

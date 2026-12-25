@@ -1677,21 +1677,19 @@ function renderAsyncApproval(request, previous){
     }finally{approvalBusy--;setLanguageBusy();}
   }
   for(const question of request.params.questions){
-    let field=fields.get(question.id);
-    if(!field){
-      field=ChatApprovalUI.question(question);
-      const actions=el('div','actions'),skip=el('button','secondary',t('跳过'));skip.type='button';skip.dataset.action='skip-question';
-      actions.append(skip);field.append(actions);
+    const field=fields.get(question.id)||ChatApprovalUI.question(question);
+    field.querySelector('.actions')?.remove();
+    field.append(ChatApprovalUI.questionActions({skip:()=>submit({action:'skip',questionId:question.id}),send:request.params.questions.length===1}));
+    const select=field.querySelector('select');
+    if(select){
+      select.options[0].textContent=t('请选择…');
+      if(question.allowCustom!==false)select.options[select.options.length-1].textContent=t('自行填写');
     }
-    field.querySelector('button[type="submit"]')?.remove();
-    const select=field.querySelector('select');if(select){select.options[0].textContent=t('请选择…');select.options[select.options.length-1].textContent=t('自行填写');}
-    const reply=field.querySelector('textarea');reply.placeholder=t('回复…');reply.setAttribute('aria-label',t('输入你的回复'));
-    field.querySelector('[data-action="skip-question"]').textContent=t('跳过');
-    field.querySelector('[data-action="skip-question"]').onclick=()=>submit({action:'skip',questionId:question.id});
+    const reply=field.querySelector('textarea');
+    if(reply){reply.placeholder=t('回复…');reply.setAttribute('aria-label',t('输入你的回复'));}
     controls[question.id]=field.answer;form.append(field);
   }
   const singleQuestion=request.params.questions.length===1;
-  const actions=singleQuestion?form.querySelector('[data-question] .actions'):el('div','actions'),send=el('button','primary',t('发送'));send.type='submit';actions.append(send);
   form.onsubmit=event=>{
     event.preventDefault();const answers={};
     for(const [key,get] of Object.entries(controls)){
@@ -1699,7 +1697,7 @@ function renderAsyncApproval(request, previous){
     }
     submit({answers});
   };
-  if(!singleQuestion)form.append(actions);
+  if(!singleQuestion)form.append(ChatApprovalUI.questionActions());
   form.append(error);card.append(form);setBusy(busy);
   if(busy)card.append(el('p','muted',t('已发送，等待桌面确认…')));
   return card;

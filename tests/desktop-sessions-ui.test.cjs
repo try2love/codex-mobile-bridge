@@ -2003,15 +2003,21 @@ test('interactive questions support canSkip, exclusiveWriteIn and explicit canCa
  // Native exclusive write-ins are one answer; choosing a fixed option clears custom text.
  select.value='Option A';select.onchange();texts[0].value='Custom';texts[0].oninput();assert.equal(select.value,'__custom__');
  select.value='Option B';select.onchange();assert.equal(texts[0].value,'');
- // The second question can explicitly skip, clearing its checked option.
- checkboxes[1].checked=true;checkboxes[2].checked=true;checkboxes[2].onchange();assert.equal(checkboxes[1].checked,false);
+ // A multi-question request is atomic. Restore the choice if the user undoes Skip.
+ assert.equal(checkboxes.length,1);checkboxes[0].checked=true;
+ const skip=form.answerInputs[1].field.querySelector('[data-action=skip-question]');
+ await skip.click();assert.equal(skip.getAttribute('aria-pressed'),'true');
+ assert.equal(ui.calls.filter(c=>c.body).length,0);
+ await skip.click();assert.equal(checkboxes[0].checked,true);await skip.click();
  await form.onsubmit({preventDefault(){}});
  await new Promise(setImmediate);
  const acceptWrite=ui.calls.filter(c=>c.body).at(-1).body;
  assert.equal(acceptWrite.decision,'accept');
  assert.deepEqual(JSON.parse(JSON.stringify(acceptWrite.answers)),{'0':{answers:['Option B']},'1':{answers:[],skipped:true}});
- const buttons=form.querySelector('.ds-request-actions').querySelectorAll('button');assert.equal(buttons.length,2);assert.equal(buttons[1].textContent,'取消');
- await buttons[1].click();
+ ui.view.renderRequests([{...req,id:'other'}]);
+ const buttons=ui.view.requests.querySelector('.ds-request-actions').querySelectorAll('button');
+ assert.deepEqual(buttons.map(b=>b.textContent),['取消','发送']);
+ await buttons[0].click();
  await new Promise(setImmediate);
  assert.equal(ui.calls.filter(c=>c.body).at(-1).body.decision,'decline');
 });
@@ -2710,4 +2716,22 @@ test('antigravity liveProgressStrip renders active focus and steps checklist, pr
  assert.equal(view.liveProgressStrip.hidden,true);
  view.applyDetail({session:{id:'a',title:'AGY',status:'idle',liveProgress:{focus:'Old',steps:[]}},capabilities:{send:true},messages:[]});
  assert.equal(view.liveProgressStrip.hidden,true);
+});
+
+test('single native skip only submits that question and an expired card cannot respond',async()=>{
+ const ui=await opened(),view=ui.view;
+ const request={id:'pending',needsInput:true,canCancel:true,cancelLabel:'取消',exclusiveWriteIn:true,
+   input:{questions:[{id:'choice',question:'Pick one',canSkip:true,options:[{label:'Yes'}]}]}};
+ view.renderRequests([request]);
+ const actions=view.requests.querySelector('.ds-request-actions');
+ assert.deepEqual(actions.querySelectorAll('button').map(b=>b.textContent),['取消','跳过','发送']);
+ assert.equal(view.requests.querySelectorAll('input').length,0);
+ const old=actions.querySelector('[data-action=skip-question]');
+ view.renderRequests([{...request,id:'replacement'}]);await old.click();
+ assert.equal(ui.calls.filter(c=>c.body).length,0);
+ await view.requests.querySelector('[data-action=skip-question]').click();await new Promise(setImmediate);
+ const writes=ui.calls.filter(c=>c.body);assert.equal(writes.length,1);
+ const {requestId,decision,answers}=writes[0].body;
+ assert.equal(requestId,'replacement');assert.equal(decision,'accept');
+ assert.deepEqual(JSON.parse(JSON.stringify(answers)),{choice:{answers:[],skipped:true}});
 });

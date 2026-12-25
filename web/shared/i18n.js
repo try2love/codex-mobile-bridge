@@ -4941,6 +4941,7 @@ const en={
   "运行中 · ": "Running · ",
   "等待确认": "Awaiting approval",
   "跳过": "Skip",
+  "撤销跳过": "Undo skip",
   "已在远程跳过": "Skipped in remote access",
   "跳过结果尚未确认，请刷新后重试": "Skip could not be confirmed. Refresh and try again.",
   "跳过问题的请求无效": "Invalid skip request",

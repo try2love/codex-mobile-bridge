@@ -1199,25 +1199,34 @@ class DesktopSessionsView {
       const saved=new Map((prior?.answerInputs||[]).map(({key,field})=>[key,field.snapshot()]));
       const form=this.node('form','approval'),inputs=[];form.dataset.requestKey=key;form.__requestStamp=stamp;form.answerInputs=inputs;
       ChatApprovalUI.heading(form,request.needsInput?'问题':request.tool||'等待确认',!!request.needsInput);
+      const questions=request.input?.questions||[];
       if(request.needsInput){
-        for(const [index,question] of (request.input?.questions||[]).entries()){
-          const key=String(question.id||question.question||index),field=ChatApprovalUI.question({...question,id:key},{exclusiveWriteIn:request.exclusiveWriteIn===true});
+        for(const [index,question] of questions.entries()){
+          const key=String(question.id||question.question||index),field=ChatApprovalUI.question({...question,id:key},{exclusiveWriteIn:request.exclusiveWriteIn===true,stageSkip:questions.length>1});
           field.restore(saved.get(key));form.append(field);inputs.push({key,field});
         }
       }else form.append(this.node('pre','',JSON.stringify(request.input||{},null,2)));
-      const actions=this.node('div','actions ds-request-actions');
-      const current=()=>this.freshDetail&&sid===this.sid&&generation===this.generation;
+      let actions=this.node('div','actions ds-request-actions');
+      const current=()=>this.freshDetail&&sid===this.sid&&generation===this.generation&&form.parentElement===this.requests;
       const respond=body=>{
-        if(!current())return;
-        const buttons=actions.querySelectorAll('button');for(const button of buttons)button.disabled=true;
+        if(!current()||this.busy)return;
+        const buttons=form.querySelectorAll('button');for(const button of buttons)button.disabled=true;
         return this.mutate('respond',{requestId:request.id,...body}).finally(()=>{for(const button of buttons)button.disabled=false;});
       };
       if(Array.isArray(request.decisions)){
         for(const choice of request.decisions){const button=this.button(choice.label,()=>respond({decision:choice.id}));button.className=choice.id==='accept'||choice.id==='accept_once'?'primary':'secondary';actions.append(button);}
       }else{
-        const accept=this.button(request.needsInput?'提交回答':'允许本次',()=>{});accept.type='submit';accept.className='primary';actions.append(accept);
         // A missing native denial vocabulary must not become a new cancel action.
-        if(!request.needsInput||ClientIdentity.family(this.provider)==='claude'||request.canCancel===true){const cancel=this.button(request.cancelLabel||'拒绝',()=>respond({decision:'decline'}));cancel.className='secondary';actions.append(cancel);}
+        const canCancel=!request.needsInput||ClientIdentity.family(this.provider)==='claude'||request.canCancel===true;
+        const cancel=canCancel?this.button(request.cancelLabel||'拒绝',()=>respond({decision:'decline'})):null;
+        if(cancel)cancel.className='secondary';
+        if(request.needsInput){
+          const skip=questions.length===1&&questions[0].canSkip===true
+            ?()=>respond({decision:'accept',answers:{[inputs[0].key]:{answers:[],skipped:true}}}):null;
+          actions=ChatApprovalUI.questionActions({skip,cancel});actions.classList.add('ds-request-actions');
+        }else{
+          const accept=this.button('允许本次',()=>{});accept.type='submit';accept.className='primary';actions.append(accept,cancel);
+        }
         form.onsubmit=event=>{
           event.preventDefault();if(!current())return;
           const answers={};
