@@ -3,6 +3,7 @@
 import uuid
 import json
 import re
+from bridge.clients.errors import BridgeUnavailable
 from bridge.clients.file_mentions import display_file_mentions
 from bridge.features.sessions.file_changes import incomplete_edit, structured_change, text_change, valid_path
 from bridge.features.sessions.review_context import snapshot_context
@@ -17,6 +18,23 @@ def gateway_id(surface, native_id):
     return str(uuid.uuid5(NAMESPACE, surface + ':' + native_id))
 
 
+def catalog_alias(identifier):
+    """Desktop can append one context marker to a catalog model ID."""
+    if isinstance(identifier, str) and identifier.endswith('[1m]'):
+        base = identifier[:-4]
+        if base and not base.endswith('[1m]'):
+            return {'source': identifier, 'id': base}
+    return None
+
+
+def same_selection(requested, observed, offered):
+    if requested == observed:
+        return True
+    alias = catalog_alias(observed)
+    return (alias is not None and requested == alias['id']
+            and requested in offered and observed not in offered)
+
+
 def rows(value):
     if isinstance(value, list):
         return [x for x in value if isinstance(x, dict)]
@@ -28,6 +46,8 @@ def rows(value):
 
 
 def session(surface, raw):
+    if not isinstance(raw, dict):
+        raise BridgeUnavailable('Claude 未返回会话数据，请确认 Claude Desktop 连接已初始化')
     native = raw.get('sessionId')
     if not isinstance(native, str) or not native:
         raise ValueError('Claude 会话缺少 sessionId')
@@ -46,7 +66,9 @@ def session(surface, raw):
                              'input': raw_input if isinstance(raw_input, dict) else {},
                              'needsInput': item.get('toolName') == 'AskUserQuestion'})
     folders = [value for value in raw.get('userSelectedFolders') or [] if isinstance(value, str)]
+    alias = catalog_alias(raw.get('model')) if surface in ('code', 'cowork') else None
     return {'id': gateway_id(surface, native), 'nativeId': native, 'backend': surface, 'mode': surface,
+            **({'modelCatalogAlias': alias} if alias else {}),
             'host': 'local', 'title': raw.get('title') or '未命名 Claude 会话',
             'cwd': raw.get('originCwd') or raw.get('cwd') or '', 'model': raw.get('model'),
             'folders': folders,
