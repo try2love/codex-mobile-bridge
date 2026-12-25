@@ -435,9 +435,11 @@ class DesktopSessionsView {
   restoreReading(){
     if(!this.reading||!this.isChatOpen||!this.lastMessages?.length||!this.messages.clientHeight)return;
     const {following,anchor,top}=this.reading;
+    const restored=!following&&restoreChatScrollAnchor(this.messages,this.messageNode(anchor?.key),anchor);
     if(following)this.messages.scrollTop=this.messages.scrollHeight;
-    else if(!restoreChatScrollAnchor(this.messages,this.messageNode(anchor?.key),anchor))this.messages.scrollTop=top;
-    this.reading={following,top:this.messages.scrollTop,anchor:following?null:captureChatScrollAnchor(this.messages,this.messageList)};
+    else if(!restored)this.messages.scrollTop=top;
+    this.reading={following,top:this.messages.scrollTop,
+      anchor:following?null:restored==='pending'?anchor:captureChatScrollAnchor(this.messages,this.messageList)};
   }
   readingTarget(){
     const current=this.workbench.current;
@@ -1041,8 +1043,9 @@ class DesktopSessionsView {
           more.hidden=true;
           await window.BridgeChatReading.complete({row:message,read:offset=>timeline.sync.read('body',{key:message.detailCursor,version:message.version,offset}),current,
             initial:offset?{version:message.version,text,next:offset}:null,
-            onPart:(detail,part)=>{
+            onPart:(detail,part,repaint)=>{
               text=detail.text;offset=detail.next;
+              if(!repaint)return;
               if(offset===null)node.__completeText=text;
               if(!node.__replyDisplay.advance(detail)&&!part.files?.length)return;
               this.rememberReading();

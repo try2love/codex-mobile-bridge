@@ -79,6 +79,7 @@ class ChatReplyDisplay {
     return ()=>body.__readReply();
   }
   advance({text,next}){
+    this.complete=next===null;
     // A differing prefix is an edit. A final chunk can also confirm a deletion.
     if(this.text===text||next!==null&&this.text.startsWith(text))return false;
     this.text=text;return true;
@@ -90,7 +91,7 @@ class ChatReplyDisplay {
 async function readCompleteChatMessage({row,read,current,initial,onPart}){
   let result=initial?.version===row.version?initial:null;
   if(result?.next===null)return result;
-  let offset=result?.next||0;
+  let offset=result?.next||0,painted=0,nextPaint=0;
   while(current()){
     let part;
     try{part=await read(offset);}
@@ -103,7 +104,17 @@ async function readCompleteChatMessage({row,read,current,initial,onPart}){
        part.next!==null&&(!Number.isInteger(part.next)||part.next<=offset))
       throw Error(window.BridgeI18n?.t('读取完整正文失败，请重试')||'读取完整正文失败，请重试');
     result={...result,...part,text:(offset?result?.text||'':'')+part.text};
-    onPart?.(result,part);
+    // Keep every resume cursor. Rebuilding the growing Markdown document on
+    // each chunk is quadratic. Attachments belong to the same body version.
+    const start=Date.now();
+    const paint=painted<65536||part.next===null||part.files?.length>0||start>=nextPaint;
+    onPart?.(result,part,paint);
+    if(paint){
+      painted=result.text.length;
+      // Leave more time for input and network work after expensive layouts.
+      const end=Date.now();
+      nextPaint=end+Math.max(1000,(end-start)*8);
+    }
     if(part.next===null)return result;
     offset=part.next;
   }

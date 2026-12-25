@@ -458,9 +458,11 @@ async function mountAgent(page,provider){
     const target={scope:BridgeChatSync.scope(provider,'local','fixture'),url:'/fixture/sync',provider,authorized:()=>true,request:async url=>{
       const q=new URL(url,location.href).searchParams,offset=Number(q.get('offset'));f.calls.push({mode:q.get('mode'),offset});
       if(offset===0)await f.bodyGate;
+      if(f.parts)return f.parts.get(offset);
       const chars=Array.from(f.text),end=Math.min(chars.length,offset+900);
       return {key:'reply',version:'v1',offset,text:chars.slice(offset,end).join(''),next:end===chars.length?null:end,files:[]};
     }};
+    f.target=target;
     f.start=view.startHistorySync(target,{promise,preview:Promise.resolve(f.page),valid:()=>true,mayPreview:()=>true,close(){},cancel(){}},()=>true,view.generation,view.detailRevision);
   },provider);
 }
@@ -625,6 +627,59 @@ for(const provider of ['codex','claude'])test(provider+' keeps a streaming reply
   });
   await expect(reply).toHaveCount(0);
   expect(errors).toEqual([]);
+});
+
+test('a multi-megabyte single line remains readable and copyable through its last character',async({page})=>{
+  await mountAgent(page,'claude');
+  await page.evaluate(async()=>{
+    const f=agentReading,render=window.renderMarkdown;
+    f.paints=0;window.renderMarkdown=(...args)=>{f.paints++;return render(...args);};
+    // Offset counts Unicode characters, including the pair at the layout boundary.
+    const start=f.page.rows[0].text+'\n\n',data='a'.repeat(16383)+'🧭'+'b'.repeat(6*1024*1024);
+    f.text=start+data+'\n\nAGENT_REPLY_END';f.parts=new Map();
+    let offset=0;
+    for(let pos=0;pos<f.text.length;pos+=16000){
+      const text=f.text.slice(pos,pos+16000),next=pos+text.length===f.text.length?null:offset+Array.from(text).length;
+      f.parts.set(offset,{key:'reply',version:'v1',offset,text,next,files:[]});offset=next;
+    }
+    f.releaseBody();f.release();await f.start;
+  });
+  await page.waitForFunction(()=>agentReading.view.messageNodes.get('reply')?.node.__completeText!==undefined);
+  const result=await page.evaluate(async()=>{
+    const f=agentReading,msg=f.view.messages,runs=msg.querySelectorAll('.markdown-run');
+    const line='a'.repeat(16383)+'🧭'+'b'.repeat(6*1024*1024);
+    return {exact:(await f.view.syncMessageText(f.page.rows[0]))===f.text,
+      visible:runs[0]?.parentElement.textContent===line&&msg.textContent.includes('AGENT_REPLY_END'),
+      intact:[...runs].every(el=>!/^[\udc00-\udfff]|[\ud800-\udbff]$/.test(el.textContent)),
+      limited:f.paints<f.parts.size/4,draft:f.view.input.value};
+  });
+  expect(result).toEqual({exact:true,visible:true,intact:true,limited:true,draft:'保留 Agent 草稿'});
+  for(const ratio of [.99,.75,.5,.25,0,.75]){
+    await page.evaluate(ratio=>{
+      const msg=agentReading.view.messages,runs=msg.querySelectorAll('.markdown-run');
+      const el=agentReading.targetRun=runs[Math.floor(runs.length*ratio)];
+      msg.scrollTop+=el.getBoundingClientRect().top-msg.getBoundingClientRect().top;
+    },ratio);
+    await expect.poll(()=>page.evaluate(async()=>{
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      const f=agentReading,box=f.targetRun.getBoundingClientRect(),viewport=f.view.messages.getBoundingClientRect();
+      return box.height>0&&Math.abs(box.top-viewport.top)<4;
+    })).toBe(true);
+  }
+  // Reopening first paints a short preview. It must not replace the saved
+  // reading position while the matching body is still arriving.
+  await page.evaluate(async()=>{
+    const f=agentReading,view=f.view;
+    view.prepareChat('second');view.prepareChat('fixture');
+    view.readFeedback=BridgeChatReading.feedback({viewport:view.messages,hasContent:()=>!!view.historyMessages?.length,retry(){}});
+    await view.startHistorySync(f.target,{promise:Promise.resolve({page:f.page}),preview:Promise.resolve(f.page),
+      valid:()=>true,mayPreview:()=>true,close(){},cancel(){}},()=>true,view.generation,view.detailRevision);
+  });
+  await expect.poll(()=>page.evaluate(()=>{
+    const f=agentReading,msg=f.view.messages,runs=msg.querySelectorAll('.markdown-run');
+    return f.view.messageNodes.get('reply')?.node.__completeText===f.text&&
+      Math.abs(runs[Math.floor(runs.length*.75)].getBoundingClientRect().top-msg.getBoundingClientRect().top)<4;
+  })).toBe(true);
 });
 
 for(const provider of ['claude','deepseek','zcode','antigravity'])test(provider+' uses the same top feedback and automatic full replies',async({page})=>{

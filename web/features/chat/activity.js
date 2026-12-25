@@ -467,13 +467,35 @@ function captureChatScrollAnchor(viewport,container,accept=()=>true){
     const rect=node.getBoundingClientRect();
     if(clip&&(rect.bottom<=clip.top||rect.top>=clip.bottom))continue;
     anchor={key:node.dataset.key,offset:rect.top-top};
-    if(rect.bottom>edge)break;
+    if(rect.bottom>edge){
+      // A previously offscreen part of a long reply can change height as it
+      // comes into view. Keep the visible text steady within the same row.
+      if(!body&&rect.top<=edge&&rect.height>bottom-top){
+        // Ignore a fraction of the preceding line left by rounded scrollTop.
+        const runs=node.querySelectorAll('.markdown-run'),line=Math.min(edge+8,bottom-1);
+        let low=0,high=runs.length;
+        while(low<high){
+          const mid=(low+high)>>1;
+          if(runs[mid].getBoundingClientRect().bottom<=line)low=mid+1;
+          else high=mid;
+        }
+        const run=runs[low]?.getBoundingClientRect();
+        if(run&&run.top<=line){anchor.run=low;anchor.runOffset=run.top-top;anchor.version=node.__chatMessage?.version;}
+      }
+      break;
+    }
   }
   return anchor;
 }
 function restoreChatScrollAnchor(viewport,node,anchor){
   if(!node||node.hidden||!anchor)return false;
-  viewport.scrollTop+=node.getBoundingClientRect().top-viewport.getBoundingClientRect().top-anchor.offset;
+  const row=node.__chatMessage;
+  const same=anchor.run!==undefined&&row?.version&&row.version===anchor.version;
+  const run=same&&node.querySelectorAll('.markdown-run')[anchor.run];
+  // A short preview cannot restore the saved part yet. The next paint will
+  // retry unless the reader scrolls or the reply version changes.
+  if(same&&!run&&row.truncated&&node.__replyDisplay&&!node.__replyDisplay.complete)return 'pending';
+  viewport.scrollTop+=(run||node).getBoundingClientRect().top-viewport.getBoundingClientRect().top-(run?anchor.runOffset:anchor.offset);
   return true;
 }
 function captureChatActivityState(node){

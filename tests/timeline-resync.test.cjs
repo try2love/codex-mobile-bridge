@@ -450,3 +450,21 @@ test('only a primary scrollbar drag holds process paints and a normal page alway
  assert.equal(renders.length,4);assert.equal(renders.at(-1).history,true);
  sync.dispose();
 });
+
+test('an unfinished matching body preserves a reading position only until scroll, edit or completion',()=>{
+ const ctx=vm.createContext({window:{},document:{},requestAnimationFrame:callback=>callback()});
+ vm.runInContext(fs.readFileSync('web/features/chat/activity.js','utf8'),ctx);
+ vm.runInContext(source,ctx);
+ const viewport={clientHeight:500,scrollTop:0,getBoundingClientRect:()=>({top:0,bottom:500})};
+ const runs=[],row={version:'v1',truncated:true},node={dataset:{key:'reply'},__chatMessage:row,__replyDisplay:{},
+  querySelectorAll:()=>runs,getBoundingClientRect:()=>({top:-viewport.scrollTop,bottom:20000-viewport.scrollTop,height:20000})};
+ const view=Object.assign(vm.runInContext('Object.create(ChatTimeline.prototype)',ctx),{
+  abort:new AbortController(),viewport,container:{children:[node]},findNode:()=>node});
+ const anchor={key:'reply',version:'v1',offset:-9000,run:1,runOffset:-5};
+ view.restore(anchor);assert.equal(view.capture(),anchor);assert.equal(viewport.scrollTop,0);
+ viewport.scrollTop=100;assert.equal(view.capture().run,undefined);
+ view.restore(anchor);row.version='v2';view.restore(anchor);assert.equal(view.pendingRun,null);
+ row.version='v1';node.__replyDisplay.complete=true;view.restore(anchor);assert.equal(view.pendingRun,null);
+ runs.push(...[0,7000].map(top=>({getBoundingClientRect:()=>({top:top-viewport.scrollTop,bottom:top+7000-viewport.scrollTop})})));
+ view.restore(anchor);assert.equal(viewport.scrollTop,7005);assert.equal(view.capture().run,1);
+});

@@ -45,6 +45,7 @@ class ChatTimeline {
     this.lastViewportHeight=this.viewport.clientHeight;
     const onScroll=()=>{
       if(this.suppress)return;
+      if(this.viewport.scrollTop!==this.lastTop)this.pendingRun=null;
       const upward=this.viewport.scrollTop<this.lastTop;
       // A viewport resize can clamp scrollTop upward while it remains at bottom.
       const resized=this.viewport.clientHeight!==this.lastViewportHeight;this.lastViewportHeight=this.viewport.clientHeight;
@@ -95,7 +96,14 @@ class ChatTimeline {
   atBottom(){return chatFollowsLatest(this.viewport);}
   compactLayout(){return (this.viewport.closest?.('.chat')?.clientWidth||this.viewport.clientWidth)<=720;}
   nearTop(){return this.viewport.scrollTop<=160;}
-  capture(accept){return this.viewport.clientHeight?captureChatScrollAnchor(this.viewport,this.container,accept):this.anchor;}
+  capture(accept){
+    if(!this.viewport.clientHeight)return this.anchor;
+    if(this.pendingRun&&this.viewport.scrollTop===this.lastTop){
+      const node=this.findNode(this.pendingRun.key);
+      if(node&&(!accept||accept(node)))return this.pendingRun;
+    }
+    return captureChatScrollAnchor(this.viewport,this.container,accept);
+  }
   findNode(key){return this.nodes.get(key)?.node||[...this.container.children].find(node=>node.dataset.key===key);}
   turnRetained(){return [...this.container.children].findLast(node=>node.__chatRetained);}
   rowVisible(row){
@@ -175,10 +183,11 @@ class ChatTimeline {
     if(reading && this.nodes.has(reading.key)){anchor=reading;bottom=false;this.following=false;}
     this.suppress=true;
     const node=anchor&&this.findNode(anchor.key);
+    const pending=!bottom&&restoreChatScrollAnchor(this.viewport,node,anchor)==='pending';
     if(bottom)this.jumpBottom();
-    else restoreChatScrollAnchor(this.viewport,node,anchor);
     this.lastTop=this.viewport.scrollTop;this.lastViewportHeight=this.viewport.clientHeight;
-    this.anchor=this.capture();
+    this.pendingRun=pending?anchor:null;
+    this.anchor=this.pendingRun||this.capture();
     requestAnimationFrame(()=>this.suppress=false);
   }
   read(action,params={}){
@@ -391,17 +400,12 @@ class ChatTimeline {
       bodyFailed=false;more.disabled=true;more.textContent=timelineText('正在读取…');if(automatic)more.hidden=true;
       try{
         if(automatic){
-          // Keep the first and final paint immediate. Re-rendering a growing
-          // Markdown document for every transport chunk becomes quadratic.
-          let painted=0,lastPaint=0;
           await window.BridgeChatReading.complete({row,initial:prior,read:offset=>this.readDetails(row,offset),
             current:()=>!this.abort.signal.aborted&&this.active()&&node.isConnected&&this.rows.get(row.key)?.row.version===row.version,
-            onPart:(detail,part)=>{
+            onPart:(detail,part,repaint)=>{
               this.details.set(row.key,detail);
-              if(detail.next!==null&&painted>=65536&&detail.text.length<painted*1.5&&
-                  Date.now()-lastPaint<1000&&!part.files?.length&&!part.attachments)return;
+              if(!repaint)return;
               if(!display.advance(detail)&&!part.files?.length&&!part.attachments)return;
-              painted=detail.text.length;lastPaint=Date.now();
               const anchor=this.capture(),bottom=this.following;
               for(const file of part.files||[])this.files.set(file.id,file);
               paint();this.restore(anchor,bottom);

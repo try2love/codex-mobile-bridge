@@ -76,3 +76,19 @@ test('a switched chat or changed row cannot receive late body chunks',async()=>{
  }
  assert.equal(painted,0);
 });
+
+test('a large reply keeps every resume offset without repainting every transport chunk',async()=>{
+ const f=fixture(),row={key:'reply',version:'long'},chunk='a'.repeat(16000),count=128,painted=[],progress=[];
+ const result=await f.complete({row,current:()=>true,read:async offset=>{
+   const index=offset/chunk.length,last=index===count-1;
+   return {...row,offset,text:last?'结尾🧭':chunk,next:last?null:offset+chunk.length,
+     files:index===71?[{id:'extra'}]:[],attachments:[{id:'repeated'}]};
+ },onPart:(detail,part,paint)=>{
+   progress.push(detail.next);
+   if(paint)painted.push(part.offset/chunk.length);
+ }});
+ assert.deepEqual(progress,Array.from({length:count},(_,i)=>i===count-1?null:(i+1)*chunk.length));
+ assert.equal(result.text,chunk.repeat(count-1)+'结尾🧭');
+ assert.equal(painted[0],0);assert.ok(painted.includes(71));assert.equal(painted.at(-1),count-1);
+ assert.ok(painted.length<20);
+});

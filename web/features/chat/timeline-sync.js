@@ -202,7 +202,7 @@ class ChatTimelineSync {
       if(!current())return;
       try{
         await window.BridgeChatReading.complete({row,current,read:offset=>cache.previewBody(this.target.scope,{key:row.key,version:row.version,offset}),
-          onPart:detail=>{this.previewBodies.set(row.key,detail);this.paint({history:true});}});
+          onPart:(detail,part,repaint)=>{this.previewBodies.set(row.key,detail);if(repaint)this.paint({history:true});}});
       }catch{/* Missing local chunks are completed only after a fresh authorized page. */}
     }
   }

@@ -7,6 +7,29 @@
   window.BridgeVisualize?.install(markdown);
   const tags = new Set(['p','h1','h2','h3','h4','h5','h6','ul','ol','li','strong','em','s','blockquote','hr','br','table','thead','tbody','tr','th','td']);
 
+  // Browsers can stop laying out a single long text run even though its
+  // remaining characters are still in the DOM. Split only parsed literals,
+  // so Markdown syntax and the original text used for copying stay intact.
+  const layoutChunk=16*1024;
+  function appendLiteral(parent,value) {
+    if(value.length<=layoutChunk*4){
+      parent.append(document.createTextNode(value));
+      return;
+    }
+    for(let start=0;start<value.length;){
+      let end=Math.min(start+layoutChunk,value.length);
+      if(end<value.length){
+        const line=value.slice(end-4096,end).lastIndexOf('\n');
+        if(line>=0)end=end-4096+line+1;
+        else if(/[\udc00-\udfff]/.test(value[end])||value[end-1]==='\r')end--;
+      }
+      const run=document.createElement('span');
+      run.className='markdown-run';
+      run.textContent=value.slice(start,end);
+      parent.append(run);start=end;
+    }
+  }
+
   // Build nodes from parsed tokens; model output never becomes executable HTML.
   window.renderMarkdown = function(node, text, files = [], fileUrl = () => '', options = {}) {
     const body = document.createElement('div');
@@ -55,7 +78,10 @@
         if (token.hidden) continue;
         const parent = parents[parents.length - 1];
         if (token.type === 'inline') {
-          appendTokens(token.children || [], parent);
+          const children=token.children || [];
+          if(token.content.length>layoutChunk*4&&children.every(t=>['text','softbreak','hardbreak'].includes(t.type)))
+            appendLiteral(parent,children.map(t=>t.type==='text'?t.content:'\n').join(''));
+          else appendTokens(children, parent);
         } else if (token.type.startsWith('math_')) {
           const display = token.block || token.type === 'math_inline_double';
           const formula = document.createElement(token.block ? 'div' : 'span');
@@ -99,12 +125,12 @@
             return file ? {url:fileUrl(file),file} : null;
           }));
         } else if (token.type === 'text') {
-          parent.append(document.createTextNode(token.content));
+          appendLiteral(parent,token.content);
         } else if (token.type === 'softbreak' || token.type === 'hardbreak') {
           parent.append(document.createElement('br'));
         } else if (token.type === 'code_inline' || token.type === 'code_block' || token.type === 'fence') {
           const code = document.createElement('code');
-          code.textContent = token.content;
+          appendLiteral(code,token.content);
           if (token.type === 'code_inline') parent.append(code);
           else {
             const index=codeIndex++;
