@@ -895,7 +895,9 @@ class Claude:
                     raise ValueError()
             except (AttributeError, KeyError, ValueError, TypeError):
                 raise ValueError('历史游标无效') from None
-        paged = kind == 'code' and 'mobileHistory' in self.desktop.capabilities.get(kind, [])
+        methods = self.desktop.capabilities.get(kind, [])
+        paged = (kind == 'code' and 'mobileHistory' in methods or
+                 'mobileTranscriptWindow' in methods and ('historyLimit' in body or history_before is not None))
         if action == 'detail' and native_before is not None and not paged:
             raise ValueError('当前 Claude 接入不支持历史分页')
         detail = (await self.desktop.call(kind, 'mobileDetail', native, *([{'historyLimit': history_limit, 'historyBefore': native_before}] if paged else []))

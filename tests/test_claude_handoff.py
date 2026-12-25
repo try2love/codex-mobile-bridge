@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from bridge.clients.claude.mailbox import CONNECTOR_REVISION, FileDesktop
-from bridge.clients.errors import BridgeUnavailable
+from bridge.clients.errors import BridgeUnavailable, HistoryPageTooLarge
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -61,6 +61,20 @@ class ClaudeHandoff(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.request(), acknowledgement)
         self.desktop.close()
         self.assertEqual(self.request(), acknowledgement)
+
+    async def test_only_explicit_paged_detail_size_errors_allow_smaller_reads(self):
+        for options, signal, expected in (([{'historyLimit': 20}], True, HistoryPageTooLarge),
+                                          ([{'historyLimit': 20}], False, BridgeUnavailable),
+                                          ([], True, BridgeUnavailable)):
+            self.reply(seq=self.desktop.seq, surfaces={'code': ['mobileDetail', 'mobileHistory']})
+            call = asyncio.create_task(self.desktop.call('code', 'mobileDetail', 'session', *options, timeout=2))
+            request = await self.wait_request('request')
+            self.reply(seq=request['seq'], done=True, historyPageTooLarge=signal,
+                       error='会话内容超过 32 MiB，请在桌面查看')
+            with self.assertRaises(BridgeUnavailable) as failure:
+                await call
+            self.assertIs(type(failure.exception), expected)
+            self.assertEqual(self.request()['type'], 'idle')
 
     async def test_known_workspace_trust_rejection_is_acknowledged_without_hiding_unknown_errors(self):
         self.reply(seq=0, surfaces={'code': ['start', 'mobileFork']})

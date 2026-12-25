@@ -24,7 +24,7 @@ from bridge.features.sessions.offline_delivery import (
     DeliveryBlocked, admit as admit_delivery, fingerprint as delivery_fingerprint, proof as delivery_proof, require_intent)
 from bridge.clients.claude.accounts import ClaudeLoginDatabaseUnavailable
 from bridge.clients.deepseek.adapter import DeepSeek, BRIDGE_REVISION, LIFECYCLE_REVISIONS, UPDATE_REASON
-from bridge.clients.errors import BridgeUnavailable, TaskStateUnavailable, ResumePreflightBlocked
+from bridge.clients.errors import BridgeUnavailable, HistoryPageTooLarge, TaskStateUnavailable, ResumePreflightBlocked
 from bridge.clients.codex.catalog import ModelStore, MODEL_REFRESH_SECONDS
 from bridge.clients.discovery import DISCOVERY_REVISION
 from bridge.features.accounts.draft_identity import draft_identity
@@ -1899,8 +1899,30 @@ class DesktopSessions:
             cached = self.history_views.get(identity)
 
         native_options = {'historySync': True} if provider == 'zcode' else {}
-        # A single stable native tail shape lets subsequent process, body or
-        # older requests independently revalidate the scan against its source.
+        # Charge retries to the same per-request read budget. Keep a successful
+        # tail shape across continuations so its fingerprint remains comparable.
+        budget = 6
+        tail_limit, older_limit = record['limits'] if record else (40, 100)
+
+        def read_page(limit, before=None):
+            nonlocal budget
+            while budget:
+                budget -= 1
+                body = {'historyLimit': limit, **native_options}
+                if before is not None:
+                    body['historyBefore'] = before
+                try:
+                    return self.call(provider, 'detail', sid, body), limit
+                except HistoryPageTooLarge:
+                    if limit == 1:
+                        raise
+                    with self.read_lock:
+                        if (self.binding_epochs[provider] != binding or
+                                adapter is not None and self.adapters.get(provider) is not adapter):
+                            raise BridgeUnavailable('客户端状态已变化，请重试') from None
+                    limit = max(1, limit // 4)
+            return None, limit
+
         file_revision = DesktopSessions._history_transcript_revision(provider, adapter, sid)
         slice_read = provider == 'antigravity' and mode in ('process', 'body')
         # Only disk-backed idle slices can bypass the tail. A live step may
@@ -1920,7 +1942,7 @@ class DesktopSessions:
             prev_skip_files = getattr(_HISTORY_SYNC_LOCAL, 'skip_files', False)
             _HISTORY_SYNC_LOCAL.skip_files = True
             try:
-                newest = self.call(provider, 'detail', sid, {'historyLimit': 40, **native_options})
+                newest, tail_limit = read_page(tail_limit)
                 if adapter is None:
                     with self.read_lock:
                         constructed = getattr(self, 'adapters', {}).get(provider)
@@ -1970,17 +1992,19 @@ class DesktopSessions:
                     matches_view = bool(proved_view and tuple(signatures) == cached['signatures'][:len(signatures)])
                     # Checkpoints grow geometrically while looking for an anchor.
                     # A long turn is not projected again for every native 100-row page.
-                    budget = 5 if record else 6
                     payload_bytes = sum(size for _, size in signatures)
-                    for _ in range(budget):
+                    while not batches or budget:
                         if not batches:
                             native = newest
                             current_signature = tail
                             observed_revision, file_bytes = revision, tail_bytes
                         else:
                             try:
-                                native = self.call(provider, 'detail', sid, {
-                                    'historyLimit': 100, 'historyBefore': native_cursor, **native_options})
+                                native, older_limit = read_page(older_limit, native_cursor)
+                                if native is None:
+                                    break
+                            except BridgeUnavailable:
+                                raise
                             except ValueError:
                                 if scan:
                                     return {'pending': True, 'scanReset': True}
@@ -2031,7 +2055,7 @@ class DesktopSessions:
                 if self.binding_epochs[provider] != binding:
                     raise BridgeUnavailable('客户端状态已变化，请重试')
                 self.history_scans[token] = {'scope': scope, 'expires': time.monotonic() + 75,
-                                            'tail': tail, 'revision': revision,
+                                            'tail': tail, 'revision': revision, 'limits': (tail_limit, older_limit),
                                             'state': (native_cursor, batches, seen, signatures, checkpoint, revision_bound)}
                 while len(self.history_scans) > 8:
                     self.history_scans.popitem(last=False)

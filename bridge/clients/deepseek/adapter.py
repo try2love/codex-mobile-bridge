@@ -10,7 +10,7 @@ import urllib.request
 from pathlib import Path
 from bridge.features.accounts.models import NoRedirect
 from bridge.app.lifecycle import private_json
-from bridge.clients.errors import BridgeUnavailable, DesktopInternalError, ResumePreflightBlocked
+from bridge.clients.errors import BridgeUnavailable, DesktopInternalError, HistoryPageTooLarge, ResumePreflightBlocked
 from bridge.clients.file_mentions import file_mentions, display_file_mentions
 from bridge.features.sessions.file_changes import incomplete_edit, text_change, valid_path
 from bridge.features.sessions.create import ArchiveNotSent
@@ -20,6 +20,7 @@ from bridge.clients.deepseek import provenance
 
 PLUGIN_ID = re.compile(r'''["']?id["']?\s*:\s*["']?codex-mobile-desktop(?:["'\s,}]|$)''')
 BRIDGE_REVISION = 11
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 # Revisions 3–10 share the complete native-agent lifecycle schema; presentation
 # and fork capability additions do not invalidate an older idle snapshot.
 LIFECYCLE_REVISIONS = (3, 4, 5, 6, 7, 8, 9, 10, BRIDGE_REVISION)
@@ -274,8 +275,10 @@ class DeepSeek:
                 raise ValueError('Harness 端口无效')
             request = urllib.request.Request(f'http://127.0.0.1:{port}/mobile', data=json.dumps({'action': action, 'sid': sid, 'body': body or {}}).encode(), headers={'Authorization': 'Bearer '+config['token'], 'Content-Type': 'application/json'})
             with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open(request, timeout=30) as response:
-                raw = response.read(32*1024*1024+1)
-            if len(raw) > 32*1024*1024:
+                raw = response.read(MAX_RESPONSE_BYTES + 1)
+            if len(raw) > MAX_RESPONSE_BYTES:
+                if action == 'detail' and 'historyLimit' in (body or {}):
+                    raise HistoryPageTooLarge('会话内容过大，请在桌面查看')
                 raise BridgeUnavailable('会话内容过大，请在桌面查看')
             value = json.loads(raw)
         except urllib.error.HTTPError as exc:

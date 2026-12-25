@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 from bridge.clients.claude.staged_reply import StagedReply
-from bridge.clients.errors import BridgeUnavailable
+from bridge.clients.errors import BridgeUnavailable, HistoryPageTooLarge
 
 MAX_PACKET = 32 * 1024 * 1024
 # Claude Desktop's readFileAtCwd caps UTF-8 files at 10 MiB. Include the
@@ -257,6 +257,9 @@ class FileDesktop:
                 if reply.get('seq') == seq and reply.get('done') is True:
                     if 'error' in reply:
                         acknowledged = method not in MUTATIONS or self._known_start_rejection(reply)
+                        if (method == 'mobileDetail' and reply.get('historyPageTooLarge') is True
+                                and len(args) > 1 and isinstance(args[1], dict) and 'historyLimit' in args[1]):
+                            raise HistoryPageTooLarge(str(reply['error']))
                         raise BridgeUnavailable(str(reply['error']))
                     acknowledged = True
                     return reply.get('result')

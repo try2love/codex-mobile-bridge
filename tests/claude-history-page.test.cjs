@@ -29,4 +29,22 @@ test('Code pages use native tail and UUID anchor while Cowork stays on its own t
   const coworkPage=await invoke('cowork','mobileDetail',['cowork-session']);
   assert.equal(coworkPage.result.history.hasMore,false);
   assert.ok(calls.some(call=>call[0]==='cowork'));
+  const records=['old','q','a'].map(uuid=>({uuid,type:'assistant',message:{content:uuid},secret:'PRIVATE'}));
+  cowork.getTranscript=async()=>({messages:[records[0],{type:'api-request-blob',payload:'PRIVATE'},...records.slice(1)],secret:'PRIVATE'});
+  const windowPage=async before=>invoke('cowork','mobileDetail',['cowork-session',{historyLimit:2,historyBefore:before}]);
+  const first=await windowPage(null);
+  assert.equal(first.result.history.before,'q');
+  assert.deepEqual(Array.from(first.result.transcript,row=>row.uuid),['q','a']);
+  assert.ok(!JSON.stringify(first.result).includes('PRIVATE'));
+  const previous=await windowPage('q');
+  assert.equal(previous.result.history.hasMore,false);
+  assert.deepEqual(Array.from(previous.result.transcript,row=>row.uuid),['old']);
+  assert.match((await windowPage('missing')).error,/游标/);
+  for(const invalid of [undefined,'q']){
+    records[0].uuid=invalid;
+    const unpaged=await windowPage(null);
+    assert.equal(unpaged.result.history.hasMore,false);
+    assert.equal(unpaged.result.transcript.length,3);
+    assert.match((await windowPage('q')).error,/游标/);
+  }
 });

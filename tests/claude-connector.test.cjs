@@ -34,7 +34,14 @@ const api = {
 const window = {'claude.web':{LocalSessions:api,LocalAgentModeSessions:api}};
 let budgetNow=0;
 class FixtureDate extends Date {static now(){return realContextBudget?budgetNow:Date.now();}}
-const context = {window,Date:FixtureDate,TextEncoder,Uint8Array,crypto:webcrypto,console,
+class FixtureEncoder extends TextEncoder {
+  encode(value){
+    // Simulate an oversized packed envelope without allocating 32 MiB in every test run.
+    if(value.startsWith('{"payload":')&&value.includes('fixture-oversized-reply'))return {length:32*1024*1024+1};
+    return super.encode(value);
+  }
+}
+const context = {window,Date:FixtureDate,TextEncoder:FixtureEncoder,Uint8Array,crypto:webcrypto,console,
   clearTimeout,setTimeout:(fn,ms)=>realContextBudget&&ms>1000&&ms<2000
     // A native timer can fire just before the wall-clock deadline. Its timeout
     // still consumes the budget and must not start another desktop request.
@@ -236,6 +243,15 @@ const waitFor = async predicate => {
     if(!wantError)assert.deepEqual(response.result,{trusted:confirmed,path:'D:/fixture'});
   }
   assert.equal(trustSaves,1,'Explicit native trust is idempotent and never sent by a passive check');
+  api.getTranscript=async()=>[{type:'assistant',uuid:'a',message:{content:'fixture-oversized-reply'}}];
+  for(const options of [[{historyLimit:10}],[]]){
+    request=pack({generation:'next',type:'request',seq:++seq,surface:'cowork',method:'mobileDetail',
+      args:['local_test',...options],expires:Date.now()/1000+10});
+    await waitFor(()=>response.seq===seq&&response.done);
+    assert.match(response.error,/32 MiB/);
+    assert.equal(response.historyPageTooLarge,options.length?true:undefined);
+    assert.equal(response.result,undefined);
+  }
   api.getTranscript=originalTranscript;
   window.__claudeMobileBridge.stop(); await running;
   assert.equal(window.__claudeMobileBridge.status().stopped,true);

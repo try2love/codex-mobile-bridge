@@ -8,6 +8,26 @@ from bridge.clients.claude.model import gateway_id
 
 
 class ClaudeHistoryPage(unittest.IsolatedAsyncioTestCase):
+    async def test_cowork_uses_only_explicitly_advertised_transcript_windows(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]/'.tmp') as folder:
+            adapter = Claude(Path(folder), auto_connect=False)
+            sid = gateway_id('cowork', 'one')
+            adapter.index[sid] = {'backend': 'cowork', 'nativeId': 'one'}
+            adapter.desktop = Mock(capabilities={'cowork': ['mobileDetail', 'mobileTranscriptWindow']},
+                                   call=AsyncMock(return_value={'session': {'sessionId': 'one'}, 'transcript': [],
+                                                              'history': {'before': 'q', 'hasMore': True}}))
+            first = await adapter.dispatch('detail', sid, {'historyLimit': 10})
+            adapter.desktop.call.assert_awaited_with('cowork', 'mobileDetail', 'one',
+                                                     {'historyBefore': None, 'historyLimit': 10})
+            cursor = first['history']['before']
+            await adapter.dispatch('detail', sid, {'historyLimit': 5, 'historyBefore': cursor})
+            adapter.desktop.call.assert_awaited_with('cowork', 'mobileDetail', 'one',
+                                                     {'historyBefore': 'q', 'historyLimit': 5})
+            adapter.desktop.capabilities['cowork'].remove('mobileTranscriptWindow')
+            with self.assertRaisesRegex(ValueError, '不支持历史分页'):
+                await adapter.dispatch('detail', sid, {'historyBefore': cursor})
+            self.assertEqual(adapter.desktop.call.await_count, 2)
+
     async def test_cursor_binds_session_and_reaches_native_page(self):
         temporary = Path(__file__).resolve().parents[1] / '.tmp'
         temporary.mkdir(exist_ok=True)

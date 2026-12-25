@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from bridge.clients.deepseek.adapter import DeepSeek
-from bridge.clients.errors import BridgeUnavailable
+from bridge.clients.errors import BridgeUnavailable, HistoryPageTooLarge
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -102,6 +102,16 @@ class DeepSeekTransportTests(unittest.TestCase):
         with self.assertRaisesRegex(BridgeUnavailable, 'Fixture rejected'):
             self.adapter.call('list')
         self.assertEqual(self.forwarded, [])
+
+    def test_size_signal_only_applies_to_paged_history_reads(self):
+        with patch('bridge.clients.deepseek.adapter.MAX_RESPONSE_BYTES', 16):
+            with self.assertRaises(HistoryPageTooLarge):
+                self.adapter.call('detail', 'fixture', {'historyLimit': 40})
+            for action in ('list', 'detail'):
+                with self.assertRaises(BridgeUnavailable) as failure:
+                    self.adapter.call(action, 'fixture')
+                self.assertNotIsInstance(failure.exception, HistoryPageTooLarge)
+        self.assertEqual(len(self.received), 3)
 
     def test_malformed_http_responses_map_to_bridge_unavailable(self):
         # 半包 HTTPException、非法 JSON 响应体及非字典 HTTPError 错误体都应统一转为 BridgeUnavailable。

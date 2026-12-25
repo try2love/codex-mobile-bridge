@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import test_bridge
+from bridge.clients.errors import BridgeUnavailable, HistoryPageTooLarge
 from bridge.clients.manager import DesktopSessions
 from bridge.features.sessions import sync
 from bridge.features.sessions.timeline import Timeline
@@ -540,6 +541,67 @@ class DesktopProviderSyncTests(unittest.TestCase):
         changed = DesktopSessions.history_sync(manager, 'claude', 'chat', 'body', {**options, 'scan': initial['scan']})
         self.assertEqual(changed, {'pending': True, 'scanReset': True})
         self.assertFalse(manager.history_scans)
+
+    def test_large_native_replies_shrink_without_skipping_a_record_or_losing_the_cursor(self):
+        messages = [{'id': 'q', 'role': 'user', 'text': 'first'},
+                    *({'id': f'log-{i}', 'role': 'activity', 'text': str(i)} for i in range(16)),
+                    {'id': 'a', 'role': 'assistant', 'text': 'last'}]
+        for provider in ('claude', 'deepseek'):
+            with self.subTest(provider=provider):
+                manager = self.manager(provider, messages)
+                native = manager.call.side_effect
+
+                def limited(family, action, sid, options):
+                    if options['historyLimit'] > 6:
+                        raise HistoryPageTooLarge('too large')
+                    return native(family, action, sid, options)
+
+                manager.call.side_effect = limited
+                page = DesktopSessions.history_sync(manager, provider, 'chat', 'recent', {})
+                self.assertLessEqual(manager.call.call_count, 6)
+                self.assertTrue(page.get('scan'))
+                recovered = self.resume(manager, provider, 'recent', scan=page['scan'])
+                expected = self.resume(self.manager(provider, messages), provider, 'recent')
+                self.assertEqual(recovered['index'], expected['index'])
+                self.assertFalse(recovered['hasMore'])
+                key = recovered['turns'][0]['processes'][0]['key']
+                steps = self.resume(manager, provider, 'process', key=key)
+                self.assertEqual([r['text'] for r in steps['rows']], [str(i) for i in range(16)])
+                self.assertTrue(self.resume(manager, provider, 'watch', ifVersion=recovered['sourceVersion'])['notModified'])
+
+    def test_only_page_size_can_retry_and_one_record_is_a_hard_stop(self):
+        for error, calls in ((BridgeUnavailable('not authorized'), 1), (HistoryPageTooLarge('too large'), 4)):
+            manager = self.manager('claude', [])
+            manager.call.side_effect = error
+            with self.assertRaises(type(error)):
+                self.resume(manager, 'claude', 'recent')
+            self.assertEqual(manager.call.call_count, calls)
+            if calls > 1:
+                self.assertEqual(manager.call.call_args.args[3]['historyLimit'], 1)
+            self.assertFalse(manager.history_views)
+
+        manager = self.manager('deepseek', [])
+        def unbound(*args):
+            manager.binding_epochs['deepseek'] += 1
+            raise HistoryPageTooLarge('too large')
+        manager.call.side_effect = unbound
+        with self.assertRaisesRegex(BridgeUnavailable, '状态已变化'):
+            self.resume(manager, 'deepseek', 'recent')
+        manager.call.assert_called_once()
+
+        manager = self.manager('claude', [])
+        def oversized_prefix(provider, action, sid, options):
+            if not options.get('historyBefore'):
+                return {'messages': [], 'history': {'hasMore': True, 'before': 'first'}}
+            if options['historyBefore'] == 'first':
+                return {'messages': [], 'history': {'hasMore': True, 'before': 'second'}}
+            if options['historyBefore'] == 'second':
+                return {'messages': [], 'history': {'hasMore': True, 'before': 'third'}}
+            raise HistoryPageTooLarge('single record')
+        manager.call.side_effect = oversized_prefix
+        with self.assertRaisesRegex(HistoryPageTooLarge, 'single record'):
+            self.resume(manager, 'claude', 'recent')
+        self.assertEqual(manager.call.call_args.args[3], {'historyLimit': 1, 'historyBefore': 'third'})
 
     def test_sparse_pages_must_advance_and_never_publish_a_false_empty_history(self):
         for provider in ('claude', 'deepseek', 'zcode', 'antigravity'):

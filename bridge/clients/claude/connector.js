@@ -122,6 +122,7 @@
     if(kind==='code'&&['getAll','getSession','archive','unarchive'].every(method=>typeof api[surface]?.[method]==='function'))capabilities[kind].push('mobileArchiveState','mobileArchive');
     if(typeof api[surface]?.getSession==='function'&&typeof api[surface]?.getTranscript==='function')capabilities[kind].push('mobileDetail');
     if(kind==='code'&&typeof api[surface]?.getTranscriptTail==='function'&&typeof api[surface]?.getTranscriptPage==='function')capabilities[kind].push('mobileHistory');
+    else if(capabilities[kind].includes('mobileDetail'))capabilities[kind].push('mobileTranscriptWindow');
     if(kind==='code'&&typeof api[surface]?.forkSession==='function'&&typeof api[surface]?.getTranscript==='function')capabilities[kind].push('mobileFork');
     if(['getSession','updateSession'].every(method=>typeof api[surface]?.[method]==='function'))capabilities[kind].push('mobileRename');
   }
@@ -223,6 +224,10 @@
       userInvocable:row.userInvocable!==false&&row.user_invocable!==false&&!row.hidden&&!row.disabled&&row.enabled!==false,
     }));
   }
+  function transcriptRecord(row){
+    return row&&(['user','assistant','result'].includes(row.type||row.message?.role)||
+      row.type==='system'&&row.subtype==='compact_boundary');
+  }
   function sanitize(method, result) {
     if(method==='getSupportedCommands'&&Array.isArray(result))return publicCommands(result);
     if (method === 'getContextUsageSummary' || method === 'getContextUsage') {
@@ -235,8 +240,7 @@
     if (method === 'getAll' && Array.isArray(result)) return result.map(publicSession);
     if (method === 'getSession') return publicSession(result);
     if (method === 'getTranscript' && Array.isArray(result)) return result
-      .filter(row => ['user', 'assistant', 'result'].includes(row.type || row.message?.role) ||
-        row.type==='system'&&row.subtype==='compact_boundary')
+      .filter(transcriptRecord)
       .map(row => {
         if(row.type==='system')return {type:'system',subtype:'compact_boundary',
           ...(typeof row.uuid==='string'?{uuid:row.uuid}:{}),
@@ -435,19 +439,39 @@
     if(!match)throw Error('原生图片格式不支持预览');
     return {mediaType:match[1],data:match[2]};
   }
+  function transcriptWindow(rows,before,limit){
+    // Cowork and older Code builds only expose a full read. Bound the reply
+    // when a native UUID unambiguously locates every record across reads.
+    const ids=new Set();
+    for(const row of rows){
+      const id=row?.uuid;
+      if(typeof id!=='string'||!id||ids.has(id)){
+        if(before)throw Error('历史游标无效');
+        return {rows,hasMore:false,canShrink:false};
+      }
+      ids.add(id);
+    }
+    const end=before?rows.findIndex(row=>row.uuid===before):rows.length;
+    if(before&&end<=0)throw Error('历史游标无效');
+    const start=Math.max(0,end-limit);
+    return {rows:rows.slice(start,end),hasMore:start>0,canShrink:true};
+  }
   async function mobileDetail(target,id,options={}){
     const paged=target===api.LocalSessions&&capabilities.code.includes('mobileHistory');
     const limit=Number.isInteger(options.historyLimit)&&options.historyLimit>=1&&options.historyLimit<=100?options.historyLimit:40;
-    const before=options.historyBefore;
-    if(before!=null&&(typeof before!=='string'||!before||!paged))throw Error('历史游标无效');
+    const before=options.historyBefore,windowed=!paged&&options.historyLimit===limit;
+    if(before!=null&&(typeof before!=='string'||!before||!paged&&!windowed))throw Error('历史游标无效');
     const transcriptPromise=paged?(before?target.getTranscriptPage(id,before,limit):target.getTranscriptTail(id,limit)):target.getTranscript(id);
     const [session,page,context]=await Promise.all([target.getSession(id),transcriptPromise,mobileContextUsage(target,id)]);
     if(paged&&(!Array.isArray(page?.messages)||typeof page.hasMore!=='boolean'||before&&page.found!==true))throw Error('历史分页响应无效');
-    const rows=paged?page.messages:page;
-    const boundary=rows?.[0]?.uuid;
-    if(paged&&page.hasMore&&(typeof boundary!=='string'||!boundary||boundary===before))throw Error('历史游标未前进');
+    const raw=Array.isArray(page)?page:page?.messages??page?.transcript??page?.sessions;
+    if(!Array.isArray(raw))throw Error('历史分页响应无效');
+    const {rows,hasMore,canShrink}=windowed?transcriptWindow(raw.filter(transcriptRecord),before,limit):
+      {rows:raw,hasMore:paged&&page.hasMore,canShrink:paged};
+    const boundary=rows[0]?.uuid;
+    if(hasMore&&(typeof boundary!=='string'||!boundary||boundary===before))throw Error('历史游标未前进');
     return {session:sanitize('getSession',session),transcript:sanitize('getTranscript',rows),
-      history:{before:paged&&page.hasMore?boundary:null,hasMore:paged?page.hasMore:false},...context};
+      history:{before:hasMore?boundary:null,hasMore,canShrink},...context};
   }
   async function mobileContextUsage(target,id){
     const methods=['getContextUsageSummary','getContextUsage'].filter(method=>typeof target[method]==='function');
@@ -577,7 +601,8 @@
       let text = await pack(value);
       if (stopped) return;
       if (encoder.encode(text).length > 32 * 1024 * 1024) {
-        state = {seq: state.seq, done: true, error: '会话内容超过 32 MiB，请在桌面查看'};
+        state = {seq: state.seq, done: true, error: '会话内容超过 32 MiB，请在桌面查看',
+          ...(state.result?.history?.canShrink===true?{historyPageTooLarge:true}:{})};
         text = await pack({...value, ...state, result: undefined});
       }
       if (stopped) return;
