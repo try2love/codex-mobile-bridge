@@ -3898,6 +3898,7 @@ const en={
   "请将应用安装到固定目录后设置登录自启。": "Install the app in a permanent location before enabling login startup.",
   "打开目录": "Open directory",
   "执行错误": "Execution error",
+  "模型调用失败": "Model request failed",
   "把正在做的事，带到手机上": "Take your work with you",
   "拒绝": "Deny",
   "按项目": "Project",

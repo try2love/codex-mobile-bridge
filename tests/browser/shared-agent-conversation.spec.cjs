@@ -872,6 +872,29 @@ for(const provider of ['antigravity','claude','deepseek','zcode'])test(provider+
   expect(await page.evaluate(()=>agentFixture.calls.filter(call=>call.body))).toEqual([]);
 });
 
+test('Claude failure stops the live clock without offering to replay or replacing a draft',async({page},info)=>{
+  await openAgent(page,'claude');
+  const root=page.locator('[data-agent-fixture]');
+  await page.evaluate(()=>{
+    const f=agentFixture;
+    f.messages=f.messages.slice(0,3);
+    f.view.renderMessages(f.messages);
+  });
+  await expect(root.locator('.chat-turn-locator')).toHaveCount(1);
+  await page.evaluate(()=>{
+    const f=agentFixture;
+    f.view.renderMessages([...f.messages,{id:'failure',key:'failure',version:'1',role:'error',kind:'error',status:'failed',
+      text:'The selected model is unavailable.',turnId:'native-turn'}].map(row=>({...row,turnStatus:'failed',turnCompletionKnown:true})));
+  });
+  await expect(root.locator('.chat-turn-locator')).toHaveCount(0);
+  await expect(root.locator('.chat-turn-completion')).toContainText('运行失败');
+  await expect(root.getByText('The selected model is unavailable.',{exact:true})).toBeVisible();
+  await expect(root.getByRole('button',{name:/重发|重新发送/})).toHaveCount(0);
+  expect(await page.evaluate(()=>agentFixture.view.input.value)).toBe('保留本地草稿');
+  expect(await page.evaluate(()=>agentFixture.calls.filter(call=>call.body))).toEqual([]);
+  await page.screenshot({path:info.outputPath('failure.png')});
+});
+
 for(const provider of ['antigravity','claude','deepseek','zcode'])test(provider+' shares question actions without adding unsupported decisions',async({page},info)=>{
   await openAgent(page,provider);
   await page.evaluate(provider=>{

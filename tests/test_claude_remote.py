@@ -387,6 +387,8 @@ class RemoteWorkerContract(unittest.TestCase):
     def test_saved_api_error_preserves_previous_real_model(self):
         original = self.path.read_text()
         errors = [
+            {'type': 'assistant', 'message': {'role': 'assistant', 'model': 'bad', 'isApiErrorMessage': True,
+                                             'usage': {'input_tokens': 0}, 'content': 'API error'}},
             {'type': 'assistant', 'isApiErrorMessage': True,
              'message': {'role': 'assistant', 'model': 'error-placeholder', 'content': 'rate limited'}},
             {'type': 'assistant',

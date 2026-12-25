@@ -325,9 +325,10 @@ def saved(path, found, *, include_events=False):
                 if kind in ('user', 'assistant') and isinstance(event.get('cwd'), str) and event['cwd']:
                     cwd = event['cwd']
                 if kind == 'assistant' and isinstance(event.get('message'), dict):
+                    if event.get('isApiErrorMessage') is True or event['message'].get('isApiErrorMessage') is True:
+                        continue
                     candidate = event['message'].get('model')
-                    if (isinstance(candidate, str) and candidate != '<synthetic>'
-                            and not event.get('isApiErrorMessage')):
+                    if isinstance(candidate, str) and candidate != '<synthetic>':
                         model = candidate
                 if kind == 'mode' and event.get('mode') in MODES:
                     permission = event['mode']

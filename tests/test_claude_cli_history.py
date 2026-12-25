@@ -37,6 +37,18 @@ class ClaudeCliHistory(unittest.TestCase):
                                          'message': {'role': 'assistant', 'model': 'model-a',
                                                      'content': [{'type': 'text', 'text': str(index)}]}}) + '\n')
 
+    def test_api_failure_preserves_the_recorded_model_and_usage(self):
+        self.write(1)
+        with self.path.open('a', encoding='utf-8') as target:
+            target.write(json.dumps({'type': 'assistant', 'uuid': 'failure', 'isApiErrorMessage': True,
+                                     'message': {'model': 'bad-model', 'usage': {'input_tokens': 0},
+                                                 'role': 'assistant', 'content': 'rate limited'}})+'\n')
+        self.cli.listing()
+        page = self.cli.call('detail', self.sid, {'historyLimit': 40})
+        self.assertEqual(page['session']['model'], 'model-a')
+        self.assertIsNone(page['session']['contextUsage'])
+        self.assertEqual(page['messages'][-1]['role'], 'error')
+
     def test_applied_hunk_survives_a_real_file_page_boundary(self):
         from agent_edit_fixture import claude, HUNK, PATH
         from bridge.clients.manager import DesktopSessions

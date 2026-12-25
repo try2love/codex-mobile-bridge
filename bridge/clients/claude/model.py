@@ -84,6 +84,12 @@ def respond_answers(pending_input, raw_answers, *, error_cls=ValueError):
     return updated
 
 
+def is_api_error(event):
+    message = event.get('message')
+    return (event.get('isApiErrorMessage') is True or
+            isinstance(message, dict) and message.get('isApiErrorMessage') is True)
+
+
 def _primary_event(event):
     return event.get('parent_tool_use_id') is None and not any(event.get(key) is True for key in (
         'isSidechain', 'isSyntheticResult', 'isSynthetic', 'isMeta', 'isCompactSummary'))
@@ -179,6 +185,26 @@ def transcript(value):
             continue
         role = message.get('role', kind)
         if role not in ('user', 'assistant'):
+            continue
+        if role == 'assistant' and kind in (None, 'assistant') and is_api_error(event):
+            content = message.get('content', [])
+            if isinstance(content, str):
+                error_text = content
+            elif isinstance(content, list):
+                error_text = '\n'.join(block['text'] for block in content if isinstance(block, dict)
+                                       and block.get('type') == 'text' and isinstance(block.get('text'), str))
+            else:
+                error_text = ''
+            # Do not surface the raw error envelope or turn a nested failure into a parent outcome.
+            event_id = event.get('uuid') or message.get('id') or str(index)
+            failure = {'id': str(event_id) + ':error', 'eventId': str(event_id), 'role': 'error', 'kind': 'error',
+                       'text': error_text.strip() or '模型调用失败'}
+            if event.get('timestamp') is not None:
+                failure['timestamp'] = event['timestamp']
+            if _primary_event(event) and not any(event.get(key) for key in (
+                    'isVirtual', 'is_virtual', 'truncated', 'cut_for_size')):
+                failure['status'] = 'failed'
+            result.append(failure)
             continue
         content = command if command is not None else message.get('content', [])
         blocks = [{'type': 'text', 'text': content}] if isinstance(content, str) else content
