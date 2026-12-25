@@ -26,10 +26,14 @@
       return this.ready;
     }
     get(scope,kind,keys){return this.readRefs(scope,keys.map(key=>[kind,key]));}
-    async readRefs(scope,refs){
+    async readRefs(scope,refs,onRead){
       if(!refs.length)return [];
       const db=await this.open(),store=db?.transaction('records').objectStore('records');
-      return Promise.all(refs.map(async ([kind,key])=>(store?await query(store.get(id(scope,kind,key))):this.volatile.get(id(scope,kind,key)))?.value));
+      return Promise.all(refs.map(async ([kind,key],index)=>{
+        const value=(store?await query(store.get(id(scope,kind,key))):this.volatile.get(id(scope,kind,key)))?.value;
+        onRead?.(index,value);
+        return value;
+      }));
     }
     async list(kind,scope){
       const db=await this.open();
@@ -419,14 +423,23 @@
          row.bodyBase&&(part?.version===row.bodyBase||row.bodyTail&&offset+i*blockChars>=row.baseChars)))return recent;
       const state=await this.state(scope);
       if(!valid()||isPhone()&&(!state||validation.source==='prefetch'&&!state.allowPrefetch))return null;
-      const [removed,...saved]=await this.disk.readRefs(scope,[['local','removed'],...keys.map(key=>['chunk',key])]);
-      if(!valid())return false;
-      if(removed?.includes(row.turnId)||state?.tombstones?.[info.sessionId]?.includes(row.turnId))
-        return validation.source==='manual'?keys.map(()=>null):false;
-      const parts=recent.map((candidate,i)=>{
-        const part=saved[i]?.version===row.version?saved[i]:candidate||saved[i];
-        return part?.key===row.key&&part.offset===offset+i*blockChars&&(!part.turnId||part.turnId===row.turnId)?part:null;
+      const select=(part,i)=>part?.key===row.key&&part.offset===offset+i*blockChars&&
+        (!part.turnId||part.turnId===row.turnId)?part:null;
+      const parts=recent.map(select);
+      const hidden=removed=>removed?.includes(row.turnId)||state?.tombstones?.[info.sessionId]?.includes(row.turnId);
+      // A slow transaction can finish one block at a time. Never report even
+      // a partial window before its own deletion marker has been checked.
+      let visible=false;
+      await this.disk.readRefs(scope,[['local','removed'],...keys.map(key=>['chunk',key])],(index,value)=>{
+        if(index===0)visible=!hidden(value);
+        else{
+          const i=index-1;
+          parts[i]=select(value?.version===row.version?value:recent[i]||value,i);
+        }
+        if(visible&&valid())progress?.(parts.some(Boolean)?parts:undefined);
       });
+      if(!valid())return false;
+      if(!visible)return validation.source==='manual'?keys.map(()=>null):false;
       // A new WebView origin can have an empty IndexedDB and an intact native archive.
       if(native()&&state.recordPages===1&&state.hasCachedSession!==false&&info.nativeHasHistory){
         progress?.(parts);

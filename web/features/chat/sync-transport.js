@@ -7,15 +7,16 @@ const chatSyncForeground=()=>chatSyncVisible()&&
 function chatSyncScope(provider,host,id,legacyScope){
   return window.BridgeChatSyncCache?.scope(provider,host,id,legacyScope)||'';
 }
-// Cold archive reads cross the native message port and decrypt local records.
-// Only grant this inactivity budget to a foreground read with an archive.
+// Only a foreground archive or the continuation of a local hit gets the
+// longer inactivity budget. A missing block ends the local run.
 const chatArchiveWait=350;
+const chatLocalNext=new WeakMap();
 async function chatSyncWithin(lookup,budget=50,preview){
   let timer,progress,extended=false;
   const timeout=new Promise(resolve=>{
     progress=parts=>{
       clearTimeout(timer);
-      // A native port can return a window one block at a time. Snapshot only
+      // Disk and native reads can return one block at a time. Snapshot only
       // the completed neighbours if the next block stops making progress.
       timer=setTimeout(()=>{
         // The preview can finish native reads while this reader is still
@@ -110,8 +111,9 @@ async function chatReadWindow(cache,target,params,source,known,fetchPage,allowed
     memory===cache.resident.get(scope)&&memory.revision===known.revision&&memory.rows.get(key)?.version===version;
   const count=Math.min(chatBodyWindowSize(memory,offset,source),Math.ceil((row.bodyChars-offset)/chatBodyChars));
   const archive=source!=='prefetch'&&cache.nativeState?.recordPages===1&&cache.scopes.get(scope)?.nativeHasHistory;
-  const saved=await chatSyncWithin(report=>cache.bodyWindow(scope,row,offset,count,known,archive?report:null),
-    archive?chatArchiveWait:200,archive?()=>cache.previewHints?.(scope,row,offset,count):null);
+  const continuing=source!=='prefetch'&&chatLocalNext.get(row)===offset;
+  const saved=await chatSyncWithin(report=>cache.bodyWindow(scope,row,offset,count,known,source==='prefetch'?null:report),
+    archive||continuing?chatArchiveWait:200,archive?()=>cache.previewHints?.(scope,row,offset,count):null);
   if(!valid())return null;
   if(saved===false||!saved&&source==='prefetch')return null;
   const pieces=saved||Array.from({length:count},(_,i)=>cache.residentBody(scope,key,offset+i*chatBodyChars)),parts=[];
@@ -139,6 +141,10 @@ async function chatReadWindow(cache,target,params,source,known,fetchPage,allowed
     if(!complete(part,i))break;
     if(part.version!==version)changed=true;
     parts.push({...part,version,next:end(i)===row.bodyChars?null:end(i)});
+  }
+  if(source!=='prefetch'){
+    if(parts.at(-1)?.next)chatLocalNext.set(row,parts.at(-1).next);
+    else chatLocalNext.delete(row);
   }
   if(parts.length)note('cache-hit');
   else{

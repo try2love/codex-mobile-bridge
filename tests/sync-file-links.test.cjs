@@ -851,6 +851,66 @@ test('slow connections use small windows and a denied reply is never tried as a 
  assert.equal(calls,1);
 });
 
+async function coldBrowserReply(delay){
+ const f=await fixture(),b=bodyFixture(f),text='a'.repeat(127999)+'尾';
+ const row=await b.show(text,{},'manual');
+ await b.read(row);await b.read(row,64000);await b.settle();
+ f.cache.memory(f.scope).pages.clear();
+ const disk=f.cache.disk,store={get(id){
+  const result=disk.volatile.get(id),request={result};
+  const wait=delay(result?.kind==='chunk'?result.value.offset/16000:-1);
+  if(wait!==null)setTimeout(()=>request.onsuccess(),wait);
+  return request;
+ }};
+ const open=disk.open;
+ disk.open=async()=>({transaction:()=>({objectStore:()=>store})});
+ return {f,b,text,row,restore:()=>{disk.open=open;}};
+}
+
+test('a browser restores a reply while disk blocks progress past a whole-window timeout',async()=>{
+ const {b,text,row,restore}=await coldBrowserReply(i=>i<4?(i+1)*120:280);
+ try{
+  const before=b.requests.length,first=await b.read(row),last=await b.read(row,first.next);
+  assert.equal(first.text+last.text,text);
+  assert.equal(b.requests.length,before,'a delayed continuation also stays on disk');
+ }finally{restore();}
+});
+
+test('no partial disk reply is offered before its deletion marker arrives',async()=>{
+ const {f,row,restore}=await coldBrowserReply(i=>i<0?50:0);
+ try{
+  const disk=f.cache.disk;
+  const id=JSON.stringify([f.scope,'local','removed']);
+  disk.volatile.set(id,{value:['turn']});
+  const known=f.cache.onlineKnown(f.scope,'body',{},'live'),seen=[];
+  assert.equal(await f.cache.bodyWindow(f.scope,row,0,4,known,parts=>seen.push(parts)),false);
+  assert.deepEqual(seen,[]);
+ }finally{restore();}
+});
+
+test('a stalled browser block preserves its neighbours and cannot revive a cleared turn',async()=>{
+ for(const clear of [false,true]){
+  const {f,b,text,row,restore}=await coldBrowserReply(i=>i===1?null:0);
+  try{
+   const before=b.requests.length,read=b.read(row);
+   if(clear){
+    await new Promise(resolve=>setTimeout(resolve,50));
+    f.cache.cleared({[f.scope]:['turn']});
+    assert.equal(await read,null);assert.equal(b.requests.length,before);
+   }else{
+    const first=await read;
+    assert.equal(first.next,16000);
+    const request=b.target.request;
+    b.target.request=async url=>{restore();return request(url);};
+    const part=await b.read(row,first.next);
+    assert.equal(first.text+part.text,text.slice(0,32000));
+    assert.deepEqual(b.requests.slice(before).map(q=>[q.get('offset'),q.get('blocks')]),[['16000','1']]);
+    await b.settle();
+   }
+  }finally{restore();}
+ }
+});
+
 async function coldNativeReply(f,b,read){
  const text='a'.repeat(63999)+'尾';
  f.window.CodexBridgeNativeOffline={request:async event=>{
