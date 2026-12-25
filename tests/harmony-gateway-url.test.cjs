@@ -6,6 +6,24 @@ const source=readFileSync(path.join(__dirname,'../mobile/harmony/entry/src/main/
 const context=vm.createContext({url:{URL:{parseURL:value=>new URL(value)}}});
 vm.runInContext(stripTypeScriptTypes(source.replace(/^import .*;\r?\n/,'').replace('export class','class'))+'\nglobalThis.GatewayUrl=GatewayUrl;',context);
 const GatewayUrl=context.GatewayUrl;
+const entries=require('../mobile/tests/url-cases.json');
+test('Harmony accepts the same gateway and transfer pairing links as Android and iOS',()=>{
+  for(const [source,expected] of entries.accepted)assert.equal(GatewayUrl.connection(source),expected);
+});
+test('Harmony rejects invalid links from the shared mobile entry cases',()=>{
+  for(const source of entries.rejected)assert.throws(()=>GatewayUrl.connection(source),source);
+});
+test('only the one-time token authenticates the LAN certificate when transferring history',async()=>{
+  const file=readFileSync(path.join(__dirname,'../mobile/harmony/entry/src/main/ets/services/DeviceBinding.ets'),'utf8');
+  const env=vm.createContext({GatewayUrl,util:{TextEncoder},DirectTransport:{local:async input=>input.secret}});
+  vm.runInContext(stripTypeScriptTypes(file.replace(/^import .*;\r?\n/gm,'').replace(/export (class|interface)/g,'$1'))+
+    '\nglobalThis.DeviceBinding=DeviceBinding;',env);
+  const base='https://192.168.1.2:8787',token='k'.repeat(43);
+  for(const suffix of ['', '&transfer=local']){
+    const target=base+'/#pair='+token+suffix;
+    assert.equal(await env.DeviceBinding.open(base,target),token);
+  }
+});
 test('Harmony accepts canonical gateway and one-time pairing entries',()=>{
   const prefix='/d/'+'a'.repeat(32),pair='#pair='+'b'.repeat(43);
   for(const base of ['https://gateway.example','http://192.168.1.2:8787','http://[::1]:8787','https://gateway.example'+prefix]){

@@ -58,7 +58,7 @@ export class DeviceBinding {
     } catch { return null; }
   }
   static async open(base: string, target: string): Promise<string> {
-    const pairing = target.split('#pair=')[1];
+    const pairing = GatewayUrl.pairingToken(target);
     if (pairing) { return DirectTransport.local({ 'op': 'directOpen', 'origin': base, 'secret': pairing }); }
     const saved = await DeviceBinding.load(base);
     const existing = DirectTransport.session(DeviceBinding.cookies(base), saved?.name || '');
