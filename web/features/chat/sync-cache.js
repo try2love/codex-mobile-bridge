@@ -387,8 +387,24 @@
       }).catch(()=>null);
       reply?.parts.set(offset,{preview,read});
       const part=await read;
-      if(!part&&reply?.parts.get(offset)?.read===read)reply.parts.delete(offset);
+      const entry=reply?.parts.get(offset);
+      if(entry?.read===read){
+        if(!part)reply.parts.delete(offset);
+        else if(preview)entry.text=part.text;
+      }
       return part;
+    }
+    previewHints(scope,row,offset,count){
+      const memory=this.resident.get(scope),reply=memory?.nativeReply,info=this.scopes.get(scope);
+      if(!info||scope!==this.runningScope||!reply||reply.key!==row.key||reply.version!==row.version||
+         reply.revision!==this.nativeState?.clearRevision||memory.bans.has(row.turnId)||
+         this.nativeState.tombstones?.[info.sessionId]?.includes(row.turnId))return null;
+      // Never treat the preview as an authorized block or restore its file grants.
+      const hints=Array.from({length:count},(_,i)=>{
+        const text=reply.parts.get(offset+i*blockChars)?.text;
+        return text?{text}:null;
+      });
+      return hints.some(Boolean)?hints.map((hint,i)=>this.residentBody(scope,row.key,offset+i*blockChars)||hint):null;
     }
     async bodyWindow(scope,row,offset,count,validation,progress){
       const memory=this.memory(scope),info=this.scopes.get(scope);

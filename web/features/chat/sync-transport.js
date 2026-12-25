@@ -10,14 +10,21 @@ function chatSyncScope(provider,host,id,legacyScope){
 // Cold archive reads cross the native message port and decrypt local records.
 // Only grant this inactivity budget to a foreground read with an archive.
 const chatArchiveWait=350;
-async function chatSyncWithin(lookup,budget=50){
-  let timer,progress;
+async function chatSyncWithin(lookup,budget=50,preview){
+  let timer,progress,extended=false;
   const timeout=new Promise(resolve=>{
     progress=parts=>{
       clearTimeout(timer);
       // A native port can return a window one block at a time. Snapshot only
       // the completed neighbours if the next block stops making progress.
-      timer=setTimeout(()=>resolve(parts?.slice()||null),budget);
+      timer=setTimeout(()=>{
+        // The preview can finish native reads while this reader is still
+        // checking the deletion revision. Give that same lookup one more
+        // interval, then offer only the remaining bytes for hash validation.
+        const held=!parts&&preview?.();
+        if(held&&!extended){extended=true;progress();return;}
+        resolve(parts?.slice()||held||null);
+      },budget);
     };
     progress();
   });
@@ -104,7 +111,7 @@ async function chatReadWindow(cache,target,params,source,known,fetchPage,allowed
   const count=Math.min(chatBodyWindowSize(memory,offset,source),Math.ceil((row.bodyChars-offset)/chatBodyChars));
   const archive=source!=='prefetch'&&cache.nativeState?.recordPages===1&&cache.scopes.get(scope)?.nativeHasHistory;
   const saved=await chatSyncWithin(report=>cache.bodyWindow(scope,row,offset,count,known,archive?report:null),
-    archive?chatArchiveWait:200);
+    archive?chatArchiveWait:200,archive?()=>cache.previewHints?.(scope,row,offset,count):null);
   if(!valid())return null;
   if(saved===false||!saved&&source==='prefetch')return null;
   const pieces=saved||Array.from({length:count},(_,i)=>cache.residentBody(scope,key,offset+i*chatBodyChars)),parts=[];

@@ -876,6 +876,67 @@ test('a progressing native archive keeps a slow window local across a cold WebVi
  assert.equal(b.requests.length,1,'the validated recent page was the only network read');
 });
 
+test('an active preview keeps its first window local while a fresh archive check catches up',async()=>{
+ const f=await fixture(),b=bodyFixture(f),reads=[];
+ const {text,row}=await coldNativeReply(f,b,(i,part)=>{reads.push(i);return part;});
+ const state=f.cache.state.bind(f.cache);
+ f.cache.state=async scope=>{
+  await new Promise(resolve=>setTimeout(resolve,540));
+  return state(scope);
+ };
+ const loading=b.read(row);
+ for(let offset=0;offset<text.length;offset+=16000)
+  await f.cache.previewBody(f.scope,{key:row.key,version:row.version,offset});
+ assert.equal((await loading).text,text);
+ assert.equal(b.requests.length,1);
+ assert.deepEqual(reads,[0,1,2,3]);
+});
+
+test('a stalled archive check can only offer preview bytes for fresh server validation',async()=>{
+ const f=await fixture(),b=bodyFixture(f);
+ const {text,row}=await coldNativeReply(f,b,(i,part)=>({...part,noReferences:false,files:[{id:'stale'}]}));
+ for(let offset=0;offset<text.length;offset+=16000)
+  await f.cache.previewBody(f.scope,{key:row.key,version:row.version,offset});
+ f.cache.state=()=>new Promise(()=>{});
+ const result=await b.read(row);
+ assert.equal(result.text,text);
+ assert.equal(result.files.length,0);
+ assert.equal(b.requests.length,2);
+ assert.deepEqual(b.requests[1].getAll('reuse'),Array.from({length:4},(_,i)=>
+  i+':16000:'+b.stamp(text.slice(i*16000,(i+1)*16000))));
+});
+
+test('fallback hints expire on a different session, version, tombstone or clear revision',async()=>{
+ const f=await fixture(),b=bodyFixture(f);
+ const {row}=await coldNativeReply(f,b,(i,part)=>part);
+ await f.cache.previewBody(f.scope,{key:row.key,version:row.version,offset:0});
+ const hints=(scope=f.scope,entry=row)=>f.cache.previewHints(scope,entry,0,4);
+ assert.deepEqual(Object.keys(hints()[0]),['text']);
+ assert.equal(hints(f.scope,{...row,version:'changed'}),null);
+ assert.equal(hints(f.cache.scope('zcode','local','chat')),null);
+ const state=f.cache.nativeState;
+ state.tombstones[f.cache.scopes.get(f.scope).sessionId]=[row.turnId];
+ assert.equal(hints(),null);
+ f.cache.updateNativeState({...state,tombstones:{},clearRevision:'1'});
+ assert.equal(hints(),null);
+});
+
+test('a phone waiting for an archive check sends no preview hints after revalidation starts',async()=>{
+ const f=await fixture(),b=bodyFixture(f);
+ const {row}=await coldNativeReply(f,b,(i,part)=>part);
+ await f.cache.previewBody(f.scope,{key:row.key,version:row.version,offset:0});
+ f.cache.state=()=>new Promise(()=>{});
+ const hints=f.cache.previewHints.bind(f.cache);
+ let held;
+ const pending=new Promise(resolve=>{held=resolve;});
+ f.cache.previewHints=(...args)=>{const result=hints(...args);held(result);return result;};
+ const loading=b.read(row);
+ assert.ok(await pending);
+ f.cache.requireValidation();
+ assert.equal(await loading,null);
+ assert.equal(b.requests.length,1);
+});
+
 test('a blocked native part does not make its readable neighbours cross the network',async()=>{
  const f=await fixture(),b=bodyFixture(f);
  const {text,row}=await coldNativeReply(f,b,(i,part)=>i===1?new Promise(()=>{}):part);
