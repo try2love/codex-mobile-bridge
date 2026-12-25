@@ -50,7 +50,8 @@ class DesktopProjectionReuseTests(unittest.TestCase):
     def test_empty_claude_pages_continue_across_scan_budget_without_losing_turn_identity(self):
         from bridge.clients.claude import history, model
         manager = self.manager()
-        with tempfile.TemporaryDirectory() as directory, patch.object(history, 'MAX_PAGE_BYTES', 1200):
+        with tempfile.TemporaryDirectory() as directory, patch.object(history, 'MAX_PAGE_BYTES', 1200), \
+                patch.object(sync, 'RECENT_SCAN_BYTES', 1000):
             path = Path(directory)/'fixture.jsonl'
             events = [{'type': 'user', 'uuid': 'first', 'message': {'content': 'original'}},
                       *[{'type': 'api-request-blob', 'payload': 'x'*900} for _ in range(9)],
@@ -69,6 +70,35 @@ class DesktopProjectionReuseTests(unittest.TestCase):
             page = self.read(manager, 'recent', scan=first['scan'])
             self.assertEqual([row['text'] for row in page['rows'] if sync.primary(row)], ['original', 'answer'])
             self.assertEqual({row['turnId'] for row in page['rows']}, {'user:first:text:0'})
+
+    def test_recent_counts_invisible_file_bytes_after_finding_a_stable_prompt(self):
+        from bridge.clients.claude import history, model
+        manager = self.manager()
+        with tempfile.TemporaryDirectory() as directory, patch.object(history, 'MAX_PAGE_BYTES', 1200), \
+                patch.object(sync, 'RECENT_SCAN_BYTES', 3000):
+            path = Path(directory)/'fixture.jsonl'
+            events = [{'type': 'user', 'uuid': 'old', 'message': {'content': 'previous'}},
+                      *[{'type': 'api-request-blob', 'payload': 'x'*900} for _ in range(12)],
+                      {'type': 'user', 'uuid': 'q', 'message': {'content': 'question'}},
+                      {'type': 'assistant', 'uuid': 'a', 'message': {'content': 'answer'}}]
+            path.write_text(''.join(json.dumps(event)+'\n' for event in events), encoding='utf-8')
+
+            def native(provider, action, sid, options):
+                rows, before, more = history.page(path, sid, options.get('historyBefore'), options['historyLimit'])
+                return {'session': {'status': 'idle'}, 'messages': model.transcript(rows),
+                        'history': {'before': before, 'hasMore': more}}
+
+            manager.call.side_effect = native
+            recent = self.read(manager, 'recent')
+            self.assertLessEqual(manager.call.call_count, 4)
+            self.assertEqual([r['text'] for r in recent['rows']], ['question', 'answer'])
+            self.assertTrue(recent['before'])
+            manager.call.reset_mock()
+            self.assertTrue(self.read(manager, 'recent', ifVersion=recent['version'])['notModified'])
+            manager.call.assert_called_once()
+            older = self.read(manager, 'older', before=recent['before'])
+            self.assertEqual([r['text'] for r in older['rows']], ['previous'])
+            self.assertFalse(older['hasMore'])
 
     def test_versioned_scan_projects_at_sparse_checkpoints_and_hot_pages_reuse(self):
         manager = self.manager()

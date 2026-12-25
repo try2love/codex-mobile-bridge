@@ -34,7 +34,7 @@ from bridge.platforms.windows import session as windows_session
 from bridge.features.sessions.pins import SessionPins
 from bridge.features.sessions.archive import ArchiveCommands
 from bridge.features.sessions.projects import Projects
-from bridge.features.sessions.timeline import Timeline
+from bridge.features.sessions.timeline import Timeline, encoded
 from bridge.features.sessions.tool_images import public_turns
 from bridge.features.sessions.file_changes import PRIVATE_FIELDS, recorded_changes
 from bridge.features.sessions import sync as history_sync
@@ -1794,11 +1794,11 @@ class DesktopSessions:
         return probe, lambda old, delay: time.sleep(delay), .2
 
     @staticmethod
-    def _history_source_revision(provider, page):
+    def _history_source_window(provider, page):
         history = page.get('history') or {}
         revision = history.get('revision')
         if isinstance(revision, (str, int)) and not isinstance(revision, bool) and revision != '':
-            return 'native', revision
+            return ('native', revision), 0
         before = history.get('before')
         # Claude CLI local and remote cursors bind every page to the transcript
         # file's identity and modification stamp. Desktop UUID cursors do not.
@@ -1806,11 +1806,13 @@ class DesktopSessions:
             try:
                 origin, fingerprint, end = json.loads(base64.urlsafe_b64decode(before + '=' * (-len(before) % 4)))
                 if (isinstance(origin, str) and isinstance(fingerprint, list) and len(fingerprint) == 5
-                        and all(type(value) is int for value in fingerprint) and type(end) is int and end > 0):
-                    return 'claude-file', origin, tuple(fingerprint)
+                        and all(type(value) is int for value in fingerprint) and type(end) is int and 0 < end <= fingerprint[2]):
+                    # Complete records filtered by the adapter still cost disk
+                    # reads, even on an empty page or after a scan continuation.
+                    return ('claude-file', origin, tuple(fingerprint)), fingerprint[2] - end
             except (ValueError, TypeError):
                 pass
-        return None
+        return None, 0
 
     @staticmethod
     def _history_transcript_revision(provider, adapter, sid):
@@ -1836,8 +1838,9 @@ class DesktopSessions:
     @staticmethod
     def _history_page_fingerprint(page):
         session = page.get('session') or {}
-        return history_sync.digest([page.get('history'), page.get('messages', []),
-                                    session.get('status'), session.get('turnStatus'), bool(session.get('requests'))])
+        payload = encoded([page.get('history'), page.get('messages', []),
+                           session.get('status'), session.get('turnStatus'), bool(session.get('requests'))])
+        return hashlib.sha256(payload).hexdigest()[:24], len(payload)
 
     @staticmethod
     def _project_history(batches, newest, more, complete):
@@ -1849,10 +1852,16 @@ class DesktopSessions:
                     *history_sync.CONTEXT_FIELDS)}
         if 'artifacts' in session:
             control['artifacts'] = session['artifacts']
+        turns = DesktopSessions._history_turns(messages, session)
+        # A turn derived from a whole user event keeps its identity when older
+        # events are prepended. A native turn ID alone does not prove that the
+        # first user message isn't a supplement to an earlier prompt.
+        anchored = (messages and not messages[0].get('turnId') and messages[0].get('id')
+                    and turns[0]['id'] == 'user:' + str(messages[0]['id']))
         timeline = Timeline()
-        timeline.update({'sequence': len(batches) - 1, 'turns': DesktopSessions._history_turns(messages, session),
+        timeline.update({'sequence': len(batches) - 1, 'turns': turns,
                          'historyWindowMore': more, 'syncSourceComplete': complete,
-                         'syncPartialHead': not complete,
+                         'syncPartialHead': not complete and not anchored,
                          'syncSourceRevision': history.get('revision') or history.get('before'),
                          'syncControl': control,
                          **{key: session[key] for key in history_sync.CONTEXT_FIELDS if key in session}},
@@ -1927,7 +1936,8 @@ class DesktopSessions:
                             scope = (identity, mode, options)
                             cached = None
                 tail = DesktopSessions._history_page_fingerprint(newest)
-                revision = DesktopSessions._history_source_revision(provider, newest) or file_revision
+                revision, tail_bytes = DesktopSessions._history_source_window(provider, newest)
+                revision = revision or file_revision
                 native_history = newest.get('history') or {}
                 if file_revision and 'revision' not in native_history:
                     newest = {**newest, 'history': {**native_history, 'revision': history_sync.digest(file_revision)}}
@@ -1961,10 +1971,12 @@ class DesktopSessions:
                     # Checkpoints grow geometrically while looking for an anchor.
                     # A long turn is not projected again for every native 100-row page.
                     budget = 5 if record else 6
+                    payload_bytes = sum(size for _, size in signatures)
                     for _ in range(budget):
                         if not batches:
                             native = newest
                             current_signature = tail
+                            observed_revision, file_bytes = revision, tail_bytes
                         else:
                             try:
                                 native = self.call(provider, 'detail', sid, {
@@ -1974,9 +1986,11 @@ class DesktopSessions:
                                     return {'pending': True, 'scanReset': True}
                                 raise
                             current_signature = DesktopSessions._history_page_fingerprint(native)
+                            observed_revision, file_bytes = DesktopSessions._history_source_window(provider, native)
+                            if file_revision and revision == file_revision:
+                                observed_revision = file_revision
+                        payload_bytes += current_signature[1]
                         native_history = native.get('history') or {}
-                        observed_revision = (file_revision if revision == file_revision else
-                                             DesktopSessions._history_source_revision(provider, native))
                         if revision is not None and observed_revision is not None and observed_revision != revision:
                             return {'pending': True, 'scanReset': True}
                         if observed_revision is None and revision and revision[0] != 'claude-file':
@@ -1986,7 +2000,8 @@ class DesktopSessions:
                         more = bool(native_history.get('hasMore'))
                         native_cursor = native_history.get('before') if more else None
                         complete = not more and native_history.get('complete', True)
-                        stalled = not native_cursor or native_cursor in seen
+                        if more and (not isinstance(native_cursor, str) or not native_cursor or native_cursor in seen):
+                            raise BridgeUnavailable('历史游标未前进，请刷新重试')
                         if native_cursor:
                             seen.add(native_cursor)
                         if matches_view:
@@ -1998,10 +2013,11 @@ class DesktopSessions:
                                 # native pages before its existing projection is reused.
                                 timeline = cached['timeline']
                                 break
-                        if not more or stalled or len(batches) >= checkpoint and not matches_view:
+                        if not more or len(batches) >= checkpoint and not matches_view:
                             candidate = (watch_timeline if mode == 'recent' and len(batches) == 1 else
                                          DesktopSessions._project_history(batches, newest, more, complete))
-                            if not more or stalled or not history_sync.needs_older(candidate, mode, options):
+                            candidate.meta['syncScanBytes'] = max(file_bytes, payload_bytes)
+                            if not more or not history_sync.needs_older(candidate, mode, options):
                                 timeline = candidate
                                 break
                             checkpoint = len(batches) * 2

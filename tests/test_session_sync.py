@@ -450,31 +450,69 @@ class DesktopProviderSyncTests(unittest.TestCase):
                 self.assertTrue(read('body', key=process['rows'][0]['detailCursor'])['text'].startswith('PRIVATE_OUTPUT-'))
                 manager.require_enabled.assert_called()
 
+    def test_large_recent_page_keeps_only_stable_turns_and_older_is_lossless(self):
+        messages = [{'id': 'q0', 'role': 'user', 'text': 'first'},
+                    *({'id': f'tool-{i}', 'role': 'activity', 'text': str(i)} for i in range(110)),
+                    {'id': 'a0', 'role': 'assistant', 'text': 'previous'},
+                    {'id': 'q1', 'role': 'user', 'text': 'latest'},
+                    {'id': 'log', 'role': 'activity', 'text': 'x' * 4096},
+                    {'id': 'a1', 'role': 'assistant', 'text': 'last'}]
+        for provider in ('claude', 'deepseek', 'zcode', 'antigravity'):
+            with self.subTest(provider=provider), patch.object(sync, 'RECENT_SCAN_BYTES', 4000):
+                manager = self.manager(provider, messages)
+                recent = self.resume(manager, provider, 'recent')
+                self.assertEqual(manager.call.call_count, 1)
+                self.assertEqual([r['text'] for r in recent['rows'] if sync.primary(r)], ['latest', 'last'])
+                self.assertEqual({r['turnId'] for r in recent['rows']}, {'user:q1'})
+                self.assertEqual(recent['before'], recent['rows'][0]['key'])
+                self.assertTrue(recent['hasMore'])
+                self.assertEqual(recent['deleted'], [])
+                self.assertTrue(self.resume(manager, provider, 'watch', ifVersion=recent['sourceVersion'])['notModified'])
+                group = recent['turns'][0]['processes'][0]['key']
+                log = self.resume(manager, provider, 'process', key=group)['rows'][0]
+                self.assertEqual(self.resume(manager, provider, 'body', key=log['detailCursor'])['text'], 'x' * 4096)
+                # Rebuild the original, unversioned turn on a cold read.
+                manager = self.manager(provider, messages)
+                older = self.resume(manager, provider, 'older', before=recent['before'])
+                self.assertFalse(older['hasMore'])
+                self.assertEqual([r['text'] for r in older['rows'] if sync.primary(r)], ['first', 'previous'])
+                self.assertEqual({r['turnId'] for r in older['rows']}, {'user:q0'})
+                self.assertLess(older['rows'][-1]['order'], recent['rows'][0]['order'])
+                fresh = self.manager(provider, messages)
+                joined = self.resume(fresh, provider, 'range', start=older['rows'][0]['key'], end=recent['rows'][-1]['key'])
+                self.assertTrue(joined['range']['complete'])
+                self.assertEqual(joined['index'], older['index'] + recent['index'])
+                prefetch = self.resume(self.manager(provider, messages), provider, 'recent', turnLimit=2)
+                self.assertEqual(len(prefetch['turns']), 2)
+                self.assertFalse(prefetch['hasMore'])
+
     def test_initial_input_is_recovered_from_paged_native_long_turn(self):
         records = [{'id': 'initial', 'role': 'user', 'text': 'first'},
                    *({'id': f'activity-{i}', 'role': 'activity', 'text': 'operation'} for i in range(1050)),
                    *({'id': f'supplement-{i}', 'role': 'user', 'text': str(i)} for i in range(21)),
                    {'id': 'answer', 'role': 'assistant', 'text': 'last'}]
         messages = [dict(row, turnId='long', turnStatus='completed') for row in records]
-        manager = self.manager('deepseek', messages)
-        initial = DesktopSessions.history_sync(manager, 'deepseek', 'chat', 'recent', {})
-        self.assertTrue(initial['pending'])
-        self.assertNotIn('deleted', initial)
-        restarted = self.manager('deepseek', messages)
-        self.assertEqual(DesktopSessions.history_sync(restarted, 'deepseek', 'chat', 'recent', {'scan': initial['scan']}),
-                         {'pending': True, 'scanReset': True})
-        result = self.resume(restarted, 'deepseek', 'recent')
-        recovered = self.resume(manager, 'deepseek', 'recent', scan=initial['scan'])
-        self.assertEqual(recovered['index'], result['index'])
-        self.assertEqual(recovered['sourceVersion'], result['sourceVersion'])
-        self.assertEqual([row['text'] for row in result['rows'] if sync.primary(row)],
-                         ['first', *(str(i) for i in range(2, 21)), 'last'])
-        self.assertGreater(manager.call.call_count, 1)
-        manager.call.reset_mock()
-        watch = DesktopSessions.history_sync(manager, 'deepseek', 'chat', 'watch', {'ifVersion': result['sourceVersion']})
-        self.assertTrue(watch['notModified'])
-        manager.call.assert_called_once()
-        self.assertNotIn('operation', json.dumps(result))
+        for provider in ('claude', 'deepseek', 'zcode', 'antigravity'):
+            with self.subTest(provider=provider), patch.object(sync, 'RECENT_SCAN_BYTES', 1024):
+                manager = self.manager(provider, messages)
+                initial = DesktopSessions.history_sync(manager, provider, 'chat', 'recent', {})
+                self.assertTrue(initial['pending'])
+                self.assertNotIn('deleted', initial)
+                restarted = self.manager(provider, messages)
+                self.assertEqual(DesktopSessions.history_sync(restarted, provider, 'chat', 'recent', {'scan': initial['scan']}),
+                                 {'pending': True, 'scanReset': True})
+                result = self.resume(restarted, provider, 'recent')
+                recovered = self.resume(manager, provider, 'recent', scan=initial['scan'])
+                self.assertEqual(recovered['index'], result['index'])
+                self.assertEqual(recovered['sourceVersion'], result['sourceVersion'])
+                self.assertEqual([row['text'] for row in result['rows'] if sync.primary(row)],
+                                 ['first', *(str(i) for i in range(2, 21)), 'last'])
+                self.assertGreater(manager.call.call_count, 1)
+                manager.call.reset_mock()
+                watch = DesktopSessions.history_sync(manager, provider, 'chat', 'watch', {'ifVersion': result['sourceVersion']})
+                self.assertTrue(watch['notModified'])
+                manager.call.assert_called_once()
+                self.assertNotIn('operation', json.dumps(result))
 
     def test_body_locator_beyond_previous_source_ceiling_is_bounded_and_survives_restart(self):
         messages = [{'id': str(i), 'turnId': f'native-{i}', 'turnStatus': 'completed',
@@ -502,6 +540,24 @@ class DesktopProviderSyncTests(unittest.TestCase):
         changed = DesktopSessions.history_sync(manager, 'claude', 'chat', 'body', {**options, 'scan': initial['scan']})
         self.assertEqual(changed, {'pending': True, 'scanReset': True})
         self.assertFalse(manager.history_scans)
+
+    def test_sparse_pages_must_advance_and_never_publish_a_false_empty_history(self):
+        for provider in ('claude', 'deepseek', 'zcode', 'antigravity'):
+            with self.subTest(provider=provider):
+                def empty(cursor):
+                    return {'messages': [], 'history': {'hasMore': True, 'before': cursor}}
+
+                first = {'messages': [{'id': 'q', 'role': 'user', 'text': 'old'}],
+                         'history': {'hasMore': False}}
+                manager = self.manager(provider, [])
+                manager.call.side_effect = [empty('3'), empty('2'), empty('1'), first]
+                self.assertEqual(self.resume(manager, provider, 'recent')['rows'][0]['text'], 'old')
+                for pages in ([empty(None)], [empty('3'), empty('2'), empty('3')]):
+                    manager = self.manager(provider, [])
+                    manager.call.side_effect = pages
+                    with self.assertRaisesRegex(ValueError, '游标未前进'):
+                        self.resume(manager, provider, 'recent')
+                    self.assertFalse(manager.history_views)
 
     def test_no_older_claim_when_native_window_cannot_supply_one(self):
         turns = example_turns()[:3]
@@ -743,6 +799,24 @@ class CodexProviderSyncTests(unittest.TestCase):
         self.assertEqual(len(result['turns']), 2)
         self.assertTrue(result['hasMore'])
         self.assertEqual(history.call_count, 1)
+
+    def test_large_codex_recent_page_stops_before_expanding_unrelated_turns(self):
+        turns = raw_example()
+        turns[-1]['items'][1]['aggregatedOutput'] = 'x' * 4096
+        saved = {'id': test_bridge.THREAD, 'turns': turns[-2:], 'turnsPagination': {'hasLoadedOldest': False}}
+        def read(mode, **opts):
+            return self.bridge.timeline_read(test_bridge.THREAD, 'sync', sync_mode=mode, **opts)
+        with patch.object(sync, 'RECENT_SCAN_BYTES', 4000), patch.object(
+                self.bridge.store, 'history', side_effect=[saved, {'id': test_bridge.THREAD, 'turns': turns}]) as history:
+            recent = read('recent')
+            self.assertEqual(history.call_count, 1)
+            self.assertEqual([r['text'] for r in recent['rows'] if sync.primary(r)],
+                             ['question-63', 'answer-63', 'question-64', 'answer-64'])
+            self.assertEqual(recent['before'], recent['rows'][0]['key'])
+            older = read('older', before=recent['before'], limit=100)
+            self.assertEqual(history.call_count, 2)
+            self.assertEqual(sum(sync.primary(r) for r in older['rows']), 100)
+            self.assertEqual(older['rows'][-1]['text'], 'answer-62')
 
     def test_growing_item_index_never_multiplies_rollout_turn_budget(self):
         calls = []

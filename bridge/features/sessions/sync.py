@@ -9,6 +9,7 @@ from .timeline import PAGE_BYTES, assistant_output, encoded
 _ITEM = re.compile(r'(?:[0-9a-f]{24}-(?:[0-9]+|error)|process-[0-9a-f]{24})\Z')
 _VERSION = re.compile(r'[0-9a-f]{24}\Z')
 _RUNNING = {'inProgress', 'active'}
+RECENT_SCAN_BYTES = 16 * 1024 * 1024
 CONTEXT_FIELDS = ('contextUsage', 'contextUsageStatus', 'lastPromptContextUsage')
 
 
@@ -105,6 +106,25 @@ def cursors(row):
     return {'detailCursor': row['key']}
 
 
+def _large_recent_start(timeline):
+    """Prefer a stable tail to scanning more history to fill the recent quota."""
+    # Text length is a lower bound on UTF-8 bytes for sources without offsets.
+    if max(timeline.source_chars, timeline.meta.get('syncScanBytes', 0)) < RECENT_SCAN_BYTES:
+        return None
+    if not (timeline.window_more or timeline.meta.get('historyComplete') is False):
+        return None
+    source = timeline.conversation_rows
+    for i, row in enumerate(source):
+        # A partial first turn can gain an earlier prompt, a different turn ID
+        # or a different process key on the next read. Never publish that gap.
+        if timeline.meta.get('syncPartialHead') and row['turnId'] == source[0]['turnId']:
+            continue
+        if (row['key'] in timeline.initial_users and row.get('kind') != 'steeringUserMessage'
+                and row.get('interaction') not in ('response', 'steer', 'supplement')):
+            return i
+    return None
+
+
 def select_page(timeline, mode, limit=20, before=None, start=None, end=None, turnLimit=None):
     """Return a contiguous projection, including the initial input of a cut turn."""
     source = timeline.conversation_rows
@@ -129,6 +149,8 @@ def select_page(timeline, mode, limit=20, before=None, start=None, end=None, tur
     if mode == 'recent' and turnLimit is not None:
         recent_turns = set(list(dict.fromkeys(row['turnId'] for row in source[:stop]))[-turnLimit:])
         first = next((i for i, row in enumerate(source[:stop]) if row['turnId'] in recent_turns), 0)
+    elif mode == 'recent':
+        first = max(first, _large_recent_start(timeline) or 0)
     if not before and first:
         first_turn = source[first]['turnId']
         initial = next((i for i, row in enumerate(source[:first])
@@ -435,6 +457,8 @@ def needs_older(timeline, mode, options):
         turns = list(dict.fromkeys(row['turnId'] for row in source))
         return len(turns) < options['turnLimit'] or (
             len(turns) == options['turnLimit'] and bool(timeline.meta.get('syncPartialHead')))
+    if mode == 'recent' and _large_recent_start(timeline) is not None:
+        return False
     anchors = [row for row in source[:stop] if primary(row)]
     if len(anchors) < limit:
         return True

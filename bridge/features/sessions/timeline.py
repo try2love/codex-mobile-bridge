@@ -78,6 +78,7 @@ class Timeline:
         self.image_views = {}
         self.order_origin = 0
         self.details = {}
+        self.source_chars = 0
         self.detail_sources = {}
         self.file_patches = {}
         self.file_contexts = {}
@@ -146,6 +147,7 @@ class Timeline:
         self.source_anchor = next((entry[0] for entry in entries[start:]
                                    if entry[2] is not None and entry[2].get('kind') != 'fileChanges' and not entry[2].get('_historyCarry')), None)
         rows, details, detail_sources, initial_users = [], {}, {}, set()
+        source_chars = 0
         file_patches, file_contexts = {}, {}
         self.source_attachments = {}
         for identity, turn, message, first_user in entries[start:]:
@@ -158,6 +160,7 @@ class Timeline:
                 activity = message['role'] in ('activity', 'fileChanges') and not assistant_output(message)
                 preview_limit = 180 if activity else TEXT_PREVIEW
                 size = sum(_text_size(part) for part in parts)
+                source_chars += size
                 attachments = [{k: str(a[k])[:4096 if k == 'path' else 300] for k in ('type', 'name', 'path', 'desktopId') if k in a}
                                for a in (message.get('attachments') or [])[:20]]
                 version_fields = [_content_identity(text), _activity_parts(message), turn.get('model'), turn.get('effort'), attachments, message.get('fileSummary'), message.get('activityFiles'),
@@ -218,6 +221,10 @@ class Timeline:
                 details[key] = text
                 if message.get('_detailSource'):
                     detail_sources[key] = message['_detailSource']
+                    # Include lazy tool output without loading stored strings or
+                    # re-encoding the entire transcript just to size the window.
+                    source_chars += sum(_text_size(value) for item in detail_sources[key]
+                                        for value in item.values() if isinstance(value, (str, StoredString)))
                     row['truncated'] = True
             else:
                 key = hashlib.sha256(encoded([turn['id'], 'error'])).hexdigest()[:24] + '-error'
@@ -273,6 +280,7 @@ class Timeline:
             if paths:
                 self.image_views[key] = paths
         self.rows, self.details = rows, details
+        self.source_chars = source_chars
         self.detail_sources, self.initial_users = detail_sources, initial_users
         self.detail_image_evidence.clear()
         self.positions = {row['key']: i for i, row in enumerate(rows)}
