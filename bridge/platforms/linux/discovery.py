@@ -9,7 +9,7 @@ BINARIES = {'codex': ('ChatGPT', 'chatgpt', 'Codex', 'codex-desktop', 'codex'),
             'claude': ('claude-desktop', 'Claude', 'claude'),
             'zcode': ('zcode', 'ZCode'),
             'deepseek': ('deepseek-harness', 'DeepSeek Harness', 'DeepSeekHarness', 'dsh-desktop'),
-            'antigravity': ('Antigravity.AppImage', 'Antigravity', 'antigravity', 'antigravity-ide', 'Antigravity IDE')}
+            'antigravity': ('Antigravity.AppImage', 'Antigravity', 'antigravity', 'antigravity-app', 'antigravity-ide', 'Antigravity IDE')}
 _WRAPPER_EXECUTABLES = frozenset({'env', 'sh', 'bash'})
 _RESOLVED_WRAPPERS = _WRAPPER_EXECUTABLES | frozenset({'dash'})
 

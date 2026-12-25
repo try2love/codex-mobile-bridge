@@ -19,9 +19,9 @@ from bridge.platforms.electron import package_manifest
 BUNDLE_IDS = {'com.google.antigravity': 'app', 'com.google.antigravity-ide': 'ide'}
 CLI_RELEASES = ('https://antigravity-cli-auto-updater-974169037036.us-central1.run.app',
                 'https://storage.googleapis.com/antigravity-public/antigravity-cli')
-_LOGIN_WRITER_NAMES = ('agy', 'agy.exe', 'antigravity', 'antigravity.exe', 'antigravity ide',
-                       'antigravity ide.exe', 'antigravity-ide')
-_GUI_IMAGE_NAMES = frozenset({'antigravity', 'antigravity-ide'})
+_LOGIN_WRITER_NAMES = ('agy', 'agy.exe', 'antigravity', 'antigravity.exe', 'antigravity-app',
+                       'antigravity ide', 'antigravity ide.exe', 'antigravity-ide')
+_GUI_IMAGE_NAMES = frozenset({'antigravity', 'antigravity-app', 'antigravity-ide'})
 _CHROMIUM_CHILD_TYPES = frozenset({'zygote', 'gpu-process', 'utility', 'renderer',
                                    'crashpad-handler', 'ppapi', 'ppapi-broker', 'broker'})
 _FORBIDDEN_EVAL_FLAGS = frozenset({'-e', '-p', '--eval', '--print', '--run', '--expose-internals'})
@@ -390,7 +390,7 @@ def _desktop_entry_surface(raw, *, member=None):
     if not raw or raw.get('type') != 'Application':
         return None
     command = shlex.split(raw.get('exec', ''))
-    if not command or command[0] not in ('AppRun', 'antigravity', 'antigravity-ide'):
+    if not command or command[0] not in ('AppRun', 'antigravity', 'antigravity-app', 'antigravity-ide'):
         return None
     version = raw.get('x-appimage-version', '')
     if len(version) > 128 or any(ord(char) < 32 for char in version):
@@ -399,6 +399,7 @@ def _desktop_entry_surface(raw, *, member=None):
     wm_cf = raw.get('startupwmclass', '').casefold()
     specs = (
         ('antigravity.desktop', ('antigravity',), 'app'),
+        ('antigravity-app.desktop', ('antigravity', 'antigravity app', 'antigravity-app'), 'app'),
         ('antigravity-ide.desktop', ('antigravity ide', 'antigravity-ide'), 'ide'),
     )
     for desktop_name, expected_names, surface in specs:
@@ -429,12 +430,12 @@ def _unpacked_installation(path):
     if product_file.is_file():
         product = json.loads(product_file.read_text(encoding='utf-8'))
         name = product.get('applicationName')
-        if name in ('antigravity', 'antigravity-ide') and path.stem.casefold() in ('antigravity', 'antigravity ide', 'antigravity-ide'):
+        if name in ('antigravity', 'antigravity-ide') and path.stem.casefold() in ('antigravity', 'antigravity-app', 'antigravity ide', 'antigravity-ide'):
             return {'application': str(path), 'executable': str(path),
                     'version': str(product.get('ideVersion') or ''),
                     'surface': 'ide' if name.endswith('-ide') else 'app'}
     archive = path.parent/'resources/app.asar'
-    if archive.is_file() and archive.resolve() == archive and path.stem.casefold() in ('antigravity', 'antigravity ide', 'antigravity-ide'):
+    if archive.is_file() and archive.resolve() == archive and path.stem.casefold() in ('antigravity', 'antigravity-app', 'antigravity ide', 'antigravity-ide'):
         archive_identity = _file_identity(archive)
         manifest = package_manifest(archive)
         if _file_identity(archive) != archive_identity:
@@ -451,7 +452,11 @@ def _unpacked_installation(path):
 
 def _fuse_installation(appimage_path, mount_root):
     """验证 FUSE 只读挂载目录中的 Antigravity 主程序或桌面元数据（免 unsquashfs）。"""
-    for member, payload_name in (('antigravity.desktop', 'antigravity'), ('antigravity-ide.desktop', 'antigravity-ide')):
+    for member, payload_name in (
+        ('antigravity.desktop', 'antigravity'),
+        ('antigravity-app.desktop', 'antigravity-app'),
+        ('antigravity-ide.desktop', 'antigravity-ide'),
+    ):
         # 优先读取 .desktop 保持与冷启动 _appimage_metadata() 返回的 version/surface 一致
         desktop_info = _read_mounted_desktop(mount_root, member)
         if desktop_info:
@@ -469,7 +474,7 @@ def _appimage_metadata(path):
     from bridge.platforms.linux import appimage
     if not os.access(path, os.X_OK) or not appimage.is_type2(path):
         return None
-    for member in ('antigravity.desktop', 'antigravity-ide.desktop'):
+    for member in ('antigravity.desktop', 'antigravity-app.desktop', 'antigravity-ide.desktop'):
         raw = appimage.metadata(path, member)
         verified = _desktop_entry_surface(raw, member=member)
         if verified:
@@ -569,7 +574,7 @@ def installation(application, *, platform=None):
                     # 若当前已有 FUSE 挂载运行，优先直读只读挂载目录元信息，避免无 unsquashfs 时冷启动检测失败
                     runtimes = []
                     try:
-                        for payload_name in ('antigravity', 'antigravity-ide'):
+                        for payload_name in ('antigravity', 'antigravity-app', 'antigravity-ide'):
                             runtimes.extend(appimage.runtime_candidates(path, payload_name))
                     except OSError:
                         # Installation identity is still available from the
@@ -744,8 +749,9 @@ def appimage_gui_runtime(found, pid, row):
     clean = _clean_proc_path(row.get('image', ''))
     if clean is None:
         return None
-    payload_name = 'antigravity-ide' if found.get('surface') == 'ide' else 'antigravity'
-    if clean.name.casefold() != payload_name:
+    payload_names = ('antigravity-ide',) if found.get('surface') == 'ide' else ('antigravity', 'antigravity-app')
+    payload_name = clean.name.casefold()
+    if payload_name not in payload_names:
         return None
     from bridge.platforms.linux import appimage
     try:
@@ -1030,8 +1036,9 @@ def _trusted_appimage_runtime(image, pid):
                 # 优先直接校验已挂载只读目录中的资源/桌面元信息，缺 unsquashfs 时同样可用
                 info = _fuse_installation(appimage_path, appdir_path) or _appimage_metadata(appimage_path)
                 if info:
-                    payload_name = 'antigravity-ide' if info['surface'] == 'ide' else 'antigravity'
-                    runtimes = appimage.runtime_candidates(appimage_path, payload_name)
+                    payload_names = ('antigravity-ide',) if info['surface'] == 'ide' else ('antigravity', 'antigravity-app')
+                    runtimes = [row for payload_name in payload_names
+                                for row in appimage.runtime_candidates(appimage_path, payload_name)]
                     if (any(Path(row['executable']).is_relative_to(appdir_path) for row in runtimes) and
                             appimage.file_identity(appimage_path) == image_identity and process_unchanged()):
                         cache_verified()
@@ -1045,7 +1052,7 @@ def _unpacked_surface(image):
     """Return one app.asar-verified unpacked product surface for a runtime path."""
     surfaces = set()
     for root in _parent_before(image, 'resources', 'extensions'):
-        for name in ('antigravity', 'Antigravity', 'antigravity-ide', 'Antigravity IDE'):
+        for name in ('antigravity', 'Antigravity', 'antigravity-app', 'antigravity-ide', 'Antigravity IDE'):
             candidate = root/name
             try:
                 info = (_unpacked_installation(candidate) if candidate.is_file() and
@@ -1084,7 +1091,7 @@ def _trusted_directory_image(image):
         return info.get('CFBundleIdentifier') in BUNDLE_IDS
     # Packaged native servers only; never accept a process name or PATH alias.
     parts = {part.casefold() for part in image.parts}
-    if ('antigravity' in parts or 'antigravity-ide' in parts) and ('resources' in parts or 'extensions' in parts):
+    if ('antigravity' in parts or 'antigravity-app' in parts or 'antigravity-ide' in parts) and ('resources' in parts or 'extensions' in parts):
         return True
     return _unpacked_root_verified(image)
 
