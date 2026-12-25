@@ -208,6 +208,23 @@ class AntigravityAnnotationTests(unittest.TestCase):
         self.assertEqual(summary['annotations'], {'title': 'kept'})
         self.assertEqual(writes[-1], 'AGENT_PERMISSION_PRESET_UNSPECIFIED')
 
+    def test_app_only_accepts_native_permissions_even_with_legacy_hook_settings(self):
+        adapter, sid, _, _, writes = self.permission_fixture()
+        hooks = mock.Mock()
+        hooks.pending_approvals_for.return_value = []
+        hooks.get_queued_items.return_value = []
+        hooks.permission_mode.return_value = 'auto-allow'
+        with mock.patch.object(adapter, 'hooks', hooks):
+            access = adapter.call('access', sid)
+            self.assertNotIn('approval', access)
+            self.assertEqual(access['mode'], 'native-auto')
+            for stale in ('desktop', 'mobile-ask', 'auto-allow'):
+                with self.assertRaises(ResumePreflightBlocked):
+                    adapter.call('access', sid, {'mode': stale, 'confirmed': True})
+            hooks.set_permission_mode.assert_not_called()
+            hooks.permission_mode.assert_not_called()
+        self.assertFalse(writes)
+
     def test_permission_unknown_or_managed_never_raises_privileges(self):
         adapter, sid, summary, policy, writes = self.permission_fixture()
         for extra in ({'killed': True}, {'parentCascadeId': 'another'},

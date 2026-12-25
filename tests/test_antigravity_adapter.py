@@ -477,7 +477,8 @@ class AntigravitySafetyTests(unittest.TestCase):
             self.assertFalse(row['capabilities']['skills'])
             self.assertFalse(row['capabilities']['plan'])
             self.assertFalse(row['capabilities']['send'])
-            self.assertEqual(row['permissionLabel'], '电脑端处理')
+            self.assertEqual(row['permissionLabel'], '本地权限')
+            self.assertFalse(row['capabilities']['permissions'])
             self.assertTrue(row['readOnly'])
 
     def test_management_keeps_source_model_and_permission_writes_scoped(self):
@@ -1891,18 +1892,10 @@ class AntigravitySafetyTests(unittest.TestCase):
             gateway_id('app', unflushed_cid),
         )
 
-        approval_reply = {}
-        def wait_approval():
-            approval_reply['result'] = adapter.hooks.dispatch_hook_event(
-                'pre_tool_use',
-                {'conversationId': CID, 'transcriptPath': str(transcript), 'toolCall': {'name': 'run_command', 'args': {}}},
-            )
-
-        t = threading.Thread(target=wait_approval, daemon=True)
-        t.start()
-        deadline = time.monotonic() + 2.0
-        while not adapter.hooks.pending_approvals_for(sid) and time.monotonic() < deadline:
-            time.sleep(0.01)
+        tool = {'conversationId': CID, 'transcriptPath': str(transcript), 'toolCall': {'name': 'run_command', 'args': {}}}
+        with mock.patch('bridge.clients.antigravity.hook_ipc.APPROVAL_TIMEOUT', 0.01):
+            self.assertEqual(adapter.hooks.dispatch_hook_event('pre_tool_use', tool), {'decision': 'ask'})
+        self.assertFalse(adapter.hooks.pending_approvals_for(sid))
         self.assertTrue(adapter.hooks.has_recent_heartbeat(sid))
 
         with mock.patch.object(adapter.cli, 'available', return_value=True), \
@@ -1910,8 +1903,7 @@ class AntigravitySafetyTests(unittest.TestCase):
                 mock.patch.object(adapter.cli, 'waiting_state_by_cid', return_value=({}, set())):
             res = adapter.call('stop', sid)
             self.assertEqual(res, {'status': 'accepted'})
-            t.join(timeout=2.0)
-            self.assertEqual(approval_reply['result'].get('decision'), 'deny')
+            self.assertEqual(adapter.hooks.dispatch_hook_event('pre_tool_use', tool)['decision'], 'deny')
             self.assertFalse(adapter.hooks.has_recent_heartbeat(sid))
             self.assertEqual(rpc_calls, [
                 ('app', 'CancelCascadeInvocation', {'cascade_id': CID, 'kill_background_tasks': True}),

@@ -36,7 +36,7 @@ const en={
   "我了解 Turbo 会不受限制地运行此会话的命令": "I understand Turbo can run commands without restrictions in this chat",
   "我了解项目或本机设置可能允许更多操作": "I understand project or local settings may grant more access",
   "我同意自动允许发送给网关的审批请求": "Automatically approve requests sent to the gateway",
-  "网关审批方式": "Gateway approvals",
+  "网关 Hook 已启用。原会话加载后可使用排队。": "Gateway hook enabled. Queuing is available once the original session loads the hook.",
   "电脑端处理": "Review on computer",
   "手机端审批": "Review on phone",
   "自动允许": "Automatically approve",

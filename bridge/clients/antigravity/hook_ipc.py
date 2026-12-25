@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 
-from .model import format_tool_call
+from .model import format_tool_call, gateway_id
 
 LOG = logging.getLogger(__name__)
 HEARTBEAT_TTL = 300.0
@@ -19,6 +19,13 @@ MAX_FRAME_BYTES = 4 * 1024 * 1024
 _FRAME_READ_TIMEOUT = 10.0
 _MAX_CLIENT_CONCURRENCY = 64
 _MAX_TRACKED_SESSIONS = 512
+
+
+def conversation_id(payload):
+    if not isinstance(payload, dict):
+        return ''
+    value = payload.get('conversationId') or payload.get('conversation_id')
+    return value.strip() if isinstance(value, str) else ''
 
 
 def _read_frame(conn):
@@ -356,6 +363,12 @@ class HookIPCServer:
         with self._lock:
             if cid in self._stop_requests:
                 return {'decision': 'deny', 'reason': '手机端已停止当前操作'}
+            # The resolver has bound this native conversation to its source.
+            # App approvals belong to the native request shared by every client.
+            # Ignore legacy routing (including auto-allow) without rewriting it.
+            native = conversation_id(payload)
+            if native and cid == gateway_id('app', native):
+                return {'decision': 'ask'}
             mode = self._permissions.get(cid, 'desktop')
             if mode == 'auto-allow':
                 return {'decision': 'allow'}

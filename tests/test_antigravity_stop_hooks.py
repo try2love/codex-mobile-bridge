@@ -7,6 +7,7 @@ from unittest import mock
 from bridge.clients.antigravity import hook_ipc
 from bridge.clients.antigravity.adapter import Antigravity
 from bridge.clients.antigravity.cli_session import AntigravityCli
+from bridge.clients.antigravity.model import gateway_id
 from bridge.clients.errors import BridgeUnavailable
 
 
@@ -99,6 +100,22 @@ class AntigravityStopHookTests(unittest.TestCase):
             adapter.call('send', CID, {'text': 'queued followup', 'mode': 'queue'})
         adapter.cli.send_user_message.assert_not_called()
         self.assertIn(CID, self.server._stop_requests)
+
+    def test_resolved_app_ignores_old_routing_without_overriding_stops_or_other_sources(self):
+        native = '11111111-2222-4333-8444-555555555555'
+        for surface in ('app', 'cli', 'ide'):
+            sid = gateway_id(surface, native)
+            self.server.session_resolver = lambda payload: sid
+            self.server.set_permission_mode(sid, 'auto-allow')
+            result = self.server.dispatch_hook_event('pre_tool_use', {'conversation_id': native})
+            self.assertEqual(result['decision'], 'ask' if surface == 'app' else 'allow')
+            if surface == 'app':
+                self.server.set_permission_mode(sid, 'mobile-ask')
+                with mock.patch.object(hook_ipc, '_PendingApproval', side_effect=AssertionError('duplicate prompt')):
+                    reply = self.server.dispatch_hook_event('pre_tool_use', {'conversationId': native})
+                self.assertEqual(reply, {'decision': 'ask'})
+                self.assertFalse(self.server.pending_approvals_for(sid))
+                self.assertEqual(self.server.permission_mode(sid), 'mobile-ask')
 
     def test_late_tool_is_denied_in_every_permission_mode_without_heartbeat(self):
         for mode in ('desktop', 'auto-allow', 'mobile-ask'):

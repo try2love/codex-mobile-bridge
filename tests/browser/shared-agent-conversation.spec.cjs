@@ -211,7 +211,7 @@ test('Antigravity /btw sends only a side question and preserves the main draft o
   expect(writes[0].url).toContain('/create-side-chat');
 });
 
-test('Antigravity local permission presets keep inherited state and hook approvals separate',async({page})=>{
+test('Antigravity only shows local permissions and keeps inheritance and confirmation',async({page})=>{
   await openAgent(page,'antigravity',{completed:true});
   await page.evaluate(async()=>{
     const f=agentFixture,v=f.view,old=v.request;
@@ -239,7 +239,9 @@ test('Antigravity local permission presets keep inherited state and hook approva
   expect(await page.evaluate(()=>agentFixture.view.permissionsButton.textContent)).toBe('Auto');
   await expect(options.nth(1)).toContainText('来自设置');
   await expect(options.first().locator('small')).toContainText('沙箱');
-  await expect(dialog.getByText('手机端审批')).toBeHidden();
+  // Older gateways can still return the optional routing group.
+  await expect(dialog.getByText('网关审批方式')).toHaveCount(0);
+  await expect(dialog.getByText('手机端审批')).toHaveCount(0);
   await page.evaluate(()=>{BridgeI18n.setLanguage('en');BridgeI18n.apply();});
   await expect(options.nth(1).locator('strong')).toContainText('Auto');
   await expect(options.nth(1)).toContainText('From settings');

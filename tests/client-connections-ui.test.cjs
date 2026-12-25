@@ -36,8 +36,13 @@ test('Antigravity management edits only the selected source session without clai
   ui.setHandler(async body=>body.operation==='catalog'?{models:[{id:'cli-model',name:'CLI Model'}],cache:{identity:'cli-account'},capabilities:{models:true}}:{enabled:true,surfaces:sources,plugin:{active:true},permissionOptions:[{value:'desktop',label:'电脑端处理'},{value:'mobile-ask',label:'手机端审批'}]});
   await ui.panel.manageClient(client);await new Promise(setImmediate);const root=ui.pages.get('antigravity').querySelector('[data-antigravity-management]');assert.ok(root);
   const [source,session,model,effort,permission]=root.querySelectorAll('select'),buttons=root.querySelectorAll('button');
-  assert.equal(source.value,'app');assert.equal(session.value,'app-session');assert.equal(model.disabled,true);assert.equal(permission.disabled,false);
-  source.value='cli';await source.onchange();assert.equal(session.value,'cli-session');await buttons.find(b=>b.textContent==='刷新模型').onclick();
+  assert.equal(source.value,'app');assert.equal(session.value,'app-session');assert.equal(model.disabled,true);
+  const savePermission=buttons.find(b=>b.textContent==='应用审批方式');
+  assert.equal(permission.parent.hidden,true);assert.equal(permission.disabled,true);assert.equal(savePermission.hidden,true);
+  await savePermission.onclick();assert.equal(ui.calls.some(body=>body.operation==='access'),false);
+  source.value='cli';await source.onchange();
+  assert.equal(permission.parent.hidden,false);assert.equal(permission.disabled,false);assert.equal(savePermission.hidden,false);
+  assert.equal(session.value,'cli-session');await buttons.find(b=>b.textContent==='刷新模型').onclick();
   assert.equal(ui.calls.at(-1).surface,'cli');assert.equal(ui.calls.at(-1).sessionId,'cli-session');model.value='cli-model';model.onchange();
   assert.equal(buttons.find(b=>b.textContent==='应用模型').disabled,false);
   source.value='ide';source.onchange();assert.equal(model.value,'');assert.equal(buttons.find(b=>b.textContent==='应用模型').disabled,true);

@@ -18,7 +18,7 @@ from bridge.features.workspace.uploads import MAX_FILE, MAX_FILES, MAX_TOTAL, im
 from bridge.platforms.antigravity import profile_lease
 from .cli_session import AntigravityCli
 from . import artifacts, permissions, review, side_chats
-from .hook_ipc import HookIPCServer
+from .hook_ipc import HookIPCServer, conversation_id
 from .model import COMPOSER_PRESENTATION, PERMISSION_OPTIONS, SLASH_NAME, SURFACE_LABELS, gateway_id, revert_message_id
 from .quota import account_usage
 from .setup import disable_plugin, ensure_plugin, inspect_plugin, plugin_directory
@@ -122,12 +122,7 @@ class Antigravity:
         return False
 
     def _hook_session(self, payload):
-        if not isinstance(payload, dict):
-            return None
-        raw_cid = payload.get('conversationId') or payload.get('conversation_id')
-        if not isinstance(raw_cid, str):
-            return None
-        cid = raw_cid.strip()
+        cid = conversation_id(payload)
         if not cid:
             return None
 
@@ -426,7 +421,6 @@ class Antigravity:
             queued_count = len(self.hooks.get_queued_items(key)) if self.hooks else 0
         hooked = bool(self.hooks and self.hooks.has_recent_heartbeat(key))
         active = row.get('status') == 'active' or hooked or (cid in active_cids) or bool(requests)
-        permission = self.hooks.permission_mode(key) if self.hooks else 'desktop'
         work_mode = self._settings.get(key, {}).get('workMode')
         collaboration_mode = work_mode if (live and work_mode in ('default', 'plan')) else 'default'
         saved_settings = self._settings.get(key, {})
@@ -436,6 +430,7 @@ class Antigravity:
         title = row.get('title')
         archived = bool(row.get('archived'))
         plan_execute = bool(row.get('planExecute'))
+        ann = {}
         if live:
             ann = self.cli.annotations_for(cid, surface=surface)
             if ann.get('title'):
@@ -444,6 +439,12 @@ class Antigravity:
                 archived = ann['archived']
             if isinstance(ann.get('planExecute'), bool):
                 plan_execute = ann['planExecute']
+        if surface == 'app':
+            local = permissions.presentation(ann.get('localPermissionMode'), {})
+            permission, label = local['mode'], local['label']
+        else:
+            permission = self.hooks.permission_mode(key) if self.hooks else 'desktop'
+            label = next(option['label'] for option in PERMISSION_OPTIONS if option['value'] == permission)
         active_task_count = 0
         if live:
             active_reader = getattr(self.cli, 'active_task_count', None)
@@ -457,11 +458,12 @@ class Antigravity:
                 **({'modelDisplayName': display_name} if display_name else {}),
                 'collaborationMode': collaboration_mode,
                 'permissionMode': permission,
-                'permissionLabel': next(option['label'] for option in PERMISSION_OPTIONS if option['value'] == permission),
+                'permissionLabel': label,
                 'composerCapabilities': dict(COMPOSER_PRESENTATION),
                 'connectionState': 'ready' if live else 'detached', 'readOnly': not live,
                 'capabilities': {'send': live, 'stop': live, 'models': live, 'effort': live, 'manualModels': live, 'manualEffort': False,
-                                 'permissions': bool(self.hooks), 'attachments': live, 'uploadFiles': live,
+                                 'permissions': live if surface == 'app' else bool(self.hooks),
+                                 'attachments': live, 'uploadFiles': live,
                                  'queue': hooked, 'steer': hooked, 'skills': live, 'multiSkills': live,
                                  'slashCommands': live, 'compactSupported': live, 'compact': live and not active and not queued_count,
                                  'rename': live, 'fork': live, 'revert': live, 'revertPreview': live, 'tasks': True,
@@ -1240,7 +1242,6 @@ class Antigravity:
                     local = permissions.presentation(annotation.get('localPermissionMode', 'native-inherit'),
                                                      (ctx_meta or {}).get('localPermissions', {}))
                     session.update(permissionMode=local['mode'], permissionLabel=local['label'])
-                    session['capabilities']['permissions'] = True
                 if isinstance(ctx_meta, dict) and ctx_meta.get('contextWindow'):
                     if isinstance(session.get('contextUsage'), dict):
                         session['contextUsage']['contextWindow'] = ctx_meta['contextWindow']
@@ -1383,20 +1384,14 @@ class Antigravity:
                 raise BridgeUnavailable('请先在电脑打开原会话所属的 Antigravity 应用')
             return {'status': 'ready'}
         if action == 'access':
-            if surface == 'app' and ('mode' not in body or str(body.get('mode')).startswith('native-')):
+            if surface == 'app':
                 if session['readOnly']:
                     raise ResumePreflightBlocked('请先在电脑打开原会话所属的 Antigravity 应用')
-                result = permissions.access(self.cli, cid, body)
-                if self.hooks:
-                    result['approval'] = {'mode': self.hooks.permission_mode(key),
-                                          'options': [{**item, 'requiresConfirmation': item['value'] == 'auto-allow'}
-                                                      for item in PERMISSION_OPTIONS]}
-                return result
+                return permissions.access(self.cli, cid, body)
             if 'mode' in body and not self.hooks:
                 raise ValueError('请在电脑网关启用 Antigravity 接入')
             mode = self.hooks.set_permission_mode(key, body['mode']) if 'mode' in body else session['permissionMode']
-            return {'status': 'accepted', 'mode': mode, 'options': PERMISSION_OPTIONS,
-                    **({'approvalOnly': True} if surface == 'app' else {})}
+            return {'status': 'accepted', 'mode': mode, 'options': PERMISSION_OPTIONS}
         if action == 'respond':
             request_id = body.get('requestId')
             if not isinstance(request_id, str) or not request_id.strip():

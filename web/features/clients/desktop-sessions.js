@@ -1542,43 +1542,36 @@ class DesktopSessionsView {
     if(!current())return;
     const dialog=this.dialog(value.title||'权限');
     if(value.notice)dialog.append(this.translated('p',value.notice,'muted'));
-    const appendOptions=(root,group)=>{
-      for(const option of group.options||[]){
-        const mode=option.value??option.id;
-        const selected=mode===group.mode;
-        const commit=async confirmed=>{
-          if(!current()||!dialog.open||!this.canMutate()||this.busy||option.disabled)return;
-          if(await this.mutate('access',{mode,...(confirmed?{confirmed:true}:{})}))dialog.close();
-        };
-        const button=this.button('',()=>{
-          if(!current())return dialog.close();
-          if(option.disabled)return;
-          if(selected&&value.title)return dialog.close();
-          if(!option.requiresConfirmation||selected)return commit(mode==='bypassPermissions'||option.requiresConfirmation===true);
-          const label=document.createElement('label'),check=document.createElement('input');
-          const question=({'native-auto':'我同意由 Antigravity 判断是否允许运行命令',
-            'native-turbo':'我了解 Turbo 会不受限制地运行此会话的命令',
-            'native-inherit':'我了解项目或本机设置可能允许更多操作',
-            'auto-allow':'我同意自动允许发送给网关的审批请求'})[mode];
-          check.type='checkbox';label.append(check,BridgeI18n.t(question||'我了解完全访问允许直接修改文件和执行命令'));
-          const submit=this.button('确认启用',()=>check.checked&&commit(true));submit.disabled=true;
-          check.onchange=()=>{submit.disabled=!check.checked;};
-          dialog.querySelectorAll('.permission-option,.permission-approval').forEach(row=>row.remove());dialog.append(label,submit);
-        });
-        permissionOption(button,mode,option.label||option.name||mode,option.description||'',selected);
-        button.disabled=option.disabled===true;
-        if(selected&&group.inherited){
-          const origin=this.translated('span','来自设置','permission-origin');
-          if(group.originHint)origin.title=BridgeI18n.t(group.originHint);
-          button.querySelector('strong').append(origin);
-        }
-        root.append(button);
+    for(const option of value.options||[]){
+      const mode=option.value??option.id;
+      const selected=mode===value.mode;
+      const commit=async confirmed=>{
+        if(!current()||!dialog.open||!this.canMutate()||this.busy||option.disabled)return;
+        if(await this.mutate('access',{mode,...(confirmed?{confirmed:true}:{})}))dialog.close();
+      };
+      const button=this.button('',()=>{
+        if(!current())return dialog.close();
+        if(option.disabled)return;
+        if(selected&&value.title)return dialog.close();
+        if(!option.requiresConfirmation||selected)return commit(mode==='bypassPermissions'||option.requiresConfirmation===true);
+        const label=document.createElement('label'),check=document.createElement('input');
+        const question=({'native-auto':'我同意由 Antigravity 判断是否允许运行命令',
+          'native-turbo':'我了解 Turbo 会不受限制地运行此会话的命令',
+          'native-inherit':'我了解项目或本机设置可能允许更多操作',
+          'auto-allow':'我同意自动允许发送给网关的审批请求'})[mode];
+        check.type='checkbox';label.append(check,BridgeI18n.t(question||'我了解完全访问允许直接修改文件和执行命令'));
+        const submit=this.button('确认启用',()=>check.checked&&commit(true));submit.disabled=true;
+        check.onchange=()=>{submit.disabled=!check.checked;};
+        dialog.querySelectorAll('.permission-option').forEach(row=>row.remove());dialog.append(label,submit);
+      });
+      permissionOption(button,mode,option.label||option.name||mode,option.description||'',selected);
+      button.disabled=option.disabled===true;
+      if(selected&&value.inherited){
+        const origin=this.translated('span','来自设置','permission-origin');
+        if(value.originHint)origin.title=BridgeI18n.t(value.originHint);
+        button.querySelector('strong').append(origin);
       }
-    };
-    appendOptions(dialog,value);
-    if(value.approval?.options?.length){
-      const approval=this.node('details','permission-approval'),summary=this.translated('summary','网关审批方式');
-      approval.append(summary);appendOptions(approval,value.approval);dialog.append(approval);
+      dialog.append(button);
     }
     dialog.showModal();
   }

@@ -91,8 +91,6 @@ img[data-image-preview]:focus-visible,img.image-preview-source:focus-visible,#im
 .permission-option strong{display:block;font-size:16px;line-height:1.5;font-weight:650}
 .permission-option small{display:block;margin-top:4px;color:var(--muted);font-size:13px;line-height:1.55}
 .permission-origin{display:inline-block;margin-inline-start:8px;padding:1px 7px;border-radius:12px;background:var(--surface);color:var(--muted);font-size:12px;font-weight:500;vertical-align:middle}
-.permission-approval{margin-top:16px;padding-top:12px;border-top:1px solid var(--line)}
-.permission-approval summary{cursor:pointer;color:var(--muted);font-size:14px}
 .permission-check{display:grid;place-items:center;flex:none;width:18px;color:var(--green)}.permission-check svg{width:18px;height:18px}
 .list-heading h2{flex:none}
 .connected-computer{display:flex;align-items:center;gap:5px;min-width:0;flex:1;color:var(--muted);font-size:11px;justify-content:center}

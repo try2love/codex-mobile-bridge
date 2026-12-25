@@ -756,8 +756,9 @@ class DesktopConnectionsPanel {
     root.className='accounts-panel';root.dataset.antigravityManagement='';root.dataset.clientPane='sessions';
     const heading=node('div',undefined,'accounts-toolbar'),refresh=node('button','重新加载');refresh.type='button';heading.append(node('h3','会话设置'),refresh);
     const status=node('p',undefined,'account-muted'),error=node('p',undefined,'error'),plugin=node('p',undefined,'account-muted');status.setAttribute('role','status');error.setAttribute('role','alert');
-    const form=node('div',undefined,'cli-access-form'),field=(title,control)=>{const label=node('label');label.append(node('span',title),control);form.append(label);control.dataset.i18nAriaLabel=title;control.setAttribute('aria-label',BridgeI18n.t(title));};
-    const source=node('select'),session=node('select'),permission=node('select'),modelRoot=node('div');field('会话来源',source);field('聊天',session);form.append(modelRoot);field('审批方式',permission);
+    const form=node('div',undefined,'cli-access-form'),field=(title,control)=>{const label=node('label');label.append(node('span',title),control);form.append(label);control.dataset.i18nAriaLabel=title;control.setAttribute('aria-label',BridgeI18n.t(title));return label;};
+    const source=node('select'),session=node('select'),permission=node('select'),modelRoot=node('div');field('会话来源',source);field('聊天',session);form.append(modelRoot);
+    const permissionField=field('审批方式',permission);
     const modelActions=node('div',undefined,'actions'),saveModel=node('button','应用模型'),savePermission=node('button','应用审批方式');for(const b of [saveModel,savePermission])b.type='button';modelActions.append(saveModel,savePermission);
     const help=node('p','模型和审批方式只应用于所选聊天。审批需要原会话加载网关 Hook。','account-muted');root.append(heading,status,error,plugin,form,modelActions,help);
     let value=null,busy=false,stale=true,picker;
@@ -769,10 +770,12 @@ class DesktopConnectionsPanel {
     const render=()=>{
       const origin=currentSource(),row=currentSession(),enabled=value?.enabled===true;
       status.textContent=BridgeI18n.t(busy?'正在读取配置…':origin?(origin.historyAvailable?'本机历史可用':'未发现本机历史')+' · '+(origin.connected?'原生服务已连接':'原生服务未连接'):'');
-      plugin.textContent=BridgeI18n.t(value?.plugin?.active?'网关 Hook 已启用；原会话加载后可使用审批与排队。':value?.plugin?.enabled?'网关 Hook 已安装；启用接入后生效。':'启用 Antigravity 接入后可安装并启用网关 Hook。');
+      const routing=origin?.id==='cli'||origin?.id==='ide';
+      permissionField.hidden=savePermission.hidden=help.hidden=!routing;
+      plugin.textContent=BridgeI18n.t(value?.plugin?.active?(routing?'网关 Hook 已启用；原会话加载后可使用审批与排队。':'网关 Hook 已启用。原会话加载后可使用排队。'):value?.plugin?.enabled?'网关 Hook 已安装；启用接入后生效。':'启用 Antigravity 接入后可安装并启用网关 Hook。');
       source.disabled=refresh.disabled=busy;session.disabled=busy||!origin?.sessions?.length;
       picker.setBusy(busy||stale||!enabled||!origin?.connected||!row);
-      permission.disabled=busy||stale||!enabled||!row||value?.plugin?.active!==true;
+      permission.disabled=!routing||busy||stale||!enabled||!row||value?.plugin?.active!==true;
       savePermission.disabled=permission.disabled||permission.value===row?.permissionMode;
       updateModel();
     };
