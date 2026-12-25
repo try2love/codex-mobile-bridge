@@ -6,7 +6,9 @@ import Foundation
 struct SetupError: Error { let state: String; let reason: String }
 func fail(_ state: String, _ reason: String) throws -> Never { throw SetupError(state: state, reason: reason) }
 func desktopIssue(hasSession: Bool, onConsole: Bool?, loginDone: Bool?, locked: Bool?, foreground: String?, screenSaverWindow: Bool) -> SetupError? {
-    if locked == true {
+    // macOS 27 lock screen: SecurityAgent (the password prompt) is frontmost and
+    // CGSSessionScreenIsLocked is absent, so the key alone cannot detect it.
+    if locked == true || foreground == "com.apple.SecurityAgent" {
         return SetupError(state: "needs-unlock", reason: "Mac 已锁屏，Claude 建立连接需要可交互桌面；解锁后会自动继续连接")
     }
     if hasSession && onConsole == true && loginDone == true && (foreground == "com.apple.ScreenSaver.Engine" || screenSaverWindow) {
