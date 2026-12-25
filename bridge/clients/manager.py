@@ -2296,8 +2296,10 @@ class DesktopSessions:
             result = self._read(provider, action, sid, body)
             surface_scope = result.pop('_surfaceAccountScope', None) if action == 'detail' and isinstance(result, dict) else None
             if action == 'list':
-                result['sessions'] = [self.display_metadata.decorate(self._display_scope(provider, row), row)
-                                      for row in result.get('sessions', [])]
+                rows = result.get('sessions', [])
+                metadata = self.display_metadata.read_all() if rows else {}
+                result['sessions'] = [self.display_metadata.decorate(self._display_scope(provider, row), row, metadata)
+                                      for row in rows]
             if action == 'detail' and result.get('session'):
                 if callable(getattr(type(adapter), 'resume_step', None)) and result.get('capabilities', {}).get('resume'):
                     result['capabilities'] = {**result['capabilities'], 'progressiveResume': True}
