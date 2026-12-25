@@ -952,6 +952,8 @@ python3 -B -m unittest discover -s tests -v
 
 ## 致谢
 
+感谢 [@GoTop](https://github.com/GoTop) 修复离线上下文反复保存的问题（[#340](https://github.com/try2love/codex-mobile-bridge/pull/340)），并改进本地和 SSH 下 Claude 大会话的分页读取（[#349](https://github.com/try2love/codex-mobile-bridge/pull/349)）。我们还采纳了部分改动，减少会话列表的重复读取（[#345](https://github.com/try2love/codex-mobile-bridge/pull/345)），并改进 Claude 的 1M 模型识别（[#346](https://github.com/try2love/codex-mobile-bridge/pull/346)）和 API 报错显示（[#347](https://github.com/try2love/codex-mobile-bridge/pull/347)）。
+
 v2.2.4-preview.2 感谢 [@dzrdzrdzr](https://github.com/dzrdzrdzr) 优化 Windows 后台进程查询，减少重复启动 PowerShell。[PR #337](https://github.com/try2love/codex-mobile-bridge/pull/337) · [发布说明](RELEASE_NOTES.md#v224-preview2)
 
 v2.2.4-preview.1 感谢 [@mc373906408](https://github.com/mc373906408) 对 SSH、云连接与宿主机文件引用的贡献，[@windowmmk](https://github.com/windowmmk) 对 Antigravity 和长会话的改进，以及 [@heiqiu47](https://github.com/heiqiu47) 对网关设置与设备管理的改进。详见[发布说明](RELEASE_NOTES.md#v224-preview1)。

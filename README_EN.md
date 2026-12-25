@@ -656,6 +656,8 @@ Report the OS, App/runtime version, branch/commit and redacted reproduction step
 
 ## Acknowledgements
 
+Thanks to [@GoTop](https://github.com/GoTop) for fixing repeated saves of offline context ([#340](https://github.com/try2love/codex-mobile-bridge/pull/340)) and improving pagination for large Claude conversations locally and over SSH ([#349](https://github.com/try2love/codex-mobile-bridge/pull/349)). We also adapted parts of [#345](https://github.com/try2love/codex-mobile-bridge/pull/345) to reduce redundant reads in session lists, [#346](https://github.com/try2love/codex-mobile-bridge/pull/346) to recognize Claude’s 1M model variants, and [#347](https://github.com/try2love/codex-mobile-bridge/pull/347) to display Claude API errors.
+
 v2.2.4-preview.2 thanks [@dzrdzrdzr](https://github.com/dzrdzrdzr) for reducing PowerShell launches during background process checks on Windows. [PR #337](https://github.com/try2love/codex-mobile-bridge/pull/337) · [Release notes](RELEASE_NOTES.md#v224-preview2)
 
 v2.2.4-preview.1 thanks [@mc373906408](https://github.com/mc373906408) for SSH, cloud connections and host file references, [@windowmmk](https://github.com/windowmmk) for Antigravity and long chats, and [@heiqiu47](https://github.com/heiqiu47) for gateway settings and device management. See the [release notes](RELEASE_NOTES.md#v224-preview1).
