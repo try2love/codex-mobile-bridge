@@ -235,7 +235,9 @@ class RemoteWorkerContract(unittest.TestCase):
                                      'message': {'role': 'assistant', 'content': 'new answer'}}) + '\n')
         for reader in ('worker', 'bridge'):
             seen, before, more = [], None, True
-            for _ in range(10):
+            # Six 1 MiB blobs fit in two 4 MiB windows when the cursor also
+            # advances past hidden records already scanned alongside messages.
+            for _ in range(2):
                 if reader == 'worker':
                     page = remote_worker.history_page(path, 'fixture', before=before, limit=40)
                     events, before, more = page['events'], page['history']['before'], page['history']['hasMore']
@@ -244,6 +246,7 @@ class RemoteWorkerContract(unittest.TestCase):
                 seen = [event['uuid'] for event in events] + seen
                 if not more:
                     break
+            self.assertFalse(more, reader)
             self.assertEqual(seen, ['old-user', 'old-answer', 'new-user', 'new-answer'], reader)
 
     def test_page_closes_at_scan_cap_instead_of_failing(self):

@@ -1,4 +1,5 @@
 import copy
+import json
 import tempfile
 import threading
 import unittest
@@ -45,6 +46,29 @@ class DesktopProjectionReuseTests(unittest.TestCase):
                                                  {**options, 'scan': value['scan']})
         self.assertFalse(value.get('pending'))
         return value
+
+    def test_empty_claude_pages_continue_across_scan_budget_without_losing_turn_identity(self):
+        from bridge.clients.claude import history, model
+        manager = self.manager()
+        with tempfile.TemporaryDirectory() as directory, patch.object(history, 'MAX_PAGE_BYTES', 1200):
+            path = Path(directory)/'fixture.jsonl'
+            events = [{'type': 'user', 'uuid': 'first', 'message': {'content': 'original'}},
+                      *[{'type': 'api-request-blob', 'payload': 'x'*900} for _ in range(9)],
+                      {'type': 'assistant', 'uuid': 'last', 'message': {'content': 'answer'}}]
+            path.write_text(''.join(json.dumps(event)+'\n' for event in events), encoding='utf-8')
+
+            def native(provider, action, sid, options):
+                rows, before, more = history.page(path, sid, options.get('historyBefore'), options['historyLimit'])
+                return {'session': {'status': 'idle'}, 'messages': model.transcript(rows),
+                        'history': {'before': before, 'hasMore': more}}
+
+            manager.call.side_effect = native
+            first = DesktopSessions.history_sync(manager, 'claude', 'test', 'recent', {})
+            self.assertTrue(first.get('pending'))
+            self.assertNotIn('rows', first)
+            page = self.read(manager, 'recent', scan=first['scan'])
+            self.assertEqual([row['text'] for row in page['rows'] if sync.primary(row)], ['original', 'answer'])
+            self.assertEqual({row['turnId'] for row in page['rows']}, {'user:first:text:0'})
 
     def test_versioned_scan_projects_at_sparse_checkpoints_and_hot_pages_reuse(self):
         manager = self.manager()
