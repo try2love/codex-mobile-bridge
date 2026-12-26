@@ -7,6 +7,7 @@
 
 - Codex、Claude、DeepSeek、ZCode 和 Antigravity 会复用已核对的正文。长回复仍在输出时，手机可以只接收新增部分。重新打开聊天时，缺少的内容按需补读。
 - 修复超长回复末尾显示不全、上翻历史遇到大记录时无法继续，以及部分 Claude 本地和 SSH 会话翻页遗漏消息的问题。
+- 修复 Windows 上翻阅 Antigravity 大型会话时误报“历史读取期间发生变化”的问题。
 - 修复离线上下文反复保存和 Android 离线聊天截屏全黑的问题。跳过提问时保留草稿，任务用时从原始提问开始估算。
 
 ### 连接与设备验证
@@ -36,6 +37,7 @@
 
 - Codex, Claude, DeepSeek, ZCode and Antigravity reuse verified text. While a long reply grows, the phone can fetch just the new text. Reopening a chat retrieves missing sections as needed.
 - Fixed clipped endings, stalled history loading on large records and missing messages when paging through local or SSH Claude sessions.
+- Fixed a false “history changed while reading” error when paging through large Antigravity sessions on Windows.
 - Fixed repeated offline saves and black screenshots in offline Android chats. Skipping a question preserves the draft. Elapsed time is estimated from the original prompt.
 
 #### Connections and device verification

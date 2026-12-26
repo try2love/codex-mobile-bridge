@@ -469,6 +469,19 @@ class AntigravityPerfStoreTests(unittest.TestCase):
             self.assertEqual(latest['messages'][-1]['text'], 'replacement')
             self.assertEqual(load.call_count, 2)
 
+    def test_windows_index_uses_handle_identity_when_path_stat_disagrees(self):
+        path = _write_transcript(self.root, CID, [{'type': 'USER_INPUT', 'content': 'hello'}]) / 'transcript.jsonl'
+        source = mock.Mock(wraps=path)
+        with path.open('rb') as stream:
+            info = os.fstat(stream.fileno())
+        source.stat.return_value = mock.Mock(st_mode=info.st_mode, st_dev=info.st_dev, st_ino=info.st_ino + 1,
+                                             st_size=info.st_size, st_mtime_ns=info.st_mtime_ns, st_ctime_ns=info.st_ctime_ns)
+        with mock.patch.object(agy_store, 'sys', platform='win32'):
+            stamp = agy_store._stat_sig(source)
+            self.assertIsNotNone(stamp)
+            steps = AntigravityStore._load_reconciled_steps(source, index_stamp=stamp)
+            self.assertEqual(AntigravityStore._read_indexed_page(source, steps)[0]['content'], 'hello')
+
     def test_replaced_compact_file_cannot_supply_an_old_indexed_page(self):
         steps = [{'type': 'USER_INPUT', 'content': 'old input', 'data': 'x' * 10240},
                  {'type': 'PLANNER_RESPONSE', 'content': 'old answer'}]

@@ -56,7 +56,6 @@ ACCEPTANCE_FILES = {'scripts/prepare-upgrade-acceptance.py', 'scripts/smoke-publ
                     'tests/test_wsl_entries.py', 'tests/browser/critical.spec.cjs',
                     'tests/browser/composer-toolbar.spec.cjs', 'tests/browser/quota-rings.spec.cjs', 'tests/browser/chat-list-density.browser.js',
                     'tests/browser/agent-model-settings.browser.js', 'scripts/test-ios-events.py',
-                    'scripts/test-ios-notification-sources.py',  # Standalone Swift test, absent from all release packages.
                     'mobile/tests/DownloadManagerTests.swift',  # Test diagnostics; absent from packaged applications.
                     'scripts/test-ios-downloads.py',  # Native test HTTP fixture; absent from packaged applications.
                     'scripts/reuse-desktop-artifacts.py', 'tests/test_desktop_reuse.py', 'tests/test_desktop_idle.py',

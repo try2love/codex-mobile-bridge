@@ -295,9 +295,14 @@ def _stat_sig(path):
         if path.is_symlink():
             return None
         st = path.stat()
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        if sys.platform == 'win32':
+            # Windows path and handle metadata can disagree for the same file.
+            # Reopen the path so a replacement still invalidates the cached offsets.
+            with path.open('rb') as stream:
+                return _fstat_sig(stream.fileno())
     except OSError:
-        return None
-    if not stat.S_ISREG(st.st_mode):
         return None
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
