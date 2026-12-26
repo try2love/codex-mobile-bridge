@@ -73,18 +73,26 @@ class ResetAnnouncement {
     if(meta.children.length)section.append(meta);
     if(original){
       const body=panel.node('p',undefined,'accounts-global-announcement-text');
+      let measurePending=false;
       const measure=()=>{
+        measurePending=false;
         if(this.expanded||!body.isConnected||!body.clientHeight)return;
         body.removeAttribute('data-compact');
         expand.hidden=body.scrollHeight<=body.clientHeight+1;
         // Keep blank lines in the full post, not in a three-line preview.
         if(!expand.hidden)body.setAttribute('data-compact','');
       };
+      // Restoring paragraph breaks can resize the observed text. Do that outside the observer callback.
+      const scheduleMeasure=()=>{
+        if(this.expanded||measurePending||!window.requestAnimationFrame)return;
+        measurePending=true;
+        window.requestAnimationFrame(measure);
+      };
       const expand=panel.button('',()=>{this.expanded=!this.expanded;showExpansion();});
       const showExpansion=()=>{
         body.setAttribute('data-expanded',String(this.expanded));
         expand.textContent=panel.text(this.expanded?'收起全文':'展开全文');expand.setAttribute('aria-expanded',String(this.expanded));
-        if(!this.expanded)window.requestAnimationFrame?.(measure);
+        scheduleMeasure();
       };
       const changeLanguage=translation&&panel.button('',()=>{this.original=!this.original;this.expanded=false;showContent();});
       const showContent=()=>{
@@ -100,7 +108,7 @@ class ResetAnnouncement {
       if(window.ResizeObserver){
         const observer=new ResizeObserver(()=>{
           if(!body.isConnected)observer.disconnect();
-          else measure();
+          else scheduleMeasure();
         });
         observer.observe(body);
       }

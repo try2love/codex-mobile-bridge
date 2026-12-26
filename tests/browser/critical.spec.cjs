@@ -943,6 +943,26 @@ test('Gemini announcements prefer the interface language and switch locally',asy
   expect(reads).toBe(1);
 });
 
+test('Gemini announcements restore paragraphs after widening without resize errors',async({page})=>{
+  const errors=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  await page.setViewportSize({width:320,height:844});
+  await ready(page);
+  await page.evaluate(()=>{
+    const root=document.createElement('div');root.id='test-reset';document.body.prepend(root);
+    const panel=new DesktopClientAccountsPanel({root,provider:'antigravity',resetUpdates:async()=>({enabled:true,state:'ready',
+      announcement:{at:Date.now()/1000,scope:'all',text:'First sentence here.\n\nSecond sentence here.'}})});
+    return panel.resetCard.load();
+  });
+  const body=page.locator('#test-reset .accounts-global-announcement-text');
+  await body.evaluate(el=>{el.style.width='125px';});
+  await expect(body).toHaveCSS('white-space','normal');
+  await body.evaluate(el=>{el.style.width='240px';});
+  await expect(body).toHaveCSS('white-space','pre-wrap');
+  await expect(page.locator('#test-reset .accounts-global-expand')).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
 test('Gemini announcements fit narrow cards without text or a translation',async({page})=>{
   await page.setViewportSize({width:320,height:844});
   await ready(page);
