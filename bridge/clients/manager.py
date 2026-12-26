@@ -1740,6 +1740,13 @@ class DesktopSessions:
         for turn in turns:
             if not turn.get('status'):
                 turn['status'] = 'unknown'
+            # Only an explicit failed outcome at the end of a known turn can
+            # resolve an unknown status. Live work and unanswered requests win.
+            tail = turn['messages'][-1]
+            if (turn['id'] != 'history' and turn['status'] == 'unknown' and tail.get('role') == 'error'
+                    and tail.get('status') == 'failed' and (turn is not turns[-1] or
+                    session.get('status') == 'idle' and not session.get('requests'))):
+                turn.update(status='failed', completionKnown=True)
             changes = recorded_changes(turn['messages'])
             if changes:
                 turn.update(fileChanges=changes, fileChangesBasis='recorded')
@@ -1830,7 +1837,7 @@ class DesktopSessions:
     def _history_page_fingerprint(page):
         session = page.get('session') or {}
         return history_sync.digest([page.get('history'), page.get('messages', []),
-                                    session.get('status'), session.get('turnStatus')])
+                                    session.get('status'), session.get('turnStatus'), bool(session.get('requests'))])
 
     @staticmethod
     def _project_history(batches, newest, more, complete):

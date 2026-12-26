@@ -208,6 +208,15 @@ const waitFor = async predicate => {
   assert.equal(response.result[17].cwd,'/original');
   assert.equal(response.result[18].cwd,undefined);
   assert.ok(!JSON.stringify(response).includes('PRIVATE_'));
+  api.getTranscript=async()=>[
+    {type:'assistant',isApiErrorMessage:true,error:{message:'PRIVATE_TOKEN'},message:{role:'assistant',content:'failed'}},
+    {type:'assistant',message:{role:'assistant',isApiErrorMessage:true,content:'failed'}},
+    {type:'assistant',isApiErrorMessage:'true',message:{role:'assistant',content:'ordinary'}},
+  ];
+  request=pack({generation:'next',type:'request',seq:++seq,surface:'code',method:'getTranscript',args:['local_test'],expires:Date.now()/1000+10});
+  await waitFor(()=>response.seq===seq&&response.done);
+  assert.deepEqual(response.result.map(row=>row.isApiErrorMessage),[true,true,undefined]);
+  assert.ok(!JSON.stringify(response).includes('PRIVATE_TOKEN'));
   api.getTranscript=semanticsTranscript;
   const imageData='iVBORw0KGgo=',originalTranscript=api.getTranscript;
   api.getTranscript=async()=>[{type:'user',uuid:'native-image',message:{role:'user',content:[{type:'unknown',secret:'PRIVATE'},

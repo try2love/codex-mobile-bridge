@@ -34,7 +34,7 @@
         typeof state.suspended === 'boolean' && typeof state.writing === 'boolean' :
         state?.transport === 'cdp' && typeof state.busy === 'boolean';
       // These bridge revisions share the signed idle handoff protocol.
-      const compatible = [14,15,16,17];
+      const compatible = [14,15,16,17,18];
       canHandoff = state?.transport === 'file' && typeof existing.handoff === 'function' &&
         (state.connectorRevision === config.connectorRevision ||
           compatible.includes(state.connectorRevision) && compatible.includes(config.connectorRevision) &&
@@ -283,6 +283,7 @@
             .map(key=>[key,source.usage[key]])):null;
         return {type:row.type||source.role,uuid:row.uuid,isSynthetic:row.isSynthetic === true,isMeta:row.isMeta === true,
           isSidechain:row.isSidechain === true,
+          ...(row.isApiErrorMessage===true||source.isApiErrorMessage===true?{isApiErrorMessage:true}:{}),
           ...(row.isCompactSummary === true ? {isCompactSummary:true} : {}),
           ...(row.isSyntheticResult === true ? {isSyntheticResult:true} : {}),
           ...(row.isVirtual || row.is_virtual ? {isVirtual:true} : {}),

@@ -432,6 +432,8 @@ def _saved(path, origin):
                         recent.append({'type': 'user', 'uuid': event['uuid']})
                 if kind in ('user', 'assistant') and isinstance(event.get('cwd'), str) and event['cwd']:
                     cwd = event['cwd']
+                if kind == 'assistant' and model.is_api_error(event):
+                    continue
                 if kind == 'assistant' and isinstance(event.get('message'), dict):
                     candidate = event['message'].get('model')
                     if isinstance(candidate, str) and candidate != '<synthetic>':
