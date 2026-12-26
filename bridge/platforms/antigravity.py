@@ -14,6 +14,7 @@ import threading
 import time
 from functools import lru_cache
 
+from bridge.platforms import stat_fingerprint
 from bridge.platforms.electron import package_manifest
 
 
@@ -397,8 +398,7 @@ def _cli_metadata(path, identity, metadata_identity):
 
 
 def _file_identity(path):
-    value = path.stat()
-    return value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns
+    return stat_fingerprint(path.stat())
 
 
 def _desktop_entry_surface(raw, *, member=None):

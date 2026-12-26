@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 
+from bridge.platforms import stat_fingerprint
 from bridge.platforms.electron import package_manifest
 from bridge.platforms.linux import desktop
 from bridge.platforms.linux import appimage
@@ -40,8 +41,7 @@ def _directory_installation(application):
             header = stream.read(11)
             if header[:4] != b'\x7fELF' or header[8:11] == b'AI\x02':
                 return None
-        meta = archive.stat()
-        version = _version(archive, (meta.st_dev, meta.st_ino, meta.st_size, meta.st_ctime_ns))
+        version = _version(archive, stat_fingerprint(archive.stat()))
         if version is not None:
             return {'application': str(path), 'executable': str(path), 'version': version}
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError, OverflowError):

@@ -92,8 +92,12 @@ class AntigravityDiscoveryTests(unittest.TestCase):
         bundle, image = self.bundle()
         with mock.patch.object(native.sys, 'platform', 'darwin'):
             self.assertTrue(native._trusted_image(image))
-            (bundle/'Contents/MacOS/Antigravity').unlink()
+            main = bundle/'Contents/MacOS/Antigravity'
+            external = main.rename(self.home/'other')
             self.assertFalse(native._trusted_image(image))
+            if os.name == 'posix':
+                main.symlink_to(external)
+                self.assertFalse(native._trusted_image(image))
 
     @unittest.skipUnless(os.name == 'posix', 'POSIX symlink fixture')
     def test_unpacked_server_rejects_external_manifest_and_symlinked_main(self):

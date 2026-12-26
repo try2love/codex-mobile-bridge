@@ -55,9 +55,54 @@ class DiscoveryTests(unittest.TestCase):
         self.assertTrue(self.scan_mac()['codex']['installed'])
         self.assertNotEqual(self.scan_mac()['codex']['application'], str(wrong))
 
+    def test_unchanged_mac_bundles_share_parsing_but_not_trust(self):
+        identifiers = {**BUNDLE_IDS, 'antigravity': 'com.google.antigravity'}
+        apps = {key: self.bundle('Renamed '+key, key, identifier) for key, identifier in identifiers.items()}
+        with patch.object(plistlib, 'loads', wraps=plistlib.loads) as read:
+            self.assertEqual(set(self.scan_mac()), set(identifiers))
+            self.assertEqual(read.call_count, len(apps))
+            (apps['claude']/'Contents/MacOS/Renamed claude').unlink()
+            self.assertFalse(self.scan_mac()['claude']['installed'])
+            self.assertEqual(read.call_count, len(apps))
+            metadata = apps['codex']/'Contents/Info.plist'
+            replacement = metadata.with_suffix('.new')
+            replacement.write_bytes(plistlib.dumps({
+                'CFBundleIdentifier': 'com.example.other', 'CFBundleExecutable': 'Renamed codex'}))
+            replacement.replace(metadata)
+            self.assertFalse(self.scan_mac()['codex']['installed'])
+            self.assertEqual(read.call_count, len(apps)+1)
+
+    @unittest.skipUnless(os.name == 'posix', 'macOS application links')
+    def test_bundle_alias_preserves_identity_but_members_must_belong_to_the_bundle(self):
+        from bridge.platforms.macos import discovery
+
+        for provider, identifier in {**BUNDLE_IDS, 'antigravity': 'com.google.antigravity'}.items():
+            app = self.bundle(provider, provider, identifier)
+            alias = self.home/(provider+'.app')
+            alias.symlink_to(app, target_is_directory=True)
+            main = app/'Contents/MacOS'/provider
+            self.assertTrue(discovery.candidate(alias, identifier))
+            self.assertEqual(discovery.bundle_executable(alias), main)
+            for member in (main, app/'Contents/Info.plist'):
+                with self.subTest(provider=provider, member=member.name):
+                    external = self.home/member.name
+                    member.rename(external)
+                    member.symlink_to(external)
+                    try:
+                        self.assertIsNone(discovery.candidate(alias, identifier))
+                        if provider == 'codex':
+                            self.assertEqual(discovery.codex_from_runtime(app/'Contents/Resources/codex'), '')
+                            with self.assertRaises(ValueError):
+                                discovery.bundle_executable(alias)
+                    finally:
+                        member.unlink()
+                        external.rename(member)
+
     def test_malformed_unrelated_plist_does_not_abort_discovery(self):
         broken = self.bundle('AAA Broken', 'codex', 'com.example.unrelated')
         plist = broken/'Contents/Info.plist'
+        plist.write_bytes(plistlib.dumps([]))
+        self.assertFalse(self.scan_mac()['codex']['installed'])
         plist.write_bytes(b'<?xml version="1.0"?>\n<plist><dict>\x00</dict></plist>')
         codex = self.bundle('ChatGPT', 'codex')
         claude = self.bundle('My Claude', 'claude')

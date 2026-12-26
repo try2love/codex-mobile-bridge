@@ -5,7 +5,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from bridge.clients.claude.setup import claude_data_home
-from bridge.platforms import discovery as native_discovery
+from bridge.platforms import discovery as native_discovery, stat_fingerprint
 from bridge.platforms.windows.discovery_ext import windows_installations
 from bridge.platforms.antigravity import installation as antigravity_installation
 
@@ -88,8 +88,7 @@ def inventory_fingerprint(rows, preferences):
     for path in sorted(paths):
         try:
             values = path.lstat(), path.stat()
-            result[str(path)] = [[value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns]
-                                 for value in values]
+            result[str(path)] = [list(stat_fingerprint(value)) for value in values]
             if path in version_roots:
                 # Directory timestamps can collide during a fast side-by-side update.
                 # A protected package root may expose stat metadata but deny enumeration.

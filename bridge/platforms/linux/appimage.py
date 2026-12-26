@@ -10,6 +10,8 @@ import struct
 import subprocess
 import time
 
+from bridge.platforms import stat_fingerprint
+
 PROC = Path('/proc')
 METADATA_LIMIT = 64 * 1024
 
@@ -26,7 +28,7 @@ def file_identity(path):
     info = Path(path).stat()
     if not stat.S_ISREG(info.st_mode):
         raise ValueError('AppImage 必须是普通文件')
-    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    return stat_fingerprint(info)
 
 
 def image_offset(path):
