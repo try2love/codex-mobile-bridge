@@ -248,6 +248,7 @@ class DesktopSessions:
         self.client_cache = None
         self.client_snapshot = None
         self.client_snapshot_lock = threading.Lock()
+        self.client_status_event_lock = threading.Lock()
         self.client_refreshing = False
         self.client_refresh_error = False
         self.client_refresh_retry_at = 0
@@ -4080,12 +4081,13 @@ class DesktopSessions:
         finally:
             with self.client_snapshot_lock:
                 self.client_refreshing = False
-            if self.gateway_running and self.instance is None and not self.closed.is_set():
-                try:
-                    private_json(self.directory.parent/'client-status-event.json', {'revision': secrets.token_hex(12)})
-                except OSError:
-                    # The desktop can still read the result on its next poll.
-                    pass
+            with self.client_status_event_lock:
+                if self.gateway_running and self.instance is None and not self.closed.is_set():
+                    try:
+                        private_json(self.directory.parent/'client-status-event.json', {'revision': secrets.token_hex(12)})
+                    except OSError:
+                        # The desktop can still read the result on its next poll.
+                        pass
 
     def _claude_progress(self, row, native):
         row.update(connectionState='connected' if row['connected'] else 'idle', retryable=False)
@@ -5138,6 +5140,9 @@ class DesktopSessions:
 
     def close(self):
         self.closed.set()
+        # Finish a status write that already passed the closed check before releasing the directory.
+        with self.client_status_event_lock:
+            pass
         self.desktop_logins.close()
         self.runtime_preparation_cancel.set()
         if self.instances is not None:
