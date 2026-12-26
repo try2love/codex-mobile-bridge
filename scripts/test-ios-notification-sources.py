@@ -13,8 +13,11 @@ methods += source[source.index('    private var inboxDirty:'):source.index('    
 methods = methods.replace('private func', 'func')
 methods += source[source.index('    private func channelRecord('):source.index('    private var lastChannelProbe')]
 methods += source[source.index('    private func preferenceKey('):source.index('    private func addresses(')]
+channels = (ROOT / 'mobile/ios/BridgePreview/ConnectionDiscovery.swift').read_text()
+selection = channels[channels.index('enum GatewayChannels {'):channels.index('    static func vault(')] + '}'
 swift = r'''
 import Foundation
+CHANNEL_SELECTION
 final class InboxTransfer {
  func cancel(_ address: String) {}
  func start(_ address: String, receipts: [String]) { preconditionFailure("No background transfer for foreground sources") }
@@ -113,7 +116,9 @@ let generation = c.pollGeneration; c.setNotificationSource("https://unsaved.exam
 let otherPhone = Controller(); check(otherPhone.notificationSourceEnabled(addresses[1]), "Choices remain local to this phone")
 UIApplication.shared.applicationState = .background; let requests = c.pollsStarted; c.signalChange(); c.sync(); check(c.pollsStarted == requests, "No accidental iOS background reads")
 print("PASS iOS four-source selection, persistent choices, inbox continuity, late response rejection, baseline on re-enable and foreground-only boundary")
-'''.replace('METHODS', methods)
-(WORK / 'Sources.swift').write_text(swift)
-subprocess.run(['swiftc', '-module-cache-path', str(WORK / 'module-cache'), str(WORK / 'Sources.swift'), '-o', str(WORK / 'sources')], check=True)
+'''.replace('METHODS', methods).replace('CHANNEL_SELECTION', selection)
+(WORK / 'main.swift').write_text(swift)
+subprocess.run(['swiftc', '-module-cache-path', str(WORK / 'module-cache'),
+                str(ROOT / 'mobile/tests/DirectGatewayFixture.swift'),
+                str(WORK / 'main.swift'), '-o', str(WORK / 'sources')], check=True)
 subprocess.run([str(WORK / 'sources')], check=True)
