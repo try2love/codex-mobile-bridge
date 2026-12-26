@@ -264,4 +264,8 @@ class GeminiResets(ResetForecast):
                     'paid' if scope in ('all paid tiers', 'all paid plans') else 'other')
         result['announcement'] = {'at': at, 'url': source['url'], 'scope': audience,
                                   'provisional': item['verification'] == 'provisional'}
+        # The status response already includes the post. Never follow links in its text.
+        text = item.get('text')
+        if isinstance(text, str) and text.strip() and not re.search(r'[\ud800-\udfff]', text):
+            result['announcement']['text'] = text.strip()
         return result

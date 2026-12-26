@@ -32,10 +32,88 @@ function resetUpdateFeedback(panel,value,intent){
   }else message=panel.text(refresh?'查询失败，请稍后重试':'已读取缓存');
   return message;
 }
+function accountShortTime(stamp,timeOnly=false){
+  const date=new Date(stamp*1000),now=new Date(Date.now()),options={hour:'2-digit',minute:'2-digit'};
+  if(!timeOnly||date.toDateString()!==now.toDateString())Object.assign(options,{month:'short',day:'numeric',...(date.getFullYear()!==now.getFullYear()?{year:'numeric'}:{})});
+  return date.toLocaleString(BridgeI18n.locale(),options);
+}
+function resetPostTime(panel,stamp){
+  const date=new Date(stamp*1000),today=new Date(Date.now()),yesterday=new Date(today);yesterday.setDate(today.getDate()-1);
+  const prefix=date.toDateString()===today.toDateString()?panel.text('今天 '):date.toDateString()===yesterday.toDateString()?panel.text('昨天 '):'';
+  return prefix+(prefix?date.toLocaleString(BridgeI18n.locale(),{hour:'2-digit',minute:'2-digit'}):accountShortTime(stamp));
+}
+function resetUpdateLink(panel,label,href,openLink){
+  const link=panel.node('a',label);link.href=href;link.target='_blank';link.rel='noopener noreferrer';
+  if(openLink)link.onclick=event=>{event.preventDefault();openLink(href);};
+  return link;
+}
+function resetUpdateFooter(panel,value,{label,href,openLink,refreshing,disabled,refresh}){
+  const footer=panel.node('div',undefined,'accounts-global-source'),actions=panel.node('div',undefined,'accounts-global-footer-actions');
+  if(value.updatedAt){
+    const updated=panel.node('span',panel.text('更新于 ')+accountShortTime(value.updatedAt,true));
+    if(value.checkedAt)updated.title=panel.text('本次检查于 ')+accountShortTime(value.checkedAt);
+    actions.append(updated);
+  }
+  actions.append(resetUpdateButton(panel,refreshing,disabled,refresh));
+  footer.append(resetUpdateLink(panel,label,href,openLink),actions);return footer;
+}
+class ResetAnnouncement {
+  constructor(panel,openLink){this.panel=panel;this.openLink=openLink;}
+  append(root,signal,note){
+    const panel=this.panel,original=signal.text||signal.summary;
+    const translation=signal.text&&signal.translation?.locale==='zh'&&typeof signal.translation.text==='string'?signal.translation.text:null;
+    const language=BridgeI18n.language(),key=JSON.stringify([signal.at,signal.url,original,translation,language]);
+    if(this.key!==key){this.key=key;this.expanded=false;this.original=language!=='zh';}
+    if(!original&&!signal.url)return;
+    const section=panel.node('div',undefined,'accounts-global-announcement');
+    const meta=panel.node('div',undefined,'accounts-global-announcement-meta'),label=panel.node('span');
+    if(original)meta.append(label);
+    if(signal.at)meta.append(panel.node('span',panel.text('发布于 ')+resetPostTime(panel,signal.at)));
+    if(note)meta.append(panel.node('span',note));
+    if(meta.children.length)section.append(meta);
+    if(original){
+      const body=panel.node('p',undefined,'accounts-global-announcement-text');
+      const measure=()=>{
+        if(this.expanded||!body.isConnected||!body.clientHeight)return;
+        body.removeAttribute('data-compact');
+        expand.hidden=body.scrollHeight<=body.clientHeight+1;
+        // Keep blank lines in the full post, not in a three-line preview.
+        if(!expand.hidden)body.setAttribute('data-compact','');
+      };
+      const expand=panel.button('',()=>{this.expanded=!this.expanded;showExpansion();});
+      const showExpansion=()=>{
+        body.setAttribute('data-expanded',String(this.expanded));
+        expand.textContent=panel.text(this.expanded?'收起全文':'展开全文');expand.setAttribute('aria-expanded',String(this.expanded));
+        if(!this.expanded)window.requestAnimationFrame?.(measure);
+      };
+      const changeLanguage=translation&&panel.button('',()=>{this.original=!this.original;this.expanded=false;showContent();});
+      const showContent=()=>{
+        const translated=translation&&!this.original,content=translated?translation:original;
+        label.textContent=panel.text(translated?'机器翻译':signal.text?'公告原文':'来源摘要');
+        if(changeLanguage)changeLanguage.textContent=panel.text(translated?'查看原文':'查看译文');
+        body.textContent=content;showExpansion();
+        expand.hidden=!this.expanded&&content.length<=120&&!content.includes('\n');
+      };
+      expand.className='accounts-global-expand';section.append(body,expand);
+      if(changeLanguage){changeLanguage.className='accounts-global-language';section.append(changeLanguage);}
+      showContent();
+      if(window.ResizeObserver){
+        const observer=new ResizeObserver(()=>{
+          if(!body.isConnected)observer.disconnect();
+          else measure();
+        });
+        observer.observe(body);
+      }
+    }
+    if(signal.url)section.append(resetUpdateLink(panel,'查看原帖 ↗',signal.url,this.openLink));
+    root.append(section);
+  }
+}
 // One gateway-wide announcement, independent of per-account quota refreshes.
 class GeminiResetCard {
   constructor(panel,request,openLink){
     this.panel=panel;this.request=request;this.openLink=openLink;
+    this.announcement=new ResetAnnouncement(panel,openLink);
     this.root=panel.node('section',undefined,'accounts-global-reset');this.root.hidden=true;
     panel.root.insertBefore(this.root,panel.rows);
   }
@@ -66,32 +144,29 @@ class GeminiResetCard {
       }
     }finally{this.busy=false;if(!this.panel.disposed)this.render();}
   }
-  link(label,href){
-    const a=this.panel.node('a',label);a.href=href;a.target='_blank';a.rel='noopener noreferrer';
-    if(this.openLink)a.onclick=event=>{event.preventDefault();this.openLink(href);};
-    return a;
-  }
   render(){
     const {root,panel,value}=this;root.hidden=!value?.enabled;if(root.hidden){root.replaceChildren();return;}
     const item=value.announcement,checking=!!value.refresh?.checking||!!this.intent;
-    root.replaceChildren(resetUpdateHeader(panel,'Gemini 重置动态',!!value.reminder,this.busy,()=>this.load({reminder:!value.reminder})));
+    const delayed=value.stale||value.state==='error';
+    root.replaceChildren(resetUpdateHeader(panel,'Gemini 重置动态',!!value.reminder,this.busy,()=>this.load({reminder:!value.reminder})),
+      panel.node('p','第三方收录，个人额度以账号为准。','account-muted'));
     const headline=panel.node('p',undefined,'accounts-global-state');
     headline.setAttribute('role','status');
-    if(value.stale||item?.provisional)headline.dataset.state='delayed';
     if(item){
-      const at=new Date(item.at*1000).toLocaleString(BridgeI18n.locale(),{year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
       const scope={all:'所有方案',paid:'付费方案'}[item.scope]||'范围见原帖';
-      headline.textContent=[at,panel.text(scope),item.provisional&&panel.text('待核实')].filter(Boolean).join(' · ');
-    }else headline.textContent=panel.text(checking?'正在读取重置动态…':value.state==='error'?'重置动态暂时加载失败':'暂无重置公告');
-    root.append(headline,panel.node('p','第三方收录的公告，个人额度以账号卡片为准。','account-muted'));
-    if(item&&value.stale)root.append(panel.node('p','数据延迟 · 等待更新','accounts-global-feedback'));
+      headline.textContent=panel.text('已发布重置公告')+' · '+panel.text(scope);
+      headline.dataset.state='signal';
+    }else headline.textContent=panel.text(checking?'正在读取重置动态…':delayed?'重置动态暂时加载失败':'暂无重置公告');
+    if(delayed)headline.dataset.state='delayed';
+    root.append(headline);
+    if(item){
+      const url=typeof item.url==='string'&&/^https:\/\/x\.com\/[a-zA-Z0-9_]{1,15}\/status\/[0-9]{1,20}$/.test(item.url)?item.url:null;
+      this.announcement.append(root,{at:item.at,url,text:typeof item.text==='string'?item.text.trim():null},item.provisional?'待人工复核':null);
+      if(delayed)root.append(panel.node('p','数据延迟 · 等待更新','accounts-global-feedback'));
+    }
     if(this.message)root.append(panel.node('p',this.message,'accounts-global-feedback'));
-    const footer=panel.node('div',undefined,'accounts-global-source');
-    footer.append(this.link('Gemini Resets ↗','https://gemini-resets.com/zh-CN?ref=gh-codex-mobile-bridge'));
-    if(typeof item?.url==='string'&&/^https:\/\/x\.com\/[a-zA-Z0-9_]{1,15}\/status\/[0-9]{1,20}$/.test(item.url))
-      footer.append(this.link('查看原帖 ↗',item.url));
-    footer.append(resetUpdateButton(panel,checking,this.busy,()=>this.load({check:'refresh'})));
-    root.append(footer);
+    root.append(resetUpdateFooter(panel,value,{label:'来源 Gemini Resets ↗',href:'https://gemini-resets.com/zh-CN?ref=gh-codex-mobile-bridge',
+      openLink:this.openLink,refreshing:checking,disabled:this.busy,refresh:()=>this.load({check:'refresh'})}));
   }
 }
 class AccountsPanel {
@@ -124,6 +199,7 @@ class AccountsPanel {
       this.managementMode.onchange=()=>this.perform({action:'management',mode:this.managementMode.value});label.append(this.managementMode);this.root.append(label);
     }
     this.error=this.node('p',undefined,'error');this.error.setAttribute('role','alert');
+    this.announcement=new ResetAnnouncement(this);
     this.globalReset=this.node('section',undefined,'accounts-global-reset');this.globalReset.hidden=true;
     this.rows=this.node('div',undefined,'accounts-list');
     this.currentReset=this.button('查看并使用重置卡',()=>this.onReset?.());this.currentReset.hidden=true;
@@ -265,11 +341,7 @@ class AccountsPanel {
   }
   relative(minutes){const days=Math.floor(minutes/1440),hours=Math.floor(minutes%1440/60),rest=minutes%60;return [days?days+this.text(' 天'):'',hours?hours+this.text(' 小时'):'',rest?rest+this.text(' 分钟'):''].filter(Boolean).join(' ');}
   resetTime(stamp){const minutes=Math.ceil((stamp*1000-Date.now())/60000);return (minutes>0?this.relative(minutes)+this.text('后恢复'):this.text('等待刷新'))+' · '+new Date(stamp*1000).toLocaleString(BridgeI18n.locale());}
-  shortTime(stamp,timeOnly=false){
-    const date=new Date(stamp*1000),now=new Date(Date.now()),options={hour:'2-digit',minute:'2-digit'};
-    if(!timeOnly||date.toDateString()!==now.toDateString())Object.assign(options,{month:'short',day:'numeric',...(date.getFullYear()!==now.getFullYear()?{year:'numeric'}:{})});
-    return date.toLocaleString(BridgeI18n.locale(),options);
-  }
+  shortTime(stamp,timeOnly=false){return accountShortTime(stamp,timeOnly);}
   accountUsage(card,row,title){
     if(row.kind==='chatgpt'){
       const usage=row.details?.usage,box=this.node('div',undefined,'accounts-usage');
@@ -479,48 +551,19 @@ class AccountsPanel {
       if(row.children.length){this.globalReset.append(row);const confidence={low:'低置信度',medium:'中置信度',high:'高置信度'}[value.confidence];this.globalReset.append(this.node('p',this.text('预测重置概率')+(confidence?' · '+this.text(confidence):''),'accounts-global-confidence'));}
     }
     if(this.globalResetMessage){const feedback=this.node('p',this.globalResetMessage,'accounts-global-feedback');feedback.setAttribute('role','status');this.globalReset.append(feedback);}
-    const footer=this.node('div',undefined,'accounts-global-source'),source=this.node('a','来源 codex-reset.com ↗');source.href='https://codex-reset.com/zh/';source.target='_blank';source.rel='noopener noreferrer';
-    const actions=this.node('div',undefined,'accounts-global-footer-actions');
-    if(value.updatedAt){const updated=this.node('span',this.text('更新于 ')+this.shortTime(value.updatedAt,true));if(value.checkedAt)updated.title=this.text('本次检查于 ')+this.shortTime(value.checkedAt);actions.append(updated);}
     const refreshing=!!this.refreshingGlobalReset||!!this.globalResetRefreshIntent||!!value.refresh?.checking||value.state==='loading';
-    const refresh=resetUpdateButton(this,refreshing,this.busy||this.loading,()=>this.refreshGlobalReset());
-    actions.append(refresh);footer.append(source,actions);this.globalReset.append(footer);
+    this.globalReset.append(resetUpdateFooter(this,value,{label:'来源 codex-reset.com ↗',href:'https://codex-reset.com/zh/',
+      refreshing,disabled:this.busy||this.loading,refresh:()=>this.refreshGlobalReset()}));
   }
   renderGlobalAnnouncement(signal){
-    const original=signal.text||signal.summary,translation=signal.text&&signal.translation?.locale==='zh'&&typeof signal.translation.text==='string'?signal.translation.text:null;
-    const language=BridgeI18n.language(),key=JSON.stringify([signal.at,signal.url,original,translation,language]);
-    if(this.globalAnnouncementKey!==key){this.globalAnnouncementKey=key;this.globalAnnouncementExpanded=false;this.globalAnnouncementOriginal=language!=='zh';}
-    const translated=!!translation&&!this.globalAnnouncementOriginal,content=translated?translation:original;
-    if(!content&&!signal.url)return;
-    const section=this.node('div',undefined,'accounts-global-announcement');
-    if(content){
-      const meta=this.node('div',undefined,'accounts-global-announcement-meta');meta.append(this.node('span',translated?'机器翻译':signal.text?'公告原文':'来源摘要'));
-      if(signal.at)meta.append(this.node('span',this.text('发布于 ')+this.globalTime(signal.at)));section.append(meta);
-      const body=this.node('p',undefined,'accounts-global-announcement-text');body.textContent=content;body.setAttribute('data-expanded',String(!!this.globalAnnouncementExpanded));section.append(body);
-      const toggle=this.button(this.globalAnnouncementExpanded?'收起全文':'展开全文',()=>{
-        this.globalAnnouncementExpanded=!this.globalAnnouncementExpanded;body.setAttribute('data-expanded',String(this.globalAnnouncementExpanded));
-        toggle.textContent=this.text(this.globalAnnouncementExpanded?'收起全文':'展开全文');toggle.setAttribute('aria-expanded',String(this.globalAnnouncementExpanded));
-      });toggle.className='accounts-global-expand';toggle.setAttribute('aria-expanded',String(!!this.globalAnnouncementExpanded));
-      toggle.hidden=content.length<=120&&!content.includes('\n');section.append(toggle);
-      window.requestAnimationFrame?.(()=>{if(body.isConnected&&!this.globalAnnouncementExpanded)toggle.hidden=body.scrollHeight<=body.clientHeight+1;});
-    }
-    if(translation){
-      const languageToggle=this.button(translated?'查看原文':'查看译文',()=>{
-        this.globalAnnouncementOriginal=!this.globalAnnouncementOriginal;this.globalAnnouncementExpanded=false;this.globalResetKey=null;this.renderGlobalReset();
-      });languageToggle.className='accounts-global-language';section.append(languageToggle);
-    }
-    if(signal.url){
-      try{const url=new URL(signal.url);if(url.protocol==='https:'&&['x.com','twitter.com'].includes(url.hostname)){
-        const link=this.node('a','查看原帖 ↗');link.href=url.href;link.target='_blank';link.rel='noopener noreferrer';section.append(link);
-      }}catch{}
-    }
-    this.globalReset.append(section);
+    let url;
+    try{
+      const post=new URL(signal.url);
+      if(post.protocol==='https:'&&['x.com','twitter.com'].includes(post.hostname))url=post.href;
+    }catch{}
+    this.announcement.append(this.globalReset,{...signal,url});
   }
-  globalTime(stamp){
-    const date=new Date(stamp*1000),today=new Date(Date.now()),yesterday=new Date(Date.now());yesterday.setDate(today.getDate()-1);
-    const prefix=date.toDateString()===today.toDateString()?this.text('今天 '):date.toDateString()===yesterday.toDateString()?this.text('昨天 '):'';
-    return prefix+(prefix?date.toLocaleString(BridgeI18n.locale(),{hour:'2-digit',minute:'2-digit'}):this.shortTime(stamp));
-  }
+  globalTime(stamp){return resetPostTime(this,stamp);}
   renderSshHosts(){
     const hosts=this.value?.sshHosts||[];this.sshHosts.hidden=!hosts.length;this.sshHosts.replaceChildren();
     if(!hosts.length)return;

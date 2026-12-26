@@ -29,16 +29,20 @@ def gemini_payload(**changes):
     item = {'kind': 'reset', 'announced': True, 'id': '123456', 'announced_at': iso(NOW-60),
             'verification': 'provisional', 'scope': 'all paid tiers', 'reset_type': 'full',
             'source': {'type': 'x_post', 'author': 'demo', 'url': 'https://x.com/demo/status/123456'},
-            'text': '<b>untrusted</b>', **changes}
+            'text': '  First line\n\nSecond line  ', **changes}
     return {'data': {'checked_at': iso(NOW), 'latest_reset': item, 'forecast': {'probability': 100},
                      'scheduled_reset': item, 'active_watch': item, 'unannounced_reset': item}}
 
 
 class GeminiResetTests(unittest.TestCase):
     def test_only_published_announcements_are_projected(self):
-        value = GeminiResets.normalize(gemini_payload(), NOW)
+        payload = gemini_payload(related=[{'text': 'untrusted'}])
+        payload['data']['unannounced_reset'] = {'text': 'untrusted'}
+        value = GeminiResets.normalize(payload, NOW)
         self.assertEqual(value['announcement'], {'at': NOW-60, 'scope': 'paid', 'provisional': True,
+                                                 'text': 'First line\n\nSecond line',
                                                  'url': 'https://x.com/demo/status/123456'})
+        self.assertEqual(value['updatedAt'], NOW)
         self.assertNotIn('untrusted', json.dumps(value))
         self.assertNotIn('probabilities', value)
         self.assertNotIn('lastResetAt', value)
@@ -48,6 +52,13 @@ class GeminiResetTests(unittest.TestCase):
         empty = gemini_payload()
         empty['data']['latest_reset'] = None
         self.assertIsNone(GeminiResets.normalize(empty, NOW)['announcement'])
+
+    def test_optional_post_text_does_not_replace_the_source_or_invalidate_the_announcement(self):
+        for text in (None, '  \n ', {'html': 'unexpected'}, ['unexpected'], '\ud800'):
+            with self.subTest(text=text):
+                item = GeminiResets.normalize(gemini_payload(text=text), NOW)['announcement']
+                self.assertNotIn('text', item)
+                self.assertEqual(item['url'], 'https://x.com/demo/status/123456')
 
     def test_rejects_unverified_urls_future_timestamps_and_non_announcements(self):
         source = gemini_payload()['data']['latest_reset']['source']
@@ -79,6 +90,7 @@ class GeminiResetTests(unittest.TestCase):
             self.assertIsNone(request.get_header('Authorization'))
             self.assertIsNone(request.get_header('Cookie'))
             self.assertFalse(feed.status()['stale'])
+            self.assertEqual(feed.status()['announcement']['text'], 'First line\n\nSecond line')
             clock.return_value = NOW+60
             feed.request()
             call.assert_called_once()
@@ -87,6 +99,7 @@ class GeminiResetTests(unittest.TestCase):
             feed.worker.join(2)
             self.assertTrue(feed.status()['stale'])
             self.assertEqual(feed.status()['announcement']['at'], NOW-60)
+            self.assertEqual(feed.status()['announcement']['text'], 'First line\n\nSecond line')
 
 
 class ForecastTests(unittest.TestCase):

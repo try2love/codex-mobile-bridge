@@ -848,6 +848,8 @@ test('SSH retry lives in accounts and preserves other controls',async({page},tes
 test('Gemini announcements stay separate from personal usage and Codex settings',async({page},testInfo)=>{
   let enabled=false,reminder=false,checks=0,polls=0,checking=false,stale=false;
   const writes=[],now=Date.now()/1000;
+  const posted=await page.evaluate(()=>{const date=new Date();date.setDate(date.getDate()-1);return date.setHours(6,51,0,0)/1000;});
+  const text='Gemini quota on Antigravity is resetting.\n\nYour weekly refresh time is unchanged.\n\n<img src="test"> '+'x'.repeat(160);
   await page.route('**/api/accounts',route=>route.fulfill({json:{accounts:[],resetDynamicEnabled:true,geminiResetEnabled:enabled}}));
   await page.route('**/api/desktop-sessions/antigravity/accounts*',route=>route.fulfill({json:{
     accounts:[{id:'one',name:'Account A'},{id:'two',name:'Account B'}],capabilities:{quota:false},activeId:'one'
@@ -857,8 +859,8 @@ test('Gemini announcements stay separate from personal usage and Codex settings'
     if(body){writes.push(body);if('enabled'in body)enabled=body.enabled;if('reminder'in body)reminder=body.reminder;}
     if(enabled&&check){checks++;checking=check==='refresh';}
     else if(enabled&&!body&&!check){polls++;checking=false;}
-    return route.fulfill({json:enabled?{enabled,reminder,state:stale?'error':'ready',stale,
-      announcement:{at:now-90000,scope:'paid',provisional:true,url:stale?'javascript:bad':'https://x.com/example/status/12345'},
+    return route.fulfill({json:enabled?{enabled,reminder,state:stale?'error':'ready',stale,updatedAt:now,
+      announcement:{at:posted,scope:'paid',provisional:true,text,url:stale?'javascript:bad':'https://x.com/example/status/12345'},
       refresh:{id:checks,checking,changed:false,instanceId:'gateway'}}:{enabled}});
   });
   await ready(page);
@@ -875,12 +877,26 @@ test('Gemini announcements stay separate from personal usage and Codex settings'
   await expect(page.locator('#appearance-gemini-reset')).toBeEnabled();
   await expect(page.locator('#appearance-reset-dynamic')).toBeChecked();
   await open();await expect(dialog).toContainText('Account B');
-  await expect(card).toHaveCount(1);await expect(card).toContainText('待核实');
+  await expect(card).toHaveCount(1);await expect(card).toContainText('待人工复核');
   await expect(card).toContainText('付费方案');await expect(card).not.toContainText('概率');
-  await expect(card.locator('a').first()).toHaveAttribute('href','https://gemini-resets.com/zh-CN?ref=gh-codex-mobile-bridge');
-  await expect(card.locator('a').last()).toHaveAttribute('href','https://x.com/example/status/12345');
+  const post=card.locator('.accounts-global-announcement'),footer=card.locator('.accounts-global-source');
+  await expect(post).toContainText('公告原文');
+  await expect(post).toContainText('发布于 昨天 06:51');
+  await expect(post.locator('.accounts-global-announcement-text')).toHaveText(text);
+  await expect(post.locator('img,.accounts-global-language')).toHaveCount(0);
+  await expect(post.locator('a')).toHaveAttribute('href','https://x.com/example/status/12345');
+  await expect(footer.locator('a')).toHaveAttribute('href','https://gemini-resets.com/zh-CN?ref=gh-codex-mobile-bridge');
+  await expect(footer).toContainText('来源 Gemini Resets');
+  await expect(footer).toContainText('更新于');
+  await post.getByRole('button',{name:'展开全文'}).click();
+  await expect(post.locator('.accounts-global-expand')).toHaveAttribute('aria-expanded','true');
+  await expect(post.locator('.accounts-global-announcement-text')).toHaveCSS('white-space','pre-wrap');
+  expect(await card.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+  expect(checks).toBe(1);expect(polls).toBe(0);
   await card.getByRole('button',{name:'开启重置动态提醒'}).click();
   await expect(card.getByRole('button',{name:'关闭重置动态提醒'})).toHaveAttribute('aria-pressed','true');
+  await post.getByRole('button',{name:'收起全文'}).click();
+  await expect(post.locator('.accounts-global-announcement-text')).toHaveCSS('white-space','normal');
   expect(writes).toEqual([{enabled:true},{reminder:true}]);
   await card.getByRole('button',{name:'刷新重置动态'}).click();
   await expect(card).toContainText('已检查，暂无新动态');
@@ -893,6 +909,28 @@ test('Gemini announcements stay separate from personal usage and Codex settings'
   await expect(card.locator('a')).toHaveCount(1);
   await dialog.evaluate(el=>el.close());
   await page.waitForTimeout(1400);expect(polls).toBe(1);
+});
+
+test('Gemini announcements fit narrow cards without text or a translation',async({page})=>{
+  await page.setViewportSize({width:320,height:844});
+  await ready(page);
+  const card=page.locator('#test-reset .accounts-global-reset');
+  await page.evaluate(()=>{
+    const root=document.createElement('div');root.id='test-reset';root.style.width='240px';document.body.prepend(root);
+    const panel=new DesktopClientAccountsPanel({root,provider:'antigravity',resetUpdates:async()=>({enabled:true,state:'ready',
+      updatedAt:Date.now()/1000,announcement:{at:Date.now()/1000,scope:'other',url:'https://x.com/demo/status/123'}})});
+    return panel.resetCard.load();
+  });
+  await expect(card).toContainText('范围见原帖');
+  await expect(card).toContainText('发布于 今天');
+  await expect(card.locator('.accounts-global-announcement a')).toHaveText('查看原帖 ↗');
+  await expect(card.locator('.accounts-global-announcement-text,.accounts-global-expand,.accounts-global-language')).toHaveCount(0);
+  await page.evaluate(()=>BridgeI18n.setLanguage('en'));
+  await expect(card).toContainText('See original post for scope');
+  const source=card.locator('.accounts-global-source a');
+  await expect(source).toContainText('Gemini Resets');
+  expect(await source.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+  expect(await card.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
 });
 
 test('reset outlook is opt-in and fits both themes',async({page},testInfo)=>{
@@ -934,8 +972,17 @@ test('reset outlook is opt-in and fits both themes',async({page},testInfo)=>{
   });
   expect(alignment.length).toBeGreaterThan(0);
   for(const row of alignment){expect(row.normal).toBeLessThanOrEqual(1);expect(row.wrapped).toBeLessThanOrEqual(1);}
+  await page.evaluate(()=>accountsPanel.accept({...accountsPanel.value,globalReset:{...accountsPanel.value.globalReset,
+    officialSignal:{at:Date.now()/1000,text:'Original announcement',translation:{locale:'zh',text:'预告译文'},url:'https://x.com/thsottiaux/status/123'}}}));
+  const post=card.locator('.accounts-global-announcement');
+  await expect(post).toContainText('机器翻译');await expect(post).toContainText('预告译文');
+  await post.getByRole('button',{name:'查看原文'}).click();
+  await expect(post).toContainText('Original announcement');
+  await post.getByRole('button',{name:'查看译文'}).click();
+  await expect(post).toContainText('预告译文');
   await page.evaluate(()=>accountsPanel.accept({...accountsPanel.value,globalReset:{...accountsPanel.value.globalReset,state:'error',stale:true}}));
   await expect(card).toContainText('数据延迟');
+  await expect(post).toHaveCount(0);
   await expect(card.locator('.accounts-global-odds')).toHaveCount(0);
   await page.evaluate(()=>accountsPanel.accept({...accountsPanel.value,resetDynamicEnabled:false,globalReset:null}));
   await expect(card).toBeHidden();

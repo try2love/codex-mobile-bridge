@@ -55,12 +55,13 @@ async function openClients(page, browserName) {
     const inventory = () => ({clients:structuredClone(clients),gatewayRunning:snapshot.runtime.running,inventoryAvailable:true,
       ...(fixture.windowsSession?{windowsSession:fixture.windowsSession}:{})});
     const deferred = kind => new Promise(resolve => { fixture['release'+kind] = resolve; });
-    window.fixture = {snapshot,clients,account,calls,capabilities,csp:[],
+    window.fixture = {snapshot,clients,account,calls,capabilities,csp:[],opened:[],
       publish: () => publish({snapshot:structuredClone(snapshot)}),
       pushClients: () => publish({clients:true}),
     };
     window.bridgeDesktop = {
       platform:'win32',
+      open:async url=>fixture.opened.push(url),
       onEvents: callback => { publish = callback; return () => {}; },
       snapshot:async () => structuredClone(snapshot),
       language:async () => 'zh-CN',
@@ -1180,14 +1181,20 @@ test('desktop Gemini announcement uses one gateway request on the Antigravity ac
     fixture.clients.push({id:'antigravity',icon:'antigravity',name:'Antigravity',installed:true,configured:true,capabilities:{accounts:true,management:true}});
     fixture.providerState={antigravity:{accounts:[],activeIds:[],capabilities:{addApi:false}}};
     fixture.resetAnnouncement={enabled:true,reminder:false,state:'ready',
-      announcement:{at:Date.now()/1000,scope:'all',url:'https://x.com/example/status/12345'}};
+      updatedAt:Date.now()/1000,announcement:{at:Date.now()/1000,scope:'all',text:'Gemini quota is resetting.',url:'https://x.com/example/status/12345'}};
     fixture.pushClients();
   });
   await row(page,'antigravity').locator('[data-manage-client]').click();
   const card=page.locator('[data-client-config=antigravity] .accounts-global-reset');
   await expect(card).toBeVisible();
   await expect(card).toContainText('所有方案');
-  await expect(card).not.toContainText('待核实');
+  await expect(card).not.toContainText('待人工复核');
+  const post=card.locator('.accounts-global-announcement');
+  await expect(post).toContainText('Gemini quota is resetting.');
+  await expect(post.locator('.accounts-global-expand')).toBeHidden();
+  await post.locator('a').click();
+  await card.locator('.accounts-global-source a').click();
+  expect(await page.evaluate(()=>fixture.opened)).toEqual(['https://x.com/example/status/12345','https://gemini-resets.com/zh-CN?ref=gh-codex-mobile-bridge']);
   expect(await page.evaluate(()=>fixture.calls.accounts.filter(request=>request.action==='geminiReset'))).toEqual([{action:'geminiReset',check:'open'}]);
   await page.screenshot({path:info.outputPath('desktop-gemini-reset.png')});
   await done();
