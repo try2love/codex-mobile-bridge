@@ -9,6 +9,7 @@ import time
 
 from bridge.platforms import desktop
 from bridge.platforms.antigravity import (
+    IncompleteLoginInventory,
     _candidates,
     _exiting_helper_state,
     _file_identity,
@@ -348,7 +349,15 @@ def stop(plan):
     exiting_helpers = {p: row for p, row in plan['processes'].items() if row.get('helper')}
     deadline = time.monotonic() + 12
     while True:
-        remaining = set(login_processes(exiting_helpers=exiting_helpers) if exiting_helpers else login_processes())
+        try:
+            remaining = set(login_processes(exiting_helpers=exiting_helpers) if exiting_helpers else login_processes())
+        except IncompleteLoginInventory:
+            # During teardown /proc and CIM can lose a process mid-query. Only
+            # retry the read, and require a complete empty inventory to proceed.
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(.2)
+            continue
         if not remaining:
             return
         if remaining - plan['writers']:

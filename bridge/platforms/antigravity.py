@@ -294,6 +294,10 @@ def _exiting_helper_state(pid, expected):
     return 'alive'
 
 
+class IncompleteLoginInventory(ValueError):
+    """A process may have exited between enumeration and identity lookup."""
+
+
 def login_processes(*, exiting_helpers=None):
     """Fresh process inventory covering frontends and servers sharing the login."""
     names = _LOGIN_WRITER_NAMES
@@ -335,7 +339,7 @@ def login_processes(*, exiting_helpers=None):
                 except FileNotFoundError:
                     continue
                 if state not in ('Z', 'X'):
-                    raise ValueError('无法核验同用户进程，请稍后重试账号操作') from None
+                    raise IncompleteLoginInventory('无法核验同用户进程，请稍后重试账号操作') from None
             except PermissionError:
                 # 不可转储进程（如 sd-pam 或 Electron 沙箱子进程）：仅放行可追溯到已核验 GUI 主进程的沙箱子进程
                 pid = int(path.name)
@@ -372,10 +376,13 @@ def login_processes(*, exiting_helpers=None):
                   "if($owner.ReturnValue -ne 0){throw 'process owner unavailable'}; "
                   "if($owner.Sid -eq $sid){$_ | Select-Object ProcessId,ExecutablePath}}); "
                   "ConvertTo-Json -Compress -InputObject $rows")
-        result = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
-                                 "$ErrorActionPreference='Stop'; "+script],
-                                capture_output=True, text=True, encoding='utf-8', check=True, timeout=15,
-                                creationflags=subprocess.CREATE_NO_WINDOW)
+        try:
+            result = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+                                     "$ErrorActionPreference='Stop'; "+script],
+                                    capture_output=True, text=True, encoding='utf-8', check=True, timeout=15,
+                                    creationflags=subprocess.CREATE_NO_WINDOW)
+        except subprocess.CalledProcessError:
+            raise IncompleteLoginInventory('无法核验同用户进程，请稍后重试账号操作') from None
         rows = json.loads(result.stdout)
         if not isinstance(rows, list) or any(
                 not isinstance(row, dict) or type(row.get('ProcessId')) is not int or row['ProcessId'] <= 0

@@ -295,6 +295,61 @@ class ProcessScopeTests(unittest.TestCase):
         self.platform.terminate.assert_not_called()
         self.platform.start.assert_not_called()
 
+    def test_quit_wait_requires_fresh_inventory_after_process_disappears_during_probe(self):
+        import subprocess
+        from bridge.platforms import antigravity
+        plan = self.prepare()
+        error = subprocess.CalledProcessError(1, 'powershell.exe')
+        with patch.object(native.sys, 'platform', 'win32'), \
+                patch.object(subprocess, 'CREATE_NO_WINDOW', 0, create=True), \
+                patch.object(subprocess, 'run', side_effect=error), \
+                patch.object(native.time, 'sleep'):
+            with self.assertRaises(ValueError) as unavailable:
+                antigravity.login_processes()
+            native.login_processes.reset_mock()
+            native.login_processes.side_effect = [self.pids, unavailable.exception, [42], []]
+            native.stop(plan)
+            self.assertEqual(native.login_processes.call_count, 4)
+        self.platform.quit_process.assert_called_once_with(41)
+        self.platform.terminate.assert_not_called()
+        self.platform.start.assert_not_called()
+
+    def test_linux_missing_exe_during_exit_is_not_proof_of_exit(self):
+        import signal
+        from bridge.platforms import antigravity
+        plan = self.prepare()
+        proc = self.exe.parent/'proc'
+        server = proc/'42'
+        server.mkdir(parents=True)
+        (server/'stat').write_text('42 (language_server) S 41 0')
+        with patch.object(native.sys, 'platform', 'linux'), \
+                patch.object(antigravity, 'Path', side_effect=lambda p: proc if p == '/proc' else Path(p)), \
+                patch.object(os, 'getuid', return_value=server.stat().st_uid, create=True), \
+                patch.object(os, 'readlink', side_effect=FileNotFoundError), \
+                patch('bridge.platforms.linux.force_exit.Native'), \
+                patch.object(signal, 'pidfd_send_signal', create=True) as send, patch.object(native.time, 'sleep'):
+            with self.assertRaises(ValueError) as unavailable:
+                antigravity.login_processes()
+            native.login_processes.side_effect = [self.pids, self.pids, unavailable.exception, [42, 99]]
+            with self.assertRaisesRegex(ValueError, '已变化'):
+                native.stop(plan)
+            send.assert_called_once()
+
+    def test_incomplete_inventory_blocks_before_quit_and_after_exit_timeout(self):
+        plan = self.prepare()
+        incomplete = native.IncompleteLoginInventory('unverified')
+        with patch.object(native.sys, 'platform', 'win32'):
+            native.login_processes.side_effect = incomplete
+            with self.assertRaisesRegex(ValueError, 'unverified'):
+                native.stop(plan)
+            self.platform.quit_process.assert_not_called()
+            native.login_processes.side_effect = [self.pids, incomplete, incomplete]
+            with patch.object(native.time, 'monotonic', side_effect=[0, 1, 13]), \
+                    patch.object(native.time, 'sleep'), self.assertRaisesRegex(ValueError, 'unverified'):
+                native.stop(plan)
+            self.platform.quit_process.assert_called_once_with(41)
+            self.platform.start.assert_not_called()
+
     def test_linux_binds_the_generation_and_only_signals_the_gui(self):
         import signal
         plan = self.prepare()
