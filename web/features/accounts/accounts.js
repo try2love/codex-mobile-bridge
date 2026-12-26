@@ -61,7 +61,7 @@ class ResetAnnouncement {
   constructor(panel,openLink){this.panel=panel;this.openLink=openLink;}
   append(root,signal,note){
     const panel=this.panel,original=signal.text||signal.summary;
-    const translation=signal.text&&signal.translation?.locale==='zh'&&typeof signal.translation.text==='string'?signal.translation.text:null;
+    const translation=signal.text&&signal.translation?.locale==='zh'&&typeof signal.translation.text==='string'?signal.translation.text.trim():null;
     const language=BridgeI18n.language(),key=JSON.stringify([signal.at,signal.url,original,translation,language]);
     if(this.key!==key){this.key=key;this.expanded=false;this.original=language!=='zh';}
     if(!original&&!signal.url)return;
@@ -161,7 +161,8 @@ class GeminiResetCard {
     root.append(headline);
     if(item){
       const url=typeof item.url==='string'&&/^https:\/\/x\.com\/[a-zA-Z0-9_]{1,15}\/status\/[0-9]{1,20}$/.test(item.url)?item.url:null;
-      this.announcement.append(root,{at:item.at,url,text:typeof item.text==='string'?item.text.trim():null},item.provisional?'待人工复核':null);
+      this.announcement.append(root,{at:item.at,url,text:typeof item.text==='string'?item.text.trim():null,
+        translation:item.translation},item.provisional?'待人工复核':null);
       if(delayed)root.append(panel.node('p','数据延迟 · 等待更新','accounts-global-feedback'));
     }
     if(this.message)root.append(panel.node('p',this.message,'accounts-global-feedback'));

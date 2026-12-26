@@ -56,9 +56,27 @@ class GeminiResetTests(unittest.TestCase):
     def test_optional_post_text_does_not_replace_the_source_or_invalidate_the_announcement(self):
         for text in (None, '  \n ', {'html': 'unexpected'}, ['unexpected'], '\ud800'):
             with self.subTest(text=text):
-                item = GeminiResets.normalize(gemini_payload(text=text), NOW)['announcement']
+                data = gemini_payload(text=text, localized_text='缺少对应原文', translation_status='translated')
+                item = GeminiResets.normalize(data, NOW)['announcement']
                 self.assertNotIn('text', item)
+                self.assertNotIn('translation', item)
                 self.assertEqual(item['url'], 'https://x.com/demo/status/123456')
+
+    def test_only_completed_translations_from_the_same_announcement_are_shown(self):
+        data = gemini_payload(localized_text='  额度已重置。\n\n每周刷新时间不变。  ', translation_status='translated')
+        item = GeminiResets.normalize(data, NOW)['announcement']
+        self.assertEqual(item['translation'], {'locale': 'zh', 'text': '额度已重置。\n\n每周刷新时间不变。'})
+        self.assertEqual(item['text'], 'First line\n\nSecond line')
+        # Keep a completed translation on the unrelated scheduled and unannounced records.
+        post = data['data']['latest_reset']
+        for candidate, status in (('未完成', 'pending'), ('失败', 'failed'), ('未知', None),
+                                  (None, 'translated'), ('  ', 'translated'), ({}, 'translated'),
+                                  ('\ud800', 'translated'), (item['text'], 'translated')):
+            with self.subTest(candidate=candidate, status=status):
+                data['data']['latest_reset'] = {**post, 'localized_text': candidate, 'translation_status': status}
+                original = GeminiResets.normalize(data, NOW)['announcement']
+                self.assertNotIn('translation', original)
+                self.assertEqual(original['text'], item['text'])
 
     def test_rejects_unverified_urls_future_timestamps_and_non_announcements(self):
         source = gemini_payload()['data']['latest_reset']['source']
@@ -76,7 +94,7 @@ class GeminiResetTests(unittest.TestCase):
         response = Mock(headers={})
         response.__enter__ = Mock(return_value=response)
         response.__exit__ = Mock(return_value=False)
-        response.read.return_value = json.dumps(gemini_payload()).encode()
+        response.read.return_value = json.dumps(gemini_payload(localized_text='本次译文', translation_status='translated')).encode()
         with patch('bridge.features.accounts.reset_forecast.build_opener') as build, patch(
                 'bridge.features.accounts.reset_forecast.time.time', return_value=NOW) as clock:
             call = build.return_value.open
@@ -86,11 +104,12 @@ class GeminiResetTests(unittest.TestCase):
             feed.request(refresh=True)
             call.assert_called_once()
             request = call.call_args.args[0]
-            self.assertEqual(request.full_url, 'https://gemini-resets.com/api/v1/status?ref=gh-codex-mobile-bridge')
+            self.assertEqual(request.full_url, 'https://gemini-resets.com/api/v1/status?locale=zh&ref=gh-codex-mobile-bridge')
             self.assertIsNone(request.get_header('Authorization'))
             self.assertIsNone(request.get_header('Cookie'))
             self.assertFalse(feed.status()['stale'])
             self.assertEqual(feed.status()['announcement']['text'], 'First line\n\nSecond line')
+            self.assertEqual(feed.status()['announcement']['translation']['text'], '本次译文')
             clock.return_value = NOW+60
             feed.request()
             call.assert_called_once()
@@ -100,6 +119,13 @@ class GeminiResetTests(unittest.TestCase):
             self.assertTrue(feed.status()['stale'])
             self.assertEqual(feed.status()['announcement']['at'], NOW-60)
             self.assertEqual(feed.status()['announcement']['text'], 'First line\n\nSecond line')
+            self.assertEqual(feed.status()['announcement']['translation']['text'], '本次译文')
+            clock.return_value = NOW+120
+            response.read.return_value = json.dumps(gemini_payload(text='Another post', announced_at=iso(NOW+60))).encode()
+            feed.request(refresh=True)
+            feed.worker.join(2)
+            self.assertEqual(feed.status()['announcement']['text'], 'Another post')
+            self.assertNotIn('translation', feed.status()['announcement'])
 
 
 class ForecastTests(unittest.TestCase):

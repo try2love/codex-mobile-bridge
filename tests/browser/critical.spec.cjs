@@ -911,6 +911,38 @@ test('Gemini announcements stay separate from personal usage and Codex settings'
   await page.waitForTimeout(1400);expect(polls).toBe(1);
 });
 
+test('Gemini announcements prefer the interface language and switch locally',async({page})=>{
+  await ready(page);
+  let reads=0;
+  const text='Weekly refresh times are unchanged.',translated='每周的刷新时间保持不变。\n\n<img src="example"> '+'说明。'.repeat(45);
+  await page.route('**/api/desktop-sessions/antigravity/accounts*',route=>route.fulfill({json:{
+    accounts:[{id:'one',name:'Account A'}],capabilities:{quota:false},activeId:'one'
+  }}));
+  await page.route('**/api/accounts/gemini-reset*',route=>{
+    reads++;
+    return route.fulfill({json:{enabled:true,state:'ready',announcement:{at:Date.now()/1000,scope:'all',
+      text,translation:{locale:'zh',text:translated},url:'https://x.com/demo/status/12345'}}});
+  });
+  await page.evaluate(()=>{clientNavigation.provider='antigravity';openCurrentAccounts();});
+  const post=page.locator('dialog[open] .accounts-global-announcement'),body=post.locator('.accounts-global-announcement-text');
+  await expect(post).toContainText('机器翻译');
+  await expect(body).toHaveText(translated);
+  await expect(post.locator('img')).toHaveCount(0);
+  await post.getByRole('button',{name:'展开全文'}).click();
+  await post.getByRole('button',{name:'查看原文'}).click();
+  await expect(body).toHaveText(text);
+  await expect(post.locator('.accounts-global-expand')).toBeHidden();
+  await post.getByRole('button',{name:'查看译文'}).click();
+  await expect(body).toHaveText(translated);
+  await expect(body).toHaveAttribute('data-expanded','false');
+  await page.evaluate(()=>BridgeI18n.setLanguage('en'));
+  await expect(body).toHaveText(text);
+  await post.getByRole('button',{name:'View translation'}).click();
+  await expect(body).toHaveText(translated);
+  expect(await post.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+  expect(reads).toBe(1);
+});
+
 test('Gemini announcements fit narrow cards without text or a translation',async({page})=>{
   await page.setViewportSize({width:320,height:844});
   await ready(page);

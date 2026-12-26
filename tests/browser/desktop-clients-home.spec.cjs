@@ -1181,7 +1181,8 @@ test('desktop Gemini announcement uses one gateway request on the Antigravity ac
     fixture.clients.push({id:'antigravity',icon:'antigravity',name:'Antigravity',installed:true,configured:true,capabilities:{accounts:true,management:true}});
     fixture.providerState={antigravity:{accounts:[],activeIds:[],capabilities:{addApi:false}}};
     fixture.resetAnnouncement={enabled:true,reminder:false,state:'ready',
-      updatedAt:Date.now()/1000,announcement:{at:Date.now()/1000,scope:'all',text:'Gemini quota is resetting.',url:'https://x.com/example/status/12345'}};
+      updatedAt:Date.now()/1000,announcement:{at:Date.now()/1000,scope:'all',text:'Gemini quota is resetting.',
+        translation:{locale:'zh',text:'Gemini 额度正在重置。'},url:'https://x.com/example/status/12345'}};
     fixture.pushClients();
   });
   await row(page,'antigravity').locator('[data-manage-client]').click();
@@ -1190,7 +1191,11 @@ test('desktop Gemini announcement uses one gateway request on the Antigravity ac
   await expect(card).toContainText('所有方案');
   await expect(card).not.toContainText('待人工复核');
   const post=card.locator('.accounts-global-announcement');
+  await expect(post).toContainText('Gemini 额度正在重置。');
+  await post.getByRole('button',{name:'查看原文'}).click();
   await expect(post).toContainText('Gemini quota is resetting.');
+  await post.getByRole('button',{name:'查看译文'}).click();
+  await expect(post).toContainText('Gemini 额度正在重置。');
   await expect(post.locator('.accounts-global-expand')).toBeHidden();
   await post.locator('a').click();
   await card.locator('.accounts-global-source a').click();

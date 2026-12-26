@@ -52,6 +52,24 @@ def post_url(value):
     return None
 
 
+def _post_text(value):
+    if isinstance(value, str) and not re.search(r'[\ud800-\udfff]', value):
+        return value.strip()
+    return ''
+
+
+def _add_post_text(announcement, post):
+    """Both public feeds are requested in Chinese. Pair only fields on the same post."""
+    text = _post_text(post.get('text'))
+    if not text:
+        return
+    announcement['text'] = text
+    if post.get('translation_status') == 'translated':
+        translated = _post_text(post.get('localized_text'))
+        if translated and translated != text:
+            announcement['translation'] = {'locale': 'zh', 'text': translated}
+
+
 def normalize(value, now):
     if not isinstance(value, dict) or not timestamp(value.get('updated_at')):
         raise ValueError('Invalid forecast')
@@ -205,12 +223,7 @@ class ResetForecast:
             for tweet in tweets:
                 if not isinstance(tweet, dict) or str(tweet.get('id')) != identity:
                     continue
-                text = tweet.get('text')
-                if isinstance(text, str) and text.strip():
-                    signal['text'] = text
-                    translated = tweet.get('localized_text')
-                    if tweet.get('translation_status') == 'translated' and isinstance(translated, str) and translated.strip():
-                        signal['translation'] = {'locale': 'zh', 'text': translated}
+                _add_post_text(signal, tweet)
                 return
         except Exception as error:
             # An optional post read must preserve the valid forecast and its labelled source summary.
@@ -231,7 +244,7 @@ class ResetForecast:
 
 class GeminiResets(ResetForecast):
     """Public announcements only. Neither inferred resets nor predictions establish account recovery."""
-    url = 'https://gemini-resets.com/api/v1/status?ref=gh-codex-mobile-bridge'
+    url = 'https://gemini-resets.com/api/v1/status?locale=zh&ref=gh-codex-mobile-bridge'
     source = 'https://gemini-resets.com/zh-CN?ref=gh-codex-mobile-bridge'
     change_fields = ('announcement',)
 
@@ -265,7 +278,5 @@ class GeminiResets(ResetForecast):
         result['announcement'] = {'at': at, 'url': source['url'], 'scope': audience,
                                   'provisional': item['verification'] == 'provisional'}
         # The status response already includes the post. Never follow links in its text.
-        text = item.get('text')
-        if isinstance(text, str) and text.strip() and not re.search(r'[\ud800-\udfff]', text):
-            result['announcement']['text'] = text.strip()
+        _add_post_text(result['announcement'], item)
         return result
