@@ -1,6 +1,7 @@
 """Claude Code/Cowork adapter over the Desktop renderer's signed file bridge."""
 import asyncio
 import base64
+from concurrent.futures import CancelledError as FutureCancelledError
 import json
 import re
 import secrets
@@ -26,6 +27,18 @@ from bridge.platforms.windows import session as windows_session
 from bridge.platforms.windows.session import DesktopUnavailable
 
 DESKTOP_WAIT_STATES = {'needs-screen-saver', 'needs-unlock', 'needs-desktop'}
+
+# Adapter actions that never write to Claude Desktop. A pending call to one of
+# these is cancelled as soon as the desktop mailbox is gone, instead of holding
+# reconnect/initialize until the caller timeout; `access` only reads without a mode.
+READ_ONLY_ACTIONS = frozenset({
+    'list', 'detail', 'catalog', 'projects', 'account', 'archive-state',
+    'record-location', 'image',
+})
+
+
+def read_only_action(action, body=None):
+    return action in READ_ONLY_ACTIONS or (action == 'access' and 'mode' not in (body or {}))
 
 
 def _rejected(result):
@@ -128,6 +141,7 @@ class Claude:
         self.setup_mode = None
         self.setup_cancel = threading.Event()
         self.pending_calls = set()
+        self.pending_reads = set()
         self.pending_deadlines = {}
         self.reconnecting = False
         self.connection_probe_failed = False
@@ -438,22 +452,36 @@ class Claude:
 
     def _assert_reconnect_idle(self):
         self.pending_calls = {call for call in self.pending_calls if not call.done()}
+        self.pending_reads = {call for call in self.pending_reads if call in self.pending_calls}
         self.pending_deadlines = {call: at for call, at in self.pending_deadlines.items() if call in self.pending_calls}
         if self.desktop:
             self.desktop.read()  # A late signed success may settle an earlier write.
         if self.pending_calls and self.desktop and not self.desktop.connected:
-            # Claude Desktop restarted and took the renderer with it. A call whose caller
-            # already timed out cannot finish against the dead mailbox: its RPC expired,
-            # or it is parked in an await only the old renderer could release. Left in
-            # pending_calls it blocks every reconnect forever, so cancel those calls.
-            # Unconfirmed mutations and a lock held by an in-flight write still block below.
+            # Claude Desktop restarted and took the renderer with it. Nothing in the
+            # dead mailbox can finish: an expired call is an abandoned leftover, and a
+            # read-only call has no side effect to confirm. Cancel both at once so
+            # reconnect/initialize is not held back by a caller timeout. Writes still
+            # block until their deadline; unconfirmed mutations and a lock held by an
+            # in-flight write still block below.
             now = time.monotonic()
+            cancelled_read = False
             for call in list(self.pending_calls):
                 deadline = self.pending_deadlines.get(call)
-                if deadline is not None and deadline <= now:
+                if call in self.pending_reads:
+                    call.cancel()
+                    cancelled_read = True
+                elif deadline is not None and deadline <= now:
                     call.cancel()
             self.pending_calls = {call for call in self.pending_calls if not call.done()}
+            self.pending_reads = {call for call in self.pending_reads if call in self.pending_calls}
             self.pending_deadlines = {call: at for call, at in self.pending_deadlines.items() if call in self.pending_calls}
+            if cancelled_read and not self.pending_calls:
+                # Cancelling marks the caller future done before the coroutine unwinds.
+                # Wait briefly for the mailbox lock to release; a write that already
+                # owns it keeps it until its filesystem write settles.
+                wait_until = time.monotonic() + 1.0
+                while time.monotonic() < wait_until and self.desktop.lock.locked():
+                    time.sleep(.02)
         if (self.pending_calls or self.desktop and
                 (self.desktop.lock.locked() or self.desktop.unconfirmed_mutations)):
             raise ValueError('Claude 仍有未确认的请求，请先在电脑端检查结果；如需重新建立连接，请在电脑端操作')
@@ -719,13 +747,16 @@ class Claude:
         """Read Desktop sessions without scanning Claude Code CLI history."""
         if self.loop is None or self.desktop is None or not self.desktop.connected or self.setup_cancel.is_set():
             raise BridgeUnavailable('Claude Desktop 未连接')
-        future = self._submit_call(lambda: self.listing(), timeout=100)
+        future = self._submit_call(lambda: self.listing(), timeout=100, read_only=True)
         try:
             return future.result(timeout=100)
+        except FutureCancelledError:
+            raise BridgeUnavailable('Claude 正在重新连接，请稍后再试') from None
         finally:
             if future.done():
                 with self.setup_lock:
                     self.pending_calls.discard(future)
+                    self.pending_reads.discard(future)
                     self.pending_deadlines.pop(future, None)
 
     def session_capabilities(self, kind):
@@ -1222,24 +1253,31 @@ class Claude:
                 if selected:
                     return self.create_cli(selected, body or {})
             raise BridgeUnavailable(self.status()['reason'])
-        future = self._submit_call(lambda: self.dispatch(action, sid, body or {}), timeout=timeout)
+        future = self._submit_call(lambda: self.dispatch(action, sid, body or {}), timeout=timeout,
+                                   read_only=read_only_action(action, body))
         try:
             return future.result(timeout=timeout)
+        except FutureCancelledError:
+            raise BridgeUnavailable('Claude 正在重新连接，请稍后再试') from None
         finally:
             if future.done():
                 with self.setup_lock:
                     self.pending_calls.discard(future)
+                    self.pending_reads.discard(future)
                     self.pending_deadlines.pop(future, None)
 
-    def _submit_call(self, operation, *, _reconnect_probe=False, timeout=None):
+    def _submit_call(self, operation, *, _reconnect_probe=False, timeout=None, read_only=False):
         with self.setup_lock:
             if self.reconnecting and not _reconnect_probe:
                 raise BridgeUnavailable('Claude 正在重新连接，请稍后再试')
             # Prune on caller threads. A loop-thread done callback taking this
             # lock could deadlock prepare(), which waits for loop.initialize.
             self.pending_calls = {call for call in self.pending_calls if not call.done()}
+            self.pending_reads = {call for call in self.pending_reads if call in self.pending_calls}
             future = asyncio.run_coroutine_threadsafe(operation(), self.loop)
             self.pending_calls.add(future)
+            if read_only:
+                self.pending_reads.add(future)
             if timeout is not None:
                 # The caller gives up at this deadline; a call still pending after it
                 # is an abandoned leftover, not work anyone is waiting for.
@@ -1265,7 +1303,7 @@ class Claude:
             raise BridgeUnavailable('Claude Desktop 文件桥接未连接或不支持此操作')
         # Only this fixed read probe may run while native reconnection owns the
         # mailbox. Normal dispatch remains blocked until recovery is verified.
-        future = self._submit_call(probe, _reconnect_probe=_reconnect_probe, timeout=5)
+        future = self._submit_call(probe, _reconnect_probe=_reconnect_probe, timeout=5, read_only=True)
         try:
             future.result(timeout=5)
             self.connection_probe_failed = False
@@ -1279,6 +1317,7 @@ class Claude:
             if future.done():
                 with self.setup_lock:
                     self.pending_calls.discard(future)
+                    self.pending_reads.discard(future)
                     self.pending_deadlines.pop(future, None)
 
     def close(self):
