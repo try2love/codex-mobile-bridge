@@ -800,6 +800,81 @@ class AntigravityDiscoveryTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 native.endpoint('app', self.home)
 
+    @mock.patch('bridge.platforms.antigravity.sys.platform', 'linux')
+    def test_linux_antigravity_app_desktop_and_unpacked_binary_discovery(self):
+        from bridge.platforms.linux import appimage as linux_appimage
+
+        entry = {
+            'name': 'Antigravity App',
+            'exec': 'AppRun --no-sandbox %U',
+            'type': 'Application',
+            'startupwmclass': 'antigravity-app',
+            'x-appimage-version': '2.43.0',
+        }
+        self.assertEqual(
+            native._desktop_entry_surface(entry, member='antigravity-app.desktop'),
+            {'surface': 'app', 'version': '2.43.0'},
+        )
+        self.assertEqual(
+            native._desktop_entry_surface({**entry, 'exec': 'antigravity-app %U'}, member='antigravity-app.desktop'),
+            {'surface': 'app', 'version': '2.43.0'},
+        )
+        self.assertIsNone(native._desktop_entry_surface({**entry, 'name': 'Evil App'}, member='antigravity-app.desktop'))
+        self.assertIsNone(native._desktop_entry_surface({**entry, 'startupwmclass': 'evil-wm'}, member='antigravity-app.desktop'))
+        self.assertIsNone(native._desktop_entry_surface(entry, member='antigravity.desktop'))
+
+        self.assertIn('antigravity-app', native._LOGIN_WRITER_NAMES)
+        self.assertIn('antigravity-app', native._GUI_IMAGE_NAMES)
+
+        app_root = Path(self.temp.name)/'appimage_extracted_v243'
+        (app_root/'resources/bin').mkdir(parents=True, exist_ok=True)
+        exe = app_root/'antigravity-app'
+        exe.write_bytes(b'\x7fELFfixture')
+        exe.chmod(0o755)
+        meta = json.dumps({
+            'name': 'antigravity',
+            'productName': 'Antigravity',
+            'desktopName': 'antigravity-app.desktop',
+            'version': '2.43.0',
+        }).encode()
+        idx = json.dumps({'files': {'package.json': {'size': len(meta), 'offset': '0'}}}).encode()
+        (app_root/'resources/app.asar').write_bytes(struct.pack('<4I', 4, 8+len(idx), 4+len(idx), len(idx)) + idx + meta)
+        ls = app_root/'resources/bin/language_server'
+        ls.write_bytes(b'\x7fELFserver')
+
+        self.assertEqual(
+            native._unpacked_installation(exe),
+            {'application': str(exe), 'executable': str(exe), 'version': '2.43.0', 'surface': 'app'},
+        )
+        self.assertEqual(native._unpacked_surface(ls), 'app')
+        self.assertTrue(native._trusted_image(ls))
+
+        appimage_file = self.home/'Applications/Antigravity.AppImage'
+        appimage_file.parent.mkdir(parents=True, exist_ok=True)
+        appimage_file.write_bytes(b'\x7fELF\x02\x01\x01\x00AI\x02v243')
+        appimage_file.chmod(0o755)
+        with mock.patch.object(linux_appimage, 'is_type2', return_value=True), \
+                mock.patch.object(linux_appimage, 'metadata', side_effect=lambda p, m: entry if m == 'antigravity-app.desktop' else None):
+            info = native.installation(appimage_file, platform='linux')
+            self.assertEqual(info['surface'], 'app')
+            self.assertEqual(info['version'], '2.43.0')
+            self.assertEqual(info['packageType'], 'appimage')
+
+        found = {
+            'surface': 'app',
+            'packageType': 'appimage',
+            'executable': str(appimage_file),
+            'installationIdentity': list(linux_appimage.file_identity(appimage_file)),
+        }
+        row = {'image': str(exe), 'birth': [1, 2]}
+        with mock.patch.object(native, '_appimage_fuse_match', return_value={'keeperPid': 99, 'birth': [1, 2]}) as fuse_match:
+            runtime = native.appimage_gui_runtime(found, 100, row)
+            self.assertEqual(runtime, {'mode': 'fuse', 'appimage_pid': 99, 'payload_image': str(exe)})
+            fuse_match.assert_called_once_with(appimage_file.resolve(), 'antigravity-app', exe.parent, pid=100)
+        with mock.patch.object(native, '_appimage_fuse_match') as fuse_match:
+            self.assertIsNone(native.appimage_gui_runtime(found, 100, {'image': str(app_root/'antigravity-ide'), 'birth': [1, 2]}))
+            fuse_match.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()
