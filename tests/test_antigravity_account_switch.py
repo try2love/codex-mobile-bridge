@@ -329,11 +329,18 @@ class LinuxAndWindowsSwitchCompatibilityTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == 'linux', 'Linux /proc AppImage lifecycle fixture')
     def test_linux_appimage_wayland_extract_lifecycle_and_sidecars(self):
+        for payload in ('antigravity', 'antigravity-app'):
+            with self.subTest(payload=payload):
+                self.check_appimage_lifecycle(payload)
+
+    def check_appimage_lifecycle(self, payload):
         import signal
         from bridge.platforms import antigravity as agy_mod
         from bridge.platforms.linux import desktop as linux_desktop
 
-        appimage = self.root/'Antigravity.AppImage'
+        area = self.root/('fixture-'+payload)
+        area.mkdir()
+        appimage = area/'Antigravity.AppImage'
         appimage.write_bytes(b'\x7fELF\x02\x01\x01\x00AI\x02fixture')
         appimage.chmod(0o755)
         app_meta = {'application': str(appimage), 'executable': str(appimage),
@@ -342,10 +349,10 @@ class LinuxAndWindowsSwitchCompatibilityTests(unittest.TestCase):
 
         for deleted in (True, False):
             with self.subTest(deleted=deleted):
-                proc = self.root/('proc-del' if deleted else 'proc-live')
-                extracted = self.root/('appimage_extracted_del' if deleted else 'appimage_extracted_live')
+                proc = area/('proc-del' if deleted else 'proc-live')
+                extracted = area/('appimage_extracted_del' if deleted else 'appimage_extracted_live')
                 (extracted/'resources/bin').mkdir(parents=True)
-                gui_bin = extracted/'antigravity'
+                gui_bin = extracted/payload
                 ls_bin = extracted/'resources/bin/language_server'
                 gui_bin.write_bytes(b'\x7fELFgui')
                 gui_bin.chmod(0o755)
@@ -357,13 +364,13 @@ class LinuxAndWindowsSwitchCompatibilityTests(unittest.TestCase):
                 specs = {
                     200: (1, 'Antigravity.App', str(appimage), f'{appimage} --ozone-platform=wayland',
                           b'APPIMAGE_EXTRACT_AND_RUN=1\x00WAYLAND_DISPLAY=wayland-0\x00DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus\x00'),
-                    201: (200, 'antigravity', f'{extract_dir}/antigravity{suffix}', f'{extract_dir}/antigravity --no-sandbox --ozone-platform=wayland', b'DISPLAY=:0\x00'),
-                    202: (201, 'antigravity', PermissionError('not dumpable'), f'{extract_dir}/antigravity --type=zygote --no-sandbox', b''),
-                    203: (202, 'antigravity', PermissionError('not dumpable'), f'{extract_dir}/antigravity --type=renderer --ozone-platform=wayland', b''),
-                    204: (201, 'antigravity', f'{extract_dir}/antigravity{suffix}', f'{extract_dir}/antigravity --type=gpu-process --ozone-platform=wayland', b''),
-                    205: (201, 'antigravity', f'{extract_dir}/antigravity{suffix}', f'{extract_dir}/antigravity --type=utility --utility-sub-type=network.mojom.NetworkService', b''),
+                    201: (200, payload, f'{gui_bin}{suffix}', f'{gui_bin} --no-sandbox --ozone-platform=wayland', b'DISPLAY=:0\x00'),
+                    202: (201, payload, PermissionError('not dumpable'), f'{gui_bin} --type=zygote --no-sandbox', b''),
+                    203: (202, payload, PermissionError('not dumpable'), f'{gui_bin} --type=renderer --ozone-platform=wayland', b''),
+                    204: (201, payload, f'{gui_bin}{suffix}', f'{gui_bin} --type=gpu-process --ozone-platform=wayland', b''),
+                    205: (201, payload, f'{gui_bin}{suffix}', f'{gui_bin} --type=utility --utility-sub-type=network.mojom.NetworkService', b''),
                     206: (201, 'language_server', f'{extract_dir}/resources/bin/language_server{suffix}', f'{extract_dir}/resources/bin/language_server --app_data_dir antigravity', f'APPIMAGE={appimage}\x00APPDIR={extract_dir}\x00'.encode()),
-                    207: (206, 'antigravity', f'{extract_dir}/antigravity{suffix}', f'{extract_dir}/antigravity\0--import=file:///home/user/.gemini/sidecar/register.js\0main.mjs\0', b'ELECTRON_RUN_AS_NODE=1\x00'),
+                    207: (206, payload, f'{gui_bin}{suffix}', f'{gui_bin}\0--import=file:///home/user/.gemini/sidecar/register.js\0main.mjs\0', b'ELECTRON_RUN_AS_NODE=1\x00'),
                 }
                 alive = set(specs)
                 for pid, (ppid, comm, target, cmdline, env_bytes) in specs.items():
@@ -447,9 +454,9 @@ class LinuxAndWindowsSwitchCompatibilityTests(unittest.TestCase):
 
                     p209 = proc/'209'
                     p209.mkdir()
-                    (p209/'stat').write_text('209 (antigravity) S 201 ' + ' '.join(['0'] * 17) + ' 2090 0')
-                    (p209/'comm').write_text('antigravity\n')
-                    (p209/'cmdline').write_bytes(f'{extract_dir}/antigravity /tmp/some-project\0'.encode())
+                    (p209/'stat').write_text(f'209 ({payload}) S 201 ' + ' '.join(['0'] * 17) + ' 2090 0')
+                    (p209/'comm').write_text(payload+'\n')
+                    (p209/'cmdline').write_bytes(f'{gui_bin} /tmp/some-project\0'.encode())
                     (p209/'environ').write_bytes(b'')
                     rogue_window = {**plan, 'writers': plan['writers'] | {209},
                                     'processes': {**plan['processes'], 209: {'pid': 209, 'parent': 201, 'image': plan['processes'][201]['image'], 'birth': '2090'}}}

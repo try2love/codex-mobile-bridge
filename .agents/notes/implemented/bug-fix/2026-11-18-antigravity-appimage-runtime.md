@@ -37,6 +37,8 @@ Linux 按主程序登记桌面文件、显示名和 App 或 IDE 来源。`antigr
 
 针对 [#351](https://github.com/try2love/codex-mobile-bridge/pull/351) 的合成回归覆盖 Linux 与 Windows 常见目录、自定义目录、主程序缺失、清单异常或外链、macOS 仅余包标识，以及连接命中后撤走清单。目录完整的 AppImage 也覆盖启动来源不符的拒绝分支。
 
+Wayland 账号切换夹具分别使用 `antigravity` 和 `antigravity-app`，在解包文件保留或已删除时核对主窗口、服务及辅助进程归属。两种程序名都沿用 `--app_data_dir antigravity`，允许原有窗口正常退出并按原参数重开，遇到额外窗口或独立 CLI 时拒绝切换。
+
 - 覆盖 `test_antigravity_discovery.py`、`test_desktop_discovery.py`、`test_linux_appimage.py`、`test_antigravity_accounts.py`、`test_antigravity_account_switch.py`、`test_antigravity_adapter.py`、`test_posix_force_exit.py`、`test_client_inventory.py`、架构/边界测试与全量 Linux / ZCode / Antigravity 回归套件，并在本机无 `libfuse2` AppImage（v2.33.0）及 `.local/share/applications/antigravity.desktop` 上通过真实扫描与原生服务连接验证。
 
 本地适配复验：追加正确与伪造 APPIMAGE/APPDIR、篡改或缺失 app.asar，以及默认共享扫描保留 deleted-image 绝对路径、相对链接仍拒绝、Antigravity 专用扫描保留原始内核标记等合成回归；Antigravity/账号/force-exit 定向 75 项通过、Linux AppImage/桌面/架构定向 30 项通过，依赖边界检查通过。测试没有操作真实客户端。完整临时 APPDIR 删除且无元数据解析器时仍拒绝授权。
