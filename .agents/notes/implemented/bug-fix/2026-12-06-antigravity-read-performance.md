@@ -20,7 +20,7 @@ Status: implemented
 
 过程与正文切片仅复用由两份日志版本及相同接入身份共同验证的空闲视图，保留最终版本复查和过期时间。运行中即使步数未变，也可能产生未写入日志的活动，仍回读详情。普通详情、最近消息和通知各自保留原刷新条件。
 
-- `bridge/platforms/antigravity.py`：在信任判断前先用纯字串 basename 过滤（仅放行 `language_server*` 与 `agy` / `agy.exe`）；为 `endpoint()` 增加 3s 正缓存（含 O(1) PID/listener 轻量复验）与 2s 负缓存（通过探针函数签名隔离测试 monkeypatch），以及 5s 已验证 AppImage PID 缓存；Linux `_listener()` 优先比对目标 socket inode 短路扫描；新增 `invalidate_endpoint_cache()`。
+- `bridge/platforms/antigravity.py` 先按映像名过滤无关进程。原生服务地址缓存命中时复查进程世代、[安装来源](2026-11-18-antigravity-appimage-runtime.md)与监听者。正缓存保留 3 秒，负缓存保留 2 秒，已验证 AppImage 运行时缓存保留 5 秒。主程序、清单等必要证据失效时不得等缓存自然过期。Linux `_listener()` 优先比对目标 socket inode，`invalidate_endpoint_cache()` 支持按来源失效。
 - `cli_session.py`：纯只读 RPC 移出 `self._lock`（保留写操作严格序列化且不重试），拆分 `_trajectories_lock` / `_quota_lock`，内部只读路径免除重复 `copy.deepcopy`（保留公开 `user_status()` / `quota_snapshot()` 拷贝隔离与 `0f8a54ad` 写前强制原生刷新）。
 - `adapter.py` & `store.py`：增加请求级 `_request_scope()` / `_available()` 复用并跳过无须 `_session()` 的分支（保持 `detail` `account_scope()` 强制刷新以兼容写前身份核验）；为 `_read_annotation_pbtxt()` 增加 512 条 `(path, mtime_ns, size)` LRU 缓存；为 `discover_projects()` 增加 5s TTL + DB stat 失效缓存。
 

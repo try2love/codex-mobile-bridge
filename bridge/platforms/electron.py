@@ -14,7 +14,10 @@ def package_manifest(archive):
         if not 0 < json_size <= 16*1024*1024 or header_size < json_size:
             raise ValueError('桌面程序元数据不完整')
         index = json.loads(stream.read(json_size))['files']['package.json']
-        if index.get('unpacked') or not 0 < index['size'] < 1024*1024:
+        if not isinstance(index, dict) or index.get('unpacked') or not 0 < index['size'] < 1024*1024:
             raise ValueError('桌面程序元数据不完整')
         stream.seek(8+header_size+int(index['offset']))
-        return json.loads(stream.read(index['size']))
+        manifest = json.loads(stream.read(index['size']))
+        if not isinstance(manifest, dict):
+            raise ValueError('桌面程序元数据不完整')
+        return manifest

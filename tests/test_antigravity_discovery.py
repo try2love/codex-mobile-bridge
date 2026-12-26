@@ -52,6 +52,94 @@ class AntigravityDiscoveryTests(unittest.TestCase):
         server.write_bytes(b'fixture')
         return root, server
 
+    def desktop_product(self, root, executable, name='antigravity'):
+        binary = root/executable
+        binary.write_bytes(b'\x7fELFfixture')
+        binary.chmod(0o755)
+        product = root/'resources/app/product.json'
+        product.parent.mkdir(parents=True, exist_ok=True)
+        product.write_text(json.dumps({'applicationName': name, 'ideVersion': '2.43.0'}))
+        return binary, product
+
+    def test_directory_names_never_prove_server_identity(self):
+        for platform, executable, product in (
+                ('linux', 'antigravity', 'antigravity'),
+                ('linux', 'antigravity-app', 'antigravity'),
+                ('linux', 'antigravity-ide', 'antigravity-ide'),
+                ('win32', 'Antigravity.exe', 'antigravity'),
+                ('win32', 'Antigravity IDE.exe', 'antigravity-ide')):
+            for folder in ('Antigravity', 'antigravity-app', 'antigravity-ide', 'custom location'):
+                with self.subTest(platform=platform, executable=executable, folder=folder), \
+                        mock.patch.object(native.sys, 'platform', platform):
+                    root = self.home/platform/('variant-'+executable)/folder
+                    server = root/'resources/app/extensions/bin'/(
+                        'language_server.exe' if platform == 'win32' else 'language_server')
+                    server.parent.mkdir(parents=True)
+                    server.write_bytes(b'fixture')
+                    self.assertFalse(native._trusted_image(server))
+                    binary, manifest = self.desktop_product(root, executable, product)
+                    self.assertTrue(native._trusted_image(server))
+                    binary.rename(root/'unrelated')
+                    self.assertFalse(native._trusted_image(server))
+                    (root/'unrelated').rename(binary)
+                    for invalid in ('[]', 'not json', '{"applicationName":"other"}'):
+                        manifest.write_text(invalid)
+                        self.assertFalse(native._trusted_image(server))
+                    manifest.unlink()
+                    self.assertFalse(native._trusted_image(server))
+
+    def test_server_bundle_identifier_requires_a_main_executable(self):
+        bundle, image = self.bundle()
+        with mock.patch.object(native.sys, 'platform', 'darwin'):
+            self.assertTrue(native._trusted_image(image))
+            (bundle/'Contents/MacOS/Antigravity').unlink()
+            self.assertFalse(native._trusted_image(image))
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX symlink fixture')
+    def test_unpacked_server_rejects_external_manifest_and_symlinked_main(self):
+        root = self.home/'antigravity'
+        server = root/'resources/bin/language_server'
+        server.parent.mkdir(parents=True)
+        server.write_bytes(b'fixture')
+        binary, product = self.desktop_product(root, 'antigravity')
+        with mock.patch.object(native.sys, 'platform', 'linux'):
+            self.assertTrue(native._trusted_image(server))
+            binary.rename(self.home/'other')
+            binary.symlink_to(self.home/'other')
+            self.assertFalse(native._trusted_image(server))
+            binary.unlink()
+            (self.home/'other').rename(binary)
+            product.parent.rename(self.home/'external')
+            product.parent.symlink_to(self.home/'external', target_is_directory=True)
+            self.assertFalse(native._trusted_image(server))
+
+    def test_endpoint_cache_requires_current_product_proof(self):
+        self.addCleanup(native.invalidate_endpoint_cache)
+        root = self.home/'antigravity'
+        server = root/'resources/bin/language_server'
+        server.parent.mkdir(parents=True)
+        server.write_bytes(b'fixture')
+        _, manifest = self.desktop_product(root, 'antigravity-app')
+        log = self.home/'.config/Antigravity/logs/language_server.log'
+        log.parent.mkdir(parents=True)
+        log.write_text('Language server listening on random port at 23456 for HTTP\n')
+        owner = {'pid': 123, 'image': str(server), 'birth': [1, 2]}
+        args = ['--app_data_dir=antigravity', '--csrf_token', 's'*32]
+        with mock.patch.object(native.sys, 'platform', 'linux'), \
+                mock.patch.object(Path, 'home', return_value=self.home), \
+                mock.patch.object(native, '_candidates', return_value=[(123, args)]) as scans, \
+                mock.patch.object(native, '_identity', return_value=owner), \
+                mock.patch.object(native, '_listener', return_value=True), \
+                mock.patch.object(native.json, 'loads', wraps=native.json.loads) as reads:
+            target = native.endpoint('app', self.home)
+            self.assertEqual(native.endpoint('app', self.home), target)
+            self.assertEqual((scans.call_count, reads.call_count), (1, 1))
+            manifest.unlink()
+            with self.assertRaises(ValueError):
+                native.endpoint('app', self.home)
+            with self.assertRaises(ValueError):
+                native.verify_endpoint(target)
+
     def target(self, image, args, *, surface='app', changed=False, listener=True):
         identity = {'pid': 123, 'uid': 1, 'image': str(image), 'birth': [1, 2]}
         sequence = [identity, {**identity, 'birth': [2, 3]}] if changed else None
@@ -198,6 +286,7 @@ class AntigravityDiscoveryTests(unittest.TestCase):
             image = self.home / 'Antigravity/resources/bin' / ('language_server.exe' if system == 'win32' else 'language_server')
             image.parent.mkdir(parents=True, exist_ok=True)
             image.write_bytes(b'fixture')
+            self.desktop_product(image.parents[2], 'Antigravity.exe' if system == 'win32' else 'antigravity')
             log = data / 'Antigravity/logs/language_server.log'
             log.parent.mkdir(parents=True)
             log.write_text(''.join(f'Language server listening on random port at {p} for HTTP\n'
@@ -652,8 +741,14 @@ class AntigravityDiscoveryTests(unittest.TestCase):
         fake_root = Path(self.temp.name)/'downloads/fake-unpack'
         _, fake_ls = make_asar(fake_root, pkg_name='unrelated-app', product_name='Unrelated')
         self.assertFalse(native._trusted_image(fake_ls))
+        _, fake_ls = make_asar(fake_root, pkg_name='unrelated-app')
+        self.assertFalse(native._trusted_image(fake_ls))
+        malformed = json.dumps({'files': {'package.json': []}}).encode()
+        (fake_root/'resources/app.asar').write_bytes(
+            struct.pack('<4I', 4, 8+len(malformed), 4+len(malformed), len(malformed)) + malformed)
+        self.assertFalse(native._trusted_image(fake_ls))
 
-        if sys.platform != 'linux':
+        if os.name != 'posix':
             return
 
         # 2. FUSE 挂载模式下即使系统缺少 unsquashfs（_parser=None），也能完成冷安装识别与运行时信任校验
@@ -677,6 +772,7 @@ class AntigravityDiscoveryTests(unittest.TestCase):
         pdir = proc/'44'
         pdir.mkdir(parents=True, exist_ok=True)
         (pdir/'stat').write_text('44 (language_server) S 1 ' + ' '.join(['0'] * 17) + ' 440 0')
+        (pdir/'exe').symlink_to(fuse_ls)
         (pdir/'environ').write_bytes(f'APPIMAGE={appimage_file}\x00APPDIR={fuse_mount}\x00'.encode())
         map_proc = lambda value: proc if str(value) == '/proc' else Path(value)
 
@@ -689,6 +785,8 @@ class AntigravityDiscoveryTests(unittest.TestCase):
             self.assertEqual(app_info['packageType'], 'appimage')
             self.assertEqual(app_info['version'], '2.33.0')
             self.assertTrue(native._trusted_image(fuse_ls, pid=44))
+            (pdir/'environ').write_bytes(f'APPIMAGE={appimage_file}\x00APPDIR={self.home}\x00'.encode())
+            self.assertFalse(native._trusted_image(fuse_ls, pid=44))
 
             # 3. Linux 开箱自动发现通过 .desktop + 同级启动脚本找到 AppImage，且绝不执行启动脚本
             discovered = discover_clients(
@@ -705,6 +803,7 @@ class AntigravityDiscoveryTests(unittest.TestCase):
         win_image = self.home/'Programs/Antigravity/resources/bin/language_server.exe'
         win_image.parent.mkdir(parents=True)
         win_image.write_bytes(b'fixture')
+        self.desktop_product(win_image.parents[2], 'Antigravity.exe')
 
         daemon_dir = self.home/'.gemini/antigravity/daemon'
         daemon_dir.mkdir(parents=True)

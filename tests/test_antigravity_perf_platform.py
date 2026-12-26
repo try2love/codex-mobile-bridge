@@ -628,6 +628,12 @@ class AntigravityPerfPlatformTests(unittest.TestCase):
         ls_exe = str(self.home / 'antigravity/resources/bin/language_server')
         Path(ls_exe).parent.mkdir(parents=True, exist_ok=True)
         Path(ls_exe).write_bytes(b'ls')
+        main = self.home/'antigravity/antigravity'
+        main.write_bytes(b'\x7fELFfixture')
+        main.chmod(0o755)
+        product = main.parent/'resources/app/product.json'
+        product.parent.mkdir()
+        product.write_text(json.dumps({'applicationName': 'antigravity'}))
 
         (proc / '801').mkdir(parents=True)  # No cmdline -> vanishes mid-scan
         (proc / '800/cmdline').write_bytes(b'--app_data_dir\x00antigravity\x00')

@@ -23,6 +23,8 @@ CLI_RELEASES = ('https://antigravity-cli-auto-updater-974169037036.us-central1.r
 _LOGIN_WRITER_NAMES = ('agy', 'agy.exe', 'antigravity', 'antigravity.exe', 'antigravity-app',
                        'antigravity ide', 'antigravity ide.exe', 'antigravity-ide')
 _GUI_IMAGE_NAMES = frozenset({'antigravity', 'antigravity-app', 'antigravity-ide'})
+_LINUX_MAINS = ('antigravity', 'Antigravity', 'antigravity-app', 'antigravity-ide', 'Antigravity IDE')
+_WINDOWS_MAINS = ('Antigravity.exe', 'Antigravity IDE.exe', 'antigravity-ide.exe')
 _CHROMIUM_CHILD_TYPES = frozenset({'zygote', 'gpu-process', 'utility', 'renderer',
                                    'crashpad-handler', 'ppapi', 'ppapi-broker', 'broker'})
 _FORBIDDEN_EVAL_FLAGS = frozenset({'-e', '-p', '--eval', '--print', '--run', '--expose-internals'})
@@ -431,10 +433,15 @@ def _read_mounted_desktop(mount_root, desktop_name):
         return None
 
 
-def _unpacked_installation(path):
+def _unpacked_installation(path, *, platform='linux'):
     """识别普通解包桌面目录（同时兼容 resources/app/product.json 与 Electron app.asar）。"""
+    mains = _WINDOWS_MAINS if platform == 'win32' else _LINUX_MAINS
+    if path.name.casefold() not in {name.casefold() for name in mains}:
+        return None
     product_file = path.parent/'resources/app/product.json'
-    if product_file.is_file() and not product_file.is_symlink():
+    if product_file.is_file():
+        if product_file.resolve(strict=True) != product_file:
+            return None
         product_identity = _file_identity(product_file)
         cache_key = ('product', str(product_file), product_identity)
         product = None
@@ -457,13 +464,15 @@ def _unpacked_installation(path):
             with _UNPACKED_MANIFEST_CACHE_LOCK:
                 _UNPACKED_MANIFEST_CACHE.pop(cache_key, None)
             return None
+        if not isinstance(product, dict):
+            return None
         name = product.get('applicationName')
-        if name in ('antigravity', 'antigravity-ide') and path.stem.casefold() in ('antigravity', 'antigravity-app', 'antigravity ide', 'antigravity-ide'):
+        if name in ('antigravity', 'antigravity-ide'):
             return {'application': str(path), 'executable': str(path),
                     'version': str(product.get('ideVersion') or ''),
                     'surface': 'ide' if name.endswith('-ide') else 'app'}
     archive = path.parent/'resources/app.asar'
-    if archive.is_file() and archive.resolve() == archive and path.stem.casefold() in ('antigravity', 'antigravity-app', 'antigravity ide', 'antigravity-ide'):
+    if archive.is_file() and archive.resolve(strict=True) == archive:
         archive_identity = _file_identity(archive)
         cache_key = ('asar', str(archive), archive_identity)
         manifest = None
@@ -488,7 +497,8 @@ def _unpacked_installation(path):
             return None
         name = manifest.get('name')
         product_name = str(manifest.get('productName') or '')
-        if name in ('antigravity', 'antigravity-ide') or product_name.casefold() in ('antigravity', 'antigravity ide'):
+        if name in ('antigravity', 'antigravity-ide') or (
+                not name and product_name.casefold() in ('antigravity', 'antigravity ide')):
             surface = 'ide' if (name == 'antigravity-ide' or 'ide' in product_name.casefold()) else 'app'
             return {'application': str(path), 'executable': str(path),
                     'version': str(manifest.get('version') or ''),
@@ -641,7 +651,7 @@ def installation(application, *, platform=None):
                     if extract_row:
                         return extract_row
                     return None
-            return _unpacked_installation(path)
+            return _unpacked_installation(path, platform=platform)
     except (OSError, ValueError, TypeError, KeyError, RuntimeError):
         return None
     return None
@@ -950,6 +960,8 @@ def _trusted_appimage_runtime(image, pid):
                 raise OSError('appdir removed')
             if cached['asar_identity'] is not None and _file_identity(cached['asar_path']) != cached['asar_identity']:
                 raise OSError('asar changed')
+            if cached['unpacked'] and not _unpacked_root_verified(clean_path):
+                raise OSError('unpacked installation changed')
             return True
         except OSError:
             with _APPIMAGE_TRUST_CACHE_LOCK:
@@ -987,11 +999,10 @@ def _trusted_appimage_runtime(image, pid):
     if payload_root is None:
         return False
 
-    def cache_verified():
+    def cache_verified(*, unpacked=False):
         try:
             env_stat = (proc_root/'environ').stat()
             env_stamp = (env_stat.st_ino, env_stat.st_size, env_stat.st_mtime_ns) if env_stat.st_size > 0 else None
-            appimage_stat = _file_identity(appimage_path) if appimage_path is not None else None
             appdir_existed = bool(appdir_path is not None and appdir_path.is_dir())
             asar_path = (appdir_path/'resources/app.asar') if appdir_existed else None
             asar_identity = _file_identity(asar_path) if (asar_path is not None and asar_path.is_file()) else None
@@ -1003,7 +1014,8 @@ def _trusted_appimage_runtime(image, pid):
                 'signature': _appimage_trust_signature(),
                 'env_stamp': env_stamp,
                 'appimage_path': appimage_path,
-                'appimage_identity': appimage_stat,
+                'appimage_identity': image_identity,
+                'unpacked': unpacked,
                 'appdir_path': appdir_path,
                 'appdir_existed': appdir_existed,
                 'asar_path': asar_path,
@@ -1060,7 +1072,7 @@ def _trusted_appimage_runtime(image, pid):
                             _unpacked_surface(clean_path) is not None and
                             appimage.file_identity(resolved) == image_identity):
                         if process_unchanged() and ancestor_unchanged():
-                            cache_verified()
+                            cache_verified(unpacked=True)
                             return True
                         return False
             # 中间父进程必须留在同一解包根目录内，防止跨进程树伪造来源
@@ -1095,17 +1107,25 @@ def _trusted_appimage_runtime(image, pid):
 
 
 def _unpacked_surface(image):
-    """Return one app.asar-verified unpacked product surface for a runtime path."""
+    """Bind a native server to a main executable and manifest in the same installation."""
     surfaces = set()
+    if sys.platform == 'win32':
+        from bridge.platforms.windows.discovery import can_execute
+        mains = _WINDOWS_MAINS
+    else:
+        mains = _LINUX_MAINS
     for root in _parent_before(image, 'resources', 'extensions'):
-        for name in ('antigravity', 'Antigravity', 'antigravity-app', 'antigravity-ide', 'Antigravity IDE'):
+        for name in mains:
             candidate = root/name
             try:
-                info = (_unpacked_installation(candidate) if candidate.is_file() and
-                        not candidate.is_symlink() and os.access(candidate, os.X_OK) else None)
-                if info and Path(info['executable']).resolve(strict=True).is_relative_to(root.resolve(strict=True)):
+                if not candidate.is_file() or candidate.resolve(strict=True) != candidate:
+                    continue
+                if not (can_execute(candidate) if sys.platform == 'win32' else os.access(candidate, os.X_OK)):
+                    continue
+                info = _unpacked_installation(candidate, platform=sys.platform)
+                if info:
                     surfaces.add(info['surface'])
-            except (OSError, ValueError, TypeError, KeyError):
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError):
                 continue
     return next(iter(surfaces)) if len(surfaces) == 1 else None
 
@@ -1121,31 +1141,32 @@ def _trusted_directory_image(image):
         return False
     if not _has_antigravity_image_basename(raw):
         return False
-    image = Path(raw).resolve()
+    try:
+        image = Path(raw)
+        if not image.is_absolute() or not image.is_file():
+            return False
+        image = image.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return False
     if image.name.casefold() in ('agy', 'agy.exe'):
         return installation(image) is not None
     if not image.name.startswith('language_server'):
         return False
     if sys.platform == 'darwin':
-        bundle = next((p for p in image.parents if p.suffix == '.app'), None)
-        if bundle is None:
-            return False
-        try:
-            info = plistlib.loads((bundle/'Contents/Info.plist').read_bytes())
-        except (OSError, ValueError):
-            return False
-        return info.get('CFBundleIdentifier') in BUNDLE_IDS
-    # Packaged native servers only; never accept a process name or PATH alias.
-    parts = {part.casefold() for part in image.parts}
-    if ('antigravity' in parts or 'antigravity-app' in parts or 'antigravity-ide' in parts) and ('resources' in parts or 'extensions' in parts):
-        return True
+        return installation(image) is not None
     return _unpacked_root_verified(image)
 
 
 def _trusted_image(image, *, pid=None):
     if not _has_antigravity_image_basename(image):
         return False
-    return _trusted_directory_image(image) or _trusted_appimage_runtime(image, pid)
+    if _trusted_directory_image(image):
+        # A live AppImage can also look like an ordinary unpacked directory.
+        # Its launcher binding must still hold, even with a valid local manifest.
+        if (sys.platform != 'linux' or pid is None or not Path(image).name.startswith('language_server')
+                or 'APPIMAGE' not in _proc_env(pid, (b'APPIMAGE',))):
+            return True
+    return _trusted_appimage_runtime(image, pid)
 
 
 def _identity(pid):
@@ -1429,7 +1450,8 @@ def endpoint(surface, home, *, expected_identity=None):
     if cached is not None:
         try:
             pid = cached['pid']
-            if _identity(pid) == cached['identity'] and _listener(pid, cached['port'], cached['identity']['image']):
+            if (_identity(pid) == cached['identity'] and _trusted_image(cached['identity']['image'], pid=pid)
+                    and _listener(pid, cached['port'], cached['identity']['image'])):
                 return {
                     'address': cached['address'],
                     'token': cached['token'],

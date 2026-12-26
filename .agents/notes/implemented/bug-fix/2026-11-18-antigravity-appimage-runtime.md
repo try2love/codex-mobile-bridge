@@ -13,13 +13,15 @@ Status: implemented
 ## 决策
 
 - **FUSE 免 `unsquashfs` 直读验证**：在 `bridge/platforms/antigravity.py` 新增 `_fuse_installation()` 与 `_read_mounted_desktop()`；当检测到真实 FUSE 挂载与 `appimage.runtime_candidates()` 时，直接读取已挂载只读目录里的 `app.asar`/`.desktop` 核验身份。
-- **解包形态统一识别**：新增 `_unpacked_installation()`（兼容 `resources/app/product.json` 与 `resources/app.asar`）及 `_unpacked_root_verified()`，不再绑定文件夹精准命名，同时防止无主程序/无有效 manifest 的伪造路径通过校验。
+- **解包形态统一识别**。Linux 和 Windows 在服务映像所属的安装根内同时查验可执行的主程序与 `resources/app/product.json` 或 `resources/app.asar`。常用目录名与自定义目录执行同一检查，主程序和清单不能通过链接指向外部。macOS 复用应用包发现校验，要求标识与主程序同时存在。声明 AppImage 来源的运行中服务仍须通过启动来源核验。部署清单、连接地址和端口均不能替代这些证据。
 - **保留 `(deleted)` 保守行为与防伪造**：共享 `linux/desktop.py` 默认扫描继续返回原有绝对映像路径（移除内核追加的 ` (deleted)`），包括仍运行但已 unlink 的旧程序；只在 Antigravity 专用 `_candidates()` 显式请求时保留内核标记，以便 `_trusted_appimage_runtime()` 校验临时解包身份。无 FUSE 模式仍要求同用户父进程链直达在盘 `Antigravity.AppImage`。
 - **接入 Linux XDG 与启动器发现**：在 `bridge/platforms/linux/discovery.py` 新增 `antigravity` 候选（含 `/usr/share`、`~/Applications`、XDG `.desktop` 与免执行 `#!` 同级 ELF 解析），并在 `bridge/clients/discovery.py` 为 `linux` 接入桌面安装发现。
 
 无 `unsquashfs` 时的 extract-and-run 只在仍可读的临时 APPDIR 下验证 `app.asar` 身份，且原 AppImage 文件身份与同用户父链都匹配时授权。`APPIMAGE` 环境变量不能独立证明已删除的 payload 属于 Antigravity；当临时目录已完全删除、磁盘镜像又无法读取产品元数据时，继续 fail closed，尚不能宣称覆盖该完整删除场景。
 
 ## 备选方案
+
+沿用常见目录名可以少查几次文件，却会在主程序或产品元数据已丢失时继续放行。复用按文件身份缓存的解析结果保留了重复读取的收益。连接缓存命中时也复核服务映像，正常命中不重新枚举进程或解析未变的清单。共享 Electron 清单读取器拒绝结构无效的包，避免一个异常候选中断整个发现过程。
 
 把内核的 ` (deleted)` 标记暴露给所有 Linux 客户端调用方，实现简单，但共享匹配器和进程身份比较可能将仍运行的旧程序拆成不同映像，扩大本次 Antigravity 需求的兼容影响，因此只对 Antigravity 的进程候选显式保留标记。完全沿用旧扫描器而不提供该开关可维持原契约，但无法让 Antigravity 核验已删除临时解包路径，所以保留默认旧语义并提供 opt-in。
 
@@ -28,6 +30,8 @@ Status: implemented
 普通 Linux 扫描继续得到绝对可执行路径，并移除内核追加的删除标记；相对或无效链接仍不进入清单。Antigravity 专用扫描可核验原始 deleted 路径，之后仍须通过 AppImage、payload 与进程来源验证。代价是候选调用处必须显式选择是否保留标记，并由两个路径的合成回归共同锁定；临时 APPDIR 和磁盘镜像证据同时不可用时仍拒绝授权。
 
 ## 验证
+
+针对 [#351](https://github.com/try2love/codex-mobile-bridge/pull/351) 的合成回归覆盖 Linux 与 Windows 常见目录、自定义目录、主程序缺失、清单异常或外链、macOS 仅余包标识，以及连接命中后撤走清单。目录完整的 AppImage 也覆盖启动来源不符的拒绝分支。
 
 - 覆盖 `test_antigravity_discovery.py`、`test_desktop_discovery.py`、`test_linux_appimage.py`、`test_antigravity_accounts.py`、`test_antigravity_account_switch.py`、`test_antigravity_adapter.py`、`test_posix_force_exit.py`、`test_client_inventory.py`、架构/边界测试与全量 Linux / ZCode / Antigravity 回归套件，并在本机无 `libfuse2` AppImage（v2.33.0）及 `.local/share/applications/antigravity.desktop` 上通过真实扫描与原生服务连接验证。
 
