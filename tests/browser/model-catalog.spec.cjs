@@ -10,22 +10,28 @@ test('Codex keeps the exact native effort when toggling Fast and when the catalo
   const model='gpt-6.3-astra',efforts=['low','medium','high','xhigh','max','ultra','persistent','future-level-7'];
   const writes=[],catalog={modelSource:'codex',fastMode:{allowed:true,provider:'openai'},
     models:[{id:model,name:'GPT-6.3-Astra',efforts,defaultEffort:'medium',fastTier:'fast'},{id:'manual',name:'Unknown levels'}]};
-  await page.route('**/api/sessions/effort-fixture/catalog?**',route=>route.fulfill({json:catalog}));
+  let reads=0;
+  await page.route('**/api/sessions/effort-fixture/catalog?**',route=>{reads++;return route.fulfill({json:catalog});});
   await page.route('**/api/sessions/effort-fixture/settings?**',route=>{
     writes.push(route.request().postDataJSON());return route.fulfill({json:{confirmed:true}});
   });
   await page.goto('/?case=session-menu');
   await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden&&window.BridgeWorkbench);
   await page.evaluate(()=>BridgeFeatures.load('chat'));
-  await page.evaluate(async model=>{
+  await page.evaluate(()=>{
     BridgeI18n.setLanguage('zh');
     currentId='effort-fixture';currentHost='local';window.BridgeWorkbench.open(currentId,currentHost);
-    state={id:currentId,model,connected:true,provider:'openai',effort:'persistent',serviceTier:'default'};
+    catalogStarted=true;
+    state={id:currentId,host:currentHost,requests:[],submissions:[],status:'idle',historyComplete:true,
+      model:'manual',connected:false,provider:'openai',effort:'high',serviceTier:'default'};
     document.getElementById('welcome').hidden=true;document.getElementById('chat').hidden=false;
     document.getElementById('app').classList.add('chat-open');document.getElementById('model-button').disabled=false;
-  },model);
+  });
   const dialog=page.locator('#model-dialog'),fast=dialog.locator('#fast-mode-enabled'),save=dialog.locator('#model-save');
   await page.locator('#model-button').click();
+  await expect(dialog.locator('#custom-effort')).toHaveValue('high');await expect(save).toBeDisabled();
+  await page.evaluate(model=>renderState({...state,model,effort:'persistent',connected:true}),model);
+  await expect(save).toBeEnabled();expect(reads).toBe(1);
   await expect(dialog.locator('#effort-options input:checked')).toHaveValue('persistent');
   expect(await dialog.locator('#effort-options input').evaluateAll(nodes=>nodes.map(node=>node.value))).toEqual(efforts);
   expect(await dialog.locator('.effort-choice').evaluateAll(nodes=>nodes.every(node=>node.scrollWidth<=node.clientWidth+1))).toBe(true);
@@ -35,6 +41,9 @@ test('Codex keeps the exact native effort when toggling Fast and when the catalo
   await page.evaluate(()=>{state.serviceTier='fast';});
   await page.locator('#model-button').click();await expect(fast).toBeChecked();
   await dialog.locator('#effort-options').getByText('future-level-7',{exact:true}).click();await fast.uncheck();
+  await page.evaluate(()=>renderState({...state,connected:false}));await expect(save).toBeDisabled();
+  await page.evaluate(()=>renderState({...state,connected:true}));await expect(save).toBeEnabled();
+  await expect(fast).not.toBeChecked();await expect(dialog.locator('#effort-options input:checked')).toHaveValue('future-level-7');
   await save.click();await expect(dialog).toBeHidden();expect(writes[1]).toEqual({model,effort:'future-level-7',fastMode:false});
   await page.locator('#model-button').click();await dialog.locator('#model-options').getByText('Unknown levels',{exact:true}).click();
   await expect(dialog.locator('#effort-options')).toBeHidden();await expect(fast).toBeHidden();

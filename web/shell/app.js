@@ -1489,6 +1489,7 @@ const active=()=>!$('app').hidden&&$('app').classList.contains('chat-open')&&cli
 const cacheKey=listIdentity?JSON.stringify([listIdentity,host,id]):'',authIdentity=listIdentity;
 const syncScope=window.BridgeChatSync?.scope('codex',host,id,cacheKey)||'';
 const offline=window.OfflineChatReader?.enabled;
+$('model-button').disabled=!window.BridgeOfflineReads?.active();
 syncCodexOfflineComposer();
 const updates={kind:'session',provider:'codex',entry:isCodexEntry(host)?host:'',host,id};
 const syncTarget=(offline||syncScope)&&window.BridgeChatSync?{scope:syncScope,offline,legacyScope:cacheKey,provider:'codex',title:known?.title,updates,
@@ -1694,7 +1695,7 @@ function renderState(view){
   $('permissions-button').dataset.permissionMode=view.permissionMode||'';
   const permissionText=t({'ask':'请求批准','auto-review':'帮我批准','full-access':'完全访问'}[view.permissionMode]||'权限');if($('permissions-button').textContent!==permissionText)$('permissions-button').textContent=permissionText;
   $('permissions-button').disabled=!view.connected||!access.canChangePermissions;
-  if($('model-dialog').open&&modelTarget===chatKey())fastModeControl.sync(view);
+  if($('model-dialog').open&&modelTarget===chatKey())syncModelDialog(view);
   renderChatTitle(view);
   renderComposerModel(view);
   $('status').textContent=!view.connected?(view.loadingHistory?t('读取历史中'):view.activating?t('正在恢复会话…'):access.source==='cli'?t('历史记录'):view.connecting?t('连接桌面中'):t('历史记录')):view.requests.length?t('等待回应'):view.status==='active'?t('运行中'):t('已连接');
@@ -2227,10 +2228,31 @@ function renderEfforts({effort=state?.effort,keepFast=false,retain=false}={}){
   renderEffortChoices();
   updateModelSave();
 }
+function renderModelSelection(catalog,retained){
+  const current=retained?retained.model:state?.model||catalog.currentModel;
+  const models=Array.isArray(catalog.models)?catalog.models:[],known=models.some(m=>m.id===current);
+  $('model-select').value=known?current:!retained&&catalog.modelSource==='api'&&models.length?'':'__custom__';
+  $('custom-model').value=current||'';
+  $('model-error').textContent=catalog.modelSource==='api'&&!known&&models.length?t('当前聊天模型不在上游列表中，请选择可用模型后应用。'):'';
+  renderModelChoices();fastModeControl.open(catalog,state,$('model-select').value,retained?.fastMode);
+  renderEfforts({effort:retained?retained.effort:state?.effort||catalog.currentEffort,keepFast:true,retain:!!retained});
+}
+function syncModelDialog(view){
+  const {catalog,view:previous}=fastModeControl;
+  fastModeControl.sync(view);
+  if(!catalog||modelSaving||modelIdentityInvalid)return;
+  if(modelScope!==modelScopeKey()){$('model-save').disabled=true;return;}
+  // History may open the picker before the desktop supplies its live settings.
+  if(view.connected&&!modelSelectionRevision&&!fastModeControl.dirty&&
+     (!previous?.connected||previous.model!==view.model||previous.effort!==view.effort)){
+    renderModelSelection(catalog);
+  }else if(previous?.connected!==view.connected)updateModelSave();
+}
 async function openModelDialog(forceRefresh=false){
   if(window.BridgeOfflineReads?.active()){if(!forceRefresh)return openCodexOfflineRead('models');return;}
   if(modelSaving)return;
   $('model-refresh').disabled=true;
+  if(!forceRefresh||modelScope!==modelScopeKey())modelSelectionRevision=0;
   const previous=forceRefresh&&modelScope===modelScopeKey()?modelDraft():null,selectionRevision=modelSelectionRevision;
   const request=++modelRequest,target=chatKey();modelTarget=target;modelIdentityInvalid=modelIdentityInvalid&&modelScope===modelScopeKey();modelScope=modelScopeKey();fastModeControl.reset();
   $('model-form').querySelectorAll('input,select,button').forEach(n=>n.disabled=false);
@@ -2241,11 +2263,8 @@ async function openModelDialog(forceRefresh=false){
     const retained=modelSelectionRevision!==selectionRevision||fastModeControl.dirty?modelDraft():previous;
     catalogData.models=catalog.models;catalogResults.models=catalog;
     $('model-select').replaceChildren(...(catalog.modelSource==='api'?[new Option(t('请选择上游模型'),'')]:[]),...(Array.isArray(catalog.models)?catalog.models:[]).map(m=>new Option(m.name,m.id)),new Option(t('自定义模型…'),'__custom__'));
-    const current=retained?retained.model:state?.model||catalog.currentModel,models=Array.isArray(catalog.models)?catalog.models:[],known=models.some(m=>m.id===current);$('model-select').value=known?current:!retained&&catalog.modelSource==='api'&&models.length?'':'__custom__';$('custom-model').value=current||'';
-    $('model-error').textContent=catalog.modelSource==='api'&&!known&&models.length?t('当前聊天模型不在上游列表中，请选择可用模型后应用。'):'';
     const updated=catalog.cache?.updatedAt;$('model-updated').textContent=[catalog.modelError?t(catalog.modelError):'',Number.isFinite(updated)&&updated>0?t('更新于：')+new Date(updated*1000).toLocaleString(BridgeI18n.locale()):''].filter(Boolean).join(' · ');
-    renderModelChoices();fastModeControl.open(catalog,state,$('model-select').value,retained?.fastMode);
-    renderEfforts({effort:retained?retained.effort:state?.effort||catalog.currentEffort,keepFast:true,retain:!!retained});
+    renderModelSelection(catalog,retained);
   };
   renderCodexQuota();codexQuota.refresh();
   $('model-error').textContent='';if(cached?.models?.length)showCatalog(cached);else{$('model-updated').textContent='';$('model-select').replaceChildren(new Option(t('读取模型列表…'),''));$('model-options').textContent=t('读取模型列表…');$('effort-options').replaceChildren();$('custom-effort').hidden=true;$('custom-effort').value='';$('model-save').disabled=true;}if(!$('model-dialog').open)$('model-dialog').showModal();
