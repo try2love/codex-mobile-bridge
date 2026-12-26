@@ -74,7 +74,7 @@ from bridge.features.sessions.sync import parse_query as sync_query, wait_for_wa
 from bridge.features.sessions.offline_delivery import DeliveryBlocked, request as delivery_request
 from bridge.features.sessions.history_transfer import HistoryTransfer, HistorySources, CHUNK_BYTES as HISTORY_CHUNK_BYTES
 
-THREAD_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})(?:/(events|send|continue-task|delivery|stop|history|respond|reconnect|cli-network|queue|catalog|settings|permissions|poll|timeline|conversation|process|changes|sync|detail|notifications|uploads|message-action|message-management|rename|pin|archive|delete|organization|compact))?$")
+THREAD_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})(?:/(events|send|continue-task|delivery|stop|history|respond|reconnect|cli-network|queue|catalog|settings|permissions|poll|timeline|conversation|process|changes|sync|detail|notifications|uploads|message-action|message-management|rename|pin|archive|delete|organization|prediction|compact))?$")
 UPLOAD_PREVIEW_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})/uploads/([0-9a-f-]{36})/preview$")
 UPLOAD_THUMB_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})/uploads/([0-9a-f-]{36})/thumb$")
 DESKTOP_IMAGE_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})/desktop-images/([0-9a-f]{64})$")
@@ -1713,6 +1713,13 @@ class Handler(BaseHTTPRequestHandler):
             body = self.read_json()
             if action == "message-action":
                 result = bridge.message_action(thread_id, body)
+            elif action == "prediction":
+                if (set(body) - {'sourceTurnId', 'generate'} or not isinstance(body.get('sourceTurnId'), str)
+                        or not isinstance(body.get('generate', False), bool)
+                        or not 0 < len(body['sourceTurnId']) <= 128):
+                    raise ValueError('消息预测轮次无效')
+                result = (bridge.prediction(thread_id, body['sourceTurnId'], body.get('generate', False))
+                          if side is None and hasattr(bridge, 'prediction') else {})
             elif action == "send":
                 result = bridge.send(thread_id, body.get("text"), body.get("id", ""), body.get("mode", "send"),
                                      body.get("skills", []), work_mode=body.get("workMode"),

@@ -304,6 +304,7 @@ class HostedSessionTests(unittest.TestCase):
                 if params.get('sortDirection') == 'desc': rows.reverse()
                 limit = params.get('limit', len(rows))
                 value = {'data': rows[:limit], 'nextCursor': 'older-items' if len(rows) > limit else None}
+            elif method == 'thread/sample': value = self.sample_result
             elif method == 'turn/start':
                 if self.drop_start: return
                 value = {'turn': {'id': 'new-turn', 'status': 'inProgress'}}
@@ -323,6 +324,72 @@ class HostedSessionTests(unittest.TestCase):
         self.addCleanup(self.sessions._disconnect)
         self.addCleanup(self.router.close)
         self.router.from_app({'id': 1, 'method': 'initialize', 'params': {}})
+
+    def test_prediction_reuses_desktop_result_and_keeps_turns_separate(self):
+        self.sample_result = {'sourceTurnId': 'turn', 'text': json.dumps({'suggestion': '接着做'})}
+        params = {'threadId': 't', 'expectedTurnId': 'turn', 'threadSource': 'composer_predictions'}
+        self.router.from_app({'id': 8, 'method': 'thread/sample', 'params': params})
+        self.assertEqual(self.app[-1], {'id': 8, 'result': self.sample_result})
+        self.sessions.attach('t')
+        predict = lambda: self.sessions.call('t', 'thread-follower-prediction', {'sourceTurnId':'turn'})
+        self.assertEqual(predict(), {'text': '接着做'})
+        self.sample_result = {'sourceTurnId': 'turn', 'text': json.dumps({'suggestion': '其他功能'})}
+        self.router.from_app({'id': 9, 'method': 'thread/sample', 'params': {**params, 'threadSource':'other'}})
+        self.assertEqual(predict(), {'text': '接着做'})
+        self.assertEqual(self.sessions.call('t', 'thread-follower-prediction', {'sourceTurnId': 'older'}), {})
+        self.assertEqual(sum(p.get('method') == 'thread/sample' for p in self.writes), 2)
+
+    def test_prediction_deduplicates_and_never_starts_a_turn(self):
+        self.sessions.attach('t')
+        self.sample_result = {'sourceTurnId': 'turn', 'text': '{"suggestion":"试一下"}'}
+        def predict(generate=True):
+            return self.sessions.call('t', 'thread-follower-prediction',
+                                      {'sourceTurnId': 'turn', 'generate': generate})
+        self.sessions.states['t']['threadRuntimeStatus'] = {'type': 'active'}
+        self.assertEqual(predict(), {})
+        self.sessions.states['t']['threadRuntimeStatus'] = {'type': 'idle'}
+        self.assertEqual(predict(False), {})
+        done = threading.Event()
+        record = self.sessions._record_prediction
+        def finish(*args, **kwargs):
+            record(*args, **kwargs)
+            done.set()
+        with patch.object(self.sessions, '_record_prediction', finish):
+            self.assertEqual(predict(), {'pending': True})
+            self.assertTrue(done.wait(2))
+        self.assertEqual(predict(), {'text':'试一下'})
+        self.assertEqual([p['method'] for p in self.writes if p.get('method') in
+                          ('thread/sample', 'turn/start')], ['thread/sample'])
+        params = next(p['params'] for p in self.writes if p.get('method') == 'thread/sample')
+        self.assertTrue(params['disableMcp'])
+        self.assertEqual(params['expectedTurnId'], 'turn')
+
+    def test_prediction_rejects_wrong_turn_and_invalid_sample(self):
+        self.sessions.attach('t')
+        for source, text in [('old', '{"suggestion":"过期"}'), ('turn', 'not json'),
+                             ('turn', '{"suggestion":null}'), ('turn', None)]:
+            self.sessions._record_prediction(('t', 'turn'), {'sourceTurnId':source, 'text':text})
+            self.assertEqual(self.sessions.call('t', 'thread-follower-prediction', {'sourceTurnId':'turn'}), {})
+
+    def test_prediction_view_and_gateway(self):
+        from bridge.app.service import Bridge, LiveSession
+        session = LiveSession('t')
+        session.state = self.sessions.attach('t')
+        session.owner = 'fixture'
+        session.connected = True
+        self.assertEqual(session.view()['predictionTurnId'], 'turn')
+        ipc = Mock(hosted=True, legacy_owners=set())
+        ipc.request.return_value = {'result': {'text': '继续', 'other': 'ignored'}}
+        bridge = SimpleNamespace(host='local', native_host='local', ipc=ipc,
+                                 lock=threading.Lock(), live={'t': session})
+        self.assertEqual(Bridge.prediction(bridge, 't', 'turn'), {'text': '继续'})
+        ipc.request.side_effect = IPCError('timeout')
+        self.assertEqual(Bridge.prediction(bridge, 't', 'turn'), {})
+        self.assertTrue(session.connected)
+        session.origin = 'cli'
+        self.assertNotIn('predictionTurnId', session.view())
+        self.assertEqual(Bridge.prediction(bridge, 't', 'turn'), {})
+        self.assertEqual(ipc.request.call_count, 2)
 
     def test_additive_features_fields_items_and_notifications_preserve_baseline_control(self):
         self.thread['newFeature'] = {'enabled': True}

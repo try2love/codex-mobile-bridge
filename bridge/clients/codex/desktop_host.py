@@ -33,7 +33,7 @@ from . import desktop_runtime as runtime
 
 CONTROL_METHODS = frozenset(('thread/loaded/list', 'thread/turns/list', 'thread/items/list',
     'turn/start', 'turn/steer', 'turn/interrupt', 'thread/settings/update', 'thread/compact/start',
-    'thread/revert', 'thread/rollback'))
+    'thread/revert', 'thread/rollback', 'thread/sample'))
 
 
 def _forward_native_output(stream, router, stopped):
@@ -132,6 +132,7 @@ class HostedSessions(CliSessions):
         self.client = _NativeClient(router)
         self.router = router
         self.app_metadata = {}
+        self.predictions = {}
         self.subscribers = {}
         self.editing = set()
         self.event_condition = threading.Condition()
@@ -228,7 +229,95 @@ class HostedSessions(CliSessions):
             except (ValueError, KeyError, TypeError) as exc:
                 raise AppServerRequestNotSent('原生聊天控制格式已变化，操作未发送，请更新 Bridge') from exc
 
+    @staticmethod
+    def _prediction_key(request):
+        params = request.get('params') or {}
+        if (request.get('method') == 'thread/sample' and isinstance(params, dict)
+                and params.get('threadSource') == 'composer_predictions'):
+            key = params.get('threadId'), params.get('expectedTurnId')
+            if all(isinstance(v, str) and 0 < len(v) <= 128 for v in key):
+                return key
+
+    def _record_prediction(self, key, result, *, fallback=False):
+        # Desktop uses thread/sample for several features. Only decode the
+        # suggestion field from a composer sample for this precise source turn.
+        value = {}
+        if isinstance(result, dict) and result.get('sourceTurnId') == key[1]:
+            raw = result.get('text')
+            if isinstance(raw, str) and len(raw) <= 8192:
+                try:
+                    data = json.loads(raw)
+                except (ValueError, RecursionError):
+                    data = None
+                text = data.get('suggestion') if isinstance(data, dict) else None
+                if isinstance(text, str) and text.strip() and len(text) <= 2000:
+                    value = {'text': text.strip()}
+        with self.lock:
+            if fallback and not self.predictions.get(key, {}).get('pending'):
+                return
+            self.predictions[key] = value
+            if len(self.predictions) > 128:
+                self.predictions.pop(next(iter(self.predictions)))
+
+    def _can_predict(self, thread_id, turn_id):
+        state = self.states.get(thread_id) or {}
+        turns = state.get('turns') or []
+        return (thread_id in self.joined and not self.requests.get(thread_id) and
+                (state.get('threadRuntimeStatus') or {}).get('type') == 'idle' and
+                turns and turns[-1].get('turnId') == turn_id and turns[-1].get('status') == 'completed')
+
+    def _desktop_predicting(self, key):
+        return any(p[0] == 'app' and p[2] == 'thread/sample' and self._prediction_key(p[3]) == key
+                   for p in self.router.pending.values())
+
+    def _sample_prediction(self, key):
+        # Do not stall the follower's serial IPC loop, including stop and send.
+        thread_id, turn_id = key
+        result = None
+        try:
+            self._check_joined_identity(thread_id)
+            with self.router.lock, self.lock:
+                if (not self._can_predict(*key) or not self.predictions.get(key, {}).get('pending')
+                        or self._desktop_predicting(key)):
+                    return
+            result = self.client.request('thread/sample', {
+                'threadId': thread_id, 'expectedTurnId': turn_id,
+                'threadSource': 'composer_predictions', 'turnTrigger': 'composer_predictions',
+                'effort': 'low', 'disableMcp': True,
+                'prompt': ('Predict one short message the user is likely to type next, in their language '
+                           'and voice. Do not answer, act, call tools, invent facts, or grant permission. '
+                           'If unclear or finished, leave the suggestion empty. Return only JSON '
+                           'with a single string field named "suggestion".')
+            }, timeout=25)
+        except AppServerError:
+            # Unsupported providers and failed samples leave the composer unchanged.
+            result = None
+        finally:
+            self._record_prediction(key, result, fallback=True)
+
+    def _prediction(self, thread_id, turn_id, generate):
+        if not isinstance(turn_id, str) or not 0 < len(turn_id) <= 128:
+            return {}
+        key = (thread_id, turn_id)
+        with self.router.lock, self.lock:
+            if not self._can_predict(*key):
+                return {}
+            if self._desktop_predicting(key):
+                return {'pending': True}
+            if key in self.predictions:
+                return self.predictions[key]
+            if generate is not True:
+                return {}
+            if sum(bool(p.get('pending')) for p in self.predictions.values()) >= 2:
+                return {}
+            self.predictions[key] = {'pending': True}
+            threading.Thread(target=self._sample_prediction, args=(key,), daemon=True,
+                             name='composer-prediction').start()
+            return {'pending': True}
+
     def call(self, thread_id, desktop_method, params, timeout=30):
+        if desktop_method == 'thread-follower-prediction':
+            return self._prediction(thread_id, params.get('sourceTurnId'), params.get('generate'))
         if desktop_method == 'thread-follower-update-thread-settings':
             settings = params.get('threadSettings')
             if isinstance(settings, dict) and 'activePermissionProfile' in settings:
@@ -299,6 +388,10 @@ class HostedSessions(CliSessions):
         return result
 
     def app_response(self, request, response):
+        key = self._prediction_key(request)
+        if key:
+            self._record_prediction(key, response.get('result'))
+            return
         result = response.get('result')
         if not isinstance(result, dict):
             return
