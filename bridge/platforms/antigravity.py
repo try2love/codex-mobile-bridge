@@ -297,8 +297,8 @@ def _exiting_helper_state(pid, expected):
 def login_processes(*, exiting_helpers=None):
     """Fresh process inventory covering frontends and servers sharing the login."""
     names = _LOGIN_WRITER_NAMES
-    def relevant(image):
-        path = Path(image)
+    def relevant(image, *, pid=None):
+        path = Path(image.removesuffix(' (deleted)'))
         if path.name.casefold() in names:
             return True
         if sys.platform == 'darwin':
@@ -308,7 +308,10 @@ def login_processes(*, exiting_helpers=None):
                     return plistlib.loads((bundle/'Contents/Info.plist').read_bytes()).get('CFBundleIdentifier') in BUNDLE_IDS
                 except FileNotFoundError:
                     return 'antigravity' in bundle.name.casefold()
-        return any('antigravity' in part.casefold() for part in path.parts) and path.name.startswith('language_server')
+        # A conventional path can block a write during an update, never authorize
+        # a connection. A portable server is identified just as it is at connect time.
+        return path.name.casefold().startswith('language_server') and (
+            any('antigravity' in part.casefold() for part in path.parts) or _trusted_image(image, pid=pid))
     if sys.platform == 'darwin':
         from bridge.platforms.macos.desktop import _process_rows
         return [pid for pid, image in _process_rows() if relevant(image)]
@@ -323,9 +326,8 @@ def login_processes(*, exiting_helpers=None):
                 # A running executable can be unlinked by an updater. Its
                 # kernel symlink remains evidence of a live credential writer.
                 raw_image = os.readlink(path/'exe')
-                image = raw_image.removesuffix(' (deleted)')
                 pid = int(path.name)
-                if relevant(image) or _trusted_image(raw_image, pid=pid):
+                if relevant(raw_image, pid=pid):
                     result.append(pid)
             except FileNotFoundError:
                 try:
@@ -362,18 +364,26 @@ def login_processes(*, exiting_helpers=None):
         return result
     if sys.platform == 'win32':
         # Credential Manager is per user, including CLI processes in other sessions.
-        script = ("$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; "
-                  "$ids=@(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {"
-                  "$_.Name -match '^(agy|antigravity|antigravity ide|antigravity-ide)\\.exe$' -or "
-                  "($_.Name -match '^language_server.*\\.exe$' -and (!$_.ExecutablePath -or $_.ExecutablePath -match 'antigravity'))"
+        script = ("[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new(); "
+                  "$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; "
+                  "$rows=@(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {"
+                  "$_.Name -match '^(agy|antigravity|antigravity ide|antigravity-ide|language_server.*)\\.exe$'"
                   "} | ForEach-Object {$owner=Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction Stop; "
                   "if($owner.ReturnValue -ne 0){throw 'process owner unavailable'}; "
-                  "if($owner.Sid -eq $sid){[int]$_.ProcessId}}); ConvertTo-Json -Compress -InputObject $ids")
+                  "if($owner.Sid -eq $sid){$_ | Select-Object ProcessId,ExecutablePath}}); "
+                  "ConvertTo-Json -Compress -InputObject $rows")
         result = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
                                  "$ErrorActionPreference='Stop'; "+script],
-                                capture_output=True, text=True, check=True, timeout=15,
+                                capture_output=True, text=True, encoding='utf-8', check=True, timeout=15,
                                 creationflags=subprocess.CREATE_NO_WINDOW)
-        return json.loads(result.stdout or '[]')
+        rows = json.loads(result.stdout)
+        if not isinstance(rows, list) or any(
+                not isinstance(row, dict) or type(row.get('ProcessId')) is not int or row['ProcessId'] <= 0
+                or 'ExecutablePath' not in row or not isinstance(row['ExecutablePath'], (str, type(None)))
+                for row in rows):
+            raise ValueError('无法核验 Antigravity 进程，请稍后重试账号操作')
+        return [row['ProcessId'] for row in rows
+                if not row['ExecutablePath'] or relevant(row['ExecutablePath'])]
     raise ValueError('当前系统无法核验 Antigravity 进程')
 
 

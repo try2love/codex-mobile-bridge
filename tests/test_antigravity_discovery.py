@@ -99,6 +99,36 @@ class AntigravityDiscoveryTests(unittest.TestCase):
                 main.symlink_to(external)
                 self.assertFalse(native._trusted_image(image))
 
+    def test_windows_login_inventory_includes_verified_portable_servers(self):
+        root = self.home/'独立目录'/'App'
+        server = root/'resources/bin/language_server.exe'
+        server.parent.mkdir(parents=True)
+        server.write_bytes(b'fixture')
+        _, product = self.desktop_product(root, 'Antigravity.exe')
+        other = self.home/'editor/resources/bin/language_server.exe'
+        other.parent.mkdir(parents=True)
+        other.write_bytes(b'fixture')
+        # An unreadable image and an updating installation still block credential writes.
+        rows = [{'ProcessId': 1, 'ExecutablePath': str(root/'Antigravity.exe')},
+                {'ProcessId': 2, 'ExecutablePath': str(server)},
+                {'ProcessId': 3, 'ExecutablePath': str(other)},
+                {'ProcessId': 4, 'ExecutablePath': None},
+                {'ProcessId': 5, 'ExecutablePath': str(self.home/'Antigravity IDE/bin/language_server.exe')}]
+        with mock.patch.object(native.sys, 'platform', 'win32'), \
+                mock.patch.object(native.subprocess, 'CREATE_NO_WINDOW', 0, create=True), \
+                mock.patch.object(native.subprocess, 'run') as run:
+            run.return_value.stdout = json.dumps(rows, ensure_ascii=False)
+            self.assertEqual(native.login_processes(), [1, 2, 4, 5])
+            self.assertFalse(native._trusted_image(rows[-1]['ExecutablePath']))
+            product.unlink()
+            self.assertFalse(native._trusted_image(server))
+            run.return_value.stdout = '[]'
+            self.assertEqual(native.login_processes(), [])
+            for invalid in ('', '{}', '[{}]', '[{"ProcessId":0,"ExecutablePath":null}]'):
+                run.return_value.stdout = invalid
+                with self.assertRaises(ValueError):
+                    native.login_processes()
+
     @unittest.skipUnless(os.name == 'posix', 'POSIX symlink fixture')
     def test_unpacked_server_rejects_external_manifest_and_symlinked_main(self):
         root = self.home/'antigravity'
