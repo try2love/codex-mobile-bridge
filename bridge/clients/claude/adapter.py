@@ -25,6 +25,11 @@ from bridge.platforms.windows.session import DesktopUnavailable
 DESKTOP_WAIT_STATES = {'needs-screen-saver', 'needs-unlock', 'needs-desktop'}
 
 
+def _rejected(result):
+    return result is False or isinstance(result, dict) and any(
+        result.get(key) is False for key in ('ok', 'delivered', 'dispatched', 'applied'))
+
+
 def metadata_record_path(home, surface, native):
     """Locate one existing native metadata file; never guess a Cowork VM path."""
     from bridge.features.workspace.workspace import Workspace
@@ -1025,13 +1030,18 @@ class Claude:
             effort = body.get('effort') or (selected.get('defaultEffort') if kind == 'cowork' else None)
             if 'effort' in body and (not self.session_capabilities(kind)['effort'] or kind == 'cowork' and not effort):
                 raise ValueError('当前客户端未提供此思考强度设置')
-            if selected['id'] != row.get('model'):
-                await self.desktop.call(kind, 'setModel', native, selected['id'])
-            if 'effort' in body:
-                await self.desktop.call(kind, 'setEffort', native, effort)
+            offered = {item['id'] for item in catalog['models']} if known else set()
+            change_model = not model.same_selection(identifier, row.get('model'), offered)
+            unconfirmed = '桌面未确认模型设置，请刷新后检查'
+            if change_model and _rejected(await self.desktop.call(kind, 'setModel', native, identifier)):
+                raise BridgeUnavailable(unconfirmed)
+            if 'effort' in body and (change_model or not body['effort'] or effort != row.get('effort')):
+                if _rejected(await self.desktop.call(kind, 'setEffort', native, effort)):
+                    raise BridgeUnavailable(unconfirmed)
             observed = model.session(kind, await self.desktop.call(kind, 'getSession', native))
-            if observed.get('model') != selected['id'] or ('effort' in body and observed.get('effort') != effort):
-                raise BridgeUnavailable('桌面未确认模型设置，请刷新后检查')
+            if (observed['id'] != sid or not model.same_selection(identifier, observed.get('model'), offered)
+                    or 'effort' in body and observed.get('effort') != effort):
+                raise BridgeUnavailable(unconfirmed)
             result = True
         elif action == 'access':
             options = [{'value': mode, 'label': label, 'description': description} for mode, label, description in (
@@ -1062,7 +1072,7 @@ class Claude:
             result = await self.desktop.call(kind, 'respondToToolPermission', *args)
         else:
             raise ValueError('不支持的 Claude 操作')
-        if result is False or isinstance(result, dict) and any(result.get(k) is False for k in ('ok', 'delivered', 'dispatched', 'applied')):
+        if _rejected(result):
             raise BridgeUnavailable('桌面未接受操作，请检查原会话')
         return {'status': 'accepted'}
 

@@ -68,3 +68,39 @@ test('grouped catalogs preserve cached choices, keyboard focus and refresh bound
   await expect(page.locator('.ds-model-dialog[open]')).toHaveCount(0);
   expect(await page.evaluate(()=>catalogFixture.calls.filter(row=>row.body).length)).toBe(0);
 });
+
+test('a native context alias preserves the effort across catalog refresh and apply',async({page})=>{
+  await page.goto('/?case=session-menu');
+  await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);
+  await page.evaluate(async()=>{
+    await BridgeFeatures.load('chat');
+    const root=document.createElement('div');root.className='app';document.body.append(root);
+    const fixture=window.claudeSelection={writes:[]};
+    const catalog={models:[{id:'code/base',name:'Base',efforts:['low','high'],defaultEffort:'low'}],
+      cache:{identity:'account',updatedAt:1},capabilities:{models:true,effort:true,manualModels:true}};
+    const session={id:'fixture',status:'idle',title:'Selection',backend:'code',model:'code/base[1m]',effort:'high',
+      modelCatalogAlias:{source:'code/base[1m]',id:'code/base'}};
+    const view=new DesktopSessionsView({root,select:document.createElement('select'),notify(){},onSelect(){},csrf:()=>'',onUnauthorized(){},request:async(url,body)=>{
+      if(body){fixture.writes.push(body);return {status:'accepted'};}
+      if(url.includes('/catalog'))return new Promise(resolve=>fixture.refresh=()=>resolve(catalog));
+      if(url.includes('/detail'))return {session,modelCatalogIdentity:'account',capabilities:{send:true,...catalog.capabilities},messages:[]};
+      return {connected:true,sessions:[session]};
+    }});
+    view.listCacheIdentity='gateway';view.listCacheHost='local';
+    view.setClientStates([{id:'claude',enabled:true,connected:true,historyAvailable:true}]);
+    await view.choose('claude');await view.open('fixture');clearTimeout(view.timer);
+    BridgeModelCatalogCache.write(view.modelCatalogs,['gateway','local','claude'],catalog);
+    fixture.opening=view.models();
+  });
+  const dialog=page.locator('.ds-model-dialog[open]');
+  await expect(dialog.locator('.model-options input[value="code/base"]')).toBeChecked();
+  await expect(dialog.locator('.effort-options input[value="high"]')).toBeChecked();
+  await page.evaluate(async()=>{claudeSelection.refresh();await claudeSelection.opening;});
+  await expect(dialog.locator('.ds-manual-model')).toBeHidden();
+  await expect(dialog.locator('.effort-options input[value="high"]')).toBeChecked();
+  await dialog.locator('.ds-model-actions .primary').click();
+  await expect(dialog).toBeHidden();
+  expect(await page.evaluate(()=>claudeSelection.writes)).toEqual([{
+    sessionId:'fixture',id:expect.stringMatching(/^[a-f0-9-]{36}$/),model:'code/base',modelCatalogIdentity:'account',effort:'high'
+  }]);
+});

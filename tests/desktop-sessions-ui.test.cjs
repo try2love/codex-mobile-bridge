@@ -801,6 +801,27 @@ test('closing a side-chat tab preserves the native chat and updates only its ori
  await wb.close('sidechat');assert.equal(ended,0);assert.equal(disposed,1);assert.equal(s.splitTab,'files');assert.equal(s.files.length,1);assert.equal(wb.current.id,'other');assert.equal(wb.current.active,'chat');
 });
 
+test('model picker accepts a matching catalog alias without changing the native effort or manual value',async()=>{
+ for(const [alias,distinct,expected] of [
+  [{source:'model-a[1m]',id:'model-a'},false,'model-a'],
+  [{source:'model-a[1m]',id:'model-a'},true,'model-a[1m]'],
+  [{source:'different',id:'model-a'},false,'__custom__'],
+  [undefined,false,'__custom__']
+ ]){
+  const ui=await opened();
+  Object.assign(ui.view.state,{model:'model-a[1m]',effort:'high',modelCatalogAlias:alias});
+  ui.view.state.capabilities.manualModels=true;
+  const models=[{id:'model-a',efforts:['low','high'],defaultEffort:'low'}];
+  if(distinct)models.push({id:'model-a[1m]',efforts:['low','high']});
+  ui.setHandler(async()=>({models}));
+  await ui.view.models();
+  const dialog=ui.document.querySelector('dialog');
+  assert.equal(dialog.querySelector('.model-options').querySelector('input:checked').value,expected);
+  assert.equal(dialog.querySelector('.ds-manual-model').value,'model-a[1m]');
+  if(expected!=='__custom__')assert.equal(dialog.querySelector('.effort-options').querySelector('input:checked').value,'high');
+  assert.equal(ui.calls.filter(call=>call.body).length,0);
+ }
+});
 test('model picker preserves current effort only for compatible models',async()=>{
  const ui=await opened();ui.setHandler(async()=>({models:[{id:'model-a',efforts:[{id:'high',name:'Native Strong'},'low']},{id:'model-b',efforts:['low'],defaultEffort:'low'}],currentModel:'model-a',currentEffort:'high'}));await ui.view.models();const dialog=ui.document.querySelector('dialog'),selects=dialog.querySelectorAll('select');assert.equal(selects[1].value,'high');assert.equal(dialog.querySelector('.effort-options').querySelector('input:checked').parentElement.textContent,'Native Strong');assert.equal(dialog.querySelector('.model-options').querySelector('input:checked').value,'model-a');const choice=dialog.querySelector('.model-options').querySelectorAll('input')[1];choice.checked=true;choice.onchange();assert.equal(selects[1].value,'low');assert.equal(dialog.querySelector('.effort-options').querySelector('input:checked').value,'low');
 });
