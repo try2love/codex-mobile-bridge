@@ -628,8 +628,9 @@ def _extract_run_installation(path, image_identity):
 
 def installation(application, *, platform=None):
     """Inspect official bundles or the CLI installer's matching binary metadata."""
-    platform, path = platform or sys.platform, Path(application).expanduser().resolve()
+    platform = platform or sys.platform
     try:
+        path = Path(application).expanduser().resolve()
         if path.name.casefold() in ('agy', 'agy.exe') and path.is_file():
             return _cli_metadata(str(path), _file_identity(path), _file_identity(path.parent/'agy.version.json'))
         if platform == 'darwin':

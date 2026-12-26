@@ -7,6 +7,8 @@ import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path, PureWindowsPath
 
+from bridge.platforms import discovery_file
+
 
 PRODUCT_NAMES = {'codex': ('Codex', 'ChatGPT'), 'claude': ('Claude', 'Claude Desktop'),
                  'deepseek': ('DSH Desktop', 'DeepSeek Harness', 'DeepSeekHarness', 'deepseek-harness'), 'zcode': ('ZCode',)}
@@ -128,8 +130,7 @@ def _path(value, *, icon=False):
 
 def _electron(path):
     # codex.exe/claude.exe also name CLIs. Only accept GUI installation evidence.
-    return ((path.parent/'resources/app.asar').is_file() or
-            (path.parent/'resources/app/package.json').is_file())
+    return discovery_file(path.parent/'resources/app.asar') or discovery_file(path.parent/'resources/app/package.json')
 
 
 def legacy_package_application(executable, current):
@@ -137,7 +138,16 @@ def legacy_package_application(executable, current):
     old, new = Path(executable), Path(current.get('executable', ''))
     family = current.get('packageFamilyName', '')
     aumid = current.get('applicationUserModelId', '')
-    if old.exists() or not new.is_file() or not _electron(new) or not aumid.startswith(family+'!'):
+    # Only confirmed removal permits recovery. Access denied is inconclusive.
+    try:
+        old.lstat()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return None
+    else:
+        return None
+    if not discovery_file(new) or not _electron(new) or not aumid.startswith(family+'!'):
         return None
 
     def package(path):

@@ -35,6 +35,74 @@ class WindowsDiscoveryTests(unittest.TestCase):
         return discover_clients(preferences, platform='win32', home=self.home,
                                 env=self.env, windows_inventory=inventory)
 
+    @staticmethod
+    def deny(method, directory):
+        def check(path, *args, **kwargs):
+            if directory in path.parents:
+                raise PermissionError('protected package')
+            return method(path, *args, **kwargs)
+        return patch.object(Path, method.__name__, check)
+
+    def test_protected_candidate_does_not_hide_readable_clients_or_portable_app(self):
+        from bridge.platforms import antigravity
+        from bridge.platforms.windows import discovery
+
+        apps = {name: self.executable('portable/'+name+'/'+exe) for name, exe in (
+            ('codex', 'ChatGPT.exe'), ('claude', 'Claude.exe'), ('deepseek', 'DeepSeek Harness.exe'),
+            ('zcode', 'ZCode.exe'), ('antigravity', 'Antigravity.exe'))}
+        product = apps['antigravity'].parent/'resources/app/product.json'
+        product.parent.mkdir()
+        product.write_text('{"applicationName":"antigravity","ideVersion":"2.43.1"}')
+        protected = self.root/'Program Files/WindowsApps'
+
+        def candidates(provider, *args):
+            yield protected/apps[provider].name
+            yield apps[provider]
+
+        with patch.object(discovery, 'candidates', candidates), \
+                self.deny(Path.is_file, protected), self.deny(Path.resolve, protected):
+            with self.subTest('individual installation check'):
+                self.assertIsNone(antigravity.installation(protected/'Antigravity.exe', platform='win32'))
+            rows = self.scan({})
+        self.assertEqual({key: row['executable'] for key, row in rows.items()},
+                         {key: str(path) for key, path in apps.items()})
+
+    def test_unreadable_saved_executable_cannot_authorize_its_replacement(self):
+        protected = self.root/'Protected'
+        saved = str(protected/'ChatGPT.exe')
+        preferences = {'desktopExecutable': saved}
+        available = self.executable('Local/Programs/ChatGPT/ChatGPT.exe')
+        with self.deny(Path.resolve, protected):
+            row = self.scan({}, preferences)['codex']
+        self.assertEqual(row['executable'], str(available))
+        self.assertNotIn('replacesExecutable', row)
+        self.assertEqual(preferences['desktopExecutable'], saved)
+
+    def test_protected_registration_does_not_hide_a_later_gui(self):
+        protected = self.root/'Protected'
+        available = self.executable('Readable/ChatGPT.exe')
+        inventory = {'appPaths': [{'Name': 'ChatGPT.exe', 'Path': str(image)}
+                                  for image in (protected/'ChatGPT.exe', available)]}
+        with self.deny(Path.is_file, protected):
+            self.assertEqual(self.scan(inventory)['codex']['executable'], str(available))
+
+    def test_inaccessible_old_store_gui_is_not_evidence_of_removal(self):
+        old = self.root/'WindowsApps/OpenAI.Codex_1.2.3.0_x64__2p2nqsd0c76g0/app/ChatGPT.exe'
+        new = self.executable('WindowsApps/OpenAI.Codex_1.2.4.0_x64__2p2nqsd0c76g0/app/ChatGPT.exe')
+        family = 'OpenAI.Codex_2p2nqsd0c76g0'
+        current = {'executable': str(new), 'packageFamilyName': family, 'applicationUserModelId': family+'!App'}
+        with self.deny(Path.stat, old.parent), self.deny(Path.lstat, old.parent):
+            self.assertIsNone(discovery_ext.legacy_package_application(old, current))
+        self.assertIsNotNone(discovery_ext.legacy_package_application(old, current))
+
+    def test_protected_runtime_does_not_hide_the_gui_or_a_readable_runtime(self):
+        gui = self.executable('Local/Programs/ChatGPT/ChatGPT.exe')
+        cli = self.executable('Local/Programs/ChatGPT/codex.exe', electron=False)
+        with self.deny(Path.is_file, gui.parent/'resources'):
+            row = self.scan({})['codex']
+        self.assertEqual(row['executable'], str(gui))
+        self.assertEqual(row['runtime'], str(cli))
+
     def test_store_registration_finds_apps_without_listing_windowsapps(self):
         codex = self.executable('Protected/OpenAI.Codex_1/app/ChatGPT.exe')
         claude = self.executable('Protected/Claude_2/app/Claude.exe')

@@ -5,7 +5,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from bridge.clients.claude.setup import claude_data_home
-from bridge.platforms import discovery as native_discovery, stat_fingerprint
+from bridge.platforms import discovery as native_discovery, discovery_file, stat_fingerprint
 from bridge.platforms.windows.discovery_ext import windows_installations
 from bridge.platforms.antigravity import installation as antigravity_installation
 
@@ -37,7 +37,8 @@ def inventory_current(config, preferences):
             return False
         for native in [row, *row.get('installations', {}).values()]:
             executable = native.get('executable')
-            if native.get('installed', True) and executable and not Path(executable).is_file() and not row.get('pendingInstallation'):
+            if (native.get('installed', True) and executable and not row.get('pendingInstallation')
+                    and not discovery_file(Path(executable))):
                 return False
     return (config.get('discoveryFingerprint', {}) == inventory_fingerprint(rows, preferences) and
             config.get('discoveryPackages', {}) == inventory_registration(rows))
@@ -74,8 +75,7 @@ def inventory_fingerprint(rows, preferences):
                     for parent in path.parents:
                         if parent.suffix == '.app':
                             paths.add(parent/'Contents/Info.plist')
-                        if (parent.name.startswith('app-') or
-                                (parent/'AppxManifest.xml').is_file()):
+                        if parent.name.startswith('app-') or discovery_file(parent/'AppxManifest.xml'):
                             paths.add(parent.parent)
                             version_roots.add(parent.parent)
                             paths.add(parent/'AppxManifest.xml')
@@ -121,9 +121,9 @@ def _candidate(path, provider, platform, *, automatic=True):
         return native_discovery(platform).candidate(path, BUNDLE_IDS[provider])
     if platform == 'linux':
         return native_discovery(platform).candidate(path, provider, automatic=automatic)
-    if provider == 'zcode' and (path.name.lower() != 'zcode.exe' or not (path.parent/'resources/app.asar').is_file()):
+    if provider == 'zcode' and (path.name.lower() != 'zcode.exe' or not discovery_file(path.parent/'resources/app.asar')):
         return None
-    if path.is_file():
+    if discovery_file(path):
         return {'application': str(path), 'executable': str(path), 'version': ''}
     return None
 
@@ -131,10 +131,13 @@ def _candidate(path, provider, platform, *, automatic=True):
 def _runtime(executable, platform, env=None):
     native = native_discovery(platform)
     for candidate in native.runtime_candidates(Path(executable)):
-        if candidate.is_file() and candidate.resolve() != Path(executable).resolve():
-            if platform == 'win32':
-                return str(native.installed_runtime(candidate, env=env) or '')
-            return str(candidate)
+        try:
+            if candidate.is_file() and candidate.resolve() != Path(executable).resolve():
+                if platform == 'win32':
+                    return str(native.installed_runtime(candidate, env=env) or '')
+                return str(candidate)
+        except (OSError, RuntimeError):
+            continue
     return ''
 
 
@@ -164,7 +167,11 @@ def discover_clients(preferences=None, *, platform=None, home=None, env=None, ap
         override = preferences.get(provider+'Application') or preferences.get(provider+'Executable')
         if provider == 'codex':
             override = override or preferences.get('desktopExecutable')
-        explicit = _path(override, home)
+        try:
+            explicit = _path(override, home)
+        except (OSError, RuntimeError):
+            # An unresolved preference cannot establish a replacement's identity.
+            explicit = None
         candidates = [explicit] if explicit else []
         metadata = {}
         if platform == 'darwin':

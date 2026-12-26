@@ -49,6 +49,31 @@ class InstallationFixtures(unittest.TestCase):
 
 
 class InventoryFingerprintTests(InstallationFixtures):
+    def test_unreadable_cached_executable_invalidates_inventory_without_aborting_refresh(self):
+        image = self.file('WindowsApps/OpenAI.Codex_1/app/ChatGPT.exe')
+        config = self.cached(self.rows(image))
+        with patch.object(Path, 'is_file', side_effect=PermissionError('protected executable')):
+            self.assertFalse(inventory_current(config, {}))
+        self.assertTrue(inventory_current(config, {}))
+
+    def test_protected_package_manifest_keeps_cache_stable_until_access_returns(self):
+        image = self.file('WindowsApps/OpenAI.Codex_1/app/ChatGPT.exe')
+        manifest = self.file('WindowsApps/OpenAI.Codex_1/AppxManifest.xml')
+        rows = self.rows(image)
+        real_is_file = Path.is_file
+
+        def readable(path):
+            if path == manifest:
+                raise PermissionError('protected manifest')
+            return real_is_file(path)
+
+        config = self.cached(rows)
+        with patch.object(Path, 'is_file', readable):
+            self.assertFalse(inventory_current(config, {}))
+            config = self.cached(rows)
+            self.assertTrue(inventory_current(config, {}))
+        self.assertFalse(inventory_current(config, {}))
+
     def test_registered_package_fullname_change_invalidates_inventory_without_disk_changes(self):
         image = self.file('Codex.exe'); rows = self.rows(image); family = 'OpenAI.Codex_fixture'
         rows['codex']['packageFamilyName'] = family

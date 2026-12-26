@@ -9,6 +9,17 @@ from bridge.platforms.windows.loopback import listener_identity
 
 
 class ZCodeWindowsTests(unittest.TestCase):
+    def test_protected_saved_installation_is_unavailable_without_probing_version(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app = Path(directory)/'ZCode.exe'
+            app.touch()
+            with patch('bridge.clients.zcode.installation.sys.platform', 'win32'), \
+                    patch('bridge.platforms.windows.executable.product_version') as version:
+                for method in ('is_file', 'resolve'):
+                    with self.subTest(method=method), patch.object(Path, method, side_effect=PermissionError):
+                        self.assertIsNone(installation(app))
+                version.assert_not_called()
+
     def test_windows_installation_and_renderer_require_exact_executable_and_archive(self):
         with tempfile.TemporaryDirectory() as directory:
             app = Path(directory)/'ZCode.exe'
