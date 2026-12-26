@@ -33,6 +33,17 @@ class DiscoveryTests(unittest.TestCase):
         return discover_clients(preferences, platform='darwin', home=self.home,
                                 env=env or {}, applications=[self.applications])
 
+    def scan_linux_menu(self, env, preferences=None):
+        from bridge.platforms.linux import discovery
+
+        # A real installation under /usr/lib or /opt precedes the test menu.
+        candidates = discovery.candidates
+        def local_candidates(*args, **kwargs):
+            return (path for path in candidates(*args, **kwargs) if path.is_relative_to(self.root))
+
+        with patch.object(discovery, 'candidates', local_candidates):
+            return discover_clients(preferences, platform='linux', home=self.home, env=env)
+
     def test_original_and_renamed_bundles_discovered_without_gateway(self):
         codex = self.bundle('ChatGPT', 'codex')
         claude = self.bundle('My Claude', 'claude')
@@ -152,9 +163,7 @@ class DiscoveryTests(unittest.TestCase):
         entries.mkdir(parents=True)
         (entries/'deepseek.desktop').write_text(
             '[Desktop Entry]\nName=DeepSeek Harness\nType=Application\nExec="'+str(executable)+'" %U\n')
-        with patch('bridge.platforms.linux.discovery.shutil.which', return_value=None):
-            rows = discover_clients(platform='linux', home=self.home,
-                                    env={'PATH': '', 'XDG_DATA_DIRS': str(self.root/'empty')})
+        rows = self.scan_linux_menu({'PATH': '', 'XDG_DATA_DIRS': str(self.root/'empty')})
         self.assertEqual(rows['deepseek']['executable'], str(executable))
         self.assertEqual(rows['deepseek']['dataDirectory'], str(self.home/'.dsh'))
 
@@ -187,7 +196,7 @@ class DiscoveryTests(unittest.TestCase):
             expected[provider] = exe, entry
         with patch.object(configparser.ConfigParser, 'read', autospec=True,
                           side_effect=configparser.ConfigParser.read) as read:
-            rows = discover_clients(platform='linux', home=self.home, env=env)
+            rows = self.scan_linux_menu(env)
             self.assertEqual(read.call_count, len(expected))
         for provider, (exe, entry) in expected.items():
             self.assertEqual(rows[provider]['executable'], str(exe))
@@ -195,7 +204,7 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(rows['antigravity']['installations']['app']['version'], '2.43.0')
         # A new scan sees the updated menu. No positive or negative XDG cache leaks between scans.
         expected['antigravity'][1].write_text('[Desktop Entry]\nType=Application\nName=Unrelated\n')
-        self.assertNotIn('antigravity', discover_clients(platform='linux', home=self.home, env=env))
+        self.assertNotIn('antigravity', self.scan_linux_menu(env))
 
     def test_linux_menu_display_name_does_not_select_unrelated_programs(self):
         apps = self.root/'data/applications'
@@ -207,9 +216,9 @@ class DiscoveryTests(unittest.TestCase):
             (apps/(label+'.desktop')).write_text(
                 f'[Desktop Entry]\nType=Application\nName={label}\nExec="{program}" %U\n')
         env = {'PATH': '', 'XDG_DATA_HOME': str(apps.parent), 'XDG_DATA_DIRS': str(self.root/'empty')}
-        rows = discover_clients(platform='linux', home=self.home, env=env)
+        rows = self.scan_linux_menu(env)
         self.assertFalse(any(row['executable'] == str(program) for row in rows.values()))
-        selected = discover_clients({'codexApplication': str(program)}, platform='linux', home=self.home, env=env)
+        selected = self.scan_linux_menu(env, {'codexApplication': str(program)})
         self.assertEqual(selected['codex']['executable'], str(program))
 
     @unittest.skipIf(os.name == 'nt', 'POSIX executable permissions and symlinks')

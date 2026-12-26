@@ -579,21 +579,23 @@ class LinuxAndWindowsSwitchCompatibilityTests(unittest.TestCase):
             109: (108, 'chrome-sandbox', PermissionError('not dumpable'), '/opt/google/chrome/chrome-sandbox\0'),
             999: (1, 'chrome', '/usr/bin/true', '/opt/google/chrome/chrome\0'),
         }
-        for pid, (ppid, comm, target, cmdline) in rows.items():
+        for pid, (ppid, comm, _, cmdline) in rows.items():
             pdir = proc/str(pid)
             pdir.mkdir(parents=True)
             (pdir/'stat').write_text(f'{pid} ({comm}) S {ppid} ' + ' '.join(['0'] * 17) + f' {pid}0 0')
             (pdir/'comm').write_text(comm + '\n')
             (pdir/'cmdline').write_bytes(cmdline.encode())
-            if isinstance(target, str):
-                (pdir/'exe').symlink_to(target if target != '/usr/bin/true' else str(self.root/'true-bin'))
 
         real_readlink = agy_mod.os.readlink
         def fake_readlink(link_path):
-            pid = Path(link_path).parent.name
-            if pid.isdigit() and isinstance(rows.get(int(pid), (None, None, None))[2], Exception):
-                raise rows[int(pid)][2]
-            return real_readlink(link_path)
+            # Model /proc links without requiring Windows symlink privileges or NT path prefixes.
+            link = Path(link_path)
+            if link.parent.parent != proc or link.name != 'exe':
+                return real_readlink(link_path)
+            target = rows[int(link.parent.name)][2]
+            if isinstance(target, Exception):
+                raise target
+            return str(self.root/'true-bin') if target == '/usr/bin/true' else target
 
         map_proc = lambda value: proc if str(value) == '/proc' else Path(value)
         with patch.object(agy_mod.sys, 'platform', 'linux'), \
