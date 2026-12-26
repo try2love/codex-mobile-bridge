@@ -1927,16 +1927,18 @@ test('light session lists match the conversation and app management keeps contro
     }))).toBe(true);
     await page.screenshot({path:info.outputPath('apps-'+theme+'.png')});
   }
-  await page.evaluate(()=>{
+  const clients=await page.evaluate(()=>{
     document.documentElement.dataset.theme='light';
-    const nav=clientNavigation;
-    nav.clients=nav.clients.map(client=>{
+    return clientNavigation.clients.map(client=>{
       if(client.id==='codex')return {...client,canInitializeDesktop:true,installed:true,connected:false,pipeReady:false,setupState:'needs-initialization'};
       if(client.id==='claude')return {...client,connected:false,canReconnect:true,reconnectSupported:true,setupState:'needs-retry'};
       return client;
     });
-    nav.renderManager();
   });
+  // The manager refreshes on open. Serve the recovery state for every subsequent refresh.
+  await page.route('**/api/clients',route=>route.fulfill({json:{clients}}));
+  await page.waitForFunction(()=>!clientNavigation.loading);
+  await page.evaluate(()=>clientNavigation.refresh());
   await expect(manager.getByRole('button',{name:/初始化连接/}).first()).toBeVisible();
   await expect(manager.getByRole('button',{name:'重新连接',exact:true})).toBeVisible();
   await page.screenshot({path:info.outputPath('apps-recovery.png')});
