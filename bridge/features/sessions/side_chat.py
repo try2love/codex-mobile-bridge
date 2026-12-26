@@ -17,12 +17,12 @@ from functools import partial
 from pathlib import Path
 
 from bridge.features.sessions.create import runtime_environment
-from bridge.features.sessions.model import attachment_prompt, normalize_state, normalize_request
+from bridge.features.sessions.model import attachment_prompt, model_settings, normalize_state, normalize_request
 from bridge.features.sessions.sleep import record_tool_timing
 from bridge.features.sessions.tool_images import TOOL_IMAGE_CACHE, public_turns, timeline_turns
 from bridge.features.workspace.uploads import Uploads
 from bridge.features.workspace.workspace import Workspace
-from bridge.features.accounts.models import valid_model_id
+from bridge.features.accounts.models import valid_effort, valid_model_id
 from bridge.features.sessions.timeline import Timeline
 
 
@@ -321,11 +321,9 @@ class SideChat:
     def settings(self, model, effort, catalog):
         if not valid_model_id(model):
             raise ValueError("模型 ID 格式不正确")
-        if effort not in ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"):
+        if not valid_effort(effort):
             raise ValueError("请选择有效的推理强度")
-        known = next((m for m in catalog.get('models', []) if m['id'] == model), None)
-        if known and known.get('efforts') and effort not in known['efforts']:
-            raise ValueError("这个模型不支持所选推理强度")
+        model_settings(catalog, model, effort)
         with self.actions, self.lock:
             if not self.view()['connected']:
                 raise SideChatError('侧边聊天已失效，请关闭后新建')

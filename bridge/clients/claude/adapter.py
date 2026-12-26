@@ -14,6 +14,7 @@ import bridge.clients.claude.model as model
 from bridge.clients.claude.context import context_fields
 from bridge.clients.claude.setup import inspect_installation, console_source, developer_mode_enabled, native_action, running_app, claude_data_home, background_running_app
 from bridge.clients.errors import BridgeUnavailable, HistoryPageTooLarge, ResumePreflightBlocked
+from bridge.features.accounts.models import supports_effort, valid_effort
 from bridge.features.sessions.stream_json import JsonReader, JsonStream
 from bridge.clients.file_mentions import file_mentions
 from bridge.features.sessions.create import ArchiveNotSent
@@ -1063,10 +1064,10 @@ class Claude:
             known = selected is not None
             if selected is None:
                 selected = {'id': identifier, 'efforts': []}
-            if 'effort' in body and (not isinstance(body.get('effort'), str) or
-                    (body['effort'] or body.get('manualEffort') is True) and not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', body['effort'])):
+            manual_effort = body.get('manualEffort') is True
+            if 'effort' in body and (body['effort'] != '' or manual_effort) and not valid_effort(body['effort']):
                 raise ValueError('请输入有效的思考强度')
-            if known and body.get('effort') and body.get('manualEffort') is not True and body['effort'] not in selected.get('efforts', []):
+            if known and body.get('effort') and not supports_effort(selected, body['effort'], manual=manual_effort):
                 raise ValueError('该模型不支持此思考强度')
             effort = body.get('effort') or (selected.get('defaultEffort') if kind == 'cowork' else None)
             if 'effort' in body and (not self.session_capabilities(kind)['effort'] or kind == 'cowork' and not effort):

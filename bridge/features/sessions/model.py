@@ -4,12 +4,31 @@ import json
 import re
 from pathlib import Path
 import ntpath
+from bridge.features.accounts.models import supports_effort
 from bridge.features.sessions.stream_json import StoredString, join_text, json_body, keep_text
 from bridge.features.sessions.sleep import native_sleep, project_tool_sleep
 from bridge.features.sessions.tool_images import extract_tool_images, generated_image_content
 from bridge.features.sessions.store import items_array, native_file_changes, native_turn_file_changes, native_patch_counts
 from bridge.features.workspace.paths import file_uri_path
 
+
+def model_settings(catalog, model, effort, fast_mode=None):
+    """Resolve next-turn settings against this provider's exact model row."""
+    known = next((row for row in catalog.get('models', []) if row['id'] == model), None)
+    settings = {'model': model}
+    if effort is not None:
+        # Missing metadata still permits an explicit manual value, subject to native confirmation.
+        if not supports_effort(known, effort, manual=True):
+            raise ValueError("这个模型不支持所选推理强度")
+        settings['effort'] = effort
+    if fast_mode is not None:
+        # A failed refresh can carry the previous directory for display only.
+        if (catalog.get('modelError') or (catalog.get('cache') or {}).get('state') in ('stale', 'unavailable')
+                or (catalog.get('fastMode') or {}).get('allowed') is not True or not known or not known.get('fastTier')):
+            raise ValueError('当前账号、模型或工作区不支持 Fast 模式，请刷新模型设置')
+        # null can inherit a default. Explicitly opt out when disabling Fast.
+        settings['serviceTier'] = known['fastTier'] if fast_mode else 'default'
+    return settings
 
 
 def apply_patches(state, patches):

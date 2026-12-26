@@ -413,6 +413,18 @@ class SideChatHttpTests(unittest.TestCase):
             self.assertFalse(any(method == 'turn/start' for method, _ in chat.runtime.calls))
 
 class SideSettingsTests(unittest.TestCase):
+    def test_side_chat_uses_the_advertised_effort_for_its_next_turn(self):
+        chat = SideChat('runtime', '/home', str(uuid.uuid4()), '/project',
+                        {'model': 'original', 'modelProvider': 'custom'}, RuntimeFixture)
+        self.addCleanup(chat.close)
+        catalog = {'models': [{'id': 'chosen', 'efforts': ['future-7']}]}
+        self.assertEqual(chat.settings('chosen', 'future-7', catalog)['effort'], 'future-7')
+        for invalid in (None, 'high', 'bad\n'):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                chat.settings('chosen', invalid, catalog)
+        chat.send('test', str(uuid.uuid4()))
+        self.assertEqual(chat.runtime.calls[-1][1]['effort'], 'future-7')
+
     def test_next_turn_settings_shared_without_parent_mutation(self):
         parent = str(uuid.uuid4())
         settings = {'model': 'original', 'modelProvider': 'custom', 'config': {'model_reasoning_effort': 'low'}}

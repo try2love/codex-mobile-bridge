@@ -34,6 +34,7 @@
 :is(#model-dialog,.ds-model-dialog) #custom-model{margin-top:8px}
 :is(#model-dialog,.ds-model-dialog) .effort-options{display:grid;grid-template-columns:repeat(var(--effort-columns,4),minmax(0,1fr));gap:4px;padding:4px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
 :is(#model-dialog,.ds-model-dialog) .effort-choice{position:relative;display:grid;place-items:center;min-width:0;min-height:38px;margin:0;padding:6px 3px;border-radius:9px;cursor:pointer;text-align:center;font-size:12px;line-height:1.2}
+:is(#model-dialog,.ds-model-dialog) .effort-choice span{min-width:0;overflow-wrap:anywhere}
 :is(#model-dialog,.ds-model-dialog) .effort-choice:has(input:checked){background:var(--raised);box-shadow:0 1px 5px #00000014;color:var(--green);font-weight:650}
 :is(#model-dialog,.ds-model-dialog) .fast-mode-control{padding:13px 2px 0;border-top:1px solid var(--line)}
 :is(#model-dialog,.ds-model-dialog) .model-fast-label{display:flex;align-items:center;justify-content:space-between;min-height:34px;margin:0;font-size:13px;font-weight:600;cursor:pointer}

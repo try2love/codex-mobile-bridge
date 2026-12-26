@@ -1163,11 +1163,17 @@ class CliSessionTests(unittest.TestCase):
                 return {'config':{'openai_base_url':'http://127.0.0.1:3425/backend-api/codex'}}
             if method=='account/read':
                 return {'account':{'type':'chatgpt'},'requiresOpenaiAuth':True}
+            if method=='model/list':
+                return {'data':[{'model':'native-model','supportedReasoningEfforts':[
+                    {'reasoningEffort':'future-7'},None,{'reasoningEffort':'future-7'},'bad value'],
+                    'defaultReasoningEffort':'future-7'}]}
             return original(method,params,**kwargs)
         self.fake.request=request
         result=self.sessions.get_kind('thread-a','models')
         self.assertEqual(result['modelSource'],'codex')
         self.assertEqual(result['models'][0]['id'],'native-model')
+        self.assertEqual(result['models'][0]['efforts'],['future-7'])
+        self.assertEqual(result['models'][0]['defaultEffort'],'future-7')
         self.assertFalse(any(method=='turn/start' for method,_ in self.fake.sent))
 
     def test_native_goal_unknown_result_is_not_replayed(self):

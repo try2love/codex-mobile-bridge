@@ -1087,12 +1087,7 @@ class CliSessions:
                 lambda method, params: self.client.request(method, params, replay_safe=True),
                 cwd, provider, metadata_request=lambda method, params: self._optional_model_metadata(method, params),
                 environment=environment)
-            models = [{'id': m['model'], 'name': m.get('displayName') or m['model'],
-                       'description': m.get('description', ''),
-                       'efforts': [e['reasoningEffort'] for e in m.get('supportedReasoningEfforts', [])],
-                       'defaultEffort': m.get('defaultReasoningEffort'),
-                       'isDefault': False, 'fastTier': None, 'defaultServiceTier': None}
-                      for m in catalog['models']]
+            models = Catalog.normalize_models(catalog['models'])
             return {'kind': 'models', 'models': models, 'modelSource': 'api',
                     'fastMode': {'allowed': False}, 'modelError': catalog.get('modelError'),
                     'currentModel': state.get('latestModel'),
@@ -1105,13 +1100,7 @@ class CliSessions:
             cursor = raw.get('nextCursor')
             if not cursor:
                 break
-        models = [{'id': m['model'], 'name': m.get('displayName') or m['model'],
-                   'description': m.get('description', ''),
-                   'efforts': [e['reasoningEffort'] for e in m.get('supportedReasoningEfforts', [])],
-                   'defaultEffort': m.get('defaultReasoningEffort'),
-                   'isDefault': m.get('isDefault', False), 'fastTier': Catalog.fast_tier(m),
-                   'defaultServiceTier': m.get('defaultServiceTier')}
-                  for m in native_models if not m.get('hidden') and m.get('model')]
+        models = Catalog.normalize_models(native_models)
         try:
             fast_mode = Catalog.fast_mode(lambda method, params: self.client.request(
                 method, params, replay_safe=True), cwd)

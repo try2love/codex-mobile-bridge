@@ -1490,7 +1490,7 @@ class DesktopSessionsView {
       const slots=kind==='model'?QuotaDisplay.columns(rows.map(row=>row.quotaWindows)):null;
       const appendChoice=(container,value)=>{
         const choice=this.node('label',kind+'-choice'+(kind==='model'&&value.orchestrator===true?' is-orchestrator':'')),input=this.node('input'),id=value.id;
-        const labelText=kind==='model'?(value.orchestrator===true?(value.plannerName||value.name||id):(value.name||id)):BridgeI18n.t(value.name&&value.name!==id?value.name:effortNames[id]||id);
+        const labelText=kind==='model'?(value.orchestrator===true?(value.plannerName||value.name||id):(value.name||id)):BridgeI18n.t(value.name&&value.name!==id?value.name:Object.hasOwn(effortNames,id)?effortNames[id]:id);
         const name=this.node('span',kind==='model'?'model-choice-name':'',labelText);
         input.type='radio';input.name='ds-'+kind+'-choice';input.value=id;input.checked=id===selected;input.disabled=disabled&&(saving||id!=='__custom__');
         input.onchange=()=>{if(!input.checked||input.disabled||!active())return;edited=true;if(kind==='model'){selectedModel=id;selectedEffort='';render();}else{selectedEffort=id;renderEffort();}};
@@ -1511,7 +1511,8 @@ class DesktopSessionsView {
       for(const value of values)if(value.id==='__custom__')appendChoice(host,value);
       restoreFocus();
     };
-    const renderEffort=()=>{const row=rows.find(item=>item.id===selectedModel),options=capabilities.effort===false?[]:(row?.efforts||[]).map(item=>typeof item==='string'?{id:item,name:item}:item).filter(item=>item.id),custom=capabilities.manualEffort===true;
+    const renderEffort=()=>{const row=rows.find(item=>item.id===selectedModel),options=capabilities.effort===false?[]:(row?.efforts||[]).map(item=>typeof item==='string'?{id:item,name:item}:item).filter(item=>item?.id),custom=!options.length&&capabilities.manualEffort===true&&row?.supportsEffort!==false;
+      if(selectedEffort==='__custom__'&&!custom)selectedEffort=manualEffort.value.trim();
       effort.replaceChildren(...options.map(item=>new Option(item.name||item.id,item.id)));if(selectedEffort!=='__custom__'&&!(edited&&selectedEffort)&&!options.some(item=>item.id===selectedEffort))selectedEffort=options.some(item=>item.id===(selectedModel===current?currentEffort:row?.defaultEffort))?(selectedModel===current?currentEffort:row.defaultEffort):options[0]?.id||'';const unavailable=!!selectedEffort&&selectedEffort!=='__custom__'&&!options.some(item=>item.id===selectedEffort);effortField.hidden=!options.length&&!custom&&!unavailable;effortError.hidden=!unavailable;effortError.textContent=unavailable?BridgeI18n.t('所选思考强度已不可用，请重新选择模型或思考强度。'):'';effort.value=selectedEffort;effortOptions.style.setProperty('--effort-columns',options.length<=4?Math.max(1,options.length):options.length<=6?3:4);choices(effortOptions,[...options,...custom?[{id:'__custom__',name:BridgeI18n.t('手动输入')}]:[]],selectedEffort,'effort',saving);
       manualEffort.hidden=selectedEffort!=='__custom__';manualEffort.disabled=saving;manualModel.hidden=selectedModel!=='__custom__';manualModel.disabled=saving;save.disabled=saving||(loadingCatalog&&!identity)||needsReload||!selectedModel||(selectedModel!=='__custom__'&&!rows.some(row=>row.id===selectedModel))||capabilities.models===false||(selectedModel==='__custom__'&&!manualModel.value.trim())||(selectedEffort==='__custom__'&&!manualEffort.value.trim())||(selectedEffort!=='__custom__'&&(!!options.length||!!selectedEffort)&&!options.some(item=>item.id===selectedEffort));};
     const render=()=>{model.value=selectedModel;choices(modelOptions,[...rows,...capabilities.manualModels===true?[{id:'__custom__',name:BridgeI18n.t('手动输入模型名称')}]:[]],selectedModel,'model',saving);renderEffort();};

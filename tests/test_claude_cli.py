@@ -835,6 +835,18 @@ class ClaudeCliModelContract(unittest.TestCase):
         self.assertEqual(len(self.owner.catalog['models']), 2)
         self.assertEqual(self.calls[0], {'subtype': 'list_models'})
 
+    def test_new_native_effort_round_trips_without_enabling_unsupported_models(self):
+        self.native_models[2]['supportedEffortLevels'] = ['future-7', 'auto', 'future-7', 'bad value', None]
+        self.native_models[3].update(supportsEffort=False, supportedEffortLevels=['future-7'])
+        rows = _cli_catalog(self.owner, {}, refresh=True)['models']
+        self.assertEqual(rows[2]['efforts'], ['auto', 'future-7'])
+        self.assertEqual(rows[3]['efforts'], [])
+        _set_cli_settings(self.owner, {'model': 'claude-sonnet-5-5', 'effort': 'future-7'})
+        self.assertEqual(self.state['effort'], 'future-7')
+        for model in ('claude-sonnet-5-5', 'claude-haiku-4-5-20251001'):
+            with self.subTest(model=model), self.assertRaises(ValueError):
+                _set_cli_settings(self.owner, {'model': model, 'effort': 'other', 'manualEffort': True})
+
     def test_empty_catalog_manual_model_and_effort_are_confirmed_by_native_settings(self):
         self.owner.catalog = {'models': []}
         result = _cli_catalog(self.owner, {'model': 'historical'})

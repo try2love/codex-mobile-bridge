@@ -228,6 +228,13 @@ class ClaudeContract(unittest.IsolatedAsyncioTestCase):
             await self.adapter.dispatch('settings', self.sid('cowork'), {'model': 'another', 'effort': ''})
         self.assertFalse(any(method in ('setEffort', 'setModel') for _, method, _ in self.calls))
 
+    async def test_known_native_efforts_are_checked_even_for_manual_input(self):
+        for kind in ('code', 'cowork'):
+            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, '不支持'):
+                await self.adapter.dispatch('settings', self.sid(kind), {'model': self.rows[kind]['model'],
+                    'effort': 'other', 'manualEffort': True})
+        self.assertFalse(any(method in ('setEffort', 'setModel') for _, method, _ in self.calls))
+
     async def test_effort_reset_uses_native_surface_semantics(self):
         await self.adapter.dispatch('settings', self.sid(), {'effort': ''})
         self.assertIsNone(self.rows['code']['effort'])

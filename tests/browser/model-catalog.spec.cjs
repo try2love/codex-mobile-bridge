@@ -6,6 +6,42 @@ test.beforeEach(async({context,request,baseURL})=>{
   expect(await(await request.get('/__fixture_health')).json()).toEqual({fixture:'cmb-browser-regression'});
 });
 
+test('Codex keeps the exact native effort when toggling Fast and when the catalog refreshes',async({page})=>{
+  const model='gpt-6.3-astra',efforts=['low','medium','high','xhigh','max','ultra','persistent','future-level-7'];
+  const writes=[],catalog={modelSource:'codex',fastMode:{allowed:true,provider:'openai'},
+    models:[{id:model,name:'GPT-6.3-Astra',efforts,defaultEffort:'medium',fastTier:'fast'},{id:'manual',name:'Unknown levels'}]};
+  await page.route('**/api/sessions/effort-fixture/catalog?**',route=>route.fulfill({json:catalog}));
+  await page.route('**/api/sessions/effort-fixture/settings?**',route=>{
+    writes.push(route.request().postDataJSON());return route.fulfill({json:{confirmed:true}});
+  });
+  await page.goto('/?case=session-menu');
+  await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden&&window.BridgeWorkbench);
+  await page.evaluate(()=>BridgeFeatures.load('chat'));
+  await page.evaluate(async model=>{
+    BridgeI18n.setLanguage('zh');
+    currentId='effort-fixture';currentHost='local';window.BridgeWorkbench.open(currentId,currentHost);
+    state={id:currentId,model,connected:true,provider:'openai',effort:'persistent',serviceTier:'default'};
+    document.getElementById('welcome').hidden=true;document.getElementById('chat').hidden=false;
+    document.getElementById('app').classList.add('chat-open');document.getElementById('model-button').disabled=false;
+  },model);
+  const dialog=page.locator('#model-dialog'),fast=dialog.locator('#fast-mode-enabled'),save=dialog.locator('#model-save');
+  await page.locator('#model-button').click();
+  await expect(dialog.locator('#effort-options input:checked')).toHaveValue('persistent');
+  expect(await dialog.locator('#effort-options input').evaluateAll(nodes=>nodes.map(node=>node.value))).toEqual(efforts);
+  expect(await dialog.locator('.effort-choice').evaluateAll(nodes=>nodes.every(node=>node.scrollWidth<=node.clientWidth+1))).toBe(true);
+  await fast.check();await dialog.locator('#model-refresh').click();await expect(dialog.locator('#model-refresh')).toBeEnabled();
+  await expect(fast).toBeChecked();await expect(dialog.locator('#effort-options input:checked')).toHaveValue('persistent');
+  await save.click();await expect(dialog).toBeHidden();expect(writes).toEqual([{model,effort:'persistent',fastMode:true}]);
+  await page.evaluate(()=>{state.serviceTier='fast';});
+  await page.locator('#model-button').click();await expect(fast).toBeChecked();
+  await dialog.locator('#effort-options').getByText('future-level-7',{exact:true}).click();await fast.uncheck();
+  await save.click();await expect(dialog).toBeHidden();expect(writes[1]).toEqual({model,effort:'future-level-7',fastMode:false});
+  await page.locator('#model-button').click();await dialog.locator('#model-options').getByText('Unknown levels',{exact:true}).click();
+  await expect(dialog.locator('#effort-options')).toBeHidden();await expect(fast).toBeHidden();
+  await expect(dialog.getByRole('textbox',{name:'手动输入思考强度'})).toHaveValue('');
+  await save.click();await expect(dialog).toBeHidden();expect(writes[2]).toEqual({model:'manual'});
+});
+
 test('grouped catalogs preserve cached choices, keyboard focus and refresh boundaries',async({page},info)=>{
   await page.goto('/?case=session-menu');
   await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);

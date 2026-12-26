@@ -75,8 +75,8 @@ class CreationModelPicker {
     this.effortValue=preserve?previousEffort:catalog?.currentEffort||'';this.renderEffort();this.changed();
   }
   renderEffort(){
-    const selected=this.rows.find(row=>row.id===this.model.value),levels=selected?.efforts||[],manual=this.capabilities.manualEffort===true&&selected?.supportsEffort!==false;
-    const proposed=this.effortValue||selected?.defaultEffort;
+    const selected=this.rows.find(row=>row.id===this.model.value),levels=selected?.efforts||[],manual=!levels.length&&this.capabilities.manualEffort===true&&selected?.supportsEffort!==false;
+    const proposed=this.effortValue==='__manual__'&&!manual?this.manualEffort.value.trim():this.effortValue||selected?.defaultEffort;
     this.effort.replaceChildren(this.option(levels.length?'请选择思考强度':'沿用原生默认',''),...levels.map(value=>this.option(value,value)),...(manual?[this.option('手动输入思考强度','__manual__')]:[]));
     this.effort.value=levels.includes(proposed)||proposed==='__manual__'&&manual?proposed:'';
     if(!this.effort.value&&manual&&proposed&&proposed===this.catalog?.currentEffort){this.effort.value='__manual__';this.manualEffort.value=proposed;}

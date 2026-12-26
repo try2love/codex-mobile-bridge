@@ -987,6 +987,28 @@ class WslSessionTests(unittest.TestCase):
         self.assertNotIn('model_providers', result)
         self.assertFalse(any(m == 'turn/start' for m, _ in self.entry.server.calls))
 
+    def test_settings_follow_runtime_efforts_and_do_not_reset_an_omitted_effort(self):
+        server = self.entry.server
+        request = server.request
+        writes = []
+        def respond(method, params):
+            if method == 'model/list':
+                return {'data': [{'model': 'group/fixture', 'supportedReasoningEfforts': [
+                    {'reasoningEffort': 'future-7'}]}]}
+            if method == 'thread/settings/update':
+                writes.append(params)
+                if 'effort' in params:
+                    server.thread['reasoningEffort'] = params['effort']
+                return {}
+            return request(method, params)
+        server.request = respond
+        self.assertTrue(self.entry.settings(self.identifier, 'group/fixture', 'future-7')['confirmed'])
+        with self.assertRaisesRegex(ValueError, '不支持'):
+            self.entry.settings(self.identifier, 'group/fixture', 'high')
+        self.assertTrue(self.entry.settings(self.identifier, 'group/fixture', None)['confirmed'])
+        self.assertEqual(writes, [{'threadId': self.identifier, 'model': 'group/fixture', 'effort': 'future-7'},
+                                  {'threadId': self.identifier, 'model': 'group/fixture'}])
+
     def test_catalog_normalizes_paged_native_models_and_keeps_group_ids_and_efforts(self):
         request = self.entry.server.request
         pages = iter([{'data': [None, {'id': 'internal', 'model': 'group/auto-gpt-6-1-sol',

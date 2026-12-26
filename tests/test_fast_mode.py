@@ -194,6 +194,35 @@ class FastSettingsTests(unittest.TestCase):
     def calls(self):
         return [r for r in self.fixture.requests if r['method'] == 'thread-follower-update-thread-settings']
 
+    def test_new_catalog_efforts_round_trip_through_fast_and_ordinary_settings(self):
+        self.prepare('default')
+        model = 'gpt-6.3-astra'
+        row = {'model': model, 'defaultReasoningEffort': 'medium', 'serviceTiers': [{'id': 'fast'}],
+               'supportedReasoningEfforts': [{'reasoningEffort': value} for value in
+                                             ('medium', 'persistent', 'future-7')]}
+        self.catalog['models'] = Catalog.normalize_models([row])
+        for effort in ('persistent', 'future-7'):
+            for fast, tier in ((None, None), (True, 'fast'), (False, 'default')):
+                with self.subTest(effort=effort, fast=fast):
+                    result = self.bridge.settings(THREAD, model, effort, fast_mode=fast)
+                    self.assertTrue(result['confirmed'])
+                    self.assertEqual(self.bridge.view(THREAD)['effort'], effort)
+                    self.assertEqual(self.calls()[-1]['params']['threadSettings'],
+                                     {'model': model, 'effort': effort, **({'serviceTier': tier} if tier else {})})
+        self.assertEqual(self.reads, [False, True, True] * 2)
+        self.assertFalse(any('start-turn' in r['method'] for r in self.fixture.requests))
+
+    def test_efforts_are_scoped_to_the_exact_fresh_model_and_rejected_before_write(self):
+        self.prepare('default')
+        self.catalog['models'].append({**MODEL, 'id': 'route/official-model', 'efforts': ['future-7']})
+        with self.assertRaisesRegex(ValueError, '不支持'):
+            self.bridge.settings(THREAD, 'official-model', 'future-7', fast_mode=True)
+        for invalid in (True, [], {}, '', 'two words', 'bad\n', 'x' * 65):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.bridge.settings(THREAD, 'official-model', invalid, fast_mode=True)
+        self.assertEqual(self.reads, [True])
+        self.assertEqual(self.calls(), [])
+
     def test_split_catalog_keeps_current_tier_and_provider_boundary(self):
         self.prepare('default')
         self.bridge.catalog_reader.get_kind = lambda *args, **kwargs: copy.deepcopy(self.catalog)
@@ -278,6 +307,15 @@ class FastSettingsTests(unittest.TestCase):
             with self.assertRaises(IPCError): self.bridge.settings(THREAD, 'official-model', 'high', fast_mode=False)
         self.assertEqual(self.bridge.view(THREAD)['serviceTier'], 'priority')
 
+    def test_failed_refresh_never_reuses_cached_fast_authority(self):
+        self.prepare('default')
+        for metadata in ({'modelError': 'offline'}, {'cache': {'state': 'stale'}}):
+            with self.subTest(metadata=metadata), patch.dict(self.catalog, metadata):
+                with self.assertRaisesRegex(ValueError, 'Fast'):
+                    self.bridge.settings(THREAD, 'official-model', 'high', fast_mode=True)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.reads, [True, True])
+
 
 class FastHttpTests(unittest.TestCase):
     setUpClass = classmethod(support.HttpTests.setUpClass.__func__)
@@ -285,6 +323,30 @@ class FastHttpTests(unittest.TestCase):
     tearDown = support.HttpTests.tearDown
     request = support.HttpTests.request
     login = support.HttpTests.login
+
+    def test_authenticated_fast_writes_reach_the_owner_and_read_back_the_same_effort(self):
+        desktop = FastSettingsTests()
+        self.addCleanup(desktop.doCleanups)
+        desktop.setUp()
+        self.addCleanup(desktop.tearDown)
+        desktop.prepare('default')
+        model = 'gpt-6.3-astra'
+        desktop.catalog['models'] = Catalog.normalize_models([{'model': model, 'serviceTiers': [{'id': 'fast'}],
+            'supportedReasoningEfforts': [{'reasoningEffort': 'medium'}, {'reasoningEffort': 'persistent'}]}])
+        self.server.bridge = desktop.bridge
+        headers = self.login()
+        url = '/api/sessions/' + THREAD + '/settings'
+        for enabled, tier in ((True, 'fast'), (False, 'default')):
+            status, _, result = self.request('POST', url, {'model': model, 'effort': 'persistent', 'fastMode': enabled}, headers)
+            self.assertEqual(status, 200, result)
+            self.assertTrue(result['confirmed'])
+            self.assertEqual(desktop.calls()[-1]['params']['threadSettings'],
+                             {'model': model, 'effort': 'persistent', 'serviceTier': tier})
+            self.assertEqual(desktop.bridge.view(THREAD)['effort'], 'persistent')
+        desktop.catalog['models'][0]['efforts'] = ['medium']
+        self.assertEqual(self.request('POST', url, {'model': model, 'effort': 'persistent', 'fastMode': True}, headers)[0], 400)
+        self.assertEqual(len(desktop.calls()), 2)
+        self.assertEqual(desktop.reads, [True, True, True])
 
     def test_authenticated_settings_forward_boolean_only_and_preserve_legacy_omission(self):
         writes=[]

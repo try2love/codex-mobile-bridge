@@ -17,6 +17,7 @@ import urllib.error
 import urllib.request
 
 from bridge.clients.errors import BridgeUnavailable, ResumePreflightBlocked
+from bridge.features.accounts.models import valid_effort
 from bridge.features.sessions.stream_json import JsonReader, JsonStream
 from bridge.platforms.antigravity import endpoint, invalidate_endpoint_cache, verify_endpoint
 from .model import SLASH_NAME, SURFACE_LABELS, format_tool_call, _parse_iso_seconds
@@ -529,12 +530,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         raise BridgeUnavailable('Antigravity 本机服务不允许重定向')
 
 
-_EFFORT_ORDER = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra')
-_EFFORT_RANK = {name: idx for idx, name in enumerate(_EFFORT_ORDER)}
-_EFFORT_LABEL_RE = re.compile(
-    r'^(?P<base>.+?)\s*\((?P<effort>' + '|'.join(_EFFORT_ORDER) + r')\)$',
-    re.IGNORECASE,
-)
+# Legacy clients only supply display labels. Keep their ordering and avoid
+# interpreting arbitrary parenthesized model names as effort declarations.
+_EFFORT_RANK = {name: idx for idx, name in enumerate(('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'))}
+_EFFORT_LABEL_RE = re.compile(r'^(?P<base>.+?)\s*\((?P<effort>[^()]+)\)$')
 _ORCHESTRATOR_LABEL_RE = re.compile(r'^Orchestrator\s*\((?P<target>.+?)\)\s*$', re.IGNORECASE)
 
 
@@ -561,17 +560,22 @@ def _explicit_native_model(model):
     return stripped.upper() if re.fullmatch(r'MODEL_[A-Z0-9_]+', stripped, re.IGNORECASE | re.ASCII) else ''
 
 
-def _split_model_variant(model_id, label):
+def _split_model_variant(model_id, label, grouped_models):
     """Extract (base_id, base_name, effort) when a model label carries an effort suffix."""
     text = str(label or '').strip()
     match = _EFFORT_LABEL_RE.match(text)
-    if not match:
+    if not match or not valid_effort(match.group('effort')) or _ORCHESTRATOR_LABEL_RE.match(text):
         return model_id, (text or model_id), ''
     base_name = match.group('base').strip()
     effort = match.group('effort').lower()
     if not base_name:
         return model_id, (text or model_id), ''
     stripped_id = re.sub(rf'[-_]{re.escape(effort)}$', '', model_id, flags=re.IGNORECASE).strip('-_')
+    if effort not in _EFFORT_RANK:
+        group = grouped_models.get(stripped_id)
+        if (stripped_id == model_id or not isinstance(group, dict)
+                or group.get('defaultThinkingSuffix') != effort):
+            return model_id, text, ''
     if stripped_id and stripped_id != model_id:
         return stripped_id, base_name, effort
     slug = re.sub(r'[^a-z0-9.]+', '-', base_name.lower()).strip('-')
@@ -1584,7 +1588,7 @@ class AntigravityCli:
                     and enabled_enums.get(replacement.get('newModelId')) == {replacement.get('newModelEnum')}):
                 continue
             raw_label = row.get('label') or mid
-            base_id, base_name, effort = _split_model_variant(mid, raw_label)
+            base_id, base_name, effort = _split_model_variant(mid, raw_label, grouped_models)
             if not effort:
                 ungrouped_ids.add(mid)
             else:
@@ -1642,7 +1646,7 @@ class AntigravityCli:
             bucket = groups[key]
             if bucket['grouped']:
                 variants = bucket['variants']
-                efforts = sorted(variants.keys(), key=lambda item: _EFFORT_RANK.get(item, len(_EFFORT_ORDER)))
+                efforts = sorted(variants, key=lambda item: _EFFORT_RANK.get(item, len(_EFFORT_RANK)))
                 ordered_variants = {eff: variants[eff] for eff in efforts}
                 group_info = grouped_models.get(bucket['id'])
                 raw_display = group_info.get('displayName') if isinstance(group_info, dict) else None

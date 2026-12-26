@@ -1621,7 +1621,8 @@ function applyEntryCapabilities(view){
   $('work-mode').hidden=caps.plan===false;
 }
 function modelEffortName(value){
-  return t(({none:'无',minimal:'最低',low:'低',medium:'中',high:'高',xhigh:'极高',max:'Max',ultra:'Ultra'})[value]||value);
+  const labels={none:'无',minimal:'最低',low:'低',medium:'中',high:'高',xhigh:'极高',max:'Max',ultra:'Ultra'};
+  return Object.hasOwn(labels,value)?t(labels[value]):value;
 }
 function renderComposerModel(view=state){
   const model=view?.model||'',rows=catalogData.models;
@@ -2185,47 +2186,69 @@ function renderModelChoices(){
 function renderEffortChoices(){
   const list=$('effort-options');list.replaceChildren();
   const count=$('effort-select').children.length;
+  list.hidden=!count;
   list.style.setProperty('--effort-columns',count<=4?Math.max(1,count):count<=6?3:4);
   for(const option of $('effort-select').children){
     const row=el('label','effort-choice'),input=el('input'),name=el('span','',modelEffortName(option.value));
     input.type='radio';input.name='effort-choice';input.value=option.value;input.checked=option.value===$('effort-select').value;input.disabled=modelSaving||$('effort-select').disabled;
-    input.onchange=()=>{if(input.checked){$('effort-select').value=input.value;modelSelectionRevision++;}};
+    input.onchange=()=>{if(input.checked){$('effort-select').value=input.value;$('effort-select').onchange();}};
     row.append(input,name);list.append(row);
   }
 }
-function renderEfforts({effort=state?.effort,keepFast=false}={}){
+function selectedModelId(){
+  const id=$('model-select').value;
+  return id==='__custom__'?$('custom-model').value.trim():id;
+}
+function modelDraft(){
+  return {model:selectedModelId(),
+    effort:$('custom-effort').hidden?$('effort-select').value:$('custom-effort').value.trim(),...fastModeControl.payload()};
+}
+function updateModelSave(){
+  const missing=$('effort-select').required&&!$('effort-select').value;
+  const message=t('所选思考强度已不可用，请重新选择模型或思考强度。');
+  if(missing)$('model-error').textContent=message;
+  else if($('model-error').textContent===message)$('model-error').textContent='';
+  $('model-save').disabled=modelIdentityInvalid||modelScope!==modelScopeKey()||!state?.connected||!selectedModelId()||missing;
+}
+function renderEfforts({effort=state?.effort,keepFast=false,retain=false}={}){
   const id=$('model-select').value,models=Array.isArray(catalogData?.models)?catalogData.models:[];
-  const model=models.find(m=>m.id===(id==='__custom__'?$('custom-model').value.trim():id));
+  const selected=selectedModelId(),model=models.find(m=>m.id===selected);
   for(const input of $('model-options').querySelectorAll('input'))input.checked=input.value===id;
   $('custom-model-label').hidden=id!=='__custom__';$('custom-model').required=id==='__custom__';
-  const options=model?.efforts?.length?model.efforts:['none','minimal','low','medium','high','xhigh','max','ultra'];
-  $('effort-select').replaceChildren(...(!model?.efforts?.length?[new Option(t('沿用原生默认'),'')]:[]),...options.map(value=>new Option(value,value)));
-  $('effort-select').value=options.includes(effort)?effort:options.includes(model?.defaultEffort)?model.defaultEffort:model?.efforts?.length?options[0]:'';
-  $('effort-select').disabled=!options.length;
+  const options=Array.isArray(model?.efforts)?model.efforts:[],select=$('effort-select'),manual=$('custom-effort');
+  if(!keepFast)fastModeControl.select(id);
+  const sameModel=selected===(state?.model||catalogResults.models?.currentModel);
+  const preserve=retain||(sameModel&&effort&&fastModeControl.available());
+  select.replaceChildren(...options.map(value=>new Option(value,value)));
+  select.required=!!options.length;select.disabled=!options.length;
+  select.value=options.includes(effort)?effort:preserve?'':options.includes(model?.defaultEffort)?model.defaultEffort:options[0]||'';
+  manual.hidden=!!options.length;manual.disabled=manual.hidden;
+  manual.value=!manual.hidden&&(retain||sameModel)?effort||'':'';
   renderEffortChoices();
-  if(!keepFast)fastModeControl.select(id);$('model-save').disabled=modelIdentityInvalid||modelScope!==modelScopeKey()||!state?.connected||!id||(id==='__custom__'&&!$('custom-model').value.trim());
+  updateModelSave();
 }
 async function openModelDialog(forceRefresh=false){
   if(window.BridgeOfflineReads?.active()){if(!forceRefresh)return openCodexOfflineRead('models');return;}
   if(modelSaving)return;
   $('model-refresh').disabled=true;
-  const draft=()=>({model:$('model-select').value==='__custom__'?$('custom-model').value:$('model-select').value,effort:$('effort-select').value}),previous=forceRefresh?draft():null,selectionRevision=modelSelectionRevision;
+  const previous=forceRefresh&&modelScope===modelScopeKey()?modelDraft():null,selectionRevision=modelSelectionRevision;
   const request=++modelRequest,target=chatKey();modelTarget=target;modelIdentityInvalid=modelIdentityInvalid&&modelScope===modelScopeKey();modelScope=modelScopeKey();fastModeControl.reset();
   $('model-form').querySelectorAll('input,select,button').forEach(n=>n.disabled=false);
   const identity=state?.modelCatalogIdentity||'',scope=JSON.stringify([listIdentity,currentId,currentHost,state?.provider,identity]),cached=window.BridgeModelCatalogCache.read(modelCatalogs,[listIdentity,currentHost,'codex'],identity)||(catalogResults.models?._scope===scope?catalogResults.models:null);
   const active=()=>request===modelRequest&&target===chatKey()&&scope===JSON.stringify([listIdentity,currentId,currentHost,state?.provider,state?.modelCatalogIdentity||'']);
   const showCatalog=catalog=>{
     window.BridgeOfflineReads?.saveModels(codexOfflineReadRoute(),state?.draftAccountIdentity,catalog);
-    const retained=modelSelectionRevision!==selectionRevision?draft():previous;
+    const retained=modelSelectionRevision!==selectionRevision||fastModeControl.dirty?modelDraft():previous;
     catalogData.models=catalog.models;catalogResults.models=catalog;
     $('model-select').replaceChildren(...(catalog.modelSource==='api'?[new Option(t('请选择上游模型'),'')]:[]),...(Array.isArray(catalog.models)?catalog.models:[]).map(m=>new Option(m.name,m.id)),new Option(t('自定义模型…'),'__custom__'));
     const current=retained?retained.model:state?.model||catalog.currentModel,models=Array.isArray(catalog.models)?catalog.models:[],known=models.some(m=>m.id===current);$('model-select').value=known?current:!retained&&catalog.modelSource==='api'&&models.length?'':'__custom__';$('custom-model').value=current||'';
     $('model-error').textContent=catalog.modelSource==='api'&&!known&&models.length?t('当前聊天模型不在上游列表中，请选择可用模型后应用。'):'';
     const updated=catalog.cache?.updatedAt;$('model-updated').textContent=[catalog.modelError?t(catalog.modelError):'',Number.isFinite(updated)&&updated>0?t('更新于：')+new Date(updated*1000).toLocaleString(BridgeI18n.locale()):''].filter(Boolean).join(' · ');
-    renderModelChoices();fastModeControl.open(catalog,state,$('model-select').value);renderEfforts({effort:retained?retained.effort:state?.effort});
+    renderModelChoices();fastModeControl.open(catalog,state,$('model-select').value,retained?.fastMode);
+    renderEfforts({effort:retained?retained.effort:state?.effort||catalog.currentEffort,keepFast:true,retain:!!retained});
   };
   renderCodexQuota();codexQuota.refresh();
-  $('model-error').textContent='';if(cached?.models?.length)showCatalog(cached);else{$('model-updated').textContent='';$('model-select').replaceChildren(new Option(t('读取模型列表…'),''));$('model-options').textContent=t('读取模型列表…');$('effort-options').replaceChildren();$('model-save').disabled=true;}if(!$('model-dialog').open)$('model-dialog').showModal();
+  $('model-error').textContent='';if(cached?.models?.length)showCatalog(cached);else{$('model-updated').textContent='';$('model-select').replaceChildren(new Option(t('读取模型列表…'),''));$('model-options').textContent=t('读取模型列表…');$('effort-options').replaceChildren();$('custom-effort').hidden=true;$('custom-effort').value='';$('model-save').disabled=true;}if(!$('model-dialog').open)$('model-dialog').showModal();
   try{
     const catalog=await loadCatalogKind('models',forceRefresh);
     if(!active()){if(request===modelRequest)$('model-dialog').close();return;}
@@ -2241,18 +2264,19 @@ $('model-button').onclick=()=>openModelDialog();
 $('model-refresh').onclick=()=>openModelDialog(true);
 $('model-select').onchange=()=>{modelSelectionRevision++;renderEfforts();};
 $('custom-model').oninput=()=>{modelSelectionRevision++;renderEfforts();};
-$('effort-select').onchange=()=>{modelSelectionRevision++;};
+$('effort-select').onchange=()=>{modelSelectionRevision++;updateModelSave();};
+$('custom-effort').oninput=()=>{modelSelectionRevision++;};
 $('model-form').onsubmit=async event=>{
   event.preventDefault();if(window.BridgeOfflineReads?.active()||modelSaving||modelIdentityInvalid||modelScope!==modelScopeKey()||modelTarget!==chatKey()||$('model-save').disabled)return;
   const request=modelRequest,target=currentId,host=currentHost;
-  const model=$('model-select').value==='__custom__'?$('custom-model').value.trim():$('model-select').value;
-  const body={model,...($('effort-select').value?{effort:$('effort-select').value}:{}),...fastModeControl.payload()};
+  const {model,effort,...speed}=modelDraft();
+  const body={model,...(effort?{effort}:{}),...speed};
   modelSaving=true;fastModeControl.setBusy(true);$('model-form').querySelectorAll('input,select,button').forEach(n=>n.disabled=true);$('model-save').disabled=true;$('model-error').textContent='';
   try{
     const result=await api(sessionUrl(target,'settings',host),body);
     if(request===modelRequest&&chatKey(target,host)===chatKey()){$('model-dialog').close();toast(result.confirmed?t('桌面模型设置已同步'):t('桌面已接受设置，等待同步'));}
   }catch(e){if(request===modelRequest&&chatKey(target,host)===chatKey())$('model-error').textContent=t(e.message);}
-  finally{modelSaving=false;if(request===modelRequest){$('model-form').querySelectorAll('input,select,button').forEach(n=>n.disabled=false);fastModeControl.setBusy(false);renderEfforts({effort:body.effort,keepFast:true});}}
+  finally{modelSaving=false;if(request===modelRequest){$('model-form').querySelectorAll('input,select,button').forEach(n=>n.disabled=false);fastModeControl.setBusy(false);renderEfforts({effort,keepFast:true,retain:true});}}
 };
 function renderSkillPills(){
   $('skill-count').textContent=selectedSkills.size?'('+selectedSkills.size+')':'';

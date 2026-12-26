@@ -343,7 +343,7 @@ class RemoteStore:
 
 def _catalog_source():
     source = source_text('clients/codex/catalog.py').replace(
-        'from bridge.features.accounts.models import model_catalog', '').replace(
+        'from bridge.features.accounts.models import model_catalog, reasoning_efforts', '').replace(
         'from bridge.clients.codex.configuration import magpie_managed', '')
     # SSH helpers rediscover their explicit runtime on every request. Local
     # App ownership and Windows installation inventory are not available there.

@@ -23,6 +23,29 @@ def valid_model_id(value):
                     for character in value))
 
 
+def valid_effort(value):
+    """Validate the wire identifier only. The selected model owns the vocabulary."""
+    return isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', value) is not None
+
+
+def supports_effort(model, effort, *, manual=False):
+    """Manual entry fills absent metadata but cannot override a known restriction."""
+    if model and model.get('supportsEffort') is False:
+        return False
+    levels = (model or {}).get('efforts')
+    return effort in levels if levels else manual
+
+
+def reasoning_efforts(levels):
+    """Preserve advertised spelling and order across native and API catalogs."""
+    values = {}
+    for level in levels if isinstance(levels, list) else ():
+        effort = level.get('reasoningEffort', level.get('effort')) if isinstance(level, dict) else level
+        if valid_effort(effort):
+            values[effort] = None
+    return list(values)
+
+
 def model_catalog(base_url, key, *, headers=None, query_params=None):
     url = base_url.rstrip('/')+'/models'
     if query_params:
@@ -59,17 +82,13 @@ def model_catalog(base_url, key, *, headers=None, query_params=None):
                 continue
             identifier = row[field]
             levels = row.get('supportedReasoningEfforts', row.get('supported_reasoning_levels', []))
-            efforts = []
-            for level in levels if isinstance(levels, list) else []:
-                effort = level.get('reasoningEffort', level.get('effort')) if isinstance(level, dict) else level
-                if isinstance(effort, str) and effort in ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra') and effort not in efforts:
-                    efforts.append(effort)
+            efforts = reasoning_efforts(levels)
             if 'supportedReasoningEfforts' not in row and 'supported_reasoning_levels' not in row:
                 capabilities = row.get('capabilities')
                 native = capabilities.get('effort') if isinstance(capabilities, dict) else None
                 if isinstance(native, dict) and native.get('supported') is True:
-                    efforts = [level for level in ('low', 'medium', 'high', 'xhigh', 'max')
-                               if isinstance(native.get(level), dict) and native[level].get('supported') is True]
+                    efforts = [level for level, info in native.items() if valid_effort(level)
+                               and isinstance(info, dict) and info.get('supported') is True]
             default = row.get('defaultReasoningEffort', row.get('default_reasoning_level'))
             name = row.get('displayName') or row.get('display_name') or row.get('name')
             result.setdefault(identifier, {'id': identifier, 'name': name if isinstance(name, str) else identifier,

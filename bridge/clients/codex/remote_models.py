@@ -96,12 +96,7 @@ def remote_model_worker(value):
         _, after = _environment_snapshot(home, cwd, provider, config, account)
         if identity != after:
             return {'error': REMOTE_MODEL_CHANGED}
-        models = [{'id': item['model'], 'name': item.get('displayName') or item['model'],
-                   'description': item.get('description', ''),
-                   'efforts': [level['reasoningEffort'] for level in item.get('supportedReasoningEfforts') or []],
-                   'defaultEffort': item.get('defaultReasoningEffort'), 'isDefault': False,
-                   'fastTier': None, 'defaultServiceTier': None}
-                  for item in result.get('models') or [] if isinstance(item, dict) and item.get('model')]
+        models = Catalog.normalize_models(result.get('models') or [])
         return {'identity': identity, 'models': models, 'modelSource': 'api',
                 'modelError': result.get('modelError')}
     except (OSError, ValueError, CatalogError, KeyError, TypeError):

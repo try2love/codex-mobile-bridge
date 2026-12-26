@@ -22,7 +22,8 @@ from bridge.clients.codex.configuration import magpie_managed
 from bridge.clients.codex.catalog import Catalog, normalize_native_skills
 from bridge.features.sessions import linux_permissions
 from bridge.features.accounts.draft_identity import draft_identity
-from bridge.features.sessions.model import normalize_state, normalize_request, computer_use_approval, context_usage, codex_compaction_ready
+from bridge.features.accounts.models import valid_effort, valid_model_id
+from bridge.features.sessions.model import normalize_state, normalize_request, computer_use_approval, context_usage, codex_compaction_ready, model_settings
 from bridge.features.sessions.timeline import Timeline
 from bridge.features.sessions.tool_images import public_turns, timeline_turns
 from bridge.features.sessions import sync as history_sync
@@ -1497,25 +1498,20 @@ class WslEntry(WslFeatures):
 
     @_entry_write
     def settings(self, identifier, model, effort, *, fast_mode=None):
-        if (not isinstance(model, str) or not model or len(model) > 200 or any(c in model for c in '\r\n\0')
-                or effort not in (None, 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra')):
+        if not valid_model_id(model) or effort is not None and not valid_effort(effort):
             raise ValueError('模型或推理强度无效')
         if fast_mode is not None and not isinstance(fast_mode, bool):
             raise ValueError('Fast 模式开关无效')
         with self.session(identifier, attach=False).action_lock:
             runtime, thread = self._target(identifier)
-            settings = {'model': model, 'effort': effort}
-            if fast_mode is not None:
-                catalog = self.catalog(identifier, refresh=True, kind='models')
-                known = next((m for m in catalog['models'] if m['id'] == model), None)
-                if not catalog.get('fastMode', {}).get('allowed') or not known or not known.get('fastTier'):
-                    raise ValueError('当前账号、模型或工作区不支持 Fast 模式，请刷新模型设置')
-                settings['serviceTier'] = known['fastTier'] if fast_mode else 'default'
+            catalog = (self.catalog(identifier, refresh=fast_mode is not None, kind='models')
+                       if effort is not None or fast_mode is not None else {})
+            settings = model_settings(catalog, model, effort, fast_mode)
             self._subscribe(identifier, runtime, thread)
             runtime.request('thread/settings/update', {'threadId': identifier, **settings})
             self._refresh(self.live[identifier])
             view = self.live[identifier].view()
-            return {'applied': True, 'confirmed': view.get('model') == model and view.get('effort') == effort and
+            return {'applied': True, 'confirmed': view.get('model') == model and (effort is None or view.get('effort') == effort) and
                     (fast_mode is None or (self.live[identifier].state.get('latestThreadSettings') or {}).get('serviceTier') == settings['serviceTier'])}
 
     def catalog(self, identifier, refresh=False, kind=None, **options):

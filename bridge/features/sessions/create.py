@@ -6,6 +6,7 @@ returning, so the desktop can become the sole execution owner.
 import json
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -313,7 +314,8 @@ def model_overrides(model=None, effort=None):
         return {}
     if not isinstance(model, str) or not model or len(model) > 300 or any(c.isspace() or ord(c) < 32 for c in model):
         raise CreationUnavailable('新会话模型无效')
-    if effort is not None and effort not in ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'):
+    # Also executed standalone over SSH/WSL. Catalog membership was checked before dispatch.
+    if effort is not None and (not isinstance(effort, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', effort)):
         raise CreationUnavailable('新会话思考强度无效')
     return {'model': model, **({'config': {'model_reasoning_effort': effort}} if effort is not None else {})}
 

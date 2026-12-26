@@ -20,6 +20,7 @@ from bridge.clients.claude.session_registry import assert_session_closed
 from bridge.clients.claude.creation import creation_launch_options
 from bridge.clients.errors import BridgeUnavailable, ResumePreflightBlocked
 from bridge.clients.uploads import DesktopUploads
+from bridge.features.accounts.models import supports_effort, valid_effort
 from bridge.features.sessions.stream_json import json_records
 from bridge.features.sessions.display_metadata import confirm_native_title
 
@@ -180,10 +181,10 @@ def _model_catalog(catalog):
         if resolved and resolved not in name:
             name += ' · ' + resolved
         levels = item.get('supportedEffortLevels')
-        efforts = ([level for level in levels if level in ('low', 'medium', 'high', 'xhigh', 'max')]
+        efforts = ([level for level in levels if valid_effort(level)]
                    if isinstance(levels, list) and item.get('supportsEffort') is True else [])
         rows[identifier] = {'id': identifier, 'name': name,
-                            'efforts': ['auto', *dict.fromkeys(efforts)] if efforts else [],
+                            'efforts': list(dict.fromkeys(['auto', *efforts])) if efforts else [],
                             **({'supportsEffort': item['supportsEffort']} if type(item.get('supportsEffort')) is bool else {}),
                             **({'defaultEffort': 'auto'} if efforts else {})}
     return list(rows.values())
@@ -247,9 +248,9 @@ def _set_cli_settings(owned, body):
             raise ValueError('请输入有效的模型名称')
         selected = {'id': identifier, 'efforts': []}
     effort = body.get('effort')
-    if body.get('manualEffort') is True and (not isinstance(effort, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', effort)):
+    if body.get('manualEffort') is True and not valid_effort(effort):
         raise ValueError('请输入有效的思考强度')
-    if effort is not None and body.get('manualEffort') is not True and effort not in selected['efforts']:
+    if effort is not None and not supports_effort(selected, effort, manual=body.get('manualEffort') is True):
         raise ValueError('该模型不支持此思考强度')
     _applied_settings(owned)
     target = next((item for item in owned.catalog.get('models') or []

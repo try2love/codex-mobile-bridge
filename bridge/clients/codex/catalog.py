@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from bridge.features.accounts.models import model_catalog
+from bridge.features.accounts.models import model_catalog, reasoning_efforts
 from bridge.clients.codex.configuration import magpie_managed
 
 logger = logging.getLogger(__name__)
@@ -345,11 +345,11 @@ class Catalog:
             identifier = row.get('model') or row.get('id')
             if not isinstance(identifier, str) or not identifier.strip():
                 continue
+            efforts = reasoning_efforts(row.get('supportedReasoningEfforts'))
+            default = row.get('defaultReasoningEffort')
             result.append({'id': identifier, 'name': row.get('displayName') or identifier,
                            'description': row.get('description') or '',
-                           'efforts': [e['reasoningEffort'] for e in row.get('supportedReasoningEfforts') or []
-                                       if isinstance(e, dict) and e.get('reasoningEffort')],
-                           'defaultEffort': row.get('defaultReasoningEffort'),
+                           'efforts': efforts, 'defaultEffort': default if default in efforts else None,
                            'isDefault': row.get('isDefault', False), 'fastTier': cls.fast_tier(row),
                            'defaultServiceTier': row.get('defaultServiceTier')})
         return result
@@ -912,9 +912,7 @@ class Catalog:
                         for row in models:
                             info = self._dict(native.get(row['id']))
                             if not row['efforts']:
-                                row['efforts'] = [level['reasoningEffort']
-                                                  for level in self._list(info.get('supportedReasoningEfforts'))
-                                                  if isinstance(level, dict) and level.get('reasoningEffort')]
+                                row['efforts'] = reasoning_efforts(info.get('supportedReasoningEfforts'))
                                 row['defaultEffort'] = info.get('defaultReasoningEffort')
                     except CatalogError:
                         pass  # Optional metadata must not discard a valid upstream list.

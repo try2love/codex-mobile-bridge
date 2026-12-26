@@ -128,6 +128,21 @@ class ApiModelAuthTests(unittest.TestCase):
         self.assertEqual(public['models'][0]['efforts'], [])
         self.assertIsNone(public['models'][0]['defaultEffort'])
 
+    def test_efforts_follow_each_providers_order_and_explicit_capabilities(self):
+        payload = {'data': [
+            {'id': 'one', 'supportedReasoningEfforts': [{'reasoningEffort': 'future-7'}, 'high',
+                'future-7', 'bad value', 'a' * 65, None, False, {}], 'defaultReasoningEffort': 'future-7'},
+            {'id': 'two', 'supported_reasoning_levels': [{'effort': 'persistent'}, {'effort': 'medium'}]},
+            {'id': 'three', 'capabilities': {'effort': {'supported': True, 'future-7': {'supported': True},
+                'high': {'supported': False}, 'bad value': {'supported': True}}}}]}
+        with patch('bridge.features.accounts.models.build_opener') as factory:
+            factory.return_value.open.return_value = io.BytesIO(json.dumps(payload).encode())
+            rows = {row['id']: row for row in model_catalog('https://fixture.invalid/v1', 'fixture-key')}
+        self.assertEqual(rows['one']['efforts'], ['future-7', 'high'])
+        self.assertEqual(rows['one']['defaultEffort'], 'future-7')
+        self.assertEqual(rows['two']['efforts'], ['persistent', 'medium'])
+        self.assertEqual(rows['three']['efforts'], ['future-7'])
+
     def test_claude_explicit_effort_capabilities_exclude_unsupported_levels_and_retired_models(self):
         payload = {'data': [
             {'id': 'available', 'lifecycle': 'active', 'capabilities': {'effort': {'supported': True,
