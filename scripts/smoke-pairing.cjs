@@ -3,6 +3,7 @@
 const {app,BrowserWindow}=require('electron');
 const fs=require('node:fs'),path=require('node:path'),net=require('node:net'),assert=require('node:assert/strict');
 const {runWorker,workerFor}=require('../desktop/shared/controller.cjs');
+const {trustTestListener}=require('./smoke-phone.cjs');
 const {PNG}=require('pngjs'),decode=require('jsqr');
 const root=path.resolve(__dirname,'..');
 fs.mkdirSync(path.join(root,'.tmp'),{recursive:true});
@@ -14,6 +15,8 @@ const worker=(action,payload)=>runWorker(workerConfig,action,payload);
 async function freePort(){const server=net.createServer();await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const port=server.address().port;await new Promise(resolve=>server.close(resolve));return port;}
 async function until(fn,label){for(let i=0;i<60;i++){if(await fn())return;await new Promise(resolve=>setTimeout(resolve,200));}throw Error('Timed out: '+label);}
 function decodeImage(dataUrl){const image=PNG.sync.read(Buffer.from(dataUrl.split(',')[1],'base64'));return decode(new Uint8ClampedArray(image.data),image.width,image.height).data;}
+function report(error){console.error(String(error.stack||error).replace(/#pair=[A-Za-z0-9_-]+/g,'#pair=[redacted]'));}
+app.on('window-all-closed',()=>{}); // Wait for gateway cleanup and the explicit test exit code.
 app.whenReady().then(async()=>{
   let desktop,phone,nativePhone,started=false,exitCode=0;
   try{
@@ -53,6 +56,7 @@ app.whenReady().then(async()=>{
     const currentUrl=decodeImage(current.image);
     const expandedImage=(await desktop.capturePage()).toPNG();
     phone=new BrowserWindow({show:false,width:390,height:844,webPreferences:{partition:'pairing-'+Date.now(),contextIsolation:true,nodeIntegration:false,sandbox:true}});
+    trustTestListener(phone.webContents.session,data,currentUrl);
     let leaked=false;
     phone.webContents.session.webRequest.onBeforeRequest((details,callback)=>{if(new URL(details.url).search.includes('pair='))leaked=true;callback({});});
     await phone.loadURL(currentUrl);
@@ -83,6 +87,7 @@ app.whenReady().then(async()=>{
       const partition='persist:pairing-native-'+platform;
       const openNative=()=>{
         const view=new BrowserWindow({show:false,width:390,height:844,webPreferences:{partition,contextIsolation:true,nodeIntegration:false,sandbox:true}});
+        trustTestListener(view.webContents.session,data,currentUrl);
         view.webContents.setUserAgent('Mozilla/5.0 BridgeMobile/0.1-'+platform);return view;
       };
       const entry=(await worker('snapshot')).urls.find(url=>new URL(url).hostname===new URL(currentUrl).hostname);
@@ -114,6 +119,6 @@ app.whenReady().then(async()=>{
     fs.writeFileSync(path.join(data,'desktop-collapsed.png'),(await desktop.capturePage()).toPNG());
     fs.writeFileSync(path.join(data,'phone-signed-in.png'),(await phone.capturePage()).toPNG());
     console.log(JSON.stringify({ok:true,data,checks:['QR PNG decode','Overview opens the shared dialog','polling and locale preserve open grant','refresh revokes previous QR','automatic phone login','fragment removed; no token in query parameters','one-time replay rejected','password fallback','dialog dismissal revokes its grant','Android+iOS native UA select durable binding','persistent cookie and gateway restart retain binding','used QR retains existing binding','desktop revocation enforced','no overflow at 390px']}));
-  }catch(error){console.error(error);exitCode=1;}
-  finally{desktop?.destroy();phone?.destroy();nativePhone?.destroy();if(started)try{await worker('stop');}catch(error){console.error(error);exitCode=1;}app.exit(exitCode);}
+  }catch(error){report(error);exitCode=1;}
+  finally{desktop?.destroy();phone?.destroy();nativePhone?.destroy();if(started)try{await worker('stop');}catch(error){report(error);exitCode=1;}process.exitCode=exitCode;app.exit(exitCode);}
 });

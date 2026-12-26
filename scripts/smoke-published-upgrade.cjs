@@ -5,6 +5,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=require('node:path');
 const {spawn,execFileSync}=require('node:child_process'),net=require('node:net');
 const {createHash,createPublicKey,randomUUID}=require('node:crypto');
+const {pairPhone,verifyPhone,userAgent}=require('./smoke-phone.cjs');
 const {runWorker}=require('../desktop/shared/controller.cjs');
 const oldVersion='2.2.1',preview4Version='2.2.2-preview.4',previousStableVersion='2.2.3',previousPreviewVersion='2.2.3-preview.3',currentPreviewVersion='2.2.3-preview.4',preview224Version='2.2.4-preview.1',preview224P2Version='2.2.4-preview.2',preview224P3Version='2.2.4-preview.3',candidateVersion=require('../package.json').version;
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -568,30 +569,23 @@ async function main(){
         assert.equal(metadata.version,version);assert.equal(metadata.arch,process.arch);assert.equal(metadata.platform,process.platform);
         if(version===candidateVersion)assert.equal(metadata.dataFormat,'bridge-data-v1','Candidate installed metadata must declare its reviewed data format');
       };
-      const pair=async()=>{
-        const snapshot=await worker('snapshot'),entry=snapshot.urls.find(value=>{const url=new URL(value);return url.protocol==='http:'&&!['127.0.0.1','localhost','::1'].includes(url.hostname);});assert.ok(entry,'LAN pairing entry');
-        const grant=await worker('pairing',{action:'create',url:entry});
-        const response=await fetch(new URL('/api/pair',entry),{method:'POST',headers:{Origin:new URL(entry).origin,'Content-Type':'application/json','User-Agent':'BridgeMobile/0.1-Android'},body:JSON.stringify({token:new URL(grant.url).hash.slice('#pair='.length)})});
-        assert.equal(response.status,200);await response.json();const cookie=response.headers.get('set-cookie').split(';')[0];
-        assert.match(cookie,/^codex_mobile_session(?:_[a-f0-9]{24})?=/);phones.push({entry,cookie});
-      };
+      const browserOrigin='http://127.0.0.1:'+port;
+      const password=randomUUID();
       const verifyData=async(phase,{seed=false,preview=false}={})=>{
         await worker('start');await until(async()=>(await fetch(`http://127.0.0.1:${port}/api/auth`,{signal:AbortSignal.timeout(2000)})).ok,'fixture gateway');
         const assetResponse=await fetch(`http://127.0.0.1:${port}/activity.js`);assert.equal(assetResponse.status,200);
         const servedActivitySha256=createHash('sha256').update(Buffer.from(await assetResponse.arrayBuffer())).digest('hex');
         if(['candidate','cancelled-return','recovered-candidate','manual-handoff'].includes(phase))assert.equal(servedActivitySha256,candidateActivitySha256,'running gateway serves the frozen patch bytes');
         if(phase==='baseline'&&baseline===candidateVersion)assert.notEqual(servedActivitySha256,candidateActivitySha256,'original same-version gateway must serve different bytes');
+        const legacy=seed||phase==='returned-stable';
         if(seed||preview){
-          await pair();
+          phones.push(await pairPhone(worker,data,{legacy}));
           const before=new Set(accounts),value=await worker('accounts',{action:'addApi',name:preview?'Synthetic preview account':'Synthetic original account',baseUrl:'https://fixture.invalid/v1',apiKey:preview?'synthetic-preview-key':'synthetic-original-key',model:'gemini-fixture'});
           const added=value.accounts.filter(row=>!before.has(row.id));assert.equal(added.length,1);accounts.push(added[0].id);
           accountBytes.set(added[0].id,await fs.readFile(path.join(data,'accounts',added[0].id,'api.json')));
         }
         for(const phone of phones){
-          const response=await fetch(new URL('/api/auth',phone.entry),{headers:{Cookie:phone.cookie,'User-Agent':'BridgeMobile/0.1-Android'}});assert.equal(response.status,200);
-          const auth=await response.json();assert.equal(auth.authenticated,true);assert.equal(auth.trustedDevice,true);
-          const state=JSON.parse(await fs.readFile(path.join(data,'auth-sessions.json'),'utf8')),key=createHash('sha256').update(phone.cookie.slice(phone.cookie.indexOf('=')+1)).digest('hex');
-          assert.equal(state.sessions[key]?.trustedDevice,true);assert.equal(state.sessions[key]?.expires,0);
+          const auth=await verifyPhone(data,phone,{worker,legacy,approve:preview&&phone===phones[0]});
           if(!scope)scope={gateway:auth.draftIdentity,provider:'codex',account:'synthetic-account',host:'local',session:'synthetic-original-chat'};
           assert.equal(auth.draftIdentity,scope.gateway,'same verified draft gateway');
         }
@@ -599,11 +593,20 @@ async function main(){
         for(const [id,bytes] of accountBytes)assert.deepEqual(await fs.readFile(path.join(data,'accounts',id,'api.json')),bytes,'saved synthetic account credential bytes');
         if(seed)drafts.push({scope,text:draftText});
         if(preview)drafts.push({scope:{...scope,session:'synthetic-preview-created-chat'},text:previewText});
-        const browser=await chromium.launchPersistentContext(profile,{headless:true,userAgent:'BridgeMobile/0.1-Android',
+        const browser=await chromium.launchPersistentContext(profile,{headless:true,userAgent,
           ...(environment==='local-mac-arm64'?{channel:'chrome'}:{})});
         try{
-          if(seed){const phone=phones[0],split=phone.cookie.indexOf('=');await browser.addCookies([{name:phone.cookie.slice(0,split),value:phone.cookie.slice(split+1),url:phone.entry,expires:Math.floor(Date.now()/1000)+86400,httpOnly:true,sameSite:'Lax'}]);}
-          const page=await browser.newPage();await page.goto(phones[0].entry,{waitUntil:'networkidle'});
+          // Preserve the original LAN cookie. Drafts are origin-scoped, so also exercise
+          // a real persistent login on the same loopback origin on every version.
+          const original=phones[0];
+          if(seed){
+            await browser.addCookies([{name:original.cookieName,value:original.cookie.split('=')[1],url:original.entry,expires:Math.floor(Date.now()/1000)+86400,httpOnly:true,sameSite:'Lax'}]);
+            const login=await browser.request.post(browserOrigin+'/api/login',{headers:{Origin:browserOrigin,'User-Agent':userAgent},data:{username:'admin',password}});
+            assert.equal(login.status(),200,'initial browser login');
+          }
+          const saved=(await browser.cookies(original.entry)).find(c=>c.name===original.cookieName);
+          assert.ok(saved?.httpOnly&&saved.name+'='+saved.value===original.cookie,'original LAN cookie retained');
+          const page=await browser.newPage();await page.goto(browserOrigin,{waitUntil:'networkidle'});
           assert.equal((await page.evaluate(async()=>await(await fetch('/api/auth')).json())).trustedDevice,true,'original persistent browser cookie');
           await page.waitForFunction(()=>typeof ComposerDrafts!=='undefined');
           for(let i=0;i<drafts.length;i++){
@@ -623,7 +626,7 @@ async function main(){
         await install(baselineArchive,target,work,'baseline');await useRuntime();await verifyVersion(baseline);
         await fs.mkdir(path.join(data,'synthetic-codex'));
         const settings=await worker('snapshot');Object.assign(settings.preferences,{port,lan:true,localAccess:true,autoStart:false,tunnel:false,connections:[],codexHome:path.join(data,'synthetic-codex'),ipcPath:path.join(data,'fixture.sock')});
-        Object.assign(settings.auth,{username:'admin',password:randomUUID(),sessionHours:0});await worker('save',settings);await fs.writeFile(path.join(data,'notification-policies.json'),'{"requests":true,"completion":false,"chats":{}}\n');
+        Object.assign(settings.auth,{username:'admin',password,sessionHours:0});await worker('save',settings);await fs.writeFile(path.join(data,'notification-policies.json'),'{"requests":true,"completion":false,"chats":{}}\n');
         const policy=baselinePolicy(baseline);
         await inspectDesktop(files.app,data,baseline,work,'baseline',async({ui,main})=>{
           await ui.evaluate("tab('updates')");

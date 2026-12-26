@@ -105,6 +105,8 @@ test('release caller grants reusable desktop read permissions and keeps ordinary
   assert.equal(local.jobs.reuse.permissions,undefined);
   const matrix=desktop.jobs.package.strategy.matrix.include;
   assert.ok(matrix.includes("inputs.build_target == 'intel'"));
+  const full=JSON.parse(matrix.match(/\|\| '([^']+)'\) \}\}$/)[1]);
+  assert.deepEqual(full.map(row=>[row.os,row.arch]),[['macos-15','arm64'],['macos-15-intel','x64'],['windows-latest','x64']]);
   const selected=JSON.parse(matrix.match(/inputs.build_target == 'mac-windows-reuse' && '([^']+)'/)[1]);
   assert.deepEqual(selected,[{os:'macos-26',arch:'arm64','app-dir':'mac-arm64'},{os:'windows-latest',arch:'x64'}]);
   const windows=JSON.parse(matrix.match(/inputs.build_target == 'windows-reuse' && '([^']+)'/)[1]);
