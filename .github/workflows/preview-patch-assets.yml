@@ -37,8 +37,8 @@ jobs:
           const plan=JSON.parse(process.env.RELEASE_PLAN),repo=process.env.GITHUB_REPOSITORY;
           assert.equal(repo,'try2love/codex-mobile-bridge');
           const version=require('./package.json').version,stable=version==='2.2.3';
-          assert.ok(['2.2.3-preview.4','2.2.3','2.2.4-preview.1','2.2.4-preview.2','2.2.4-preview.3'].includes(version));assert.equal(plan.tag,'v'+version);
-          if(['2.2.4-preview.1','2.2.4-preview.2','2.2.4-preview.3'].includes(version))assert.notEqual(plan.hotfix,true);
+          assert.ok(['2.2.3-preview.4','2.2.3','2.2.4-preview.1','2.2.4-preview.2','2.2.4-preview.3','2.2.4-preview.4'].includes(version));assert.equal(plan.tag,'v'+version);
+          if(['2.2.4-preview.1','2.2.4-preview.2','2.2.4-preview.3','2.2.4-preview.4'].includes(version))assert.notEqual(plan.hotfix,true);
           if(stable){assert.notEqual(plan.hotfix,true);assert.equal(plan.main,plan.source);}
           for(const sha of [plan.source,plan.desktopSource,plan.mobileSource,plan.ciSource,plan.cloudSource,plan.upgradeSource,plan.nativeSource,plan.main])assert.match(sha,/^[a-f0-9]{40}$/);
           const git=args=>cp.execFileSync('git',args,{encoding:'utf8'}).trim();
@@ -186,7 +186,7 @@ jobs:
           (async()=>{
             const results=[];
             for(const [platform,arch,format] of [['darwin','arm64','zip'],['darwin','x64','zip'],['win32','x64','zip'],['linux','x64','deb'],['linux','arm64','deb'],['linux','x64','AppImage'],['linux','arm64','AppImage']]){
-              const current=stable?'2.2.2':version==='2.2.4-preview.3'?'2.2.4-preview.2':version==='2.2.4-preview.2'?'2.2.4-preview.1':version==='2.2.4-preview.1'?'2.2.3-preview.4':'2.2.3-preview.2';
+              const current=stable?'2.2.2':version==='2.2.4-preview.4'?'2.2.4-preview.3':version==='2.2.4-preview.3'?'2.2.4-preview.2':version==='2.2.4-preview.2'?'2.2.4-preview.1':version==='2.2.4-preview.1'?'2.2.3-preview.4':'2.2.3-preview.2';
               const updater=new Updater({current,platform,arch,format,key,fetch:read,catalogueFetch:read,directory:'.tmp/preview4-release/catalogue-'+platform+'-'+arch+'-'+format,install:async()=>{throw Error('Read-only verification must not install');}});
               const check=await updater.check();assert.equal(check.state,'available');assert.equal(check.version,version);
               const directory=await updater.listVersions(),row=directory.releases.find(r=>r.version===version);assert.ok(row);assert.equal(row.channel,stable?'stable':'preview');

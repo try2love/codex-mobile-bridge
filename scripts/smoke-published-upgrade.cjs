@@ -6,11 +6,11 @@ const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=r
 const {spawn,execFileSync}=require('node:child_process'),net=require('node:net');
 const {createHash,createPublicKey,randomUUID}=require('node:crypto');
 const {runWorker}=require('../desktop/shared/controller.cjs');
-const oldVersion='2.2.1',preview4Version='2.2.2-preview.4',previousStableVersion='2.2.3',previousPreviewVersion='2.2.3-preview.3',currentPreviewVersion='2.2.3-preview.4',preview224Version='2.2.4-preview.1',preview224P2Version='2.2.4-preview.2',candidateVersion=require('../package.json').version;
+const oldVersion='2.2.1',preview4Version='2.2.2-preview.4',previousStableVersion='2.2.3',previousPreviewVersion='2.2.3-preview.3',currentPreviewVersion='2.2.3-preview.4',preview224Version='2.2.4-preview.1',preview224P2Version='2.2.4-preview.2',preview224P3Version='2.2.4-preview.3',candidateVersion=require('../package.json').version;
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 function baselinePolicy(version,platform=process.platform){
   if(version===previousStableVersion)return {state:'current',includeCandidate:false,previewDiscoveryTested:false};
-  if([previousPreviewVersion,currentPreviewVersion,preview224Version,preview224P2Version].includes(version))return {state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true,stableChannelRejected:true};
+  if([previousPreviewVersion,currentPreviewVersion,preview224Version,preview224P2Version,preview224P3Version].includes(version))return {state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true,stableChannelRejected:true};
   assert.ok([oldVersion,'2.2.2-preview.1','2.2.2-preview.2','2.2.2-preview.3',preview4Version,previousPreviewVersion].includes(version),'Unknown official baseline');
   if(['2.2.2-preview.2','2.2.2-preview.3',preview4Version,previousPreviewVersion].includes(version))return {state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true};
   return {state:platform==='linux'?'unsupported':'current',includeCandidate:platform!=='linux'&&version===oldVersion,
@@ -31,7 +31,7 @@ async function until(fn,label,timeout=45000){
 }
 function acceptanceBaselines(scope='all'){
   assert.ok(['all','previous-preview','current-preview'].includes(scope),'Unknown acceptance baseline scope');
-  const rows=[[oldVersion,'old'],['2.2.2-preview.1','preview1'],['2.2.2-preview.2','preview2'],['2.2.2-preview.3','preview3'],[preview4Version,'preview4'],[previousStableVersion,'previous-stable'],[previousPreviewVersion,'previous-preview'],[currentPreviewVersion,'current-preview'],[preview224Version,'preview-224-1'],[preview224P2Version,'preview-224-2']];
+  const rows=[[oldVersion,'old'],['2.2.2-preview.1','preview1'],['2.2.2-preview.2','preview2'],['2.2.2-preview.3','preview3'],[preview4Version,'preview4'],[previousStableVersion,'previous-stable'],[previousPreviewVersion,'previous-preview'],[currentPreviewVersion,'current-preview'],[preview224Version,'preview-224-1'],[preview224P2Version,'preview-224-2'],[preview224P3Version,'preview-224-3']];
   return scope==='all'?rows:rows.filter(row=>row[1]===scope);
 }
 const updateReady="typeof updates==='undefined' ? !updateBusy : !updates.busy";
@@ -160,7 +160,7 @@ async function prepareCandidateRelease(directory,platform=process.platform,arch=
 }
 async function originalPreviewProof(directory,candidate,platform=process.platform,arch=process.arch,key,version=preview4Version){
   const {manifest,releaseUrl}=require('../desktop/features/updates/updater.cjs');
-  assert.ok([preview4Version,currentPreviewVersion,preview224Version,preview224P2Version].includes(version),'Expected an original preview baseline');
+  assert.ok([preview4Version,currentPreviewVersion,preview224Version,preview224P2Version,preview224P3Version].includes(version),'Expected an original preview baseline');
   key??=await fs.readFile(path.join(__dirname,'../desktop/features/updates/update-public-key.pem'));
   const original=path.join(directory,acceptanceBaselines().find(([v])=>v===version)[1]);
   const value=manifest(await fs.readFile(path.join(original,'bridge-update.json')),key,
@@ -469,7 +469,7 @@ async function selectSameVersionHotfix(ui,main,candidate){
 }
 async function upgradeThroughOriginalUpdater(files,data,work,directory,worker,baseline){
   const sameVersion=baseline===candidateVersion,optIn=!baseline.includes('-')&&candidateVersion.includes('-'),intent=sameVersion?'switch-version':optIn?'opt-in-preview':'update';
-  const candidate=await prepareCandidateRelease(directory),original=[preview4Version,currentPreviewVersion,preview224Version,preview224P2Version].includes(baseline)?await originalPreviewProof(directory,candidate.asset,process.platform,process.arch,undefined,baseline):null;let planFile,legacy;
+  const candidate=await prepareCandidateRelease(directory),original=[preview4Version,currentPreviewVersion,preview224Version,preview224P2Version,preview224P3Version].includes(baseline)?await originalPreviewProof(directory,candidate.asset,process.platform,process.arch,undefined,baseline):null;let planFile,legacy;
   const evidence=await inspectDesktop(files.app,data,baseline,work,'original-in-app-upgrade',async({ui,main,child})=>{
     await until(async()=>(await ui.evaluate('snapshot.update')).state!=='checking','original background check completion');
     await main.evaluate(transportScript(directory,true,true,true,true));
@@ -632,7 +632,7 @@ async function main(){
             assert.equal(await ui.evaluate("document.getElementById('check-update').disabled"),true);
             return;
           }
-          await main.evaluate(transportScript(directory,policy.includeCandidate,policy.channelDiscoveryTested,['2.2.2-preview.3',preview4Version,previousPreviewVersion,currentPreviewVersion,preview224Version,preview224P2Version].includes(baseline),false,baseline===preview4Version));
+          await main.evaluate(transportScript(directory,policy.includeCandidate,policy.channelDiscoveryTested,['2.2.2-preview.3',preview4Version,previousPreviewVersion,currentPreviewVersion,preview224Version,preview224P2Version,preview224P3Version].includes(baseline),false,baseline===preview4Version));
           const value=await checkFixtureUpdate(ui,main);
           assert.equal(value.state,policy.state,'official baseline release-directory behavior: '+JSON.stringify(value));
           if(policy.channelDiscoveryTested){
@@ -647,7 +647,7 @@ async function main(){
         });
         await verifyData('baseline',{seed:true});
         let upgradedByOriginalUpdater;
-        if(['2.2.2-preview.3',preview4Version,previousStableVersion,previousPreviewVersion,currentPreviewVersion,preview224Version,preview224P2Version].includes(baseline)&&process.platform!=='linux'){
+        if(['2.2.2-preview.3',preview4Version,previousStableVersion,previousPreviewVersion,currentPreviewVersion,preview224Version,preview224P2Version,preview224P3Version].includes(baseline)&&process.platform!=='linux'){
           upgradedByOriginalUpdater=await upgradeThroughOriginalUpdater(files,data,work,directory,worker,baseline);
         }else{await worker('stop');await install(candidateArchive,target,work,'candidate',baseline===candidateVersion);}
         await useRuntime();await verifyVersion(candidateVersion);

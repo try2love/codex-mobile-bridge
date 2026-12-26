@@ -22,7 +22,7 @@
 
 # Codex Mobile Bridge · A remote workbench for desktop agents
 
-> **v2.2.4-preview.3** lets you review file changes on your phone, expand historical context and revisit saved sections offline. Tool countdowns stay visible when steps are collapsed. The slash menu now has a single shortcut to the skill picker. Read the [upgrade notes](RELEASE_NOTES.md#v224-preview3) before trying it. v2.2.3 remains the latest stable release.
+> **v2.2.4-preview.4** reduces repeated downloads of long replies across all five clients and adds HTTPS and device verification for direct LAN connections. Update both your computer and phone. Read the [upgrade notes](RELEASE_NOTES.md#v224-preview4) first. v2.2.3 remains the latest stable release.
 
 > **v2.2.3 stable:** Cloud access and HarmonyOS packages, a new gateway overview, better chat reading and custom layouts, and improved native connections, live updates and mobile recovery. Update the gateway and mobile app together. See the [release notes](RELEASE_NOTES.md#v223).
 

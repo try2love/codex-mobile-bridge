@@ -10,14 +10,15 @@ import sys
 import urllib.request
 
 BASE = 'ae665c0718755ae1fae297682079445f13f6fbf3'
-VERSION = '2.2.4-preview.3'
+VERSION = '2.2.4-preview.4'
 BASELINES = (('2.2.1', 'old', False), ('2.2.2-preview.1', 'preview1', True),
              ('2.2.2-preview.2', 'preview2', True), ('2.2.2-preview.3', 'preview3', True),
              ('2.2.2-preview.4', 'preview4', True), ('2.2.3', 'previous-stable', False),
              ('2.2.3-preview.3', 'previous-preview', True),
              ('2.2.3-preview.4', 'current-preview', True),
              ('2.2.4-preview.1', 'preview-224-1', True),
-             ('2.2.4-preview.2', 'preview-224-2', True))
+             ('2.2.4-preview.2', 'preview-224-2', True),
+             ('2.2.4-preview.3', 'preview-224-3', True))
 ACCEPTANCE_FILES = {'scripts/prepare-upgrade-acceptance.py', 'scripts/smoke-published-upgrade.cjs',
                     'scripts/publish-preview-hotfix.cjs', 'tests/preview-hotfix.test.cjs',
                     '.github/workflows/preview4-desktop-assembly.yml',
@@ -123,7 +124,7 @@ def main():
         assets = {row['name']: row for row in release['assets']}
         names = {'Codex-Mobile-Bridge-' + version + '-' + suffix}
         # Windows uses NSIS for manual bootstrap, ZIP for the genuine Updater.
-        if suffix == 'Windows-x64-Setup.exe' and version in ('2.2.1', '2.2.2-preview.4', '2.2.3', '2.2.3-preview.3', '2.2.3-preview.4', '2.2.4-preview.1', '2.2.4-preview.2'):
+        if suffix == 'Windows-x64-Setup.exe' and version in ('2.2.1', '2.2.2-preview.4', '2.2.3', '2.2.3-preview.3', '2.2.3-preview.4', '2.2.4-preview.1', '2.2.4-preview.2', '2.2.4-preview.3'):
             names.add('Codex-Mobile-Bridge-' + version + '-Windows-x64.zip')
         filenames = ['SHA256SUMS.txt', 'bridge-update.json', *sorted(names)]
         for filename in filenames:
@@ -149,10 +150,10 @@ def main():
     (work / 'provenance.json').write_text(json.dumps({'source': source, 'candidateRun': run['html_url'],
         'buildSource': build_source, 'sourceEquivalentChanges': build_changes,
         'baselines': baselines, 'acceptanceOnlyChanges': changed,
-        'mode': 'original-preview3-preview4-224p1-224p2-and-stable-updaters-to-ci-candidate-on-macos-windows; older-baselines-manual; updater-return-previous-stable',
+        'mode': 'original-preview3-preview4-224p1-224p2-224p3-and-stable-updaters-to-ci-candidate-on-macos-windows; older-baselines-manual; updater-return-previous-stable',
         'candidateManifest': 'same-run CI signature using original shipped public key; no release publication',
         'catalogue': 'fixture release directory; original official baseline manifests/packages and signed CI candidate'}, indent=2) + '\n')
-    print('Verified official stable and preview packages through 2.2.4-preview.2 and exact candidate build provenance')
+    print('Verified official stable and preview packages through 2.2.4-preview.3 and exact candidate build provenance')
 
 
 if __name__ == '__main__':

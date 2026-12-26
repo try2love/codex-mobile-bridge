@@ -1,5 +1,64 @@
-<a id="v224-preview3"></a>
+<a id="v224-preview4"></a>
+## v2.2.4-preview.4 · 长回复按需同步，局域网直连升级为 HTTPS
+
+**请同时更新电脑端和手机 App。** 先备份网关数据，更新电脑端，再覆盖安装手机 App。打开原来的电脑时，如果手机显示六位确认码，请在电脑「登录与设备 → 登录设备」选择原手机，点击「确认原手机」，输入手中这台手机显示的数字。绑定已撤销、已过期或设备密钥丢失时，请重新配对。
+
+### 长会话阅读与离线使用
+
+- Codex、Claude、DeepSeek、ZCode 和 Antigravity 会复用已核对的正文。长回复仍在输出时，手机可以只接收新增部分。重新打开聊天时，缺少的内容按需补读。
+- 修复超长回复末尾显示不全、上翻历史遇到大记录时无法继续，以及部分 Claude 本地和 SSH 会话翻页遗漏消息的问题。
+- 修复离线上下文反复保存和 Android 离线聊天截屏全黑的问题。跳过提问时保留草稿，任务用时从原始提问开始估算。
+
+### 连接与设备验证
+
+- 局域网直连使用 HTTPS，手机 App 扫码时核对电脑证书。远程登录增加设备密钥验证，支持在同一台电脑的已验证入口之间切换。局域网监听异常时，网关会尝试自动恢复。
+- 浏览器请使用受信任的 HTTPS 入口，原登录可能需要重新验证。自建反向代理请保留原始 Host、`X-CMB-Device` 和 WebSocket 子协议，并在网关配置可信代理。源码用户请更新 `requirements-relay.txt` 中的依赖。
+
+### 模型与客户端
+
+- 思考强度跟随当前账号和模型的可用选项。修复部分模型开关 Fast 时保存失败的问题。桌面设置稍后返回时，已手动修改的选项会保留。
+- 改进 Claude 1M 模型识别、API 报错显示和会话列表读取。Antigravity App 的审批跟随原生会话，改进新版 Linux AppImage、Windows 免安装版和 macOS 应用链接的识别。
+- 可在「外观与显示」开启 Gemini 重置动态。展开公告即可查看原帖，来源提供中文译文时可切换原文。
+
+感谢 [@GoTop](https://github.com/GoTop) 贡献离线保存、Claude 历史、会话列表与模型相关改进（#340、#345、#346、#347、#349），感谢 [@windowmmk](https://github.com/windowmmk) 补充新版 Antigravity Linux AppImage 识别（#351）。
+
+### 安装与回退
+
+手机构建号 **176**，iOS 显示版本 **2.2.4**。iOS 和鸿蒙提供未签名安装包及源码，覆盖安装请沿用原签名。Android 旧测试包如未提示更新，请下载本页同渠道 APK 覆盖安装，保留应用数据。
+
+**v2.2.3 仍为最新稳定版。** 预览版保存会话筛选或分组后，用 v2.2.3 直接打开同一数据目录可能导致网关启动失败。需要随时退回稳定版的用户，建议暂留 v2.2.3。
+
+### English
+
+**Update both the gateway and the mobile app.** Back up your gateway data, update the computer first, then install the mobile update in place. If your phone shows a six-digit code, select the original phone under the gateway’s signed-in devices, choose the option to confirm it and enter the code shown on your own phone. Pair again if the binding expired, was revoked or lost its device key.
+
+#### Long conversations and offline reading
+
+- Codex, Claude, DeepSeek, ZCode and Antigravity reuse verified text. While a long reply grows, the phone can fetch just the new text. Reopening a chat retrieves missing sections as needed.
+- Fixed clipped endings, stalled history loading on large records and missing messages when paging through local or SSH Claude sessions.
+- Fixed repeated offline saves and black screenshots in offline Android chats. Skipping a question preserves the draft. Elapsed time is estimated from the original prompt.
+
+#### Connections and device verification
+
+- Direct LAN connections use HTTPS. The mobile app verifies the computer’s certificate when you scan the pairing code. Remote sign-in now verifies a device key. Switch between verified routes to the same computer. The gateway attempts to restore a stalled LAN listener automatically.
+- Use a trusted HTTPS address in browsers. You may need to sign in again. Reverse proxies must forward the original Host, `X-CMB-Device` and WebSocket subprotocols. Configure trusted proxies in the gateway. For source installations, update dependencies from `requirements-relay.txt`.
+
+#### Models and clients
+
+- Reasoning effort follows the options available for your account and model. Fixed failures when toggling Fast on some models. Late desktop settings preserve your edits.
+- Improved Claude 1M model matching, API error display and session list loading. Antigravity App approvals stay with the native session. Improved detection of renamed Linux AppImages, portable Windows installs and linked macOS apps.
+- Enable Gemini reset announcements in display settings. Expand a post to visit the source or switch between the original and a Chinese translation when available.
+
+Thanks to [@GoTop](https://github.com/GoTop) for offline saving, Claude history, session list and model improvements (#340, #345, #346, #347, #349), and [@windowmmk](https://github.com/windowmmk) for Antigravity Linux AppImage detection (#351).
+
+#### Installation and rollback
+
+Mobile build **176**. iOS displays **2.2.4**. iOS and HarmonyOS downloads include unsigned packages and source code. Keep your signing identity for in-place updates. If an older Android test build does not offer the update, install the matching APK from this page over your existing app.
+
+**v2.2.3 remains the latest stable release.** After a preview saves session filters or grouping, v2.2.3 may fail to start with the same data directory. Stay on v2.2.3 if you need to switch back immediately.
+
 ## v2.2.4-preview.3 · 文件修改审阅、离线查看与工具等待倒计时
+<a id="v224-preview3"></a>
 
 在手机上点开一轮对话里改过的文件，就能对照新增和删除的内容。想知道一行代码为什么改，可以向上或向下展开当时的上下文。工具还在等待时，收起执行过程也能看到剩余时间。
 
