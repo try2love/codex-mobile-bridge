@@ -9,13 +9,15 @@ from bridge.platforms import discovery as native_discovery
 from bridge.platforms.windows.discovery_ext import windows_installations
 from bridge.platforms.antigravity import installation as antigravity_installation
 
-DISCOVERY_REVISION = 2
+# Revisit negative and history-only rows once when installation rules change.
+DISCOVERY_REVISION = 3
 
 NAMES = {'codex': 'Codex', 'claude': 'Claude Desktop', 'deepseek': 'DeepSeek Harness', 'zcode': 'ZCode'}
 BUNDLE_IDS = {'codex': 'com.openai.codex', 'claude': 'com.anthropic.claudefordesktop',
               'deepseek': 'com.deepseek.dsh', 'zcode': 'dev.zcode.app'}
 APP_NAMES = {'codex': ('Codex', 'ChatGPT'), 'claude': ('Claude', 'Claude Desktop'),
-             'deepseek': ('DSH Desktop', 'DeepSeek Harness', 'DeepSeekHarness', 'deepseek-harness'), 'zcode': ('ZCode',)}
+             'deepseek': ('DSH Desktop', 'DeepSeek Harness', 'DeepSeekHarness', 'deepseek-harness'), 'zcode': ('ZCode',),
+             'antigravity': ('Antigravity', 'Antigravity IDE')}
 
 
 def inventory_preferences(preferences):
@@ -56,6 +58,8 @@ def inventory_fingerprint(rows, preferences):
         paths.update(Path(value) for value in row.get('installationWatchPaths', []))
         pending = row.get('pendingInstallation') or {}
         for native in [row, *row.get('installations', {}).values(), pending, *pending.get('installations', {}).values()]:
+            for watch in native.get('missingInstallationPaths', {}).values():
+                paths.update(Path(value) for value in watch)
             for key in ('application', 'executable', 'runtime', 'discoveryPath', 'discoveryFile'):
                 value = native.get(key)
                 if not value:
@@ -65,7 +69,8 @@ def inventory_fingerprint(rows, preferences):
                 if path.suffix == '.app':
                     paths.add(path/'Contents/Info.plist')
                 if key == 'executable':
-                    paths.update((path.parent/'resources/app.asar', path.parent/'agy.version.json'))
+                    paths.update((path.parent/'resources/app.asar', path.parent/'resources/app/product.json',
+                                  path.parent/'agy.version.json'))
                     for parent in path.parents:
                         if parent.suffix == '.app':
                             paths.add(parent/'Contents/Info.plist')
@@ -112,11 +117,11 @@ def _path(value, home):
     return Path(value).expanduser().resolve()
 
 
-def _candidate(path, provider, platform):
+def _candidate(path, provider, platform, *, automatic=True):
     if platform == 'darwin':
         return native_discovery(platform).candidate(path, BUNDLE_IDS[provider])
     if platform == 'linux':
-        return native_discovery(platform).candidate(path, provider)
+        return native_discovery(platform).candidate(path, provider, automatic=automatic)
     if provider == 'zcode' and (path.name.lower() != 'zcode.exe' or not (path.parent/'resources/app.asar').is_file()):
         return None
     if path.is_file():
@@ -148,6 +153,7 @@ def discover_clients(preferences=None, *, platform=None, home=None, env=None, ap
     homes = {'codex': _path(preferences.get('codexHome') or env.get('CODEX_HOME'), home) or home/'.codex',
              'deepseek': _path(preferences.get('deepseekHome') or env.get('DSH_HOME'), home) or home/'.dsh'}
     native = native_discovery(platform)
+    entries = tuple(native.desktop_entries(home, env)) if platform == 'linux' else ()
     if platform == 'win32' and windows_inventory is None:
         windows_inventory = windows_installations() if native_windows else {}
     homes['zcode'] = home/'.zcode/v2'
@@ -180,9 +186,9 @@ def discover_clients(preferences=None, *, platform=None, home=None, env=None, ap
                     candidates.insert(0, matches[0])
             candidates += list(native.candidates(provider, APP_NAMES[provider], home, env))
         elif platform == 'linux':
-            candidates += list(native.candidates(provider, APP_NAMES[provider], home, env, metadata=metadata))
+            candidates += list(native.candidates(provider, APP_NAMES[provider], home, env, metadata=metadata, entries=entries))
         found = next(({**row, **metadata.get(path, {}), 'discoveryPath': str(path)} for path in dict.fromkeys(candidates)
-                      if (row := _candidate(path, provider, platform))), {})
+                      if (row := _candidate(path, provider, platform, automatic=path != explicit))), {})
         if explicit and found and found.get('executable') != str(explicit):
             bundle = next((path for path in (explicit, *explicit.parents) if path.suffix == '.app'), None)
             if ((platform == 'darwin' and bundle and found.get('application') == str(bundle)) or
@@ -208,20 +214,24 @@ def discover_clients(preferences=None, *, platform=None, home=None, env=None, ap
     agy_home = _path(preferences.get('antigravityHome') or env.get('ANTIGRAVITY_HOME'), home) or home
     agy_surfaces = [agy_home/'.gemini/antigravity', agy_home/'.gemini/antigravity-ide', agy_home/'.gemini/antigravity-cli']
     agy_installations = {}
+    agy_metadata = {}
     saved = preferences.get('antigravityApplications') or {}
     agy_candidates = [Path(path) for path in saved.values()] if isinstance(saved, dict) else []
     if preferences.get('antigravityApplication'):
         agy_candidates.append(Path(preferences['antigravityApplication']))
     if platform == 'darwin':
-        agy_candidates.extend(native.candidates(('Antigravity', 'Antigravity IDE'), roots))
-    elif platform in ('win32', 'linux'):
-        agy_candidates.extend(native.candidates('antigravity', ('Antigravity', 'Antigravity IDE'), home, env))
+        agy_candidates.extend(native.candidates(APP_NAMES['antigravity'], roots))
+    elif platform == 'win32':
+        agy_candidates.extend(native.candidates('antigravity', APP_NAMES['antigravity'], home, env))
+    elif platform == 'linux':
+        agy_candidates.extend(native.candidates('antigravity', APP_NAMES['antigravity'], home, env,
+                                                metadata=agy_metadata, entries=entries))
     suffix = '.exe' if platform == 'win32' else ''
     agy_candidates.extend((agy_home/('.gemini/bin/agy'+suffix), agy_home/('.antigravity/antigravity/bin/agy'+suffix)))
     for path in dict.fromkeys(agy_candidates):
         found = native.candidate(path, 'antigravity') if platform == 'linux' else antigravity_installation(path, platform=platform)
         if found:
-            agy_installations.setdefault(found['surface'], {**found, 'discoveryPath': str(path)})
+            agy_installations.setdefault(found['surface'], {**found, **agy_metadata.get(path, {}), 'discoveryPath': str(path)})
     history = any((s/'conversation_summaries.db').is_file() or (s/'brain').is_dir() for s in agy_surfaces)
     if history or agy_installations:
         selected = next(iter(agy_installations.values()), {})

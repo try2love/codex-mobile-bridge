@@ -2975,6 +2975,17 @@ class DesktopSessions:
         changed, result = {}, dict(discovered)
         for provider, old in previous.items():
             fresh = discovered.get(provider, {})
+            # History or a second surface can keep the provider installed during an upgrade.
+            # Watch only previously verified paths and retire each watch on rediscovery.
+            current = fresh.get('installations', {})
+            missing = {key: paths for key, paths in old.get('missingInstallationPaths', {}).items()
+                       if key not in current}
+            for key, installation in old.get('installations', {}).items():
+                if key not in current:
+                    missing[key] = sorted(inventory_fingerprint({key: installation}, {}))
+            if missing:
+                fresh = {**fresh, 'missingInstallationPaths': missing}
+                result[provider] = fresh
             if not fresh.get('installed') and (old.get('installed') or old.get('installationWatchPaths')):
                 # Preserve known entry points through an updater's remove/install gap.
                 watch = set(inventory_fingerprint({provider: old}, {}))

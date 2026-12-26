@@ -429,6 +429,57 @@ class AntigravityDiscoveryTests(unittest.TestCase):
         self.assertEqual(manager.config['antigravityHome'], original_home)
         self.assertEqual(json.loads(manager.config_path.read_text())['antigravityApplications']['app'], str(selected))
 
+    def test_discovery_upgrade_rechecks_history_only_once_and_preserves_user_settings(self):
+        from bridge.clients.discovery import inventory_fingerprint
+        from bridge.platforms.linux import appimage
+        from test_linux_appimage import image
+
+        env = {'PATH': '', 'XDG_DATA_DIRS': str(self.home/'empty')}
+        (self.home/'.gemini/antigravity/brain').mkdir(parents=True)
+        old = discover_clients(platform='linux', home=self.home, env=env)
+        self.assertTrue(old['antigravity']['historyAvailable'])
+        self.assertFalse(old['antigravity']['installations'])
+        folder = self.home/'custom install'
+        folder.mkdir()
+        exe = image(folder/'versioned 2.43.AppImage')
+        menu = self.home/'.local/share/applications/antigravity-app.desktop'
+        menu.parent.mkdir(parents=True)
+        menu.write_text(f'[Desktop Entry]\nType=Application\nName=Antigravity App\nExec="{exe}" %U\n')
+        entry = {'type': 'Application', 'name': 'Antigravity App', 'exec': 'AppRun %U',
+                 'startupwmclass': 'antigravity-app', 'x-appimage-version': '2.43.0'}
+        directory = self.home/'gateway'
+        disabled = dict.fromkeys(('codex', 'claude', 'deepseek', 'zcode', 'antigravity'), False)
+        with mock.patch.object(native.sys, 'platform', 'linux'), \
+                mock.patch.object(appimage, 'runtime_candidates', return_value=[]), \
+                mock.patch.object(appimage, 'metadata', side_effect=lambda path, member:
+                                  entry if member == 'antigravity-app.desktop' else None), \
+                mock.patch('bridge.clients.discovery.discover_clients', side_effect=lambda preferences:
+                           discover_clients(preferences, platform='linux', home=self.home, env=env)) as scans:
+            for first_start in (True, False):
+                manager = DesktopSessions(directory)
+                try:
+                    if first_start:
+                        manager.config.update(discovered=old, enabled=disabled.copy(), discoveryRevision=2,
+                                              discoveryPreferences={}, discoveryFingerprint=inventory_fingerprint(old, {}))
+                    manager.gateway_running = True
+                    with mock.patch.object(manager, '_discovery_preferences', return_value={}), \
+                            mock.patch.object(manager, 'clients', return_value={'clients': []}):
+                        manager.start_enabled()
+                        manager.scan(inventory_only=True)
+                        self.assertEqual(scans.call_count, 1)
+                        row = manager.config['discovered']['antigravity']
+                        self.assertEqual(row['installations']['app']['executable'], str(exe))
+                        self.assertEqual(row['installations']['app']['discoveryFile'], str(menu))
+                        self.assertEqual(row['dataDirectory'], old['antigravity']['dataDirectory'])
+                        self.assertEqual(manager.config['enabled'], disabled)
+                        if not first_start:
+                            menu.write_text(menu.read_text()+'Comment=Updated\n')
+                            manager.scan(inventory_only=True)
+                            manager.scan(inventory_only=True)
+                            self.assertEqual(scans.call_count, 2)
+                finally:
+                    manager.close()
+
     def test_inventory_survives_restart_without_scanning_but_manual_scan_and_missing_path_refresh(self):
         binary = self.home/'native-app'
         binary.write_bytes(b'fixture')

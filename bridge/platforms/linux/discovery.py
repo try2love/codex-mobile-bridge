@@ -5,16 +5,18 @@ import shlex
 import shutil
 from pathlib import Path
 
+from bridge.platforms import antigravity
+
 BINARIES = {'codex': ('ChatGPT', 'chatgpt', 'Codex', 'codex-desktop', 'codex'),
             'claude': ('claude-desktop', 'Claude', 'claude'),
             'zcode': ('zcode', 'ZCode'),
             'deepseek': ('deepseek-harness', 'DeepSeek Harness', 'DeepSeekHarness', 'dsh-desktop'),
-            'antigravity': ('Antigravity.AppImage', 'Antigravity', 'antigravity', 'antigravity-app', 'antigravity-ide', 'Antigravity IDE')}
+            'antigravity': ('Antigravity.AppImage', *antigravity.LINUX_MAINS)}
 _WRAPPER_EXECUTABLES = frozenset({'env', 'sh', 'bash'})
 _RESOLVED_WRAPPERS = _WRAPPER_EXECUTABLES | frozenset({'dash'})
 
 
-def candidate(path, provider):
+def candidate(path, provider, *, automatic=True):
     # PATH and desktop entries often point at a shell launcher. Match the
     # actual GUI binary so /proc process detection and lifecycle agree.
     try:
@@ -33,14 +35,21 @@ def candidate(path, provider):
                     continue
                 with sibling.open('rb') as stream:
                     if stream.read(4) == b'\x7fELF':
-                        return candidate(sibling, provider)
+                        found = candidate(sibling, provider, automatic=automatic)
+                        if found:
+                            return found
             return None
         if provider == 'zcode':
             from bridge.platforms.linux.zcode_pipe import installation
             return installation(path)
         if provider == 'antigravity':
-            from bridge.platforms.antigravity import installation
-            return installation(path, platform='linux')
+            return antigravity.installation(path, platform='linux')
+        # A menu label or symlink can point at an unrelated utility. Type 2
+        # identifies a renamed package as a candidate only, never as an RPC peer.
+        if automatic and path.name not in BINARIES[provider]:
+            from bridge.platforms.linux import appimage
+            if not appimage.is_type2(path):
+                return None
         # A PATH codex/claude command can be a standalone CLI. Only accept
         # these ambiguous names when an Electron desktop package is present.
         if path.name in ('codex', 'claude') and not (path.parent/'resources/app.asar').is_file():
@@ -52,46 +61,61 @@ def candidate(path, provider):
     return None
 
 
-def candidates(provider, app_names, home, env, *, metadata=None):
+def desktop_entries(home, env):
+    """Read the XDG menu once for this discovery pass. Never execute or persist Exec."""
+    directories = [Path(env.get('XDG_DATA_HOME') or home/'.local/share')]
+    directories += [Path(p) for p in env.get('XDG_DATA_DIRS', '/usr/local/share:/usr/share').split(':') if p]
+    for directory in dict.fromkeys(directories):
+        try:
+            for path in (directory/'applications').glob('*.desktop'):
+                config = configparser.ConfigParser(interpolation=None, strict=False)
+                try:
+                    if not path.is_file():
+                        continue
+                    config.read(path, encoding='utf-8')
+                    entry = config['Desktop Entry']
+                    if entry.get('Type') == 'Application':
+                        yield entry.get('Name', '').casefold(), entry.get('Exec', ''), path
+                except (OSError, ValueError, KeyError, configparser.Error):
+                    continue
+        except OSError:
+            continue
+
+
+def candidates(provider, app_names, home, env, *, metadata=None, entries=None):
     names = BINARIES[provider]
-    folders = ('/opt', '/usr/lib', '/usr/local/lib', '/usr/share', str(home/'.local/share')) if provider == 'antigravity' else ('/opt', '/usr/lib', '/usr/local/lib', str(home/'.local/share'))
-    for folder in folders:
-        for name in (*app_names, *names):
+    folders = ('/opt', '/usr/lib', '/usr/local/lib')
+    if provider == 'antigravity':
+        folders += ('/usr/share',)
+        app_names = (*app_names, *antigravity.LINUX_DESKTOP_NAMES)
+    labels = tuple(dict.fromkeys((*app_names, *names)))
+    for folder in (*folders, home/'.local/share'):
+        for name in labels:
             for binary in names:
                 yield Path(folder)/name/binary
     if provider == 'antigravity':
-        # 常见 Linux AppImage 存放目录 ~/Applications
         for binary in names:
             yield home/'Applications'/binary
     for name in names:
         executable = shutil.which(name, path=env.get('PATH', ''))
         if executable:
             yield Path(executable)
-    # Desktop entries also cover AppImages and nonstandard install locations.
-    directories = [Path(env.get('XDG_DATA_HOME') or home/'.local/share')]
-    directories += [Path(p) for p in env.get('XDG_DATA_DIRS', '/usr/local/share:/usr/share').split(':') if p]
-    accepted = {name.casefold() for name in (*app_names, *names)}
-    for directory in directories:
+    accepted = {name.casefold() for name in labels}
+    if entries is None:
+        entries = desktop_entries(home, env)
+    for label, command, path in entries:
+        if label not in accepted:
+            continue
         try:
-            entries = (directory/'applications').glob('*.desktop')
-            for path in entries:
-                config = configparser.ConfigParser(interpolation=None, strict=False)
-                try:
-                    config.read(path, encoding='utf-8')
-                    entry = config['Desktop Entry']
-                    if entry.get('Name', '').casefold() not in accepted or entry.get('Type') != 'Application':
-                        continue
-                    parts = shlex.split(entry.get('Exec', ''))
-                    if not parts or Path(parts[0]).name in _WRAPPER_EXECUTABLES:
-                        continue
-                    executable = parts[0] if Path(parts[0]).is_absolute() else shutil.which(parts[0], path=env.get('PATH', ''))
-                    if executable and Path(executable).name not in _WRAPPER_EXECUTABLES:
-                        if metadata is not None:
-                            metadata.setdefault(Path(executable), {}).setdefault('discoveryFile', str(path))
-                        yield Path(executable)
-                except (OSError, ValueError, KeyError, configparser.Error):
-                    continue
-        except OSError:
+            parts = shlex.split(command)
+            if not parts or Path(parts[0]).name in _WRAPPER_EXECUTABLES:
+                continue
+            executable = parts[0] if Path(parts[0]).is_absolute() else shutil.which(parts[0], path=env.get('PATH', ''))
+            if executable and Path(executable).name not in _WRAPPER_EXECUTABLES:
+                if metadata is not None:
+                    metadata.setdefault(Path(executable), {}).setdefault('discoveryFile', str(path))
+                yield Path(executable)
+        except (OSError, ValueError):
             continue
 
 

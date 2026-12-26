@@ -99,10 +99,10 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(rows['claude']['dataDirectory'], str(self.root/'Roaming/Claude'))
 
     def test_linux_desktop_entry_handles_spaces_without_launching_command(self):
+        from test_linux_appimage import image
         executable = self.root/'My applications/Harness.AppImage'
         executable.parent.mkdir()
-        executable.write_bytes(b'appimage')
-        executable.chmod(0o700)
+        image(executable)
         entries = self.home/'.local/share/applications'
         entries.mkdir(parents=True)
         (entries/'deepseek.desktop').write_text(
@@ -112,6 +112,60 @@ class DiscoveryTests(unittest.TestCase):
                                     env={'PATH': '', 'XDG_DATA_DIRS': str(self.root/'empty')})
         self.assertEqual(rows['deepseek']['executable'], str(executable))
         self.assertEqual(rows['deepseek']['dataDirectory'], str(self.home/'.dsh'))
+
+    def test_linux_desktop_entries_are_read_once_per_scan_across_clients(self):
+        import configparser
+        from test_zcode_linux import package
+
+        entries = self.home/'.local/share/applications'
+        entries.mkdir(parents=True)
+        env = {'PATH': '', 'XDG_DATA_DIRS': str(self.root/'empty')}
+        expected = {}
+        for provider, label, name in (
+                ('codex', 'ChatGPT', 'ChatGPT'), ('claude', 'Claude Desktop', 'claude-desktop'),
+                ('deepseek', 'DeepSeek Harness', 'deepseek-harness'), ('zcode', 'ZCode', 'zcode'),
+                ('antigravity', 'Antigravity App', 'antigravity-app')):
+            folder = self.root/('custom '+provider)
+            folder.mkdir()
+            exe = folder/name
+            if provider == 'zcode':
+                package(folder)
+            else:
+                exe.write_bytes(b'\x7fELFfixture')
+                exe.chmod(0o755)
+            if provider == 'antigravity':
+                product = folder/'resources/app/product.json'
+                product.parent.mkdir(parents=True)
+                product.write_text('{"applicationName":"antigravity","ideVersion":"2.43.0"}')
+            entry = entries/(name+'.desktop')
+            entry.write_text(f'[Desktop Entry]\nType=Application\nName={label}\nExec="{exe}" %U\n')
+            expected[provider] = exe, entry
+        with patch.object(configparser.ConfigParser, 'read', autospec=True,
+                          side_effect=configparser.ConfigParser.read) as read:
+            rows = discover_clients(platform='linux', home=self.home, env=env)
+            self.assertEqual(read.call_count, len(expected))
+        for provider, (exe, entry) in expected.items():
+            self.assertEqual(rows[provider]['executable'], str(exe))
+            self.assertEqual(rows[provider]['discoveryFile'], str(entry))
+        self.assertEqual(rows['antigravity']['installations']['app']['version'], '2.43.0')
+        # A new scan sees the updated menu. No positive or negative XDG cache leaks between scans.
+        expected['antigravity'][1].write_text('[Desktop Entry]\nType=Application\nName=Unrelated\n')
+        self.assertNotIn('antigravity', discover_clients(platform='linux', home=self.home, env=env))
+
+    def test_linux_menu_display_name_does_not_select_unrelated_programs(self):
+        apps = self.root/'data/applications'
+        apps.mkdir(parents=True)
+        program = self.root/'unrelated'
+        program.write_bytes(b'\x7fELFfixture')
+        program.chmod(0o755)
+        for label in ('Codex', 'Claude Desktop', 'DeepSeek Harness', 'ZCode', 'Antigravity App'):
+            (apps/(label+'.desktop')).write_text(
+                f'[Desktop Entry]\nType=Application\nName={label}\nExec="{program}" %U\n')
+        env = {'PATH': '', 'XDG_DATA_HOME': str(apps.parent), 'XDG_DATA_DIRS': str(self.root/'empty')}
+        rows = discover_clients(platform='linux', home=self.home, env=env)
+        self.assertFalse(any(row['executable'] == str(program) for row in rows.values()))
+        selected = discover_clients({'codexApplication': str(program)}, platform='linux', home=self.home, env=env)
+        self.assertEqual(selected['codex']['executable'], str(program))
 
     @unittest.skipIf(os.name == 'nt', 'POSIX executable permissions and symlinks')
     def test_linux_launcher_resolves_real_gui_without_executing_script(self):
