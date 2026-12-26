@@ -185,10 +185,12 @@ def _mounts():
     return result
 
 
-def runtime_candidates(application, payload_name):
+def runtime_candidates(application, payload_name, *aliases):
     """Source image fd → FUSE keeper pipe → original payload; no name-only pairing."""
-    if not isinstance(payload_name, str) or Path(payload_name).name != payload_name or payload_name in ('', '.', '..'):
+    names = (payload_name, *aliases)
+    if any(not isinstance(name, str) or Path(name).name != name or name in ('', '.', '..') for name in names):
         raise ValueError('AppImage 运行程序名称无效')
+    accepted = {name.casefold() for name in names}
     path = Path(application).resolve(strict=True)
     if not is_type2(path):
         return []
@@ -207,7 +209,7 @@ def runtime_candidates(application, payload_name):
                 fds = _fds(process)
                 if '/dev/fuse' in fds and str(path) in fds:
                     holders.append((process, {fd for fd in fds if re.fullmatch(r'pipe:\[\d+\]', fd)}))
-            elif image.name.casefold() == payload_name.casefold() and image.parent in mounts:
+            elif image.name.casefold() in accepted and image.parent in mounts:
                 payloads.append(process)
         except (OSError, ValueError, IndexError):
             continue

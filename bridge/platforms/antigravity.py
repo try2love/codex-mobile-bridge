@@ -20,11 +20,18 @@ from bridge.platforms.electron import package_manifest
 BUNDLE_IDS = {'com.google.antigravity': 'app', 'com.google.antigravity-ide': 'ide'}
 CLI_RELEASES = ('https://antigravity-cli-auto-updater-974169037036.us-central1.run.app',
                 'https://storage.googleapis.com/antigravity-public/antigravity-cli')
-_LOGIN_WRITER_NAMES = ('agy', 'agy.exe', 'antigravity', 'antigravity.exe', 'antigravity-app',
-                       'antigravity ide', 'antigravity ide.exe', 'antigravity-ide')
-_GUI_IMAGE_NAMES = frozenset({'antigravity', 'antigravity-app', 'antigravity-ide'})
-_LINUX_MAINS = ('antigravity', 'Antigravity', 'antigravity-app', 'antigravity-ide', 'Antigravity IDE')
+# A Linux payload determines its desktop member and surface. Display names
+# are discovery hints only and must not become extra executable names.
+_LINUX_PAYLOADS = {
+    'antigravity': ('app', ('Antigravity',)),
+    'antigravity-app': ('app', ('Antigravity App', 'Antigravity')),
+    'antigravity-ide': ('ide', ('Antigravity IDE',)),
+}
+LINUX_DESKTOP_NAMES = tuple(dict.fromkeys(label for _, labels in _LINUX_PAYLOADS.values() for label in labels))
+LINUX_MAINS = ('Antigravity', *_LINUX_PAYLOADS, 'Antigravity IDE')
 _WINDOWS_MAINS = ('Antigravity.exe', 'Antigravity IDE.exe', 'antigravity-ide.exe')
+_GUI_IMAGE_NAMES = frozenset(_LINUX_PAYLOADS)
+_LOGIN_WRITER_NAMES = frozenset(name.casefold() for name in ('agy', 'agy.exe', *LINUX_MAINS, *_WINDOWS_MAINS))
 _CHROMIUM_CHILD_TYPES = frozenset({'zygote', 'gpu-process', 'utility', 'renderer',
                                    'crashpad-handler', 'ppapi', 'ppapi-broker', 'broker'})
 _FORBIDDEN_EVAL_FLAGS = frozenset({'-e', '-p', '--eval', '--print', '--run', '--expose-internals'})
@@ -399,24 +406,26 @@ def _desktop_entry_surface(raw, *, member=None):
     if not raw or raw.get('type') != 'Application':
         return None
     command = shlex.split(raw.get('exec', ''))
-    if not command or command[0] not in ('AppRun', 'antigravity', 'antigravity-app', 'antigravity-ide'):
+    if not command:
         return None
     version = raw.get('x-appimage-version', '')
     if len(version) > 128 or any(ord(char) < 32 for char in version):
         return None
     name_cf = raw.get('name', '').casefold()
     wm_cf = raw.get('startupwmclass', '').casefold()
-    specs = (
-        ('antigravity.desktop', ('antigravity',), 'app'),
-        ('antigravity-app.desktop', ('antigravity', 'antigravity app', 'antigravity-app'), 'app'),
-        ('antigravity-ide.desktop', ('antigravity ide', 'antigravity-ide'), 'ide'),
-    )
-    for desktop_name, expected_names, surface in specs:
-        if member and member != desktop_name:
+    for payload, (surface, labels) in _LINUX_PAYLOADS.items():
+        if member and member != payload+'.desktop':
             continue
-        if name_cf in expected_names and wm_cf in (*expected_names, 'antigravity'):
+        if command[0] != 'AppRun' and not _payload_matches(command[0], surface):
+            continue
+        expected_names = {label.casefold() for label in labels} | {payload}
+        if name_cf in expected_names and (wm_cf in expected_names or wm_cf == 'antigravity'):
             return {'surface': surface, 'version': version}
     return None
+
+
+def _payload_matches(name, surface):
+    return name in _LINUX_PAYLOADS and _LINUX_PAYLOADS[name][0] == surface
 
 
 def _read_mounted_desktop(mount_root, desktop_name):
@@ -435,7 +444,7 @@ def _read_mounted_desktop(mount_root, desktop_name):
 
 def _unpacked_installation(path, *, platform='linux'):
     """识别普通解包桌面目录（同时兼容 resources/app/product.json 与 Electron app.asar）。"""
-    mains = _WINDOWS_MAINS if platform == 'win32' else _LINUX_MAINS
+    mains = _WINDOWS_MAINS if platform == 'win32' else LINUX_MAINS
     if path.name.casefold() not in {name.casefold() for name in mains}:
         return None
     product_file = path.parent/'resources/app/product.json'
@@ -508,17 +517,13 @@ def _unpacked_installation(path, *, platform='linux'):
 
 def _fuse_installation(appimage_path, mount_root):
     """验证 FUSE 只读挂载目录中的 Antigravity 主程序或桌面元数据（免 unsquashfs）。"""
-    for member, payload_name in (
-        ('antigravity.desktop', 'antigravity'),
-        ('antigravity-app.desktop', 'antigravity-app'),
-        ('antigravity-ide.desktop', 'antigravity-ide'),
-    ):
+    for payload_name in _LINUX_PAYLOADS:
         # 优先读取 .desktop 保持与冷启动 _appimage_metadata() 返回的 version/surface 一致
-        desktop_info = _read_mounted_desktop(mount_root, member)
+        desktop_info = _read_mounted_desktop(mount_root, payload_name+'.desktop')
         if desktop_info:
             return {'application': str(appimage_path), 'executable': str(appimage_path), **desktop_info}
         exe = mount_root/payload_name
-        if exe.is_file() and os.access(exe, os.X_OK):
+        if exe.is_file() and not exe.is_symlink() and os.access(exe, os.X_OK):
             unpacked = _unpacked_installation(exe)
             if unpacked:
                 return unpacked
@@ -530,7 +535,8 @@ def _appimage_metadata(path):
     from bridge.platforms.linux import appimage
     if not os.access(path, os.X_OK) or not appimage.is_type2(path):
         return None
-    for member in ('antigravity.desktop', 'antigravity-app.desktop', 'antigravity-ide.desktop'):
+    for payload in _LINUX_PAYLOADS:
+        member = payload+'.desktop'
         raw = appimage.metadata(path, member)
         verified = _desktop_entry_surface(raw, member=member)
         if verified:
@@ -628,20 +634,18 @@ def installation(application, *, platform=None):
                 if os.access(path, os.X_OK) and appimage.is_type2(path):
                     identity = appimage.file_identity(path)
                     # 若当前已有 FUSE 挂载运行，优先直读只读挂载目录元信息，避免无 unsquashfs 时冷启动检测失败
-                    runtimes = []
                     try:
-                        for payload_name in ('antigravity', 'antigravity-app', 'antigravity-ide'):
-                            runtimes.extend(appimage.runtime_candidates(path, payload_name))
+                        runtimes = appimage.runtime_candidates(path, *_LINUX_PAYLOADS)
                     except OSError:
                         # Installation identity is still available from the
                         # image; a missing/unreadable proc inventory must not
                         # prevent its metadata-based installation discovery.
                         runtimes = []
-                    unique_runtimes = list({(row.get('pid'), row.get('executable')): row for row in runtimes}.values())
-                    if len(unique_runtimes) == 1:
-                        runtime_exe = Path(unique_runtimes[0]['executable'])
+                    if len(runtimes) == 1:
+                        runtime_exe = Path(runtimes[0]['executable'])
                         fuse_info = _fuse_installation(path, runtime_exe.parent)
-                        if fuse_info and appimage.file_identity(path) == identity:
+                        if (fuse_info and _payload_matches(runtime_exe.name.casefold(), fuse_info['surface'])
+                                and appimage.file_identity(path) == identity):
                             return {**fuse_info, 'application': str(path), 'executable': str(path),
                                     'packageType': 'appimage', 'installationIdentity': list(identity)}
                     appimage_row = _appimage_metadata(path)
@@ -791,9 +795,7 @@ def _appimage_fuse_match(appimage_path, payload_name, payload_root, *, pid=None)
     except (OSError, ValueError):
         return None
     for row in runtimes:
-        if pid is not None and row.get('pid') == pid:
-            return row
-        if pid is None and payload_root is not None and Path(row['executable']).is_relative_to(payload_root):
+        if (pid is None or row.get('pid') == pid) and Path(row['executable']).parent == payload_root:
             return row
     return None
 
@@ -805,17 +807,15 @@ def appimage_gui_runtime(found, pid, row):
     clean = _clean_proc_path(row.get('image', ''))
     if clean is None:
         return None
-    payload_names = ('antigravity-ide',) if found.get('surface') == 'ide' else ('antigravity', 'antigravity-app')
     payload_name = clean.name.casefold()
-    if payload_name not in payload_names:
+    if not _payload_matches(payload_name, found.get('surface')):
         return None
     from bridge.platforms.linux import appimage
     try:
         appimage_path = Path(found['executable']).resolve(strict=True)
-        expected_identity = (
-            tuple(found['installationIdentity']) if found.get('installationIdentity')
-            else appimage.file_identity(appimage_path)
-        )
+        expected_identity = appimage.file_identity(appimage_path)
+        if found.get('installationIdentity') and tuple(found['installationIdentity']) != expected_identity:
+            return None
     except (OSError, RuntimeError, ValueError):
         return None
     fuse_row = _appimage_fuse_match(appimage_path, payload_name, clean.parent, pid=pid)
@@ -1090,17 +1090,16 @@ def _trusted_appimage_runtime(image, pid):
     if appimage_path is not None and appdir_path is not None and appdir_path.is_dir():
         from bridge.platforms.linux import appimage
         try:
-            if appdir_path in appimage._mounts():
-                # 优先直接校验已挂载只读目录中的资源/桌面元信息，缺 unsquashfs 时同样可用
+            # runtime_candidates verifies the read-only mount, user and keeper pipe in one pass.
+            runtimes = appimage.runtime_candidates(appimage_path, *_LINUX_PAYLOADS)
+            payloads = {Path(row['executable']).name.casefold() for row in runtimes
+                        if Path(row['executable']).parent == appdir_path}
+            if payloads:
                 info = _fuse_installation(appimage_path, appdir_path) or _appimage_metadata(appimage_path)
-                if info:
-                    payload_names = ('antigravity-ide',) if info['surface'] == 'ide' else ('antigravity', 'antigravity-app')
-                    runtimes = [row for payload_name in payload_names
-                                for row in appimage.runtime_candidates(appimage_path, payload_name)]
-                    if (any(Path(row['executable']).is_relative_to(appdir_path) for row in runtimes) and
-                            appimage.file_identity(appimage_path) == image_identity and process_unchanged()):
-                        cache_verified()
-                        return True
+                if (info and any(_payload_matches(name, info['surface']) for name in payloads)
+                        and appimage.file_identity(appimage_path) == image_identity and process_unchanged()):
+                    cache_verified()
+                    return True
         except (OSError, ValueError):
             return False
     return False
@@ -1113,7 +1112,7 @@ def _unpacked_surface(image):
         from bridge.platforms.windows.discovery import can_execute
         mains = _WINDOWS_MAINS
     else:
-        mains = _LINUX_MAINS
+        mains = LINUX_MAINS
     for root in _parent_before(image, 'resources', 'extensions'):
         for name in mains:
             candidate = root/name

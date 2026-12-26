@@ -582,6 +582,14 @@ class AntigravityDiscoveryTests(unittest.TestCase):
     @unittest.skipUnless(os.name == 'posix', 'synthetic POSIX /proc ownership and symlinks')
     @mock.patch('bridge.platforms.antigravity.sys.platform', 'linux')
     def test_extract_and_run_without_unsquashfs_requires_bound_image_and_verified_payload(self):
+        self.check_extract_and_run('antigravity')
+
+    @unittest.skipUnless(os.name == 'posix', 'synthetic POSIX /proc ownership and symlinks')
+    @mock.patch('bridge.platforms.antigravity.sys.platform', 'linux')
+    def test_extract_and_run_renamed_desktop_reaches_only_verified_endpoint(self):
+        self.check_extract_and_run('antigravity-app')
+
+    def check_extract_and_run(self, payload):
         from bridge.platforms.linux import appimage as linux_appimage
         from bridge.platforms.linux import desktop as linux_desktop
 
@@ -593,7 +601,7 @@ class AntigravityDiscoveryTests(unittest.TestCase):
         appdir.mkdir()
         (appdir/'AppRun').write_text('#!/bin/sh\n')
         (appdir/'AppRun').chmod(0o755)
-        binary = appdir/'antigravity'
+        binary = appdir/payload
         binary.write_bytes(b'fixture Antigravity GUI')
         binary.chmod(0o755)
         meta = json.dumps({'name': 'antigravity', 'productName': 'Antigravity',
@@ -921,6 +929,8 @@ class AntigravityDiscoveryTests(unittest.TestCase):
         self.assertIsNone(native._desktop_entry_surface({**entry, 'name': 'Evil App'}, member='antigravity-app.desktop'))
         self.assertIsNone(native._desktop_entry_surface({**entry, 'startupwmclass': 'evil-wm'}, member='antigravity-app.desktop'))
         self.assertIsNone(native._desktop_entry_surface(entry, member='antigravity.desktop'))
+        self.assertIsNone(native._desktop_entry_surface(
+            {**entry, 'exec': 'antigravity-ide %U'}, member='antigravity-app.desktop'))
 
         self.assertIn('antigravity-app', native._LOGIN_WRITER_NAMES)
         self.assertIn('antigravity-app', native._GUI_IMAGE_NAMES)

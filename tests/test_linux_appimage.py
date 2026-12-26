@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from bridge.clients.discovery import discover_clients
+from bridge.platforms import antigravity
 from bridge.platforms.linux import appimage, zcode_pipe
 from test_zcode_linux import package
 
@@ -80,6 +81,59 @@ class AppImageTests(unittest.TestCase):
             self.assertIsNone(zcode_pipe.installation(self.app,pid=99))
         self.process(31,exe,parent=11,fds=('pipe:[101]',))
         self.assertEqual(sorted(r['pid'] for r in zcode_pipe.runtime_candidates(self.app)),[11,21])
+
+    def test_payload_aliases_share_one_inventory_and_require_the_same_image(self):
+        self.runtime(11, 12, 'pipe:[101]')
+        with patch.object(appimage, '_mounts', wraps=appimage._mounts) as mounts:
+            rows = appimage.runtime_candidates(self.app, 'absent', 'ZCode', 'zcode')
+            self.assertEqual([row['pid'] for row in rows], [11])
+            self.assertEqual(mounts.call_count, 1)
+        for invalid in ('', '..', 'other/program', None):
+            with self.assertRaises(ValueError):
+                appimage.runtime_candidates(self.app, 'zcode', invalid)
+        other = image(self.root/'other.AppImage')
+        self.assertEqual(appimage.runtime_candidates(other, 'absent', 'zcode'), [])
+
+    @patch.object(sys, 'platform', 'linux')
+    def test_antigravity_renamed_fuse_payload_is_bound_without_a_parser(self):
+        package_file = image(self.root/'Antigravity 2.43.AppImage')
+        mount = self.root/'mount'
+        mount.mkdir()
+        exe = mount/'antigravity-app'
+        exe.write_bytes(b'\x7fELFfixture')
+        exe.chmod(0o755)
+        (mount/'antigravity-app.desktop').write_text(
+            '[Desktop Entry]\nType=Application\nName=Antigravity App\nStartupWMClass=antigravity-app\n'
+            'Exec=AppRun %U\nX-AppImage-Version=2.43.0\n')
+        escaped = str(mount).replace(' ', r'\040')
+        (self.proc/'self/mountinfo').write_text(
+            f'8 2 0:83 / {escaped} ro,nosuid,nodev - fuse.AppImage image ro,user_id={os.getuid()}\n')
+        self.process(12, package_file, fds=(str(package_file), '/dev/fuse', 'pipe:[101]'))
+        self.process(11, exe, fds=('pipe:[101]',))
+        server = mount/'resources/bin/language_server'
+        server.parent.mkdir(parents=True)
+        server.write_bytes(b'server')
+        service = self.process(13, server, parent=11)
+        (service/'environ').write_bytes(f'APPIMAGE={package_file}\0APPDIR={mount}\0'.encode())
+        def map_proc(path):
+            return self.proc if str(path) == '/proc' else Path(path)
+        with patch.object(appimage, '_parser', return_value=None), \
+                patch.object(antigravity, 'Path', side_effect=map_proc), \
+                patch.object(appimage, '_mounts', wraps=appimage._mounts) as scans:
+            found = antigravity.installation(package_file, platform='linux')
+            self.assertEqual((found['surface'], found['version']), ('app', '2.43.0'))
+            self.assertEqual(scans.call_count, 1)
+            row = {'image': str(exe), 'birth': '1100'}
+            self.assertEqual(antigravity.appimage_gui_runtime(found, 11, row)['appimage_pid'], 12)
+            wrong_root = dict(row, image=str(self.root/'other'/exe.name))
+            self.assertIsNone(antigravity.appimage_gui_runtime(found, 11, wrong_root))
+            self.assertIsNone(antigravity.appimage_gui_runtime(dict(found, surface='ide'), 11, row))
+            scans.reset_mock()
+            self.assertTrue(antigravity._trusted_image(server, pid=13))
+            self.assertTrue(antigravity._trusted_image(server, pid=13))
+            self.assertEqual(scans.call_count, 1)
+            package_file.write_bytes(package_file.read_bytes()+b'updated')
+            self.assertIsNone(antigravity.appimage_gui_runtime(found, 11, row))
 
     def test_runtime_needs_matching_source_fuse_mount_uid_and_brand(self):
         self.runtime(11,12,'pipe:[101]',name='not-zcode')

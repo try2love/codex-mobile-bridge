@@ -12,6 +12,8 @@ Status: implemented
 
 ## 决策
 
+Linux 按主程序登记桌面文件、显示名和 App 或 IDE 来源。`antigravity` 与 `antigravity-app` 同属 App，仍使用原资料目录。登录写入者、安装检查与运行进程使用同一份名称映射。AppImage 运行时接受一个或多个程序名，单次扫描核验源文件、只读挂载与持有进程之间的管道。原有 [ZCode 单程序名调用](2026-11-05-linux-zcode-appimage-discovery.md) 使用同一接口。主程序的安装文件身份、挂载根或 App 与 IDE 来源不匹配时不能沿用旧记录。
+
 - **FUSE 免 `unsquashfs` 直读验证**：在 `bridge/platforms/antigravity.py` 新增 `_fuse_installation()` 与 `_read_mounted_desktop()`；当检测到真实 FUSE 挂载与 `appimage.runtime_candidates()` 时，直接读取已挂载只读目录里的 `app.asar`/`.desktop` 核验身份。
 - **解包形态统一识别**。Linux 和 Windows 在服务映像所属的安装根内同时查验可执行的主程序与 `resources/app/product.json` 或 `resources/app.asar`。常用目录名与自定义目录执行同一检查，主程序和清单不能通过链接指向外部。macOS 复用应用包发现校验，要求标识与主程序同时存在。声明 AppImage 来源的运行中服务仍须通过启动来源核验。部署清单、连接地址和端口均不能替代这些证据。
 - **保留 `(deleted)` 保守行为与防伪造**：共享 `linux/desktop.py` 默认扫描继续返回原有绝对映像路径（移除内核追加的 ` (deleted)`），包括仍运行但已 unlink 的旧程序；只在 Antigravity 专用 `_candidates()` 显式请求时保留内核标记，以便 `_trusted_appimage_runtime()` 校验临时解包身份。无 FUSE 模式仍要求同用户父进程链直达在盘 `Antigravity.AppImage`。
@@ -20,6 +22,8 @@ Status: implemented
 无 `unsquashfs` 时的 extract-and-run 只在仍可读的临时 APPDIR 下验证 `app.asar` 身份，且原 AppImage 文件身份与同用户父链都匹配时授权。`APPIMAGE` 环境变量不能独立证明已删除的 payload 属于 Antigravity；当临时目录已完全删除、磁盘镜像又无法读取产品元数据时，继续 fail closed，尚不能宣称覆盖该完整删除场景。
 
 ## 备选方案
+
+逐个程序名重跑发现能沿用旧签名，但三个别名会枚举三次进程，也可能来自不同时间点。共享扫描只在这次查找期间合并别名，避免把运行时清单保存为后续控制操作的凭据。
 
 沿用常见目录名可以少查几次文件，却会在主程序或产品元数据已丢失时继续放行。复用按文件身份缓存的解析结果保留了重复读取的收益。连接缓存命中时也复核服务映像，正常命中不重新枚举进程或解析未变的清单。共享 Electron 清单读取器拒绝结构无效的包，避免一个异常候选中断整个发现过程。
 
