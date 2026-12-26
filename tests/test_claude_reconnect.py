@@ -380,6 +380,59 @@ class ClaudeConnectionProbe(unittest.TestCase):
         finally:
             completed.set(); submitted[0].result(timeout=1)
 
+    def test_timed_out_call_is_dropped_once_the_desktop_mailbox_is_gone(self):
+        completed = threading.Event()
+        async def dispatch(*args):
+            while not completed.is_set(): await asyncio.sleep(.01)
+            return {'status': 'accepted'}
+        with patch.object(self.adapter, 'dispatch', side_effect=dispatch):
+            with self.assertRaises(FutureTimeoutError): self.adapter.call('send', timeout=.02)
+        try:
+            # The renderer still heartbeats: the in-flight call keeps blocking reconnect.
+            with self.assertRaisesRegex(ValueError, '未确认的请求'):
+                self.adapter._assert_reconnect_idle()
+            # Claude Desktop restarts: no renderer can finish the abandoned call any more.
+            self.reply({'connected': False})
+            self.adapter.discovery = {'installed': True, 'automaticConnection': 'native-console',
+                                      'executable': '/fixture/Claude', 'dataHome': '/fixture/profile'}
+            with patch.object(self.adapter, '_connect_native') as native:
+                self.adapter.connect(existing_only=True)
+            native.assert_called_once()
+            self.assertEqual(self.adapter.pending_calls, set())
+            self.assertEqual(self.adapter.pending_deadlines, {})
+        finally:
+            completed.set()
+
+    def test_pending_call_within_its_timeout_still_blocks_reconnect_after_disconnect(self):
+        completed = threading.Event()
+        async def dispatch(*args):
+            while not completed.is_set(): await asyncio.sleep(.01)
+        self.reply({'connected': False})
+        future = self.adapter._submit_call(dispatch, timeout=100)
+        try:
+            with self.assertRaisesRegex(ValueError, '未确认的请求'):
+                self.adapter._assert_reconnect_idle()
+            self.assertFalse(future.cancelled())
+        finally:
+            completed.set(); future.result(timeout=1)
+
+    def test_unconfirmed_mutation_still_blocks_after_stale_call_is_dropped(self):
+        completed = threading.Event()
+        async def dispatch(*args):
+            while not completed.is_set(): await asyncio.sleep(.01)
+        self.reply({'connected': False})
+        self.desktop.unconfirmed_mutations.add(1)
+        future = self.adapter._submit_call(dispatch, timeout=.01)
+        try:
+            time.sleep(.03)
+            with self.assertRaisesRegex(ValueError, '未确认的请求'):
+                self.adapter._assert_reconnect_idle()
+            self.assertTrue(future.cancelled())
+            self.assertEqual(self.adapter.pending_calls, set())
+            self.assertEqual(self.desktop.unconfirmed_mutations, {1})
+        finally:
+            completed.set()
+
     def test_disconnected_held_mailbox_blocks_remote_connection_before_native_ui(self):
         self.reply({'connected': False})
         async def occupy(): await self.desktop.lock.acquire()
