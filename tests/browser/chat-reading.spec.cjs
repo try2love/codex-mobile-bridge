@@ -45,6 +45,59 @@ async function mount(page,{cached=true,long=false,savedBody=false,native=false}=
   },{cached,long,savedBody,native});
 }
 
+test('only a local send receipt returns Codex to the latest progress, once',async({page})=>{
+  await mount(page,{cached:false});
+  await page.evaluate(async()=>{
+    const f=readingFixture;
+    f.rows[1].text=Array(55).fill('之前的回复').join('\n\n');
+    f.release();await f.start;
+    currentId='reading-fixture';currentHost='local';chatTimeline=f.timeline;clientNavigation.provider='codex';
+    state={id:currentId,connected:true,status:'idle',requests:[],access:{source:'desktop',canSend:true}};
+    $('message').disabled=false;attachments.setLocked(false);composerToolbar.requestSync();
+    f.incoming=(role,text)=>{
+      const key='item-'+f.rows.length;
+      f.rows.push({id:key,key,role,text,version:'v1',turnId:key,turnStatus:'completed'});
+      f.timeline.sync.accept(f.page);
+    };
+    f.sent=0;
+    api=async url=>{
+      if(!String(url).includes('/send?'))throw Error('unexpected request');
+      f.sent++;return {status:'accepted'};
+    };
+  });
+  const top=()=>page.locator('#timeline').evaluate(el=>el.scrollTop);
+  const gap=()=>page.locator('#timeline').evaluate(el=>el.scrollHeight-el.clientHeight-el.scrollTop);
+  await expect.poll(gap).toBeLessThan(2);
+  await page.locator('#timeline').evaluate(el=>el.scrollTop=300);
+  await page.waitForFunction(()=>!readingFixture.timeline.following);
+  const before=await top();
+  await page.evaluate(()=>readingFixture.incoming('user','来自电脑的消息'));
+  expect(Math.abs(await top()-before)).toBeLessThan(3);
+  await page.evaluate(async()=>{
+    const send=api;
+    api=async()=>{
+      $('timeline').dispatchEvent(new PointerEvent('pointerdown'));
+      return {status:'accepted'};
+    };
+    $('message').value='等待回执时继续看历史';$('message').dispatchEvent(new Event('input',{bubbles:true}));
+    await $('composer').onsubmit({preventDefault(){}});
+    api=send;
+  });
+  expect(Math.abs(await top()-before)).toBeLessThan(3);
+  await page.evaluate(async()=>{
+    $('message').value='手机里的新消息';$('message').dispatchEvent(new Event('input',{bubbles:true}));
+    await $('composer').onsubmit({preventDefault(){}});
+    readingFixture.incoming('user','手机里的新消息');
+  });
+  expect(await page.evaluate(()=>readingFixture.sent)).toBe(1);
+  await expect.poll(gap).toBeLessThan(2);
+  await page.locator('#timeline').evaluate(el=>el.scrollTop-=36);
+  await page.waitForFunction(()=>!readingFixture.timeline.following);
+  const reading=await top();
+  await page.evaluate(()=>readingFixture.incoming('assistant','新的回复'));
+  expect(Math.abs(await top()-reading)).toBeLessThan(3);
+});
+
 test('notification detail consumes its completion before returning to a stale activity list',async({page})=>{
   await mount(page,{cached:false});
   await page.evaluate(()=>{

@@ -42,14 +42,11 @@ class ChatTimeline {
     this.showReasoning=document.documentElement.dataset.showReasoning!=='false';
     this.showProcess=document.documentElement.dataset.showProcess!=='false';
     this.showToolImages=document.documentElement.dataset.showToolImages!=='false';
-    this.lastViewportHeight=this.viewport.clientHeight;
     const onScroll=()=>{
-      if(this.suppress)return;
+      if(this.suppress&&this.viewport.scrollTop===this.lastTop)return;
       if(this.viewport.scrollTop!==this.lastTop)this.pendingRun=null;
       const upward=this.viewport.scrollTop<this.lastTop;
-      // A viewport resize can clamp scrollTop upward while it remains at bottom.
-      const resized=this.viewport.clientHeight!==this.lastViewportHeight;this.lastViewportHeight=this.viewport.clientHeight;
-      this.lastTop=this.viewport.scrollTop;this.following=resized&&this.following&&this.atBottom()||!upward&&this.atBottom();
+      this.following=chatFollowsLatest(this.viewport,this.lastTop);this.lastTop=this.viewport.scrollTop;
       if(this.following&&this.turnRetained()){this.collapseRetained();this.jumpBottom();}
       this.anchor=this.capture();
       if(this.following&&!this.sync?.deferred&&!this.sync?.needsRefill)this.newer.hidden=true;
@@ -77,9 +74,7 @@ class ChatTimeline {
     this.older.onclick=()=>this.sequence<0||this.cached?this.start():this.loadOlder(this.retryCount||100);
     this.newer.onclick=()=>{
       const kept=this.turnRetained(),answer=kept?.__chatTurn.answerKey;
-      this.following=true;this.sync?.latest();this.collapseRetained();this.jumpBottom();
-      if(answer)this.findNode(answer)?.scrollIntoView({block:'start'});
-      this.anchor=this.capture();
+      this.showLatest(answer);
     };
     this.compact=this.compactLayout();
     this.stopObserving=observeChatViewport(this.viewport,this.container,onScroll,()=>{
@@ -149,6 +144,11 @@ class ChatTimeline {
   collapseRetained(){
     for(const control of this.container.children)if(control.__chatRetained)control.__chatCollapse();
   }
+  showLatest(answer){
+    this.pendingRun=null;this.following=true;this.sync?.latest();this.collapseRetained();this.jumpBottom();
+    if(answer)this.findNode(answer)?.scrollIntoView({block:'start'});
+    this.lastTop=this.viewport.scrollTop;this.anchor=this.capture();
+  }
   jumpBottom(){
     this.viewport.scrollTop=this.viewport.scrollHeight;this.following=true;
     this.newer.hidden=!this.sync?.deferred&&!this.sync?.needsRefill;
@@ -185,7 +185,7 @@ class ChatTimeline {
     const node=anchor&&this.findNode(anchor.key);
     const pending=!bottom&&restoreChatScrollAnchor(this.viewport,node,anchor)==='pending';
     if(bottom)this.jumpBottom();
-    this.lastTop=this.viewport.scrollTop;this.lastViewportHeight=this.viewport.clientHeight;
+    this.lastTop=this.viewport.scrollTop;
     this.pendingRun=pending?anchor:null;
     this.anchor=this.pendingRun||this.capture();
     requestAnimationFrame(()=>this.suppress=false);

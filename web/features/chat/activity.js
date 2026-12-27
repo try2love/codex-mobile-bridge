@@ -443,8 +443,10 @@ function observeChatViewport(viewport,content,onScroll,onResize){
   resize.observe(viewport);
   return ()=>{resize.disconnect();viewport.removeEventListener('scroll',scroll);};
 }
-function chatFollowsLatest(viewport){
-  return viewport.scrollHeight-viewport.scrollTop-viewport.clientHeight<110;
+function chatFollowsLatest(viewport,previousTop=viewport.scrollTop){
+  const gap=viewport.scrollHeight-viewport.scrollTop-viewport.clientHeight;
+  // Removing a send preview or closing the keyboard can clamp scrollTop to a smaller maximum.
+  return gap<=1||viewport.scrollTop>=previousTop&&gap<110;
 }
 function chatShouldSlideHistory(count,following){
   return following&&count>240&&document.getSelection?.()?.isCollapsed!==false;

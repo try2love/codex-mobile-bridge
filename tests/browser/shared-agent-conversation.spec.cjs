@@ -28,6 +28,55 @@ test.beforeEach(async({context,baseURL})=>{
   await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
 });
 
+test('a local send receipt from a previous chat visit cannot move the current viewport',async({page})=>{
+  await openAgent(page,'claude',{completed:true});
+  const reading=await page.evaluate(async()=>{
+    const {view}=agentFixture;
+    const original=view.mutate.bind(view);
+    view.mutate=async(...args)=>{
+      const result=await original(...args);
+      view.generation++;
+      return result;
+    };
+    view.input.value='离开之前发送';view.updateComposer();await view.submit();
+    return {top:view.messages.scrollTop,following:view.reading.following,sent:agentFixture.calls.some(c=>c.body&&c.url.includes('/send'))};
+  });
+  expect(reading).toEqual({top:0,following:false,sent:true});
+});
+
+for(const provider of ['claude','deepseek','zcode','antigravity'])test(provider+' follows a local send once and keeps desktop messages in place',async({page})=>{
+  await openAgent(page,provider,{completed:true});
+  const reading=()=>page.evaluate(()=>{
+    const {messages,reading}=agentFixture.view;
+    return {gap:messages.scrollHeight-messages.clientHeight-messages.scrollTop,top:messages.scrollTop,following:reading.following};
+  });
+  await page.evaluate(()=>{
+    const f=agentFixture,v=f.view;
+    f.messages.at(-1).text=Array(58).fill('已有长回复').join('\n\n');
+    f.messages.at(-1).version='v2';v.applyDetail(f.detail());
+    v.messages.scrollTop=310;v.rememberReading();
+    f.incoming=role=>{
+      const id='next-'+f.messages.length;
+      f.messages.push({id,key:id,version:'1',role,text:'桌面更新',turnId:id,turnStatus:'completed'});
+      v.applyDetail(f.detail());
+    };
+  });
+  const before=await reading();
+  expect(before.gap).toBeGreaterThan(300);
+  await page.evaluate(()=>agentFixture.incoming('user'));
+  expect(Math.abs((await reading()).top-before.top)).toBeLessThan(3);
+  await page.evaluate(async()=>{
+    const {view}=agentFixture;view.input.value='手机发出的消息';view.updateComposer();
+    await view.submit();agentFixture.incoming('assistant');
+  });
+  expect(await page.evaluate(()=>agentFixture.calls.filter(c=>c.body&&c.url.includes('/send')).length)).toBe(1);
+  await expect.poll(async()=>(await reading()).gap).toBeLessThan(2);
+  await page.evaluate(()=>{const v=agentFixture.view;v.messages.scrollTop-=36;v.rememberReading();});
+  const after=await reading();expect(after.following).toBe(false);
+  await page.evaluate(()=>agentFixture.incoming('user'));
+  expect(Math.abs((await reading()).top-after.top)).toBeLessThan(3);
+});
+
 async function reviewChat(page){
   await openAgent(page,'antigravity',{completed:true});
   await page.evaluate(()=>{
