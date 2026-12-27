@@ -1005,25 +1005,34 @@ class ComposerPrediction {
       this.clear();
     });
     listen(input, 'compositionend', () => { this.composing = false; });
+    // InputEvent does not carry the modifiers from the preceding keydown.
+    let skipSpace = false;
+    const resetSpace = () => { skipSpace = false; };
+    listen(input, 'blur', resetSpace);
+    listen(input, 'keyup', event => {
+      if (event.key === ' ' || event.code === 'Space') resetSpace();
+    });
     listen(input, 'keydown', event => {
-      if (event.isComposing || this.composing || event.keyCode === 229) return;
+      skipSpace = (event.key === ' ' || event.code === 'Space') &&
+        (event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey);
+      if (skipSpace || event.isComposing || this.composing || event.keyCode === 229) return;
       if (event.key === 'Escape') {
         if (this.text) this.dismissedKey = this.key;
         this.clear();
         return;
       }
-      if (event.key !== ' ' || event.repeat || event.altKey || event.ctrlKey ||
-          event.metaKey || event.shiftKey || !event.cancelable) return;
-      this.accept(event);
+      if (event.key === ' ' && event.cancelable) this.accept(event);
     });
     // iOS keyboards may send only beforeinput, or a non-cancelable edit.
     listen(input, 'beforeinput', event => {
-      if (event.inputType === 'insertText' && event.data === ' ' && event.cancelable) {
+      if (!skipSpace && event.inputType === 'insertText' && event.data === ' ' && event.cancelable) {
         this.accept(event);
       }
     });
     listen(input, 'input', event => {
-      if (event.inputType === 'insertText' && event.data === ' ' && input.value === ' ' &&
+      const skip = skipSpace;
+      resetSpace();
+      if (!skip && event.inputType === 'insertText' && event.data === ' ' && input.value === ' ' &&
           this.accept(event, true)) return;
       this.clear();
     }, true);

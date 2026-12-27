@@ -1,7 +1,7 @@
 'use strict';
 const { test, expect } = require('@playwright/test');
 
-test('Codex prediction accepts a soft keyboard space into the draft without sending', async ({ page }) => {
+async function focusWithPrediction(page) {
   await page.evaluate(() => {
     currentId = '00000000-0000-4000-a000-000000000282';
     currentHost = 'local';
@@ -23,6 +23,17 @@ test('Codex prediction accepts a soft keyboard space into the draft without send
   await input.focus();
   await expect(input).toHaveAttribute('placeholder', '帮我运行测试');
   await expect(input).toHaveValue('');
+  return input;
+}
+
+test('Shift+Space inserts a literal space when a Codex prediction is visible', async ({ page }) => {
+  const input = await focusWithPrediction(page);
+  await input.press('Shift+Space');
+  await expect(input).toHaveValue(' ');
+});
+
+test('Codex prediction accepts a soft keyboard space into the draft without sending', async ({ page }) => {
+  const input = await focusWithPrediction(page);
   const accepted = await input.evaluate(el => !el.dispatchEvent(new InputEvent('beforeinput', {
     bubbles: true, cancelable: true, inputType: 'insertText', data: ' ',
   })));

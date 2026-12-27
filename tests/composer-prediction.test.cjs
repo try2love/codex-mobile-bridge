@@ -61,6 +61,32 @@ test('hardware Space and iOS input fallback accept, modified keys and paste do n
   assert.equal(g.input.value, '继续测试');
 });
 
+test('modified Space stays literal through beforeinput and the input-only fallback', async () => {
+  const space = {inputType: 'insertText', data: ' '};
+  for (const modifier of ['shiftKey', 'ctrlKey', 'altKey', 'metaKey', 'repeat']) {
+    for (const withBeforeInput of [false, true]) {
+      const f = fixture();
+      await f.run();
+      assert.equal(f.emit('keydown', {key: ' ', [modifier]: true}), false);
+      if (withBeforeInput) assert.equal(f.emit('beforeinput', space), false);
+      f.input.value = ' ';
+      f.emit('input', space);
+      assert.equal(f.input.value, ' ');
+    }
+  }
+});
+
+test('a shortcut with no edit does not suppress subsequent soft keyboard Space', async () => {
+  for (const event of ['keyup', 'blur']) {
+    const f = fixture();
+    await f.run();
+    f.emit('keydown', {key: ' ', ctrlKey: true});
+    f.emit(event, {key: ' '});
+    assert.equal(f.emit('beforeinput', {inputType: 'insertText', data: ' '}), true);
+    assert.equal(f.input.value, '继续测试');
+  }
+});
+
 test('IME selection, existing text and a dismissed suggestion leave spaces alone', async () => {
   for (const event of ['compositionstart', 'keydown', 'input']) {
     const f = fixture();
