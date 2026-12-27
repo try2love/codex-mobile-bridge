@@ -20,6 +20,7 @@ function fixture(request = async () => ({text: '继续测试'})) {
   return {
     input, prediction, document,
     switchTo(value) { key = value; prediction.sync(); },
+    pendingTimers() { return timers.size; },
     run() { const fn = [...timers.keys()][0]; timers.delete(fn); return fn(); },
     emit(type, props = {}) {
       const event = Object.assign(new Event(type, {cancelable: true}), props);
@@ -113,4 +114,51 @@ test('passive reads do not generate, focus requests once, and polling only reads
   await f.run();
   await f.run();
   assert.deepEqual(flags, [false, true, false]);
+});
+
+test('Escape dismisses a passive suggestion across syncs but allows the next turn', async () => {
+  let focused = false, turn = 'first';
+  const calls = [];
+  const f = fixture(async scope => {
+    calls.push(scope.generate);
+    return {text: scope.key === 'first' ? '已取消' : '新建议'};
+  });
+  f.prediction.context = () => ({key: turn, generate: focused});
+  f.prediction.sync();
+  await f.run();
+  assert.equal(f.input.placeholder, '已取消');
+  focused = true;
+  f.emit('focus');
+  f.emit('keydown', {key: 'Escape'});
+  f.prediction.sync();
+  f.emit('focus');
+  assert.equal(f.pendingTimers(), 0);
+  assert.equal(f.input.placeholder, '继续聊天');
+  assert.equal(f.emit('beforeinput', {inputType: 'insertText', data: ' '}), false);
+  turn = 'second';
+  f.prediction.sync();
+  await f.run();
+  assert.equal(f.input.placeholder, '新建议');
+  assert.deepEqual(calls, [false, true]);
+});
+
+test('refocus can generate when focus was lost before the debounce expired', async () => {
+  let focused = true;
+  const calls = [];
+  const f = fixture(async scope => {
+    calls.push(scope.generate);
+    return scope.generate ? {text: '继续'} : {};
+  });
+  f.prediction.context = () => ({key: 'turn', generate: focused});
+  f.emit('focus');
+  focused = false;
+  f.emit('blur');
+  await f.run();
+  assert.deepEqual(calls, [false]);
+  focused = true;
+  f.emit('focus');
+  assert.equal(f.pendingTimers(), 1);
+  await f.run();
+  assert.equal(f.input.placeholder, '继续');
+  assert.deepEqual(calls, [false, true]);
 });

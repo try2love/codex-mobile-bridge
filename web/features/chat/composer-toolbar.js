@@ -1007,7 +1007,11 @@ class ComposerPrediction {
     listen(input, 'compositionend', () => { this.composing = false; });
     listen(input, 'keydown', event => {
       if (event.isComposing || this.composing || event.keyCode === 229) return;
-      if (event.key === 'Escape') this.clear();
+      if (event.key === 'Escape') {
+        if (this.text) this.dismissedKey = this.key;
+        this.clear();
+        return;
+      }
       if (event.key !== ' ' || event.repeat || event.altKey || event.ctrlKey ||
           event.metaKey || event.shiftKey || !event.cancelable) return;
       this.accept(event);
@@ -1034,6 +1038,7 @@ class ComposerPrediction {
   }
   clear() {
     clearTimeout(this.timer);
+    this.generationScheduled = false;
     this.controller?.abort();
     this.controller = null;
     if (this.text) {
@@ -1054,20 +1059,27 @@ class ComposerPrediction {
   }
   sync() {
     const scope = !document.hidden && !this.composing && !this.input.value && this.context();
-    if (scope && scope.key === this.key && (this.text || this.requested || !scope.generate)) return;
-    const dismissed = this.input.value || this.composing;
+    if (scope && scope.key === this.dismissedKey) return;
+    if (scope && scope.key === this.key &&
+        (this.text || this.requested || this.generationScheduled || !scope.generate)) return;
     this.clear();
     if (!scope) {
-      if (!dismissed) this.key = null;
+      if (!this.input.value && !this.composing) this.key = null;
       return;
     }
     this.key = scope.key;
-    this.requested = scope.generate;
+    this.dismissedKey = null;
+    this.requested = false;
+    this.generationScheduled = scope.generate;
     const controller = this.controller = new AbortController();
     const poll = async attempt => {
-      if (controller.signal.aborted || this.input.value || this.context()?.key !== scope.key) return;
+      if (controller.signal.aborted) return;
+      this.generationScheduled = false;
+      const current = this.context();
+      if (this.input.value || current?.key !== scope.key) return;
       try {
-        const generate = attempt === 0 && scope.generate && this.context()?.generate === true;
+        const generate = attempt === 0 && scope.generate && current.generate === true;
+        if (generate) this.requested = true;
         const result = await this.request({...scope, generate}, controller.signal);
         if (controller.signal.aborted || this.input.value || this.context()?.key !== scope.key) return;
         if (result?.pending && attempt < 22) {
