@@ -701,6 +701,53 @@ test('closing a side-chat tab preserves the native chat and updates only its ori
 test('model picker preserves current effort only for compatible models',async()=>{
  const ui=await opened();ui.setHandler(async()=>({models:[{id:'model-a',efforts:[{id:'high',name:'Native Strong'},'low']},{id:'model-b',efforts:['low'],defaultEffort:'low'}],currentModel:'model-a',currentEffort:'high'}));await ui.view.models();const dialog=ui.document.querySelector('dialog'),selects=dialog.querySelectorAll('select');assert.equal(selects[1].value,'high');assert.equal(dialog.querySelector('.effort-options').querySelector('input:checked').parentElement.textContent,'Native Strong');assert.equal(dialog.querySelector('.model-options').querySelector('input:checked').value,'model-a');const choice=dialog.querySelector('.model-options').querySelectorAll('input')[1];choice.checked=true;choice.onchange();assert.equal(selects[1].value,'low');assert.equal(dialog.querySelector('.effort-options').querySelector('input:checked').value,'low');
 });
+test('retry sends the full failed prompt without replacing the live draft or quotes',async()=>{
+ const ui=await quoteChat(),view=ui.view;
+ const full='FULL-'+ 'x'.repeat(6000);
+ view.applyDetail({session:{id:'a',title:'Chat',status:'idle'},draftAccountIdentity:'account-a',capabilities:{send:true},messages:[
+  {id:'u1',key:'u1',version:'v1',role:'user',text:'TRUNCATED...',truncated:true,detailCursor:'cursor-1',turnId:'t1'},
+  {id:'e1',key:'e1',version:'v1',role:'error',text:'There is an issue with the selected model (model-x)',turnId:'t1'},
+ ]});
+ view.input.value='unsent follow-up';view.input.oninput();
+ view.quotes.add('keep quote','reply');
+ const reads=[];
+ view.syncTimeline={abort:new AbortController(),sync:{read:async(_mode,params)=>{reads.push(params);return {key:'u1',version:'v1',offset:0,text:full,next:null};},dispose(){}}};
+ ui.setHandler(async(url,body)=>body?{status:'accepted'}:{sessions:[]});
+ await view.messageList.querySelector('.chat-error-retry').click();
+ const writes=ui.calls.filter(call=>call.body&&call.url.endsWith('/send'));
+ assert.equal(writes.length,1);assert.equal(writes[0].body.text,full);assert.equal(writes[0].body.mode,'send');
+ assert.equal(reads.length,1);assert.equal(reads[0].key,'cursor-1');
+ assert.equal(view.input.value,'unsent follow-up');
+ assert.equal(view.quotes.quotes.length,1);
+ assert.equal(view.composerDrafts.load(view.draftScope).text,'unsent follow-up');
+ assert.equal(view.composerDrafts.load(view.draftScope).quotes.length,1);
+});
+
+test('retry resolves a reused error node by stable id and stays within its failed turn',async()=>{
+ const ui=await quoteChat(),view=ui.view;
+ const messages=[
+  {id:'u1',key:'u1',version:'v1',role:'user',text:'first prompt',turnId:'t1'},
+  {id:'e1',key:'e1',version:'v1',role:'error',text:'model unavailable',turnId:'t1'},
+  {id:'u2',key:'u2',version:'v1',role:'user',text:'later prompt',turnId:'t2'},
+ ];
+ view.applyDetail({session:{id:'a',title:'Chat',status:'idle'},draftAccountIdentity:'account-a',capabilities:{send:true},messages});
+ // Rebuild rows with new objects but identical serialized content: the error node is reused.
+ view.applyHistory({messages:messages.map(row=>({...row})),files:[]});
+ ui.setHandler(async(url,body)=>body?{status:'accepted'}:{sessions:[]});
+ await view.messageList.querySelector('.chat-error-retry').click();
+ const writes=ui.calls.filter(call=>call.body&&call.url.endsWith('/send'));
+ assert.equal(writes.length,1);assert.equal(writes[0].body.text,'first prompt');
+
+ const isolated=await quoteChat(),iv=isolated.view;
+ iv.applyDetail({session:{id:'a',title:'Chat',status:'idle'},draftAccountIdentity:'account-a',capabilities:{send:true},messages:[
+  {id:'u1',key:'u1',version:'v1',role:'user',text:'earlier prompt',turnId:'t1'},
+  {id:'e2',key:'e2',version:'v1',role:'error',text:'failed',turnId:'t2'},
+ ]});
+ isolated.setHandler(async(url,body)=>body?{status:'accepted'}:{sessions:[]});
+ await iv.messageList.querySelector('.chat-error-retry').click();
+ assert.equal(isolated.calls.filter(call=>call.body&&call.url.endsWith('/send')).length,0);
+});
+
 test('model picker paints only the matching account catalog before a delayed read',async()=>{
  const ui=await opened(),a='a'.repeat(64),b='b'.repeat(64),catalog=identity=>({models:[{id:identity===a?'model-a':'model-b',efforts:['high']}],cache:{identity,updatedAt:1000},capabilities:{models:true,effort:true}});
  ui.view.state.modelCatalogIdentity=a;ui.setHandler(async()=>catalog(a));await ui.view.models();assert.match(ui.document.querySelector('dialog').textContent,/更新于：/);

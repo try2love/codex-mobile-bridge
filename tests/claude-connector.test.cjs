@@ -166,6 +166,18 @@ const waitFor = async predicate => {
   ]);
   assert.ok(!JSON.stringify(response).includes('PRIVATE_'));
   api.getTranscript=semanticsTranscript;
+  const apiErrorTranscript=api.getTranscript;
+  api.getTranscript=async()=>[
+    {type:'user',uuid:'prompt',message:{role:'user',content:'task'}},
+    {type:'assistant',uuid:'api-error',isApiErrorMessage:true,error:'not_found_error',message:{role:'assistant',content:[{type:'text',text:'There is an issue with the selected model (model-x)'}],secret:'PRIVATE_ERROR'}},
+  ];
+  request=pack({generation:'next',type:'request',seq:++seq,surface:'code',method:'getTranscript',args:['local_test'],expires:Date.now()/1000+10});
+  await waitFor(()=>response.seq===seq&&response.done);
+  assert.equal(response.result[1].isApiErrorMessage,true);
+  assert.equal(response.result[1].error,'not_found_error');
+  assert.equal(response.result[1].message.content[0].text,'There is an issue with the selected model (model-x)');
+  assert.ok(!JSON.stringify(response).includes('PRIVATE_ERROR'));
+  api.getTranscript=apiErrorTranscript;
   const imageData='iVBORw0KGgo=',originalTranscript=api.getTranscript;
   api.getTranscript=async()=>[{type:'user',uuid:'native-image',message:{role:'user',content:[{type:'unknown',secret:'PRIVATE'},
     {type:'image',source:{type:'base64',media_type:'image/png',data:imageData}}]}}];

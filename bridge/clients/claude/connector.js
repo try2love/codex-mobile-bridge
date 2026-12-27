@@ -251,6 +251,8 @@
             b.type === 'tool_result' ? {type:b.type,content:b.content,tool_use_id:b.tool_use_id,
               ...(typeof b.is_error==='boolean'?{is_error:b.is_error}:{})} :
             ['image','input_image'].includes(b.type) ? {type:b.type,imageRef:{event:row.uuid||source.id,part:source.content.indexOf(b)}} : b.type === 'thinking_summary' ? {type:b.type,text:b.text || b.summary} : {type:b.type,text:b.text});
+        const apiError = row.isApiErrorMessage === true || source.isApiErrorMessage === true;
+        const errorCode = apiError ? [row.error, source.error].find(value => typeof value === 'string' && value) || '' : '';
         const result = row.toolUseResult;
         if (result && typeof result === 'object') {
           const detail = ['stdout','stderr','output','content'].filter(k => typeof result[k] === 'string' && result[k]).map(k => result[k]).join('\n');
@@ -267,6 +269,8 @@
             .map(key=>[key,source.usage[key]])):null;
         return {type:row.type||source.role,uuid:row.uuid,isSynthetic:row.isSynthetic === true,isMeta:row.isMeta === true,
           isSidechain:row.isSidechain === true,
+          ...(apiError ? {isApiErrorMessage:true} : {}),
+          ...(errorCode ? {error:errorCode.slice(0,200)} : {}),
           ...Object.fromEntries(['entrypoint','promptId','parentUuid','sessionId','sourceToolAssistantUUID']
             .filter(key=>typeof row[key]==='string').map(key=>[key,row[key]])),
           ...(typeof row.timestamp==='string'||typeof row.timestamp==='number'?{timestamp:row.timestamp}:{}),

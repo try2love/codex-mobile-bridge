@@ -131,10 +131,12 @@ def transcript(value):
                                       if isinstance(block, dict) and block.get('type') == 'text')
             else:
                 error_text = ''
-            error_text = error_text.strip() or str(event.get('error') or '模型调用失败')
+            error_code = event.get('error') or message.get('error') or ''
+            error_text = error_text.strip() or str(error_code or '模型调用失败')
             event_id = event.get('uuid') or message.get('id') or str(index)
             result.append({'id': str(event_id) + ':error', 'eventId': str(event_id), 'role': 'error', 'kind': 'error',
-                           'text': error_text, 'errorType': str(event.get('error') or ''),
+                           'text': error_text, 'errorType': str(error_code),
+                           'turnStatus': 'failed', 'turnCompletionKnown': True,
                            **({'timestamp': event['timestamp']} if event.get('timestamp') is not None else {})})
             continue
         if kind == 'system' and event.get('subtype') == 'compact_boundary':

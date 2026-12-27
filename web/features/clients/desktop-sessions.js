@@ -925,15 +925,26 @@ class DesktopSessionsView {
     node.__paintMessageBody=()=>{};
     return node;
   }
-  retryErrorMessage(message){
+  async retryErrorMessage(message){
     if(!this.freshDetail||!this.canMutate()||this.busy)return;
-    const rows=this.lastMessages||[],index=rows.indexOf(message);
-    const previous=[...rows.slice(0,index<0?rows.length:index)].reverse().find(row=>
-      row.role==='user'&&row.interaction!=='response'&&row.kind!=='steeringUserMessage'&&String(row.text||'').trim());
+    const rows=this.lastMessages||[],key=message?.key,id=message?.id;
+    const target=rows.find(row=>(key!==undefined&&row.key===key)||(id!==undefined&&row.id===id));
+    if(!target){this.input.focus({preventScroll:true});return;}
+    const index=rows.indexOf(target),turnId=target.turnId;
+    const previous=[...rows.slice(0,index)].reverse().find(row=>
+      row.role==='user'&&row.interaction!=='response'&&row.kind!=='steeringUserMessage'&&String(row.text||'').trim()&&
+      (turnId===undefined||turnId===null||row.turnId===turnId));
     if(!previous){this.input.focus({preventScroll:true});return;}
-    this.input.value=String(previous.text);this.draftTouched=true;this.saveDraft();this.resizeInput();
-    this.toolbar?.setCollapsed?.(false);this.updateComposer();
-    this.submit().catch(()=>{});
+    let text;
+    try{text=await this.syncMessageText(previous);}catch(error){this.notify(BridgeI18n.t(error.message));return;}
+    if(!String(text||'').trim()||!this.freshDetail||!this.canMutate()||this.busy)return;
+    const sid=this.sid,scope=this.draftScope,body={text,mode:'send'};
+    const preview={provider:this.provider,sid,gateway:this.draftGateway,account:scope?.account||'',text};
+    this.sendingPreview=preview;this.updateComposer();
+    let result;
+    try{result=await this.mutate('send',body,sid,null,scope);}
+    finally{if(this.sendingPreview===preview)this.sendingPreview=null;this.updateComposer();}
+    if(result)this.notify(BridgeI18n.t(result.status==='queued'?'已加入待发送队列':'已发送到会话'));
   }
   renderMessage(message){
     if(message.role==='error')return this.renderErrorMessage(message);

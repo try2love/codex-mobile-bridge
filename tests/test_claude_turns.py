@@ -67,9 +67,19 @@ class ClaudeErrorTurns(unittest.TestCase):
         messages = claude_model.transcript(transcript)
         self.assertEqual(messages[-1]['role'], 'error')
         self.assertIn('claude-x', messages[-1]['text'])
+        self.assertEqual((messages[-1]['turnStatus'], messages[-1]['turnCompletionKnown']), ('failed', True))
         turns = DesktopSessions._history_turns(messages, {'status': 'idle', 'error': True})
         self.assertEqual(turns[-1]['status'], 'failed')
         self.assertTrue(turns[-1]['completionKnown'])
+
+    def test_authoritative_in_progress_error_row_is_not_overridden(self):
+        messages = [
+            {'id': 'u', 'role': 'user', 'text': 'task', 'turnId': 't1', 'turnStatus': 'inProgress', 'turnCompletionKnown': False},
+            {'id': 'e', 'role': 'error', 'text': 'quota', 'turnId': 't1', 'turnStatus': 'inProgress', 'turnCompletionKnown': False},
+        ]
+        turns = DesktopSessions._history_turns(messages, {'status': 'idle', 'connected': True, 'error': True})
+        self.assertEqual(turns[-1]['status'], 'inProgress')
+        self.assertFalse(turns[-1]['completionKnown'])
 
     def test_session_error_marks_failed_turn_without_assistant_text(self):
         messages = [{'id': 'u', 'role': 'user', 'text': 'hi'}]
