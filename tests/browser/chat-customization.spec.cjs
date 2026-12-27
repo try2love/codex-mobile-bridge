@@ -461,3 +461,16 @@ test('run timer only gains a background after sticking to the viewport edge',asy
   await timer.click();await expect(timer).not.toHaveClass(/is-stuck/);await expect(timer).toHaveCSS('background-color','rgba(0, 0, 0, 0)');
   await page.screenshot({animations:'disabled',path:info.outputPath('timer-inline.png')});
 });
+
+test('settings groups chat preferences with the other navigation buttons',async({page})=>{
+  await page.goto('/?case=session-menu');
+  await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden&&window.BridgeWorkbench);
+  await page.evaluate(()=>{ BridgeI18n.setLanguage('zh');document.querySelector('#appearance-dialog').showModal(); });
+  const grid=page.locator('#appearance-dialog .settings-action-row').first();
+  const customize=grid.locator('[data-open-chat-customization]');
+  await expect(customize).toBeVisible();
+  await expect(customize).toHaveCSS('border-top-style','solid');
+  expect(await grid.evaluate(row=>row.scrollWidth<=row.clientWidth+1)).toBe(true);
+  await customize.click();
+  await expect(page.locator('.chat-customization')).toBeVisible();
+});

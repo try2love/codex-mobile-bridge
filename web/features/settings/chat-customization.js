@@ -220,5 +220,6 @@
   }
   window.BridgeChatCustomization={apply,open,register,preferences:element=>element?.closest?.('[data-chat-layout]')?.__chatPreferences||ChatPreferences.resolve(settings,BridgeLayout.isCompactViewport()?'narrow':'wide')};
   document.querySelectorAll('.conversation-surface').forEach(register);
-  const appearance=document.getElementById('appearance-dialog');if(appearance){const entry=button('自定义会话界面',()=>{appearance.close();open();});entry.dataset.openChatCustomization='';appearance.querySelector('.picker-head')?.after(entry);}
+  const appearance=document.getElementById('appearance-dialog');
+  appearance?.querySelector('[data-open-chat-customization]')?.addEventListener('click',()=>{appearance.close();open();});
 })();
