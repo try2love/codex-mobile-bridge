@@ -30,6 +30,17 @@ class ClaudeConnectionProbe(unittest.TestCase):
             'generation': self.desktop.generation, 'timestamp': time.time(), 'connected': True,
             'connectorRevision': CONNECTOR_REVISION, 'surfaces': {'code': ['mobileList', 'getAll']}, **value}))
 
+    def test_mark_disconnected_invalidates_a_fresh_heartbeat_until_a_newer_one_arrives(self):
+        self.assertTrue(self.adapter.status()['connected'])
+        self.adapter.mark_disconnected()
+        status = self.adapter.status()
+        self.assertFalse(status['connected'])
+        self.assertEqual(status['setupState'], 'needs-retry')
+        self.assertIn('初始化连接', status['reason'])
+        time.sleep(.02)
+        self.reply({'seq': 1})
+        self.assertTrue(self.adapter.status()['connected'])
+
     def test_current_connector_must_answer_a_real_signed_read(self):
         self.adapter.connection_probe_failed = True
         seen = []

@@ -2,10 +2,32 @@
 import errno
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
 from bridge.platforms.posix.desktop import terminate
+
+
+def frontmost_bundle():
+    """Return the frontmost application's bundle identifier, or None if unknown.
+
+    Used by automatic Claude recovery to refuse foreground injection while a
+    different application is active. Any lookup failure is treated as unknown,
+    which keeps the automatic path off instead of stealing focus.
+    """
+    try:
+        front = subprocess.run(['/usr/bin/lsappinfo', 'front'], capture_output=True, text=True,
+                               encoding='utf-8', timeout=2)
+        fields = front.stdout.split()
+        if front.returncode != 0 or not fields:
+            return None
+        info = subprocess.run(['/usr/bin/lsappinfo', 'info', '-only', 'bundleid', fields[-1]],
+                              capture_output=True, text=True, encoding='utf-8', timeout=2)
+        match = re.search(r'bundleID="([^"]+)"', info.stdout)
+        return match.group(1) if match else None
+    except (OSError, subprocess.SubprocessError):
+        return None
 
 
 def _process_rows():

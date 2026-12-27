@@ -591,7 +591,7 @@ class Claude:
                             return
                         if self._await_desktop(result, cancel): continue
                         return
-                    self._setup_state('needs-retry', result.get('reason', 'Claude 自动连接未完成，请点击连接重试'))
+                    self._setup_state('needs-retry', result.get('reason', 'Claude 自动连接未完成，请点击初始化连接重试'))
                     return
                 deadline = time.monotonic() + (8 if sys.platform == 'win32' else 18)
                 inspect_at = time.monotonic() + 2
@@ -674,7 +674,7 @@ class Claude:
         if connected:
             result.update(setupState='connected', reason=self.discovery.get('reason') if result.get('consoleCleanupPending') else '桌面连接可用')
         elif self.discovery.get('setupState') == 'connected':
-            result.update(setupState='needs-retry', reason='Claude 连接已中断，请点击连接重试')
+            result.update(setupState='needs-retry', reason='Claude 连接已中断，请点击初始化连接重试')
         elif not self.discovery:
             result.update(setupState='not-scanned', reason='请扫描本机客户端')
         if (not connected and self.desktop and not self.setup_cancel.is_set()
@@ -687,6 +687,20 @@ class Claude:
         result['localCliAvailable'] = result['cliAvailable']
         result['cliAvailable'] = result['cliAvailable'] or self.remote_cli.available()
         return result
+
+    def mark_disconnected(self, reason='Claude 连接已中断，请点击初始化连接重试'):
+        """Immediately invalidate the mailbox when Claude's main process changed.
+
+        The previous renderer's last heartbeat can stay under the 20-second
+        freshness window after a restart. Refusing every timestamp older than
+        now closes that window at once; a new renderer's later heartbeat is
+        still accepted.
+        """
+        with self.setup_lock:
+            if self.desktop is not None:
+                self.desktop.resume_after = time.time()
+            self.connection_probe_failed = False
+            self._setup_state('needs-retry', reason)
 
     async def listing(self):
         rows = []; coverage = {'code': False, 'cowork': False}

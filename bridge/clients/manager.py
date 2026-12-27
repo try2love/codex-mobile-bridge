@@ -64,6 +64,16 @@ LIFECYCLE_GATE_WAIT = 2
 
 _HISTORY_SYNC_LOCAL = threading.local()
 _DETAIL_SCOPE_LOCAL = threading.local()
+# Automatic Claude recovery after the desktop App restarts. Only the local
+# macOS foreground path is watched: a restarted Claude destroys the injected
+# renderer connector, and re-injection needs the App frontmost and the desktop
+# interactive. The watcher reuses the explicit initialization helper, so all
+# focus and lock-screen guards stay in one place.
+CLAUDE_RECOVERY_INTERVAL = 1.0
+CLAUDE_RECOVERY_GRACE = 5.0
+CLAUDE_RECOVERY_RETRIES = 3
+CLAUDE_RECOVERY_RETRY_DELAY = 2.0
+CLAUDE_BUNDLE_ID = 'com.anthropic.claudefordesktop'
 
 
 CLIENT_SETTINGS_UNREADABLE = '网关客户端设置无法读取。请恢复当前用户对 {path} 的读取权限，然后重启网关。'
@@ -250,6 +260,9 @@ class DesktopSessions:
         self.runtime_preparation_cancel = threading.Event()
         self.deepseek_upgrade_timer = None
         self.zcode_upgrade_timer = None
+        self.claude_recovery_thread = None
+        self.claude_recovery_lock = threading.Lock()
+        self.claude_recovery_state = {}
         self.client_lock = threading.RLock()
         self.client_cache = None
         self.client_snapshot = None
@@ -3217,6 +3230,175 @@ class DesktopSessions:
         if self.startup_thread is None and not self.closed.is_set():
             self.startup_thread = threading.Thread(target=self.start_enabled, daemon=True)
             self.startup_thread.start()
+        self._start_claude_recovery()
+
+    def _start_claude_recovery(self):
+        if (sys.platform != 'darwin' or not self.gateway_running or self.instance is not None or
+                self.closed.is_set() or (self.claude_recovery_thread and self.claude_recovery_thread.is_alive())):
+            return
+        self.claude_recovery_thread = threading.Thread(target=self._claude_recovery_loop, daemon=True,
+                                                       name='claude-recovery-watch')
+        self.claude_recovery_thread.start()
+
+    def _claude_recovery_loop(self):
+        while not self.closed.wait(CLAUDE_RECOVERY_INTERVAL):
+            try:
+                self._claude_recovery_tick()
+            except Exception:
+                logging.getLogger(__name__).exception('Claude automatic recovery tick failed')
+
+    def _claude_recovery_marker(self):
+        path = self.directory/'claude'/'recovery.json'
+        try:
+            value = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return None
+        return value if isinstance(value, dict) and isinstance(value.get('pid'), int) else None
+
+    def _record_claude_recovery(self, pid):
+        try:
+            private_json(self.directory/'claude'/'recovery.json', {'pid': pid, 'connectedAt': time.time()})
+        except OSError:
+            pass
+
+    def _client_status_changed(self):
+        self.client_cache = None
+        with self.client_status_event_lock:
+            if self.gateway_running and self.instance is None and not self.closed.is_set():
+                try:
+                    private_json(self.directory.parent/'client-status-event.json', {'revision': secrets.token_hex(12)})
+                except OSError:
+                    pass
+
+    def _claude_refresh_liveness(self, adapter=None):
+        """Drop a connected state left by a previous Claude main process.
+
+        An explicit initialization calls this first so a tap inside the
+        20-second heartbeat window after a restart is not a silent no-op. Any
+        inspection failure keeps the current state; the watcher retries.
+        """
+        if sys.platform != 'darwin' or self.instance is not None:
+            return False
+        adapter = adapter if adapter is not None else self.adapters.get('claude')
+        if adapter is None or adapter.status().get('connected') is not True:
+            return False
+        marker = self._claude_recovery_marker()
+        if not marker:
+            return False
+        from bridge.clients.lifecycle import inspect_client
+        try:
+            observed = inspect_client(self._descriptor('claude'))
+        except (ValueError, OSError, subprocess.SubprocessError):
+            return False
+        pids = observed.get('mainPids') or []
+        if observed.get('unknown') or len(pids) != 1 or pids[0] == marker['pid']:
+            return False
+        adapter.mark_disconnected()
+        self._client_status_changed()
+        return True
+
+    def _claude_recovery_allowed(self, adapter):
+        discovery = getattr(adapter, 'discovery', None)
+        return bool(isinstance(discovery, dict) and discovery.get('installed') and
+                    discovery.get('automaticConnection') == 'native-console' and
+                    discovery.get('autoConnect') is True and
+                    (adapter.directory/'connection.json').is_file())
+
+    def _claude_recovery_tick(self, now=None, *, inspect=None, native=None, frontmost=None):
+        """One recovery check. Injectable helpers keep the state machine testable."""
+        now = time.monotonic() if now is None else now
+        with self.claude_recovery_lock:
+            state = self.claude_recovery_state
+            if 'started' not in state:
+                marker = self._claude_recovery_marker()
+                state.update(started=now, pid=None, connected_pid=None, lost=False, attempts=0, last_attempt=0.0,
+                             recorded_pid=marker['pid'] if marker else None)
+            if self.closed.is_set() or not self.gateway_running or self.instance is not None:
+                return
+            if not self.config.get('enabled', {}).get('claude'):
+                state.update(pid=None, connected_pid=None, lost=False, attempts=0)
+                return
+            adapter = self.adapters.get('claude')
+            if adapter is None or not self._claude_recovery_allowed(adapter):
+                return
+            thread = adapter.setup_thread
+            if (thread is not None and thread.is_alive()) or adapter.reconnecting:
+                return
+            if inspect is None:
+                from bridge.clients.lifecycle import inspect_client
+                inspect = inspect_client
+            if native is None:
+                from bridge.clients.claude.setup import native_action
+                native = native_action
+            if frontmost is None:
+                from bridge.platforms.macos.desktop import frontmost_bundle
+                frontmost = frontmost_bundle
+            try:
+                observed = inspect(self._descriptor('claude'))
+            except (ValueError, OSError, subprocess.SubprocessError):
+                return
+            if not isinstance(observed, dict) or observed.get('unknown'):
+                return
+            pids = observed.get('mainPids') or []
+            pid = pids[0] if len(pids) == 1 else None
+            connected = adapter.status().get('connected') is True
+            if connected:
+                previous = state['connected_pid'] if state['connected_pid'] is not None else state['recorded_pid']
+                if previous is not None and pid is not None and previous != pid:
+                    # A new Claude main process already exists while the dead
+                    # renderer's last heartbeat still looks fresh. Drop it now
+                    # instead of showing "connected" for the rest of the window.
+                    adapter.mark_disconnected()
+                    self._client_status_changed()
+                    state.update(connected_pid=None, lost=True, attempts=0, last_attempt=0.0)
+                    connected = False
+                else:
+                    if pid is not None:
+                        state['connected_pid'] = pid
+                        state['pid'] = pid
+                        if state['recorded_pid'] != pid:
+                            self._record_claude_recovery(pid)
+                            state['recorded_pid'] = pid
+                    state.update(lost=False, attempts=0, last_attempt=0.0)
+                    return
+            if state['connected_pid'] is not None:
+                state.update(connected_pid=None, lost=True, attempts=0, last_attempt=0.0)
+                adapter.mark_disconnected()
+                self._client_status_changed()
+            if pid is None:
+                state['pid'] = None
+                return
+            if state['pid'] != pid:
+                state.update(pid=pid, attempts=0, last_attempt=0.0)
+                if state['recorded_pid'] is not None and state['recorded_pid'] != pid:
+                    state['lost'] = True
+            if not state['lost'] or now - state['started'] < CLAUDE_RECOVERY_GRACE:
+                return
+            if state['attempts'] >= CLAUDE_RECOVERY_RETRIES:
+                return
+            if state['last_attempt'] and now - state['last_attempt'] < CLAUDE_RECOVERY_RETRY_DELAY:
+                return
+            # Never pull another app out of the user's hands, and never start a
+            # long wait while the desktop is locked or sleeping.
+            if frontmost() != CLAUDE_BUNDLE_ID:
+                return
+            permission = native('check')
+            if permission.get('setupState') != 'ready':
+                return
+            state['attempts'] += 1
+            state['last_attempt'] = now
+            try:
+                adapter.connect()
+            except (ValueError, OSError, subprocess.SubprocessError):
+                logging.getLogger(__name__).warning('Claude automatic recovery could not start', exc_info=True)
+            else:
+                if adapter.status().get('connected') is True:
+                    # The new process is now signed in; remember it so the next
+                    # tick does not treat the fresh connector as a stale one.
+                    state.update(pid=pid, connected_pid=pid, recorded_pid=pid, lost=False,
+                                 attempts=0, last_attempt=0.0)
+                    self._record_claude_recovery(pid)
+            self._client_status_changed()
 
     def _prepare_codex_runtime(self, descriptor, *, allow_cold_start=True):
         if (self.runtime_preparation_thread and self.runtime_preparation_thread.is_alive()
@@ -3715,6 +3897,7 @@ class DesktopSessions:
             return self.toggle_client({'provider': 'claude', 'enabled': True})
         from bridge.clients.lifecycle import inspect_client, launch_client
         with self.client_lock, self._changing('claude'):
+            self._claude_refresh_liveness(self.adapters['claude'])
             if not restart and self.adapters['claude'].status().get('connected') is True:
                 return self.clients(refresh=True)
             descriptor = self._descriptor('claude')
@@ -4674,6 +4857,7 @@ class DesktopSessions:
                                                  acknowledge_unavailable=acknowledge_unavailable)
                 elif provider == 'claude':
                     if value.get('initializeDesktop') is True:
+                        self._claude_refresh_liveness(self.adapters[provider])
                         self.adapters[provider].connect()
                     elif self.adapters[provider].status().get('cliAvailable') is True:
                         # CLI/SSH availability does not replace a previously
@@ -5472,6 +5656,8 @@ class DesktopSessions:
             self.model_timers.clear()
         if self.startup_thread:
             self.startup_thread.join(timeout=5)
+        if self.claude_recovery_thread:
+            self.claude_recovery_thread.join(timeout=2)
         if self.runtime_preparation_thread:
             self.runtime_preparation_thread.join(timeout=5)
         if self.bridge is not None and getattr(self.bridge.accounts, 'require_client_enabled', None) is self._codex_guard:

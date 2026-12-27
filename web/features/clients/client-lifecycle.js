@@ -40,7 +40,9 @@ const ClientLifecycle=(()=>{
       }else label=label||(client.installed===false?(client.cliAvailable?'CLI 可用':'未安装'):client.running===true?'应用运行中，尚未连接':client.running===false?'应用未运行':'尚未连接');
     }
     const canStartDesktop=client.id==='claude'&&client.canStartDesktop===true&&!client.connected&&!pending;
-    const canReconnect=client.id==='claude'&&client.canReconnect===true&&client.reconnectSupported===true&&!client.connected&&!pending&&!['recovery-required','restart-required'].includes(setup);
+    // Foreground initialization (macOS) cannot recover a restarted Claude by a silent reconnect:
+    // offer only the explicit initialization action, which probes first and injects only if needed.
+    const canReconnect=client.id==='claude'&&client.canReconnect===true&&client.reconnectSupported===true&&client.initializationMode!=='foreground'&&!client.connected&&!pending&&!['recovery-required','restart-required'].includes(setup);
     const pipe=client.id==='zcode'&&client.pipeSupported===true;
     const canInitialize=client.id==='codex'
       ?client.canInitializeDesktop===true&&client.installed!==false&&!pending
@@ -48,7 +50,7 @@ const ClientLifecycle=(()=>{
       ?pipe&&client.canInitializeDesktop===true&&client.installed!==false&&!ready&&!pending
       :client.id==='claude'&&!canStartDesktop&&client.enabled&&client.installed!==false&&!client.connected&&!pending&&(['needs-initialization','needs-retry','needs-developer-mode','needs-trust','needs-permission','needs-unlock','needs-desktop','cancelled','failed'].includes(setup)||stage==='needs-initialization'||client.canInitializeDesktop===true&&!canReconnect);
     const initializeLabel=client.componentUpdate?.state==='initialization'?'更新接入组件'
-      :canReconnect||client.id==='codex'&&ready?'重新初始化连接':'初始化连接';
+      :canReconnect||client.id==='codex'&&ready||(client.id==='claude'&&['needs-retry','needs-initialization'].includes(setup))?'重新初始化连接':'初始化连接';
     const retryable=client.retryable===true&&client.enabled&&!ready&&!pending&&!canInitialize&&!canReconnect&&!canStartDesktop&&!['recovery-required','restart-required'].includes(setup);
     const canConnectWsl=['wsl-cli','wsl-claude-cli'].includes(client.kind)&&client.enabled===true&&!ready&&!pending&&client.distributionRunning!==true;
     return {label,modeLabel:connectionModeLabel(client),reason,ready,waiting:pending,action:action||setup==='recovery-required',retryable:!!retryable,canReconnect:!!canReconnect,canInitialize:!!canInitialize,initializeLabel,canStartDesktop:!!canStartDesktop,canConnectWsl,error:!pending&&!ready&&(['error','timeout'].includes(stage)||setup==='failed')};

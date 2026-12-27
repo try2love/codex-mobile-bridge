@@ -240,6 +240,14 @@ test('connection labels distinguish startup, required action, failure and actual
  assert.equal(connection({...prepared,connectionState:'connecting'}).canReconnect,false);
  assert.equal(connection({...prepared,setupStatus:'owner-conflict'}).canReconnect,true);
  assert.equal(connection({...prepared,canReconnect:false}).canReconnect,false);
+ const foreground={...prepared,initializationMode:'foreground'};
+ assert.equal(connection(foreground).canReconnect,false);assert.equal(connection(foreground).canInitialize,true);
+ assert.equal(connection(foreground).initializeLabel,'重新初始化连接');
+ assert.equal(connection({...foreground,setupStatus:'needs-retry'}).canReconnect,false);
+ assert.equal(connection({...foreground,setupStatus:'needs-retry'}).initializeLabel,'重新初始化连接');
+ assert.equal(connection({...foreground,setupStatus:'failed'}).initializeLabel,'初始化连接');
+ assert.equal(connection({...foreground,setupStatus:'failed',retryable:true}).canReconnect,false);
+ assert.equal(connection({...prepared,initializationMode:'background'}).canReconnect,true);
  for(const client of [{...base,id:'deepseek',setupStatus:'needs-initialization'},{...base,id:'claude',connected:true,setupStatus:'needs-initialization'},{...base,id:'claude',connectionState:'connecting',setupStatus:'needs-initialization'},{...base,id:'claude',setupStatus:'unsupported'}])assert.equal(connection(client).canInitialize,false);
  assert.equal(connection({...base,setupStatus:'restart-required',retryable:true}).retryable,false);
 });

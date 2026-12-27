@@ -138,10 +138,13 @@ test('phone initialization sends foreground intent only after an explicit confir
 });
 
 test('phone enabling, retrying and reconnecting Claude never initialize or prompt automatically',async()=>{
- const ui=fixture(),nav=ui.nav,calls=[];Object.assign(nav.clients[1],{installed:true,connected:false,initializationMode:'foreground',setupStatus:'needs-initialization',reconnectSupported:true,canReconnect:true});
+ const ui=fixture(),nav=ui.nav,calls=[];Object.assign(nav.clients[1],{installed:true,connected:false,initializationMode:'background',setupStatus:'needs-initialization',reconnectSupported:true,canReconnect:true});
  nav.request=async(url,body)=>{calls.push({url,body});return {clients:nav.clients};};await nav.toggle('claude',true);
  nav.operationFailures=new Map([['claude',{action:'enable',uncertain:false,message:'retry'}]]);await nav.retryOperation('claude');await nav.reconnect('claude');
  assert.equal(calls.length,3);assert.equal(calls[2].url,'/api/clients/claude/reconnect');assert.ok(calls.every(call=>!Object.hasOwn(call.body,'initializeDesktop')));assert.equal(ui.initializations.length,0);assert.equal(nav.connection(nav.clients[1]).canInitialize,true);
+ // macOS foreground mode cannot recover a restarted Claude silently: only explicit initialization is offered.
+ Object.assign(nav.clients[1],{initializationMode:'foreground'});const before=calls.length;await nav.reconnect('claude');
+ assert.equal(calls.length,before);assert.equal(nav.connection(nav.clients[1]).canReconnect,false);assert.equal(nav.connection(nav.clients[1]).canInitialize,true);
 });
 
 test('an unanswered initialization prompt blocks duplicate operations and stale polling',async()=>{
