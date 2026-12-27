@@ -115,6 +115,93 @@ class ClaudeListCache(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.adapter._call('list', None, {})['sessions'][0]['id'], 'cli-1')
         self.assertEqual(self.adapter._call('list', None, {'fresh': True})['sessions'][0]['id'], 'cli-2')
 
+    def test_cli_only_call_without_body_uses_the_list_cache(self):
+        self.assertIsNone(self.adapter.loop)
+        self.assertEqual(self.adapter.call('list')['sessions'][0]['id'], 'cli-1')
+        self.adapter.cli.listing = lambda: {'connected': True, 'sessions': [{'id': 'cli-2'}], 'complete': True}
+        self.assertEqual(self.adapter.call('list')['sessions'][0]['id'], 'cli-1')
+        self.assertEqual(self.adapter.call('list', body={'fresh': True})['sessions'][0]['id'], 'cli-2')
+
+    def test_sync_composer_retries_when_invalidated_during_compose(self):
+        self.assertIsNone(self.adapter.loop)
+        values = iter(('pre-write', 'post-write'))
+
+        def compose():
+            value = next(values)
+            if value == 'pre-write':
+                self.adapter.invalidate_listing()
+            return {'connected': True, 'sessions': [{'id': value}],
+                    'coverage': {'code': False, 'cowork': False, 'cli': True}, 'complete': True}
+
+        self.adapter._compose_cli_listing = compose
+        result = self.adapter.call('list')
+        self.assertEqual(result['sessions'][0]['id'], 'post-write')
+        self.assertEqual(self.adapter.call('list')['sessions'][0]['id'], 'post-write')
+
+    async def test_in_flight_refresh_is_discarded_after_invalidation(self):
+        loop = asyncio.get_running_loop()
+        self.adapter.loop = loop
+        await self.adapter.dispatch('list', None, {})
+        self.assertEqual(self.calls, 1)
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def blocked():
+            self.calls += 1
+            round_number = self.calls
+            started.set()
+            await release.wait()
+            return {'connected': True, 'sessions': [{'id': 'desktop-1', 'round': round_number, 'backend': 'code'}],
+                    'coverage': {'code': True, 'cowork': True}, 'complete': True}
+
+        self.adapter.listing = blocked
+        self.adapter.list_cache_at -= 10
+        stale = await self.adapter.dispatch('list', None, {})
+        self.assertEqual(stale['sessions'][0]['round'], 1)
+        refresh = self.adapter.list_refresh
+        await started.wait()
+        # A rename lands while the refresh is still awaiting the Desktop read.
+        self.adapter.invalidate_listing()
+        release.set()
+        await refresh
+
+        async def post_write():
+            self.calls += 1
+            return {'connected': True, 'sessions': [{'id': 'desktop-1', 'round': self.calls, 'backend': 'code'}],
+                    'coverage': {'code': True, 'cowork': True}, 'complete': True}
+
+        self.adapter.listing = post_write
+        result = await self.adapter.dispatch('list', None, {})
+        self.assertEqual(result['sessions'][0]['round'], 3)
+
+
+class ClaudeListingCompleteness(unittest.IsolatedAsyncioTestCase):
+    """坏行不展示，但必须让快照标为不完整，避免退出/切换检查把未知状态当成空闲。"""
+
+    def setUp(self):
+        root = Path(__file__).resolve().parents[1] / '.tmp'
+        root.mkdir(exist_ok=True)
+        self.temporary = tempfile.TemporaryDirectory(dir=root)
+        self.folder = Path(self.temporary.name)
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    async def test_malformed_desktop_row_marks_listing_incomplete(self):
+        adapter = Claude(self.folder/'claude', auto_connect=False)
+        adapter.desktop = Mock(connected=True, capabilities={'code': ['getAll'], 'cowork': []})
+
+        async def call(kind, method, *args):
+            if method == 'getAll':
+                return [{'sessionId': 'good', 'turnRunning': False}, {'title': 'missing sessionId'}]
+            raise AssertionError((kind, method, args))
+
+        adapter.desktop.call = AsyncMock(side_effect=call)
+        listing = await adapter.listing()
+        self.assertEqual([row['nativeId'] for row in listing['sessions']], ['good'])
+        self.assertFalse(listing['coverage']['code'])
+        self.assertFalse(listing['complete'])
+
 
 class ClaudeListingDedupe(unittest.IsolatedAsyncioTestCase):
     """Desktop code 会话和 CLI 历史共用同一份 JSONL，手机列表只保留 Desktop 那一条。"""

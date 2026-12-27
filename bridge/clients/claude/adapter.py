@@ -85,6 +85,7 @@ class Claude:
         self.list_cache = None
         self.list_cache_at = 0.0
         self.list_cache_lock = threading.Lock()
+        self.list_generation = 0
         self.projects_cache = None
         self.projects_cache_at = 0.0
         self.projects_cache_lock = threading.Lock()
@@ -669,7 +670,10 @@ class Claude:
                     rows.append({**converted, 'capabilities': self.session_capabilities(kind)})
                 if skipped:
                     print(f'CMBLIST {kind} skipped {skipped} malformed rows', file=sys.stderr, flush=True)
-                coverage[kind] = True
+                # A skipped row might be a running turn or a pending approval. Keep it
+                # out of display, but never claim the snapshot is complete for callers
+                # that use it to decide whether the client can be closed or switched.
+                coverage[kind] = skipped == 0
         self.index = {row['id']: row for row in rows}
         self.index_at = time.monotonic()
         return {'connected': True, 'sessions': rows, 'coverage': coverage, 'complete': all(coverage.values())}
@@ -684,13 +688,21 @@ class Claude:
                 return self._copy_listing(self.list_cache)
         return None
 
-    def _store_listing(self, value):
+    def _listing_generation(self):
         with self.list_cache_lock:
+            return self.list_generation
+
+    def _store_listing(self, value, generation=None):
+        with self.list_cache_lock:
+            if generation is not None and generation != self.list_generation:
+                return False
             self.list_cache, self.list_cache_at = value, time.monotonic()
+            return True
 
     def invalidate_listing(self):
         with self.list_cache_lock:
             self.list_cache, self.list_cache_at = None, 0.0
+            self.list_generation += 1
 
     def _compose_cli_listing(self):
         cli = self.cli.listing()
@@ -790,9 +802,7 @@ class Claude:
         before quitting the app — pass fresh=True and pay for the RPC.
         """
         if fresh:
-            value = await self._compose_mobile_listing()
-            self._store_listing(value)
-            return self._copy_listing(value)
+            return self._copy_listing(await self._compose_and_store_mobile_listing())
         cached = self._cached_listing()
         if cached is not None:
             self._adopt_listing_index(cached)
@@ -803,11 +813,21 @@ class Claude:
             if self.loop is not None and (self.list_refresh is None or self.list_refresh.done()):
                 self.list_refresh = self.loop.create_task(self._refresh_mobile_listing())
             return stale
+        return self._copy_listing(await self._compose_and_store_mobile_listing())
+
+    async def _compose_and_store_mobile_listing(self):
+        generation = self._listing_generation()
         value = await self._compose_mobile_listing()
-        self._store_listing(value)
-        return self._copy_listing(value)
+        if not self._store_listing(value, generation):
+            # A write landed while this compose was in flight; recompute once so the
+            # caller and cache do not keep the pre-write rows.
+            generation = self._listing_generation()
+            value = await self._compose_mobile_listing()
+            self._store_listing(value, generation)
+        return value
 
     async def _refresh_mobile_listing(self):
+        generation = self._listing_generation()
         try:
             value = await self._compose_mobile_listing()
         except Exception as error:
@@ -817,7 +837,8 @@ class Claude:
             return
         finally:
             self.list_refresh = None
-        self._store_listing(value)
+        if not self._store_listing(value, generation):
+            print('CMBLIST refresh discarded after invalidation', file=sys.stderr, flush=True)
 
     def desktop_listing(self):
         """Read Desktop sessions without scanning Claude Code CLI history."""
@@ -1268,15 +1289,20 @@ class Claude:
         return result
 
     def _call(self, action, sid=None, body=None, *, timeout=100):
-        if action == 'create' and (body or {}).get('directoryProject', {}).get('surface') == 'cli':
+        body = body or {}
+        if action == 'create' and body.get('directoryProject', {}).get('surface') == 'cli':
             return self.create_cli(body['directoryProject'], body)
         if self.loop is None:
             if action == 'list':
                 cached = None if body.get('fresh') is True else self._cached_listing()
                 if cached is not None:
                     return cached
+                generation = self._listing_generation()
                 value = self._compose_cli_listing()
-                self._store_listing(value)
+                if not self._store_listing(value, generation):
+                    generation = self._listing_generation()
+                    value = self._compose_cli_listing()
+                    self._store_listing(value, generation)
                 return self._copy_listing(value)
             if action == 'resume':
                 if self.remote_cli.contains(sid):
