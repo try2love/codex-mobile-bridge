@@ -304,15 +304,24 @@ class Auth:
 
     def get(self, token, client=None, user_agent=''):
         with self.lock:
-            session = self.sessions.get(self.key(token))
+            key = self.key(token)
+            session = self.sessions.get(key)
             if client and not self.permitted(client['ip']):
                 return None
+            handoff = isinstance(token, RouteToken)
             if session and session.get('lanBound') and client and client['ip'] != session['ip']:
-                # The plaintext LAN session is being presented from a different
-                # address; drop it instead of letting a sniffed cookie continue.
-                self.sessions.pop(self.key(token), None)
-                self.persist()
-                return None
+                if not handoff:
+                    # The plaintext LAN session is being presented from a different
+                    # address; drop it instead of letting a sniffed cookie continue.
+                    self.sessions.pop(key, None)
+                    self.persist()
+                    return None
+                # A scoped route handoff authenticates the same phone on an
+                # advertised HTTPS/proxy origin. Keep the LAN login address as
+                # the session's pinned identity instead of replacing it with the
+                # proxy or public address, which would revoke the original LAN
+                # login and every route bound to this parent session.
+                client = {**client, **{field: session[field] for field in ('ip', 'peer', 'source') if field in session}}
             if session and self.valid(session):
                 if client:
                     now = time.time()

@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from bridge.features.auth.auth import Auth
+from bridge.features.auth.auth import Auth, RouteToken
 from bridge.features.network.discovery import ConnectionDiscovery, mac
 from bridge.features.network.shared_relay import save_config
 
@@ -99,3 +99,27 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(self.auth.get(actual)['csrf'],self.auth.get(self.secret)['csrf'])
         self.assertFalse(self.discovery.resolve_cookie(derived(new),lan))
         self.assertFalse(self.discovery.resolve_cookie(derived(old),old))
+
+    def test_lan_session_route_handoff_keeps_parent_and_original_login(self):
+        self.auth.logout(self.secret)
+        lan, public = 'http://192.168.1.7:8788', 'https://old.example.com'
+        self.gateway.origins = {lan, public}
+        self.discovery.published = lambda: [public, lan]
+        direct = {'ip': '192.168.1.7', 'peer': '192.168.1.7', 'source': 'direct'}
+        root, session = self.auth.new_session('192.168.1.7', 'BridgeMobile/0.1-iOS', direct)
+        self.assertTrue(session['lanBound'])
+        descriptor = self.discovery.mobile_routes(root)
+        self.assertIn(public, descriptor['endpoints'])
+        derived = 'cmbroute1_' + mac(root, 'gateway-route-v1\n' + public)
+        handed = self.discovery.resolve_cookie(derived, public)
+        self.assertIsInstance(handed, RouteToken)
+        forwarded = {'ip': '198.51.100.9', 'peer': '127.0.0.1', 'source': 'forwarded'}
+        self.assertEqual(self.auth.get(handed, forwarded, 'BridgeMobile/0.1-iOS')['csrf'], session['csrf'])
+        self.assertEqual(len(self.auth.sessions), 1)
+        live = self.auth.sessions[self.auth.key(root)]
+        self.assertEqual((live['ip'], live['peer'], live['source']), ('192.168.1.7', '192.168.1.7', 'direct'))
+        self.assertEqual(self.auth.get(root, dict(direct), 'BridgeMobile/0.1-iOS')['csrf'], session['csrf'])
+        self.assertIsNotNone(self.discovery.resolve_cookie(derived, public))
+        # Replaying the plaintext LAN cookie from another host still revokes it.
+        self.assertIsNone(self.auth.get(root, {**direct, 'ip': '192.168.1.8', 'peer': '192.168.1.8'}, 'BridgeMobile/0.1-iOS'))
+        self.assertEqual(self.auth.sessions, {})
