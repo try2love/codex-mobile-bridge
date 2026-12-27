@@ -813,6 +813,55 @@ function deviceTest(name, run, populated = true) {
 }
 const devicesTab = '[data-tab=devices]',
   english = '[data-set-language=en]';
+deviceTest('existing phone confirmation accepts six digits only for the selected phone',
+  async ({page, click, dialog, field, fill, writes}) => {
+    await page.evaluate(() => Object.assign(overviewFixture.sessions[0], {trustedDevice: true, confirmationPending: true}));
+    await click(devicesTab, 0, 'approve-device');
+    await expect(dialog).not.toContainText('[object HTMLDivElement]');
+    await expect(field).toHaveAccessibleName('手机确认码');
+    await expect(field).toBeFocused();
+    await expect(field).toHaveAttribute('inputmode', 'numeric');
+    await field.fill('012345');
+    await dialog.getByRole('button', {name: '取消'}).click();
+    await click('approve-device');
+    await expect(field).toHaveValue('');
+    await fill('0123x5');
+    await expect(dialog).toBeVisible();
+    expect(await writes()).toEqual([]);
+    await fill('123456');
+    await expect(dialog).toContainText('确认码不匹配或已过期');
+    await expect(field).toBeFocused();
+    await fill('012345');
+    await expect(dialog).not.toBeVisible();
+    expect(await writes()).toEqual(['123456', '012345'].map(code => ({action:'approve-device', id:'iphone', code})));
+  });
+
+test('quick tunnel backoff is visible without disabling fixed pairing or advertising a stale URL', async ({page, browserName}) => {
+  const check = await openOverview(page, browserName);
+  await page.evaluate(() => {
+    const {snapshot} = overviewFixture;
+    snapshot.preferences.connections.push({id:'temporary', enabled:true, accessMode:'quick'});
+    snapshot.runtime.running = true;
+    snapshot.quickTunnel = {state:'retrying', message:'Cloudflare 已限流，将自动重试。'};
+    snapshot.urls.push('https://expired.trycloudflare.com');
+    overviewFixture.push();
+  });
+  await page.locator('[data-tab=network]').click();
+  const quick = page.locator('[data-quick-entry=temporary]');
+  await expect(quick).toHaveText('Cloudflare 已限流，将自动重试。');
+  await expect(quick.locator('a')).toHaveCount(0);
+  await expect(page.locator('[data-fixed-entry=tailnet] a')).toBeVisible();
+  await page.evaluate(() => {
+    const {snapshot} = overviewFixture;
+    snapshot.quickTunnel = {state:'ready', message:'临时 HTTPS 已连接。'};
+    snapshot.urls = snapshot.urls.filter(url => !url.includes('expired.'));
+    snapshot.urls.push('https://recovered.trycloudflare.com');
+    overviewFixture.push();
+  });
+  await expect(quick.locator('a')).toHaveText('https://recovered.trycloudflare.com');
+  await check();
+});
+
 deviceTest(
   'initial password is disclosed on demand and cleared on blur, change or dismissal',
   async ({page, click, action, dialog, field, content}) => {

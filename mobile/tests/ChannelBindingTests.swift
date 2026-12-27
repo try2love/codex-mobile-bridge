@@ -158,6 +158,10 @@ private func check(_ result:Bool,_ message:String)throws{if !result{throw Failur
     static var passed=[String](),details=[String:Any]()
     static func run() async throws{
         let source="https://10.248.248.248:8788",same="https://10.248.248.248:8790",http="http://10.248.248.248:8790",other="https://other-fixture.invalid"
+        let legacyRoutes: [String:Any] = ["endpoints":[http,other,"https://previous.trycloudflare.com"]]
+        try check(GatewayChannels.recognizes(same, in: legacyRoutes), "A saved LAN origin can migrate to HTTPS")
+        try check(!GatewayChannels.recognizes(source, in: legacyRoutes), "A different port is a separate gateway")
+        try check(!GatewayChannels.recognizes("https://new.trycloudflare.com", in: legacyRoutes), "A display preference cannot authorize an unknown tunnel")
         if ProcessInfo.processInfo.environment["CHANNEL_BINDING_FOCUS"]=="ownership" {try await ownershipCases(source,same);return}
         if ProcessInfo.processInfo.environment["CHANNEL_BINDING_FOCUS"]=="concurrent" {try await concurrentCase(source,same,other);return}
         if ProcessInfo.processInfo.environment["CHANNEL_BINDING_FOCUS"]=="seed-diagnostic" {

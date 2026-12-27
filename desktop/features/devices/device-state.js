@@ -60,12 +60,12 @@ function DesktopDeviceState({request, redraw, feedback, setWriting}) {
       else throw cause;
     }
   }
-  async function change(payload, confirmed) {
+  async function change(payload, confirmed, report = feedback) {
     const {action, id} = payload,
       writing = action !== 'list';
     if (pending || (action === 'save' && !draft)) return false;
     if (writing && draft && action !== 'save') {
-      feedback('请先保存 IP 规则。', true);
+      report('请先保存 IP 规则。', true);
       return false;
     }
     const token = (pending = {writing});
@@ -92,7 +92,7 @@ function DesktopDeviceState({request, redraw, feedback, setWriting}) {
       if (pending !== token) return false;
       if (!writing) error = cause.message || '设备列表读取失败';
       else if (action === 'rename' && cause.message.includes('登录设备已失效')) token.reload = true;
-      else feedback(cause.message, true);
+      else report(cause.message, true);
       return false;
     } finally {
       if (pending === token) {

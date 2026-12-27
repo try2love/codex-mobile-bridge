@@ -1348,10 +1348,10 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             var root=previous
             if root == nil || root?.name != cookie.name || GatewayChannels.token(root!.token,anchor:anchor,target:address) != cookie.value {
                 // Reauthentication may rotate an existing route, never let a new origin claim an old identity.
-                if previous != nil && address != anchor {
+                if previous != nil && DirectGatewayProtocol.secure(address) != DirectGatewayProtocol.secure(anchor) {
                     let known=defaults.dictionaryRepresentation().contains{key,value in
                         guard key.hasPrefix("channels:"),let prior=value as? [String:Any],prior["deviceId"] as? String==id else{return false}
-                        return GatewayChannels.endpoints(prior).contains(address)
+                        return GatewayChannels.recognizes(address, in: prior)
                     }
                     guard known else{return}
                 }

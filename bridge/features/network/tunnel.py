@@ -14,8 +14,10 @@ from bridge.features.notifications.channels import write_json
 class QuickTunnel:
     URL = re.compile(r'https://(?!api\.)[a-z0-9-]+\.trycloudflare\.com\b')
     LOST_TUNNEL = re.compile(r'Unauthorized: Tunnel not found')
+    RATE_LIMIT = re.compile(r'quick tunnel provisioning failed with status 429\b', re.I)
     RESTART_DELAY = 2
     MAX_RESTART_DELAY = 60
+    MAX_RATE_LIMIT_DELAY = 300
     STABLE_CONNECTION_SECONDS = 30
     START_POLL = 0.5
     NETWORK_GRACE = 15.0
@@ -33,7 +35,7 @@ class QuickTunnel:
         self.ready = threading.Event()
         self.finished = threading.Event()
         self.broken = threading.Event()
-        self.failure = None
+        self.rate_limited = False
         self.closed = threading.Event()
         self.lifecycle_lock = threading.Lock()
         self.supervisor = None
@@ -144,15 +146,23 @@ class QuickTunnel:
         # Keep the gateway available while that handshake is unhealthy; the
         # supervisor only replaces the child when it exits or reports a loss.
         while not self.closed.wait(self.START_POLL):
-            if self.ready.is_set():
+            if self.entry_stable():
                 return self.url
         raise RuntimeError("隧道已停止")
 
     def _supervise(self):
         delay = 0
         while not self.closed.wait(delay):
+            previous = delay
             delay = min(self.MAX_RESTART_DELAY, delay * 2 if delay else self.RESTART_DELAY)
-            if self._spawn():
+            try:
+                connected = self._spawn()
+            except OSError:
+                self._retire()
+                if not self.closed.is_set():
+                    self.status('failed', '临时 HTTPS 连接失败，请检查网络并查看 Cloudflare 日志；其他连接仍可使用。')
+                continue
+            if connected:
                 connected_at = self.clock()
                 while not (self.broken.wait(0.5) or self.finished.wait(0) or self.closed.is_set()):
                     self._check_network_recovery()
@@ -164,12 +174,16 @@ class QuickTunnel:
                     self.status('reconnecting', '临时 HTTPS 已中断，正在自动重建连接；网址会变化。')
             elif self.closed.is_set():
                 break
-            elif not self.url:
-                self.status('connecting', '正在建立临时 HTTPS 连接，局域网可独立使用。')
+            elif self.rate_limited:
+                delay = min(self.MAX_RATE_LIMIT_DELAY, max(self.MAX_RESTART_DELAY, previous * 2))
+                self.status('retrying', 'Cloudflare 已限流，将自动重试。')
+            elif not self.broken.is_set():
+                self.status('retrying', '暂时无法获取网址，将自动重试。')
             self._retire()
 
     def _spawn(self):
-        self.status('connecting', '正在建立临时 HTTPS 连接，局域网可独立使用。')
+        if not self.rate_limited:
+            self.status('connecting', '正在建立临时 HTTPS 连接，局域网可独立使用。')
         config = self.data_dir / 'cloudflared.yml'
         config.write_text('{}\n', encoding='utf-8')
         config.chmod(0o600)
@@ -180,6 +194,7 @@ class QuickTunnel:
             if self.closed.is_set():
                 return False
             self.url = None
+            self.rate_limited = False
             self.metrics_port = None
             self.ready.clear()
             self.finished.clear()
@@ -190,7 +205,7 @@ class QuickTunnel:
             self.reader = threading.Thread(target=self._read, args=(process,), daemon=True)
             self.reader.start()
         while not self.closed.is_set():
-            if self.ready.is_set():
+            if self.entry_stable():
                 return True
             if self.broken.is_set() or self.finished.is_set():
                 return False
@@ -199,6 +214,7 @@ class QuickTunnel:
         return False
 
     def _read(self, process):
+        candidate = None
         try:
             with (self.data_dir / 'tunnel.log').open('a', encoding='utf-8') as log:
                 for line in process.stdout:
@@ -211,10 +227,16 @@ class QuickTunnel:
                             break
                         if metrics and 0 < int(metrics[1]) < 65536:
                             self.metrics_port = int(metrics[1])
-                        if match and not self.url:
-                            self.url = match[0]
-                            self.on_origin(self.url)
-                        if 'Registered tunnel connection' in line and self.url:
+                        if not self.url and self.RATE_LIMIT.search(line):
+                            candidate = None
+                            self.rate_limited = True
+                            self.status('retrying', 'Cloudflare 已限流，将自动重试。')
+                        elif match and not self.url:
+                            candidate = match[0]
+                        if 'Registered tunnel connection' in line and candidate and not self.url and not self.broken.is_set():
+                            self.on_origin(candidate)
+                            self.url = candidate
+                            self.rate_limited = False
                             (self.data_dir / '外网地址.txt').write_text(self.url + '\n\n账号和密码与局域网网关相同。重启隧道后地址会变化。\n', encoding='utf-8')
                             self.status('ready', '临时 HTTPS 已连接。')
                             self.ready.set()
@@ -223,8 +245,6 @@ class QuickTunnel:
                             self.ready.clear()
                             self.status('reconnecting', '临时 HTTPS 已失效，正在自动重建连接；网址会变化。')
         finally:
-            if not self.closed.is_set() and self.process is process and not self.broken.is_set():
-                self.status('failed', '临时 HTTPS 连接已中断，请查看 Cloudflare 日志并重启网关重试；局域网仍可使用。')
             if self.process is process:
                 self.finished.set()
 
@@ -232,11 +252,22 @@ class QuickTunnel:
         with self.lifecycle_lock:
             process = self.process
             reader = self.reader
+            published = self.url
+            self.url = None
+            self.ready.clear()
             self.process = None
             self.reader = None
             self.metrics_port = None
             self._network_epoch += 1
             self._network_due = None
+        if published:
+            self.on_origin('')
+            path = self.data_dir / '外网地址.txt'
+            try:
+                if path.read_text(encoding='utf-8').startswith(published + '\n'):
+                    path.unlink()
+            except (OSError, UnicodeError):
+                pass
         if process and process.poll() is None:
             process.terminate()
             try:
@@ -252,9 +283,5 @@ class QuickTunnel:
         self.closed.set()
         self.cancel_network_check()
         self._retire()
-        with self.lifecycle_lock:
-            path = self.data_dir / '外网地址.txt'
-            if path.exists() and self.url and path.read_text(encoding='utf-8').startswith(self.url):
-                path.unlink()
         if self.supervisor and self.supervisor is not threading.current_thread():
             self.supervisor.join(timeout=5)

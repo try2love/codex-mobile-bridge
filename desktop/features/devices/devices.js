@@ -730,13 +730,20 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
     if (dirty) return feedback('请先保存 IP 规则。', true);
     const {id, ip, trustedDevice} = d;
     if (action === 'approve-device' && d.confirmationPending) {
-      const body = field('entry', '手机确认码', {maxLength: 6, placeholder: t('六位数字')}) +
-        sub('仅输入你正在使用的手机上显示的确认码。确认后，这台手机将继续使用原来的登录。');
-      const input = ask('确认原手机', body, '确认', (form) =>
-        write({action, id, code: form.elements.entry.value.trim()}, '已确认原手机。')).elements.entry;
-      input.inputMode = 'numeric';
-      input.focus();
-      return;
+      const body = [
+        field('entry', '手机确认码', {maxLength: 6, inputMode: 'numeric', autocomplete: 'off', placeholder: t('六位数字')}),
+        sub('仅输入你正在使用的手机上显示的确认码。确认后，这台手机将继续使用原来的登录。'),
+      ];
+      return ask('确认原手机', body, '确认', async (form) => {
+        const code = form.elements.entry.value.trim();
+        if (!/^[0-9]{6}$/.test(code)) return t('请输入手机上显示的六位确认码');
+        let error;
+        if (!await change({action, id, code}, undefined, (message) => { error = message; })) {
+          form.elements.entry.select();
+          return error ? t(error) : false;
+        }
+        feedback('已确认原手机。');
+      }).elements.entry.focus();
     }
     if (action === 'rename') {
       const body = field('entry', '设备名称', {maxLength: 80, placeholder: t('留空恢复默认名称'), value: d.name || ''});

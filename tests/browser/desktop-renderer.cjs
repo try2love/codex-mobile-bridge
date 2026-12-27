@@ -125,6 +125,9 @@ async function openOverview(page, browserName, {populated = false} = {}) {
         if (directory !== snapshot.dataDir) throw Error('Unexpected device directory');
         calls.devices.push(request);
         const {action,id,policy,name} = request, {sessions,autoBlocks=[]} = overviewFixture;
+        if (action === 'approve-device' && request.code !== '012345') {
+          throw Error('确认码不匹配或已过期，请核对手机和所选设备');
+        }
         if (overviewFixture.expire && ['usage','rename'].includes(action)) {
           sessions.shift();
           throw Error('登录设备已失效');
