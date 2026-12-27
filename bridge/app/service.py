@@ -31,6 +31,8 @@ from bridge.clients.codex.ipc import (DesktopIPC, IPCError, StreamCompatibilityE
 from bridge.clients.errors import TaskStateUnavailable, TaskAuditIncomplete
 from bridge.clients.codex.app_server import AppServerError, AppServerUnavailable, AppServerUnknownResult
 from bridge.clients.codex.cli_session import CliSessions
+from bridge.clients.codex import cli_predictions
+from bridge.features.sessions.suggestions import SuggestionCache
 from bridge.features.sessions.identity import same_cwd
 from bridge.clients.desktop_app import DesktopApp
 from bridge.clients.codex.transport import ipc_endpoint
@@ -205,7 +207,14 @@ class LiveSession:
             return hint
         return None
 
+    def cli_prediction(self):
+        if self.runtime == 'cli' and self.connected and not self.activating and not self.connecting:
+            return cli_predictions.hint(self.state or {})
+
     def _with_prediction(self, view):
+        cli = self.cli_prediction()
+        if cli and view['status'] == 'idle' and not view['requests']:
+            view['composerPrediction'] = cli
         hint = self.prediction()
         if hint and view['status'] == 'idle' and not view['requests']:
             # Text stays in live memory, outside the timeline and saved history.
@@ -451,6 +460,7 @@ class Bridge:
         self.entry_gate = OperationGate() if host.startswith('codex:') else None
         self.codex_home = Path(codex_home)
         self.prediction_options = PredictionOptions(self.codex_home)
+        self.suggestion_cache = SuggestionCache()
         self._draft_remote_lock = threading.Lock()
         self._draft_remote_cache = {}
         self._draft_remote_pending = set()
@@ -6818,6 +6828,26 @@ class Bridge:
         return None
 
     def prediction(self, thread_id, source_turn_id, prediction_id, generate=False, *, inline=None, settings=None):
+        if generate is True and self.host == 'local':
+            with self.lock:
+                live = self.live.get(thread_id)
+            if live and live.runtime == 'cli':
+                with live.condition:
+                    hint = live.cli_prediction()
+                    if not hint or hint['id'] != prediction_id or hint['sourceTurnId'] != source_turn_id:
+                        return {}
+                    state = live.state
+                    provider, cwd = state.get('modelProvider'), state.get('cwd')
+                account = lambda: self._draft_account_identity({'provider': provider})
+                owner = account()
+                if not owner or settings is not None and settings.get('account') != owner:
+                    raise ValueError(PREDICTION_CHANGED)
+                text = self.suggestion_cache.sample(('cli', thread_id, prediction_id, owner), settings,
+                    lambda: cli_predictions.sample(self.cli_sessions, thread_id, hint, settings, account,
+                        self.prediction_options, lambda: self.catalog_reader.get_kind('models', cwd, provider=provider)))
+                with live.condition:
+                    unchanged = live.cli_prediction() == hint
+                return {'text': text} if text and unchanged and owner == account() else {}
         target = self._prediction_target(thread_id, source_turn_id, prediction_id)
         if not target:
             return {}

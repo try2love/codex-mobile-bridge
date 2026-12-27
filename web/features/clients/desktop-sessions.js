@@ -89,6 +89,14 @@ class DesktopSessionsView {
       },
       onError:text=>this.notify(text)}):null;
     this.toolbar=new ComposerToolbar({form:this.form,tools:this.tools,bottom:actions,actions:sendActions,input:this.input,body:this.composerBody,hint:this.modeHint,onPreferenceChange:()=>this.syncWorkModes(),sendState:()=>({running:this.state?.status==='active'||this.state?.capabilities?.stop===true&&this.hasPendingWrite('send'),hasDraft:!!this.input.value.trim()||this.attachments.rows.length>0||!!this.quotes?.quotes.length,pending:!!this.busy,sending:this.sendingHere()}),workMode:this.workMode,controls:{model:this.modelButton,quota:this.quotaButton,skills:this.skillsButton,permissions:this.permissionsButton,context:this.contextButton,attachments:this.attachButton,sendMode:this.mode}});
+    this.toolbar.bindPredictions?.({
+      context:settings=>this.suggestionContext(settings),
+      catalog:()=>this.suggestionModels(),
+      request:({path,turn,token,generate,options},signal)=>this.request(path,
+        {sessionId:this.sid,sourceTurnId:turn,predictionId:token,generate,...(options?{options}:{})},signal,
+        ()=>!signal.aborted&&this.state?.composerPrediction?.id===token,true,undefined,{optional:true}),
+      notify:text=>this.notify(text),
+    });
     this.offlineDraft={read:()=>this.draftFields(),restore:fields=>this.restoreOfflineDraft(fields)};
     this.attachments.onDraftChange=()=>this.toolbar.saveOfflineDraft?.();
     this.workModes.onRender=()=>this.toolbar.requestSync();
@@ -1484,6 +1492,36 @@ class DesktopSessionsView {
     this.quotaHistory.put(this.quotaCacheKey(),saved&&{...saved,at:Date.now(),full:true,
       models:saved.models.map(({id,name,quotaWindows})=>({id,name,quotaWindows}))});
     this.renderQuotaTool();this.toolbar?.requestSync();
+  }
+  suggestionContext(settings=false){
+    if(this.provider==='codex'||this.root.hidden||window.OfflineChatReader?.enabled)return null;
+    const hasSession=!!(this.isChatOpen&&this.state?.id===this.sid);
+    if(!settings&&!hasSession)return null;
+    const view=hasSession?this.state:{},account=hasSession?this.contextAccount:'';
+    const family=ClientIdentity.family(this.provider);
+    const name=this.clientStates?.find(row=>row.id===this.provider)?.name||
+      ({deepseek:'DeepSeek Harness',claude:'Claude',antigravity:'Antigravity',zcode:'ZCode'})[family]||this.provider;
+    return {view,account,hasSession,name,independent:true,fresh:this.freshDetail,
+      hasHistory:!!this.historyMessages?.length||!!this.lastMessages?.length,
+      identity:[this.listCacheIdentity,this.provider,this.sid],path:this.path('prediction',null),
+      preferenceScope:[this.listCacheIdentity,this.draftGateway,this.listCacheHost||'local',this.provider],
+      modelRoute:['deepseek','zcode'].includes(family),
+      supportsEffort:family==='deepseek'&&view.capabilities?.effort!==false,
+      reason:!this.freshDetail?'当前仅能浏览历史，连接后可使用接入提供的建议':
+        '当前接入暂不支持单独生成建议',
+      busy:this.busy||this.hasPendingWrite('send')};
+  }
+  async suggestionModels(){
+    const {sid,provider,state}=this;
+    const identity=state?.modelCatalogIdentity;
+    const namespace=[this.listCacheIdentity,this.listCacheHost||'local',provider];
+    const cached=window.BridgeModelCatalogCache?.read(this.modelCatalogs,namespace,identity);
+    if(cached?.models?.length)return cached;
+    if(!sid||!this.freshDetail||!state?.capabilities?.models)return null;
+    const result=await this.readModelCatalog(sid,provider);
+    if(this.provider!==provider||this.sid!==sid||identity!==this.state?.modelCatalogIdentity)return null;
+    if(identity&&result?.cache?.identity===identity)window.BridgeModelCatalogCache?.write(this.modelCatalogs,namespace,result);
+    return result;
   }
   readModelCatalog(sid,provider,refresh=false){return this.request(this.path('catalog',sid,provider)+'&section=models'+(refresh?'&refresh=true':''));}
   quota(){

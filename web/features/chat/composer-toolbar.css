@@ -795,3 +795,6 @@
 .custom-composer .composer-submit-caret:focus-visible::after {
   background: color-mix(in srgb, currentColor 16%, transparent);
 }
+
+.suggestion-review p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.suggestion-review > button { min-height: 44px; width: 100%; background: var(--surface); }

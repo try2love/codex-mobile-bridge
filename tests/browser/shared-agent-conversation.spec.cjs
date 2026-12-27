@@ -968,3 +968,67 @@ for(const provider of ['antigravity','claude','deepseek','zcode'])test(provider+
   expect(writes).toHaveLength(1);
   expect(writes[0].body.answers.layout).toEqual(provider==='antigravity'?{skipped:true,answers:[]}:{answers:['手机']});
 });
+
+test('independent suggestions use a single explicit request and never replace a draft',async({page})=>{
+  await openAgent(page,'deepseek',{completed:true});
+  await page.evaluate(()=>{
+    const {view,detail}=agentFixture;
+    const next=detail();
+    next.draftAccountIdentity='fixture-owner';
+    next.capabilities={send:true,models:true,effort:true};
+    next.session.model='deepseek-account/current';
+    next.session.composerPrediction={id:'abc',sourceTurnId:'t',status:'available',options:1};
+    view.applyDetail(next);clearTimeout(view.timer);
+    view.input.value='保留本地草稿';view.input.dispatchEvent(new Event('input',{bubbles:true}));
+    view.readModelCatalog=async()=>({models:[
+      {id:'deepseek-account/custom',name:'Custom',efforts:['auto-x']},
+      {id:'unrelated/custom',name:'Do not cross providers'},
+    ]});
+    agentFixture.generated=[];
+    const request=view.request.bind(view);
+    view.request=async(url,body,...rest)=>{
+      if(!url.includes('/prediction'))return request(url,body,...rest);
+      agentFixture.generated.push({url,body});return {text:'继续测试'};
+    };
+    view.toolbar.requestSync();
+  });
+  const tools=page.locator('[data-agent-fixture] .toolbar-more:visible');
+  await tools.click();
+  await page.locator('.toolbar-menu[open] .toolbar-suggestion-settings').click();
+  const dialog=page.locator('.suggestion-settings[open]');
+  await expect(dialog).toContainText('当前账号');
+  await dialog.getByRole('button',{name:'自定义'}).click();
+  const model=dialog.getByLabel('建议模型');
+  await expect(model.locator('option')).toHaveCount(2);
+  await model.selectOption('deepseek-account/custom');
+  await dialog.getByLabel('思考强度').selectOption('auto-x');
+  await dialog.locator('textarea').fill('一句话');
+  await dialog.getByRole('button',{name:'保存'}).click();
+  expect(await page.evaluate(()=>agentFixture.generated)).toEqual([]);
+  await tools.click();
+  const generate=page.locator('.toolbar-menu[open] .toolbar-prediction');
+  await expect(generate).toContainText('生成输入建议');
+  await generate.click();
+  const review=page.locator('.suggestion-review[open]');
+  await expect(review).toContainText('继续测试');
+  expect(await page.evaluate(()=>agentFixture.view.input.value)).toBe('保留本地草稿');
+  await review.getByRole('button',{name:'关闭'}).click();
+  await expect(review).toHaveCount(0);
+  await tools.click();
+  await generate.click();
+  await review.getByRole('button',{name:'追加到草稿'}).click();
+  expect(await page.evaluate(()=>agentFixture.view.input.value)).toBe('保留本地草稿\n继续测试');
+  expect(await page.evaluate(()=>agentFixture.generated.map(r=>r.body))).toEqual([{
+    sessionId:'fixture-chat',sourceTurnId:'t',predictionId:'abc',generate:true,
+    options:{mode:'custom',model:'deepseek-account/custom',effort:'auto-x',prompt:'一句话',account:'fixture-owner'},
+  }]);
+});
+
+for(const provider of ['claude','antigravity','zcode']){
+  test(provider+' history offers suggestion settings without sending a message',async({page})=>{
+    await openAgent(page,provider,{completed:true});
+    await page.evaluate(()=>agentFixture.view.toolbar.controls.prediction.click());
+    await expect(page.locator('.suggestion-settings[open]')).toContainText('当前接入暂不支持单独生成建议');
+    expect(await page.evaluate(()=>agentFixture.calls.filter(call=>call.body))).toEqual([]);
+  });
+}

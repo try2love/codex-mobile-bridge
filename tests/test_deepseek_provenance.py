@@ -53,7 +53,7 @@ class ProvenanceTests(unittest.TestCase):
         with patch.object(provenance, 'packaged_source', return_value=(artifact, {'protocol': 1, 'revision': 11})):
             self.adapter._record_installation(artifact, previous=previous)
 
-    def response(self, revision=11, after_status=None):
+    def response(self, revision=12, after_status=None):
         owner = self
         class Opener:
             def open(self, request, timeout):
@@ -88,7 +88,7 @@ class ProvenanceTests(unittest.TestCase):
         before = self.snapshot()
         identity = json.loads(self.receipt.read_bytes())['installationId']
         self.assertFalse(self.peer.discover_existing()['updateRequired'])
-        with self.response():
+        with self.response(revision=11):
             self.assertFalse(self.peer.call('status')['updateRequired'])
             self.peer.call('send', 'isolated', {'text': 'fixture only'})
         self.assertEqual(self.calls, ['status', 'status', 'send'])

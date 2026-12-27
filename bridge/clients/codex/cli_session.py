@@ -16,6 +16,8 @@ from pathlib import Path, PurePosixPath
 from bridge.features.sessions.identity import same_cwd
 from bridge.features.sessions.model import codex_compaction_ready, context_usage, resumable_turn
 from bridge.features.sessions.sleep import record_tool_timing
+from bridge.clients.codex import cli_predictions
+from bridge.clients.codex.composer_predictions import _restricted
 from bridge.clients.codex.app_server import (
     AppServerError, AppServerUnavailable, AppServerReadTimeout, AppServerUnknownResult, AppServerUnsupported, CodexAppServer)
 from bridge.clients.codex.catalog import Catalog, CatalogError, ModelStore, normalize_native_skills
@@ -375,6 +377,7 @@ class CliSessions:
         with self.lock:
             self.joined[thread_id] = self.client.process
             self.metadata[thread_id] = {'connectionToken': str(uuid.uuid4()), 'cwd': cwd, 'modelProvider': thread['modelProvider'],
+                                        'sampleOwner': cli_predictions.bind(self, thread['modelProvider']),
                                         'model': result.get('model'), 'reasoningEffort': result.get('reasoningEffort'),
                                         'serviceTier': result.get('serviceTier'),
                                         'collaborationMode': result.get('collaborationMode'),
@@ -698,6 +701,7 @@ class CliSessions:
             self.attaching.discard(thread_id)
             self.metadata[thread_id] = {'connectionToken': str(uuid.uuid4()), 'model': resumed.get('model'),
                                         'modelProvider': resumed.get('modelProvider'),
+                                        'sampleOwner': cli_predictions.bind(self, resumed.get('modelProvider')),
                                         'cwd': resumed.get('cwd'),
                                         'reasoningEffort': resumed.get('reasoningEffort'),
                                         'serviceTier': resumed.get('serviceTier'),
@@ -1243,6 +1247,9 @@ class CliSessions:
                 'latestReasoningEffort': (thread['reasoningEffort'] if 'reasoningEffort' in thread
                                           else metadata.get('reasoningEffort')),
                 'threadRuntimeStatus': status, 'turns': turns, 'requests': requests}
+        if metadata.get('sampleOwner'):
+            state['_sampleConnection'] = cli_predictions.connection(metadata)
+            state['_restrictedSamples'] = tuple(metadata.get('restrictedSamples', ()))
         if metadata.get('serviceTier') is not None:
             state['latestThreadSettings'] = {'serviceTier': metadata['serviceTier']}
         if metadata.get('permissions'):
@@ -1303,6 +1310,21 @@ class CliSessions:
         with self.lock:
             joined = thread_id in self.joined
         if not joined:
+            return
+        if method == 'turn/moderationMetadata':
+            tid = params.get('turnId')
+            if isinstance(tid, str) and _restricted(params.get('metadata')):
+                with self.lock:
+                    meta = self.metadata.get(thread_id, {})
+                    restricted = meta.setdefault('restrictedSamples', set())
+                    restricted.add(tid)
+                    state = self.states.get(thread_id)
+                    if state and state.get('_sampleConnection'):
+                        state['_restrictedSamples'] = tuple(restricted)
+                        snapshot = copy.deepcopy(state)
+                    else:
+                        return
+                self.on_state(thread_id, snapshot)
             return
         if method == 'thread/closed' or (method == 'thread/status/changed' and
                 (params.get('status') or {}).get('type') == 'notLoaded'):

@@ -135,7 +135,7 @@ class ManualPluginTests(unittest.TestCase):
             self.assertTrue(ManualDeepSeek(self.directory/'binding.json').call('status')['connected'])
 
     def test_unknown_protocol_and_malformed_release_rejected_before_traffic(self):
-        for version, revision in [('invalid', 11), ('0.2.0', 10), ('0.2.0', 12)]:
+        for version, revision in [('invalid', 11), ('0.2.0', 10), ('0.2.0', 13)]:
             self.modern(version, revision)
             with self.assertRaisesRegex(ValueError, '不兼容'): ManualDeepSeek(self.directory/'binding.json')
         self.assertEqual(self.calls, [])

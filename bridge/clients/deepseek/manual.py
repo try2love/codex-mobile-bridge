@@ -16,7 +16,7 @@ SOURCE = Path(__file__).resolve().parent
 PACKAGE = 'dsh-codex-mobile-bridge'
 # Wire schemas are reviewed independently of plugin release versions.
 PROTOCOL = 1
-SUPPORTED_REVISIONS = (9, 11)
+SUPPORTED_REVISIONS = (9, 11, 12)
 
 
 class PluginUpgradeRequired(ValueError):
@@ -140,7 +140,7 @@ class ManualDeepSeek(DeepSeek):
         if self.plugin is not None:
             if value.get('plugin') != self.plugin or value.get('bridgeRevision') != self.plugin['revision']:
                 raise BridgeUnavailable('DSH 插件运行版本与安装版本不匹配，请在原客户端重新加载插件')
-        elif value.get('bridgeRevision') != BRIDGE_REVISION:
+        elif value.get('bridgeRevision') not in (11, BRIDGE_REVISION):
             raise BridgeUnavailable('DSH 插件版本不兼容，请更新后重新绑定')
         value.update(bindingMode='manual', profile=self.binding['profile'], nativeQuit=False, updateRequired=False)
         return value

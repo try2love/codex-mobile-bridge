@@ -1,15 +1,15 @@
 """Optional Codex composer samples. Never start, resume or invalidate a conversation."""
-import json
 import secrets
 import threading
 from dataclasses import dataclass, field
 
 from bridge.features.sessions.model import prediction_turn
+from bridge.features.sessions.suggestions import parse_suggestion
 from bridge.features.accounts.draft_identity import codex_account_identity
 from bridge.features.accounts.models import valid_model_id, valid_effort
 
 from .app_server import AppServerError, response_result
-from .prediction_options import custom_prompt, parent_model, valid_prompt, valid_suggestion
+from .prediction_options import custom_prompt, parent_model, valid_prompt
 
 
 def _identity(thread):
@@ -22,16 +22,7 @@ def _identity(thread):
 def _suggestion(result, turn):
     if not isinstance(result, dict) or result.get('sourceTurnId') != turn:
         return None
-    raw = result.get('text')
-    if not isinstance(raw, str) or len(raw) > 8192:
-        return None
-    try:
-        data = json.loads(raw)
-    except (ValueError, RecursionError):
-        return None
-    text = data.get('suggestion') if isinstance(data, dict) else None
-    if valid_suggestion(text):
-        return text.strip()
+    return parse_suggestion(result.get('text'))
 
 
 def _restricted(metadata):

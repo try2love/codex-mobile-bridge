@@ -1364,3 +1364,32 @@ test('the cold archive restores the original toolbar and its prepared draft from
   await expect(form.locator('#message')).toHaveValue('冷启动草稿');
   await expect(page.locator('.offline-outbox:visible')).toHaveCount(0);
 });
+
+test('suggestion settings can be opened in the button grid without an active session',async({page})=>{
+  await page.evaluate(()=>{
+    currentId=null;state=null;
+    document.getElementById('app').classList.remove('chat-open');
+  });
+  await page.locator('[data-open-appearance]:visible').first().click();
+  const grid=page.locator('#open-suggestion-settings');
+  await expect(grid).toBeVisible();
+  await grid.click();
+  const settings=page.locator('.suggestion-settings[open]');
+  await expect(settings).toContainText('此应用的默认设置');
+  await settings.getByRole('button',{name:'自定义'}).click();
+  await settings.locator('textarea').fill('仅给我下一步');
+  await settings.getByRole('button',{name:'保存'}).click();
+  await expect(settings).toHaveCount(0);
+});
+
+test('a detached Codex history retains the tool and explains that native samples are unavailable',async({page})=>{
+  await focusWithPrediction(page,'available');
+  await page.evaluate(()=>{
+    delete state.composerPrediction;
+    state.connected=false;state.messages=[{role:'assistant',text:'saved'}];composerToolbar.requestSync();
+  });
+  await page.locator('#composer .toolbar-more').click();
+  await page.locator('.toolbar-menu[open] .toolbar-prediction').click();
+  await expect(page.locator('.suggestion-settings[open]')).toContainText('当前仅能浏览历史');
+  expect(await page.evaluate(()=>__predictionCalls)).toEqual([]);
+});

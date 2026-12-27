@@ -97,7 +97,14 @@ class AccountTests(unittest.TestCase):
         self.assertNotIn('fixture-secret',json.dumps(value));self.assertNotIn('fixture-secret',json.dumps(self.store.edit(row['id'])))
         self.assertEqual(self.store.edit(row['id'])['api']['apiFormat'],'openai-responses')
         reloaded=ZCodeAccounts(self.root/'saved',self.home,lambda:self.current)
-        token=reloaded.restore(row['id']);actual=json.loads((self.home/api_config.FILE).read_text())
+        route='cmb-api:'+row['id']
+        with self.assertRaises(ValueError):
+            reloaded.suggestion_credentials(route, 'example-model')
+        token=reloaded.restore(row['id'])
+        self.assertEqual(reloaded.suggestion_credentials(route, 'example-model')['apiKey'], 'fixture-secret')
+        with self.assertRaises(ValueError):
+            reloaded.suggestion_credentials(route, 'unlisted')
+        actual=json.loads((self.home/api_config.FILE).read_text())
         self.assertEqual(actual['config']['providerConfigRules']['providerRules'][0],before['config']['providerConfigRules']['providerRules'][0])
         self.assertEqual(actual['config']['defaultModelSelection'],before['config']['defaultModelSelection'])
         applied=actual['config']['providerConfigRules']['providerRules'][-1]

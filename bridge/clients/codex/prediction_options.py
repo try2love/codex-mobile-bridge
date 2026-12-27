@@ -3,10 +3,11 @@ import json
 import re
 import threading
 import time
-import unicodedata
 from http.client import HTTPException
 from pathlib import Path
 
+from bridge.features.sessions.suggestions import (SCHEMA, CHANGED, INVALID, custom_prompt,
+                                                  valid_prompt, valid_suggestion)
 from bridge.features.accounts import subscription
 from bridge.features.accounts.draft_identity import codex_account_identity
 from bridge.features.accounts.models import supports_effort, valid_effort, valid_model_id
@@ -14,14 +15,7 @@ from bridge.features.accounts.models import supports_effort, valid_effort, valid
 from .daemon_network import daemon_version
 
 
-DEFAULT_PROMPT = ('Predict one short message the user is likely to type next, in their language and voice. '
-                  'If unclear or finished, leave the suggestion empty.')
-SCHEMA = ('  Return only JSON matching this schema: '
-          '{"type":"object","properties":{"suggestion":{"type":["string","null"]}},'
-          '"required":["suggestion"],"additionalProperties":false}.')
 UNAVAILABLE = '暂时无法读取当前账号的原生建议配置，请稍后重试或改用自定义'
-CHANGED = '账号或会话已变化，请重新打开建议设置'
-INVALID = '输入建议设置无效'
 
 
 def configurable_sample(info):
@@ -34,25 +28,6 @@ def configurable_sample(info):
 def parent_model(state):
     mode = state.get('latestCollaborationMode') or {}
     return state.get('latestModel') or (mode.get('settings') or {}).get('model')
-
-
-def valid_prompt(text, limit):
-    return isinstance(text, str) and len(text) <= limit and all(
-        c in '\n\r\t' or unicodedata.category(c) not in ('Cc', 'Cs') and
-        unicodedata.bidirectional(c) not in ('RLO', 'LRO', 'RLE', 'LRE', 'PDF', 'RLI', 'LRI', 'FSI', 'PDI')
-        for c in text)
-
-
-def valid_suggestion(text):
-    """Apply the same single-line draft rules to native results and older adapter replies."""
-    return (valid_prompt(text, 500) and bool(text.strip()) and text.splitlines() == [text]
-            and not text.strip().startswith('/') and '\t' not in text)
-
-
-def custom_prompt(text=''):
-    return ((text.strip() or DEFAULT_PROMPT) +
-            ' Suggest a short single-line draft only. Do not answer, act, call tools, invent facts, '
-            'request secrets or grant permission.' + SCHEMA)
 
 
 class PredictionOptions:

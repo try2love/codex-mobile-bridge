@@ -611,3 +611,7 @@
     min-height: 44px;
   }
 }
+
+.suggestion-settings .suggestion-source { margin: 0 0 10px; font-weight: 600; overflow-wrap: anywhere; }
+.suggestion-settings .display-option { min-height: 44px; font-size: 14px; }
+.suggestion-settings .suggestion-fields > button { padding-inline: 0; margin: 0; }

@@ -2018,13 +2018,22 @@ for(const event of ['bridge-auth-lost','bridge-logged-out'])document.addEventLis
 });
 workModes.onRender=()=>composerToolbar.requestSync();
 // The shell and cached toolbar can upgrade independently on mobile.
+$('open-suggestion-settings')?.addEventListener('click',()=>{
+  const toolbar=isCodexClient(clientNavigation.provider)?composerToolbar:desktopSessions.toolbar;
+  if(toolbar?.prediction?.openSettings)void toolbar.prediction.openSettings(true);
+  else toast('建议设置暂时无法打开');
+});
 composerToolbar.bindPredictions?.({
-  context:()=>{
-    if(!state?.composerPrediction||!currentId||state.id!==currentId||currentHost!=='local'||!isCodexClient(clientNavigation.provider)||
-      $('app').hidden||!$('app').classList.contains('chat-open')||$('chat').hidden||window.OfflineChatReader?.enabled)return null;
-    return {view:state,identity:[listIdentity,currentHost,currentId,codexActiveAccountId],
-      preferenceScope:[listIdentity,draftGateway,currentHost,'codex'],supportsEffort:state.provider==='openai',
-      path:sessionUrl(currentId,'prediction',currentHost),canSend:currentAccess().canSend,
+  context:(settings=false)=>{
+    if(!isCodexClient(clientNavigation.provider)||$('app').hidden||window.OfflineChatReader?.enabled)return null;
+    const hasSession=!!(currentId&&state?.id===currentId&&$('app').classList.contains('chat-open')&&!$('chat').hidden);
+    if(!settings&&!hasSession)return null;
+    const view=hasSession?state:{};
+    return {view,hasSession,name:'Codex',identity:[listIdentity,currentHost,currentId,codexActiveAccountId],
+      hasHistory:!!(view.messageCount||view.messages?.length||chatTimeline?.rows?.size),
+      preferenceScope:[listIdentity,draftGateway,currentHost,'codex'],supportsEffort:!view.provider||view.provider==='openai',
+      reason:!view.connected?'当前仅能浏览历史，连接后可使用接入提供的建议':'当前接入尚未提供建议，已保存的设置将在支持时生效',
+      path:sessionUrl(currentId,'prediction',currentHost),canSend:hasSession&&currentAccess().canSend,
       busy:sending||attachments.rows.length||codexQuotes?.quotes.length};
   },
   catalog:()=>cachedCodexModels()||loadCatalogKind('models'),

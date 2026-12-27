@@ -43,13 +43,15 @@ from bridge.features.sessions import sync as history_sync
 from bridge.features.sessions.display_metadata import DisplayMetadata, RenameCommands
 from bridge.features.sessions.organization_commands import OrganizationCommands
 from bridge.features.sessions.organization import OrganizationNotSent
+from bridge.features.sessions.suggestions import SuggestionCache
+from bridge.clients import desktop_suggestions
 from bridge.features.sessions.create import project_directory, project_directory_listing
 from bridge.clients.codex.remote import ssh_read, payload
 from bridge.resources import source_text
 
 READS = {'list', 'detail', 'catalog', 'projects', 'create-models', 'account', 'access', 'organization', 'tasks',
          'revert-preview', 'artifact', 'side-chat'}
-WRITES = {'send', 'stop', 'settings', 'respond', 'create', 'access', 'resume', 'fork', 'revert', 'pin', 'archive', 'rename', 'organization', 'goal', 'compact', 'stop-task', 'edit-message', 'queue-action', 'create-side-chat'}
+WRITES = {'prediction', 'send', 'stop', 'settings', 'respond', 'create', 'access', 'resume', 'fork', 'revert', 'pin', 'archive', 'rename', 'organization', 'goal', 'compact', 'stop-task', 'edit-message', 'queue-action', 'create-side-chat'}
 
 
 CLAUDE_HISTORY_NOTICE = '客户端尚未提供当前可选模型，历史模型仅供查看'
@@ -315,6 +317,7 @@ class DesktopSessions:
         self.history_scans = OrderedDict()
         self.history_views = OrderedDict()
         self.history_cursor_secret = secrets.token_bytes(32)
+        self.suggestion_cache = SuggestionCache()
         self.pending_resumes = {provider: {} for provider in self.locks}
         self.activity = {}
         self.activity_pending = set()
@@ -822,7 +825,7 @@ class DesktopSessions:
             self.model_capabilities[owned] = (identity, epoch, capabilities)
         return _copy_read(capabilities)
 
-    def _draft_account_identity(self, provider, sid, detail):
+    def _draft_account_identity(self, provider, sid, detail, *, suggestions=None):
         """Use verified account ownership only; unknown routes stay transient."""
         if provider in ('zcode', 'antigravity'):
             return detail.get('draftAccountIdentity', '')
@@ -864,6 +867,9 @@ class DesktopSessions:
                     credential = config.get('inferenceGatewayApiKey')
                     owner = ('api', gateway['id'], endpoint,
                              config.get('inferenceGatewayAuthScheme', 'bearer'), credential) if endpoint and credential else None
+                    if owner and suggestions is not None:
+                        suggestions['savedApi'] = any(item['kind'] == 'api' and item.get('fingerprint') == fingerprint
+                                                      for item in store._index()['accounts'])
                 elif kind == 'official' and fingerprint:
                     row = next((item for item in store._index()['accounts']
                                 if item['kind'] == kind and item.get('fingerprint') == fingerprint), None)
@@ -2382,6 +2388,8 @@ class DesktopSessions:
         with self.read_lock:
             binding = self.binding_epochs[provider]
         adapter = self.adapters[provider]
+        if action == 'prediction':
+            return desktop_suggestions.predict(self, provider, sid, body, binding)
         if action == 'archive':
             return self._archive(provider, sid, body)
         if action in ('rename', 'organization'):
@@ -2417,6 +2425,7 @@ class DesktopSessions:
                 if callable(getattr(type(adapter), 'resume_step', None)) and result.get('capabilities', {}).get('resume'):
                     result['capabilities'] = {**result['capabilities'], 'progressiveResume': True}
                 row = result['session']
+                row.pop('composerPrediction', None)
                 result['session'] = self.display_metadata.decorate(self._display_scope(provider, row), row)
             if action == 'projects':
                 environments = self._project_environments(provider)
@@ -2467,10 +2476,16 @@ class DesktopSessions:
                     return result
                 finally:
                     _DETAIL_SCOPE_LOCAL.antigravity_surface_scope = prev_scope
+                suggestions = {}
                 try:
-                    result['draftAccountIdentity'] = self._draft_account_identity(provider, sid, result)
+                    result['draftAccountIdentity'] = self._draft_account_identity(provider, sid, result,
+                                                                                    suggestions=suggestions)
                 except (OSError, ValueError, KeyError, TypeError, AttributeError, BridgeUnavailable):
                     result['draftAccountIdentity'] = ''
+                if not body.get('historyBefore') and (provider != 'claude' or suggestions.get('savedApi')):
+                    suggestion = desktop_suggestions.hint(self, provider, sid, result, binding)
+                    if suggestion:
+                        result['session']['composerPrediction'] = suggestion
                 hint = result.pop('draftContinuation', None)
                 session = result['session']
                 if (provider == 'claude' and result['draftAccountIdentity'] and hint and
