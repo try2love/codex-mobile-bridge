@@ -2738,6 +2738,16 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) { guard frame.isMainFrame else { completionHandler(false); return }; let a = UIAlertController(title: nil, message: message, preferredStyle: .alert); a.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel) { _ in completionHandler(false) }); a.addAction(UIAlertAction(title: MobileStrings.text("确认"), style: .default) { _ in completionHandler(true) }); present(a, animated: true) }
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
         guard webView===web else{completionHandler(nil);return}
+        if prompt == "codexbridge-download:" + clipboardToken {
+            guard pageReady, connectionError == nil, UIApplication.shared.applicationState == .active, frame.isMainFrame,
+                  cloudConnection?.origin == documentAddress || directBase == documentAddress,
+                  let source = frame.request.url, GatewayURL.same(source, documentAddress), GatewayURL.apiPath(source, documentAddress) == "/",
+                  let current = webView.url, GatewayURL.same(current, documentAddress), GatewayURL.apiPath(current, documentAddress) == "/",
+                  let value = defaultText, value.utf8.count <= 16384, let target = URL(string: value), isArtifact(target)
+            else { completionHandler(nil); return }
+            downloadArtifact(URLRequest(url: target))
+            completionHandler("queued"); return
+        }
         if prompt == "codexbridge-offline:" + clipboardToken {
             guard connectionError == nil, offlineForeground, frame.isMainFrame,
                   let source = frame.request.url, GatewayURL.same(source, documentAddress), GatewayURL.apiPath(source, documentAddress) == "/",

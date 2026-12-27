@@ -1134,7 +1134,9 @@ public final class MainActivity extends Activity implements SharedPreferences.On
     if(isolatedPreviewShell(url)){result.cancel();return true;}
     if(prompt.startsWith("codexbridge-download:")){
      String scope=ArtifactDownload.documentScope(view.getUrl(),pageOrigin);
-     if(!prompt.equals("codexbridge-download:"+clipboardToken)||view!=web||!cloudView||cloudDownloadGrant==null||!resumed||!view.hasWindowFocus()||!pageReady||navigationFailed||
+     if(!prompt.equals("codexbridge-download:"+clipboardToken)||view!=web||!resumed||!view.hasWindowFocus()||!pageReady||navigationFailed||connectionError!=null||
+        (cloudView?cloudDownloadGrant==null:directBase==null||!directBase.equals(pageOrigin))||
+        !GatewayURL.isChatPage(url,pageOrigin)||!GatewayURL.isChatPage(view.getUrl(),pageOrigin)||
         scope==null||!scope.equals(ArtifactDownload.documentScope(url,pageOrigin))||value==null||value.length()>16384||!ArtifactDownload.accepts(value,scope)){result.cancel();return true;}
      result.confirm("queued");downloadArtifact(value);return true;
     }
@@ -1241,9 +1243,9 @@ public final class MainActivity extends Activity implements SharedPreferences.On
     try{startActivityForResult(picker,31);}catch(Exception e){files.onReceiveValue(null);files=null;fileView=null;message(L("没有可用的文件选择器"));}return true;
    }});
 
-  // Download callbacks expose no initiating frame; cloud grants require the checked prompt above.
+  // Only legacy pages lack a view grant. Download callbacks expose no initiating frame.
   WebView downloadView=web;
-  web.setDownloadListener((target,agent,disposition,mime,length)->{if(web==downloadView&&!cloudView)downloadArtifact(target);});
+  web.setDownloadListener((target,agent,disposition,mime,length)->{if(web==downloadView&&!cloudView&&directBase==null)downloadArtifact(target);});
   watchConnection(url,web,generation);if(directBase!=null||cloudView||passwordLoginPending)web.loadUrl(url);else loadWithRecovery(base,url,web,generation);monitor();
  }catch(Exception e){message(e.getMessage());}}
  void renderDownload(){downloadCard.render(downloadTask,savingDownload||choosingDownload!=null,openingDownload,updateSession!=null);}

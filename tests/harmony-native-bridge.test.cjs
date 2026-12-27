@@ -16,6 +16,19 @@ function fixture(){
  const bridge=new Bridge({getUrl:()=>current,runJavaScript:async value=>scripts.push(value)},guard,prefs,'fixture-secret');
  return {bridge,guard,base,copied,saved,scripts,current:value=>current=value,gateway:value=>gateway=value,delay:value=>authWait=value,cookie:value=>cookie=value};
 }
+test('Harmony native file links require a current main page and one fresh touch per download',()=>{
+ const {bridge,guard,base,current}=fixture(),page=base+'/',target=base+'/api/sessions/'+'a'.repeat(36)+'/files/'+'b'.repeat(64);
+ const command='codexbridge-download:fixture-secret',calls=[];
+ bridge.download=href=>{calls.push(href);return true;};
+ assert.equal(bridge.prompt(page,command,target),null);
+ guard.touch();
+ for(const [url,key,value] of [[page,command+'x',target],[page+'preview',command,target],[page,command,'https://other.example/file'],[page,command,target+'a'.repeat(16384)]]){
+   assert.equal(bridge.prompt(url,key,value),null);
+ }
+ current(page+'preview');assert.equal(bridge.prompt(page,command,target),null);current(page);
+ assert.equal(bridge.prompt(page,command,target),'queued');assert.equal(bridge.prompt(page,command,target),null);
+ assert.deepEqual(calls,[target]);
+});
 test('Harmony preferences keep gateway styles isolated and preserve legacy bytes',async()=>{
  const stored=new Map([['appearance','{"fontSize":30}']]);let flushes=0;
  const context=vm.createContext({preferences:{getPreferences:async()=>({getSync:(key,fallback)=>stored.get(key)??fallback,putSync:(key,value)=>stored.set(key,value),flush:async()=>{flushes++;}})}});

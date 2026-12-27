@@ -94,16 +94,20 @@
     document.addEventListener('bridge-authenticated', legacyLists);
     if (!app.hidden) legacyLists();
   }
-  // Cloud download authorization belongs to the current native view.
+  // A plain WebView download cannot attach the per-view authorization used by
+  // direct and cloud pages. Only the native host can start the scoped transfer.
   if (window === window.top) document.addEventListener('click', event => {
-    if (!window.BridgeCloudWorkbench || !window.BridgeMobileCapabilities?.fileDownload
+    if (!(window.BridgeDirect || window.BridgeCloudWorkbench) || !window.BridgeMobileCapabilities?.fileDownload
         || !event.isTrusted || event.defaultPrevented || event.button !== 0
         || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const anchor = event.target.closest?.('a[href]');
-    if (!anchor || anchor.hasAttribute('data-image-preview') || typeof BridgeDownload === 'undefined'
-        || !BridgeDownload.eligible(anchor.href, location.href)) return;
+    if (!anchor || anchor.hasAttribute('data-image-preview')) return;
+    const diagnostics = anchor.id === 'session-diagnostics-export' && window.BridgeMobileCapabilities.diagnosticsExport;
+    if (!diagnostics && (typeof BridgeDownload === 'undefined' || !BridgeDownload.eligible(anchor.href, location.href))) return;
     event.preventDefault();
-    window.prompt('codexbridge-download:__BRIDGE_CLIPBOARD_TOKEN__', anchor.href);
+    if (window.prompt('codexbridge-download:__BRIDGE_CLIPBOARD_TOKEN__', anchor.href) !== 'queued') {
+      setTimeout(() => { if (typeof toast === 'function') toast('下载失败，请重试'); }, 0);
+    }
   });
   let focusedAnswer = null, answerTimer = 0, answerDeadline = 0;
   const stopAnswerVisibility = () => {
