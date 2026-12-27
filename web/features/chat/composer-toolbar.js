@@ -703,7 +703,7 @@ class ComposerToolbar {
     }
     if (this.body.hidden) return;
     this.input.style.height = 'auto';
-    this.input.style.height = Math.min(160, Math.max(48, this.input.scrollHeight)) + 'px';
+    this.input.style.height = Math.min(160, Math.max(44, this.input.scrollHeight || 0)) + 'px';
   }
   setCollapsed(value) {
     const active = document.activeElement;
@@ -721,9 +721,7 @@ class ComposerToolbar {
     if (this.collapsed) {
       this.input.blur();
     } else {
-      this.input.style.height = 'auto';
-      this.input.style.height =
-        Math.min(160, Math.max(48, this.input.scrollHeight || 48)) + 'px';
+      this.resizeInput();
     }
     this.sync();
     if (moveFocus) {
