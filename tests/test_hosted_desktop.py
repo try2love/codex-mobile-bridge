@@ -1018,6 +1018,40 @@ class HostedSessionTests(unittest.TestCase):
         self.assertEqual([m for m in self.writes if m.get('id') == 41],
                          [{'id': 41, 'result': {'decision': 'decline'}}])
 
+    def test_release_restore_probes_without_publishing_an_unverified_peer(self):
+        home = Path(self.temp.name).resolve()
+        root = runtime.private_directory(runtime.directory(home))
+        app = {'pid': 88, 'image': str(home/'desktop')}
+        config = {'version': runtime.VERSION, 'home': str(home), 'cli': str(home/'cli'), 'application': app['image']}
+        state = {'version': runtime.VERSION, 'home': str(home), 'enabled': False}
+        record = {'app': app, 'transport': 'desktop-stdio'}
+        for name, data in [('takeover', state), ('settings', config), ('active', record)]:
+            runtime._write(root/(name + '.json'), json.dumps(data))
+        endpoint = {'path': '/fixture/host.sock', 'controlToken': 'a' * 64, 'generation': 'one', 'record': record}
+        before = (root/'active.json').read_bytes()
+        for changed in (True, False):
+            left, right = socket.socketpair()
+            self.addCleanup(left.close); self.addCleanup(right.close)
+            follower = _Follower(right, 'desktop-runtime:one', endpoint['controlToken'], 'one', self.sessions)
+            self.addCleanup(follower.close)
+            threading.Thread(target=follower.read, daemon=True).start()
+            def verify(*_):
+                self.assertTrue(runtime.takeover_disabled(home))
+                self.assertIsNone(runtime.hosted_endpoint(home))
+            with patch('bridge.clients.codex.ipc.connect_stream', return_value=left), \
+                 patch.object(runtime, '_retained_endpoint', side_effect=[
+                     endpoint, endpoint, dict(endpoint, generation='other') if changed else endpoint, endpoint]), \
+                 patch.object(runtime, 'verify_hosted_peer', side_effect=verify) as peer:
+                if changed:
+                    with self.assertRaisesRegex(ValueError, '原生连接已变化'):
+                        runtime.restore_live_takeover(home, app, home/'cli')
+                else:
+                    self.assertTrue(runtime.restore_live_takeover(home, app, home/'cli'))
+                peer.assert_called_once_with(left, endpoint)
+            self.assertEqual(runtime.takeover_disabled(home), changed)
+            self.assertEqual((root/'active.json').read_bytes(), before)
+            self.assertEqual([m['method'] for m in self.writes], ['initialize'])
+
     def test_production_ipc_handshake_follow_and_owner_use_the_same_runtime(self):
         left, right = socket.socketpair()
         self.addCleanup(left.close); self.addCleanup(right.close)

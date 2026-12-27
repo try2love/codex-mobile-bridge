@@ -107,6 +107,10 @@ for(const desktop of [false,true])test(`${desktop?'desktop':'web'} releases take
  assert.equal(ui.panel.releaseRuntime.hidden,true);assert.equal(ui.panel.initializeRuntime.textContent,'重新启用原生连接');
  assert.match(ui.panel.runtimeStatus.textContent,/不会自动重新准备/);
  assert.equal(ui.panel.runtimeRegistration.hidden,true);assert.equal(ui.panel.runtimeRegistration.textContent,'');
+ ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,configured:true,disabled:true,liveRestore:true}});
+ ui.confirm(false);await ui.panel.initializeRuntime.onclick();
+ assert.match(ui.prompts.at(-1),/优先恢复当前连接.*空闲/);
+ assert.equal(ui.requests.length,1);
 });
 for(const desktop of [false,true])test(`${desktop?'desktop':'web'} switches only the selected SSH host and restores a rejected change`,async()=>{
  const ui=fixture(desktop),host={label:'Server',host:'one',identity:'same',state:'offline',enabled:true};

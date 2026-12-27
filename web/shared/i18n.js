@@ -833,6 +833,8 @@ const en={
 "解除 Codex 桌面 App 接管并停止自动准备？当前桌面任务继续运行；完全退出并重开 Codex 后恢复普通启动。":"Release Codex desktop takeover and stop automatic preparation? Current desktop tasks will keep running. Quit and reopen Codex to restore normal startup.",
 "桌面 App 接管已解除，不会自动重新准备连接。完全退出并重开 Codex 后生效。":"Desktop takeover is released and automatic preparation is disabled. Quit and reopen Codex for the startup change to take effect.",
 "重新启用原生连接":"Re-enable native connection",
+"优先恢复当前连接，不中断任务。若没有可复用的连接，仅在确认桌面空闲后正常重启 Codex。是否继续？":"Restore the connection without interrupting tasks when possible. If there is no reusable connection, restart Codex normally only after verifying it is idle. Continue?",
+"原生连接已变化，请核对电脑上的 Codex；当前任务未受影响":"The native connection changed. Check Codex on your computer. Running tasks were left alone.",
 "上次连接初始化中断，请重新初始化连接":"The previous initialization was interrupted. Reinitialize the connection.",
 "共享接入配置无法读取，请重新初始化连接":"Shared connection settings could not be read. Reinitialize the connection.",
 "此入口不支持 Codex 原生连接初始化":"This entry does not support Codex native connection initialization",

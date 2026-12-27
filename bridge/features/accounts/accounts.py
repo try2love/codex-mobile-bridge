@@ -489,6 +489,7 @@ class Accounts:
                 result['disabled'] = takeover_disabled(self.home)
                 result['configured'] = settings(self.home) is not None
                 result['releaseSupported'] = sys.platform in ('darwin','win32')
+                result['liveRestore'] = result['releaseSupported'] and result['configured']
             except (OSError, ValueError, TypeError, KeyError):
                 result['error'] = '共享接入配置无法读取，请重新初始化连接'
             if sys.platform == 'darwin':
@@ -1545,6 +1546,13 @@ class Accounts:
                             raise
                         preparation_error = exc
                 state, identities, missing_launcher = observed()
+                if not automatic and state['running'] and identities:
+                    from bridge.clients.codex.desktop_runtime import restore_live_takeover, owns_registration
+                    if restore_live_takeover(self.home, next(iter(identities.values())), runtime):
+                        launch = ordinary_launch() if owns_registration(settings(self.home) or {}) else {}
+                        self.desktop_preparation = {'state': 'ready', **launch}
+                        self.phase('complete', error=None)
+                        return False
                 if automatic and not state['running'] and not allow_cold_start:
                     self.desktop_preparation = {'state': 'waiting', 'reason': '等待 Codex 启动后自动恢复原生连接'}
                     return True

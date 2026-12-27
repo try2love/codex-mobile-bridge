@@ -162,6 +162,29 @@ class DesktopIPC:
                         current is not None and current != self.endpoint_identity)
 
     def connect(self, *, deadline=None):
+        hosted_endpoint = None
+        if self.codex_home is not None:
+            from bridge.clients.codex.desktop_runtime import hosted_endpoint
+        self._connect(deadline, hosted_endpoint)
+
+    @classmethod
+    def probe_retained(cls, home, expected):
+        """Authenticate a disposable follower, never fall back to another IPC route."""
+        from bridge.clients.codex.desktop_runtime import _retained_endpoint
+
+        def endpoint(directory):
+            live = _retained_endpoint(directory)
+            if not live or live != expected:
+                raise ValueError('原生桌面连接在握手期间已变化。')
+            return live
+
+        probe = cls('', codex_home=home)
+        try:
+            probe._connect(time.monotonic() + 5, endpoint)
+        finally:
+            probe.close()
+
+    def _connect(self, deadline, hosted_endpoint):
         with self.connect_lock:
             if self.client_id and self.socket:
                 return
@@ -169,7 +192,6 @@ class DesktopIPC:
                 generation = self.generation
             hosted = None
             if self.codex_home is not None:
-                from bridge.clients.codex.desktop_runtime import hosted_endpoint
                 try:
                     hosted = hosted_endpoint(self.codex_home)
                 except (OSError, ValueError, KeyError, TypeError) as exc:

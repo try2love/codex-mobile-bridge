@@ -192,6 +192,26 @@ class DesktopRuntimeAccountsTests(unittest.TestCase):
         self.assertIsNone(self.manager.launch_registration)
         saved.assert_not_called()
 
+    def test_manual_reenable_reuses_matching_writer_even_while_awaiting_approval(self):
+        self.bridge.assert_desktop_idle.side_effect = ValueError('有待确认操作')
+        with patch.object(desktop_runtime, 'restore_live_takeover', return_value=True) as restore:
+            self.run_initialization()
+        self.assertEqual(self.manager.state['phase'], 'complete')
+        restore.assert_called_once_with(self.home, self.identity, self.manager.runtime)
+        self.assertEqual(self.manager.desktop_preparation['state'], 'ready')
+        self.bridge.assert_desktop_idle.assert_not_called()
+        self.manager.invalidate.assert_not_called()
+        self.mocks['stop'].assert_not_called()
+        self.mocks['configure'].assert_not_called()
+        self.app.start.assert_not_called()
+
+    def test_failed_live_reenable_does_not_fall_through_to_restart(self):
+        with patch.object(desktop_runtime, 'restore_live_takeover', side_effect=ValueError('连接归属已变化')):
+            self.run_initialization()
+        self.assertEqual(self.manager.state['phase'], 'failed')
+        self.mocks['stop'].assert_not_called()
+        self.app.start.assert_not_called()
+
     def test_external_management_allows_transport_preparation_without_config_writes(self):
         self.manager.index['accessManagement'] = 'external'
         before = self.manager.snapshot_files()

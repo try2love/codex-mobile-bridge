@@ -1128,6 +1128,46 @@ def hosted_endpoint(home):
     """An authenticated, live hosted record selects the new control transport."""
     if takeover_disabled(home):
         return None
+    return _retained_endpoint(home)
+
+
+def restore_live_takeover(home, app, cli):
+    """Explicit initialization only, under initialization_lock. Never replace a live writer."""
+    from bridge.clients.codex.ipc import DesktopIPC, IPCError
+
+    state = takeover_state(home)
+    if not state or state['enabled']:
+        return False
+    config = settings(home)
+    if not config or not (directory(home) / 'active.json').exists():
+        return False
+    error = '原生连接已变化，请核对电脑上的 Codex；当前任务未受影响'
+    try:
+        record = _read(directory(home) / 'active.json')
+        if record.get('app') != app:
+            # A stale receipt from an earlier App can only fall through to
+            # normal initialization once the old writer is proven gone.
+            require_inactive(record)
+            return False
+        retained = _retained_endpoint(home)
+        if not retained:
+            return False
+        if (retained['record']['app'] != app or config['cli'] != str(Path(cli).resolve()) or
+                config['application'] != app['image']):
+            raise ValueError(error)
+        DesktopIPC.probe_retained(home, retained)
+        if (takeover_state(home) != state or settings(home) != config or
+                _retained_endpoint(home) != retained):
+            raise ValueError(error)
+    except (OSError, IPCError, KeyError, TypeError, ValueError) as exc:
+        raise ValueError(error) from exc
+    # Recapture the current launch environment on registration, just as on a cold enable.
+    _write(directory(home)/'takeover.json', json.dumps({'version': VERSION,
+           'home': str(Path(home).resolve()), 'enabled': True}))
+    return True
+
+
+def _retained_endpoint(home):
     value = settings(home) if sys.platform in ('darwin', 'win32', 'linux') else None
     if value is None:
         return None
