@@ -35,7 +35,7 @@ from bridge.features.sessions.identity import same_cwd
 from bridge.clients.desktop_app import DesktopApp
 from bridge.clients.codex.transport import ipc_endpoint
 from bridge.clients.codex.native_queue import read_native_queue
-from bridge.features.sessions.model import apply_patches, attachment_prompt, computer_use_approval, context_usage, items_array, normalize_state, normalize_request, ordered_turns, pending_requests, async_requests, async_question_answers, observe_async_questions, request_id, resumable_turn, user_display_text, merge_saved_message_times, prepend_saved_process
+from bridge.features.sessions.model import apply_patches, attachment_prompt, computer_use_approval, context_usage, items_array, normalize_state, normalize_request, ordered_turns, pending_requests, prediction_turn, async_requests, async_question_answers, observe_async_questions, request_id, resumable_turn, user_display_text, merge_saved_message_times, prepend_saved_process
 from bridge.features.sessions.store import SessionStore, StoreUnavailable, persisted_submission_ids
 from bridge.features.workspace.files import artifact_paths, referenced_model_images, host_file_links, visualization_files, visualization_paths
 from bridge.features.workspace.visualize import identifier as visualization_id, read_source as read_visualization
@@ -156,6 +156,8 @@ class LiveSession:
         self.desktop_restart_recommended = False
         self.desktop_stream_error = None
         self.desktop_stream_version = None
+        self.composer_prediction = None
+        self.prediction_revision = 0
         self.viewers = 0
         self.watched = False
         self.notification_probe_until = 0
@@ -187,6 +189,26 @@ class LiveSession:
         self.sequence += 1
         self.timeline_source = None
         self.condition.notify_all()
+
+    def prediction_binding(self):
+        state = self.state or {}
+        return self.owner, self.connection_epoch, state.get('hostId', 'local'), state.get('cwd'), state.get('modelProvider')
+
+    def prediction(self):
+        hint = self.composer_prediction
+        if (hint and self.connected and self.owner and self.origin == self.runtime == 'desktop'
+                and hint.get('_binding') == self.prediction_binding()
+                and not self.desktop_stream_error and not self.activating and not self.connecting
+                and prediction_turn(self.state or {}) == hint['sourceTurnId']):
+            return hint
+        return None
+
+    def _with_prediction(self, view):
+        hint = self.prediction()
+        if hint and view['status'] == 'idle' and not view['requests']:
+            # Text stays in live memory, outside the timeline and saved history.
+            view['composerPrediction'] = {k: hint[k] for k in ('id', 'sourceTurnId', 'status')}
+        return view
 
     def has_work(self):
         state = self.state or {}
@@ -250,7 +272,7 @@ class LiveSession:
                     timeline_turns, item_limit=None if conversation else self.timeline_limit,
                     process_bodies=not conversation, sync_history=sync_history)
                 self.timeline_source_limit = source_limit
-            return dict(self.timeline_source)
+            return self._with_prediction(dict(self.timeline_source))
 
     def set_history(self, state):
         self.history_state = state
@@ -280,7 +302,9 @@ class LiveSession:
                 for answer in self.recorded_question_answers.get(turn.get('turnId'), ())}
 
     def view(self, *, item_limit=None, process_bodies=True, sync_history=False):
-        return self._snapshot(public_turns, item_limit=item_limit, process_bodies=process_bodies, sync_history=sync_history)
+        with self.condition:
+            return self._with_prediction(self._snapshot(public_turns, item_limit=item_limit,
+                process_bodies=process_bodies, sync_history=sync_history))
 
     def _snapshot(self, project_turns, *, item_limit, process_bodies, sync_history):
         with self.condition:
@@ -299,11 +323,7 @@ class LiveSession:
             if self.runtime == 'cli' and self.connected:
                 result['permissionMode'] = linux_permissions.current_mode(self.state)
             if self.connected:
-                turns = ordered_turns(source)
-                if (self.runtime == self.origin == 'desktop' and result['status'] == 'idle'
-                        and not result['requests'] and turns and turns[-1].get('status') == 'completed'):
-                    result['predictionTurnId'] = turns[-1].get('turnId')
-                present = {turn.get('turnId') for turn in turns}
+                present = {turn.get('turnId') for turn in ordered_turns(source)}
                 if result['historyComplete']:
                     self.native_file_changes = {key: value for key, value in self.native_file_changes.items() if key in present}
             for turn in result['turns']:
@@ -4467,6 +4487,34 @@ class Bridge:
                     session.activating = False
                     session.changed()
 
+    def _prediction_hint(self, session, params):
+        if (self.host != 'local' or session.origin != 'desktop' or not session.owner
+                or (session.state or {}).get('hostId', 'local') != 'local'
+                or getattr(self.ipc, 'composer_predictions', False) is not True
+                or session.owner in self.ipc.legacy_owners):
+            return None
+        hint = params.get('composerPrediction')
+        if (not isinstance(hint, dict) or not isinstance(hint.get('id'), str)
+                or not re.fullmatch('[0-9a-f]{24}', hint['id'])
+                or not isinstance(hint.get('sourceTurnId'), str)
+                or hint['sourceTurnId'] != prediction_turn(session.state or {})
+                or hint.get('status') not in ('available', 'pending', 'ready', 'empty')):
+            return None
+        binding = session.prediction_binding()
+        if hint['status'] == 'ready':
+            if 'text' not in hint:
+                # Connecting can temporarily hide the draft. An unchanged
+                # reference still belongs to this connection and turn.
+                held = session.composer_prediction
+                if (held and held.get('_binding') == binding and held['id'] == hint['id']
+                        and held['sourceTurnId'] == hint['sourceTurnId'] and held['status'] == 'ready'):
+                    return held
+                return None
+            text = hint.get('text')
+            if not isinstance(text, str) or not text.strip() or len(text) > 2000:
+                return None
+        return {**hint, '_binding': binding}
+
     def _event(self, message):
         if message.get("method") == "client-status-changed":
             params = message.get("params", {})
@@ -4484,7 +4532,7 @@ class Bridge:
             self.notification_boundary.clear()
             self.notification_event.set()
             return
-        if message.get("method") != "thread-stream-state-changed":
+        if message.get('method') not in ('thread-stream-state-changed', 'thread-composer-prediction-changed'):
             return
         params = message.get("params", {})
         if not isinstance(params, dict):
@@ -4500,6 +4548,16 @@ class Bridge:
             if session.origin in ('cli', 'ide') and (session.native_attaching or session.runtime == 'cli' and session.connected):
                 return
             if session.origin in ('cli', 'ide') and session.desktop_owner_probe != 'found':
+                return
+            if message.get('method') == 'thread-composer-prediction-changed':
+                if not session.connected or session.owner != message.get('sourceClientId'):
+                    return
+                hint = self._prediction_hint(session, params)
+                if (hint or params.get('composerPrediction', False) is None) and hint != session.composer_prediction:
+                    session.composer_prediction = hint
+                    # Wake live readers without invalidating message, image or timeline caches.
+                    session.prediction_revision += 1
+                    session.condition.notify_all()
                 return
             if session.discovering and session.origin not in ('cli', 'ide') and isinstance(change, dict) and change.get("type") == "snapshot" and isinstance(change.get('conversationState'), dict) and change['conversationState'].get('id') == session.id:
                 session.owner = message.get("sourceClientId")
@@ -4547,6 +4605,7 @@ class Bridge:
                 newly_connected = not session.connected or session.runtime != 'desktop'
                 session.question_window = observe_async_questions(state, {} if newly_connected else session.question_window)
                 session.state = state
+                session.composer_prediction = self._prediction_hint(session, params) if params.get('composerPrediction') else None
                 session.revision = change["revision"]
                 session.runtime = 'desktop'
                 session.discovering = False
@@ -4594,6 +4653,7 @@ class Bridge:
                 logging.getLogger(__name__).info(
                     "Codex connection transition thread=%s cause=%s", session.id, reason)
             session.connected = False
+            session.composer_prediction = None
             session.connection_epoch += 1
             session.question_window = {}
             if reason in ('desktop_ipc_disconnected', 'desktop_client_disconnected'):
@@ -5360,16 +5420,17 @@ class Bridge:
                 if self.live.get(thread_id) is session:
                     session.touched = time.monotonic()
             if isinstance(self.store, RemoteStore) and session.connected and ordered_turns(session.state or {}):
-                return session.sequence, self._live_revision(session)
+                return session.sequence, self._live_revision(session), session.prediction_revision
             try:
                 revision = self.store.history_revision(thread_id)
             except (OSError, RemoteUnavailable, StoreUnavailable):
                 revision = None
-            return session.sequence, revision
+            return session.sequence, revision, session.prediction_revision
 
         def wait(previous, delay):
             with session.condition:
-                session.condition.wait_for(lambda: session.sequence != previous[0], timeout=delay)
+                session.condition.wait_for(lambda: session.sequence != previous[0]
+                    or session.prediction_revision != previous[2], timeout=delay)
 
         return probe, wait, .2 if self.local else 2
 
@@ -5569,8 +5630,12 @@ class Bridge:
                     and not authoritative_view.get('loadingHistory')
                     and all(turn.get('itemsComplete', True) for turn in authoritative_view['turns']))
                 projection.meta['syncSourceRevision'] = history_sync.digest(sync_revision)
-            # Goals/access may change independently of the history revision.
+            # These controls may change independently of the history revision.
             projection.meta.update(goal=authoritative_view.get('goal'), access=authoritative_view['access'])
+            if 'composerPrediction' in authoritative_view:
+                projection.meta['composerPrediction'] = authoritative_view['composerPrediction']
+            else:
+                projection.meta.pop('composerPrediction', None)
             # Annotate the full projection, not only the returned page. Otherwise
             # older pages briefly render raw localImage paths after an upgrade.
             self._annotate_upload_attachments(session, projection.rows)
@@ -6734,35 +6799,40 @@ class Bridge:
         return {"status": "accepted", "id": submission_id, "result": response}
 
     @operation
-    def prediction(self, thread_id, source_turn_id, generate=False):
-        if self.host != 'local' or self.native_host != 'local' or not self.ipc.hosted:
-            return {}
+    def _prediction_target(self, thread_id, turn_id, prediction_id):
+        if self.host != 'local' or getattr(self.ipc, 'composer_predictions', False) is not True:
+            return None
         with self.lock:
             session = self.live.get(thread_id)
-        if not session:
+        if session:
+            with session.condition:
+                hint = session.prediction()
+                if (hint and session.owner not in self.ipc.legacy_owners and hint['id'] == prediction_id
+                        and hint['sourceTurnId'] == turn_id and not session.pending_requests()):
+                    return session.owner, hint
+        return None
+
+    def prediction(self, thread_id, source_turn_id, prediction_id, generate=False):
+        target = self._prediction_target(thread_id, source_turn_id, prediction_id)
+        if not target:
             return {}
-        with session.condition:
-            owner = session.owner
-            if (not session.connected or session.runtime != 'desktop' or session.origin != 'desktop'
-                    or not owner or owner in self.ipc.legacy_owners or session.desktop_stream_error):
-                return {}
-        # Optional hints must never invalidate a working chat on timeout.
+        owner, hint = target
+        if hint['status'] == 'ready':
+            return {'text': hint['text']}
+        if hint['status'] == 'pending':
+            return {'pending': True}
+        if generate is not True or hint['status'] != 'available':
+            return {}
+        # Never hold the host's operation gate across IPC. The adapter checks
+        # both the original owner and this one-use turn binding before sampling.
         try:
-            reply = self.ipc.request('thread-follower-prediction',
-                {'conversationId': thread_id, 'sourceTurnId': source_turn_id, 'generate': generate},
-                target=owner, host='local', timeout=5)['result']
+            result = self.ipc.request('thread-follower-prediction',
+                {'conversationId': thread_id, 'sourceTurnId': source_turn_id,
+                 'predictionId': prediction_id, 'generate': True},
+                target=owner, host='local', timeout=2)['result']
         except IPCError:
             return {}
-        with session.condition:
-            if not session.connected or session.owner != owner or not isinstance(reply, dict):
-                return {}
-            turns = ordered_turns(session.state or {})
-            if not turns or turns[-1].get('turnId') != source_turn_id or turns[-1].get('status') != 'completed':
-                return {}
-        text = reply.get('text')
-        if isinstance(text, str) and text.strip() and len(text) <= 2000:
-            return {'text': text}
-        return {'pending': True} if reply.get('pending') is True else {}
+        return {'pending': True} if isinstance(result, dict) and result.get('pending') is True else {}
 
     @operation
     def compact(self, thread_id, request_id):

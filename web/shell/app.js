@@ -104,7 +104,7 @@ function clearListSnapshot(){
   listIdentity='';listFilterKey='';listHostIds=[];listRows=[];listOffset=0;listHasMore=false;listComplete=false;listReadFinished=false;availableSources=[];listRenderStamp='';listGeneration++;
 }
 function authLost(reason){void window.BridgeChatSyncCache?.suspend(['revoked','expired','loggedOut'].includes(reason)?reason:'unknownRejected');hideWebhookUrl();clearListSnapshot();if(!$('app').hidden)document.dispatchEvent(new Event('bridge-auth-lost'));showLogin();}
-async function api(path,body,signal,authCurrent,onlineOnly=false,chatRead){
+async function api(path,body,signal,authCurrent,onlineOnly=false,chatRead,{optional=false}={}){
   if(globalThis.window?.OfflineChatReader?.cold||!onlineOnly&&globalThis.window?.OfflineChatReader?.enabled)return globalThis.window.OfflineChatReader.request(path,body);
   const selected=body===undefined&&!!chatRead;
   const trace=selected?globalThis.window?.BridgeReadDiagnostics?.request(chatRead):null;
@@ -119,7 +119,7 @@ async function api(path,body,signal,authCurrent,onlineOnly=false,chatRead){
     try{response=await fetch(hostUrl(path),options);}
     catch(error){
       navigation?.check();
-      if(!signal?.aborted&&error.name!=='AbortError'){
+      if(!optional&&!signal?.aborted&&error.name!=='AbortError'){
         trace?.('failed');
         globalThis.window?.BridgeChatSyncCache?.requireValidation();globalThis.window?.BridgeMobileHandoff?.unreachable();
         if(!onlineOnly&&globalThis.window?.BridgeHotOffline?.fallback){const value=await globalThis.window.BridgeHotOffline.fallback(path,body,signal,error);navigation?.check();trace?.('fallback');return value;}
@@ -128,7 +128,7 @@ async function api(path,body,signal,authCurrent,onlineOnly=false,chatRead){
     }
     navigation?.check();
     trace?.('headers',response.status);
-    if([502,503,504,522,523,524,530].includes(response.status)){
+    if(!optional&&[502,503,504,522,523,524,530].includes(response.status)){
       const fallback=globalThis.window?.BridgeHotOffline?.fallback;
       if(!onlineOnly&&fallback){const value=await fallback(path,body,signal,Object.assign(Error(t('请求失败')),{status:response.status}));navigation?.check();trace?.('fallback');return value;}
       if(path==='/api/auth'||!fallback)globalThis.window?.BridgeMobileHandoff?.unreachable();
@@ -1992,18 +1992,7 @@ function chatCommandActions(chat,provider,button){
   const context=sessionMenuContext(chat,provider);
   return ComposerCommands.session(context,view=>getSessionMenu().show(context,{element:button},view));
 }
-const codexPrediction={context:()=>{
-  if(!currentId||currentHost!=='local'||!isCodexClient(clientNavigation.provider)||
-    $('app').hidden||!$('app').classList.contains('chat-open')||$('chat').hidden||
-    !state?.connected||state.status!=='idle'||!state.predictionTurnId||state.requests?.length||
-    state.preview||state.loadingHistory||state.activating||!currentAccess().canSend||
-    sending||attachments.rows.length||codexQuotes?.quotes.length||window.OfflineChatReader?.enabled||
-    composerToolbar.localCompose||$('message').disabled||$('message').readOnly)return null;
-  const turn=state.predictionTurnId;
-  return {key:JSON.stringify([listIdentity,currentHost,currentId,codexActiveAccountId,state.draftAccountIdentity,turn]),
-    path:sessionUrl(currentId,'prediction',currentHost),turn,generate:document.activeElement===$('message')};
-},request:({path,turn,generate},signal)=>api(path,{sourceTurnId:turn,generate},signal,undefined,true)};
-composerToolbar=new ComposerToolbar({prediction:codexPrediction,form:$('composer'),tools:$('composer').querySelector('.composer-tools'),bottom:$('composer').querySelector('.compose-bottom'),actions:$('composer').querySelector('.compose-actions'),input:$('message'),body:$('composer-body'),hint:$('mode-hint'),onPreferenceChange:()=>renderCodexWorkModes(),sendState:()=>({running:state?.status==='active',hasDraft:!!$('message').value.trim()||attachments.rows.length>0||!!codexQuotes?.quotes.length,resumeAvailable:state?.connected&&state?.capabilities?.resumeTask===true,pending:sending,sending}),workMode:$('work-mode'),controls:{model:$('model-button'),quota:codexQuota.root,skills:$('skills-button'),permissions:$('permissions-button'),context:contextUsageControl.button,attachments:$('attach-button'),sendMode:$('send-mode')}});
+composerToolbar=new ComposerToolbar({form:$('composer'),tools:$('composer').querySelector('.composer-tools'),bottom:$('composer').querySelector('.compose-bottom'),actions:$('composer').querySelector('.compose-actions'),input:$('message'),body:$('composer-body'),hint:$('mode-hint'),onPreferenceChange:()=>renderCodexWorkModes(),sendState:()=>({running:state?.status==='active',hasDraft:!!$('message').value.trim()||attachments.rows.length>0||!!codexQuotes?.quotes.length,resumeAvailable:state?.connected&&state?.capabilities?.resumeTask===true,pending:sending,sending}),workMode:$('work-mode'),controls:{model:$('model-button'),quota:codexQuota.root,skills:$('skills-button'),permissions:$('permissions-button'),context:contextUsageControl.button,attachments:$('attach-button'),sendMode:$('send-mode')}});
 document.addEventListener('bridge-hot-offline',()=>{
   if(isCodexClient(clientNavigation.provider)&&currentId){
     syncCodexOfflineComposer();
@@ -2017,6 +2006,19 @@ for(const event of ['bridge-auth-lost','bridge-logged-out'])document.addEventLis
   desktopSessions.toolbar.setOfflineRoute(null,false);
 });
 workModes.onRender=()=>composerToolbar.requestSync();
+// The shell and cached toolbar can upgrade independently on mobile.
+composerToolbar.bindPredictions?.({
+  context:()=>{
+    if(!state?.composerPrediction||!currentId||state.id!==currentId||currentHost!=='local'||!isCodexClient(clientNavigation.provider)||
+      $('app').hidden||!$('app').classList.contains('chat-open')||$('chat').hidden||window.OfflineChatReader?.enabled)return null;
+    return {view:state,identity:[listIdentity,currentHost,currentId,codexActiveAccountId],
+      path:sessionUrl(currentId,'prediction',currentHost),canSend:currentAccess().canSend,
+      busy:sending||attachments.rows.length||codexQuotes?.quotes.length};
+  },
+  request:({path,turn,token,generate},signal)=>api(path,{sourceTurnId:turn,predictionId:token,generate},signal,
+    ()=>!signal.aborted&&state?.composerPrediction?.id===token,true,undefined,{optional:true}),
+  notify:toast,
+});
 const composerCommands=new ComposerCommands({input:$('message'),
   scope:()=>currentId&&desktopSessions.provider==='codex'&&!$('chat').hidden?skillScope():null,
   lookup:lookupCommandSkill,

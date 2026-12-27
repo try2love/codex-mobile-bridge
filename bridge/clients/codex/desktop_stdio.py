@@ -74,7 +74,14 @@ class DesktopStdio:
             value = message
             if 'method' in message and 'id' in message:
                 identifier = self._identifier()
-                self.pending[identifier] = ('app', message['id'], message.get('method'), message)
+                binding = None
+                if self.observer is not None and message.get('method') == 'thread/sample':
+                    try:
+                        binding = self.observer.predictions.observe(message)
+                    except Exception:
+                        # An optional suggestion must never prevent the App's own request.
+                        logging.getLogger(__name__).debug('Desktop prediction not observed')
+                self.pending[identifier] = ('app', message['id'], message.get('method'), message, binding)
                 value = {**message, 'id': identifier}
             try:
                 self._send(value)
@@ -107,7 +114,7 @@ class DesktopStdio:
             if pending[0] == 'bridge':
                 pending[1].set_result(message)
                 return
-            _, identifier, method, request = pending
+            _, identifier, method, request, binding = pending
             if method == 'initialize' and 'result' in message:
                 # Desktop completes its handshake on this response; current
                 # versions do not send a separate "initialized" notification.
@@ -115,18 +122,23 @@ class DesktopStdio:
                 self.ready = True
             if self.observer is not None:
                 try:
-                    self.observer.app_response(request, message)
+                    if binding is not None:
+                        self.observer.predictions.complete(binding, message.get('result'))
+                    else:
+                        self.observer.app_response(request, message)
                 except Exception:
                     logging.getLogger(__name__).warning('Desktop control observer rejected a native response')
         self.emit({**message, 'id': identifier})
 
-    def request_packet(self, method, params, timeout=90):
+    def request_packet(self, method, params, timeout=90, *, before_send=None):
         if method not in METADATA_METHODS | self.control_methods or not isinstance(params, dict):
             raise AppServerRequestNotSent('此连接仅支持原生聊天元数据操作')
         future = Future()
         with self.lock:
             if self.closed or not self.ready:
                 raise AppServerRequestNotSent('原生桌面连接尚未就绪')
+            if before_send is not None and not before_send():
+                raise AppServerRequestNotSent('原生会话状态已变化')
             identifier = self._identifier()
             self.pending[identifier] = ('bridge', future)
             try:

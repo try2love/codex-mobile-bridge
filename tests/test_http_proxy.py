@@ -143,9 +143,11 @@ class ProxyHTTPTests(unittest.TestCase):
         target, cookie, csrf = self.session_target()
         target.prediction = MagicMock(return_value={'text': '继续'})
         self.start()
-        for origin, value, status in [(HOST, {'sourceTurnId': 'turn'}, 200),
-                                      ('other.example.com', {'sourceTurnId': 'turn'}, 403),
-                                      (HOST, {'sourceTurnId': 'turn', 'text': 'unexpected'}, 400)]:
+        source = {'sourceTurnId': 'turn', 'predictionId': 'a' * 24}
+        for origin, value, status in [(HOST, source, 200), ('other.example.com', source, 403),
+                                      (HOST, {'sourceTurnId': 'turn', 'generate': True}, 400),
+                                      (HOST, {**source, 'generate': 1}, 400),
+                                      (HOST, {**source, 'text': 'unexpected'}, 400)]:
             payload = json.dumps(value).encode()
             headers = (f'Origin: https://{origin}\r\n' + cookie + csrf + self.signed_header('prediction?host=local') +
                        f'Content-Type: application/json\r\nContent-Length: {len(payload)}\r\n')
@@ -154,7 +156,7 @@ class ProxyHTTPTests(unittest.TestCase):
             self.assertEqual(response.status, status)
             if status == 200:
                 self.assertEqual(json.loads(result), {'text': '继续'})
-        target.prediction.assert_called_once_with(THREAD, 'turn', False)
+        target.prediction.assert_called_once_with(THREAD, 'turn', 'a' * 24, False)
 
     def test_framed_get_cannot_dispatch_pipelined_session_mutations(self):
         target, cookie, csrf = self.session_target()

@@ -120,6 +120,7 @@ class DesktopIPC:
         self.original_path = str(path)
         self.codex_home = codex_home
         self.hosted = False
+        self.composer_predictions = False
         self.hosted_generation = None
         self.legacy = None
         self.legacy_owners = set()
@@ -206,6 +207,7 @@ class DesktopIPC:
                 params = {"clientType": "codex-mobile-bridge"}
                 if hosted:
                     params.update({key: hosted[key] for key in ('generation', 'controlToken')})
+                    params['composerPrediction'] = 1
                 result = self.request("initialize", params, timeout=5, deadline=deadline)
                 if hosted and hosted_endpoint(self.codex_home) != hosted:
                     raise IPCError('原生桌面连接在握手期间已变化。')
@@ -214,6 +216,7 @@ class DesktopIPC:
                             deadline is not None and time.monotonic() >= deadline):
                         raise IPCError("桌面读取超时；尚未取得实时会话状态。")
                     self.client_id = result["result"]["clientId"]
+                    self.composer_predictions = bool(hosted and result['result'].get('composerPrediction') == 1)
             except Exception:
                 self.close()
                 raise
@@ -397,6 +400,7 @@ class DesktopIPC:
                 if disconnected:
                     self.socket = None
                     self.client_id = None
+                    self.composer_predictions = False
                     self.endpoint_identity = None
                     for future in self.pending.values():
                         if not future.done():

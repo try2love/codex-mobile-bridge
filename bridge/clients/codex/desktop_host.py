@@ -19,11 +19,12 @@ import threading
 import uuid
 from pathlib import Path
 
-from bridge.features.sessions.model import retain_async_question_answers
+from bridge.features.sessions.model import prediction_turn, retain_async_question_answers
 
 from .app_server import (AppServerError, AppServerRequestNotSent, AppServerUnavailable, AppServerUnsupported,
                          AppServerUnknownResult, response_result)
 from .cli_session import CliSessions
+from .composer_predictions import ComposerPredictions
 from .desktop_stdio import DesktopStdio, MAX_LINE, METADATA_METHODS, _forward_native_output, emit_native
 from .ipc_json import iter_wire_json
 from .ipc import DesktopIPC, IPCError, validate_stream_state
@@ -117,14 +118,14 @@ class _NativeClient:
 
 class HostedSessions(CliSessions):
     """Reuse native event normalization and operations, with no CLI activation."""
-    def __init__(self, home, router, on_state, on_disconnect):
+    def __init__(self, home, router, on_state, on_disconnect, on_prediction=lambda tid: None):
         super().__init__(home, self._mark_dirty, on_disconnect)
         self.publish_state = on_state
         self.client = _NativeClient(router)
         self.router = router
         self.app_hosts = AppHosts(home)
         self.app_metadata = {}
-        self.predictions = {}
+        self.predictions = ComposerPredictions(self, on_prediction)
         self.subscribers = {}
         self.thread_hosts = {}
         self.editing = set()
@@ -160,6 +161,7 @@ class HostedSessions(CliSessions):
             if not subscribers:
                 self.subscribers.pop(thread_id, None)
                 self.thread_hosts.pop(thread_id, None)
+                self.predictions.forget(thread_id)
                 # Local observation cleanup is not a native disconnect. In
                 # particular a failed cold-chat follow shares its socket with
                 # already connected chats and must not close that transport.
@@ -193,6 +195,10 @@ class HostedSessions(CliSessions):
             if current_host is not None and current_host != host:
                 raise AppServerRequestNotSent('原生聊天主机归属已变化')
             self.thread_hosts[thread_id] = host
+            if host != 'local':
+                self.predictions.forget(thread_id)
+            else:
+                self.predictions.remember(thread)
             metadata = self.app_metadata.get(thread_id, {})
             metadata = {**metadata, 'cwd': thread['cwd'], 'modelProvider': thread['modelProvider'],
                         'model': thread.get('model') or metadata.get('model')}
@@ -252,95 +258,9 @@ class HostedSessions(CliSessions):
             except (ValueError, KeyError, TypeError) as exc:
                 raise AppServerRequestNotSent('原生聊天控制格式已变化，操作未发送，请更新 Bridge') from exc
 
-    @staticmethod
-    def _prediction_key(request):
-        params = request.get('params') or {}
-        if (request.get('method') == 'thread/sample' and isinstance(params, dict)
-                and params.get('threadSource') == 'composer_predictions'):
-            key = params.get('threadId'), params.get('expectedTurnId')
-            if all(isinstance(v, str) and 0 < len(v) <= 128 for v in key):
-                return key
-
-    def _record_prediction(self, key, result, *, fallback=False):
-        # Desktop uses thread/sample for several features. Only decode the
-        # suggestion field from a composer sample for this precise source turn.
-        value = {}
-        if isinstance(result, dict) and result.get('sourceTurnId') == key[1]:
-            raw = result.get('text')
-            if isinstance(raw, str) and len(raw) <= 8192:
-                try:
-                    data = json.loads(raw)
-                except (ValueError, RecursionError):
-                    data = None
-                text = data.get('suggestion') if isinstance(data, dict) else None
-                if isinstance(text, str) and text.strip() and len(text) <= 2000:
-                    value = {'text': text.strip()}
-        with self.lock:
-            if fallback and not self.predictions.get(key, {}).get('pending'):
-                return
-            self.predictions[key] = value
-            if len(self.predictions) > 128:
-                self.predictions.pop(next(iter(self.predictions)))
-
-    def _can_predict(self, thread_id, turn_id):
-        state = self.states.get(thread_id) or {}
-        turns = state.get('turns') or []
-        return (thread_id in self.joined and not self.requests.get(thread_id) and
-                (state.get('threadRuntimeStatus') or {}).get('type') == 'idle' and
-                turns and turns[-1].get('turnId') == turn_id and turns[-1].get('status') == 'completed')
-
-    def _desktop_predicting(self, key):
-        return any(p[0] == 'app' and p[2] == 'thread/sample' and self._prediction_key(p[3]) == key
-                   for p in self.router.pending.values())
-
-    def _sample_prediction(self, key):
-        # Do not stall the follower's serial IPC loop, including stop and send.
-        thread_id, turn_id = key
-        result = None
-        try:
-            self._check_joined_identity(thread_id)
-            with self.router.lock, self.lock:
-                if (not self._can_predict(*key) or not self.predictions.get(key, {}).get('pending')
-                        or self._desktop_predicting(key)):
-                    return
-            result = self.client.request('thread/sample', {
-                'threadId': thread_id, 'expectedTurnId': turn_id,
-                'threadSource': 'composer_predictions', 'turnTrigger': 'composer_predictions',
-                'effort': 'low', 'disableMcp': True,
-                'prompt': ('Predict one short message the user is likely to type next, in their language '
-                           'and voice. Do not answer, act, call tools, invent facts, or grant permission. '
-                           'If unclear or finished, leave the suggestion empty. Return only JSON '
-                           'with a single string field named "suggestion".')
-            }, timeout=25)
-        except AppServerError:
-            # Unsupported providers and failed samples leave the composer unchanged.
-            result = None
-        finally:
-            self._record_prediction(key, result, fallback=True)
-
-    def _prediction(self, thread_id, turn_id, generate):
-        if not isinstance(turn_id, str) or not 0 < len(turn_id) <= 128:
-            return {}
-        key = (thread_id, turn_id)
-        with self.router.lock, self.lock:
-            if not self._can_predict(*key):
-                return {}
-            if self._desktop_predicting(key):
-                return {'pending': True}
-            if key in self.predictions:
-                return self.predictions[key]
-            if generate is not True:
-                return {}
-            if sum(bool(p.get('pending')) for p in self.predictions.values()) >= 2:
-                return {}
-            self.predictions[key] = {'pending': True}
-            threading.Thread(target=self._sample_prediction, args=(key,), daemon=True,
-                             name='composer-prediction').start()
-            return {'pending': True}
-
     def call(self, thread_id, desktop_method, params, timeout=30):
         if desktop_method == 'thread-follower-prediction':
-            return self._prediction(thread_id, params.get('sourceTurnId'), params.get('generate'))
+            return self.predictions.generate(thread_id, params) if hasattr(self, 'predictions') else {}
         if desktop_method == 'thread-follower-update-thread-settings':
             settings = params.get('threadSettings')
             if isinstance(settings, dict) and 'activePermissionProfile' in settings:
@@ -387,6 +307,8 @@ class HostedSessions(CliSessions):
             text.update(text=prefix + params['message'], text_elements=[])
         with self.lock:
             self.editing.add(thread_id)
+            if hasattr(self, 'predictions'):
+                self.predictions.forget(thread_id)
         reverted = False
         try:
             result = self.client.request('thread/revert' if paginated else 'thread/rollback',
@@ -411,16 +333,19 @@ class HostedSessions(CliSessions):
         return result
 
     def app_response(self, request, response):
-        key = self._prediction_key(request)
-        if key:
-            self._record_prediction(key, response.get('result'))
-            return
         result = response.get('result')
         if not isinstance(result, dict):
             return
         thread = result.get('thread') or {}
         thread_id = thread.get('id') if isinstance(thread, dict) else None
+        if thread_id and request.get('method') in ('thread/start', 'thread/resume', 'thread/read'):
+            with self.lock:
+                changed = self.predictions.remember(thread)
+            if changed:
+                self.predictions.notify(thread_id)
         if thread_id and request.get('method') in ('thread/revert', 'thread/rollback'):
+            with self.lock:
+                self.predictions.forget(thread_id)
             self._queue_refresh(thread_id)
         if thread_id and request.get('method') in ('thread/start', 'thread/resume'):
             fields = ('model', 'reasoningEffort', 'serviceTier', 'collaborationMode')
@@ -434,6 +359,12 @@ class HostedSessions(CliSessions):
         # Apply ordered deltas to a bounded state before the next native reply.
         # Copying, validation and serialization run on the publisher instead.
         with self.lock:
+            if message.get('method') == 'turn/started':
+                self.predictions.forget(thread_id, keep_identity=True)
+            if (message.get('method') in ('thread/reverted', 'thread/rolledBack', 'thread/closed')
+                    or message.get('method') == 'thread/status/changed'
+                    and (message.get('params', {}).get('status') or {}).get('type') == 'notLoaded'):
+                self.predictions.forget(thread_id)
             if thread_id not in self.joined:
                 return
             if (message.get('method') == 'thread/status/changed' and
@@ -521,6 +452,9 @@ class _Follower:
         self.write_lock = threading.Lock()
         self.closed = False
         self.authenticated = False
+        self.composer_predictions = False
+        self.hints = set()
+        self.sent_hints = {}
         self.revision = 0
 
     def send(self, message):
@@ -543,17 +477,63 @@ class _Follower:
                 self.pending[thread_id] = state
                 self.condition.notify()
 
+    def prediction_changed(self, thread_id):
+        with self.condition:
+            if self.composer_predictions and self.following.get(thread_id) == 'local' and not self.closed:
+                self.hints.add(thread_id)
+                self.condition.notify()
+
+    def _prediction_extra(self, thread_id, host_id, state, only_hint):
+        if not self.composer_predictions or host_id != 'local':
+            return {}
+        hint = self.sessions.predictions.describe(thread_id) if only_hint or state is not None else None
+        with self.condition:
+            if self.following.get(thread_id) != host_id:
+                return {}
+            previous_turn, sent = self.sent_hints.get(thread_id, (None, None))
+            # A native result can beat the coalesced turn-completed snapshot.
+            # Send it with that snapshot, never with a previous turn's status.
+            turn = previous_turn if only_hint else prediction_turn(state or {})
+            if only_hint and previous_turn and not hint:
+                self.sent_hints.pop(thread_id, None)
+                return {'composerPrediction': None}
+            if not turn or not hint or hint['sourceTurnId'] != turn:
+                if not only_hint:
+                    self.sent_hints.pop(thread_id, None)
+                return {}
+            token = hint['id'] if hint['status'] == 'ready' else None
+            if token and (turn, token) == (previous_turn, sent):
+                if only_hint:
+                    return {}
+                hint.pop('text')
+            self.sent_hints[thread_id] = turn, token
+        return {'composerPrediction': hint}
+
     def publish(self):
-        try:
-            while True:
-                with self.condition:
-                    self.condition.wait_for(lambda: self.closed or self.pending)
-                    if self.closed:
-                        return
-                    thread_id = next(iter(self.pending))
-                    state = self.pending.pop(thread_id)
-                    host_id = self.following[thread_id]
+        while True:
+            with self.condition:
+                self.condition.wait_for(lambda: self.closed or self.pending or self.hints)
+                if self.closed:
+                    return
+                only_hint = not self.pending
+                thread_id = next(iter(self.hints if only_hint else self.pending))
+                self.hints.discard(thread_id)
+                state = self.pending.pop(thread_id, None)
+                host_id = self.following.get(thread_id)
+                if not only_hint:
                     self.revision += 1
+            try:
+                extra = self._prediction_extra(thread_id, host_id, state, only_hint)
+            except (AttributeError, KeyError, ValueError, TypeError):
+                # A malformed optional field cannot stop the session publisher.
+                extra = {}
+            try:
+                if only_hint:
+                    if extra:
+                        self.send({'type': 'broadcast', 'method': 'thread-composer-prediction-changed',
+                            'sourceClientId': self.owner, 'targetClientIds': [self.client_id],
+                            'params': {'hostId': host_id, 'conversationId': thread_id, **extra}})
+                    continue
                 # This is Bridge's normalized snapshot contract, independent of
                 # the App version or the retired upstream desktop stream number.
                 if state is None:
@@ -565,9 +545,10 @@ class _Follower:
                 self.send({'type': 'broadcast', 'method': 'thread-stream-state-changed', 'version': 13,
                     'sourceClientId': self.owner, 'targetClientIds': [self.client_id],
                     'params': {'hostId': host_id, 'conversationId': thread_id,
-                        'change': {'type': 'snapshot', 'revision': self.revision, 'conversationState': state}}})
-        except (OSError, ValueError, EOFError):
-            self.close()
+                        'change': {'type': 'snapshot', 'revision': self.revision, 'conversationState': state}, **extra}})
+            except (OSError, ValueError, EOFError):
+                self.close()
+                return
 
     def handle(self, message):
         self.verify()
@@ -579,7 +560,8 @@ class _Follower:
                     not hmac.compare_digest(params['controlToken'], self.token)):
                 raise ValueError('原生桌面接入身份无效')
             self.authenticated = True
-            return {'clientId': self.client_id}
+            self.composer_predictions = params.get('composerPrediction') == 1
+            return {'clientId': self.client_id, **({'composerPrediction': 1} if self.composer_predictions else {})}
         if message.get('sourceClientId') != self.client_id:
             raise AppServerRequestNotSent('原生桌面接入归属不匹配')
         message_host = message.get('hostId')
@@ -610,6 +592,8 @@ class _Follower:
                         raise AppServerRequestNotSent('原生桌面订阅主机归属不匹配')
                     self.following.pop(thread_id, None)
                     self.pending.pop(thread_id, None)
+                    self.hints.discard(thread_id)
+                    self.sent_hints.pop(thread_id, None)
                 self.sessions.release(thread_id, self.client_id, host_id)
                 return {}
             targets = message.get('targetClientIds')
@@ -620,6 +604,7 @@ class _Follower:
                 if current_host is not None and current_host != host_id:
                     raise AppServerRequestNotSent('原生桌面订阅主机归属已变化')
                 self.following[thread_id] = host_id
+                self.sent_hints.pop(thread_id, None)
             try:
                 self.sessions.retain(thread_id, self.client_id, host_id)
             except Exception:
@@ -630,6 +615,8 @@ class _Follower:
         if (message.get('targetClientId') != self.owner or self.following.get(thread_id) != host_id):
             raise AppServerRequestNotSent('原生桌面 owner 尚未核验')
         timeout = min(90, max(.01, message.get('timeoutMs', 30000) / 1000))
+        if method == 'thread-follower-prediction' and (not self.composer_predictions or host_id != 'local'):
+            return {}
         if method == 'thread-follower-load-complete-history':
             self.sessions.refresh(thread_id)
             return {}
@@ -773,7 +760,13 @@ def serve(config, app, host, arguments, initialize, env=None, dispatcher=None, *
             else:
                 follower.snapshot(thread_id, None)
 
-    sessions = HostedSessions(home, router, publish, disconnected)
+    def prediction_changed(thread_id):
+        with followers_lock:
+            targets = list(followers)
+        for follower in targets:
+            follower.prediction_changed(thread_id)
+
+    sessions = HostedSessions(home, router, publish, disconnected, prediction_changed)
 
     def verify():
         try:

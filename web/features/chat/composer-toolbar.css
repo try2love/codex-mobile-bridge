@@ -586,6 +586,25 @@
   margin: 8px 0;
   text-align: left;
 }
+.toolbar-prediction {
+  display: grid;
+  grid-template-columns: 20px 1fr;
+  align-items: center;
+  gap: 3px 10px;
+  min-height: 44px;
+}
+.toolbar-prediction svg {
+  grid-row: 1 / span 2;
+  width: 20px;
+  height: 20px;
+}
+.toolbar-prediction small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.toolbar-prediction small:empty {
+  display: none;
+}
 .toolbar-choice-option[aria-pressed='true'] {
   background: var(--soft);
   color: var(--green);

@@ -1,0 +1,209 @@
+"""Optional Codex composer samples. Never start, resume or invalidate a conversation."""
+import json
+import secrets
+import threading
+from dataclasses import dataclass, field
+
+from bridge.features.sessions.model import prediction_turn
+
+from .app_server import AppServerError, response_result
+
+
+def _identity(thread):
+    provider, cwd = thread.get('modelProvider'), thread.get('cwd')
+    if (thread.get('hostId', 'local') == 'local' and isinstance(provider, str) and provider
+            and isinstance(cwd, str) and cwd):
+        return provider, cwd
+
+
+def _suggestion(result, turn):
+    if not isinstance(result, dict) or result.get('sourceTurnId') != turn:
+        return None
+    raw = result.get('text')
+    if not isinstance(raw, str) or len(raw) > 8192:
+        return None
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
+        return None
+    text = data.get('suggestion') if isinstance(data, dict) else None
+    if isinstance(text, str) and text.strip() and len(text) <= 2000:
+        return text.strip()
+
+
+@dataclass
+class _Entry:
+    thread: str
+    turn: str
+    identity: tuple
+    token: str = field(default_factory=lambda: secrets.token_hex(12))
+    text: str = ''
+    native: int = 0
+    sampling: bool = False
+    attempted: bool = False
+
+    def view(self):
+        status = ('ready' if self.text else 'pending' if self.native or self.sampling
+                  else 'empty' if self.attempted else 'available')
+        return {'id': self.token, 'sourceTurnId': self.turn, 'status': status,
+                **({'text': self.text} if self.text else {})}
+
+
+class ComposerPredictions:
+    """One entry per thread in this native process. The entry object fences late replies."""
+
+    def __init__(self, sessions, notify):
+        self.sessions = sessions
+        self.notify = notify
+        self.entries = {}
+        self.observed = {}
+        self.slots = threading.BoundedSemaphore(2)
+
+    def forget(self, thread_id, *, keep_identity=False):
+        self.entries.pop(thread_id, None)
+        if not keep_identity:
+            self.observed.pop(thread_id, None)
+
+    def remember(self, thread):
+        tid = thread['id']
+        identity = _identity(thread)
+        changed = tid in self.entries and self.entries[tid].identity != identity
+        if changed:
+            self.forget(tid)
+        # A later App read can identify a different host before the follower
+        # refreshes. Keep that negative result until there is a verified match.
+        self.observed[tid] = identity
+        if len(self.observed) > 128:
+            self.observed.pop(next(iter(self.observed)))
+        return changed
+
+    def _identity(self, tid):
+        s = self.sessions
+        if tid in s.joined:
+            if s.thread_hosts.get(tid) == 'local' and s.joined[tid] is s.client.process:
+                identity = _identity(s.metadata.get(tid, {}))
+                if self.observed.get(tid, identity) == identity:
+                    return identity
+        else:
+            # A sample can arrive before the first mobile follow. Only reuse it
+            # when the App identified this thread and the subsequent attach agrees.
+            return self.observed.get(tid)
+
+    def _entry(self, tid, turn):
+        identity = self._identity(tid)
+        if not identity:
+            return None
+        row = self.entries.get(tid)
+        if not row or (row.turn, row.identity) != (turn, identity):
+            row = self.entries[tid] = _Entry(tid, turn, identity)
+            if len(self.entries) > 128:
+                self.entries.pop(next(iter(self.entries)))
+        return row
+
+    def observe(self, request):
+        params = request.get('params') or {}
+        if not isinstance(params, dict) or params.get('threadSource') != 'composer_predictions':
+            return None
+        tid, turn = params.get('threadId'), params.get('expectedTurnId')
+        if not all(isinstance(v, str) and 0 < len(v) <= 128 for v in (tid, turn)):
+            return None
+        with self.sessions.lock:
+            current = prediction_turn(self.sessions.states.get(tid) or {})
+            if current and current != turn:
+                return None
+            row = self._entry(tid, turn)
+            if row:
+                row.native += 1
+                return row
+
+    def complete(self, row, result, *, mobile=False):
+        text = _suggestion(result, row.turn)
+        with self.sessions.lock:
+            if self.entries.get(row.thread) is not row or self._identity(row.thread) != row.identity:
+                return
+            if mobile:
+                row.sampling = False
+            else:
+                row.native -= 1
+            if text and text != row.text and not (mobile and row.text):
+                row.text = text
+                row.token = secrets.token_hex(12)
+            notify = row.thread in self.sessions.joined
+        if notify:
+            self.notify(row.thread)
+
+    def describe(self, tid):
+        with self.sessions.lock:
+            s = self.sessions
+            turn = prediction_turn(s.states.get(tid) or {})
+            if not turn or tid not in s.joined or s.requests.get(tid) or tid in s.editing:
+                return None
+            row = self._entry(tid, turn)
+            return row.view() if row else None
+
+    def _eligible(self, row):
+        # Called with the router locked so that the last check and the actual
+        # write are ordered against desktop samples, edits and approvals.
+        s = self.sessions
+        with s.lock:
+            return (self.entries.get(row.thread) is row and row.thread in s.joined
+                    and row.identity == self._identity(row.thread)
+                    and row.turn == prediction_turn(s.states.get(row.thread) or {})
+                    and not (row.text or row.native or s.requests.get(row.thread) or row.thread in s.editing)
+                    and not any(p[0] == 'app' and p[2] in ('thread/revert', 'thread/rollback',
+                        'thread/compact/start', 'turn/start', 'thread/sample')
+                        and (p[3].get('params') or {}).get('threadId') == row.thread
+                        for p in s.router.pending.values()))
+
+    def generate(self, tid, params):
+        s = self.sessions
+        with s.router.lock, s.lock:
+            row = self.entries.get(tid)
+            if (not row or params.get('generate') is not True or row.token != params.get('predictionId')
+                    or row.turn != params.get('sourceTurnId') or not self._eligible(row)):
+                return {}
+            if row.sampling:
+                return {'pending': True}
+            if row.attempted or not self.slots.acquire(blocking=False):
+                return {}
+            row.attempted = row.sampling = True
+        try:
+            threading.Thread(target=self._sample, args=(row,), daemon=True, name='composer-prediction').start()
+        except RuntimeError:
+            self.slots.release()
+            self.complete(row, None, mobile=True)
+            return {}
+        return {'pending': True}
+
+    def _sample(self, row):
+        result = None
+        s = self.sessions
+        try:
+            # The control path's _check_joined_identity can detach a temporarily
+            # unloaded thread. A draft may only observe it and silently decline.
+            if not s.client.is_loaded(row.thread):
+                return
+            read = s.client.request('thread/read', {'threadId': row.thread, 'includeTurns': False})
+            thread = read.get('thread') if isinstance(read, dict) else None
+            if not isinstance(thread, dict) or thread.get('id') != row.thread:
+                return
+            status = thread.get('status') or {}
+            if (not isinstance(status, dict) or status.get('type') != 'idle'
+                    or status.get('activeFlags') or _identity(thread) != row.identity):
+                return
+            params = {
+                'threadId': row.thread, 'expectedTurnId': row.turn,
+                'threadSource': 'composer_predictions', 'turnTrigger': 'composer_predictions',
+                'disableMcp': True,
+                'prompt': ('Predict one short message the user is likely to type next, in their language '
+                           'and voice. Do not answer, act, call tools, invent facts, or grant permission. '
+                           'If unclear or finished, leave the suggestion empty. Return only JSON '
+                           'with a single string field named "suggestion".')
+            }
+            packet = s.router.request_packet('thread/sample', params, 25, before_send=lambda: self._eligible(row))
+            result = response_result('thread/sample', params, packet)
+        except AppServerError:
+            pass
+        finally:
+            self.slots.release()
+            self.complete(row, result, mobile=True)

@@ -1919,11 +1919,14 @@ class Handler(BaseHTTPRequestHandler):
             if action == "message-action":
                 result = bridge.message_action(thread_id, body)
             elif action == "prediction":
-                if (set(body) - {'sourceTurnId', 'generate'} or not isinstance(body.get('sourceTurnId'), str)
+                if (set(body) - {'sourceTurnId', 'predictionId', 'generate'}
+                        or not isinstance(body.get('predictionId'), str)
+                        or not re.fullmatch('[0-9a-f]{24}', body['predictionId'])
+                        or not isinstance(body.get('sourceTurnId'), str)
                         or not isinstance(body.get('generate', False), bool)
                         or not 0 < len(body['sourceTurnId']) <= 128):
                     raise ValueError('消息预测轮次无效')
-                result = (bridge.prediction(thread_id, body['sourceTurnId'], body.get('generate', False))
+                result = (bridge.prediction(thread_id, body['sourceTurnId'], body['predictionId'], body.get('generate', False))
                           if side is None and hasattr(bridge, 'prediction') else {})
             elif action == "send":
                 result = bridge.send(thread_id, body.get("text"), body.get("id", ""), body.get("mode", "send"),

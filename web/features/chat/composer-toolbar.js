@@ -15,7 +15,6 @@ class ComposerToolbar {
     hint,
     onPreferenceChange,
     sendState,
-    prediction,
   }) {
     Object.assign(this, { form, tools, bottom, actions, input, controls, workMode, body });
     this.labels = Object.fromEntries(composerTools.map((tool) => [tool.id, tool.label]));
@@ -49,7 +48,20 @@ class ComposerToolbar {
     window.addEventListener('bridge-offline-composer-change', this.onOfflineChange);
     this.bindUpdates(onPreferenceChange);
     this.apply();
-    if (prediction) this.prediction = new ComposerPrediction(this, prediction.context, prediction.request);
+  }
+
+  bindPredictions({context, request, notify}) {
+    this.prediction?.dispose();
+    this.prediction = new ComposerPrediction(this, () => {
+      const target = context();
+      const view = target?.view, hint = view?.composerPrediction;
+      if (!hint?.id || !hint.sourceTurnId || !view.connected || view.connecting || view.status !== 'idle' ||
+          view.requests?.length || view.goal?.status === 'active' || view.preview || view.loadingHistory || view.activating ||
+          !target.canSend || target.busy || !chatSyncForeground()) return null;
+      const key = JSON.stringify([...target.identity, view.draftAccountIdentity, hint.sourceTurnId]);
+      return {key, path: target.path, turn: hint.sourceTurnId, token: hint.id, status: hint.status};
+    }, request, notify);
+    this.requestSync();
   }
 
   buildLayout(hint) {
@@ -501,7 +513,6 @@ class ComposerToolbar {
       this.workMode.disabled = true;
     }
     this.submitControl.sync();
-    this.prediction?.sync();
     this.syncPlaceholder();
     for (const id of ['skills', 'permissions', 'attachments']) {
       this.decorate(id);
@@ -514,6 +525,7 @@ class ComposerToolbar {
     this.syncTools();
     this.syncLayout();
     this.syncModeTag();
+    this.prediction?.sync();
     if (this.menu?.open) {
       this.renderMenu();
     }
@@ -750,6 +762,7 @@ class ComposerToolbar {
       }));
   }
   renderMenu() {
+    this.prediction?.renderAction();
     const focused = document.activeElement;
     let index = 0;
     for (const id of this.layout.more) {
@@ -990,11 +1003,13 @@ class ComposerToolbar {
 
 // Keep native suggestions outside the draft until the user explicitly accepts.
 class ComposerPrediction {
-  constructor(toolbar, context, request) {
+  constructor(toolbar, context, request, notify = () => {}) {
     this.toolbar = toolbar;
     this.context = context;
     this.request = request;
+    this.notify = notify;
     this.text = '';
+    this.cache = new Map();
     const input = this.input = toolbar.input;
     this.listeners = new AbortController();
     const listen = (target, type, fn, capture = false) =>
@@ -1004,27 +1019,26 @@ class ComposerPrediction {
       this.composing = true;
       this.clear();
     });
-    listen(input, 'compositionend', () => { this.composing = false; });
-    // InputEvent does not carry the modifiers from the preceding keydown.
+    listen(input, 'compositionend', () => { this.composing = false; this.sync(); });
+    // Some keyboards report only keyCode 229 before an ordinary space edit.
     let skipSpace = false;
     const resetSpace = () => { skipSpace = false; };
     listen(input, 'blur', resetSpace);
-    listen(input, 'keyup', event => {
-      if (event.key === ' ' || event.code === 'Space') resetSpace();
-    });
+    listen(input, 'keyup', resetSpace);
     listen(input, 'keydown', event => {
-      skipSpace = (event.key === ' ' || event.code === 'Space') &&
-        (event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey);
-      if (skipSpace || event.isComposing || this.composing || event.keyCode === 229) return;
+      skipSpace = event.isComposing || this.composing || event.keyCode === 229 ||
+        ((event.key === ' ' || event.code === 'Space') &&
+          (event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey));
+      if (skipSpace) return;
       if (event.key === 'Escape') {
-        if (this.text) this.dismissedKey = this.key;
+        if (this.key) this.remember(this.key, {dismissed: true});
         this.clear();
         return;
       }
       if (event.key === ' ' && event.cancelable) this.accept(event);
     });
-    // iOS keyboards may send only beforeinput, or a non-cancelable edit.
     listen(input, 'beforeinput', event => {
+      if (event.isComposing) skipSpace = true;
       if (!skipSpace && event.inputType === 'insertText' && event.data === ' ' && event.cancelable) {
         this.accept(event);
       }
@@ -1034,32 +1048,54 @@ class ComposerPrediction {
       resetSpace();
       if (!skip && event.inputType === 'insertText' && event.data === ' ' && input.value === ' ' &&
           this.accept(event, true)) return;
-      this.clear();
+      this.sync();
     }, true);
     listen(document, 'visibilitychange', () => this.sync());
+    if (globalThis.window) {
+      for (const event of ['bridge-chat-foreground', 'bridge-page-read-state', 'online', 'offline']) {
+        listen(window, event, () => this.sync());
+      }
+    }
     for (const event of ['bridge-auth-lost', 'bridge-logged-out']) {
-      listen(document, event, () => this.clear());
+      listen(document, event, () => { this.cache.clear(); this.generating = null; this.clear(); });
     }
   }
   dispose() {
     this.listeners.abort();
+    this.action?.remove();
+    this.cache.clear();
     this.clear();
+  }
+  remember(key, value) {
+    this.cache.set(key, value);
+    if (this.cache.size > 32) this.cache.delete(this.cache.keys().next().value);
+  }
+  scope(inserted = false) {
+    const host = globalThis.window;
+    if (this.listeners.signal.aborted || document.hidden || host?.BridgeChatForeground === false ||
+        host?.BridgePageLifecycle?.canRead() === false || host?.navigator?.onLine === false ||
+        this.composing || this.toolbar.localCompose || this.toolbar.voice?.active ||
+        this.input.disabled || this.input.readOnly || (!inserted && this.input.value)) return null;
+    const scope = this.context();
+    if (!scope || this.cache.get(scope.key)?.dismissed) return null;
+    return scope;
   }
   clear() {
     clearTimeout(this.timer);
-    this.generationScheduled = false;
     this.controller?.abort();
     this.controller = null;
+    this.key = this.token = null;
     if (this.text) {
       this.text = '';
       this.toolbar.syncPlaceholder();
     }
   }
   accept(event, inserted = false) {
-    const text = this.text;
-    if (!text || this.input.placeholder !== text || this.composing || event.isComposing ||
-        (!inserted && this.input.value) || this.context()?.key !== this.key) return false;
-    if (!inserted) event.preventDefault();
+    const text = this.text, scope = this.scope(inserted);
+    if (!text || this.input.placeholder !== text || event?.isComposing || !scope ||
+        scope.key !== this.key || scope.token !== this.token || scope.status !== 'ready') return false;
+    if (!inserted) event?.preventDefault();
+    this.remember(this.key, {dismissed: true});
     this.clear();
     this.input.value = text;
     this.input.setSelectionRange(text.length, text.length);
@@ -1067,40 +1103,103 @@ class ComposerPrediction {
     return true;
   }
   sync() {
-    const scope = !document.hidden && !this.composing && !this.input.value && this.context();
-    if (scope && scope.key === this.dismissedKey) return;
-    if (scope && scope.key === this.key &&
-        (this.text || this.requested || this.generationScheduled || !scope.generate)) return;
-    this.clear();
-    if (!scope) {
-      if (!this.input.value && !this.composing) this.key = null;
+    const scope = this.scope();
+    if (scope && this.generating && (scope.status === 'ready' || scope.status === 'empty')) {
+      if (scope.status === 'empty' && scope.token === this.generating) this.notify('暂无输入建议');
+      this.generating = null;
+    }
+    if (!scope || scope.status !== 'ready') {
+      this.clear();
       return;
     }
+    if (scope.key === this.key && scope.token === this.token && (this.controller || this.text)) return;
+    this.clear();
     this.key = scope.key;
-    this.dismissedKey = null;
-    this.requested = false;
-    this.generationScheduled = scope.generate;
+    this.token = scope.token;
+    const cached = this.cache.get(scope.key);
+    if (cached?.token === scope.token) {
+      if (cached.failed) return;
+      this.text = cached.text;
+      this.toolbar.syncPlaceholder();
+      return;
+    }
     const controller = this.controller = new AbortController();
-    const poll = async attempt => {
-      if (controller.signal.aborted) return;
-      this.generationScheduled = false;
-      const current = this.context();
-      if (this.input.value || current?.key !== scope.key) return;
-      try {
-        const generate = attempt === 0 && scope.generate && current.generate === true;
-        if (generate) this.requested = true;
-        const result = await this.request({...scope, generate}, controller.signal);
-        if (controller.signal.aborted || this.input.value || this.context()?.key !== scope.key) return;
-        if (result?.pending && attempt < 22) {
-          this.timer = setTimeout(() => poll(attempt + 1), 1200);
-        } else if (typeof result?.text === 'string' && result.text.trim()) {
-          this.text = result.text;
-          this.toolbar.syncPlaceholder();
-        }
-      } catch {
-        // Prediction is optional, including when an older adapter is running.
-      }
+    // Coalesce synchronous toolbar/layout changes. Read only a new ready reference.
+    this.timer = setTimeout(() => this.load(scope, controller), 0);
+  }
+  async load(scope, controller) {
+    const current = () => {
+      const now = this.scope();
+      return !controller.signal.aborted && now?.key === scope.key && now.token === scope.token &&
+        now.status === 'ready';
     };
-    this.timer = setTimeout(() => poll(0), 650);
+    try {
+      if (!current()) return;
+      const result = await this.request({...scope, generate: false}, controller.signal);
+      if (!current() || typeof result?.text !== 'string' || !result.text.trim()) return;
+      this.text = result.text;
+      this.remember(scope.key, {token: scope.token, text: this.text});
+      this.toolbar.syncPlaceholder();
+    } catch {
+      // Missing suggestions leave the ordinary placeholder and draft untouched.
+    } finally {
+      if (current() && !this.text) this.remember(scope.key, {token: scope.token, failed: true});
+      if (this.controller === controller) this.controller = null;
+      if (this.toolbar.menu?.open) this.renderAction();
+    }
+  }
+  async generate() {
+    const scope = this.scope();
+    if (scope?.status !== 'available' || this.generating === scope.token) return;
+    this.generating = scope.token;
+    this.notify('正在生成输入建议…');
+    try {
+      const result = await this.request({...scope, generate: true}, this.listeners.signal);
+      // Completion arrives with the normal conversation update. No retry timer.
+      if (result?.pending) return;
+    } catch {
+      // Never replay a potentially billable request after transport failure.
+    }
+    if (this.generating === scope.token) {
+      this.generating = null;
+      if (this.scope()?.token === scope.token) this.notify('暂时无法生成输入建议');
+      if (this.toolbar.menu?.open) this.renderAction();
+    }
+  }
+  renderAction() {
+    const scope = this.scope();
+    if (!scope) {
+      this.action?.remove();
+      return;
+    }
+    if (!this.action) {
+      this.action = ComposerUI.node('button', 'toolbar-choice-option toolbar-prediction');
+      this.action.type = 'button';
+      this.label = ComposerUI.node('span');
+      this.detail = ComposerUI.node('small');
+      this.action.append(ComposerUI.icon('edit'), this.label, this.detail);
+    }
+    const ready = scope.status === 'ready' && !!this.text && this.token === scope.token;
+    const cached = this.cache.get(scope.key);
+    const retry = scope.status === 'ready' && cached?.token === scope.token && cached.failed;
+    const generate = scope.status === 'available' && this.generating !== scope.token;
+    const empty = scope.status === 'empty';
+    this.action.disabled = !ready && !generate && !retry;
+    const label = ComposerUI.t(ready ? '采用建议' : retry ? '重新读取建议' : generate ? '生成输入建议'
+      : empty ? '暂无输入建议' : scope.status === 'ready' ? '正在读取建议…' : '正在生成输入建议…');
+    const detail = ready ? ComposerUI.t('也可按空格填入草稿')
+      : generate ? ComposerUI.t('仅本次，可能消耗模型额度') : '';
+    if (this.label.textContent !== label) this.label.textContent = label;
+    if (this.detail.textContent !== detail) this.detail.textContent = detail;
+    this.action.onclick = () => {
+      if (this.scope()?.token !== scope.token) return;
+      this.toolbar.menu.close();
+      if (generate) void this.generate();
+      else if (retry) {
+        this.cache.delete(scope.key);
+        this.sync();
+      } else if (ready && this.accept()) this.input.focus();
+    };
+    if (!this.action.isConnected) this.toolbar.menu.append(this.action);
   }
 }

@@ -86,6 +86,21 @@ def ordered_turns(state):
     return turns
 
 
+def prediction_turn(state):
+    """Only a completed, idle turn can offer a draft. Never use saved history."""
+    status = state.get('threadRuntimeStatus') or {}
+    goal = state.get('threadGoal') or state.get('goal')
+    if (not isinstance(status, dict) or status.get('type') != 'idle' or status.get('activeFlags')
+            or state.get('requests') or isinstance(goal, dict) and goal.get('status') == 'active'):
+        return None
+    turns = ordered_turns(state)
+    if turns and turns[-1].get('status') == 'completed':
+        turn_id = turns[-1].get('turnId')
+        if isinstance(turn_id, str) and 0 < len(turn_id) <= 128:
+            return turn_id
+    return None
+
+
 def text_content(content):
     if isinstance(content, str):
         return content

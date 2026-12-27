@@ -137,6 +137,7 @@ test('a slow IndexedDB lookup falls back twice before storage resumes and preser
 
 test('an Android foreground chat recovers a changed process cursor without reloading the page',async({page,context})=>{
   const root=path.resolve(__dirname,'../..');
+  const updates=sessionSubscriptions(page);
   const server=spawn(process.platform==='win32'?'python':'python3',['-B','tests/browser/session-transfer-http-fixture.py'],{cwd:root});
   const lines=createInterface({input:server.stdout});
   try{
@@ -168,11 +169,16 @@ test('an Android foreground chat recovers a changed process cursor without reloa
     await expect(page.locator('#messages').getByRole('button',{name:/读取失败，点击重试|加载后续过程/})).toHaveCount(0);
     expect(recentReads).toBeGreaterThan(baseline+1);expect(processReads).toBeGreaterThan(1);
     expect(await page.evaluate(()=>window.recoveryDocumentMarker)).toBe('same-document');
+    // The first session subscription can arrive after process recovery.
+    // Include its catch-up read in the baseline for repeated foreground events.
+    const selected=await page.evaluate(()=>currentId);
+    await expect.poll(updates.selected).toEqual([selected]);
     // Android can publish repeated foreground=true storage/network facts. They
     // must not continually restart recent reads or abort the current watch.
     const before=recentReads;
     await page.evaluate(()=>{for(let i=0;i<5;i++)window.dispatchEvent(new CustomEvent('bridge-chat-foreground',{detail:{foreground:true}}));});
     await page.waitForTimeout(600);expect(recentReads).toBe(before);
+    expect(updates.selected()).toEqual([selected]);
   }finally{lines.close();server.kill();}
 });
 

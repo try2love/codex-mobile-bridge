@@ -243,7 +243,8 @@ class RelayIntegrationTests(unittest.IsolatedAsyncioTestCase):
         phone = await self.phone(device)
         calls = []
 
-        def predict(thread, turn, generate):
+        def predict(thread, turn, prediction_id, generate):
+            self.assertEqual(prediction_id, 'a' * 24)
             calls.append((thread, turn, generate))
             return {'text': '继续'}
 
@@ -251,7 +252,7 @@ class RelayIntegrationTests(unittest.IsolatedAsyncioTestCase):
         path = f'/api/sessions/{THREAD}/prediction?host=local'
         self.assertEqual((await self.client.get(path, headers=phone)).status, 403)
         for generate in (False, True):
-            body = {'sourceTurnId': 'turn', 'generate': generate}
+            body = {'sourceTurnId': 'turn', 'predictionId': 'a' * 24, 'generate': generate}
             response = await self.client.post(path, headers=phone, json=body)
             self.assertEqual(response.status, 200)
             self.assertEqual(await response.json(), {'text': '继续'})
