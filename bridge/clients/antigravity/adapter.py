@@ -187,16 +187,18 @@ class Antigravity:
                 return gateway_id(matched[0], cid)
         return None
 
-    def ensure_plugin(self):
+    def ensure_plugin(self, *, automatic=False):
         with self._lock:
+            if self.hooks is not None:
+                return ensure_plugin(self.directory, self.home, automatic=automatic)
             if self._lease is None:
-                self._lease = profile_lease(plugin_directory(self.home)/'gateway.lock')
-            if self.hooks is None:
-                self.hooks = HookIPCServer(self.directory, session_resolver=self._hook_session)
+                self._lease = profile_lease(plugin_directory(self.home, writable=True)/'gateway.lock')
             try:
-                return ensure_plugin(self.directory, self.home)
+                self.hooks = HookIPCServer(self.directory, session_resolver=self._hook_session)
+                return ensure_plugin(self.directory, self.home, automatic=automatic)
             except Exception:
-                self.hooks.close()
+                if self.hooks:
+                    self.hooks.close()
                 self.hooks = None
                 self._lease.close()
                 self._lease = None
@@ -205,7 +207,7 @@ class Antigravity:
     def disable_plugin(self):
         with self._lock:
             if self._lease is None:
-                self._lease = profile_lease(plugin_directory(self.home)/'gateway.lock')
+                self._lease = profile_lease(plugin_directory(self.home, writable=True)/'gateway.lock')
             result = disable_plugin(self.directory, self.home)
             if self.hooks:
                 self.hooks.close()

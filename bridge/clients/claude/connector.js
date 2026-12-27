@@ -22,6 +22,9 @@
       (config.inspectionMarker || config.generation) + ']');
     throw new Error(message);
   }
+  // Independent of transcript features. Older file connectors advertised only
+  // their renderer revision, up to the first release of this explicit protocol.
+  const idleHandoffProtocol = 1;
   const existing = window.__claudeMobileBridge;
   let sameOwner = false, canHandoff = false, safeLegacyStatus = false;
   if (existing) {
@@ -34,11 +37,12 @@
         typeof state.suspended === 'boolean' && typeof state.writing === 'boolean' :
         state?.transport === 'cdp' && typeof state.busy === 'boolean';
       // These bridge revisions share the signed idle handoff protocol.
-      const compatible = [14,15,16,17,18];
-      canHandoff = state?.transport === 'file' && typeof existing.handoff === 'function' &&
-        (state.connectorRevision === config.connectorRevision ||
-          compatible.includes(state.connectorRevision) && compatible.includes(config.connectorRevision) &&
-          state.connectorRevision < config.connectorRevision);
+      const previous = state?.connectorRevision;
+      const compatible = state?.idleHandoffProtocol === undefined
+        ? previous === config.connectorRevision || (Number.isInteger(previous) && previous >= 14 && previous <= 19)
+        : state.idleHandoffProtocol === idleHandoffProtocol;
+      canHandoff = safeLegacyStatus && state.transport === 'file' && typeof existing.handoff === 'function' &&
+        compatible && Number.isInteger(previous) && previous <= config.connectorRevision;
       if (typeof existing.owns === 'function') sameOwner = existing.owns(config.cwd) === true;
       else if (state?.transport === 'file' && state.sessionId) {
         // Legacy connectors expose only a session ID. Check Desktop's live
@@ -623,7 +627,7 @@
   let state = {seq: 0, done: false};
   await activate({stop() { stopped = true;wakePoll(); for (const undo of restore) undo(); },
     owns(cwd) { return sameWorkspace(cwd); },
-    status() { return {transport: 'file', stopped, suspended, busy:busy || inFlight > 0 || !!handoff,
+    status() { return {transport: 'file', idleHandoffProtocol, stopped, suspended, busy:busy || inFlight > 0 || !!handoff,
       handoffPending:!!handoff,
       writing:writing > 0, sessionId, lastWrite, connectorRevision:config.connectorRevision}; },
     async handoff(cwd) {

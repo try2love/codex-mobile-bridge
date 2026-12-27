@@ -131,6 +131,7 @@ def ordinary_run(configuration, arguments):
     from .desktop_runtime_selection import active_cli
     current_home = Path(os.environ.get('CODEX_HOME') or Path(os.environ['USERPROFILE'])/'.codex').resolve()
     sqlite_home = Path(os.environ.get('CODEX_SQLITE_HOME') or current_home).resolve()
+    active = None
     if selected_app:
         active = active_cli(home, application=parent['image'])
         try:
@@ -151,7 +152,8 @@ def ordinary_run(configuration, arguments):
         except ValueError:
             active = active_cli(home)
             cli = str(active) if active is not None else codex_launch.registered_cli(record)
-    if current_home != home or sqlite_home != home or not selected_app or disabled:
+    if (current_home != home or sqlite_home != home or not selected_app or disabled or
+            (active is not None and Path(config['launcher']).resolve() != Path(sys.executable).resolve())):
         env = {k:v for k,v in os.environ.items() if k != 'CMB_CODEX_DESKTOP_CONFIGURATION'}
         env['CODEX_CLI_PATH'] = cli
         return subprocess.call([cli, *arguments], env=env, stdin=sys.stdin, stdout=sys.stdout,
@@ -166,7 +168,9 @@ def ordinary_run(configuration, arguments):
             active = directory(home)/'active.json'
             if active.exists():
                 require_inactive(_read(active))
-            updated = {**config, 'application': parent['image'], 'cli': cli,
+            from .desktop_runtime import launched_generation
+            selected = launched_generation(home, config, dispatch=record)
+            updated = {**selected, 'application': parent['image'], 'cli': cli,
                        'launcher': str(Path(sys.executable).resolve())}
             _write(path, json.dumps(updated))
     if process_identity(dispatcher['pid']) != dispatcher or process_identity(parent['pid']) != parent:

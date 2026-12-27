@@ -142,10 +142,14 @@ def connector_identity(entry, home):
         raise ProvenanceError('Harness 接入目录、安装记录或凭据不匹配，尚未修改配置') from exc
 
 
-def require_directory(entry, home):
+def verified_installation(entry, home):
     directory, credentials, content = connector_identity(entry, home)
     receipt = verify(home.resolve(), directory, entry, credentials, content)
-    return directory, receipt['protocol'] != PROTOCOL or receipt['revision'] not in SUPPORTED_REVISIONS
+    return directory, receipt['protocol'] != PROTOCOL or receipt['revision'] not in SUPPORTED_REVISIONS, receipt
+
+
+def require_directory(entry, home):
+    return verified_installation(entry, home)[:2]
 
 
 def verified_directory(entry, home):

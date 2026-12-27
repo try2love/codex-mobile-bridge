@@ -87,6 +87,115 @@ class RuntimeBundleTests(unittest.TestCase):
         (self.source / '_internal/library').write_bytes(b'dependency-one')
         self.assertEqual(self.configure(), first)
 
+    def test_completed_upgrade_stages_both_launch_paths_and_keeps_running_owner(self):
+        from bridge.platforms.macos import codex_launch
+        first = self.configure()
+        root = runtime.directory(self.home)
+        runtime.record_preparation(self.home, 'prepared', complete=True)
+        runtime._write(root / 'active.json', json.dumps({'ready': True, 'adapter': {'image': str(first)}}))
+        original = {file: (root/file).read_bytes() for file in ('settings.json', 'preparation.json', 'active.json')}
+        self.executable.write_bytes(b'upgraded executable')
+        with patch.object(runtime, 'ordinary_launch_helper', return_value=self.helper), \
+                patch.object(codex_launch, 'get_environment', return_value=None), \
+                patch.object(codex_launch, 'set_environment'), patch.object(codex_launch, 'install_login_environment'), \
+                patch.object(runtime, 'configure', side_effect=AssertionError('live reconfiguration')):
+            with runtime.exclusive_lock(self.home, 'runtime'):
+                runtime.repair_ordinary_launch(self.home, self.application, self.cli)
+                gui = runtime._read(root/'ordinary-launch.json')
+                second = Path(gui['command'][0])
+                self.assertNotEqual(first, second)
+                self.assertEqual(second.read_bytes(), b'upgraded executable')
+                self.assertEqual(shlex.split((root/'codex-cli').read_text().splitlines()[-1])[1], str(second))
+                self.assertTrue(runtime.owned_cli_override(self.home, str(root/'codex-cli'), set()))
+                stamp = (root/'codex-cli').stat().st_mtime_ns
+                runtime.repair_ordinary_launch(self.home, self.application, self.cli)
+                self.assertEqual((root/'codex-cli').stat().st_mtime_ns, stamp)
+        self.assertEqual({file:(root/file).read_bytes() for file in original}, original)
+        self.assertEqual(first.read_bytes(), b'fixture executable')
+
+    def test_only_the_prepared_generation_can_become_the_next_writer(self):
+        from bridge.platforms.linux import codex_launch
+        with patch.object(runtime.sys, 'platform', 'linux'), patch.object(codex_launch, 'install'):
+            first = self.configure()
+            config = runtime.settings(self.home)
+            self.executable.write_bytes(b'upgrade')
+            runtime.record_preparation(self.home, 'pending', complete=False)
+            self.assertIsNone(runtime.repair_ordinary_launch(self.home, self.application, self.cli))
+            runtime.record_preparation(self.home, 'pending', complete=True)
+            self.assertEqual(runtime.repair_ordinary_launch(self.home, self.application, self.cli)['state'], 'ready')
+            script = runtime.directory(self.home)/'codex-cli'
+            second = Path(shlex.split(script.read_text().splitlines()[-1])[1])
+            self.assertNotEqual(first, second)
+            with self.assertRaises(ValueError):
+                runtime.launched_generation(self.home, config)
+            with patch.object(runtime.sys, 'executable', str(second)):
+                selected = runtime.launched_generation(self.home, config)
+                self.assertEqual(selected, {**config, 'command': [str(second)]})
+                self.assertEqual(runtime.settings(self.home), config)
+                script.write_text('# custom command\n' + script.read_text())
+                with self.assertRaises(ValueError):
+                    runtime.launched_generation(self.home, config)
+
+    def test_first_desktop_initialize_after_natural_exit_commits_only_the_ready_generation(self):
+        from bridge.platforms.linux import codex_launch
+        from bridge.clients.codex import desktop_runtime_host as host
+        with patch.object(runtime.sys, 'platform', 'linux'), patch.object(codex_launch, 'install'):
+            first = self.configure()
+            self.executable.write_bytes(b'next gateway')
+            runtime.record_preparation(self.home, 'ok', complete=True)
+            runtime.repair_ordinary_launch(self.home, self.application, self.cli)
+            root = runtime.directory(self.home)
+            next_image = shlex.split((root/'codex-cli').read_text().splitlines()[-1])[1]
+            self.assertNotEqual(str(first), next_image)
+            path = root/'settings.json'
+            with patch.object(runtime.sys, 'executable', next_image), \
+                    patch.dict(os.environ, {'CODEX_HOME':str(self.home)}, clear=True), \
+                    patch.object(host, 'process_identity'), patch.object(host, 'DesktopInput') as reader, \
+                    patch.object(runtime, 'desktop_owner', return_value=({}, None)), \
+                    patch('bridge.clients.codex.desktop_host.serve', return_value=0) as serve:
+                reader.return_value.readline.return_value = b'{"method":"initialize","params":{"clientInfo":{"name":"Codex Desktop"}}}\n'
+                with runtime.exclusive_lock(self.home, 'runtime'), self.assertRaises(runtime.DesktopRuntimeBusy):
+                    host.run(path, ['app-server'])
+                self.assertEqual(runtime.settings(self.home)['command'], [str(first)])
+                self.assertEqual(host.run(path, ['app-server']), 0)
+                self.assertEqual(runtime.settings(self.home)['command'], [next_image])
+                self.assertEqual(serve.call_args.args[0], runtime.settings(self.home))
+                self.assertEqual(first.read_bytes(), b'fixture executable')
+
+    def test_other_gateway_never_replaces_registration_or_stages_its_own_bundle(self):
+        self.configure()
+        root = runtime.directory(self.home)
+        runtime.record_preparation(self.home, 'prepared', complete=True)
+        original = (root/'codex-cli').read_bytes()
+        with patch.object(runtime.sys, 'executable', str(self.area/'Test'/self.executable.name)), \
+                patch.object(runtime, 'ordinary_launch_helper', side_effect=AssertionError('foreign registration')), \
+                patch.object(runtime, '_runtime_command', side_effect=AssertionError('foreign bundle')):
+            self.assertIsNone(runtime.repair_ordinary_launch(self.home, self.application, self.cli))
+            self.assertFalse(runtime.enable_ordinary_launch(self.home, self.application))
+        self.assertEqual(original, (root/'codex-cli').read_bytes())
+        self.assertFalse((root/'ordinary-launch.json').exists())
+
+    def test_linux_next_launch_updates_a_verified_script_only(self):
+        from bridge.platforms.linux import codex_launch
+        with patch.object(runtime.sys, 'platform', 'linux'), patch.object(codex_launch, 'install'):
+            first = self.configure()
+            root = runtime.directory(self.home)
+            runtime.record_preparation(self.home, 'prepared', complete=True)
+            launcher = root/'codex-cli'
+            self.executable.write_bytes(b'new version')
+            runtime.enable_ordinary_launch(self.home, self.application)
+            next_path = Path(shlex.split(launcher.read_text().splitlines()[-1])[1])
+            self.assertNotEqual(first, next_path)
+            self.assertTrue(runtime.owned_cli_override(self.home, str(launcher), set()))
+            self.assertEqual(first.read_bytes(), b'fixture executable')
+            self.executable.write_bytes(b'another upgrade')
+            runtime.enable_ordinary_launch(self.home, self.application)
+            self.assertNotIn(str(next_path), launcher.read_text())
+            launcher.write_text('preserve my override')
+            with self.assertRaises(ValueError):
+                runtime.enable_ordinary_launch(self.home, self.application)
+            self.assertEqual(launcher.read_text(), 'preserve my override')
+
     def test_corrupt_existing_bundle_is_rejected_without_overwrite(self):
         first = self.configure()
         first.write_bytes(b'corrupt')

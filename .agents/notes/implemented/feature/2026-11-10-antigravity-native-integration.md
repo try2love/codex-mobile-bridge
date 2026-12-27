@@ -8,6 +8,8 @@ Antigravity App、IDE、CLI 将历史保存在不同目录。把端口日志、�
 
 ## 决策
 
+自动更新只维护同一安装生成的插件文件。旧版缺少 PreInvocation 或使用原工具匹配表时可原地更新。自定义命令、其他网关目录或符号链接冲突保留原状。Antigravity 与 Harness 复用跨进程独占锁，各自核对目标配置，重复检查同一套配置不改写文件。
+
 - UI 体验分支采用 [#328 的进度清单](https://github.com/try2love/codex-mobile-bridge/pull/328) 和 [#329 的子任务入口](https://github.com/try2love/codex-mobile-bridge/pull/329)。仅在当前会话可操作、正在运行且没有待答请求时展示清单。展开状态随同一会话的步骤更新保留，切换会话时清空。清单显示焦点后，时间线只显示通用工作状态，避免重复提示。
 
 - `bridge/clients/antigravity/` 负责原生格式、RPC 和 Hook；系统进程与监听核验在 `bridge/platforms/antigravity.py`，不反向依赖客户端业务。

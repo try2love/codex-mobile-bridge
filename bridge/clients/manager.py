@@ -244,6 +244,7 @@ class DesktopSessions:
         self.startup_thread = None
         self.runtime_preparation_thread = None
         self.runtime_preparation_cancel = threading.Event()
+        self.deepseek_upgrade_timer = None
         self.client_lock = threading.RLock()
         self.client_cache = None
         self.client_snapshot = None
@@ -3390,6 +3391,68 @@ class DesktopSessions:
             self._deepseek_connection('error', str(exc), **values)
             raise
 
+    def _defer_deepseek_upgrade(self, adapter, row):
+        """Observe a known old installation until the user quits. Never relaunch it."""
+        expected = adapter.pending_upgrade()
+        if not expected or not self.gateway_running or self.config.get('deepseekManualBinding'):
+            return
+        # This startup/reconnect is itself inside _changing. Its final epoch
+        # increment must not invalidate its own scheduled check.
+        epoch = self.binding_epochs['deepseek'] + self.binding_changes['deepseek']
+
+        def current():
+            return (not self.closed.is_set() and self.gateway_running and not self.settings_unavailable
+                    and self.binding_epochs['deepseek'] == epoch and self.adapters.get('deepseek') is adapter
+                    and not self.config.get('deepseekManualBinding') and self.native_enabled('deepseek')
+                    and self._descriptor('deepseek') == row and row.get('dataDirectory') == str(adapter.home))
+
+        def stopped():
+            from bridge.clients.lifecycle import inspect_client
+            state = inspect_client(row)
+            return (state.get('running') is False and state.get('unknown') is False
+                    and not any(state.get(key) for key in ('pids', 'mainPids', 'runtimePids')))
+
+        def check_stopped():
+            if not current() or not stopped():
+                raise ValueError('Harness 状态已变化，已保留现有接入')
+
+        def check():
+            try:
+                with self.client_lock:
+                    if self.deepseek_upgrade_timer is not timer or not current():
+                        return
+                # Process inventory and the signed status probe may be slow.
+                # Do not hold up unrelated clients while waiting for either.
+                busy = not stopped()
+                if not busy:
+                    try:
+                        busy = adapter.call('status').get('connected')
+                    except BridgeUnavailable:
+                        pass
+                with self.client_lock:
+                    if self.deepseek_upgrade_timer is not timer or not current():
+                        return
+                    if busy:
+                        schedule()
+                        return
+                    with self._changing('deepseek', rebind=False):
+                        adapter.update_existing(expected=expected, check_stopped=check_stopped)
+                        message = 'Harness 接入已更新，下次启动时生效'
+                        self._deepseek_connection('idle', message, setupStatus='discovered', reason=message,
+                            clear=('requiredBridgeRevision', 'restartEndpoint', 'restartConnected'))
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                logging.getLogger(__name__).warning('Harness connector upgrade deferred (%s)', type(exc).__name__)
+
+        timer = None
+        def schedule():
+            nonlocal timer
+            if self.deepseek_upgrade_timer:
+                self.deepseek_upgrade_timer.cancel()
+            timer = self.deepseek_upgrade_timer = threading.Timer(15, check)
+            timer.daemon = True
+            timer.start()
+        schedule()
+
     def _prepare_deepseek(self, restart=False):
         from bridge.clients.lifecycle import inspect_client, launch_deepseek
         if self.deepseek_restore_error:
@@ -3399,6 +3462,8 @@ class DesktopSessions:
         setup = self.config.setdefault('setup', {})
         previous = setup.get('deepseek', {})
         state = inspect_client(row)
+        if not state['running'] and (state.get('unknown') or state.get('pids')):
+            raise ValueError('无法确认 Harness 已退出，已保留现有接入')
         if self.instance is not None and not state['running']:
             from bridge.clients.instances import prepare_deepseek_profile
             prepare_deepseek_profile(self.instance.profile, row)
@@ -3419,6 +3484,8 @@ class DesktopSessions:
         needs_update = bool(installed.get('updateRequired') or previous.get('requiredBridgeRevision') and
                             status.get('bridgeRevision') != BRIDGE_REVISION or status.get('updateRequired'))
         needs_reload = needs_update or previous.get('setupStatus') == 'restart-required' and not status.get('connected')
+        if state['running'] and not restart and installed.get('reused'):
+            self._defer_deepseek_upgrade(adapter, row)
         if state['running'] and needs_reload and not restart:
             self._deepseek_connection('idle', UPDATE_REASON, setupStatus='restart-required',
                                       reason=UPDATE_REASON, requiredBridgeRevision=BRIDGE_REVISION)
@@ -3784,7 +3851,8 @@ class DesktopSessions:
                 if provider == 'deepseek' and (status.get('updateRequired') or setup.get('requiredBridgeRevision') and pending_restart):
                     ready = False
                     setup_status = 'restart-required'
-                    reason = UPDATE_REASON
+                    reason = ('Harness 退出后会自动更新接入，也可在任务结束后选择“重启并接入”'
+                              if self.deepseek_upgrade_timer and self.deepseek_upgrade_timer.is_alive() else UPDATE_REASON)
                 elif pending_restart:
                     reason = setup.get('reason') or '请结束当前任务后重启 Harness 完成接入'
                 elif provider == 'deepseek' and connected:
@@ -4294,7 +4362,7 @@ class DesktopSessions:
                     raise ValueError('请在电脑端退出 Antigravity；此处仅停用手机访问')
                 adapter = self.adapters['antigravity']
                 if enabled:
-                    adapter.ensure_plugin()
+                    adapter.ensure_plugin(automatic=startup)
                 else:
                     adapter.disable_plugin()
                 self.config.setdefault('enabled', {})[provider] = enabled
@@ -5140,6 +5208,8 @@ class DesktopSessions:
 
     def close(self):
         self.closed.set()
+        if self.deepseek_upgrade_timer:
+            self.deepseek_upgrade_timer.cancel()
         # Finish a status write that already passed the closed check before releasing the directory.
         with self.client_status_event_lock:
             pass

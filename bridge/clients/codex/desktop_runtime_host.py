@@ -135,6 +135,14 @@ def run(configuration, arguments):
         # A different storage boundary is not an authorized default-home runtime.
         return _passthrough(cli, arguments, first, input_stream=input_stream)
     with exclusive_lock(home, 'runtime'):
+        from .desktop_runtime import launched_generation
+        updated = launched_generation(home, value)
+        if updated != value:
+            active = directory(home)/'active.json'
+            if active.exists():
+                require_inactive(_read(active))
+            _write(config_path, json.dumps(updated))
+            value = updated
         if host is not None or sys.platform == 'linux':
             from bridge.clients.codex.desktop_host import serve
             return serve(value, app, host, arguments, initialize, input_stream=input_stream)

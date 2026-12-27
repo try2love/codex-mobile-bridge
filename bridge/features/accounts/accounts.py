@@ -1392,18 +1392,17 @@ class Accounts:
             self.launch_registration = None
             self.desktop_preparation = {'state':'disabled'}
             return False
-        if sys.platform == 'darwin':
-            from bridge.clients.codex.desktop_runtime import repair_ordinary_launch, DesktopRuntimeBusy
-            try:
-                # Future launches do not touch the current writer. In particular,
-                # an account operation or unknown task must not block registration.
-                registration = repair_ordinary_launch(self.home, app.executable, self.runtime,
-                    cancelled=lambda: self.bridge.closed.is_set() or cancelled())
-                self.launch_registration = registration
-            except DesktopRuntimeBusy:
-                self.launch_registration = {'state': 'waiting'}
-            except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
-                self.launch_registration = {'state': 'failed', 'error': str(exc)}
+        from bridge.clients.codex.desktop_runtime import repair_ordinary_launch, DesktopRuntimeBusy
+        try:
+            # Future launches do not touch the current writer. In particular,
+            # an account operation or unknown task must not block registration.
+            registration = repair_ordinary_launch(self.home, app.executable, self.runtime,
+                cancelled=lambda: self.bridge.closed.is_set() or cancelled())
+        except DesktopRuntimeBusy:
+            registration = {'state': 'waiting'}
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+            registration = {'state': 'failed', 'error': str(exc)}
+        self.launch_registration = registration
         if not self.gate.acquire(timeout=0):
             self.desktop_preparation = {'state': 'waiting', 'reason': '等待当前操作结束后自动准备原生侧聊'}
             return True
@@ -1412,7 +1411,7 @@ class Accounts:
                 return False
             self.assert_editable()
             return self._initialize_desktop_runtime(app, automatic=True, cancelled=cancelled,
-                                                    allow_cold_start=allow_cold_start)
+                                                    allow_cold_start=allow_cold_start, registration=registration)
         except ValueError as exc:
             self.desktop_preparation = {'state': 'waiting', 'reason': str(exc)}
             return True
@@ -1420,7 +1419,7 @@ class Accounts:
             self.gate.release()
 
     def _initialize_desktop_runtime(self, app, acknowledged=False, *, runtime=None, automatic=False, cancelled=lambda: False,
-                                    allow_cold_start=True):
+                                    allow_cold_start=True, registration=None):
         from bridge.clients.codex.desktop_runtime import configure, connect, initialization_lock, process_identity, DesktopRuntimeBusy
         from bridge.clients.codex.desktop_runtime import preparation, record_preparation, settings
         from bridge.clients.codex.app_server import AppServerUnavailable
@@ -1490,28 +1489,48 @@ class Accounts:
                 assert_no_pending_quit(self.home)
                 preparation_error = None
                 if automatic:
-                    from bridge.clients.codex.desktop_runtime import takeover_disabled
+                    from bridge.clients.codex.desktop_runtime import takeover_disabled, owns_registration
                     if takeover_disabled(self.home):
                         self.desktop_preparation = {'state':'disabled'}
                         return False
                     self.desktop_preparation = {'state': 'checking'}
                     # Recheck under the shared initialization lock: another
                     # gateway may have prepared this same App in the meantime.
+                    configured = settings(self.home)
                     try:
                         client = connect(self.home, self.runtime)
                     except (OSError, ValueError, AppServerUnavailable):
                         client = None
+                    if configured and not owns_registration(configured):
+                        # A second gateway can use an existing attachment, but a
+                        # failed probe does not grant it ownership of the App.
+                        if client is not None:
+                            client.close()
+                            self.desktop_preparation = {'state': 'ready'}
+                        else:
+                            self.desktop_preparation = {'state': 'waiting', 'reason': '等待已登记的网关恢复 Codex 连接'}
+                        return client is None
                     if client is not None:
                         client.close()
                         prior = preparation(self.home)
                         if prior and prior['state'] == 'pending':
                             record_preparation(self.home, prior['requestId'], complete=True)
-                        self.desktop_preparation = {'state': 'ready', **ordinary_launch()}
+                        launch = {'ordinaryLaunch': True} if (registration or {}).get('state') == 'ready' else ordinary_launch()
+                        self.desktop_preparation = {'state': 'ready', **launch}
                         return False
                     prior = preparation(self.home)
                     if prior and prior['state'] == 'pending':
                         self.desktop_preparation = {'state': 'failed', 'reason': '上次原生连接准备结果待核对，请在账号管理中重新准备；不会自动重复重启'}
                         return False
+                    if configured and prior and prior['state'] == 'complete':
+                        # A failed handshake can indicate an older or starting
+                        # adapter. Never restart its App to pick up an upgrade.
+                        from bridge.clients.codex.desktop_runtime import wait_stopped
+                        try:
+                            wait_stopped(self.home, timeout=0)
+                        except (OSError, ValueError, KeyError, TypeError):
+                            self.desktop_preparation = {'state': 'waiting', 'reason': '等待当前 Codex 连接恢复或正常退出'}
+                            return True
                     runtime = self.runtime
                     app.validate(runtime)
                     from bridge.clients.codex.desktop_runtime import validate_runtime, launcher_settings

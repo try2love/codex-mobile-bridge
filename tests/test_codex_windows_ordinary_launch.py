@@ -346,6 +346,39 @@ class WindowsOrdinaryLaunchTests(unittest.TestCase):
             self.assertEqual(windows.ordinary_run(path,['app-server']),0)
             share.assert_called_once_with(path,['app-server'],dispatcher=self.dispatcher)
 
+    def test_staged_windows_generation_requires_the_registered_dispatch_and_a_stopped_writer(self):
+        old = str(self.root/'previous/gateway.exe')
+        new = str(self.root/'current/gateway.exe')
+        config = {**self.config, 'command':[old], 'launcher':old, 'gatewayExecutable':str(self.home/'gateway.exe')}
+        record = {**self.record, **config, 'launcher':new,
+                  'command':[new, 'codex-desktop-launch', '--configuration', str(self.root/'settings.json'), '--']}
+        path = self.invoke(config=config, record=record)
+        with patch.object(runtime, 'directory', return_value=self.root), \
+                patch.object(runtime, 'sys', SimpleNamespace(frozen=True, executable=new, platform='win32')), \
+                patch.object(windows, 'sys', SimpleNamespace(executable=new, stdin=None, stdout=None, stderr=None)), \
+                patch.object(runtime, 'settings', return_value=config), \
+                patch.object(runtime, 'initialization_lock', return_value=nullcontext()), \
+                patch.object(runtime, 'desktop_owner'), patch.object(runtime, 'takeover_disabled', return_value=False), \
+                patch('bridge.clients.codex.desktop_runtime_selection.active_cli', return_value=self.cli) as active, \
+                patch('bridge.clients.codex.desktop_runtime_bundle.verify') as verify, \
+                patch.object(windows.subprocess, 'CREATE_NO_WINDOW', 0, create=True), \
+                patch.object(windows.subprocess, 'call', return_value=0) as native, \
+                patch.object(windows, '_write') as write, patch.object(windows, 'run', return_value=0) as run:
+            self.assertEqual(windows.ordinary_run(path, ['app-server']), 0)
+            native.assert_called_once()
+            run.assert_not_called()
+            write.assert_not_called()
+            active.return_value = None
+            record['command'].append('--unexpected')
+            with self.assertRaises(runtime.DesktopRuntimeOutdated):
+                windows.ordinary_run(path, ['app-server'])
+            write.assert_not_called()
+            record['command'].pop()
+            self.assertEqual(windows.ordinary_run(path, ['app-server']), 0)
+            self.assertEqual(verify.call_args.args[1], Path(new))
+            self.assertEqual(json.loads(write.call_args.args[1]), {**config, 'command':[new], 'launcher':new})
+            run.assert_called_once()
+
     def test_computer_use_caller_passes_through_registered_cli_without_a_writer(self):
         self.parent = {**self.parent, 'image':str(self.home/'sky/codex-computer-use.exe')}
         path = self.invoke(environment={'CODEX_CLI_PATH':str(self.helper)})
