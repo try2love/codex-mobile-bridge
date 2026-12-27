@@ -132,6 +132,52 @@ test('SSH list timeout restores manual continuation and a slow refresh cannot hi
   expect(await page.evaluate(()=>[__calls,__reads])).toEqual([[{sshLoadedCli:true},{activate:true},{sshLoadedCli:true}],2]);
 });
 
+async function focusWithPrediction(page) {
+  await page.evaluate(() => {
+    currentId = '00000000-0000-4000-a000-000000000282';
+    currentHost = 'local';
+    state = {id: currentId, connected: true, status: 'idle', access: {canSend: true},
+      requests: [], predictionTurnId: 'turn-1', draftAccountIdentity: 'synthetic'};
+    const input = document.getElementById('message');
+    input.disabled = false;
+    input.value = '';
+    attachments.rows = [];
+    codexQuotes?.reset();
+    window.__predictionCalls = [];
+    api = async (url, body) => {
+      window.__predictionCalls.push({url, body});
+      return body?.generate ? {text: '帮我运行测试'} : {};
+    };
+    composerToolbar.requestSync();
+  });
+  const input = page.locator('#message');
+  await input.focus();
+  await expect(input).toHaveAttribute('placeholder', '帮我运行测试');
+  await expect(input).toHaveValue('');
+  return input;
+}
+
+test('Shift+Space inserts a literal space when a Codex prediction is visible', async ({ page }) => {
+  const input = await focusWithPrediction(page);
+  await input.press('Shift+Space');
+  await expect(input).toHaveValue(' ');
+});
+
+test('Codex prediction accepts a soft keyboard space into the draft without sending', async ({ page }) => {
+  const input = await focusWithPrediction(page);
+  const accepted = await input.evaluate(el => !el.dispatchEvent(new InputEvent('beforeinput', {
+    bubbles: true, cancelable: true, inputType: 'insertText', data: ' ',
+  })));
+  expect(accepted).toBe(true);
+  await expect(input).toHaveValue('帮我运行测试');
+  await input.press('Space');
+  await expect(input).toHaveValue('帮我运行测试 ');
+  const calls = await page.evaluate(() => window.__predictionCalls);
+  expect(calls.every(call => call.url.includes('/prediction?'))).toBe(true);
+  expect(calls.filter(call => call.body.generate).map(call => call.body))
+    .toEqual([{sourceTurnId: 'turn-1', generate: true}]);
+});
+
 test('native continuation uses the empty composer without clearing a later draft', async ({ page }) => {
   await page.evaluate(() => {
     currentId='00000000-0000-4000-a000-000000000281';currentHost='local';

@@ -299,7 +299,11 @@ class LiveSession:
             if self.runtime == 'cli' and self.connected:
                 result['permissionMode'] = linux_permissions.current_mode(self.state)
             if self.connected:
-                present = {turn.get('turnId') for turn in ordered_turns(source)}
+                turns = ordered_turns(source)
+                if (self.runtime == self.origin == 'desktop' and result['status'] == 'idle'
+                        and not result['requests'] and turns and turns[-1].get('status') == 'completed'):
+                    result['predictionTurnId'] = turns[-1].get('turnId')
+                present = {turn.get('turnId') for turn in turns}
                 if result['historyComplete']:
                     self.native_file_changes = {key: value for key, value in self.native_file_changes.items() if key in present}
             for turn in result['turns']:
@@ -6728,6 +6732,37 @@ class Bridge:
         with session.condition:
             session.changed()
         return {"status": "accepted", "id": submission_id, "result": response}
+
+    @operation
+    def prediction(self, thread_id, source_turn_id, generate=False):
+        if self.host != 'local' or self.native_host != 'local' or not self.ipc.hosted:
+            return {}
+        with self.lock:
+            session = self.live.get(thread_id)
+        if not session:
+            return {}
+        with session.condition:
+            owner = session.owner
+            if (not session.connected or session.runtime != 'desktop' or session.origin != 'desktop'
+                    or not owner or owner in self.ipc.legacy_owners or session.desktop_stream_error):
+                return {}
+        # Optional hints must never invalidate a working chat on timeout.
+        try:
+            reply = self.ipc.request('thread-follower-prediction',
+                {'conversationId': thread_id, 'sourceTurnId': source_turn_id, 'generate': generate},
+                target=owner, host='local', timeout=5)['result']
+        except IPCError:
+            return {}
+        with session.condition:
+            if not session.connected or session.owner != owner or not isinstance(reply, dict):
+                return {}
+            turns = ordered_turns(session.state or {})
+            if not turns or turns[-1].get('turnId') != source_turn_id or turns[-1].get('status') != 'completed':
+                return {}
+        text = reply.get('text')
+        if isinstance(text, str) and text.strip() and len(text) <= 2000:
+            return {'text': text}
+        return {'pending': True} if reply.get('pending') is True else {}
 
     @operation
     def compact(self, thread_id, request_id):

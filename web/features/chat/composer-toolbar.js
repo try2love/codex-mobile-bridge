@@ -15,6 +15,7 @@ class ComposerToolbar {
     hint,
     onPreferenceChange,
     sendState,
+    prediction,
   }) {
     Object.assign(this, { form, tools, bottom, actions, input, controls, workMode, body });
     this.labels = Object.fromEntries(composerTools.map((tool) => [tool.id, tool.label]));
@@ -48,6 +49,7 @@ class ComposerToolbar {
     window.addEventListener('bridge-offline-composer-change', this.onOfflineChange);
     this.bindUpdates(onPreferenceChange);
     this.apply();
+    if (prediction) this.prediction = new ComposerPrediction(this, prediction.context, prediction.request);
   }
 
   buildLayout(hint) {
@@ -499,6 +501,7 @@ class ComposerToolbar {
       this.workMode.disabled = true;
     }
     this.submitControl.sync();
+    this.prediction?.sync();
     this.syncPlaceholder();
     for (const id of ['skills', 'permissions', 'attachments']) {
       this.decorate(id);
@@ -628,7 +631,7 @@ class ComposerToolbar {
     ComposerUI.hidden(this.bottomPin, !pinned);
   }
   syncPlaceholder() {
-    const placeholder = ComposerUI.t(this.localCompose ? this.offlineRecord()?.canSend === true ? '离线撰写，联网后发送' : '离线撰写草稿' : this.actionMode() === 'queue'
+    const placeholder = this.prediction?.text || ComposerUI.t(this.localCompose ? this.offlineRecord()?.canSend === true ? '离线撰写，联网后发送' : '离线撰写草稿' : this.actionMode() === 'queue'
       ? '完成后发送 · 输入 / 查看指令'
       : '继续这条聊天 · 输入 / 查看指令');
     if (this.input.placeholder !== placeholder) {
@@ -960,6 +963,7 @@ class ComposerToolbar {
   }
   dispose() {
     this.disposed = true;
+    this.prediction?.dispose();
     window.removeEventListener('bridge-offline-composer-change', this.onOfflineChange);
     this.outboxEditor?.close();
     this.outbox.remove();
@@ -981,5 +985,122 @@ class ComposerToolbar {
     this.editor?.dispose();
     document.removeEventListener('bridge-language', this.onLanguage);
     this.workMode.removeEventListener('change', this.modeListener);
+  }
+}
+
+// Keep native suggestions outside the draft until the user explicitly accepts.
+class ComposerPrediction {
+  constructor(toolbar, context, request) {
+    this.toolbar = toolbar;
+    this.context = context;
+    this.request = request;
+    this.text = '';
+    const input = this.input = toolbar.input;
+    this.listeners = new AbortController();
+    const listen = (target, type, fn, capture = false) =>
+      target.addEventListener(type, fn, {signal: this.listeners.signal, capture});
+    listen(input, 'focus', () => this.sync());
+    listen(input, 'compositionstart', () => {
+      this.composing = true;
+      this.clear();
+    });
+    listen(input, 'compositionend', () => { this.composing = false; });
+    // InputEvent does not carry the modifiers from the preceding keydown.
+    let skipSpace = false;
+    const resetSpace = () => { skipSpace = false; };
+    listen(input, 'blur', resetSpace);
+    listen(input, 'keyup', event => {
+      if (event.key === ' ' || event.code === 'Space') resetSpace();
+    });
+    listen(input, 'keydown', event => {
+      skipSpace = (event.key === ' ' || event.code === 'Space') &&
+        (event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey);
+      if (skipSpace || event.isComposing || this.composing || event.keyCode === 229) return;
+      if (event.key === 'Escape') {
+        if (this.text) this.dismissedKey = this.key;
+        this.clear();
+        return;
+      }
+      if (event.key === ' ' && event.cancelable) this.accept(event);
+    });
+    // iOS keyboards may send only beforeinput, or a non-cancelable edit.
+    listen(input, 'beforeinput', event => {
+      if (!skipSpace && event.inputType === 'insertText' && event.data === ' ' && event.cancelable) {
+        this.accept(event);
+      }
+    });
+    listen(input, 'input', event => {
+      const skip = skipSpace;
+      resetSpace();
+      if (!skip && event.inputType === 'insertText' && event.data === ' ' && input.value === ' ' &&
+          this.accept(event, true)) return;
+      this.clear();
+    }, true);
+    listen(document, 'visibilitychange', () => this.sync());
+    for (const event of ['bridge-auth-lost', 'bridge-logged-out']) {
+      listen(document, event, () => this.clear());
+    }
+  }
+  dispose() {
+    this.listeners.abort();
+    this.clear();
+  }
+  clear() {
+    clearTimeout(this.timer);
+    this.generationScheduled = false;
+    this.controller?.abort();
+    this.controller = null;
+    if (this.text) {
+      this.text = '';
+      this.toolbar.syncPlaceholder();
+    }
+  }
+  accept(event, inserted = false) {
+    const text = this.text;
+    if (!text || this.input.placeholder !== text || this.composing || event.isComposing ||
+        (!inserted && this.input.value) || this.context()?.key !== this.key) return false;
+    if (!inserted) event.preventDefault();
+    this.clear();
+    this.input.value = text;
+    this.input.setSelectionRange(text.length, text.length);
+    if (!inserted) this.input.dispatchEvent(new Event('input', {bubbles: true}));
+    return true;
+  }
+  sync() {
+    const scope = !document.hidden && !this.composing && !this.input.value && this.context();
+    if (scope && scope.key === this.dismissedKey) return;
+    if (scope && scope.key === this.key &&
+        (this.text || this.requested || this.generationScheduled || !scope.generate)) return;
+    this.clear();
+    if (!scope) {
+      if (!this.input.value && !this.composing) this.key = null;
+      return;
+    }
+    this.key = scope.key;
+    this.dismissedKey = null;
+    this.requested = false;
+    this.generationScheduled = scope.generate;
+    const controller = this.controller = new AbortController();
+    const poll = async attempt => {
+      if (controller.signal.aborted) return;
+      this.generationScheduled = false;
+      const current = this.context();
+      if (this.input.value || current?.key !== scope.key) return;
+      try {
+        const generate = attempt === 0 && scope.generate && current.generate === true;
+        if (generate) this.requested = true;
+        const result = await this.request({...scope, generate}, controller.signal);
+        if (controller.signal.aborted || this.input.value || this.context()?.key !== scope.key) return;
+        if (result?.pending && attempt < 22) {
+          this.timer = setTimeout(() => poll(attempt + 1), 1200);
+        } else if (typeof result?.text === 'string' && result.text.trim()) {
+          this.text = result.text;
+          this.toolbar.syncPlaceholder();
+        }
+      } catch {
+        // Prediction is optional, including when an older adapter is running.
+      }
+    };
+    this.timer = setTimeout(() => poll(0), 650);
   }
 }

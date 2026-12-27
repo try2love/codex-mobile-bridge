@@ -237,6 +237,26 @@ class RelayIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(.02)
         self.fail('Connector did not come online')
 
+    async def test_prediction_post_through_authenticated_connector(self):
+        device = await self.device('Fixture')
+        connector = await self.real_connector(device)
+        phone = await self.phone(device)
+        calls = []
+
+        def predict(thread, turn, generate):
+            calls.append((thread, turn, generate))
+            return {'text': '继续'}
+
+        connector.server.bridge.prediction = predict
+        path = f'/api/sessions/{THREAD}/prediction?host=local'
+        self.assertEqual((await self.client.get(path, headers=phone)).status, 403)
+        for generate in (False, True):
+            body = {'sourceTurnId': 'turn', 'generate': generate}
+            response = await self.client.post(path, headers=phone, json=body)
+            self.assertEqual(response.status, 200)
+            self.assertEqual(await response.json(), {'text': '继续'})
+        self.assertEqual(calls, [(THREAD, 'turn', False), (THREAD, 'turn', True)])
+
     async def test_updates_stream_through_the_existing_relay_connection(self):
         device = await self.device('Event gateway')
         auth = await self.phone(device)

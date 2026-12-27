@@ -4,6 +4,7 @@ import tempfile
 import threading
 import unittest
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -16,6 +17,7 @@ from bridge.clients.claude.cli_session import _compact_capabilities, _compact_cl
 from bridge.clients.claude.model import gateway_id
 from bridge.clients.errors import BridgeUnavailable
 from bridge.clients.codex.app_server import AppServerUnavailable
+from bridge.features.accounts.operation_gate import OperationGate
 from bridge.features.sessions.compaction import CompactCommands
 import test_bridge
 import test_codex_cli_session
@@ -120,6 +122,45 @@ class CodexOwnerGuard(unittest.TestCase):
         bridge.submissions.clear()
         self.assertEqual(Bridge.compact(bridge, self.sid, self.rid)['status'], 'accepted')
         bridge._call.assert_called_once_with(session, 'thread-follower-compact-thread', {})
+
+    def test_compact_waits_for_host_before_taking_queued_senders_session_lock(self):
+        session = LiveSession(self.sid)
+        session.connected, session.owner = True, 'original-owner'
+        session.state = {'id': self.sid, 'threadRuntimeStatus': {'type': 'idle'}, 'turns': [], 'requests': []}
+        compact_at_gate = threading.Event()
+        sender = threading.current_thread()
+
+        class ObservedGate(OperationGate):
+            def host(self, host):
+                if threading.current_thread() is not sender:
+                    compact_at_gate.set()
+                return super().host(host)
+
+        gate = ObservedGate()
+        bridge = Bridge.__new__(Bridge)
+        bridge.submit_lock, bridge.submissions = threading.Lock(), {}
+        bridge.host = 'local'
+        bridge.accounts = SimpleNamespace(gate=gate, check_ready=Mock())
+        bridge.session = Mock(return_value=session)
+        bridge.compact_commands = self.ledger
+        bridge.assert_desktop_idle = Mock()
+        bridge.ipc = SimpleNamespace(request=Mock(return_value={'result': {}}))
+        bridge._settle_scope_queued = Mock(return_value=True)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with gate.host(bridge.host):
+                compact = pool.submit(bridge.compact, self.sid, self.rid)
+                self.assertTrue(compact_at_gate.wait(3))
+                # Fail before entering a circular wait, so even a regression can unwind.
+                self.assertTrue(session.action_lock.acquire(blocking=False),
+                                'compact holds the session lock while waiting for the host gate')
+                session.action_lock.release()
+                bridge._send_queued(session, 'queued', {})
+                bridge._settle_scope_queued.assert_called_once_with(session, 'queued')
+                bridge.ipc.request.assert_not_called()
+            self.assertEqual(compact.result(timeout=3)['status'], 'accepted')
+        bridge.ipc.request.assert_called_once_with('thread-follower-compact-thread',
+            {'conversationId': self.sid}, target=session.owner, host='local', timeout=30)
 
     def test_desktop_checks_only_selected_owner_and_never_activates(self):
         session = LiveSession(self.sid)

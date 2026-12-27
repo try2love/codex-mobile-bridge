@@ -1715,6 +1715,7 @@ function renderState(view){
   // Parent workspace identity is resolved before opening the native child route.
   chatTimeline?.refreshActions();
   renderApprovals(access.canApprove?view.requests:[]);renderQueue(view.submissions||[]);
+  if(typeof composerToolbar!=='undefined')composerToolbar?.prediction?.sync();
   if(typeof composerCommands!=='undefined')composerCommands.refresh();
 }
 function jsonPretty(value){return typeof value==='string'?value:JSON.stringify(value,null,2);}
@@ -1991,7 +1992,18 @@ function chatCommandActions(chat,provider,button){
   const context=sessionMenuContext(chat,provider);
   return ComposerCommands.session(context,view=>getSessionMenu().show(context,{element:button},view));
 }
-composerToolbar=new ComposerToolbar({form:$('composer'),tools:$('composer').querySelector('.composer-tools'),bottom:$('composer').querySelector('.compose-bottom'),actions:$('composer').querySelector('.compose-actions'),input:$('message'),body:$('composer-body'),hint:$('mode-hint'),onPreferenceChange:()=>renderCodexWorkModes(),sendState:()=>({running:state?.status==='active',hasDraft:!!$('message').value.trim()||attachments.rows.length>0||!!codexQuotes?.quotes.length,resumeAvailable:state?.connected&&state?.capabilities?.resumeTask===true,pending:sending,sending}),workMode:$('work-mode'),controls:{model:$('model-button'),quota:codexQuota.root,skills:$('skills-button'),permissions:$('permissions-button'),context:contextUsageControl.button,attachments:$('attach-button'),sendMode:$('send-mode')}});
+const codexPrediction={context:()=>{
+  if(!currentId||currentHost!=='local'||!isCodexClient(clientNavigation.provider)||
+    $('app').hidden||!$('app').classList.contains('chat-open')||$('chat').hidden||
+    !state?.connected||state.status!=='idle'||!state.predictionTurnId||state.requests?.length||
+    state.preview||state.loadingHistory||state.activating||!currentAccess().canSend||
+    sending||attachments.rows.length||codexQuotes?.quotes.length||window.OfflineChatReader?.enabled||
+    composerToolbar.localCompose||$('message').disabled||$('message').readOnly)return null;
+  const turn=state.predictionTurnId;
+  return {key:JSON.stringify([listIdentity,currentHost,currentId,codexActiveAccountId,state.draftAccountIdentity,turn]),
+    path:sessionUrl(currentId,'prediction',currentHost),turn,generate:document.activeElement===$('message')};
+},request:({path,turn,generate},signal)=>api(path,{sourceTurnId:turn,generate},signal,undefined,true)};
+composerToolbar=new ComposerToolbar({prediction:codexPrediction,form:$('composer'),tools:$('composer').querySelector('.composer-tools'),bottom:$('composer').querySelector('.compose-bottom'),actions:$('composer').querySelector('.compose-actions'),input:$('message'),body:$('composer-body'),hint:$('mode-hint'),onPreferenceChange:()=>renderCodexWorkModes(),sendState:()=>({running:state?.status==='active',hasDraft:!!$('message').value.trim()||attachments.rows.length>0||!!codexQuotes?.quotes.length,resumeAvailable:state?.connected&&state?.capabilities?.resumeTask===true,pending:sending,sending}),workMode:$('work-mode'),controls:{model:$('model-button'),quota:codexQuota.root,skills:$('skills-button'),permissions:$('permissions-button'),context:contextUsageControl.button,attachments:$('attach-button'),sendMode:$('send-mode')}});
 document.addEventListener('bridge-hot-offline',()=>{
   if(isCodexClient(clientNavigation.provider)&&currentId){
     syncCodexOfflineComposer();
