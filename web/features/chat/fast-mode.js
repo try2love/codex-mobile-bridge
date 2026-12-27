@@ -30,7 +30,7 @@ class FastModeControl {
     const inherited=model?.fastTier&&catalog.fastMode?.allowed===true&&view?.provider===(catalog.fastMode.provider||'openai');
     const tier=this.tier(view,inherited?catalog:null,inherited?model:null);
     const fast=!!view?.model&&this.isFast(tier,model);
-    button.toggleAttribute('data-fast',fast);
+    button.toggleAttribute?.('data-fast',fast);
     return fast;
   }
   render(){

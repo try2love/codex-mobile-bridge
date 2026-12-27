@@ -43,6 +43,8 @@ test('Codex keeps the exact native effort when toggling Fast and when the catalo
   await page.evaluate(()=>renderState({...state,serviceTier:'fast'}));
   await expect(label).toHaveAttribute('data-fast','');
   await expect(label).toHaveAccessibleName(/Fast/);
+  await expect(page.locator('#toast')).toBeHidden();
+  await test.info().attach('fast-mode',{contentType:'image/png',body:await page.locator('#composer').screenshot()});
   await expect(label).toHaveCSS('display','flex');
   expect(await label.evaluate(n=>getComputedStyle(n,'::before').backgroundColor)).not.toBe('rgba(0, 0, 0, 0)');
   await page.locator('#model-button').click();await expect(fast).toBeChecked();
