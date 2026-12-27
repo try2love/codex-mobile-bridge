@@ -18,10 +18,13 @@ Status: implemented
 
 手机从会话状态取得 `sourceTurnId`、`id` 和 `status`，按新标识读取正文。请求携带 `sourceTurnId` 和 `predictionId`，仅手动操作允许 `generate: true`。网关先核验账号和连接，等待桌面响应前释放主机操作锁。桌面写入前再次核对轮次、审批、撤回和原生采样。固定提示词不接受页面指定模型、工具或推理强度。超时后不自动重发。
 
+当发起请求的登录只有一个前台会话订阅且没有其他查看者时，网关用原请求的两秒预算等候快速结果。结果沿用该请求的标识，返回前再次核对订阅。桌面主动提供的建议使用新标识。若有其他查看者、订阅发生变化或结果稍后到达，沿用会话通知，让各自的输入框读取已有建议。等待不会占用主机操作锁或桌面的消息读取线程。
+
 ## Alternatives considered
 
 - 聚焦即补采样能更早给出结果，但用户没有选择消耗额度，桌面也可能已经在生成。
 - 定时查询适合只有请求响应的旧接口，但慢回复需要连续请求。复用会话订阅可以等就绪后再读。
+- 所有结果都经订阅返回可以统一交付方式，但快速结果也会多取一页会话状态。单个查看者可以直接接收，多个查看者仍需要通知。
 - 用普通发送功能覆盖更多 Agent 会写入真实轮次，改变历史和运行状态。其他接入需先具备可核验的独立建议来源。
 
 ## Consequences
@@ -30,4 +33,4 @@ Status: implemented
 
 ## Testing
 
-`tests/test_hosted_desktop.py` 覆盖旧版握手、先到的建议、归属变化、撤回、并发和长回复复用。`tests/composer-prediction.test.cjs` 与 `tests/browser/composer-toolbar.spec.cjs` 覆盖主动生成、失败重读、输入法、离线草稿和后台切换。
+`tests/test_hosted_desktop.py` 和 `tests/test_update_subscriptions.py` 覆盖旧版握手、先到的建议、归属变化、撤回、订阅替换、多端并发和长回复复用。`tests/composer-prediction.test.cjs` 与 `tests/browser/composer-toolbar.spec.cjs` 覆盖主动生成、失败重读、输入法、离线草稿和后台切换。

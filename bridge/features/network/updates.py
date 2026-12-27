@@ -22,7 +22,7 @@ class Source:
         self.factory = factory
         self.stop = threading.Event()
         self.lock = threading.Lock()
-        self.listeners = set()
+        self.listeners = {}
         self.state = (0, False)
         self.thread = threading.Thread(target=self.run, args=(finished,), daemon=True)
 
@@ -69,9 +69,26 @@ class UpdateBroker:
         self.workers = threading.BoundedSemaphore(sources)
         self.closed = False
 
+    @staticmethod
+    def _key(spec, owner):
+        return owner if spec['kind'] == 'terminal' else None, json.dumps(spec, sort_keys=True, separators=(',', ':'))
+
+    def sole_listener_check(self, spec, *, owner):
+        """Return a guard only for a single viewer. Recheck before skipping a broadcast."""
+        key = self._key(spec, owner)
+        def current():
+            with self.lock:
+                source = self.sources.get(key)
+                if self.closed or not owner or not source or len(source.listeners) != 1:
+                    return None
+                listener = next(iter(source.listeners))
+                return listener if source.listeners[listener] == owner else None
+        original = current()
+        if original is not None:
+            return lambda: current() is original
+
     def acquire(self, specs, factory, listener, *, owner):
-        keys = [(owner if spec['kind'] == 'terminal' else None,
-                 json.dumps(spec, sort_keys=True, separators=(',', ':'))) for spec in specs]
+        keys = [self._key(spec, owner) for spec in specs]
         with self.lock:
             if self.closed:
                 raise OverflowError('Update subscriptions closed')
@@ -90,7 +107,7 @@ class UpdateBroker:
                             raise
                         self.sources[key] = source
                     with source.lock:
-                        source.listeners.add(listener)
+                        source.listeners[listener] = owner
                     result.append((key, source))
             except Exception:
                 self._release(result, listener)
@@ -100,7 +117,7 @@ class UpdateBroker:
     def _release(self, sources, listener):
         for key, source in sources:
             with source.lock:
-                source.listeners.discard(listener)
+                source.listeners.pop(listener, None)
                 if not source.listeners and self.sources.get(key) is source:
                     del self.sources[key]
                     source.stop.set()

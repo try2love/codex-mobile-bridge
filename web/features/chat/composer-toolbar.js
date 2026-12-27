@@ -1057,12 +1057,13 @@ class ComposerPrediction {
       }
     }
     for (const event of ['bridge-auth-lost', 'bridge-logged-out']) {
-      listen(document, event, () => { this.cache.clear(); this.generating = null; this.clear(); });
+      listen(document, event, () => { this.cache.clear(); this.generating = this.requesting = null; this.clear(); });
     }
   }
   dispose() {
     this.listeners.abort();
     this.action?.remove();
+    this.generating = this.requesting = null;
     this.cache.clear();
     this.clear();
   }
@@ -1077,7 +1078,12 @@ class ComposerPrediction {
         this.composing || this.toolbar.localCompose || this.toolbar.voice?.active ||
         this.input.disabled || this.input.readOnly || (!inserted && this.input.value)) return null;
     const scope = this.context();
-    if (!scope || this.cache.get(scope.key)?.dismissed) return null;
+    if (!scope) return null;
+    const cached = this.cache.get(scope.key);
+    if (cached?.dismissed) return null;
+    if (scope.status === 'available' && cached?.token === scope.token && cached.direct) {
+      return {...scope, status: 'ready'};
+    }
     return scope;
   }
   clear() {
@@ -1104,6 +1110,7 @@ class ComposerPrediction {
   }
   sync() {
     const scope = this.scope();
+    if (scope?.status === 'ready' && this.requesting === scope.token) return;
     if (scope && this.generating && (scope.status === 'ready' || scope.status === 'empty')) {
       if (scope.status === 'empty' && scope.token === this.generating) this.notify('暂无输入建议');
       this.generating = null;
@@ -1151,14 +1158,25 @@ class ComposerPrediction {
   async generate() {
     const scope = this.scope();
     if (scope?.status !== 'available' || this.generating === scope.token) return;
-    this.generating = scope.token;
+    this.generating = this.requesting = scope.token;
     this.notify('正在生成输入建议…');
     try {
       const result = await this.request({...scope, generate: true}, this.listeners.signal);
-      // Completion arrives with the normal conversation update. No retry timer.
+      if (this.generating === scope.token && typeof result?.text === 'string' && result.text.trim()) {
+        this.remember(scope.key, {token: scope.token, text: result.text, direct: true});
+        this.generating = null;
+        return;
+      }
+      // Slower samples arrive with the normal conversation update. No retry timer.
       if (result?.pending) return;
     } catch {
       // Never replay a potentially billable request after transport failure.
+    } finally {
+      if (this.requesting === scope.token) {
+        this.requesting = null;
+        this.sync();
+        if (this.toolbar.menu?.open) this.renderAction();
+      }
     }
     if (this.generating === scope.token) {
       this.generating = null;

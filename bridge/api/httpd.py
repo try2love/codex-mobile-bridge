@@ -1926,8 +1926,14 @@ class Handler(BaseHTTPRequestHandler):
                         or not isinstance(body.get('generate', False), bool)
                         or not 0 < len(body['sourceTurnId']) <= 128):
                     raise ValueError('消息预测轮次无效')
-                result = (bridge.prediction(thread_id, body['sourceTurnId'], body['predictionId'], body.get('generate', False))
-                          if side is None and hasattr(bridge, 'prediction') else {})
+                result = {}
+                if side is None and hasattr(bridge, 'prediction'):
+                    generate = body.get('generate', False)
+                    options = {}
+                    if generate and getattr(bridge, 'host', None) == 'local':
+                        spec = dict(kind='session', provider='codex', entry='', host='local', id=thread_id)
+                        options['inline'] = self.server.updates.sole_listener_check(spec, owner=self.server.auth.key(self.token()))
+                    result = bridge.prediction(thread_id, body['sourceTurnId'], body['predictionId'], generate, **options)
             elif action == "send":
                 result = bridge.send(thread_id, body.get("text"), body.get("id", ""), body.get("mode", "send"),
                                      body.get("skills", []), work_mode=body.get("workMode"),

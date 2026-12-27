@@ -595,6 +595,41 @@ class HostedSessionTests(unittest.TestCase):
         self.assertEqual(self.sessions.predictions.describe('t')['text'], '桌面先到')
         self.assertEqual(len([p for p in self.writes if p.get('method') == 'thread/sample']), 1)
 
+    def test_prediction_quick_response_and_subscription_fallback_are_mutually_exclusive(self):
+        from bridge.app.service import Bridge, LiveSession
+        state = self.sessions.attach('t')
+        for case in ('sole', 'second-viewer', 'slow', 'connection-changed'):
+            with self.subTest(case=case):
+                s = LiveSession('t')
+                s.state, s.owner, s.connected = state, 'fixture', True
+                b = Bridge.__new__(Bridge)
+                b.host, b.lock, b.live = 'local', threading.Lock(), {'t': s}
+                b.ipc = Mock(legacy_owners=set(), composer_predictions=True)
+                b.released_cli = Mock(contains=Mock(return_value=False))
+                initial = self.sessions.predictions.describe('t')
+                s.composer_prediction = b._prediction_hint(s, {'composerPrediction': initial})
+                def result():
+                    b._event({'method': 'thread-composer-prediction-changed', 'sourceClientId': 'fixture',
+                        'params': {'conversationId': 't', 'hostId': 'local', 'composerPrediction':
+                            {**initial, 'status': 'ready', 'text': '继续'}}})
+                def request(*args, **kwargs):
+                    if case != 'slow':
+                        result()
+                    if case == 'connection-changed':
+                        s.connection_epoch += 1
+                    return {'result': {'pending': True}}
+                b.ipc.request.side_effect = request
+                with patch('bridge.app.service.time.monotonic', side_effect=[0, 5]):
+                    response = b.prediction('t', 'turn', initial['id'], True, inline=lambda: case != 'second-viewer')
+                self.assertIsNone(s.inline_prediction)
+                if case == 'slow':
+                    result()
+                self.assertEqual(response, {'text': '继续'} if case == 'sole' else {'pending': True})
+                self.assertEqual(s.prediction_revision, 0 if case == 'sole' else 1)
+                self.assertEqual(b.prediction('t', 'turn', initial['id']),
+                                 {} if case == 'connection-changed' else {'text': '继续'})
+                b.ipc.request.assert_called_once()
+
     def test_prediction_only_update_reuses_the_live_timeline_and_long_reply(self):
         from bridge.app.service import Bridge, LiveSession
         from bridge.features.sessions import sync

@@ -158,6 +158,7 @@ class LiveSession:
         self.desktop_stream_version = None
         self.composer_prediction = None
         self.prediction_revision = 0
+        self.inline_prediction = None
         self.viewers = 0
         self.watched = False
         self.notification_probe_until = 0
@@ -4556,7 +4557,8 @@ class Bridge:
                 if (hint or params.get('composerPrediction', False) is None) and hint != session.composer_prediction:
                     session.composer_prediction = hint
                     # Wake live readers without invalidating message, image or timeline caches.
-                    session.prediction_revision += 1
+                    if not (hint and hint['status'] == 'ready' and session.inline_prediction == hint['id']):
+                        session.prediction_revision += 1
                     session.condition.notify_all()
                 return
             if session.discovering and session.origin not in ('cli', 'ide') and isinstance(change, dict) and change.get("type") == "snapshot" and isinstance(change.get('conversationState'), dict) and change['conversationState'].get('id') == session.id:
@@ -6809,20 +6811,51 @@ class Bridge:
                 hint = session.prediction()
                 if (hint and session.owner not in self.ipc.legacy_owners and hint['id'] == prediction_id
                         and hint['sourceTurnId'] == turn_id and not session.pending_requests()):
-                    return session.owner, hint
+                    return session, session.owner, hint
         return None
 
-    def prediction(self, thread_id, source_turn_id, prediction_id, generate=False):
+    def prediction(self, thread_id, source_turn_id, prediction_id, generate=False, *, inline=None):
         target = self._prediction_target(thread_id, source_turn_id, prediction_id)
         if not target:
             return {}
-        owner, hint = target
+        session, owner, hint = target
         if hint['status'] == 'ready':
             return {'text': hint['text']}
         if hint['status'] == 'pending':
             return {'pending': True}
         if generate is not True or hint['status'] != 'available':
             return {}
+        if inline is None:
+            return self._request_prediction(thread_id, source_turn_id, prediction_id, owner)
+        # A quick sample for a sole subscriber can use this POST. A slow result,
+        # other viewers or a changed connection use ordinary live updates.
+        with session.condition:
+            if session.inline_prediction or session.prediction() != hint:
+                return {}
+            session.inline_prediction = prediction_id
+        deadline = time.monotonic() + 2
+        delivered = False
+        try:
+            ack = self._request_prediction(thread_id, source_turn_id, prediction_id, owner)
+            with session.condition:
+                if ack:
+                    session.condition.wait_for(lambda: session.prediction() != hint,
+                                               timeout=max(0, deadline - time.monotonic()))
+                current = session.prediction()
+                if (current and current['status'] == 'ready' and current['id'] == prediction_id
+                        and current['_binding'] == hint['_binding'] and inline()):
+                    delivered = True
+                    return {'text': current['text']}
+                return ack
+        finally:
+            with session.condition:
+                session.inline_prediction = None
+                current = session.composer_prediction
+                if not delivered and current and current['id'] == prediction_id and current['status'] == 'ready':
+                    session.prediction_revision += 1
+                    session.condition.notify_all()
+
+    def _request_prediction(self, thread_id, source_turn_id, prediction_id, owner):
         # Never hold the host's operation gate across IPC. The adapter checks
         # both the original owner and this one-use turn binding before sampling.
         try:

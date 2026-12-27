@@ -127,7 +127,10 @@ class ComposerPredictions:
                 row.native -= 1
             if text and text != row.text and not (mobile and row.text):
                 row.text = text
-                row.token = secrets.token_hex(12)
+                # A requested result can complete in the initiating HTTP response.
+                # Independent desktop replacements always get a new reference.
+                if not mobile:
+                    row.token = secrets.token_hex(12)
             notify = row.thread in self.sessions.joined
         if notify:
             self.notify(row.thread)

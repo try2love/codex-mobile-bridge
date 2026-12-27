@@ -142,6 +142,46 @@ test('only explicit generation spends quota and pending results never poll', asy
   assert.deepEqual(flags, [true, false]);
 });
 
+test('a direct result reuses the generation response through typing and the next sync', async () => {
+  let resolve;
+  const calls = [];
+  const f = fixture(({generate}) => {
+    calls.push(generate);
+    return new Promise(done => { resolve = done; });
+  });
+  f.update('available');
+  const request = f.prediction.generate();
+  f.input.value = '已有草稿';
+  f.emit('input');
+  resolve({text: '快速返回'});
+  await request;
+  assert.equal(f.input.value, '已有草稿');
+  f.input.value = '';
+  f.emit('input');
+  assert.equal(f.input.placeholder, '快速返回');
+  f.update('ready');
+  assert.equal(f.pendingTimers(), 0);
+  assert.equal(f.emit('keydown', {key: ' '}), true);
+  assert.equal(f.input.value, '快速返回');
+  assert.deepEqual(calls, [true]);
+});
+
+test('a late direct response cannot restore data after logout or override another turn', async () => {
+  for (const logout of [false, true]) {
+    let resolve;
+    const f = fixture(() => new Promise(done => { resolve = done; }));
+    f.update('available');
+    const request = f.prediction.generate();
+    if (logout) f.document.dispatchEvent(new Event('bridge-logged-out'));
+    else f.update('available', 'next');
+    resolve({text: '迟到'});
+    await request;
+    assert.equal(f.input.value, '');
+    assert.equal(f.prediction.text, '');
+    if (logout) assert.equal(f.prediction.cache.size, 0);
+  }
+});
+
 test('Escape dismisses a passive suggestion across syncs but allows the next turn', async () => {
   const f = fixture();
   await f.run();
