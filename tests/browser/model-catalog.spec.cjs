@@ -38,7 +38,13 @@ test('Codex keeps the exact native effort when toggling Fast and when the catalo
   await fast.check();await dialog.locator('#model-refresh').click();await expect(dialog.locator('#model-refresh')).toBeEnabled();
   await expect(fast).toBeChecked();await expect(dialog.locator('#effort-options input:checked')).toHaveValue('persistent');
   await save.click();await expect(dialog).toBeHidden();expect(writes).toEqual([{model,effort:'persistent',fastMode:true}]);
-  await page.evaluate(()=>{state.serviceTier='fast';});
+  const label=page.locator('#model-button');
+  await expect(label).not.toHaveAttribute('data-fast','');
+  await page.evaluate(()=>renderState({...state,serviceTier:'fast'}));
+  await expect(label).toHaveAttribute('data-fast','');
+  await expect(label).toHaveAccessibleName(/Fast/);
+  await expect(label).toHaveCSS('display','flex');
+  expect(await label.evaluate(n=>getComputedStyle(n,'::before').backgroundColor)).not.toBe('rgba(0, 0, 0, 0)');
   await page.locator('#model-button').click();await expect(fast).toBeChecked();
   await dialog.locator('#effort-options').getByText('future-level-7',{exact:true}).click();await fast.uncheck();
   await page.evaluate(()=>renderState({...state,connected:false}));await expect(save).toBeDisabled();

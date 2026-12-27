@@ -209,6 +209,20 @@
   border-radius: 8px;
   background: transparent;
 }
+.custom-composer [data-tool='model'] button[data-fast]::before {
+  content: '';
+  flex: none;
+  width: 12px;
+  height: 15px;
+  background: var(--accent);
+  clip-path: polygon(62% 0, 8% 57%, 44% 57%, 33% 100%, 93% 38%, 55% 38%);
+}
+.custom-composer [data-tool='model'] button[data-fast] > svg {
+  order: -1;
+}
+.custom-composer [data-tool='model'][data-display='icon'] button[data-fast] > svg {
+  display: none;
+}
 .custom-composer [data-tool='model'] button > span:first-of-type {
   min-width: 0;
   overflow: hidden;

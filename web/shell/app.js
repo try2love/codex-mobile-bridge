@@ -1639,7 +1639,8 @@ function renderComposerModel(view=state){
   const name=renderComposerModel.names?.get(model)||view?.modelDisplayName||model||t('模型');
   const effort=view?.effort?modelEffortName(view.effort):'';
   const modelName=$('model-name'),modelEffort=$('model-effort'),button=$('model-button');
-  const effortText=effort?'· '+effort:'',title=[model||t('模型'),effort].filter(Boolean).join(' · ');
+  const fast=FastModeControl.mark(button,view,catalogResults.models);
+  const effortText=effort?'· '+effort:'',title=[model||t('模型'),effort,fast&&t('Fast 模式')].filter(Boolean).join(' · ');
   if(modelName.textContent!==name)modelName.textContent=name;
   if(modelEffort.textContent!==effortText)modelEffort.textContent=effortText;
   if(modelEffort.hidden!==!effort)modelEffort.hidden=!effort;

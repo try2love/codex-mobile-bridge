@@ -40,3 +40,16 @@ test('untouched Ultra stays untouched and switching model/chat clears a pending 
  ui.control.select('local-model');assert.equal(Object.keys(ui.control.payload()).length,0);
  ui.control.reset();assert.equal(ui.root.hidden,true);assert.equal(ui.control.dirty,false);
 });
+
+test('toolbar lightning follows the effective tier, not a pending switch or an unrelated catalog',()=>{
+ const {FastModeControl}=require('../web/features/chat/fast-mode.js');
+ const button={toggleAttribute(name,value){assert.equal(name,'data-fast');this.visible=value;}};
+ const current={...view,model:model.id};
+ for(const [tier,active] of [['priority',true],['fast',true],['standard',false],[null,false],['ultrafast',false]]){
+   FastModeControl.mark(button,{...current,serviceTier:tier},catalog);
+   assert.equal(button.visible,active);
+ }
+ assert.equal(FastModeControl.mark(button,current,catalog),true);
+ assert.equal(FastModeControl.mark(button,{...current,model:'local-model'},catalog),false);
+ assert.equal(FastModeControl.mark(button,null),false);
+});
