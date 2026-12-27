@@ -8,6 +8,15 @@ function modelUnavailableId(text){
     return (raw.match(/model[\s:]+([A-Za-z0-9._\/\[\]-]+)/i)||[])[1]||'';
   return '';
 }
+function modelMessageTime(message){
+  const value=message?.timestamp;
+  const number=typeof value==='number'?value:typeof value==='string'&&value.trim()&&Number.isFinite(Number(value))?Number(value):Date.parse(value);
+  if(!Number.isFinite(number)||number<=0)return 0;
+  return number<1e12?number*1000:number;
+}
+function modelFailureEvent(message){
+  return [message?.id??message?.key??'',message?.timestamp??'',message?.text||''].join('|').slice(0,600);
+}
 // Desktop providers use the same conversation, composer and workspace presentation as Codex.
 class DesktopSessionsView {
   constructor({root,select,request,notify,onSelect,csrf,onUnauthorized,manageUpdate,pinPreferences=null,onSessionMenu=null,onOpenSessionMenu=null}) {
@@ -351,11 +360,15 @@ class DesktopSessionsView {
     this.watchList();this.renderConnectionStatus();if(provider!=='codex'&&!previewOnly&&loadList)await this.refresh();
   }
   backToList(){if(!this.isChatOpen)return false;this.stopSync();this.resetResume();this.rememberReading();this.modelDialog?.close();this.quotaDialog?.close();this.saveDraft();this.quotes?.reset();this.workbench.cancelLocate();this.workbench.rememberScroll();this.workbench.stopThumbnails();this.sid=null;this.state=null;this.queued=[];this.notificationPolicy=null;this.freshDetail=false;this.detailRevision++;this.showSelection(false);this.renderList();this.updateComposer();this.rememberView();this.onNavigation?.();this.onListEnter?.();return true;}
+  modelAvailabilityScope(provider=this.provider,catalogIdentity=this.state?.modelCatalogIdentity||''){
+    return JSON.stringify([this.listCacheIdentity||'',this.listCacheHost||'local',provider,catalogIdentity||'']);
+  }
   async accountChanged(provider,previous={},next={}){
     this.quotaHistory.clear();
     this.historyCachePending=null;
     if(this.listCacheIdentity&&this.listCacheHost)window.BridgeChatHistoryCache?.forgetNamespace(JSON.stringify([this.listCacheIdentity,this.listCacheHost,provider]));
     window.BridgeModelCatalogCache.forget(this.modelCatalogs,[this.listCacheIdentity,this.listCacheHost||'local',provider]);
+    window.BridgeModelAvailability?.forgetProvider?.(provider);
     this.forgetResumes(provider);this.onHistoryInvalidated?.();
     if(provider===this.provider)this.resetMermaidScope();
     if(provider===this.provider){
@@ -686,10 +699,16 @@ class DesktopSessionsView {
     if(!cached&&!offline)this.bindDraftScope(value);
     this.state={...value.session,modelCatalogIdentity:value.modelCatalogIdentity??value.session.modelCatalogIdentity??'',capabilities:value.capabilities||value.session.capabilities||{},maxRequestBytes:value.maxRequestBytes||value.session.maxRequestBytes||0};
     if(this.freshDetail)this.syncQuotaHistory();
-    if(Array.isArray(value.messages))for(const message of value.messages){
-      if((message?.role!=='assistant'&&message?.role!=='error')||typeof message.text!=='string')continue;
-      const modelId=modelUnavailableId(message.text);
-      if(modelId)window.BridgeModelAvailability?.mark?.(modelId);
+    if(Array.isArray(value.messages)){
+      const availabilityScope=this.modelAvailabilityScope();
+      for(const message of value.messages){
+        if(message?.role!=='error'||typeof message.text!=='string')continue;
+        const modelId=modelUnavailableId(message.text);
+        if(modelId)window.BridgeModelAvailability?.mark?.(modelId,{scope:availabilityScope,at:modelMessageTime(message)||Date.now(),event:modelFailureEvent(message)});
+      }
+      const failedAt=window.BridgeModelAvailability?.at?.(this.state.model,{scope:availabilityScope})||0;
+      if(failedAt&&value.messages.some(message=>message?.role==='assistant'&&typeof message.text==='string'&&message.text.trim()&&modelMessageTime(message)>failedAt))
+        window.BridgeModelAvailability?.clear?.(this.state.model,{scope:availabilityScope});
     }
     this.queued=!cached&&!offline&&(Array.isArray(value.queued)?value.queued:Array.isArray(value.submissions)?value.submissions:[])||[];
     if(!cached)this.rememberLiveVisit();
@@ -1107,7 +1126,7 @@ class DesktopSessionsView {
     if(activity)activity.addEventListener('toggle',()=>{if(activity.open&&offset===0)more.click();});
   }
   renderMessage(message,previous){
-    if(typeof message?.text==='string'){const modelId=modelUnavailableId(message.text);if(modelId)window.BridgeModelAvailability?.mark?.(modelId);}
+    if(message?.role==='error'&&typeof message.text==='string'){const modelId=modelUnavailableId(message.text);if(modelId)window.BridgeModelAvailability?.mark?.(modelId,{scope:this.modelAvailabilityScope(),at:modelMessageTime(message)||Date.now(),event:modelFailureEvent(message)});}
     const toolImages=message.attachments?.some(item=>item.type==='toolImage'||message.role==='activity'&&['localImage','image'].includes(item.type));
     const timeline=this.syncTimeline,session=this.workbench.current;
     const presentation=createChatMessagePresentation(message,{provider:ClientIdentity.family(this.provider),agentName:this.clientStates?.find(client=>client.id===this.provider)?.name||this.provider,
@@ -1305,7 +1324,7 @@ class DesktopSessionsView {
           if(action==='create')return result;
         }
       }
-      if(!['accepted','queued','ready'].includes(result.status)){if(action==='send'&&['unknown','uncertain'].includes(result.status)&&write.scope===this.writeScope())this.manageMessages.hidden=false;throw Error(result.message||'结果待核对，请检查桌面原会话');}this.pending.delete(key);if(action==='access'&&result.mode&&!result.approvalOnly&&provider===this.provider&&sessionId===this.sid&&generation===this.generation&&currentWrite()&&this.state){this.state.permissionMode=result.mode;const option=result.options?.find(row=>(row.value??row.id)===result.mode);this.state.permissionLabel=result.label||option?.label||option?.name||null;}return result;
+      if(!['accepted','queued','ready'].includes(result.status)){if(action==='send'&&['unknown','uncertain'].includes(result.status)&&write.scope===this.writeScope())this.manageMessages.hidden=false;throw Error(result.message||'结果待核对，请检查桌面原会话');}this.pending.delete(key);if(action==='access'&&result.mode&&!result.approvalOnly&&provider===this.provider&&sessionId===this.sid&&generation===this.generation&&currentWrite()&&this.state){this.state.permissionMode=result.mode;const option=result.options?.find(row=>(row.value??row.id)===result.mode);this.state.permissionLabel=result.label||option?.label||option?.name||null;}if(action==='settings'&&typeof body?.model==='string')window.BridgeModelAvailability?.clear?.(body.model,{scope:this.modelAvailabilityScope(provider,this.state?.modelCatalogIdentity||'')});return result;
     }
     catch(error){if(action!=='send'||this.sendingHere()){if(generation===this.generation&&provider===this.provider&&sessionId===this.sid)this.error.textContent=BridgeI18n.t(error.message);this.notify(BridgeI18n.t(error.message));}return null;}
     finally{
@@ -1585,7 +1604,7 @@ class DesktopSessionsView {
     const manualModel=this.node('input','ds-manual-model'),manualEffort=this.node('input','ds-manual-effort');manualModel.type='text';manualEffort.type='text';manualModel.placeholder=BridgeI18n.t(ClientIdentity.family(provider)==='deepseek'?'输入 provider/model':'输入模型名称');manualEffort.placeholder=BridgeI18n.t('输入思考强度，例如 high');this.label(manualModel,'手动输入模型名称');this.label(manualEffort,'手动输入思考强度');modelField.append(manualModel);effortField.append(manualEffort);
     const identity=this.state.modelCatalogIdentity||'',namespace=[this.listCacheIdentity,this.listCacheHost||'local',provider],cached=window.BridgeModelCatalogCache.read(this.modelCatalogs,namespace,identity);
     let rows=[],capabilities={...this.state.capabilities},current=this.state.model||'',currentEffort=this.state.effort||'',request=0,saving=false,loadingCatalog=false,needsReload=false,selectedModel='',selectedEffort='',edited=false;
-    const modelUnavailable=id=>!!id&&window.BridgeModelAvailability?.is?.(id)===true;
+    const modelUnavailable=id=>!!id&&window.BridgeModelAvailability?.is?.(id,{scope:this.modelAvailabilityScope(provider,identity)})===true;
     const active=()=>!window.BridgeOfflineReads?.active()&&dialog.open&&sid===this.sid&&provider===this.provider&&generation===this.generation&&revision===this.modelSelectionRevision&&account===this.contextAccount&&(this.state?.modelCatalogIdentity||'')===identity;
     const effortNames={auto:'自动（模型默认）',none:'无',minimal:'最低',low:'低',medium:'中',high:'高',xhigh:'极高',max:'Max',ultra:'Ultra'};
     const choices=(host,values,selected,kind,disabled=false)=>{

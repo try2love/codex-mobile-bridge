@@ -523,8 +523,9 @@ test('cached model picker falls back to catalog.currentModel when state.model is
 
 test('recently failed model is marked and disabled in the creation picker and reply model dialog',async()=>{
   const ui=fixture();
-  ui.run("window.BridgeModelAvailability.mark('gemini-4-neon[1m]')");
-  assert.equal(ui.run("window.BridgeModelAvailability.is('gemini-4-neon')"),true);
+  const pickerScope=JSON.stringify(['','local','','agy-account-1']);
+  ui.run(`window.BridgeModelAvailability.mark('gemini-4-neon[1m]',{scope:${JSON.stringify(pickerScope)}})`);
+  assert.equal(ui.run(`window.BridgeModelAvailability.is('gemini-4-neon',{scope:${JSON.stringify(pickerScope)}})`),true);
   const Picker=ui.run('window.BridgeCreationModelPicker'),picker=new Picker({root:ui.document.createElement('section')});
   await picker.load('agy:app',async()=>sampleCatalog());
   const option=picker.model.querySelector('option[value="gemini-4-neon"]');
@@ -535,15 +536,104 @@ test('recently failed model is marked and disabled in the creation picker and re
   ui.view.listCacheIdentity='gw';ui.view.listCacheHost='local';
   ui.setHandler(async url=>{
     if(url.includes('/catalog'))return sampleCatalog();
-    if(url.includes('/detail'))return {session:{id:'a1',title:'AGY',status:'idle',model:'gemini-4-neon',effort:'medium'},capabilities:{send:true,models:true,effort:true,manualModels:true},modelCatalogIdentity:'agy-account-1',messages:[{id:'err',role:'assistant',text:"There's an issue with the selected model (gemini-4-neon)."}]};
+    if(url.includes('/detail'))return {session:{id:'a1',title:'AGY',status:'idle',model:'gemini-4-neon',effort:'medium'},capabilities:{send:true,models:true,effort:true,manualModels:true},modelCatalogIdentity:'agy-account-1',messages:[{id:'err',role:'error',timestamp:Date.now()-60000,text:"There's an issue with the selected model (gemini-4-neon)."}]};
     return {sessions:[{id:'a1',title:'AGY'}]};
   });
   await ui.view.choose('antigravity');await ui.view.open('a1');
-  assert.equal(ui.run("window.BridgeModelAvailability.is('gemini-4-neon')"),true);
+  const viewScope=JSON.stringify(['gw','local','antigravity','agy-account-1']);
+  assert.equal(ui.run(`window.BridgeModelAvailability.is('gemini-4-neon',{scope:${JSON.stringify(viewScope)}})`),true);
   await ui.view.models();
   const dialog=ui.view.modelDialog,choice=dialog.querySelector('input[value="gemini-4-neon"]');
   assert.equal(choice.disabled,true);
   assert.match(choice.parentElement.querySelector('.model-choice-name').textContent,/不可用/);
   assert.equal(dialog.querySelector('button.primary').disabled,true);
   assert.match(dialog.textContent,/当前模型可能不可用/);
+});
+
+test('model failure marks stay scoped to the account and are dropped when the account changes',async()=>{
+  const ui=fixture();
+  const scopeA=JSON.stringify(['gw','local','antigravity','account-a']);
+  const scopeB=JSON.stringify(['gw','local','antigravity','account-b']);
+  const scopeClaude=JSON.stringify(['gw','local','claude','account-a']);
+  const q=value=>JSON.stringify(value);
+  ui.run(`window.BridgeModelAvailability.mark('gemini-4-neon',{scope:${q(scopeA)}})`);
+  assert.equal(ui.run(`window.BridgeModelAvailability.is('gemini-4-neon',{scope:${q(scopeA)}})`),true);
+  assert.equal(ui.run(`window.BridgeModelAvailability.is('gemini-4-neon',{scope:${q(scopeB)}})`),false);
+  ui.run(`window.BridgeModelAvailability.mark('claude-sonnet',{scope:${q(scopeClaude)}})`);
+  const Picker=ui.run('window.BridgeCreationModelPicker'),picker=new Picker({root:ui.document.createElement('section'),namespace:()=>['gw','local','antigravity']});
+  const catalog=sampleCatalog();catalog.cache.identity='account-b';
+  await picker.load('b',async()=>catalog);
+  assert.equal(picker.model.querySelector('option[value="gemini-4-neon"]').disabled,false);
+  ui.view.listCacheIdentity='gw';ui.view.listCacheHost='local';
+  ui.setHandler(async()=>({sessions:[]}));
+  await ui.view.accountChanged('antigravity',{activeId:'a'},{activeId:'b'});
+  assert.equal(ui.run(`window.BridgeModelAvailability.is('gemini-4-neon',{scope:${q(scopeA)}})`),false);
+  assert.equal(ui.run(`window.BridgeModelAvailability.is('claude-sonnet',{scope:${q(scopeClaude)}})`),true);
+});
+
+test('blocked default model is not preselected and cannot be submitted from the creation picker',async()=>{
+  const ui=fixture();
+  const scope=JSON.stringify(['','local','','agy-account-1']);
+  ui.run(`window.BridgeModelAvailability.mark('gemini-4-neon',{scope:${JSON.stringify(scope)}})`);
+  const Picker=ui.run('window.BridgeCreationModelPicker'),picker=new Picker({root:ui.document.createElement('section')});
+  await picker.load('agy:app',async()=>sampleCatalog());
+  assert.equal(picker.model.value,'');
+  assert.equal(picker.valid(),false);
+  assert.throws(()=>picker.selection(),/请先选择新会话的模型与思考强度/);
+  picker.model.value='__manual__';picker.model.onchange();picker.manualModel.value='gemini-4-neon';picker.manualModel.oninput();
+  assert.equal(picker.valid(),false);
+  assert.throws(()=>picker.selection(),/请先选择新会话的模型与思考强度/);
+  picker.model.value='gemini-4-hydrogen';picker.model.onchange();
+  assert.equal(picker.valid(),true);
+  assert.equal(picker.selection().model,'gemini-4-hydrogen');
+});
+
+test('history replay does not extend a model failure mark and a later successful reply clears it',async()=>{
+  let now=1_800_000_000_000;
+  const ui=fixture({nowMs:()=>now});
+  ui.view.listCacheIdentity='gw';ui.view.listCacheHost='local';
+  const error={id:'step-2-error',role:'error',timestamp:now-60*60*1000,text:"There's an issue with the selected model (gemini-4-neon)."};
+  let detail={session:{id:'a1',title:'AGY',status:'idle',model:'gemini-4-neon',effort:'medium'},capabilities:{send:true,models:true,effort:true,manualModels:true},modelCatalogIdentity:'agy-account-1',messages:[error]};
+  ui.setHandler(async url=>{
+    if(url.includes('/catalog'))return sampleCatalog(Math.floor(now/1000));
+    if(url.includes('/detail'))return detail;
+    return {sessions:[{id:'a1',title:'AGY'}]};
+  });
+  await ui.view.choose('antigravity');await ui.view.open('a1');
+  const scope=JSON.stringify(['gw','local','antigravity','agy-account-1']);
+  const at=()=>ui.run(`window.BridgeModelAvailability.at('gemini-4-neon',{scope:${JSON.stringify(scope)}})`);
+  const isMarked=()=>ui.run(`window.BridgeModelAvailability.is('gemini-4-neon',{scope:${JSON.stringify(scope)}})`);
+  const first=at();assert.equal(first,error.timestamp);
+  now+=12*60*60*1000;
+  await ui.view.open('a1');
+  assert.equal(at(),first);
+  assert.equal(isMarked(),true);
+  now+=13*60*60*1000;
+  await ui.view.open('a1');
+  assert.equal(isMarked(),false);
+  const fresh={...error,id:'step-3-error',timestamp:now};
+  detail={...detail,messages:[fresh]};
+  await ui.view.open('a1');
+  assert.equal(at(),now);
+  assert.equal(isMarked(),true);
+  now+=2000;
+  detail={...detail,messages:[fresh,{id:'step-3-assistant',role:'assistant',timestamp:now-1500,text:'All good'}]};
+  await ui.view.open('a1');
+  assert.equal(isMarked(),false);
+});
+
+test('ordinary chat text mentioning a model error does not mark the model unavailable',async()=>{
+  const ui=fixture();
+  ui.view.listCacheIdentity='gw';ui.view.listCacheHost='local';
+  ui.setHandler(async url=>{
+    if(url.includes('/catalog'))return sampleCatalog();
+    if(url.includes('/detail'))return {session:{id:'a1',title:'AGY',status:'idle',model:'gemini-4-neon',effort:'medium'},capabilities:{send:true,models:true,effort:true,manualModels:true},modelCatalogIdentity:'agy-account-1',messages:[
+      {id:'u1',role:'user',text:"There's an issue with the selected model (gemini-4-neon)."},
+      {id:'a1',role:'assistant',text:"There's an issue with the selected model (gemini-4-neon)."},
+      {id:'t1',role:'activity',text:'model gemini-4-neon not found'},
+    ]};
+    return {sessions:[{id:'a1',title:'AGY'}]};
+  });
+  await ui.view.choose('antigravity');await ui.view.open('a1');
+  assert.equal(ui.run("window.BridgeModelAvailability.is('gemini-4-neon',{scope:JSON.stringify(['gw','local','antigravity','agy-account-1'])})"),false);
 });
