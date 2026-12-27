@@ -6338,6 +6338,7 @@ class Bridge:
             return {'text': text}
         return {'pending': True} if reply.get('pending') is True else {}
 
+    @operation
     def compact(self, thread_id, request_id):
         session = self.session(thread_id, attach=False)
         with session.action_lock:
