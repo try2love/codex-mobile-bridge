@@ -285,6 +285,7 @@ class DesktopSessions:
         self.history_timelines = OrderedDict()
         self.history_scans = OrderedDict()
         self.history_views = OrderedDict()
+        self.history_cuts = {}
         self.history_cursor_secret = secrets.token_bytes(32)
         self.pending_resumes = {provider: {} for provider in self.locks}
         self.activity = {}
@@ -1686,13 +1687,27 @@ class DesktopSessions:
         return result
 
     @staticmethod
-    def _history_turns(messages, session):
+    def _history_message_identity(message):
+        identifier = message.get('id')
+        if identifier is None:
+            identifier = message.get('eventId')
+        if identifier is None:
+            return None
+        return (str(identifier), message.get('kind') or message.get('type') or message.get('role'))
+
+    @staticmethod
+    def _history_turns(messages, session, cut_ids=None):
         # Native adapters may expose only one loaded window. Do not invent an
         # older source cursor or connect/resume a writer to obtain one.
         turns = []
         boundary = 'history'
         for index, message in enumerate(messages):
-            if message.get('turnId') and message['turnId'] != 'history':
+            identity = DesktopSessions._history_message_identity(message) if cut_ids else None
+            if identity is not None and identity in cut_ids:
+                # Keep an already published cut-head turn intact when older pages
+                # later reveal the user input that originally started it.
+                boundary = 'history'
+            elif message.get('turnId') and message['turnId'] != 'history':
                 boundary = message['turnId']
             elif (message.get('role') == 'user' and message.get('interaction') not in ('response', 'steer', 'supplement')
                   and message.get('kind') != 'steeringUserMessage'
@@ -1809,12 +1824,14 @@ class DesktopSessions:
                                     session.get('status'), session.get('turnStatus')])
 
     @staticmethod
-    def _project_history(batches, newest, more, complete):
+    def _project_history(batches, newest, more, complete, cut_ids=None):
         session = newest.get('session') or {}
         history = newest.get('history') or {}
         messages = [message for batch in reversed(batches) for message in batch]
+        cut_ids = set(cut_ids) if cut_ids else None
+        turns = DesktopSessions._history_turns(messages, session, cut_ids)
         timeline = Timeline()
-        timeline.update({'sequence': len(batches) - 1, 'turns': DesktopSessions._history_turns(messages, session),
+        timeline.update({'sequence': len(batches) - 1, 'turns': turns,
                          'historyWindowMore': more, 'syncSourceComplete': complete,
                          'syncPartialHead': not complete,
                          'syncSourceRevision': history.get('revision') or history.get('before'),
@@ -1823,6 +1840,15 @@ class DesktopSessions:
                                           *history_sync.CONTEXT_FIELDS)},
                          **{key: session[key] for key in history_sync.CONTEXT_FIELDS if key in session}},
                         conversation=True, retain_attachments=True)
+        cut_head = []
+        for turn in turns:
+            if turn['id'] != 'history':
+                continue
+            for message in turn['messages']:
+                identity = DesktopSessions._history_message_identity(message)
+                if identity is not None:
+                    cut_head.append(identity)
+        timeline.cut_head_ids = tuple(cut_head)
         order_origin = len(timeline.rows)
         for row in timeline.rows:
             row['order'] -= order_origin
@@ -1888,12 +1914,20 @@ class DesktopSessions:
             batches, seen, signatures, checkpoint = [], set(), [], 1
             revision_bound = revision is not None
 
+        cut_state = getattr(self, 'history_cuts', {}).get(identity)
+        if cut_state and cut_state.get('revision') == revision:
+            cut_ids = cut_state.get('ids')
+        elif cached and cached.get('revision') == revision and cached.get('cut_head_ids'):
+            cut_ids = cached['cut_head_ids']
+        else:
+            cut_ids = None
+
         timeline = None
         watch_version = None
         if mode in ('recent', 'watch'):
             watch_timeline = DesktopSessions._project_history([newest.get('messages', [])], newest,
                 bool(native_history.get('hasMore')),
-                not native_history.get('hasMore') and native_history.get('complete', True))
+                not native_history.get('hasMore') and native_history.get('complete', True), cut_ids)
             watch_version = history_sync.watch(watch_timeline)['version']
             if mode == 'watch':
                 timeline = watch_timeline
@@ -1957,11 +1991,16 @@ class DesktopSessions:
                         break
                 if not more or stalled or exhausted or len(batches) >= checkpoint and not matches_view:
                     candidate = (watch_timeline if mode == 'recent' and len(batches) == 1 else
-                                 DesktopSessions._project_history(batches, newest, more, complete))
-                    if not more or stalled or exhausted or not history_sync.needs_older(candidate, mode, options):
+                                 DesktopSessions._project_history(batches, newest, more, complete, cut_ids))
+                    usable = bool(candidate.conversation_rows)
+                    if not more or stalled or exhausted and usable or not history_sync.needs_older(candidate, mode, options):
                         timeline = candidate
                         recent_partial = exhausted
                         break
+                    if exhausted:
+                        # 字节封顶时还没有任何可定位的行：继续向更早翻页，或留作可续扫任务，
+                        # 不能发布一个 before 为空、更早历史再也读不到的空页。
+                        continue
                     checkpoint = len(batches) * 2
             if timeline is None:
                 if file_revision and DesktopSessions._history_transcript_revision(provider, adapter, sid) != file_revision:
@@ -1984,9 +2023,21 @@ class DesktopSessions:
                 raise BridgeUnavailable('客户端状态已变化，请重试')
             if getattr(self, 'closed', None) is not None and self.closed.is_set():
                 raise BridgeUnavailable('客户端连接已关闭')
+            cut_head = tuple(getattr(timeline, 'cut_head_ids', ()) or ())
+            cuts = getattr(self, 'history_cuts', None)
+            if cuts is None:
+                cuts = {}
+                self.history_cuts = cuts
+            if cut_head and timeline.meta.get('historyWindowMore'):
+                cuts[identity] = {'revision': revision, 'ids': cut_head}
+                while len(cuts) > 16:
+                    cuts.pop(next(iter(cuts)))
+            else:
+                cuts.pop(identity, None)
             if mode != 'watch':
                 view = cached if cached and timeline is cached['timeline'] else {
                     'timeline': timeline, 'revision': revision, 'tail': tail, 'recent_partial': recent_partial,
+                    'cut_head_ids': cut_head,
                     'revision_bound': revision_bound, 'signatures': tuple(signatures), 'lock': threading.RLock()}
                 self.history_views[identity] = {**view, 'expires': time.monotonic() + 45}
                 self.history_views.move_to_end(identity)

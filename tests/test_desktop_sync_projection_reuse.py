@@ -149,6 +149,91 @@ class DesktopProjectionReuseTests(unittest.TestCase):
         self.assertFalse(again.get('pending'))
         self.assertEqual(manager.call.call_count, calls + 1)
 
+    def test_cut_head_cursors_survive_loading_older_pages(self):
+        # 超大会话的最近页从回合中间截断，没有用户输入，回合 id 只能是 history。
+        # 之后加载更早页找到用户输入时，已经发布的行键与过程游标必须保持不变。
+        stamp = [1, 2, 3, 4, 5]
+        entries = [{'id': 'question', 'role': 'user', 'text': 'original'}]
+        entries.extend({'id': f'tool-{i}', 'role': 'activity', 'kind': 'commandExecution',
+                        'text': 'command ' + str(i)} for i in range(1200))
+        entries.append({'id': 'answer', 'role': 'assistant', 'text': 'answer'})
+
+        def cursor(end):
+            return base64.urlsafe_b64encode(json.dumps(['origin', stamp, end]).encode()).decode().rstrip('=')
+
+        index_by_end = {100_000_000: len(entries)}
+
+        def native(_provider, action, sid, options):
+            self.assertEqual(action, 'detail')
+            before = options.get('historyBefore')
+            end = (100_000_000 if not before else
+                   json.loads(base64.urlsafe_b64decode(before + '=' * (-len(before) % 4)))[2])
+            index = index_by_end[end]
+            start = max(0, index - options['historyLimit'])
+            next_end = end - 4 * 1024 * 1024 if start else 0
+            index_by_end[next_end] = start
+            return {'session': {'status': 'idle'}, 'messages': copy.deepcopy(entries[start:index]),
+                    'history': {'before': cursor(next_end) if start else None, 'hasMore': bool(start)}}
+
+        manager = SimpleNamespace(read_lock=threading.Lock(), history_scans=OrderedDict(), history_views=OrderedDict(),
+                                  history_cuts={}, binding_epochs={'claude': 1}, require_enabled=Mock(),
+                                  adapters={'claude': object()}, call=Mock(side_effect=native))
+        recent = self.read(manager, 'recent')
+        self.assertTrue(recent['hasMore'])
+        cut_keys = [row['key'] for row in recent['rows']]
+        group = next(turn for turn in recent['turns'] if turn['id'] == 'history')['processes'][0]['key']
+        older_cursor = recent['before']
+        self.assertTrue(older_cursor)
+        # 首次过程读取在截断投影上成功。
+        first = self.read(manager, 'process', key=group, limit=100)
+        self.assertTrue(first['rows'])
+        # 继续向更早翻页，直到把用户输入也读进来。
+        older = self.read(manager, 'older', before=older_cursor, limit=20)
+        self.assertFalse(older.get('reset'))
+        self.assertTrue(older['rows'])
+        self.assertTrue(any(row['role'] == 'user' for row in older['rows']))
+        # 截断页里的行键与过程分组在新投影中保持不变，旧游标仍可用。
+        all_keys = {row['key'] for row in older['rows']}
+        self.assertTrue(all_keys)
+        self.assertNotIn(older_cursor, all_keys)
+        after = self.read(manager, 'process', key=group, limit=100)
+        self.assertEqual([row['key'] for row in after['rows']], [row['key'] for row in first['rows']])
+        # 再读最近页时，截断回合仍以原来的行键和过程键出现。
+        again = self.read(manager, 'recent')
+        self.assertEqual([row['key'] for row in again['rows']], cut_keys)
+        self.assertIn(group, [p['key'] for turn in again['turns'] for p in turn['processes']])
+
+    def test_empty_byte_capped_recent_scan_resumes_until_an_anchor_exists(self):
+        # 超大会话末尾全是不可投影的记录时，字节封顶不能返回 before 为空的空页；
+        # 应继续扫描或留作可续扫任务，直到读到更早的有效消息。
+        stamp = [1, 2, 3, 4, 5]
+
+        def cursor(end):
+            return base64.urlsafe_b64encode(json.dumps(['origin', stamp, end]).encode()).decode().rstrip('=')
+
+        def native(_provider, action, sid, options):
+            before = options.get('historyBefore')
+            end = (100_000_000 if not before else
+                   json.loads(base64.urlsafe_b64decode(before + '=' * (-len(before) % 4)))[2])
+            next_end = end - 4 * 1024 * 1024 if end > 76_000_000 else 0
+            messages = ([{'id': 'question', 'role': 'user', 'text': 'original'},
+                         {'id': 'answer', 'role': 'assistant', 'text': 'answer'}]
+                        if end <= 76_000_000 else [])
+            return {'session': {'status': 'idle'}, 'messages': copy.deepcopy(messages),
+                    'history': {'before': cursor(next_end) if next_end else None, 'hasMore': bool(next_end)}}
+
+        manager = SimpleNamespace(read_lock=threading.Lock(), history_scans=OrderedDict(), history_views=OrderedDict(),
+                                  history_cuts={}, binding_epochs={'claude': 1}, require_enabled=Mock(),
+                                  adapters={'claude': object()}, call=Mock(side_effect=native))
+        first = DesktopSessions.history_sync(manager, 'claude', 'test', 'recent', {})
+        self.assertTrue(first.get('pending'))
+        self.assertTrue(first.get('scan'))
+        value = DesktopSessions.history_sync(manager, 'claude', 'test', 'recent', {'scan': first['scan']})
+        while value.get('scan'):
+            value = DesktopSessions.history_sync(manager, 'claude', 'test', 'recent', {'scan': value['scan']})
+        self.assertFalse(value.get('pending'))
+        self.assertEqual([row['text'] for row in value['rows'] if sync.primary(row)], ['original', 'answer'])
+
     def test_renderer_only_session_without_saved_record_keeps_watch_fallback(self):
         adapter = SimpleNamespace(record_path=Mock(side_effect=KeyError('no saved record')))
         manager = self.manager('zcode', adapter)
