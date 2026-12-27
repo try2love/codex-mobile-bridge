@@ -88,29 +88,59 @@ const QuotaDisplay=(()=>{
     while(end>cents&&text[end-1]==='0')end--;
     return text.slice(0,end);
   }
-  return {windows,label,columns,badges,details,pools,summary,tool,renderTool,accountWindows,description,time,walletAmount,t};
+  // Keep reads and pending work in memory. Never key a reusable entry by a chat id alone.
+  function cache(){
+    const rows=new Map();
+    return {get:key=>key?rows.get(key):undefined,clear:()=>rows.clear(),
+      put(key,row){
+        if(key){
+          rows.delete(key);rows.set(key,row);
+          if(rows.size>16)rows.delete(rows.keys().next().value);
+        }
+        return row;
+      }};
+  }
+  return {cache,windows,label,columns,badges,details,pools,summary,tool,renderTool,accountWindows,description,time,walletAmount,t};
 })();
 
 class AccountQuotaIndicator {
   constructor({read,context,visible,open=()=>{},onChange=()=>{},now=()=>Date.now()}){
-    Object.assign(this,{read,context,visible,onChange,now});this.key=null;this.generation=0;this.value=null;this.loading=false;this.checkedAt=0;this.retryAt=0;this.error='';
+    Object.assign(this,{read,context,visible,onChange,now});
+    this.cache=QuotaDisplay.cache();this.key=null;this.row=null;
     this.root=QuotaDisplay.tool(open);
   }
-  clear(){this.generation++;this.key=null;this.value=null;this.checkedAt=0;this.retryAt=0;this.loading=false;this.error='';this.render();}
+  get value(){return this.row?.value||null;}
+  get loading(){return !!this.row?.pending;}
+  get error(){return this.row?.error||'';}
+  clear(){this.cache.clear();this.key=null;this.row=null;this.render();}
   async refresh(force=false){
-    const context=this.context();if(!context){this.clear();return;}
-    if(context.key!==this.key){this.clear();this.key=context.key;}
-    if(!this.visible()){this.root.hidden=true;return;}this.render();
-    if(this.loading||!force&&(this.error?this.now()<this.retryAt:this.checkedAt&&this.now()-this.checkedAt<300000))return;
-    const generation=this.generation,key=this.key;this.loading=true;this.render();
+    const context=this.context();
+    if(!context){this.key=null;this.row=null;this.render();return;}
+    if(context.key!==this.key){
+      this.key=context.key;
+      const scope=context.transient?null:this.key;
+      this.row=this.cache.get(scope)||this.cache.put(scope,{value:null,checkedAt:null,retryAt:0,error:''});
+    }
+    const row=this.row;
+    if(!this.visible()){this.root.hidden=true;return;}
+    if(row.pending){this.render();return row.pending;}
+    if(!force&&(row.error?this.now()<row.retryAt:row.checkedAt!==null&&this.now()-row.checkedAt<300000)){this.render();return;}
+    row.pending=this.load(row,context,force);this.render();
+    try{await row.pending;}
+    finally{row.pending=null;if(row===this.row&&this.context()?.key===this.key)this.render();}
+  }
+  async load(row,context,force){
     try{
-      const value=await this.read(context,force);if(generation!==this.generation||this.context()?.key!==key)return;
-      // Never retain a previous account's numbers when a failed reply identifies a different account.
-      if(this.value?.accountKey&&value?.accountKey!==this.value.accountKey)this.value=null;
-      this.error=value?.error||'';if(!this.error||!this.value)this.value=value;
-      if(!this.error)this.checkedAt=this.now();this.retryAt=this.error?this.now()+60000:0;
-    }catch(error){if(generation!==this.generation||this.context()?.key!==key)return;this.error=error.message||QuotaDisplay.t('额度暂不可用');this.retryAt=this.now()+60000;}
-    finally{if(generation===this.generation){this.loading=false;this.render();}}
+      const value=await this.read(context,force);
+      const current=this.context();
+      if(current&&current.key!==context.key)return;
+      // Keep only the display data. Reset actions and account details must never come from this cache.
+      if(row.value?.accountKey&&value?.accountKey!==row.value.accountKey)row.value=null;
+      row.error=value?.error||'';
+      if(!row.error||!row.value)row.value=value&&{visible:value.visible,accountKey:value.accountKey,updatedAt:value.updatedAt,limits:value.limits};
+      if(!row.error)row.checkedAt=this.now();
+    }catch(error){row.error=error.message||QuotaDisplay.t('额度暂不可用');}
+    row.retryAt=row.error?this.now()+60000:0;
   }
   render(){
     const rows=QuotaDisplay.accountWindows(this.value);this.root.hidden=!this.value?.visible||!this.key||this.context()?.key!==this.key||!this.visible();

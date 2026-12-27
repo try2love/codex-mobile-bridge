@@ -4,7 +4,7 @@ class DesktopSessionsView {
   constructor({root,select,request,notify,onSelect,csrf,onUnauthorized,pinPreferences=null,onSessionMenu=null,onOpenSessionMenu=null}) {
     Object.assign(this,{root,select,request,notify,onSelect,csrf,onUnauthorized,pinPreferences,onSessionMenu,onOpenSessionMenu});this.provider='codex';this.generation=0;this.detailRevision=0;this.modelSelectionRevision=0;this.drafts=new Map();this.provisionalDrafts=new Map();this.accountDrafts=new Map();this.skillSelections=new Map();this.composerDrafts=typeof ComposerDrafts==='function'?new ComposerDrafts():null;this.draftGateway='';this.draftScope=null;this.draftTouched=false;this.restoringDraft=false;this.pending=new Map();this.rows=[];this.messageNodes=new Map();this.providerViews=new Map();this.detailCache=new Map();this.activity=new SessionActivity({key:'bridge-desktop-session-activity'});try{this.collapsedGroups=new Set(JSON.parse(localStorage.getItem('bridge-desktop-session-groups')||'[]'));}catch{this.collapsedGroups=new Set();}
     this.readTasks=new Map();this.readEpoch=0;this.providerReadEpochs=new Map();this.listPrefetchAt=new Map();this.detailCacheSizes=new Map();this.detailCacheBytes=0;this.modelDialog=null;this.pendingWrites=new Set();this.busy=false;this.stopping=false;this.queued=[];this.queuedStamp='';this.statusKey='';this.mermaidScope=window.BridgeMermaidCards?.createScope();
-    this.listCacheIdentity='';this.listCacheHost='';this.modelCatalogs=new Map();this.nativeCommands=new Map();this.nativeCommandsLoading=new Map();
+    this.listCacheIdentity='';this.listCacheHost='';this.modelCatalogs=new Map();this.quotaHistory=QuotaDisplay.cache();this.nativeCommands=new Map();this.nativeCommandsLoading=new Map();
     this.liveVisits=new Map();
     this.container=this.node('section','desktop-sessions');root.append(this.container);this.container.hidden=true;
     this.list=this.node('aside','ds-list');this.main=this.node('main','ds-main');this.container.append(this.list,this.main);
@@ -125,7 +125,7 @@ class DesktopSessionsView {
   listSnapshotKey(provider){return this.listCacheIdentity&&this.listCacheHost&&ClientIdentity.desktop(provider)?'desktop-list-v1:'+this.listCacheIdentity+':'+encodeURIComponent(this.listCacheHost)+':'+provider:'';}
   setStatus(text){this.statusKey=text||'';this.status.textContent=text?BridgeI18n.t(text):'';}
   bindListCache(identity,host){
-    if(this.listCacheIdentity!==identity||this.listCacheHost!==host){this.providerViews.clear();this.liveVisits.clear();for(const key of this.detailCache.keys())this.forgetDetail(key);}
+    if(this.listCacheIdentity!==identity||this.listCacheHost!==host){this.quotaHistory.clear();this.providerViews.clear();this.liveVisits.clear();for(const key of this.detailCache.keys())this.forgetDetail(key);}
     this.listCacheIdentity=identity;this.listCacheHost=host;
     if(identity&&host)for(const storage of [(window.BridgeLocalStateStorage||localStorage),sessionStorage])for(let i=storage.length-1;i>=0;i--){const key=storage.key(i);if(key?.startsWith('desktop-list-v1:')&&!key.startsWith('desktop-list-v1:'+identity+':')&&['claude','deepseek','zcode','antigravity'].some(provider=>key.endsWith(':'+encodeURIComponent(host)+':'+provider)))storage.removeItem(key);}
     this.restoreListSnapshots(['claude','deepseek','zcode','antigravity',...(this.clientStates||[]).map(row=>row.id)]);
@@ -335,6 +335,7 @@ class DesktopSessionsView {
   }
   backToList(){if(!this.isChatOpen)return false;this.stopSync();this.resetResume();this.rememberReading();this.modelDialog?.close();this.quotaDialog?.close();this.saveDraft();this.quotes?.reset();this.workbench.cancelLocate();this.workbench.rememberScroll();this.workbench.stopThumbnails();this.sid=null;this.state=null;this.queued=[];this.notificationPolicy=null;this.freshDetail=false;this.detailRevision++;this.showSelection(false);this.renderList();this.updateComposer();this.rememberView();this.onNavigation?.();this.onListEnter?.();return true;}
   async accountChanged(provider,previous={},next={}){
+    this.quotaHistory.clear();
     this.historyCachePending=null;
     if(this.listCacheIdentity&&this.listCacheHost)window.BridgeChatHistoryCache?.forgetNamespace(JSON.stringify([this.listCacheIdentity,this.listCacheHost,provider]));
     window.BridgeModelCatalogCache.forget(this.modelCatalogs,[this.listCacheIdentity,this.listCacheHost||'local',provider]);
@@ -364,7 +365,7 @@ class DesktopSessionsView {
     if(provider!==this.provider)return;
     this.rows=[];this.listStamp='';this.lastMessages=[];this.requestStamp='';this.resetMessageRows();this.messageList.replaceChildren();this.requests.replaceChildren();this.showSelection(false);this.renderList();this.updateComposer();await this.refresh();
   }
-  clear(){this.stopSync();this.liveVisits.clear();this.quotaSnapshot=null;this.modelCatalogs.clear();this.nativeCommands.clear();this.nativeCommandsLoading.clear();this.forgetResumes();this.sendingPreview=null;this.queued=[];this.renderQueuedStrip();this.renderSendFeedback();this.quotes?.reset();this.resetMermaidScope();this.modelDialog?.close();this.quotaDialog?.close();this.listSync.reset();this.readEpoch++;this.readTasks.clear();this.providerReadEpochs.clear();this.listPrefetchAt.clear();this.detailCacheSizes.clear();this.detailCacheBytes=0;this.clientStates=[];this.workbench.reset();this.generation++;this.detailRevision++;this.provider='codex';this.previewOnly=false;this.watchList();this.select.value='codex';this.select.hidden=true;this.container.hidden=true;this.root.classList.remove('desktop-mode');this.sid=null;this.state=null;this.showSelection(false);this.drafts.clear();this.provisionalDrafts.clear();for(let i=sessionStorage.length-1;i>=0;i--){const key=sessionStorage.key(i);if(key?.startsWith('desktop-draft:'))sessionStorage.removeItem(key);}this.accountDrafts.clear();this.skillSelections.clear();this.providerViews.clear();this.listCacheIdentity='';this.listCacheHost='';this.draftGateway='';this.draftScope=null;this.detailCache.clear();this.historyMessages=[];this.historyPage=null;this.historyRetry=false;this.historyBusy=false;this.activity.clear();this.freshDetail=false;this.rows=[];this.listStamp='';this.rowsRoot.replaceChildren();this.lastMessages=[];this.requestStamp='';this.pending.clear();this.attachments.reset();this.messageList.replaceChildren();this.requests.replaceChildren();this.resetMessageRows();this.renderLiveProgress();}
+  clear(){this.stopSync();this.liveVisits.clear();this.quotaSnapshot=null;this.quotaHistory.clear();this.modelCatalogs.clear();this.nativeCommands.clear();this.nativeCommandsLoading.clear();this.forgetResumes();this.sendingPreview=null;this.queued=[];this.renderQueuedStrip();this.renderSendFeedback();this.quotes?.reset();this.resetMermaidScope();this.modelDialog?.close();this.quotaDialog?.close();this.listSync.reset();this.readEpoch++;this.readTasks.clear();this.providerReadEpochs.clear();this.listPrefetchAt.clear();this.detailCacheSizes.clear();this.detailCacheBytes=0;this.clientStates=[];this.workbench.reset();this.generation++;this.detailRevision++;this.provider='codex';this.previewOnly=false;this.watchList();this.select.value='codex';this.select.hidden=true;this.container.hidden=true;this.root.classList.remove('desktop-mode');this.sid=null;this.state=null;this.showSelection(false);this.drafts.clear();this.provisionalDrafts.clear();for(let i=sessionStorage.length-1;i>=0;i--){const key=sessionStorage.key(i);if(key?.startsWith('desktop-draft:'))sessionStorage.removeItem(key);}this.accountDrafts.clear();this.skillSelections.clear();this.providerViews.clear();this.listCacheIdentity='';this.listCacheHost='';this.draftGateway='';this.draftScope=null;this.detailCache.clear();this.historyMessages=[];this.historyPage=null;this.historyRetry=false;this.historyBusy=false;this.activity.clear();this.freshDetail=false;this.rows=[];this.listStamp='';this.rowsRoot.replaceChildren();this.lastMessages=[];this.requestStamp='';this.pending.clear();this.attachments.reset();this.messageList.replaceChildren();this.requests.replaceChildren();this.resetMessageRows();this.renderLiveProgress();}
   async refresh(){
     const generation=this.generation,provider=this.provider;if(this.previewOnly||provider==='codex'||document.hidden||this.root.hidden)return;
     if(this.resumeAttempt){if(!this.resumeAttempt.timer&&!this.resumeAttempt.controller)this.checkResume(this.resumeAttempt);return;}
@@ -663,6 +664,7 @@ class DesktopSessionsView {
     this.notificationRead=this.freshDetail&&!value.loadingHistory&&!value.session.loadingHistory?value.notificationRead:null;
     if(!cached&&!offline)this.bindDraftScope(value);
     this.state={...value.session,modelCatalogIdentity:value.modelCatalogIdentity??value.session.modelCatalogIdentity??'',capabilities:value.capabilities||value.session.capabilities||{},maxRequestBytes:value.maxRequestBytes||value.session.maxRequestBytes||0};
+    if(this.freshDetail)this.syncQuotaHistory();
     this.queued=!cached&&!offline&&(Array.isArray(value.queued)?value.queued:Array.isArray(value.submissions)?value.submissions:[])||[];
     if(!cached)this.rememberLiveVisit();
     if(this.freshDetail&&value.draftAccountIdentity&&this.sid){
@@ -1431,6 +1433,28 @@ class DesktopSessionsView {
   }
   dialog(title){const dialog=this.node('dialog','picker ds-picker'),head=this.node('div','picker-head');head.append(this.translated('h2',title));const close=this.button('×',()=>dialog.close());close.className='icon-button';this.label(close,'关闭');head.append(close);dialog.append(head);dialog.addEventListener('close',()=>dialog.remove());document.body.append(dialog);return dialog;}
   quotaScope(){return this.sid&&this.state?JSON.stringify([this.listCacheIdentity,this.listCacheHost,this.provider,this.sid,this.generation,this.state.modelCatalogIdentity||'',this.contextAccount]):null;}
+  quotaCacheKey(){
+    if(!this.listCacheIdentity||!this.contextAccount||!this.state?.model)return null;
+    return JSON.stringify([this.listCacheIdentity,this.listCacheHost||'local',this.provider,this.contextAccount,this.state.modelCatalogIdentity||'',this.state.model]);
+  }
+  syncQuotaHistory(){
+    const key=this.quotaCacheKey(),scope=this.quotaScope(),state=this.state;
+    if(!key)return;
+    if(state.quotaAvailable===false){
+      this.quotaHistory.put(key,null);this.quotaSnapshot=null;return;
+    }
+    const saved=this.quotaHistory.get(key);
+    if(state.quotaWindows?.length){
+      if(saved?.full&&state.quotaUpdatedAt&&state.quotaUpdatedAt<=saved.value.checkedAt){
+        this.quotaSnapshot={...saved,key:scope};return;
+      }
+      const value={groups:[{name:state.modelDisplayName||state.model,windows:state.quotaWindows}],checkedAt:state.quotaUpdatedAt,status:state.quotaStatus};
+      this.quotaHistory.put(key,{at:Date.now(),value,models:[{id:state.model,quotaWindows:state.quotaWindows}]});
+      this.quotaSnapshot=null;
+    }else if(saved&&Date.now()-saved.at<300000){
+      this.quotaSnapshot={...saved,key:scope};
+    }else if(this.quotaSnapshot?.key===scope)this.quotaSnapshot=null;
+  }
   quotaValue(){
     if(this.quotaSnapshot?.key===this.quotaScope())return this.quotaSnapshot.value;
     return {groups:this.state?.quotaWindows?.length?[{name:this.state.modelDisplayName||this.state.model||BridgeI18n.t('剩余额度'),windows:this.state.quotaWindows}]:[]};
@@ -1456,6 +1480,9 @@ class DesktopSessionsView {
     if(value?.groups?.length||value?.items?.length||value?.credits)
       reads?.save(route,this.contextAccount,'quota',{value},value.checkedAt||catalog.cache?.updatedAt);
     this.quotaReadError=null;this.quotaSnapshot=catalog.usageSummary?{key:this.quotaScope(),value:catalog.usageSummary,models:catalog.models||[]}:null;
+    const saved=this.quotaSnapshot;
+    this.quotaHistory.put(this.quotaCacheKey(),saved&&{...saved,at:Date.now(),full:true,
+      models:saved.models.map(({id,name,quotaWindows})=>({id,name,quotaWindows}))});
     this.renderQuotaTool();this.toolbar?.requestSync();
   }
   readModelCatalog(sid,provider,refresh=false){return this.request(this.path('catalog',sid,provider)+'&section=models'+(refresh?'&refresh=true':''));}
@@ -1477,7 +1504,8 @@ class DesktopSessionsView {
       finally{loading=false;if(active())draw();}
     };
     const dialog=new QuotaDetailsDialog({refresh:()=>load(true),onClose:()=>{if(this.quotaDialog===dialog)this.quotaDialog=null;dialog.root.remove();}});dialog.scope=key;this.quotaDialog=dialog;draw();dialog.show();
-    void load();
+    const saved=this.quotaHistory.get(this.quotaCacheKey());
+    if(!saved?.full||saved.value.status==='stale'||Date.now()-saved.at>=60000)void load();
   }
   async models(){
     if(window.BridgeOfflineReads?.active())return this.openOfflineRead('models');

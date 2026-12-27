@@ -2474,6 +2474,21 @@ test('native remaining quota tool shares windows independently of model settings
  }
 });
 
+test('native sessions reuse verified matching quota windows until the provider clears or replaces them',async()=>{
+ for(const provider of ['antigravity','claude','zcode','deepseek']){
+  const ui=fixture(),view=ui.view;
+  view.listCacheIdentity='gateway';view.listCacheHost='computer';
+  let owner='first',model='a',detail={quotaWindows:[{remainingPercent:44,windowDurationMins:300}]};
+  ui.setHandler(async url=>url.includes('/detail')?{draftAccountIdentity:owner,modelCatalogIdentity:'catalog',
+    session:{id:view.sid,model,status:'idle',capabilities:{send:true,models:true},...detail},messages:[]}:{sessions:[]});
+  await view.choose(provider);await view.open('one');assert.match(view.quotaButton.title,/44%/);
+  detail={};await view.open('two');assert.match(view.quotaButton.title,/44%/);assert.equal(view.quotaButton.hidden,false);
+  owner='second';await view.open('three');assert.equal(view.quotaButton.hidden,true);
+  owner='first';model='b';await view.open('four');assert.equal(view.quotaButton.hidden,true);
+  model='a';detail={quotaAvailable:false};await view.open('five');assert.equal(view.quotaButton.hidden,true);
+  detail={};await view.open('six');assert.equal(view.quotaButton.hidden,true);
+ }
+});
 test('remaining quota closes on an identity switch and rejects the old catalog response',async()=>{
  const ui=await opened(),view=ui.view;
  view.state.modelCatalogIdentity='account-a';view.listCacheIdentity='gateway-a';view.listCacheHost='host-a';

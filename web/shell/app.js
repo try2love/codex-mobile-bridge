@@ -189,7 +189,10 @@ const codexQuota=new AccountQuotaIndicator({
     if($('app').hidden||!isCodexClient(clientNavigation.provider)||!workbench.current||window.BridgeSharedRelay||window.BridgeOfflineReads?.active())return null;
     const host=workbench.current.host;
     if(host!=='local'&&!host?.startsWith('codex:'))return null;
-    return {key:JSON.stringify([draftGateway,host,codexActiveAccountId||'',state?.draftAccountIdentity]),host};
+    // openChat temporarily clears the view. Do not issue a second, ownerless account read.
+    if(currentId&&(!state||currentHost!==host||state.preview))return null;
+    const account=state?.draftAccountIdentity;
+    return {key:JSON.stringify([listIdentity,draftGateway,host,account||null,account?null:workbench.current.id]),host,transient:!account};
   },
   visible:()=>!document.hidden&&!$('app').hidden&&$('app').classList.contains('chat-open'),
   read:(context,force)=>api('/api/account?cached='+(force?'0':'1')+(context.host==='local'?'':'&entry='+encodeURIComponent(context.host))),
@@ -226,6 +229,7 @@ function openCodexQuota(){
   const refresh=()=>codexQuota.refresh();
   if(workbench.tabs)new MutationObserver(refresh).observe(workbench.tabs,{childList:true});
   new MutationObserver(refresh).observe($('app'),{attributes:true,attributeFilter:['class','hidden']});
+  for(const event of ['bridge-logged-out','bridge-auth-lost'])document.addEventListener(event,()=>codexQuota.clear());
   document.addEventListener('bridge-authenticated',refresh);document.addEventListener('visibilitychange',refresh);
   document.addEventListener('bridge-language',()=>codexQuota.render());window.addEventListener('focus',refresh);
 }
@@ -1682,7 +1686,9 @@ function renderState(view){
       gateway:draftGateway||window.BridgeChatSyncCache?.owner?.gatewayId,account:view.draftAccountIdentity,canSend:sessionAccess(view.access).canSend,title:view.title,
     }).catch(()=>{});
   }
-  renderCodexContext(view);state=view;if(window.BridgeOfflineReads&&!reader?.enabled)saveCodexOfflineQuota();if(!reader?.enabled&&typeof bindCodexDraft==='function')bindCodexDraft(view);
+  renderCodexContext(view);state=view;
+  if(typeof codexQuota!=='undefined'&&!reader?.enabled&&codexQuota.key!==(codexQuota.context()?.key??null))void codexQuota.refresh();
+  if(window.BridgeOfflineReads&&!reader?.enabled)saveCodexOfflineQuota();if(!reader?.enabled&&typeof bindCodexDraft==='function')bindCodexDraft(view);
   if(typeof syncCodexOfflineComposer==='function')syncCodexOfflineComposer();
   if(typeof messageManagement!=='undefined')messageManagement?.reconcile();
   if(typeof document!=='undefined')for(const dialog of document.querySelectorAll('dialog[data-permission-runtime]')){
@@ -2643,7 +2649,8 @@ function renderAccountEntries(){
 const accountsPanel=BridgeHost.isLegacySharedRelay()||typeof AccountsPanel==='undefined'?null:new AccountsPanel({root:$('accounts-content'),toolbar:$('accounts-heading'),read:force=>api(accountUrl('/api/accounts'+(accountsPanel?.visible()&&accountsPanel?.value?.resetDynamicEnabled?'?resetForecast='+(force?'refresh':'1'):''))),request:({action,...value})=>action==='ignoreSubmission'?ignoreSubmission(value):api(accountUrl(action==='initializeDesktopRuntime'||action==='releaseDesktopRuntime'?'/api/accounts/desktop-runtime':action==='setSshEnabled'?'/api/accounts/ssh-enabled':action==='retrySsh'?'/api/accounts/ssh-retry':action==='account'?'/api/accounts/account':action==='details'?'/api/accounts/details':action==='reminders'?'/api/accounts/reminders':action==='checkDesktopUpdate'||action==='requestDesktopUpdate'?'/api/accounts/desktop-update':'/api/accounts/switch'),action==='releaseDesktopRuntime'?{action:'release',...value}:action==='checkDesktopUpdate'||action==='requestDesktopUpdate'?{action,...value}:value).then(result=>{if(action==='setSshEnabled')void loadList(true);return result;}),onChanged:value=>{
   if(codexActiveAccountId!==undefined&&codexActiveAccountId!==value.activeId){
     const host=codexAccountEntry==='desktop'?'local':codexAccountEntry;
-    if(currentHost===host){saveDraft();renderCodexContext(null);codexQuota.clear();window.BridgeOfflineReads?.current?.close();}
+    codexQuota.clear();
+    if(currentHost===host){saveDraft();renderCodexContext(null);window.BridgeOfflineReads?.current?.close();}
     void window.BridgeOfflineComposer?.invalidate?.('codex',host)?.catch(()=>{});
     browserNavigation.invalidate();if(typeof ChatTimeline!=='undefined')ChatTimeline.clearCache?.();
     clearCodexProvisionalDrafts();clearQuoteComposer();codexDraftScope=null;codexDraftTouched=false;

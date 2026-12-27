@@ -45,6 +45,23 @@ test('failed refresh preserves same-account time, throttles retry, and discards 
   indicator.read=async()=>({error:'offline',accountKey:'b'});await indicator.refresh(true);assert.equal(Q.accountWindows(indicator.value).length,0);
 });
 
+test('switching chats reuses pending and fresh usage only for the same verified scope',async()=>{
+  let now=1,scope={key:'host/a'},reads=0,finish;
+  const meter=new AccountQuotaIndicator({context:()=>scope,visible:()=>true,now:()=>now,
+    read:()=>{reads++;return new Promise(resolve=>finish=resolve);}});
+  const first=meter.refresh(),original=finish;scope=null;await meter.refresh();
+  scope={key:'host/a'};const returned=meter.refresh();assert.equal(reads,1);original(quota());await Promise.all([first,returned]);
+  for(let i=0;i<4;i++){
+    scope=null;await meter.refresh();assert.equal(meter.value,null);
+    scope={key:'host/a'};await meter.refresh();assert.equal(meter.value.accountKey,'a');
+  }
+  assert.equal(reads,1);
+  now+=300001;const expired=meter.refresh();assert.equal(reads,2);assert.equal(meter.value.accountKey,'a');
+  const late=finish;meter.clear();const next=meter.refresh();assert.equal(reads,3);
+  late(quota('old'));await expired;assert.equal(meter.value,null);finish(quota('new'));await next;assert.equal(meter.value.accountKey,'new');
+  scope={key:'other/a'};const host=meter.refresh();assert.equal(meter.value,null);finish(quota('other'));await host;
+  scope={key:'host/a'};await meter.refresh();assert.equal(meter.value.accountKey,'new');
+});
 test('native quota pools replace legacy credits while no-pool accounts keep their fallback',()=>{
   const root=new Node('div');
   Q.summary(root,{groups:[{name:'Shared',windows}],credits:'Prompt: 100 / Flow: 200'});

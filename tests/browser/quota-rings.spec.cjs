@@ -18,6 +18,27 @@ test.beforeEach(async({context,baseURL})=>{
   await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
 });
 
+test('reopening different conversations reuses the verified account quota without an ownerless request',async({page,context})=>{
+  let reads=0;
+  await context.route('**/api/account?**',route=>route.fulfill({json:{visible:true,accountKey:'account-'+(++reads),
+    limits:[{id:'codex',windows:[{remainingPercent:72,windowDurationMins:300}]}]}}));
+  await page.goto('/?case=session-menu');await expect(page.locator('#bootstrap-status')).toBeHidden();
+  await page.evaluate(async()=>{
+    await BridgeFeatures.load('chat');
+    document.getElementById('welcome').hidden=true;document.getElementById('chat').hidden=false;
+    document.getElementById('app').classList.add('chat-open');
+  });
+  const enter=([id,owner])=>page.evaluate(async({id,owner})=>{
+    currentId=id;currentHost='local';workbench.open(id,currentHost);state=null;
+    await codexQuota.refresh();
+    state={id,connected:true,draftAccountIdentity:owner};await codexQuota.refresh();
+  },{id,owner});
+  for(const id of ['one','two','one','three','four'])await enter([id,'alice']);
+  await expect(page.locator('#quota-button')).toContainText('72%');expect(reads).toBe(1);
+  await enter(['other','bob']);expect(reads).toBe(2);
+  await enter(['one','alice']);expect(reads).toBe(2);
+});
+
 test('remaining quota is independent from model settings and shares the same account pool',async({page,context})=>{
   let reads=0,percent=66.6,offline=false;
   await context.route('**/api/account?**',route=>{reads++;if(offline)return route.fulfill({status:500,json:{error:'quota fixture offline'}});return route.fulfill({contentType:'application/json',body:JSON.stringify({visible:true,accountKey:'fixture-account',updatedAt:1795200000,limits:[{id:'codex',name:'Codex',windows:[{kind:'primary',remainingPercent:percent,windowDurationMins:300,resetsAt:2000000000},{kind:'secondary',remainingPercent:21,windowDurationMins:10080,resetsAt:2000600000}]}]})});});
