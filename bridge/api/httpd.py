@@ -1919,7 +1919,8 @@ class Handler(BaseHTTPRequestHandler):
             if action == "message-action":
                 result = bridge.message_action(thread_id, body)
             elif action == "prediction":
-                if (set(body) - {'sourceTurnId', 'predictionId', 'generate'}
+                if (set(body) - {'sourceTurnId', 'predictionId', 'generate', 'options'}
+                        or 'options' in body and (body.get('generate') is not True or not isinstance(body['options'], dict))
                         or not isinstance(body.get('predictionId'), str)
                         or not re.fullmatch('[0-9a-f]{24}', body['predictionId'])
                         or not isinstance(body.get('sourceTurnId'), str)
@@ -1930,6 +1931,8 @@ class Handler(BaseHTTPRequestHandler):
                 if side is None and hasattr(bridge, 'prediction'):
                     generate = body.get('generate', False)
                     options = {}
+                    if 'options' in body:
+                        options['settings'] = body['options']
                     if generate and getattr(bridge, 'host', None) == 'local':
                         spec = dict(kind='session', provider='codex', entry='', host='local', id=thread_id)
                         options['inline'] = self.server.updates.sole_listener_check(spec, owner=self.server.auth.key(self.token()))

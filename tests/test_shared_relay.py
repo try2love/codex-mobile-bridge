@@ -243,20 +243,24 @@ class RelayIntegrationTests(unittest.IsolatedAsyncioTestCase):
         phone = await self.phone(device)
         calls = []
 
-        def predict(thread, turn, prediction_id, generate):
+        def predict(thread, turn, prediction_id, generate, *, settings=None):
             self.assertEqual(prediction_id, 'a' * 24)
-            calls.append((thread, turn, generate))
+            calls.append((thread, turn, generate, settings))
             return {'text': '继续'}
 
         connector.server.bridge.prediction = predict
         path = f'/api/sessions/{THREAD}/prediction?host=local'
         self.assertEqual((await self.client.get(path, headers=phone)).status, 403)
-        for generate in (False, True):
+        settings = {'mode': 'custom', 'account': 'synthetic', 'prompt': '简短一些'}
+        for generate, options in ((False, None), (True, None), (True, settings)):
             body = {'sourceTurnId': 'turn', 'predictionId': 'a' * 24, 'generate': generate}
+            if options:
+                body['options'] = options
             response = await self.client.post(path, headers=phone, json=body)
             self.assertEqual(response.status, 200)
             self.assertEqual(await response.json(), {'text': '继续'})
-        self.assertEqual(calls, [(THREAD, 'turn', False), (THREAD, 'turn', True)])
+        self.assertEqual(calls, [(THREAD, 'turn', False, None), (THREAD, 'turn', True, None),
+                                 (THREAD, 'turn', True, settings)])
 
     async def test_updates_stream_through_the_existing_relay_connection(self):
         device = await self.device('Event gateway')

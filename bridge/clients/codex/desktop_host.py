@@ -25,6 +25,7 @@ from .app_server import (AppServerError, AppServerRequestNotSent, AppServerUnava
                          AppServerUnknownResult, response_result)
 from .cli_session import CliSessions
 from .composer_predictions import ComposerPredictions
+from .prediction_options import configurable_sample
 from .desktop_stdio import DesktopStdio, MAX_LINE, METADATA_METHODS, _forward_native_output, emit_native
 from .ipc_json import iter_wire_json
 from .ipc import DesktopIPC, IPCError, validate_stream_state
@@ -359,6 +360,13 @@ class HostedSessions(CliSessions):
         # Apply ordered deltas to a bounded state before the next native reply.
         # Copying, validation and serialization run on the publisher instead.
         with self.lock:
+            if message.get('method') == 'turn/moderationMetadata':
+                self.predictions.moderate(message.get('params') or {})
+                return
+            if message.get('method') == 'account/updated':
+                for tid in list(self.predictions.entries):
+                    self.predictions.forget(tid)
+                    self.predictions.notify(tid)
             if message.get('method') == 'turn/started':
                 self.predictions.forget(thread_id, keep_identity=True)
             if (message.get('method') in ('thread/reverted', 'thread/rolledBack', 'thread/closed')
@@ -453,6 +461,7 @@ class _Follower:
         self.closed = False
         self.authenticated = False
         self.composer_predictions = False
+        self.prediction_options = False
         self.hints = set()
         self.sent_hints = {}
         self.revision = 0
@@ -561,7 +570,10 @@ class _Follower:
                 raise ValueError('原生桌面接入身份无效')
             self.authenticated = True
             self.composer_predictions = params.get('composerPrediction') == 1
-            return {'clientId': self.client_id, **({'composerPrediction': 1} if self.composer_predictions else {})}
+            self.prediction_options = bool(self.composer_predictions and params.get('composerPredictionOptions') == 1
+                                           and self.sessions.predictions.configurable)
+            return {'clientId': self.client_id, **({'composerPrediction': 1} if self.composer_predictions else {}),
+                    **({'composerPredictionOptions': 1} if self.prediction_options else {})}
         if message.get('sourceClientId') != self.client_id:
             raise AppServerRequestNotSent('原生桌面接入归属不匹配')
         message_host = message.get('hostId')
@@ -615,7 +627,8 @@ class _Follower:
         if (message.get('targetClientId') != self.owner or self.following.get(thread_id) != host_id):
             raise AppServerRequestNotSent('原生桌面 owner 尚未核验')
         timeout = min(90, max(.01, message.get('timeoutMs', 30000) / 1000))
-        if method == 'thread-follower-prediction' and (not self.composer_predictions or host_id != 'local'):
+        if method == 'thread-follower-prediction' and (not self.composer_predictions or host_id != 'local'
+                or 'options' in params and not self.prediction_options):
             return {}
         if method == 'thread-follower-load-complete-history':
             self.sessions.refresh(thread_id)
@@ -739,6 +752,7 @@ def serve(config, app, host, arguments, initialize, env=None, dispatcher=None, *
             raise ValueError('原生运行时在初始化期间已替换')
         record['runtime'] = current
         runtime.verify_record(record)
+        sessions.predictions.configurable = configurable_sample(info)
         record['ready'] = True
         runtime._write(active, json.dumps(record))
 

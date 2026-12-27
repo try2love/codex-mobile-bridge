@@ -178,6 +178,83 @@ test('Codex prediction accepts a soft keyboard space into the draft without send
     {sourceTurnId: 'turn-1', predictionId: 'a'.repeat(24), generate: false}]);
 });
 
+async function configurablePrediction(page) {
+  await focusWithPrediction(page, 'available');
+  await page.evaluate(()=>{
+    Object.assign(state,{provider:'openai',model:'thread-model'});
+    state.composerPrediction.options=1;
+    window.__modelReads=0;
+    loadCatalogKind=async()=>{window.__modelReads++;return {models:[
+      {id:'thread-model',name:'聊天模型',efforts:['low','high']},
+      {id:'other-model',name:'建议模型 B',efforts:['adaptive-v2','max']},
+    ]};};
+    composerToolbar.requestSync();
+  });
+}
+
+test('native suggestion settings are lazy and only explicit generation sends the verified owner',async({page})=>{
+  await configurablePrediction(page);
+  const menu=page.locator('#composer .toolbar-more');
+  await menu.click();
+  await expect(page.locator('.toolbar-menu[open] .toolbar-suggestion-settings')).toContainText('跟随原生配置');
+  await test.info().attach('menu-preview',{contentType:'image/png',body:await page.locator('.toolbar-menu[open]').screenshot()});
+  await page.locator('.toolbar-menu[open] .toolbar-suggestion-settings').click();
+  const settings=page.locator('.suggestion-settings[open]');
+  await expect(settings.getByRole('button',{name:'跟随原生配置'})).toHaveAttribute('aria-pressed','true');
+  await expect(settings.locator('select').first()).toBeHidden();
+  await settings.getByRole('button',{name:'保存'}).click();
+  expect(await page.evaluate(()=>[__modelReads,__predictionCalls.length])).toEqual([0,0]);
+  await menu.click();await page.locator('.toolbar-menu[open] .toolbar-prediction').click();
+  expect(await page.evaluate(()=>__predictionCalls.map(c=>c.body))).toEqual([{
+    generate:true,sourceTurnId:'turn-1',predictionId:'a'.repeat(24),options:{mode:'native',account:'synthetic'},
+  }]);
+});
+
+test('custom suggestion settings follow model capabilities, placement and account boundaries',async({page})=>{
+  await configurablePrediction(page);
+  const menu=page.locator('#composer .toolbar-more');
+  const settings=page.locator('.suggestion-settings[open]');
+  const open=async()=>{await menu.click();await page.locator('.toolbar-menu[open] .toolbar-suggestion-settings').click();await expect(settings).toBeVisible();};
+  await open();
+  await settings.getByRole('button',{name:'自定义'}).click();
+  const model=settings.getByLabel('建议模型'),effort=settings.getByLabel('思考强度'),prompt=settings.getByLabel('提示词');
+  await effort.selectOption('high');await model.selectOption('other-model');
+  await expect(effort).toHaveValue('');await expect(effort.locator('[value="high"]')).toHaveCount(0);
+  await effort.selectOption('adaptive-v2');
+  await prompt.fill('用最简短的中文建议下一步。\n只写一句。');
+  await test.info().attach('custom-suggestion-settings',{contentType:'image/png',body:await settings.screenshot()});
+  expect(await settings.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBeTruthy();
+  expect(await settings.locator('select, button').evaluateAll(nodes=>nodes.every(n=>n.getBoundingClientRect().height>=44))).toBeTruthy();
+  expect((await settings.locator('h2').boundingBox()).height).toBeLessThan(32);
+  await settings.getByRole('button',{name:'保存'}).click();
+  expect(await page.evaluate(()=>[__modelReads,__predictionCalls.length,state.model,
+    JSON.stringify(composerToolbar.preferences.value).includes('最简短')])).toEqual([1,0,'thread-model',false]);
+  await page.evaluate(()=>document.documentElement.dataset.theme='dark');
+  await open();await expect(prompt).toHaveValue(/最简短/);await expect(effort).toHaveValue('adaptive-v2');
+  await test.info().attach('custom-suggestion-dark',{contentType:'image/png',body:await settings.screenshot()});
+  await page.evaluate(()=>{state.draftAccountIdentity='switched';composerToolbar.requestSync();});
+  await expect(settings).toHaveCount(0);
+  await open();await settings.getByRole('button',{name:'自定义'}).click();
+  await expect(prompt).toHaveValue('');await settings.getByRole('button',{name:'取消'}).click();
+  await page.evaluate(()=>{
+    state.draftAccountIdentity='synthetic';
+    const layout=structuredClone(composerToolbar.layout);
+    layout.more=layout.more.filter(id=>id!=='prediction');layout.topLeft.unshift('prediction');
+    composerToolbar.preferences.update({layout,display:{...composerToolbar.display,prediction:'icon'}});
+  });
+  const placed=page.locator('#composer .toolbar-top [data-composer-tool="prediction"]');
+  await expect(placed).toBeVisible();await expect(placed).toHaveAttribute('aria-label','生成输入建议');
+  await placed.click();
+  expect(await page.evaluate(()=>__predictionCalls.map(c=>c.body.options))).toEqual([{
+    mode:'custom',account:'synthetic',model:'other-model',effort:'adaptive-v2',prompt:'用最简短的中文建议下一步。\n只写一句。',
+  }]);
+  await page.evaluate(()=>{state.composerPrediction.status='ready';composerToolbar.requestSync();});
+  await expect(placed).toHaveAttribute('aria-label','采用建议');
+  await placed.click();await expect(page.locator('#message')).toHaveValue('帮我运行测试');
+  expect(await page.evaluate(()=>__predictionCalls.map(c=>c.body.generate))).toEqual([true,false]);
+  expect(await page.evaluate(()=>__predictionCalls[1].body.options)).toBeUndefined();
+});
+
 test('prediction generation requires one explicit action and waits for a live update', async ({page}) => {
   const input = await focusWithPrediction(page, 'available');
   await input.blur();

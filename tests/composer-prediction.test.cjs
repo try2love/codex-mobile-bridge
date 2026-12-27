@@ -116,6 +116,28 @@ test('late results never move across threads or replace drafts', async () => {
   assert.equal(f.input.value, '新内容');
 });
 
+test('settings cannot silently downgrade while account identity or capabilities change', () => {
+  const {prediction} = fixture();
+  assert.equal(prediction.options({}), undefined);
+  assert.throws(() => prediction.options({optionsVersion: 1}), /账号或会话已变化/);
+  assert.throws(() => prediction.options({optionsVersion: 2}), /不支持建议设置/);
+  prediction.preferences = () => ({mode: 'custom', prompt: '短一些'});
+  assert.throws(() => prediction.options({settingsKey: 'a'}), /不支持建议设置/);
+  assert.equal(prediction.options({optionsVersion: 1, configurable: true, account: 'a'}).prompt, '短一些');
+});
+
+test('ready reads send only the location and one-use reference even on a configurable connection', async () => {
+  let request;
+  const {prediction, run} = fixture(async value => { request = value; return {text: '继续'}; });
+  const context = prediction.context;
+  prediction.context = () => ({...context(), path: 'sample', turn: 't', optionsVersion: 1,
+    account: 'private', settingsKey: 'local', options: {prompt: 'private'}});
+  prediction.clear();
+  prediction.sync();
+  await run();
+  assert.deepEqual({...request}, {path: 'sample', turn: 't', token: 'first', generate: false});
+});
+
 test('only explicit generation spends quota and pending results never poll', async () => {
   const flags = [];
   const f = fixture(async ({generate}) => {

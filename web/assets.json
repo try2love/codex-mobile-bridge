@@ -162,6 +162,7 @@
   "/vendor/pdfjs/pdf.worker.min.mjs": "vendor/pdfjs/pdf.worker.min.mjs",
   "/composer-toolbar-editor.css": "features/chat/composer-toolbar-editor.css",
   "/composer-toolbar-editor.js": [
+    "features/chat/composer-suggestion-settings.js",
     "features/chat/composer-toolbar-drag.js",
     "features/chat/composer-toolbar-editor.js"
   ]

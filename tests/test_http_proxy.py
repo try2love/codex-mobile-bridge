@@ -147,6 +147,9 @@ class ProxyHTTPTests(unittest.TestCase):
         for origin, value, status in [(HOST, source, 200), ('other.example.com', source, 403),
                                       (HOST, {'sourceTurnId': 'turn', 'generate': True}, 400),
                                       (HOST, {**source, 'generate': 1}, 400),
+                                      (HOST, {**source, 'options': {'mode': 'custom'}}, 400),
+                                      (HOST, {**source, 'generate': False, 'options': {}}, 400),
+                                      (HOST, {**source, 'generate': True, 'options': []}, 400),
                                       (HOST, {**source, 'text': 'unexpected'}, 400)]:
             payload = json.dumps(value).encode()
             headers = (f'Origin: https://{origin}\r\n' + cookie + csrf + self.signed_header('prediction?host=local') +

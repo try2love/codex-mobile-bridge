@@ -5,8 +5,11 @@ import threading
 from dataclasses import dataclass, field
 
 from bridge.features.sessions.model import prediction_turn
+from bridge.features.accounts.draft_identity import codex_account_identity
+from bridge.features.accounts.models import valid_model_id, valid_effort
 
 from .app_server import AppServerError, response_result
+from .prediction_options import custom_prompt, parent_model, valid_prompt, valid_suggestion
 
 
 def _identity(thread):
@@ -27,8 +30,27 @@ def _suggestion(result, turn):
     except (ValueError, RecursionError):
         return None
     text = data.get('suggestion') if isinstance(data, dict) else None
-    if isinstance(text, str) and text.strip() and len(text) <= 2000:
+    if valid_suggestion(text):
         return text.strip()
+
+
+def _restricted(metadata):
+    """Do not expose a raw sample when the source turn carries unresolved safety signals."""
+    if not isinstance(metadata, dict):
+        return True
+    try:
+        for kind in ('prompt', 'generation'):
+            for group in (metadata.get(kind) or {}).values():
+                for output in group['outputs']:
+                    for result in output['results']:
+                        if result.get('flagged') or result.get('labels'):
+                            return True
+                        # The desktop's score thresholds are not part of this protocol.
+                        if kind == 'prompt' and any((result.get('_modapi_scores') or {}).values()):
+                            return True
+        return False
+    except (AttributeError, TypeError, KeyError):
+        return True
 
 
 @dataclass
@@ -57,7 +79,21 @@ class ComposerPredictions:
         self.notify = notify
         self.entries = {}
         self.observed = {}
+        self.blocked = {}
+        self.configurable = False
         self.slots = threading.BoundedSemaphore(2)
+
+    def moderate(self, params):
+        tid, turn = params.get('threadId'), params.get('turnId')
+        if not tid or not turn or not _restricted(params.get('metadata')):
+            return
+        self.blocked[tid, turn] = True
+        if len(self.blocked) > 128:
+            self.blocked.pop(next(iter(self.blocked)))
+        current = self.entries.get(tid)
+        if current and current.turn == turn:
+            self.forget(tid, keep_identity=True)
+            self.notify(tid)
 
     def forget(self, thread_id, *, keep_identity=False):
         self.entries.pop(thread_id, None)
@@ -90,6 +126,8 @@ class ComposerPredictions:
             return self.observed.get(tid)
 
     def _entry(self, tid, turn):
+        if (tid, turn) in self.blocked:
+            return None
         identity = self._identity(tid)
         if not identity:
             return None
@@ -160,6 +198,13 @@ class ComposerPredictions:
 
     def generate(self, tid, params):
         s = self.sessions
+        options = params.get('options')
+        if 'options' in params and (not self.configurable or not isinstance(options, dict)
+                or set(options) - {'owner', 'parent', 'prompt', 'model', 'effort'}
+                or not options.get('owner') or not options.get('prompt') or not valid_prompt(options['prompt'], 16384)
+                or 'model' in options and not valid_model_id(options['model'])
+                or 'effort' in options and not valid_effort(options['effort'])):
+            return {}
         with s.router.lock, s.lock:
             row = self.entries.get(tid)
             if (not row or params.get('generate') is not True or row.token != params.get('predictionId')
@@ -171,14 +216,14 @@ class ComposerPredictions:
                 return {}
             row.attempted = row.sampling = True
         try:
-            threading.Thread(target=self._sample, args=(row,), daemon=True, name='composer-prediction').start()
+            threading.Thread(target=self._sample, args=(row, options), daemon=True, name='composer-prediction').start()
         except RuntimeError:
             self.slots.release()
             self.complete(row, None, mobile=True)
             return {}
         return {'pending': True}
 
-    def _sample(self, row):
+    def _sample(self, row, options=None):
         result = None
         s = self.sessions
         try:
@@ -194,17 +239,25 @@ class ComposerPredictions:
             if (not isinstance(status, dict) or status.get('type') != 'idle'
                     or status.get('activeFlags') or _identity(thread) != row.identity):
                 return
+            def matches():
+                if not options:
+                    return True
+                state = s.states.get(row.thread) or {}
+                return (options['owner'] == codex_account_identity(s.home, row.identity[0])
+                        and options.get('parent') == parent_model(state)
+                        and (state.get('latestCollaborationMode') or {}).get('mode') != 'plan')
+
             params = {
                 'threadId': row.thread, 'expectedTurnId': row.turn,
-                'threadSource': 'composer_predictions', 'turnTrigger': 'composer_predictions',
-                'disableMcp': True,
-                'prompt': ('Predict one short message the user is likely to type next, in their language '
-                           'and voice. Do not answer, act, call tools, invent facts, or grant permission. '
-                           'If unclear or finished, leave the suggestion empty. Return only JSON '
-                           'with a single string field named "suggestion".')
+                'turnTrigger': 'mobile_composer_suggestion', 'disableMcp': True,
+                'prompt': options['prompt'] if options else custom_prompt(),
             }
-            packet = s.router.request_packet('thread/sample', params, 25, before_send=lambda: self._eligible(row))
-            result = response_result('thread/sample', params, packet)
+            if options:
+                params.update({key: options[key] for key in ('model', 'effort') if key in options})
+            packet = s.router.request_packet('thread/sample', params, 25,
+                                             before_send=lambda: self._eligible(row) and matches())
+            if matches():
+                result = response_result('thread/sample', params, packet)
         except AppServerError:
             pass
         finally:

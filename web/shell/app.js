@@ -2022,10 +2022,13 @@ composerToolbar.bindPredictions?.({
     if(!state?.composerPrediction||!currentId||state.id!==currentId||currentHost!=='local'||!isCodexClient(clientNavigation.provider)||
       $('app').hidden||!$('app').classList.contains('chat-open')||$('chat').hidden||window.OfflineChatReader?.enabled)return null;
     return {view:state,identity:[listIdentity,currentHost,currentId,codexActiveAccountId],
+      preferenceScope:[listIdentity,draftGateway,currentHost,'codex'],supportsEffort:state.provider==='openai',
       path:sessionUrl(currentId,'prediction',currentHost),canSend:currentAccess().canSend,
       busy:sending||attachments.rows.length||codexQuotes?.quotes.length};
   },
-  request:({path,turn,token,generate},signal)=>api(path,{sourceTurnId:turn,predictionId:token,generate},signal,
+  catalog:()=>cachedCodexModels()||loadCatalogKind('models'),
+  effortName:modelEffortName,
+  request:({path,turn,token,generate,options},signal)=>api(path,{sourceTurnId:turn,predictionId:token,generate,...(options?{options}:{})},signal,
     ()=>!signal.aborted&&state?.composerPrediction?.id===token,true,undefined,{optional:true}),
   notify:toast,
 });
@@ -2062,6 +2065,10 @@ $('initialize-codex').onclick=async()=>{
   try{await clientNavigation.initialize('codex');}finally{button.disabled=false;}
 };
 document.querySelectorAll('[data-close]').forEach(button=>button.onclick=()=>$(button.dataset.close).close());
+function cachedCodexModels(){
+  const identity=state?.modelCatalogIdentity||'',scope=JSON.stringify([listIdentity,currentId,currentHost,state?.provider,identity]);
+  return window.BridgeModelCatalogCache.read(modelCatalogs,[listIdentity,currentHost,'codex'],identity)||(catalogResults.models?._scope===scope?catalogResults.models:null);
+}
 async function loadCatalogKind(kind,refresh=false){
   if(kind!=='models')throw Error(t('未知目录类型'));
   if(refresh)modelCatalogGeneration++;
@@ -2280,7 +2287,7 @@ async function openModelDialog(forceRefresh=false){
   const previous=forceRefresh&&modelScope===modelScopeKey()?modelDraft():null,selectionRevision=modelSelectionRevision;
   const request=++modelRequest,target=chatKey();modelTarget=target;modelIdentityInvalid=modelIdentityInvalid&&modelScope===modelScopeKey();modelScope=modelScopeKey();fastModeControl.reset();
   $('model-form').querySelectorAll('input,select,button').forEach(n=>n.disabled=false);
-  const identity=state?.modelCatalogIdentity||'',scope=JSON.stringify([listIdentity,currentId,currentHost,state?.provider,identity]),cached=window.BridgeModelCatalogCache.read(modelCatalogs,[listIdentity,currentHost,'codex'],identity)||(catalogResults.models?._scope===scope?catalogResults.models:null);
+  const identity=state?.modelCatalogIdentity||'',scope=JSON.stringify([listIdentity,currentId,currentHost,state?.provider,identity]),cached=cachedCodexModels();
   const active=()=>request===modelRequest&&target===chatKey()&&scope===JSON.stringify([listIdentity,currentId,currentHost,state?.provider,state?.modelCatalogIdentity||'']);
   const showCatalog=catalog=>{
     window.BridgeOfflineReads?.saveModels(codexOfflineReadRoute(),state?.draftAccountIdentity,catalog);

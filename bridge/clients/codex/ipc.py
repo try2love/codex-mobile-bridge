@@ -121,6 +121,7 @@ class DesktopIPC:
         self.codex_home = codex_home
         self.hosted = False
         self.composer_predictions = False
+        self.prediction_options = False
         self.hosted_generation = None
         self.legacy = None
         self.legacy_owners = set()
@@ -232,6 +233,7 @@ class DesktopIPC:
                 if hosted:
                     params.update({key: hosted[key] for key in ('generation', 'controlToken')})
                     params['composerPrediction'] = 1
+                    params['composerPredictionOptions'] = 1
                 result = self.request("initialize", params, timeout=5, deadline=deadline)
                 if hosted and hosted_endpoint(self.codex_home) != hosted:
                     raise IPCError('原生桌面连接在握手期间已变化。')
@@ -241,6 +243,7 @@ class DesktopIPC:
                         raise IPCError("桌面读取超时；尚未取得实时会话状态。")
                     self.client_id = result["result"]["clientId"]
                     self.composer_predictions = bool(hosted and result['result'].get('composerPrediction') == 1)
+                    self.prediction_options = self.composer_predictions and result['result'].get('composerPredictionOptions') == 1
             except Exception:
                 self.close()
                 raise
@@ -425,6 +428,7 @@ class DesktopIPC:
                     self.socket = None
                     self.client_id = None
                     self.composer_predictions = False
+                    self.prediction_options = False
                     self.endpoint_identity = None
                     for future in self.pending.values():
                         if not future.done():
