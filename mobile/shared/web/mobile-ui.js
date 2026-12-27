@@ -578,3 +578,32 @@
   preference('composer-preferences','bridge-composer-preferences','bridge-composer-preferences-change','bridge-composer-preferences-restored',window);
   document.dispatchEvent(new Event('bridge-mobile-storage'));
 })();
+
+// The trusted app document can send one short phrase to its local system reader.
+(() => {
+  if (window.top !== window || window.BridgeDeviceReading) return;
+  const token = '__BRIDGE_CLIPBOARD_TOKEN__';
+  const command = args => window.prompt('codexbridge-read-aloud:' + token, JSON.stringify(args)) === 'queued';
+  let serial = 0, pending;
+  window.BridgeDeviceReading = Object.freeze({
+    play(text, lang, rate, finish) {
+      const id = String(++serial);
+      pending = {id, finish};
+      if (!command({op:'play', id, text, lang, rate})) {
+        pending = null;
+        throw Error('unavailable');
+      }
+      return () => {
+        if (pending?.id !== id) return;
+        pending = null;
+        command({op:'cancel', id});
+      };
+    },
+    receive(secret, id, status) {
+      if (token !== secret || !pending || pending.id !== id) return;
+      const {finish} = pending;
+      pending = null;
+      finish(status);
+    },
+  });
+})();

@@ -1,6 +1,9 @@
 'use strict';
 (() => {
   const paths={
+    speak:'M3 9h4l5-4v14l-5-4H3zM16 9a4.3 4.3 0 0 1 0 6m3-9a8.5 8.5 0 0 1 0 12',
+    readPlay:'M7 4l12 8-12 8z',
+    readPause:'M7 5v14M17 5v14',
     copy:'M8 8h12v12H8zM16 5V3H3v13h2',
     edit:'m4 16 12-12 4 4-12 12H4zm10-10 4 4',
     fork:'M3 17h18m-4-4 4 4-4 4M7 17 19 5m-6 0h6v6',
@@ -22,7 +25,7 @@
   if(typeof module!=='undefined')module.exports={paths};
   if(typeof document==='undefined')return;
   window.BridgeUIIcons={create,paths};
-  for(const name of ['copy','edit','fork','quote','revert']){
+  for(const name of ['copy','edit','fork','quote','revert','speak']){
     const svg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="'+paths[name]+'" fill="none" stroke="black" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
     document.documentElement.style.setProperty('--bridge-ui-'+name,'url("data:image/svg+xml,'+encodeURIComponent(svg)+'")');
   }

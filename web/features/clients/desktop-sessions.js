@@ -526,6 +526,7 @@ class DesktopSessionsView {
     }
   }
   stopSync(){
+    window.BridgeReadAloud?.reset(this.messages);
     if(this.messageList?.__chatControls)stopChatTurnClocks(this.messageList);
     this.reviewDialog?.close();
     this.readFeedback?.dispose();this.readFeedback=null;
@@ -563,7 +564,10 @@ class DesktopSessionsView {
           if(window.OfflineChatReader?.enabled)window.OfflineChatReader.showStatus?.(value.session?.offlineSync,value.session?.offlineGaps);
         }
         this.renderMessages(rows);
-        if(!cached&&!history&&!process)for(const entry of this.messageNodes.values())entry.node.__loadReply?.();
+        if(!cached&&!history&&!process){
+          for(const entry of this.messageNodes.values())entry.node.__loadReply?.();
+          this.observeReplies(rows);
+        }
       },
     };
     const sync=timeline.sync=new ChatTimelineSync({target,initial,host:timeline});
@@ -972,6 +976,11 @@ class DesktopSessionsView {
   }
   contextDetails(){this.contextUsage.open();}
   resizeInput(){this.toolbar?.resizeInput();}
+  observeReplies(rows){
+    if(!this.freshDetail||!this.state)return;
+    const scope=JSON.stringify([this.provider,this.sid,this.contextAccount]);
+    window.BridgeReadAloud?.fresh(this.messages,rows,scope,this.state,row=>this.syncMessageText(row));
+  }
   applyHistory(value,cached=false){
     const incoming=value.messages||[],previous=this.historyMessages||[];
     if(!cached&&this.reading?.following===false&&previous.length&&incoming.length&&value.history?.hasMore&&
@@ -991,6 +1000,7 @@ class DesktopSessionsView {
     this.sessionFiles=prefix.length?Array.from(new Map([...(this.sessionFiles||[]),...(value.files||[])].map(file=>[file.id,file])).values()):value.files||[];
     if(!prefix.length||!this.historyPage)this.historyPage=cached?null:value.history||null;
     this.renderMessages(this.historyMessages);
+    if(!cached&&!value.loadingHistory)this.observeReplies(incoming);
   }
   async loadOlderHistory(){
     if(this.historyBusy||!this.historyPage?.hasMore)return;
@@ -1025,8 +1035,13 @@ class DesktopSessionsView {
     const timeline=this.syncTimeline;
     if(!timeline||!message.truncated||!message.detailCursor)return message.text||'';
     const key=String(message.id),valid=()=>this.syncTimeline===timeline&&this.messageNodes.get(key)?.version===message.version;
-    const complete=this.messageNodes.get(key)?.node.__completeText;
-    if(complete!==undefined)return complete;
+    const node=this.messageNodes.get(key)?.node;
+    if(node?.__completeText!==undefined)return node.__completeText;
+    if(node?.__replyPending){
+      const complete=await node.__replyPending;
+      if(!valid()||!complete||complete.next!==null)throw Error(BridgeI18n.t('读取完整正文失败，请重试'));
+      return complete.text;
+    }
     let offset=0,text='';
     do{
       const detail=await timeline.sync.read('body',{key:message.detailCursor,version:message.version,offset});
@@ -1051,7 +1066,7 @@ class DesktopSessionsView {
       try{
         if(automatic){
           more.hidden=true;
-          await window.BridgeChatReading.complete({row:message,read:offset=>timeline.sync.read('body',{key:message.detailCursor,version:message.version,offset}),current,
+          await window.BridgeChatReading.complete({node,row:message,read:offset=>timeline.sync.read('body',{key:message.detailCursor,version:message.version,offset}),current,
             initial:offset?{version:message.version,text,next:offset}:null,
             onPart:(detail,part,repaint)=>{
               text=detail.text;offset=detail.next;

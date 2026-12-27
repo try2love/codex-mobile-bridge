@@ -129,5 +129,10 @@ function trackChatSend(viewport){
     !result.duplicate&&!!viewport.clientHeight&&!document.hidden&&window.BridgeChatForeground!==false};
 }
 
-window.BridgeChatReading={trackSend:trackChatSend,feedback:options=>new ChatReadingFeedback(options),complete:readCompleteChatMessage,
+window.BridgeChatReading={trackSend:trackChatSend,feedback:options=>new ChatReadingFeedback(options),complete(options){
+    const task=readCompleteChatMessage(options),node=options.node;
+    if(!node)return task;
+    node.__replyPending=task;
+    return task.finally(()=>{if(node.__replyPending===task)delete node.__replyPending;});
+  },
   reply:(...args)=>new ChatReplyDisplay(...args)};

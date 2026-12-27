@@ -7,6 +7,7 @@ import { NativePreferences } from './NativePreferences';
 import { GatewayHttp } from './GatewayHttp';
 import { DeviceBinding } from './DeviceBinding';
 import { ArchiveObject } from './OfflineArchive';
+import { SystemReader } from './SystemReader';
 
 interface DisplayRequest {
   id: string;
@@ -20,6 +21,7 @@ const MAX_BLOB_PAYLOAD_CHARS = 26 * 1024 * 1024;
 
 export class NativeBridge {
   private controller: webview.WebviewController;
+  readonly reader: SystemReader = new SystemReader();
   private guard: DocumentGuard;
   private prefs: NativePreferences;
   private token: string;
@@ -46,6 +48,18 @@ export class NativeBridge {
   prompt(url: string, message: string, value: string): string | null {
     if (!this.guard.accepts(url, this.controller.getUrl()) || !message.endsWith(':' + this.token)) { return null; }
     const action = message.slice(0, message.length - this.token.length - 1);
+    if (action === 'codexbridge-read-aloud') {
+      const generation = this.guard.generation;
+      const valid = (): boolean => this.guard.accepts(url, this.controller.getUrl(), generation) &&
+        GatewayUrl.apiPath(url, this.guard.base) === '/' && GatewayUrl.apiPath(this.controller.getUrl(), this.guard.base) === '/';
+      if (!valid()) { return null; }
+      return this.reader.command(value, valid, (id: string, status: string) => {
+        if (valid()) {
+          this.controller.runJavaScript('window.BridgeDeviceReading?.receive(' + JSON.stringify(this.token) + ',' +
+            JSON.stringify(id) + ',' + JSON.stringify(status) + ')').catch(() => {});
+        }
+      }) ? 'queued' : null;
+    }
     if (action === 'codexbridge-download') {
       const base = this.guard.base;
       if (!this.download || value.length > 16384 || !value.startsWith(base + '/api/') ||
@@ -93,7 +107,7 @@ export class NativeBridge {
     if (action === 'codexbridge-display' && value.length <= 65536) {
       const command = JSON.parse(value) as DisplayRequest;
       if (!/^[0-9]{1,16}$/.test(command.id) || !['read', 'write'].includes(command.op) ||
-        !['appearance', 'composer-preferences'].includes(command.key)) { return null; }
+        !NativePreferences.displayKey(command.key)) { return null; }
       const generation = this.guard.generation;
       this.display(command, generation).catch(() => {}); return 'queued';
     }

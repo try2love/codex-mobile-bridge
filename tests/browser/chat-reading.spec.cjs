@@ -21,6 +21,7 @@ async function mount(page,{cached=true,long=false,savedBody=false,native=false}=
     const target={scope:BridgeChatSync.scope('codex','local','reading-fixture'),url:'/fixture/sync',authorized:()=>true,request:async url=>{
       const query=new URL(url,location.href).searchParams;f.calls.push(Object.fromEntries(query));
       if(query.get('mode')==='body'){
+        if(f.bodyGate)await f.bodyGate;
         const offset=Number(query.get('offset')),chars=Array.from(f.complete),end=Math.min(chars.length,offset+1600);
         return {key:'reply',version:'v1',offset,text:chars.slice(offset,end).join(''),next:end===chars.length?null:end,files:[]};
       }
@@ -519,6 +520,32 @@ async function mountAgent(page,provider){
     f.start=view.startHistorySync(target,{promise,preview:Promise.resolve(f.page),valid:()=>true,mayPreview:()=>true,close(){},cancel(){}},()=>true,view.generation,view.detailRevision);
   },provider);
 }
+
+for(const provider of ['codex','deepseek'])test(provider+' shares long answer chunks with the speaker while the body is loading',async({page})=>{
+  if(provider==='codex')await mount(page,{cached:false,long:true});
+  else await mountAgent(page,provider);
+  await page.evaluate(async()=>{
+    const f=window.longSpeaker=window.readingFixture||window.agentReading;
+    f.bodyGate=new Promise(resolve=>{f.releaseBody=resolve;});
+    f.offsets=()=>f.calls.filter(c=>c.mode==='body').map(c=>Number(c.offset));
+    f.spoken=[];
+    window.BridgeDeviceReading={play(text){f.spoken.push(text);return ()=>{};}};
+    f.release();await f.start;
+  });
+  await page.waitForFunction(()=>longSpeaker.offsets().length);
+  await page.locator(provider==='codex'?'#messages .message-speak':'[data-agent-reading] .message-speak').click();
+  expect(await page.evaluate(()=>[longSpeaker.spoken,longSpeaker.offsets()])).toEqual([[],[0]]);
+  await page.evaluate(()=>longSpeaker.releaseBody());
+  await expect(page.locator('.reading-strip')).toHaveCount(1);
+  const count=await page.evaluate(()=>{
+    const f=longSpeaker;
+    const offsets=f.offsets();
+    return [offsets.length,new Set(offsets).size,f.spoken.length];
+  });
+  expect(count[0]).toBeGreaterThan(1);
+  expect(count).toEqual([count[0],count[0],1]);
+  await page.getByRole('button',{name:'停止朗读'}).click();
+});
 
 for(const provider of ['codex','claude'])test(provider+' keeps the chosen reading position across a hidden viewport scroll',async({page})=>{
   if(provider==='codex')await mount(page,{cached:false,long:true});

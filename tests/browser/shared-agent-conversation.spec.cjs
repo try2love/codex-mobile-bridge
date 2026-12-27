@@ -1032,3 +1032,94 @@ for(const provider of ['claude','antigravity','zcode']){
     expect(await page.evaluate(()=>agentFixture.calls.filter(call=>call.body))).toEqual([]);
   });
 }
+
+async function installLocalReader(page){
+  await page.evaluate(()=>{
+    const r=window.readerEvents={spoken:[],ends:[],cancelled:0};
+    window.BridgeDeviceReading={play(text,lang,rate,finish){
+      r.spoken.push({text,lang,rate});
+      r.ends.push(finish);
+      return ()=>r.cancelled++;
+    }};
+  });
+}
+
+test('reply speaker shares playback, scrubbing, speed and stop across agents',async({page})=>{
+  await openAgent(page,'deepseek',{completed:true});
+  await installLocalReader(page);
+  const chat=page.locator('[data-agent-fixture]');
+  const button=chat.locator('.message-speak');
+  await expect(button).toHaveCount(1);
+  await button.click();
+  const player=chat.locator('.reading-strip');
+  await expect(player).toBeVisible();
+  await expect(player.getByRole('slider')).toHaveAttribute('aria-label','朗读进度');
+  expect(await page.evaluate(()=>readerEvents.spoken)).toEqual([{text:'实际结果保留正文颜色。',lang:'zh-CN',rate:1}]);
+  await player.getByRole('button',{name:'暂停朗读'}).click();
+  await page.evaluate(()=>readerEvents.ends[0]('end'));
+  expect(await page.evaluate(()=>readerEvents.spoken.length)).toBe(1);
+  await player.getByRole('button',{name:'继续朗读'}).click();
+  await player.getByRole('button',{name:'朗读倍速'}).click();
+  expect(await page.evaluate(()=>readerEvents.spoken.at(-1).rate)).toBe(1.25);
+  const box=await player.locator('input').boundingBox();
+  await page.mouse.click(box.x+box.width*.75,box.y+box.height/2);
+  await expect.poll(()=>page.evaluate(()=>readerEvents.spoken.at(-1).text)).toBe('继续阅读正文。');
+  expect(await player.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBeTruthy();
+  await test.info().attach('local-reader',{contentType:'image/png',body:await chat.screenshot()});
+  await player.getByRole('button',{name:'后退约 10 秒'}).click();
+  await player.getByRole('button',{name:'前进约 10 秒'}).click();
+  await player.getByRole('button',{name:'停止朗读'}).click();
+  await expect(player).toHaveCount(0);
+  expect(await page.evaluate(()=>agentFixture.calls.filter(c=>c.body))).toEqual([]);
+  await button.click();
+  await page.evaluate(()=>agentFixture.view.backToList());
+  await expect(player).toHaveCount(0);
+});
+
+test('automatic reading ignores history, repeated snapshots and reconnects',async({page})=>{
+  await openAgent(page,'claude',{completed:true});
+  await installLocalReader(page);
+  const count=()=>page.evaluate(()=>readerEvents.spoken.length);
+  await page.evaluate(()=>{
+    const {view,messages}=agentFixture;
+    document.getElementById('auto-read-replies').click();
+    window.deliverReply=(sid,running=false)=>{
+      const last={key:sid,id:sid,role:'assistant',text:sid+'。',turnId:sid,turnStatus:running?'inProgress':'completed'};
+      view.state.status=running?'active':'idle';
+      view.observeReplies([...messages,{role:'user',key:'question'+sid,turnId:sid},last]);
+    };
+    view.observeReplies(messages);
+    view.observeReplies(messages);
+  });
+  expect(await count()).toBe(0);
+  await page.evaluate(()=>{deliverReply('新增',true);deliverReply('新增');});
+  await expect.poll(count).toBe(1);
+  await page.evaluate(()=>{readerEvents.ends[0]('end');deliverReply('新增');});
+  expect(await count()).toBe(1);
+  await page.evaluate(()=>{
+    window.BridgeReadAloud.reset();
+    deliverReply('重连');
+    deliverReply('重连');
+  });
+  expect(await count()).toBe(1);
+  await page.evaluate(()=>deliverReply('下一轮'));
+  await expect.poll(count).toBe(2);
+  await page.evaluate(()=>document.getElementById('auto-read-replies').click());
+  await expect(page.locator('.reading-strip')).toHaveCount(0);
+});
+
+test('browser reader never selects a remote voice or speaks activity text',async({page})=>{
+  await openAgent(page,'antigravity',{completed:true});
+  await page.evaluate(()=>{
+    window.speechLog=[];
+    Object.defineProperty(window,'SpeechSynthesisUtterance',{value:class{constructor(text){this.text=text;}}});
+    Object.defineProperty(window,'speechSynthesis',{value:{
+      getVoices:()=>[{default:true,localService:false,lang:'zh-CN'},{localService:true,lang:'zh-CN'}],
+      speak:part=>{speechLog.push([part.text,part.voice.localService]);},cancel:()=>{},
+    }});
+  });
+  await page.locator('[data-agent-fixture] .message-speak').click();
+  await expect.poll(()=>page.evaluate(()=>speechLog)).toEqual([['实际结果保留正文颜色。',true]]);
+  await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+  await expect(page.locator('.reading-strip')).toHaveCount(0);
+});

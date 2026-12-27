@@ -1076,6 +1076,9 @@ class ComposerPrediction {
       this.sync();
     }, true);
     listen(document, 'visibilitychange', () => this.sync());
+    for (const event of ['bridge-mobile-storage', 'bridge-display-identity', 'bridge-authenticated'])
+      listen(document, event, () => this.toolbar.requestSync?.());
+    listen(document, 'bridge-local-chat-setting', () => this.toolbar.requestSync?.());
     if (globalThis.window) {
       for (const event of ['bridge-chat-foreground', 'bridge-page-read-state', 'online', 'offline']) {
         listen(window, event, () => this.sync());
@@ -1096,6 +1099,14 @@ class ComposerPrediction {
   remember(key, value) {
     this.cache.set(key, value);
     if (this.cache.size > 32) this.cache.delete(this.cache.keys().next().value);
+  }
+  restore(scope) {
+    const prefs = globalThis.window?.BridgeLocalChatSettings;
+    if (!prefs || !globalThis.window?.BridgeMobileStorage || !scope?.settingsKey) return;
+    const keys = new Set([scope.settingsKey, scope.defaultsKey]);
+    if (scope.defaultsKey && !scope.independent) keys.add(scope.defaultsKey + ':display');
+    const tasks = [...keys].map(key => prefs.restore(key)).filter(Boolean);
+    if (tasks.length) return Promise.all(tasks);
   }
   autoDisplay(scope) {
     try { return !scope?.defaultsKey || localStorage.getItem(scope.defaultsKey + ':display') !== 'off'; }
@@ -1196,6 +1207,15 @@ class ComposerPrediction {
     this.notify('正在生成输入建议…');
     let failure;
     try {
+      const restoring = this.restore(scope);
+      if (restoring) {
+        await restoring;
+        const live = this.scope(false, true);
+        if (!live || live.token !== scope.token || live.key !== scope.key) {
+          this.generating = null;
+          return;
+        }
+      }
       const options = this.options(scope);
       const {path, turn, token} = scope;
       const result = await this.request({path, turn, token, generate: true, options}, this.listeners.signal);
@@ -1258,7 +1278,7 @@ class ComposerPrediction {
       return live?.settingsKey === scope.settingsKey && live.model === scope.model;
     };
     try {
-      await Promise.all([BridgeFeatures.load('composer-editor'), BridgeFeatures.load('composer-editor-style')]);
+      await Promise.all([BridgeFeatures.load('composer-editor'), BridgeFeatures.load('composer-editor-style'), this.restore(scope)]);
       if (!current()) return;
       if (fromSettings === true) document.getElementById('appearance-dialog')?.close();
       this.toolbar.menu?.close();
@@ -1346,6 +1366,7 @@ class ComposerPrediction {
   }
   renderAction(menu = false) {
     const scope = this.scope(false, true), button = this.toolbar.controls.prediction;
+    if (scope) this.restore(scope);
     const settings = this.toolbar.suggestionSettings;
     if (menu && settings) {
       ComposerUI.hidden(settings, !this.context(true)?.settingsKey);

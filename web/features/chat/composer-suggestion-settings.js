@@ -140,6 +140,8 @@ class ComposerSuggestionSettings {
       else localStorage.setItem(this.scope.settingsKey, JSON.stringify({
         mode: 'custom', model: this.model.value, effort: this.effort.value, prompt: this.prompt.value.trim(),
       }));
+      window.BridgeLocalChatSettings?.save(settingsKey,
+        !this.scope.independent && defaultsKey ? defaultsKey + ':display' : null);
       this.close();
     } catch {
       this.feedback.textContent = ComposerUI.t('无法在本机保存建议设置');

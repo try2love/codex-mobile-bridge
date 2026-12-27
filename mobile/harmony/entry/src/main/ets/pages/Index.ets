@@ -681,6 +681,7 @@ struct Index {
   };
   private updateForeground(): void {
     this.guard.foreground = this.appForeground && this.inWeb && !this.offlineAccount && !this.recordsOpen;
+    if (!this.guard.foreground) { this.bridge.reader.close(); }
     if (this.controllerAttached) { this.offline.publish(); }
     this.showPendingUpdate();
   }
@@ -742,6 +743,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.bridge.reader.close();
     this.notificationHandoff.end(); this.cancelConnectionDeadline();
     this.stopHome(); this.directRevision++; for (const receiver of this.directNotices.values()) { receiver.detach(); }
     (getContext(this) as common.UIAbilityContext).eventHub.off('bridge-foreground', this.foregroundChanged);
@@ -1335,6 +1337,7 @@ struct Index {
             })
             .onTouch((event) => { if (event.type === TouchType.Up) { this.guard.touch(); } })
             .onPageBegin(event => {
+              this.bridge.reader.close();
               if (!event || !GatewayUrl.sameOrigin(event.url, this.guard.base)) { return; }
               this.offline.detach(); this.notifications.detach(); this.alertsEnabled = false;
               if (!this.directBase) { this.activeOrigin = this.guard.base || this.activeOrigin; }

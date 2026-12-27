@@ -1373,6 +1373,8 @@ test('suggestion settings can be opened in the button grid without an active ses
   await page.locator('[data-open-appearance]:visible').first().click();
   const grid=page.locator('#open-suggestion-settings');
   await expect(grid).toBeVisible();
+  expect(await grid.evaluate(node=>node.parentElement===document.getElementById('open-chat-customization').parentElement)).toBe(true);
+  await test.info().attach('settings-buttons',{contentType:'image/png',body:await grid.locator('..').screenshot()});
   await grid.click();
   const settings=page.locator('.suggestion-settings[open]');
   await expect(settings).toContainText('此应用的默认设置');
@@ -1392,4 +1394,49 @@ test('a detached Codex history retains the tool and explains that native samples
   await page.locator('.toolbar-menu[open] .toolbar-prediction').click();
   await expect(page.locator('.suggestion-settings[open]')).toContainText('当前仅能浏览历史');
   expect(await page.evaluate(()=>__predictionCalls)).toEqual([]);
+});
+
+test('a phone route restores only this account and never requests a new sample for settings',async({page})=>{
+  await configurablePrediction(page);
+  const values=await page.evaluate(async()=>{
+    const p=composerToolbar.prediction, profile=p.context(true);
+    const calls=[];
+    window.BridgeMobileStorage={request:async(op,key,value)=>{
+      calls.push([op,key,value]);
+      return op==='read'&&key===profile.settingsKey
+        ?{version:1,value:JSON.stringify({mode:'custom',prompt:'本机写作偏好',model:'',effort:''})}:null;
+    }};
+    await p.restore(profile);
+    await p.restore(profile);
+    const current=p.preferences(profile);
+    state.draftAccountIdentity='another';
+    const next=p.context(true);
+    await p.restore(next);
+    return {current,next:p.preferences(next),calls:calls.map(c=>c[0]),generations:__predictionCalls};
+  });
+  expect(values.current.prompt).toBe('本机写作偏好');
+  expect(values.next).toBeNull();
+  expect(values.generations).toEqual([]);
+  expect(values.calls).toEqual(['read','read','read','read']);
+});
+
+test('read preferences recover when the phone establishes the trusted connection late',async({page})=>{
+  await configurablePrediction(page);
+  await page.evaluate(async()=>{
+    const inputs=window.readPrefCalls=[];
+    let verified=false;
+    window.BridgeMobileStorage={request:async(op,key)=>{
+      if(!key.startsWith('bridge-reading:'))return;
+      inputs.push(key);
+      if(!verified)return;
+      return {version:1,value:key.endsWith('automatic')?'on':'1.25'};
+    }};
+    document.dispatchEvent(new Event('bridge-mobile-storage'));
+    await new Promise(r=>setTimeout(r));
+    verified=true;
+    document.dispatchEvent(new Event('bridge-display-identity'));
+  });
+  await expect(page.locator('#auto-read-replies')).toBeChecked();
+  await page.evaluate(()=>document.dispatchEvent(new Event('bridge-authenticated')));
+  expect(await page.evaluate(()=>[readPrefCalls.length,localStorage.getItem('bridge-reading:rate')])).toEqual([4,'1.25']);
 });
