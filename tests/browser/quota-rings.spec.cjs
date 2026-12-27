@@ -22,7 +22,8 @@ test('reopening different conversations reuses the verified account quota withou
   let reads=0;
   await context.route('**/api/account?**',route=>route.fulfill({json:{visible:true,accountKey:'account-'+(++reads),
     limits:[{id:'codex',windows:[{remainingPercent:72,windowDurationMins:300}]}]}}));
-  await page.goto('/?case=session-menu');await expect(page.locator('#bootstrap-status')).toBeHidden();
+  await page.goto('/?case=session-menu');await expect(page.locator('#app')).toBeVisible();
+  await page.waitForFunction(()=>window.BridgeWorkbench&&document.getElementById('bootstrap-status')?.hidden);
   await page.evaluate(async()=>{
     await BridgeFeatures.load('chat');
     document.getElementById('welcome').hidden=true;document.getElementById('chat').hidden=false;
@@ -118,7 +119,8 @@ test('shared quota model columns and pools work for native clients and preserve 
 test('top-left quota aligns with tool and permission icons and the empty composer fits one line',async({page,context})=>{
   await context.route('**/api/account?**',route=>route.fulfill({json:{visible:true,accountKey:'top-left',limits:[{id:'codex',windows:[
     {windowDurationMins:300,remainingPercent:72},{windowDurationMins:10080,remainingPercent:45}]}]}}));
-  await page.goto('/?case=session-menu');await expect(page.locator('#bootstrap-status')).toBeHidden();
+  await page.goto('/?case=session-menu');await expect(page.locator('#app')).toBeVisible();
+  await page.waitForFunction(()=>window.BridgeWorkbench&&document.getElementById('bootstrap-status')?.hidden);
   await page.evaluate(async()=>{
     await BridgeFeatures.load('chat');workbench.open('top-left','local');
     document.getElementById('welcome').hidden=true;document.getElementById('chat').hidden=false;
