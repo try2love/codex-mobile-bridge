@@ -739,7 +739,7 @@ class Claude:
             return
         now = time.monotonic()
         for kind in kinds:
-            if self.model_names.get(kind) and now - self.model_names_at.get(kind, 0.0) < MODEL_NAMES_TTL:
+            if kind in self.model_names_at and now - self.model_names_at[kind] < MODEL_NAMES_TTL:
                 continue
             task = self.model_names_tasks.get(kind)
             if task is not None and not task.done():

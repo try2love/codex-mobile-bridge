@@ -1,3 +1,4 @@
+import asyncio
 import tempfile
 import threading
 import unittest
@@ -166,6 +167,35 @@ class ClaudeContract(unittest.IsolatedAsyncioTestCase):
         self.adapter.desktop.call.side_effect = call
         await self.adapter.dispatch('settings', self.sid(), {'model': 'oracle/group/claude-awsquick'})
         self.assertFalse(any(method == 'setModel' for _, method, _ in self.calls))
+
+    async def test_empty_or_failed_model_names_honor_retry_delay(self):
+        self.adapter.loop = asyncio.get_running_loop()
+        for mode in ('empty', 'failed'):
+            with self.subTest(mode=mode):
+                self.adapter.model_names.clear()
+                self.adapter.model_names_at.clear()
+                self.adapter.model_names_tasks.clear()
+                self.adapter.model_names_at.pop('code', None)
+                self.adapter.model_names_at.pop('cowork', None)
+                original = self.call
+                requests = 0
+
+                async def call(kind, method, *args, **kwargs):
+                    nonlocal requests
+                    if method == 'mobileCatalog' and args == (None,):
+                        requests += 1
+                        if mode == 'failed':
+                            raise BridgeUnavailable('catalog unavailable')
+                        return {'models': []}
+                    return await original(kind, method, *args, **kwargs)
+
+                self.adapter.desktop.call.side_effect = call
+                await self.adapter.listing()
+                await asyncio.gather(*list(self.adapter.model_names_tasks.values()))
+                self.assertEqual(requests, 2)
+                for _ in range(5):
+                    await self.adapter.listing()
+                self.assertEqual(requests, 2)
 
     async def test_effort_only_update_does_not_require_resubmitting_model(self):
         await self.adapter.dispatch('settings', self.sid(), {'effort': 'low'})

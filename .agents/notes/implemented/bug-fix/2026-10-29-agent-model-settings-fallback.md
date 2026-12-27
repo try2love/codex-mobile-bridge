@@ -14,7 +14,7 @@ Claude 原生历史目录与当前 API 目录合并时，逐条保留来源，�
 
 Claude Desktop 的会话目录合并当前已生效 API 账号的模型结果，复用账号管理已有的身份缓存和刷新路径；原生同 ID 元数据优先，以保留原生思考强度。官方账号不混入 API 账号模型，CLI/WSL/SSH 不借用本机 Desktop 账号。获取失败保留原生列表，手动输入不等待上游读取完成，迟到结果保留用户已编辑的字段。
 
-`manualModels` 与 `manualEffort` 独立报告原生设置能力。已核验的实时能力优先于旧缓存中缺失或过期的手动能力字段。列表与手动入口共享一个弹窗，不把手填值伪装成“上游提供”。Claude Desktop 使用 `setModel`/`setEffort`，随后 `getSession` 核对实际值；CLI 使用已有控制请求与 `get_settings` 核对。手动模型请求跳过可选的 Desktop 模型目录读取，但不跳过会话归属、原生接口能力或结果核验。未知写入继续由已有回执标记待核对，不自动重放。
+`manualModels` 与 `manualEffort` 独立报告原生设置能力。已核验的实时能力优先于旧缓存中缺失或过期的手动能力字段。列表与手动入口共享一个弹窗，不把手填值伪装成“上游提供”。Claude Desktop 使用 `setModel`/`setEffort`，写入被接受后先乐观返回，再由后台 `getSession` 回读核对实际值；该异步接受与失败语义见[乐观模型设置](../architecture/2026-12-27-claude-optimistic-model-settings.md)。CLI 使用已有控制请求与 `get_settings` 核对。手动模型请求跳过可选的 Desktop 模型目录读取，但不跳过会话归属、原生接口能力或结果核验。未知写入继续由已有回执标记待核对，不自动重放。
 
 DSH 账号页与会话页都读取同一原生 `sessionController.modelCatalog()`，账号页仅按已配置凭据引用筛选公开来源，不维护另一份模型清单。显式手填模型跳过 Bridge 可选目录预读，但原生选择接口仍验证可用性。
 
@@ -43,3 +43,5 @@ DSH 增加能力字段而不增加协议动作或改变线协议版本。旧插�
 ## 既有笔记审计
 
 检索活跃笔记中的模型目录、手动模型和身份缓存：[SSH CLI 上游模型目录](../feature/2026-10-18-ssh-cli-model-catalog.md)与[SSH 目录读取修复](2026-10-28-ssh-catalog-read-and-skill-latency.md)部分重叠，保留目标端身份与被动读取不激活的约束；本篇只补充 Claude/DSH 原生设置。账号 UI/平台范围记录涉及 Codex 草稿模型，既有 API 草稿与 WSL 探测决定不变。DSH 通用插件绑定记录涉及实例绑定和部署，本篇只增加运行时能力声明。其余历史模型标注、通知与 WSL 账号命中不涉及本次决定，保持原状；未发现需要废弃的同题提案。
+
+后续更新：[Claude 模型设置改为乐观接受与后台回读确认](../architecture/2026-12-27-claude-optimistic-model-settings.md) 取代本篇中 Claude Desktop 同步回读确认的描述，目录身份、手动兜底与结果待核对语义保留。

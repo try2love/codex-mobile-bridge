@@ -712,6 +712,15 @@ test('Claude 1M model variant matches its base catalog entry and updates the com
  view.applyModelSelection('model-a',null,[{id:'model-a',name:'Model A'}]);
  assert.equal(view.modelName.textContent,'Model A');assert.equal(view.state.modelDisplayName,'Model A');
 });
+test('model picker preserves effort when the current model is a 1M variant',async()=>{
+ const ui=await opened(),view=ui.view;view.state.model='model-a[1m]';view.state.effort='high';view.updateComposer();
+ ui.setHandler(async()=>({models:[{id:'model-a',name:'Model A',efforts:['low','high'],defaultEffort:'low'}],currentModel:'model-a[1m]',currentEffort:'high',capabilities:{models:true,effort:true}}));
+ await view.models();const dialog=ui.document.querySelector('dialog');
+ assert.equal(dialog.querySelector('.model-options').querySelector('input:checked').value,'model-a');
+ assert.equal(dialog.querySelector('.effort-options').querySelector('input:checked').value,'high');
+ await dialog.querySelector('.ds-model-form').onsubmit({preventDefault(){}});
+ const write=ui.calls.find(call=>call.body);assert.equal(write.body.model,'model-a');assert.equal(write.body.effort,'high');
+});
 test('model picker paints only the matching account catalog before a delayed read',async()=>{
  const ui=await opened(),a='a'.repeat(64),b='b'.repeat(64),catalog=identity=>({models:[{id:identity===a?'model-a':'model-b',efforts:['high']}],cache:{identity,updatedAt:1000},capabilities:{models:true,effort:true}});
  ui.view.state.modelCatalogIdentity=a;ui.setHandler(async()=>catalog(a));await ui.view.models();assert.match(ui.document.querySelector('dialog').textContent,/更新于：/);
