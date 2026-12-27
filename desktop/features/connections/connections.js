@@ -101,9 +101,11 @@ function updateQuickEntry(node,enabled){
   const status=t(missingComponent?'未找到 Cloudflare 组件'
     : !enabled?'由 Cloudflare 提供，重新连接后网址可能变化。'
     : !running?'等待网关启动'
-    : (snapshot.quickTunnel?.state!=='ready' && snapshot.quickTunnel?.message) || '正在获取网址…');
+    : '正在获取网址…');
+  const explanation=!missingComponent&&enabled&&running&&snapshot.quickTunnel?.state!=='ready'&&snapshot.quickTunnel?.message
+    ? quickTunnelMessage() : status;
   const statusAction=missingComponent?{label:t('检查 Cloudflare'),open:openCloudflareSetup}:undefined;
-  renderAddresses(node,address?[address]:[],{status,statusAction,interactive:!!address});
+  renderAddresses(node,address?[address]:[],{status:explanation,statusAction,interactive:!!address});
 }
 function renderConnections(connections=snapshot.preferences.connections){
   $('connections').replaceChildren();

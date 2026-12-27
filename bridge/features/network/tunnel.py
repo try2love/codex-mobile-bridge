@@ -48,8 +48,30 @@ class QuickTunnel:
         self._network_checks = 0
         self._network_cooldown = 0.0
 
-    def status(self, state, message):
-        write_json(self.data_dir/'cloudflare-status.json', {'pid': os.getpid(), 'state': state, 'message': message})
+    def status(self, state, message, **schedule):
+        write_json(self.data_dir/'cloudflare-status.json',
+                   {'pid': os.getpid(), 'state': state, 'message': message, **schedule})
+
+    def _retry(self, delay, deadline):
+        self.status('retrying', 'Cloudflare 已限流，将自动重试。', retryAt=deadline, retryDelay=delay)
+
+    def _resume_backoff(self):
+        # Only reuse a bounded wait. A previous PID, URL or ready state is never authority.
+        try:
+            value = json.loads((self.data_dir/'cloudflare-status.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return 0, 0
+        if not isinstance(value, dict) or value.get('state') != 'retrying':
+            return 0, 0
+        delay, deadline = value.get('retryDelay'), value.get('retryAt')
+        if (type(delay) is not int or not self.MAX_RESTART_DELAY <= delay <= self.MAX_RATE_LIMIT_DELAY
+                or type(deadline) not in (int, float) or not 0 < deadline <= 10**11):
+            return 0, 0
+        remaining = deadline - time.time()
+        if not 0 < remaining <= delay:
+            return 0, 0
+        self._retry(delay, deadline)
+        return remaining, delay
 
     def network_changed(self):
         """Allow cloudflared to recover before checking its local readiness.
@@ -140,8 +162,10 @@ class QuickTunnel:
         # A Quick Tunnel URL is created by cloudflared.  If the tunnel is
         # tombstoned after sleep/network loss, retrying the same process cannot
         # recover the old DNS name; a new process creates the replacement URL.
-        self.supervisor = threading.Thread(target=self._supervise, name='quick-tunnel', daemon=True)
-        self.supervisor.start()
+        with self.lifecycle_lock:
+            if not self.supervisor and not self.closed.is_set():
+                self.supervisor = threading.Thread(target=self._supervise, name='quick-tunnel', daemon=True)
+                self.supervisor.start()
         # Cloudflare retries Quick Tunnel creation inside the same process.
         # Keep the gateway available while that handshake is unhealthy; the
         # supervisor only replaces the child when it exits or reports a loss.
@@ -151,9 +175,9 @@ class QuickTunnel:
         raise RuntimeError("隧道已停止")
 
     def _supervise(self):
-        delay = 0
+        delay, resumed = self._resume_backoff()
         while not self.closed.wait(delay):
-            previous = delay
+            previous, resumed = resumed or delay, 0
             delay = min(self.MAX_RESTART_DELAY, delay * 2 if delay else self.RESTART_DELAY)
             try:
                 connected = self._spawn()
@@ -176,14 +200,13 @@ class QuickTunnel:
                 break
             elif self.rate_limited:
                 delay = min(self.MAX_RATE_LIMIT_DELAY, max(self.MAX_RESTART_DELAY, previous * 2))
-                self.status('retrying', 'Cloudflare 已限流，将自动重试。')
+                self._retry(delay, time.time() + delay)
             elif not self.broken.is_set():
                 self.status('retrying', '暂时无法获取网址，将自动重试。')
             self._retire()
 
     def _spawn(self):
-        if not self.rate_limited:
-            self.status('connecting', '正在建立临时 HTTPS 连接，局域网可独立使用。')
+        self.status('connecting', '正在建立临时 HTTPS 连接，局域网可独立使用。')
         config = self.data_dir / 'cloudflared.yml'
         config.write_text('{}\n', encoding='utf-8')
         config.chmod(0o600)

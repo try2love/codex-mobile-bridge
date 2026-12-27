@@ -83,6 +83,35 @@ class QuickTunnelNetworkTests(unittest.TestCase):
         self.assertFalse(tunnel.ready.is_set())
         tunnel.on_origin.assert_not_called()
 
+    def test_restarting_during_backoff_keeps_deadline_and_previous_interval(self):
+        tunnel = self.tunnel
+        tunnel.url = None
+        tunnel.ready.clear()
+        path = tunnel.data_dir/'cloudflare-status.json'
+        path.write_text(json.dumps({'state': 'retrying', 'pid': -1, 'retryAt': 1050, 'retryDelay': 120}))
+        waits = []
+        def wait(delay):
+            waits.append(delay)
+            self.assertGreater(json.loads(path.read_text())['pid'], 0)
+            return len(waits) > 1
+        tunnel.rate_limited = True
+        with patch('time.time', return_value=1000), patch.object(tunnel.closed, 'wait', side_effect=wait), \
+             patch.object(tunnel, '_spawn', return_value=False) as spawn, patch.object(tunnel, '_retire'):
+            tunnel._supervise()
+        self.assertEqual(waits, [50, 240])
+        spawn.assert_called_once()
+        self.assertEqual(json.loads(path.read_text())['retryAt'], 1240)
+        self.assertIsNone(tunnel.url)
+
+    def test_ignore_stale_invalid_or_unbounded_schedule(self):
+        tunnel = self.tunnel
+        with patch('time.time', return_value=1000):
+            for at in [1234, 1000, 930, {}, True, 10**60, float('nan')]:
+                tunnel._retry(60, at)
+                self.assertEqual(tunnel._resume_backoff(), (0, 0))
+            tunnel.status('ready', 'ok')
+            self.assertEqual(tunnel._resume_backoff(), (0, 0))
+
     def test_retry_in_same_child_publishes_only_registered_url_and_retires_it(self):
         tunnel = self.tunnel
         tunnel.url = None

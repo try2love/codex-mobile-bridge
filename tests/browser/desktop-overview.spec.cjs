@@ -849,6 +849,11 @@ test('quick tunnel backoff is visible without disabling fixed pairing or adverti
   await page.locator('[data-tab=network]').click();
   const quick = page.locator('[data-quick-entry=temporary]');
   await expect(quick).toHaveText('Cloudflare 已限流，将自动重试。');
+  await page.evaluate(() => {
+    overviewFixture.snapshot.quickTunnel.retryAt = Date.now()/1000+120;
+    overviewFixture.push();
+  });
+  await expect(quick).toHaveText(/Cloudflare .+\d{2}:\d{2}:\d{2} 自动重试。/);
   await expect(quick.locator('a')).toHaveCount(0);
   await expect(page.locator('[data-fixed-entry=tailnet] a')).toBeVisible();
   await page.evaluate(() => {

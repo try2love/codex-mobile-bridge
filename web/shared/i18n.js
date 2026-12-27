@@ -4231,6 +4231,7 @@ const en={
   "未找到可运行的 cloudflared，请在「其他网络设置」中检查 Cloudflare 组件。": "No runnable cloudflared found. Check the Cloudflare component under Other network settings.",
   "正在建立临时 HTTPS 连接，局域网可独立使用。": "Connecting temporary HTTPS. LAN access is available independently.",
   "临时 HTTPS 已连接。": "Temporary HTTPS connected.",
+  "Cloudflare 暂时限制新建网址，将于 {time} 自动重试。": "Cloudflare is limiting new URLs. Retrying automatically at {time}.",
   "Cloudflare 已限流，将自动重试。": "Cloudflare rate limit reached. Retrying automatically.",
   "暂时无法获取网址，将自动重试。": "URL unavailable. Retrying automatically.",
   "临时 HTTPS 已中断，正在自动重建连接；网址会变化。": "Temporary HTTPS disconnected. Reconnecting with a new URL.",

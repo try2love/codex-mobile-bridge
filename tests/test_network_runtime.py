@@ -62,6 +62,17 @@ class NetworkRuntimeTests(unittest.TestCase):
         self.assertIs(self.runtime.entries['one'][1], first)
         first.close.assert_not_called()
 
+    def test_quick_entry_ignores_unrelated_transport_fields(self):
+        row = {'id': 'quick', 'name': 'Quick', 'enabled': True, 'accessMode': 'quick'}
+        with patch('bridge.app.network_runtime.QuickConnection', side_effect=lambda *args: Mock()) as quick:
+            self.edit(row)
+            owner = self.runtime.quick_owner
+            saved = self.desktop.preferences()['connections'][0]
+            self.edit({**saved, 'name': 'Edited', 'sshPort': 2022}, saved)
+            self.assertIs(self.runtime.quick_owner, owner)
+            quick.assert_called_once()
+            owner.close.assert_not_called()
+
     def test_removed_quick_entry_cannot_publish_late_origin(self):
         row = {'id': 'quick', 'name': 'Quick', 'enabled': True, 'accessMode': 'quick'}
         with patch('bridge.app.network_runtime.QuickConnection', side_effect=lambda *args: Mock()) as quick:
