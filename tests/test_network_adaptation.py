@@ -58,6 +58,10 @@ class StuckServer(FakeServer):
         self.closed = True
         self.release.wait()
 
+    def server_close(self):
+        super().server_close()
+        self.release.set()
+
 
 class ListenerTests(unittest.TestCase):
     def test_route_recheck_failure_does_not_skip_other_routes(self):
@@ -222,6 +226,132 @@ class ListenerTests(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 1.0)
         self.assertEqual((active, error), ([], ''))
         self.assertTrue(created[0].server_closed)
+
+    def test_blocked_accept_is_interrupted_before_rebind(self):
+        probe = socket.socket()
+        probe.bind(('127.0.0.1', 0))
+        port = probe.getsockname()[1]
+        probe.close()
+        created = []
+
+        class BlockedAcceptServer:
+            def __init__(self, address, *args, **kwargs):
+                self.socket = socket.socket()
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                self.socket.bind(address)
+                self.socket.listen(1)
+                self.server_address = self.socket.getsockname()
+                self.entered = threading.Event()
+                self.accepted = threading.Event()
+                created.append(self)
+
+            def serve_forever(self, **kwargs):
+                self.entered.set()
+                try:
+                    connection, _ = self.socket.accept()
+                    connection.close()
+                finally:
+                    self.accepted.set()
+
+            def shutdown(self):
+                self.accepted.wait()
+
+            def server_close(self):
+                self.socket.close()
+
+        root = type('Root', (), {})()
+        root.origins, root.hosts = set(), set()
+        manager = DynamicListenerManager(root, port, None, {}, '/web', BlockedAcceptServer)
+        manager.SHUTDOWN_TIMEOUT = 0.05
+        try:
+            self.assertEqual(manager.apply(['127.0.0.1']), (['127.0.0.1'], ''))
+            self.assertTrue(created[0].entered.wait(1))
+            started = time.monotonic()
+            self.assertEqual(manager.apply([]), ([], ''))
+            self.assertLess(time.monotonic() - started, 1.0)
+            self.assertTrue(created[0].accepted.is_set())
+            self.assertEqual(manager.apply(['127.0.0.1']), (['127.0.0.1'], ''))
+            self.assertEqual(len(created), 2)
+        finally:
+            manager.close()
+
+    def test_watchdog_clears_recovery_error_but_keeps_apply_error(self):
+        created = self._record_servers()
+        self.manager.probe = lambda address, port: True
+        original = self.manager.server_factory
+        self.manager.apply(['192.168.1.7'])
+        created[0].stop_serving()
+        self.manager.listeners['192.168.1.7'][1].join(1)
+
+        def fail_192(address, *args, **kwargs):
+            if address[0] == '192.168.1.7':
+                raise OSError('occupied')
+            return original(address, *args, **kwargs)
+        self.manager.server_factory = fail_192
+        with self.assertLogs('bridge.features.network.runtime', level='WARNING'):
+            self.manager.check_health()
+        self.assertEqual(self.manager.addresses(), [])
+        self.assertIn('192.168.1.7', self.manager.error_message())
+
+        self.manager.server_factory = original
+        with self.assertLogs('bridge.features.network.runtime', level='WARNING'):
+            self.manager.check_health()
+        self.assertEqual(self.manager.addresses(), ['192.168.1.7'])
+        self.assertEqual(self.manager.error_message(), '')
+
+        def fail_192_8(address, *args, **kwargs):
+            if address[0] == '192.168.1.8':
+                raise OSError('occupied')
+            return original(address, *args, **kwargs)
+        self.manager.server_factory = fail_192_8
+        self.manager.apply(['192.168.1.8'])
+        self.assertIn('192.168.1.8', self.manager.error_message())
+        self.manager.check_health()
+        self.assertIn('192.168.1.8', self.manager.error_message())
+
+    def test_monitor_publishes_watchdog_changes_when_adaptation_is_disabled(self):
+        folder = tempfile.TemporaryDirectory(dir=ROOT / '.tmp')
+        self.addCleanup(folder.cleanup)
+        root = type('Root', (), {})()
+        root.origins, root.hosts = {'http://9.0.0.1:8787'}, {'9.0.0.1:8787'}
+        created = []
+
+        def factory(address, *args, **kwargs):
+            server = FakeServer(address, *args, **kwargs)
+            created.append(server)
+            return server
+
+        manager = DynamicListenerManager(root, 8787, None, {}, '/web', factory)
+        manager.probe = lambda address, port: True
+        monitor = RuntimeNetworkMonitor(
+            folder.name, {'lan': True, 'lanInterfaces': ['en0']}, 8787, manager,
+            'instance', enumerator=lambda: ROWS, route_enumerator=lambda rows: {},
+            enabled=False, watcher_factory=lambda callback: None)
+        self.addCleanup(monitor.close)
+        monitor.scan(initial=True)
+        self.assertEqual(monitor.addresses(), ['192.168.1.7'])
+        self.assertEqual(json.loads((Path(folder.name) / 'network-status.json').read_text())['addresses'],
+                         ['192.168.1.7'])
+        created[0].stop_serving()
+        manager.listeners['192.168.1.7'][1].join(1)
+        original = manager.server_factory
+        manager.server_factory = lambda address, *args, **kwargs: (_ for _ in ()).throw(OSError('occupied'))
+        with self.assertLogs('bridge.features.network.runtime', level='WARNING'):
+            manager.check_health()
+        status = json.loads((Path(folder.name) / 'network-status.json').read_text())
+        self.assertEqual(monitor.addresses(), [])
+        self.assertEqual(status['addresses'], [])
+        self.assertIn('192.168.1.7', status['error'])
+        self.assertFalse(status['stable'])
+
+        manager.server_factory = original
+        with self.assertLogs('bridge.features.network.runtime', level='WARNING'):
+            manager.check_health()
+        status = json.loads((Path(folder.name) / 'network-status.json').read_text())
+        self.assertEqual(monitor.addresses(), ['192.168.1.7'])
+        self.assertEqual(status['addresses'], ['192.168.1.7'])
+        self.assertEqual(status['error'], '')
+        self.assertTrue(status['stable'])
 
     def test_probe_requires_an_http_answer(self):
         silent = socket.socket()

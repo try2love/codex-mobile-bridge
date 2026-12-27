@@ -81,6 +81,8 @@ class DynamicListenerManager:
         self.probe = probe or probe_listener
         self._probe_failures = {}
         self._lost = set()
+        self._recovery_errors = {}
+        self._watch_notify = None
         self._closing = threading.Event()
         self._watchdog = None
         self._clean_legacy_http_origins()
@@ -133,12 +135,43 @@ class DynamicListenerManager:
         finally:
             LOGGER.info('LAN listener stopped address=%s', address)
 
+    @staticmethod
+    def _wake_accept(listener):
+        address = getattr(listener, 'server_address', None)
+        if not address:
+            return
+        host, port = address[0], address[1]
+        if host in ('0.0.0.0', ''):
+            host = '127.0.0.1'
+        elif host == '::':
+            host = '::1'
+        try:
+            family = socket.AF_INET6 if ':' in host else socket.AF_INET
+            with socket.socket(family, socket.SOCK_STREAM) as wake:
+                wake.settimeout(0.5)
+                wake.connect((host, port))
+        except OSError:
+            pass
+
+    @classmethod
+    def _interrupt_accept(cls, listener):
+        # On Linux closing a listening descriptor from another thread does not
+        # release an in-flight accept(). A short loopback connection wakes the
+        # accept so the old thread exits and the port can be rebound.
+        cls._wake_accept(listener)
+        sock = getattr(listener, 'socket', None)
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
     def _close(self, entry):
         listener, thread = entry
         if thread.is_alive():
             # shutdown() waits for serve_forever to notice; a wedged accept loop
-            # would hold the manager lock forever. Bound the wait, then free the
-            # socket so the address can be bound again.
+            # would hold the manager lock forever. Bound the wait, then wake the
+            # accept loop and free the socket so the address can be bound again.
             failure = []
 
             def stop():
@@ -153,10 +186,23 @@ class DynamicListenerManager:
             if failure:
                 raise failure[0]
             if helper.is_alive():
-                LOGGER.warning('LAN listener did not stop within %.1fs thread=%s; closing its socket',
+                LOGGER.warning('LAN listener did not stop within %.1fs thread=%s; interrupting accept',
                                self.SHUTDOWN_TIMEOUT, thread.name)
+                self._interrupt_accept(listener)
+                thread.join(timeout=self.SHUTDOWN_TIMEOUT)
+                if thread.is_alive():
+                    listener.server_close()
+                    self._interrupt_accept(listener)
+                    thread.join(timeout=self.SHUTDOWN_TIMEOUT)
+                    if thread.is_alive():
+                        raise OSError(f'LAN listener did not stop thread={thread.name}')
+                    if failure:
+                        raise failure[0]
+                    return
             else:
                 thread.join(timeout=self.SHUTDOWN_TIMEOUT)
+            if failure:
+                raise failure[0]
         # An ended (or never started) accept loop cannot acknowledge shutdown().
         listener.server_close()
 
@@ -179,18 +225,21 @@ class DynamicListenerManager:
             previous = list(self.active)
             dead = [address for address, entry in self.listeners.items()
                     if not entry[1].is_alive()]
-            if set(desired) == set(self.active) and not self.error and not dead:
+            if set(desired) == set(self.active) and not self.error and not self._recovery_errors and not dead:
                 return list(self.active), ''
             # The address set never changes when an accept loop dies, so a dead
             # thread must be reopened explicitly.
             for address in dead:
                 self._discard(address, 'listener thread stopped')
             self._lost.intersection_update(desired)
+            self._recovery_errors = {address: message for address, message in self._recovery_errors.items()
+                                     if address in self._lost}
             errors = []
             started = []
             for address in desired:
                 if address in self.listeners:
                     continue
+                self._recovery_errors.pop(address, None)
                 try:
                     entry = self._start(address)
                     self.listeners[address] = entry
@@ -223,6 +272,9 @@ class DynamicListenerManager:
                     del self.listeners[address]
                 except OSError as exc:
                     errors.append(f'{address}: {exc}')
+            self._lost.difference_update(self.listeners)
+            self._recovery_errors = {address: message for address, message in self._recovery_errors.items()
+                                     if address in self._lost}
             self.active = sorted(self.listeners)
             self.error = '; '.join(errors)
             self._set_origins(self.active)
@@ -257,23 +309,37 @@ class DynamicListenerManager:
                         continue
                 self._discard(address, 'no HTTP answer' if alive else 'listener thread stopped')
                 self._lost.add(address)
-            errors = []
+            errors = {}
             for address in sorted(self._lost - set(self.listeners)):
                 try:
                     entry = self._start(address)
                 except OSError as exc:
-                    errors.append(f'{address}: {exc}')
+                    errors[address] = f'{address}: {exc}'
                     continue
                 self.listeners[address] = entry
                 self.configure(entry[0])
                 LOGGER.warning('LAN listener reopened address=%s', address)
             self._lost.difference_update(self.listeners)
-            if errors:
-                # Still-lost addresses are retried on the next health pass and
-                # by the monitor, which reapplies while the manager reports errors.
-                self.error = '; '.join(errors)
+            self._recovery_errors.update(errors)
+            self._recovery_errors = {address: message for address, message in self._recovery_errors.items()
+                                     if address in self._lost}
             self.active = sorted(self.listeners)
             self._set_origins(self.active)
+        self._notify_change()
+
+    def set_watch_notify(self, callback):
+        with self.lock:
+            self._watch_notify = callback
+
+    def _notify_change(self):
+        with self.lock:
+            callback = self._watch_notify
+        if callback is None:
+            return
+        try:
+            callback()
+        except Exception:
+            LOGGER.exception('LAN listener change notification failed')
 
     def start_watchdog(self):
         # Independent of network adaptation: it also runs when adaptation is off
@@ -298,7 +364,8 @@ class DynamicListenerManager:
 
     def error_message(self):
         with self.lock:
-            return self.error
+            parts = [self.error] + [self._recovery_errors[address] for address in sorted(self._recovery_errors)]
+            return '; '.join(part for part in parts if part)
 
     def close(self):
         self._closing.set()
@@ -313,6 +380,7 @@ class DynamicListenerManager:
                     failures.append(f'{address}: {exc}')
             self.active = sorted(self.listeners)
             self.error = '; '.join(failures)
+            self._recovery_errors = {}
             self._set_origins(self.active)
 
 
@@ -347,6 +415,8 @@ class RuntimeNetworkMonitor:
         self._wake = threading.Event()
         self.lifecycle_lock = threading.Lock()
         self.lock = threading.RLock()
+        if hasattr(self.manager, 'set_watch_notify'):
+            self.manager.set_watch_notify(self._listener_changed)
         self.pending = None
         self.pending_since = None
         self.pending_route = None
@@ -572,6 +642,13 @@ class RuntimeNetworkMonitor:
                     if not self.worker.is_alive():
                         self.worker = None
             return self.status()
+
+    def _listener_changed(self):
+        with self.lock:
+            if self.closed.is_set():
+                return
+            self.active = self.manager.addresses()
+            self._publish()
 
     def addresses(self):
         with self.lock:
