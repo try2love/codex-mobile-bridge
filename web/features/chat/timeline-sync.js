@@ -111,6 +111,12 @@ function cancelChatBackfill(group){
   controller.abort();
 }
 
+// 长轮询紧凑响应只带会话元数据：签名一致说明标题、状态、审批请求、上下文用量都没变，不必重画。
+function chatSyncMetaSignature(page){
+  return JSON.stringify([page?.version||null,page?.sourceVersion||null,page?.session||null,page?.meta||null,
+    page?.draftAccountIdentity||null,page?.notificationRead||null]);
+}
+
 class ChatTimelineSync {
   // New transport code can be paired with an older cached renderer.
   static get adaptiveSync(){return 1;}
@@ -409,6 +415,26 @@ class ChatTimelineSync {
     };
     window.requestAnimationFrame(run);
   }
+  // 长轮询到期且索引没变时的紧凑响应：只合并会话元数据，不动行、回合与分页游标；有变化才重画。
+  applyMeta(page){
+    if(!page||(!page.session&&!page.meta))return false;
+    const signature=chatSyncMetaSignature(page);
+    if(signature===this.metaSignature)return false;
+    const field=page.session?'session':'meta';
+    const meta=page[field]||{};
+    const account=page.draftAccountIdentity,previous=this.value?.[field];
+    const context=previous?.loadingHistory?carryChatSyncContext(previous,this.previewContext):previous||this.previewContext;
+    const previousAccount=this.value?.draftAccountIdentity;
+    const value={...this.value};
+    for(const key of ['connected','notice','capabilities','maxRequestBytes','modelCatalogIdentity','draftAccountIdentity','version','meta','sourceVersion','notificationRead','readOnly'])
+      if(Object.hasOwn(page,key))value[key]=page[key];
+    value[field]=carryChatSyncContext(meta,account&&previousAccount&&account!==previousAccount?null:context);
+    this.value=value;
+    this.version=page.sourceVersion||this.version;
+    this.metaSignature=signature;
+    this.paint();
+    return true;
+  }
   async readOlder(before,limit,source='manual',held){
     const write=this.writeRevision;
     if(this.older&&this.older.before===before&&this.older.write===write)return this.older.request;
@@ -498,6 +524,7 @@ class ChatTimelineSync {
       const previousAccount=this.value?.draftAccountIdentity;
       this.value={...page,[field]:carryChatSyncContext(meta,account&&previousAccount&&account!==previousAccount?null:context)};
       this.version=page.sourceVersion||this.version;
+      this.metaSignature=chatSyncMetaSignature(page);
     }
     if(controlsOnly){
       this.paint({cached:false});this.host.readFeedback?.finish();return;
@@ -873,14 +900,14 @@ class ChatTimelineSync {
     const meta=this.value?.session||this.value?.meta;
     return !!meta&&!meta.loadingHistory&&!this.host.cached&&!this.deferred;
   }
-  async readLiveHead(){
+  async readLiveHead(params={}){
     // A receipt makes a pre-write head obsolete. Release the one reader
     // even on mobile transports that take time to settle an aborted fetch.
     const controller=new AbortController();
     const superseded=new Promise(resolve=>{
       this.cancelHeadRead=()=>{resolve(null);controller.abort();};
     });
-    try{return await Promise.race([this.read('recent',{},'live',controller.signal),superseded]);}
+    try{return await Promise.race([this.read('recent',params,'live',controller.signal),superseded]);}
     finally{this.cancelHeadRead=null;}
   }
   async readChange(head){
@@ -899,30 +926,55 @@ class ChatTimelineSync {
           if(write!==this.writeRevision)continue;
           if(this.matchesCursor(update?.cursor)){
             if(await this.recoverConnection()===false)return false;
+            if(this.enabled&&this.waitPoll!==false)this.dirty=true;
             continue;
           }
           let deferHistory=false;
+          let polling=false,quiet=false;
           if(!this.enabled||this.needsRefresh){
             this.needsRefresh=false;await this.start('live');
+            polling=this.enabled&&this.waitPoll!==false;
           }else{
             this.host.readFeedback?.begin('live');
             const edit=update?.delta&&!this.deferred&&!this.host.cached&&
               window.BridgeChatSync.change?.(this.target,this.value,update);
             if(!edit&&update?.delta)window.BridgeChatSyncCache?.warm?.delete(this.target.scope);
-            const page=edit||await this.readLiveHead();
-            if(write!==this.writeRevision)continue;
-            // A successful read also refreshes connection metadata and clears
-            // transient transport notices when the transcript is unchanged.
-            if(page&&this.watching()){
-              deferHistory=!this.host.cached&&!this.deferred&&this.acceptedWrite===write&&runningTailAdvanced(this.value,page);
-              await this.mergeRecent(page,'live',!!edit);
+            let page=edit;
+            if(!page){
+              for(;;){
+                // 带 waitMs 的长轮询：服务端盯转写文件，变化时直接把新页放在响应里，省掉「推送帧 + 再 GET」一次往返。
+                const params=this.waitPoll===false?{}:{waitMs:8000};
+                try{page=await this.readLiveHead(params);break;}
+                catch(error){
+                  // 旧网关不认识 recent 的 waitMs：退回推送帧驱动的普通读取。
+                  if(params.waitMs&&error?.status===400&&this.watching()){this.waitPoll=false;continue;}
+                  throw error;
+                }
+              }
             }
-            else if(!page&&this.watching())this.host.readFeedback?.fail();
+            if(write!==this.writeRevision)continue;
+            if(page&&this.watching()){
+              if(page.notModified&&!Array.isArray(page.index)){
+                // 长轮询到期且索引没变：紧凑响应只带会话元数据，有变化才轻量更新。
+                quiet=true;polling=!!page.waited;
+                if(this.processes)this.refreshRunning();
+                this.applyMeta(page);
+              }else{
+                // A successful read also refreshes connection metadata and clears
+                // transient transport notices when the transcript is unchanged.
+                polling=!!page.waited||(!!edit&&this.waitPoll!==false);
+                deferHistory=!this.host.cached&&!this.deferred&&this.acceptedWrite===write&&runningTailAdvanced(this.value,page);
+                await this.mergeRecent(page,'live',!!edit);
+              }
+            }else if(!page&&this.watching())this.host.readFeedback?.fail();
           }
           if(this.watching()){
             if(await this.recoverConnection()===false)return false;
-            void this.reconcile(deferHistory);
+            // 长轮询到期没有变化时索引与回合都没变，不必重读已加载的历史区间。
+            if(!quiet)void this.reconcile(deferHistory);
           }
+          // 服务端支持长轮询：马上挂下一轮等待，不再等推送帧来敲门。
+          if(polling&&this.watching()&&!this.needsRefill)this.dirty=true;
         }catch(error){
           if(write!==this.writeRevision)continue;
           if(!this.watching())return;

@@ -103,7 +103,7 @@
     return Number.isFinite(stamp)&&stamp>0?stamp:0;
   };
   const dayOf=stamp=>{if(!stamp)return '日期未知';const d=new Date(stamp);return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');};
-  const pageKey=(mode,p)=>JSON.stringify([mode,...Object.entries(p||{}).filter(([key])=>!['version','ifVersion','known','omitTurn','turnLimit'].includes(key)).sort()]);
+  const pageKey=(mode,p)=>JSON.stringify([mode,...Object.entries(p||{}).filter(([key])=>!['version','ifVersion','known','omitTurn','turnLimit','waitMs'].includes(key)).sort()]);
   // Step order is local to a process. Only the latest reader can join
   // additional contiguous rows preceding its window on the gateway.
   const processLimit=params=>params.after==='latest'?100:Math.min(params.limit||20,100);

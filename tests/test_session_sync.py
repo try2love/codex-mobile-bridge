@@ -1858,8 +1858,10 @@ class SyncAuthorizationTests(unittest.TestCase):
     def test_watch_wait_parameter_is_bounded_and_watch_only(self):
         self.assertEqual(sync.parse_query({'mode': ['watch'], 'waitMs': ['8000']}),
                          ('watch', {'waitMs': 8000}))
-        for query in ({'mode': ['watch'], 'waitMs': ['8001']}, {'mode': ['recent'], 'waitMs': ['1']},
-                      {'mode': ['watch'], 'waitMs': ['-1']}):
+        self.assertEqual(sync.parse_query({'mode': ['recent'], 'waitMs': ['8000']}),
+                         ('recent', {'known': {}, 'waitMs': 8000}))
+        for query in ({'mode': ['watch'], 'waitMs': ['8001']}, {'mode': ['recent'], 'waitMs': ['8001']},
+                      {'mode': ['older'], 'waitMs': ['1']}, {'mode': ['watch'], 'waitMs': ['-1']}):
             with self.subTest(query=query), self.assertRaises(ValueError):
                 sync.parse_query(query)
 
