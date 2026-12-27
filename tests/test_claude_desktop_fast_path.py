@@ -33,8 +33,12 @@ class ClaudeDesktopFastPath(unittest.IsolatedAsyncioTestCase):
         self.adapter = Claude(self.folder/'claude', auto_connect=False)
         self.native = 'local-native-one'
         self.sid = gateway_id('code', self.native)
-        self.path = self.folder/'transcript.jsonl'
+        self.claude_root = self.folder/'claude-root'
+        self.path = self.claude_root/'projects'/'project'/'transcript.jsonl'
+        self.path.parent.mkdir(parents=True)
         write_transcript(self.path, 12)
+        self.adapter.cli.profile_resolver = lambda: {
+            'origin': 'fixture', 'directory': str(self.claude_root), 'binary': '/usr/bin/false'}
         self.adapter.desktop_records[self.native] = self.path
         self.adapter.index[self.sid] = {
             'id': self.sid, 'nativeId': self.native, 'backend': 'code', 'title': 'Fixture',
@@ -201,6 +205,112 @@ class ClaudeDesktopFastPath(unittest.IsolatedAsyncioTestCase):
             new.parent.mkdir(parents=True)
             write_transcript(new, 3)
             self.assertEqual(self.adapter._desktop_transcript(self.native), new)
+
+    async def test_fresh_detail_bypasses_stale_index_state_for_write_preflights(self):
+        self.adapter.index[self.sid]['permissionMode'] = 'plan'
+        calls = []
+
+        async def call(kind, method, *args):
+            calls.append((kind, method, args))
+            return {'sessionId': self.native, 'cwd': str(self.folder), 'permissionMode': 'default',
+                    'lastActivityAt': 123.0, 'turnRunning': False}
+
+        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory']},
+                                    call=AsyncMock(side_effect=call))
+        result = await self.adapter.dispatch('detail', self.sid, {'fresh': True})
+        self.assertEqual(result['session']['permissionMode'], 'default')
+        self.assertEqual(calls[0][1], 'getSession')
+
+    async def test_symlinked_transcript_and_project_are_rejected(self):
+        outside = self.folder/'outside.jsonl'
+        write_transcript(outside, 4)
+        meta = self.folder/'local-native-one.json'
+        meta.write_text(json.dumps({'cliSessionId': 'linked-cli'}), encoding='utf-8')
+        linked_project = self.claude_root/'projects'/'linked'
+        linked_project.mkdir(parents=True)
+        (linked_project/'linked-cli.jsonl').symlink_to(outside)
+        self.adapter.desktop_records.pop(self.native, None)
+        self.adapter.desktop_record_links.pop(self.native, None)
+        self.adapter.discovery['dataHome'] = str(self.folder)
+        with patch('bridge.clients.claude.adapter.metadata_record_path',
+                   side_effect=lambda home, surface, native: str(meta)):
+            self.assertIsNone(self.adapter._desktop_transcript(self.native))
+            # A cached candidate is revalidated after it is replaced by a link.
+            self.adapter.desktop_records[self.native] = outside
+            self.assertIsNone(self.adapter._desktop_transcript(self.native))
+            self.assertNotIn(self.native, self.adapter.desktop_records)
+            # A linked project directory cannot expose a transcript outside the profile.
+            outside_dir = self.folder/'outside-project'
+            outside_dir.mkdir()
+            write_transcript(outside_dir/'linked-cli.jsonl', 4)
+            (linked_project/'linked-cli.jsonl').unlink()
+            linked_project.rmdir()
+            (self.claude_root/'projects'/'linked').symlink_to(outside_dir)
+            self.assertIsNone(self.adapter._desktop_transcript(self.native))
+
+    async def test_oversized_older_page_falls_back_to_desktop_with_native_boundary(self):
+        events = [
+            {'type': 'user', 'uuid': 'u0', 'message': {'role': 'user', 'content': 'zero'}},
+            {'type': 'assistant', 'uuid': 'u1', 'message': {'role': 'assistant', 'content': 'one'}},
+            {'type': 'assistant', 'uuid': 'u2', 'message': {'role': 'assistant', 'content': [
+                {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png', 'data': 'A' * (5 * 1024 * 1024)}}]}},
+            {'type': 'user', 'uuid': 'u3', 'message': {'role': 'user', 'content': 'three'}},
+            {'type': 'user', 'uuid': 'u4', 'message': {'role': 'user', 'content': 'four'}},
+            {'type': 'assistant', 'uuid': 'u5', 'message': {'role': 'assistant', 'content': 'five'}},
+        ]
+        with self.path.open('w', encoding='utf-8') as out:
+            for event in events:
+                out.write(json.dumps(event) + '\n')
+        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory']},
+                                    call=AsyncMock(side_effect=AssertionError('fast path must not ask Desktop')))
+        first = await self.adapter.dispatch('detail', self.sid, {'historyLimit': 2})
+        self.assertTrue(first['history']['hasMore'])
+        calls = []
+
+        async def call(kind, method, *args):
+            calls.append((kind, method, args))
+            return {'session': {'sessionId': self.native, 'cwd': str(self.folder), 'turnRunning': False},
+                    'transcript': [{'type': 'user', 'uuid': 'old', 'message': {'role': 'user', 'content': 'from desktop'}}],
+                    'history': {'before': 'older-boundary', 'hasMore': True}}
+
+        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory']},
+                                    call=AsyncMock(side_effect=call))
+        older = await self.adapter.dispatch('detail', self.sid, {
+            'historyLimit': 2, 'historyBefore': first['history']['before']})
+        self.assertEqual(older['messages'][0]['text'], 'from desktop')
+        self.assertEqual(calls[0][1], 'mobileDetail')
+        self.assertEqual(calls[0][2][1]['historyBefore'], 'u4')
+        self.assertTrue(older['history']['hasMore'])
+
+    async def test_local_tool_use_result_output_is_normalized_before_projection(self):
+        events = [
+            {'type': 'assistant', 'uuid': 'a1', 'message': {'role': 'assistant', 'content': [
+                {'type': 'tool_use', 'id': 'tool-1', 'name': 'Bash', 'input': {'command': 'printf hi'}}]}},
+            {'type': 'user', 'uuid': 'u1', 'message': {'role': 'user', 'content': [
+                {'type': 'tool_result', 'tool_use_id': 'tool-1', 'content': ''}]},
+             'toolUseResult': {'stdout': 'native-shell-output'}},
+        ]
+        with self.path.open('w', encoding='utf-8') as out:
+            for event in events:
+                out.write(json.dumps(event) + '\n')
+        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory']},
+                                    call=AsyncMock(side_effect=AssertionError('fast path must not ask Desktop')))
+        result = await self.adapter.dispatch('detail', self.sid, {'historyLimit': 4})
+        texts = '\n'.join(message.get('text', '') for message in result['messages'])
+        self.assertIn('native-shell-output', texts)
+
+    async def test_saved_context_usage_is_stale_when_session_revision_moved(self):
+        stale = time.time() - 3600
+        os.utime(self.path, (stale, stale))
+        self.adapter.context_cache[('code', self.native)] = {
+            'updated_at': 100.0, 'usage': {'usedTokens': 900, 'contextWindow': 1000},
+            'at': time.monotonic()}
+        self.adapter.index[self.sid]['updatedAt'] = 200.0
+        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory', 'getContextUsageSummary']},
+                                    call=AsyncMock(side_effect=AssertionError('stale usage must not be reused')))
+        result = await self.adapter.dispatch('detail', self.sid, {'historyLimit': 4})
+        self.assertIsNone(result['session']['contextUsage'])
+        self.assertEqual(result['session']['contextUsageStatus'], 'unavailable')
 
     async def test_measured_usage_is_restored_after_a_restart(self):
         directory = self.adapter.directory

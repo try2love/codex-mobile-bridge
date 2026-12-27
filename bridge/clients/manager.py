@@ -2387,7 +2387,7 @@ class DesktopSessions:
                 'files': workspace_references(rows, session.get('cwd'), host_files=True)}
 
     def _delivery_state(self, provider, sid):
-        detail = self._adapter_call(provider, 'detail', sid, {'historyLimit': 1})
+        detail = self._adapter_call(provider, 'detail', sid, {'historyLimit': 1, 'fresh': True})
         session = detail.get('session') or {}
         if session.get('id') != sid:
             return '', False, False, detail
@@ -2749,7 +2749,7 @@ class DesktopSessions:
                                   if key not in ('environment', 'modelCatalogIdentity')}
                 work_mode = dispatched.get('workMode') if action == 'send' else None
                 if work_mode is not None:
-                    detail = self._adapter_call(provider, 'detail', sid, {})
+                    detail = self._adapter_call(provider, 'detail', sid, {'fresh': True})
                     caps = detail.get('capabilities', {})
                     if not caps.get('goal' if work_mode == 'goal' else 'plan'):
                         raise ValueError('当前客户端未提供此原生工作模式')
