@@ -112,12 +112,15 @@ func contents(_ element: AXUIElement) -> String { text(element, kAXValueAttribut
 func connectorDraft(_ value: String, source: String) -> Bool {
     // Chromium exposes only the viewport slice of a long single-line Console
     // value, so a leftover connector script usually does not start with its
-    // header. Accept the draft when it is a slice of the script about to be
-    // injected; only the per-generation config at the head differs between
-    // scripts, so a middle or tail slice of a previous attempt still matches.
-    // Anything else is treated as someone else's input and preserved.
+    // header. Accept the draft only when it carries connector-specific
+    // ownership evidence and matches the script about to be injected; a short
+    // ordinary command that happens to occur in the source must be preserved.
     let draft = value.trimmingCharacters(in: .newlines)
-    return draft.isEmpty || draft.hasPrefix("/* codex bridge connector */") || source.contains(draft)
+    if draft.isEmpty || draft.hasPrefix("/* codex bridge connector */") { return true }
+    guard draft.utf16.count >= 16, source.contains(draft) else { return false }
+    let evidence = ["__claudeMobileBridge", "__codingRemoteInjectionError", "BRIDGE_OWNER_",
+                    "connectorRevision", "inspectionMarker", "claude.web"]
+    return evidence.contains(where: { draft.contains($0) })
 }
 func focusedWithin<Element>(_ expected: Element, focused: Element?, parent: (Element) -> Element?, equal: (Element, Element) -> Bool) -> Bool {
     var cursor = focused
@@ -409,12 +412,16 @@ do {
               !consoleTab(role: "AXButton", identifier: "", description: "Message Claude", title: "") else {
             throw SetupError(state: "error", reason: "Console tab selector self-check failed")
         }
-        let script = "/* codex bridge connector */(async () => { const config = {\"generation\":\"a\"}; const body = 1; })()"
-        let stale = "/* codex bridge connector */(async () => { const config = {\"generation\":\"b\"}; const body = 1; })()"
+        let script = "/* codex bridge connector */(async () => { const config = {\"generation\":\"a\"}; const bridge = window.__claudeMobileBridge; const rows = await api.LocalSessions.getAll(); const body = 1; })()"
+        let stale = "/* codex bridge connector */(async () => { const config = {\"generation\":\"b\"}; const bridge = window.__claudeMobileBridge; const rows = await api.LocalSessions.getAll(); const body = 1; })()"
+        let slice = "const bridge = window.__claudeMobileBridge; const rows = await api.LocalSessions.getAll(); const body = 1; })()"
         guard connectorDraft("", source: script), connectorDraft(script, source: script),
-              connectorDraft("const body = 1; })()", source: script),
-              connectorDraft("const body = 1; })()", source: stale),
+              connectorDraft(slice, source: script),
+              connectorDraft(slice, source: stale),
               connectorDraft("/* codex bridge connector */", source: script),
+              !connectorDraft("window", source: script),
+              !connectorDraft("null", source: script),
+              !connectorDraft("await api.LocalSessions.getAll()", source: script),
               !connectorDraft("console.log('user input')", source: script),
               !connectorDraft("const body = 2; })()", source: script) else {
             throw SetupError(state: "error", reason: "Console draft recognition self-check failed")

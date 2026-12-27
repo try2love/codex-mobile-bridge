@@ -50,13 +50,17 @@ print("owner error marker fixtures passed")
         pure = source[source.index('func connectorDraft('):source.index('func focusedWithin<')]
         fixture = r'''import Foundation
 ''' + pure + r'''
-let script = "/* codex bridge connector */(async () => { const config = {\"generation\":\"a\"}; const body = 1; })()"
-let stale = "/* codex bridge connector */(async () => { const config = {\"generation\":\"b\"}; const body = 1; })()"
+let script = "/* codex bridge connector */(async () => { const config = {\"generation\":\"a\"}; const bridge = window.__claudeMobileBridge; const rows = await api.LocalSessions.getAll(); const body = 1; })()"
+let stale = "/* codex bridge connector */(async () => { const config = {\"generation\":\"b\"}; const bridge = window.__claudeMobileBridge; const rows = await api.LocalSessions.getAll(); const body = 1; })()"
+let slice = "const bridge = window.__claudeMobileBridge; const rows = await api.LocalSessions.getAll(); const body = 1; })()"
 precondition(connectorDraft("", source: script))
 precondition(connectorDraft(script, source: script))
-precondition(connectorDraft("const body = 1; })()", source: script))
-precondition(connectorDraft("const body = 1; })()", source: stale))
+precondition(connectorDraft(slice, source: script))
+precondition(connectorDraft(slice, source: stale))
 precondition(connectorDraft("/* codex bridge connector */", source: script))
+precondition(!connectorDraft("window", source: script))
+precondition(!connectorDraft("null", source: script))
+precondition(!connectorDraft("await api.LocalSessions.getAll()", source: script))
 precondition(!connectorDraft("console.log('user input')", source: script))
 precondition(!connectorDraft("const body = 2; })()", source: script))
 print("connector draft fixtures passed")
