@@ -33,7 +33,10 @@ final class SystemReader: NSObject, AVSpeechSynthesizerDelegate {
         guard let voice = available.first(where: { $0.identifier == preferred?.identifier })
                 ?? available.first(where: { $0.language.prefix(2) == language.prefix(2) })
                 ?? available.first(where: { $0.language == AVSpeechSynthesisVoice.currentLanguageCode() })
-        else { return false }
+        else {
+            finish(id, "noVoice")
+            return true
+        }
         stop()
         let phrase = AVSpeechUtterance(string: text)
         phrase.voice = voice

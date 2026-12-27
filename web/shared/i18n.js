@@ -780,6 +780,7 @@ const en={
 "前进约 10 秒":"Forward about 10 seconds",
 "后退约 10 秒":"Back about 10 seconds",
 "本机暂时没有可用的系统朗读声音":"No local system voice is available",
+"播放失败，点按扬声器重试":"Playback failed. Tap the speaker to try again.",
 "这条回复没有可朗读的正文":"No readable text in this reply",
 "无法读取这条回复":"Could not load this reply",
 "输入建议":"Message suggestions",

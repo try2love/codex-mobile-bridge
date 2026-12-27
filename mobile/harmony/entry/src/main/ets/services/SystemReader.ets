@@ -58,7 +58,7 @@ export class SystemReader {
       if (!current()) { return; }
       const voice = voices.find(v => v.language.replace('_', '-') === request.lang) ??
         voices.find(v => v.language.slice(0, 2) === request.lang.slice(0, 2)) ?? voices[0];
-      if (!voice) { finish('error'); return; }
+      if (!voice) { finish('noVoice'); return; }
       const engine = await textToSpeech.createEngine({ language: voice.language, person: voice.person, online: 1 });
       if (!current()) { engine.shutdown(); return; }
       this.engine = engine;

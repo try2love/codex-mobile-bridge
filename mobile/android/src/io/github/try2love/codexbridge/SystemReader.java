@@ -18,10 +18,11 @@ final class SystemReader {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable idle = this::close;
     private TextToSpeech engine;
-    private String current, text, language;
+    private String current, text, language, utterance, selectedLanguage;
     private float rate;
     private int generation;
-    private boolean ready;
+    private long sequence;
+    private boolean ready, warming;
 
     SystemReader(Context owner, Result result) {
         context = owner.getApplicationContext();
@@ -60,16 +61,18 @@ final class SystemReader {
                     }
                     ready = true;
                     engine.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-                        @Override public void onStart(String id) {}
-                        @Override public void onDone(String id) { main.post(() -> complete(id, "end")); }
-                        @Override public void onError(String id) { main.post(() -> complete(id, "error")); }
+                        @Override public void onStart(String id) {
+                            main.post(() -> { if (id.equals(utterance)) text = null; });
+                        }
+                        @Override public void onDone(String id) { main.post(() -> progress(id, "end")); }
+                        @Override public void onError(String id) { main.post(() -> progress(id, "error")); }
                         @Override public void onStop(String id, boolean interrupted) {
-                            main.post(() -> complete(id, "interrupted"));
+                            main.post(() -> progress(id, "interrupted"));
                         }
                     });
-                    if (current != null) speak();
+                    if (current != null) speak(true);
                 }));
-            } else if (ready) speak();
+            } else if (ready) speak(false);
             return true;
         } catch (Exception invalid) {
             return false;
@@ -95,30 +98,50 @@ final class SystemReader {
         return selected != null ? selected : local(preferred) ? preferred : null;
     }
 
-    private void speak() {
-        String id = current;
+    // A cold engine may connect before the local voice is ready. Only retry before
+    // the first start callback. A new utterance id rejects any late callbacks.
+    private void speak(boolean first) {
+        warming = first;
+        String id = utterance = Long.toString(++sequence);
+        String failure = "error";
         try {
-            Voice choice = choose();
-            if (choice != null && engine.setVoice(choice) == TextToSpeech.SUCCESS && local(engine.getVoice())
-                    && engine.setSpeechRate(rate) == TextToSpeech.SUCCESS
-                    && engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.SUCCESS) {
-                text = null;
-                return;
+            boolean selected = language.equals(selectedLanguage) && local(engine.getVoice());
+            if (!selected) {
+                Voice voice = choose();
+                if (voice == null) failure = "noVoice";
+                else selected = engine.setVoice(voice) == TextToSpeech.SUCCESS && local(engine.getVoice());
+                selectedLanguage = selected ? language : null;
             }
+            if (selected && engine.setSpeechRate(rate) == TextToSpeech.SUCCESS
+                    && engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.SUCCESS) return;
         } catch (RuntimeException ignored) {}
-        main.post(() -> complete(id, "error"));
+        String reason = failure;
+        main.post(() -> progress(id, reason));
+    }
+
+    private void progress(String id, String status) {
+        if (!id.equals(utterance)) return;
+        utterance = null;
+        if (warming && text != null && ("error".equals(status) || "noVoice".equals(status))) {
+            long ticket = sequence;
+            main.postDelayed(() -> {
+                if (current != null && sequence == ticket && ready) speak(false);
+            }, 600);
+            return;
+        }
+        complete(current, status);
     }
 
     private void complete(String id, String state) {
         if (id == null || !id.equals(current)) return;
-        current = text = null;
+        current = text = utterance = null;
         main.postDelayed(idle, 15000);
         result.send(id, state);
     }
 
     private void cancel() {
         if (current == null) return;
-        current = text = null;
+        current = text = utterance = null;
         if (engine != null) try { engine.stop(); } catch (RuntimeException ignored) {}
         main.postDelayed(idle, 15000);
     }
@@ -128,6 +151,7 @@ final class SystemReader {
         cancel();
         main.removeCallbacks(idle);
         ready = false;
+        selectedLanguage = null;
         if (engine != null) {
             try { engine.shutdown(); } catch (RuntimeException ignored) {}
             engine = null;

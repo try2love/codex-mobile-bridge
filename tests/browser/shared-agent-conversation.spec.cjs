@@ -1123,3 +1123,21 @@ test('browser reader never selects a remote voice or speaks activity text',async
   await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
   await expect(page.locator('.reading-strip')).toHaveCount(0);
 });
+
+test('reader controls and transient failures use the chosen interface language',async({page})=>{
+  await openAgent(page,'claude',{completed:true});
+  await page.evaluate(()=>BridgeI18n.setLanguage('en'));
+  await installLocalReader(page);
+  const chat=page.locator('[data-agent-fixture]');
+  await chat.locator('.message-speak').click();
+  const strip=chat.locator('.reading-strip');
+  await expect(strip.getByRole('slider')).toHaveAttribute('aria-label','Reading progress');
+  await expect(strip.getByRole('button',{name:'Pause reading'})).toBeVisible();
+  await page.evaluate(()=>readerEvents.ends.at(-1)('error'));
+  await expect(page.getByText('Playback failed. Tap the speaker to try again.',{exact:true})).toBeVisible();
+  await expect(strip).toHaveCount(0);
+  await chat.locator('.message-speak').click();
+  await page.evaluate(()=>readerEvents.ends.at(-1)('noVoice'));
+  await expect(page.getByText('No local system voice is available',{exact:true})).toBeVisible();
+  await expect(strip).toHaveCount(0);
+});

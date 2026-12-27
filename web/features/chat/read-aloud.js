@@ -75,7 +75,7 @@ const ReadAloudText = (() => {
 
 // This reader has no gateway, microphone or downloadable speech dependencies.
 const BridgeReadAloud = (() => {
-  const t = label => window.BridgeI18n?.t(label) || label;
+  const t = label => typeof BridgeI18n !== 'undefined' ? BridgeI18n.t(label) : label;
   const rates = [.75, 1, 1.25, 1.5, 1.75, 2];
   const get = key => { try { return localStorage.getItem('bridge-reading:' + key); } catch { return null; } };
   function set(key, value) {
@@ -101,7 +101,7 @@ const BridgeReadAloud = (() => {
       /[a-z]/i.test(part.text) ? 'en-US' : document.documentElement.lang || navigator.language;
     if (window.BridgeDeviceReading) return window.BridgeDeviceReading.play(part.text, lang, rate, done);
     const synth = window.speechSynthesis;
-    if (!synth || !window.SpeechSynthesisUtterance) throw Error();
+    if (!synth || !window.SpeechSynthesisUtterance) { done('noVoice'); return; }
     let utterance, timer, stopped = false;
     function start() {
       const voices = synth.getVoices().filter(v => v.localService === true);
@@ -124,7 +124,7 @@ const BridgeReadAloud = (() => {
       try { start(); } catch { done('error'); }
     }
     if (!start()) {
-      timer = setTimeout(() => done('error'), 1800);
+      timer = setTimeout(() => done('noVoice'), 1800);
       synth.addEventListener?.('voiceschanged', ready);
     }
     return () => {
@@ -266,7 +266,8 @@ const BridgeReadAloud = (() => {
         if (generation !== this.generation) return;
         if (!this.current()) return this.stop();
         if (result !== 'end') {
-          if (result !== 'interrupted') alert('本机暂时没有可用的系统朗读声音');
+          if (result === 'noVoice') alert('本机暂时没有可用的系统朗读声音');
+          else if (result !== 'interrupted') alert('播放失败，点按扬声器重试');
           return this.stop();
         }
         this.cancelSpeech = null;
