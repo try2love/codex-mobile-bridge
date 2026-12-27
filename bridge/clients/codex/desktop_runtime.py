@@ -1142,6 +1142,9 @@ def restore_live_takeover(home, app, cli):
     if not config or not (directory(home) / 'active.json').exists():
         return False
     error = '原生连接已变化，请核对电脑上的 Codex；当前任务未受影响'
+    enabled = {'version': VERSION, 'home': str(Path(home).resolve()), 'enabled': True}
+    path = directory(home)/'takeover.json'
+    armed = False
     try:
         record = _read(directory(home) / 'active.json')
         if record.get('app') != app:
@@ -1155,15 +1158,26 @@ def restore_live_takeover(home, app, cli):
         if (retained['record']['app'] != app or config['cli'] != str(Path(cli).resolve()) or
                 config['application'] != app['image']):
             raise ValueError(error)
-        DesktopIPC.probe_retained(home, retained)
-        if (takeover_state(home) != state or settings(home) != config or
+        def arm():
+            # Existing adapters reject even initialize while disabled. Only arm
+            # following peer verification, under the shared initialization lock.
+            nonlocal armed
+            if (takeover_state(home) != state or settings(home) != config or
+                    _retained_endpoint(home) != retained):
+                raise ValueError(error)
+            _write(path, json.dumps(enabled))
+            armed = True
+
+        DesktopIPC.probe_retained(home, retained, arm)
+        if (not armed or takeover_state(home) != enabled or settings(home) != config or
                 _retained_endpoint(home) != retained):
             raise ValueError(error)
+        armed = False
     except (OSError, IPCError, KeyError, TypeError, ValueError) as exc:
         raise ValueError(error) from exc
-    # Recapture the current launch environment on registration, just as on a cold enable.
-    _write(directory(home)/'takeover.json', json.dumps({'version': VERSION,
-           'home': str(Path(home).resolve()), 'enabled': True}))
+    finally:
+        if armed and takeover_state(home) == enabled:
+            _write(path, json.dumps(state))
     return True
 
 

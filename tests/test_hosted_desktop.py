@@ -1029,10 +1029,15 @@ class HostedSessionTests(unittest.TestCase):
             runtime._write(root/(name + '.json'), json.dumps(data))
         endpoint = {'path': '/fixture/host.sock', 'controlToken': 'a' * 64, 'generation': 'one', 'record': record}
         before = (root/'active.json').read_bytes()
-        for changed in (True, False):
+        for failure in ('changed', 'rejected', None):
             left, right = socket.socketpair()
             self.addCleanup(left.close); self.addCleanup(right.close)
-            follower = _Follower(right, 'desktop-runtime:one', endpoint['controlToken'], 'one', self.sessions)
+            def require_enabled():
+                # Deployed adapters check this on every request, including initialize.
+                if runtime.takeover_disabled(home) or failure == 'rejected':
+                    raise AppServerRequestNotSent('disabled')
+            follower = _Follower(right, 'desktop-runtime:one', endpoint['controlToken'], 'one', self.sessions,
+                                 verify=require_enabled)
             self.addCleanup(follower.close)
             threading.Thread(target=follower.read, daemon=True).start()
             def verify(*_):
@@ -1040,15 +1045,17 @@ class HostedSessionTests(unittest.TestCase):
                 self.assertIsNone(runtime.hosted_endpoint(home))
             with patch('bridge.clients.codex.ipc.connect_stream', return_value=left), \
                  patch.object(runtime, '_retained_endpoint', side_effect=[
-                     endpoint, endpoint, dict(endpoint, generation='other') if changed else endpoint, endpoint]), \
+                     endpoint, endpoint, endpoint, dict(endpoint, generation='other') if failure == 'changed' else endpoint, endpoint]), \
                  patch.object(runtime, 'verify_hosted_peer', side_effect=verify) as peer:
-                if changed:
+                if failure:
                     with self.assertRaisesRegex(ValueError, '原生连接已变化'):
                         runtime.restore_live_takeover(home, app, home/'cli')
                 else:
                     self.assertTrue(runtime.restore_live_takeover(home, app, home/'cli'))
                 peer.assert_called_once_with(left, endpoint)
-            self.assertEqual(runtime.takeover_disabled(home), changed)
+            self.assertEqual(runtime.takeover_disabled(home), bool(failure))
+            if failure:
+                self.assertEqual(runtime.takeover_state(home), state)
             self.assertEqual((root/'active.json').read_bytes(), before)
             self.assertEqual([m['method'] for m in self.writes], ['initialize'])
 

@@ -659,7 +659,7 @@ const en={
   "正在初始化 Codex 连接": "Initializing the Codex connection",
   "重新启动 Codex？": "Restart Codex?",
   "Codex 尚未建立原生连接，可初始化连接。": "Codex is not connected. Initialize the connection to continue.",
-  "网关将自动准备 Codex 原生连接。需要时会正常退出并重新启动 Codex；账号、聊天记录和草稿会保留。检测到活动任务时不会重启。": "The gateway will prepare the native Codex connection and restart Codex normally if needed. Accounts, chat history, and drafts are retained. Active tasks prevent a restart.",
+  "网关会优先恢复已解除的原生连接。需要重启 Codex 时会先检查任务，检测到活动任务或待确认操作时不会重启。账号、聊天记录和草稿会保留。": "The gateway first tries to restore the existing connection. Active tasks and pending approvals prevent a restart. Accounts, chat history, and drafts are retained.",
   "已完成，用时 {seconds} 秒": "Completed in {seconds} sec",
   "完成后发送 · 输入 / 查看指令": "Send when done · / commands",
   "继续这条聊天 · 输入 / 查看指令": "Continue chat · / commands",

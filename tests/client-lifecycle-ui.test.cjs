@@ -27,7 +27,7 @@ test('Codex initialization remains a manual recovery option for a reported conne
 });
 test('Codex initialization explains automatic preparation and keeps cancellation write-free',async()=>{
  const ui=fixture(),pending=ui.initialize({id:'codex',name:'Codex',running:true});
- const dialog=ui.dialog();assert.match(dialog.textContent,/Codex.*正常.*重新启动/);
+ const dialog=ui.dialog();assert.match(dialog.textContent,/Codex.*优先恢复.*原生连接.*活动任务或待确认操作时不会重启/);
  assert.doesNotMatch(dialog.textContent,/Claude|开发者工具|ZCode/);
  dialog.children.at(-1).children.at(-1).onclick();assert.equal(await pending,false);
 });

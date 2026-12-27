@@ -168,7 +168,7 @@ class DesktopIPC:
         self._connect(deadline, hosted_endpoint)
 
     @classmethod
-    def probe_retained(cls, home, expected):
+    def probe_retained(cls, home, expected, verified):
         """Authenticate a disposable follower, never fall back to another IPC route."""
         from bridge.clients.codex.desktop_runtime import _retained_endpoint
 
@@ -180,11 +180,11 @@ class DesktopIPC:
 
         probe = cls('', codex_home=home)
         try:
-            probe._connect(time.monotonic() + 5, endpoint)
+            probe._connect(time.monotonic() + 5, endpoint, verified)
         finally:
             probe.close()
 
-    def _connect(self, deadline, hosted_endpoint):
+    def _connect(self, deadline, hosted_endpoint, verified=None):
         with self.connect_lock:
             if self.client_id and self.socket:
                 return
@@ -226,6 +226,8 @@ class DesktopIPC:
                 self.endpoint_identity = identity
             threading.Thread(target=self._read_loop, args=(sock,), daemon=True).start()
             try:
+                if hosted and verified:
+                    verified()
                 params = {"clientType": "codex-mobile-bridge"}
                 if hosted:
                     params.update({key: hosted[key] for key in ('generation', 'controlToken')})
