@@ -10,6 +10,8 @@ Status: implemented
 
 只对已连接的本机桌面会话开放。跟随原版的 thread/sample 调用，按会话和最后完成的轮次复用 composer_predictions 中的建议。聚焦空输入框后仍没有记录才使用固定提示词采样，按轮次去重。页面只能指定来源轮次和是否允许采样，不能指定提示词、模型或工具。灰字作为占位符，空格接受后走原有草稿路径。
 
+旧版共享中继的服务端和电脑连接器都按动作校验请求。缓存查询和聚焦采样共用会话级 POST prediction，两个端点都要更新。GET 仍被拒绝。局域网和普通反向代理不经过这层校验。
+
 ## Alternatives considered
 
 本机 Codex CLI 0.180.0-alpha.5.1 的 thread/prediction/request 实测返回 -32601。普通对话发送会产生新轮次，无法保证草稿语义。
