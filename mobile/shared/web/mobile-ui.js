@@ -322,8 +322,19 @@
     const connectionName = '__BRIDGE_CONNECTION_NAME__';
     const renderAddress = () => {
       if(!bound)return;
-      const address=window.BridgeChannelLink?.address||location.origin;
-      name.textContent=address;computer.title=connectionName?connectionName+' — '+address:address;
+      // A direct document is served by the phone. Its origin identifies the
+      // WebView listener, not the gateway. Only display a committed route.
+      const route=window.BridgeChannelLink?.address;
+      const localView=window.BridgeDirect||window.BridgeCloudWorkbench;
+      let address=route||location.origin;
+      if(localView&&address===location.origin)address=window.BridgeDirect?channelState()?.current:null;
+      try {
+        const url=new URL(address);
+        if(!['http:','https:'].includes(url.protocol)||url.origin!==address||localView&&address===location.origin)address=null;
+      } catch { address=null; }
+      const device=computer.dataset.deviceName;
+      name.textContent=address||connectionName||(device!==location.host&&device)||'';
+      computer.title=connectionName&&address?connectionName+' — '+address:name.textContent;
       computer.removeAttribute?.('role');computer.removeAttribute?.('tabindex');computer.removeAttribute?.('aria-label');
     };
     document.addEventListener('bridge-computer',renderAddress);

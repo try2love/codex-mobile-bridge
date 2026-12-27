@@ -33,6 +33,20 @@ test('a late verified catalog replaces the alias, including an initially empty n
   assert.ok(f.computer.title.includes('https://fixed.example'));assert.deepEqual(f.store,{});
  }
 });
+test('direct pages display the active gateway, never the internal WebView listener',()=>{
+ const f=fixture('Mac'),{window,location}=f.context;
+ location.origin='http://127.0.0.1:38309';location.host='127.0.0.1:38309';
+ window.BridgeDirect={};window.BridgeChannelLink={address:location.origin};
+ let current='http://192.168.0.8:8788';
+ window.prompt=(_command,action)=>action==='read'?JSON.stringify({current}):null;
+ f.events['bridge-computer']();window.BridgeMobileChannels.bound();f.events['bridge-computer']();
+ assert.equal(f.name.textContent,current);
+ current='https://test.example';window.BridgeChannelLink.address=current;
+ f.events['bridge-computer']();assert.equal(f.name.textContent,current);
+ window.BridgeChannelLink.address=location.origin;current='https://bad.example/?pairing=secret';
+ f.events['bridge-computer']();assert.equal(f.name.textContent,'Mac');
+ assert.doesNotMatch(f.computer.title,/127\.0\.0\.1|secret/);
+});
 test('an empty connection name keeps the gateway device label',()=>{
  const f=fixture(null);assert.equal(f.computer.role,undefined);assert.equal(f.clicks.click,undefined);
 });

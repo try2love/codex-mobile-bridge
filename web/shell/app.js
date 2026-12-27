@@ -469,13 +469,14 @@ async function start(pairingToken=null){
   if(!auth.authenticated&&auth.pairingOnly)return showPairingRequired(auth);
   if(!auth.authenticated){if(auth.authStatus&&auth.authStatus!=='anonymous')void window.BridgeChatSyncCache?.suspend(auth.authStatus);clearListSnapshot();showLogin(auth.passwordless,auth.loginStatus);return;}csrf=auth.csrf;await enter(auth);
 }
-async function refreshComputer(){
-  $('connected-computer').dataset.deviceName=location.host;
-  $('computer-name').textContent=location.host;$('connected-computer').title=location.host;
-  try{const auth=await api('/api/auth');if(!auth.authenticated||$('app').hidden)return;
+async function refreshComputer(verified){
+  const fallback=window.BridgeDirect||window.BridgeCloudWorkbench?'':location.host;
+  $('connected-computer').dataset.deviceName=verified?.computer?.name||fallback;
+  $('computer-name').textContent=$('connected-computer').title=$('connected-computer').dataset.deviceName;
+  try{const auth=verified?.computer?verified:await api('/api/auth');if(!auth.authenticated||$('app').hidden)return;
     const binding=$('mobile-binding-status');binding.hidden=!auth.trustedDevice;binding.setAttribute('data-i18n','此手机已绑定，可在电脑网关的“登录设备”中解除绑定。');binding.textContent=t('此手机已绑定，可在电脑网关的“登录设备”中解除绑定。');
-    const name=auth.computer?.name||location.host;$('connected-computer').dataset.deviceName=name;$('computer-name').textContent=name;
-    $('connected-computer').title=[name,auth.computer?.platform,location.host].filter(Boolean).join(' · ');
+    const name=auth.computer?.name||fallback;$('connected-computer').dataset.deviceName=name;$('computer-name').textContent=name;
+    $('connected-computer').title=[name,auth.computer?.platform,fallback].filter(Boolean).join(' · ');
   }catch{/* Older or temporarily unavailable gateways keep the connected address. */}
   finally{document.dispatchEvent(new Event('bridge-computer'));}
 }
@@ -525,7 +526,7 @@ async function enter(authInfo,{preview=false}={}){
     if(window.OfflineChatReader?.cold){
       const name=verified.computer?.name||t('离线');
       $('connected-computer').dataset.deviceName=name;$('connected-computer').title=name;$('computer-name').textContent=name;
-    }else refreshComputer();
+    }else refreshComputer(verified);
     const clientsReady=clientNavigation.refresh();
     if(!window.OfflineChatReader?.cold)accountsPanel?.refresh();
     if(isCodexClient(clientNavigation.provider))loadList(true).catch(async e=>{await clientsReady.catch(()=>{});if(isCodexClient(clientNavigation.provider))toast(e);});
