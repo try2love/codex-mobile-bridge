@@ -63,7 +63,12 @@ fn legacy_plugin_accepts_only_the_original_development_manifests() -> Result<()>
     ));
     for bytes in [&original, &original.replace('\n', "\r\n")] {
         fs::write(&manifest, bytes)?;
-        identity::verify_legacy_package(package.path())?;
+        assert_eq!(identity::verify_legacy_package(package.path())?, 12);
+        fs::write(
+            &manifest,
+            bytes.replace(r#""revision": 12"#, r#""revision": 11"#),
+        )?;
+        assert!(identity::verify_legacy_package(package.path()).is_err());
         fs::write(&manifest, bytes.replace("pack:local", "preinstall"))?;
         assert!(identity::verify_legacy_package(package.path()).is_err());
     }
@@ -138,7 +143,7 @@ async fn exported_plugin_is_bound_to_one_profile_and_remains_read_only_after_res
         json!([{"file":file,"profile":"selected"}])
     );
     let review = execute(&console, preview.clone()).await?;
-    assert_eq!(review["plugin"]["revision"], 11);
+    assert_eq!(review["plugin"]["revision"], 12);
     let wrong = bind(&review);
     stop(host).await?;
     let host = launch(root).await?;

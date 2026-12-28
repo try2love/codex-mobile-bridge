@@ -429,6 +429,52 @@ class Auth:
                 return
         raise ValueError('确认码不匹配或已过期，请核对手机和所选设备')
 
+    @staticmethod
+    def _phone_key(session):
+        key = session.get('deviceKey')
+        if session.get('trustedDevice') is True and isinstance(key, str) and key:
+            return key
+
+    def _device_rows(self):
+        pending = {owner for (owner, _), (_, deadline) in self.pending_devices.items() if deadline > time.monotonic()}
+        private = {'id', 'deviceId', 'csrf', 'deviceKey', 'routeBindings', 'routeUpgrade', 'routeRenewal', 'routeLegacyRenewal'}
+        active = [(sid, row) for sid, row in self.sessions.items() if self.valid(row)]
+        active.sort(key=lambda pair: (pair[1]['lastSeen'], pair[1].get('created', 0)), reverse=True)
+        devices, result = {}, []
+        for sid, session in active:
+            row = {field: value for field, value in session.items() if field not in private}
+            row['id'] = sid
+            row['clientInfo'] = session.get('clientInfo') or describe_device(session.get('userAgent', ''))
+            if sid in pending:
+                row['confirmationPending'] = True
+            public = self._phone_key(session)
+            if public:
+                # A reference within this snapshot, never a device key or a persistent identifier.
+                row['deviceId'] = devices.setdefault(public, sid)
+            result.append(row)
+        return result
+
+    def _revoke_device(self, value):
+        sid, confirmed = value.get('id'), value.get('ids')
+        if (set(value) != {'action', 'id', 'ids'} or not isinstance(sid, str) or not isinstance(confirmed, list)
+                or not all(isinstance(item, str) for item in confirmed)):
+            raise ValueError('无效的设备解绑请求')
+        # The desktop confirms the set it saw. Only the live, locked key match determines membership.
+        public = self._phone_key(self.sessions.get(sid, {}))
+        members = {key for key, row in self.sessions.items()
+                   if public and self._phone_key(row) == public and self.valid(row)}
+        if sid not in members or len(confirmed) != len(members) or set(confirmed) != members:
+            raise ValueError('设备的登录记录已变化，请重新确认。')
+        before = self.sessions
+        self.sessions = {key: row for key, row in before.items() if key not in members}
+        try:
+            self.persist()
+        except Exception:
+            self.sessions = before
+            raise
+        for key in members:
+            self._discard_usage(key)
+
     def manage(self, value):
         """Local desktop control only; never exposed as a public HTTP endpoint."""
         with self.lock:
@@ -443,6 +489,8 @@ class Auth:
                 self.failures.pop(address, None)
                 self.policy['blocklist'] = [ip for ip in self.policy['blocklist'] if ip != address]
                 self.persist()
+            elif action == 'revoke-device':
+                self._revoke_device(value)
             elif action in ('revoke', 'block'):
                 session = self.sessions.get(value.get('id'))
                 if session and action == 'block':
@@ -476,9 +524,6 @@ class Auth:
                 return self.usage.summary(key)
             elif action != 'list':
                 raise ValueError('未知设备管理操作')
-            pending = {owner for (owner, _), (_, deadline) in self.pending_devices.items() if deadline > time.monotonic()}
             return {'policy': {k: list(v) if isinstance(v, list) else v for k, v in self.policy.items()},
                     'autoBlocks': sorted(self.auto_blocks.values(), key=lambda row: row['blockedAt'], reverse=True),
-                    'sessions': sorted([{'id': k, **({'confirmationPending': True} if k in pending else {}), 'clientInfo': v.get('clientInfo') or describe_device(v.get('userAgent', '')), **{field: val for field, val in v.items() if field not in ('csrf', 'deviceKey', 'routeBindings', 'routeUpgrade', 'routeRenewal', 'routeLegacyRenewal')}}
-                                        for k, v in self.sessions.items() if self.valid(v)],
-                                       key=lambda row: row['lastSeen'], reverse=True)}
+                    'sessions': self._device_rows()}

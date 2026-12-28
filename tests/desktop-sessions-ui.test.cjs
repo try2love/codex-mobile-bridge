@@ -1476,35 +1476,35 @@ test('explicit Bridge project and section grouping preserves execution location'
  assert.ok(ui.view.rows.every(row=>row.cwd==='/original'));
 });
 
-for(const [provider,backend,runtime] of [['claude','code','local'],['claude','cowork','local'],['claude','cli','local'],['claude','cli','wsl'],['deepseek','desktop','local']])test(`${provider} ${backend} ${runtime} send shows pending content synchronously and confirms only after acknowledgement`,async()=>{
+for(const [provider,backend,runtime] of [['claude','code','local'],['claude','cowork','local'],['claude','cli','local'],['claude','cli','wsl'],['deepseek','desktop','local'],['antigravity','app','local'],['zcode','desktop','local']])test(`${provider} ${backend} ${runtime} send stays in the button and only the native echo enters history`,async()=>{
  const ui=fixture(),view=ui.view;await view.choose(provider);await view.open('a');view.state={...view.state,backend,runtime,connectionState:'ready'};
  let finish;ui.setHandler((url,body)=>body?new Promise(resolve=>finish=resolve):Promise.resolve(url.includes('/detail')?{session:{id:'a',status:'idle',capabilities:{}},messages:[{id:'native',role:'user',text:'slow message'}]}:{sessions:[]}));
  view.input.value='slow message';const sending=view.submit();
- assert.equal(view.sendFeedback.hidden,false);assert.match(view.sendFeedback.textContent,/正在发送….*slow message/);assert.equal(view.send.disabled,true);assert.equal(ui.notices.length,0);
+ assert.equal(view.sendingHere(),true);assert.equal(view.form.querySelectorAll('.ds-send-feedback').length,0);assert.equal(view.send.disabled,true);assert.equal(ui.notices.length,0);
  await view.submit();assert.equal(ui.calls.filter(call=>call.body).length,1,'a second click does not submit twice');
- view.applyDetail({session:{id:'a',status:'idle',capabilities:{}},messages:[{id:'native',role:'user',text:'slow message'}]});assert.equal(view.messages.querySelectorAll('.message').length,1,'pending preview is not a second native-history bubble');assert.equal(view.sendFeedback.hidden,false);
+ view.applyDetail({session:{id:'a',status:'idle',capabilities:{}},messages:[{id:'native',role:'user',text:'slow message'}]});assert.equal(view.messages.querySelectorAll('.message').length,1,'pending preview is not a second native-history bubble');assert.equal(view.sendingHere(),true);
  view.input.value='next draft';view.input.oninput();finish({status:'accepted'});await sending;
- assert.equal(view.sendFeedback.hidden,true);assert.equal(view.input.value,'next draft');assert.deepEqual(ui.notices,['已发送到会话']);
+ assert.equal(view.sendingHere(),false);assert.equal(view.input.value,'next draft');assert.deepEqual(ui.notices,[]);
 });
 
 test('queued send confirmation differs from delivery and failures keep the original draft and request id',async()=>{
  const ui=await opened(),view=ui.view;let writes=0,first;ui.setHandler(async(url,body)=>{if(!body)return url.includes('/detail')?{session:{id:'a',status:'idle',capabilities:{}},messages:[]}:{sessions:[]};writes++;first??=body.id;assert.equal(body.id,first);return writes===1?{status:'unknown',message:'结果待核对'}:{status:'queued'};});
- view.input.value='keep me';await view.submit();assert.equal(view.sendFeedback.hidden,true);assert.equal(view.input.value,'keep me');assert.deepEqual(ui.notices,['结果待核对']);assert.equal(writes,1);
+ view.input.value='keep me';await view.submit();assert.equal(view.sendingHere(),false);assert.equal(view.input.value,'keep me');assert.deepEqual(ui.notices,['结果待核对']);assert.equal(writes,1);
  view.freshDetail=true;await view.submit();assert.equal(writes,2);assert.equal(view.input.value,'');assert.equal(ui.notices.at(-1),'已加入待发送队列');
 });
 
 test('pending send feedback stays scoped across chat, provider and account changes',async()=>{
  for(const change of ['chat','provider','account','gateway','logout']){
   const ui=await opened(),view=ui.view;view.bindDraftGateway('gateway-a');view.bindDraftScope({draftAccountIdentity:'account-a'});let finish;
-  ui.setHandler((url,body)=>body?new Promise(resolve=>finish=resolve):Promise.resolve({sessions:[]}));view.input.value='private pending text';const sending=view.submit();assert.equal(view.sendFeedback.hidden,false);
+  ui.setHandler((url,body)=>body?new Promise(resolve=>finish=resolve):Promise.resolve({sessions:[]}));view.input.value='private pending text';const sending=view.submit();assert.equal(view.sendingHere(),true);
   if(change==='chat')view.sid='b';else if(change==='provider')view.provider='deepseek';else if(change==='account')view.bindDraftScope({draftAccountIdentity:'account-b'});else if(change==='gateway')view.bindDraftGateway('gateway-b');else view.clear();
-  view.updateComposer();assert.equal(view.sendFeedback.hidden,true,change);assert.equal(view.sendFeedback.textContent,'',change+' removes hidden private text');
-  finish({status:'accepted'});await sending;assert.equal(view.sendFeedback.hidden,true);assert.equal(ui.notices.length,0,change+' does not announce success in another context');
+  view.updateComposer();assert.equal(view.sendingHere(),false,change);assert.equal(JSON.stringify(view.sendingTarget||{}).includes('private pending text'),false);
+  finish({status:'accepted'});await sending;assert.equal(view.sendingHere(),false);assert.equal(ui.notices.length,0,change+' does not announce success in another context');
  }
 });
 
 test('network failure clears only transient sending UI and never retries or clears the draft',async()=>{
- const ui=await opened(),view=ui.view;ui.setHandler(async(url,body)=>{if(body)throw Error('connection lost');return {sessions:[]};});view.input.value='preserved after timeout';await view.submit();assert.equal(view.sendFeedback.hidden,true);assert.equal(view.input.value,'preserved after timeout');assert.equal(ui.calls.filter(call=>call.body).length,1);assert.deepEqual(ui.notices,['connection lost']);assert.equal(view.pending.size,1);
+ const ui=await opened(),view=ui.view;ui.setHandler(async(url,body)=>{if(body)throw Error('connection lost');return {sessions:[]};});view.input.value='preserved after timeout';await view.submit();assert.equal(view.sendingHere(),false);assert.equal(view.input.value,'preserved after timeout');assert.equal(ui.calls.filter(call=>call.body).length,1);assert.deepEqual(ui.notices,['connection lost']);assert.equal(view.pending.size,1);
 });
 
 test('late send failure does not expose its message after leaving the original provider',async()=>{
@@ -2509,6 +2509,21 @@ test('native remaining quota tool shares windows independently of model settings
  }
 });
 
+test('native sessions reuse verified matching quota windows until the provider clears or replaces them',async()=>{
+ for(const provider of ['antigravity','claude','zcode','deepseek']){
+  const ui=fixture(),view=ui.view;
+  view.listCacheIdentity='gateway';view.listCacheHost='computer';
+  let owner='first',model='a',detail={quotaWindows:[{remainingPercent:44,windowDurationMins:300}]};
+  ui.setHandler(async url=>url.includes('/detail')?{draftAccountIdentity:owner,modelCatalogIdentity:'catalog',
+    session:{id:view.sid,model,status:'idle',capabilities:{send:true,models:true},...detail},messages:[]}:{sessions:[]});
+  await view.choose(provider);await view.open('one');assert.match(view.quotaButton.title,/44%/);
+  detail={};await view.open('two');assert.match(view.quotaButton.title,/44%/);assert.equal(view.quotaButton.hidden,false);
+  owner='second';await view.open('three');assert.equal(view.quotaButton.hidden,true);
+  owner='first';model='b';await view.open('four');assert.equal(view.quotaButton.hidden,true);
+  model='a';detail={quotaAvailable:false};await view.open('five');assert.equal(view.quotaButton.hidden,true);
+  detail={};await view.open('six');assert.equal(view.quotaButton.hidden,true);
+ }
+});
 test('remaining quota closes on an identity switch and rejects the old catalog response',async()=>{
  const ui=await opened(),view=ui.view;
  view.state.modelCatalogIdentity='account-a';view.listCacheIdentity='gateway-a';view.listCacheHost='host-a';

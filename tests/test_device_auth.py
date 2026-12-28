@@ -161,6 +161,53 @@ class DeviceAccess(unittest.TestCase):
         self.server.auth.manage({'action': 'revoke', 'id': Auth.key(token)})
         self.assertFalse(self.request(token=route, origin=PUBLIC, tls=False)[1]['authenticated'])
 
+    def test_repeated_pairing_groups_only_verified_phone_logins_and_revokes_the_confirmed_set(self):
+        auth = self.server.auth
+        first, _ = self.pair()
+        second, _ = self.pair()
+        ids = [Auth.key(first), Auth.key(second)]
+        with patch.object(self, 'device', DeviceSigner()):
+            other, _ = self.pair()
+        legacy, _ = auth.new_session('192.0.2.8', UA)
+        browser, _ = auth.new_session('192.0.2.8', 'Browser', device_key=auth.get(first)['deviceKey'])
+        before = auth.manage({'action': 'list'})['sessions']
+        rows = {row['id']: row for row in before}
+        self.assertIn(rows[ids[0]]['deviceId'], ids)
+        self.assertEqual(rows[ids[0]]['deviceId'], rows[ids[1]]['deviceId'])
+        self.assertEqual(rows[Auth.key(other)]['deviceId'], Auth.key(other))
+        for token in (legacy, browser):
+            self.assertNotIn('deviceId', rows[Auth.key(token)])
+        self.assertNotIn(auth.get(first)['deviceKey'], json.dumps(before))
+        for row in before:
+            self.assertFalse({'csrf', 'deviceKey', 'routeBindings'} & row.keys())
+        request = {'action': 'revoke-device', 'id': ids[0], 'ids': ids}
+        for invalid in ([], ids[:1], ids * 2, ids + [Auth.key(other)], [ids[0], Auth.key(browser)], None):
+            with self.assertRaises(ValueError):
+                auth.manage({**request, 'ids': invalid})
+        for token in (legacy, browser):
+            with self.assertRaises(ValueError):
+                auth.manage({**request, 'id': Auth.key(token), 'ids': [Auth.key(token)]})
+        self.assertEqual(auth.manage({})['sessions'], before)
+
+        third, _ = self.pair()
+        with self.assertRaisesRegex(ValueError, '重新确认'):
+            auth.manage(request)
+        self.assertTrue(all(auth.get(token) for token in (first, second, third)))
+        auth.manage({'action': 'revoke', 'id': Auth.key(third)})
+        self.assertIsNone(auth.get(third))
+        self.assertTrue(all(auth.get(token) for token in (first, second)))
+        for token in (first, second):
+            self.assertIn(PUBLIC, self.request(token=token)[1]['mobileRoutes']['endpoints'])
+        self.server.lan_tls = None
+        routes = ['cmbroute1_' + hmac.new(token.encode(), ('gateway-route-v1\n' + PUBLIC).encode(),
+                                         'sha256').hexdigest() for token in (first, second)]
+        for token in routes:
+            self.assertTrue(self.request(token=token, origin=PUBLIC, tls=False)[1]['authenticated'])
+        after = auth.manage({**request, 'ids': ids[::-1]})['sessions']
+        self.assertEqual({row['id'] for row in after}, {Auth.key(t) for t in (other, legacy, browser)})
+        for token in [first, second, *routes]:
+            self.assertFalse(self.request(token=token, origin=PUBLIC, tls=False)[1]['authenticated'])
+
     def test_desktop_confirmation_preserves_one_legacy_device_only(self):
         auth = self.server.auth
         token, prior = auth.new_session('192.0.2.7', UA)

@@ -214,12 +214,12 @@ test('workspace and sorting labels pair each icon with text on one row',async({p
   await page.getByRole('button',{name:'自定义界面',exact:true}).click();
   const dialog=page.getByRole('dialog',{name:'自定义界面'}),rows=dialog.locator('.chat-customization-order-row');
   await rows.first().scrollIntoViewIfNeeded();
-  await expect(rows).toHaveCount(11);
+  await expect(rows).toHaveCount(12);
   await expect(dialog.locator('[data-item="revert"]')).toHaveCount(1);
-  expect(await horizontal(rows)).toEqual(Array(11).fill(true));
+  expect(await horizontal(rows)).toEqual(Array(12).fill(true));
   await dialog.getByRole('button',{name:'上移 时间',exact:true}).click();
   await dialog.getByLabel('显示 引用',{exact:true}).uncheck();
-  expect(await horizontal(rows)).toEqual(Array(11).fill(true));
+  expect(await horizontal(rows)).toEqual(Array(12).fill(true));
   await page.screenshot({animations:'disabled',path:info.outputPath('action-order-icons.png')});
   await rows.last().scrollIntoViewIfNeeded();await page.screenshot({animations:'disabled',path:info.outputPath('tool-order-icons.png')});
   expect(await dialog.evaluate(n=>n.scrollWidth-n.clientWidth)).toBeLessThanOrEqual(1);
@@ -260,7 +260,7 @@ test('preview cancels without writing and save survives reload with separate lay
   await dialog.getByLabel('跟随外观设置',{exact:true}).first().uncheck();await dialog.getByLabel('正文字号',{exact:true}).fill('21');await dialog.getByLabel('正文字号',{exact:true}).dispatchEvent('input');
   await dialog.getByLabel('按钮样式').selectOption('both');await dialog.getByRole('button',{name:'上移 时间',exact:true}).click();
   await dialog.getByRole('button',{name:'保存',exact:true}).click();await expect(dialog).toHaveCount(0);
-  expect(await page.evaluate(layout=>JSON.parse(localStorage.getItem('bridge-appearance')).chatLayouts[layout],layout)).toMatchObject({fontSize:21,actionStyle:'both',actionOrder:['copy','quote','edit','fork','time','revert']});
+  expect(await page.evaluate(layout=>JSON.parse(localStorage.getItem('bridge-appearance')).chatLayouts[layout],layout)).toMatchObject({fontSize:21,actionStyle:'both',actionOrder:['copy','quote','speak','edit','fork','time','revert']});
   await expect(page.locator('#message')).toHaveValue('保留未发送草稿');
   await page.reload();await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);await chat(page);
   await expect(page.locator('[data-key=user] .message-body')).toHaveCSS('font-size','21px');
@@ -353,9 +353,9 @@ test('one pointer drag crosses multiple action rows without losing capture',asyn
   await page.mouse.move(x,from.y+from.height/2);await page.mouse.down();
   await page.mouse.move(x,fourth.y+fourth.height/2);
   await page.mouse.move(x,third.y+third.height/2);await page.mouse.up();
-  expect(await dialog.locator('.chat-customization-order').first().locator('[data-item]').evaluateAll(nodes=>nodes.map(n=>n.dataset.item)),JSON.stringify(await page.evaluate(()=>dragTrace))).toEqual(['copy','quote','time','edit','fork','revert']);
+  expect(await dialog.locator('.chat-customization-order').first().locator('[data-item]').evaluateAll(nodes=>nodes.map(n=>n.dataset.item)),JSON.stringify(await page.evaluate(()=>dragTrace))).toEqual(['copy','quote','speak','time','edit','fork','revert']);
   await dialog.getByRole('button',{name:'保存',exact:true}).click();await expect(dialog).toHaveCount(0);
-  expect(await page.evaluate(()=>BridgeAppearance.get().chatLayouts[document.getElementById('chat').dataset.chatLayout].actionOrder)).toEqual(['copy','quote','time','edit','fork','revert']);
+  expect(await page.evaluate(()=>BridgeAppearance.get().chatLayouts[document.getElementById('chat').dataset.chatLayout].actionOrder)).toEqual(['copy','quote','speak','time','edit','fork','revert']);
 });
 
 test('sample chat supports full preview, tools, local sends and safe exit',async({page},info)=>{
@@ -460,4 +460,42 @@ test('run timer only gains a background after sticking to the viewport edge',asy
   await page.screenshot({animations:'disabled',path:info.outputPath('timer-stuck.png')});
   await timer.click();await expect(timer).not.toHaveClass(/is-stuck/);await expect(timer).toHaveCSS('background-color','rgba(0, 0, 0, 0)');
   await page.screenshot({animations:'disabled',path:info.outputPath('timer-inline.png')});
+});
+
+test('settings groups chat preferences with the other navigation buttons',async({page})=>{
+  await page.goto('/?case=session-menu');
+  await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden&&window.BridgeWorkbench);
+  await page.evaluate(()=>{ BridgeI18n.setLanguage('zh');document.querySelector('#appearance-dialog').showModal(); });
+  const grid=page.locator('#appearance-dialog .settings-action-row').first();
+  const customize=grid.locator('[data-open-chat-customization]');
+  await expect(customize).toBeVisible();
+  await expect(customize).toHaveCSS('border-top-style','solid');
+  expect(await grid.evaluate(row=>row.scrollWidth<=row.clientWidth+1)).toBe(true);
+  await customize.click();
+  await expect(page.locator('.chat-customization')).toBeVisible();
+});
+
+test('speaker visibility and order are independent of quote and survive saving',async({page})=>{
+  const speaker=page.locator('[data-key=answer] .message-speak');
+  const quote=page.locator('[data-key=answer] .message-quote');
+  await expect(speaker).toBeVisible();
+  await page.evaluate(()=>BridgeChatCustomization.open());
+  const dialog=page.locator('.chat-customization');
+  const show=dialog.getByLabel('显示 朗读',{exact:true});
+  await expect(show).toBeChecked();
+  await show.uncheck();
+  await expect(speaker).toBeHidden();
+  await expect(quote).toBeVisible();
+  await show.check();
+  await dialog.getByRole('button',{name:'上移 朗读',exact:true}).click();
+  await dialog.getByRole('button',{name:'保存',exact:true}).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await speaker.evaluate(n=>Number(getComputedStyle(n).order))).toBeLessThan(
+    await quote.evaluate(n=>Number(getComputedStyle(n).order)));
+  await page.evaluate(()=>BridgeChatCustomization.open());
+  await show.uncheck();
+  await dialog.getByRole('button',{name:'保存',exact:true}).click();
+  await expect(speaker).toBeHidden();
+  await expect(quote).toBeVisible();
+  await expect(page.locator('[data-key=user] .message-speak')).toHaveCount(0);
 });

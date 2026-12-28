@@ -3,10 +3,23 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 function fixture(){
  const timers=new Map();let serial=0;
  const element=()=>{const classes=new Set();return {classList:{add:key=>classes.add(key),remove:key=>classes.delete(key),contains:key=>classes.has(key)},setAttribute(){},append(){},remove(){this.removed=true;}};};
- const context=vm.createContext({window:{},document:{createElement:element},setTimeout:fn=>{timers.set(++serial,fn);return serial;},clearTimeout:id=>timers.delete(id)});
+ const context=vm.createContext({window:{},AbortController,document:{createElement:element},setTimeout:fn=>{timers.set(++serial,fn);return serial;},clearTimeout:id=>timers.delete(id)});
  vm.runInContext(fs.readFileSync('web/features/chat/reading-state.js','utf8'),context);
  return {...context.window.BridgeChatReading,tick(){const jobs=[...timers.values()];timers.clear();jobs.forEach(fn=>fn());}};
 }
+test('only a new successful send on the visible viewport can resume following',()=>{
+ const f=fixture(),viewport=Object.assign(new EventTarget(),{clientHeight:600});
+ const send=f.trackSend(viewport);
+ for(const status of ['accepted','queued','ready'])assert.equal(send.accepted({status}),true);
+ for(const status of ['ignored','unknown','uncertain','failed'])assert.equal(send.accepted({status}),false);
+ assert.equal(send.accepted({status:'accepted',duplicate:true}),false);
+ viewport.clientHeight=0;assert.equal(send.accepted({status:'accepted'}),false);
+ viewport.clientHeight=600;send.cancel();assert.equal(send.accepted({status:'queued'}),false);
+ for(const type of ['pointerdown','wheel','keydown']){
+   const late=f.trackSend(viewport);viewport.dispatchEvent(new Event(type));
+   assert.equal(late.accepted({status:'accepted'}),false);
+ }
+});
 test('quick refresh stays silent and a delayed refresh changes label when cache arrives',()=>{
  const f=fixture();let content=false,retries=0;
  const hint=f.feedback({viewport:{prepend(){}},hasContent:()=>content,retry:()=>retries++});

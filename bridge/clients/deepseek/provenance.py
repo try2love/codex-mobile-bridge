@@ -13,7 +13,7 @@ import stat
 import tempfile
 
 PROTOCOL = 1
-SUPPORTED_REVISIONS = (9, 10, 11)
+SUPPORTED_REVISIONS = (9, 10, 11, 12)
 
 
 class ProvenanceError(ValueError):
@@ -149,7 +149,7 @@ def write_receipt(home, directory, entry, credentials, content, *, protocol, rev
 
 
 def checkpoint(adapter):
-    """Called by an explicit upgrade, never by passive inventory."""
+    """Called on the upgrade path, never by passive inventory."""
     from bridge.clients.deepseek.setup import connector_identity
     entry = json.loads(adapter._line()[2:])
     directory, credentials, content = connector_identity(entry, adapter.home)

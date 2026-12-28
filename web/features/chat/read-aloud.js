@@ -1,0 +1,488 @@
+'use strict';
+
+// Work with the original answer, not the activity tree, tool cards, or rendered controls.
+const ReadAloudText = (() => {
+  function paragraphs(markdown) {
+    const output = [];
+    let fence, diff = false;
+    const lines = String(markdown || '').split(/\r?\n/);
+    let table = false;
+    for (let i = 0; i < lines.length; i++) {
+      let line = lines[i];
+      const mark = line.match(/^ *(?:> *)*([\x60~]{3,})/);
+      if (fence) {
+        if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length) fence = null;
+        continue;
+      }
+      if (mark) { fence = mark[1]; continue; }
+      if (!line.trim()) { diff = table = false; continue; }
+      if (line.includes('|') && /^[ \t|:-]+$/.test(lines[i + 1] || '') && lines[i + 1].includes('|')) table = true;
+      if (!line.includes('|')) table = false;
+      if (table) continue;
+      if (/^(?:diff --git |@@ [+-]|\*\*\* (?:Begin Patch|Update File)|--- (?:a\/|\/dev\/))/.test(line)) diff = true;
+      if (diff || /^(?: {4}|\t)|^\s*\$ |^\s*\|.*\|\s*$/.test(line) || /\|.+\|/.test(line)) continue;
+      line = line.replace(/!\[([^\[\]]*)\]\([^)]*\)/g, '')
+        .replace(/\[([^\[\]]*)\]\((?:[^()]|\([^()]*\))*\)/g, '$1')
+        .replace(/(?:https?|file|codex):\/\/[^\s<>，。；！？]+/gi, '')
+        .replace(/<[^<>]{1,140}>/g, '')
+        .replace(/^\s*(?:>{1,3}\s*|#{1,6}\s+|[-*+]\s+(?:\[[ xX]\]\s*)?)+/, '')
+        .replace(/\x60([^\x60]*)\x60/g, (_, code) => code.length > 64 ? '' : code)
+        .replace(/\*\*|__|~~|[*\x60]/g, '')
+        .replace(/\s+/g, ' ').trim();
+      if (/[\p{L}\p{N}]/u.test(line)) output.push(line);
+    }
+    return output;
+  }
+
+  // Small units make pause, skips and rate changes predictable even for engines without seeking.
+  function split(text) {
+    const parts = [];
+    for (const line of paragraphs(text)) {
+      const sentences = line.replace(/\.(?=\s|$)/g, '.\n').match(/[^。！？!?\n]+[。！？!?]*/gu) || [];
+      for (const sentence of sentences) {
+        const chinese = /[\u3400-\u9fff]/.test(sentence);
+        const chars = Array.from(sentence.trim());
+        const limit = chinese ? 38 : 114;
+        for (let start = 0; start < chars.length;) {
+          let end = Math.min(start + limit, chars.length);
+          // A natural first breath keeps latency down on long, comma-heavy answers.
+          const min = chinese ? 12 : 48;
+          let pause = start + min - 1;
+          while (pause < end && !/^(?:[，；]|[,;](?=\s))/.test(chars[pause] + (chars[pause + 1] || ''))) pause++;
+          if (pause < end) end = pause + 1;
+          else if (chars.length > end) {
+            let pos = end - 1;
+            while (pos >= start && !/[\s.,，;；:：、]/.test(chars[pos])) pos--;
+            if (pos > start + limit / 3) end = pos + 1;
+          }
+          const value = chars.slice(start, end).join('').trim();
+          start = end;
+          if (!value) continue;
+          parts.push(phrase(value));
+        }
+      }
+    }
+    return parts;
+  }
+
+  function phrase(text) {
+    const seconds = Array.from(text).reduce((sum, c) => sum + (c.charCodeAt(0) > 255 ? .23 : .075), 0);
+    return {text, seconds:Math.max(.6, seconds)};
+  }
+
+  return {split};
+})();
+
+// This reader has no gateway, microphone or downloadable speech dependencies.
+const BridgeReadAloud = (() => {
+  const t = label => typeof BridgeI18n !== 'undefined' ? BridgeI18n.t(label) : label;
+  const rates = [.75, 1, 1.25, 1.5, 1.75, 2];
+  const get = key => { try { return localStorage.getItem('bridge-reading:' + key); } catch { return null; } };
+  function set(key, value) {
+    try {
+      localStorage.setItem('bridge-reading:' + key, value);
+      window.BridgeLocalChatSettings?.save('bridge-reading:' + key);
+    } catch {}
+  }
+  let rate = rates.find(value => value === Number(get('rate'))) || 1;
+  let automatic = get('automatic') === 'on';
+  let active, histories = new WeakMap();
+  const key = row => row?.key || row?.id;
+  const reply = row => row?.role === 'assistant' && row.phase !== 'commentary' && !row.agentEvent && !row.fileSummary;
+  const visible = root => root?.isConnected && root.getClientRects().length && !root.closest('[hidden],[inert]') &&
+    !document.hidden && window.BridgeChatForeground !== false && window.BridgePageLifecycle?.canRead() !== false;
+  const alert = label => {
+    if (typeof toast === 'function') toast(t(label));
+    else window.BridgeMessageUI?.notice?.(t(label));
+  };
+
+  function language(text) {
+    return /[\u3400-\u9fff]/.test(text) ? 'zh-CN' :
+      /[a-z]/i.test(text) ? 'en-US' : document.documentElement.lang || navigator.language;
+  }
+
+  // Seeking is precise once the native player reports its clock. Keep the
+  // first phrase short, then avoid a player restart for every comma or line.
+  function batchPhrases(parts) {
+    const grouped = [parts[0]];
+    let current;
+    for (let i = 1; i < parts.length; i++) {
+      const next = parts[i];
+      if (current && current.seconds + next.seconds <= 24 && current.text.length + next.text.length < 300 &&
+          language(current.text) === language(next.text)) {
+        current.text += ' ' + next.text;
+        current.seconds += next.seconds;
+      } else {
+        current = next;
+        grouped.push(current);
+      }
+    }
+    return grouped;
+  }
+
+  function speak(part, done, clock, offset) {
+    const lang = language(part.text);
+    if (window.BridgeDeviceReading) return window.BridgeDeviceReading.play(part.text, lang, rate, done, clock, offset);
+    const synth = window.speechSynthesis;
+    if (!synth || !window.SpeechSynthesisUtterance) { done('noVoice'); return; }
+    let utterance, timer, stopped = false;
+    function start() {
+      const voices = synth.getVoices().filter(v => v.localService === true);
+      const local = voices.filter(v => v.lang?.slice(0, 2) === lang.slice(0, 2));
+      const voice = local.find(v => v.default) || local[0] || voices.find(v => v.default) || voices[0];
+      if (!voice) return false;
+      clearTimeout(timer);
+      synth.removeEventListener?.('voiceschanged', ready);
+      utterance = new SpeechSynthesisUtterance(part.text);
+      utterance.voice = voice;
+      utterance.lang = voice.lang;
+      utterance.rate = rate;
+      utterance.onend = () => { if (!stopped) done('end'); };
+      utterance.onerror = () => { if (!stopped) done('error'); };
+      synth.speak(utterance);
+      return true;
+    }
+    function ready() {
+      if (stopped) return;
+      try { start(); } catch { done('error'); }
+    }
+    if (!start()) {
+      timer = setTimeout(() => done('noVoice'), 1800);
+      synth.addEventListener?.('voiceschanged', ready);
+    }
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      synth.removeEventListener?.('voiceschanged', ready);
+      if (utterance) synth.cancel();
+    };
+  }
+
+  function control(parent, label, run, text) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'plain';
+    button.title = t(label);
+    button.setAttribute('aria-label', button.title);
+    button.textContent = text;
+    button.onclick = run;
+    parent.append(button);
+    return button;
+  }
+
+  class Reading {
+    constructor(root, id) {
+      this.root = root;
+      this.id = id;
+      this.index = 0;
+      this.generation = 0;
+      this.parts = [];
+      this.total = this.base = this.played = this.offset = 0;
+      this.measured = 0;
+    }
+    current() { return active === this && visible(this.root); }
+    mount() {
+      const composer = this.root.closest('.chat')?.querySelector('.composer');
+      if (!composer) throw Error();
+      const strip = this.strip = document.createElement('div');
+      strip.className = 'reading-strip';
+      strip.setAttribute('role', 'group');
+      strip.setAttribute('aria-label', t('朗读'));
+      const seek = this.slider = document.createElement('input');
+      seek.type = 'range';
+      seek.min = 0;
+      seek.max = 1000;
+      seek.value = 0;
+      seek.setAttribute('aria-label', t('朗读进度'));
+      seek.oninput = () => {
+        if (!this.dragging) {
+          this.dragging = true;
+          if (!this.command('pause')) this.cancel();
+        }
+        this.progress(this.total * Number(seek.value) / 1000);
+      };
+      seek.onchange = seek.onpointercancel = seek.onblur = () => {
+        if (this.dragging) this.jump(this.total * Number(seek.value) / 1000);
+      };
+      strip.append(seek);
+      const row = document.createElement('div');
+      strip.append(row);
+      const back = control(row, '后退约 10 秒', () => this.jump(this.position() - 10 * rate), '−10');
+      this.toggle = control(row, '暂停朗读', () => this.pause(), '');
+      control(row, '前进约 10 秒', () => this.jump(this.position() + 10 * rate), '+10');
+      const speed = control(row, '朗读倍速', () => {
+        rate = rates[(rates.indexOf(rate) + 1) % rates.length];
+        set('rate', rate);
+        speed.textContent = rate + '×';
+        if (!this.command('speed', rate)) this.restartPhrase();
+        else this.progress();
+      }, rate + '×');
+      this.autoButton = control(row, '自动朗读新回复', () => changeAutomatic(!automatic), t('自动'));
+      this.autoButton.classList.add('reading-auto');
+      this.time = document.createElement('span');
+      row.insertBefore(this.time, back);
+      control(row, '停止朗读', () => this.stop(), '×').className += ' reading-stop';
+      composer.prepend(strip);
+      this.paint();
+      this.watch = new MutationObserver(() => { if (!this.current()) this.stop(); });
+      for (let node = this.root; node; node = node.parentElement) {
+        this.watch.observe(node, {attributes:true, attributeFilter:['hidden','inert','class']});
+      }
+    }
+    paint() {
+      this.autoButton.setAttribute('aria-pressed', String(automatic));
+      this.toggle.title = t(this.paused ? '继续朗读' : '暂停朗读');
+      this.toggle.setAttribute('aria-label', this.toggle.title);
+      this.toggle.replaceChildren(window.BridgeUIIcons.create(this.paused ? 'readPlay' : 'readPause'));
+    }
+    async load(read, auto) {
+      try {
+        const text = await read();
+        if (!this.current()) return this.stop();
+        for (const part of ReadAloudText.split(text)) {
+          this.total += part.seconds;
+          this.parts.push(part);
+        }
+        if (!this.parts.length) {
+          if (!auto) alert('这条回复没有可朗读的正文');
+          return this.stop();
+        }
+        this.mount();
+        this.play();
+      } catch {
+        if (this.current() && !auto) alert('无法读取这条回复');
+        this.stop();
+      }
+    }
+    command(op, value) {
+      try { return this.cancelSpeech?.control?.(op, value) === true; }
+      catch { return false; }
+    }
+    elapsed() {
+      return this.started == null ? 0 : (performance.now() - this.started) / 1000;
+    }
+    position() {
+      const part = this.parts[this.index];
+      return this.base + (this.media ?? Math.min(part.seconds, this.elapsed() * this.playRate));
+    }
+    progress(seconds = this.position()) {
+      const format = value => Math.floor(value/60) + ':' + String(Math.floor(value%60)).padStart(2,'0');
+      // The left clock counts listening time. Only the remaining time depends
+      // on the new rate. Durations are estimates until audio has been prepared.
+      const played = this.dragging ? seconds / rate : this.played + this.elapsed();
+      const approximate = this.measured !== this.parts.length;
+      const label = format(played) + ' / ' + (approximate ? '≈' : '') +
+        format(played + Math.max(0, this.total - seconds) / rate);
+      if (!this.dragging) this.slider.value = Math.round(1000 * seconds / this.total);
+      if (this.time.textContent !== label) {
+        this.time.textContent = label;
+        this.slider.setAttribute('aria-valuetext', label);
+      }
+    }
+    jump(seconds) {
+      this.dragging = false;
+      const target = Math.min(this.total, Math.max(0, seconds));
+      let index = 0, base = 0;
+      while (index < this.parts.length - 1 && base + this.parts[index].seconds <= target) {
+        base += this.parts[index++].seconds;
+      }
+      this.base = base;
+      this.played = target / rate;
+      this.offset = Math.min(1, (target - base) / this.parts[index].seconds);
+      this.started = null;
+      if (this.index === index && this.command('seek', this.offset)) {
+        this.media = target - base;
+        if (!this.paused) this.command('resume');
+        this.progress();
+        return;
+      }
+      this.index = index;
+      this.play();
+    }
+    pause() {
+      this.paused = !this.paused;
+      this.paint();
+      if (this.command(this.paused ? 'pause' : 'resume')) {
+        if (this.paused) {
+          this.played += this.elapsed();
+          this.started = null;
+          clearTimeout(this.timeout);
+        } else this.watchdog();
+        this.progress();
+      } else this.restartPhrase();
+    }
+    restartPhrase() {
+      this.played += this.elapsed();
+      this.play();
+    }
+    duration(part, seconds) {
+      if (part.seconds !== seconds) {
+        this.total += seconds - part.seconds;
+        part.seconds = seconds;
+      }
+      if (!part.measured) { part.measured = true; this.measured++; }
+    }
+    play() {
+      this.cancel();
+      if (!this.current() || this.index >= this.parts.length) return this.stop();
+      const part = this.parts[this.index];
+      this.media = this.offset * part.seconds;
+      this.playRate = rate;
+      this.progress();
+      if (this.paused) return;
+      const generation = this.generation;
+      const clock = (position, duration) => {
+        if (generation !== this.generation || this.dragging) return;
+        if (!this.current()) return this.stop();
+        this.duration(part, duration);
+        this.media = position;
+        this.offset = position / duration;
+        if (!this.paused) {
+          this.started ??= performance.now();
+          this.watchdog();
+        }
+        this.progress();
+      };
+      const finish = result => {
+        if (generation !== this.generation || this.dragging) return;
+        if (!this.current()) return this.stop();
+        if (result !== 'end') {
+          if (result === 'noVoice') alert('本机暂时没有可用的系统朗读声音');
+          else if (result !== 'interrupted') alert('播放失败，点按扬声器重试');
+          return this.stop();
+        }
+        const elapsed = this.elapsed();
+        if (this.media == null && elapsed > 0) this.duration(part, elapsed * this.playRate);
+        this.played += elapsed;
+        this.base += part.seconds;
+        this.offset = 0;
+        this.cancelSpeech = null;
+        this.index++;
+        this.play();
+      };
+      this.watchdog = () => {
+        clearTimeout(this.timeout);
+        this.timeout = setTimeout(() => finish('error'), 45000);
+      };
+      this.watchdog();
+      try {
+        this.cancelSpeech = speak(part, result => queueMicrotask(() => finish(result)), clock, this.offset);
+        if (this.cancelSpeech?.control) {
+          if (!this.batched && this.index === 0) {
+            this.parts = batchPhrases(this.parts);
+            this.batched = true;
+          }
+        } else {
+          // Older shells and browser voices can only restart an individual phrase.
+          if (this.offset) {
+            this.offset = 0;
+            this.played = this.base / rate;
+          }
+          this.media = null;
+          this.started = performance.now();
+          this.tick = setInterval(() => {
+            if (!this.current()) return this.stop();
+            this.progress();
+          }, 240);
+        }
+      } catch { finish('error'); }
+    }
+    cancel() {
+      this.generation++;
+      clearTimeout(this.timeout);
+      clearInterval(this.tick);
+      this.started = null;
+      const cancel = this.cancelSpeech;
+      this.cancelSpeech = null;
+      try { cancel?.(); } catch {}
+    }
+    stop() {
+      this.cancel();
+      this.watch?.disconnect();
+      this.strip?.remove();
+      if (active === this) active = null;
+    }
+  }
+
+  function play(root, id, read, auto) {
+    if (!visible(root)) return;
+    if (!auto && active?.root === root && active.id === id) {
+      if (active.strip) active.pause();
+      else active.stop();
+      return;
+    }
+    active?.stop();
+    active = new Reading(root, id);
+    active.auto = auto;
+    void active.load(read, auto);
+  }
+
+  function reset(root) {
+    if (!root) histories = new WeakMap();
+    else {
+      root = root.closest?.('.timeline') || root;
+      histories.delete(root);
+    }
+    if (!root || active?.root === root) active?.stop();
+  }
+
+  function fresh(container, rows, scope, state, read) {
+    const root = container.closest?.('.timeline') || container;
+    let prior = histories.get(root);
+    if (prior && prior.scope !== scope) { reset(root); prior = null; }
+    if (!visible(root) || state?.connected === false || state?.loadingHistory || state?.preview ||
+        state?.requests?.length || window.OfflineChatReader?.enabled) return reset(root);
+    const latest = rows.findLast(item => item.role === 'user' || reply(item));
+    const user = key(rows.findLast(item => item.role === 'user'));
+    const id = reply(latest) && key(latest);
+    const running = state?.status === 'active' || ['running','inProgress','active'].includes(latest?.turnStatus);
+    const turn = latest?.turnId;
+    // Backfills and first snapshots only establish a baseline. Never replay a saved answer.
+    const next = {scope, user, id, turn, running, observed:true};
+    histories.set(root, next);
+    if (!automatic || !prior?.observed) return;
+    const newUser = user && user !== prior.user;
+    if (active?.root === root && active.auto && newUser) active.stop();
+    if (!id || running || active || latest.turnStatus && !['completed','success'].includes(latest.turnStatus)) return;
+    const completed = prior.running && (turn ? turn === prior.turn : user && user === prior.user);
+    if (!completed && !(newUser && id !== prior.id && prior.user)) return;
+    queueMicrotask(() => {
+      if (histories.get(root) === next && automatic && !active) play(root, id, () => read(latest), true);
+    });
+  }
+
+  function restore() {
+    for (const name of ['automatic', 'rate']) window.BridgeLocalChatSettings?.restore('bridge-reading:' + name);
+  }
+  for (const name of ['bridge-mobile-storage', 'bridge-display-identity', 'bridge-authenticated'])
+    document.addEventListener(name, restore);
+  document.addEventListener('bridge-local-chat-setting', event => {
+    if (event.detail === 'bridge-reading:rate') rate = rates.find(value => value === Number(get('rate'))) || 1;
+    if (event.detail !== 'bridge-reading:automatic') return;
+    changeAutomatic(get('automatic') === 'on', false);
+  });
+  function changeAutomatic(enabled, persist = true) {
+    automatic = enabled;
+    if (persist) set('automatic', automatic ? 'on' : 'off');
+    if (!automatic && active?.auto) active.stop();
+    if (active?.strip) active.paint();
+    const checkbox = document.getElementById('auto-read-replies');
+    if (checkbox) checkbox.checked = automatic;
+  }
+  function bind() {
+    restore();
+    const checkbox = document.getElementById('auto-read-replies');
+    if (!checkbox) return;
+    checkbox.checked = automatic;
+    checkbox.addEventListener('change', () => changeAutomatic(checkbox.checked));
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bind, {once:true});
+  else bind();
+  const suspend = () => { if (document.hidden || window.BridgeChatForeground === false ||
+    window.BridgePageLifecycle?.canRead() === false) reset(); };
+  document.addEventListener('visibilitychange', suspend);
+  for (const name of ['bridge-chat-foreground', 'bridge-page-read-state']) window.addEventListener(name, suspend);
+  for (const name of ['pagehide', 'offline']) window.addEventListener(name, () => reset());
+  return {reply, fresh, reset, read: (node, row, read) => play(node.closest('.timeline'), key(row), read, false)};
+})();
+window.BridgeReadAloud = BridgeReadAloud;

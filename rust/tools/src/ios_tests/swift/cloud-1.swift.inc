@@ -1,5 +1,7 @@
 
 final class Controller {
+    struct UpdatePreferences { var enabled = true }
+    var appUpdates = UpdatePreferences()
     var cloudConnection: CloudConnection?
     var cloudNotificationConnections: [String: CloudConnection] = [:]
     var cloudOpening = false
@@ -18,4 +20,4 @@ final class Controller {
         configuration.httpCookieStorage = nil; configuration.httpShouldSetCookies = false; configuration.urlCredentialStorage = nil
         session = URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
     }
-    func pollCurrent(_ value: Int) -> Bool { value == pollGeneration }
+    func canFinishInbox(_ value: Int) -> Bool { value == pollGeneration }

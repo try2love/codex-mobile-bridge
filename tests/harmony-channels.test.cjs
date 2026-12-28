@@ -46,6 +46,28 @@ test('Harmony keeps the old LAN selection and binds the saved HTTP address to th
  assert.equal(f.channels.record(old)?.deviceId,f.id);
  assert.equal(f.channels.record(f.other),null);
 });
+test('Harmony verifies a fresh root after a LAN HTTPS upgrade and keeps the fixed route',async()=>{
+ const f=fixture();await f.channels.init({});
+ const old=f.lan.replace('https:', 'http:'),vault='https://'+f.id+'.route.invalid';
+ f.d.anchor=f.lan;
+ f.prefs.set('anchor:'+f.id,old);
+ f.prefs.set('route:'+old,JSON.stringify({deviceId:f.id,anchor:old,endpoints:[old,f.address]}));
+ f.assets.set(vault,{name:f.name,token:'x'.repeat(43)});
+ f.cookies.set(f.lan,f.name+'='+f.root);
+ f.bad(true);
+ assert.equal(await f.channels.enroll(f.lan,f.current),null);
+ assert.equal(f.assets.get(vault).token,'x'.repeat(43));
+ f.bad(false);
+ const different=f.lan.replace(':8787',':8788');
+ f.d.endpoints.push(different);f.cookies.set(different,f.name+'='+f.root);
+ const count=f.calls.length;
+ assert.equal(await f.channels.enroll(different,f.current),null);
+ assert.equal(f.calls.length,count+1);
+ const result=await f.channels.enroll(f.lan,f.current);
+ assert.equal(result?.anchor,f.lan);
+ assert.ok(result.endpoints.includes(f.address));
+ assert.equal(f.assets.get(vault).token,f.root);
+});
 test('Harmony enroll proves the root before saving, derives endpoint tokens and excludes cloud',async()=>{
  const f=fixture();await f.channels.init({});const d=await f.channels.enroll(f.address,f.current);assert.equal(d.deviceId,f.id);
  assert.equal(f.assets.get('https://'+f.id+'.route.invalid').token,f.root);assert.ok([...f.prefs.values()].every(v=>!String(v).includes(f.root)));

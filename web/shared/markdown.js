@@ -30,6 +30,15 @@
     }
   }
 
+  function fileIcon(element,file) {
+    if(!file || !window.BridgeUIIcons)return;
+    // Host references can be images without permission to load an inline preview.
+    const name=file.name || file.reference || '';
+    const icon=file.image || /\.(?:png|jpe?g|gif|webp|avif|bmp|heic|svg)$/i.test(name)?'image':
+      /\.(?:apk|aab|ipa|hap|dmg|pkg|exe|msi|deb|rpm|zip|tar|gz|7z)$/i.test(name)?'download':'document';
+    element.append(window.BridgeUIIcons.create(icon));
+  }
+
   // Build nodes from parsed tokens; model output never becomes executable HTML.
   window.renderMarkdown = function(node, text, files = [], fileUrl = () => '', options = {}) {
     const body = document.createElement('div');
@@ -169,16 +178,19 @@
           if (destination?.file?.image) {
             const image = document.createElement('img');
             image.className = 'artifact-image';
-            image.src = destination.url;
+            image.decoding = 'async';
             image.alt = label;
             image.loading = 'lazy';
             image.dataset.imagePreview = destination.url; image.dataset.imageName = label;
             image.tabIndex = 0; image.setAttribute('role', 'button');
             parent.append(image);
+            if (window.BridgeCloudImageSource) window.BridgeCloudImageSource(image, destination.url);
+            else image.src = destination.url;
           } else if (destination) {
             // Remote images remain links instead of making background requests.
             const anchor = link(destination.url, token.attrGet('title'));
-            anchor.textContent = label;
+            fileIcon(anchor, destination.file);
+            anchor.append(document.createTextNode(label));
             parent.append(anchor);
             const player=destination.file && window.BridgeChatMedia?.create(destination.file.name,destination.url);
             if(player)parent.append(player);
@@ -197,6 +209,7 @@
               element.className = 'ds-document-link';
               element.onclick = () => options.onDocument(doc);
             } else element = destination ? link(destination.url, token.attrGet('title')) : document.createElement('span');
+            fileIcon(element, doc || destination?.file);
             if(destination?.file){element.dataset.chatFilePath=destination.file.reference||destination.file.path||'';element.dataset.chatFileName=destination.file.name||'';}
             if (destination?.file?.image) { element.dataset.imagePreview = destination.url; element.dataset.imageName = destination.file.name; }
             const player=destination?.file && window.BridgeChatMedia?.create(destination.file.name,destination.url);

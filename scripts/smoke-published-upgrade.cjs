@@ -7,11 +7,12 @@ const {spawn,execFileSync}=require('node:child_process'),net=require('node:net')
 const {createHash,createPublicKey,randomUUID}=require('node:crypto');
 const {pairPhone,verifyPhone,userAgent}=require('./smoke-phone.cjs');
 const {runWorker}=require('../desktop/shared/controller.cjs');
-const oldVersion='2.2.1',preview4Version='2.2.2-preview.4',previousStableVersion='2.2.3',previousPreviewVersion='2.2.3-preview.3',currentPreviewVersion='2.2.3-preview.4',preview224Version='2.2.4-preview.1',preview224P2Version='2.2.4-preview.2',preview224P3Version='2.2.4-preview.3',candidateVersion=require('../package.json').version;
+const oldVersion='2.2.1',preview4Version='2.2.2-preview.4',previousStableVersion='2.2.3',previousPreviewVersion='2.2.3-preview.3',currentPreviewVersion='2.2.3-preview.4',preview224Version='2.2.4-preview.1',preview224P2Version='2.2.4-preview.2',preview224P3Version='2.2.4-preview.3',preview224P4Version='2.2.4-preview.4',candidateVersion=require('../package.json').version;
+const preview224Versions=[preview224Version,preview224P2Version,preview224P3Version,preview224P4Version];
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 function baselinePolicy(version,platform=process.platform){
   if(version===previousStableVersion)return {state:'current',includeCandidate:false,previewDiscoveryTested:false};
-  if([previousPreviewVersion,currentPreviewVersion,preview224Version,preview224P2Version,preview224P3Version].includes(version))return {state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true,stableChannelRejected:true};
+  if([previousPreviewVersion,currentPreviewVersion,...preview224Versions].includes(version))return {state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true,stableChannelRejected:true};
   assert.ok([oldVersion,'2.2.2-preview.1','2.2.2-preview.2','2.2.2-preview.3',preview4Version,previousPreviewVersion].includes(version),'Unknown official baseline');
   if(['2.2.2-preview.2','2.2.2-preview.3',preview4Version,previousPreviewVersion].includes(version))return {state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true};
   return {state:platform==='linux'?'unsupported':'current',includeCandidate:platform!=='linux'&&version===oldVersion,
@@ -32,8 +33,14 @@ async function until(fn,label,timeout=45000){
 }
 function acceptanceBaselines(scope='all'){
   assert.ok(['all','previous-preview','current-preview'].includes(scope),'Unknown acceptance baseline scope');
-  const rows=[[oldVersion,'old'],['2.2.2-preview.1','preview1'],['2.2.2-preview.2','preview2'],['2.2.2-preview.3','preview3'],[preview4Version,'preview4'],[previousStableVersion,'previous-stable'],[previousPreviewVersion,'previous-preview'],[currentPreviewVersion,'current-preview'],[preview224Version,'preview-224-1'],[preview224P2Version,'preview-224-2'],[preview224P3Version,'preview-224-3']];
+  const rows=[[oldVersion,'old'],['2.2.2-preview.1','preview1'],['2.2.2-preview.2','preview2'],['2.2.2-preview.3','preview3'],[preview4Version,'preview4'],[previousStableVersion,'previous-stable'],[previousPreviewVersion,'previous-preview'],[currentPreviewVersion,'current-preview'],[preview224Version,'preview-224-1'],[preview224P2Version,'preview-224-2'],[preview224P3Version,'preview-224-3'],[preview224P4Version,'preview-224-4']];
   return scope==='all'?rows:rows.filter(row=>row[1]===scope);
+}
+function phonePolicy(baseline,phase){
+  // Preview 4 already enrolled the device key. Reapproval would mask a lost binding.
+  const fromHttp=baseline!==preview224P4Version;
+  return {legacy:phase==='returned-stable'||(phase==='baseline'&&fromHttp),
+    approveOriginal:phase==='candidate'&&fromHttp};
 }
 const updateReady="typeof updates==='undefined' ? !updateBusy : !updates.busy";
 async function checkFixtureUpdate(ui,main){
@@ -161,7 +168,7 @@ async function prepareCandidateRelease(directory,platform=process.platform,arch=
 }
 async function originalPreviewProof(directory,candidate,platform=process.platform,arch=process.arch,key,version=preview4Version){
   const {manifest,releaseUrl}=require('../desktop/features/updates/updater.cjs');
-  assert.ok([preview4Version,currentPreviewVersion,preview224Version,preview224P2Version,preview224P3Version].includes(version),'Expected an original preview baseline');
+  assert.ok([preview4Version,currentPreviewVersion,...preview224Versions].includes(version),'Expected an original preview baseline');
   key??=await fs.readFile(path.join(__dirname,'../desktop/features/updates/update-public-key.pem'));
   const original=path.join(directory,acceptanceBaselines().find(([v])=>v===version)[1]);
   const value=manifest(await fs.readFile(path.join(original,'bridge-update.json')),key,
@@ -470,7 +477,7 @@ async function selectSameVersionHotfix(ui,main,candidate){
 }
 async function upgradeThroughOriginalUpdater(files,data,work,directory,worker,baseline){
   const sameVersion=baseline===candidateVersion,optIn=!baseline.includes('-')&&candidateVersion.includes('-'),intent=sameVersion?'switch-version':optIn?'opt-in-preview':'update';
-  const candidate=await prepareCandidateRelease(directory),original=[preview4Version,currentPreviewVersion,preview224Version,preview224P2Version,preview224P3Version].includes(baseline)?await originalPreviewProof(directory,candidate.asset,process.platform,process.arch,undefined,baseline):null;let planFile,legacy;
+  const candidate=await prepareCandidateRelease(directory),original=[preview4Version,currentPreviewVersion,...preview224Versions].includes(baseline)?await originalPreviewProof(directory,candidate.asset,process.platform,process.arch,undefined,baseline):null;let planFile,legacy;
   const evidence=await inspectDesktop(files.app,data,baseline,work,'original-in-app-upgrade',async({ui,main,child})=>{
     await until(async()=>(await ui.evaluate('snapshot.update')).state!=='checking','original background check completion');
     await main.evaluate(transportScript(directory,true,true,true,true));
@@ -576,7 +583,7 @@ async function main(){
         const servedActivitySha256=createHash('sha256').update(Buffer.from(await assetResponse.arrayBuffer())).digest('hex');
         if(['candidate','cancelled-return','recovered-candidate','manual-handoff'].includes(phase))assert.equal(servedActivitySha256,candidateActivitySha256,'running gateway serves the frozen patch bytes');
         if(phase==='baseline'&&baseline===candidateVersion)assert.notEqual(servedActivitySha256,candidateActivitySha256,'original same-version gateway must serve different bytes');
-        const legacy=seed||phase==='returned-stable';
+        const {legacy,approveOriginal}=phonePolicy(baseline,phase);
         if(seed||preview){
           phones.push(await pairPhone(worker,data,{legacy}));
           const before=new Set(accounts),value=await worker('accounts',{action:'addApi',name:preview?'Synthetic preview account':'Synthetic original account',baseUrl:'https://fixture.invalid/v1',apiKey:preview?'synthetic-preview-key':'synthetic-original-key',model:'gemini-fixture'});
@@ -584,7 +591,7 @@ async function main(){
           accountBytes.set(added[0].id,await fs.readFile(path.join(data,'accounts',added[0].id,'api.json')));
         }
         for(const phone of phones){
-          const auth=await verifyPhone(data,phone,{worker,legacy,approve:preview&&phone===phones[0]});
+          const auth=await verifyPhone(data,phone,{worker,legacy,approve:approveOriginal&&phone===phones[0]});
           if(!scope)scope={gateway:auth.draftIdentity,provider:'codex',account:'synthetic-account',host:'local',session:'synthetic-original-chat'};
           assert.equal(auth.draftIdentity,scope.gateway,'same verified draft gateway');
         }
@@ -616,7 +623,7 @@ async function main(){
         }finally{await browser.close();}
         if(!originals)originals=await Promise.all(preserved.map(name=>fs.readFile(path.join(data,name))));
         for(let i=0;i<preserved.length;i++)assert.deepEqual(await fs.readFile(path.join(data,preserved[i])),originals[i],phase+': '+preserved[i]);
-        checks.push({phase,accounts:accounts.length,trustedBindings:phones.length,drafts:drafts.length,configurationBytes:true,persistedBrowserCookie:true,servedActivitySha256});
+        checks.push({phase,phoneTransport:legacy?'http':'https',approveOriginal,accounts:accounts.length,trustedBindings:phones.length,drafts:drafts.length,configurationBytes:true,persistedBrowserCookie:true,servedActivitySha256});
       };
       try{
         const baselineArchive=path.join(directory,folder,packageName(baseline)),candidateArchive=path.join(directory,'candidate',packageName(candidateVersion));
@@ -634,7 +641,7 @@ async function main(){
             assert.equal(await ui.evaluate("document.getElementById('check-update').disabled"),true);
             return;
           }
-          await main.evaluate(transportScript(directory,policy.includeCandidate,policy.channelDiscoveryTested,['2.2.2-preview.3',preview4Version,previousPreviewVersion,currentPreviewVersion,preview224Version,preview224P2Version,preview224P3Version].includes(baseline),false,baseline===preview4Version));
+          await main.evaluate(transportScript(directory,policy.includeCandidate,policy.channelDiscoveryTested,['2.2.2-preview.3',preview4Version,previousPreviewVersion,currentPreviewVersion,...preview224Versions].includes(baseline),false,baseline===preview4Version));
           const value=await checkFixtureUpdate(ui,main);
           assert.equal(value.state,policy.state,'official baseline release-directory behavior: '+JSON.stringify(value));
           if(policy.channelDiscoveryTested){
@@ -649,7 +656,7 @@ async function main(){
         });
         await verifyData('baseline',{seed:true});
         let upgradedByOriginalUpdater;
-        if(['2.2.2-preview.3',preview4Version,previousStableVersion,previousPreviewVersion,currentPreviewVersion,preview224Version,preview224P2Version,preview224P3Version].includes(baseline)&&process.platform!=='linux'){
+        if(['2.2.2-preview.3',preview4Version,previousStableVersion,previousPreviewVersion,currentPreviewVersion,...preview224Versions].includes(baseline)&&process.platform!=='linux'){
           upgradedByOriginalUpdater=await upgradeThroughOriginalUpdater(files,data,work,directory,worker,baseline);
         }else{await worker('stop');await install(candidateArchive,target,work,'candidate',baseline===candidateVersion);}
         await useRuntime();await verifyVersion(candidateVersion);
@@ -687,5 +694,5 @@ async function main(){
     await fs.writeFile(path.join(directory,'result.json'),JSON.stringify({ok:true,environment,results,nativeUiLimitation:nativeLimit||null},null,2)+'\n');
   }catch(error){await fs.writeFile(path.join(directory,'result.json'),JSON.stringify({ok:false,results,error:error.message,nativeUiLimitation:nativeLimit||null},null,2)+'\n');throw error;}
 }
-module.exports={acceptanceEnvironment,acceptanceBaselines,checkFixtureUpdate,changeUpdateChannel,installerHandoffEvidence,click,confirmation,packageName,paths,baselinePolicy,stopOwnedGui,debuggerClient,transportScript,nativeClick,verifiedArchiveProof,stableReturnCacheProof,pausedUpdateEvidence,automaticHandoffLine,credentialBoundaryProof,prepareCandidateRelease,verifyUpgradeReceipt,originalPreviewProof,selectSameVersionHotfix};
+module.exports={phonePolicy,acceptanceEnvironment,acceptanceBaselines,checkFixtureUpdate,changeUpdateChannel,installerHandoffEvidence,click,confirmation,packageName,paths,baselinePolicy,stopOwnedGui,debuggerClient,transportScript,nativeClick,verifiedArchiveProof,stableReturnCacheProof,pausedUpdateEvidence,automaticHandoffLine,credentialBoundaryProof,prepareCandidateRelease,verifyUpgradeReceipt,originalPreviewProof,selectSameVersionHotfix};
 if(require.main===module)main().catch(error=>{console.error(error);process.exitCode=1;});

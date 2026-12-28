@@ -681,6 +681,7 @@ struct Index {
   };
   private updateForeground(): void {
     this.guard.foreground = this.appForeground && this.inWeb && !this.offlineAccount && !this.recordsOpen;
+    if (!this.guard.foreground) { this.bridge.reader.close(); }
     if (this.controllerAttached) { this.offline.publish(); }
     this.showPendingUpdate();
   }
@@ -725,6 +726,14 @@ struct Index {
     this.bridge.offline = value => this.offline.enqueue(value);
     this.bridge.systemBars = (top, _bottom, current) => { SystemBars.apply(context, top, current).catch(() => {}); };
     this.bridge.saveFile = (fileName, bytes, current) => { this.saveBytesWithPicker(context, fileName, bytes, current).catch(() => {}); };
+    this.bridge.download = target => {
+      const base = this.guard.base;
+      if (!this.inWeb || (this.directBase !== base && this.cloudConnection?.origin !== base) ||
+        !AttachmentDownload.accepts(target, base)) { return false; }
+      this.downloads.start(context, this.activeOrigin + target.slice(base.length), this.activeOrigin, '', 0)
+        .catch(() => { this.toast('无法开始下载，请检查登录和附件地址'); });
+      return true;
+    };
     Promise.all([this.dsh.init(context), this.store.init(context), this.channels.init(context), this.prefs.init(context), this.notifications.init(context), this.systemPush.init(context), this.updateNotices.init(context), this.cloud.init(context), archive]).then(() => {
       this.addresses = this.store.list();
       this.readAppearance();
@@ -734,6 +743,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.bridge.reader.close();
     this.notificationHandoff.end(); this.cancelConnectionDeadline();
     this.stopHome(); this.directRevision++; for (const receiver of this.directNotices.values()) { receiver.detach(); }
     (getContext(this) as common.UIAbilityContext).eventHub.off('bridge-foreground', this.foregroundChanged);
@@ -1327,6 +1337,7 @@ struct Index {
             })
             .onTouch((event) => { if (event.type === TouchType.Up) { this.guard.touch(); } })
             .onPageBegin(event => {
+              this.bridge.reader.close();
               if (!event || !GatewayUrl.sameOrigin(event.url, this.guard.base)) { return; }
               this.offline.detach(); this.notifications.detach(); this.alertsEnabled = false;
               if (!this.directBase) { this.activeOrigin = this.guard.base || this.activeOrigin; }

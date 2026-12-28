@@ -54,7 +54,7 @@ fn http_call(
 fn generates_all_ios_swift_fixtures_from_production_sources() {
     let root = repo_root();
     let binding = generate_binding_recovery(&root).expect("binding recovery");
-    assert!(binding.contains("private enum DeviceBinding"));
+    assert!(binding.contains("enum DeviceBinding"));
     assert!(binding.contains("final class NoRedirect:"));
     assert!(binding.contains("iOS binding validation passed"));
 
@@ -272,6 +272,17 @@ fn cloud_download_event_and_reachability_loopback_servers_enforce_verification_c
         assert_eq!(status, 206);
         assert_eq!(body.len(), 16);
     }
+    assert!(cloud_state.verify(&cloud_origin).is_err());
+    for path in [
+        "/api/mobile/events?after=42&appUpdates=1",
+        "/api/mobile/events?after=43",
+    ] {
+        let headers = [
+            ("X-CMB-Cloud-View", grant.as_str()),
+            ("Origin", cloud_origin.as_str()),
+        ];
+        assert_eq!(http_call(cloud_port, "GET", path, &headers, &[]).0, 200);
+    }
     cloud_state
         .verify(&cloud_origin)
         .expect("cloud verification passes");
@@ -383,4 +394,71 @@ fn cloud_download_event_and_reachability_loopback_servers_enforce_verification_c
     );
     assert!(reach_state.verify().is_err());
     reach_server.shutdown();
+}
+
+#[test]
+fn inbox_handoff_and_push_registration_keep_their_source_and_device() {
+    let (mut server, state) = start_event_server().unwrap();
+    let port = server.port();
+    let origin = server.base_url();
+    let headers = [
+        ("Origin", origin.as_str()),
+        ("User-Agent", IOS_USER_AGENT),
+        ("X-Bridge-Inbox-Receipt", "request"),
+        ("X-Bridge-Inbox-Followup", "1"),
+    ];
+    http_call(
+        port,
+        "GET",
+        "/control?cursor=506&stream=handoff&longPoll=2&age=8000&seen=1",
+        &[],
+        &[],
+    );
+    let (_, _, body, _) = http_call(port, "GET", "/api/mobile/events?after=501", &headers, &[]);
+    let inbox: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(inbox["inboxReceipt"], "a".repeat(64));
+    assert_eq!(inbox["inboxFollowupReceipt"], "b".repeat(64));
+    assert_eq!(inbox["longPoll"], 60);
+    assert_eq!(inbox["revision"], format!("{:032x}", 1));
+    assert_eq!(inbox["events"][0]["sessionTitle"], "Chat a");
+    assert_eq!(inbox["events"][2]["kind"], "attention");
+    assert!(inbox["events"][2].get("sessionTitle").is_none());
+    assert_eq!(inbox["events"][4]["unread"], false);
+    assert_eq!(inbox["events"][4]["ageMs"], 8000);
+    let next = format!("/api/mobile/events?after=506&wait=60&revision={:032x}", 1);
+    std::thread::scope(|scope| {
+        let pending = scope.spawn(|| http_call(port, "GET", &next, &headers, &[]));
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while state.requests_snapshot().len() < 2 {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        http_call(port, "GET", "/control?cursor=507", &[], &[]);
+        let body = pending.join().unwrap().2;
+        let updated: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(updated["cursor"], 507);
+        assert_ne!(updated["revision"], inbox["revision"]);
+    });
+    state.verify(&origin).unwrap();
+    let auth = [
+        ("Origin", origin.as_str()),
+        ("Cookie", "codex_mobile_session=fixture"),
+        ("X-CSRF-Token", "fixture"),
+    ];
+    let register = json!({"kind":"apns", "deviceId":"one", "token":"ab".repeat(32)}).to_string();
+    let post = |headers: &[(&str, &str)], body: &str| {
+        http_call(port, "POST", "/api/mobile/push", headers, body.as_bytes()).0
+    };
+    assert_eq!(post(&auth[..2], &register), 403);
+    assert_eq!(post(&auth, &register), 200);
+    assert_eq!(post(&auth, &register), 403);
+    assert_eq!(
+        post(&auth, r#"{"kind":"apns","enabled":false,"deviceId":"two"}"#),
+        403
+    );
+    assert_eq!(
+        post(&auth, r#"{"kind":"apns","enabled":false,"deviceId":"one"}"#),
+        200
+    );
+    server.shutdown();
 }

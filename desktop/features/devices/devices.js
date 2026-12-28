@@ -16,6 +16,7 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
   const pages = {
     home: {title: '登录与设备', render: home},
     device: {title: '设备详情', render: detail, act: deviceAction},
+    login: {title: '登录详情', render: detail, act: deviceAction},
     auth: {title: '登录验证', render: auth, act: authAction},
     ip: {title: 'IP 访问管理', render: ipPage, act: ipAction},
   };
@@ -50,7 +51,10 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
   };
   for (const [key, rule] of Object.entries(rules)) pages[key] = {...pages.ip, title: rule.name};
   const title = (view) => t(pages[view.screen].title);
-  const session = () => devices.state().data?.sessions.find((s) => s.id === current.id);
+  function session(state = devices.state()) {
+    if (current.screen === 'login') return state.data?.sessions.find((s) => s.id === current.id);
+    if (current.screen === 'device') return state.devices.find((d) => d.logins.some((s) => s.id === current.id));
+  }
   const count = (label, n) => t(label).replace('{n}', n);
   const join = (...parts) => parts.filter(Boolean).join(' ');
   const esc = (value) =>
@@ -147,7 +151,8 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
     const app = i.kind === 'app' || trustedDevice,
       tablet = i.platform === 'iPadOS' || /ipad|tablet/i.test(i.model);
     const phone = app || ['iOS', 'Android', 'HarmonyOS'].includes(i.platform);
-    const version = app ? join(i.appVersion, i.build && '(' + i.build + ')') : '';
+    const build = i.build && !i.appVersion?.endsWith('.' + i.build) ? '(' + i.build + ')' : '';
+    const version = app ? join(i.appVersion, build) : '';
     return {
       title: name || i.model || i.browser || ip,
       platform: join(i.platform, i.osVersion),
@@ -195,7 +200,8 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
       kind.classList.toggle('is-jade', !!s.trustedDevice);
       setText(kind.lastElementChild, s.confirmationPending ? t('等待确认') : info.kind);
       setText(node.querySelector('.row-title span'), info.title);
-      const meta = [info.platform, info.version && join('App', info.version), s.source === 'proxy' && t('代理 IP')];
+      const meta = [info.platform, info.version && join('App', info.version),
+        s.logins.length > 1 && count('{n} 条登录记录', s.logins.length), s.source === 'proxy' && t('代理 IP')];
       setText(node.querySelector('small span'), meta.filter(Boolean).join(' · ') || info.client);
       setText(node.querySelector('.device-break'), s.ip);
       setText(node.querySelector('.value'), recent(s.lastSeen));
@@ -206,7 +212,7 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
     });
     for (const [id, node] of previous) if (!rows.has(id)) node.remove();
   }
-  function home({data, dirty, busy, error, login: {saved}}) {
+  function home({data, devices: groups, dirty, busy, error, login: {saved}}) {
     const available = data && !error;
     const total = data?.autoBlocks?.length;
     const blocked = total ? count('自动封禁 {n} 个 IP', total) : '';
@@ -231,11 +237,23 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
           row(available && 'ip', 'IP 访问管理', 'shield', status(), dirty ? blocked : '', access),
         'security',
       ),
-      `<div class="ui-small-title-row"><h2 class="ui-small-title">${t('登录设备')}${available ? ' · ' + data.sessions.length : ''}</h2><div class="ui-small-title-actions">${refresh}</div></div>`,
-      card(available && data.sessions.length ? '' : `<div class="empty" role="status">${empty}</div>`, 'home-devices'),
+      `<div class="ui-small-title-row"><h2 class="ui-small-title">${t('登录设备')}${available ? ' · ' + groups.length : ''}</h2><div class="ui-small-title-actions">${refresh}</div></div>`,
+      card(available && groups.length ? '' : `<div class="empty" role="status">${empty}</div>`, 'home-devices'),
     ];
   }
+  function loginList(logins) {
+    const items = logins.map((entry) => {
+      const label = describe(entry).version || t('手机 App');
+      const hint = [entry.ip, join(t('登录时间'), date(entry.created))].filter(Boolean).join(' · ');
+      const tile = `<span class="icon-tile squircle is-blue">${svg('clock')}</span>`;
+      const seen = `<span class="value tabular">${esc(recent(entry.lastSeen))}</span>`;
+      return `<button type="button" class="entity-row" data-act="login-${esc(entry.id)}">
+        ${rowContent(tile, esc(label), esc(hint), seen, true)}</button>`;
+    });
+    return group('登录记录', items.join(''), '选择一条记录可查看用量或单独撤销登录。');
+  }
   function detail({policy, device: d}) {
+    const multiple = d.logins?.length > 1, individual = current.screen === 'login';
     const info = describe(d),
       client = d.clientInfo || {},
       app = client.kind === 'app' || d.trustedDevice;
@@ -251,7 +269,8 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
       [t('有效期至'), d.expires ? date(d.expires) : t('不自动过期')],
     ];
     if (d.source === 'forwarded' && d.peer) props.push([t('直连代理'), d.peer]);
-    const meta = [...new Set([app ? t('手机 App') : t('网页登录'), info.kind])]
+    const meta = [...new Set([app ? t('手机 App') : t('网页登录'), info.kind,
+      multiple && count('{n} 条登录记录', d.logins.length)])]
       .filter(Boolean)
       .map((text) => `<span>${esc(text)}</span>`)
       .join('');
@@ -259,20 +278,21 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
       .map(([key, value], i) => `<div class="${i ? '' : 'ip-address'}"><small>${key}</small><b>${esc(value)}</b></div>`)
       .join('');
     return [
-      d.source === 'proxy' ? notice(proxyNote) : '',
+      !multiple && d.source === 'proxy' ? notice(proxyNote) : '',
       card(
         `<div class="ui-field-row summary">${portrait(info)}<div class="grow"><h3>${esc(info.title)}</h3>
-        <small class="device-meta ui-field-row">${meta}</small></div>${button('rename', '重命名')}</div><div class="pair identity">${identity}</div><div class="pair">${grid}</div>`,
+        <small class="device-meta ui-field-row">${meta}</small></div>${individual ? '' : button('rename', '重命名')}</div>
+        <div class="pair identity">${identity}</div>${multiple ? '' : `<div class="pair">${grid}</div>`}`,
         'box',
       ),
       d.confirmationPending ? card(row('approve-device', '确认原手机', 'shield', t('输入确认码'))) : '',
-      card(
+      multiple ? loginList(d.logins) : card(
         row('usage', '传输用量', 'chart', usage?.id === d.id ? formatSize(usage.total) : t('查看明细')) +
           row('allow', policy.allowlist.includes(d.ip) ? '查看白名单' : '加入白名单', 'shield', d.ip),
       ),
       card(
-        row('revoke', d.trustedDevice ? '解除绑定' : '撤销登录', 'exit', '', revokeHint(d), 'risk') +
-          row('block', '封禁此 IP', 'ban', d.ip, '所有共用此 IP 的设备都将退出登录。', 'risk'),
+        row('revoke', revokeLabel(d), 'exit', '', revokeHint(d), 'risk') +
+          (multiple ? '' : row('block', '封禁此 IP', 'ban', d.ip, '所有共用此 IP 的设备都将退出登录。', 'risk')),
       ),
     ];
   }
@@ -363,7 +383,7 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
   function renderSections(next) {
     if (root.firstChild?.dataset.screen !== current.screen) {
       rows.clear();
-      const cls = join(root.firstChild && 'enter', current.screen === 'device' && 'ui-stack');
+      const cls = join(root.firstChild && 'enter', ['device', 'login'].includes(current.screen) && 'ui-stack');
       root.innerHTML = `<div data-screen="${current.screen}" class="${cls}"></div>`;
     }
     const part = root.firstChild;
@@ -386,12 +406,18 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
       if (!state.error && state.data?.sessions.some((item) => item.id === id)) return go('device', id);
       if (!state.error) feedback('登录设备已失效', true);
     }
-    const active = document.activeElement,
-      d = current.screen === 'device' && session();
+    const active = document.activeElement, d = session(state);
+    if (current.screen === 'login' && !d && !state.error) {
+      const remaining = state.data?.sessions.find((s) => current.parent.members.includes(s.id));
+      if (remaining) {
+        current.parent.id = remaining.id;
+        return back();
+      }
+    }
     const released = active === document.body || (!modal.open && modal.contains(active));
     let focus = released ? pendingFocus : root.contains(active) ? active.dataset.act || active : null;
     if (
-      (current.screen === 'device' && !d) ||
+      (['device', 'login'].includes(current.screen) && !d) ||
       (!['home', 'auth'].includes(current.screen) && (!state.data || state.error))
     ) {
       if (released || active === up || root.contains(active) || modal.contains(active)) focus = 'refresh';
@@ -401,7 +427,7 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
     navigate(title(current), parent && title(parent), back);
     const draft = login.read();
     renderSections(pages[screen].render({...state, login: draft, device: d}));
-    if (screen === 'home') updateRows(state.error ? [] : (state.data?.sessions ?? []));
+    if (screen === 'home') updateRows(state.error ? [] : state.devices);
     lastSignature = signature(draft);
     setText($('device-progress'), state.writing ? t('正在保存…') : '');
     root.inert = state.busy;
@@ -422,7 +448,8 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
     current = parent;
     draw();
     window.scrollTo(0, y);
-    restore(id ? (rows.get(id) ?? 'refresh') : focus);
+    if (parent.screen === 'device' && id) restore(root.querySelector(`[data-act="${focus}"]`) || 'rename');
+    else restore(id ? (rows.get(id) ?? 'refresh') : focus);
   }
   function clearNavigation() {
     modal.close();
@@ -714,14 +741,26 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
       impact.manual,
     );
   }
+  function revokeLabel(d) {
+    if (current.screen === 'login') return '撤销这次登录';
+    return d.trustedDevice ? '解除绑定' : '撤销登录';
+  }
   function revokeHint(d) {
+    if (current.screen === 'login') return '这台设备的其他登录不受影响。';
+    if (d.logins?.length > 1) return count('这台设备的 {n} 条直连登录都会失效，云服务绑定不受影响。', d.logins.length);
     return d.trustedDevice
       ? '这台设备下次访问时需要重新登录或扫码绑定。'
       : '仅撤销这次网页登录，其他登录不受影响。';
   }
-  function deviceAction(action, {policy, dirty}) {
-    const d = session();
+  function deviceAction(action, state) {
+    const {policy, dirty} = state, d = session(state);
     if (!d) return;
+    if (action.startsWith('login-') && d.logins) {
+      const member = d.logins.find((s) => 'login-' + s.id === action);
+      if (!member) return;
+      current.members = d.logins.map((s) => s.id);
+      return go('login', member.id, action);
+    }
     if (action === 'usage') return showUsage(d);
     if (action === 'allow') {
       const error = append(policy, 'allowlist', [d.ip]);
@@ -730,13 +769,20 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
     if (dirty) return feedback('请先保存 IP 规则。', true);
     const {id, ip, trustedDevice} = d;
     if (action === 'approve-device' && d.confirmationPending) {
-      const body = field('entry', '手机确认码', {maxLength: 6, placeholder: t('六位数字')}) +
-        sub('仅输入你正在使用的手机上显示的确认码。确认后，这台手机将继续使用原来的登录。');
-      const input = ask('确认原手机', body, '确认', (form) =>
-        write({action, id, code: form.elements.entry.value.trim()}, '已确认原手机。')).elements.entry;
-      input.inputMode = 'numeric';
-      input.focus();
-      return;
+      const body = [
+        field('entry', '手机确认码', {maxLength: 6, inputMode: 'numeric', autocomplete: 'off', placeholder: t('六位数字')}),
+        sub('仅输入你正在使用的手机上显示的确认码。确认后，这台手机将继续使用原来的登录。'),
+      ];
+      return ask('确认原手机', body, '确认', async (form) => {
+        const code = form.elements.entry.value.trim();
+        if (!/^[0-9]{6}$/.test(code)) return t('请输入手机上显示的六位确认码');
+        let error;
+        if (!await change({action, id, code}, undefined, (message) => { error = message; })) {
+          form.elements.entry.select();
+          return error ? t(error) : false;
+        }
+        feedback('已确认原手机。');
+      }).elements.entry.focus();
     }
     if (action === 'rename') {
       const body = field('entry', '设备名称', {maxLength: 80, placeholder: t('留空恢复默认名称'), value: d.name || ''});
@@ -746,10 +792,14 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
     const target = (name, summary, note) =>
       `<div class="target"><b>${esc(name)}</b><small>${esc(summary)}</small></div>${sub(note)}`;
     if (action === 'revoke') {
-      const label = trustedDevice ? '解除绑定' : '撤销登录',
-        info = describe(d);
-      const body = target(info.title, info.client + ' · ' + ip, revokeHint(d));
-      return ask(label, body, label, () => write({action, id}, trustedDevice ? '已解除绑定。' : '登录已撤销。'), true);
+      const label = revokeLabel(d), info = describe(d);
+      const unlink = trustedDevice && current.screen === 'device';
+      const payload = unlink && d.deviceId
+        ? {action: 'revoke-device', id, ids: d.logins.map((s) => s.id)}
+        : {action, id};
+      const summary = d.logins?.length > 1 ? info.platform : [info.client, ip, date(d.created)].join(' · ');
+      const body = target(info.title, summary, revokeHint(d));
+      return ask(label, body, label, () => write(payload, unlink ? '已解除绑定。' : '登录已撤销。'), true);
     }
     if (action !== 'block') return;
     const payload = {action, id},

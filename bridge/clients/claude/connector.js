@@ -22,6 +22,9 @@
       (config.inspectionMarker || config.generation) + ']');
     throw new Error(message);
   }
+  // Independent of transcript features. Older file connectors advertised only
+  // their renderer revision, up to the first release of this explicit protocol.
+  const idleHandoffProtocol = 1;
   const existing = window.__claudeMobileBridge;
   let sameOwner = false, canHandoff = false, safeLegacyStatus = false;
   if (existing) {
@@ -34,11 +37,12 @@
         typeof state.suspended === 'boolean' && typeof state.writing === 'boolean' :
         state?.transport === 'cdp' && typeof state.busy === 'boolean';
       // These bridge revisions share the signed idle handoff protocol.
-      const compatible = [14,15,16,17,18];
-      canHandoff = state?.transport === 'file' && typeof existing.handoff === 'function' &&
-        (state.connectorRevision === config.connectorRevision ||
-          compatible.includes(state.connectorRevision) && compatible.includes(config.connectorRevision) &&
-          state.connectorRevision < config.connectorRevision);
+      const previous = state?.connectorRevision;
+      const compatible = state?.idleHandoffProtocol === undefined
+        ? previous === config.connectorRevision || (Number.isInteger(previous) && previous >= 14 && previous <= 19)
+        : state.idleHandoffProtocol === idleHandoffProtocol;
+      canHandoff = safeLegacyStatus && state.transport === 'file' && typeof existing.handoff === 'function' &&
+        compatible && Number.isInteger(previous) && previous <= config.connectorRevision;
       if (typeof existing.owns === 'function') sameOwner = existing.owns(config.cwd) === true;
       else if (state?.transport === 'file' && state.sessionId) {
         // Legacy connectors expose only a session ID. Check Desktop's live
@@ -226,7 +230,9 @@
   }
   function transcriptRecord(row){
     return row&&(['user','assistant','result'].includes(row.type||row.message?.role)||
-      row.type==='system'&&row.subtype==='compact_boundary');
+      row.type==='system'&&(row.subtype==='compact_boundary'||row.subtype==='turn_duration'&&
+        typeof row.parentUuid==='string'&&!!row.parentUuid&&Number.isSafeInteger(row.durationMs)&&row.durationMs>=0&&
+        !row.isVirtual&&!row.isSynthetic&&!row.isMeta&&!row.isSidechain&&row.parent_tool_use_id==null&&!row.isCompactSummary&&!row.isSyntheticResult));
   }
   function sanitize(method, result) {
     if(method==='getSupportedCommands'&&Array.isArray(result))return publicCommands(result);
@@ -238,10 +244,22 @@
         ? {usedTokens:used,contextWindow:limit} : null;
     }
     if (method === 'getAll' && Array.isArray(result)) return result.map(publicSession);
-    if (method === 'getSession') return publicSession(result);
+    if (method === 'getSession') {
+      const row = publicSession(result);
+      // The native app can already have a prediction. Never attach it to getAll
+      // or opt the user into the extra request that enables this feature.
+      if (typeof result?.promptSuggestion === 'string' && result.promptSuggestion.length <= 1000)
+        row.promptSuggestion = result.promptSuggestion;
+      return row;
+    }
     if (method === 'getTranscript' && Array.isArray(result)) return result
       .filter(transcriptRecord)
       .map(row => {
+        if(row.type==='system'&&row.subtype==='turn_duration')return {
+          type:'system',subtype:row.subtype,durationMs:row.durationMs,parentUuid:row.parentUuid,
+          ...(typeof row.uuid==='string'?{uuid:row.uuid}:{}),
+          ...(typeof row.sessionId==='string'?{sessionId:row.sessionId}:{}),
+          ...(typeof row.timestamp==='string'||typeof row.timestamp==='number'?{timestamp:row.timestamp}:{})};
         if(row.type==='system')return {type:'system',subtype:'compact_boundary',
           ...(typeof row.uuid==='string'?{uuid:row.uuid}:{}),
           ...(typeof row.timestamp==='string'||typeof row.timestamp==='number'?{timestamp:row.timestamp}:{})};
@@ -263,8 +281,8 @@
         let content = typeof source.content === 'string' ? source.content :
           (Array.isArray(source.content) ? source.content : []).filter(b =>
             ['text','input_text','output_text','tool_use','tool_result','image','input_image','thinking_summary'].includes(b.type))
-          .map(b => b.type === 'tool_use' ? {type:b.type,name:b.name,input:b.input,id:b.id,...editFlags(b)} :
-            b.type === 'tool_result' ? {type:b.type,content:b.content,tool_use_id:b.tool_use_id,...editFlags(b),
+          .map(b => b.type === 'tool_use' ? {type:b.type,name:b.name,input:b.input,id:b.id,...editFlags(b),...toolClock(b)} :
+            b.type === 'tool_result' ? {type:b.type,content:b.content,tool_use_id:b.tool_use_id,...editFlags(b),...toolClock(b),
               ...(typeof b.is_error==='boolean'?{is_error:b.is_error}:{})} :
             ['image','input_image'].includes(b.type) ? {type:b.type,imageRef:{event:row.uuid||source.id,part:source.content.indexOf(b)}} : b.type === 'thinking_summary' ? {type:b.type,text:b.text || b.summary} : {type:b.type,text:b.text});
         const editCall = Array.isArray(content) && content.some(b => b.type==='tool_use' &&
@@ -307,6 +325,15 @@
     return result ?? null;
   }
   // Preserve negative evidence without relaying the original error payload.
+  function toolClock(block) {
+    const result = {};
+    for (const key of ['startedAtMs','completedAtMs']) {
+      if (Number.isSafeInteger(block[key]) && block[key] > 0) result[key] = block[key];
+    }
+    if (result.startedAtMs && block.completedAtMs == null && ['running','inProgress','RUNNING'].includes(block.status))
+      result.status = block.status;
+    return result;
+  }
   function editFlags(...parts) {
     if (parts.some(p => p?.truncated || p?.cut_for_size)) return {truncated:true};
     if (parts.some(p => p?.error || p?.success === false || p?.isError ||
@@ -623,7 +650,7 @@
   let state = {seq: 0, done: false};
   await activate({stop() { stopped = true;wakePoll(); for (const undo of restore) undo(); },
     owns(cwd) { return sameWorkspace(cwd); },
-    status() { return {transport: 'file', stopped, suspended, busy:busy || inFlight > 0 || !!handoff,
+    status() { return {transport: 'file', idleHandoffProtocol, stopped, suspended, busy:busy || inFlight > 0 || !!handoff,
       handoffPending:!!handoff,
       writing:writing > 0, sessionId, lastWrite, connectorRevision:config.connectorRevision}; },
     async handoff(cwd) {

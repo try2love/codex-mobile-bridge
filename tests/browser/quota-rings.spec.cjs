@@ -18,6 +18,28 @@ test.beforeEach(async({context,baseURL})=>{
   await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
 });
 
+test('reopening different conversations reuses the verified account quota without an ownerless request',async({page,context})=>{
+  let reads=0;
+  await context.route('**/api/account?**',route=>route.fulfill({json:{visible:true,accountKey:'account-'+(++reads),
+    limits:[{id:'codex',windows:[{remainingPercent:72,windowDurationMins:300}]}]}}));
+  await page.goto('/?case=session-menu');await expect(page.locator('#app')).toBeVisible();
+  await page.waitForFunction(()=>window.BridgeWorkbench&&document.getElementById('bootstrap-status')?.hidden);
+  await page.evaluate(async()=>{
+    await BridgeFeatures.load('chat');
+    document.getElementById('welcome').hidden=true;document.getElementById('chat').hidden=false;
+    document.getElementById('app').classList.add('chat-open');
+  });
+  const enter=([id,owner])=>page.evaluate(async({id,owner})=>{
+    currentId=id;currentHost='local';workbench.open(id,currentHost);state=null;
+    await codexQuota.refresh();
+    state={id,connected:true,draftAccountIdentity:owner};await codexQuota.refresh();
+  },{id,owner});
+  for(const id of ['one','two','one','three','four'])await enter([id,'alice']);
+  await expect(page.locator('#quota-button')).toContainText('72%');expect(reads).toBe(1);
+  await enter(['other','bob']);expect(reads).toBe(2);
+  await enter(['one','alice']);expect(reads).toBe(2);
+});
+
 test('remaining quota is independent from model settings and shares the same account pool',async({page,context})=>{
   let reads=0,percent=66.6,offline=false;
   await context.route('**/api/account?**',route=>{reads++;if(offline)return route.fulfill({status:500,json:{error:'quota fixture offline'}});return route.fulfill({contentType:'application/json',body:JSON.stringify({visible:true,accountKey:'fixture-account',updatedAt:1795200000,limits:[{id:'codex',name:'Codex',windows:[{kind:'primary',remainingPercent:percent,windowDurationMins:300,resetsAt:2000000000},{kind:'secondary',remainingPercent:21,windowDurationMins:10080,resetsAt:2000600000}]}]})});});
@@ -93,6 +115,40 @@ test('shared quota model columns and pools work for native clients and preserve 
   expect(await dialog.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);await page.screenshot({path:'.tmp/remaining-quota-20261122/quota-'+test.info().project.name+'.png'});
 });
 
+
+test('top-left quota aligns with tool and permission icons and the empty composer fits one line',async({page,context})=>{
+  await context.route('**/api/account?**',route=>route.fulfill({json:{visible:true,accountKey:'top-left',limits:[{id:'codex',windows:[
+    {windowDurationMins:300,remainingPercent:72},{windowDurationMins:10080,remainingPercent:45}]}]}}));
+  await page.goto('/?case=session-menu');await expect(page.locator('#app')).toBeVisible();
+  await page.waitForFunction(()=>window.BridgeWorkbench&&document.getElementById('bootstrap-status')?.hidden);
+  await page.evaluate(async()=>{
+    await BridgeFeatures.load('chat');workbench.open('top-left','local');
+    document.getElementById('welcome').hidden=true;document.getElementById('chat').hidden=false;
+    document.getElementById('app').classList.add('chat-open');
+    const t=composerToolbar,layout=structuredClone(t.layout);
+    layout.bottomLeft=layout.bottomLeft.filter(id=>id!=='quota');layout.topLeft.push('quota');
+    t.controls.permissions.hidden=false;t.input.disabled=false;t.input.value='';
+    t.preferences.update({layout});t.sync();t.resizeInput();
+  });
+  const composer=page.locator('#composer'),input=page.locator('#message');
+  await expect(composer.locator('.toolbar-top .quota-pie-ring').first()).toBeVisible();
+  await expect(composer.locator('.toolbar-top #permissions-button')).toBeVisible();
+  const metrics=await composer.evaluate(root=>{
+    const box=selector=>root.querySelector(selector).getBoundingClientRect();
+    const [more,permission,quota]=['.toolbar-more svg','#permissions-button svg','#quota-button .quota-pie-ring'].map(box);
+    return {firstGap:permission.left-more.right,secondGap:quota.left-permission.right,
+      targets:['.toolbar-more','#permissions-button','#quota-button'].map(selector=>box(selector).height),height:box('textarea').height};
+  });
+  await test.info().attach('spacing',{contentType:'application/json',body:JSON.stringify(metrics)});
+  await test.info().attach('composer',{contentType:'image/png',body:await composer.screenshot()});
+  expect(metrics.targets.every(height=>height>=44)).toBeTruthy();
+  expect(Math.abs(metrics.firstGap-metrics.secondGap),JSON.stringify(metrics)).toBeLessThanOrEqual(1);
+  expect(metrics.height).toBeGreaterThanOrEqual(40);expect(metrics.height).toBeLessThanOrEqual(48);
+  await input.fill('第一行\n第二行\n第三行');
+  await expect.poll(async()=>(await input.boundingBox()).height).toBeGreaterThan(75);
+  await input.fill('');
+  await expect.poll(async()=>(await input.boundingBox()).height).toBe(metrics.height);
+});
 
 test('remaining quota customization moves hides and restores the independent control',async({page,context})=>{
  await context.route('**/api/account?**',route=>route.fulfill({json:{visible:true,accountKey:'custom-quota',updatedAt:1795200000,limits:[{id:'codex',windows:[{windowDurationMins:300,remainingPercent:75}]}]}}));

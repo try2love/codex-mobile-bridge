@@ -334,7 +334,10 @@ class ClaudeAccountSnapshots(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '重新填写 API Key'):
                 self.accounts.save_api(self.api_options(id=identifier, apiKey='', **change))
         self.accounts.save_api(self.api_options(id=identifier, name='Updated', apiKey=''))
+        with self.assertRaises(ValueError):
+            self.accounts.suggestion_credentials()
         token = self.accounts.restore(identifier)
+        self.assertEqual(self.accounts.suggestion_credentials()['apiKey'], 'private-api-key')
         native = self.accounts._gateway()['config']
         self.assertEqual(native['inferenceCredentialKind'], 'static')
         self.assertEqual(native['inferenceGatewayApiKey'], 'private-api-key')

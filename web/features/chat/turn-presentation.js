@@ -161,6 +161,7 @@ function renderChatMessageActions(node,row,{readText,onQuote,actions=[]}){
   const bar=document.createElement('div');bar.className='message-actions';
   const copy=setChatMessageAction(bar,{className:'message-copy',label:'复制',onClick:()=>window.BridgeMessageUI?.copy(readText,copy)});
   if(['user','assistant'].includes(row.role))setChatMessageAction(bar,{className:'message-quote',label:'引用',onClick:onQuote||(()=>node.dispatchEvent(new CustomEvent('bridge-compose-quote',{bubbles:true,detail:{getText:readText,source:row.key}})))});
+  if(window.BridgeReadAloud?.reply(row))setChatMessageAction(bar,{className:'message-speak',label:'朗读',onClick:()=>window.BridgeReadAloud.read(node,row,readText)});
   for(const action of actions)setChatMessageAction(bar,action);
   renderChatMessageTime(bar,row.timestamp);node.append(bar);window.BridgeMessageUI?.label(node);return bar;
 }

@@ -6,7 +6,7 @@ export class WebScriptLoader {
   static load(context: common.Context, token: string, language: string, base: string, includeOffline: boolean = true,
     connectionName: string = '', routeBound: boolean = false): string {
     const decoder = util.TextDecoder.create('utf-8', { ignoreBOM: true });
-    let script = '';
+    let script = includeOffline ? 'window.BridgeMobileCapabilities=Object.freeze({fileDownload:true});\n' : '';
     const names = ['channel-link.js', 'offline-shell/native-list.js', 'mobile-ui.js', 'mobile-clipboard.js', 'mobile-system-bars.js'];
     if (includeOffline) { names.push('mobile-offline.js'); }
     for (const name of names) {

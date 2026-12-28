@@ -344,7 +344,9 @@ impl Verified {
 
     async fn observe(&self, reader: &Reader<'_>, id: &str) -> Result<ControlState> {
         ensure!(
-            self.plugin.as_ref().is_some_and(|p| p.revision == 11),
+            self.plugin
+                .as_ref()
+                .is_some_and(|p| matches!(p.revision, 11 | 12)),
             CHANGED
         );
         let row = reader.target(self.pinned.instance_id, id).await?;

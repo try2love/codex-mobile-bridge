@@ -50,6 +50,35 @@ class ComposerToolbar {
     this.apply();
   }
 
+  bindPredictions({context, request, notify, catalog, effortName}) {
+    this.prediction?.dispose();
+    this.prediction = new ComposerPrediction(this, (settings = false) => {
+      const target = context(settings);
+      if (!target) return null;
+      const view = target.view || {}, hint = view.composerPrediction;
+      const account = target.account || view.draftAccountIdentity;
+      const defaultsKey = target.preferenceScope && 'bridge-suggestion-defaults:' + JSON.stringify(target.preferenceScope);
+      const settingsKey = account && target.preferenceScope
+        ? 'bridge-suggestion:' + JSON.stringify([...target.preferenceScope, view.provider, account]) : defaultsKey;
+      const turn = hint?.sourceTurnId;
+      const key = JSON.stringify([...target.identity, account, turn]);
+      const blocked = target.busy || view.connecting || view.status === 'active' || view.requests?.length ||
+        view.goal?.status === 'active' || view.loadingHistory || view.activating;
+      const available = !blocked && !view.preview && hint?.id && turn && view.status === 'idle' &&
+        (target.independent ? target.fresh : view.connected && target.canSend);
+      if (!settings && (target.draft || !hint && !target.hasHistory || !chatSyncForeground())) return null;
+      const reason = blocked ? '请等待当前任务和待确认操作结束' :
+        !target.hasSession || available ? '' : target.reason || '当前接入暂不支持单独生成建议';
+      return {key, path: target.path, turn, token: hint?.id || key, status: available ? hint.status : 'unavailable',
+        account, settingsKey, defaultsKey, name: target.name, reason, independent: target.independent,
+        source: hint?.source, reuseNative: !target.independent || target.reuseNative,
+        modelRoute: target.modelRoute, nativeOnly: hint?.nativeOnly === true,
+        session: target.hasSession, optionsVersion: hint?.options, configurable: !!account && hint?.options === 1,
+        model: view.model, supportsEffort: target.supportsEffort !== false};
+    }, request, notify, catalog, effortName);
+    this.requestSync();
+  }
+
   buildLayout(hint) {
     this.form.classList.add('custom-composer');
     this.tools.classList.add('toolbar-top');
@@ -88,6 +117,9 @@ class ComposerToolbar {
     this.restoreButton.onclick = () => this.setCollapsed(false);
     this.tools.append(this.restoreButton);
     this.controls.collapse = ComposerUI.button(this.labels.collapse, 'collapse');
+    const prediction = this.controls.prediction = ComposerUI.button(this.labels.prediction, 'prediction');
+    prediction.hidden = prediction.disabled = true;
+    prediction.onclick = () => this.prediction?.activate();
     this.controls.collapse.setAttribute('aria-expanded', 'true');
     this.controls.collapse.setAttribute('aria-controls', this.body.id);
     this.controls.collapse.onclick = () => this.setCollapsed(!this.collapsed);
@@ -131,7 +163,7 @@ class ComposerToolbar {
         icon.classList.add('toolbar-select-icon');
         wrapper.prepend(icon);
       }
-      if (['more', 'attachments', 'context', 'plan', 'goal', 'collapse'].includes(id)) {
+      if (['more', 'attachments', 'context', 'plan', 'goal', 'collapse', 'prediction'].includes(id)) {
         const copy = ComposerUI.node(
           'span',
           'toolbar-copy',
@@ -158,7 +190,13 @@ class ComposerToolbar {
     this.editButton.append(this.editLabel);
     this.editButton.onclick = () => this.edit();
     head.append(this.menuTitle, this.editButton, this.menuClose);
-    this.menu.append(head, this.moreContent);
+    this.suggestionSettings = ComposerUI.textButton('', () => this.prediction?.openSettings());
+    this.suggestionLabel = ComposerUI.node('span');
+    this.suggestionMode = ComposerUI.node('small');
+    this.suggestionSettings.append(this.suggestionLabel, this.suggestionMode);
+    this.suggestionSettings.className = 'toolbar-suggestion-settings';
+    this.suggestionSettings.hidden = true;
+    this.menu.append(head, this.moreContent, this.suggestionSettings);
     document.body.append(this.menu);
     this.menu.addEventListener('click', (event) => {
       const button = event.target.closest('[data-menu-tool]');
@@ -508,6 +546,8 @@ class ComposerToolbar {
       !this.collapsed || this.tools.contains(this.controls.collapse),
     );
     this.syncWorkMode();
+    this.prediction?.sync();
+    this.prediction?.renderAction();
     this.syncTools();
     this.syncLayout();
     this.syncModeTag();
@@ -628,7 +668,7 @@ class ComposerToolbar {
     ComposerUI.hidden(this.bottomPin, !pinned);
   }
   syncPlaceholder() {
-    const placeholder = ComposerUI.t(this.localCompose ? this.offlineRecord()?.canSend === true ? '离线撰写，联网后发送' : '离线撰写草稿' : this.actionMode() === 'queue'
+    const placeholder = this.prediction?.text || ComposerUI.t(this.localCompose ? this.offlineRecord()?.canSend === true ? '离线撰写，联网后发送' : '离线撰写草稿' : this.actionMode() === 'queue'
       ? '完成后发送 · 输入 / 查看指令'
       : '继续这条聊天 · 输入 / 查看指令');
     if (this.input.placeholder !== placeholder) {
@@ -688,7 +728,7 @@ class ComposerToolbar {
     }
     if (this.body.hidden) return;
     this.input.style.height = 'auto';
-    this.input.style.height = Math.min(160, Math.max(48, this.input.scrollHeight)) + 'px';
+    this.input.style.height = Math.min(160, Math.max(44, this.input.scrollHeight || 0)) + 'px';
   }
   setCollapsed(value) {
     const active = document.activeElement;
@@ -706,9 +746,7 @@ class ComposerToolbar {
     if (this.collapsed) {
       this.input.blur();
     } else {
-      this.input.style.height = 'auto';
-      this.input.style.height =
-        Math.min(160, Math.max(48, this.input.scrollHeight || 48)) + 'px';
+      this.resizeInput();
     }
     this.sync();
     if (moveFocus) {
@@ -747,10 +785,11 @@ class ComposerToolbar {
       }));
   }
   renderMenu() {
+    this.prediction?.renderAction(true);
     const focused = document.activeElement;
     let index = 0;
     for (const id of this.layout.more) {
-      if (this.display[id] === 'hidden') {
+      if (this.display[id] === 'hidden' || (id === 'prediction' && !this.available(id))) {
         continue;
       }
       const iconState = this.toolIconState(id);
@@ -758,6 +797,7 @@ class ComposerToolbar {
       let item = this.menuTools.get(id);
       if (!item) {
         const button = ComposerUI.node('button', 'toolbar-menu-tool');
+        if (id === 'prediction') button.classList.add('toolbar-prediction');
         button.type = 'button';
         button.dataset.menuTool = id;
         const copy = ComposerUI.node('span');
@@ -774,7 +814,7 @@ class ComposerToolbar {
       const { button, copy, reason } = item;
       const disabled = !this.enabled(id);
       if (button.disabled !== disabled) button.disabled = disabled;
-      const explanation = button.disabled
+      const explanation = id === 'prediction' ? this.prediction.detail : button.disabled
         ? (this.available(id) && this.controls[id].title) ||
           ComposerUI.t('当前接入不支持此功能')
         : '';
@@ -783,7 +823,7 @@ class ComposerToolbar {
       }
       ComposerUI.hidden(reason, !explanation);
       const label =
-        id === 'permissions'
+        id === 'permissions' || id === 'prediction'
           ? this.controls[id].getAttribute('aria-label')
           : ComposerUI.t(this.labels[id]);
       if (copy.textContent !== label) {
@@ -960,6 +1000,7 @@ class ComposerToolbar {
   }
   dispose() {
     this.disposed = true;
+    this.prediction?.dispose();
     window.removeEventListener('bridge-offline-composer-change', this.onOfflineChange);
     this.outboxEditor?.close();
     this.outbox.remove();
@@ -981,5 +1022,425 @@ class ComposerToolbar {
     this.editor?.dispose();
     document.removeEventListener('bridge-language', this.onLanguage);
     this.workMode.removeEventListener('change', this.modeListener);
+  }
+}
+
+// Keep native suggestions outside the draft until the user explicitly accepts.
+class ComposerPrediction {
+  constructor(toolbar, context, request, notify = () => {}, catalog, effortName) {
+    this.toolbar = toolbar;
+    this.context = context;
+    this.request = request;
+    this.notify = notify;
+    this.catalog = catalog;
+    this.effortName = effortName;
+    this.text = '';
+    this.cache = new Map();
+    const input = this.input = toolbar.input;
+    this.listeners = new AbortController();
+    const listen = (target, type, fn, capture = false) =>
+      target.addEventListener(type, fn, {signal: this.listeners.signal, capture});
+    listen(input, 'focus', () => this.sync());
+    let editing = !!input.value;
+    const editChanged = () => {
+      const next = !!input.value || !!this.composing;
+      if (next !== editing) this.toolbar.requestSync?.();
+      editing = next;
+      this.sync();
+    };
+    listen(input, 'compositionstart', () => { this.composing = true; editChanged(); });
+    listen(input, 'compositionend', () => { this.composing = false; editChanged(); });
+    // Some keyboards report only keyCode 229 before an ordinary space edit.
+    let skipSpace = false;
+    const resetSpace = () => { skipSpace = false; };
+    listen(input, 'blur', resetSpace);
+    listen(input, 'keyup', resetSpace);
+    listen(input, 'keydown', event => {
+      skipSpace = event.isComposing || this.composing || event.keyCode === 229 ||
+        ((event.key === ' ' || event.code === 'Space') &&
+          (event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey));
+      if (skipSpace) return;
+      if (event.key === 'Escape') {
+        if (this.key) this.remember(this.key, {dismissed: true});
+        this.clear();
+        return;
+      }
+      if (event.key === ' ' && event.cancelable) this.accept(event);
+    });
+    listen(input, 'beforeinput', event => {
+      if (event.isComposing) skipSpace = true;
+      if (!skipSpace && event.inputType === 'insertText' && event.data === ' ' && event.cancelable) {
+        this.accept(event);
+      }
+    });
+    listen(input, 'input', event => {
+      const skip = skipSpace;
+      resetSpace();
+      if (!skip && event.inputType === 'insertText' && event.data === ' ' && input.value === ' ' &&
+          !event.isComposing) this.accept(event, true);
+      editChanged();
+    }, true);
+    listen(document, 'visibilitychange', () => this.sync());
+    for (const event of ['bridge-mobile-storage', 'bridge-display-identity', 'bridge-authenticated'])
+      listen(document, event, () => this.toolbar.requestSync?.());
+    listen(document, 'bridge-local-chat-setting', () => this.toolbar.requestSync?.());
+    if (globalThis.window) {
+      for (const event of ['bridge-chat-foreground', 'bridge-page-read-state', 'online', 'offline']) {
+        listen(window, event, () => this.sync());
+      }
+    }
+    for (const event of ['bridge-auth-lost', 'bridge-logged-out']) {
+      listen(document, event, () => { this.settings?.close(); this.review?.close(); this.cache.clear(); this.generating = this.requesting = null; this.clear(); });
+    }
+  }
+  dispose() {
+    this.listeners.abort();
+    this.settings?.close();
+    this.review?.close();
+    this.generating = this.requesting = null;
+    this.cache.clear();
+    this.clear();
+  }
+  remember(key, value) {
+    this.cache.set(key, value);
+    if (this.cache.size > 32) this.cache.delete(this.cache.keys().next().value);
+  }
+  restore(scope) {
+    const prefs = globalThis.window?.BridgeLocalChatSettings;
+    if (!prefs || !globalThis.window?.BridgeMobileStorage || !scope?.settingsKey) return;
+    const keys = new Set([scope.settingsKey, scope.defaultsKey]);
+    if (scope.defaultsKey && scope.reuseNative) keys.add(scope.defaultsKey + ':display');
+    const tasks = [...keys].map(key => prefs.restore(key)).filter(Boolean);
+    if (tasks.length) return Promise.all(tasks);
+  }
+  autoDisplay(scope) {
+    try { return !scope?.defaultsKey || localStorage.getItem(scope.defaultsKey + ':display') !== 'off'; }
+    catch { return true; }
+  }
+  activeContext() {
+    const host = globalThis.window;
+    if (this.listeners.signal.aborted || document.hidden || host?.BridgeChatForeground === false ||
+        host?.BridgePageLifecycle?.canRead() === false || host?.navigator?.onLine === false ||
+        this.toolbar.localCompose || this.toolbar.voice?.active) return null;
+    return this.context();
+  }
+  scope(inserted = false, manual = false) {
+    // Only the soft keyboard's single space used to accept a visible hint may
+    // already be in the field. Manual actions never operate on a draft.
+    if (this.composing || (this.input.value && !(inserted && this.input.value === ' ')) ||
+        (!manual && (this.input.disabled || this.input.readOnly))) return null;
+    const scope = this.activeContext();
+    if (!scope) return null;
+    const cached = this.cache.get(scope.key);
+    if (!manual && (cached?.dismissed || scope.status === 'unavailable' ||
+        (!cached?.direct && !this.autoDisplay(scope)))) return null;
+    if (scope.status === 'available' && cached?.token === scope.token && cached.direct) {
+      return {...scope, status: 'ready'};
+    }
+    return scope;
+  }
+  clear() {
+    clearTimeout(this.timer);
+    this.controller?.abort();
+    this.controller = null;
+    this.key = this.token = null;
+    if (this.text) {
+      this.text = '';
+      this.toolbar.syncPlaceholder();
+    }
+  }
+  accept(event, inserted = false) {
+    const text = this.text, scope = this.scope(inserted);
+    if (!text || this.input.placeholder !== text || event?.isComposing || !scope ||
+        scope.key !== this.key || scope.token !== this.token || scope.status !== 'ready') return false;
+    if (!inserted) event?.preventDefault();
+    this.remember(this.key, {dismissed: true});
+    this.clear();
+    this.input.value = text;
+    this.input.setSelectionRange(text.length, text.length);
+    if (!inserted) this.input.dispatchEvent(new Event('input', {bubbles: true}));
+    return true;
+  }
+  sync() {
+    const scope = this.scope();
+    if (this.settings && !this.settings.current()) this.settings.close();
+    if (this.review && !this.review.current()) this.review.close();
+    if (scope?.status === 'ready' && this.requesting === scope.token) return;
+    if (scope && this.generating && (scope.status === 'ready' || scope.status === 'empty')) {
+      if (scope.status === 'empty' && scope.token === this.generating) this.notify('暂无输入建议');
+      this.generating = null;
+    }
+    if (!scope || scope.status !== 'ready') {
+      this.clear();
+      return;
+    }
+    if (scope.key === this.key && scope.token === this.token && (this.controller || this.text)) return;
+    this.clear();
+    this.key = scope.key;
+    this.token = scope.token;
+    const cached = this.cache.get(scope.key);
+    if (cached?.token === scope.token) {
+      if (cached.failed) return;
+      this.text = cached.text;
+      this.toolbar.syncPlaceholder();
+      return;
+    }
+    const controller = this.controller = new AbortController();
+    // Coalesce synchronous toolbar/layout changes. Read only a new ready reference.
+    this.timer = setTimeout(() => this.load(scope, controller), 0);
+  }
+  async load(scope, controller) {
+    const current = () => {
+      const now = this.scope();
+      return !controller.signal.aborted && now?.key === scope.key && now.token === scope.token &&
+        now.status === 'ready';
+    };
+    try {
+      if (!current()) return;
+      const {path, turn, token} = scope;
+      const result = await this.request({path, turn, token, generate: false}, controller.signal);
+      if (!current() || typeof result?.text !== 'string' || !result.text.trim()) return;
+      this.text = result.text;
+      this.remember(scope.key, {token: scope.token, text: this.text});
+      this.toolbar.syncPlaceholder();
+    } catch {
+      // Missing suggestions leave the ordinary placeholder and draft untouched.
+    } finally {
+      if (current() && !this.text) this.remember(scope.key, {token: scope.token, failed: true});
+      if (this.controller === controller) this.controller = null;
+      this.toolbar.requestSync?.();
+    }
+  }
+  confirmSource(scope) {
+    if (this.review) return;
+    const {node, t} = ComposerUI;
+    const dialog = this.review = node('dialog', 'picker suggestion-review');
+    dialog.current = () => {
+      const live = this.scope(false, true);
+      return live?.key === scope.key && live.token === scope.token &&
+        live.status === 'available' && live.source === scope.source;
+    };
+    const head = node('div', 'picker-head');
+    const title = t('使用本机 Claude Code？');
+    dialog.setAttribute('aria-label', title);
+    head.append(node('h2', '', title), ComposerUI.textButton('取消', () => dialog.close()));
+    const proceed = ComposerUI.textButton('本次生成', () => {
+      if (!dialog.open) return;
+      dialog.close();
+      if (dialog.current()) void this.generate(scope, true);
+    });
+    dialog.append(head, node('p', '', t('Claude Code 可能登录了另一个账号。本次会将提示词和最近最多 8 条对话的文字交给本机 Claude Code，可能消耗额度。不会向原会话发消息。')), proceed);
+    dialog.addEventListener('close', () => { dialog.remove(); this.review = null; }, {once: true});
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+  async generate(scope = this.scope(), confirmed = false) {
+    const current = this.scope(false, true);
+    if (scope?.status !== 'available' || this.generating === scope.token ||
+        current?.key !== scope.key || current.token !== scope.token || current.status !== 'available') return;
+    const needsConfirmation = scope.source === 'claude-code-confirm';
+    if (needsConfirmation && !confirmed) return this.confirmSource(scope);
+    this.generating = this.requesting = scope.token;
+    this.toolbar.requestSync?.();
+    this.notify('正在生成输入建议…');
+    let failure;
+    try {
+      const restoring = this.restore(scope);
+      if (restoring) {
+        await restoring;
+        const live = this.scope(false, true);
+        if (!live || live.token !== scope.token || live.key !== scope.key || live.status !== 'available') {
+          this.generating = null;
+          return;
+        }
+      }
+      const options = this.options(scope);
+      if (needsConfirmation) options.confirmClaudeCode = true;
+      const {path, turn, token} = scope;
+      const result = await this.request({path, turn, token, generate: true, options}, this.listeners.signal);
+      if (this.generating === scope.token && typeof result?.text === 'string' && result.text.trim()) {
+        // Keep the result for this turn if typing began during generation.
+        // It becomes visible only after the same composer is empty again.
+        const live = this.activeContext();
+        if (!live || live.key !== scope.key || live.token !== scope.token) {
+          this.generating = null;
+          return;
+        }
+        this.remember(scope.key, {token: scope.token, text: result.text, direct: true});
+        if (this.scope(false, true) && (this.input.disabled || this.input.readOnly)) this.preview(scope, result.text);
+        this.generating = null;
+        return;
+      }
+      // Slower samples arrive with the normal conversation update. No retry timer.
+      if (result?.pending) return;
+    } catch (error) {
+      // Never replay a potentially billable request after transport failure.
+      if (error?.status === 400 || error?.status === 409 || error?.settings) failure = error.message;
+    } finally {
+      if (this.requesting === scope.token) {
+        this.requesting = null;
+        this.sync();
+        this.toolbar.requestSync?.();
+      }
+    }
+    if (this.generating === scope.token) {
+      this.generating = null;
+      if (this.scope(false, true)?.token === scope.token) this.notify(failure || '暂时无法生成输入建议');
+      this.toolbar.requestSync?.();
+    }
+  }
+  preferences(scope) {
+    if (scope.nativeOnly || !scope.settingsKey) return null;
+    try {
+      const raw = localStorage.getItem(scope.settingsKey) ??
+        (scope.defaultsKey && scope.defaultsKey !== scope.settingsKey ? localStorage.getItem(scope.defaultsKey) : null);
+      const value = JSON.parse(raw);
+      if (value?.mode === 'custom' && ['prompt', 'model', 'effort'].every(key => typeof value[key] === 'string')) {
+        return {mode: 'custom', prompt: value.prompt, model: value.model, effort: value.effort};
+      }
+    } catch {
+      // WebViews with storage disabled can still reuse the desktop result.
+    }
+    return null;
+  }
+  options(scope) {
+    const saved = this.preferences(scope);
+    if (scope.configurable) return {...(saved || {mode: 'native'}), account: scope.account};
+    if (scope.optionsVersion === 1) throw Object.assign(Error('账号或会话已变化，请重新打开建议设置'), {settings: true});
+    if (saved || scope.optionsVersion !== undefined) throw Object.assign(Error('当前接入组件不支持建议设置，请更新连接后重试'), {settings: true});
+    return undefined;
+  }
+  async openSettings(fromSettings = false) {
+    const scope = this.context(true);
+    if (!scope?.settingsKey || this.loadingSettings || this.settings) return;
+    this.loadingSettings = true;
+    const current = () => {
+      const live = this.context(true);
+      return live?.settingsKey === scope.settingsKey && live.model === scope.model && live.source === scope.source &&
+        live.nativeOnly === scope.nativeOnly;
+    };
+    try {
+      await Promise.all([BridgeFeatures.load('composer-editor'), BridgeFeatures.load('composer-editor-style'), this.restore(scope)]);
+      if (!current()) return;
+      if (fromSettings === true) document.getElementById('appearance-dialog')?.close();
+      this.toolbar.menu?.close();
+      const previous = this.preferences(scope);
+      this.settings = new ComposerSuggestionSettings({
+        scope, current, saved: previous, autoDisplay: this.autoDisplay(scope),
+        catalog: scope.session ? this.catalog : async () => null, effortName: this.effortName,
+        close: () => {
+          this.settings = null;
+          if (JSON.stringify(previous) !== JSON.stringify(this.preferences(scope))) {
+            if (this.cache.get(scope.key)?.direct) this.cache.delete(scope.key);
+            if (this.generating === scope.token) this.generating = null;
+          }
+          this.toolbar.requestSync();
+        },
+      });
+      this.settings.open();
+    } catch {
+      this.settings = null;
+      this.notify('建议设置暂时无法打开');
+    } finally {
+      this.loadingSettings = false;
+    }
+  }
+  preview(scope, text) {
+    const current = () => {
+      const live = this.scope(false, true);
+      return live?.key === scope.key && live.token === scope.token;
+    };
+    if (!current() || this.review) return;
+    const {node, t} = ComposerUI;
+    const dialog = this.review = node('dialog', 'picker suggestion-review');
+    dialog.current = current;
+    const close = () => dialog.close();
+    const head = node('div', 'picker-head');
+    const adopt = ComposerUI.textButton('采用建议', () => {
+      close();
+      if (!current() || this.input.disabled || this.input.readOnly) return;
+      this.remember(scope.key, {dismissed: true});
+      this.clear();
+      this.input.value = text;
+      this.input.dispatchEvent(new Event('input', {bubbles: true}));
+      this.input.focus();
+      this.input.setSelectionRange(this.input.value.length, this.input.value.length);
+    });
+    adopt.hidden = this.input.disabled || this.input.readOnly;
+    head.append(node('h2', '', t('输入建议')), ComposerUI.textButton('关闭', close));
+    dialog.append(head, node('p', '', text), adopt);
+    dialog.addEventListener('close', () => { dialog.remove(); this.review = null; }, {once: true});
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+  async readForReview(scope) {
+    const cached = this.cache.get(scope.key);
+    if (cached?.token === scope.token && cached.text) return this.preview(scope, cached.text);
+    if (this.requesting || this.controller) return;
+    this.requesting = scope.token;
+    this.toolbar.requestSync();
+    try {
+      const {path, turn, token} = scope;
+      const result = await this.request({path, turn, token, generate: false}, this.listeners.signal);
+      const live = this.scope(false, true);
+      if (live?.key !== scope.key || live.token !== token) return;
+      if (!result?.text) return this.notify('暂无输入建议');
+      this.remember(scope.key, {token, text: result.text});
+      this.preview(scope, result.text);
+    } catch {
+      if (this.scope(false, true)?.key === scope.key) this.notify('暂时无法生成输入建议');
+    } finally {
+      if (this.requesting === scope.token) this.requesting = null;
+      this.toolbar.requestSync();
+    }
+  }
+  activate() {
+    const scope = this.scope(false, true);
+    if (!scope || this.actionToken !== scope.token) return;
+    if (scope.status === 'unavailable') return this.openSettings();
+    if (scope.status === 'available') void this.generate(scope);
+    else if (scope.status === 'ready' && !this.scope()) void this.readForReview(scope);
+    else if (scope.status === 'ready' && this.cache.get(scope.key)?.failed) {
+      this.cache.delete(scope.key);
+      this.sync();
+      this.toolbar.requestSync();
+    } else if (this.accept()) this.input.focus();
+  }
+  renderAction(menu = false) {
+    const scope = this.scope(false, true), button = this.toolbar.controls.prediction;
+    if (scope) this.restore(scope);
+    const settings = this.toolbar.suggestionSettings;
+    if (menu && settings) {
+      ComposerUI.hidden(settings, !this.context(true)?.settingsKey);
+      if (!settings.hidden) {
+        const title = ComposerUI.t('建议设置');
+        if (this.toolbar.suggestionLabel.textContent !== title) this.toolbar.suggestionLabel.textContent = title;
+        const profile = this.context(true);
+        const mode = ComposerUI.t(this.preferences(profile) ? '自定义' : profile.independent && !profile.nativeOnly ? '跟随会话' : '跟随原生配置');
+        if (this.toolbar.suggestionMode.textContent !== mode) this.toolbar.suggestionMode.textContent = mode;
+      }
+    }
+    this.actionToken = scope?.token;
+    ComposerUI.hidden(button, !scope);
+    if (!scope) {
+      if (!button.disabled) button.disabled = true;
+      return;
+    }
+    const ready = scope.status === 'ready' && !!this.text && this.token === scope.token;
+    const cached = this.cache.get(scope.key);
+    const retry = scope.status === 'ready' && cached?.token === scope.token && cached.failed;
+    const generate = scope.status === 'available' && this.generating !== scope.token;
+    const review = scope.status === 'ready' && !this.scope() && this.requesting !== scope.token;
+    const disabled = !ready && !generate && !retry && !review && scope.status !== 'unavailable';
+    if (button.disabled !== disabled) button.disabled = disabled;
+    const label = scope.status === 'unavailable' ? '输入建议' : review ? '查看建议' : ready ? '采用建议' : retry ? '重新读取建议' : generate ? '生成输入建议'
+      : scope.status === 'empty' ? '暂无输入建议' : scope.status === 'ready' ? '正在读取建议…' : '正在生成输入建议…';
+    this.detail = scope.reason ? ComposerUI.t(scope.reason) : ready ? ComposerUI.t('也可按空格填入草稿')
+      : generate && scope.source === 'claude-code-confirm' ? ComposerUI.t('确认后使用本机 Claude Code')
+      : generate ? ComposerUI.t(scope.optionsVersion === undefined
+        ? '旧版接入使用默认提示词，可能消耗模型额度' : '仅本次，可能消耗模型额度') : '';
+    this.toolbar.shortLabels.prediction = generate ? '生成建议' : label;
+    ComposerUI.attribute(button, 'aria-label', ComposerUI.t(label));
+    ComposerUI.attribute(button, 'title', [ComposerUI.t(label), this.detail].filter(Boolean).join(' · '));
   }
 }

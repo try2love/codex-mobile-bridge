@@ -885,10 +885,12 @@ class Claude:
         if not saved:
             raise ValueError('找不到 Claude 会话')
         kind, native = saved['backend'], saved['nativeId']
-        if action == 'record-location':
+        if action in ('record-location', 'watch-activity'):
             fresh = model.session(kind, await self.desktop.call(kind, 'getSession', native))
             if fresh['id'] != sid:
                 raise BridgeUnavailable('Claude 会话身份已变化，请刷新后重试')
+            if action == 'watch-activity':
+                return {'status': fresh['status'], 'requests': bool(fresh.get('requests'))}
             return {'path': await asyncio.to_thread(metadata_record_path, self.discovery.get('dataHome'), kind, native)}
         if action == 'image':
             if 'mobileImage' not in self.desktop.capabilities.get(kind, []):
@@ -949,7 +951,8 @@ class Claude:
         if action == 'detail' and 'mobileDetail' in methods:
             options = {'historyLimit': history_limit, 'historyBefore': native_before} if paged else None
             detail = await _history_detail(self.desktop, kind, native, options)
-        row = model.session(kind, detail['session'] if detail is not None else await self.desktop.call(kind, 'getSession', native))
+        source = detail['session'] if detail is not None else await self.desktop.call(kind, 'getSession', native)
+        row = model.session(kind, source)
         if row['id'] != sid:
             raise BridgeUnavailable('桌面返回的会话标识不一致')
         if action == 'detail':
@@ -986,6 +989,8 @@ class Claude:
                     if message['role'] == 'assistant' and message.get('eventId') in anchors:
                         message['forkMessageId'] = message['eventId']
             return {'connected': True, 'session': row, 'messages': messages, 'turns': model.turns(raw), 'notice': model.transcript_notice(raw),
+                    **({'_nativeSuggestion': source['promptSuggestion']}
+                       if not native_before and source.get('promptSuggestion') and row['runtimeKnown'] else {}),
                     'history': {'before': before, 'hasMore': bool(history.get('hasMore'))},
                     'capabilities': capabilities, 'maxRequestBytes': MAX_REQUEST}
         if action == 'fork':
@@ -1014,7 +1019,12 @@ class Claude:
         if action == 'send':
             # Cowork maps @host paths through its existing selected-folder mounts.
             # Code uses the CLI's quoted @file grammar for whitespace paths.
-            text = file_mentions(body.get('text', ''), body.get('resolvedReferences', []), quote=kind != 'cowork')
+            references = body.get('resolvedReferences', [])
+            if kind == 'cowork' and references:
+                mounts = [Path(folder) for folder in row['folders'] if Path(folder).is_absolute()]
+                if not all(any(Path(item['path']).is_relative_to(folder) for folder in mounts) for item in references):
+                    raise ResumePreflightBlocked('请先在 Cowork 中为此会话选择文件所在的文件夹')
+            text = file_mentions(body.get('text', ''), references, quote=kind != 'cowork')
             if body.get('plugins'):
                 commands = await self.desktop.call(kind, 'getSupportedCommands', {'sessionId': native})
                 text = _skill_message({'commands': commands}, body['plugins'], text)
@@ -1117,6 +1127,10 @@ class Claude:
         if _rejected(result):
             raise BridgeUnavailable('桌面未接受操作，请检查原会话')
         return {'status': 'accepted'}
+
+    def watch_activity(self, sid):
+        # A legacy mobileDetail can include the entire transcript even with a limit.
+        return self.call('watch-activity', sid, timeout=10)
 
     def record_path(self, sid):
         if sid in self.index:

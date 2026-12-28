@@ -9,7 +9,7 @@ import uuid
 from bridge.features.sessions.file_changes import incomplete_edit, merge_changes, text_change
 from bridge.features.workspace.paths import native_path
 from bridge.features.sessions.stream_json import StoredString, join_text, keep_text, text_length
-from bridge.features.sessions.sleep import end_tool_sleep, project_tool_sleep
+from bridge.features.sessions.sleep import end_tool_sleep, project_tool_sleep, start_tool_sleep
 
 _USER_REQUEST_RE = re.compile(r'<USER_REQUEST>\s?(.*?)\s?</USER_REQUEST>', re.DOTALL)
 _SYSTEM_TAGS_RE = re.compile(
@@ -774,6 +774,10 @@ def advance_turn_completion_known(previous, status, step):
     return previous
 
 
+_BACKGROUND_ID = re.compile(r'(?m)^Tool is running as a background task with task id: ([a-fA-F0-9-]{36}/task-(\d+))\r?$')
+_WAKEUP = re.compile(r'^\[Message\] timestamp=\S+ sender=([a-fA-F0-9-]{36}/task-\d+)\s')
+
+
 def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
                     initial_turn_start=None, initial_turn_status='completed', initial_turn_completion_known=False):
     """Convert ordered transcript steps into (messages, turns, context_usage)."""
@@ -783,6 +787,7 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
     last_usage = None
     pending_tool_msgs = []
     active_waits = {}
+    timers = {}
     edit_targets = set()
     confirmed = _confirmed_edits(steps)
     prev_ts = None
@@ -935,7 +940,7 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
                         msg['status'] = tc['status']
                     if isinstance(tc, dict) and isinstance(tc.get('name'), str) and tc['name']:
                         msg['toolName'] = tc['name'][:160]
-                        if tc['name'] == 'run_command':
+                        if tc['name'] in ('run_command', 'schedule'):
                             project_tool_sleep(msg, tc['name'], _clean_args(tc.get('args')), tc)
                             if msg.get('sleep', {}).get('running') and isinstance(tc.get('id'), str) and tc['id']:
                                 active_waits[tc['id']] = msg
@@ -985,6 +990,16 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
             if preview or attachments:
                 if pending_tool_msgs:
                     target_msg = pending_tool_msgs.pop(0)
+                    # A scheduled wake survives intermediate planner messages.
+                    # Tie it to the native task receipt, never to the reminder
+                    # text or the time at which the model requested the tool.
+                    if (step_type == 'GENERIC' and step_status == 'RUNNING' and step.get('source') == 'MODEL'
+                            and target_msg.get('toolName') == 'schedule' and target_msg.get('sleep')
+                            and isinstance(content, str)):
+                        receipt = _BACKGROUND_ID.search(content[:512])
+                        if receipt and receipt[2] == str(step_index):
+                            start_tool_sleep(target_msg, step_ts)
+                            timers[receipt[1]] = target_msg
                     if preview:
                         target_msg['activityOutputOffset'] = text_length(target_msg['text']) + len('\n\n--- Output ---\n')
                         target_msg['text'] = join_text([target_msg['text'], preview], '\n\n--- Output ---\n')
@@ -1029,6 +1044,10 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
 
         elif step_type == 'SYSTEM_MESSAGE':
             content = _strip_system_envelope(_system_message_content(step))
+            if timers and step.get('source') == 'SYSTEM' and step.get('status') == 'DONE' and isinstance(content, str):
+                wake = _WAKEUP.match(content[:256])
+                if wake:
+                    end_tool_sleep(timers.pop(wake[1], None), step_ts)
             if isinstance(content, str) and content.strip():
                 text = keep_text(content.strip())
                 msg = {
@@ -1063,6 +1082,8 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
         for msg in turn_msgs:
             if not isinstance(msg, dict):
                 continue
+            if not is_active_tail:
+                end_tool_sleep(msg)
             msg['turnId'] = turn_id
             msg['turnStatus'] = turn_status
             msg['turnCompletionKnown'] = turn['completionKnown']

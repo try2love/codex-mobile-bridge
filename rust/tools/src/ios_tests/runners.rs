@@ -54,6 +54,7 @@ pub fn run_binding_recovery(root: &Path, args: &[String]) -> Result<()> {
                 "swiftc".into(),
                 "-module-cache-path".into(),
                 path_arg(&work.join("cache")),
+                path_arg(&root.join("mobile/tests/DirectGatewayFixture.swift")),
                 path_arg(&root.join("mobile/ios/BridgePreview/GatewayURL.swift")),
                 path_arg(&main_path),
                 "-o".into(),
@@ -80,7 +81,7 @@ pub fn generate_binding_recovery(root: &Path) -> Result<String> {
     let source = read_text(&root.join("mobile/ios/BridgePreview/App.swift"))?;
     let binding = slice_between_first(
         &source,
-        "private enum DeviceBinding",
+        "enum DeviceBinding",
         "final class BridgeNavigationController",
     )?;
     let redirect = slice_between_first(&source, "final class NoRedirect:", "// Foreground-only")?;
@@ -192,8 +193,10 @@ pub fn run_channel_binding(root: &Path, args: &[String]) -> Result<()> {
             sdk,
             "-module-cache-path".into(),
             path_arg(&work.join("swift-cache")),
+            path_arg(&root.join("mobile/tests/DirectGatewayFixture.swift")),
             path_arg(&root.join("mobile/ios/BridgePreview/GatewayURL.swift")),
             path_arg(&root.join("mobile/ios/BridgePreview/ConnectionDiscovery.swift")),
+            path_arg(&root.join("mobile/ios/BridgePreview/OfflineArchive.swift")),
             path_arg(&generated),
             "-o".into(),
             path_arg(&app.join("ChannelBindingTests")),
@@ -426,6 +429,12 @@ pub fn generate_cloud_home(root: &Path) -> Result<String> {
         "        if webView === web, response.isForMainFrame {\n            recentDocumentFailed",
         "        let recover = webView",
     )?;
+    let retry = slice_between(
+        &app,
+        "    private func enterCloud(",
+        "    private var web: WKWebView?",
+    )?
+    .replace("private func", "func");
     let dsh_navigation = slice_between(
         &dsh,
         "    func webView(_ webView: WKWebView, decidePolicyFor response:",
@@ -461,7 +470,8 @@ pub fn generate_cloud_home(root: &Path) -> Result<String> {
         .replace("CLOUD", cloud)
         .replace("DSH_NAVIGATION", dsh_navigation)
         .replace("DOCUMENT_START", document_start)
-        .replace("CARD_ACTION", card_action))
+        .replace("CARD_ACTION", card_action)
+        .replace("RETRY", &retry))
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -614,6 +624,7 @@ pub fn run_cloud(root: &Path, args: &[String]) -> Result<()> {
                 "swiftc".into(),
                 "-module-cache-path".into(),
                 path_arg(&work.join("module-cache")),
+                path_arg(&root.join("mobile/tests/DirectGatewayFixture.swift")),
                 path_arg(&root.join("mobile/ios/BridgePreview/GatewayURL.swift")),
                 path_arg(&root.join("mobile/ios/BridgePreview/ConnectionDiscovery.swift")),
                 path_arg(&root.join("mobile/ios/BridgePreview/DownloadManager.swift")),
@@ -671,12 +682,19 @@ pub fn generate_cloud(root: &Path) -> Result<String> {
         "    private func cloudAction(",
     )?);
     let methods = methods.replace("private func", "func");
-    Ok(format!("{CLOUD_0}{cloud}{redirect}{CLOUD_1}{methods}}}\n"))
+    let identity = slice_between(
+        &source,
+        "enum MobileClientIdentity {",
+        "enum DeviceBinding {",
+    )?;
+    Ok(format!(
+        "{CLOUD_0}{identity}{cloud}{redirect}{CLOUD_1}{methods}}}\n"
+    ))
 }
 
 pub fn run_display_storage(root: &Path, args: &[String]) -> Result<()> {
     no_extra_args("display-storage", args)?;
-    let work = work_dir(root, ".tmp/ios-display-storage-tests", false)?;
+    let work = work_dir(root, ".tmp/ios-display-storage-tests", true)?;
     let binary = work.join("display-storage-tests");
     run_command(
         "xcrun",
@@ -684,6 +702,7 @@ pub fn run_display_storage(root: &Path, args: &[String]) -> Result<()> {
             "swiftc".into(),
             "-module-cache-path".into(),
             path_arg(&work.join("cache")),
+            path_arg(&root.join("mobile/ios/BridgePreview/AppStorage.swift")),
             path_arg(&root.join("mobile/ios/BridgePreview/DisplayStorage.swift")),
             path_arg(&root.join("mobile/tests/DisplayStorageTests.swift")),
             "-o".into(),
@@ -723,6 +742,7 @@ pub fn run_downloads(root: &Path, args: &[String]) -> Result<()> {
                 "swiftc".into(),
                 "-module-cache-path".into(),
                 path_arg(&work.join("module-cache")),
+                path_arg(&root.join("mobile/tests/DirectGatewayFixture.swift")),
                 path_arg(&root.join("mobile/ios/BridgePreview/GatewayURL.swift")),
                 path_arg(&root.join("mobile/ios/BridgePreview/DownloadManager.swift")),
                 path_arg(&root.join("mobile/tests/DownloadManagerTests.swift")),
@@ -806,7 +826,9 @@ pub fn run_events(root: &Path, args: &[String]) -> Result<()> {
                 "swiftc".into(),
                 "-module-cache-path".into(),
                 path_arg(&work.join("cache")),
+                path_arg(&root.join("mobile/tests/DirectGatewayFixture.swift")),
                 path_arg(&root.join("mobile/ios/BridgePreview/GatewayURL.swift")),
+                path_arg(&root.join("mobile/ios/BridgePreview/TaskActivity.swift")),
                 path_arg(&main_path),
                 "-o".into(),
                 path_arg(&binary),
@@ -839,6 +861,13 @@ pub fn run_events(root: &Path, args: &[String]) -> Result<()> {
         server.shutdown();
     }
     result
+}
+
+fn channel_selection(root: &Path) -> Result<String> {
+    let source = read_text(&root.join("mobile/ios/BridgePreview/ConnectionDiscovery.swift"))?;
+    let selection =
+        slice_between_first(&source, "enum GatewayChannels {", "    static func vault(")?;
+    Ok(format!("{selection}}}"))
 }
 
 pub fn generate_events(root: &Path, cloud_only: bool) -> Result<String> {
@@ -874,6 +903,9 @@ pub fn generate_events(root: &Path, cloud_only: bool) -> Result<String> {
         "final class CloudLoginForm:",
     )?);
 
+    platform.push('\n');
+    platform.push_str(&channel_selection(root)?);
+    platform.push('\n');
     let mut fields = String::from(EVENTS_1);
     if source.contains("private var pollGeneration") {
         fields.push_str(
@@ -914,9 +946,14 @@ pub fn generate_events(root: &Path, cloud_only: bool) -> Result<String> {
     fields.push_str(slice_between(
         &source,
         "    private func binding(",
-        "    private func loadWithRecovery(",
+        "    private func openDirect(",
     )?);
 
+    let push = slice_between(
+        &source,
+        "    private var pushAddress:",
+        "    private func testNotification()",
+    )?;
     let mut runner = read_text(&root.join("mobile/tests/MobileEventTests.swift"))?;
     if cloud_only {
         let head_end = runner
@@ -933,7 +970,7 @@ pub fn generate_events(root: &Path, cloud_only: bool) -> Result<String> {
         "    @objc private func inbox()",
     )?;
     Ok(format!(
-        "{platform}{redirect}{fields}{fetch}{sync}{clear_inbox}{EVENTS_3}{EVENTS_2}\n@MainActor func runFixtures() {{\n{runner}{EVENTS_4}"
+        "{platform}{redirect}{fields}{fetch}{sync}{clear_inbox}{EVENTS_3}{push}{EVENTS_2}\n@MainActor func runFixtures() {{\n{runner}{EVENTS_4}"
     ))
 }
 
@@ -1075,9 +1112,13 @@ pub fn generate_notification_routing(root: &Path) -> Result<String> {
         "    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response:",
         "    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification:",
     )?;
-    Ok(format!(
-        "{NOTIFICATION_ROUTING_0}{methods}{NOTIFICATION_ROUTING_1}"
-    ))
+    let update = slice_between(
+        &source,
+        "    private var pendingAppUpdateTap",
+        "    private func showAppUpdate(_ release:",
+    )?;
+    let fixture = NOTIFICATION_ROUTING_0.replace("UPDATE_METHODS", update);
+    Ok(format!("{fixture}{methods}{NOTIFICATION_ROUTING_1}"))
 }
 
 pub fn run_notification_source(root: &Path, args: &[String]) -> Result<()> {
@@ -1137,7 +1178,7 @@ pub fn run_notification_sources(root: &Path, args: &[String]) -> Result<()> {
     no_extra_args("notification-sources", args)?;
     let work = work_dir(root, ".tmp/ios-notification-source-tests", true)?;
     let swift = generate_notification_sources(root)?;
-    let source_path = work.join("Sources.swift");
+    let source_path = work.join("main.swift");
     let binary = work.join("sources");
     write_text(&source_path, &swift)?;
     run_command(
@@ -1145,6 +1186,7 @@ pub fn run_notification_sources(root: &Path, args: &[String]) -> Result<()> {
         &[
             "-module-cache-path".into(),
             path_arg(&work.join("module-cache")),
+            path_arg(&root.join("mobile/tests/DirectGatewayFixture.swift")),
             path_arg(&source_path),
             "-o".into(),
             path_arg(&binary),
@@ -1180,7 +1222,9 @@ pub fn generate_notification_sources(root: &Path) -> Result<String> {
         "    private func preferenceKey(",
         "    private func addresses(",
     )?);
-    Ok(NOTIFICATION_SOURCES_0.replace("METHODS", &methods))
+    Ok(NOTIFICATION_SOURCES_0
+        .replace("METHODS", &methods)
+        .replace("CHANNEL_SELECTION", &channel_selection(root)?))
 }
 
 pub fn run_reachability(root: &Path, args: &[String]) -> Result<()> {
@@ -1198,6 +1242,7 @@ pub fn run_reachability(root: &Path, args: &[String]) -> Result<()> {
                 "swiftc".into(),
                 "-module-cache-path".into(),
                 path_arg(&work.join("cache")),
+                path_arg(&root.join("mobile/tests/DirectGatewayFixture.swift")),
                 path_arg(&main_path),
                 "-o".into(),
                 path_arg(&binary),

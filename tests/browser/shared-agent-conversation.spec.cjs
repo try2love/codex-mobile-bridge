@@ -28,6 +28,55 @@ test.beforeEach(async({context,baseURL})=>{
   await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
 });
 
+test('a local send receipt from a previous chat visit cannot move the current viewport',async({page})=>{
+  await openAgent(page,'claude',{completed:true});
+  const reading=await page.evaluate(async()=>{
+    const {view}=agentFixture;
+    const original=view.mutate.bind(view);
+    view.mutate=async(...args)=>{
+      const result=await original(...args);
+      view.generation++;
+      return result;
+    };
+    view.input.value='离开之前发送';view.updateComposer();await view.submit();
+    return {top:view.messages.scrollTop,following:view.reading.following,sent:agentFixture.calls.some(c=>c.body&&c.url.includes('/send'))};
+  });
+  expect(reading).toEqual({top:0,following:false,sent:true});
+});
+
+for(const provider of ['claude','deepseek','zcode','antigravity'])test(provider+' follows a local send once and keeps desktop messages in place',async({page})=>{
+  await openAgent(page,provider,{completed:true});
+  const reading=()=>page.evaluate(()=>{
+    const {messages,reading}=agentFixture.view;
+    return {gap:messages.scrollHeight-messages.clientHeight-messages.scrollTop,top:messages.scrollTop,following:reading.following};
+  });
+  await page.evaluate(()=>{
+    const f=agentFixture,v=f.view;
+    f.messages.at(-1).text=Array(58).fill('已有长回复').join('\n\n');
+    f.messages.at(-1).version='v2';v.applyDetail(f.detail());
+    v.messages.scrollTop=310;v.rememberReading();
+    f.incoming=role=>{
+      const id='next-'+f.messages.length;
+      f.messages.push({id,key:id,version:'1',role,text:'桌面更新',turnId:id,turnStatus:'completed'});
+      v.applyDetail(f.detail());
+    };
+  });
+  const before=await reading();
+  expect(before.gap).toBeGreaterThan(300);
+  await page.evaluate(()=>agentFixture.incoming('user'));
+  expect(Math.abs((await reading()).top-before.top)).toBeLessThan(3);
+  await page.evaluate(async()=>{
+    const {view}=agentFixture;view.input.value='手机发出的消息';view.updateComposer();
+    await view.submit();agentFixture.incoming('assistant');
+  });
+  expect(await page.evaluate(()=>agentFixture.calls.filter(c=>c.body&&c.url.includes('/send')).length)).toBe(1);
+  await expect.poll(async()=>(await reading()).gap).toBeLessThan(2);
+  await page.evaluate(()=>{const v=agentFixture.view;v.messages.scrollTop-=36;v.rememberReading();});
+  const after=await reading();expect(after.following).toBe(false);
+  await page.evaluate(()=>agentFixture.incoming('user'));
+  expect(Math.abs((await reading()).top-after.top)).toBeLessThan(3);
+});
+
 async function reviewChat(page){
   await openAgent(page,'antigravity',{completed:true});
   await page.evaluate(()=>{
@@ -613,6 +662,49 @@ async function openFoldingRun(page,provider,preferences){
   return page.locator('[data-agent-fixture]');
 }
 
+for(const provider of ['antigravity','claude','deepseek','zcode'])test(provider+' finishes in place on a status-only update and stops the clock',async({page},info)=>{
+  await openAgent(page,provider);
+  await page.evaluate(async provider=>{
+    const f=agentFixture,v=f.view;
+    v.stopSync();v.prepareChat('fixture-chat');
+    await BridgeChatSyncCache.bind({sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)},listCacheIdentity:'clock-fixture'});
+    const end=Date.now()+120000,start=end-135508;
+    f.reads=[];
+    const target={scope:BridgeChatSync.scope(provider,'local','fixture-chat'),url:'/fixture/clock',provider,updates:'native-clock',
+      request:async url=>{
+        const done=!!f.done,turnStatus=done?'completed':'inProgress';
+        const turn={turnId:'turn',turnStatus,turnStartedAt:start,...(done?{turnCompletedAt:end}:{turnCompletionKnown:false})};
+        const index=[
+          {role:'user',key:'question'},
+          {role:'activity',key:'timer',kind:'toolCall',activityType:'wait',toolName:'schedule',status:turnStatus,
+            sleep:done?{durationMs:120000,elapsedMs:120253}:{durationMs:120000,startedAt:end-125000,running:true}},
+          {role:'assistant',key:'answer',phase:done?'final_answer':'commentary'},
+        ].map((row,order)=>({...row,...turn,version:'unchanged-'+order,order,id:row.key}));
+        const rows=done?[]:index.map((item,i)=>({...item,text:['等待两分钟。','schedule','好的。'][i]}));
+        f.reads.push({url,bodies:rows.length});
+        return {connected:true,session:{id:'fixture-chat',status:done?'idle':'active'},capabilities:{send:true},index,rows,version:turnStatus,
+          turns:[{id:'turn',status:turnStatus,startedAt:start,...(done?{completedAt:end}:{})}]};
+      }};
+    window.BridgeUpdates={...window.BridgeUpdates,listen:(key,change)=>{f.change=change;return ()=>{};}};
+    await v.startHistorySync(target,{promise:BridgeChatSync.read(target,'recent').then(page=>({page})),valid:()=>true,close(){},cancel(){}},
+      ()=>true,v.generation,v.detailRevision);
+    v.input.value='下一条草稿';f.current=v.syncTimeline;
+  },provider);
+  const root=page.locator('[data-agent-fixture]'),clock=root.locator('.chat-turn-completion');
+  await expect(clock).toHaveCount(1);
+  await expect(root.getByText(/剩余 1分/).first()).toBeVisible();
+  if(provider==='antigravity')await page.screenshot({path:info.outputPath('timer.png')});
+  const state=await page.evaluate(async()=>{
+    const f=agentFixture;f.done=true;await f.change();
+    return {status:f.view.state.status,draft:f.view.input.value,same:f.current===f.view.syncTimeline,bodies:f.reads.map(r=>r.bodies)};
+  });
+  expect(state).toEqual({status:'idle',draft:'下一条草稿',same:true,bodies:[3,0]});
+  await expect(clock).toHaveText('已完成，用时 2 分钟 15 秒');
+  await expect(root.locator('.chat-turn-locator')).toHaveCount(0);
+  await expect(root.locator('.chat-clock-parts').filter({hasText:'剩余'})).toHaveCount(0);
+  if(provider==='antigravity')await page.screenshot({path:info.outputPath('completed.png')});
+});
+
 test('live sleep follows disclosure without losing the original command, step choice or draft',async({page})=>{
   const root=await openFoldingRun(page,'antigravity',{processDefault:'closed',runningGroupsOpen:false,runningDetails:'closed'});
   await page.evaluate(()=>{
@@ -918,4 +1010,357 @@ for(const provider of ['antigravity','claude','deepseek','zcode'])test(provider+
   const writes=await page.evaluate(()=>agentFixture.calls.filter(call=>call.body));
   expect(writes).toHaveLength(1);
   expect(writes[0].body.answers.layout).toEqual(provider==='antigravity'?{skipped:true,answers:[]}:{answers:['手机']});
+});
+
+test('independent suggestions use a single explicit request and never replace a draft',async({page})=>{
+  await openAgent(page,'deepseek',{completed:true});
+  await page.evaluate(()=>{
+    const {view,detail}=agentFixture;
+    const next=detail();
+    next.draftAccountIdentity='fixture-owner';
+    next.capabilities={send:true,models:true,effort:true};
+    next.session.model='deepseek-account/current';
+    next.session.composerPrediction={id:'abc',sourceTurnId:'t',status:'available',options:1};
+    view.applyDetail(next);clearTimeout(view.timer);
+    view.input.value='保留本地草稿';view.input.dispatchEvent(new Event('input',{bubbles:true}));
+    view.readModelCatalog=async()=>({models:[
+      {id:'deepseek-account/custom',name:'Custom',efforts:['auto-x']},
+      {id:'unrelated/custom',name:'Do not cross providers'},
+    ]});
+    agentFixture.generated=[];
+    const request=view.request.bind(view);
+    view.request=async(url,body,...rest)=>{
+      if(!url.includes('/prediction'))return request(url,body,...rest);
+      agentFixture.generated.push({url,body});return {text:'继续测试'};
+    };
+    view.toolbar.requestSync();
+  });
+  const tools=page.locator('[data-agent-fixture] .toolbar-more:visible');
+  await tools.click();
+  await page.locator('.toolbar-menu[open] .toolbar-suggestion-settings').click();
+  const dialog=page.locator('.suggestion-settings[open]');
+  await expect(dialog).toContainText('当前账号');
+  await dialog.getByRole('button',{name:'自定义'}).click();
+  const model=dialog.getByLabel('建议模型');
+  await expect(model.locator('option')).toHaveCount(2);
+  await model.selectOption('deepseek-account/custom');
+  await dialog.getByLabel('思考强度').selectOption('auto-x');
+  await dialog.locator('textarea').fill('一句话');
+  await dialog.getByRole('button',{name:'保存'}).click();
+  expect(await page.evaluate(()=>agentFixture.generated)).toEqual([]);
+  await tools.click();
+  const generate=page.locator('.toolbar-menu[open] .toolbar-prediction');
+  await expect(generate).toHaveCount(0);
+  await page.evaluate(()=>agentFixture.view.toolbar.prediction.activate());
+  expect(await page.evaluate(()=>agentFixture.generated)).toEqual([]);
+  expect(await page.evaluate(()=>agentFixture.view.input.value)).toBe('保留本地草稿');
+  await page.evaluate(()=>{
+    const input=agentFixture.view.input;
+    input.value='';input.dispatchEvent(new Event('input',{bubbles:true}));
+  });
+  await expect(generate).toContainText('生成输入建议');
+  await generate.click();
+  const input=page.locator('[data-agent-fixture] textarea').first();
+  await expect(input).toHaveAttribute('placeholder','继续测试');
+  await tools.click();
+  await expect(generate).toContainText('采用建议');
+  await generate.click();
+  await expect(input).toHaveValue('继续测试');
+  await tools.click();
+  await expect(generate).toHaveCount(0);
+  expect(await page.evaluate(()=>agentFixture.generated.map(r=>r.body))).toEqual([{
+    sessionId:'fixture-chat',sourceTurnId:'t',predictionId:'abc',generate:true,
+    options:{mode:'custom',model:'deepseek-account/custom',effort:'auto-x',prompt:'一句话',account:'fixture-owner'},
+  }]);
+});
+
+for(const [provider,reason] of [['claude','Claude 暂无原生建议'],['antigravity','同一 Google 账号'],['zcode','当前 ZCode 未提供原生预测']]){
+  test(provider+' history offers suggestion settings without sending a message',async({page})=>{
+    await openAgent(page,provider,{completed:true});
+    await page.evaluate(()=>{
+      const {view}=agentFixture;
+      view.input.value='';view.input.dispatchEvent(new Event('input',{bubbles:true}));
+      view.toolbar.requestSync();
+    });
+    await page.locator('[data-agent-fixture] .toolbar-more:visible').click();
+    await page.locator('.toolbar-menu[open] .toolbar-prediction').click();
+    await expect(page.locator('.suggestion-settings[open]')).toContainText(reason);
+    expect(await page.evaluate(()=>agentFixture.calls.filter(call=>call.body))).toEqual([]);
+  });
+}
+
+async function suggestOnAgent(page,provider,source,nativeOnly=false){
+  await openAgent(page,provider,{completed:true});
+  await page.evaluate(({source,nativeOnly})=>{
+    const f=agentFixture,{view}=f;
+    const next=f.detail();
+    next.draftAccountIdentity='fixture-account';
+    next.session.composerPrediction={id:'recent',sourceTurnId:'turn',status:source==='native'?'ready':'available',source,nativeOnly,options:1};
+    const request=view.request.bind(view);
+    f.samples=[];
+    view.request=async(url,body,...args)=>{
+      if(!url.includes('/prediction'))return request(url,body,...args);
+      f.samples.push(body);return {text:'继续审阅'};
+    };
+    view.applyDetail(next);clearTimeout(view.timer);
+    view.input.value='';view.input.dispatchEvent(new Event('input',{bubbles:true}));
+    view.toolbar.requestSync();
+  },{source,nativeOnly});
+  return {tools:page.locator('[data-agent-fixture] .toolbar-more:visible'),action:page.locator('.toolbar-menu[open] .toolbar-prediction'),
+    input:page.locator('[data-agent-fixture] textarea').first()};
+}
+
+test('Claude reuses the native suggestion once without a manual generation or CLI',async({page})=>{
+  const {tools,input}=await suggestOnAgent(page,'claude','native');
+  await expect(input).toHaveAttribute('placeholder','继续审阅');
+  await input.fill('我先看看');
+  await tools.click();
+  await expect(page.locator('.toolbar-menu[open] .toolbar-prediction')).toHaveCount(0);
+  await page.locator('.toolbar-menu[open] .toolbar-suggestion-settings').click();
+  const dialog=page.locator('.suggestion-settings[open]');
+  await expect(dialog.getByLabel('自动显示已有建议')).toBeChecked();
+  await dialog.getByRole('button',{name:'取消'}).click();
+  await input.fill('');
+  await expect(input).toHaveAttribute('placeholder','继续审阅');
+  expect(await page.evaluate(()=>agentFixture.samples)).toEqual([{sessionId:'fixture-chat',sourceTurnId:'turn',predictionId:'recent',generate:false}]);
+});
+
+test('Claude cross-account suggestion confirms once, cancellation and new drafts never submit',async({page})=>{
+  const {tools,input,action}=await suggestOnAgent(page,'claude','claude-code-confirm');
+  const dialog=page.locator('.suggestion-review[open]');
+  await tools.click();await action.click();
+  await expect(dialog).toContainText('最多 8 条');
+  await dialog.getByRole('button',{name:'取消'}).click();
+  await tools.click();await action.click();
+  await expect(dialog).toBeVisible();
+  await page.evaluate(()=>{
+    const {input}=agentFixture.view;
+    input.value='我的草稿';input.dispatchEvent(new Event('input',{bubbles:true}));
+  });
+  await expect(dialog).toHaveCount(0);
+  await expect(input).toHaveValue('我的草稿');
+  expect(await page.evaluate(()=>agentFixture.samples)).toEqual([]);
+  await input.fill('');await tools.click();await action.click();
+  await dialog.getByRole('button',{name:'本次生成'}).click();
+  await expect(input).toHaveAttribute('placeholder','继续审阅');
+  expect(await page.evaluate(()=>agentFixture.samples)).toEqual([{
+    sessionId:'fixture-chat',sourceTurnId:'turn',predictionId:'recent',generate:true,
+    options:{mode:'native',account:'fixture-account',confirmClaudeCode:true},
+  }]);
+});
+
+for(const [provider,source] of [['zcode',''],['antigravity','agy'],['claude','claude-code']]){
+  test(provider+' manual suggestion identifies its source and waits for a tap',async({page})=>{
+    const {tools,action,input}=await suggestOnAgent(page,provider,source,provider==='zcode');
+    await tools.click();
+    await page.locator('.toolbar-menu[open] .toolbar-suggestion-settings').click();
+    const dialog=page.locator('.suggestion-settings[open]');
+    await expect(dialog).toContainText(({zcode:'ZCode 原生输入建议',antigravity:'Antigravity CLI',claude:'本机 Claude Code'})[provider]);
+    if(provider==='zcode')await expect(dialog.getByRole('button',{name:'自定义'})).toHaveCount(0);
+    await dialog.getByRole('button',{name:provider==='zcode'?'完成':'取消'}).click();
+    expect(await page.evaluate(()=>agentFixture.samples)).toEqual([]);
+    await tools.click();await action.click();
+    await expect(input).toHaveAttribute('placeholder','继续审阅');
+    expect(await page.evaluate(()=>agentFixture.samples)).toEqual([{
+      sessionId:'fixture-chat',sourceTurnId:'turn',predictionId:'recent',generate:true,
+      options:{mode:'native',account:'fixture-account'},
+    }]);
+    expect(await page.evaluate(()=>agentFixture.calls.filter(call=>call.body))).toEqual([]);
+  });
+}
+
+async function installLocalReader(page){
+  await page.evaluate(()=>{
+    const r=window.readerEvents={spoken:[],ends:[],cancelled:0};
+    window.BridgeDeviceReading={play(text,lang,rate,finish){
+      r.spoken.push({text,lang,rate});
+      r.ends.push(finish);
+      return ()=>r.cancelled++;
+    }};
+  });
+}
+
+test('reply speaker shares playback, scrubbing, speed and stop across agents',async({page})=>{
+  await openAgent(page,'deepseek',{completed:true});
+  await installLocalReader(page);
+  const chat=page.locator('[data-agent-fixture]');
+  const button=chat.locator('.message-speak');
+  await expect(button).toHaveCount(1);
+  await button.click();
+  const player=chat.locator('.reading-strip');
+  await expect(player).toBeVisible();
+  await expect(player.getByRole('slider')).toHaveAttribute('aria-label','朗读进度');
+  expect(await page.evaluate(()=>readerEvents.spoken)).toEqual([{text:'实际结果保留正文颜色。',lang:'zh-CN',rate:1}]);
+  await player.getByRole('button',{name:'暂停朗读'}).click();
+  await page.evaluate(()=>readerEvents.ends[0]('end'));
+  expect(await page.evaluate(()=>readerEvents.spoken.length)).toBe(1);
+  await player.getByRole('button',{name:'继续朗读'}).click();
+  await player.getByRole('button',{name:'朗读倍速'}).click();
+  expect(await page.evaluate(()=>readerEvents.spoken.at(-1).rate)).toBe(1.25);
+  const box=await player.locator('input').boundingBox();
+  await page.mouse.click(box.x+box.width*.75,box.y+box.height/2);
+  await expect.poll(()=>page.evaluate(()=>readerEvents.spoken.at(-1).text)).toBe('继续阅读正文。');
+  expect(await player.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBeTruthy();
+  await test.info().attach('local-reader',{contentType:'image/png',body:await chat.screenshot()});
+  await player.getByRole('button',{name:'后退约 10 秒'}).click();
+  await player.getByRole('button',{name:'前进约 10 秒'}).click();
+  await player.getByRole('button',{name:'停止朗读'}).click();
+  await expect(player).toHaveCount(0);
+  expect(await page.evaluate(()=>agentFixture.calls.filter(c=>c.body))).toEqual([]);
+  await button.click();
+  await page.evaluate(()=>agentFixture.view.backToList());
+  await expect(player).toHaveCount(0);
+});
+
+test('mobile reader negotiates timed controls and ignores stale or unauthorized callbacks',async({page})=>{
+  await openAgent(page,'antigravity',{completed:true});
+  await page.evaluate(()=>{
+    window.mobileCommands=[];
+    window.prompt=(name,raw)=>{
+      if(name!=='codexbridge-read-aloud:local-test')return null;
+      const args=JSON.parse(raw);mobileCommands.push(args);
+      return args.op==='play'?'timed':'queued';
+    };
+  });
+  await page.evaluate(require('node:fs').readFileSync(require.resolve('../../mobile/shared/web/mobile-ui.js'),'utf8')
+    .replaceAll('__BRIDGE_CLIPBOARD_TOKEN__','local-test'));
+  const chat=page.locator('[data-agent-fixture]');
+  await chat.locator('.message-speak').last().click();
+  const strip=chat.locator('.reading-strip');
+  await expect.poll(()=>page.evaluate(()=>mobileCommands.length)).toBe(1);
+  const first=await page.evaluate(()=>mobileCommands[0]);
+  expect(first).toMatchObject({clock:true,offset:0,lang:'zh-CN',text:'实际结果保留正文颜色。'});
+  await page.evaluate(id=>{
+    BridgeDeviceReading.receive('wrong',id,'end');
+    BridgeDeviceReading.receive('local-test','old','end');
+    BridgeDeviceReading.receive('local-test',id,'time',500,12000);
+  },first.id);
+  await strip.getByRole('button',{name:'朗读倍速'}).click();
+  await strip.getByRole('button',{name:'暂停朗读'}).click();
+  await strip.getByRole('button',{name:'停止朗读'}).click();
+  expect(await page.evaluate(()=>mobileCommands.slice(1))).toEqual([
+    {op:'speed',id:first.id,value:1.25},{op:'pause',id:first.id},{op:'cancel',id:first.id},
+  ]);
+  await page.evaluate(id=>BridgeDeviceReading.receive('local-test',id,'end'),first.id);
+  await expect(strip).toHaveCount(0);
+  expect(await page.evaluate(()=>mobileCommands.length)).toBe(4);
+});
+
+test('native player keeps the phrase and clock across speed, seek and pause',async({page})=>{
+  await openAgent(page,'antigravity',{completed:true});
+  await page.evaluate(()=>{
+    const record=window.clockFixture={calls:[],rates:[],phrases:[]};
+    window.BridgeDeviceReading={play(text,lang,rate,finish,clock,offset){
+      record.rates.push(rate);record.clock=clock;record.finish=finish;record.phrases.push(text);
+      const cancel=()=>record.calls.push(['cancel']);
+      cancel.control=(name,value)=>{record.calls.push([name,value]);return true;};
+      return cancel;
+    }};
+  });
+  const chat=page.locator('[data-agent-fixture]');
+  await chat.locator('.message-speak').last().click();
+  const strip=chat.locator('.reading-strip'),speed=strip.getByRole('button',{name:'朗读倍速'});
+  const auto=strip.getByRole('button',{name:'自动朗读新回复'});
+  await expect(auto).toHaveAttribute('aria-pressed','false');
+  await auto.click();
+  await expect(auto).toHaveAttribute('aria-pressed','true');
+  await expect(page.locator('#auto-read-replies')).toBeChecked();
+  await page.evaluate(()=>document.querySelector('#auto-read-replies').click());
+  await expect(auto).toHaveAttribute('aria-pressed','false');
+  await page.evaluate(()=>clockFixture.clock(0,12));
+  await expect(strip.locator('span').first()).toHaveText(/^0:00/);
+  await page.waitForTimeout(1100);
+  await page.evaluate(()=>clockFixture.clock(1.1,12));
+  await expect(strip.locator('span').first()).toHaveText(/^0:01/);
+  for(let i=0;i<4;i++)await speed.click();
+  await expect(speed).toHaveText('2×');
+  await strip.getByRole('button',{name:'暂停朗读'}).click();
+  const elapsed=await strip.locator('span').first().textContent();
+  await page.waitForTimeout(1080);
+  await page.evaluate(()=>clockFixture.clock(1.3,12));
+  expect((await strip.locator('span').first().textContent()).split(' ')[0]).toBe(elapsed.split(' ')[0]);
+  await strip.getByRole('button',{name:'继续朗读'}).click();
+  await strip.getByRole('slider').evaluate(el=>{
+    el.value='100';el.dispatchEvent(new Event('input'));el.dispatchEvent(new Event('change'));
+  });
+  const {rates,calls}=await page.evaluate(()=>({rates:clockFixture.rates,calls:clockFixture.calls}));
+  expect(rates).toEqual([1]);
+  expect(calls.filter(c=>c[0]==='speed').map(c=>c[1])).toEqual([1.25,1.5,1.75,2]);
+  expect(calls.map(c=>c[0])).toEqual(['speed','speed','speed','speed','pause','resume','pause','seek','resume']);
+  expect(calls.find(c=>c[0]==='seek')[1]).toBeGreaterThan(0);
+  await page.evaluate(()=>clockFixture.finish('end'));
+  await expect.poll(()=>page.evaluate(()=>clockFixture.phrases)).toEqual([
+    '实际结果保留正文颜色。',Array(10).fill('继续阅读正文。').join(' '),
+  ]);
+  expect(await page.evaluate(()=>clockFixture.rates)).toEqual([1,2]);
+  await strip.getByRole('button',{name:'停止朗读'}).click();
+  expect(await page.evaluate(()=>clockFixture.calls.at(-1))).toEqual(['cancel']);
+  await page.evaluate(()=>clockFixture.clock(10,12));
+  await expect(strip).toHaveCount(0);
+});
+
+test('automatic reading ignores history, repeated snapshots and reconnects',async({page})=>{
+  await openAgent(page,'claude',{completed:true});
+  await installLocalReader(page);
+  const count=()=>page.evaluate(()=>readerEvents.spoken.length);
+  await page.evaluate(()=>{
+    const {view,messages}=agentFixture;
+    document.getElementById('auto-read-replies').click();
+    window.deliverReply=(sid,running=false)=>{
+      const last={key:sid,id:sid,role:'assistant',text:sid+'。',turnId:sid,turnStatus:running?'inProgress':'completed'};
+      view.state.status=running?'active':'idle';
+      view.observeReplies([...messages,{role:'user',key:'question'+sid,turnId:sid},last]);
+    };
+    view.observeReplies(messages);
+    view.observeReplies(messages);
+  });
+  expect(await count()).toBe(0);
+  await page.evaluate(()=>{deliverReply('新增',true);deliverReply('新增');});
+  await expect.poll(count).toBe(1);
+  await page.evaluate(()=>{readerEvents.ends[0]('end');deliverReply('新增');});
+  expect(await count()).toBe(1);
+  await page.evaluate(()=>{
+    window.BridgeReadAloud.reset();
+    deliverReply('重连');
+    deliverReply('重连');
+  });
+  expect(await count()).toBe(1);
+  await page.evaluate(()=>deliverReply('下一轮'));
+  await expect.poll(count).toBe(2);
+  await page.evaluate(()=>document.getElementById('auto-read-replies').click());
+  await expect(page.locator('.reading-strip')).toHaveCount(0);
+});
+
+test('browser reader never selects a remote voice or speaks activity text',async({page})=>{
+  await openAgent(page,'antigravity',{completed:true});
+  await page.evaluate(()=>{
+    window.speechLog=[];
+    Object.defineProperty(window,'SpeechSynthesisUtterance',{value:class{constructor(text){this.text=text;}}});
+    Object.defineProperty(window,'speechSynthesis',{value:{
+      getVoices:()=>[{default:true,localService:false,lang:'zh-CN'},{localService:true,lang:'zh-CN'}],
+      speak:part=>{speechLog.push([part.text,part.voice.localService]);},cancel:()=>{},
+    }});
+  });
+  await page.locator('[data-agent-fixture] .message-speak').click();
+  await expect.poll(()=>page.evaluate(()=>speechLog)).toEqual([['实际结果保留正文颜色。',true]]);
+  await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+  await expect(page.locator('.reading-strip')).toHaveCount(0);
+});
+
+test('reader controls and transient failures use the chosen interface language',async({page})=>{
+  await openAgent(page,'claude',{completed:true});
+  await page.evaluate(()=>BridgeI18n.setLanguage('en'));
+  await installLocalReader(page);
+  const chat=page.locator('[data-agent-fixture]');
+  await chat.locator('.message-speak').click();
+  const strip=chat.locator('.reading-strip');
+  await expect(strip.getByRole('slider')).toHaveAttribute('aria-label','Reading progress');
+  await expect(strip.getByRole('button',{name:'Pause reading'})).toBeVisible();
+  await page.evaluate(()=>readerEvents.ends.at(-1)('error'));
+  await expect(page.getByText('Playback failed. Tap the speaker to try again.',{exact:true})).toBeVisible();
+  await expect(strip).toHaveCount(0);
+  await chat.locator('.message-speak').click();
+  await page.evaluate(()=>readerEvents.ends.at(-1)('noVoice'));
+  await expect(page.getByText('No local system voice is available',{exact:true})).toBeVisible();
+  await expect(strip).toHaveCount(0);
 });

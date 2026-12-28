@@ -127,6 +127,11 @@ async function runChatReadingStateChecks(){
       apply(rows);await frame();
       check(root.querySelectorAll('.chat-turn-completion').length===1&&root.querySelector('.chat-turn-completion')===footer,provider+' a completed turn without steps does not add a footer');
       if(timeline){timeline.setVisibility({showProcess:false});timeline.setVisibility({showProcess:true});check(root.querySelectorAll('.chat-turn-completion').length===1,provider+' process visibility preserves completion metadata');}
+      rows[rows.length-1]={...rows.at(-1),phase:'final_answer',turnStartedAt:start+498000};
+      apply(rows);await frame();
+      const timed=root.querySelectorAll('.chat-turn-completion');
+      check(timed.length===2&&timed[1].textContent==='已完成，用时 2 秒'&&timed[1].disabled&&
+        timed[1].nextElementSibling===getNode('partial-history'),provider+' a timed direct answer retains its noninteractive duration');
     }finally{view?.clear();timeline?.dispose();root.remove();}
   }
   return {width:innerWidth,passed:checks.length,checks};

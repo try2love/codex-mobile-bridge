@@ -19,6 +19,7 @@ class ProgressiveLoadingTests(unittest.TestCase):
         # A background metadata read may legitimately invalidate the projection.
         # Keep state unchanged while asserting reuse; the patch below still runs.
         with session.condition:
+            self.assertTrue(session.condition.wait_for(lambda: session.connected and session.revision == 1, timeout=5))
             first = self.bridge.timeline_read(THREAD)
             self.assertEqual(len(first['rows']), 20)
             self.assertEqual(len(session.timeline.rows), 40)

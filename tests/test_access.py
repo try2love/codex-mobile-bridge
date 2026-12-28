@@ -484,6 +484,7 @@ class ConcurrentRuntimeTests(unittest.TestCase):
             executable = data/'cloudflared';executable.touch()
             api_ready = threading.Event()
             first_failure = threading.Event()
+            terminated = threading.Event()
             class RetryStream:
                 def __init__(self): self.lines = iter([
                     'failed to request quick Tunnel: Post "https://api.trycloudflare.com/tunnel": EOF',
@@ -495,8 +496,10 @@ class ConcurrentRuntimeTests(unittest.TestCase):
                     first_failure.set()
                     api_ready.wait(3)
                     yield from self.lines
+                    # Keep stdout open while the mock child is still alive.
+                    terminated.wait(10)
             process = MagicMock(stdout=RetryStream(), poll=lambda: None)
-            process.terminate.side_effect = api_ready.set
+            process.terminate.side_effect = lambda: (api_ready.set(), terminated.set())
             tunnel = QuickTunnel(executable, 8787, data, MagicMock())
             starter = threading.Thread(target=tunnel.start)
             try:
@@ -591,9 +594,12 @@ class ConcurrentRuntimeTests(unittest.TestCase):
 
             old_origin = threading.Event()
             new_origin = threading.Event()
-            tunnel.on_origin.side_effect = lambda url: (
-                old_origin.set() if url.endswith('old-network.trycloudflare.com') else new_origin.set()
-            )
+            def origin_changed(url):
+                if url.endswith('old-network.trycloudflare.com'):
+                    old_origin.set()
+                elif url.endswith('new-network.trycloudflare.com'):
+                    new_origin.set()
+            tunnel.on_origin.side_effect = origin_changed
             with patch('bridge.features.network.tunnel.subprocess.Popen',
                        side_effect=[old_process, new_process]):
                 starter = threading.Thread(target=tunnel.start)

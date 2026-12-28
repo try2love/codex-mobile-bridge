@@ -5,6 +5,7 @@ import os
 import re
 import secrets
 import shutil
+import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -16,15 +17,15 @@ from bridge.features.sessions.file_changes import incomplete_edit, text_change, 
 from bridge.features.sessions.create import ArchiveNotSent
 from bridge.features.sessions.stream_json import JsonReader, JsonStream, StoredString, has_stored_text, json_body, text_length
 from bridge.features.sessions.sleep import end_tool_sleep, project_tool_sleep
-from bridge.clients.deepseek.setup import MARKER, insertion, require_directory, connector_identity, legacy_account_configured, without_empty_array
+from bridge.clients.deepseek.setup import MARKER, insertion, require_directory, verified_installation, connector_identity, legacy_account_configured, without_empty_array
 from bridge.clients.deepseek import provenance
 
 PLUGIN_ID = re.compile(r'''["']?id["']?\s*:\s*["']?codex-mobile-desktop(?:["'\s,}]|$)''')
-BRIDGE_REVISION = 11
+BRIDGE_REVISION = 12
 MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 # Revisions 3–10 share the complete native-agent lifecycle schema; presentation
 # and fork capability additions do not invalidate an older idle snapshot.
-LIFECYCLE_REVISIONS = (3, 4, 5, 6, 7, 8, 9, 10, BRIDGE_REVISION)
+LIFECYCLE_REVISIONS = (3, 4, 5, 6, 7, 8, 9, 10, 11, BRIDGE_REVISION)
 UPDATE_REASON = 'Harness 接入需要更新，请结束任务后点击“重启并接入”'
 
 
@@ -42,6 +43,7 @@ class DeepSeek:
         self.home = Path(home or os.environ.get('DSH_HOME', '').strip() or Path.home()/'.dsh').expanduser().resolve()
         self.reused = False
         self.legacy_protocol = False
+        self.installation = None
         self.receipts_path = None
 
     def install(self):
@@ -86,10 +88,10 @@ class DeepSeek:
         """Restore a verified previous Bridge connector without taking it over."""
         text = (self.home/'profiles/desktop/cordis.patch.yml').read_text('utf-8')
         block = insertion(text)
-        verified = require_directory(block[0], self.home) if block and len(PLUGIN_ID.findall(text)) == 1 else None
+        verified = verified_installation(block[0], self.home) if block and len(PLUGIN_ID.findall(text)) == 1 else None
         if not verified or (directory is not None and Path(directory).resolve() != verified[0]):
             raise ValueError('已有 Harness 接入无法验证，尚未修改配置')
-        self.directory, self.legacy_protocol = verified
+        self.directory, self.legacy_protocol, self.installation = verified
         self.reused = True
         self.receipts_path = self.directory.parent/'requests.sqlite'
         return {'installed': True, 'changed': False, 'restartRequired': self.legacy_protocol,
@@ -110,30 +112,48 @@ class DeepSeek:
                                         protocol=metadata['protocol'], revision=metadata['revision'],
                                         previous=previous, pending_endpoint=pending_endpoint)
 
-    def update_existing(self):
-        """Update a verified reused connector only for a confirmed restart.
+    def pending_upgrade(self):
+        """Only a recognized, strictly older installed revision may auto-update."""
+        receipt = self.installation
+        if (receipt and receipt.get('installationId') and receipt['protocol'] == provenance.PROTOCOL
+                and receipt['revision'] in LIFECYCLE_REVISIONS and receipt['revision'] < BRIDGE_REVISION):
+            return (self.directory, receipt['installationId'], receipt['identity'], receipt['source']['sha256'])
 
-        The owning gateway's source location, token and durable receipts stay in
-        place. Discovery may update a stopped app; a running app must pass the
-        manager's idle check and exit first. Unknown sources are never replaced.
-        """
+    def update_existing(self, *, expected=None, check_stopped=None):
+        """Keep the verified profile, endpoint credentials and request ledger in place."""
+        from bridge.platforms.profile_lease import acquire
+        lock = provenance.receipt_path(self.home, self.directory).with_suffix('.lock')
+        provenance.plain_path(lock)
+        with acquire(lock, busy='其他网关正在更新 Harness 接入，请稍后重试'):
+            return self._update_stopped(expected, check_stopped)
+
+    def _update_stopped(self, expected, check_stopped):
         self.use_existing(self.directory)
+        if (self.installation['protocol'] != provenance.PROTOCOL or self.installation['revision'] > BRIDGE_REVISION
+                or expected is not None and expected != self.pending_upgrade()):
+            raise provenance.ProvenanceError('Harness 接入版本或安装记录已变化，已保留现有接入')
         previous = provenance.checkpoint(self)
         target = self.directory/'mobile-host.mjs'
         content = Path(__file__).with_name('host.mjs').read_bytes()
         before = target.read_bytes()
+        if provenance.source_digest(before) != previous['source']['sha256']:
+            raise provenance.ProvenanceError('Harness 接入源码在更新期间变化，尚未替换')
         changed = before != content
         endpoint = self.directory/'endpoint.json'
         pending = json.loads(endpoint.read_text('utf-8')) if changed and endpoint.is_file() else previous.get('pendingEndpoint')
         if changed:
-            temp = target.with_suffix('.tmp')
-            temp.write_bytes(content)
-            temp.chmod(0o600)
-            if target.read_bytes() != before:
-                temp.unlink()
-                raise provenance.ProvenanceError('Harness 接入源码在更新期间变化，尚未替换')
-            temp.replace(target)
-        self._record_installation(content, previous=previous, pending_endpoint=pending)
+            fd, name = tempfile.mkstemp(prefix='.host-', dir=target.parent)
+            try:
+                with os.fdopen(fd, 'wb') as stream:
+                    stream.write(content)
+                if check_stopped:
+                    check_stopped()
+                if target.read_bytes() != before:
+                    raise provenance.ProvenanceError('Harness 接入源码在更新期间变化，尚未替换')
+                os.replace(name, target)
+            finally:
+                Path(name).unlink(missing_ok=True)
+        self.installation = self._record_installation(content, previous=previous, pending_endpoint=pending)
         self.legacy_protocol = False
         return {'installed': True, 'changed': changed, 'restartRequired': True,
                 'reused': True, 'sourceDirectory': str(self.directory)}
@@ -519,7 +539,7 @@ def messages(records, *, cwd=None, turn_stream=False):
                 if result[-1].get('sleep', {}).get('running') and isinstance(call_id, str) and call_id:
                     active_waits[call_id] = result[-1]
             elif kind == 'tool/result' and isinstance(call_id, str):
-                end_tool_sleep(active_waits.pop(call_id, None))
+                end_tool_sleep(active_waits.pop(call_id, None), data.get('completedAtMs'))
         # Presentation metadata follows native boundaries, including a user
         # supplement inside a turn. It does not change write/approval routing.
         for row in result[first_row:]:

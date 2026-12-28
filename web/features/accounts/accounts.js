@@ -220,7 +220,10 @@ class AccountsPanel {
     this.desktopRuntime=this.node('section',undefined,'accounts-native-runtime');this.desktopRuntime.hidden=true;
     this.runtimeStatus=this.node('p',undefined,'account-muted');
     this.runtimeRegistration=this.node('p',undefined,'account-muted');this.runtimeRegistration.hidden=true;
-    this.initializeRuntime=this.button('初始化连接',()=>{if(window.confirm(this.text('确认所有 Codex 桌面任务已结束，并初始化原生连接？正在运行的 App 会正常退出并重新启动；账号和聊天记录保持不变。')))return this.perform({action:'initializeDesktopRuntime',requestId:this.requestId(),confirmed:true,tasksConfirmed:true});});
+    this.initializeRuntime=this.button('初始化连接',()=>{
+      const prompt=this.resumeRuntime?'优先恢复当前连接，不中断任务。若没有可复用的连接，仅在确认桌面空闲后正常重启 Codex。是否继续？':'确认所有 Codex 桌面任务已结束，并初始化原生连接？正在运行的 App 会正常退出并重新启动；账号和聊天记录保持不变。';
+      if(window.confirm(this.text(prompt)))return this.perform({action:'initializeDesktopRuntime',requestId:this.requestId(),confirmed:true,tasksConfirmed:true});
+    });
     this.forceInitializeRuntime=this.button('强制继续初始化',()=>{if(window.confirm(this.text('部分任务状态无法核验。继续会正常重启 Codex App，可能中断这些任务或待确认操作；聊天记录保留，可稍后继续。是否继续？')))return this.perform({action:'initializeDesktopRuntime',requestId:this.requestId(),confirmed:true,tasksConfirmed:true,acknowledgeUnavailable:true});});this.forceInitializeRuntime.hidden=true;
     this.releaseRuntime=this.button('解除桌面 App 接管',()=>{if(window.confirm(this.text('解除 Codex 桌面 App 接管并停止自动准备？当前桌面任务继续运行；完全退出并重开 Codex 后恢复普通启动。')))return this.perform({action:'releaseDesktopRuntime',confirmed:true});});this.releaseRuntime.hidden=true;
     for(const button of [this.initializeRuntime,this.forceInitializeRuntime])button.classList.add('accounts-runtime-setup');
@@ -767,6 +770,7 @@ class AccountsPanel {
     const switching=!['idle','complete','restored','failed'].includes(phase);
     const runtime=value.desktopRuntime||{};this.desktopRuntime.hidden=runtime.supported!==true||value.scope==='profile';
     const preparation=runtime.preparation||{};
+    this.resumeRuntime=runtime.disabled===true&&runtime.liveRestore===true;
     this.runtimeStatus.textContent=this.text(runtime.error||(runtime.disabled?'桌面 App 接管已解除，不会自动重新准备连接。完全退出并重开 Codex 后生效。':({ready:'原生侧聊连接已准备好',checking:'正在自动检查原生侧聊连接',preparing:'正在自动准备原生侧聊连接',waiting:'等待桌面空闲后自动准备；现有聊天可继续使用',failed:'自动准备未完成，请重新准备连接'}[preparation.state])||(runtime.configured?'已保存原生连接设置；由网关启动 App 时生效。':'网关启动时会自动准备原生侧聊连接。')))+(preparation.reason?' · '+this.text(preparation.reason):'');
     const missingLauncher=preparation.launcherMissing===true&&!runtime.disabled&&!runtime.error;
     if(missingLauncher)this.runtimeStatus.textContent=this.text('本次 Codex 未加载接入组件，请核对桌面任务后初始化连接。')+

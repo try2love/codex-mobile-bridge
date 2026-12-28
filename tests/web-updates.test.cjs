@@ -325,7 +325,8 @@ for(const status of [503,401,403])test(`quota first subscription observes an ove
 
 test('a cloud page keeps legacy topics subscribed and only polls an undeclared new topic',async()=>{
   const calls=[],reads=[0,0];
-  const f=fixture({async fetch(_path,options){
+  let upgrades=0;
+  const f=fixture({WebSocket:class{constructor(){upgrades++;throw Error('HTTP only');}},async fetch(_path,options){
     const specs=JSON.parse(options.body).specs;
     assert.deepEqual(specs,[{kind:'clients'}]);
     return new Response(new ReadableStream({start(controller){
@@ -342,6 +343,7 @@ test('a cloud page keeps legacy topics subscribed and only polls an undeclared n
   f.document.hidden=true;f.document.dispatchEvent(new Event('visibilitychange'));assert.equal(f.timers.size,0);
   f.document.hidden=false;f.document.dispatchEvent(new Event('visibilitychange'));await f.open();assert.deepEqual(reads,[1,3]);
   quotaVisible=false;f.updates.sync();await f.open();assert.equal([...f.timers.values()].some(value=>value.ms===3000),false);
+  assert.equal(upgrades,0,'the cloud app can prove its view only over HTTP');
   f.updates.suspend();await tick();assert.equal(f.timers.size,0);
 });
 

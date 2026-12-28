@@ -138,7 +138,7 @@ class ChatAttachments {
     if(!this.key||this.locked||!['file','directory'].includes(info.kind)||!info.path||!info.absolutePath)return false;
     if(this.rows.some(row=>row.reference?.absolutePath===info.absolutePath))return true;
     if(this.rows.length>=10){this.error='每条消息最多添加 10 个不同附件';this.render();return false;}
-    this.rows.push({id:uuid(),name:info.name,size:info.size,kind:info.kind,status:'ready',reference:{path:info.path,absolutePath:info.absolutePath,...(info.scope==='host'?{scope:'host'}:{})}});
+    this.rows.push({id:uuid(),name:info.name,size:info.size,kind:info.kind,status:'ready',reference:{path:info.path,absolutePath:info.absolutePath,...(info.scope==='host'?{scope:'host',...(info.asAttachment?{asAttachment:true}:{})}:{})}});
     this.error='';this.save(this.key,this.rows);this.render();this.onDraftChange?.();return true;
   }
   add(files){
@@ -227,7 +227,7 @@ class ChatAttachments {
         image.onerror=()=>image.remove();card.append(image);
       }
       info.append(node('strong',row.name));
-      const status=row.reference?t('电脑项目引用'):row.status==='ready'?t('已上传'):row.status==='failed'?t(row.error):t('正在上传…');
+      const status=row.reference?t(row.reference.asAttachment?'发送文件内容':row.reference.scope==='host'?'宿主机文件引用':'电脑项目引用'):row.status==='ready'?t('已上传'):row.status==='failed'?t(row.error):t('正在上传…');
       info.append(node('small',(row.kind==='directory'?t('文件夹'):row.size/1024/1024>=1?(row.size/1024/1024).toFixed(1)+' MB':Math.ceil(row.size/1024)+' KB')+' · '+status,row.status==='failed'?'error':''));card.append(info);
       if(row.status==='failed'&&!row.needsReselect){
         const retry=node('button',t('重试'),'plain');retry.type='button';retry.disabled=this.locked||!this.canUpload();

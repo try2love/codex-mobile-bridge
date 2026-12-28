@@ -8,6 +8,8 @@ Status: implemented
 
 ## Decision
 
+[Preview 5 同步](../process/2026-12-28-upstream-preview4-rust-tauri.md)后，通知和收件箱夹具直接引用生产来源选择、后台切换及推送方法。回环服务器依据游标和修订号等待变更，根据请求头返回收件与后续回执。推送注册要求本站来源、会话、CSRF 和夹具令牌，撤销须匹配先前登记的设备。云端按顺序核对首次请求携带更新检查和下一次只推进游标这两次请求。只验证 Swift 片段非空会漏掉服务器返回 404、重复注册以及滥发更新查询。
+
 将全部 14 个 `scripts/test-ios-*.py` 迁移为 `bridge-tools` 包下的独立二进制 `rust/tools/src/bin/test-ios-*.rs`，共享实现位于 `rust/tools/src/ios_tests/`，原内嵌 Swift 断言夹具按独立片段保存在 `rust/tools/src/ios_tests/swift/*.swift.inc`，与移动端共享驱动 [Rust 移动端原生测试驱动迁移](2026-12-24-rust-mobile-test-drivers.md) 保持并列拆分。完成对拍验证后物理移除 14 个 `scripts/test-ios-*.py`。
 
 各二进制严格保留原脚本的验证语义与外部契约：

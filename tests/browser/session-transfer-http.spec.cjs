@@ -137,7 +137,7 @@ test('a slow IndexedDB lookup falls back twice before storage resumes and preser
 
 test('an Android foreground chat recovers a changed process cursor without reloading the page',async({page,context,transfer})=>{
   const {origin}=transfer;
-    const subscription=sessionSubscriptions(page);
+  const updates=sessionSubscriptions(page);
     await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
     await page.addInitScript(()=>{
       Object.defineProperty(navigator,'userAgent',{value:navigator.userAgent+' BridgeMobile/0.1-Android'});
@@ -165,15 +165,17 @@ test('an Android foreground chat recovers a changed process cursor without reloa
     await expect(page.locator('#messages').getByRole('button',{name:/读取失败，点击重试|加载后续过程/})).toHaveCount(0);
     expect(recentReads).toBeGreaterThan(baseline+1);expect(processReads).toBeGreaterThan(1);
     expect(await page.evaluate(()=>window.recoveryDocumentMarker)).toBe('same-document');
+    // The first session subscription can arrive after process recovery.
+    // Include its catch-up read in the baseline for repeated foreground events.
+    const selected=await page.evaluate(()=>currentId);
+    await expect.poll(updates.selected).toEqual([selected]);
     // Android can publish repeated foreground=true storage/network facts. They
     // must not continually restart recent reads or abort the current watch.
-    // The first session invalidation can arrive after the 409 recovery. Let
-    // that independent, required read settle before testing duplicate events.
-    await expect.poll(subscription.selected).toEqual(['12345678-1234-4234-9234-123456789012']);
     await page.waitForFunction(()=>!chatTimeline.sync.reading&&!chatTimeline.sync.starting);
     const before=recentReads;
     await page.evaluate(()=>{for(let i=0;i<5;i++)window.dispatchEvent(new CustomEvent('bridge-chat-foreground',{detail:{foreground:true}}));});
     await page.waitForTimeout(600);expect(recentReads).toBe(before);
+    expect(updates.selected()).toEqual([selected]);
 });
 
 test('process metadata remains visible and native read-only status stays below chat tabs',async({page,context,transfer},info)=>{

@@ -192,6 +192,26 @@ class DesktopRuntimeAccountsTests(unittest.TestCase):
         self.assertIsNone(self.manager.launch_registration)
         saved.assert_not_called()
 
+    def test_manual_reenable_reuses_matching_writer_even_while_awaiting_approval(self):
+        self.bridge.assert_desktop_idle.side_effect = ValueError('有待确认操作')
+        with patch.object(desktop_runtime, 'restore_live_takeover', return_value=True) as restore:
+            self.run_initialization()
+        self.assertEqual(self.manager.state['phase'], 'complete')
+        restore.assert_called_once_with(self.home, self.identity, self.manager.runtime)
+        self.assertEqual(self.manager.desktop_preparation['state'], 'ready')
+        self.bridge.assert_desktop_idle.assert_not_called()
+        self.manager.invalidate.assert_not_called()
+        self.mocks['stop'].assert_not_called()
+        self.mocks['configure'].assert_not_called()
+        self.app.start.assert_not_called()
+
+    def test_failed_live_reenable_does_not_fall_through_to_restart(self):
+        with patch.object(desktop_runtime, 'restore_live_takeover', side_effect=ValueError('连接归属已变化')):
+            self.run_initialization()
+        self.assertEqual(self.manager.state['phase'], 'failed')
+        self.mocks['stop'].assert_not_called()
+        self.app.start.assert_not_called()
+
     def test_external_management_allows_transport_preparation_without_config_writes(self):
         self.manager.index['accessManagement'] = 'external'
         before = self.manager.snapshot_files()
@@ -261,6 +281,36 @@ class DesktopRuntimeAccountsTests(unittest.TestCase):
         self.mocks['configure'].assert_not_called()
         self.assertEqual(self.manager.state, original)
         self.mocks['ordinary_launch'].assert_called_once_with(self.home, self.app.executable)
+
+    def test_another_installation_only_reuses_the_existing_connection(self):
+        from bridge.clients.codex.app_server import AppServerUnavailable
+        self.mocks['settings'].return_value = {'gatewayExecutable': str(self.home/'another-gateway')}
+        desktop_runtime.record_preparation(self.home, 'pending-elsewhere', complete=False)
+        peer = Mock()
+        self.mocks['connect'].side_effect = [peer, AppServerUnavailable('upgrading')]
+        self.assertFalse(self.manager.prepare_desktop_runtime(self.app))
+        self.assertEqual(self.manager.desktop_preparation['state'], 'ready')
+        peer.close.assert_called_once()
+        self.assertTrue(self.manager.prepare_desktop_runtime(self.app))
+        self.assertEqual(self.manager.desktop_preparation['state'], 'waiting')
+        self.assertEqual(desktop_runtime.preparation(self.home)['state'], 'pending')
+        for key in ('inspect', 'stop', 'configure', 'ordinary_launch'):
+            self.mocks[key].assert_not_called()
+        self.app.start.assert_not_called()
+
+    def test_unavailable_active_writer_never_triggers_automatic_restart(self):
+        from bridge.clients.codex.app_server import AppServerUnavailable
+        self.mocks['settings'].return_value = {'application': str(self.app.executable)}
+        self.mocks['connect'].side_effect = AppServerUnavailable('old adapter')
+        desktop_runtime.record_preparation(self.home, 'previous', complete=True)
+        with desktop_runtime.exclusive_lock(self.home, 'runtime'):
+            self.assertTrue(self.manager.prepare_desktop_runtime(self.app))
+        self.assertEqual(self.manager.desktop_preparation['state'], 'waiting')
+        self.assertEqual(desktop_runtime.preparation(self.home)['state'], 'complete')
+        self.bridge.assert_desktop_idle.assert_not_called()
+        for key in ('stop', 'configure', 'inspect'):
+            self.mocks[key].assert_not_called()
+        self.app.start.assert_not_called()
 
     def test_ordinary_launch_conflict_keeps_current_connection_and_does_not_restart(self):
         self.mocks['ordinary_launch'].side_effect = ValueError('其他启动配置')

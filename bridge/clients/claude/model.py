@@ -10,6 +10,7 @@ from bridge.features.sessions.review_context import snapshot_context
 from bridge.clients.claude.history import local_command_text
 from bridge.features.sessions.stream_json import StoredString, as_text, has_stored_text, join_text, json_body, text_length
 from bridge.features.sessions.sleep import end_tool_sleep, project_tool_sleep
+from bridge.features.sessions.timing import turn_clock
 
 NAMESPACE = uuid.UUID('6b9ab66b-a02a-4074-a7d6-fde5a3115173')
 EMPTY_RETRY = '[Your previous response had no visible output. Please continue and produce a user-visible response.]'
@@ -194,10 +195,22 @@ def transcript(value):
     tasks = {}
     task_creations = {}
     tool_calls = {}
+    answer = None
     def task_snapshot():
         return [dict(task) for task in tasks.values()]
     for index, event in enumerate(rows(value)):
         command = local_command_text(event, command_chain)
+        if event.get('type') == 'system' and event.get('subtype') == 'turn_duration':
+            # Bind the native elapsed time to its explicit parent only. A
+            # queued prompt or an unrelated subagent result is not a clock.
+            if (answer and _primary_event(event) and not event.get('isVirtual') and event.get('parentUuid') == answer['uuid']
+                    and event.get('sessionId') == answer.get('sessionId')):
+                clock = turn_clock(completed=event.get('timestamp'), duration=event.get('durationMs'))
+                if clock:
+                    result[-1].update(clock, turnStatus='completed', turnCompletionKnown=True, phase='final_answer')
+            answer = None
+            continue
+        answer = None
         if event.get('isSynthetic') is True or event.get('isMeta') is True:
             continue
         kind = event.get('type')
@@ -309,7 +322,7 @@ def transcript(value):
                 status = 'failed' if block.get('is_error') is True else 'completed' if block.get('is_error') is False else None
                 if call is not None and status:
                     call['status'] = status
-                end_tool_sleep(call)
+                end_tool_sleep(call, block.get('completedAtMs'))
                 created=task_creations.pop(str(block.get('tool_use_id')),None)
                 if created in tasks:
                     if block.get('is_error'):tasks.pop(created)
@@ -340,6 +353,10 @@ def transcript(value):
                 summary=block.get('text') or block.get('summary')
                 if summary:result.append({'id':str(event_id)+':thinking:'+str(part),'role':'reasoning','kind':'reasoning','title':'思考摘要','text':as_text(summary), **reply_label})
         flush()
+        if (role == 'assistant' and _primary_event(event) and not event.get('isVirtual')
+                and isinstance(event.get('uuid'), str) and event['uuid'] and len(result) > first_part
+                and result[-1].get('role') == 'assistant' and message.get('stop_reason') in (None, 'end_turn')):
+            answer = event
         # One native event can contain multiple text/image/tool blocks.
         for row in result[first_part:]:
             if row['role'] == 'user' and isinstance(event.get('sourceToolAssistantUUID'), str) and any(

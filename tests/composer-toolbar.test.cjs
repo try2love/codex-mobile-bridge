@@ -256,7 +256,10 @@ test('a current native stop allowance survives a concurrent write without enabli
 test('legacy layouts keep their order while quota follows model until explicitly customized',()=>{
  const old={topLeft:['permissions','model'],topRight:['context','collapse'],bottomLeft:['attachments','more'],bottomRight:[],more:['skills','sendMode','plan','goal']};
  const migrated=normalizeComposerLayout(old);assert.deepEqual(migrated.topLeft,['permissions','model','quota']);
- for(const zone of composerZones)assert.deepEqual(migrated[zone].filter(id=>id!=='quota'),old[zone]);
+ for(const zone of composerZones)assert.deepEqual(migrated[zone].filter(id=>!['quota','prediction'].includes(id)),old[zone]);
+ assert.equal(migrated.more.at(-1),'prediction');
+ const placed=moveComposerTool({layout:migrated,display:{}},'prediction','topLeft',0);
+ assert.equal(normalizeComposerLayout(placed.layout).topLeft[0],'prediction');
  const moved=moveComposerTool({layout:migrated,display:{}},'quota','bottomRight',0);assert.deepEqual(normalizeComposerLayout(moved.layout).bottomRight,['quota']);
  const hidden=normalizeComposerPreferences({...moved,display:{quota:'hidden'}});assert.ok(hidden.layout.more.includes('quota'));assert.equal(hidden.display.quota,'hidden');
 });

@@ -296,7 +296,10 @@ class ChatTimelineSync {
       const previous=this.turns.get(turn.id);
       if(!history||!previous){
         const unknown=turn.completionKnown===false||input.some(row=>row.turnId===turn.id&&row.turnCompletionKnown===false);
-        this.turns.set(turn.id,{...previous,...turn,completionKnown:unknown?false:turn.completionKnown});
+        // Reconcile retained process pages too. A previously open step can
+        // still carry the old turn flag when only the head was refreshed.
+        this.turns.set(turn.id,{...previous,...turn,startedAt:turn.startedAt,completedAt:turn.completedAt,
+          completionKnown:unknown?false:turn.completionKnown??(turn.status==='completed'?true:undefined)});
       }
       for(const descriptor of turn.processes||[]){
         if(!activeKeys.has(descriptor.key))continue;
@@ -338,7 +341,7 @@ class ChatTimelineSync {
       const turn=this.turns.get(row.turnId);
       rows.push({...row,id:row.id??row.key,order:rows.length,truncated:row.truncated??row.hasDetail,
         turnStatus:turn?.status??row.turnStatus,turnStartedAt:turn?.startedAt??row.turnStartedAt,
-        turnCompletedAt:turn?.completedAt??row.turnCompletedAt,turnError:turn?.error??row.turnError,
+        turnCompletedAt:turn?.status==='inProgress'?undefined:turn?.completedAt??row.turnCompletedAt,turnError:turn?.error??row.turnError,
         turnCompletionKnown:turn?.completionKnown??row.turnCompletionKnown});
     };
     for(const row of this.rows){

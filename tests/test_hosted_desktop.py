@@ -8,7 +8,6 @@ import unittest
 from types import SimpleNamespace
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 from unittest.mock import Mock
 
@@ -341,6 +340,7 @@ class HostedSessionTests(unittest.TestCase):
                 if params.get('sortDirection') == 'desc': rows.reverse()
                 limit = params.get('limit', len(rows))
                 value = {'data': rows[:limit], 'nextCursor': 'older-items' if len(rows) > limit else None}
+            elif method == 'thread/sample': value = self.sample_result
             elif method == 'turn/start':
                 if self.drop_start: return
                 value = {'turn': {'id': 'new-turn', 'status': 'inProgress'}}
@@ -360,6 +360,414 @@ class HostedSessionTests(unittest.TestCase):
         self.addCleanup(self.sessions._disconnect)
         self.addCleanup(self.router.close)
         self.router.from_app({'id': 1, 'method': 'initialize', 'params': {}})
+
+    def desktop_prediction(self, suggestion='接着做', **changes):
+        self.sample_result = {'sourceTurnId': 'turn', 'text': json.dumps({'suggestion': suggestion})}
+        params = {'threadId': 't', 'expectedTurnId': 'turn', 'threadSource': 'composer_predictions', **changes}
+        self.router.from_app({'id': 8, 'method': 'thread/sample', 'params': params})
+
+    def prediction_request(self):
+        hint = self.sessions.predictions.describe('t')
+        return {'sourceTurnId': 'turn', 'predictionId': hint['id'], 'generate': True}
+
+    def test_prediction_reuses_desktop_result_and_keeps_turns_separate(self):
+        # The desktop opened this thread before the phone followed it.
+        self.router.from_app({'id': 7, 'method': 'thread/read', 'params': {'threadId': 't'}})
+        self.router.from_native({'method': 'turn/started', 'params': {'threadId': 't', 'turn': self.turns[0]}})
+        self.desktop_prediction()
+        self.assertEqual(self.app[-1], {'id': 8, 'result': self.sample_result})
+        self.sessions.attach('t')
+        hint = self.sessions.predictions.describe('t')
+        self.assertEqual(hint['text'], '接着做')
+        self.desktop_prediction('其他功能', threadSource='other')
+        self.assertEqual(self.sessions.predictions.describe('t'), hint)
+        self.assertEqual(self.sessions.call('t', 'thread-follower-prediction',
+                          {**self.prediction_request(), 'sourceTurnId': 'older'}), {})
+        self.assertEqual(sum(p.get('method') == 'thread/sample' for p in self.writes), 2)
+
+    def test_prediction_deduplicates_and_never_starts_a_turn(self):
+        self.sessions.attach('t')
+        self.sample_result = {'sourceTurnId': 'turn', 'text': '{"suggestion":"试一下"}'}
+        params = self.prediction_request()
+        def predict(**changes):
+            return self.sessions.call('t', 'thread-follower-prediction', {**params, **changes})
+        self.sessions.states['t']['threadRuntimeStatus'] = {'type': 'active'}
+        self.assertEqual(predict(), {})
+        self.sessions.states['t']['threadRuntimeStatus'] = {'type': 'idle'}
+        self.assertEqual(predict(generate=False), {})
+        self.assertEqual(predict(predictionId='0' * 24), {})
+        done = threading.Event()
+        self.sessions.predictions.notify = lambda tid: (done.set()
+            if self.sessions.predictions.describe(tid)['status'] == 'ready' else None)
+        self.assertEqual(predict(), {'pending': True})
+        self.assertTrue(done.wait(2))
+        self.assertEqual(predict(), {})
+        self.assertEqual(self.sessions.predictions.describe('t')['text'], '试一下')
+        self.assertEqual([p['method'] for p in self.writes if p.get('method') in
+                          ('thread/sample', 'turn/start')], ['thread/sample'])
+        params = next(p['params'] for p in self.writes if p.get('method') == 'thread/sample')
+        self.assertTrue(params['disableMcp'])
+        self.assertNotIn('effort', params)
+        self.assertEqual(params['expectedTurnId'], 'turn')
+
+    def test_configured_prediction_is_explicit_and_leaves_the_parent_unchanged(self):
+        from bridge.app.service import Bridge, LiveSession
+        from bridge.clients.codex.prediction_options import PredictionOptions
+        self.thread['modelProvider'] = 'openai'
+        (Path(self.temp.name)/'auth.json').write_text(json.dumps({'tokens': {'account_id': 'fixture'}}))
+        session = LiveSession('t')
+        session.state = self.sessions.attach('t')
+        session.owner, session.connected = 'fixture', True
+        bridge = Bridge.__new__(Bridge)
+        bridge.host, bridge.lock, bridge.live = 'local', threading.Lock(), {'t': session}
+        bridge.ipc = Mock(hosted=True, composer_predictions=True, prediction_options=False)
+        bridge.prediction_options = PredictionOptions(self.temp.name)
+        bridge._draft_account_identity = Mock(return_value='a'*64)
+        bridge.catalog_reader = Mock()
+        bridge.catalog_reader.get_kind.return_value = {'models': [{'id':'other', 'efforts':['new_effort']}]}
+        initial = self.sessions.predictions.describe('t')
+        session.composer_prediction = bridge._prediction_hint(session, {'composerPrediction':initial})
+        settings = {'mode':'custom', 'model':'other', 'effort':'new_effort', 'prompt':'我的自定义要求', 'account':'a'*64}
+        self.assertNotIn('options', session.view()['composerPrediction'])
+        with self.assertRaises(ValueError):
+            bridge.prediction('t', 'turn', initial['id'], True, settings=settings)
+        self.sessions.predictions.configurable = bridge.ipc.prediction_options = True
+        session.composer_prediction = bridge._prediction_hint(session, {'composerPrediction':initial})
+        self.assertEqual(session.view()['composerPrediction']['options'], 1)
+        self.assertEqual(bridge.prediction('t', 'turn', initial['id']), {})
+        with self.assertRaises(ValueError):
+            bridge.prediction('t', 'turn', initial['id'], True, settings={**settings, 'extra': 'ignore'})
+        bridge._draft_account_identity.side_effect = ['a'*64, 'b'*64]
+        with self.assertRaisesRegex(ValueError, '账号或会话已变化'):
+            bridge.prediction('t', 'turn', initial['id'], True, settings=settings)
+        bridge._draft_account_identity.side_effect = None
+        bridge.ipc.request.assert_not_called()
+        def send(method, params, **kw):
+            return {'result': self.sessions.call('t', method, params)}
+        bridge.ipc.request.side_effect = send
+        self.sample_result = {'sourceTurnId':'turn', 'text':'{"suggestion":"检查一下"}'}
+        done = threading.Event()
+        self.sessions.predictions.notify = lambda _: done.set()
+        self.assertEqual(bridge.prediction('t', 'turn', initial['id'], True, settings=settings), {'pending':True})
+        self.assertTrue(done.wait(2))
+        packet, = [p['params'] for p in self.writes if p.get('method') == 'thread/sample']
+        self.assertEqual((packet['model'], packet['effort']), ('other','new_effort'))
+        self.assertTrue(packet['disableMcp'])
+        self.assertNotIn('threadSource', packet)
+        self.assertNotIn('owner', packet)
+        self.assertIn('我的自定义要求', packet['prompt'])
+        self.assertNotIn('我的自定义要求', repr(session.view()))
+        self.assertEqual(session.state['latestModel'], 'original-model')
+        self.assertFalse(any(p.get('method') in ('turn/start','thread/resume','thread/settings/update') for p in self.writes))
+        self.assertEqual(self.sessions.predictions.describe('t')['text'], '检查一下')
+
+    def test_moderated_candidates_and_hidden_commands_are_not_offered(self):
+        self.sessions.attach('t')
+        for text in ('/compact', 'ok\nsend', 'ok\u202ehidden'):
+            self.desktop_prediction(text)
+            self.assertNotIn('text', self.sessions.predictions.describe('t'))
+        self.desktop_prediction('正常内容')
+        self.assertEqual(self.sessions.predictions.describe('t')['status'], 'ready')
+        meta = {'prompt': {'check': {'outputs': [{'results':[{'labels':['signal']}]}]}}}
+        self.router.from_native({'method':'turn/moderationMetadata','params':{'threadId':'t','turnId':'turn','metadata':meta}})
+        self.assertIsNone(self.sessions.predictions.describe('t'))
+        self.desktop_prediction('迟到的结果')
+        self.assertIsNone(self.sessions.predictions.describe('t'))
+
+    def test_account_change_invalidates_ready_and_inflight_predictions(self):
+        self.sessions.attach('t')
+        self.desktop_prediction()
+        store = self.sessions.predictions
+        old = store.describe('t')
+        row = store.observe({'params': {'threadSource': 'composer_predictions', 'threadId': 't',
+                                        'expectedTurnId': 'turn'}})
+        self.assertEqual(old['status'], 'ready')
+        self.router.from_native({'method': 'account/updated', 'params': {}})
+        store.complete(row, {'sourceTurnId': 'turn', 'text': '{"suggestion":"晚到的建议"}'})
+        current = store.describe('t')
+        self.assertNotEqual(current['id'], old['id'])
+        self.assertEqual(current['status'], 'available')
+
+    def test_prediction_rejects_wrong_turn_and_invalid_sample(self):
+        self.sessions.attach('t')
+        for source, text in [('old', '{"suggestion":"过期"}'), ('turn', 'not json'),
+                             ('turn', '{"suggestion":null}'), ('turn', None)]:
+            self.sample_result = {'sourceTurnId': source, 'text': text}
+            self.router.from_app({'id': 8, 'method': 'thread/sample', 'params': {'threadId': 't',
+                                  'threadSource': 'composer_predictions', 'expectedTurnId': 'turn'}})
+            self.assertNotIn('text', self.sessions.predictions.describe('t'))
+
+    def test_prediction_requires_negotiation_and_delivers_text_only_with_the_right_snapshot(self):
+        state = self.sessions.attach('t')
+        self.desktop_prediction()
+        def connect(**capability):
+            follower = _Follower(Mock(), 'owner', 'token', 'generation', self.sessions)
+            reply = follower.handle({'type': 'request', 'method': 'initialize', 'params': {
+                'generation': 'generation', 'controlToken': 'token', **capability}})
+            follower.following['t'] = 'local'
+            return follower, reply
+        old, init = connect()
+        self.assertNotIn('composerPrediction', init)
+        self.assertNotIn('composerPredictionOptions', connect(composerPrediction=1, composerPredictionOptions=1)[1])
+        self.sessions.predictions.configurable = True
+        self.assertEqual(connect(composerPrediction=1, composerPredictionOptions=1)[1]['composerPredictionOptions'], 1)
+        self.assertNotIn('composerPredictionOptions', connect(composerPrediction=1)[1])
+        self.assertEqual(old._prediction_extra('t', 'local', state, False), {})
+        follower, init = connect(composerPrediction=1)
+        self.assertEqual(init['composerPrediction'], 1)
+        def extra(snapshot=None):
+            return follower._prediction_extra('t', 'local', snapshot, snapshot is None)
+        self.assertEqual(extra(), {})
+        self.assertEqual(extra({**state, 'threadRuntimeStatus': {'type': 'active'}}), {})
+        self.assertEqual(extra(), {})
+        delivered = extra(state)['composerPrediction']
+        self.assertEqual(delivered['text'], '接着做')
+        self.assertEqual(extra(), {})
+        repeated = extra(state)['composerPrediction']
+        self.assertEqual(repeated['id'], delivered['id'])
+        self.assertNotIn('text', repeated)
+        self.assertEqual(follower._prediction_extra('t', 'ssh-id', state, False), {})
+        self.desktop_prediction('新建议')
+        updated = extra()['composerPrediction']
+        self.assertNotEqual(updated['id'], delivered['id'])
+        self.assertEqual(updated['text'], '新建议')
+
+    def test_prediction_rejects_rebound_desktop_metadata_and_late_results(self):
+        self.sessions.attach('t')
+        with patch.object(self.router, 'write'):
+            self.desktop_prediction()
+        pending = next(iter(self.router.pending))
+        self.thread['hostId'] = 'ssh-id'
+        self.router.from_app({'id': 7, 'method': 'thread/read', 'params': {'threadId': 't'}})
+        self.router.from_native({'id': pending, 'result': self.sample_result})
+        self.assertIsNone(self.sessions.predictions.describe('t'))
+        self.assertIn('t', self.sessions.joined)
+
+    def test_prediction_rechecks_live_idle_without_invalidating_a_temporary_unload(self):
+        self.sessions.attach('t')
+        self.sessions.on_disconnect = Mock()
+        for status in ('active', 'notLoaded', 'missing'):
+            with self.subTest(status=status):
+                self.sessions.predictions.forget('t')
+                self.thread['status'] = {'type': status}
+                done = threading.Event()
+                self.sessions.predictions.notify = lambda tid: (done.set()
+                    if self.sessions.predictions.describe(tid)['status'] == 'empty' else None)
+                with patch.object(self.sessions.client, 'is_loaded', return_value=status != 'missing'):
+                    self.sessions.call('t', 'thread-follower-prediction', self.prediction_request())
+                    self.assertTrue(done.wait(2))
+                self.assertIn('t', self.sessions.joined)
+        self.sessions.on_disconnect.assert_not_called()
+        self.assertFalse(any(p.get('method') in ('thread/sample', 'turn/start') for p in self.writes))
+
+    def test_prediction_declines_during_desktop_revert_and_does_not_refollow(self):
+        self.sessions.attach('t')
+        self.sessions.on_disconnect = Mock()
+        for method in ('thread/revert', 'thread/rollback'):
+            request = self.prediction_request()
+            with patch.object(self.router, 'write'):
+                self.router.from_app({'id': 20, 'method': method, 'params': {'threadId': 't'}})
+            request_id = next(iter(self.router.pending))
+            self.assertEqual(self.sessions.call('t', 'thread-follower-prediction', request), {})
+            self.router.from_native({'method': 'thread/status/changed',
+                'params': {'threadId': 't', 'status': {'type': 'notLoaded'}}})
+            self.assertEqual(self.sessions.call('t', 'thread-follower-prediction', request), {})
+            self.router.from_native({'id': request_id, 'result': {}})
+            self.assertIn('t', self.sessions.joined)
+        self.sessions.on_disconnect.assert_not_called()
+
+    def test_prediction_release_discards_cache_and_late_app_replies(self):
+        self.sessions.retain('t', 'subscriber')
+        self.desktop_prediction()
+        old = self.sessions.predictions.describe('t')
+        with patch.object(self.router, 'write'):
+            self.desktop_prediction('迟到')
+        request_id = next(iter(self.router.pending))
+        self.sessions.release('t', 'subscriber')
+        self.thread['modelProvider'] = 'different-provider'
+        self.sessions.retain('t', 'other')
+        self.router.from_native({'id': request_id, 'result': self.sample_result})
+        current = self.sessions.predictions.describe('t')
+        self.assertNotEqual(old['id'], current['id'])
+        self.assertNotIn('text', current)
+
+    def test_prediction_view_and_gateway(self):
+        from bridge.app.service import Bridge, LiveSession
+        from bridge.features.sessions.sync import watch
+        session = LiveSession('t')
+        session.state = self.sessions.attach('t')
+        session.owner = 'fixture'
+        session.connected = True
+        bridge = Bridge.__new__(Bridge)
+        bridge.host = 'local'
+        bridge.ipc = Mock(hosted=True, composer_predictions=True)
+        bridge.lock, bridge.live = threading.Lock(), {'t': session}
+        self.assertNotIn('composerPrediction', session.view())
+        def snapshot():
+            return bridge._prediction_hint(session, {'composerPrediction': self.sessions.predictions.describe('t')})
+        session.composer_prediction = snapshot()
+        hint = session.view()['composerPrediction']
+        timeline = SimpleNamespace(meta=session.view(), rows=[])
+        before = watch(timeline)['version']
+        self.assertEqual(bridge.prediction('t', 'turn', hint['id']), {})
+        bridge.ipc.request.assert_not_called()
+        bridge.ipc.request.side_effect = IPCError('timeout')
+        self.assertEqual(bridge.prediction('t', 'turn', hint['id'], True), {})
+        self.assertTrue(session.connected)
+        self.desktop_prediction()
+        session.composer_prediction = snapshot()
+        timeline.meta = session.view()
+        self.assertFalse(watch(timeline, ifVersion=before)['notModified'])
+        current = timeline.meta['composerPrediction']
+        self.assertNotIn('text', current)
+        self.assertEqual(bridge.prediction('t', 'turn', current['id']), {'text': '接着做'})
+        self.assertEqual(bridge._prediction_hint(session, {'composerPrediction': current})['text'], '接着做')
+        for text in ('/compact', 'ok\nsend', '\u202eabc', 'a'*501, 'x\t', 'ok\n'):
+            self.assertIsNone(bridge._prediction_hint(session, {'composerPrediction': {**current, 'text': text}}))
+        session.connecting = True
+        self.assertEqual(bridge.prediction('t', 'turn', current['id']), {})
+        self.assertEqual(bridge._prediction_hint(session, {'composerPrediction': current})['text'], '接着做')
+        session.connecting = False
+        with patch.dict(session.state, {'modelProvider': 'different'}):
+            self.assertEqual(bridge.prediction('t', 'turn', current['id']), {})
+            self.assertIsNone(bridge._prediction_hint(session, {'composerPrediction': current}))
+        session.owner = 'replacement'
+        self.assertEqual(bridge.prediction('t', 'turn', current['id']), {})
+        session.owner = 'fixture'
+        self.assertEqual(bridge.prediction('t', 'turn', hint['id']), {})
+        bridge.ipc.composer_predictions = False
+        self.assertEqual(bridge.prediction('t', 'turn', current['id'], True), {})
+        bridge.ipc.request.assert_called_once()
+        session.origin = 'cli'
+        self.assertNotIn('composerPrediction', session.view())
+
+    def test_prediction_never_holds_the_host_gate_across_ipc(self):
+        from bridge.app.service import Bridge, LiveSession
+        from bridge.features.accounts.operation_gate import OperationGate
+        session = LiveSession('t')
+        session.state = self.sessions.attach('t')
+        session.owner, session.connected = 'fixture', True
+        bridge = Bridge.__new__(Bridge)
+        bridge.host, bridge.lock, bridge.live = 'local', threading.Lock(), {'t': session}
+        bridge.entry_gate, bridge.closed = OperationGate(), threading.Event()
+        bridge.accounts = SimpleNamespace(gate=OperationGate(), check_ready=Mock())
+        bridge.ipc = Mock(hosted=True, composer_predictions=True)
+        hint = self.sessions.predictions.describe('t')
+        session.composer_prediction = bridge._prediction_hint(session, {'composerPrediction': hint})
+        started, release = threading.Event(), threading.Event()
+        def waiting(*args, **kwargs):
+            started.set()
+            release.wait(3)
+            return {'result': {'pending': True}}
+        bridge.ipc.request.side_effect = waiting
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            task = pool.submit(bridge.prediction, 't', 'turn', hint['id'], True)
+            try:
+                self.assertTrue(started.wait(2))
+                for gate in (bridge.entry_gate, bridge.accounts.gate):
+                    self.assertTrue(gate.acquire(timeout=0.5))
+                    gate.release()
+            finally:
+                release.set()
+            self.assertEqual(task.result(timeout=2), {'pending': True})
+        bridge.accounts.check_ready.assert_called_once()
+
+    def test_prediction_rechecks_desktop_sampling_immediately_before_the_native_write(self):
+        self.sessions.attach('t')
+        send = self.router.request_packet
+        settled = threading.Event()
+        def intercept(method, *args, **kwargs):
+            if method == 'thread/sample':
+                self.desktop_prediction('桌面先到')
+            return send(method, *args, **kwargs)
+        def notify(tid):
+            if not self.sessions.predictions.entries[tid].sampling:
+                settled.set()
+        self.sessions.predictions.notify = notify
+        with patch.object(self.router, 'request_packet', side_effect=intercept):
+            reply = self.sessions.call('t', 'thread-follower-prediction', self.prediction_request())
+            self.assertEqual(reply, {'pending': True})
+            self.assertTrue(settled.wait(2))
+        self.assertEqual(self.sessions.predictions.describe('t')['text'], '桌面先到')
+        self.assertEqual(len([p for p in self.writes if p.get('method') == 'thread/sample']), 1)
+
+    def test_prediction_quick_response_and_subscription_fallback_are_mutually_exclusive(self):
+        from bridge.app.service import Bridge, LiveSession
+        state = self.sessions.attach('t')
+        for case in ('sole', 'second-viewer', 'slow', 'connection-changed'):
+            with self.subTest(case=case):
+                s = LiveSession('t')
+                s.state, s.owner, s.connected = state, 'fixture', True
+                b = Bridge.__new__(Bridge)
+                b.host, b.lock, b.live = 'local', threading.Lock(), {'t': s}
+                b.ipc = Mock(hosted=True, composer_predictions=True)
+                b.released_cli = Mock(contains=Mock(return_value=False))
+                initial = self.sessions.predictions.describe('t')
+                s.composer_prediction = b._prediction_hint(s, {'composerPrediction': initial})
+                def result():
+                    b._event({'method': 'thread-composer-prediction-changed', 'sourceClientId': 'fixture',
+                        'params': {'conversationId': 't', 'hostId': 'local', 'composerPrediction':
+                            {**initial, 'status': 'ready', 'text': '继续'}}})
+                def request(*args, **kwargs):
+                    if case != 'slow':
+                        result()
+                    if case == 'connection-changed':
+                        s.connection_epoch += 1
+                    return {'result': {'pending': True}}
+                b.ipc.request.side_effect = request
+                with patch('bridge.app.service.time.monotonic', side_effect=[0, 5]):
+                    response = b.prediction('t', 'turn', initial['id'], True, inline=lambda: case != 'second-viewer')
+                self.assertIsNone(s.inline_prediction)
+                if case == 'slow':
+                    result()
+                self.assertEqual(response, {'text': '继续'} if case == 'sole' else {'pending': True})
+                self.assertEqual(s.prediction_revision, 0 if case == 'sole' else 1)
+                self.assertEqual(b.prediction('t', 'turn', initial['id']),
+                                 {} if case == 'connection-changed' else {'text': '继续'})
+                b.ipc.request.assert_called_once()
+
+    def test_prediction_only_update_reuses_the_live_timeline_and_long_reply(self):
+        from bridge.app.service import Bridge, LiveSession
+        from bridge.features.sessions import sync
+        self.items[0]['item']['text'] = '已读内容' * 40000
+        s = LiveSession('t')
+        s.state = self.sessions.attach('t')
+        s.owner, s.connected = 'fixture', True
+        bridge = Bridge.__new__(Bridge)
+        bridge.host, bridge.lock, bridge.live = 'local', threading.Lock(), {'t': s}
+        bridge.store = Mock(history_revision=Mock(return_value='same'))
+        bridge.ipc = Mock(hosted=True, composer_predictions=True)
+        bridge.released_cli = Mock(contains=Mock(return_value=False))
+        bridge.session = Mock(return_value=s)
+        bridge._sync_source = Mock(return_value='same')
+        bridge._overlay_native_goal = lambda session, tid, view: view
+        bridge._refresh_async = bridge._goal_runtime_available = bridge._refresh_session_goal = Mock(return_value=False)
+        bridge._annotate_upload_attachments = bridge._merge_submission_attachments = Mock()
+        def publish(hint):
+            bridge._event({'method': 'thread-composer-prediction-changed', 'sourceClientId': 'fixture',
+                'params': {'conversationId': 't', 'hostId': 'local', 'composerPrediction': hint}})
+        publish(self.sessions.predictions.describe('t'))
+        probe, _, _ = bridge.sync_watch_source('t')
+        stamp = probe()
+        version = bridge.timeline_read('t', sync_mode='watch')['version']
+        initial = sync.read(s.sync_timeline, 'recent')
+        self.assertIn('已读内容', initial['rows'][-1]['text'])
+        known = {row['key']: row['version'] for row in initial['index']}
+        original_rows = s.sync_timeline.rows
+        self.desktop_prediction('私有建议')
+        with patch.object(s, '_snapshot', side_effect=AssertionError('rebuilt history for a suggestion')):
+            publish(self.sessions.predictions.describe('t'))
+            self.assertNotEqual(probe(), stamp)
+            self.assertFalse(bridge.timeline_read('t', sync_mode='watch', ifVersion=version)['notModified'])
+            delta = sync.read(s.sync_timeline, 'recent', known=known, ifVersion=initial['version'])
+            self.assertIs(s.sync_timeline.rows, original_rows)
+            self.assertEqual(delta['rows'], [])
+            self.assertEqual(delta['meta']['composerPrediction']['status'], 'ready')
+            self.assertNotIn('私有建议', json.dumps(delta, ensure_ascii=False))
+            publish(None)
+            bridge.timeline_read('t', sync_mode='watch')
+            self.assertNotIn('composerPrediction', s.sync_timeline.meta)
+            self.assertTrue(s.connected)
 
     def test_additive_features_fields_items_and_notifications_preserve_baseline_control(self):
         self.thread['newFeature'] = {'enabled': True}
@@ -741,7 +1149,52 @@ class HostedSessionTests(unittest.TestCase):
                     {'requestId': request_id, 'response': {'answers': {'choice': {'answers': ['yes']}}}})
             respond.assert_called_once_with(request_id, {'answers': {'choice': {'answers': ['yes']}}}, thread_id='t')
 
+    def test_release_restore_probes_without_publishing_an_unverified_peer(self):
+        home = Path(self.temp.name).resolve()
+        root = runtime.private_directory(runtime.directory(home))
+        app = {'pid': 88, 'image': str(home/'desktop')}
+        config = {'version': runtime.VERSION, 'home': str(home), 'cli': str(home/'cli'), 'application': app['image']}
+        state = {'version': runtime.VERSION, 'home': str(home), 'enabled': False}
+        record = {'app': app, 'transport': 'desktop-stdio'}
+        for name, data in [('takeover', state), ('settings', config), ('active', record)]:
+            runtime._write(root/(name + '.json'), json.dumps(data))
+        endpoint = {'path': '/fixture/host.sock', 'controlToken': 'a' * 64, 'generation': 'one', 'record': record}
+        before = (root/'active.json').read_bytes()
+        for failure in ('changed', 'rejected', None):
+            left, right = socket.socketpair()
+            self.addCleanup(left.close); self.addCleanup(right.close)
+            def require_enabled():
+                # Deployed adapters check this on every request, including initialize.
+                if runtime.takeover_disabled(home) or failure == 'rejected':
+                    raise AppServerRequestNotSent('disabled')
+            follower = _Follower(right, 'desktop-runtime:one', endpoint['controlToken'], 'one', self.sessions,
+                                 verify=require_enabled)
+            self.addCleanup(follower.close)
+            threading.Thread(target=follower.read, daemon=True).start()
+            def verify(*_):
+                self.assertTrue(runtime.takeover_disabled(home))
+                self.assertIsNone(runtime.hosted_endpoint(home))
+            def retained(directory):
+                if failure == 'changed' and not runtime.takeover_disabled(directory):
+                    return dict(endpoint, generation='other')
+                return endpoint
+            with patch('bridge.clients.codex.ipc.connect_stream', return_value=left), \
+                 patch.object(runtime, '_retained_endpoint', side_effect=retained), \
+                 patch.object(runtime, 'verify_hosted_peer', side_effect=verify) as peer:
+                if failure:
+                    with self.assertRaisesRegex(ValueError, '原生连接已变化'):
+                        runtime.restore_live_takeover(home, app, home/'cli')
+                else:
+                    self.assertTrue(runtime.restore_live_takeover(home, app, home/'cli'))
+                peer.assert_called_once_with(left, endpoint)
+            self.assertEqual(runtime.takeover_disabled(home), bool(failure))
+            if failure:
+                self.assertEqual(runtime.takeover_state(home), state)
+            self.assertEqual((root/'active.json').read_bytes(), before)
+            self.assertEqual([m['method'] for m in self.writes], ['initialize'])
+
     def test_production_ipc_handshake_follow_and_owner_use_the_same_runtime(self):
+        self.sessions.predictions.configurable = True
         left, right = socket.socketpair()
         self.addCleanup(left.close); self.addCleanup(right.close)
         token, generation, owner = 'a' * 64, 'fixture-generation', 'desktop-runtime:fixture-generation'
@@ -765,10 +1218,20 @@ class HostedSessionTests(unittest.TestCase):
              patch.object(runtime, 'verify_hosted_peer') as verify:
             ipc.connect()
             verify.assert_called_once_with(left, endpoint)
+            self.assertTrue(ipc.composer_predictions)
+            self.assertTrue(ipc.prediction_options)
             self.assertEqual(ipc.owner('t'), owner)
             ipc.follow('t', owner)
             self.assertTrue(delivered.wait(2))
             self.assertEqual(snapshots[-1]['params']['change']['conversationState']['id'], 't')
+            self.assertEqual(snapshots[-1]['params']['composerPrediction']['status'], 'available')
+            delivered.clear()
+            self.sessions.predictions.notify = follower.prediction_changed
+            self.desktop_prediction()
+            self.assertTrue(delivered.wait(2))
+            self.assertEqual(snapshots[-1]['method'], 'thread-composer-prediction-changed')
+            self.assertEqual(snapshots[-1]['params']['composerPrediction']['text'], '接着做')
+            self.assertNotIn('change', snapshots[-1]['params'])
             ipc.follow('t', owner, False)
             with patch.object(ipc, '_remote_connection') as remote:
                 with self.assertRaisesRegex(IPCError, 'no-client-found'):

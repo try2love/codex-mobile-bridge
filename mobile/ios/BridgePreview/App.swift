@@ -1348,10 +1348,10 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             var root=previous
             if root == nil || root?.name != cookie.name || GatewayChannels.token(root!.token,anchor:anchor,target:address) != cookie.value {
                 // Reauthentication may rotate an existing route, never let a new origin claim an old identity.
-                if previous != nil && address != anchor {
+                if previous != nil && DirectGatewayProtocol.secure(address) != DirectGatewayProtocol.secure(anchor) {
                     let known=defaults.dictionaryRepresentation().contains{key,value in
                         guard key.hasPrefix("channels:"),let prior=value as? [String:Any],prior["deviceId"] as? String==id else{return false}
-                        return GatewayChannels.endpoints(prior).contains(address)
+                        return GatewayChannels.recognizes(address, in: prior)
                     }
                     guard known else{return}
                 }
@@ -1756,6 +1756,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private lazy var uu = UURemote(defaults)
     private var uuAvailability = "checking"
     private var clipboardToken = ""
+    private let replyReader = SystemReader()
     private var downloadState = DownloadManager.Snapshot()
     private let downloadPanel = DownloadPanel()
     private var exportPicker: UIDocumentPickerViewController?
@@ -2100,7 +2101,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         let inbox = UIBarButtonItem(image: UIImage(systemName: "bell"), style: .plain, target: self, action: #selector(self.inbox)); inbox.accessibilityLabel = MobileStrings.text("通知")
         navigationItem.rightBarButtonItems = [settings, inbox]
     }
-    private func clear() { DirectGatewayProtocol.close(directBase); directBase = nil; if cloudView { downloads.pause() };pendingRecentConnection=nil;recentDocumentFailed=false;recentAuthenticated=false;cloudPendingFragment=nil;webNetworkHint=nil;cancelOfflineAuthorization();dropOfflineReader();resetOfflineDocument();pendingEntry=nil;routeTraffic.removeAll();uu.scope = ""; uuAvailability = "checking"; hideEntryProgress();pageReady=false;rollbackPeer();for child in Array(peerViews.keys){child.stopLoading();webViewDidClose(child)};cancelChannelJobs();connectionDeadline?.cancel(); connectionDeadline = nil; updateSystemBars(reset: true); connectionError = nil; pendingStorage = nil; nativeMainNavigation = nil; routeDiscovery?.cancel(); routeDiscovery = nil; cancelSync(); finishUpload(nil); if let folder = mediaUploadDirectory { try? FileManager.default.removeItem(at: folder); mediaUploadDirectory = nil }; stopComputerChecks(); computerStates.removeAll();addressLists.removeAll();computerTitles.removeAll();arrivingVia=nil;deferredRoute=nil; computerNotifications.removeAll(); gatewayMenuTop?.isActive = false; gatewayMenuTop = nil; generation += 1; web?.configuration.userContentController.removeScriptMessageHandler(forName: "liveTask"); web?.stopLoading(); web?.navigationDelegate = nil; web?.uiDelegate = nil; web = nil; for v in page.arrangedSubviews where v !== subtitle { page.removeArrangedSubview(v); v.removeFromSuperview() } }
+    private func clear() { replyReader.stop(); DirectGatewayProtocol.close(directBase); directBase = nil; if cloudView { downloads.pause() };pendingRecentConnection=nil;recentDocumentFailed=false;recentAuthenticated=false;cloudPendingFragment=nil;webNetworkHint=nil;cancelOfflineAuthorization();dropOfflineReader();resetOfflineDocument();pendingEntry=nil;routeTraffic.removeAll();uu.scope = ""; uuAvailability = "checking"; hideEntryProgress();pageReady=false;rollbackPeer();for child in Array(peerViews.keys){child.stopLoading();webViewDidClose(child)};cancelChannelJobs();connectionDeadline?.cancel(); connectionDeadline = nil; updateSystemBars(reset: true); connectionError = nil; pendingStorage = nil; nativeMainNavigation = nil; routeDiscovery?.cancel(); routeDiscovery = nil; cancelSync(); finishUpload(nil); if let folder = mediaUploadDirectory { try? FileManager.default.removeItem(at: folder); mediaUploadDirectory = nil }; stopComputerChecks(); computerStates.removeAll();addressLists.removeAll();computerTitles.removeAll();arrivingVia=nil;deferredRoute=nil; computerNotifications.removeAll(); gatewayMenuTop?.isActive = false; gatewayMenuTop = nil; generation += 1; web?.configuration.userContentController.removeScriptMessageHandler(forName: "liveTask"); web?.stopLoading(); web?.navigationDelegate = nil; web?.uiDelegate = nil; web = nil; for v in page.arrangedSubviews where v !== subtitle { page.removeArrangedSubview(v); v.removeFromSuperview() } }
     @objc func home() {
         cloudRevision += 1; cloudRefreshing = false; cloudRows = nil; cloudPage = nil
         if cloudView || cloudOpening { defaults.set(["home": true], forKey: lastCloudKey); retireCloud(); origin = "" }
@@ -2662,7 +2663,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
     }
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        if webView === web { pageReady = false; recentDocumentFailed = false; recentAuthenticated = false; resetOfflineDocument() }
+        if webView === web { replyReader.stop(); pageReady = false; recentDocumentFailed = false; recentAuthenticated = false; resetOfflineDocument() }
     }
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard webView === web, connectionError == nil, let url = webView.url, GatewayURL.same(url, documentAddress) else { return }
@@ -2738,6 +2739,33 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) { guard frame.isMainFrame else { completionHandler(false); return }; let a = UIAlertController(title: nil, message: message, preferredStyle: .alert); a.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel) { _ in completionHandler(false) }); a.addAction(UIAlertAction(title: MobileStrings.text("确认"), style: .default) { _ in completionHandler(true) }); present(a, animated: true) }
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
         guard webView===web else{completionHandler(nil);return}
+        if prompt == "codexbridge-read-aloud:" + clipboardToken {
+            guard pageReady, connectionError == nil, offlineForeground, frame.isMainFrame,
+                  let source = frame.request.url, GatewayURL.same(source, documentAddress), GatewayURL.apiPath(source, documentAddress) == "/",
+                  let current = webView.url, GatewayURL.same(current, documentAddress), GatewayURL.apiPath(current, documentAddress) == "/",
+                  let value = defaultText else { completionHandler(nil); return }
+            let token = clipboardToken, document = offlineDocument
+            let accepted = replyReader.command(value) { [weak self, weak webView] id, status in
+                guard let self, let webView, self.web === webView, self.offlineForeground, self.pageReady,
+                      self.clipboardToken == token, self.offlineDocument == document,
+                      let page = webView.url, GatewayURL.same(page, self.documentAddress),
+                      GatewayURL.apiPath(page, self.documentAddress) == "/" else { return }
+                // Token is a UUID, id is decimal and status comes from the native delegate.
+                webView.evaluateJavaScript("window.BridgeDeviceReading?.receive('\(token)','\(id)','\(status)')")
+            }
+            completionHandler(accepted ? "queued" : nil)
+            return
+        }
+        if prompt == "codexbridge-download:" + clipboardToken {
+            guard pageReady, connectionError == nil, UIApplication.shared.applicationState == .active, frame.isMainFrame,
+                  cloudConnection?.origin == documentAddress || directBase == documentAddress,
+                  let source = frame.request.url, GatewayURL.same(source, documentAddress), GatewayURL.apiPath(source, documentAddress) == "/",
+                  let current = webView.url, GatewayURL.same(current, documentAddress), GatewayURL.apiPath(current, documentAddress) == "/",
+                  let value = defaultText, value.utf8.count <= 16384, let target = URL(string: value), isArtifact(target)
+            else { completionHandler(nil); return }
+            downloadArtifact(URLRequest(url: target))
+            completionHandler("queued"); return
+        }
         if prompt == "codexbridge-offline:" + clipboardToken {
             guard connectionError == nil, offlineForeground, frame.isMainFrame,
                   let source = frame.request.url, GatewayURL.same(source, documentAddress), GatewayURL.apiPath(source, documentAddress) == "/",
@@ -3359,7 +3387,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
     }
     @objc private func active() { resumeOfflineReader(); pushOfflineState(foreground: true); if let entry=pendingEntry,entry.interrupted,web==nil,UIApplication.shared.applicationState == .active {openComputer(entry.address,entry.url,userInitiated:false)};watchChannels(); computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); checkComputers(); foregroundBaselines.removeAll();sync(); showPendingAppUpdate() }
-    @objc private func inactive() { cloudNetworkRecovery?.cancel(); cloudNetworkRecovery = nil; offlineWiFi = false;pushOfflineState(foreground: false);pendingEntry?.interrupted=true;rollbackPeer();cancelChannelJobs();lastChannelProbe=nil;channelSignature="";channelTicket += 1; channelMonitor?.cancel(); channelMonitor = nil;channelCatalogTimer?.invalidate();channelCatalogTimer=nil; routeDiscovery?.cancel(); routeDiscovery = nil; routeAttempted = false; computerNotifications.values.forEach { $0.alpha = 0.5 }; pauseInbox(); downloads.pause(); stopComputerChecks() }
+    @objc private func inactive() { replyReader.stop(); cloudNetworkRecovery?.cancel(); cloudNetworkRecovery = nil; offlineWiFi = false;pushOfflineState(foreground: false);pendingEntry?.interrupted=true;rollbackPeer();cancelChannelJobs();lastChannelProbe=nil;channelSignature="";channelTicket += 1; channelMonitor?.cancel(); channelMonitor = nil;channelCatalogTimer?.invalidate();channelCatalogTimer=nil; routeDiscovery?.cancel(); routeDiscovery = nil; routeAttempted = false; computerNotifications.values.forEach { $0.alpha = 0.5 }; pauseInbox(); downloads.pause(); stopComputerChecks() }
     private func pauseInbox() {
         // A cloud grant has a snapshot endpoint and a change stream, but no
         // long poll. Keep only a verified, already open stream while finishing.

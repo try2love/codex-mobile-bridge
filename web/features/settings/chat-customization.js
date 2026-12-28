@@ -2,7 +2,7 @@
 (() => {
   const t=text=>BridgeI18n.t(text),surfaces=new Set();
   const foldingKeys=['processDefault','runningGroupsOpen','expandProcessGroups','runningDetails','completedDetailsOpen'];
-  const labels={copy:'复制',quote:'引用',edit:'编辑并重新发送',fork:'从这里分支',revert:'撤销',time:'时间',files:'文件',terminal:'终端',git:'Git',sideChat:'侧边聊天',agents:'子智能体'};
+  const labels={copy:'复制',quote:'引用',speak:'朗读',edit:'编辑并重新发送',fork:'从这里分支',revert:'撤销',time:'时间',files:'文件',terminal:'终端',git:'Git',sideChat:'侧边聊天',agents:'子智能体'};
   let settings=BridgeAppearance.get(),editor=null;
   const node=(tag,cls='',text)=>{const n=document.createElement(tag);n.className=cls;if(text!==undefined)n.textContent=t(text);return n;};
   function button(text,click,label){const b=node('button','plain',text);b.type='button';b.onclick=click;if(label){b.setAttribute('aria-label',t(label));b.title=t(label);}return b;}
@@ -220,5 +220,6 @@
   }
   window.BridgeChatCustomization={apply,open,register,preferences:element=>element?.closest?.('[data-chat-layout]')?.__chatPreferences||ChatPreferences.resolve(settings,BridgeLayout.isCompactViewport()?'narrow':'wide')};
   document.querySelectorAll('.conversation-surface').forEach(register);
-  const appearance=document.getElementById('appearance-dialog');if(appearance){const entry=button('自定义会话界面',()=>{appearance.close();open();});entry.dataset.openChatCustomization='';appearance.querySelector('.picker-head')?.after(entry);}
+  const appearance=document.getElementById('appearance-dialog');
+  appearance?.querySelector('[data-open-chat-customization]')?.addEventListener('click',()=>{appearance.close();open();});
 })();

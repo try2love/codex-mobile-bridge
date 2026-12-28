@@ -24,6 +24,9 @@ final class Controller {
     var pageReady = true
     var web: Page? = Page()
     var opened: [(String, String?, Bool)] = []
+    var cloudEntrySelection: (thread: String?, host: String, provider: String?)?
+    var cloudPendingFragment: String?
+    var retried: (thread: String?, host: String, offlineFragment: String?)?
     var notices: [String] = []
     var pairingRequests = 0
     func channelRecord(_ address: String) -> [String: Any]? { channels[address] }
@@ -34,8 +37,12 @@ DOCUMENT_START
     }
     func info(_ message: String) { notices.append(message) }
     func openComputer(_ address: String, _ url: URL, userInitiated: Bool = true) { opened.append((address, nil, userInitiated)) }
-    func openCloud(_ profile: String, _ binding: String, _ name: String, thread: String? = nil, host: String = "local", provider: String? = nil, userInitiated: Bool = true) { opened.append((profile + ":" + binding, provider, userInitiated)) }
-    func connect(_ url: URL, address: String, userInitiated: Bool = false) { opened.append((address, nil, userInitiated)) }
+    func openCloud(_ profile: String, _ binding: String, _ name: String, thread: String? = nil, host: String = "local", provider: String? = nil, userInitiated: Bool = true, offlineFragment: String? = nil) {
+        opened.append((profile + ":" + binding, provider, userInitiated))
+        retried = (thread, host, offlineFragment)
+    }
+    func connect(_ url: URL, address: String, cloud: CloudConnection? = nil, userInitiated: Bool = false) { opened.append((address, nil, userInitiated)) }
+RETRY
     func cloudTask(_ action: @escaping () -> Void) { action() }
     func pairCloud(_ profile: String, gateway: String, binding: String, name: String) { pairingRequests += 1 }
     func migrateTimes(_ address: String, to next: String) {
@@ -91,6 +98,19 @@ controller.openSaved(orphan)
 precondition(controller.opened.count == count)
 precondition(controller.defaults.stringArray(forKey: "origins") == [direct])
 print("PASS production cloud notification/provider routing retains archive, draft and cursor without ordinary origins")
+let entry = "http://127.0.0.1:8888/#cmb-cloud=" + String(repeating: "b", count: 32)
+let cloud = CloudConnection(value: ["entry": entry, "archiveOrigin": address], profile: "profile-a", binding: "binding-a", name: "Cloud fixture")!
+try controller.enterCloud(cloud, thread: "thread+one", host: "desktop:claude", provider: nil)
+controller.retryCloudEntry(cloud)
+precondition(controller.opened.last?.0 == "profile-a:binding-a" && controller.retried?.thread == "thread+one" && controller.retried?.host == "desktop:claude")
+try controller.enterCloud(cloud, thread: nil, host: "local", provider: "deepseek")
+controller.retryCloudEntry(cloud)
+precondition(controller.opened.last?.1 == "deepseek" && controller.retried?.thread == nil)
+controller.cloudEntrySelection = nil
+controller.cloudPendingFragment = "thread%2Bone~desktop%3Aclaude"
+controller.retryCloudEntry(cloud)
+precondition(controller.retried?.offlineFragment == controller.cloudPendingFragment && controller.opened.last?.1 == nil)
+print("PASS retry retains cloud thread, host, provider or verified offline route without reusing the loopback grant")
 controller.defaults.set(800.0, forKey: "recent-connected:" + direct)
 controller.defaults.set(500.0, forKey: "recent-connected:https://next.example")
 controller.defaults.set(8.0, forKey: "last-opened:" + direct)

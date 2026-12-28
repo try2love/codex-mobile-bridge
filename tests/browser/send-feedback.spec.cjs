@@ -229,14 +229,14 @@ test('merged controls send queue and steer through the real submit handler and s
   await expect(root.locator('.composer-submit-stop')).toBeDisabled();
 
 });
-for(const [provider,backend] of [['claude','code'],['claude','cowork'],['deepseek','desktop']])test(`${provider} ${backend} has immediate, scoped send feedback`,async({page},testInfo)=>{
+for(const [provider,backend] of [['claude','code'],['claude','cowork'],['deepseek','desktop'],['antigravity','app'],['zcode','desktop']])test(`${provider} ${backend} has immediate, scoped send feedback`,async({page},testInfo)=>{
  await page.goto('/?case=success');await expect(page.locator('#bootstrap-status')).toBeHidden();await page.waitForFunction(()=>typeof DesktopSessionsView==='function');
  await page.evaluate(async({provider,backend})=>{
   await BridgeFeatures.load('chat');document.getElementById('login').hidden=true;
   const root=document.createElement('div');root.className='app';root.id='send-feedback-root';root.style.cssText='position:fixed;inset:0;background:var(--page);z-index:10';document.body.append(root);
-  const select=document.createElement('select');['codex','claude','deepseek'].forEach(id=>select.add(new Option(id,id)));
+  const select=document.createElement('select');['codex','claude','deepseek','antigravity','zcode'].forEach(id=>select.add(new Option(id,id)));
   const fixture=window.sendFeedbackFixture={writes:[],notices:[],finish:null};
-  const detail={session:{id:'feedback-test',title:'发送交互验证',backend,status:'idle',capabilities:{send:true,attachments:true,projectReferences:true}},messages:[{id:'reply',role:'assistant',text:'可以发送一条测试消息。'}],connected:true};
+  const detail={session:{id:'feedback-test',title:'发送交互验证',backend,status:'idle',cwd:provider==='zcode'?'/fixture':'',capabilities:{send:true,attachments:true,projectReferences:true,stop:true,hostReferences:provider==='antigravity',referenceDelivery:provider==='zcode'?'attachment':undefined}},messages:[{id:'reply',role:'assistant',text:'可以发送一条测试消息。'}],connected:true};
   const view=fixture.view=new DesktopSessionsView({root,select,notify:text=>fixture.notices.push(text),onSelect(){},csrf:()=>'',onUnauthorized(){},request:async(url,body)=>{
    if(body){fixture.writes.push(body);return new Promise(resolve=>fixture.finish=resolve);}
    if(url.includes('/detail'))return detail;if(url.includes('/workspace'))return {entries:[],total:0,project:'/fixture'};
@@ -245,24 +245,34 @@ for(const [provider,backend] of [['claude','code'],['claude','cowork'],['deepsee
   await view.choose(provider);await view.open('feedback-test');clearTimeout(view.timer);
  },{provider,backend});
  const composer=page.locator('#send-feedback-root .ds-composer'),input=composer.locator('textarea'),send=composer.locator('button[type=submit]'),feedback=composer.locator('.ds-send-feedback');
- await input.fill('请检查这条消息的发送状态，暂不执行任何任务。');await send.click();
- await expect(feedback).toBeVisible();await expect(feedback).toContainText('正在发送…');await expect(feedback).toContainText('请检查这条消息');await expect(send).toBeDisabled();
+ await input.fill('请检查这条消息的发送状态，暂不执行任何任务。');
+ await expect(send).toBeEnabled();
+ const geometry=()=>composer.evaluate(form=>[form,form.querySelector('textarea'),form.querySelector('[type=submit]'),document.querySelector('#send-feedback-root .ds-messages')].map(node=>{
+  const {height,top,width}=node.getBoundingClientRect();return [height,top,width].map(Math.round);
+ }));
+ await page.evaluate(()=>document.fonts.ready);
+ // Measure after the typed draft has wrapped, before the submit can resize anything.
+ await page.waitForFunction(()=>!sendFeedbackFixture.view.toolbar.inputResizeFrame);
+ const beforeSend=await geometry();
+ await send.click();
+ await expect(feedback).toHaveCount(0);await expect(send).toHaveAttribute('aria-busy','true');
+ await expect(send).toHaveAccessibleName('正在发送…');await expect(send).toBeDisabled();
+ expect(await geometry()).toEqual(beforeSend);
  expect(await page.evaluate(()=>sendFeedbackFixture.notices)).toEqual([]);
  for(const theme of ['light','dark']){
   await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
-  await expect(feedback).toBeInViewport();
-  expect(await feedback.evaluate(node=>node.scrollWidth<=node.clientWidth+1)).toBe(true);
-  await page.screenshot({path:testInfo.outputPath(`${provider}-${backend}-${theme}-sending.png`)});
+  await expect(send).toBeInViewport();
+  await page.screenshot({path:testInfo.outputPath(provider+'-'+backend+'-'+theme+'-sending.png')});
  }
  await input.fill('下一条草稿');
  await page.evaluate(()=>sendFeedbackFixture.finish({status:'accepted'}));
- await expect(feedback).toBeHidden();await expect(input).toHaveValue('下一条草稿');
- await expect.poll(()=>page.evaluate(()=>sendFeedbackFixture.notices)).toEqual(['已发送到会话']);
- await send.click();await expect(feedback).toBeVisible();
+ await expect(send).toHaveAttribute('aria-busy','false');await expect(input).toHaveValue('下一条草稿');
+ expect(await page.evaluate(()=>sendFeedbackFixture.notices)).toEqual([]);
+ await send.click();await expect(send).toHaveAttribute('aria-busy','true');
  await page.evaluate(()=>sendFeedbackFixture.finish({status:'unknown',message:'发送结果待核对'}));
- await expect(feedback).toBeHidden();await expect(input).toHaveValue('下一条草稿');await expect(composer.locator('.error')).toContainText('发送结果待核对');
+ await expect(send).toHaveAttribute('aria-busy','false');await expect(input).toHaveValue('下一条草稿');await expect(composer.locator('.error')).toContainText('发送结果待核对');
  expect(await page.evaluate(()=>sendFeedbackFixture.writes.length)).toBe(2);
- expect(await page.evaluate(()=>sendFeedbackFixture.notices.filter(value=>value==='已发送到会话').length)).toBe(1);
+ expect(await page.evaluate(()=>sendFeedbackFixture.notices)).toEqual(['发送结果待核对']);
  // A successful submission is distinct from ongoing native work. The indicator
  // remains in the real chat timeline and never reuses the send acknowledgement.
  await page.evaluate(()=>{const v=sendFeedbackFixture.view;v.applyDetail({connected:true,session:{...v.state,status:'active',requests:[]},messages:v.historyMessages});});
@@ -286,8 +296,38 @@ for(const [provider,backend] of [['claude','code'],['claude','cowork'],['deepsee
  const context=page.locator('#send-feedback-root .activity');await expect(context.locator('pre')).toBeHidden();
  await expect(context.locator('summary')).toBeVisible();await context.locator('summary').click();await expect(context.locator('pre')).toBeVisible();
  await page.screenshot({path:testInfo.outputPath(`${provider}-${backend}-context-expanded.png`)});
+ if(provider==='antigravity'||provider==='zcode'){
+  await page.evaluate(()=>{
+   const v=sendFeedbackFixture.view;
+   if(v.provider==='antigravity'&&v.state.cwd)throw Error('fixture must have no project');
+   v.workbench.request=async url=>{
+    if(new URL(url,location.href).searchParams.get('scope')!=='host')throw Error('expected explicit host scope');
+    const file={name:'report.md',path:'/host/report.md',absolutePath:'/host/report.md',projectPath:null,size:42,kind:'file'};
+    return url.includes('/info?')?file:{path:'/host',entries:[file],parentPath:'/',nextOffset:null};
+   };
+  });
+  await composer.locator('.attach-button').click();
+  await page.getByRole('button',{name:'引用宿主机文件',exact:true}).click();
+  const item=page.locator('.host-file-picker .wb-file').filter({hasText:'report.md'});
+  await item.click();
+  if(provider==='zcode'){
+    const prompt=page.locator('.reference-confirm');
+    await expect(prompt).toContainText('/host/report.md');
+    await expect(prompt).toContainText('文件的完整内容');
+    await page.screenshot({path:testInfo.outputPath('outside-file.png')});
+    await prompt.getByRole('button',{name:'取消'}).click();
+    expect(await page.evaluate(()=>sendFeedbackFixture.view.attachments.references())).toEqual([]);
+    await expect(page.locator('.host-file-picker').getByRole('button',{name:'引用此文件夹'})).toHaveCount(0);
+    await item.click();
+    await prompt.getByRole('button',{name:'加入草稿'}).click();
+    await expect(composer.locator('.attachment-chip')).toContainText('发送文件内容');
+  }
+  await expect(input).toHaveValue('下一条草稿');
+  expect(await page.evaluate(()=>sendFeedbackFixture.view.attachments.references())).toEqual([
+   {scope:'host',path:'/host/report.md',absolutePath:'/host/report.md',...(provider==='zcode'?{asAttachment:true}:{})}]);
+ }
  await page.evaluate(()=>{const v=sendFeedbackFixture.view;v.workbench.request=async()=>({name:'photo.png',path:'images/photo.png',absolutePath:'/fixture/images/photo.png',size:4,kind:'file'});BridgeFileActions.menu(v.workbench,v.workbench.current,{name:'photo.png',path:'images/photo.png',kind:'file'});});
- await page.getByRole('button',{name:'引用到消息',exact:true}).click();await expect(input).toBeVisible();await expect(input).toHaveValue('下一条草稿');await expect(page.locator('#send-feedback-root .attachment-chip')).toContainText('photo.png');
+ await page.getByRole('button',{name:'引用到消息',exact:true}).click();await expect(input).toBeVisible();await expect(input).toHaveValue('下一条草稿');await expect(page.locator('#send-feedback-root .attachment-chip').filter({hasText:'photo.png'})).toBeVisible();
  expect(await page.evaluate(()=>sendFeedbackFixture.writes.length)).toBe(2);
  await page.screenshot({path:testInfo.outputPath(`${provider}-${backend}-project-reference.png`)});
  if(provider==='claude'&&backend==='code'){

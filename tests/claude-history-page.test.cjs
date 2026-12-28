@@ -26,6 +26,30 @@ test('Code pages use native tail and UUID anchor while Cowork stays on its own t
   for(const [key,value] of Object.entries({entrypoint:'cli',promptId:'prompt',parentUuid:'parent',sourceToolAssistantUUID:'tool-owner',sessionId:'session'}))assert.equal(older.result.transcript[0][key],value);
   assert.equal(older.result.transcript[0].cwd,undefined);
   assert.deepEqual(calls.slice(0,2),[['tail','session',20],['page','session','new',20]]);
+  const clock={type:'system',subtype:'turn_duration',uuid:'clock',parentUuid:'answer',sessionId:'session',
+    durationMs:120555,timestamp:'2026-01-01T00:02:05Z'};
+  code.getTranscriptTail=async()=>({messages:[
+    {type:'assistant',uuid:'answer',message:{role:'assistant',content:'OK'}},
+    {...clock,cwd:'/private',content:'private',message:{role:'assistant',content:'hidden'},env:{token:'private'}},
+    {...clock,isSidechain:true},{...clock,parent_tool_use_id:'other'},{...clock,durationMs:-1},
+  ],hasMore:false});
+  const clockPage=await invoke('code','mobileDetail',['session',{historyLimit:20}]);
+  assert.deepEqual(JSON.parse(JSON.stringify(clockPage.result.transcript.slice(1))),[clock]);
+  code.getTranscriptTail=async()=>({messages:[
+    {type:'assistant',uuid:'tool',message:{role:'assistant',content:[
+      {type:'tool_use',name:'Bash',id:'one',input:{command:'sleep 2'},status:'running',startedAtMs:1000,token:'private'},
+      {type:'tool_use',name:'Bash',id:'two',input:{command:'sleep 2'},status:'running',startedAtMs:1000,completedAtMs:'bad'},
+    ]}},
+    {type:'user',uuid:'done',message:{role:'user',content:[
+      {type:'tool_result',tool_use_id:'one',content:'OK',completedAtMs:3005,privateData:'private'},
+    ]}},
+  ],hasMore:false});
+  const timing=(await invoke('code','mobileDetail',['session',{historyLimit:20}])).result.transcript;
+  assert.equal(timing[0].message.content[0].startedAtMs,1000);
+  assert.equal(timing[0].message.content[0].status,'running');
+  assert.equal(timing[0].message.content[1].status,undefined);
+  assert.equal(timing[1].message.content[0].completedAtMs,3005);
+  assert.ok(!JSON.stringify(timing).includes('private'));
   const coworkPage=await invoke('cowork','mobileDetail',['cowork-session']);
   assert.equal(coworkPage.result.history.hasMore,false);
   assert.ok(calls.some(call=>call[0]==='cowork'));

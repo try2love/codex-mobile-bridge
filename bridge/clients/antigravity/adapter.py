@@ -14,6 +14,7 @@ import time
 from bridge.clients.errors import BridgeUnavailable, ResumePreflightBlocked
 from bridge.clients.file_mentions import file_mentions
 from bridge.features.sessions.create import ArchiveNotSent
+from bridge.features.sessions.timing import instant_ms, turn_clock
 from bridge.features.workspace.uploads import MAX_FILE, MAX_FILES, MAX_TOTAL, image_type
 from bridge.platforms.antigravity import profile_lease
 from .cli_session import AntigravityCli
@@ -187,16 +188,18 @@ class Antigravity:
                 return gateway_id(matched[0], cid)
         return None
 
-    def ensure_plugin(self):
+    def ensure_plugin(self, *, automatic=False):
         with self._lock:
+            if self.hooks is not None:
+                return ensure_plugin(self.directory, self.home, automatic=automatic)
             if self._lease is None:
-                self._lease = profile_lease(plugin_directory(self.home)/'gateway.lock')
-            if self.hooks is None:
-                self.hooks = HookIPCServer(self.directory, session_resolver=self._hook_session)
+                self._lease = profile_lease(plugin_directory(self.home, writable=True)/'gateway.lock')
             try:
-                return ensure_plugin(self.directory, self.home)
+                self.hooks = HookIPCServer(self.directory, session_resolver=self._hook_session)
+                return ensure_plugin(self.directory, self.home, automatic=automatic)
             except Exception:
-                self.hooks.close()
+                if self.hooks:
+                    self.hooks.close()
                 self.hooks = None
                 self._lease.close()
                 self._lease = None
@@ -205,7 +208,7 @@ class Antigravity:
     def disable_plugin(self):
         with self._lock:
             if self._lease is None:
-                self._lease = profile_lease(plugin_directory(self.home)/'gateway.lock')
+                self._lease = profile_lease(plugin_directory(self.home, writable=True)/'gateway.lock')
             result = disable_plugin(self.directory, self.home)
             if self.hooks:
                 self.hooks.close()
@@ -386,6 +389,36 @@ class Antigravity:
         except (OSError, ValueError, BridgeUnavailable):
             return {}, set()
 
+    def _turn_clock(self, row, page, *, live):
+        turn = page['turns'][-1] if page.get('turns') else {}
+        sequence = row.get('lastUserInputStepIndex')
+        started = instant_ms(row.get('lastUserInputAt'))
+        count = row.get('stepCount')
+        if (type(sequence) is not int or sequence != turn.get('sequence') or not started
+                or type(count) is not int or not 0 <= sequence < count or page.get('_lastStepIndex') != count - 1):
+            return
+        final = next((msg for msg in reversed(turn['messages']) if msg.get('role') == 'assistant'), None)
+        end = None
+        created = instant_ms(final.get('timestamp')) if final else None
+        if (live and turn.get('status') == 'completed' and turn.get('completionKnown') and final
+                and final.get('id') == f'step-{count - 1}-assistant' and created
+                and callable(getattr(self.cli, 'last_completion', None))):
+            try:
+                end = self.cli.last_completion(row['nativeId'], count, created // 1000,
+                                               started, surface=row['surfaceDirKey'])
+            except (BridgeUnavailable, ValueError, OSError):
+                pass
+        clock = turn_clock(started=started, completed=end)
+        if not clock:
+            return
+        turn['startedAt'] = clock['turnStartedAt']
+        if 'turnCompletedAt' in clock:
+            turn['completedAt'] = clock['turnCompletedAt']
+        for group in (page['messages'], turn['messages']):
+            for msg in group:
+                if msg.get('turnId') == turn['turnId']:
+                    msg.update(clock)
+
     def _reply_models(self, page, surface):
         # The session selection applies to future sends. Each historical step
         # has its own model, including after a switch or a transcript rewind.
@@ -407,20 +440,35 @@ class Antigravity:
                     if effort:
                         message['effort'] = effort
 
+    def _activity(self, row, live, waiting_state=None):
+        key, cid = row['id'], row['nativeId']
+        if waiting_state is None:
+            waiting_state = self._waiting_state(row['surfaceDirKey'], live=live)
+        waiting_by_cid, active_cids = waiting_state
+        hook_requests = self.hooks.pending_approvals_for(key) if self.hooks else []
+        requests = hook_requests + list(waiting_by_cid.get(cid) or [])
+        hooked = bool(self.hooks and self.hooks.has_recent_heartbeat(key))
+        active = row.get('status') == 'active' or hooked or cid in active_cids or bool(requests)
+        return active, requests, hooked
+
+    def watch_activity(self, sid):
+        # A one-message detail still aligns to a full turn. Recheck only
+        # the summary, hook and trajectory controls after the disk goes quiet.
+        row = self.store.resolve_session(sid)
+        if not row:
+            raise ValueError('找不到 Antigravity 聊天')
+        active, requests, _ = self._activity(row, self._available(row['surfaceDirKey']))
+        return {'status': 'active' if active else 'idle', 'requests': requests}
+
     def _session(self, row, *, live=None, waiting_state=None, queued_count=None):
         key = row['id']
         cid = row['nativeId']
         surface = row['surfaceDirKey']
         if live is None:
             live = self._available(surface)
-        waiting_by_cid, active_cids = waiting_state if waiting_state is not None else self._waiting_state(surface, live=live)
-        hook_requests = self.hooks.pending_approvals_for(key) if self.hooks else []
-        native_requests = list(waiting_by_cid.get(cid) or [])
-        requests = hook_requests + native_requests
+        active, requests, hooked = self._activity(row, live, waiting_state)
         if queued_count is None:
             queued_count = len(self.hooks.get_queued_items(key)) if self.hooks else 0
-        hooked = bool(self.hooks and self.hooks.has_recent_heartbeat(key))
-        active = row.get('status') == 'active' or hooked or (cid in active_cids) or bool(requests)
         work_mode = self._settings.get(key, {}).get('workMode')
         collaboration_mode = work_mode if (live and work_mode in ('default', 'plan')) else 'default'
         saved_settings = self._settings.get(key, {})
@@ -1252,6 +1300,8 @@ class Antigravity:
                             'measurement': 'session',
                         }
                 session.update(self.cli.current_model_quota(surface, session.get('model'), session.get('modelDisplayName')))
+            if not history_before:
+                self._turn_clock(row, page, live=not background and not session['readOnly'])
             self._reply_models(page, surface)
             queued = [] if history_before else (self.hooks.get_queued_items(key) if self.hooks else [])
             session['queuedCount'] = len(queued)

@@ -16,11 +16,21 @@ SOURCE = Path(__file__).resolve().parent
 PACKAGE = 'dsh-codex-mobile-bridge'
 # Wire schemas are reviewed independently of plugin release versions.
 PROTOCOL = 1
-SUPPORTED_REVISIONS = (9, 11)
-# Previously exported manifests with upstream development scripts, LF and CRLF.
-LEGACY_MANIFEST_DIGESTS = {
+SUPPORTED_REVISIONS = (9, 11, 12)
+# Metadata-free bindings must match a reviewed host and manifest of the same revision.
+HOST_11 = {
+    '9e37a72c384214cf47ca320be771bda6bfc9c37d5bbe98fff8042acc4c995ae2',
+    '2cc525a5a2bfe24054b5295fdc39bc0e5e5b87df3323875c9c828438fbf210f0',
+}
+MANIFEST_11 = {
+    'df14310b5c3cfb12bbd57ba1750ca26fbd030589083a8af62a22bec88897d1f7',
+    'c0a1297351e558292656063b913744515d9644875e41c9389bf8fa05d40d2f1d',
     '9f5b7c2fd155049f6fedef338f77706845a567819f5bd59c1f85dd4bfd48bcb0',
     '87a2083b855ae0967fbd09216156f13d7f4bbb63b018c64f7166f27f7c0c3d10',
+}
+DEVELOPMENT_MANIFEST_12 = {
+    '8a385514eb7165134387b41cdf78891878c3cab1d06ee7e2ab6b36210328b3ec',
+    'ca56bd16f844663d0cf4eae7529e851af173489c2f4d58ebbe73fd0c32dbbd8e',
 }
 
 
@@ -102,7 +112,7 @@ class ManualDeepSeek(DeepSeek):
         if Path(binding['profileDirectory']).resolve() != (Path(binding['home'])/'profiles'/binding['profile']).resolve():
             raise ValueError('DSH 档案目录不匹配')
         self.plugin = binding.get('plugin')
-        self._package(binding)
+        self._legacy_revision = self._package(binding)
         super().__init__(directory, binding['home'])
         self.binding = binding
         self.receipts_path = directory/'requests.sqlite'
@@ -114,13 +124,21 @@ class ManualDeepSeek(DeepSeek):
             # A metadata-free bundle can only be tied to this trusted export.
             # Unknown old packages need an explicit plugin-manager upgrade.
             expected = package_files()
+            host_revision = manifest_revision = BRIDGE_REVISION
             for name in ('host.mjs', 'index.mjs', 'package.json', 'cordis.patch.yml'):
                 content = (package/name).read_bytes()
-                if name == 'package.json' and hashlib.sha256(content).hexdigest() in LEGACY_MANIFEST_DIGESTS:
+                if content == expected[name]:
                     continue
-                if content != expected[name]:
+                digest = hashlib.sha256(content).hexdigest()
+                if name == 'host.mjs' and digest in HOST_11:
+                    host_revision = 11
+                elif name == 'package.json' and digest in MANIFEST_11:
+                    manifest_revision = 11
+                elif name != 'package.json' or digest not in DEVELOPMENT_MANIFEST_12:
                     raise PluginUpgradeRequired('DSH 旧通用插件缺少可核验的协议声明，请在原客户端升级插件；原绑定和凭据保留')
-            return
+            if host_revision != manifest_revision:
+                raise PluginUpgradeRequired('DSH 插件清单与运行文件的协议版本不匹配')
+            return host_revision
         manifest = json.loads((package/'package.json').read_text('utf-8'))
         declared = {'name': manifest.get('name'), 'version': manifest.get('version'), **manifest.get('dshBridge', {})}
         if not _compatible(binding['plugin']) or declared != binding['plugin']:
@@ -132,7 +150,8 @@ class ManualDeepSeek(DeepSeek):
         identity = lambda value: {key: item for key, item in value.items() if key != 'plugin'}
         if identity(binding) != identity(self.binding) or config.get('instanceId') != self.binding['instanceId'] or config.get('endpoint') != str(self.directory/'endpoint.json'):
             raise ValueError('DSH 插件实例已改变，请重新绑定')
-        self._package(binding)
+        if self._package(binding) != self._legacy_revision:
+            raise PluginUpgradeRequired('DSH 旧通用插件版本已改变，请重新绑定')
         self.plugin = binding.get('plugin')
         token = config.get('token')
         if not isinstance(token, str) or len(token) != 64:
@@ -147,7 +166,7 @@ class ManualDeepSeek(DeepSeek):
         if self.plugin is not None:
             if value.get('plugin') != self.plugin or value.get('bridgeRevision') != self.plugin['revision']:
                 raise BridgeUnavailable('DSH 插件运行版本与安装版本不匹配，请在原客户端重新加载插件')
-        elif value.get('bridgeRevision') != BRIDGE_REVISION:
+        elif value.get('bridgeRevision') != self._legacy_revision:
             raise BridgeUnavailable('DSH 插件版本不兼容，请更新后重新绑定')
         value.update(bindingMode='manual', profile=self.binding['profile'], nativeQuit=False, updateRequired=False)
         return value

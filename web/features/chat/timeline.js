@@ -42,14 +42,11 @@ class ChatTimeline {
     this.showReasoning=document.documentElement.dataset.showReasoning!=='false';
     this.showProcess=document.documentElement.dataset.showProcess!=='false';
     this.showToolImages=document.documentElement.dataset.showToolImages!=='false';
-    this.lastViewportHeight=this.viewport.clientHeight;
     const onScroll=()=>{
-      if(this.suppress)return;
+      if(this.suppress&&this.viewport.scrollTop===this.lastTop)return;
       if(this.viewport.scrollTop!==this.lastTop)this.pendingRun=null;
       const upward=this.viewport.scrollTop<this.lastTop;
-      // A viewport resize can clamp scrollTop upward while it remains at bottom.
-      const resized=this.viewport.clientHeight!==this.lastViewportHeight;this.lastViewportHeight=this.viewport.clientHeight;
-      this.lastTop=this.viewport.scrollTop;this.following=resized&&this.following&&this.atBottom()||!upward&&this.atBottom();
+      this.following=chatFollowsLatest(this.viewport,this.lastTop);this.lastTop=this.viewport.scrollTop;
       if(this.following&&this.turnRetained()){this.collapseRetained();this.jumpBottom();}
       this.anchor=this.capture();
       if(this.following&&!this.sync?.deferred&&!this.sync?.needsRefill)this.newer.hidden=true;
@@ -77,9 +74,7 @@ class ChatTimeline {
     this.older.onclick=()=>this.sequence<0||this.cached?this.start():this.loadOlder(this.retryCount||100);
     this.newer.onclick=()=>{
       const kept=this.turnRetained(),answer=kept?.__chatTurn.answerKey;
-      this.following=true;this.sync?.latest();this.collapseRetained();this.jumpBottom();
-      if(answer)this.findNode(answer)?.scrollIntoView({block:'start'});
-      this.anchor=this.capture();
+      this.showLatest(answer);
     };
     this.compact=this.compactLayout();
     this.stopObserving=observeChatViewport(this.viewport,this.container,onScroll,()=>{
@@ -92,7 +87,7 @@ class ChatTimeline {
       this.restore(this.anchor,this.following);
     });
   }
-  dispose(){this.abort.abort();stopChatTurnClocks(this.container);this.readFeedback?.dispose();this.unlisten?.();this.sync?.dispose();window.BridgeMermaidCards?.clearScope(this.mermaidScope);this.stopObserving();this.viewport.removeEventListener('click',this.onActivityClick,true);this.viewport.removeEventListener('wheel',this.onWheel);this.viewport.removeEventListener('touchstart',this.onTouchStart);this.viewport.removeEventListener('touchmove',this.onTouchMove);this.newer.hidden=true;}
+  dispose(){window.BridgeReadAloud?.reset(this.container);this.abort.abort();stopChatTurnClocks(this.container);this.readFeedback?.dispose();this.unlisten?.();this.sync?.dispose();window.BridgeMermaidCards?.clearScope(this.mermaidScope);this.stopObserving();this.viewport.removeEventListener('click',this.onActivityClick,true);this.viewport.removeEventListener('wheel',this.onWheel);this.viewport.removeEventListener('touchstart',this.onTouchStart);this.viewport.removeEventListener('touchmove',this.onTouchMove);this.newer.hidden=true;}
   atBottom(){return chatFollowsLatest(this.viewport);}
   compactLayout(){return (this.viewport.closest?.('.chat')?.clientWidth||this.viewport.clientWidth)<=720;}
   nearTop(){return this.viewport.scrollTop<=160;}
@@ -149,6 +144,11 @@ class ChatTimeline {
   collapseRetained(){
     for(const control of this.container.children)if(control.__chatRetained)control.__chatCollapse();
   }
+  showLatest(answer){
+    this.pendingRun=null;this.following=true;this.sync?.latest();this.collapseRetained();this.jumpBottom();
+    if(answer)this.findNode(answer)?.scrollIntoView({block:'start'});
+    this.lastTop=this.viewport.scrollTop;this.anchor=this.capture();
+  }
   jumpBottom(){
     this.viewport.scrollTop=this.viewport.scrollHeight;this.following=true;
     this.newer.hidden=!this.sync?.deferred&&!this.sync?.needsRefill;
@@ -185,7 +185,7 @@ class ChatTimeline {
     const node=anchor&&this.findNode(anchor.key);
     const pending=!bottom&&restoreChatScrollAnchor(this.viewport,node,anchor)==='pending';
     if(bottom)this.jumpBottom();
-    this.lastTop=this.viewport.scrollTop;this.lastViewportHeight=this.viewport.clientHeight;
+    this.lastTop=this.viewport.scrollTop;
     this.pendingRun=pending?anchor:null;
     this.anchor=this.pendingRun||this.capture();
     requestAnimationFrame(()=>this.suppress=false);
@@ -349,7 +349,10 @@ class ChatTimeline {
       if(!page.meta.temporary&&!page.meta.loadingHistory)window.BridgeChatHistoryCache?.write(this.cacheKey,'timeline-recent-v1',recentTimelinePages.get(this.cacheKey)||{rows:[],sequence:this.sequence,epoch:this.epoch,before:null,hasMore:false,meta:{requests:[]},files:[]});
       while(recentTimelinePages.size>8)recentTimelinePages.delete(recentTimelinePages.keys().next().value);
     }
-    if(!cached&&!history&&!this.abort.signal.aborted&&!page.meta.loadingHistory)this.onReady?.();
+    if(!cached&&!history&&!this.abort.signal.aborted&&!page.meta.loadingHistory){
+      this.onReady?.();
+      window.BridgeReadAloud?.fresh(this.container,ordered,JSON.stringify([this.cacheKey,page.meta.id,page.meta.draftAccountIdentity]),page.meta,row=>this.fullText(row));
+    }
   }
   readDetails(row,offset){
     if(this.sync&&row.detailCursor)return this.sync.read('body',{key:row.detailCursor,offset,version:row.version});
@@ -413,7 +416,7 @@ class ChatTimeline {
       bodyFailed=false;more.disabled=true;more.textContent=timelineText('正在读取…');if(automatic)more.hidden=true;
       try{
         if(automatic){
-          await window.BridgeChatReading.complete({row,initial:prior,read:offset=>this.readDetails(row,offset),
+          await window.BridgeChatReading.complete({node,row,initial:prior,read:offset=>this.readDetails(row,offset),
             current:()=>!this.abort.signal.aborted&&this.active()&&node.isConnected&&this.rows.get(row.key)?.row.version===row.version,
             onPart:(detail,part,repaint)=>{
               this.details.set(row.key,detail);
@@ -467,6 +470,11 @@ class ChatTimeline {
     if(!valid())return Promise.reject(Error(timelineText('消息内容已变化，请重新打开编辑')));
     const held=this.details.get(row.key);if(held?.version===row.version&&held.next===null)return held.text;
     if(!row.truncated)return row.text;
+    const pending=this.nodes?.get(row.key)?.node.__replyPending;
+    if(pending)return pending.then(result=>{
+      if(!valid()||!result||result.next!==null)throw Error(timelineText('读取完整正文失败，请重试'));
+      return result.text;
+    });
     return (async()=>{
       let text='',offset=0;
       do{

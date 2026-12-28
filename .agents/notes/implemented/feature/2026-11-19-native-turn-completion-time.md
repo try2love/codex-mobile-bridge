@@ -14,7 +14,9 @@ Status: implemented
 
 成功回合同时有合法原生开始和结束时间时，显示两者差值，精确到整秒；缺失、无效或逆序时只显示完成。这个值是总经过时间，包含等待，不混用原生活动工时。中断与失败显示真实结果，不标为成功。历史刷新复用已有提示节点，滚动锚点继续绑定原消息。
 
-Codex 复用标准化模型的 startedAt/completedAt；DSH 复用原生 turn/start 和 turn/end 事件时间。ZCode 从官方 V4 turnHeader 的 startedAt/endedAt 透传，用显式 productTurnId（旧协议回退到 turnId）关联；不从消息 createdAt 或 activeMs 推导。Antigravity 没有可靠边界的分页不生成耗时。
+Codex 复用标准化模型的 startedAt/completedAt；DSH 复用原生 turn/start 和 turn/end 事件时间。ZCode 从官方 V4 turnHeader 的 startedAt/endedAt 透传，用显式 productTurnId（旧协议回退到 turnId）关联；不从消息 createdAt 或 activeMs 推导。Antigravity 的最近一轮用原生用户步骤编号核对开始时间，结束时间来自同一会话末步的完成记录。只按需核对末步，缓存绑定原生进程和会话版本，只保留时刻。Claude 的 turn_duration 须直接指向同一会话的主回复，排除子任务和合成记录。没有可靠边界的分页不生成耗时。
+
+没有工具步骤的最终回复也展示有确切证据的完成用时，标签不提供展开操作。原生接入仅返回最近一轮的时间时，旧轮次只在同一条已完成的最终回复、时间戳和正文版本全部匹配时复用已经核验的起止时间。缺少有效时间的短回复保留原来的紧凑布局。
 
 ## 备选方案
 

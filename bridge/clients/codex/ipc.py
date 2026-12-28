@@ -102,6 +102,7 @@ class DesktopIPC:
         "thread-follower-edit-last-user-turn": 2,
         "thread-follower-update-thread-settings": 2,
         "thread-follower-load-complete-history": 1,
+        "thread-follower-prediction": 1,
         "thread-follower-compact-thread": 1,
         "thread-follower-steer-turn": 1,
         "thread-follower-interrupt-turn": 4,
@@ -119,6 +120,8 @@ class DesktopIPC:
         self.original_path = str(path)
         self.codex_home = codex_home
         self.hosted = False
+        self.composer_predictions = False
+        self.prediction_options = False
         self.hosted_generation = None
         self.remote = None
         self.on_event = on_event or (lambda event: None)
@@ -160,10 +163,32 @@ class DesktopIPC:
                         current is not None and current != self.endpoint_identity)
 
     def connect(self, *, deadline=None):
+        hosted_endpoint = None
+        if self.codex_home is not None:
+            from bridge.clients.codex.desktop_runtime import hosted_endpoint
+        self._connect(deadline, hosted_endpoint)
+
+    @classmethod
+    def probe_retained(cls, home, expected, verified):
+        """Authenticate a disposable follower, never fall back to another IPC route."""
+        from bridge.clients.codex.desktop_runtime import _retained_endpoint
+
+        def endpoint(directory):
+            live = _retained_endpoint(directory)
+            if not live or live != expected:
+                raise ValueError('原生桌面连接在握手期间已变化。')
+            return live
+
+        probe = cls('', codex_home=home)
+        try:
+            probe._connect(time.monotonic() + 5, endpoint, verified)
+        finally:
+            probe.close()
+
+    def _connect(self, deadline, hosted_endpoint, verified=None):
         with self.connect_lock:
             hosted = None
             if self.codex_home is not None:
-                from bridge.clients.codex.desktop_runtime import hosted_endpoint
                 try:
                     hosted = hosted_endpoint(self.codex_home)
                 except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -217,9 +242,13 @@ class DesktopIPC:
                 self.endpoint_identity = identity
             threading.Thread(target=self._read_loop, args=(sock,), daemon=True).start()
             try:
+                if hosted and verified:
+                    verified()
                 params = {"clientType": "codex-mobile-bridge"}
                 if hosted:
                     params.update({key: hosted[key] for key in ('generation', 'controlToken')})
+                    params['composerPrediction'] = 1
+                    params['composerPredictionOptions'] = 1
                 result = self.request("initialize", params, timeout=5, deadline=deadline)
                 if hosted and hosted_endpoint(self.codex_home) != hosted:
                     raise IPCError('原生桌面连接在握手期间已变化。')
@@ -228,6 +257,8 @@ class DesktopIPC:
                             deadline is not None and time.monotonic() >= deadline):
                         raise IPCError("桌面读取超时；尚未取得实时会话状态。")
                     self.client_id = result["result"]["clientId"]
+                    self.composer_predictions = bool(hosted and result['result'].get('composerPrediction') == 1)
+                    self.prediction_options = self.composer_predictions and result['result'].get('composerPredictionOptions') == 1
             except Exception:
                 self.close()
                 raise
@@ -423,6 +454,8 @@ class DesktopIPC:
                 if disconnected:
                     self.socket = None
                     self.client_id = None
+                    self.composer_predictions = False
+                    self.prediction_options = False
                     self.endpoint_identity = None
                     for future in self.pending.values():
                         if not future.done():

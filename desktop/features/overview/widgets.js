@@ -480,7 +480,8 @@ class OverviewWidgets {
   }
 
   renderDevices() {
-    const {sessions, devicesError} = this.data;
+    const {sessions: logins, devicesError} = this.data;
+    const sessions = logins && groupDeviceSessions(logins);
     const count = this.find('.widget-device-count');
     count.hidden = !sessions;
     if (sessions) count.textContent = t(sessions.length === 1 ? '1 台' : '{count} 台').replace('{count}', sessions.length);

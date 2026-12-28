@@ -88,8 +88,11 @@ export class GatewayChannels {
     d.anchor = this.prefs?.getSync('anchor:' + d.deviceId, address) as string || address;
     if (!root || root.name !== credential.name || await GatewayChannels.token(root.token, d.anchor, address) !== credential.token) {
       if (credential.token.startsWith('cmbroute1_')) { return null; }
-      const old = this.record(address);
-      if (root && address !== d.anchor && (!old || old.deviceId !== d.deviceId || !old.endpoints.includes(address))) { return null; }
+      const origin = DirectTransport.secure(address);
+      if (root && origin !== DirectTransport.secure(d.anchor)) {
+        const old = this.record(address) || this.record(d.anchor);
+        if (!old || old.deviceId !== d.deviceId || !old.endpoints.some(url => DirectTransport.secure(url) === origin)) { return null; }
+      }
       if (!await this.proves(d, address, credential.token) || !valid()) { return null; }
       root = credential; d.anchor = address;
       await DeviceBinding.capture(GatewayChannels.vault(d.deviceId), root.name + '=' + root.token, root.name);

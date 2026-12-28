@@ -405,8 +405,10 @@ export async function nativeRequest(request, environment) {
   }
   const target = { workspacePath: request.workspace, sessionId: request.sessionId };
   const read = () => agent.readSession({ ...target, runtimePolicy: 'existing-only', messageLimit: 100 });
+  let inputPrediction = false;
   const clientIdentity = async (initialize = false) => {
     const hello = await handshake();
+    inputPrediction = hello.capabilities?.inputPrediction === true && typeof agent.conversationInputPredictionV4 === 'function';
     const storageKey = 'zcode-v4-client-id:v1';
     let clientId = localStorage.getItem(storageKey);
     if (!clientId && initialize) {
@@ -656,7 +658,7 @@ export async function nativeRequest(request, environment) {
     const hasAccount = typeof services.oauthService?.getActiveProvider === 'function' &&
       typeof services.credentialService?.load === 'function';
     return { binding: current, snapshot: before, ...(hasAccount ? { account: await account() } : {}),
-      capabilities: { rename: typeof services.zcodeTaskService?.renameTask === 'function', models: true, effort: true, manualModels: true, manualEffort: true, create: hasModels, skills: hasSkills,
+      capabilities: { ...(inputPrediction ? { inputPrediction: true } : {}), rename: typeof services.zcodeTaskService?.renameTask === 'function', models: true, effort: true, manualModels: true, manualEffort: true, create: hasModels, skills: hasSkills,
         attachments: hasAttachments, uploadFiles: hasAttachments, projectReferences: hasAttachments } };
   }
   if (request.action === 'tasks') return { tasks: (before.backgroundWorks || []).map(work => ({
@@ -664,6 +666,29 @@ export async function nativeRequest(request, environment) {
     cancellable: work.cancellable === true && work.status === 'running',
   })) };
   const body = request.body || {};
+  if (request.action === 'prediction') {
+    // This is a read against the existing lease. Do not attach, send a turn,
+    // load the transcript again or supply the user's composer to the engine.
+    const check = async () => {
+      if (!inputPrediction || !request.binding || !body.account || (await account()).identity !== body.account)
+        throw Error('ZCode 当前账号暂时无法生成输入建议');
+      const live = state.lease.store.getState(), snap = live.snapshot;
+      if (live.status !== 'live' || states.get(request.sessionId) !== state ||
+          snap?.sessionId !== request.sessionId || !Number.isSafeInteger(body.revision) ||
+          body.revision < 0 || snap.revision !== body.revision || snap.logEpoch !== before.logEpoch ||
+          snap.control?.activeWorks?.length !== 0 || snap.pendingInteractions?.length !== 0 ||
+          snap.queue?.items?.length !== 0 || snap.pendingCommands?.length)
+        throw Error('ZCode 会话已变化，请刷新后重试');
+      checkDeadline();
+    };
+    await check();
+    const result = await agent.conversationInputPredictionV4({ ...target, revision: body.revision });
+    await check();
+    if (result?.decision === 'show' && typeof result.candidates?.[0]?.text === 'string')
+      return { text: result.candidates[0].text };
+    if (['suppress_below_threshold', 'suppress_no_context'].includes(result?.decision)) return {};
+    throw Error('ZCode 当前未返回可用的输入建议');
+  }
   const skills = async () => {
     if (!hasSkills) throw Error('ZCode 原 App 未提供 Skill 目录');
     const catalog = await agent.getSkillReferenceCatalog({ ...target, runtimePolicy: 'existing-only' });

@@ -38,7 +38,7 @@ python3 -B scripts/zcode-prototype.py --state .tmp/zcode-state receipt < .tmp/re
 python3 -B scripts/zcode-prototype.py --state .tmp/zcode-state detach
 ```
 
-`send.json` 包含 UUID `id`、`text`，可选 `projectFiles` 为项目内相对文件路径列表。它复用现有文件访问边界，并通过原生附件上传协议提交，不生成文件提示词。最多 10 个文件、总计 20 MiB。
+`send.json` 包含 UUID `id`、`text`，可选 `projectFiles` 为项目内相对文件路径列表。它复用现有文件访问边界，并通过原生附件上传协议提交，不生成文件提示词。最多 10 个文件、总计 20 MiB。手机选择器可选择项目外的普通文件，需先确认会发送完整文件内容。网关在发送时重新核验文件，原型入口的 projectFiles 仍只接受项目内相对路径。
 
 `stop` 的 JSON 为 `{ "id": "UUID", "executionId": "当前 control.activeWorks 中的标识" }`。
 

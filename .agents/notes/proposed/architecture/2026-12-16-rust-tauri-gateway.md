@@ -8,6 +8,8 @@ Status: proposed
 
 ## Proposal
 
+[Preview 5 的资源与适配器](../../implemented/process/2026-12-28-upstream-preview4-rust-tauri.md)承接 Preview 4。Rust 服务按各客户端的原生证据传递回合完成信息。输入建议需要单独的来源、权限及采样能力，现有只读入口继续拒绝采样。
+
 [Preview 4 合并](../../implemented/process/2026-12-28-upstream-preview4-rust-tauri.md)以发布提交 `bdb512f9` 为基线。局域网配对、设备证明与旧 Rust 登录审批由 Linux CLI 网关处理。原版桌面维护页的登录启动操作经 Tauri 本机命令执行，带资料目录的请求必须匹配当前目录。
 
 Windows 的受管 CLI 服务支持首次选择 Bridge 接入及跨地址、模型和登录方式切换。原版确认框声明连接会断开，只有核验原进程正常退出后才提交文件事务。见[共享服务正常退出](../../implemented/feature/2026-12-28-windows-codex-account-drain.md)。

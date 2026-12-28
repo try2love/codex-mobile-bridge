@@ -118,6 +118,7 @@ impl Account {
 pub struct Verified {
     pub pinned: Pinned,
     pub plugin: Option<Plugin>,
+    revision: u32,
     pub(super) endpoint: Endpoint,
 }
 
@@ -271,6 +272,7 @@ impl Verified {
             endpoint: candidate.endpoint()?,
             pinned: candidate.pinned,
             plugin: candidate.plugin,
+            revision: candidate.revision,
         })
     }
 
@@ -279,6 +281,7 @@ impl Verified {
         ensure!(
             candidate.pinned == self.pinned
                 && candidate.plugin == self.plugin
+                && candidate.revision == self.revision
                 && candidate.endpoint()? == self.endpoint,
             CHANGED
         );
@@ -307,7 +310,7 @@ impl Verified {
         let status: Status = reader.request("status", None, json!({})).await?;
         ensure!(
             status.connected
-                && status.bridge_revision == self.plugin.as_ref().map_or(11, |p| p.revision)
+                && status.bridge_revision == self.revision
                 && self
                     .plugin
                     .as_ref()

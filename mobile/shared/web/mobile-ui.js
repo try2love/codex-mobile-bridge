@@ -94,16 +94,20 @@
     document.addEventListener('bridge-authenticated', legacyLists);
     if (!app.hidden) legacyLists();
   }
-  // Cloud download authorization belongs to the current native view.
+  // A plain WebView download cannot attach the per-view authorization used by
+  // direct and cloud pages. Only the native host can start the scoped transfer.
   if (window === window.top) document.addEventListener('click', event => {
-    if (!window.BridgeCloudWorkbench || !window.BridgeMobileCapabilities?.fileDownload
+    if (!(window.BridgeDirect || window.BridgeCloudWorkbench) || !window.BridgeMobileCapabilities?.fileDownload
         || !event.isTrusted || event.defaultPrevented || event.button !== 0
         || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const anchor = event.target.closest?.('a[href]');
-    if (!anchor || anchor.hasAttribute('data-image-preview') || typeof BridgeDownload === 'undefined'
-        || !BridgeDownload.eligible(anchor.href, location.href)) return;
+    if (!anchor || anchor.hasAttribute('data-image-preview')) return;
+    const diagnostics = anchor.id === 'session-diagnostics-export' && window.BridgeMobileCapabilities.diagnosticsExport;
+    if (!diagnostics && (typeof BridgeDownload === 'undefined' || !BridgeDownload.eligible(anchor.href, location.href))) return;
     event.preventDefault();
-    window.prompt('codexbridge-download:__BRIDGE_CLIPBOARD_TOKEN__', anchor.href);
+    if (window.prompt('codexbridge-download:__BRIDGE_CLIPBOARD_TOKEN__', anchor.href) !== 'queued') {
+      setTimeout(() => { if (typeof toast === 'function') toast('下载失败，请重试'); }, 0);
+    }
   });
   let focusedAnswer = null, answerTimer = 0, answerDeadline = 0;
   const stopAnswerVisibility = () => {
@@ -318,8 +322,19 @@
     const connectionName = '__BRIDGE_CONNECTION_NAME__';
     const renderAddress = () => {
       if(!bound)return;
-      const address=window.BridgeChannelLink?.address||location.origin;
-      name.textContent=address;computer.title=connectionName?connectionName+' — '+address:address;
+      // A direct document is served by the phone. Its origin identifies the
+      // WebView listener, not the gateway. Only display a committed route.
+      const route=window.BridgeChannelLink?.address;
+      const localView=window.BridgeDirect||window.BridgeCloudWorkbench;
+      let address=route||location.origin;
+      if(localView&&address===location.origin)address=window.BridgeDirect?channelState()?.current:null;
+      try {
+        const url=new URL(address);
+        if(!['http:','https:'].includes(url.protocol)||url.origin!==address||localView&&address===location.origin)address=null;
+      } catch { address=null; }
+      const device=computer.dataset.deviceName;
+      name.textContent=address||connectionName||(device!==location.host&&device)||'';
+      computer.title=connectionName&&address?connectionName+' — '+address:name.textContent;
       computer.removeAttribute?.('role');computer.removeAttribute?.('tabindex');computer.removeAttribute?.('aria-label');
     };
     document.addEventListener('bridge-computer',renderAddress);
@@ -562,4 +577,45 @@
   preference('appearance','bridge-appearance','bridge-appearance-change','bridge-appearance-restored',document);
   preference('composer-preferences','bridge-composer-preferences','bridge-composer-preferences-change','bridge-composer-preferences-restored',window);
   document.dispatchEvent(new Event('bridge-mobile-storage'));
+})();
+
+// The trusted app document can send one short phrase to its local system reader.
+(() => {
+  if (window.top !== window || window.BridgeDeviceReading) return;
+  const token = '__BRIDGE_CLIPBOARD_TOKEN__';
+  const command = args => window.prompt('codexbridge-read-aloud:' + token, JSON.stringify(args));
+  let serial = 0, pending;
+  window.BridgeDeviceReading = Object.freeze({
+    play(text, lang, rate, finish, clock, offset = 0) {
+      const id = String(++serial);
+      const timed = typeof clock === 'function';
+      pending = {id, finish, clock};
+      const result = command({op:'play', id, text, lang, rate, ...(timed && {clock:true, offset})});
+      if (result !== 'queued' && result !== 'timed') {
+        pending = null;
+        throw Error('unavailable');
+      }
+      const cancel = () => {
+        if (pending?.id !== id) return;
+        pending = null;
+        command({op:'cancel', id});
+      };
+      if (result === 'timed') {
+        cancel.control = (op, value) => pending?.id === id && command({op, id, value}) === 'queued';
+      }
+      return cancel;
+    },
+    receive(secret, id, status, position, duration) {
+      if (token !== secret || !pending || pending.id !== id) return;
+      if (status === 'time') {
+        if (Number.isFinite(position) && Number.isFinite(duration) && duration > 0 && position >= 0) {
+          pending.clock?.(Math.min(position, duration) / 1000, duration / 1000);
+        }
+        return;
+      }
+      const {finish} = pending;
+      pending = null;
+      finish(status);
+    },
+  });
 })();

@@ -59,11 +59,13 @@ final class GatewayChannels {
   if(root==null||!root.name.equals(name)||!token(root.token,anchor,address).equals(secret)){
    // A successful new login may revoke the old root. Prove the new binding, never resurrect the old one.
    if(secret.startsWith("cmbroute1_"))return null;
-   if(previous!=null&&!address.equals(anchor)){
+   // Compare the verified origin, not the display selection (all Quick Tunnels share a selection).
+   String origin=DirectTransport.secure(address);
+   if(previous!=null&&!origin.equals(DirectTransport.secure(anchor))){
     boolean known=false;
     for(String key:prefs.getAll().keySet())if(key.startsWith("channels:")){
      JSONObject prior=record(prefs,key.substring(9));
-     if(prior!=null&&id.equals(prior.optString("deviceId"))&&endpoints(prior).contains(address)){known=true;break;}
+     if(prior!=null&&id.equals(prior.optString("deviceId"))&&endpoints(prior).stream().anyMatch(url->origin.equals(DirectTransport.secure(url)))){known=true;break;}
     }
     if(!known)return null;
    }

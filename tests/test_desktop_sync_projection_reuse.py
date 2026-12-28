@@ -251,6 +251,46 @@ class DesktopProjectionReuseTests(unittest.TestCase):
         self.assertFalse(rebound['notModified'])
         self.assertEqual(rebound['rows'][0]['text'], 'change of binding')
 
+    def test_quiet_live_watch_observes_completion_without_another_file_write(self):
+        # The last message can arrive before the native client clears busy.
+        # The first detail still sees a live task. There is no later disk event.
+        self.entries = [self.entries[0], self.entries[-1]]
+        for provider in ('antigravity', 'claude', 'zcode', 'deepseek'):
+            with self.subTest(provider=provider), tempfile.TemporaryDirectory(dir='.tmp') as area:
+                path = Path(area).resolve() / 'history.jsonl'
+                path.write_text('unchanged')
+                adapter = SimpleNamespace(record_path=lambda sid: str(path))
+                manager = self.manager(provider, adapter)
+                source = manager.call.side_effect
+                state = {'status': 'active'}
+                manager.call.side_effect = lambda *args: {**source(*args), 'session': dict(state)}
+                probe, _, _ = DesktopSessions.sync_watch_source(manager, provider, 'test')
+                with patch('bridge.clients.manager.time.monotonic', return_value=10) as now:
+                    before = probe()
+                    page = self.read(manager, 'recent', provider)
+                    self.assertEqual(page['session']['status'], 'active')
+                    self.assertEqual(before, probe())
+                    manager.call.reset_mock()
+                    state['status'] = 'idle'
+                    if provider == 'antigravity':
+                        manager.history_views.clear()  # A second open chat can evict the page.
+                    for _ in range(10):
+                        self.assertEqual(before, probe())
+                    manager.call.assert_not_called()
+                    now.return_value += 3
+                    after = probe()
+                    self.assertNotEqual(before, after)
+                    self.assertEqual(manager.call.call_count, 1)
+                    self.assertEqual(manager.call.call_args.args[-1]['historyLimit'], 1)
+                    result = self.read(manager, 'recent', provider, known={x['key']: x['version'] for x in page['index']})
+                    self.assertEqual(result['session']['status'], 'idle')
+                    self.assertEqual(result['rows'], [])
+                    manager.call.reset_mock()
+                    for _ in range(5):
+                        now.return_value += 10
+                        self.assertEqual(after, probe())
+                    manager.call.assert_not_called()
+
     def test_renderer_only_session_without_saved_record_keeps_watch_fallback(self):
         adapter = SimpleNamespace(record_path=Mock(side_effect=KeyError('no saved record')))
         manager = self.manager('zcode', adapter)

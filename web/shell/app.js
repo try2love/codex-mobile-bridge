@@ -104,7 +104,7 @@ function clearListSnapshot(){
   listIdentity='';listFilterKey='';listHostIds=[];listRows=[];listOffset=0;listHasMore=false;listComplete=false;listReadFinished=false;availableSources=[];listRenderStamp='';listGeneration++;
 }
 function authLost(reason){void window.BridgeChatSyncCache?.suspend(['revoked','expired','loggedOut'].includes(reason)?reason:'unknownRejected');hideWebhookUrl();clearListSnapshot();if(!$('app').hidden)document.dispatchEvent(new Event('bridge-auth-lost'));showLogin();}
-async function api(path,body,signal,authCurrent,onlineOnly=false,chatRead){
+async function api(path,body,signal,authCurrent,onlineOnly=false,chatRead,{optional=false}={}){
   if(globalThis.window?.OfflineChatReader?.cold||!onlineOnly&&globalThis.window?.OfflineChatReader?.enabled)return globalThis.window.OfflineChatReader.request(path,body);
   const selected=body===undefined&&!!chatRead;
   const trace=selected?globalThis.window?.BridgeReadDiagnostics?.request(chatRead):null;
@@ -119,7 +119,7 @@ async function api(path,body,signal,authCurrent,onlineOnly=false,chatRead){
     try{response=await fetch(hostUrl(path),options);}
     catch(error){
       navigation?.check();
-      if(!signal?.aborted&&error.name!=='AbortError'){
+      if(!optional&&!signal?.aborted&&error.name!=='AbortError'){
         trace?.('failed');
         globalThis.window?.BridgeChatSyncCache?.requireValidation();globalThis.window?.BridgeMobileHandoff?.unreachable();
         if(!onlineOnly&&globalThis.window?.BridgeHotOffline?.fallback){const value=await globalThis.window.BridgeHotOffline.fallback(path,body,signal,error);navigation?.check();trace?.('fallback');return value;}
@@ -128,7 +128,7 @@ async function api(path,body,signal,authCurrent,onlineOnly=false,chatRead){
     }
     navigation?.check();
     trace?.('headers',response.status);
-    if([502,503,504,522,523,524,530].includes(response.status)){
+    if(!optional&&[502,503,504,522,523,524,530].includes(response.status)){
       const fallback=globalThis.window?.BridgeHotOffline?.fallback;
       if(!onlineOnly&&fallback){const value=await fallback(path,body,signal,Object.assign(Error(t('请求失败')),{status:response.status}));navigation?.check();trace?.('fallback');return value;}
       if(path==='/api/auth'||!fallback)globalThis.window?.BridgeMobileHandoff?.unreachable();
@@ -189,7 +189,10 @@ const codexQuota=new AccountQuotaIndicator({
     if($('app').hidden||!isCodexClient(clientNavigation.provider)||!workbench.current||window.BridgeSharedRelay||window.BridgeOfflineReads?.active())return null;
     const host=workbench.current.host;
     if(host!=='local'&&!host?.startsWith('codex:'))return null;
-    return {key:JSON.stringify([draftGateway,host,codexActiveAccountId||'',state?.draftAccountIdentity]),host};
+    // openChat temporarily clears the view. Do not issue a second, ownerless account read.
+    if(currentId&&(!state||currentHost!==host||state.preview))return null;
+    const account=state?.draftAccountIdentity;
+    return {key:JSON.stringify([listIdentity,draftGateway,host,account||null,account?null:workbench.current.id]),host,transient:!account};
   },
   visible:()=>!document.hidden&&!$('app').hidden&&$('app').classList.contains('chat-open'),
   read:(context,force)=>api('/api/account?cached='+(force?'0':'1')+(context.host==='local'?'':'&entry='+encodeURIComponent(context.host))),
@@ -226,6 +229,7 @@ function openCodexQuota(){
   const refresh=()=>codexQuota.refresh();
   if(workbench.tabs)new MutationObserver(refresh).observe(workbench.tabs,{childList:true});
   new MutationObserver(refresh).observe($('app'),{attributes:true,attributeFilter:['class','hidden']});
+  for(const event of ['bridge-logged-out','bridge-auth-lost'])document.addEventListener(event,()=>codexQuota.clear());
   document.addEventListener('bridge-authenticated',refresh);document.addEventListener('visibilitychange',refresh);
   document.addEventListener('bridge-language',()=>codexQuota.render());window.addEventListener('focus',refresh);
 }
@@ -469,13 +473,14 @@ async function start(pairingToken=null){
   if(!auth.authenticated&&auth.pairingOnly)return showPairingRequired(auth);
   if(!auth.authenticated){if(auth.authStatus&&auth.authStatus!=='anonymous')void window.BridgeChatSyncCache?.suspend(auth.authStatus);clearListSnapshot();showLogin(auth.passwordless,auth.loginStatus);return;}csrf=auth.csrf;await enter(auth);
 }
-async function refreshComputer(){
-  $('connected-computer').dataset.deviceName=location.host;
-  $('computer-name').textContent=location.host;$('connected-computer').title=location.host;
-  try{const auth=await api('/api/auth');if(!auth.authenticated||$('app').hidden)return;
+async function refreshComputer(verified){
+  const fallback=window.BridgeDirect||window.BridgeCloudWorkbench?'':location.host;
+  $('connected-computer').dataset.deviceName=verified?.computer?.name||fallback;
+  $('computer-name').textContent=$('connected-computer').title=$('connected-computer').dataset.deviceName;
+  try{const auth=verified?.computer?verified:await api('/api/auth');if(!auth.authenticated||$('app').hidden)return;
     const binding=$('mobile-binding-status');binding.hidden=!auth.trustedDevice;binding.setAttribute('data-i18n','此手机已绑定，可在电脑网关的“登录设备”中解除绑定。');binding.textContent=t('此手机已绑定，可在电脑网关的“登录设备”中解除绑定。');
-    const name=auth.computer?.name||location.host;$('connected-computer').dataset.deviceName=name;$('computer-name').textContent=name;
-    $('connected-computer').title=[name,auth.computer?.platform,location.host].filter(Boolean).join(' · ');
+    const name=auth.computer?.name||fallback;$('connected-computer').dataset.deviceName=name;$('computer-name').textContent=name;
+    $('connected-computer').title=[name,auth.computer?.platform,fallback].filter(Boolean).join(' · ');
   }catch{/* Older or temporarily unavailable gateways keep the connected address. */}
   finally{document.dispatchEvent(new Event('bridge-computer'));}
 }
@@ -526,7 +531,7 @@ async function enter(authInfo,{preview=false}={}){
     if(window.OfflineChatReader?.cold){
       const name=verified.computer?.name||t('离线');
       $('connected-computer').dataset.deviceName=name;$('connected-computer').title=name;$('computer-name').textContent=name;
-    }else refreshComputer();
+    }else refreshComputer(verified);
     const clientsReady=clientNavigation.refresh();
     if(!window.OfflineChatReader?.cold)accountsPanel?.refresh();
     if(isCodexClient(clientNavigation.provider))loadList(true).catch(async e=>{await clientsReady.catch(()=>{});if(isCodexClient(clientNavigation.provider))toast(e);});
@@ -1661,7 +1666,8 @@ function renderComposerModel(view=state){
   const name=renderComposerModel.names?.get(model)||view?.modelDisplayName||model||t('模型');
   const effort=view?.effort?modelEffortName(view.effort):'';
   const modelName=$('model-name'),modelEffort=$('model-effort'),button=$('model-button');
-  const effortText=effort?'· '+effort:'',title=[model||t('模型'),effort].filter(Boolean).join(' · ');
+  const fast=typeof FastModeControl!=='undefined'&&FastModeControl.mark?.(button,view,catalogResults.models);
+  const effortText=effort?'· '+effort:'',title=[model||t('模型'),effort,fast&&t('Fast 模式')].filter(Boolean).join(' · ');
   if(modelName.textContent!==name)modelName.textContent=name;
   if(modelEffort.textContent!==effortText)modelEffort.textContent=effortText;
   if(modelEffort.hidden!==!effort)modelEffort.hidden=!effort;
@@ -1712,7 +1718,9 @@ function renderState(view){
       gateway:draftGateway||window.BridgeChatSyncCache?.owner?.gatewayId,account:view.draftAccountIdentity,canSend:sessionAccess(view.access).canSend,title:view.title,
     }).catch(()=>{});
   }
-  renderCodexContext(view);state=view;if(window.BridgeOfflineReads&&!reader?.enabled)saveCodexOfflineQuota();if(!reader?.enabled&&typeof bindCodexDraft==='function')bindCodexDraft(view);
+  renderCodexContext(view);state=view;
+  if(typeof codexQuota!=='undefined'&&!reader?.enabled&&codexQuota.key!==(codexQuota.context()?.key??null))void codexQuota.refresh();
+  if(window.BridgeOfflineReads&&!reader?.enabled)saveCodexOfflineQuota();if(!reader?.enabled&&typeof bindCodexDraft==='function')bindCodexDraft(view);
   if(typeof syncCodexOfflineComposer==='function')syncCodexOfflineComposer();
   if(typeof messageManagement!=='undefined')messageManagement?.reconcile();
   if(typeof document!=='undefined')for(const dialog of document.querySelectorAll('dialog[data-permission-runtime]')){
@@ -1746,6 +1754,7 @@ function renderState(view){
   // Parent workspace identity is resolved before opening the native child route.
   chatTimeline?.refreshActions();
   renderApprovals(access.canApprove?view.requests:[]);renderQueue(view.submissions||[]);
+  if(typeof composerToolbar!=='undefined')composerToolbar?.prediction?.sync();
   if(typeof composerCommands!=='undefined')composerCommands.refresh();
 }
 function jsonPretty(value){return typeof value==='string'?value:JSON.stringify(value,null,2);}
@@ -1974,7 +1983,8 @@ $('composer').onsubmit=async event=>{
   const submittedKey=chatKey(),legacyKey='pending:'+submittedKey;let legacy=composerDrafts.temporaryPending.get(legacyKey);try{legacy=JSON.parse(sessionStorage.getItem(legacyKey))||legacy;}catch{}
   const matchingLegacy=legacy?.id&&legacy.gateway===draftGateway&&legacy.target===submittedKey&&(!legacy.account||legacy.account===scope?.account);
   const sameLegacy=matchingLegacy&&['text','mode','workMode','skills','attachments','references','uiLocale'].every(field=>JSON.stringify(legacy[field])===JSON.stringify(body[field]));
-  const attempt=uuid(),target=currentId,targetHost=currentHost;
+  const attempt=uuid(),target=currentId,targetHost=currentHost,submittedTimeline=chatTimeline;
+  const reading=submittedTimeline&&window.BridgeChatReading?.trackSend?.($('timeline'));
   let pending,usedDurable=false;
   sending=true;
   try{
@@ -1985,6 +1995,8 @@ $('composer').onsubmit=async event=>{
       pending={...pending,attempts:[...(sameLegacy&&Array.isArray(legacy.attempts)?legacy.attempts:[]),attempt],untracked:!!(sameLegacy&&(legacy.untracked||!Array.isArray(legacy.attempts)))};composerDrafts.temporaryPending.set(legacyKey,pending);try{sessionStorage.setItem(legacyKey,JSON.stringify(pending));}catch{} }
     attachments.setLocked(true);renderCodexWorkModes(state,mode);$('send').disabled=true;$('send-error').textContent='';
     const result=await api(sessionUrl(target,'send',targetHost),{...body,id:pending.id});
+    if(reading?.accepted(result)&&submittedTimeline===chatTimeline&&visibleChat()===submittedKey&&
+        composerDrafts.key(scope)===composerDrafts.key(codexDraftScope))submittedTimeline.showLatest();
     if(currentId===target&&currentHost===targetHost)chatTimeline?.wakeSync();
     if(result.status==='ignored')throw Error(t('这条未确认记录已忽略，请刷新后重新编辑消息。'));
     if(result.status==='unknown')throw Error(t('消息可能已送达，请检查聊天记录。再次点击不会重复提交。'));
@@ -2003,7 +2015,8 @@ $('composer').onsubmit=async event=>{
         window.BridgePresentation?.resizeMessage();
       }
     }
-    toast(workMode==='goal'?(result.activation?.status==='queued'?t('目标已创建，启动已排队'):result.activation?t('目标已创建，正在启动'):t('已提交目标请求，等待桌面确认')):result.status==='queued'?t('已加入待发送队列'):t('会话已接收，等待显示'));
+    if(workMode==='goal')toast(result.activation?.status==='queued'?t('目标已创建，启动已排队'):result.activation?t('目标已创建，正在启动'):t('已提交目标请求，等待桌面确认'));
+    else if(result.status==='queued')toast(t('已加入待发送队列'));
   }catch(error){
     // Only an explicit pre-submission rejection permits changing this request.
     // Unknown delivery and network failures retain their original pending ID.
@@ -2014,7 +2027,7 @@ $('composer').onsubmit=async event=>{
     if(currentId===target&&currentHost===targetHost){$('send-error').textContent=t(error.message);window.BridgePresentation?.showError();}
     if(error.code!=='send_not_submitted'&&currentId===target&&currentHost===targetHost)await messageManagement?.reconcile();
   }
-  finally{sending=false;attachments.setLocked(codexAttachmentsLocked(state,currentAccess()));renderCodexWorkModes();$('send').disabled=!state||state.loadingHistory||state.activating||!attachments.ready()||!currentAccess().canSend;composerToolbar.requestSync?.();}
+  finally{reading?.cancel();sending=false;attachments.setLocked(codexAttachmentsLocked(state,currentAccess()));renderCodexWorkModes();$('send').disabled=!state||state.loadingHistory||state.activating||!attachments.ready()||!currentAccess().canSend;composerToolbar.requestSync?.();}
 };
 $('message').onkeydown=event=>{if(event.key==='Enter'&&(event.metaKey||event.ctrlKey)){event.preventDefault();$('composer').requestSubmit();}};
 function chatCommandActions(chat,provider,button){
@@ -2036,6 +2049,31 @@ for(const event of ['bridge-auth-lost','bridge-logged-out'])document.addEventLis
   desktopSessions.toolbar.setOfflineRoute(null,false);
 });
 workModes.onRender=()=>composerToolbar.requestSync();
+// The shell and cached toolbar can upgrade independently on mobile.
+$('open-suggestion-settings')?.addEventListener('click',()=>{
+  const toolbar=isCodexClient(clientNavigation.provider)?composerToolbar:desktopSessions.toolbar;
+  if(toolbar?.prediction?.openSettings)void toolbar.prediction.openSettings(true);
+  else toast('建议设置暂时无法打开');
+});
+composerToolbar.bindPredictions?.({
+  context:(settings=false)=>{
+    if(!isCodexClient(clientNavigation.provider)||$('app').hidden||window.OfflineChatReader?.enabled)return null;
+    const hasSession=!!(currentId&&state?.id===currentId&&$('app').classList.contains('chat-open')&&!$('chat').hidden);
+    if(!settings&&!hasSession)return null;
+    const view=hasSession?state:{};
+    return {view,hasSession,name:'Codex',identity:[listIdentity,currentHost,currentId,codexActiveAccountId],
+      hasHistory:!!(view.messageCount||view.messages?.length||chatTimeline?.rows?.size),
+      preferenceScope:[listIdentity,draftGateway,currentHost,'codex'],supportsEffort:!view.provider||view.provider==='openai',
+      reason:!view.connected?'当前仅能浏览历史，连接后可使用接入提供的建议':'当前接入尚未提供建议，已保存的设置将在支持时生效',
+      path:sessionUrl(currentId,'prediction',currentHost),canSend:hasSession&&currentAccess().canSend,
+      busy:sending,draft:attachments.rows.length||codexQuotes?.quotes.length||selectedSkills.size};
+  },
+  catalog:()=>cachedCodexModels()||loadCatalogKind('models'),
+  effortName:modelEffortName,
+  request:({path,turn,token,generate,options},signal)=>api(path,{sourceTurnId:turn,predictionId:token,generate,...(options?{options}:{})},signal,
+    ()=>!signal.aborted&&state?.composerPrediction?.id===token,true,undefined,{optional:true}),
+  notify:toast,
+});
 const composerCommands=new ComposerCommands({input:$('message'),
   scope:()=>currentId&&desktopSessions.provider==='codex'&&!$('chat').hidden?skillScope():null,
   lookup:lookupCommandSkill,
@@ -2083,6 +2121,10 @@ $('initialize-codex').onclick=async()=>{
   try{await clientNavigation.initialize('codex');}finally{button.disabled=false;}
 };
 document.querySelectorAll('[data-close]').forEach(button=>button.onclick=()=>$(button.dataset.close).close());
+function cachedCodexModels(){
+  const identity=state?.modelCatalogIdentity||'',scope=JSON.stringify([listIdentity,currentId,currentHost,state?.provider,identity]);
+  return window.BridgeModelCatalogCache.read(modelCatalogs,[listIdentity,currentHost,'codex'],identity)||(catalogResults.models?._scope===scope?catalogResults.models:null);
+}
 async function loadCatalogKind(kind,refresh=false){
   if(kind!=='models')throw Error(t('未知目录类型'));
   if(refresh)modelCatalogGeneration++;
@@ -2301,7 +2343,7 @@ async function openModelDialog(forceRefresh=false){
   const previous=forceRefresh&&modelScope===modelScopeKey()?modelDraft():null,selectionRevision=modelSelectionRevision;
   const request=++modelRequest,target=chatKey();modelTarget=target;modelIdentityInvalid=modelIdentityInvalid&&modelScope===modelScopeKey();modelScope=modelScopeKey();fastModeControl.reset();
   $('model-form').querySelectorAll('input,select,button').forEach(n=>n.disabled=false);
-  const identity=state?.modelCatalogIdentity||'',scope=JSON.stringify([listIdentity,currentId,currentHost,state?.provider,identity]),cached=window.BridgeModelCatalogCache.read(modelCatalogs,[listIdentity,currentHost,'codex'],identity)||(catalogResults.models?._scope===scope?catalogResults.models:null);
+  const identity=state?.modelCatalogIdentity||'',scope=JSON.stringify([listIdentity,currentId,currentHost,state?.provider,identity]),cached=cachedCodexModels();
   const active=()=>request===modelRequest&&target===chatKey()&&scope===JSON.stringify([listIdentity,currentId,currentHost,state?.provider,state?.modelCatalogIdentity||'']);
   const showCatalog=catalog=>{
     window.BridgeOfflineReads?.saveModels(codexOfflineReadRoute(),state?.draftAccountIdentity,catalog);
@@ -2670,7 +2712,8 @@ function renderAccountEntries(){
 const accountsPanel=BridgeHost.isLegacySharedRelay()||typeof AccountsPanel==='undefined'?null:new AccountsPanel({root:$('accounts-content'),toolbar:$('accounts-heading'),read:force=>api(accountUrl('/api/accounts'+(accountsPanel?.visible()&&accountsPanel?.value?.resetDynamicEnabled?'?resetForecast='+(force?'refresh':'1'):''))),request:({action,...value})=>action==='ignoreSubmission'?ignoreSubmission(value):api(accountUrl(action==='initializeDesktopRuntime'||action==='releaseDesktopRuntime'?'/api/accounts/desktop-runtime':action==='setSshEnabled'?'/api/accounts/ssh-enabled':action==='retrySsh'?'/api/accounts/ssh-retry':action==='account'?'/api/accounts/account':action==='details'?'/api/accounts/details':action==='reminders'?'/api/accounts/reminders':action==='checkDesktopUpdate'||action==='requestDesktopUpdate'?'/api/accounts/desktop-update':'/api/accounts/switch'),action==='releaseDesktopRuntime'?{action:'release',...value}:action==='checkDesktopUpdate'||action==='requestDesktopUpdate'?{action,...value}:value).then(result=>{if(action==='setSshEnabled')void loadList(true);return result;}),onChanged:value=>{
   if(codexActiveAccountId!==undefined&&codexActiveAccountId!==value.activeId){
     const host=codexAccountEntry==='desktop'?'local':codexAccountEntry;
-    if(currentHost===host){saveDraft();renderCodexContext(null);codexQuota.clear();window.BridgeOfflineReads?.current?.close();}
+    codexQuota.clear();
+    if(currentHost===host){saveDraft();renderCodexContext(null);window.BridgeOfflineReads?.current?.close();}
     void window.BridgeOfflineComposer?.invalidate?.('codex',host)?.catch(()=>{});
     browserNavigation.invalidate();if(typeof ChatTimeline!=='undefined')ChatTimeline.clearCache?.();
     clearCodexProvisionalDrafts();clearQuoteComposer();codexDraftScope=null;codexDraftTouched=false;

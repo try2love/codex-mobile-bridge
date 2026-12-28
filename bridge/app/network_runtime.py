@@ -74,6 +74,9 @@ class NetworkRuntime:
             self._publish_origins()
 
     def _key(self, entry, prefs, secrets):
+        if entry['accessMode'] == 'quick':
+            # Editor-only fields for the other connection types do not affect this child.
+            return ('quick', str(prefs['cloudflared']), prefs['port'])
         return ({key: value for key, value in entry.items() if key != 'name'},
                 str(prefs['cloudflared']) if entry['accessMode'] in ('quick', 'cloudflare') else None,
                 secrets.get(entry['id']))

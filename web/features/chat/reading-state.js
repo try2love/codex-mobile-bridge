@@ -121,5 +121,18 @@ async function readCompleteChatMessage({row,read,current,initial,onPart}){
   return null;
 }
 
-window.BridgeChatReading={feedback:options=>new ChatReadingFeedback(options),complete:readCompleteChatMessage,
+// Only a send initiated in this viewport can move it. A newer reading gesture wins over a slow receipt.
+function trackChatSend(viewport){
+  const controller=new AbortController(),cancel=()=>controller.abort();
+  for(const type of ['pointerdown','wheel','keydown'])viewport.addEventListener(type,cancel,{passive:true,signal:controller.signal});
+  return {cancel,accepted:result=>!controller.signal.aborted&&['accepted','queued','ready'].includes(result?.status)&&
+    !result.duplicate&&!!viewport.clientHeight&&!document.hidden&&window.BridgeChatForeground!==false};
+}
+
+window.BridgeChatReading={trackSend:trackChatSend,feedback:options=>new ChatReadingFeedback(options),complete(options){
+    const task=readCompleteChatMessage(options),node=options.node;
+    if(!node)return task;
+    node.__replyPending=task;
+    return task.finally(()=>{if(node.__replyPending===task)delete node.__replyPending;});
+  },
   reply:(...args)=>new ChatReplyDisplay(...args)};

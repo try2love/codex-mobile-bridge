@@ -15,7 +15,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>2.2.4</string>
 	<key>CFBundleVersion</key>
-	<string>176</string>
+	<string>177</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSFaceIDUsageDescription</key>
@@ -82,6 +82,6 @@
 		</dict>
 	</array>
 	<key>BridgeReleaseVersion</key>
-	<string>2.2.4-preview.4</string>
+	<string>2.2.4-preview.5</string>
 </dict>
 </plist>

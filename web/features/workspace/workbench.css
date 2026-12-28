@@ -180,6 +180,9 @@
 .attachment-menu{position:fixed;inset:auto;margin:0;padding:4px 0;width:max-content;max-width:calc(100vw - 16px);border:1px solid var(--line);border-radius:14px;background:var(--page);color:var(--text);box-shadow:0 8px 32px #0003}
 .attachment-menu:focus{outline:none}
 .attachment-menu::backdrop{background:transparent}.attachment-menu .plain{display:block;width:100%;padding:14px 18px;min-height:48px;text-align:left;border:0;border-radius:0;color:var(--text);font-size:15px}.attachment-menu .plain+button{border-top:1px solid var(--line)}.attachment-menu .plain:hover{background:var(--surface)}
+.reference-confirm p{font-size:15px;line-height:1.55}
+.reference-confirm .reference-path{font-size:14px;color:var(--muted);overflow-wrap:anywhere;direction:ltr;unicode-bidi:plaintext}
+.reference-confirm .copy-dialog-actions>button{flex:1;min-height:44px}
 .host-file-picker[open]{display:flex;flex-direction:column;overflow:hidden;box-sizing:border-box;height:min(680px,85dvh)}.host-file-picker>.picker-head,.host-file-picker>.wb-path,.host-file-picker>.wb-toolbar,.host-file-picker>.wb-search,.host-file-picker>.muted{flex:none}.host-file-picker>.wb-file-list{min-height:0;overflow-y:auto;touch-action:pan-y;-webkit-overflow-scrolling:touch}.host-file-picker>.wb-search{margin:12px 0}.host-file-picker>.wb-path{overflow-wrap:anywhere;max-height:4em;overflow:auto}
 
 .wb-git-diff[data-wrap="true"] .wb-diff-line{width:100%;min-width:0}.wb-git-diff[data-wrap="true"] .wb-diff-line code{min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}.wb-git-diff[data-wrap="true"] .wb-git-conflict{white-space:pre-wrap;overflow-wrap:anywhere}.wb-git-reading{font-size:12px}.wb-git-reading summary{cursor:pointer;min-height:32px;display:flex;align-items:center}.wb-git-reading[open]{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.wb-git-reading button{min-height:32px;border:1px solid var(--line);background:var(--surface);color:var(--text);border-radius:6px}

@@ -11,7 +11,11 @@ var routeAttempted = false
     func renderCloud(_ data: [String: Any]) {}
     var pendingEntry: (address: String, url: URL, interrupted: Bool)?
     var web: FixtureWeb?
-    var documentAddress: String { cloudConnection?.archiveOrigin ?? origin }
+    var directBase: String?
+    var directPushDocument: Int?
+    var offlineDocument = 0
+    var documentAddress: String { directBase ?? cloudConnection?.archiveOrigin ?? origin }
+    var testedPushAddress: String? { pushAddress }
     var pageReady = false
     var connectionError: String?
     var recentAuthenticated = false
@@ -42,8 +46,9 @@ var routeAttempted = false
     var loading: Bool { !polling.isEmpty }
     var polling = Set<String>()
     var inboxStreams: [String: Task<Void, Never>] = [:]
-    var activityTimer: Timer?
+
     let downloads = Downloads()
+    let replyReader = FixtureReplyReader()
     var offlineWiFi = false
     func resumeOfflineReader() {}
     func pushOfflineState(foreground: Bool? = nil) {}

@@ -285,7 +285,9 @@ class ComposerSubmitControl {
   sync() {
     const available = this.availableModes();
     const action = this.action(available);
-    const offline = this.getState().offline === true;
+    const state = this.getState();
+    const offline = state.offline === true;
+    const sending = !offline && !!state.sending;
     const selected = action.followUpMode || this.preferences.value.followUpMode;
     if (this.mode.value !== selected) this.mode.value = selected;
     ComposerUI.attribute(this.root, 'data-display', this.preferences.value.display.submit);
@@ -298,18 +300,23 @@ class ComposerSubmitControl {
     this.iconLabel(this.stopButton, '停止', 'stop');
     ComposerUI.attribute(this.stopButton, 'aria-label', ComposerUI.t('停止当前任务'));
     ComposerUI.attribute(this.stopButton, 'title', ComposerUI.t('停止当前任务'));
-    ComposerUI.hidden(this.caret, !action.choices);
+    if (!sending || action.stop) ComposerUI.hidden(this.caret, !action.choices);
     if (this.caret.disabled !== action.choicesDisabled) {
       this.caret.disabled = action.choicesDisabled;
     }
-    this.iconLabel(this.send, offline ? '存入待发' : action.label, action.mode === 'resume' ? 'steer' : action.mode === 'send' ? 'send' : action.mode);
+    // Keep the existing text, glyph and width under the progress indicator.
+    // A pending write is not a change of follow-up mode.
+    if (!sending || !this.send.children.length) {
+      this.iconLabel(this.send, offline ? '存入待发' : action.label, action.mode === 'resume' ? 'steer' : action.mode === 'send' ? 'send' : action.mode);
+    }
+    ComposerUI.attribute(this.send, 'aria-busy', sending);
     const modeLabel = action.mode === 'resume' ? ComposerUI.t('继续任务') : this.choices.has(action.mode)
       ? ComposerUI.t(this.choices.get(action.mode).label)
       : ComposerUI.t('发送新消息');
     ComposerUI.attribute(
       this.send,
       'aria-label',
-      offline ? ComposerUI.t('存入待发') : action.label === '正在发送…' ? ComposerUI.t('正在发送…') : modeLabel,
+      offline ? ComposerUI.t('存入待发') : sending ? ComposerUI.t('正在发送…') : modeLabel,
     );
     ComposerUI.attribute(this.send, 'aria-disabled', action.sendDisabled);
     ComposerUI.attribute(this.send, 'title', this.send.getAttribute('aria-label'));

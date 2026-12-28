@@ -95,15 +95,17 @@ function updateQuickEntry(node,enabled){
   const running=snapshot?.runtime.running;
   const fixed=new Set(snapshot?.preferences.connections.filter(row=>row.enabled).map(row=>row.publicUrl));
   const address=enabled&&running&&snapshot?.quickTunnel?.state==='ready'
-    ? snapshot.urls.find(url=>url.startsWith('https:')&&!isLanAddress(url,snapshot)&&!fixed.has(url.replace(/\/$/,''))) : '';
+    ? snapshot.urls.find(url=>/^https:\/\/[a-z0-9-]+\.trycloudflare\.com\/?$/i.test(url)&&!fixed.has(url.replace(/\/$/,''))) : '';
   const missingComponent=!address&&snapshot?.cloudflared?.available===false
     && (enabled||quickSetupDataDir===snapshot.dataDir);
   const status=t(missingComponent?'未找到 Cloudflare 组件'
     : !enabled?'由 Cloudflare 提供，重新连接后网址可能变化。'
     : !running?'等待网关启动'
-    : snapshot.quickTunnel?.state==='failed'?snapshot.quickTunnel.message:'正在获取网址…');
+    : '正在获取网址…');
+  const explanation=!missingComponent&&enabled&&running&&snapshot.quickTunnel?.state!=='ready'&&snapshot.quickTunnel?.message
+    ? quickTunnelMessage() : status;
   const statusAction=missingComponent?{label:t('检查 Cloudflare'),open:openCloudflareSetup}:undefined;
-  renderAddresses(node,address?[address]:[],{status,statusAction,interactive:!!address});
+  renderAddresses(node,address?[address]:[],{status:explanation,statusAction,interactive:!!address});
 }
 function renderConnections(connections=snapshot.preferences.connections){
   $('connections').replaceChildren();

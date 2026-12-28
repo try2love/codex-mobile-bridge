@@ -207,8 +207,8 @@ def owned_cli_override(home, value, prior_paths):
             info = path.lstat()
             configured = settings(home)
             return bool(configured and stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
-                        and not info.st_mode & 0o077
-                        and path.read_text() == _shell_launcher_script(home, configured['cli'], command=configured.get('command')))
+                        and not info.st_mode & 0o077 and info.st_size <= RECORD_LIMIT
+                        and _owned_shell(home, configured, path.read_text()))
         except (OSError, ValueError):
             return False
     if path.parent.parent != root/'gui' or path.name not in ('codex-launcher','codex-launcher.exe'):
@@ -346,9 +346,11 @@ def _resume_store_launch(home, entry, state):
                 or not owned_cli_override(home, expected, ())):
             return
         value = settings(home)
-        if not value or value.get('sandboxFamily') != entry.partition('!')[0]:
+        if not value or not owns_registration(value) or value.get('sandboxFamily') != entry.partition('!')[0]:
             return
-        if record.get('command') != _windows_dispatch_command(home, value) or codex_launch.capture_environment() is not None:
+        if record.get('command') != _windows_dispatch_command(home, value):
+            _staged_windows_dispatch(home, value, record, record.get('launcher'))
+        if codex_launch.capture_environment() is not None:
             return
         codex_launch.set_environment(expected)
         _record_environment(home, codex_launch, expected)
@@ -526,6 +528,16 @@ def _windows_dispatch_command(home, value):
         'codex-desktop-launch', '--configuration', str(directory(home)/'settings.json'), '--']
 
 
+def _staged_windows_dispatch(home, value, record, executable):
+    updated = {**value, 'command': [executable], 'launcher': executable}
+    if (not executable or not value.get('gatewayExecutable') or
+            Path(executable).name != Path(value['gatewayExecutable']).name or
+            any(record.get(key) != value.get(key) for key in ('home', 'gatewayExecutable', 'sandboxFamily')) or
+            record.get('launcher') != executable or record.get('command') != _windows_dispatch_command(home, updated)):
+        raise DesktopRuntimeOutdated('普通启动接入组件不匹配')
+    return updated
+
+
 def _shell_launcher_script(home, cli, *, command=None):
     command = list(command) if command is not None else (
         [sys.executable] if getattr(sys, 'frozen', False) else
@@ -535,6 +547,86 @@ def _shell_launcher_script(home, cli, *, command=None):
     if sys.platform == 'linux':
         script += 'if [ ! -x '+shlex.quote(command[0])+' ]; then exec '+shlex.quote(cli)+' "$@"; fi\n'
     return script+'exec ' + shlex.join(command) + ' "$@"\n'
+
+
+def _owned_shell(home, config, script):
+    if script == _shell_launcher_script(home, config['cli'], command=config.get('command')):
+        return True
+    # A future launch may already point at a newer retained generation. Never
+    # infer ownership just from the filename, directory or part of the script.
+    if not config.get('gatewayExecutable') or not script.strip():
+        return False
+    parts = shlex.split(script.splitlines()[-1])
+    if len(parts) < 2 or Path(parts[1]).name != Path(config['gatewayExecutable']).name:
+        return False
+    command = [parts[1]]
+    if script != _shell_launcher_script(home, config['cli'], command=command):
+        return False
+    _peer_adapter({**config, 'command': command})
+    return True
+
+
+def owns_registration(config):
+    """Only the installation that initialized this home may advance its launchers."""
+    source = config.get('gatewayExecutable')
+    if source is not None:
+        return bool(isinstance(source, str) and source and getattr(sys, 'frozen', False) and
+                    os.path.normcase(source) == os.path.normcase(str(Path(sys.executable).resolve())))
+    # Older retained bundles did not record an installation. Their authority
+    # extends only to an identical complete bundle.
+    if isinstance(config.get('command'), list) and len(config['command']) == 1:
+        try:
+            require_gateway_image(config, {'image': str(Path(sys.executable).resolve())})
+        except (OSError, ValueError):
+            return False
+    return True
+
+
+def _next_launch(home, value, cancelled):
+    """Stage only future launches. Active peer checks continue to use settings.json."""
+    if not value.get('gatewayExecutable') or not value.get('command'):
+        return value
+    if (preparation(home) or {}).get('state') != 'complete':
+        return value
+    if sys.platform == 'win32':
+        _windows_runtime_command(home, value)
+    else:
+        _peer_adapter(value)
+    command = _runtime_command(home)
+    if cancelled() or takeover_disabled(home) or settings(home) != value:
+        raise DesktopRuntimeBusy('原生接入配置已变化，稍后自动重试')
+    if sys.platform == 'win32':
+        return {**value, 'command': command, 'launcher': command[0]}
+    launcher = directory(home)/'codex-cli'
+    if not owned_cli_override(home, str(launcher), set()):
+        raise ValueError('已有其他 Codex 启动配置，保留原配置；当前连接不受影响')
+    script = _shell_launcher_script(home, value['cli'], command=command)
+    if launcher.read_text() != script:
+        _write(launcher, script, 0o700)
+    return {**value, 'command': command}
+
+
+def launched_generation(home, value, *, dispatch=None):
+    """Validate the staged executable against its exact private launch entry."""
+    if not getattr(sys, 'frozen', False) or not value.get('gatewayExecutable'):
+        return value
+    executable = str(Path(sys.executable).resolve())
+    if value.get('command') == [executable]:
+        return value
+    if Path(executable).name != Path(value['gatewayExecutable']).name:
+        raise DesktopRuntimeOutdated('共享接入程序名称不匹配')
+    if dispatch is not None:
+        updated = _staged_windows_dispatch(home, value, dispatch, executable)
+    else:
+        updated = {**value, 'command': [executable]}
+        _peer_adapter(updated)
+        launcher = directory(home)/'codex-cli'
+        if (not owned_cli_override(home, str(launcher), set()) or
+                launcher.read_text() != _shell_launcher_script(home, value['cli'], command=[executable])):
+            raise DesktopRuntimeOutdated('普通启动接入组件不匹配')
+    if settings(home) != value or takeover_disabled(home):
+        raise DesktopRuntimeOutdated('共享接入配置已变化')
+    return updated
 
 
 def _peer_adapter(config):
@@ -637,11 +729,17 @@ def launch_environment(home, application):
     if value['application'] != os.path.normcase(str(Path(application).resolve())):
         raise DesktopRuntimeOutdated('Codex 程序已变化，请重新初始化共享接入')
     if sys.platform == 'win32':
-        command = _windows_dispatch_command(home, value)
         from bridge.platforms.windows.codex_launch import install
+        if not owns_registration(value):
+            return {}
+        if not value.get('gatewayExecutable'):
+            _windows_runtime_command(home, value)
         with exclusive_lock(home, 'ordinary-launch'):
             if takeover_disabled(home):
                 return {}
+            if getattr(sys, 'frozen', False) and Path(sys.executable).is_file():
+                value = _next_launch(home, value, lambda: False)
+            command = _windows_dispatch_command(home, value)
             launcher = install(directory(home), value, ordinary_launch_helper(), command, register_environment=False)
         return {'CODEX_CLI_PATH': str(launcher),
                 'CODEX_APP_SERVER_WS_URL': '', 'CODEX_APP_SERVER_FORCE_CLI': '0'}
@@ -664,12 +762,14 @@ def enable_ordinary_launch(home, application, *, cancelled=lambda: False):
     """Prepare normal GUI opening without changing the App or restarting it."""
     if cancelled() or takeover_disabled(home):
         return False
+    if sys.platform not in ('darwin', 'linux', 'win32'):
+        return False
+    value = settings(home)
+    if value is None or not owns_registration(value):
+        return False
+    if value['application'] != os.path.normcase(str(Path(application).resolve())):
+        raise DesktopRuntimeOutdated('Codex 程序已变化，请重新初始化共享接入')
     if sys.platform == 'win32':
-        value = settings(home)
-        if value is None:
-            return False
-        if value['application'] != os.path.normcase(str(Path(application).resolve())):
-            raise DesktopRuntimeOutdated('Codex 程序已变化，请重新初始化共享接入')
         from bridge.platforms.windows import codex_launch
         with exclusive_lock(home, 'ordinary-launch'):
             if takeover_disabled(home):
@@ -679,6 +779,7 @@ def enable_ordinary_launch(home, application, *, cancelled=lambda: False):
             for previous in (codex_launch.get_environment(), os.environ.get(codex_launch.KEY)):
                 if previous and not codex_launch.owned_launcher(previous,directory(home)):
                     raise ValueError('已有其他 Codex 启动配置，保留原配置；当前连接不受影响')
+            value = _next_launch(home, value, cancelled)
             command = _windows_dispatch_command(home, value)
             # Capture the original registry value/type before first install.
             launcher = codex_launch.install(directory(home), value, ordinary_launch_helper(), command,
@@ -688,15 +789,10 @@ def enable_ordinary_launch(home, application, *, cancelled=lambda: False):
         return True
     if sys.platform == 'linux':
         from bridge.platforms.linux.codex_launch import install
-        install(application, home, directory(home)/'codex-cli')
+        with exclusive_lock(home, 'ordinary-launch'):
+            _next_launch(home, value, cancelled)
+            install(application, home, directory(home)/'codex-cli')
         return True
-    if sys.platform != 'darwin':
-        return False
-    value = settings(home)
-    if value is None:
-        return False
-    if value['application'] != str(Path(application).resolve()):
-        raise DesktopRuntimeOutdated('Codex 程序已变化，请重新初始化共享接入')
     from bridge.platforms.macos import codex_launch
     root = private_directory(directory(home))
     helper = ordinary_launch_helper()
@@ -721,7 +817,8 @@ def enable_ordinary_launch(home, application, *, cancelled=lambda: False):
             launcher.chmod(0o700)
         elif launcher.is_symlink() or hashlib.sha256(launcher.read_bytes()).hexdigest() != digest:
             raise ValueError('普通启动接入组件身份已变化')
-        command = _runtime_command(home)
+        value = _next_launch(home, value, cancelled)
+        command = list(value.get('command') or _runtime_command(home))
         command += ['codex-desktop-runtime', '--configuration', str(root / 'settings.json'), '--']
         record = {**value, 'command': command, 'launcher': str(launcher)}
         target = root / 'ordinary-launch.json'
@@ -808,12 +905,12 @@ def record_ordinary_launch_status(home, *, ready=False, error=None):
 
 
 def repair_ordinary_launch(home, application, cli, *, cancelled=lambda: False):
-    """Repair only a completed macOS registration, independently of live tasks.
+    """Repair only a completed registration, independently of live tasks.
 
     This never configures a runtime or completes/replays an initialization.
     The caller's existing maintenance loop supplies the retry cadence.
     """
-    if sys.platform != 'darwin' or cancelled():
+    if sys.platform not in ('darwin', 'linux', 'win32') or cancelled():
         return None
     configured = directory(home) / 'settings.json'
     if not configured.exists() and not configured.is_symlink():
@@ -825,9 +922,9 @@ def repair_ordinary_launch(home, application, cli, *, cancelled=lambda: False):
             if takeover_disabled(home):
                 return None
             value, receipt = settings(home), preparation(home)
-            if value is None or receipt is None or receipt['state'] != 'complete':
+            if value is None or receipt is None or receipt['state'] != 'complete' or not owns_registration(value):
                 return None
-            if (value['application'] != str(Path(application).resolve()) or
+            if (value['application'] != os.path.normcase(str(Path(application).resolve())) or
                     value['cli'] != str(Path(cli).resolve())):
                 raise DesktopRuntimeOutdated('Codex 程序已变化，普通启动登记尚未更新')
             ready = enable_ordinary_launch(home, application, cancelled=cancelled)
@@ -1031,6 +1128,60 @@ def hosted_endpoint(home):
     """An authenticated, live hosted record selects the new control transport."""
     if takeover_disabled(home):
         return None
+    return _retained_endpoint(home)
+
+
+def restore_live_takeover(home, app, cli):
+    """Explicit initialization only, under initialization_lock. Never replace a live writer."""
+    from bridge.clients.codex.ipc import DesktopIPC, IPCError
+
+    state = takeover_state(home)
+    if not state or state['enabled']:
+        return False
+    config = settings(home)
+    if not config or not (directory(home) / 'active.json').exists():
+        return False
+    error = '原生连接已变化，请核对电脑上的 Codex；当前任务未受影响'
+    enabled = {'version': VERSION, 'home': str(Path(home).resolve()), 'enabled': True}
+    path = directory(home)/'takeover.json'
+    armed = False
+    try:
+        record = _read(directory(home) / 'active.json')
+        if record.get('app') != app:
+            # A stale receipt from an earlier App can only fall through to
+            # normal initialization once the old writer is proven gone.
+            require_inactive(record)
+            return False
+        retained = _retained_endpoint(home)
+        if not retained:
+            return False
+        if (retained['record']['app'] != app or config['cli'] != str(Path(cli).resolve()) or
+                config['application'] != app['image']):
+            raise ValueError(error)
+        def arm():
+            # Existing adapters reject even initialize while disabled. Only arm
+            # following peer verification, under the shared initialization lock.
+            nonlocal armed
+            if (takeover_state(home) != state or settings(home) != config or
+                    _retained_endpoint(home) != retained):
+                raise ValueError(error)
+            _write(path, json.dumps(enabled))
+            armed = True
+
+        DesktopIPC.probe_retained(home, retained, arm)
+        if (not armed or takeover_state(home) != enabled or settings(home) != config or
+                _retained_endpoint(home) != retained):
+            raise ValueError(error)
+        armed = False
+    except (OSError, IPCError, KeyError, TypeError, ValueError) as exc:
+        raise ValueError(error) from exc
+    finally:
+        if armed and takeover_state(home) == enabled:
+            _write(path, json.dumps(state))
+    return True
+
+
+def _retained_endpoint(home):
     value = settings(home) if sys.platform in ('darwin', 'win32', 'linux') else None
     if value is None:
         return None

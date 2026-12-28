@@ -88,6 +88,49 @@ class ZCodePrototypeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             project_files(self.project, ['file.md', 'file.md'])
 
+    def test_host_attachment_requires_explicit_consent_and_preserves_native_file_order(self):
+        sent = []
+        def native(request):
+            if request['action'] == 'list':
+                return {'sessions': [{'id': 'sess_test', 'cwd': str(self.project)}]}
+            self.assertEqual(request['action'], 'send')
+            sent.append(request['body'])
+            return {'status': 'accepted', 'result': {'delivery': 'startNow'}}
+        manager = self.manager(native)
+        host = self.root / '外部.txt'
+        local = self.project / 'project.md'
+        host.write_bytes(b'host')
+        local.write_bytes(b'project')
+        def attachment(path):
+            return {'scope': 'host', 'path': path.as_posix(), 'absolutePath': path.as_posix(), 'asAttachment': True}
+        def send(*refs):
+            return manager.call('zcode', 'send', 'sess_test',
+                                {'id': str(uuid.uuid4()), 'text': 'review', 'references': list(refs)})
+        for item in ({k: v for k, v in attachment(host).items() if k != 'asAttachment'},
+                     dict(attachment(host), asAttachment=1), dict(attachment(host), absolutePath=local.as_posix()),
+                     attachment(self.root), dict(attachment(host), scope='project')):
+            with self.assertRaises((ValueError, PermissionError)):
+                send(item)
+        self.assertEqual(sent, [])
+        # A project reference cannot silently become a host attachment if
+        # the native binding changed to another working directory.
+        with self.assertRaises(ValueError):
+            project_files(self.project, [], references=[{'path': str(host), 'kind': 'file', 'size': 4}])
+        with self.assertRaises(ValueError):
+            project_files(self.project, [], references=[{'path': host.as_posix(), 'asAttachment': True, 'size': 5}])
+        self.assertEqual(send(attachment(host), {'path': local.name, 'absolutePath': str(local)})['status'], 'accepted')
+        self.assertEqual([(x['name'], x['data']) for x in sent[0]['files']],
+                         [(host.name, 'aG9zdA=='), (local.name, 'cHJvamVjdA==')])
+        self.assertNotIn(str(self.root), json.dumps(sent[0]))
+        self.assertNotIn(self.root.as_posix(), json.dumps(sent[0]))
+        with self.assertRaises(ValueError):
+            send(attachment(host), attachment(host))
+        host.unlink()
+        host.symlink_to(local)
+        with self.assertRaises((ValueError, OSError)):
+            send(attachment(host))
+        self.assertEqual(len(sent), 1)
+
     def test_removed_project_does_not_block_plain_text_or_advertise_project_references(self):
         transport = Mock(return_value={'status': 'accepted', 'result': {'delivery': 'startNow'}})
         manager = self.manager(transport)

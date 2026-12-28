@@ -20,7 +20,7 @@ const api = {
   async getSupportedCommands(options) {assert.ok(options && typeof options==='object' && !Array.isArray(options));return options;},
   async getContextUsageSummary() {usageCalls.push('summary');return {totalTokens:42000,rawMaxTokens:200000,categories:[],private:'SECRET'};},
   async getContextUsage() {usageCalls.push('full');return null;},
-  async getSession(id) { return {sessionId:id, oauthToken:'SECRET'}; },
+  async getSession(id) { return {sessionId:id, oauthToken:'SECRET',promptSuggestion:'continue this task'}; },
   async sendMessage(...args) { calls.push(args); },
   async getTranscript() {return [
     {type:'user',isSynthetic:true,uuid:'retry',message:{role:'user',content:[{type:'text',text:'internal retry'}]}},
@@ -112,6 +112,8 @@ const waitFor = async predicate => {
   }
   request=pack({generation:'next',type:'request',seq:++seq,surface:'code',method:'mobileDetail',args:['local_test'],expires:Date.now()/1000+10});
   await waitFor(()=>response.seq===seq&&response.done);
+  assert.equal(response.result.session.promptSuggestion,'continue this task');
+  assert.equal(response.result.session.oauthToken,undefined);
   assert.deepEqual(response.result.contextUsage,{usedTokens:42000,contextWindow:200000});
   assert.equal(response.result.contextUsageStatus,'available');
   assert.deepEqual(usageCalls,['summary'],'valid summary must not trigger the larger getter');

@@ -16,6 +16,43 @@ async function fixture(timers={setTimeout,clearTimeout}){
  return {window:context.window,document:context.document,navigator:context.navigator,cache,scope,row,files,page,read:context.window.BridgeChatSync.read};
 }
 
+test('a reused turn can finish without resending its text or keeping a stale wait',async()=>{
+ const {cache,scope,row}=await fixture();
+ const index={key:row.key,turnId:row.turnId,role:row.role,version:row.version,order:0};
+ const inFlight={...index,turnStatus:'inProgress',turnCompletionKnown:false,turnStartedAt:10000};
+ const start={index:[inFlight],rows:[{...inFlight,text:row.text}],version:'live',turns:[{id:'turn',status:'inProgress'}]};
+ const finish={index:[{...index,turnStatus:'completed',turnStartedAt:10000,turnCompletedAt:15000}],
+   version:'done',rows:[],turns:[{id:'turn',status:'completed',startedAt:10000,completedAt:15000}]};
+ const read=page=>cache.onlinePage(scope,'recent',{},page,cache.onlineKnown(scope,'recent',{},'live'));
+ read(start);
+ const done=read(finish).rows[0];
+ assert.equal(done.text,row.text);
+ assert.equal(done.turnCompletedAt,15000);
+ assert.notEqual(done.turnCompletionKnown,false);
+ const resumed=read({...start,rows:[]}).rows[0];
+ assert.equal(resumed.turnCompletedAt,undefined);
+ assert.equal(resumed.turnCompletionKnown,false);
+ await cache.write(scope,'recent',{},start);
+ const saved=await cache.write(scope,'recent',{},finish);
+ assert.equal(saved.rows[0].text,row.text);
+ assert.notEqual(saved.rows[0].turnCompletionKnown,false);
+});
+
+test('only the identical completed reply can keep a native duration when a newer turn becomes the head',async()=>{
+ const {cache,scope,row}=await fixture();
+ const answer={key:row.key,role:'assistant',phase:'final_answer',timestamp:13500,turnId:row.turnId,version:row.version,order:0,turnStatus:'completed'};
+ const timed={...answer,turnStartedAt:10000,turnCompletedAt:15000};
+ const read=item=>cache.onlinePage(scope,'recent',{},
+   {index:[item],version:'page',rows:item===timed?[{...timed,text:row.text}]:[]},
+   cache.onlineKnown(scope,'recent',{},'live')).rows[0];
+ read(timed);
+ assert.equal(read(answer).turnCompletedAt,15000);
+ for(const change of [{turnStatus:'inProgress'},{turnCompletionKnown:false},{timestamp:14000},{phase:'commentary'},{turnStartedAt:14000}]){
+   read(timed);
+   assert.equal(read({...answer,...change}).turnCompletedAt,undefined);
+ }
+});
+
 test('an already displayed mobile page survives a network transition and a late native port',async()=>{
  const f=await fixture(),saved=[];let ready=false;
  f.window.CodexBridgeNativeOffline={request:async event=>{

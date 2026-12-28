@@ -12,10 +12,24 @@ function fixture(){
  let gateway='a'.repeat(32),authWait=null,cookie='fixture-cookie';
  const context=vm.createContext({DeviceBinding:{cookies:()=>cookie},GatewayHttp:class {async json(){if(authWait)await authWait;return {authenticated:true,displayPreferences:{version:1,gatewayId:gateway}};}},url:{URL:{parseURL:value=>new URL(value)}},pasteboard:{MIMETYPE_TEXT_PLAIN:'text/plain',createData:(_type,value)=>value,getSystemPasteboard:()=>({setDataSync:value=>copied.push(value)})}});
  load('GatewayUrl',context);const Guard=load('DocumentGuard',context),guard=new Guard();guard.navigate(base);
+ load('SystemReader',context);load('NativePreferences',context);
  const Bridge=load('NativeBridge',context),prefs={read:(key,scope)=>saved.get(scope+':'+key)||'',save:async(key,value,scope)=>saved.set(scope+':'+key,value)};
  const bridge=new Bridge({getUrl:()=>current,runJavaScript:async value=>scripts.push(value)},guard,prefs,'fixture-secret');
- return {bridge,guard,base,copied,saved,scripts,current:value=>current=value,gateway:value=>gateway=value,delay:value=>authWait=value,cookie:value=>cookie=value};
+ return {context,bridge,guard,base,copied,saved,scripts,current:value=>current=value,gateway:value=>gateway=value,delay:value=>authWait=value,cookie:value=>cookie=value};
 }
+test('Harmony native file links require a current main page and one fresh touch per download',()=>{
+ const {bridge,guard,base,current}=fixture(),page=base+'/',target=base+'/api/sessions/'+'a'.repeat(36)+'/files/'+'b'.repeat(64);
+ const command='codexbridge-download:fixture-secret',calls=[];
+ bridge.download=href=>{calls.push(href);return true;};
+ assert.equal(bridge.prompt(page,command,target),null);
+ guard.touch();
+ for(const [url,key,value] of [[page,command+'x',target],[page+'preview',command,target],[page,command,'https://other.example/file'],[page,command,target+'a'.repeat(16384)]]){
+   assert.equal(bridge.prompt(url,key,value),null);
+ }
+ current(page+'preview');assert.equal(bridge.prompt(page,command,target),null);current(page);
+ assert.equal(bridge.prompt(page,command,target),'queued');assert.equal(bridge.prompt(page,command,target),null);
+ assert.deepEqual(calls,[target]);
+});
 test('Harmony preferences keep gateway styles isolated and preserve legacy bytes',async()=>{
  const stored=new Map([['appearance','{"fontSize":30}']]);let flushes=0;
  const context=vm.createContext({preferences:{getPreferences:async()=>({getSync:(key,fallback)=>stored.get(key)??fallback,putSync:(key,value)=>stored.set(key,value),flush:async()=>{flushes++;}})}});
@@ -138,4 +152,25 @@ test('Harmony upgrades a saved LAN address and sends credentials only through th
  f.context.DirectTransport.run=async()=>({base:'https://foreign.example'});
  await assert.rejects(f.http.json(old,'/api/auth',cookie));
  assert.equal(f.requests.length,1);
+});
+
+test('Harmony only reads a foreground phrase with an installed offline voice',async()=>{
+ const {context,bridge,guard,base,scripts}=fixture();
+ const calls=[];
+ Object.assign(context,{setTimeout,clearTimeout,textToSpeech:{
+   listVoices:async opts=>{calls.push(opts.online);return [{language:'zh-CN',person:1,status:'INSTALLED'}];},
+   createEngine:async opts=>{calls.push(opts.online);return {shutdown(){},setListener(listener){this.listener=listener;},
+     speak(text,opts){calls.push(text);this.listener.onComplete(opts.requestId);}}},
+ }});
+ const send=(src,token)=>bridge.prompt(src,'codexbridge-read-aloud:'+token,JSON.stringify({
+   op:'play',id:'1',text:'示例',lang:'zh-CN',rate:1.25,
+ }));
+ assert.equal(send(base+'/','foreign'),null);
+ assert.equal(send(base+'/api/','fixture-secret'),null);
+ guard.foreground=false;assert.equal(send(base+'/','fixture-secret'),null);
+ guard.foreground=true;assert.equal(send(base+'/','fixture-secret'),'queued');
+ await new Promise(resolve=>setImmediate(resolve));
+ bridge.reader.close();
+ assert.deepEqual(calls,[1,1,'示例']);
+ assert.match(scripts.at(-1),/BridgeDeviceReading.*end/);
 });

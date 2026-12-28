@@ -132,6 +132,281 @@ test('SSH list timeout restores manual continuation and a slow refresh cannot hi
   expect(await page.evaluate(()=>[__calls,__reads])).toEqual([[{sshLoadedCli:true},{activate:true},{sshLoadedCli:true}],2]);
 });
 
+async function focusWithPrediction(page, status = 'ready', stub = true) {
+  await page.evaluate(({status, stub}) => {
+    currentId = '00000000-0000-4000-a000-000000000282';
+    currentHost = 'local';
+    state = {id: currentId, connected: true, status: 'idle', access: {canSend: true},
+      requests: [], composerPrediction: {sourceTurnId: 'turn-1', id: 'a'.repeat(24), status}, draftAccountIdentity: 'synthetic'};
+    const input = document.getElementById('message');
+    input.disabled = false;
+    input.value = '';
+    attachments.rows = [];
+    codexQuotes?.reset();
+    window.__predictionCalls = [];
+    if (stub) api = async (url, body) => {
+      window.__predictionCalls.push({url, body});
+      return body?.generate ? {pending: true} : {text: '帮我运行测试'};
+    };
+    composerToolbar.requestSync();
+  }, {status, stub});
+  const input = page.locator('#message');
+  await input.focus();
+  if (status === 'ready') await expect(input).toHaveAttribute('placeholder', '帮我运行测试');
+  await expect(input).toHaveValue('');
+  return input;
+}
+
+test('Shift+Space inserts a literal space when a Codex prediction is visible', async ({ page }) => {
+  const input = await focusWithPrediction(page);
+  await input.press('Shift+Space');
+  await expect(input).toHaveValue(' ');
+});
+
+test('Codex prediction accepts a soft keyboard space into the draft without sending', async ({ page }) => {
+  const input = await focusWithPrediction(page);
+  const accepted = await input.evaluate(el => !el.dispatchEvent(new InputEvent('beforeinput', {
+    bubbles: true, cancelable: true, inputType: 'insertText', data: ' ',
+  })));
+  expect(accepted).toBe(true);
+  await expect(input).toHaveValue('帮我运行测试');
+  await input.press('Space');
+  await expect(input).toHaveValue('帮我运行测试 ');
+  const calls = await page.evaluate(() => window.__predictionCalls);
+  expect(calls.every(call => call.url.includes('/prediction?'))).toBe(true);
+  expect(calls.map(call => call.body)).toEqual([
+    {sourceTurnId: 'turn-1', predictionId: 'a'.repeat(24), generate: false}]);
+});
+
+async function configurablePrediction(page) {
+  await focusWithPrediction(page, 'available');
+  await page.evaluate(()=>{
+    Object.assign(state,{provider:'openai',model:'thread-model'});
+    state.composerPrediction.options=1;
+    window.__modelReads=0;
+    loadCatalogKind=async()=>{window.__modelReads++;return {models:[
+      {id:'thread-model',name:'聊天模型',efforts:['low','high']},
+      {id:'other-model',name:'建议模型 B',efforts:['adaptive-v2','max']},
+    ]};};
+    composerToolbar.requestSync();
+  });
+}
+
+test('native suggestion settings are lazy and only explicit generation sends the verified owner',async({page})=>{
+  await configurablePrediction(page);
+  const menu=page.locator('#composer .toolbar-more');
+  await menu.click();
+  await expect(page.locator('.toolbar-menu[open] .toolbar-suggestion-settings')).toContainText('跟随原生配置');
+  await test.info().attach('menu-preview',{contentType:'image/png',body:await page.locator('.toolbar-menu[open]').screenshot()});
+  await page.locator('.toolbar-menu[open] .toolbar-suggestion-settings').click();
+  const settings=page.locator('.suggestion-settings[open]');
+  await expect(settings.getByRole('button',{name:'跟随原生配置'})).toHaveAttribute('aria-pressed','true');
+  await expect(settings.locator('select').first()).toBeHidden();
+  await settings.getByRole('button',{name:'保存'}).click();
+  expect(await page.evaluate(()=>[__modelReads,__predictionCalls.length])).toEqual([0,0]);
+  await menu.click();await page.locator('.toolbar-menu[open] .toolbar-prediction').click();
+  expect(await page.evaluate(()=>__predictionCalls.map(c=>c.body))).toEqual([{
+    generate:true,sourceTurnId:'turn-1',predictionId:'a'.repeat(24),options:{mode:'native',account:'synthetic'},
+  }]);
+});
+
+test('custom suggestion settings follow model capabilities, placement and account boundaries',async({page})=>{
+  await configurablePrediction(page);
+  const menu=page.locator('#composer .toolbar-more');
+  const settings=page.locator('.suggestion-settings[open]');
+  const open=async()=>{await menu.click();await page.locator('.toolbar-menu[open] .toolbar-suggestion-settings').click();await expect(settings).toBeVisible();};
+  await open();
+  await settings.getByRole('button',{name:'自定义'}).click();
+  const model=settings.getByLabel('建议模型'),effort=settings.getByLabel('思考强度'),prompt=settings.getByLabel('提示词');
+  await effort.selectOption('high');await model.selectOption('other-model');
+  await expect(effort).toHaveValue('');await expect(effort.locator('[value="high"]')).toHaveCount(0);
+  await effort.selectOption('adaptive-v2');
+  await prompt.fill('用最简短的中文建议下一步。\n只写一句。');
+  await test.info().attach('custom-suggestion-settings',{contentType:'image/png',body:await settings.screenshot()});
+  expect(await settings.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBeTruthy();
+  expect(await settings.locator('select, button').evaluateAll(nodes=>nodes.every(n=>n.getBoundingClientRect().height>=44))).toBeTruthy();
+  expect((await settings.locator('h2').boundingBox()).height).toBeLessThan(32);
+  await settings.getByRole('button',{name:'保存'}).click();
+  expect(await page.evaluate(()=>[__modelReads,__predictionCalls.length,state.model,
+    JSON.stringify(composerToolbar.preferences.value).includes('最简短')])).toEqual([1,0,'thread-model',false]);
+  await page.evaluate(()=>document.documentElement.dataset.theme='dark');
+  await open();await expect(prompt).toHaveValue(/最简短/);await expect(effort).toHaveValue('adaptive-v2');
+  await test.info().attach('custom-suggestion-dark',{contentType:'image/png',body:await settings.screenshot()});
+  await page.evaluate(()=>{state.draftAccountIdentity='switched';composerToolbar.requestSync();});
+  await expect(settings).toHaveCount(0);
+  await open();await settings.getByRole('button',{name:'自定义'}).click();
+  await expect(prompt).toHaveValue('');await settings.getByRole('button',{name:'取消'}).click();
+  await page.evaluate(()=>{
+    state.draftAccountIdentity='synthetic';
+    const layout=structuredClone(composerToolbar.layout);
+    layout.more=layout.more.filter(id=>id!=='prediction');layout.topLeft.unshift('prediction');
+    composerToolbar.preferences.update({layout,display:{...composerToolbar.display,prediction:'icon'}});
+  });
+  const placed=page.locator('#composer .toolbar-top [data-composer-tool="prediction"]');
+  await expect(placed).toBeVisible();await expect(placed).toHaveAttribute('aria-label','生成输入建议');
+  const draft=page.locator('#message');
+  for(const text of [' ', '已有草稿']){
+    await draft.fill(text);
+    await expect(placed).toBeHidden();
+    await page.evaluate(()=>composerToolbar.prediction.activate());
+    await expect(draft).toHaveValue(text);
+  }
+  expect(await page.evaluate(()=>__predictionCalls)).toEqual([]);
+  await draft.fill('');
+  await draft.dispatchEvent('compositionstart');
+  await expect(placed).toBeHidden();
+  await draft.dispatchEvent('compositionend');
+  await expect(placed).toBeVisible();
+  await placed.click();
+  expect(await page.evaluate(()=>__predictionCalls.map(c=>c.body.options))).toEqual([{
+    mode:'custom',account:'synthetic',model:'other-model',effort:'adaptive-v2',prompt:'用最简短的中文建议下一步。\n只写一句。',
+  }]);
+  await page.evaluate(()=>{state.composerPrediction.status='ready';composerToolbar.requestSync();});
+  await expect(placed).toHaveAttribute('aria-label','采用建议');
+  await placed.click();await expect(page.locator('#message')).toHaveValue('帮我运行测试');
+  await expect(placed).toBeHidden();
+  expect(await page.evaluate(()=>__predictionCalls.map(c=>c.body.generate))).toEqual([true,false]);
+  expect(await page.evaluate(()=>__predictionCalls[1].body.options)).toBeUndefined();
+});
+
+test('prediction generation requires one explicit action and waits for a live update', async ({page}) => {
+  const input = await focusWithPrediction(page, 'available');
+  await input.blur();
+  await input.focus();
+  await page.waitForTimeout(750);
+  expect(await page.evaluate(() => __predictionCalls)).toEqual([]);
+  const menu = page.locator('#composer .toolbar-more');
+  await menu.click();
+  const action = page.locator('.toolbar-menu[open] .toolbar-prediction');
+  await expect(action).toBeVisible();
+  await expect(action).toContainText('可能消耗模型额度');
+  await action.click();
+  await page.evaluate(() => {
+    state.composerPrediction.status = 'pending';
+    composerToolbar.requestSync();
+  });
+  await page.waitForTimeout(1350);
+  expect(await page.evaluate(() => __predictionCalls.map(c => c.body.generate))).toEqual([true]);
+  await page.evaluate(() => {
+    state.composerPrediction = {sourceTurnId: 'turn-1', id: 'b'.repeat(24), status: 'ready'};
+    composerToolbar.requestSync();
+  });
+  await expect(input).toHaveAttribute('placeholder', '帮我运行测试');
+  await input.fill('这是我自己的草稿');
+  await input.fill('');
+  await input.focus();
+  await expect(input).toHaveAttribute('placeholder', '帮我运行测试');
+  await menu.click();
+  await expect(action).toContainText('采用建议');
+  await action.click();
+  await expect(input).toHaveValue('帮我运行测试');
+  expect(await page.evaluate(() => __predictionCalls.map(c => c.body.generate))).toEqual([true, false]);
+});
+
+test('a pending read is distinct from spending quota and waits for an idle writable session', async ({page}) => {
+  const input = await focusWithPrediction(page, 'available');
+  expect(await page.evaluate(() => {
+    state.composerPrediction.status = 'ready';
+    for (const update of [{goal: {status: 'active'}}, {connecting: true}, {status: 'active'},
+                          {requests: [{id: 'approval'}]}, {access: {readOnly: true, canSend: false}}]) {
+      const original = state;
+      state = {...state, ...update};
+      const eligible = composerToolbar.prediction.scope();
+      state = original;
+      if (eligible) return false;
+    }
+    api = (url, body) => {
+      __predictionCalls.push({url, body});
+      return new Promise(resolve => { window.__finishSuggestion = resolve; });
+    };
+    composerToolbar.requestSync();
+    return true;
+  })).toBe(true);
+  await page.locator('#composer .toolbar-more').click();
+  const item = page.locator('.toolbar-menu[open] .toolbar-prediction');
+  await expect(item).toContainText('正在读取建议');
+  await expect(item).toBeDisabled();
+  await page.evaluate(() => __finishSuggestion({text: '已有内容'}));
+  await expect(item).toContainText('采用建议');
+  await item.click();
+  await expect(input).toHaveValue('已有内容');
+  expect(await page.evaluate(() => __predictionCalls.map(c => c.body.generate))).toEqual([false]);
+});
+
+test('a failed suggestion read preserves connectivity and retries only the read on demand', async ({page}) => {
+  const input = await focusWithPrediction(page, 'available', false);
+  const flags = [];
+  await page.route('**/api/sessions/*/prediction**', async route => {
+    flags.push(route.request().postDataJSON().generate);
+    if (flags.length === 1) return route.abort('timedout');
+    return route.fulfill({json: {text: '帮我运行测试'}});
+  });
+  await page.evaluate(() => {
+    window.__unreachable = 0;
+    window.BridgeMobileHandoff = {unreachable() { window.__unreachable++; }};
+    state.composerPrediction.status = 'ready';
+    composerToolbar.requestSync();
+  });
+  await expect.poll(() => flags.length).toBe(1);
+  await input.blur();
+  await input.focus();
+  await page.locator('#composer .toolbar-more').click();
+  const retry = page.locator('.toolbar-menu[open] .toolbar-prediction');
+  await expect(retry).toContainText('重新读取建议');
+  await retry.click();
+  await expect(input).toHaveAttribute('placeholder', '帮我运行测试');
+  await expect(input).toHaveValue('');
+  expect(flags).toEqual([false, false]);
+  expect(await page.evaluate(() => [state.connected, window.__unreachable])).toEqual([true, 0]);
+});
+
+test('native background, old adapters and other agents make no prediction requests', async ({page}) => {
+  const input = await focusWithPrediction(page, 'available');
+  await page.evaluate(() => {
+    window.BridgeChatForeground = false;
+    window.dispatchEvent(new CustomEvent('bridge-chat-foreground', {detail: {foreground: false}}));
+    state.composerPrediction.status = 'ready';
+    composerToolbar.requestSync();
+  });
+  await page.waitForTimeout(100);
+  expect(await page.evaluate(() => __predictionCalls)).toEqual([]);
+  await page.evaluate(() => {
+    window.BridgeChatForeground = true;
+    window.dispatchEvent(new CustomEvent('bridge-chat-foreground', {detail: {foreground: true}}));
+  });
+  await expect(input).toHaveAttribute('placeholder', '帮我运行测试');
+  await page.evaluate(() => {
+    delete state.composerPrediction;
+    state.predictionTurnId = 'old';
+    composerToolbar.requestSync();
+  });
+  await expect(input).not.toHaveAttribute('placeholder', '帮我运行测试');
+  await page.locator('#composer .toolbar-more').click();
+  await expect(page.locator('.toolbar-menu[open] .toolbar-prediction')).toHaveCount(0);
+  expect(await page.evaluate(() => {
+    for (const provider of ['claude', 'gemini', 'deepseek', 'antigravity', 'zcode']) {
+      clientNavigation.provider = provider;
+      state.composerPrediction = {sourceTurnId: 'turn-1', id: 'a'.repeat(24), status: 'ready'};
+      composerToolbar.prediction.sync();
+      if (composerToolbar.prediction.text) return provider;
+    }
+    return __predictionCalls.map(c => c.body.generate);
+  })).toEqual([false]);
+});
+
+test('IME process key followed by a plain space does not accept a prediction', async ({page}) => {
+  const input = await focusWithPrediction(page);
+  const accepted = await input.evaluate(el => {
+    el.dispatchEvent(new KeyboardEvent('keydown', {bubbles:true, key:'Process', code:'Space',
+      keyCode:229, isComposing:true}));
+    return !el.dispatchEvent(new InputEvent('beforeinput', {
+      bubbles:true, cancelable:true, inputType:'insertText', data:' ',
+    }));
+  });
+  expect(accepted).toBe(false);
+  await expect(input).toHaveValue('');
+});
+
 test('native continuation uses the empty composer without clearing a later draft', async ({ page }) => {
   await page.evaluate(() => {
     currentId='00000000-0000-4000-a000-000000000281';currentHost='local';
@@ -1102,4 +1377,80 @@ test('the cold archive restores the original toolbar and its prepared draft from
   await expect(form.locator('#send-error')).toContainText('草稿已保留');
   await expect(form.locator('#message')).toHaveValue('冷启动草稿');
   await expect(page.locator('.offline-outbox:visible')).toHaveCount(0);
+});
+
+test('suggestion settings can be opened in the button grid without an active session',async({page})=>{
+  await page.evaluate(()=>{
+    currentId=null;state=null;
+    document.getElementById('app').classList.remove('chat-open');
+  });
+  await page.locator('[data-open-appearance]:visible').first().click();
+  const grid=page.locator('#open-suggestion-settings');
+  await expect(grid).toBeVisible();
+  expect(await grid.evaluate(node=>node.parentElement===document.getElementById('open-chat-customization').parentElement)).toBe(true);
+  await test.info().attach('settings-buttons',{contentType:'image/png',body:await grid.locator('..').screenshot()});
+  await grid.click();
+  const settings=page.locator('.suggestion-settings[open]');
+  await expect(settings).toContainText('此应用的默认设置');
+  await settings.getByRole('button',{name:'自定义'}).click();
+  await settings.locator('textarea').fill('仅给我下一步');
+  await settings.getByRole('button',{name:'保存'}).click();
+  await expect(settings).toHaveCount(0);
+});
+
+test('a detached Codex history retains the tool and explains that native samples are unavailable',async({page})=>{
+  await focusWithPrediction(page,'available');
+  await page.evaluate(()=>{
+    delete state.composerPrediction;
+    state.connected=false;state.messages=[{role:'assistant',text:'saved'}];composerToolbar.requestSync();
+  });
+  await page.locator('#composer .toolbar-more').click();
+  await page.locator('.toolbar-menu[open] .toolbar-prediction').click();
+  await expect(page.locator('.suggestion-settings[open]')).toContainText('当前仅能浏览历史');
+  expect(await page.evaluate(()=>__predictionCalls)).toEqual([]);
+});
+
+test('a phone route restores only this account and never requests a new sample for settings',async({page})=>{
+  await configurablePrediction(page);
+  const values=await page.evaluate(async()=>{
+    const p=composerToolbar.prediction, profile=p.context(true);
+    const calls=[];
+    window.BridgeMobileStorage={request:async(op,key,value)=>{
+      calls.push([op,key,value]);
+      return op==='read'&&key===profile.settingsKey
+        ?{version:1,value:JSON.stringify({mode:'custom',prompt:'本机写作偏好',model:'',effort:''})}:null;
+    }};
+    await p.restore(profile);
+    await p.restore(profile);
+    const current=p.preferences(profile);
+    state.draftAccountIdentity='another';
+    const next=p.context(true);
+    await p.restore(next);
+    return {current,next:p.preferences(next),calls:calls.map(c=>c[0]),generations:__predictionCalls};
+  });
+  expect(values.current.prompt).toBe('本机写作偏好');
+  expect(values.next).toBeNull();
+  expect(values.generations).toEqual([]);
+  expect(values.calls).toEqual(['read','read','read','read']);
+});
+
+test('read preferences recover when the phone establishes the trusted connection late',async({page})=>{
+  await configurablePrediction(page);
+  await page.evaluate(async()=>{
+    const inputs=window.readPrefCalls=[];
+    let verified=false;
+    window.BridgeMobileStorage={request:async(op,key)=>{
+      if(!key.startsWith('bridge-reading:'))return;
+      inputs.push(key);
+      if(!verified)return;
+      return {version:1,value:key.endsWith('automatic')?'on':'1.25'};
+    }};
+    document.dispatchEvent(new Event('bridge-mobile-storage'));
+    await new Promise(r=>setTimeout(r));
+    verified=true;
+    document.dispatchEvent(new Event('bridge-display-identity'));
+  });
+  await expect(page.locator('#auto-read-replies')).toBeChecked();
+  await page.evaluate(()=>document.dispatchEvent(new Event('bridge-authenticated')));
+  expect(await page.evaluate(()=>[readPrefCalls.length,localStorage.getItem('bridge-reading:rate')])).toEqual([4,'1.25']);
 });

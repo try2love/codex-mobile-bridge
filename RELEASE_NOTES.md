@@ -1,5 +1,52 @@
-<a id="v224-preview4"></a>
+## v2.2.4-preview.5 · 输入建议、回复朗读与远程连接体验升级
+<a id="v224-preview5"></a>
+
+### 接着写，也可以听回复
+
+- 输入框为空时，优先显示当前会话已有的输入建议。看到建议后按空格即可填入，编辑后再自行发送。输入法正在组词、已有草稿、附件、引用或技能时，建议会让开。
+- 在工具面板点「生成输入建议」可按需生成一次，可能消耗模型额度。可用模型和选项因接入方式而异，提示词可按应用或账号设置。感谢 [@pcj1997](https://github.com/pcj1997) 在 [#352](https://github.com/try2love/codex-mobile-bridge/pull/352) 中贡献 Codex 消息预测、输入法处理和共享中继支持。
+- 点回复旁的「朗读」，用本机系统声音听正文，支持暂停、跳转和调速。自动朗读默认关闭，开启后只读当前可见会话中新完成的回复。切换会话或退到后台就会停止。
+
+### 电脑连接与文件
+
+- 同一台手机经验证的登录记录会合并显示，解除绑定前可查看影响范围。手机显示实际连接的网关地址，临时隧道中断后可查看下次重试时间。
+- 修复部分云连接收不到新消息、回复图片无法加载和附件下载失败的问题。更新接入组件时保留正在运行的客户端，等下次正常启动再启用新版。
+- 在支持的本地 Antigravity、Claude Code 和 DeepSeek Harness 会话中，即使没有打开项目，也可选择电脑上的文件和文件夹。Cowork 限于已授权的挂载目录。ZCode 只支持文件，确认后才会发送文件内容，最多 10 个文件、合计 20 MiB。
+- 发送进度直接显示在聊天中。改进任务完成状态和用时显示，减少切换聊天时重复查询额度，已启用的 Fast 模式显示在模型名前。
+
+### 升级提示
+
+请先备份网关数据，再更新电脑端并覆盖安装同渠道手机 App。Preview 4 已验证的手机可继续使用原绑定。从更早版本升级时，若手机显示六位码，请在电脑「登录与设备 → 登录设备」选择「确认原手机」。自建共享中继如需使用输入建议，请一并更新中继。
+
+手机构建号 **177**，iOS 显示版本 **2.2.4**。iOS 和鸿蒙提供未签名安装包与源码，覆盖安装请沿用原签名。
+
+**v2.2.3 仍为最新稳定版。** 预览版保存会话筛选或分组后，用 v2.2.3 打开同一数据目录可能导致网关启动失败。需要随时退回稳定版的用户，建议暂留 v2.2.3。
+
+### English
+
+#### Input suggestions and read-aloud
+
+- An empty composer shows an existing suggestion from the current conversation when available. Press Space to insert it, then edit and send it yourself. Suggestions stay out of the way during IME composition or when a draft, attachment, reference or skill is present.
+- Choose **Generate input suggestion** in the tools panel to request one suggestion. This may use model credits. Options vary by client, and you can customize prompts by app or account. Thanks to [@pcj1997](https://github.com/pcj1997) for Codex message prediction, IME handling and shared relay support in [#352](https://github.com/try2love/codex-mobile-bridge/pull/352).
+- Use **Read aloud** beside a reply to listen with a local system voice. Pause, seek or adjust the speed. Automatic reading is off by default. When enabled, it reads only newly completed replies in the visible conversation. Switching chats or leaving the app stops playback.
+
+#### Connections and files
+
+- Verified sign-ins from the same phone are grouped together. Review which connections will be affected before unlinking. The phone shows the connected gateway address, and temporary tunnels show when they will retry.
+- Fixed missing live updates on some cloud connections, inline images that would not load and failed attachment downloads. Connector updates take effect on the next normal launch so active clients can keep working.
+- Supported local Antigravity, Claude Code and DeepSeek Harness sessions can reference files and folders on the computer without an open project. Cowork is limited to authorized mounts. ZCode accepts files only and asks for confirmation before sending their contents, up to 10 files and 20 MiB total.
+- Track pending sends in the conversation. Completion status and elapsed time are more accurate, switching chats reuses recent quota readings, and the model name now shows when Fast mode is active.
+
+#### Upgrading
+
+Back up your gateway data, update the computer, then install the phone app over the same channel. Phones verified on Preview 4 keep their pairing. If a phone upgrading from an earlier version shows a six-digit code, confirm the original phone under signed-in devices on the computer. Update self-hosted shared relays to use input suggestions.
+
+Mobile build **177**. iOS displays **2.2.4**. iOS and HarmonyOS packages are unsigned and include separate source archives. Use your existing signing identity for in-place upgrades.
+
+**v2.2.3 remains the latest stable release.** After you save conversation filters or groups in Preview, opening the same data directory in v2.2.3 may prevent the gateway from starting. Stay on v2.2.3 if you need immediate rollback.
+
 ## v2.2.4-preview.4 · 长回复按需同步，局域网直连升级为 HTTPS
+<a id="v224-preview4"></a>
 
 **请同时更新电脑端和手机 App。** 先备份网关数据，更新电脑端，再覆盖安装手机 App。打开原来的电脑时，如果手机显示六位确认码，请在电脑「登录与设备 → 登录设备」选择原手机，点击「确认原手机」，输入手中这台手机显示的数字。绑定已撤销、已过期或设备密钥丢失时，请重新配对。
 

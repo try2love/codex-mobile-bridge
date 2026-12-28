@@ -50,6 +50,9 @@
   <button id="cli-connections-button" class="plain" data-i18n="CLI 连接管理">CLI 连接管理</button>
   <div class="appearance-actions"><button id="history-transfer-open" class="plain" type="button" data-i18n="本地数据传输" hidden>本地数据传输</button><button id="transfer-usage" class="plain" type="button" data-i18n="传输用量" hidden>传输用量</button><button id="transfer-clear" class="plain" type="button" data-i18n="清理本机缓存">清理本机缓存</button><button id="transfer-logout" class="plain" type="button" data-i18n="退出当前登录">退出当前登录</button></div>
   <p id="mobile-binding-status" class="appearance-note" hidden></p>
+  <fieldset class="appearance-section"><legend data-i18n="朗读">朗读</legend>
+    <label class="display-option"><span><strong data-i18n="自动朗读新回复">自动朗读新回复</strong><small data-i18n="仅在当前聊天打开时使用本机系统声音">仅在当前聊天打开时使用本机系统声音</small></span><input id="auto-read-replies" type="checkbox"></label>
+  </fieldset>
   <fieldset class="appearance-section"><legend data-i18n="主页快捷入口">主页快捷入口</legend>
     <label class="display-option"><span data-i18n="显示第三方通知入口">显示第三方通知入口</span><input id="appearance-pushplus" type="checkbox"></label>
     <label class="display-option"><span data-i18n="显示账户管理入口">显示账户管理入口</span><input id="appearance-accounts" type="checkbox"></label>
@@ -73,7 +76,10 @@
   </fieldset>
   <fieldset class="appearance-section"><legend data-i18n="项目文件">项目文件</legend><label class="display-option"><span><strong data-i18n="显示图片缩略图">显示图片缩略图</strong><small data-i18n="在文件列表预览图片；关闭后显示文件类型图标。">在文件列表预览图片；关闭后显示文件类型图标。</small></span><input id="appearance-file-thumbnails" type="checkbox" checked></label></fieldset>
   <fieldset class="appearance-section"><legend data-i18n="强调色">强调色</legend><div class="accent-options"><button class="accent-swatch" type="button" data-accent="#4664ed" aria-label="蓝色" data-i18n-aria-label="蓝色" aria-pressed="true"></button><button class="accent-swatch" type="button" data-accent="#24836b" aria-label="绿色" data-i18n-aria-label="绿色" aria-pressed="false"></button><button class="accent-swatch" type="button" data-accent="#9565d6" aria-label="紫色" data-i18n-aria-label="紫色" aria-pressed="false"></button><button class="accent-swatch" type="button" data-accent="#d77b37" aria-label="橙色" data-i18n-aria-label="橙色" aria-pressed="false"></button><label class="custom-accent"><span data-i18n="自定义">自定义</span><input id="appearance-accent" type="color" value="#4664ed" aria-label="自定义强调色" data-i18n-aria-label="自定义强调色"></label></div></fieldset>
-  <div class="settings-action-row"><button id="open-message-management" class="plain" type="button" data-i18n="消息管理">消息管理</button></div>
+  <div class="settings-action-row">
+    <button id="open-chat-customization" data-open-chat-customization class="plain" type="button" data-i18n="自定义会话界面">自定义会话界面</button>
+    <button id="open-suggestion-settings" class="plain" type="button" data-i18n="输入建议">输入建议</button>
+    <button id="open-message-management" class="plain" type="button" data-i18n="消息管理">消息管理</button></div>
   <button id="open-read-diagnostics" class="plain" type="button" data-i18n="会话读取诊断">会话读取诊断</button>
   <button id="open-session-diagnostics" class="plain" type="button" data-i18n="SSH 连接诊断">SSH 连接诊断</button>
   <p class="appearance-note" data-i18n="更改即时生效，仅保存在当前浏览器。">更改即时生效，仅保存在当前浏览器。</p><div class="appearance-actions"><button id="appearance-reset" class="plain" type="button" data-i18n="恢复默认设置">恢复默认设置</button><button class="primary" type="button" data-close="appearance-dialog" data-i18n="完成">完成</button></div>

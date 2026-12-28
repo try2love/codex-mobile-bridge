@@ -176,6 +176,27 @@ class UpdateSubscriptionTests(unittest.TestCase):
 
 
 class BrokerTests(unittest.TestCase):
+    def test_direct_response_requires_the_same_single_session_viewer(self):
+        broker = UpdateBroker()
+        self.addCleanup(broker.close)
+        spec = {'kind': 'session', 'id': 'same'}
+        def factory(_):
+            return lambda: 0, None, 30
+        one, two = threading.Event(), threading.Event()
+        self.assertIsNone(broker.sole_listener_check(spec, owner='first'))
+        a = broker.acquire([spec], factory, one, owner='first')
+        guard = broker.sole_listener_check(spec, owner='first')
+        self.assertTrue(guard())
+        self.assertIsNone(broker.sole_listener_check(spec, owner='second'))
+        b = broker.acquire([spec], factory, two, owner='first')
+        self.assertFalse(guard())
+        self.assertIsNone(broker.sole_listener_check(spec, owner='first'))
+        broker.release(a, one)
+        self.assertFalse(guard())
+        self.assertTrue(broker.sole_listener_check(spec, owner='first')())
+        broker.release(b, two)
+        self.assertIsNone(broker.sole_listener_check(spec, owner='first'))
+
     def test_terminal_revisions_are_not_shared_between_logins(self):
         broker = UpdateBroker(sources=2)
         self.addCleanup(broker.close)

@@ -101,6 +101,10 @@ enum GatewayChannels {
     static func endpoints(_ descriptor: [String: Any]) -> [String] {
         (descriptor["endpoints"] as? [String] ?? []).filter { (try? GatewayURL.origin($0)) == $0 && GatewayURL.httpOrigin($0) == $0 }
     }
+    static func recognizes(_ address: String, in descriptor: [String: Any]) -> Bool {
+        let origin = DirectGatewayProtocol.secure(address)
+        return endpoints(descriptor).contains { DirectGatewayProtocol.secure($0) == origin }
+    }
     static func proves(_ device: String, target: String, token: String) async -> Bool {
         let key = ConnectionDiscovery.hash(token), deadline = ProcessInfo.processInfo.systemUptime + 12
         let nonce = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased()

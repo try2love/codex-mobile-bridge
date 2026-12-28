@@ -176,6 +176,8 @@ export class AttachmentDownload {
           (length && (!/^[0-9]+$/.test(length) || Number(length) !== received)) ||
           (AttachmentDownload.header(response, 'content-encoding') && AttachmentDownload.header(response, 'content-encoding') !== 'identity')) { throw new Error('附件长度无效'); }
         if (total > received && !AttachmentDownload.strong(etag)) { this.state.restart = true; throw new Error('服务器未提供安全续传标识'); }
+        const disposition = AttachmentDownload.header(response, 'content-disposition');
+        if (!offset && disposition) { this.state.name = AttachmentDownload.filename(disposition); }
         // Headers and identity are validated before any byte is appended.
         const file = fileIo.openSync(this.path(), fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.APPEND);
         const source = fileIo.openSync(incoming, fileIo.OpenMode.READ_ONLY);

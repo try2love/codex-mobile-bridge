@@ -2,6 +2,7 @@
 
 class ComposerIcons {
   static definitions=Object.freeze({
+    "prediction":{"viewBox":"0 0 20 20","nodes":[["path",{"d":"M2 5a2 2 0 0 1 2-2h5M17 10v3a2 2 0 0 1-2 2H9l-4 3v-3H4a2 2 0 0 1-2-2V5m4 5h4M14.5 1c.5 3 1.5 4 4.5 4.5-3 .5-4 1.5-4.5 4.5-.5-3-1.5-4-4.5-4.5 3-.5 4-1.5 4.5-4.5Z","stroke":"currentColor","stroke-width":"1.45","stroke-linecap":"round","stroke-linejoin":"round"}]]},
     "permission-lock":{"viewBox":"0 0 24 24","nodes":[["path",{"d":"M7 10V7a5 5 0 0 1 10 0v3M6 10h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2Zm6 5v2","stroke":"currentColor","stroke-width":"1.7","stroke-linecap":"round","fill":"none"}]]},
     "permission-shield":{"viewBox":"0 0 24 24","nodes":[["path",{"d":"M12 2.4 20 5.6V12c0 4.4-3.6 7.8-8 9.6C7.6 19.8 4 16.4 4 12V5.6Z","stroke":"currentColor","stroke-width":"1.7","stroke-linejoin":"round","fill":"none"}]]},
     "quota":{"viewBox":"0 0 20 20","nodes":[["path",{"d":"M10 2v8h8A8 8 0 0 0 10 2Z","fill":"currentColor","opacity":".3"}],["circle",{"cx":"10","cy":"10","r":"8","fill":"none","stroke":"currentColor","stroke-width":"1.4"}],["path",{"d":"M10 2v8h8","fill":"none","stroke":"currentColor","stroke-width":"1.4","stroke-linejoin":"round"}]]},

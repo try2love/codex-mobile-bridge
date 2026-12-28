@@ -866,6 +866,138 @@ function deviceTest(name, run, populated = true) {
 }
 const devicesTab = '[data-tab=devices]',
   english = '[data-set-language=en]';
+async function pairedPhone(page) {
+  await page.evaluate(() => {
+    const {sessions, snapshot} = overviewFixture;
+    const app = {kind:'app', platform:'Android', model:'Test phone', osVersion:'15'};
+    Object.assign(sessions[0], {name:'', trustedDevice:true, deviceId:'iphone',
+      clientInfo:{...app,appVersion:'2.2.4-test.1022',build:'1022'}});
+    Object.assign(sessions[1], {trustedDevice:true,deviceId:'iphone',name:'工作手机',
+      clientInfo:{...app,appVersion:'2.2.4-test.1018',build:'1018'}});
+    Object.assign(sessions[2], {name:'旧手机',trustedDevice:true,ip:sessions[1].ip,clientInfo:{...app,build:'1009'}});
+    snapshot.runtime.instanceId = 'new-devices';
+    overviewFixture.push();
+  });
+}
+
+deviceTest('groups paired logins on both pages and revokes just the chosen login',
+  async ({page, click, dialog, rows, action, content, shot, writes}) => {
+    await pairedPhone(page);
+    await expect(page.locator('.widget-device-count')).toHaveText('2 台');
+    await click(devicesTab);
+    await expect(rows).toHaveCount(2);
+    await expect(rows.first()).toContainText('2 条登录记录');
+    await expect(rows.first()).toContainText('1022');
+    await expect(rows.first()).not.toContainText('1018');
+    await expect(rows.first()).not.toContainText('1022 (1022)');
+    await expect(rows.last()).toContainText('1009');
+    await shot('grouped-home');
+    await click(0);
+    await expect(action('login-safari')).toContainText('1018');
+    await expect(action('login-iphone')).toContainText('1022');
+    await expect(action('revoke')).toContainText('解除绑定');
+    await expectNoOverflow(content);
+    await shot('grouped-device');
+    await click('login-safari');
+    await expect(action('revoke')).toContainText('撤销这次登录');
+    await expect(content).not.toContainText('解除绑定');
+    await click('back');
+    await expect(action('login-safari')).toBeFocused();
+    await click('login-safari','revoke');
+    await expect(dialog).toContainText('1018');
+    await expect(dialog).toContainText('其他登录不受影响');
+    await shot('one-login');
+    await click('ok');
+    await expect(content).toContainText('1022');
+    await expect(content).not.toContainText('1018');
+    await expect(action('revoke')).toContainText('解除绑定');
+    await click('back');
+    await expect(rows).toHaveCount(2);
+    expect(await writes()).toEqual([{action:'revoke',id:'safari'}]);
+  });
+
+deviceTest('requires a new confirmation after membership changes and keeps unverified phones',
+  async ({page, click, dialog, rows, action, content, shot, writes}) => {
+    await pairedPhone(page);
+    const phone = page.locator('.device-pill').filter({hasText:'Test phone'});
+    await phone.click();
+    await click('revoke');
+    await expect(dialog).toContainText('2 条直连登录');
+    await expect(dialog).toContainText('云服务绑定不受影响');
+    await shot('whole-device');
+    await page.keyboard.press('Escape');
+    expect(await writes()).toEqual([]);
+    await click('revoke');
+    await page.evaluate(() => {overviewFixture.loginChanged = true;});
+    await click('ok');
+    await expect(dialog).not.toBeVisible();
+    await expect(action('revoke')).toContainText('3 条直连登录');
+    const first = {action:'revoke-device',id:'iphone',ids:['iphone','safari']};
+    expect(await writes()).toEqual([first]);
+    await click(english,'revoke');
+    await expect(dialog).toContainText('All 3 direct logins');
+    await expectNoOverflow(content);
+    await shot('whole-device-english');
+    await click('ok');
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText('1009');
+    expect(await writes()).toEqual([first,{...first,ids:[...first.ids,'another-login']}]);
+  });
+
+deviceTest('existing phone confirmation accepts six digits only for the selected phone',
+  async ({page, click, dialog, field, fill, writes}) => {
+    await page.evaluate(() => Object.assign(overviewFixture.sessions[0], {trustedDevice: true, confirmationPending: true}));
+    await click(devicesTab, 0, 'approve-device');
+    await expect(dialog).not.toContainText('[object HTMLDivElement]');
+    await expect(field).toHaveAccessibleName('手机确认码');
+    await expect(field).toBeFocused();
+    await expect(field).toHaveAttribute('inputmode', 'numeric');
+    await field.fill('012345');
+    await dialog.getByRole('button', {name: '取消'}).click();
+    await click('approve-device');
+    await expect(field).toHaveValue('');
+    await fill('0123x5');
+    await expect(dialog).toBeVisible();
+    expect(await writes()).toEqual([]);
+    await fill('123456');
+    await expect(dialog).toContainText('确认码不匹配或已过期');
+    await expect(field).toBeFocused();
+    await fill('012345');
+    await expect(dialog).not.toBeVisible();
+    expect(await writes()).toEqual(['123456', '012345'].map(code => ({action:'approve-device', id:'iphone', code})));
+  });
+
+test('quick tunnel backoff is visible without disabling fixed pairing or advertising a stale URL', async ({page, browserName}) => {
+  const check = await openOverview(page, browserName);
+  await page.evaluate(() => {
+    const {snapshot} = overviewFixture;
+    snapshot.preferences.connections.push({id:'temporary', enabled:true, accessMode:'quick'});
+    snapshot.runtime.running = true;
+    snapshot.quickTunnel = {state:'retrying', message:'Cloudflare 已限流，将自动重试。'};
+    snapshot.urls.push('https://expired.trycloudflare.com');
+    overviewFixture.push();
+  });
+  await page.locator('[data-tab=network]').click();
+  const quick = page.locator('[data-quick-entry=temporary]');
+  await expect(quick).toHaveText('Cloudflare 已限流，将自动重试。');
+  await page.evaluate(() => {
+    overviewFixture.snapshot.quickTunnel.retryAt = Date.now()/1000+120;
+    overviewFixture.push();
+  });
+  await expect(quick).toHaveText(/Cloudflare .+\d{2}:\d{2}:\d{2} 自动重试。/);
+  await expect(quick.locator('a')).toHaveCount(0);
+  await expect(page.locator('[data-fixed-entry=tailnet] a')).toBeVisible();
+  await page.evaluate(() => {
+    const {snapshot} = overviewFixture;
+    snapshot.quickTunnel = {state:'ready', message:'临时 HTTPS 已连接。'};
+    snapshot.urls = snapshot.urls.filter(url => !url.includes('expired.'));
+    snapshot.urls.push('https://recovered.trycloudflare.com');
+    overviewFixture.push();
+  });
+  await expect(quick.locator('a')).toHaveText('https://recovered.trycloudflare.com');
+  await check();
+});
+
 deviceTest(
   'initial password is disclosed on demand and cleared on blur, change or dismissal',
   async ({page, click, action, dialog, field, content}) => {

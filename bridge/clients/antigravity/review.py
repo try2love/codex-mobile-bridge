@@ -25,6 +25,14 @@ def _matches(raw, index, created):
             and created > 0 and int(parse_timestamp(meta.get('createdAt'))) == created)
 
 
+def completed_response(raw, index, created):
+    if (isinstance(raw, dict) and raw.get('type') == 'CORTEX_STEP_TYPE_PLANNER_RESPONSE'
+            and raw.get('status') == 'CORTEX_STEP_STATUS_DONE' and _matches(raw, index, created)):
+        meta = _mapping(raw.get('metadata'))
+        if parse_timestamp(meta.get('completedAt')) >= parse_timestamp(meta.get('createdAt')):
+            return meta.get('completedAt')
+
+
 def native_change(raw):
     """Take the diff from a finished native edit, never from its proposal or the workspace."""
     action = _mapping(raw.get('codeAction'))

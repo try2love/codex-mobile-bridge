@@ -38,6 +38,31 @@ test('cloud API images use only the current header and release their Blob on pag
   p.events.pagehide();assert.deepEqual(p.revoked,p.created);assert.equal(request.signal.aborted,true);
 });
 
+test('a viewer borrows only the mounted image request and releases its own URL',async()=>{
+  const p=page(),source=new Image(),viewer=new Image(),changed=new Image();
+  p.set(source,'/api/picture');p.set(viewer,'/api/picture',source);
+  p.set(changed,'/api/another',source);
+  await tick();assert.equal(p.requests.length,2);
+  source.isConnected=false;p.mutate();
+  assert.equal(p.requests[0].request.signal.aborted,false);
+  p.requests[0].resolve(response());await tick();
+  assert.equal(source.src,'');assert.equal(viewer.src,p.created[0]);
+  p.set.release(viewer);assert.equal(p.requests[0].request.signal.aborted,true);
+  assert.deepEqual(p.revoked,p.created);
+  p.set.release(changed);assert.equal(p.requests[1].request.signal.aborted,true);
+  p.set(viewer,'/api/picture',source);await tick();assert.equal(p.requests.length,3);
+  p.events.pagehide();
+});
+
+test('two mounted images sharing bytes retain independent object URLs',async()=>{
+  const p=page(),source=new Image(),viewer=new Image();
+  p.set(source,'/api/picture');await tick();p.requests[0].resolve(response());await tick();
+  p.set(viewer,'/api/picture',source);await tick();
+  assert.equal(p.requests.length,1);assert.notEqual(viewer.src,source.src);
+  p.set.release(viewer);assert.deepEqual(p.revoked,[viewer.src]);
+  p.set.release(source);assert.deepEqual(p.revoked,[viewer.src,source.src]);
+});
+
 test('external, data and local Blob images keep their existing source without a cloud request',()=>{
   const p=page(),image=new Image();
   for(const source of ['https://other.invalid/api/image','data:image/png;base64,AAAA','blob:'+origin+'/local']){

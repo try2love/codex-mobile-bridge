@@ -72,8 +72,12 @@ class HistoryControlTests(unittest.TestCase):
             {'id': str(i), 'type': 'agentMessage', 'text': 'row ' + str(i), 'timestamp': 1700000000 + i} for i in range(10000)]}]
         state['requests'] = [{'id': 9, 'method': 'item/commandExecution/requestApproval', 'params': {'command': 'pwd'}}]
         session = self.bridge.session(THREAD)
+        # The first owner snapshot may arrive after the foreground wait budget.
+        with session.condition:
+            self.assertTrue(session.condition.wait_for(lambda: session.connected and session.revision == 1, timeout=5))
         with patch.object(model, 'normalize_item', wraps=model.normalize_item) as normalize:
             first = self.bridge.timeline_read(THREAD)
+            self.assertEqual(len(first['rows']), 20)
             self.assertLessEqual(normalize.call_count, 40)
             again = self.bridge.timeline_read(THREAD)
             self.assertEqual(again['rows'], first['rows'])

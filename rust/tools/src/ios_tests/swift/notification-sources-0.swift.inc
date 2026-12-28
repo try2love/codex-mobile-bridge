@@ -1,5 +1,19 @@
 
 import Foundation
+CHANNEL_SELECTION
+final class InboxTransfer {
+ func cancel(_ address: String) {}
+ func start(_ address: String, receipts: [String]) { preconditionFailure("No background transfer for foreground sources") }
+}
+final class LiveActivityController {
+ static let shared = LiveActivityController()
+ var deliveries: [String] = []
+ func disconnect(_ origin: String) {}
+ func allowTitles(_ allowed: Bool, origin: String) -> Bool { false }
+ func receive(origin: String, events: [[String: Any]]) {
+   if !events.isEmpty { deliveries.append(origin) }
+ }
+}
 final class MemoryDefaults {
  var values: [String: Any] = [:]
  func dictionary(forKey key: String) -> [String: Any]? { values[key] as? [String: Any] }
@@ -20,6 +34,9 @@ final class UNUserNotificationCenter { static let instance = UNUserNotificationC
 enum NotificationSource { static func apply(_ content: UNMutableNotificationContent, provider: String?, host: String?) {} }
 final class Controller {
  let defaults = MemoryDefaults()
+ var origin = ""
+ var registeredPush: (address: String, token: String, generation: Int)?
+ func syncLiveActivity() {}
  var updateSnapshots = 0
  func receiveAppUpdate(_ snapshot: [String: Any]) { updateSnapshots += 1 }
  var saved: [String] { defaults.stringArray(forKey: "origins") ?? [] }
@@ -39,13 +56,21 @@ final class Controller {
      refreshInbox(address, ticket: pollGeneration)
    }
  }
+ func stopCloudInbox() {}
  func signalChange() {
    for address in inboxStreams.keys.sorted() { refreshInbox(address, ticket: pollGeneration) }
  }
  func updateComputerNotifications(_ value: [String: Any]?, address: String) { if let value { computerSnapshots[address] = value } }
  func fetch(address: String, after: Int, poll: Int, completion: @escaping (Result<[String: Any], Error>) -> Void) { pending.append(Pending(address: address, complete: completion)); pollTasks[address] = FakeTask(); pollsStarted += 1 }
  METHODS
- func finish(_ cursor: Int) { let callbacks = pending; pending.removeAll(); for item in callbacks { item.complete(.success(["appUpdate": ["schema": 1, "platform": "iOS", "releases": []], "enabled": true, "streamId": "test", "cursor": cursor, "events": [["id": "event-" + String(cursor), "sequence": cursor, "title": "Synthetic", "body": "fixture"]]])) } }
+ func finish(_ cursor: Int) {
+   let callbacks = pending; pending.removeAll()
+   for item in callbacks { item.complete(.success(["appUpdate": ["schema": 1, "platform": "iOS", "releases": []], "enabled": true, "streamId": "test", "cursor": cursor, "events": [["id": "event-" + String(cursor), "sequence": cursor, "title": "Synthetic", "body": "fixture"]]])) }
+   // The controller advances each source only after the main-queue notification acknowledgement.
+   let deadline = Date().addingTimeInterval(1)
+   while !polling.isEmpty && Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.001)) }
+   precondition(polling.isEmpty)
+ }
 }
 func check(_ value: Bool, _ message: String) { precondition(value, message) }
 let c = Controller(), center = UNUserNotificationCenter.current()
@@ -53,6 +78,7 @@ let addresses = ["http://computer:8787", "https://computer.example", "http://com
 c.defaults.set(addresses, forKey: "origins"); c.defaults.set(true, forKey: "foregroundAlerts")
 c.sync(); c.finish(200); check(center.requests.isEmpty, "Initial baseline does not replay history")
 c.signalChange(); c.finish(201); check(center.requests.count == 4, "Four saved addresses default to enabled")
+check(LiveActivityController.shared.deliveries.sorted() == addresses.sorted(), "Fresh events reach each activity source")
 for address in addresses.dropFirst() { c.setNotificationSource(address, enabled: false) }
 c.finish(202); let before = center.requests.count
 c.signalChange(); c.finish(203)
@@ -63,9 +89,10 @@ let restored = Controller(); restored.defaults.values = c.defaults.values; check
 c.signalChange(); let old = c.pending; c.pending.removeAll(); let tasks = Array(c.inboxStreams.values) + Array(c.pollTasks.values)
 c.setNotificationSource(addresses[1], enabled: true); c.setNotificationSource(addresses[1], enabled: false); c.setNotificationSource(addresses[1], enabled: true)
 check(tasks.allSatisfy { $0.cancelled }, "Changing source retires streams and pending reads")
-let count = center.requests.count
+let count = center.requests.count, activities = LiveActivityController.shared.deliveries
 for pending in old { pending.complete(.success(["enabled": true, "streamId": "test", "cursor": 204, "events": [["id": "late", "sequence": 204]]])) }
 check(center.requests.count == count && c.defaults.integer(forKey: "cursor:" + addresses[1]) == 203, "Late callbacks cannot deliver or commit cursor")
+check(LiveActivityController.shared.deliveries == activities, "Late callbacks cannot update live activities")
 c.finish(205); check(center.requests.filter { $0.content.userInfo["origin"] as? String == addresses[1] }.count == 1, "Re-enabled source baselines instead of replaying muted backlog")
 c.signalChange(); c.finish(206); check(center.requests.last!.content.userInfo["origin"] as? String == addresses[1], "New events after baseline resume alerts")
 let generation = c.pollGeneration; c.setNotificationSource("https://unsaved.example", enabled: false); check(c.pollGeneration == generation, "Unsaved addresses cannot alter subscriptions")

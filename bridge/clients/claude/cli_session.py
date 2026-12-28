@@ -482,6 +482,7 @@ class _Owned:
         self.responses = {}
         self.pending = {}
         self.events = []
+        self.suggestion = None
         self.active = False
         self.model = None
         self.permission = None
@@ -557,7 +558,13 @@ class _Owned:
                             self.permission = event['permissionMode']
                     elif kind == 'system' and event.get('subtype') == 'compact_boundary':
                         self.events.append(event)
+                    elif kind == 'prompt_suggestion':
+                        if (not self.active and not self.pending and self.events and
+                                self.events[-1].get('type') == 'result' and not self.events[-1].get('is_error')
+                                and event.get('session_id') == self.native):
+                            self.suggestion = event.get('suggestion')
                     elif kind == 'result':
+                        self.suggestion = None
                         self.active = False
                         self.pending.clear()
                         self.events.append(event)
@@ -577,6 +584,8 @@ class _Owned:
                     or self.local_control and self.local_control.intent()):
                 raise BridgeUnavailable(self.error or 'Claude Code 会话已关闭，请重新继续')
             try:
+                if frame.get('type') == 'user':
+                    self.suggestion = None
                 self.process.stdin.write(json.dumps(frame, ensure_ascii=False) + '\n')
                 self.process.stdin.flush()
             except (BrokenPipeError, OSError):
@@ -947,6 +956,8 @@ class ClaudeCli:
             if owned and (owned.origin != row['origin'] or owned.process.poll() is not None):
                 owned = None
             public = self._public(row)
+            if action == 'watch-activity':
+                return {'status': public['status'], 'requests': bool(public.get('requests'))}
             live = owned is not None
             if action in ('archive-state', 'archive'):
                 profile = self.profile_resolver()
@@ -990,6 +1001,7 @@ class ClaudeCli:
                 if live:
                     with owned.condition:
                         live_events = list(owned.events)
+                        candidate = getattr(owned, 'suggestion', None) if not owned.active and not owned.pending else None
                 else:
                     live_events = []
                 events = merge_live_page(history_events, live_events) if before is None else history_events
@@ -999,6 +1011,7 @@ class ClaudeCli:
                 can_resume = (not row['archived'] and not live and row['permissionKnown'] and self._ready(self.profile_resolver())
                               and Path(row['cwd']).is_dir())
                 return {'connected': True, 'session': public, 'messages': list(unique.values()),
+                        **({'_nativeSuggestion': candidate} if live and not before and candidate else {}),
                         # Completion UUIDs are notification anchors, not message-window state.
                         'turns': model.turns(history_events + (live_events if before is None else [])),
                         'history': {'before': cursor, 'hasMore': has_more},

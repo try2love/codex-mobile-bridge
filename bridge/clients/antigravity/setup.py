@@ -5,6 +5,7 @@ from pathlib import Path
 import shlex
 import subprocess
 import sys
+import tempfile
 
 PLUGIN_DIR_NAME = 'codex-mobile-bridge'
 HOOK_NAME = 'codex-mobile-bridge'
@@ -66,9 +67,12 @@ def build_hooks_manifest(state_dir, *, enabled=True, python_executable=None, hoo
     }
 
 
-def plugin_directory(home=None):
+def plugin_directory(home=None, *, writable=False):
     base_home = Path(home).expanduser().resolve() if home else Path.home().resolve()
-    return base_home / '.gemini' / 'config' / 'plugins' / PLUGIN_DIR_NAME
+    path = base_home / '.gemini' / 'config' / 'plugins' / PLUGIN_DIR_NAME
+    if writable and (path.is_symlink() or path.resolve() != path):
+        raise ValueError('Antigravity 插件目录指向其他位置，已保留原配置')
+    return path
 
 
 def inspect_plugin(state_dir, home=None):
@@ -96,14 +100,33 @@ def inspect_plugin(state_dir, home=None):
 
 def _atomic_write_json(path, payload):
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix('.tmp')
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-    tmp.replace(path)
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix='.bridge-')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as out:
+            out.write(json.dumps(payload, ensure_ascii=False, indent=2) + '\n')
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
 
 
-def ensure_plugin(state_dir, home=None, *, enabled=True):
+def _known_hooks(current, state_dir):
+    """Match this installation's full generated commands, including older hook sets."""
+    spec = current.get(HOOK_NAME) if isinstance(current, dict) else None
+    if not isinstance(spec, dict):
+        return False
+    expected = build_hooks_manifest(state_dir, enabled=spec.get('enabled'))
+    if 'PreInvocation' not in spec:
+        expected[HOOK_NAME].pop('PreInvocation')
+    if current == expected:
+        return True
+    expected[HOOK_NAME]['PreToolUse'][0]['matcher'] = (
+        'run_command|edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file')
+    return current == expected
+
+
+def ensure_plugin(state_dir, home=None, *, enabled=True, automatic=False):
     """Write or update ~/.gemini/config/plugins/codex-mobile-bridge/{plugin.json,hooks.json}."""
-    pdir = plugin_directory(home)
+    pdir = plugin_directory(home, writable=True)
     was_present = (pdir / 'plugin.json').is_file() and (pdir / 'hooks.json').is_file()
     plugin_manifest = {
         'name': PLUGIN_DIR_NAME,
@@ -113,22 +136,28 @@ def ensure_plugin(state_dir, home=None, *, enabled=True):
     }
     hooks_manifest = build_hooks_manifest(state_dir, enabled=enabled)
 
-    changed = False
+    changes = []
     for target, expected in ((pdir / 'plugin.json', plugin_manifest), (pdir / 'hooks.json', hooks_manifest)):
+        conflict = 'Antigravity 插件配置已变化，已保留原配置'
+        if target.is_symlink() or (target.exists() and not target.is_file()):
+            raise ValueError(conflict)
         current = None
         if target.is_file():
             try:
                 current = json.loads(target.read_text(encoding='utf-8'))
-            except (OSError, ValueError):
-                current = None
+            except (OSError, ValueError) as exc:
+                raise ValueError(conflict) from exc
+            if automatic and current != expected and (target.name != 'hooks.json' or not _known_hooks(current, state_dir)):
+                raise ValueError(conflict)
         if current != expected:
-            _atomic_write_json(target, expected)
-            changed = True
+            changes.append((target, expected))
+    for target, expected in changes:
+        _atomic_write_json(target, expected)
 
     return {
         'installed': True,
         'enabled': bool(enabled),
-        'changed': changed,
+        'changed': bool(changes),
         'firstInstall': not was_present,
         'pluginDir': str(pdir),
     }

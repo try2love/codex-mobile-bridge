@@ -1,4 +1,4 @@
-# Agent Note: 同步 Preview 4 到 Rust/Tauri 迁移分支
+# Agent Note: 同步 Preview 4 和 Preview 5 到 Rust/Tauri 迁移分支
 
 Status: implemented
 
@@ -16,6 +16,12 @@ Windows 原版账号页保留[原生接入选择](../feature/2026-12-28-windows-
 
 移动离线壳与网关共用渲染模板和 CSP。Rust 构建工具使用 `quick-xml` 读取 Android 颜色和图标资源，使用 `regex` 提取 Java 翻译条目。依赖检查只在构建工具中登记这两项，生产 crate 继续独立于构建工具。
 
+## Preview 5
+
+发布线在 Preview 4 后经 40 个提交到达 `b02a879f`。迁移分支保留原版桌面、网页和移动资源，继续将旧 Direct CLI 写入口排除在分发之外。输入建议沿用[空草稿边界](../feature/2026-12-28-suggestion-draft-boundary.md)和[单次授权](../feature/2026-12-27-composer-suggestion-consent.md)。仅有历史读取权限的 Rust 适配器不能借用旧宿主发起采样，不能把普通发送当成建议请求。
+
+新版 Harness 报告修订 12。安装来源按[插件身份](../architecture/2026-12-09-dsh-installation-provenance.md)核验，避免把旧清单和新脚本拼接成可写包。历史包升级沿用[发布包验收](../testing/2026-11-18-published-package-upgrade.md)的同平台原始资产和摘要，验收工具识别 12 个历史版本。移动验收由 [Rust iOS 驱动](../testing/2026-12-24-rust-ios-test-drivers.md)组装生产 Swift 片段，并在回环接口上核验新版收件箱请求。
+
 ## 关联决策审计
 
 [整体迁移方案](../../proposed/architecture/2026-12-16-rust-tauri-gateway.md)仍覆盖跨平台交付和剩余业务。[Python 残留审计](2026-12-19-python-runtime-residual-audit.md)和[Direct 退役](../simplification/2026-12-18-python-direct-codex-gateway-retirement.md)继续约束旧入口。上游 [SSH Desktop 重连](../bug-fix/2026-12-12-ssh-desktop-native-reconnect.md)依赖已经删除的 CLI 生命周期控制器。保留原 Desktop owner 的检查及同 ID 历史读取，舍弃无调用者的 Python socket 代理、原生替代写入者和后台重连。网关的[受管 SSH](../architecture/2026-12-23-rust-linux-cli-ssh-readonly-helper.md)保持只读。没有需要归档的同目标决定。
@@ -30,7 +36,13 @@ Windows 原版账号页保留[原生接入选择](../feature/2026-12-28-windows-
 
 原版桌面和手机页面继续共用资源，Linux 网关有独立的局域网认证路径。浏览器需要信任该资料的证书，升级前缺少设备密钥的手机还需要操作者在场。正式旧包升级、旧 Python 设备在不同资料目录间的迁移、真机通知、真实异机与 macOS 验收分别保留。旧 Electron/Python 发行工具仍在使用，退役进度按运行链审计记录。
 
-## Verification
+## Preview 5 验证
+
+Windows 重新生成内嵌资源后，原版桌面 Node 测试通过 2856 项，跳过 13 项。首次运行的 ZCode 资源逐字节比较因工作树换行不同失败。重建后源文件与嵌入文件 SHA-256 相同。旧版 Hosted Desktop、原生压缩和建议授权分别通过 70、15、11 项。旧版 Antigravity 锁测试在共同回归中报错，独立复测 13 项通过。
+
+Debian WSL x64 的发布包经 SHA-256 校验和实际解包，从 `start-linux.sh --cli` 运行。Chromium、WebKit 的宽窄屏会话、终端与传输，HTTPS 配对、设备撤销、重启和旧登录确认均通过。SSH 助手通过本机模拟传输验证，Harness 和 Antigravity 使用隔离的协议夹具。
+
+## Preview 4 验证
 
 Windows x64 在隔离资料运行原生 Codex app-server 和回环模型服务，覆盖中断恢复、两种 provider 的新会话及已有会话。Tauri 候选两次启动都能操作原版控件，网关操作禁用，进程无监听端口且关闭后正常退出。未签名 NSIS 在隔离目录通过安装、已发布 2.2.2 升级、备份变更拒绝、回滚、首次改名后故障恢复、卸载和用户文件保留。
 

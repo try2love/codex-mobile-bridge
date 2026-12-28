@@ -2,6 +2,7 @@
 @media(prefers-reduced-motion:reduce){*:not(.xterm-cursor):not(.bootstrap-status){animation:none!important}}
 .picker-head-actions{display:flex;align-items:center;gap:4px;flex:none}
 
+.markdown-body :is(a,.ds-document-link)>.bridge-ui-icon{width:1em;height:1em;margin-inline-end:.22em;vertical-align:-.15em;pointer-events:none;stroke-width:1.8}
 .artifact-image{display:block;max-width:100%;height:auto;border-radius:10px;margin:12px 0}
 .chat-media{display:block;max-width:100%;margin:10px 0}.chat-media audio,.chat-media video{display:block;width:100%;max-width:480px}.chat-media video{max-height:360px;border-radius:10px}.chat-media-error{display:block;font-size:12px;margin-top:6px}.chat-media-error[hidden]{display:none}
 .approval select{max-width:100%;padding:10px;border:1px solid #d8ceb7;border-radius:7px;background:#fff;color:inherit;display:block}

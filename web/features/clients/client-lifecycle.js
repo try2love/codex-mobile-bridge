@@ -135,7 +135,7 @@ const ClientLifecycle=(()=>{
       const dialog=document.createElement('dialog');dialog.className='client-disable-dialog';
       const node=(tag,text)=>{const element=document.createElement(tag);element.dataset.i18n=text;element.textContent=BridgeI18n.t(text);return element;};
       const title=node('h2','初始化连接');
-      const description=node('p',client.id==='codex'?'网关将自动准备 Codex 原生连接。需要时会正常退出并重新启动 Codex；账号、聊天记录和草稿会保留。检测到活动任务时不会重启。'
+      const description=node('p',client.id==='codex'?'网关会优先恢复已解除的原生连接。需要重启 Codex 时会先检查任务，检测到活动任务或待确认操作时不会重启。账号、聊天记录和草稿会保留。'
         :mode==='private-pipe'?'网关将通过本机专用管道连接 ZCode。你可以在电脑锁屏时继续原会话。'
         :client.initializationMode==='background'?'Windows 上优先后台初始化，无需保持键盘焦点；开发者工具可能短暂出现。后台方式不可用时，仅在桌面可交互时尝试前台引导。'
         :'将在电脑端打开 Claude 和开发者工具，并使用键盘焦点完成连接；如遇屏保或锁屏，请恢复桌面后继续。');

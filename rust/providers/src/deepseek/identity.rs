@@ -34,7 +34,7 @@ impl Plugin {
         ensure!(
             self.name == bridge_dsh_package::PACKAGE
                 && self.protocol == 1
-                && matches!(self.revision, 9 | 11)
+                && matches!(self.revision, 9 | 11 | 12)
                 && version.len() <= 128
                 && (0..3).all(|_| components.next().is_some_and(
                     |part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())
@@ -110,6 +110,7 @@ pub struct Pinned {
 pub(super) struct Candidate {
     pub pinned: Pinned,
     pub plugin: Option<Plugin>,
+    pub revision: u32,
     pub token: Zeroizing<String>,
     directory: LocalDirectoryIdentity,
 }
@@ -141,13 +142,26 @@ pub fn private_json<T: DeserializeOwned>(
     serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!(INVALID))
 }
 
-pub fn verify_legacy_package(package: &Path) -> Result<()> {
+pub fn verify_legacy_package(package: &Path) -> Result<u32> {
     // The largest previously exported manifest includes the upstream scripts and CRLF.
     const LEGACY_MANIFEST_MAX_BYTES: usize = 991;
-    const LEGACY_MANIFEST_SHA256: [&str; 2] = [
+    // The old host and its manifest must come from the same reviewed revision.
+    const HOST_11: [&str; 2] = [
+        "9e37a72c384214cf47ca320be771bda6bfc9c37d5bbe98fff8042acc4c995ae2",
+        "2cc525a5a2bfe24054b5295fdc39bc0e5e5b87df3323875c9c828438fbf210f0",
+    ];
+    const MANIFEST_11: [&str; 4] = [
+        "df14310b5c3cfb12bbd57ba1750ca26fbd030589083a8af62a22bec88897d1f7",
+        "c0a1297351e558292656063b913744515d9644875e41c9389bf8fa05d40d2f1d",
         "9f5b7c2fd155049f6fedef338f77706845a567819f5bd59c1f85dd4bfd48bcb0",
         "87a2083b855ae0967fbd09216156f13d7f4bbb63b018c64f7166f27f7c0c3d10",
     ];
+    const DEVELOPMENT_MANIFEST_12: [&str; 2] = [
+        "8a385514eb7165134387b41cdf78891878c3cab1d06ee7e2ab6b36210328b3ec",
+        "ca56bd16f844663d0cf4eae7529e851af173489c2f4d58ebbe73fd0c32dbbd8e",
+    ];
+    let mut host_revision = 12;
+    let mut manifest_revision = 12;
     let parent = directory_identity(package)?;
     for (name, expected) in bridge_dsh_package::LEGACY_SOURCES {
         let limit = if name == "package.json" {
@@ -163,15 +177,17 @@ pub fn verify_legacy_package(package: &Path) -> Result<()> {
         )?
         .context(UNSUPPORTED)?;
         if bytes != expected {
-            ensure!(name == "package.json", UNSUPPORTED);
             let digest = hex::encode(Sha256::digest(&bytes));
-            ensure!(
-                LEGACY_MANIFEST_SHA256.contains(&digest.as_str()),
-                UNSUPPORTED
-            );
+            match name {
+                "host.mjs" if HOST_11.contains(&digest.as_str()) => host_revision = 11,
+                "package.json" if MANIFEST_11.contains(&digest.as_str()) => manifest_revision = 11,
+                "package.json" if DEVELOPMENT_MANIFEST_12.contains(&digest.as_str()) => {}
+                _ => anyhow::bail!(UNSUPPORTED),
+            }
         }
     }
-    Ok(())
+    ensure!(host_revision == manifest_revision, UNSUPPORTED);
+    Ok(host_revision)
 }
 
 impl Pinned {
@@ -220,11 +236,12 @@ impl Candidate {
                     == binding.profile_directory,
             INVALID
         );
-        if let Some(plugin) = &binding.plugin {
+        let revision = if let Some(plugin) = &binding.plugin {
             plugin.verify(&binding.package_directory)?;
+            plugin.revision
         } else {
-            verify_legacy_package(&binding.package_directory)?;
-        }
+            verify_legacy_package(&binding.package_directory)?
+        };
         let connection: Connection = private_json(&dir.join("connection.json"), &directory)?;
         ensure!(
             connection.instance_id == binding.instance_id
@@ -247,6 +264,7 @@ impl Candidate {
         Ok(Self {
             pinned,
             plugin: binding.plugin,
+            revision,
             token: connection.token,
             directory,
         })

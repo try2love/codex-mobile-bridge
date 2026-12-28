@@ -19,7 +19,7 @@ from bridge.clients.claude.creation import creation_launch_options
 MODES = {'default', 'acceptEdits', 'plan', 'dontAsk', 'auto', 'bypassPermissions'}
 
 
-def draft_account_identity(directory, cwd=None, environment=None):
+def draft_account_identity(directory, cwd=None, environment=None, *, oauth_only=False):
     """Use stable local account metadata without starting or querying Claude."""
     directory = Path(directory)
     selected = {name: value for name, value in (environment or {}).items()
@@ -33,12 +33,20 @@ def draft_account_identity(directory, cwd=None, environment=None):
             value = json.loads(path.read_text(encoding='utf-8'))
         except (OSError, ValueError, TypeError):
             continue
+        if oauth_only and isinstance(value, dict) and value.get('apiKeyHelper'):
+            return ''
         settings = value.get('env') if isinstance(value, dict) else None
         if isinstance(settings, dict):
             selected.update({name: item for name, item in settings.items()
                              if name in ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN',
                                          'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_BASE_URL')
                              and isinstance(item, str) and item})
+            if oauth_only and any(settings.get(k) for k in (
+                    'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY')):
+                return ''
+    if oauth_only and (selected or any((environment or {}).get(k) for k in (
+            'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'))):
+        return ''
     key = selected.get('ANTHROPIC_API_KEY') or selected.get('ANTHROPIC_AUTH_TOKEN') or selected.get('CLAUDE_CODE_OAUTH_TOKEN')
     if key:
         value = ['claude-code-api', str(directory.resolve()), selected.get('ANTHROPIC_BASE_URL') or '', key]
@@ -59,6 +67,8 @@ def draft_account_identity(directory, cwd=None, environment=None):
         if isinstance(user, str) and user:
             value = ['claude-code', str(directory.resolve()), user, organization]
             return hashlib.sha256(json.dumps(value, separators=(',', ':')).encode()).hexdigest()
+    if oauth_only:
+        return ''
     try:
         credential = (directory/'.credentials.json').read_bytes()
         if credential:

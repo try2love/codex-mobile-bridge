@@ -54,7 +54,7 @@ class DeepSeekTransportTests(unittest.TestCase):
             def do_POST(self):
                 owner.bodies.append(json.loads(self.rfile.read(int(self.headers.get('Content-Length', '0')))))
                 owner.received.append((self.path, self.headers.get('Authorization')))
-                data = getattr(owner, 'response', None) or json.dumps({'connected': True, 'bridgeRevision': 11, 'sessions': [], 'error': 'Fixture rejected'}).encode()
+                data = getattr(owner, 'response', None) or json.dumps({'connected': True, 'bridgeRevision': 12, 'sessions': [], 'error': 'Fixture rejected'}).encode()
                 self.send_response(owner.status)
                 self.send_header('Content-Type', 'application/json')
                 self.send_header('Content-Length', str(len(data)))

@@ -431,6 +431,19 @@ impl CloudFixtureState {
                 downloads.len()
             );
         }
+        let inbox: Vec<_> = requests
+            .iter()
+            .map(|request| request.path.as_str())
+            .filter(|path| path.starts_with("/api/mobile/events"))
+            .collect();
+        if inbox
+            != [
+                "/api/mobile/events?after=42&appUpdates=1",
+                "/api/mobile/events?after=43",
+            ]
+        {
+            bail!("unexpected cloud inbox requests: {inbox:?}");
+        }
         Ok(())
     }
 }
@@ -945,6 +958,10 @@ struct EventStateInner {
     status: u16,
     stream_status: u16,
     app_update: i64,
+    age_ms: u64,
+    seen: bool,
+    long_poll: u8,
+    push_device: Option<String>,
     stream: String,
     requests: Vec<Value>,
     hold: bool,
@@ -962,6 +979,10 @@ impl EventServerState {
                 status: 200,
                 stream_status: 200,
                 app_update: 0,
+                age_ms: 0,
+                seen: false,
+                long_poll: 0,
+                push_device: None,
                 stream: "fixture-stream".to_string(),
                 requests: Vec::new(),
                 hold: false,
@@ -998,16 +1019,55 @@ impl EventServerState {
     }
 }
 
+fn push_registration(req: &RawRequest, port: u16, state: &EventServerState) -> Option<bool> {
+    let origin = format!("http://127.0.0.1:{port}");
+    if req.header("X-CSRF-Token") != Some("fixture")
+        || req.header("Cookie") != Some("codex_mobile_session=fixture")
+        || req.header("Origin") != Some(origin.as_str())
+    {
+        return None;
+    }
+    let value: Value = serde_json::from_slice(&req.body).ok()?;
+    let device = value["deviceId"].as_str().filter(|id| !id.is_empty())?;
+    if value["kind"] != "apns" {
+        return None;
+    }
+    let enabled = value.get("enabled").map_or(Some(true), Value::as_bool)?;
+    let mut inner = state.inner.lock().unwrap();
+    if enabled {
+        if inner.push_device.is_some() || value["token"] != "ab".repeat(32) {
+            return None;
+        }
+        inner.push_device = Some(device.to_owned());
+    } else {
+        if value.get("token").is_some() || inner.push_device.as_deref() != Some(device) {
+            return None;
+        }
+        inner.push_device = None;
+    }
+    Some(enabled)
+}
+
 pub fn start_event_server() -> Result<(LoopbackServer, Arc<EventServerState>)> {
     let state = EventServerState::new();
     let handler_state = Arc::clone(&state);
     let stop_state = Arc::clone(&state);
     let server = LoopbackServer::start_with_stop(
-        move |mut stream, _port, _stop| {
+        move |mut stream, port, _stop| {
             let Some(mut req) = read_http_request(&mut stream) else {
                 return;
             };
             if req.method == "POST" {
+                if req.target == "/api/mobile/push" {
+                    if let Some(registered) = push_registration(&req, port, &handler_state) {
+                        let body = json!({"registered": registered}).to_string();
+                        let _ =
+                            write_full_response(&mut stream, "HTTP/1.0", 200, &[], body.as_bytes());
+                    } else {
+                        let _ = write_full_response(&mut stream, "HTTP/1.0", 403, &[], &[]);
+                    }
+                    return;
+                }
                 if req.target != "/api/mobile/events/read" {
                     let _ = write_full_response(&mut stream, "HTTP/1.0", 404, &[], &[]);
                     return;
@@ -1070,6 +1130,9 @@ fn handle_event_get(stream: &mut TcpStream, req: &RawRequest, state: &EventServe
                             inner.stream_status = parsed;
                         }
                     }
+                    "age" => inner.age_ms = value.parse().unwrap_or_default(),
+                    "seen" => inner.seen = value != "0",
+                    "longPoll" => inner.long_poll = value.parse().unwrap_or_default(),
                     "appUpdate" => {
                         if let Ok(parsed) = value.parse() {
                             inner.app_update = parsed;
@@ -1197,6 +1260,22 @@ fn handle_event_get(stream: &mut TcpStream, req: &RawRequest, state: &EventServe
         .unwrap_or(0);
     let (status, body) = {
         let inner = state.inner.lock().unwrap();
+        let revision = inner.revision;
+        let inner = if inner.long_poll == 2
+            && req.query_first("wait").is_some()
+            && req.query_first("revision") == Some(format!("{revision:032x}").as_str())
+            && after == inner.cursor
+        {
+            state
+                .changed
+                .wait_timeout_while(inner, Duration::from_secs(4), |current| {
+                    current.revision == revision && !current.stopped
+                })
+                .unwrap()
+                .0
+        } else {
+            inner
+        };
         let cursor = inner.cursor;
         let first_seq = 1.max(cursor - 199);
         let repeated_body = "消息内容".repeat(30);
@@ -1215,7 +1294,7 @@ fn handle_event_get(stream: &mut TcpStream, req: &RawRequest, state: &EventServe
                 } else {
                     "任务提醒"
                 };
-                events.push(json!({
+                let mut event = json!({
                     "id": format!("event-{seq}"),
                     "sequence": seq,
                     "threadId": "thread",
@@ -1223,7 +1302,32 @@ fn handle_event_get(stream: &mut TcpStream, req: &RawRequest, state: &EventServe
                     "kind": kind,
                     "title": title,
                     "body": repeated_body,
-                }));
+                });
+                if inner.stream == "handoff" {
+                    let chat = match seq {
+                        502 | 503 => "a".to_owned(),
+                        504 => "b".to_owned(),
+                        505 | 506 => "c".to_owned(),
+                        _ => seq.to_string(),
+                    };
+                    event["threadId"] = json!(chat);
+                    event["kind"] = json!(match seq {
+                        501 | 506 => "completion",
+                        504 => "attention",
+                        _ => "request",
+                    });
+                    event["title"] = json!("Codex");
+                    event["body"] = json!("Private answer");
+                    event["unread"] = json!(true);
+                    if seq != 504 {
+                        event["sessionTitle"] = json!(format!("Chat {chat}"));
+                    }
+                }
+                if inner.age_ms > 0 || inner.seen {
+                    event["ageMs"] = json!(inner.age_ms);
+                    event["unread"] = json!(!inner.seen);
+                }
+                events.push(event);
             }
         }
         let summary_kind = if cursor % 2 == 0 {
@@ -1252,6 +1356,22 @@ fn handle_event_get(stream: &mut TcpStream, req: &RawRequest, state: &EventServe
         payload.insert("cursor", json!(cursor));
         payload.insert("events", Value::Array(events));
         payload.insert("enabled", json!(true));
+        if req.header("X-Bridge-Inbox-Receipt") == Some("request") {
+            let receipt = if cursor == 301 { "c" } else { "a" };
+            payload.insert("inboxReceipt", json!(receipt.repeat(64)));
+            if req.header("X-Bridge-Inbox-Followup") == Some("1") {
+                payload.insert("inboxFollowupReceipt", json!("b".repeat(64)));
+            }
+        }
+        if inner.long_poll != 0 {
+            let revision = if inner.long_poll == 2 {
+                format!("{:032x}", inner.revision)
+            } else {
+                "f".repeat(32)
+            };
+            payload.insert("longPoll", json!(60));
+            payload.insert("revision", json!(revision));
+        }
         if inner.app_update != 0 && req.query_first("appUpdates") == Some("1") {
             payload.insert(
                 "appUpdate",

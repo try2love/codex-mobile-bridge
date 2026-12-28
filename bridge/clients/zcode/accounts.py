@@ -204,6 +204,20 @@ class ZCodeAccounts:
                              'models': config['personalModelIds'], 'hasKey': bool(config['access']['apiKey'])}
         return result
 
+    def suggestion_credentials(self, provider, model):
+        # Only the exact, enabled native overlay may receive this conversation.
+        with self.lock:
+            for row in self.index():
+                if row['kind'] != 'api' or provider != 'cmb-api:' + row['id']:
+                    continue
+                saved = self._saved(row)['provider']
+                current = api_config.rules(read(self.home/api_config.FILE))
+                active = next((item for item in current if item['providerId'] == provider), None)
+                if (saved['providerId'] == provider and api_config.matches(saved, active)
+                        and model in saved['config']['personalModelIds']):
+                    return self.api_credentials(row['id'])
+        raise ValueError('当前接入暂不支持单独生成建议')
+
     def api_credentials(self, identifier):
         """Private desktop draft flow only; never include this in public/edit replies."""
         with self.lock:

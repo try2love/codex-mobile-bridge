@@ -535,6 +535,16 @@ class ClaudeAccounts:
                                    for model in config.get('inferenceModels', [])], 'hasKey': True}
             return result
 
+    def suggestion_credentials(self):
+        with self.lock:
+            kind, fingerprint, _ = self._current()
+            if kind == 'api' and fingerprint:
+                active = [row for row in self._index()['accounts']
+                          if row['kind'] == 'api' and row.get('fingerprint') == fingerprint]
+                if len(active) == 1:
+                    return self.api_credentials(active[0]['id'])
+        raise ValueError('当前接入暂不支持单独生成建议')
+
     def api_credentials(self, identifier):
         """Private model-draft lookup; never expose the stored key to the editor."""
         with self.lock:

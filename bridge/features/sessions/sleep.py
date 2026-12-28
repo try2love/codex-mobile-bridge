@@ -1,8 +1,9 @@
 """Small, input-only projections of native sleep tools and literal commands."""
 import json
 import re
-from datetime import datetime
 from decimal import Decimal
+
+from .timing import instant_ms
 
 
 _UNITS = {'': 1000, 's': 1000, 'm': 60000, 'h': 3600000, 'd': 86400000}
@@ -48,7 +49,7 @@ def _literal(command):
 
 
 def sleep_plan(tool, arguments):
-    if tool not in ('sleep', 'clock.sleep', 'clock__sleep', 'exec_command', 'Bash', 'bash', 'pwsh', 'run_command'):
+    if tool not in ('sleep', 'clock.sleep', 'clock__sleep', 'schedule', 'exec_command', 'Bash', 'bash', 'pwsh', 'run_command'):
         return None
     if type(arguments) is str and len(arguments) <= 4096:
         try:
@@ -62,23 +63,19 @@ def sleep_plan(tool, arguments):
         if type(ms) is int and 0 < ms <= _SAFE_MS:
             return {'durationMs': ms}
         return None
+    if tool == 'schedule':
+        if arguments.get('CronExpression') or arguments.get('TimerCondition'):
+            return None
+        seconds = arguments.get('DurationSeconds')
+        if type(seconds) is str and re.fullmatch(r'[0-9]{1,13}', seconds):
+            seconds = int(seconds)
+        if type(seconds) is int and 0 < seconds <= _SAFE_MS // 1000:
+            return {'durationMs': seconds * 1000}
+        return None
     command = arguments.get('cmd') if tool == 'exec_command' else arguments.get('command')
     if tool == 'run_command':
         command = arguments.get('CommandLine') or command
     return _literal(command)
-
-
-def _instant(value):
-    if type(value) in (int, float) and 0 < value <= 8640000000000000:
-        return int(value)
-    if type(value) is str and len(value) <= 40 and 'T' in value:
-        try:
-            time = datetime.fromisoformat(value.replace('Z', '+00:00'))
-            if time.tzinfo:
-                return int(time.timestamp() * 1000)
-        except (ValueError, OSError, OverflowError):
-            pass
-    return None
 
 
 def project_tool_sleep(row, tool, arguments, source=None):
@@ -87,8 +84,8 @@ def project_tool_sleep(row, tool, arguments, source=None):
     if not plan:
         return
     if source:
-        started = _instant(source.get('startedAtMs'))
-        ended = _instant(source.get('completedAtMs'))
+        started = instant_ms(source.get('startedAtMs'))
+        ended = instant_ms(source.get('completedAtMs'))
         if started and ended and ended >= started and not plan.get('prefix'):
             plan['elapsedMs'] = ended - started
         elif started and source.get('status') in ('inProgress', 'running', 'RUNNING') and source.get('completedAtMs') is None:
@@ -96,10 +93,21 @@ def project_tool_sleep(row, tool, arguments, source=None):
     row.update(sleep=plan, activityType='wait')
 
 
-def end_tool_sleep(row):
+def start_tool_sleep(row, started_at):
+    plan = row.get('sleep') if row else None
+    started = instant_ms(started_at)
+    if plan and started and 'elapsedMs' not in plan and not plan.get('running'):
+        plan.update(startedAt=started, running=True)
+
+
+def end_tool_sleep(row, completed_at=None):
     if row and row.get('sleep', {}).get('running'):
-        row['sleep'].pop('running')
-        row['sleep'].pop('startedAt')
+        plan = row['sleep']
+        plan.pop('running')
+        start = plan.pop('startedAt')
+        end = instant_ms(completed_at)
+        if end and end >= start and not plan.get('prefix'):
+            plan['elapsedMs'] = end - start
 
 
 def record_tool_timing(turn, method, params):
@@ -178,16 +186,16 @@ def native_sleep(item, turn=None, *, last=False):
         if timing.get('startedAtMs') is None or timing['startedAtMs'] == event.get('startedAtMs'):
             timing = event
     status = item.get('status')
-    started = _instant(item.get('startedAtMs')) or _instant(timing.get('startedAtMs'))
+    started = instant_ms(item.get('startedAtMs')) or instant_ms(timing.get('startedAtMs'))
     if not started and kind == 'commandExecution':
-        started = _instant(_by_id((turn or {}).get('commandExecutionStartedAtMsById'), key))
+        started = instant_ms(_by_id((turn or {}).get('commandExecutionStartedAtMsById'), key))
     ended = item.get('completedAtMs')
     if ended is None:
         ended = timing.get('completedAtMs')
     # For commandExecution, durationMs is measured time, not the requested
     # delay. A compound command also includes work after the leading sleep.
     if ended is not None or status in ('completed', 'failed', 'interrupted', 'cancelled', 'canceled'):
-        end = _instant(ended)
+        end = instant_ms(ended)
         elapsed = end - started if started and end else item.get('durationMs') if kind == 'commandExecution' else None
         if not plan.get('prefix') and type(elapsed) is int and 0 <= elapsed <= _SAFE_MS:
             plan['elapsedMs'] = elapsed
@@ -200,7 +208,7 @@ def native_sleep(item, turn=None, *, last=False):
     # Native sleep has no status on some desktops. Only the last item in
     # the live turn can have that implicit state. Other tools need evidence.
     if status in ('inProgress', 'running') or status is None and (last if kind == 'sleep' else timing.get('isInProgress') is True):
-        started = started or _instant(item.get('timestamp'))
+        started = started or instant_ms(item.get('timestamp'))
         if started:
             plan.update(startedAt=started, running=True)
     return plan

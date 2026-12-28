@@ -68,6 +68,28 @@
   const fields=(value,names)=>Object.fromEntries(names.filter(name=>value?.[name]!==undefined).map(name=>[name,value[name]]));
   const rowFields='key version bodyChars bodyHash id role kind turnId turnStatus order status title text timestamp phase truncated totalChars textLength byteLength attachments fileSummary activityFiles activityInputLength activityOutputOffset agentEvent toolName activityType commandActions sleep model effort turnStartedAt turnCompletedAt turnCompletionKnown turnError originalQuestion interaction hasDetail processCursor detailCursor processCount count firstKey lastKey'.split(' ');
   const safeRow=row=>fields({...row,phase:row.phase||(row.role==='assistant'&&row.forkable===true?'final_answer':undefined)},rowFields);
+  // The version identifies the body, not its lifecycle. In a fresh index
+  // the absence of an optional flag clears it, including a prior false.
+  function indexedRow(content,item){
+    const row={...content,...item};
+    if(item.turnStatus!==undefined){
+      // Some native apps expose precise boundaries for the latest turn only.
+      // Reuse a verified pair solely on the same unchanged, still final reply.
+      const sameAnswer=item.turnStatus==='completed'&&content.turnStatus==='completed'&&
+        item.phase==='final_answer'&&content.phase===item.phase&&item.turnId===content.turnId&&
+        item.key===content.key&&item.version===content.version&&item.timestamp!=null&&item.timestamp===content.timestamp&&
+        item.turnCompletionKnown!==false&&content.turnCompletionKnown!==false&&
+        content.turnStartedAt!=null&&content.turnCompletedAt!=null&&
+        !('turnStartedAt' in item)&&!('turnCompletedAt' in item);
+      if(!('turnCompletionKnown' in item))delete row.turnCompletionKnown;
+      if(!('sleep' in item))delete row.sleep;
+      if(!sameAnswer){
+        if(!('turnStartedAt' in item))delete row.turnStartedAt;
+        if(!('turnCompletedAt' in item))delete row.turnCompletedAt;
+      }
+    }
+    return row;
+  }
   const contextFields=['contextUsage','contextUsageStatus','lastPromptContextUsage'];
   const safePage=page=>({
     ...fields(page,['version','sourceVersion','key','group','before','after','next','hasMore','hasEarlier','hasLater','previous','range','turns','offset','limit','sequence','epoch','reset']),
@@ -282,7 +304,7 @@
         if(validation.source!=='manual'&&memory.bans.has(item.turnId))continue;
         const content=updates.get(item.key)||validation.resident.get(item.key);
         if(content?.version!==item.version||content.textRef)return null;
-        const row={...content,...item};rows.push(row);kept.push(item);
+        const row=indexedRow(content,item);rows.push(row);kept.push(item);
       }
       for(const key of wire.deleted||[])memory.rows.delete(key);
       const held=memory.pages.get(runningPage);
@@ -320,7 +342,7 @@
       const owner=this.owner,gen=this.generation,epoch=this.epoch;
       const memory=this.resident.get(scope),saved=memory?.pages.get(pageKey('recent',{}));
       if((native()||this.permitted(scope))&&saved?.index?.length&&saved.index.every(item=>!memory.bans.has(item.turnId)&&memory.rows.get(item.key)?.version===item.version)){
-        return {...saved,rows:saved.index.map(item=>({...memory.rows.get(item.key),...item})),files:[],
+        return {...saved,rows:saved.index.map(item=>indexedRow(memory.rows.get(item.key),item)),files:[],
           meta:{...saved.meta,requests:[]}};
       }
       if(!native())return this.read(scope,'recent',{});
@@ -755,7 +777,7 @@
       const page=saved;if(!page)return null;
       const rows=await this.disk.get(scope,'row',page.index.map(item=>item.key));
       if(!this.active(scope)||this.generation!==gen||this.epoch!==epoch||page.index.some((item,i)=>rows[i]?.version!==item.version||bans.has(item.turnId)))return null;
-      return {...page,rows:rows.map((row,i)=>({...row,...page.index[i]})),items:mode==='process'?rows:undefined};
+      return {...page,rows:rows.map((row,i)=>indexedRow(row,page.index[i])),items:mode==='process'?rows:undefined};
     }
     write(scope,mode,params,wire,options={}){
       const prior=this.pending.get(scope)||Promise.resolve();
@@ -779,7 +801,7 @@
         if(source!=='manual'&&bans.has(item.turnId))continue;
         const content=updated.get(item.key)||validation.resident?.get(item.key);
         if(content?.version!==item.version)return null;
-        const row={...content,...item};
+        const row=indexedRow(content,item);
         if(row.textRef){
           if(!validation.held?.has(row.textRef))return null;
           row.text=validation.held.get(row.textRef);delete row.textRef;
@@ -894,7 +916,7 @@
         const item=wire.index[i],fresh=updated.get(item.key),cached=old[i];
         if(source!=='manual'&&bans.has(item.turnId))continue;
         if(!fresh&&cached?.version!==item.version)return null;
-        const row={...(fresh||cached),...item};
+        const row=indexedRow(fresh||cached,item);
         if(fresh?.textRef){
           const held=validation?.held||this.scopes.get(scope)?.held;
           if(!held?.has(fresh.textRef))return null;
