@@ -104,7 +104,7 @@ class PublishedUpgradeProvenanceTests(unittest.TestCase):
                'status': 'completed', 'conclusion': 'success'}
         with patch.dict(os.environ, {'SOURCE_REF': source, 'CANDIDATE_RUN_ID': '123', 'SOURCE_ONLY': 'true'}), \
                 patch.object(prepare.subprocess, 'run') as ancestry, \
-                patch.object(prepare.subprocess, 'check_output', side_effect=[json.dumps({'version': prepare.VERSION}).encode(), '.github/workflows/desktop.yml\n']), \
+                patch.object(prepare.subprocess, 'check_output', side_effect=[json.dumps({'version': prepare.VERSION}).encode(), '.github/workflows/desktop.yml\ntests/browser/codex-initialization.browser.js\n']), \
                 patch.object(prepare, 'api', return_value=run) as api, \
                 patch.object(prepare.urllib.request, 'urlretrieve') as download:
             prepare.main()
