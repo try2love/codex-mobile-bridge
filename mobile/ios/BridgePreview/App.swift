@@ -1493,12 +1493,23 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             if current() && !any {exhausted()}
         }
     }
+    // 页面不可用（重载失败、连接超时）时的自动恢复候选：前台、自动模式、有信道记录，且存在除当前入口外可验证的入口。
+    // 只要这里非空，就先并行竞速候选入口，全部失败才退回离线阅读器。
+    private func autoChannelCandidates()->[String] {
+        guard web != nil, channelRecord(origin) != nil,
+              defaults.string(forKey: preferenceKey("channel-mode", origin)) != "manual",
+              UIApplication.shared.applicationState == .active else { return [] }
+        return addresses(origin).filter { url in
+            guard url != origin else { return false }
+            return DirectGatewayProtocol.lan(origin) || (channelWiFi && DirectGatewayProtocol.lan(url))
+        }
+    }
     @discardableResult private func checkChannels(failure:Bool,forced:String?=nil,inspect:Bool=false,reason:String="signal")->Bool{
         guard channelRecord(origin) != nil,let web else{return false}
         if forced != nil || inspect {return raceChannels(failure:failure,forced:forced,inspect:inspect)}
         if pageReady {web.evaluateJavaScript("window.BridgeChannelLink?.check('\(reason)')",completionHandler:nil)}
-        else if failure,defaults.string(forKey:preferenceKey("channel-mode",origin)) != "manual" {
-            let urls=addresses(origin).filter{$0 != origin && (DirectGatewayProtocol.lan(origin) || (channelWiFi && DirectGatewayProtocol.lan($0)))}
+        else if failure {
+            let urls=autoChannelCandidates()
             if !urls.isEmpty{_ = raceChannels(failure:true,allowed:urls)}
         }
         return true
@@ -1549,7 +1560,14 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             guard !inspect,select else{return}
             if url==address,self.pageReady {view.evaluateJavaScript("window.BridgeChannelLink?.check()",completionHandler:nil)}
             if url != address,let requested=view.url ?? self.requestedRoute {self.moveChannel(address,d,to:url,requested:requested,view:view,failure:failure,current:current)}
-        },exhausted:{if notifyFailure{self.channelUnavailable()}else if forced != nil {self.routeNotice(MobileStrings.text("信道暂不可达"))}},finished:{
+        },exhausted:{
+            if notifyFailure{self.channelUnavailable()}
+            else if forced != nil {self.routeNotice(MobileStrings.text("信道暂不可达"))}
+            // 恢复竞速全部失败，此时才退回离线阅读器；showConnectionError 里已经跳过自动打开，避免 clear() 把竞速掐断。
+            if self.generation == screen, self.origin == address, self.connectionError != nil, !self.pageReady {
+                self.offlineList(address, automatic: true)
+            }
+        },finished:{
             if inspect,self.inspectionGeneration==screen {self.inspectionGeneration=nil;view.evaluateJavaScript("window.dispatchEvent(new Event('bridge-channel-sample'))",completionHandler:nil)}
         })
         return true
@@ -2725,7 +2743,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }, button(MobileStrings.text("管理这台电脑"),symbol:"slider.horizontal.3"){[weak self] in
             if self?.cloudView == true { self?.cloudDirectory() } else { self?.manageComputer(address) }
         }, button(MobileStrings.text("返回电脑列表"), symbol: "desktopcomputer") { [weak self] in self?.home() }]))
-        if knownConnection(address) { offlineList(address, automatic: true) }
+        if knownConnection(address), autoChannelCandidates().isEmpty { offlineList(address, automatic: true) }
     }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         if webView === offlineReader, let id = readerAccount?.id { closeOfflineReader(id) }
