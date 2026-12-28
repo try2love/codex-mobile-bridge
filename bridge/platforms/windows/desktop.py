@@ -22,6 +22,26 @@ def image_key(path):
     return os.path.normcase(name)
 
 
+def matches_installation_file(argument, selected):
+    """Match an argv path to an already selected file, not a process by name.
+
+    A worker's installation directory matters (relative resources, profiles).
+    Accept a verified local alias, not a different tree containing a hard link.
+    """
+    if os.fspath(argument) == os.fspath(selected):
+        return True
+    try:
+        left, right = Path(argument), Path(selected)
+        if not left.is_absolute() or not right.is_absolute():
+            return False
+        if os.name == 'nt' and any(not re.match(r'^(?:\\\\\?\\)?[A-Za-z]:\\', str(p)) for p in (left, right)):
+            return False
+        return (image_key(left.resolve(strict=True)) == image_key(right.resolve(strict=True))
+                and os.path.samefile(left, right))
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
 def _process_ids(kernel):
     capacity = 1024
     used = wintypes.DWORD()

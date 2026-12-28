@@ -190,7 +190,8 @@ class CodexNativeQuit(unittest.TestCase):
         cls.helper = cls.folder/'codex-quit-helper.exe'
         built = subprocess.run([str(cls.framework/'csc.exe'), '/nologo', '/target:exe', '/platform:x64', '/out:'+str(cls.helper),
             *['/reference:'+str(cls.framework/'WPF'/name) for name in ('UIAutomationClient.dll', 'UIAutomationTypes.dll', 'WindowsBase.dll')],
-            str(ROOT/'bridge/platforms/windows/codex-quit-helper.cs')], capture_output=True, text=True, timeout=30)
+            str(ROOT/'bridge/platforms/windows/codex-quit-helper.cs'),
+            str(ROOT/'bridge/platforms/windows/executable-identity.cs')], capture_output=True, text=True, timeout=30)
         if built.returncode:
             raise AssertionError(built.stdout+built.stderr)
 
@@ -217,7 +218,10 @@ class CodexNativeQuit(unittest.TestCase):
             except OSError:
                 shutil.copy2(source, destination)
             return destination
+        import _winapi
         shutil.copytree(runtime, target, copy_function=link)
+        alias = self.folder/'installed'
+        _winapi.CreateJunction(str(target), str(alias))
         app = target/'resources/app'; app.mkdir()
         (app/'package.json').write_text(json.dumps({'name': 'codex-menu-fixture', 'version': '1.0.0', 'main': 'main.js'}), encoding='utf-8')
         (app/'main.js').write_text(MAIN, encoding='utf-8')
@@ -246,7 +250,8 @@ class CodexNativeQuit(unittest.TestCase):
                     cancel.unlink(missing_ok=True)
                     if mode in ('cancelled', 'closed-cancelled'):
                         cancel.write_text('cancel', encoding='utf-8')
-                    helper, _ = desktop.start([self.helper, str(pid), '--quit', target/'electron.exe', str(created_filetime(pid)+(1 if mode == 'wrong-creation' else 0)), cancel], log, target)
+                    expected = alias if mode in ('normal', 'pending', 'wrong-creation') else target
+                    helper, _ = desktop.start([self.helper, str(pid), '--quit', expected/'electron.exe', str(created_filetime(pid)+(1 if mode == 'wrong-creation' else 0)), cancel], log, target)
                     exit_code = desktop.wait(helper, 23)
                     self.assertIsNotNone(exit_code, 'helper exceeded its deadline')
                     output = log.read_text(encoding='utf-8-sig')

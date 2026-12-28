@@ -237,7 +237,8 @@ class WindowsNativeWindowSelectors(unittest.TestCase):
         built = subprocess.run([str(cls.framework/'csc.exe'), '/nologo', '/target:exe', '/platform:x64',
             '/out:'+str(cls.helper), *['/reference:'+str(cls.framework/'WPF'/name) for name in
             ('UIAutomationClient.dll', 'UIAutomationTypes.dll', 'WindowsBase.dll')],
-            str(ROOT/'bridge/platforms/windows/claude-helper.cs')], capture_output=True, text=True, timeout=30)
+            str(ROOT/'bridge/platforms/windows/claude-helper.cs'),
+            str(ROOT/'bridge/platforms/windows/executable-identity.cs')], capture_output=True, text=True, timeout=30)
         if built.returncode:
             raise AssertionError(built.stdout + built.stderr)
 
@@ -260,7 +261,13 @@ class WindowsNativeWindowSelectors(unittest.TestCase):
         self.assertIn('background Console readiness OK', result.stdout)
 
     def test_readonly_inspection_finds_owned_window_instead_of_main_window_hint(self):
-        source, fixture = self.folder/'fixture.cs', self.folder/'Claude.exe'
+        import _winapi
+        package = self.folder/'package'
+        alias = self.folder/'WindowsApps'
+        other = self.folder/'other'
+        package.mkdir()
+        other.mkdir()
+        source, fixture = self.folder/'fixture.cs', package/'Claude.exe'
         source.write_text('''using System;
 using System.Diagnostics;
 using System.IO;
@@ -286,7 +293,12 @@ class Fixture {
             capture_output=True, text=True, timeout=30)
         self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
         ready, stop = self.folder/'window.ready', self.folder/'window.stop'
-        process = subprocess.Popen([str(fixture), str(ready), str(stop)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        # Start by the package junction, then present the resolved image as
+        # discovery does. A byte-identical copy must not identify this process.
+        shutil.copyfile(fixture, other/fixture.name)
+        _winapi.CreateJunction(str(package), str(alias))
+        process = subprocess.Popen([str(alias/fixture.name), str(ready), str(stop)], stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
         try:
             deadline = time.monotonic()+10
             while not ready.exists() and process.poll() is None and time.monotonic() < deadline:
@@ -301,11 +313,19 @@ class Fixture {
             # Windows input-method overlays can themselves become the .NET
             # "main" window; the owned application window is excluded either way.
             self.assertNotEqual(diagnostic['mainWindowHandle'], int(window))
-            self.assertEqual(diagnostic['selectedWindowHandle'], int(window))
+            self.assertEqual(diagnostic['selectedWindowHandle'], int(window), diagnostic)
             selected = next(row for row in diagnostic['windows'] if row['handle'] == int(window))
             self.assertTrue(selected['visible'])
             self.assertNotEqual(selected['owner'], 0)
             self.assertTrue(selected['eligible'])
+            alias.rmdir()
+            _winapi.CreateJunction(str(other), str(alias))
+            for wrong in (alias/fixture.name, other/fixture.name, self.folder/'missing.exe'):
+                with self.subTest(wrong=wrong):
+                    result = subprocess.run([str(self.helper), pid, '--inspect-window', str(wrong)],
+                                            capture_output=True, text=True, encoding='utf-8-sig', timeout=10)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn('目标不是 Claude', result.stdout + result.stderr)
         finally:
             stop.write_text('stop', encoding='utf-8')
             process.communicate(timeout=22)
@@ -381,7 +401,9 @@ class Fixture {
                     handles.append(handle)
                 startup = Startup()
                 startup.cb = ctypes.sizeof(startup)
-                startup.desktop = 'winsta0\\' + name
+                # Use the private desktop on the current station, including
+                # a non-interactive Windows test runner.
+                startup.desktop = name
                 startup.flags = 0x100
                 startup.stdin, startup.stdout, startup.stderr = handles[0], handles[1], handles[1]
                 info = ProcessInfo()
@@ -406,7 +428,12 @@ class Fixture {
             self.assertTrue(kernel.GetExitCodeProcess(info.process, ctypes.byref(code)))
             return code.value
 
-        source, fixture = self.folder/'quit-fixture.cs', self.folder/'Claude.exe'
+        import _winapi
+        package = self.folder/'quit-package'
+        alias = self.folder/'quit-link'
+        package.mkdir()
+        _winapi.CreateJunction(str(package), str(alias))
+        source, fixture = self.folder/'quit-fixture.cs', package/'Claude.exe'
         source.write_text('''using System;
 using System.Diagnostics;
 using System.IO;
@@ -507,7 +534,8 @@ class QuitFixture {
                 prefix = str(iteration)+'-'+mode
                 ready, stop, marker = (self.folder/(prefix+suffix) for suffix in ('.ready', '.stop', '.invoked'))
                 app_output = self.folder/(prefix+'.app.log')
-                app = launch([fixture, ready, stop, marker, mode], app_output)
+                image = alias/fixture.name if iteration == 0 or mode == 'initialize' else fixture
+                app = launch([image, ready, stop, marker, mode], app_output)
                 helper = None
                 try:
                     # Cold WPF startup is outside the helper's action budget.

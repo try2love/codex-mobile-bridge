@@ -34,15 +34,17 @@ def build():
             subprocess.run([helper, '--self-check'], check=True, timeout=10)
     elif sys.platform == 'win32':
         framework = Path(os.environ.get('WINDIR', 'C:/Windows'))/'Microsoft.NET/Framework64/v4.0.30319'
-        for native_source, output_name in [(source/'windows/claude-helper.cs', 'claude-bridge-helper.exe'),
-                                           (source/'windows/codex-quit-helper.cs', 'codex-quit-helper.exe'),
-                                           (source/'windows/codex-launcher.cs', 'codex-launcher.exe')]:
+        identity = source/'windows/executable-identity.cs'
+        for output_name, *sources in [
+                ('claude-bridge-helper.exe', source/'windows/claude-helper.cs', identity),
+                ('codex-quit-helper.exe', source/'windows/codex-quit-helper.cs', identity),
+                ('codex-launcher.exe', source/'windows/codex-launcher.cs')]:
             subprocess.run([str(framework/'csc.exe'), '/nologo', '/target:exe', '/platform:x64', '/optimize+', '/debug-',
                             '/out:'+str(target/output_name),
                             *['/reference:'+str(framework/'WPF'/name) for name in
                               ['UIAutomationClient.dll', 'UIAutomationTypes.dll', 'WindowsBase.dll']],
                             '/reference:System.Web.Extensions.dll',
-                            str(native_source)], check=True)
+                            *map(str, sources)], check=True)
             subprocess.run([str(target/output_name), '--self-check'], check=True)
     return target
 

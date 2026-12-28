@@ -37,3 +37,5 @@ Windows 上，`DesktopApp.processes()` 只需要同一会话内的 PID 和可执
 ## 既有笔记
 
 已检索活跃决策中的进程清单、快照、查询与 `desktop.py`。[客户端状态读取](2026-10-14-client-status-startup.md)和[桌面事件刷新](2026-11-30-desktop-event-refresh-recovery.md)规定展示时机，本文只改变 Windows 查询方式。其他命中涉及不同平台、安装、升级或退出流程，原决定保持有效。
+
+原生操作遇到包目录联接时，另见 [Windows 程序文件身份校验](2026-12-29-windows-executable-identity.md)。
