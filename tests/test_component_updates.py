@@ -1,11 +1,12 @@
 """One-shot component activation and user intent are scoped to one installation."""
 from contextlib import ExitStack
 import tempfile
+import threading
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from bridge.clients.component_update import ComponentUpdate
+from bridge.clients.component_update import ComponentUpdate, activate_owned
 from bridge.clients.manager import DesktopSessions, read_client_settings
 
 
@@ -54,6 +55,53 @@ class ComponentUpdateTests(unittest.TestCase):
         self.assertTrue(update.begin('second', token))
         with self.assertRaises(ValueError):
             update.begin('second', token)
+
+    def test_owned_updates_offer_force_without_consuming_pending_receipts(self):
+        scratch = Path(__file__).resolve().parents[1]/'.tmp'
+        scratch.mkdir(exist_ok=True)
+        for provider in ('deepseek', 'zcode'):
+            with self.subTest(provider=provider), tempfile.TemporaryDirectory(dir=scratch) as root, ExitStack() as stack:
+                manager = DesktopSessions(root, gateway_running=True)
+                stack.callback(manager.close)
+                manager.config['enabled'] = {provider: True}
+                slot = manager.component_updates[provider]
+                adapter = manager.adapters[provider] = Mock(receipts_path=None)
+                row = {'id': provider, 'installed': True}
+                identity = ('app', 'endpoint')
+                receipts = [('first', 'old', '{"status":"unknown"}'), ('second', 'new', '{"status":"queued"}')]
+                manager.db.executemany('INSERT INTO requests VALUES (?,?,?)', receipts)
+                manager.db.commit()
+                stack.enter_context(patch.object(manager, '_descriptor', return_value=row))
+                audit = stack.enter_context(patch.object(manager, '_assert_idle'))
+                force_stop = stack.enter_context(patch('bridge.clients.lifecycle.force_stop_client'))
+                validate, replace = Mock(), Mock()
+                def activate(token=None):
+                    activate_owned(manager, provider, adapter, row, identity, {'running': True},
+                        force=token, current=lambda: True, validate=validate,
+                        inspect=lambda _: {'running': False, 'unknown': False}, replace=replace)
+                with self.assertRaisesRegex(ValueError, '待核对'):
+                    activate()
+                self.assertTrue(slot.view()['canForce'])
+                token = slot.view()['target']
+                with self.assertRaises(ValueError):
+                    activate('stale')
+                with patch.object(manager.desktop_logins, 'pending', return_value=True), self.assertRaises(ValueError):
+                    activate(token)
+                for guards in (manager.locks, manager.interrupt_locks):
+                    lock = threading.Lock()
+                    with patch.dict(guards, {provider: lock}), lock, self.assertRaises(ValueError):
+                        activate(token)
+                force_stop.assert_not_called()
+                activate(token)
+                audit.assert_not_called()
+                validate.assert_called_once()
+                force_stop.assert_called_once()
+                replace.assert_called_once()
+                self.assertEqual(slot.view()['state'], 'applying')
+                self.assertEqual(manager.db.execute('SELECT * FROM requests ORDER BY id').fetchall(), receipts)
+                with self.assertRaises(ValueError):
+                    activate(token)
+                force_stop.assert_called_once()
 
     def test_settings_do_not_enable_disable_or_force_a_client(self):
         scratch = Path(__file__).resolve().parents[1]/'.tmp'

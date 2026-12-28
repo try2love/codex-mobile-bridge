@@ -99,16 +99,24 @@ def activate_owned(manager, provider, adapter, row, identity, state, *, force, c
     """Coordinate owned desktop processes. Adapters supply their own proofs and relaunch."""
     update = manager.component_updates[provider]
 
-    def check():
+    def check(*, offer=False):
         if (not current() or manager.closed.is_set() or not manager.gateway_running or manager.settings_unavailable
                 or not manager.native_enabled(provider) or manager.adapters.get(provider) is not adapter
                 or manager._descriptor(provider) != row or provider in manager.account_operations
                 or manager.pending_resumes[provider]):
             raise ValueError(CHANGED)
         manager._require_login_idle(provider)
-        with manager.db_lock:
-            if manager._has_blocking_receipts(manager._receipts(adapter), provider, adapter):
-                raise ValueError('有待核对的操作，请先在原客户端处理')
+        if offer:
+            setup = manager.config.get('setup', {}).get(provider, {})
+            update.offer(identity, force_supported=not (row.get('nativeProfile') or row.get('excludeProfiles')),
+                         submitted=setup.get('submittedUpdateEndpoint') == identity[-1])
+        # Receipts survive a lost reply. Keep the manual action available, but
+        # never bypass the live write and interrupt locks below.
+        if force is None:
+            with manager.db_lock:
+                if manager._has_blocking_receipts(manager._receipts(adapter), provider, adapter):
+                    update.blocked()
+                    raise ValueError('有待核对的操作，请先在原客户端处理')
 
     def stopped():
         check()
@@ -130,10 +138,7 @@ def activate_owned(manager, provider, adapter, row, identity, state, *, force, c
         return nullcontext()
 
     with manager.client_lock:
-        check()
-        setup = manager.config.get('setup', {}).get(provider, {})
-        update.offer(identity, force_supported=not (row.get('nativeProfile') or row.get('excludeProfiles')),
-                     submitted=setup.get('submittedUpdateEndpoint') == identity[-1])
+        check(offer=True)
         if not update.should_check(force):
             return
     if force is None:

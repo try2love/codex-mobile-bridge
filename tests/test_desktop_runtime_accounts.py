@@ -376,6 +376,44 @@ class DesktopRuntimeAccountsTests(unittest.TestCase):
         check({'threadGoal':{'status':'complete'}}, 'owner')
         self.mocks['stop'].assert_not_called()
 
+    def test_force_update_preserves_unresolved_intents_but_never_interrupts_a_writer(self):
+        self.enable_update()
+        self.bridge.message_actions = {
+            'first': {'action': 'side-chat', 'status': 'unknown'},
+            'second': {'action': 'edit', 'status': 'unknown'},
+        }
+        self.manager.prepare_desktop_runtime(self.app)
+        token = self.update.view()['target']
+        self.assertIsNone(self.update.idle_since)
+        self.bridge.assert_desktop_idle.assert_not_called()
+        self.bridge.submissions['t:id'] = {'status': 'queued'}
+        self.bridge.goal_commands = {'intent': {'state': 'sent'}}
+        def receipts():
+            return json.dumps([self.bridge.message_actions, self.bridge.submissions, self.bridge.goal_commands])
+        original = receipts()
+        entered, release = threading.Event(), threading.Event()
+        def write():
+            with self.manager.gate.host('local'):
+                entered.set()
+                release.wait(10)
+        with patch('bridge.clients.lifecycle.force_stop_client', side_effect=self.mocks['stop'].side_effect) as force:
+            writer = threading.Thread(target=write)
+            writer.start()
+            try:
+                self.assertTrue(entered.wait(3))
+                with self.assertRaisesRegex(ValueError, '其他操作'):
+                    self.manager.prepare_desktop_runtime(self.app, force_update=token)
+                force.assert_not_called()
+            finally:
+                release.set()
+                writer.join(3)
+            self.manager.prepare_desktop_runtime(self.app, force_update=token)
+            force.assert_called_once()
+            self.app.start.assert_called_once()
+            self.bridge.assert_desktop_idle.assert_not_called()
+            self.assertIsNone(self.update.view())
+            self.assertEqual(receipts(), original)
+
     def test_force_is_single_use_and_rechecks_owner_even_when_a_sleep_blocks_idle(self):
         self.enable_update()
         self.bridge.assert_desktop_idle.side_effect = ValueError('busy')

@@ -1392,16 +1392,14 @@ class Accounts:
                 or state.get('backgroundTerminals')):
             raise ValueError('Codex 仍有目标或后台任务在运行')
 
-    def _check_component_writes(self, *, force=False):
-        # The gate excludes new submissions. Check persistent intents directly
-        # without projecting the entire transcript just to test for live work.
+    def _check_component_idle(self):
+        # The exclusive operation gate protects in-flight writes in both modes.
+        # Durable intents can outlive the writer and only veto automatic restarts.
         for source in [self.bridge, *self.bridge.remote_bridges.values()]:
             for name, field in (('goal_commands', 'state'), ('message_actions', 'status'), ('submissions', 'status')):
                 if any(row.get(field) in ('queued', 'unknown', 'pending', 'sent')
                        for row in list(getattr(source, name, {}).values())):
                     raise ValueError('有待核对的聊天操作，请处理后再更新接入组件')
-            if force:
-                continue
             with source.lock:
                 live = list(source.live.values())
             for session in live:
@@ -1640,9 +1638,9 @@ class Accounts:
                 if preparation_error and state['running']:
                     raise preparation_error
                 try:
-                    if target:
-                        self._check_component_writes(force=force_update is not None)
                     if force_update is None:
+                        if target:
+                            self._check_component_idle()
                         self.bridge.assert_desktop_idle(allow_stopped_app=not state['running'], desktop_only=True,
                             desktop_executable=app.executable,
                             **({'validate_state': self._check_component_state} if target else {}),
@@ -1688,7 +1686,8 @@ class Accounts:
                         return False
                     if target:
                         desktop_runtime.check_update_target(self.home, configured, target)
-                        self._check_component_writes(force=force_update is not None)
+                        if force_update is None:
+                            self._check_component_idle()
                         if self.bridge.closed.is_set() or cancelled() or not update.begin(target, force_update):
                             self.desktop_preparation = {'state': 'ready', 'ordinaryLaunch': True}
                             return True
