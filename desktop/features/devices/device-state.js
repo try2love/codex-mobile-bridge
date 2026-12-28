@@ -1,4 +1,21 @@
 'use strict';
+// The gateway lists the most recent login first. Keep the individual rows for
+// usage, IP rules and login activity. Older gateways don't assert any grouping.
+function groupDeviceSessions(sessions) {
+  const groups = new Map();
+  for (const session of sessions) {
+    const id = (session.trustedDevice && session.deviceId) || session.id;
+    let device = groups.get(id);
+    if (!device) {
+      device = {...session, logins: []};
+      groups.set(id, device);
+    }
+    if (device.name === undefined && session.name !== undefined) device.name = session.name;
+    device.logins.push(session);
+  }
+  return [...groups.values()];
+}
+
 function DesktopDeviceState({request, redraw, feedback, setWriting}) {
   let data = null,
     draft = null,
@@ -7,6 +24,7 @@ function DesktopDeviceState({request, redraw, feedback, setWriting}) {
     error = '';
   const state = () => ({
     data,
+    devices: data ? groupDeviceSessions(data.sessions) : [],
     policy: draft ?? data?.policy,
     dirty: !!draft,
     busy: !!pending,
@@ -92,13 +110,17 @@ function DesktopDeviceState({request, redraw, feedback, setWriting}) {
       if (pending !== token) return false;
       if (!writing) error = cause.message || '设备列表读取失败';
       else if (action === 'rename' && cause.message.includes('登录设备已失效')) token.reload = true;
-      else report(cause.message, true);
+      else {
+        if (action === 'revoke-device') token.refresh = true;
+        report(cause.message, true);
+      }
       return false;
     } finally {
       if (pending === token) {
         pending = null;
         if (writing) setWriting(false);
         if (token.reload) expire(id);
+        else if (token.refresh) void load();
         else redraw();
       }
     }

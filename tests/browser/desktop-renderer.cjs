@@ -145,6 +145,15 @@ async function openOverview(page, browserName, {populated = false} = {}) {
           selected.name = name;
           result.sessions = structuredClone([sessions[1],sessions[0],sessions[2]]);
         }
+        if (action==='revoke-device' && overviewFixture.loginChanged) {
+          overviewFixture.loginChanged = false;
+          sessions.push({...selected, id:'another-login'});
+          throw Error('设备的登录记录已变化，请重新确认。');
+        }
+        if (action==='revoke' || action==='revoke-device') {
+          const remove = action==='revoke' ? [id] : request.ids;
+          overviewFixture.sessions = result.sessions = sessions.filter(s => !remove.includes(s.id));
+        }
         if (action==='block') result.sessions = sessions.filter(s=>s.ip!==selected.ip);
         if (action==='unblock') {
           overviewFixture.autoBlocks = result.autoBlocks = [];

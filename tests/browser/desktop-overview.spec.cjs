@@ -813,6 +813,84 @@ function deviceTest(name, run, populated = true) {
 }
 const devicesTab = '[data-tab=devices]',
   english = '[data-set-language=en]';
+async function pairedPhone(page) {
+  await page.evaluate(() => {
+    const {sessions, snapshot} = overviewFixture;
+    const app = {kind:'app', platform:'Android', model:'Test phone', osVersion:'15'};
+    Object.assign(sessions[0], {name:'', trustedDevice:true, deviceId:'iphone',
+      clientInfo:{...app,appVersion:'2.2.4-test.1022',build:'1022'}});
+    Object.assign(sessions[1], {trustedDevice:true,deviceId:'iphone',name:'工作手机',
+      clientInfo:{...app,appVersion:'2.2.4-test.1018',build:'1018'}});
+    Object.assign(sessions[2], {name:'旧手机',trustedDevice:true,ip:sessions[1].ip,clientInfo:{...app,build:'1009'}});
+    snapshot.runtime.instanceId = 'new-devices';
+    overviewFixture.push();
+  });
+}
+
+deviceTest('groups paired logins on both pages and revokes just the chosen login',
+  async ({page, click, dialog, rows, action, content, shot, writes}) => {
+    await pairedPhone(page);
+    await expect(page.locator('.widget-device-count')).toHaveText('2 台');
+    await click(devicesTab);
+    await expect(rows).toHaveCount(2);
+    await expect(rows.first()).toContainText('2 条登录记录');
+    await expect(rows.first()).toContainText('1022');
+    await expect(rows.first()).not.toContainText('1018');
+    await expect(rows.first()).not.toContainText('1022 (1022)');
+    await expect(rows.last()).toContainText('1009');
+    await shot('grouped-home');
+    await click(0);
+    await expect(action('login-safari')).toContainText('1018');
+    await expect(action('login-iphone')).toContainText('1022');
+    await expect(action('revoke')).toContainText('解除绑定');
+    await expectNoOverflow(content);
+    await shot('grouped-device');
+    await click('login-safari');
+    await expect(action('revoke')).toContainText('撤销这次登录');
+    await expect(content).not.toContainText('解除绑定');
+    await click('back');
+    await expect(action('login-safari')).toBeFocused();
+    await click('login-safari','revoke');
+    await expect(dialog).toContainText('1018');
+    await expect(dialog).toContainText('其他登录不受影响');
+    await shot('one-login');
+    await click('ok');
+    await expect(content).toContainText('1022');
+    await expect(content).not.toContainText('1018');
+    await expect(action('revoke')).toContainText('解除绑定');
+    await click('back');
+    await expect(rows).toHaveCount(2);
+    expect(await writes()).toEqual([{action:'revoke',id:'safari'}]);
+  });
+
+deviceTest('requires a new confirmation after membership changes and keeps unverified phones',
+  async ({page, click, dialog, rows, action, content, shot, writes}) => {
+    await pairedPhone(page);
+    const phone = page.locator('.device-pill').filter({hasText:'Test phone'});
+    await phone.click();
+    await click('revoke');
+    await expect(dialog).toContainText('2 条直连登录');
+    await expect(dialog).toContainText('云服务绑定不受影响');
+    await shot('whole-device');
+    await page.keyboard.press('Escape');
+    expect(await writes()).toEqual([]);
+    await click('revoke');
+    await page.evaluate(() => {overviewFixture.loginChanged = true;});
+    await click('ok');
+    await expect(dialog).not.toBeVisible();
+    await expect(action('revoke')).toContainText('3 条直连登录');
+    const first = {action:'revoke-device',id:'iphone',ids:['iphone','safari']};
+    expect(await writes()).toEqual([first]);
+    await click(english,'revoke');
+    await expect(dialog).toContainText('All 3 direct logins');
+    await expectNoOverflow(content);
+    await shot('whole-device-english');
+    await click('ok');
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText('1009');
+    expect(await writes()).toEqual([first,{...first,ids:[...first.ids,'another-login']}]);
+  });
+
 deviceTest('existing phone confirmation accepts six digits only for the selected phone',
   async ({page, click, dialog, field, fill, writes}) => {
     await page.evaluate(() => Object.assign(overviewFixture.sessions[0], {trustedDevice: true, confirmationPending: true}));
