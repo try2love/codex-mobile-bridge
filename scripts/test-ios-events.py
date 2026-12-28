@@ -214,6 +214,10 @@ final class UNUserNotificationCenter {
     }
 }
 struct Downloads { func pause() {} }
+final class FixtureReplyReader {
+    private(set) var stops = 0
+    func stop() { stops += 1 }
+}
 struct ConnectionDiscovery { func cancel() {}; static func descriptor(_ auth: [String: Any], secret: String) -> [String: Any] { auth } }
 final class FixtureWeb: NSObject { var url: URL?; func evaluateJavaScript(_ source: String, completionHandler: ((Any?, Error?) -> Void)?) {} }
 enum DisplayStorage { static func gateway(_ auth: [String: Any]) -> String? { nil } }
@@ -298,6 +302,7 @@ var routeAttempted = false
     var inboxStreams: [String: Task<Void, Never>] = [:]
 
     let downloads = Downloads()
+    let replyReader = FixtureReplyReader()
     var offlineWiFi = false
     func resumeOfflineReader() {}
     func pushOfflineState(foreground: Bool? = nil) {}
@@ -326,7 +331,12 @@ methods = '''
     func clearCloud(_ data: [String: Any], address: String, done: @escaping () -> Void) { clearInbox(data, address: address, done: done) }
     func info(_ message: String) { preconditionFailure(message) }
     func foreground() { UIApplication.shared.applicationState = .active; active() }
-    func background() { UIApplication.shared.applicationState = .background; inactive() }
+    func background() {
+        let previousStops = replyReader.stops
+        UIApplication.shared.applicationState = .background
+        inactive()
+        precondition(replyReader.stops == previousStops + 1, "Leaving the foreground must stop reply playback")
+    }
     func full(_ done: @escaping (Result<[String: Any], Error>) -> Void) { fetch(done) }
     func remember() { rememberConnection() }
     func rejected(_ address: String) -> Bool { inboxRejected.contains(address) }
