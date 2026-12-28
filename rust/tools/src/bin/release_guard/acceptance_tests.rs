@@ -44,7 +44,14 @@ fn restricted_paths() {
     }
     assert!(source::allowed(&["RELEASE_NOTES.md".into()], false).is_err());
     source::allowed(&["RELEASE_NOTES.md".into()], true).unwrap();
-    source::allowed(&[DESKTOP.into()], false).unwrap();
+    source::allowed(
+        &[
+            DESKTOP.into(),
+            "tests/browser/codex-initialization.browser.js".into(),
+        ],
+        false,
+    )
+    .unwrap();
 }
 #[test]
 fn native_exception() {

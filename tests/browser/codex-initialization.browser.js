@@ -20,7 +20,8 @@ async function runCodexInitializationChecks(){
     check(!!initialize(),'disconnected App offers initialization in remote management');
     let pending=nav.initialize('codex');
     let dialog=document.querySelector('dialog.client-disable-dialog[open]');
-    check(!!dialog&&dialog.textContent.includes('正常退出并重新启动 Codex'),'confirmation explains one automatic restart');
+    check(!!dialog&&/优先恢复.*原生连接.*重启 Codex 时会先检查任务.*活动任务或待确认操作时不会重启/.test(dialog.textContent)
+      &&dialog.textContent.includes('账号、聊天记录和草稿会保留'),'confirmation explains recovery, task protection and data retention');
     check(!dialog.textContent.includes('开发者工具'),'Codex confirmation uses its own initialization flow');
     [...dialog.querySelectorAll('button')].find(button=>button.textContent==='取消').click();await pending;
     check(calls.length===0,'cancel makes no initialization request');

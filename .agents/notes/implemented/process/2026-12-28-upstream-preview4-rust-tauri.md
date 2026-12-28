@@ -22,6 +22,8 @@ Windows 原版账号页保留[原生接入选择](../feature/2026-12-28-windows-
 
 新版 Harness 报告修订 12。安装来源按[插件身份](../architecture/2026-12-09-dsh-installation-provenance.md)核验，避免把旧清单和新脚本拼接成可写包。历史包升级沿用[发布包验收](../testing/2026-11-18-published-package-upgrade.md)的同平台原始资产和摘要，验收工具识别 12 个历史版本。移动验收由 [Rust iOS 驱动](../testing/2026-12-24-rust-ios-test-drivers.md)组装生产 Swift 片段，并在回环接口上核验新版收件箱请求。
 
+后续提交 `0af6ea8d` 核对 Codex 初始化确认框里的优先恢复、任务保护和资料保留说明。差异核验只增加 `tests/browser/codex-initialization.browser.js` 这一个精确路径。Rust 工具保留对未登记夹具、产品代码和重命名来源的拒绝，避免沿用已移除的 Python 入口。
+
 ## 关联决策审计
 
 [整体迁移方案](../../proposed/architecture/2026-12-16-rust-tauri-gateway.md)仍覆盖跨平台交付和剩余业务。[Python 残留审计](2026-12-19-python-runtime-residual-audit.md)和[Direct 退役](../simplification/2026-12-18-python-direct-codex-gateway-retirement.md)继续约束旧入口。上游 [SSH Desktop 重连](../bug-fix/2026-12-12-ssh-desktop-native-reconnect.md)依赖已经删除的 CLI 生命周期控制器。保留原 Desktop owner 的检查及同 ID 历史读取，舍弃无调用者的 Python socket 代理、原生替代写入者和后台重连。网关的[受管 SSH](../architecture/2026-12-23-rust-linux-cli-ssh-readonly-helper.md)保持只读。没有需要归档的同目标决定。
