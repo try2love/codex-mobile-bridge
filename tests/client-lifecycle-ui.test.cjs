@@ -392,3 +392,45 @@ test('unknown quit responses are never replayed and never create a second prompt
  await new Promise(resolve=>setImmediate(resolve));ui.dialog().children.at(-1).children[0].onclick();
  await assert.rejects(pending,error);assert.equal(calls,2);assert.equal(ui.document.body.children.length,0);
 });
+
+test('pending connector updates keep access enabled and use one scoped confirmation',async()=>{
+ const ui=fixture(),life=vm.runInContext('ClientLifecycle',ui.context);
+ const client={id:'codex',name:'Codex',enabled:true,componentUpdate:{target:'generation',state:'waiting',automatic:true,canForce:true}};
+ assert.equal(life.componentStatus({...client,enabled:false}),'');
+ assert.equal(life.componentStatus({enabled:true}),'');
+ assert.match(life.componentStatus(client),/空闲/);
+ const buttons=()=>ui.dialog().children.at(-1).children;
+ let pending=life.chooseComponentUpdate(client);
+ assert.equal(ui.document.activeElement,buttons()[2]);
+ buttons()[2].onclick();
+ assert.equal(await pending,null);
+ pending=life.chooseComponentUpdate(client);
+ buttons()[0].onclick();
+ assert.deepEqual({...await pending},{action:'update-client-component',provider:'codex',target:'generation',automatic:false});
+ for(const proceed of [false,true]){
+  pending=life.chooseComponentUpdate(client);
+  buttons()[1].onclick();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(ui.dialog().textContent,/运行中的任务和待审批操作/);
+  assert.equal(ui.document.activeElement,buttons()[1]);
+  buttons()[proceed?0:1].onclick();
+  const result=await pending;
+  if(proceed)assert.deepEqual({...result},{action:'update-client-component',provider:'codex',target:'generation',forceConfirmed:true});
+  else assert.equal(result,null);
+ }
+ const profile={...client,id:'deepseek:profile',componentUpdate:{...client.componentUpdate,automatic:false,canForce:false}};
+ pending=life.chooseComponentUpdate(profile);
+ assert.equal(buttons().length,2);
+ buttons()[0].onclick();
+ assert.deepEqual({...await pending},{action:'update-client-component',provider:profile.id,target:'generation',automatic:true});
+ assert.equal(await life.chooseComponentUpdate({...client,componentUpdate:{state:'applying'}}),null);
+ assert.equal(ui.dialog(),undefined);
+});
+test('old Claude heartbeat points to initialization without offering forced restart',async()=>{
+ const ui=fixture(),life=vm.runInContext('ClientLifecycle',ui.context);
+ const client={id:'claude',enabled:true,installed:true,running:true,setupStatus:'needs-initialization',componentUpdate:{state:'initialization'}};
+ assert.equal(life.connection(client).canInitialize,true);
+ assert.equal(life.connection(client).initializeLabel,'更新接入组件');
+ assert.equal(await life.chooseComponentUpdate(client),null);
+ assert.equal(ui.dialog(),undefined);
+});

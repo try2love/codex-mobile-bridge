@@ -1398,6 +1398,41 @@ test('suggestion settings can be opened in the button grid without an active ses
   await expect(settings).toHaveCount(0);
 });
 
+test('an old connector routes suggestions to app management without touching the draft',async({page},info)=>{
+  const draft=await focusWithPrediction(page,'available');
+  await page.evaluate(()=>{
+    state.composerPrediction={status:'update-required'};
+    state.messages=[{role:'assistant',text:'saved'}];
+    const client={id:'codex',name:'Codex',enabled:true,installed:true,running:true,connected:true,configured:true,
+      componentUpdate:{state:'waiting',target:'old',canForce:true,automatic:true}};
+    clientNavigation.clients=[client];
+    clientNavigation.gatewayRunning=true;
+    clientNavigation.request=async(path,body)=>{
+      if(path!=='/api/clients')return {};
+      if(body)window.__predictionCalls.push(body);
+      return {gatewayRunning:true,clients:[client]};
+    };
+    composerToolbar.requestSync();
+  });
+  await page.locator('#composer .toolbar-more').click();
+  const tool=page.locator('.toolbar-menu[open] .toolbar-prediction');
+  await expect(tool).toContainText('接入组件待更新');
+  await tool.click();
+  const manager=page.locator('.client-manager[open]');
+  await expect(manager).toContainText('空闲后自动重启');
+  await manager.getByRole('button',{name:'更新接入组件',exact:true}).click();
+  const choice=page.locator('.client-disable-dialog[open]');
+  await expect(choice.getByRole('button',{name:'取消'})).toBeFocused();
+  expect(await choice.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+  await info.attach('component-update',{contentType:'image/png',body:await choice.screenshot()});
+  await choice.getByRole('button',{name:'强制重启并更新…'}).click();
+  await expect(choice).toContainText('运行中的任务和待审批操作');
+  await choice.getByRole('button',{name:'取消'}).click();
+  await expect(page.locator('.suggestion-settings[open]')).toHaveCount(0);
+  await expect(draft).toHaveValue('');
+  expect(await page.evaluate(()=>__predictionCalls)).toEqual([]);
+});
+
 test('a detached Codex history retains the tool and explains that native samples are unavailable',async({page})=>{
   await focusWithPrediction(page,'available');
   await page.evaluate(()=>{

@@ -272,6 +272,18 @@ class DesktopConnectionsPanel {
     }
     this.root.querySelectorAll('[data-desktop-action]').forEach(button=>button.disabled=blocked||(button.dataset.desktopAction!=='scan'&&this.hasUncertain()));
   }
+  async updateComponent(client){
+    if(!this.gatewayRunning||this.busy||this.scanning||this.choosingClient||this.hasUncertain())return;
+    this.choosingClient=client.id;
+    try{
+      const payload=await ClientLifecycle.chooseComponentUpdate(client);
+      if(!payload||this.managementClients().find(row=>row.id===client.id)?.componentUpdate?.target!==payload.target)return;
+      this.busy=true;this.clientsRevision++;this.statusRevision++;this.renderClients();this.renderScan();
+      const result=await ClientLifecycle.request(()=>this.api.desktopSessions(payload),{timeout:90000});
+      if(result.clients)this.clients=result.clients;
+    }catch(error){this.feedback(error.message,true);}
+    finally{this.busy=false;this.choosingClient=null;this.renderClients();this.renderScan();await this.refreshClients(true);}
+  }
   async toggleClient(id,enabled,{initializeDesktop=false,connectionMode}={}){
     const client=this.managementClients().find(row=>row.id===id);
     if(this.busy||this.scanning||this.choosingClient||this.hasUncertain()||!client||(enabled&&!(client.selectable??client.configured)))return;
@@ -536,23 +548,30 @@ class DesktopConnectionsPanel {
       label=state.label;reason=state.reason;tone=state.error?'is-error':'is-amber';
     }
     const actions=[],action=(id,text,variant,disabled,run)=>actions.push({id,text:t(text),variant,disabled:!!disabled,run});
+    const update=ClientLifecycle.componentStatus(client);
+    if(update&&!pending&&!failure&&this.gatewayRunning!==false){
+      label=update;reason='';tone=client.componentUpdate.state==='failed'?'is-error':'is-amber';
+      if(client.componentUpdate.state==='waiting')
+        action('update-component','更新接入组件','is-soft',blocked||uncertain,()=>this.updateComponent(client));
+    }
     if(!failure&&(state.canConnectWsl||connecting)&&this.gatewayRunning!==false)
       action('wsl',connecting?'正在连接，请稍候…':'启动并连接 WSL','is-primary',blocked||uncertain,()=>this.connectWsl(client.id));
     if(failure)action(failure.uncertain?'refresh':'retry',failure.uncertain?'刷新状态':ClientLifecycle.retryLabel(failure.action),'is-primary',
       blocked||this.clientsLoading||(!failure.uncertain&&uncertain),()=>failure.uncertain?this.refreshClients(true):this.retryOperation(client.id));
     if(!failure&&state.retryable&&this.gatewayRunning!==false)
       action('reconnect','重试连接','is-primary',blocked||uncertain,()=>this.toggleClient(client.id,true));
-    if(client.enabled&&!failure?.uncertain&&['codex','zcode'].includes(client.id)&&!(client.id==='codex'&&state.ready)&&state.canInitialize&&this.gatewayRunning!==false)
+    if(client.enabled&&!failure?.uncertain&&['codex','zcode'].includes(client.id)&&!(client.id==='codex'&&state.ready&&client.componentUpdate?.state!=='failed')&&state.canInitialize&&this.gatewayRunning!==false)
       action('initialize',state.initializeLabel,'is-soft',blocked||uncertain,()=>this.toggleClient(client.id,true,{initializeDesktop:true}));
-    if(client.enabled&&!failure&&client.id==='deepseek'&&client.backgroundRunning&&(!client.mainRunning||['restart-required','failed'].includes(client.setupStatus))){
+    const canRecover=!update||client.componentUpdate.state==='failed';
+    if(canRecover&&client.enabled&&!failure&&client.id==='deepseek'&&client.backgroundRunning&&(!client.mainRunning||['restart-required','failed'].includes(client.setupStatus))){
       action('recover','恢复并重新接入','is-primary',blocked||uncertain,()=>this.recoverDeepseek(true));
-    }else if(client.enabled&&!failure&&this.gatewayRunning!==false&&client.id==='deepseek'&&['restart-required','needs-first-launch'].includes(client.setupStatus)){
+    }else if(canRecover&&client.enabled&&!failure&&this.gatewayRunning!==false&&client.id==='deepseek'&&['restart-required','needs-first-launch'].includes(client.setupStatus)){
       const restart=client.setupStatus==='restart-required',command=restart?'restart-deepseek':'connect-deepseek';
       action(command,restart?'重启并接入':'打开并接入','is-primary',blocked||uncertain,()=>this.action(command));
     }
     if((client.enabled||state.waiting)&&!failure&&this.gatewayRunning!==false&&client.id==='claude'&&client.installed&&!client.connected&&client.setupStatus!=='unsupported'){
       const restart=client.setupStatus==='restart-required',waiting=state.waiting,setup=client.setupStatus==='needs-trust';
-      const text=waiting?'取消连接':restart?'重启并接入':setup?'Claude 接入准备':client.setupStatus==='needs-permission'?'授权并连接':['needs-developer-mode','needs-trust','needs-unlock','needs-desktop','needs-retry'].includes(client.setupStatus)?'重试初始化':'初始化连接';
+      const text=waiting?'取消连接':restart?'重启并接入':setup?'Claude 接入准备':client.setupStatus==='needs-permission'?'授权并连接':['needs-developer-mode','needs-trust','needs-unlock','needs-desktop','needs-retry'].includes(client.setupStatus)?'重试初始化':client.componentUpdate?.state==='initialization'?state.initializeLabel:'初始化连接';
       const command=waiting?'cancel-claude':restart?'restart-claude':setup?'setup-claude':'connect-claude';
       action(command,text,waiting?'is-soft':'is-primary',blocked||uncertain,()=>this.action(command));
     }

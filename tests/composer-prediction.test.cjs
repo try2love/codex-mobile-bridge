@@ -332,3 +332,17 @@ test('readiness changes invalidate late results within the same turn', async () 
   assert.equal(f.prediction.text, '');
   assert.equal(f.input.value, '');
 });
+
+test('a retained old connector opens app management without requesting a sample or editing a draft', () => {
+  let opened=0;
+  const ui=fixture(() => assert.fail('must not sample on an old connector'));
+  ui.update('unavailable','old');
+  ui.prediction.scope=()=>({status:'unavailable',token:'old',manageUpdate(){opened++;}});
+  ui.prediction.notify=()=>{};
+  ui.prediction.openSettings=()=>assert.fail('old connector is not a model setting');
+  ui.prediction.actionToken='old';
+  ui.prediction.activate();
+  assert.equal(opened,1);
+  assert.equal(ui.input.value,'');
+  assert.equal(ui.pendingTimers(),0);
+});

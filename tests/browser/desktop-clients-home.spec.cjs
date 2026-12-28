@@ -114,6 +114,11 @@ async function openClients(page, browserName) {
           return {...inventory(),errors:fixture.inventoryIssues||[]};
         }
         if(request.action==='zcode-official-state')return {configured:true,connected:false,link:''};
+        if(request.action==='update-client-component'){
+          calls.update=structuredClone(request);
+          clients[0].componentUpdate.automatic=request.automatic;
+          return inventory();
+        }
         if(request.action==='toggle-client'){
           calls.toggle.push(request);
           if(fixture.holdToggle)await deferred('Toggle');
@@ -183,6 +188,25 @@ async function bounds(locator) {
   expect(rect).not.toBeNull();
   return {...rect,right:rect.x+rect.width,bottom:rect.y+rect.height};
 }
+
+test('a pending connector offers an idle policy independently of the desktop switch',async({page,browserName},info)=>{
+  const done=await openClients(page,browserName);
+  await page.evaluate(()=>{
+    fixture.clients[0].componentUpdate={state:'waiting',automatic:true,target:'old',canForce:true};
+    fixture.pushClients();
+  });
+  const client=row(page,'codex');
+  await expect(client).toContainText('空闲后自动重启');
+  expect(await client.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+  await info.attach('pending-connector',{contentType:'image/png',body:await client.screenshot()});
+  await client.getByRole('button',{name:'更新接入组件',exact:true}).click();
+  await page.getByRole('button',{name:'改为下次启动时更新'}).click();
+  await expect(client).toContainText('下次启动时生效');
+  expect(await page.evaluate(()=>fixture.calls.update)).toEqual(
+    {action:'update-client-component',provider:'codex',target:'old',automatic:false});
+  expect(await page.evaluate(()=>fixture.calls.toggle)).toEqual([]);
+  await done();
+});
 
 test('client card keeps identity, quota, actions and controls in distinct and responsive slots', async ({page,browserName}, info) => {
   const done=await openClients(page,browserName), codex=row(page,'codex'), deepseek=row(page,'deepseek'), claude=row(page,'claude'), wsl=row(page,wslId), zcode=row(page,'zcode');

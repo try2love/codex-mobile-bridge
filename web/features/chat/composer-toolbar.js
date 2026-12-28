@@ -67,10 +67,14 @@ class ComposerToolbar {
       const available = !blocked && !view.preview && hint?.id && turn && view.status === 'idle' &&
         (target.independent ? target.fresh : view.connected && target.canSend);
       if (!settings && (target.draft || !hint && !target.hasHistory || !chatSyncForeground())) return null;
+      const updateNeeded = !blocked && target.hasSession && !available &&
+        (hint?.status === 'update-required' || target.updatePending);
       const reason = blocked ? '请等待当前任务和待确认操作结束' :
+        updateNeeded ? '接入组件待更新，请在应用管理中查看' :
         !target.hasSession || available ? '' : target.reason || '当前接入暂不支持单独生成建议';
       return {key, path: target.path, turn, token: hint?.id || key, status: available ? hint.status : 'unavailable',
         account, settingsKey, defaultsKey, name: target.name, reason, independent: target.independent,
+        manageUpdate: updateNeeded ? target.manageUpdate : null,
         source: hint?.source, reuseNative: !target.independent || target.reuseNative,
         modelRoute: target.modelRoute, nativeOnly: hint?.nativeOnly === true,
         session: target.hasSession, optionsVersion: hint?.options, configurable: !!account && hint?.options === 1,
@@ -1397,6 +1401,10 @@ class ComposerPrediction {
   activate() {
     const scope = this.scope(false, true);
     if (!scope || this.actionToken !== scope.token) return;
+    if (scope.status === 'unavailable' && scope.manageUpdate) {
+      this.notify(scope.reason);
+      return scope.manageUpdate();
+    }
     if (scope.status === 'unavailable') return this.openSettings();
     if (scope.status === 'available') void this.generate(scope);
     else if (scope.status === 'ready' && !this.scope()) void this.readForReview(scope);
@@ -1433,7 +1441,7 @@ class ComposerPrediction {
     const review = scope.status === 'ready' && !this.scope() && this.requesting !== scope.token;
     const disabled = !ready && !generate && !retry && !review && scope.status !== 'unavailable';
     if (button.disabled !== disabled) button.disabled = disabled;
-    const label = scope.status === 'unavailable' ? '输入建议' : review ? '查看建议' : ready ? '采用建议' : retry ? '重新读取建议' : generate ? '生成输入建议'
+    const label = scope.manageUpdate ? '接入组件待更新' : scope.status === 'unavailable' ? '输入建议' : review ? '查看建议' : ready ? '采用建议' : retry ? '重新读取建议' : generate ? '生成输入建议'
       : scope.status === 'empty' ? '暂无输入建议' : scope.status === 'ready' ? '正在读取建议…' : '正在生成输入建议…';
     this.detail = scope.reason ? ComposerUI.t(scope.reason) : ready ? ComposerUI.t('也可按空格填入草稿')
       : generate && scope.source === 'claude-code-confirm' ? ComposerUI.t('确认后使用本机 Claude Code')
