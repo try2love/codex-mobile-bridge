@@ -1169,6 +1169,93 @@ test('reply speaker shares playback, scrubbing, speed and stop across agents',as
   await expect(player).toHaveCount(0);
 });
 
+test('mobile reader negotiates timed controls and ignores stale or unauthorized callbacks',async({page})=>{
+  await openAgent(page,'antigravity',{completed:true});
+  await page.evaluate(()=>{
+    window.mobileCommands=[];
+    window.prompt=(name,raw)=>{
+      if(name!=='codexbridge-read-aloud:local-test')return null;
+      const args=JSON.parse(raw);mobileCommands.push(args);
+      return args.op==='play'?'timed':'queued';
+    };
+  });
+  await page.evaluate(require('node:fs').readFileSync(require.resolve('../../mobile/shared/web/mobile-ui.js'),'utf8')
+    .replaceAll('__BRIDGE_CLIPBOARD_TOKEN__','local-test'));
+  const chat=page.locator('[data-agent-fixture]');
+  await chat.locator('.message-speak').last().click();
+  const strip=chat.locator('.reading-strip');
+  await expect.poll(()=>page.evaluate(()=>mobileCommands.length)).toBe(1);
+  const first=await page.evaluate(()=>mobileCommands[0]);
+  expect(first).toMatchObject({clock:true,offset:0,lang:'zh-CN',text:'实际结果保留正文颜色。'});
+  await page.evaluate(id=>{
+    BridgeDeviceReading.receive('wrong',id,'end');
+    BridgeDeviceReading.receive('local-test','old','end');
+    BridgeDeviceReading.receive('local-test',id,'time',500,12000);
+  },first.id);
+  await strip.getByRole('button',{name:'朗读倍速'}).click();
+  await strip.getByRole('button',{name:'暂停朗读'}).click();
+  await strip.getByRole('button',{name:'停止朗读'}).click();
+  expect(await page.evaluate(()=>mobileCommands.slice(1))).toEqual([
+    {op:'speed',id:first.id,value:1.25},{op:'pause',id:first.id},{op:'cancel',id:first.id},
+  ]);
+  await page.evaluate(id=>BridgeDeviceReading.receive('local-test',id,'end'),first.id);
+  await expect(strip).toHaveCount(0);
+  expect(await page.evaluate(()=>mobileCommands.length)).toBe(4);
+});
+
+test('native player keeps the phrase and clock across speed, seek and pause',async({page})=>{
+  await openAgent(page,'antigravity',{completed:true});
+  await page.evaluate(()=>{
+    const record=window.clockFixture={calls:[],rates:[],phrases:[]};
+    window.BridgeDeviceReading={play(text,lang,rate,finish,clock,offset){
+      record.rates.push(rate);record.clock=clock;record.finish=finish;record.phrases.push(text);
+      const cancel=()=>record.calls.push(['cancel']);
+      cancel.control=(name,value)=>{record.calls.push([name,value]);return true;};
+      return cancel;
+    }};
+  });
+  const chat=page.locator('[data-agent-fixture]');
+  await chat.locator('.message-speak').last().click();
+  const strip=chat.locator('.reading-strip'),speed=strip.getByRole('button',{name:'朗读倍速'});
+  const auto=strip.getByRole('button',{name:'自动朗读新回复'});
+  await expect(auto).toHaveAttribute('aria-pressed','false');
+  await auto.click();
+  await expect(auto).toHaveAttribute('aria-pressed','true');
+  await expect(page.locator('#auto-read-replies')).toBeChecked();
+  await page.evaluate(()=>document.querySelector('#auto-read-replies').click());
+  await expect(auto).toHaveAttribute('aria-pressed','false');
+  await page.evaluate(()=>clockFixture.clock(0,12));
+  await expect(strip.locator('span').first()).toHaveText(/^0:00/);
+  await page.waitForTimeout(1100);
+  await page.evaluate(()=>clockFixture.clock(1.1,12));
+  await expect(strip.locator('span').first()).toHaveText(/^0:01/);
+  for(let i=0;i<4;i++)await speed.click();
+  await expect(speed).toHaveText('2×');
+  await strip.getByRole('button',{name:'暂停朗读'}).click();
+  const elapsed=await strip.locator('span').first().textContent();
+  await page.waitForTimeout(1080);
+  await page.evaluate(()=>clockFixture.clock(1.3,12));
+  expect((await strip.locator('span').first().textContent()).split(' ')[0]).toBe(elapsed.split(' ')[0]);
+  await strip.getByRole('button',{name:'继续朗读'}).click();
+  await strip.getByRole('slider').evaluate(el=>{
+    el.value='100';el.dispatchEvent(new Event('input'));el.dispatchEvent(new Event('change'));
+  });
+  const {rates,calls}=await page.evaluate(()=>({rates:clockFixture.rates,calls:clockFixture.calls}));
+  expect(rates).toEqual([1]);
+  expect(calls.filter(c=>c[0]==='speed').map(c=>c[1])).toEqual([1.25,1.5,1.75,2]);
+  expect(calls.map(c=>c[0])).toEqual(['speed','speed','speed','speed','pause','resume','pause','seek','resume']);
+  expect(calls.find(c=>c[0]==='seek')[1]).toBeGreaterThan(0);
+  await page.evaluate(()=>clockFixture.finish('end'));
+  await expect.poll(()=>page.evaluate(()=>clockFixture.phrases)).toEqual([
+    '实际结果保留正文颜色。',Array(10).fill('继续阅读正文。').join(' '),
+  ]);
+  expect(await page.evaluate(()=>clockFixture.rates)).toEqual([1,2]);
+  await strip.getByRole('button',{name:'停止朗读'}).click();
+  expect(await page.evaluate(()=>clockFixture.calls.at(-1))).toEqual(['cancel']);
+  await page.evaluate(()=>clockFixture.clock(10,12));
+  await expect(strip).toHaveCount(0);
+});
+
 test('automatic reading ignores history, repeated snapshots and reconnects',async({page})=>{
   await openAgent(page,'claude',{completed:true});
   await installLocalReader(page);

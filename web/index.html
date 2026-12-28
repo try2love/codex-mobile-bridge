@@ -50,6 +50,9 @@
   <button id="cli-connections-button" class="plain" data-i18n="CLI 连接管理">CLI 连接管理</button>
   <div class="appearance-actions"><button id="history-transfer-open" class="plain" type="button" data-i18n="本地数据传输" hidden>本地数据传输</button><button id="transfer-usage" class="plain" type="button" data-i18n="传输用量" hidden>传输用量</button><button id="transfer-clear" class="plain" type="button" data-i18n="清理本机缓存">清理本机缓存</button><button id="transfer-logout" class="plain" type="button" data-i18n="退出当前登录">退出当前登录</button></div>
   <p id="mobile-binding-status" class="appearance-note" hidden></p>
+  <fieldset class="appearance-section"><legend data-i18n="朗读">朗读</legend>
+    <label class="display-option"><span><strong data-i18n="自动朗读新回复">自动朗读新回复</strong><small data-i18n="仅在当前聊天打开时使用本机系统声音">仅在当前聊天打开时使用本机系统声音</small></span><input id="auto-read-replies" type="checkbox"></label>
+  </fieldset>
   <fieldset class="appearance-section"><legend data-i18n="主页快捷入口">主页快捷入口</legend>
     <label class="display-option"><span data-i18n="显示第三方通知入口">显示第三方通知入口</span><input id="appearance-pushplus" type="checkbox"></label>
     <label class="display-option"><span data-i18n="显示账户管理入口">显示账户管理入口</span><input id="appearance-accounts" type="checkbox"></label>
@@ -70,9 +73,6 @@
     <label><span data-i18n="列表阅读间距">列表阅读间距</span><select id="appearance-list-density"><option value="compact" data-i18n="紧凑">紧凑</option><option value="standard" data-i18n="标准">标准</option><option value="relaxed" data-i18n="宽松">宽松</option></select></label>
     <label class="range-label" for="appearance-list-session-gap"><span data-i18n="会话间距">会话间距</span><output id="appearance-list-session-gap-value" for="appearance-list-session-gap">2 px</output></label><input id="appearance-list-session-gap" type="range" min="0" max="40" step="1" value="2">
     <label class="range-label" for="appearance-list-header-gap"><span data-i18n="项目标题与会话间距">项目标题与会话间距</span><output id="appearance-list-header-gap-value" for="appearance-list-header-gap">0 px</output></label><input id="appearance-list-header-gap" type="range" min="0" max="40" step="1" value="0">
-  </fieldset>
-  <fieldset class="appearance-section"><legend data-i18n="朗读">朗读</legend>
-    <label class="display-option"><span><strong data-i18n="自动朗读新回复">自动朗读新回复</strong><small data-i18n="仅在当前聊天打开时使用本机系统声音">仅在当前聊天打开时使用本机系统声音</small></span><input id="auto-read-replies" type="checkbox"></label>
   </fieldset>
   <fieldset class="appearance-section"><legend data-i18n="项目文件">项目文件</legend><label class="display-option"><span><strong data-i18n="显示图片缩略图">显示图片缩略图</strong><small data-i18n="在文件列表预览图片；关闭后显示文件类型图标。">在文件列表预览图片；关闭后显示文件类型图标。</small></span><input id="appearance-file-thumbnails" type="checkbox" checked></label></fieldset>
   <fieldset class="appearance-section"><legend data-i18n="强调色">强调色</legend><div class="accent-options"><button class="accent-swatch" type="button" data-accent="#4664ed" aria-label="蓝色" data-i18n-aria-label="蓝色" aria-pressed="true"></button><button class="accent-swatch" type="button" data-accent="#24836b" aria-label="绿色" data-i18n-aria-label="绿色" aria-pressed="false"></button><button class="accent-swatch" type="button" data-accent="#9565d6" aria-label="紫色" data-i18n-aria-label="紫色" aria-pressed="false"></button><button class="accent-swatch" type="button" data-accent="#d77b37" aria-label="橙色" data-i18n-aria-label="橙色" aria-pressed="false"></button><label class="custom-accent"><span data-i18n="自定义">自定义</span><input id="appearance-accent" type="color" value="#4664ed" aria-label="自定义强调色" data-i18n-aria-label="自定义强调色"></label></div></fieldset>

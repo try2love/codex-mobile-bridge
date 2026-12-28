@@ -583,24 +583,36 @@
 (() => {
   if (window.top !== window || window.BridgeDeviceReading) return;
   const token = '__BRIDGE_CLIPBOARD_TOKEN__';
-  const command = args => window.prompt('codexbridge-read-aloud:' + token, JSON.stringify(args)) === 'queued';
+  const command = args => window.prompt('codexbridge-read-aloud:' + token, JSON.stringify(args));
   let serial = 0, pending;
   window.BridgeDeviceReading = Object.freeze({
-    play(text, lang, rate, finish) {
+    play(text, lang, rate, finish, clock, offset = 0) {
       const id = String(++serial);
-      pending = {id, finish};
-      if (!command({op:'play', id, text, lang, rate})) {
+      const timed = typeof clock === 'function';
+      pending = {id, finish, clock};
+      const result = command({op:'play', id, text, lang, rate, ...(timed && {clock:true, offset})});
+      if (result !== 'queued' && result !== 'timed') {
         pending = null;
         throw Error('unavailable');
       }
-      return () => {
+      const cancel = () => {
         if (pending?.id !== id) return;
         pending = null;
         command({op:'cancel', id});
       };
+      if (result === 'timed') {
+        cancel.control = (op, value) => pending?.id === id && command({op, id, value}) === 'queued';
+      }
+      return cancel;
     },
-    receive(secret, id, status) {
+    receive(secret, id, status, position, duration) {
       if (token !== secret || !pending || pending.id !== id) return;
+      if (status === 'time') {
+        if (Number.isFinite(position) && Number.isFinite(duration) && duration > 0 && position >= 0) {
+          pending.clock?.(Math.min(position, duration) / 1000, duration / 1000);
+        }
+        return;
+      }
       const {finish} = pending;
       pending = null;
       finish(status);

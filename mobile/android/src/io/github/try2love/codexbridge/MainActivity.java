@@ -1152,13 +1152,14 @@ public final class MainActivity extends Activity implements SharedPreferences.On
      }
      if(reader==null){
       final int epoch=documentEpoch;
-      reader=new SystemReader(MainActivity.this,(id,status)->{
+      reader=new SystemReader(MainActivity.this,(id,status,position,duration)->{
        if(view==web&&resumed&&pageReady&&documentEpoch==epoch&&GatewayURL.isChatPage(view.getUrl(),pageOrigin))
         view.evaluateJavascript("window.BridgeDeviceReading?.receive("+JSONObject.quote(clipboardToken)+","+
-          JSONObject.quote(id)+","+JSONObject.quote(status)+")",null);
+          JSONObject.quote(id)+","+JSONObject.quote(status)+","+position+","+duration+")",null);
       });
      }
-     if(reader.command(value))result.confirm("queued");else result.cancel();
+     String response=reader.command(value);
+     if(response!=null)result.confirm(response);else result.cancel();
      return true;
     }
     if(prompt.equals("codexbridge-system-bars:"+clipboardToken)){

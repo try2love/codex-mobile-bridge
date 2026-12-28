@@ -96,10 +96,33 @@ const BridgeReadAloud = (() => {
     else window.BridgeMessageUI?.notice?.(t(label));
   };
 
-  function speak(part, done) {
-    const lang = /[\u3400-\u9fff]/.test(part.text) ? 'zh-CN' :
-      /[a-z]/i.test(part.text) ? 'en-US' : document.documentElement.lang || navigator.language;
-    if (window.BridgeDeviceReading) return window.BridgeDeviceReading.play(part.text, lang, rate, done);
+  function language(text) {
+    return /[\u3400-\u9fff]/.test(text) ? 'zh-CN' :
+      /[a-z]/i.test(text) ? 'en-US' : document.documentElement.lang || navigator.language;
+  }
+
+  // Seeking is precise once the native player reports its clock. Keep the
+  // first phrase short, then avoid a player restart for every comma or line.
+  function batchPhrases(parts) {
+    const grouped = [parts[0]];
+    let current;
+    for (let i = 1; i < parts.length; i++) {
+      const next = parts[i];
+      if (current && current.seconds + next.seconds <= 24 && current.text.length + next.text.length < 300 &&
+          language(current.text) === language(next.text)) {
+        current.text += ' ' + next.text;
+        current.seconds += next.seconds;
+      } else {
+        current = next;
+        grouped.push(current);
+      }
+    }
+    return grouped;
+  }
+
+  function speak(part, done, clock, offset) {
+    const lang = language(part.text);
+    if (window.BridgeDeviceReading) return window.BridgeDeviceReading.play(part.text, lang, rate, done, clock, offset);
     const synth = window.speechSynthesis;
     if (!synth || !window.SpeechSynthesisUtterance) { done('noVoice'); return; }
     let utterance, timer, stopped = false;
@@ -154,8 +177,8 @@ const BridgeReadAloud = (() => {
       this.index = 0;
       this.generation = 0;
       this.parts = [];
-      this.total = 0;
-      this.start = 0;
+      this.total = this.base = this.played = this.offset = 0;
+      this.measured = 0;
     }
     current() { return active === this && visible(this.root); }
     mount() {
@@ -174,7 +197,7 @@ const BridgeReadAloud = (() => {
       seek.oninput = () => {
         if (!this.dragging) {
           this.dragging = true;
-          this.cancel();
+          if (!this.command('pause')) this.cancel();
         }
         this.progress(this.total * Number(seek.value) / 1000);
       };
@@ -191,8 +214,11 @@ const BridgeReadAloud = (() => {
         rate = rates[(rates.indexOf(rate) + 1) % rates.length];
         set('rate', rate);
         speed.textContent = rate + '×';
-        this.play();
+        if (!this.command('speed', rate)) this.restartPhrase();
+        else this.progress();
       }, rate + '×');
+      this.autoButton = control(row, '自动朗读新回复', () => changeAutomatic(!automatic), t('自动'));
+      this.autoButton.classList.add('reading-auto');
       this.time = document.createElement('span');
       row.insertBefore(this.time, back);
       control(row, '停止朗读', () => this.stop(), '×').className += ' reading-stop';
@@ -204,6 +230,7 @@ const BridgeReadAloud = (() => {
       }
     }
     paint() {
+      this.autoButton.setAttribute('aria-pressed', String(automatic));
       this.toggle.title = t(this.paused ? '继续朗读' : '暂停朗读');
       this.toggle.setAttribute('aria-label', this.toggle.title);
       this.toggle.replaceChildren(window.BridgeUIIcons.create(this.paused ? 'readPlay' : 'readPause'));
@@ -213,7 +240,6 @@ const BridgeReadAloud = (() => {
         const text = await read();
         if (!this.current()) return this.stop();
         for (const part of ReadAloudText.split(text)) {
-          part.start = this.total;
           this.total += part.seconds;
           this.parts.push(part);
         }
@@ -228,61 +254,144 @@ const BridgeReadAloud = (() => {
         this.stop();
       }
     }
+    command(op, value) {
+      try { return this.cancelSpeech?.control?.(op, value) === true; }
+      catch { return false; }
+    }
+    elapsed() {
+      return this.started == null ? 0 : (performance.now() - this.started) / 1000;
+    }
     position() {
       const part = this.parts[this.index];
-      const elapsed = this.start ? (performance.now() - this.start) / 1000 * rate : 0;
-      return part.start + Math.min(part.seconds * .97, elapsed);
+      return this.base + (this.media ?? Math.min(part.seconds, this.elapsed() * this.playRate));
     }
-    progress(seconds) {
+    progress(seconds = this.position()) {
       const format = value => Math.floor(value/60) + ':' + String(Math.floor(value%60)).padStart(2,'0');
-      const label = format(seconds / rate) + ' / ' + format(this.total / rate);
+      // The left clock counts listening time. Only the remaining time depends
+      // on the new rate. Durations are estimates until audio has been prepared.
+      const played = this.dragging ? seconds / rate : this.played + this.elapsed();
+      const approximate = this.measured !== this.parts.length;
+      const label = format(played) + ' / ' + (approximate ? '≈' : '') +
+        format(played + Math.max(0, this.total - seconds) / rate);
       if (!this.dragging) this.slider.value = Math.round(1000 * seconds / this.total);
-      this.time.textContent = label;
-      this.slider.setAttribute('aria-valuetext', label);
+      if (this.time.textContent !== label) {
+        this.time.textContent = label;
+        this.slider.setAttribute('aria-valuetext', label);
+      }
     }
     jump(seconds) {
       this.dragging = false;
-      const target = this.parts.findIndex(p => p.start + p.seconds > Math.max(seconds, 0));
-      this.index = target < 0 ? this.parts.length - 1 : target;
+      const target = Math.min(this.total, Math.max(0, seconds));
+      let index = 0, base = 0;
+      while (index < this.parts.length - 1 && base + this.parts[index].seconds <= target) {
+        base += this.parts[index++].seconds;
+      }
+      this.base = base;
+      this.played = target / rate;
+      this.offset = Math.min(1, (target - base) / this.parts[index].seconds);
+      this.started = null;
+      if (this.index === index && this.command('seek', this.offset)) {
+        this.media = target - base;
+        if (!this.paused) this.command('resume');
+        this.progress();
+        return;
+      }
+      this.index = index;
       this.play();
     }
     pause() {
       this.paused = !this.paused;
       this.paint();
+      if (this.command(this.paused ? 'pause' : 'resume')) {
+        if (this.paused) {
+          this.played += this.elapsed();
+          this.started = null;
+          clearTimeout(this.timeout);
+        } else this.watchdog();
+        this.progress();
+      } else this.restartPhrase();
+    }
+    restartPhrase() {
+      this.played += this.elapsed();
       this.play();
+    }
+    duration(part, seconds) {
+      if (part.seconds !== seconds) {
+        this.total += seconds - part.seconds;
+        part.seconds = seconds;
+      }
+      if (!part.measured) { part.measured = true; this.measured++; }
     }
     play() {
       this.cancel();
       if (!this.current() || this.index >= this.parts.length) return this.stop();
-      this.progress(this.position());
+      const part = this.parts[this.index];
+      this.media = this.offset * part.seconds;
+      this.playRate = rate;
+      this.progress();
       if (this.paused) return;
       const generation = this.generation;
-      this.start = performance.now();
-      this.tick = setInterval(() => {
+      const clock = (position, duration) => {
+        if (generation !== this.generation || this.dragging) return;
         if (!this.current()) return this.stop();
-        this.progress(this.position());
-      }, 240);
+        this.duration(part, duration);
+        this.media = position;
+        this.offset = position / duration;
+        if (!this.paused) {
+          this.started ??= performance.now();
+          this.watchdog();
+        }
+        this.progress();
+      };
       const finish = result => {
-        if (generation !== this.generation) return;
+        if (generation !== this.generation || this.dragging) return;
         if (!this.current()) return this.stop();
         if (result !== 'end') {
           if (result === 'noVoice') alert('本机暂时没有可用的系统朗读声音');
           else if (result !== 'interrupted') alert('播放失败，点按扬声器重试');
           return this.stop();
         }
+        const elapsed = this.elapsed();
+        if (this.media == null && elapsed > 0) this.duration(part, elapsed * this.playRate);
+        this.played += elapsed;
+        this.base += part.seconds;
+        this.offset = 0;
         this.cancelSpeech = null;
         this.index++;
         this.play();
       };
-      this.timeout = setTimeout(() => finish('error'), 45000);
-      try { this.cancelSpeech = speak(this.parts[this.index], result => queueMicrotask(() => finish(result))); }
-      catch { finish('error'); }
+      this.watchdog = () => {
+        clearTimeout(this.timeout);
+        this.timeout = setTimeout(() => finish('error'), 45000);
+      };
+      this.watchdog();
+      try {
+        this.cancelSpeech = speak(part, result => queueMicrotask(() => finish(result)), clock, this.offset);
+        if (this.cancelSpeech?.control) {
+          if (!this.batched && this.index === 0) {
+            this.parts = batchPhrases(this.parts);
+            this.batched = true;
+          }
+        } else {
+          // Older shells and browser voices can only restart an individual phrase.
+          if (this.offset) {
+            this.offset = 0;
+            this.played = this.base / rate;
+          }
+          this.media = null;
+          this.started = performance.now();
+          this.tick = setInterval(() => {
+            if (!this.current()) return this.stop();
+            this.progress();
+          }, 240);
+        }
+      } catch { finish('error'); }
     }
     cancel() {
       this.generation++;
       clearTimeout(this.timeout);
       clearInterval(this.tick);
-      this.start = 0;
+      this.started = null;
       const cancel = this.cancelSpeech;
       this.cancelSpeech = null;
       try { cancel?.(); } catch {}
@@ -350,20 +459,22 @@ const BridgeReadAloud = (() => {
   document.addEventListener('bridge-local-chat-setting', event => {
     if (event.detail === 'bridge-reading:rate') rate = rates.find(value => value === Number(get('rate'))) || 1;
     if (event.detail !== 'bridge-reading:automatic') return;
-    automatic = get('automatic') === 'on';
+    changeAutomatic(get('automatic') === 'on', false);
+  });
+  function changeAutomatic(enabled, persist = true) {
+    automatic = enabled;
+    if (persist) set('automatic', automatic ? 'on' : 'off');
+    if (!automatic && active?.auto) active.stop();
+    if (active?.strip) active.paint();
     const checkbox = document.getElementById('auto-read-replies');
     if (checkbox) checkbox.checked = automatic;
-  });
+  }
   function bind() {
     restore();
     const checkbox = document.getElementById('auto-read-replies');
     if (!checkbox) return;
     checkbox.checked = automatic;
-    checkbox.addEventListener('change', () => {
-      automatic = checkbox.checked;
-      set('automatic', automatic ? 'on' : 'off');
-      if (!automatic && active?.auto) active.stop();
-    });
+    checkbox.addEventListener('change', () => changeAutomatic(checkbox.checked));
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bind, {once:true});
   else bind();
