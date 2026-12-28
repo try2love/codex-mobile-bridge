@@ -27,6 +27,8 @@ Status: implemented
 
 ## 验证
 
+Rust 网关的并发用例让隔离服务暂缓返回原生审批，收到同一会话的整树停止请求才放行。后续空闲复核和回执提交分别由停止请求的成功断言覆盖。等待整个 HTTP 请求结束才放行会把落盘和进程复核的耗时都算入审批 RPC 的超时，Debian 并行回归因此出现过超时。原生 RPC 仍限八秒。参见[原生控制与 Hook](../feature/2026-11-10-antigravity-native-integration.md)。
+
 - 基于 `upstream/main` (`1004e5ae`) 独立分支实测：
   - `python3 -B scripts/check-boundaries.py` 通过；
   - `python3 -B scripts/test-backend.py --source-only -p "test_antigravity*.py"`：`113/113` 通过；

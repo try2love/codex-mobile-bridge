@@ -1,0 +1,23 @@
+[package]
+name = "bridge-tools"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+bridge-dsh-package.workspace = true
+flate2 = "1"
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+toml = "1"
+url.workspace = true
+uuid.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+bridge-platform.workspace = true

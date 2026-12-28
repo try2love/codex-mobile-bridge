@@ -15,10 +15,8 @@ from bridge.clients.claude.adapter import Claude
 from bridge.clients.claude.cli_session import _compact_cli, _supports_compact
 from bridge.clients.claude.model import gateway_id
 from bridge.clients.errors import BridgeUnavailable
-from bridge.clients.codex.app_server import AppServerUnavailable
 from bridge.features.sessions.compaction import CompactCommands
 import test_bridge
-import test_codex_cli_session
 import test_wsl_entries
 
 
@@ -57,29 +55,6 @@ class CompactReceipts(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.ledger.perform(self.sid, self.rid, Mock(side_effect=ValueError('busy')))
         self.assertFalse(self.ledger.path.exists())
-
-
-class CodexNativeCompact(unittest.TestCase):
-    setUp = test_codex_cli_session.CliSessionTests.setUp
-    tearDown = test_codex_cli_session.CliSessionTests.tearDown
-
-    def test_cli_compacts_existing_identity_without_turn_start_or_resume(self):
-        self.sessions.attach('thread-a', explicit=True)
-        self.fake.sent.clear()
-        self.sessions._queue_refresh = Mock()
-        self.sessions.call('thread-a', 'thread-follower-compact-thread', {})
-        methods = [method for method, _ in self.fake.sent]
-        self.assertIn('thread/read', methods)
-        self.assertEqual(self.fake.sent[-1], ('thread/compact/start', {'threadId': 'thread-a'}))
-        self.assertNotIn('thread/resume', methods); self.assertNotIn('turn/start', methods)
-
-    def test_cli_fresh_active_state_blocks_compact(self):
-        self.sessions.attach('thread-a', explicit=True)
-        self.fake.sent.clear()
-        self.fake.thread['status'] = {'type': 'active', 'activeFlags': []}
-        with self.assertRaises(AppServerUnavailable):
-            self.sessions.call('thread-a', 'thread-follower-compact-thread', {})
-        self.assertNotIn('thread/compact/start', [method for method, _ in self.fake.sent])
 
 
 class CodexOwnerGuard(unittest.TestCase):

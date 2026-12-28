@@ -72,7 +72,7 @@ window.BridgeFileActions = (() => {
   function menu(workbench,session,entry){
     if(session!==workbench.current)return;
     const box=dialog(entry.name),url=workbench.url(session,'download',entry.path)+'&explicit=1'+(entry.kind==='directory'?'&archive=1':'');
-    download(box,url,entry.name+(entry.kind==='directory'?'.zip':''));
+    if(entry.downloadable!==false)download(box,url,entry.name+(entry.kind==='directory'?'.zip':''));
     const copy=node('button',t('复制绝对路径'),'plain message-copy');copy.type='button';
     copy.onclick=()=>BridgeClipboard.copyWithFeedback(async()=>{
       const info=await workbench.request(workbench.url(session,'info',entry.path));
@@ -91,7 +91,7 @@ window.BridgeFileActions = (() => {
         finally{quote.disabled=workbench.composer.disabled||workbench.composer.readOnly;}
       };box.append(quote);
     }
-    if(entry.kind==='directory')box.append(node('p',t('文件夹将打包为 ZIP，准备完成后显示下载总量。'),'muted'));
+    if(entry.kind==='directory'&&entry.downloadable!==false)box.append(node('p',t('文件夹将打包为 ZIP，准备完成后显示下载总量。'),'muted'));
     box.showModal();
   }
   function bindRow(row,workbench,session,entry){
@@ -121,7 +121,8 @@ window.BridgeFileActions = (() => {
       }
       if(info.kind!=='directory'){
         if(info.locatable&&info.path){const preview=node('button',t('预览文件'),'plain');preview.type='button';preview.onclick=()=>{box.close();workbench.preview(session,info).catch(error=>workbench.notify(t(error.message)));};box.append(preview);}
-        if(info.size<=info.clickDownloadMiB*1024*1024)download(box,anchor.href,info.name);
+        if(info.downloadable===false)box.append(node('p',t('此文件暂不可下载。'),'muted'));
+        else if(info.size<=info.clickDownloadMiB*1024*1024)download(box,anchor.href,info.name);
         else box.append(node('p',t('文件超过点击下载阈值，请在文件标签页中定位后长按下载。'),'muted'));
       }
       if(locate.disabled)box.append(node('p',t('此文件位于聊天项目之外，无法在当前文件标签页中定位。'),'muted'));

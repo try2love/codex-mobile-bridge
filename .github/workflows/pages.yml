@@ -3,7 +3,7 @@ name: Product website
 on:
   push:
     branches: [main]
-    paths: ['site/**', 'scripts/build-download-stats.py', '.github/workflows/pages.yml']
+    paths: ['site/**', 'rust/tools/src/bin/build-download-stats.rs', 'rust/tools/src/bin/release_guard/github.rs', '.github/workflows/pages.yml']
   schedule:
     - cron: '23 3 * * *'
   release:
@@ -34,7 +34,7 @@ jobs:
       - name: Generate platform download statistics
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/build-download-stats.py --repository "$GITHUB_REPOSITORY" --output site/downloads
+        run: cargo run --locked --quiet -p bridge-tools --bin build-download-stats -- --repository "$GITHUB_REPOSITORY" --output site/downloads
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         with:

@@ -27,58 +27,12 @@ class CreationTests(unittest.TestCase):
              patch('bridge.app.service.create_empty', return_value=self.tid):
             self.bridge.create_chat('local|p', 'Local', str(uuid.uuid4()))
 
-    def test_new_directory_can_create_cli_without_existing_cli_history(self):
-        self.bridge.store.list = lambda **kwargs: []
-        root = str(self.root.resolve())
-        cli = self.bridge.register_project(root, kind='cli')
-        desktop = self.bridge.register_project(root)
-        self.assertNotEqual(cli['key'], desktop['key'])
-        rows = self.bridge.projects()
-        self.assertEqual({row['type'] for row in rows if row['cwd'] == root}, {'cli', 'desktop'})
-        with patch.object(self.bridge.cli_sessions, 'create', return_value={
-                'id': self.tid, 'modelProvider': 'fixture-provider', 'cwd': root}) as create, \
-             patch('bridge.app.service.open_in_desktop') as opened:
-            self.bridge.create_chat(cli['key'], 'New CLI', str(uuid.uuid4()), kind='cli')
-            self.assertEqual(create.call_args.args, (root, 'New CLI'))
-            opened.assert_not_called()
-
-    def test_new_cli_directory_is_revalidated_before_runtime_dispatch(self):
-        project = self.bridge.register_project(str(self.root.resolve()), kind='cli')
-        self.bridge.directory_projects.rows[project['key']]['directoryIdentity']['inode'] += 1
-        with patch.object(self.bridge.cli_sessions, 'create') as create:
-            with self.assertRaisesRegex(ValueError, '已变化'):
-                self.bridge.create_chat(project['key'], 'Changed CLI', str(uuid.uuid4()), kind='cli')
-            create.assert_not_called()
-
-    def test_project_environments_include_hosts_without_any_saved_project(self):
+    def test_project_environments_expose_only_local_desktop_creation(self):
         self.bridge.hosts.state = lambda: {}
         self.bridge.hosts.hosts = lambda: {'ssh:empty': {'alias': 'fixture-ssh', 'displayName': 'Empty SSH'}}
         environments = self.bridge.project_environments()
         self.assertEqual({(row['type'], row['host']) for row in environments},
-            {('desktop', 'local'), ('cli', 'local'), ('desktop', 'ssh:empty'), ('cli', 'ssh:empty')})
-
-    def test_cli_directory_creation_refuses_cached_bridge_for_reassigned_ssh_alias(self):
-        host = 'ssh:reassigned'
-        configured = {host: {'alias': 'old-host', 'displayName': 'Selected SSH'}}
-        self.bridge.hosts.hosts = lambda: configured
-        self.bridge.hosts.projects = lambda: []
-        self.bridge.store.list = lambda **kwargs: []
-        cached = self.bridge.for_host(host)
-        cached.store.list = lambda **kwargs: []
-        self.assertEqual(cached.cli_sessions.alias, 'old-host')
-        configured[host] = {'alias': 'new-host', 'displayName': 'Selected SSH'}
-        identity = {'cwd': '/new-project', 'device': 7, 'inode': 11}
-        with patch('bridge.app.service.ssh_read', return_value=identity):
-            project = self.bridge.register_project('/new-project', host=host, kind='cli')
-        request = str(uuid.uuid4())
-        with patch('bridge.app.service.ssh_read') as preflight, \
-             patch.object(cached.cli_sessions, 'create') as create:
-            with self.assertRaisesRegex(ValueError, 'SSH 主机配置已变化'):
-                self.bridge.create_chat(project['key'], 'New host project', request, kind='cli')
-            preflight.assert_not_called()
-            create.assert_not_called()
-        self.assertNotIn(request, self.bridge.creations)
-        self.assertIs(self.bridge.for_host(host), cached)
+            {('desktop', 'local')})
 
     def test_directory_browser_lists_only_folders_and_creates_inside_fresh_parent(self):
         root = self.root.resolve()
@@ -294,55 +248,6 @@ class CreationTests(unittest.TestCase):
             for project,title,request in [('unknown','ok',str(uuid.uuid4())),('local|p',None,str(uuid.uuid4())),('local|p','a'*121,str(uuid.uuid4())),('local|p','ok',None)]:
                 with self.assertRaises(ValueError):self.bridge.create_chat(project,title,request)
             create.assert_not_called()
-
-    def test_cli_creation_uses_known_cli_directory_and_never_opens_desktop(self):
-        cwd = str(self.root)
-        self.bridge.store.list = lambda **kwargs: [{'origin': 'cli', 'cwd': cwd}]
-        project = next(p for p in self.bridge.projects() if p['type'] == 'cli')
-        with patch.object(self.bridge.cli_sessions, 'create', return_value={'id': self.tid, 'cwd': cwd,
-                'modelProvider': 'openai', 'turns': [], 'requests': []}) as created, \
-             patch('bridge.app.service.open_in_desktop') as opened:
-            request = str(uuid.uuid4())
-            first = self.bridge.create_chat(project['key'], 'CLI chat', request, kind='cli')
-            second = self.bridge.create_chat(project['key'], 'CLI chat', request, kind='cli')
-            self.assertEqual(first['id'], self.tid)
-            self.assertEqual(second['id'], self.tid)
-            self.assertFalse(first['opened'])
-            self.assertEqual(created.call_args.args, (cwd, 'CLI chat'))
-            self.assertIn('on_start', created.call_args.kwargs)
-            self.assertIn('on_created', created.call_args.kwargs)
-            opened.assert_not_called()
-        with self.assertRaises(ValueError):
-            self.bridge.create_chat(project['key'], 'CLI chat', request, kind='desktop')
-
-    def test_cli_creation_does_not_replay_unknown_started_request(self):
-        from bridge.clients.codex.app_server import AppServerUnavailable
-        self.bridge.store.list = lambda **kwargs: [{'origin': 'cli', 'cwd': str(self.root)}]
-        project = next(p for p in self.bridge.projects() if p['type'] == 'cli')
-        request = str(uuid.uuid4())
-        def uncertain(cwd, title, on_start, on_created):
-            on_start()
-            raise AppServerUnavailable('timeout after thread/start')
-        with patch.object(self.bridge.cli_sessions, 'create', side_effect=uncertain) as create:
-            with self.assertRaises(AppServerUnavailable):
-                self.bridge.create_chat(project['key'], 'CLI chat', request, kind='cli')
-            with self.assertRaises(CreationError):
-                self.bridge.create_chat(project['key'], 'CLI chat', request, kind='cli')
-            self.assertEqual(create.call_count, 1)
-
-    def test_remote_creation_keeps_host_and_literal_payload(self):
-        host='remote-ssh-discovered:test'
-        self.bridge.hosts.state=lambda:{'remote-projects':[{'id':'r','hostId':host,'remotePath':'/remote/project'}],
-                                      'codex-managed-remote-connections':[{'hostId':host,'alias':'test'}]}
-        with patch('bridge.clients.codex.remote.RemoteStore.list', return_value=[]), \
-             patch('bridge.app.service.ssh_read', return_value={'id':self.tid}) as remote, \
-             patch('bridge.app.service.open_in_desktop') as opened:
-            result=self.bridge.create_chat(host+'|r', 'quoted " title $()', str(uuid.uuid4()))
-            self.assertEqual(result['host'],host)
-            self.assertEqual(remote.call_args.args[0],'test')
-            self.assertNotIn('quoted " title $()',remote.call_args.args[1])
-            self.assertIn('create_empty(runtime, home',remote.call_args.args[1])
-            opened.assert_called_once_with(self.tid,host)
 
     def test_runtime_only_initializes_creates_names_and_materializes(self):
         script=self.root/'runtime.py'

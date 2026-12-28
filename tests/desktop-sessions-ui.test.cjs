@@ -314,6 +314,41 @@ test('switching computers preserves each authorized provider snapshot while a sa
  ui.view.bindListCache(c,'computer-a.test');
  assert.equal(storage.has(keyA),false,'a new account on the same computer clears its old snapshot');
 });
+test('Claude SSH history loads only after selection and ignores a superseded host reply',async()=>{
+ const ui=fixture(), local={id:'local',title:'Local',backend:'cli'};
+ let release;
+ const delayed=new Promise(resolve=>{release=resolve;});
+ const row=host=>({id:'claude:remote-'+host,runtime:'ssh',host,hostLabel:'Remote '+host,backend:'cli',access:{readOnly:true},title:'SSH '+host});
+ const page=hostId=>({hostId,sessions:[row(hostId)]});
+ ui.setHandler(async url=>{
+   const host=new URL(url,'https://example.test').searchParams.get('host');
+   if(host==='slow')return delayed;
+   if(host==='offline')throw Error('offline');
+   if(host)return page(host);
+   return {readOnly:true,sessions:[local],remoteHosts:['slow','online','offline'].map(hostId=>({hostId}))};
+ });
+ await ui.view.sharedRead('claude','list').promise;
+ assert.equal(ui.calls.length,1);
+ await ui.view.choose('claude');
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.ok(ui.calls.every(call=>call.body===undefined));
+ assert.deepEqual(Array.from(ui.view.rows,r=>r.id),['local','claude:remote-online']);
+ assert.match(ui.text(ui.view.rowsRoot),/Remote online/);
+ ui.setHandler(async()=>({readOnly:true,sessions:[local]}));
+ await ui.view.refreshList();
+ release(page('slow'));
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(Array.from(ui.view.rows,r=>r.id),['local']);
+ assert.doesNotMatch(ui.view.listStatus.textContent,/offline/);
+ ui.setHandler(async url=>{
+   if(url.includes('host='))throw Error('offline');
+   return {readOnly:true,sessions:[local],remoteHosts:[{hostId:'offline'}]};
+ });
+ await ui.view.refreshList();
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.match(ui.view.listStatus.textContent,/offline/);
+ assert.deepEqual(Array.from(ui.view.rows,r=>r.id),['local']);
+});
 test('DeepSeek stores only complete list reads and restores its own provider rows',async()=>{
  const storage=new Map(),view=fixture({storage});view.view.bindListCache('a'.repeat(64),'gateway.test');
  view.setHandler(async()=>({sessions:[{id:'partial',title:'Partial'}],complete:false}));await view.view.choose('deepseek');

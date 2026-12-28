@@ -9,7 +9,7 @@ from bridge.clients.manager import DesktopSessions
 from bridge.features.sessions.create import create_empty, CreationError
 from bridge.features.sessions.creation_models import validate
 from bridge.clients.codex.catalog import Catalog, CatalogError
-from bridge.app.service import Bridge
+from bridge.app.service import Bridge, DirectCodexRetiredError
 
 
 class CreationChoices(unittest.TestCase):
@@ -56,30 +56,21 @@ class CreationChoices(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '账号或运行环境已变化'):
                 validate(choice, changed)
 
-    def test_independent_codex_entry_never_routes_empty_project_to_default_account(self):
+    def test_independent_codex_entry_does_not_use_retired_direct_creation(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder);home=root/'separate-home';home.mkdir();bridge=Bridge(home,root/'entry-data',host='codex:separate')
             self.addCleanup(bridge.close)
-            bridge.hosts.state=lambda:{}
-            bridge.cli_sessions.creation_context=Mock(return_value={'model_provider':'separate','model':'chosen','model_reasoning_effort':'low'})
-            catalog={'models':[{'id':'chosen','efforts':['low']}],'cache':{'identity':'separate-cache'}}
-            bridge._native_models=Mock(return_value=catalog)
-            original=bridge.for_host
-            def own(host):
-                self.assertEqual(host,'codex:separate');return original(host)
-            bridge.for_host=own
-            result=bridge.creation_models('codex:separate|independent')
-            self.assertEqual(result['currentModel'],'chosen');self.assertEqual(bridge.project_host('local|independent'),'codex:separate')
-            self.assertTrue(str(bridge.cli_sessions.creation_context.call_args.args[0]).startswith(str(bridge.data_dir.resolve())))
-            selected={'model':'chosen','effort':'low','modelCatalogIdentity':'separate-cache'};identifier=str(uuid.uuid4());attempt=str(uuid.uuid4())
-            def create(cwd,title,**options):
-                self.assertTrue(Path(cwd).is_relative_to(bridge.data_dir.resolve()));self.assertEqual(options['model'],'chosen');self.assertEqual(options['effort'],'low')
-                options['on_start']();options['on_created'](identifier)
-                return {'id':identifier,'cwd':cwd,'modelProvider':'separate','turns':[],'requests':[]}
-            bridge.cli_sessions.create=Mock(side_effect=create)
-            self.assertEqual(bridge.create_chat('codex:separate|independent','Separate',attempt,model_options=selected)['id'],identifier)
-            self.assertEqual(bridge.create_chat('codex:separate|independent','Separate',attempt,model_options={**selected,'modelCatalogIdentity':'refreshed'})['id'],identifier)
-            self.assertEqual(bridge.cli_sessions.create.call_count,1)
+            bridge.cli_sessions.creation_context=Mock(side_effect=AssertionError('retired Direct catalog lookup'))
+            bridge._native_models=Mock(side_effect=AssertionError('retired Direct model lookup'))
+            bridge.cli_sessions.create=Mock(side_effect=AssertionError('retired Direct session creation'))
+            self.assertEqual(bridge.project_host('local|independent'),'codex:separate')
+            with self.assertRaisesRegex(DirectCodexRetiredError, 'Direct Codex 模型目录接入'):
+                bridge.creation_models('local|independent')
+            with self.assertRaisesRegex(DirectCodexRetiredError, 'Direct Codex 会话创建已退役'):
+                bridge.create_chat('local|independent','Separate',str(uuid.uuid4()))
+            bridge.cli_sessions.creation_context.assert_not_called()
+            bridge._native_models.assert_not_called()
+            bridge.cli_sessions.create.assert_not_called()
 
     def test_project_config_changes_invalidate_catalog_without_reusing_global_account_models(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -11,6 +11,9 @@ class DesktopConnectionsPanel {
     root.querySelector('[data-desktop-choose]').onclick=async()=>{try{const path=await api.choose('folder');if(path)this.deepseekHome.value=path;}catch(error){feedback(error.message,true);}};
     document.addEventListener('bridge-language',()=>{this.renderClients();this.renderScan();});
     this.accountPanels={};this.managementPages=new Map();this.removalControls=new Map();
+    document.addEventListener('bridge-client-config',event=>{
+      if(event.detail!=='zcode')this.zcodeOfficial?.clearHistory();
+    });
     document.addEventListener('bridge-client-config',event=>{for(const [id,control] of this.removalControls)control.hidden=id!==event.detail;this.ensureAccountPanel(event.detail);this.resumeAccounts();});
   }
   configurationExample(family){
@@ -20,6 +23,7 @@ class DesktopConnectionsPanel {
   }
   ensureAccountPanel(provider){
     if(!['claude','deepseek'].includes(provider)||typeof DesktopClientAccountsPanel==='undefined')return;
+    if(this.api.desktopServiceMode==='cli-only'&&this.clients?.find(row=>row.id===provider)?.capabilities?.accounts!==true)return;
     if(this.accountPanels[provider])return this.accountPanels[provider];
     const article=this.root.querySelector('[data-client-config="'+provider+'"]');if(!article)return;
     const content=document.createElement('div');article.querySelector('.client-auto-setup').after(content);
@@ -222,6 +226,13 @@ class DesktopConnectionsPanel {
     if(!client||this.busy||this.scanning||this.choosingClient||this.hasUncertain())return;
     this.choosingClient=id;this.clientsRevision++;this.statusRevision++;this.renderClients();this.renderScan();let accepted;
     try{accepted=await ClientLifecycle.confirmConnectionMode(client,mode);}finally{this.choosingClient=null;this.renderClients();this.renderScan();}
+    if(accepted&&this.api.desktopServiceMode==='cli-only'&&id==='zcode'&&mode==='official-remote'){
+      this.busy=true;this.clientsRevision++;this.statusRevision++;this.renderClients();this.renderScan();
+      try{await this.api.desktopSessions({action:'zcode-official-connect'});}
+      catch(error){this.feedback(error.message,true);}
+      finally{this.busy=false;this.renderClients();this.renderScan();}
+      await this.zcodeOfficial?.refresh();return;
+    }
     if(accepted){await this.toggleClient(id,true,{connectionMode:mode});if(id==='zcode')await this.zcodeOfficial?.refresh();}
   }
   async addClient(){
@@ -348,7 +359,8 @@ class DesktopConnectionsPanel {
           if(accounts)this.managementPages.set(client.id,{panel:accounts.panel,open:()=>{accounts.open();return management.open();}});
         }
       }
-      if(['codex-local','desktop-profile'].includes(client.kind))this.mountClientRemoval(layout.clientPage(client.id),client);
+      const removable=this.api.desktopServiceMode!=='cli-only'||client.capabilities?.remove===true;
+      if(removable&&['codex-local','desktop-profile'].includes(client.kind))this.mountClientRemoval(layout.clientPage(client.id),client);
       layout.selectClient(client.id);this.managementPages.get(client.id)?.open();
       if(client.id==='zcode')await this.zcodeOfficial?.refresh();
     }catch(error){this.feedback(error.message,true);}
@@ -384,28 +396,57 @@ class DesktopConnectionsPanel {
     root.className='accounts-panel';root.dataset.antigravityManagement='';
     const heading=node('div',undefined,'accounts-toolbar'),refresh=node('button','重新加载');refresh.type='button';heading.append(node('h3','聊天与模型'),refresh);
     const status=node('p',undefined,'account-muted'),error=node('p',undefined,'error'),plugin=node('p',undefined,'account-muted');status.setAttribute('role','status');error.setAttribute('role','alert');
-    const form=node('div',undefined,'cli-access-form'),field=(title,control)=>{const label=node('label');label.append(node('span',title),control);form.append(label);control.setAttribute('aria-label',BridgeI18n.t(title));};
-    const source=node('select'),session=node('select'),permission=node('select'),modelRoot=node('div');field('会话来源',source);field('聊天',session);form.append(modelRoot);field('审批方式',permission);
+    const form=node('div',undefined,'cli-access-form'),field=(title,control)=>{const label=node('label');label.append(node('span',title),control);form.append(label);control.setAttribute('aria-label',BridgeI18n.t(title));return label;};
+    const source=node('select'),session=node('select'),permission=node('select'),modelRoot=node('div');field('会话来源',source);field('聊天',session);form.append(modelRoot);const permissionField=field('审批方式',permission);
     const modelActions=node('div',undefined,'actions'),saveModel=node('button','应用模型'),savePermission=node('button','应用审批方式');for(const b of [saveModel,savePermission])b.type='button';modelActions.append(saveModel,savePermission);
     const help=node('p','配置仅应用于所选来源的这条聊天。模型来自原客户端；审批需要原会话加载网关 Hook。账号接入在上方管理。','account-muted');root.append(heading,status,error,plugin,form,modelActions,help);
+    const readOnly=client.readOnly===true,localModels=readOnly&&client.capabilities?.localModelSettings===true;
+    if(readOnly){
+      help.textContent=BridgeI18n.t(localModels?'模型选择仅用于通过 Bridge 发送到这条聊天的消息。审批方式由原客户端管理。':'可查看本机聊天和已连接来源的模型。请在原客户端更改模型与审批方式。');
+      plugin.hidden=modelRoot.hidden=permissionField.hidden=savePermission.hidden=modelActions.hidden=true;
+    }
     let value=null,busy=false,stale=true,picker;
     const currentSource=()=>value?.surfaces?.find(row=>row.id===source.value),currentSession=()=>currentSource()?.sessions?.find(row=>row.id===session.value);
     const option=(label,id)=>{const n=node('option',label);n.value=id;return n;};
-    const updateModel=()=>{const row=currentSession(),choice=picker?.valid()?picker.selection():null;saveModel.disabled=busy||stale||!value?.enabled||!currentSource()?.connected||!row||!choice||(choice.model===(row.model||'')&&(choice.effort||'')===(row.effort||''));};
-    picker=new window.BridgeCreationModelPicker({root:modelRoot,cache:new Map(),namespace:()=>[client.id,source.value],onChange:updateModel,fallbackCapabilities:{manualModels:true,manualEffort:false,effort:false}});
+    let verifiedCatalog=null;
+    const canBrowse=()=>!!currentSession()&&currentSource()?.connected===true&&(readOnly?value?.readOnly===true:value?.enabled===true);
+    const updateModel=()=>{
+      const row=currentSession(),choice=picker?.valid()?picker.selection():null;
+      const allowLocal=localModels&&row?.archived===false&&verifiedCatalog?.capabilities?.localModelSettings===true&&verifiedCatalog.cache?.identity===choice?.modelCatalogIdentity;
+      if(readOnly)modelActions.hidden=!localModels||!canBrowse()||row?.archived!==false;
+      const current=readOnly?verifiedCatalog?.currentModel:row?.model,effort=readOnly?verifiedCatalog?.currentEffort:row?.effort;
+      saveModel.disabled=readOnly&&!allowLocal||busy||stale||!canBrowse()||!choice||choice.model===(current||'')&&(choice.effort||'')===(effort||'');
+    };
+    picker=new window.BridgeCreationModelPicker({root:modelRoot,cache:new Map(),namespace:()=>[client.id,source.value],onChange:updateModel,fallbackCapabilities:{manualModels:!readOnly,manualEffort:false,effort:false}});
     picker.manualModel.placeholder=BridgeI18n.t('完整原生模型标识，例如 MODEL_PLACEHOLDER_M525');
     const render=()=>{
       const origin=currentSource(),row=currentSession(),enabled=value?.enabled===true;
       status.textContent=BridgeI18n.t(busy?'正在读取配置…':origin?(origin.historyAvailable?'本机历史可用':'未发现本机历史')+' · '+(origin.connected?'原生服务已连接':'原生服务未连接'):'');
       plugin.textContent=BridgeI18n.t(value?.plugin?.active?'网关 Hook 已启用；原会话加载后可使用审批与排队。':value?.plugin?.enabled?'网关 Hook 已安装；启用接入后生效。':'启用 Antigravity 接入后可安装并启用网关 Hook。');
       source.disabled=refresh.disabled=busy;session.disabled=busy||!origin?.sessions?.length;
-      picker.setBusy(busy||stale||!enabled||!origin?.connected||!row);
-      permission.disabled=busy||stale||!enabled||!row||value?.plugin?.active!==true;
+      if(readOnly)modelRoot.hidden=stale||!canBrowse();
+      picker.setBusy(busy||stale||!canBrowse());
+      permission.disabled=readOnly||busy||stale||!enabled||!row||value?.plugin?.active!==true;
       savePermission.disabled=permission.disabled||permission.value===row?.permissionMode;
       updateModel();
     };
-    const selectSession=async()=>{const row=currentSession(),surface=source.value,sid=session.value;permission.replaceChildren(...(value?.permissionOptions||[]).map(o=>option(o.label,o.value)));permission.value=row?.permissionMode||'desktop';const same=picker.scope===JSON.stringify([surface,sid]);if(!same)picker.clear();render();if(!row||!value?.enabled||!currentSource()?.connected)return;
-      await picker.load(JSON.stringify([surface,sid]),async refresh=>{const catalog=await this.api.desktopSessions({action:'antigravity-management',operation:'catalog',surface,sessionId:sid,refresh});return {...catalog,currentModel:row.model||catalog.currentModel||'',currentEffort:row.effort||catalog.currentEffort||''};},same);};
+    const selectSession=async()=>{
+      const row=currentSession(),surface=source.value,sid=session.value,scope=JSON.stringify([surface,sid]);
+      permission.replaceChildren(...(value?.permissionOptions||[]).map(o=>option(o.label,o.value)));
+      permission.value=row?.permissionMode||'desktop';
+      const same=picker.scope===scope;
+      if(readOnly){verifiedCatalog=null;picker.cache.clear();}
+      if(readOnly||!same)picker.clear();
+      render();
+      if(!canBrowse())return;
+      const loadCatalog=async refresh=>{
+        if(localModels){verifiedCatalog=null;updateModel();}
+        const catalog=await this.api.desktopSessions({action:'antigravity-management',operation:'catalog',surface,sessionId:sid,refresh});
+        if(localModels&&picker.scope===scope&&picker.read===loadCatalog)verifiedCatalog=catalog;
+        return {...catalog,currentModel:row.model||catalog.currentModel||'',currentEffort:row.effort||catalog.currentEffort||''};
+      };
+      await picker.load(scope,loadCatalog,same);
+    };
     const selectSource=async()=>{const rows=currentSource()?.sessions||[],previous=session.value;session.replaceChildren(...rows.map(row=>option(row.title||'新会话',row.id)));session.value=rows.some(row=>row.id===previous)?previous:rows[0]?.id||'';await selectSession();};
     const read=async()=>{value=await this.api.desktopSessions({action:'antigravity-management',operation:'list'});stale=false;const previous=source.value;source.replaceChildren(...(value.surfaces||[]).map(row=>option(row.name,row.id)));source.value=value.surfaces?.some(row=>row.id===previous)?previous:value.surfaces?.find(row=>row.historyAvailable)?.id||value.surfaces?.[0]?.id||'';};
     const run=async task=>{if(busy)return;busy=true;error.textContent='';render();let ok=false;try{await task();ok=true;}catch(e){stale=true;error.textContent=BridgeI18n.t(e.message);}finally{busy=false;render();}return ok;};
@@ -445,6 +486,11 @@ class DesktopConnectionsPanel {
     refresh.type='button';section.append(heading,help,guide,status,reason,label,saved,actions,receiptRow);article.insertBefore(section,before);
     let busy=false,pendingAction='',loadedLink='',error='',guidePending=true;
     const panel=this.zcodeOfficial={value:null};
+    const closedDuringAction=new Set();
+    panel.clearHistory=()=>{
+      panel.rows?.remove();
+      panel.rows=null;
+    };
     const render=()=>{
       const value=panel.value,unavailable=!value,edited=link.value.trim()!==loadedLink;
       if(value&&guidePending){guide.open=!value.configured;guidePending=false;}
@@ -455,27 +501,157 @@ class DesktopConnectionsPanel {
       link.disabled=busy;refresh.disabled=busy;for(const button of Object.values(buttons))button.disabled=busy||unavailable;
       buttons.save.disabled=busy||unavailable||!link.value.trim()||!edited;buttons.login.disabled=busy||unavailable||!loadedLink||edited;buttons.connect.disabled=busy||unavailable||!value?.configured||!loadedLink||edited||value?.connected===true;
       buttons['browser-login'].disabled=buttons.login.disabled;
+      if(this.api.desktopServiceMode==='cli-only'){
+        buttons['browser-login'].disabled=true;
+        if(value?.connected)link.disabled=buttons.save.disabled=buttons.login.disabled=true;
+      }
       buttons.migrate.hidden=!value?.legacyLoginSaved;buttons.migrate.disabled=busy||unavailable||!value?.legacyLoginSaved||edited;
       receiptRow.hidden=!value?.browserLoginPending;if(receiptRow.hidden)receipt.value='';receipt.disabled=busy;
       submitReceipt.disabled=busy||unavailable||edited||!value?.browserLoginPending||!receipt.value.trim();
       buttons.disconnect.disabled=busy||!value?.connected;buttons.forget.disabled=busy||!(value?.configured||value?.loginSaved);
+    };
+    panel.disconnected=generation=>{
+      if(busy)closedDuringAction.add(generation);
+      if(panel.value?.relayGeneration!==generation)return;
+      panel.clearHistory();
+      panel.value={...panel.value,connected:false,relayGeneration:null};
+      render();
     };
     const perform=async action=>{
       if(busy||this.busy||this.scanning||this.choosingClient)return;
       if(action!=='state'&&buttons[action].disabled)return;
       if(action==='connect')return this.selectConnectionMode('zcode','official-remote');
       if(action==='forget'&&!window.confirm(BridgeI18n.t('清除网关保存的官方登录并断开官方远控？已保存的链接、ZCode 原 App 的账号和任务会保留。')))return;
+      panel.clearHistory();
       const edited=link.value!==loadedLink;busy=true;pendingAction=action;error='';this.busy=true;render();this.renderClients();this.renderScan();
       try{
         const value=await this.api.desktopSessions({action:'zcode-official-'+action,...(['save','login','browser-login','connect'].includes(action)?{link:link.value.trim()}:{}),...(action==='login-receipt'?{receipt:receipt.value.trim()}:{})});
         if(action==='login-receipt')receipt.value='';
         panel.value=value;if(!edited||['save','forget'].includes(action))link.value=value.link||'';loadedLink=value.link||'';
       }catch(failure){error=failure.message;this.feedback(error,true);panel.value=null;if(action!=='state')try{panel.value=await this.api.desktopSessions({action:'zcode-official-state'});}catch(_){}}
-      finally{busy=false;this.busy=false;render();this.renderClients();this.renderScan();}
+      finally{
+        busy=false;this.busy=false;
+        if(closedDuringAction.has(panel.value?.relayGeneration))panel.disconnected(panel.value.relayGeneration);
+        closedDuringAction.clear();
+        render();this.renderClients();this.renderScan();
+      }
+      if(action==='state'&&this.api.desktopServiceMode==='cli-only'&&panel.value?.connected&&panel.value.relayGeneration){
+        const rows=panel.rows=node('div');
+        section.append(rows);
+        const current=()=>panel.rows===rows;
+        const failed=async failure=>{
+          if(!current())return;
+          const state=await this.api.desktopSessions({action:'zcode-official-state'}).catch(()=>null);
+          if(!current())return;
+          if(!state?.connected||state.relayGeneration!==panel.value.relayGeneration){
+            panel.clearHistory();
+            panel.value=state;
+            error=failure.message;
+            render();
+          }
+        };
+        await this.readZcodeSessions(rows,panel.value.relayGeneration,current,failed);
+      }
       if(!['state','login','browser-login','login-receipt'].includes(action))await this.refreshClients(true);
     };
     for(const [action,button] of Object.entries(buttons))button.onclick=()=>perform(action);
     refresh.onclick=panel.refresh=()=>perform('state');link.oninput=receipt.oninput=render;render();
+  }
+  async readZcodeSessions(root,relayGeneration,current,failed){
+    const t=BridgeI18n.t;
+    const status=document.createElement('p');
+    status.className='account-muted';
+    status.setAttribute('role','status');
+    status.textContent=t('正在读取…');
+    root.append(status);
+    try{
+      const listing=await this.api.desktopSessions({action:'zcode-official-browse'});
+      if(!current())return;
+      if(!listing.connected||!listing.readOnly||listing.relayGeneration!==relayGeneration)throw Error(t('读取失败'));
+      const projects=new Map(listing.projects.map(project=>[project.id,project.name]));
+      status.textContent=listing.sessions.length?t('聊天')+' · '+t('只读'):t('没有匹配的聊天');
+      let offset=0;
+      const more=document.createElement('button');
+      more.type='button';
+      more.textContent=t('加载更多');
+      const appendRows=()=>{
+        more.remove();
+        const batch=listing.sessions.slice(offset,offset+40);
+        for(const session of batch){
+          const row=document.createElement('details'),summary=document.createElement('summary');
+          row.className='account-compact';
+          summary.textContent=[projects.get(session.projectId),session.title||t('新聊天'),session.archived&&t('已归档')].filter(Boolean).join(' · ');
+          row.append(summary);
+          root.append(row);
+          const target={relayGeneration,sessionId:session.id,projectId:session.projectId??null};
+          this.bindZcodeHistory(row,target,current,failed);
+        }
+        offset+=batch.length;
+        if(offset<listing.sessions.length)root.append(more);
+      };
+      more.onclick=appendRows;
+      appendRows();
+    }catch(failure){
+      if(!current())return;
+      status.textContent=failure.message;
+      await failed(failure);
+    }
+  }
+  bindZcodeHistory(row,target,current,failed){
+    const t=BridgeI18n.t;
+    let body;
+    row.ontoggle=async()=>{
+      body?.remove();
+      body=null;
+      if(!row.open||!current())return;
+      const view=body=document.createElement('div');
+      const status=document.createElement('p'),older=document.createElement('button'),messages=document.createElement('div');
+      status.className='hint';
+      status.setAttribute('role','status');
+      older.type='button';
+      older.hidden=true;
+      older.textContent=t('加载更早内容');
+      view.append(status,older,messages);
+      row.append(view);
+      const active=()=>current()&&row.open&&body===view;
+      const load=async cursor=>{
+        if(!active()||older.disabled)return;
+        older.disabled=true;
+        status.textContent=t('正在读取…');
+        try{
+          const request={action:'zcode-official-history',...target};
+          if(cursor)Object.assign(request,{beforeRowId:cursor.beforeRowId,revision:cursor.revision,logEpoch:cursor.logEpoch});
+          const page=await this.api.desktopSessions(request);
+          if(!active())return;
+          const next=page.history;
+          if(!page.readOnly||page.sessionId!==target.sessionId||page.projectId!==target.projectId||
+              next?.relayGeneration!==target.relayGeneration||
+              (cursor&&(next.revision!==cursor.revision||next.logEpoch!==cursor.logEpoch))){
+            throw Error(t('读取失败'));
+          }
+          const group=document.createElement('div');
+          for(const message of page.messages){
+            const speaker=document.createElement('strong'),content=document.createElement('p');
+            speaker.textContent=message.role==='user'?t('你'):'ZCode';
+            content.textContent=message.text;
+            content.className='mono';
+            group.append(speaker,content);
+          }
+          if(page.messages.length)messages.insertBefore(group,messages.children[0]||null);
+          status.textContent=messages.children.length||next.hasMore?'':t('这条聊天还没有消息');
+          older.hidden=!next.hasMore;
+          older.onclick=()=>load(next);
+          older.disabled=false;
+        }catch(failure){
+          if(!active())return;
+          messages.replaceChildren();
+          older.hidden=true;
+          status.textContent=failure.message;
+          await failed(failure);
+        }
+      };
+      await load(null);
+    };
   }
   resumeAccounts(){
     if(!document.hidden&&!document.getElementById('clients-page').hidden)
@@ -566,23 +742,48 @@ class DesktopConnectionsPanel {
   }
   async manualDeepseek(action,file){
     this.busy=true;this.clientsRevision++;this.statusRevision++;this.renderClients();this.renderScan();
+    const local=this.api.desktopServiceMode==='cli-only';
+    let bindingChanged=false;
     try{
       const payload={action};
       if(action==='scan-deepseek-plugins'){
-        payload.home=await this.api.choose('folder');if(!payload.home)return;
+        payload.home=await this.api.choose(local?'dsh-scan':'folder');if(!payload.home)return;
       }else if(action==='export-deepseek-plugin'){
-        payload.destination=await this.api.choose('folder');if(!payload.destination)return;
+        payload.destination=await this.api.choose(local?'dsh-export':'folder');if(!payload.destination)return;
       }else if(action==='bind-deepseek-plugin'){
-        payload.file=file||await this.api.choose('file');if(!payload.file)return;
+        payload.file=file||await this.api.choose(local?'dsh-binding':'file');if(!payload.file)return;
         const preview=await this.api.desktopSessions({action:'preview-deepseek-plugin',file:payload.file});
         if(!window.confirm(BridgeI18n.t('连接这个 Harness 档案？')+'\n'+preview.profile+'\n'+preview.home+'\n'+BridgeI18n.t('插件版本：')+(preview.plugin?.version||BridgeI18n.t('旧版'))+'\n'+BridgeI18n.t('仅绑定当前网关，不退出或修改原客户端。')))return;
         payload.instanceId=preview.instanceId;
+        if(local)payload.ticket=preview.ticket;
+      }else if(local&&action==='unbind-deepseek-plugin'){
+        payload.revision=this.connectionValue?.deepseekBinding?.revision;
+        if(!payload.revision)return;
       }
       const value=await this.api.desktopSessions(payload);
       if(action==='scan-deepseek-plugins'){this.renderPluginCandidates(value.candidates||[]);return;}
+      if(local&&typeof value.bound==='boolean'){
+        bindingChanged=true;
+        this.root.querySelector('[data-deepseek-candidates]').replaceChildren();
+        // Dispose pending reads and drafts before looking up the new account owner.
+        const previous=this.accountPanels.deepseek;
+        if(previous){
+          previous.dispose();
+          previous.root.remove();
+          delete this.accountPanels.deepseek;
+        }
+        this.feedback(BridgeI18n.t(value.bound?'已绑定 Harness 档案':'已解除手动绑定'));
+        return;
+      }
       this.feedback(value.path?BridgeI18n.t('插件包已保存：')+value.path+(value.tarPath?' · '+value.tarPath:''):BridgeI18n.t(value.bound?'已绑定，请开启 DSH 接入':'已解除手动绑定'));
     }catch(error){this.feedback(error.message,true);}
-    finally{this.busy=false;await this.refreshClients(true);await this.refresh();this.renderClients();this.renderScan();}
+    finally{
+      this.busy=false;
+      await this.refreshClients(true);
+      await this.refresh();
+      if(bindingChanged)this.ensureAccountPanel('deepseek')?.resume();
+      this.renderClients();this.renderScan();
+    }
   }
 }
 

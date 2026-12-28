@@ -14,7 +14,6 @@ from bridge.clients.codex.ipc import IPCError
 from bridge.clients.errors import TaskStateUnavailable, TaskAuditIncomplete
 from bridge.app.service import Bridge
 from bridge.features.sessions.store import SessionStore, StoreUnavailable
-from bridge.features.accounts.accounts import Accounts
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -261,65 +260,6 @@ class DesktopIdle(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '操作'):
             self.bridge.assert_desktop_idle(desktop_only=True)
         self.assertEqual(self.bridge.accounts.blockers.call_count, 3)
-
-    def native_cli(self):
-        identifier = 'native-fixture'
-        manager = Accounts.__new__(Accounts)
-        manager.bridge = self.bridge
-        self.bridge.accounts = manager
-        process = Mock(poll=Mock(return_value=None))
-        self.bridge.submissions = {}
-        self.bridge.cli_sessions = SimpleNamespace(home=self.bridge.codex_home, alias=None,
-            lock=threading.RLock(), joined={identifier: process},
-            metadata={identifier: {'connectionToken': 'native-generation'}},
-            client=SimpleNamespace(process=process, server_info={'codexHome': str(self.bridge.codex_home)}))
-        session = SimpleNamespace(origin='cli', runtime='cli', connected=True, owner='cli:' + identifier,
-            desktop_owner_probe=None, view=lambda: {'connected': True, 'status': 'active', 'title': 'Native fixture'})
-        self.bridge.live[identifier] = session
-        return identifier, session
-
-    def test_native_cli_history_overlap_requires_fresh_absence_and_does_not_treat_cli_marker_as_desktop_owner(self):
-        identifier, session = self.native_cli()
-        self.bridge.store.lifecycle_threads.return_value = [{'id': identifier}]
-        self.owners[('local', identifier)] = IPCError('no-client-found')
-        for probe in (None, 'unknown', 'absent', 'found'):
-            session.desktop_owner_probe = probe
-            self.calls.clear()
-            self.bridge.assert_desktop_idle(desktop_only=True)
-            self.assertEqual([call for call in self.calls if call[0] == 'thread-owner-discovery'],
-                             [('thread-owner-discovery', 'local', identifier)] * 2)
-        self.assertFalse(any(call[0] == 'follow' for call in self.calls))
-
-    def test_native_cli_missing_from_history_is_still_audited_and_unknown_owner_never_exempts_it(self):
-        identifier, session = self.native_cli()
-        self.bridge.store.lifecycle_threads.return_value = []
-        for probe in (None, 'unknown', 'absent'):
-            session.desktop_owner_probe = probe
-            self.owners[('local', identifier)] = IPCError('读取超时')
-            with self.assertRaises(TaskStateUnavailable):
-                self.bridge.assert_desktop_idle(desktop_only=True)
-        self.owners[('local', identifier)] = 'app-owner'
-        self.states[('local', identifier)] = {'id': identifier, 'threadRuntimeStatus': {'type': 'active'}}
-        with self.assertRaisesRegex(ValueError, '任务运行'):
-            self.bridge.assert_desktop_idle(desktop_only=True)
-
-    def test_native_cli_absence_and_proxy_identity_are_rechecked_before_finishing(self):
-        identifier, session = self.native_cli()
-        self.bridge.store.lifecycle_threads.return_value = [{'id': identifier}]
-        self.owners[('local', identifier)] = IPCError('no-client-found')
-        requests = []
-        def before(sid, options):
-            requests.append(sid)
-            if len(requests) == 2:
-                self.owners[('local', identifier)] = IPCError('读取超时')
-        self.before_request = before
-        with self.assertRaises(TaskStateUnavailable):
-            self.bridge.assert_desktop_idle(desktop_only=True)
-        self.assertEqual(requests, [identifier, identifier])
-        self.owners[('local', identifier)] = IPCError('no-client-found')
-        self.before_request = lambda sid, options: self.bridge.cli_sessions.metadata[identifier].update(connectionToken='changed')
-        with self.assertRaises(ValueError):
-            self.bridge.assert_desktop_idle(desktop_only=True)
 
     def test_blocked_initialize_send_is_closed_at_deadline_without_touching_existing_ipc(self):
         release, finished = threading.Event(), threading.Event()

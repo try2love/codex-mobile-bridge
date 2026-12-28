@@ -1,98 +1,34 @@
-"""Explicitly resume saved CLI threads through their native app-server."""
+"""Separate local CLI account control from injected app-server sessions."""
 
 import copy
-import hashlib
 import json
 import os
-import shlex
 import shutil
 import subprocess
 import threading
 import time
-import uuid
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from bridge.features.sessions.identity import same_cwd
 from bridge.features.sessions.model import context_usage, resumable_turn
 from bridge.clients.codex.app_server import (
-    AppServerError, AppServerUnavailable, AppServerReadTimeout, AppServerUnknownResult, AppServerUnsupported, CodexAppServer)
-from bridge.clients.codex.catalog import Catalog, CatalogError, ModelStore, normalize_native_skills
-from bridge.clients.codex.remote import RemoteStore, RemoteUnavailable, remote_model_catalog, remote_model_identity, ssh_read
-from bridge.clients.codex.linux_control import LinuxCliControl
-from bridge.platforms.codex_daemon_env import read_daemon_environment, DaemonEnvironmentUnavailable
-from bridge.features.sessions.goal import GoalError, GoalUnavailable, GoalUnsupported, normalize_goal_result
-from bridge.features.sessions import linux_permissions
-from bridge.features.sessions.store import SessionStore, StoreUnavailable
+    AppServerError, AppServerUnavailable, AppServerUnsupported, CodexAppServer)
+from bridge.clients.codex.catalog import Catalog
 
 MAX_REASONING_PARTS = 1024
 
 
 def _managed_cli(home):
-    """Mirror the 0.162 daemon's selected package without installing one."""
+    """Find the current managed app-server daemon package without installing one."""
     home = Path(home)
     dedicated = home / 'packages/app-server-daemon'
-    state = home / 'app-server-daemon'
-    if os.path.lexists(dedicated / 'current') or any(os.path.lexists(state / name) for name in
-            ('daemon.pid', 'daemon.stderr.log', 'daemon-updater.pid', 'daemon-updater.stderr.log')):
-        root = dedicated
-    elif any(os.path.lexists(state / name) for name in
-            ('app-server.pid', 'app-server.stderr.log', 'app-server-updater.pid', 'app-server-updater.stderr.log')):
-        root = home / 'packages/standalone'
-    else:
-        root = dedicated
+    root = dedicated
     current = root / 'current'
     name = 'codex.exe' if os.name == 'nt' else 'codex'
     packaged, legacy = current / 'bin' / name, current / name
     selected = packaged if (packaged.is_file() or
                             (not legacy.is_file() and (os.name == 'nt' or root == dedicated))) else legacy
     return selected if selected.is_file() and os.access(selected, os.X_OK) else None
-
-
-def _ssh_managed_exec(*args):
-    arguments = ' '.join(shlex.quote(arg) for arg in args)
-    return ('home=${CODEX_HOME:-$HOME/.codex}; '
-             'state="$home/app-server-daemon"; '
-             'if test -e "$home/packages/app-server-daemon/current" || '
-             'test -L "$home/packages/app-server-daemon/current" || '
-             'test -e "$state/daemon.pid" || test -e "$state/daemon.stderr.log" || '
-             'test -e "$state/daemon-updater.pid" || test -e "$state/daemon-updater.stderr.log"; '
-             'then root="$home/packages/app-server-daemon"; '
-             'elif test -e "$state/app-server.pid" || test -e "$state/app-server.stderr.log" || '
-             'test -e "$state/app-server-updater.pid" || test -e "$state/app-server-updater.stderr.log"; '
-             'then root="$home/packages/standalone"; '
-             'else root="$home/packages/app-server-daemon"; fi; '
-             'if test -x "$root/current/bin/codex"; then '
-             'exec "$root/current/bin/codex" app-server ' + arguments + '; '
-             'elif test -x "$root/current/codex"; then '
-             'exec "$root/current/codex" app-server ' + arguments + '; else exit 73; fi')
-
-
-def _ssh_proxy_command(alias, home=None):
-    if not alias or alias.startswith('-') or any(c.isspace() for c in alias):
-        raise ValueError('Invalid SSH host alias')
-    # Match RemoteStore's explicit user login shell and CODEX_HOME selection.
-    inner = ('if command -v codex >/dev/null 2>&1; then '
-             'exec codex app-server proxy; '
-             'elif test -x "$HOME/.local/bin/codex"; then '
-             'exec "$HOME/.local/bin/codex" app-server proxy; else '
-             + _ssh_managed_exec('proxy') + '; fi')
-    if home is not None:
-        if not PurePosixPath(str(home)).is_absolute():
-            raise ValueError('An absolute target CLI home is required')
-        inner = 'export CODEX_HOME=' + shlex.quote(str(home)) + '; ' + inner
-    remote = 'exec "$SHELL" -lc ' + shlex.quote(inner)
-    return ['ssh', '-T', '-o', 'BatchMode=yes', '-o', 'ClearAllForwardings=yes',
-            '-o', 'ConnectTimeout=8', '-o', 'StrictHostKeyChecking=yes',
-            '-o', 'UpdateHostKeys=no', alias, remote]
-
-
-def _ssh_daemon_start_command(alias, home=None):
-    command = _ssh_proxy_command(alias)
-    inner = _ssh_managed_exec('daemon', 'start')
-    if home is not None:
-        inner = 'export CODEX_HOME=' + shlex.quote(str(home)) + '; ' + inner
-    command[-1] = 'exec "$SHELL" -lc ' + shlex.quote(inner)
-    return command
 
 
 def _local_cli(home, configured):
@@ -112,133 +48,37 @@ def _local_cli(home, configured):
     raise AppServerUnavailable('Codex CLI executable is unavailable')
 
 
-class CliSessions:
-    def __init__(self, home, on_state, on_disconnect, cli='codex', alias=None,
-                 process_factory=None, allow_installed_runtime=False, clear_sqlite_home=False):
+class CodexCliRuntime:
+    """Account and daemon operations only; Direct Codex chat attach is retired."""
+
+    def __init__(self, home, cli='codex', alias=None, process_factory=None, clear_sqlite_home=False):
         self.home = Path(home)
-        self.configuration_stamp = None  # Unknown until bound to the verified daemon generation.
-        self.configuration_generation = None
-        self.recovery_environment = None
-        self.drained_connections = set()
-        self.allow_installed_runtime = allow_installed_runtime
         self.clear_sqlite_home = clear_sqlite_home
         self.alias = alias
         self.remote_home = None
-        command = _ssh_proxy_command(alias) if alias else None
-        self.on_state = on_state
-        self.on_disconnect = on_disconnect
-        self.lock = threading.RLock()
-        self.start_lock = threading.Lock()
-        self.daemon_start_generation = 0
-        self.attach_locks = {}
-        self.joined = {}
-        self.attaching = set()
-        self.metadata = {}
-        self.release_receipts = {}
-        self.states = {}
-        self.turn_revisions = {}
-        self.requests = {}
-        self.consumed_requests = {}
-        self.refreshing = set()
-        self.refresh_pending = set()
-        self.refresh_cancel = {}
         self.client = CodexAppServer(
             self.home / 'app-server-control/app-server-control.sock', cli=cli,
-            on_event=self._event, on_server_request=self._server_request,
-            on_disconnect=self._disconnect, process_factory=process_factory,
-            command=command, check_socket=alias is None, client_name='codex-mobile-bridge-cli')
+            process_factory=process_factory,
+            client_name='codex-mobile-bridge-account-control')
         self.configured_cli = cli
-        self.store = RemoteStore(alias) if alias else SessionStore(self.home)
-        self.lifecycle = (LinuxCliControl(lambda: str(self.remote_home) if self.remote_home else None,
-                          lambda source, timeout: ssh_read(alias, source, timeout)) if alias else None)
-
-    def _runtime_home(self, info):
-        """SSH paths belong to the POSIX target, including on a Windows gateway."""
-        value = info.get('codexHome')
-        if not isinstance(value, str) or not value or '\0' in value:
-            raise AppServerUnavailable('Codex CLI runtime home is unavailable')
-        actual = PurePosixPath(value) if self.alias is not None else Path(value)
-        expected = self.remote_home if self.alias is not None else self.home
-        if not actual.is_absolute() or expected is not None and actual != expected:
-            raise AppServerUnavailable('Codex CLI runtime belongs to another home')
-        if self.alias is not None:
-            self.remote_home = actual
-            self.client.command = _ssh_proxy_command(self.alias, actual)
-        return actual
-
-    def cli_connections(self):
-        with self.lock:
-            return [{'key': self.metadata[sid]['connectionToken'], 'sessionId': sid, 'provider': 'codex',
-                     'title': self.states.get(sid, {}).get('title') or sid, 'host': self.alias or 'local',
-                     'location': self.alias or '本机 CLI',
-                     '_release': lambda stop, sid=sid, token=self.metadata[sid]['connectionToken']: self.release_connection(sid, token, stop),
-                     '_check': lambda sid=sid, token=self.metadata[sid]['connectionToken'], process=process: self.check_release_connection(sid, token, process)}
-                    for sid, process in self.joined.items() if process is self.client.process
-                    and sid in self.metadata and self.metadata[sid].get('connectionToken')]
-
-    def release_connection(self, identifier, token, stop=False):
-        from bridge.clients.codex.release import release_thread, unsubscribe_thread
-        from bridge.clients.codex.daemon_network import graceful_restart_supported
-        if token in self.drained_connections:
-            return {'status': 'released', 'notice': '原生空闲服务已正常退出，原连接已释放'}
-        with self.lock:
-            guard = self.attach_locks.setdefault(identifier, threading.Lock())
-        with guard:
-            process = self.client.process
-            def request(method, params):
-                with self.lock:
-                    if (process is None or self.client.process is not process or self.joined.get(identifier) is not process
-                            or self.metadata.get(identifier, {}).get('connectionToken') != token):
-                        raise AppServerUnavailable('原 CLI 连接已变化；未操作新的连接')
-                return self.client.request(method, params, replay_safe=method in (
-                    'thread/read', 'thread/backgroundTerminals/list', 'thread/goal/get', 'thread/turns/list'))
-            cleanup_only = self.metadata.get(identifier, {}).get('cleanupOnly')
-            result = unsubscribe_thread(request, identifier) if cleanup_only else release_thread(
-                request, identifier, stop, allow_terminal_error=graceful_restart_supported(self.client.server_info or {}))
-            if cleanup_only:
-                result['notice'] = '已撤销待核对接入的订阅；未停止其他执行器的任务。' + result.get('notice', '')
-            if result['status'] in ('released', 'detached'):
-                self.release_receipts[token] = process
-                self._invalidate(identifier, process)
-            return result
-
-    def check_release_connection(self, identifier, token, process):
-        from bridge.clients.codex.release import check_release
-        if token in self.drained_connections:
-            return {'status': 'released', 'notice': '原生空闲服务已正常退出，原连接已释放'}
-        def guard():
-            with self.lock:
-                current = self.metadata.get(identifier, {}).get('connectionToken')
-                if process is None or self.client.process is not process or current not in (None, token):
-                    raise AppServerUnavailable('原 CLI 连接已变化，无法核对此前释放结果；未操作新的连接')
-        def request(method, params):
-            guard()
-            result = self.client.request(method, params, replay_safe=True)
-            guard()
-            return result
-        result = check_release(request, identifier, token in self.release_receipts)
-        if result['status'] == 'released':
-            self._invalidate(identifier, process)
-        return result
+        self.configuration_stamp = None
+        self.configuration_generation = None
 
     def available(self):
-        if self.alias is not None or Path(self.client.socket_path).exists() or _managed_cli(self.home) is not None:
+        if self.alias is not None:
+            return False
+        try:
+            _local_cli(self.home, self.configured_cli)
             return True
-        if self.allow_installed_runtime:
-            try:
-                return bool(_local_cli(self.home, self.configured_cli))
-            except AppServerUnavailable:
-                pass
-        return False
+        except AppServerUnavailable:
+            return False
 
     def daemon_status(self):
-        """Return running, stopped or unknown without starting the local daemon."""
         if self.alias is not None:
             raise ValueError('Local Codex daemon status requires a local CLI')
         socket_path = Path(self.client.socket_path)
         state = self.home / 'app-server-daemon'
-        if not socket_path.exists() and not any(os.path.lexists(state / name) for name in
-                ('daemon.pid', 'app-server.pid')):
+        if not socket_path.exists() and not os.path.lexists(state / 'daemon.pid'):
             return 'stopped'
         try:
             executable = _local_cli(self.home, self.configured_cli)
@@ -263,336 +103,52 @@ class CliSessions:
         return 'unknown'
 
     def daemon_may_be_running(self):
-        """Fail closed on unknown native status before a local account change."""
         return self.daemon_status() != 'stopped'
 
-    def create(self, cwd, title, on_start=None, on_created=None, model=None, effort=None):
-        """An explicit new CLI chat; no turn is started."""
-        if not isinstance(cwd, str) or not cwd or (self.alias is None and not Path(cwd).is_dir()):
-            raise AppServerUnavailable('CLI 项目目录不存在')
-        from bridge.features.sessions.create import model_overrides, save_new_thread
-        overrides = model_overrides(model, effort)
-        info = self._connect_explicit()
-        self._runtime_home(info)
-        if on_start is not None:
-            on_start()
-        params = {'cwd': cwd, 'ephemeral': False, 'threadSource': 'cli', **overrides}
-        result = self.client.request('thread/start', params)
-        thread = result.get('thread') or {}
-        thread_id = thread.get('id')
-        if not isinstance(thread_id, str) or not same_cwd(cwd, thread.get('cwd'), self.alias is None and os.name == 'nt') or not thread.get('modelProvider'):
-            raise AppServerUnsupported('CLI creation returned an unverified thread')
-        uuid.UUID(thread_id)
-        if on_created is not None:
-            on_created(thread_id)
-        if model is not None and (result.get('model') != model or effort is not None and result.get('reasoningEffort') != effort):
-            raise AppServerUnsupported('新聊天已创建，但模型或思考强度未确认；请检查原会话，不要重复创建')
-        with self.lock:
-            self.joined[thread_id] = self.client.process
-            self.metadata[thread_id] = {'connectionToken': str(uuid.uuid4()), 'cwd': cwd, 'modelProvider': thread['modelProvider'],
-                                        'model': result.get('model'), 'reasoningEffort': result.get('reasoningEffort'),
-                                        'serviceTier': result.get('serviceTier'),
-                                        'collaborationMode': result.get('collaborationMode'),
-                                        'permissions': {key: copy.deepcopy(result[key]) for key in
-                                                        ('approvalPolicy', 'approvalsReviewer', 'sandbox', 'activePermissionProfile')
-                                                        if key in result}, 'goal': None}
-        save_new_thread(self.client.request, thread, title)
-        return self.refresh(thread_id)
+    @staticmethod
+    def _required_model_environment(effective, provider, account=None):
+        definition = (effective.get('model_providers') or {}).get(provider) or {}
+        names = {value for value in (definition.get('env_key'),
+                                     *(definition.get('env_http_headers') or {}).values())
+                 if isinstance(value, str) and value}
+        if provider == 'openai' and (
+                not effective.get('openai_base_url') and not definition.get('base_url')):
+            names.add('OPENAI_BASE_URL')
+        if (not definition.get('env_key') and not definition.get('experimental_bearer_token') and
+                (definition.get('requires_openai_auth') or
+                 provider == 'openai' and
+                 not definition.get('http_headers') and not definition.get('env_http_headers'))):
+            names.add('OPENAI_API_KEY')
+        return names
 
-    def archive_call(self, thread_id, archived, identifiers, disconnect=False, check_scope=None):
-        # Explicit archive may start the installed original daemon, never a thread.
-        info = self._connect_explicit()
-        self._runtime_home(info)
-        from bridge.features.sessions.create import check_archive_runtime, stop_archive_runtime
-        if not disconnect:
-            check_archive_runtime(lambda method, params: self.client.request(method, params, replay_safe=True), identifiers)
-        with self.lock:
-            if not disconnect and any(identifier in self.requests and self.requests[identifier] for identifier in identifiers):
-                raise ValueError('聊天有等待确认的请求，请先在原客户端处理')
-        process = self.client.process
-        def call():
-            if self.client.process is not process:
-                from bridge.features.sessions.create import ArchiveNotSent
-                raise ArchiveNotSent('原运行时连接已变化，未停止或归档')
-            if disconnect:
-                def request(method, params):
-                    if self.client.process is not process:
-                        raise AppServerUnavailable('原运行时连接已变化，尚未发送归档请求')
-                    return self.client.request(method, params)
-                stop_archive_runtime(request, identifiers)
-                if check_scope:
-                    check_scope()
-                return request('thread/archive', {'threadId': thread_id})
-            return self.client.request('thread/archive' if archived else 'thread/unarchive', {'threadId': thread_id})
-        return call
+    def close(self):
+        self.client.close()
 
-    def delete_call(self, snapshot, recheck):
-        info = self._connect_explicit()
-        if Path(info.get('codexHome', '')) != self.home or self.alias:
-            raise AppServerUnavailable('Codex CLI runtime belongs to another home')
-        from bridge.features.sessions.deletion import delete_native, DeleteNotSent
-        from bridge.features.sessions.create import DeleteRejected
-        process = self.client.process
-        def call():
-            def request(method, params):
-                if self.client.process is not process:
-                    raise AppServerUnavailable('原运行时连接已变化，删除结果待核对')
-                try:
-                    return self.client.request(method, params, replay_safe=method.endswith(('/read', '/list')))
-                except AppServerUnsupported as exc:
-                    if method == 'thread/delete':
-                        raise DeleteRejected('当前原生运行时不支持永久删除，请在原客户端操作') from exc
-                    raise
-            if self.client.process is not process:
-                raise DeleteNotSent('原运行时连接已变化，未发送删除')
-            return delete_native(request, snapshot, recheck)
-        return call
 
-    def attach(self, thread_id, explicit=False, *, target_provider=None, expected_identity=None, before_resume=None):
-        """Passive inspection never starts or resumes a runtime."""
-        if not explicit:
-            return None
-        if not self.available():
-            raise AppServerUnavailable('Codex CLI daemon and installed package are unavailable')
-        with self.lock:
-            attach_lock = self.attach_locks.setdefault(thread_id, threading.Lock())
-        with attach_lock:
-            result = self._attach_explicit(thread_id, target_provider=target_provider,
-                                           expected_identity=expected_identity, before_resume=before_resume)
-        if self.lifecycle is not None:
-            self.lifecycle.refresh()
-        return result
-
-    def observe(self, thread_id):
-        """Read an already loaded native thread without subscribing or resuming it."""
-        if self.alias is None and isinstance(self.client, CodexAppServer):
-            self.client.command[0] = _local_cli(self.home, self.configured_cli)
-        info = self.client.connect()
-        self._runtime_home(info)
-        process = self.client.process
-        if not self.client.is_loaded(thread_id):
-            return None
-        thread = self.client.request('thread/read', {'threadId': thread_id, 'includeTurns': True}, replay_safe=True)['thread']
-        if process is not self.client.process or thread.get('id') != thread_id:
-            raise AppServerUnavailable('CLI observation generation changed')
-        if (thread.get('status') or {}).get('type') == 'notLoaded':
-            return None
-        identity = self.persisted_identity(thread)
-        with self.lock:
-            metadata = dict(self.metadata.get(thread_id) or identity, model=thread.get('model'))
-            if process is not self.client.process:
-                raise AppServerUnavailable('CLI observation generation changed during metadata read')
-        state = self._state(thread, [], metadata)
-        # The read API exposes waiting flags, not another client's request IDs.
-        # The notification layer tracks observed waiting episodes separately.
-        flags = (thread.get('status') or {}).get('activeFlags') or []
-        turn = (thread.get('turns') or [{}])[-1]
-        state['notificationWait'] = {'turnId': turn.get('id'),
-            'flags': [flag for flag in flags if flag in ('waitingOnApproval', 'waitingOnUserInput')]}
-        return state
-
-    def persisted_identity(self, thread):
-        """Read the retained native provider; thread summaries can describe old history."""
-        try:
-            saved = self.store.get(thread['id'])
-        except (KeyError, StoreUnavailable, RemoteUnavailable) as error:
-            raise AppServerUnavailable('Saved CLI thread metadata is unavailable') from error
-        if (saved.get('origin') not in ('cli', 'ide') or not saved.get('model_provider')
-                or not saved.get('cwd') or not same_cwd(saved['cwd'], thread.get('cwd'), self.alias is None and os.name == 'nt')):
-            raise AppServerUnsupported('Saved CLI thread identity does not match this runtime')
-        return {'id': thread['id'], 'cwd': thread['cwd'], 'modelProvider': saved['model_provider']}
+class AppServerSessions:
+    def __init__(self, home, on_state, on_disconnect, *, app_server_client, alias=None):
+        self.home = Path(home)
+        self.alias = alias
+        self.on_state = on_state
+        self.on_disconnect = on_disconnect
+        self.lock = threading.RLock()
+        self.start_lock = threading.Lock()
+        self.joined = {}
+        self.attaching = set()
+        self.drained_connections = set()
+        self.metadata = {}
+        self.states = {}
+        self.turn_revisions = {}
+        self.requests = {}
+        self.consumed_requests = {}
+        self.refreshing = set()
+        self.refresh_pending = set()
+        self.refresh_cancel = {}
+        self.client = app_server_client
 
     @staticmethod
     def _provider_matches(thread, metadata):
-        return thread.get('modelProvider') == metadata['modelProvider'] or (
-            metadata.get('historicalProvider') is not None and thread.get('modelProvider') == metadata['historicalProvider'])
-
-    def _connect_explicit(self, *, allow_start=True):
-        if self.alias is None and isinstance(self.client, CodexAppServer):
-            executable = _local_cli(self.home, self.configured_cli)
-            self.client.command[0] = executable
-        generation = self.daemon_start_generation
-        try:
-            return self.client.connect()
-        except AppServerUnavailable:
-            if not allow_start:
-                raise
-            with self.start_lock:
-                if self.daemon_start_generation != generation:
-                    return self.client.connect()
-                self._start_daemon()
-                self.daemon_start_generation += 1
-                return self.client.connect()
-
-    def _start_daemon(self, proxy_updates=None, preserved=None):
-        if self.alias is None:
-            managed = _managed_cli(self.home)
-            if managed is None and self.allow_installed_runtime:
-                managed = _local_cli(self.home, self.configured_cli)
-            if managed is None:
-                raise AppServerUnavailable('Installed Codex daemon package is required')
-            environment = os.environ.copy()
-            environment['CODEX_HOME'] = str(self.home)
-            if proxy_updates:
-                from bridge.clients.codex.daemon_network import PROXY_NAMES
-                for name in PROXY_NAMES:
-                    environment.pop(name, None)
-                environment.update(proxy_updates)
-            command = [str(managed), 'app-server', 'daemon', 'start']
-            if self.clear_sqlite_home:
-                environment.pop('CODEX_SQLITE_HOME', None)
-            for name, value in (preserved or {}).items():
-                if value is None:
-                    environment.pop(name, None)
-                else:
-                    environment[name] = value
-        else:
-            command = _ssh_daemon_start_command(self.alias, self.remote_home)
-            environment = None
-        try:
-            options = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}
-            result = subprocess.run(command, env=environment, stdin=subprocess.DEVNULL,
-                                    capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=25, **options)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise AppServerUnavailable('Could not start the existing Codex CLI daemon') from exc
-        if result.returncode:
-            if ('daemon executable not found' in result.stderr or
-                    'this CLI has no complete local package' in result.stderr):
-                raise AppServerUnavailable('此 Codex CLI 缺少完整的后台运行组件。请安装或修复完整的 Codex CLI 后重试。')
-            raise AppServerUnavailable('Installed Codex CLI daemon could not start')
-        try:
-            report = json.loads(result.stdout)
-        except ValueError as exc:
-            raise AppServerUnsupported('Unexpected Codex daemon start response') from exc
-        if not isinstance(report, dict) or report.get('status') not in ('started', 'alreadyRunning'):
-            raise AppServerUnsupported('Unexpected Codex daemon start status')
-        if self.alias is None and Path(report.get('socketPath', '')) != Path(self.client.socket_path):
-            raise AppServerUnavailable('Codex daemon started in another home')
-
-    def _attach_explicit(self, thread_id, *, target_provider=None, expected_identity=None, before_resume=None):
-        info = self._connect_explicit(allow_start=before_resume is None)
-        self._runtime_home(info)
-        with self.lock:
-            if thread_id in self.joined:
-                self._require_joined(thread_id)
-                if target_provider is not None and self.metadata[thread_id]['modelProvider'] != target_provider:
-                    raise AppServerUnsupported('目标会话仍被原生加载，请先明确确认 CLI 服务维护；未迁移提供商。')
-                return copy.deepcopy(self.states[thread_id])
-        process = self.client.process
-        try:
-            loaded = self.client.is_loaded(thread_id)
-        except AppServerReadTimeout:
-            # Nothing has been resumed yet. Retire only the stalled proxy;
-            # serialize old subscription cleanup before any new connection.
-            with self.client.connect_lock:
-                if self.client.close(expected_process=process):
-                    self._disconnect()
-            self._runtime_home(self.client.connect())
-            loaded = self.client.is_loaded(thread_id)
-        before = self.client.request('thread/read', {'threadId': thread_id, 'includeTurns': False},
-                                     replay_safe=True)['thread']
-        if before.get('id') != thread_id:
-            raise AppServerUnavailable('CLI thread is unavailable in this runtime')
-        retained = None
-        if not loaded or before.get('status', {}).get('type') == 'notLoaded' or expected_identity is not None:
-            retained = self.persisted_identity(before)['modelProvider']
-        if expected_identity is not None or target_provider is not None:
-            if (self.alias is not None or not isinstance(expected_identity, dict) or expected_identity.get('id') != thread_id
-                    or expected_identity.get('modelProvider') != retained
-                    or not same_cwd(expected_identity.get('cwd'), before.get('cwd'), os.name == 'nt')):
-                raise AppServerUnsupported('原会话身份或已确认的目标接入已变化；未迁移提供商。')
-        if target_provider is not None:
-            if not isinstance(target_provider, str) or not target_provider:
-                raise AppServerUnsupported('已确认的目标提供商不可用；未迁移提供商。')
-        if target_provider is not None or before_resume is not None:
-            if loaded or before.get('status', {}).get('type') != 'notLoaded':
-                raise AppServerUnsupported('目标会话仍被原生加载，请先明确确认 CLI 服务维护；未迁移提供商。')
-        # Ordinary resume retains all native settings. A separately confirmed
-        # cold migration changes only the provider, after checking the source.
-        with self.lock:
-            self.attaching.add(thread_id)
-        params = {'threadId': thread_id, 'excludeTurns': True}
-        if target_provider is not None:
-            params['modelProvider'] = target_provider
-        process = self.client.process
-        try:
-            if before_resume:
-                before_resume()
-            resumed = self.client.request('thread/resume', params)
-        except Exception as error:
-            with self.lock:
-                self.attaching.discard(thread_id)
-                self.requests.pop(thread_id, None)
-                if isinstance(error, AppServerUnknownResult) and process is self.client.process:
-                    self.joined[thread_id] = self.client.process
-                    self.metadata[thread_id] = {'connectionToken': str(uuid.uuid4()), 'cleanupOnly': True,
-                                               'cwd': before.get('cwd'),
-                                               'modelProvider': target_provider or before.get('modelProvider')}
-            reason = (getattr(error, 'rpc_error', {}).get('data') or {}).get('type')
-            if reason in ('modelProviderMismatch', 'modelProviderNotConfigured', 'modelProviderPolicyConflict'):
-                raise AppServerUnsupported('原会话的提供商与当前可用接入不一致或受到策略限制；请恢复原提供商配置，或在电脑端使用当前接入新建聊天。未迁移原会话。') from error
-            raise
-        after = resumed.get('thread') or {}
-        expected_provider = target_provider or retained or before.get('modelProvider')
-        if (target_provider is None and self.alias is None and resumed.get('modelProvider') != expected_provider):
-            try:
-                expected_provider = self.persisted_identity(before)['modelProvider']
-            except AppServerError:
-                pass
-        if (after.get('id') != thread_id or not same_cwd(before.get('cwd'), after.get('cwd'), self.alias is None and os.name == 'nt') or
-                resumed.get('modelProvider') != expected_provider):
-            self._cleanup_failed_join(thread_id, before, process)
-            raise AppServerUnsupported('CLI thread identity changed during join')
-        try:
-            goal = normalize_goal_result(self.client.request(
-                'thread/goal/get', {'threadId': thread_id}, replay_safe=True))
-        except AppServerUnsupported:
-            goal = None
-        except (AppServerUnavailable, AppServerUnknownResult):
-            self._cleanup_failed_join(thread_id, before, process)
-            raise
-        except AppServerError:
-            # Goal is optional; a deterministic policy error must not prevent
-            # joining the thread for turns, models and Skills.
-            goal = None
-        with self.lock:
-            self.joined[thread_id] = self.client.process
-            self.attaching.discard(thread_id)
-            self.metadata[thread_id] = {'connectionToken': str(uuid.uuid4()), 'model': resumed.get('model'),
-                                        'modelProvider': resumed.get('modelProvider'),
-                                        'cwd': resumed.get('cwd'),
-                                        'reasoningEffort': resumed.get('reasoningEffort'),
-                                        'serviceTier': resumed.get('serviceTier'),
-                                        'collaborationMode': resumed.get('collaborationMode'),
-                                        'permissions': {key: copy.deepcopy(resumed[key]) for key in
-                                                        ('approvalPolicy', 'approvalsReviewer', 'sandbox', 'activePermissionProfile')
-                                                        if key in resumed},
-                                        'goal': goal}
-            if before.get('modelProvider') != resumed.get('modelProvider'):
-                self.metadata[thread_id]['historicalProvider'] = before.get('modelProvider')
-        try:
-            return self.refresh(thread_id)
-        except Exception:
-            self._cleanup_failed_join(thread_id, before, process)
-            raise
-
-    def _cleanup_failed_join(self, thread_id, before, process):
-        # Resume succeeded. Keep its subscription visible until the same
-        # connection confirms unsubscribe; never interrupt an existing turn.
-        with self.lock:
-            self.attaching.discard(thread_id)
-            self.requests.pop(thread_id, None)
-            if process is None or process is not self.client.process:
-                return
-            self.joined[thread_id] = process
-            self.metadata[thread_id] = {'connectionToken': str(uuid.uuid4()), 'cleanupOnly': True,
-                                       'cwd': before.get('cwd'), 'modelProvider': before.get('modelProvider')}
-        try:
-            result = self.client.request('thread/unsubscribe', {'threadId': thread_id})
-            if result.get('status') in ('unsubscribed', 'notSubscribed', 'notLoaded'):
-                self._invalidate(thread_id, process)
-        except AppServerError:
-            pass
+        return thread.get('modelProvider') == metadata['modelProvider']
 
     def refresh(self, thread_id):
         with self.lock:
@@ -826,244 +382,6 @@ class CliSessions:
             raise AppServerUnavailable('CLI thread unloaded before the operation')
         self._check_identity(thread_id)
 
-    def permission_options(self, thread_id):
-        self._check_joined_identity(thread_id)
-        with self.lock:
-            cwd = self.metadata[thread_id]['cwd']
-            state = copy.deepcopy(self.states[thread_id])
-        facts = linux_permissions.read_permission_facts(
-            lambda method, params: self.client.request(method, params, replay_safe=True), cwd)
-        # CLI support belongs to the selected daemon and its policy, not the
-        # gateway computer's desktop UI preferences.
-        options = linux_permissions.permission_options(facts, {'fullAccess': True},
-            linux_permissions.current_mode(state), native=False)
-        native_reasons = {
-            linux_permissions.UNKNOWN: '无法确认当前 CLI 的权限能力，请检查 CLI 运行时与策略后刷新。',
-            linux_permissions.PROFILE_UNAVAILABLE: '当前 CLI 运行时未提供此权限配置，请更新 Codex CLI 后刷新。',
-        }
-        for option in options['options']:
-            option['reason'] = native_reasons.get(option['reason'], option['reason'])
-        return facts, options
-
-    @staticmethod
-    def _required_model_environment(effective, provider, account=None):
-        definition = (effective.get('model_providers') or {}).get(provider) or {}
-        names = {value for value in (definition.get('env_key'),
-                                     *(definition.get('env_http_headers') or {}).values())
-                 if isinstance(value, str) and value}
-        if provider == 'openai' and (
-                not effective.get('openai_base_url') and not definition.get('base_url')):
-            names.add('OPENAI_BASE_URL')
-        if (not definition.get('env_key') and not definition.get('experimental_bearer_token') and
-                (definition.get('requires_openai_auth') or
-                 provider == 'openai' and
-                 not definition.get('http_headers') and not definition.get('env_http_headers'))):
-            # The native home auth file takes precedence over ambient keys.
-            names.add('OPENAI_API_KEY')
-        return names
-
-    def model_environment(self, config, provider, account=None):
-        """Resolve only variables used by this provider from its joined daemon."""
-        if self.alias is not None:
-            raise DaemonEnvironmentUnavailable('Remote daemon environment is unavailable')
-        runtime = getattr(self.client, 'server_info', None)
-        if isinstance(self.client, CodexAppServer) and (
-                not runtime or Path(runtime.get('codexHome', '')).resolve() != self.home.resolve()):
-            raise DaemonEnvironmentUnavailable('Codex daemon belongs to another home')
-        profile = (config.get('profiles') or {}).get(config.get('profile')) or {}
-        effective = {**config, **profile}
-        names = self._required_model_environment(effective, provider, account)
-        if 'OPENAI_API_KEY' in names:
-            try:
-                saved_key = json.loads((self.home / 'auth.json').read_text(encoding='utf-8')).get('OPENAI_API_KEY')
-            except (OSError, ValueError, AttributeError):
-                saved_key = None
-            if saved_key:
-                names.discard('OPENAI_API_KEY')
-        if not names:
-            return {}, None
-        try:
-            executable = _local_cli(self.home, self.configured_cli)
-        except AppServerUnavailable as exc:
-            raise DaemonEnvironmentUnavailable('Codex daemon executable is unavailable') from exc
-        return read_daemon_environment(self.home, executable, names)
-
-    def model_environment_identity(self, config, provider, account=None, cwd=None):
-        if self.alias is not None:
-            return remote_model_identity(self.alias, self.remote_home, cwd, provider, config, account)
-        environment, process = self.model_environment(config, provider, account)
-        return ModelStore.key('native-cli-environment-v1', process, environment)
-
-    def _optional_model_metadata(self, method, params):
-        try:
-            return self.client.request(method, params, timeout=2, replay_safe=True)
-        except AppServerError:
-            return {'data': []}
-
-    def creation_context(self, cwd):
-        info = self._connect_explicit()
-        self._runtime_home(info)
-        config = self.client.request('config/read', {'cwd': cwd, 'includeLayers': False}, replay_safe=True).get('config') or {}
-        profile = (config.get('profiles') or {}).get(config.get('profile')) or {}
-        return {**config, **profile}
-
-    def model_catalog(self, cwd, provider, state=None):
-        state = state or {}
-        config = self.client.request('config/read', {'includeLayers': False, 'cwd': cwd},
-                                     replay_safe=True).get('config') or {}
-        profile = (config.get('profiles') or {}).get(config.get('profile')) or {}
-        effective = {**config, **profile}
-        custom = Catalog.custom_provider(effective, provider)
-        configured_catalog = (bool(effective.get('model_catalog_json')) and
-                              provider == (effective.get('model_provider') or 'openai'))
-        account = {}
-        if not custom and not configured_catalog:
-            account = self.client.request('account/read', {'refreshToken': False},
-                                          replay_safe=True).get('account') or {}
-            custom = account.get('type') == 'apiKey'
-        if custom and not configured_catalog:
-            if self.alias is not None:
-                try:
-                    metadata = self._optional_model_metadata('model/list', {
-                        'cursor': None, 'limit': 100, 'includeHidden': False})
-                    catalog = remote_model_catalog(self.alias, self.remote_home, cwd, provider,
-                                                   config, account, metadata.get('data') or [])
-                except CatalogError as exc:
-                    catalog = {'models': [], 'modelError': str(exc)}
-                return {'kind': 'models', 'models': catalog['models'], 'modelSource': 'api',
-                        'fastMode': {'allowed': False}, 'modelError': catalog.get('modelError'),
-                        'currentModel': state.get('latestModel'),
-                        'currentEffort': state.get('latestReasoningEffort')}
-            reader = Catalog(self.home, self.configured_cli, allow_background_refresh=False)
-            try:
-                environment, _ = self.model_environment(config, provider, account)
-            except DaemonEnvironmentUnavailable:
-                return {'kind': 'models', 'models': [], 'modelSource': 'api',
-                        'fastMode': {'allowed': False},
-                        'modelError': '无法核验当前 CLI 后台服务的启动环境，请重新连接后刷新模型列表',
-                        'currentModel': state.get('latestModel'),
-                        'currentEffort': state.get('latestReasoningEffort')}
-            catalog = reader.read_models(
-                lambda method, params: self.client.request(method, params, replay_safe=True),
-                cwd, provider, metadata_request=lambda method, params: self._optional_model_metadata(method, params),
-                environment=environment)
-            models = [{'id': m['model'], 'name': m.get('displayName') or m['model'],
-                       'description': m.get('description', ''),
-                       'efforts': [e['reasoningEffort'] for e in m.get('supportedReasoningEfforts', [])],
-                       'defaultEffort': m.get('defaultReasoningEffort'),
-                       'isDefault': False, 'fastTier': None, 'defaultServiceTier': None}
-                      for m in catalog['models']]
-            return {'kind': 'models', 'models': models, 'modelSource': 'api',
-                    'fastMode': {'allowed': False}, 'modelError': catalog.get('modelError'),
-                    'currentModel': state.get('latestModel'),
-                    'currentEffort': state.get('latestReasoningEffort')}
-        native_models, cursor = [], None
-        for _ in range(10):
-            raw = self.client.request('model/list', {'cursor': cursor, 'limit': 100,
-                                                      'includeHidden': False}, replay_safe=True)
-            native_models.extend(raw.get('data', []))
-            cursor = raw.get('nextCursor')
-            if not cursor:
-                break
-        models = [{'id': m['model'], 'name': m.get('displayName') or m['model'],
-                   'description': m.get('description', ''),
-                   'efforts': [e['reasoningEffort'] for e in m.get('supportedReasoningEfforts', [])],
-                   'defaultEffort': m.get('defaultReasoningEffort'),
-                   'isDefault': m.get('isDefault', False), 'fastTier': Catalog.fast_tier(m),
-                   'defaultServiceTier': m.get('defaultServiceTier')}
-                  for m in native_models if not m.get('hidden') and m.get('model')]
-        try:
-            fast_mode = Catalog.fast_mode(lambda method, params: self.client.request(
-                method, params, replay_safe=True), cwd)
-        except AppServerError:
-            fast_mode = {'allowed': False}
-        return {'kind': 'models', 'models': models, 'modelSource': 'codex',
-                'fastMode': fast_mode,
-                'modelError': None, 'currentModel': state.get('latestModel'),
-                'currentEffort': state.get('latestReasoningEffort')}
-
-    def get_kind(self, thread_id, kind, refresh=False, query='', offset=0, limit=200, ids=None):
-        self._check_joined_identity(thread_id)
-        if kind == 'models':
-            with self.lock:
-                state = self.states[thread_id]
-                cwd = self.metadata[thread_id]['cwd']
-                provider = self.metadata[thread_id]['modelProvider']
-            return self.model_catalog(cwd, provider, state)
-        if kind != 'skills':
-            raise ValueError('未知目录类型')
-        rows, errors = self._native_skills(thread_id, force_reload=bool(refresh))
-        ids = set(ids or [])
-        selected = [row for row in rows if row['id'] in ids]
-        query = (query or '').strip().casefold()
-        filtered = [row for row in rows if query in ' '.join(str(row.get(key) or '') for key in
-                    ('name', 'displayName', 'description')).casefold()]
-        offset = max(0, int(offset))
-        limit = min(500, max(1, int(limit)))
-        return {'kind': 'skills', 'skills': filtered[offset:offset + limit],
-                'selectedSkills': selected, 'errors': errors, 'total': len(filtered),
-                'offset': offset, 'limit': limit,
-                'cache': {'state': 'fresh', 'updatedAt': int(time.time()),
-                          'bucketId': None, 'backgroundRefresh': False}}
-
-    def _native_skills(self, thread_id, force_reload=False):
-        with self.lock:
-            cwd = self.metadata[thread_id]['cwd']
-        raw = self.client.request('skills/list', {'cwds': [cwd], 'forceReload': force_reload},
-                                  replay_safe=True)
-        return normalize_native_skills(raw, cwd)
-
-    def validate_skills(self, thread_id, ids):
-        self._check_joined_identity(thread_id)
-        ids = list(dict.fromkeys(ids or []))[:8]
-        if not ids:
-            return []
-        rows, _ = self._native_skills(thread_id, force_reload=True)
-        indexed = {row['id']: row for row in rows}
-        if any(identifier not in indexed for identifier in ids):
-            raise ValueError('Skill 不可用，请刷新列表')
-        return [indexed[identifier] for identifier in ids]
-
-    def _goal_request(self, thread_id, method, params, *, read=False):
-        try:
-            self._check_joined_identity(thread_id)
-            return self.client.request(method, {'threadId': thread_id, **params},
-                                       replay_safe=read)
-        except AppServerUnsupported as exc:
-            raise GoalUnsupported('当前 CLI runtime 不支持原生目标') from exc
-        except (AppServerUnavailable, AppServerUnknownResult) as exc:
-            raise GoalUnavailable('CLI runtime 目标操作结果未知，请刷新后确认') from exc
-        except AppServerError as exc:
-            raise GoalError('CLI runtime 目标操作未完成') from exc
-
-    def supports_goal(self, thread_id):
-        try:
-            self._goal_request(thread_id, 'thread/goal/get', {}, read=True)
-            return True
-        except GoalUnsupported:
-            return False
-
-    def get_goal(self, thread_id):
-        return normalize_goal_result(self._goal_request(thread_id, 'thread/goal/get', {}, read=True))
-
-    def set_goal(self, thread_id, objective):
-        return normalize_goal_result(self._goal_request(thread_id, 'thread/goal/set',
-                                                       {'objective': objective, 'status': 'active'}))
-
-    def set_goal_status(self, thread_id, status):
-        if status not in ('active', 'paused'):
-            raise ValueError('目标状态无效')
-        return normalize_goal_result(self._goal_request(thread_id, 'thread/goal/set', {'status': status}))
-
-    def edit_goal(self, thread_id, objective, token_budget=None):
-        params = {'objective': objective, 'status': 'paused'}
-        if token_budget is not None:
-            params['tokenBudget'] = token_budget
-        return normalize_goal_result(self._goal_request(thread_id, 'thread/goal/set', params))
-
-    def clear_goal(self, thread_id):
-        return self._goal_request(thread_id, 'thread/goal/clear', {})
-
     @staticmethod
     def _inputs(inputs, context):
         result = []
@@ -1103,8 +421,7 @@ class CliSessions:
             turns.append(row)
         state = {'id': thread['id'], 'title': thread.get('name') or thread.get('preview') or '未命名聊天',
                 'cwd': thread.get('cwd') or metadata['cwd'],
-                'modelProvider': metadata['modelProvider'] if metadata.get('historicalProvider') is not None else
-                                 thread.get('modelProvider') or metadata['modelProvider'],
+                'modelProvider': thread.get('modelProvider') or metadata['modelProvider'],
                 'latestModel': thread.get('model') or metadata['model'],
                 'latestReasoningEffort': (thread['reasoningEffort'] if 'reasoningEffort' in thread
                                           else metadata.get('reasoningEffort')),
@@ -1126,8 +443,6 @@ class CliSessions:
         with self.lock:
             if self.joined.get(thread_id) is not self.client.process or self.client.process is None:
                 raise AppServerUnavailable('CLI thread is not joined on this connection')
-            if self.metadata.get(thread_id, {}).get('cleanupOnly'):
-                raise AppServerUnavailable('此前 CLI 接入结果待核对，请先释放该连接；未重复恢复或发送任务')
 
     def _check_identity(self, thread_id):
         result = self.client.request('thread/read', {'threadId': thread_id,

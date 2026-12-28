@@ -21,7 +21,7 @@ from bridge.api.httpd import GatewayServer
 from bridge.api.assets import asset_bytes, served_asset_bytes
 from bridge.clients.codex.ipc import DesktopIPC, IPCError
 from bridge.features.sessions.model import apply_patches, normalize_state, normalize_request
-from bridge.app.service import Bridge, LiveSession, SubmissionRejected, validate_form
+from bridge.app.service import Bridge, DirectCodexRetiredError, LiveSession, SubmissionRejected, validate_form
 from bridge.clients.codex.catalog import Catalog
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -117,6 +117,12 @@ class DesktopFixture:
         self.worker.join(timeout=2)
 
 
+def fixture_bridge(home, fixture):
+    bridge = Bridge(home, home / 'data', codex_bin=home / 'fixture-codex-not-installed')
+    bridge.ipc = DesktopIPC(fixture.path, bridge._event, bridge._disconnected)
+    return bridge
+
+
 class IntegrationTests(unittest.TestCase):
     def setUp(self):
         # Reconnection may navigate even in approval tests; never invoke the
@@ -138,9 +144,16 @@ class IntegrationTests(unittest.TestCase):
         db.commit()
         db.close()
         db.close()
-        # This fixture uses desktop IPC only, never the runner's installed Codex.
-        self.bridge = Bridge(self.root, self.root / 'data', ipc_path=self.fixture.path,
-                             codex_bin=self.root / 'fixture-codex-not-installed')
+        self.bridge = fixture_bridge(self.root, self.fixture)
+
+    def test_local_bridge_ignores_manual_old_ipc_path(self):
+        bridge = Bridge(self.root, self.root / 'manual-endpoint-test', ipc_path=self.fixture.path,
+                        codex_bin=self.root / 'fixture-codex-not-installed')
+        try:
+            self.assertEqual(bridge.ipc.codex_home, self.root)
+            self.assertNotEqual(bridge.ipc.original_path, self.fixture.path)
+        finally:
+            bridge.close()
 
     def tearDown(self):
         self.bridge.close()
@@ -206,8 +219,7 @@ class IntegrationTests(unittest.TestCase):
         account, request_id = 'a' * 64, str(uuid.uuid4())
         self.assertTrue(self.bridge.view(THREAD)['connected'])
         self.bridge.close()
-        self.bridge = Bridge(self.root, self.root / 'data', ipc_path=self.fixture.path,
-                             codex_bin=self.root / 'fixture-codex-not-installed')
+        self.bridge = fixture_bridge(self.root, self.fixture)
         self.assertEqual(self.bridge.live, {})
         # This fixture's legacy database intentionally has no model_provider
         # column. The provider is discovered only from the existing IPC owner.
@@ -243,8 +255,7 @@ class IntegrationTests(unittest.TestCase):
             self.assertFalse([r for r in self.fixture.requests if r['method'] == 'thread-follower-start-turn'])
         # A lost rejection response can be recovered after a gateway restart.
         self.bridge.close()
-        self.bridge = Bridge(self.root, self.root / 'data', ipc_path=self.fixture.path,
-                             codex_bin=self.root / 'fixture-codex-not-installed')
+        self.bridge = fixture_bridge(self.root, self.fixture)
         self.assertTrue(self.bridge.view(THREAD)['connected'])
         with patch.object(self.bridge, '_management_identity', return_value=account):
             for rid, body in zip(ids, bodies):
@@ -447,7 +458,7 @@ class IntegrationTests(unittest.TestCase):
         with patch.object(self.bridge.ipc, 'owner', side_effect=IPCError('no-client-found')) as owner, \
                 patch.object(self.bridge.ipc, 'follow') as follow:
             self.bridge._attach(session, timeout=0)
-        owner.assert_called_once_with(THREAD, host='local', legacy_discovery=False)
+        owner.assert_called_once_with(THREAD, host='local')
         follow.assert_not_called()
         self.assertIsNotNone(self.bridge.ipc.socket)
 
@@ -492,21 +503,17 @@ class IntegrationTests(unittest.TestCase):
         self.assertNotIn('modelProvider', calls[0]['params']['turnStart']['request'])
         self.assertEqual(self.bridge.view(THREAD)['provider'], 'custom-api')
 
-    def test_local_database_failure_keeps_other_hosts_in_list(self):
-        from types import SimpleNamespace
+    def test_local_database_failure_does_not_fallback_to_other_hosts(self):
         from bridge.features.sessions.store import StoreUnavailable
         def unavailable(**kwargs):
             raise StoreUnavailable('Database temporarily unavailable')
         self.bridge.store.list = unavailable
-        remote = SimpleNamespace(host='remote:test', lock=threading.RLock(), live={}, listed=set(), origins={}, _access=self.bridge._access,
-                                 session_pins=SimpleNamespace(identifiers=lambda: ()),
-                                 organization_commands=SimpleNamespace(native_memberships=lambda: set()),
-                                 store=SimpleNamespace(list=lambda **kw: [{'id': THREAD, 'title': 'Remote chat', 'cwd': '/remote', 'updated_at': 1}]))
-        self.bridge.hosts.hosts = lambda: {'remote:test': {'alias': 'test'}}
-        self.bridge.for_host = lambda host: remote
+        self.bridge.hosts.hosts = lambda: self.fail('Retired SSH listing queried the host registry')
+        self.bridge.for_host = lambda host: self.fail('Retired SSH listing contacted another host')
         rows = self.bridge.list()
-        self.assertEqual(rows[0]['host'], 'remote:test')
-        self.assertEqual(self.bridge.host_errors, [{'host': 'local', 'label': '此电脑', 'error': 'Database temporarily unavailable'}])
+        self.assertEqual(rows, [])
+        self.assertEqual(self.bridge.host_errors,
+                         [{'host': 'local', 'label': '此电脑', 'error': 'Database temporarily unavailable'}])
 
     def test_host_scoped_list_never_reads_another_host(self):
         self.bridge.hosts.hosts = lambda: {'remote:slow': {'alias': 'slow'}}
@@ -551,7 +558,7 @@ class IntegrationTests(unittest.TestCase):
                 release.set();worker.join(2)
                 if 'reader' in locals():reader.join(2)
 
-    def test_unified_codex_list_separates_wsl_category_from_cli_source(self):
+    def test_python_codex_list_keeps_local_history_without_wsl_fallback(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
         identifier = 'wsl:' + 'a' * 32
@@ -560,58 +567,49 @@ class IntegrationTests(unittest.TestCase):
             db.execute('INSERT INTO threads VALUES(?,?,?,?,?,?,?,?)',
                        (cli_id, 'Native CLI', '/cli', 3, 0, 'codex-tui', 'cli', ''))
             db.commit()
-        wsl_row = {'id': THREAD, 'host': identifier, 'title': 'WSL CLI', 'recency': 2000,
-                   'access': {'source': 'cli', 'runtime': 'wsl'}}
-        def wsl_list(**options):
-            rows = [dict(wsl_row)] if options['source'] in ('all', 'cli', 'wsl') and not options['query'] else []
-            return (rows, ['wsl']) if options.get('include_sources') else rows
-        target = SimpleNamespace(host=identifier, list=Mock(side_effect=wsl_list))
+        target = SimpleNamespace(host=identifier, list=Mock(side_effect=AssertionError('Retired WSL history read')))
         self.bridge.entries = SimpleNamespace(
             hosts=lambda: {identifier: {'label': 'WSL Ubuntu'}},
             get=lambda host: target, close=lambda: None)
         rows, available = self.bridge.list(include_sources=True)
         self.assertEqual([(row['host'], row['id']) for row in rows],
-                         [('local', cli_id), (identifier, THREAD), ('local', THREAD)])
-        self.assertEqual(available, ['cli', 'desktop', 'wsl'])
-        self.assertEqual(rows[1]['access'], {'source': 'cli', 'runtime': 'wsl'})
+                         [('local', cli_id), ('local', THREAD)])
+        self.assertEqual(available, ['cli', 'desktop'])
         rows = self.bridge.list(limit=1, offset=1)
-        self.assertEqual([(row['host'], row['id']) for row in rows], [(identifier, THREAD)])
+        self.assertEqual([(row['host'], row['id']) for row in rows], [('local', THREAD)])
         for source, expected in [('cli', [('local', cli_id)]), ('desktop', [('local', THREAD)]),
-                                 ('wsl', [(identifier, THREAD)])]:
+                                 ('wsl', [])]:
             with self.subTest(source=source):
                 rows, available = self.bridge.list(source=source, include_sources=True)
                 self.assertEqual([(row['host'], row['id']) for row in rows], expected)
-                self.assertEqual(available, ['cli', 'desktop', 'wsl'])
+                self.assertEqual(available, ['cli', 'desktop'])
         rows, available = self.bridge.list(query='no matches', offset=100, include_sources=True)
         self.assertEqual(rows, [])
-        self.assertEqual(available, ['cli', 'desktop', 'wsl'])
+        self.assertEqual(available, ['cli', 'desktop'])
         rows, available = self.bridge.list(entry='desktop', include_sources=True)
         self.assertEqual({row['host'] for row in rows}, {'local'})
         self.assertEqual(available, ['cli', 'desktop'])
-        rows, available = self.bridge.list(entry=identifier, source='cli', include_sources=True)
-        self.assertEqual(rows, [wsl_row])
-        self.assertEqual(available, ['wsl'])
-        target.list.reset_mock()
+        with self.assertRaises(DirectCodexRetiredError):
+            self.bridge.list(entry=identifier, source='cli', include_sources=True)
         self.bridge.list(local_only=True)
         target.list.assert_not_called()
 
-    def test_unavailable_wsl_inventory_preserves_native_codex_list(self):
+    def test_python_gateway_does_not_probe_wsl_history_inventory(self):
         from types import SimpleNamespace
-        from bridge.clients.codex.remote import RemoteUnavailable
+        from unittest.mock import Mock
         identifier = 'wsl:' + 'b' * 32
-        def unavailable(**options):
-            raise RemoteUnavailable('WSL offline')
-        target = SimpleNamespace(host=identifier, list=unavailable)
+        target = SimpleNamespace(host=identifier, list=Mock(side_effect=AssertionError('Retired WSL history read')))
         self.bridge.entries = SimpleNamespace(
             hosts=lambda: {identifier: {'label': 'WSL Ubuntu'}},
             get=lambda host: target, close=lambda: None)
         rows, available = self.bridge.list(include_sources=True)
         self.assertEqual([row['id'] for row in rows], [THREAD])
         self.assertEqual(available, ['desktop'])
-        self.assertEqual(self.bridge.host_errors,
-                         [{'host': identifier, 'label': 'WSL Ubuntu', 'error': 'WSL offline'}])
-        self.assertEqual(self.bridge.list(entry=identifier, include_sources=True), ([], []))
-        self.assertEqual(self.bridge.host_errors[0]['host'], identifier)
+        self.assertEqual(self.bridge.host_errors, [])
+        target.list.assert_not_called()
+        with self.assertRaises(DirectCodexRetiredError):
+            self.bridge.list(entry=identifier, include_sources=True)
+        self.assertEqual(self.bridge.host_errors, [])
 
     def test_progressive_read_preserves_metadata_and_pending_requests(self):
         self.fixture.state['turns'] = [{'turnId': 'turn', 'items': [
@@ -967,8 +965,7 @@ class IntegrationTests(unittest.TestCase):
             self.bridge.respond(THREAD, pending['id'], {'action': 'skip', 'questionId': 'wrong'})
         self.bridge.respond(THREAD, pending['id'], {'action': 'skip', 'questionId': question})
         self.bridge.close()
-        self.bridge = Bridge(self.root, self.root / 'data', ipc_path=self.fixture.path,
-                             codex_bin=self.root / 'fixture-codex-not-installed')
+        self.bridge = fixture_bridge(self.root, self.fixture)
         remaining = self.bridge.view(THREAD)['requests']
         self.assertEqual([r['id'] for r in remaining], ['approval'])
         self.assertEqual(len(self.bridge.session(THREAD).state['turns'][0]['items'][0]['questions']), 1)
@@ -1245,8 +1242,7 @@ class IntegrationTests(unittest.TestCase):
         with self.assertRaises(KeyError):
             self.bridge.for_host('unconfigured-host')
 
-    def test_remote_sources_merge_before_pagination_and_surface_failures(self):
-        from bridge.clients.codex.remote import RemoteUnavailable
+    def test_python_direct_list_does_not_aggregate_ssh_hosts(self):
         from unittest.mock import Mock
         remote = Mock()
         remote.host = 'remote'
@@ -1257,14 +1253,15 @@ class IntegrationTests(unittest.TestCase):
         remote.session_pins.identifiers.return_value = ()
         remote.organization_commands.native_memberships.return_value = set()
         remote.store.list.return_value = [{'id': 'remote-thread', 'cwd': '/work', 'updated_at': 50}]
-        self.bridge.hosts.hosts = lambda: {'remote': {'alias': 'server'}}
-        self.bridge.for_host = lambda host: remote
+        self.bridge.hosts.hosts = Mock(return_value={'remote': {'alias': 'server'}})
+        self.bridge.for_host = Mock(side_effect=AssertionError('Retired SSH session listing contacted host'))
         rows = self.bridge.list(limit=1)
-        self.assertEqual(rows[0]['id'], 'remote-thread')
-        self.assertEqual(self.bridge.list(limit=1, offset=1)[0]['id'], THREAD)
-        remote.store.list.side_effect = RemoteUnavailable('offline')
         self.assertEqual(self.bridge.list()[0]['id'], THREAD)
-        self.assertEqual(self.bridge.host_errors[0]['host'], 'remote')
+        self.assertEqual(self.bridge.list(limit=1, offset=1), [])
+        self.assertEqual(self.bridge.host_errors, [])
+        self.bridge.hosts.hosts.assert_not_called()
+        self.bridge.for_host.assert_not_called()
+        remote.store.list.assert_not_called()
 
     def test_queue_cancel_and_dispatch(self):
         self.fixture.state['threadRuntimeStatus'] = {"type": "active"}
@@ -1572,7 +1569,7 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(self.request('POST', '/api/projects/browse', browse, headers)[0], 200)
         target.project_directories.assert_called_once_with(**browse)
 
-    def test_wsl_create_and_connect_require_auth_csrf_and_selected_application(self):
+    def test_wsl_create_and_connect_are_retired_without_target_side_effects(self):
         from unittest.mock import Mock
         identifier = 'wsl:' + 'a' * 32
         target = Mock()
@@ -1590,23 +1587,24 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(self.request('POST', path, body, {'Cookie': headers['Cookie']})[0], 403)
         target.create_chat.assert_not_called()
         status, _, listing = self.request('GET', '/api/projects?entry=' + identifier, headers=headers)
-        self.assertEqual(status, 200)
-        self.assertEqual(listing['environments'], target.project_environments.return_value)
+        self.assertEqual(status, 404)
+        self.assertEqual(listing, {'error': '接口不存在'})
+        target.project_environments.assert_not_called()
         directory = {'path': '~/fixture', 'createDirectory': True, 'host': identifier}
         target.register_project.return_value = {'key': identifier + '|directory:fixture', 'host': identifier}
         self.assertEqual(self.request('POST', '/api/projects?entry=' + identifier, directory, {'Cookie': headers['Cookie']})[0], 403)
         target.register_project.assert_not_called()
-        self.assertEqual(self.request('POST', '/api/projects?entry=' + identifier, directory, headers)[0], 200)
-        target.register_project.assert_called_once_with('~/fixture', True, identifier)
-        self.assertEqual(self.request('POST', path, body, headers)[0], 200)
-        target.create_chat.assert_called_once_with(body['project'], body['title'], body['id'])
-        self.assertEqual(self.request('POST', '/api/codex/entries', {'action': 'connect', 'id': identifier}, headers)[0], 200)
-        target.connect.assert_called_once_with()
+        self.assertEqual(self.request('POST', '/api/projects?entry=' + identifier, directory, headers)[0], 404)
+        target.register_project.assert_not_called()
+        self.assertEqual(self.request('POST', path, body, headers)[0], 404)
+        target.create_chat.assert_not_called()
+        self.assertEqual(self.request('POST', '/api/codex/entries', {'action': 'connect', 'id': identifier}, headers)[0], 404)
+        target.connect.assert_not_called()
         manager.require_enabled.side_effect = ValueError('Application disabled')
         target.create_chat.reset_mock(); target.connect.reset_mock()
-        self.assertEqual(self.request('POST', path, body, headers)[0], 400)
-        self.assertEqual(self.request('POST', '/api/projects?entry=' + identifier, directory, headers)[0], 400)
-        self.assertEqual(self.request('POST', '/api/codex/entries', {'action': 'connect', 'id': identifier}, headers)[0], 400)
+        self.assertEqual(self.request('POST', path, body, headers)[0], 404)
+        self.assertEqual(self.request('POST', '/api/projects?entry=' + identifier, directory, headers)[0], 404)
+        self.assertEqual(self.request('POST', '/api/codex/entries', {'action': 'connect', 'id': identifier}, headers)[0], 404)
         target.create_chat.assert_not_called(); target.connect.assert_not_called()
 
     def test_wsl_app_discovery_requires_login_and_csrf_in_application_management(self):
@@ -1620,7 +1618,7 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(self.request('POST', '/api/clients', {'action': 'scan-wsl'}, headers)[0], 200)
         manager.scan_wsl.assert_called_once_with()
 
-    def test_wsl_session_routes_require_its_app_instead_of_windows_codex(self):
+    def test_wsl_session_routes_are_retired_without_target_side_effects(self):
         from unittest.mock import Mock
         identifier = 'wsl:' + 'a' * 32
         target = Mock()
@@ -1634,14 +1632,14 @@ class HttpTests(unittest.TestCase):
         manager.require_enabled.side_effect = require
         self.server.bridge.for_host = lambda host: target if host == identifier else self.server.bridge
         headers = self.login()
-        self.assertEqual(self.request('GET', '/api/sessions?entry=' + identifier, headers=headers)[0], 200)
+        self.assertEqual(self.request('GET', '/api/sessions?entry=' + identifier, headers=headers)[0], 404)
         self.assertEqual(self.request('GET', '/api/sessions?entry=desktop', headers=headers)[0], 400)
         path = '/api/sessions/' + THREAD + '/timeline?host=' + identifier
-        self.assertEqual(self.request('GET', path, headers=headers)[0], 200)
-        target.timeline_read.assert_called_once()
+        self.assertEqual(self.request('GET', path, headers=headers)[0], 404)
+        target.timeline_read.assert_not_called()
         manager.require_enabled.side_effect = ValueError('此应用已关闭，请在应用管理中开启')
         target.timeline_read.reset_mock()
-        self.assertEqual(self.request('GET', path, headers=headers)[0], 400)
+        self.assertEqual(self.request('GET', path, headers=headers)[0], 404)
         target.timeline_read.assert_not_called()
 
     @classmethod
@@ -1838,9 +1836,9 @@ class HttpTests(unittest.TestCase):
         status, _, body = self.request('GET', '/api/sessions?scope=host&host=local', headers=headers)
         self.assertEqual(status, 200)
         self.assertFalse(body['complete'])
-        self.assertEqual(self.request('GET', '/api/sessions?scope=host&host=unknown', headers=headers)[0], 400)
+        self.assertEqual(self.request('GET', '/api/sessions?scope=host&host=unknown', headers=headers)[0], 404)
 
-    def test_host_scoped_list_discovers_and_reads_only_enabled_wsl_endpoint(self):
+    def test_host_scoped_list_rejects_retired_wsl_endpoint(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
         identifier = 'wsl:' + 'a' * 32
@@ -1853,26 +1851,17 @@ class HttpTests(unittest.TestCase):
         headers = self.login()
         status, _, body = self.request('GET', '/api/sessions?scope=host&host=local', headers=headers)
         self.assertEqual(status, 200)
-        self.assertEqual(body['remoteHosts'], [identifier])
+        self.assertEqual(body['remoteHosts'], [])
         path = '/api/sessions?scope=host&host=' + identifier
         self.assertEqual(self.request('GET', path)[0], 401)
-        status, _, body = self.request('GET', path + '&offset=100&source=wsl', headers=headers)
-        self.assertEqual(status, 200)
-        self.assertTrue(body['complete'])
-        self.assertEqual(body['remoteHosts'], [])
-        self.assertEqual(body['availableSources'], ['wsl'])
-        self.assertEqual(target.list.call_args.kwargs['source'], 'wsl')
-        self.assertEqual(target.list.call_args.kwargs['limit'], 201)
-        manager.require_enabled.assert_called_with(identifier)
-        self.assertEqual(self.request('GET', path + '&source=cli', headers=headers)[0], 200)
-        self.assertEqual(target.list.call_args.kwargs['source'], 'desktop')
+        self.assertEqual(self.request('GET', path + '&offset=100&source=wsl', headers=headers)[0], 404)
+        self.assertEqual(self.request('GET', path + '&source=cli', headers=headers)[0], 404)
         target.connect.assert_not_called()
         target.activate.assert_not_called()
-        self.assertEqual(self.request('GET', path + '&entry=desktop', headers=headers)[0], 400)
-        self.server.bridge.entries.hosts = lambda: {}
-        self.assertEqual(self.request('GET', path, headers=headers)[0], 400)
+        target.list.assert_not_called()
+        manager.require_enabled.assert_called_once_with('codex')
 
-    def test_independent_codex_hosts_are_only_read_from_their_own_list(self):
+    def test_independent_codex_hosts_are_not_exposed_by_python_gateway(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
         profile, wsl = 'codex:' + 'a' * 32, 'wsl:' + 'b' * 32
@@ -1888,18 +1877,15 @@ class HttpTests(unittest.TestCase):
         headers = self.login()
         status, _, body = self.request('GET', '/api/sessions?scope=host&host=local', headers=headers)
         self.assertEqual(status, 200)
-        self.assertEqual(body['remoteHosts'], ['ssh-host', wsl])
-        target.list.assert_not_called()
-        status, _, body = self.request('GET', '/api/sessions?scope=host&host=' + profile, headers=headers)
-        self.assertEqual(status, 200)
         self.assertEqual(body['remoteHosts'], [])
-        self.assertEqual(body['sessions'][0]['host'], profile)
-        self.assertEqual(body['availableSources'], ['cli', 'ide'])
-        manager.require_enabled.assert_called_with(profile)
+        target.list.assert_not_called()
+        self.assertEqual(self.request('GET', '/api/sessions?scope=host&host=' + profile, headers=headers)[0], 404)
+        self.assertEqual(self.request('GET', '/api/sessions?scope=host&host=' + wsl, headers=headers)[0], 404)
+        manager.require_enabled.assert_called_once_with('codex')
         registry.pop(profile)
-        self.assertEqual(self.request('GET', '/api/sessions?scope=host&host=' + profile, headers=headers)[0], 400)
+        self.assertEqual(self.request('GET', '/api/sessions?scope=host&host=' + profile, headers=headers)[0], 404)
 
-    def test_host_scoped_wsl_failure_reports_incomplete_without_other_hosts(self):
+    def test_host_scoped_wsl_failure_is_rejected_without_contacting_target(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
         from bridge.clients.codex.remote import RemoteUnavailable
@@ -1911,13 +1897,12 @@ class HttpTests(unittest.TestCase):
         self.server.bridge.host_errors = [{'host': 'local', 'error': 'Unrelated local failure'}]
         headers = self.login()
         status, _, body = self.request('GET', '/api/sessions?scope=host&host=' + identifier, headers=headers)
-        self.assertEqual(status, 200)
-        self.assertFalse(body['complete'])
-        self.assertEqual(body['unavailableHosts'][0]['host'], identifier)
-        self.assertEqual(body['remoteHosts'], [])
+        self.assertEqual(status, 404)
+        self.assertEqual(body, {'error': '接口不存在'})
+        target.list.assert_not_called()
         self.assertEqual(self.server.bridge.host_errors[0]['host'], 'local')
 
-    def test_wsl_only_inventory_does_not_require_or_read_disabled_native_codex(self):
+    def test_wsl_only_inventory_is_not_exposed_by_python_gateway(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
         from bridge.clients.manager import DesktopSessions
@@ -1943,34 +1928,28 @@ class HttpTests(unittest.TestCase):
         manager.config = {'enabled': {'codex': False}}
         headers = self.login()
         status, _, body = self.request('GET', '/api/sessions?scope=host&host=local', headers=headers)
-        self.assertEqual(status, 200)
-        self.assertEqual(body['sessions'], [])
-        self.assertEqual(body['availableSources'], [])
-        self.assertEqual(body['remoteHosts'], [identifier])
-        self.assertTrue(body['complete'])
+        self.assertEqual(status, 400)
         bridge.list.assert_not_called()
         bridge.hosts.hosts.assert_not_called()
-        status, _, body = self.request('GET', '/api/sessions?scope=host&host=' + identifier, headers=headers)
-        self.assertEqual(status, 200)
-        self.assertEqual(body['availableSources'], ['wsl'])
-        self.assertEqual(body['sessions'][0]['access'], {'source': 'cli', 'runtime': 'wsl'})
+        self.assertEqual(self.request('GET', '/api/sessions?scope=host&host=' + identifier,
+                                      headers=headers)[0], 404)
         self.assertEqual(self.request('GET', '/api/sessions/' + THREAD + '/timeline?host=' + identifier,
-                                      headers=headers)[0], 200)
-        target.timeline_read.assert_called_once()
+                                      headers=headers)[0], 404)
+        target.timeline_read.assert_not_called()
         self.assertEqual(self.request('GET', '/api/sessions/' + THREAD + '/timeline?host=local',
                                       headers=headers)[0], 400)
         self.assertEqual(self.request('POST', '/api/projects', {'path': '/fixture', 'host': 'local'},
                                       headers)[0], 400)
         self.assertEqual(self.request('GET', '/api/sessions?entry=desktop', headers=headers)[0], 400)
-        self.assertEqual(self.request('GET', '/api/sessions?scope=host&host=unknown', headers=headers)[0], 400)
+        self.assertEqual(self.request('GET', '/api/sessions?scope=host&host=unknown', headers=headers)[0], 404)
         bridge.timeline_read.assert_not_called()
         bridge.register_project.assert_not_called()
         enabled[identifier] = False
         self.assertEqual(self.request('GET', '/api/sessions?scope=host&host=local', headers=headers)[0], 400)
-        self.assertEqual(self.request('GET', '/api/sessions?scope=host&host=' + identifier, headers=headers)[0], 400)
+        self.assertEqual(self.request('GET', '/api/sessions?scope=host&host=' + identifier, headers=headers)[0], 404)
         self.assertEqual(self.request('GET', '/api/sessions/' + THREAD + '/timeline?host=' + identifier,
-                                      headers=headers)[0], 400)
-        target.timeline_read.assert_called_once()
+                                      headers=headers)[0], 404)
+        target.timeline_read.assert_not_called()
 
     def test_gateway_language_updates_without_restart_and_before_login(self):
         with tempfile.TemporaryDirectory(dir=ROOT / '.tmp') as folder:
@@ -1983,28 +1962,22 @@ class HttpTests(unittest.TestCase):
                 self.assertFalse(data['authenticated'])
                 self.assertEqual(data['uiLanguage'], expected)
 
-    def test_wsl_registration_is_authenticated_csrf_guarded_and_path_free(self):
+    def test_retired_wsl_registration_routes_are_not_exposed(self):
         from unittest.mock import Mock
         entries = Mock()
-        entries.public.return_value = {'entries': []}
-        entries.scan.return_value = {'entries': []}
-        entries.configure.return_value = {'entries': []}
         self.server.bridge.entries = entries
         self.assertEqual(self.request('GET', '/api/codex/entries')[0], 401)
         self.assertEqual(self.request('POST', '/api/codex/entries', {'action': 'scan'})[0], 401)
         headers = self.login()
-        self.assertEqual(self.request('GET', '/api/codex/entries', headers=headers)[0], 200)
-        entries.scan.assert_not_called()
+        self.assertEqual(self.request('GET', '/api/codex/entries', headers=headers)[0], 404)
         self.assertEqual(self.request('POST', '/api/codex/entries', {'action': 'scan'},
                                       {'Cookie': headers['Cookie']})[0], 403)
-        self.assertEqual(self.request('POST', '/api/codex/entries', {'action': 'scan'}, headers)[0], 200)
-        entries.scan.assert_called_once_with()
+        self.assertEqual(self.request('POST', '/api/codex/entries', {'action': 'scan'}, headers)[0], 404)
         bad = {'action': 'configure', 'id': 'wsl:fixture', 'enabled': True, 'home': '/arbitrary'}
-        self.assertEqual(self.request('POST', '/api/codex/entries', bad, headers)[0], 400)
+        self.assertEqual(self.request('POST', '/api/codex/entries', bad, headers)[0], 404)
+        entries.public.assert_not_called()
+        entries.scan.assert_not_called()
         entries.configure.assert_not_called()
-        self.assertEqual(self.request('POST', '/api/codex/entries',
-                        {'action': 'configure', 'id': 'wsl:fixture', 'enabled': True}, headers)[0], 200)
-        entries.configure.assert_called_once_with('wsl:fixture', True)
 
     def test_wsl_account_scope_cannot_fall_back_to_desktop_account_writes(self):
         from unittest.mock import Mock
@@ -2252,7 +2225,7 @@ class HttpTests(unittest.TestCase):
             self.assertEqual(settings(directory)['webhookEndpoints'], [])
             self.assertEqual(self.request('POST', path + '/url', {'webhookId': webhook_id}, auth)[0], 400)
 
-    def test_rename_route_requires_csrf_and_routes_to_selected_host(self):
+    def test_rename_route_rejects_retired_ssh_host(self):
         from unittest.mock import Mock
         headers = self.login()
         remote = Mock()
@@ -2262,9 +2235,9 @@ class HttpTests(unittest.TestCase):
         path = '/api/sessions/'+THREAD+'/rename?host=remote'
         self.assertEqual(self.request('POST', path, {'title':'New'}, {'Cookie':headers['Cookie']})[0], 403)
         remote.rename.assert_not_called()
-        self.assertEqual(self.request('POST', path, {'title':'New'}, headers)[0], 200)
-        self.server.bridge.for_host.assert_called_once_with('remote')
-        remote.rename.assert_called_once_with(THREAD, 'New')
+        self.assertEqual(self.request('POST', path, {'title':'New'}, headers)[0], 404)
+        self.server.bridge.for_host.assert_not_called()
+        remote.rename.assert_not_called()
 
     def test_skill_catalog_route_paginates_searches_and_hydrates_selection(self):
         from unittest.mock import Mock

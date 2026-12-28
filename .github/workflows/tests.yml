@@ -31,13 +31,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
       - id: scope
         env:
           # Release tags check the entire tree; the previous tag object may no longer be reachable.
           BASE_SHA: ${{ github.ref_type != 'tag' && (github.event.pull_request.base.sha || github.event.before) || '' }}
           HEAD_SHA: ${{ github.sha }}
           EVENT_NAME: ${{ github.event_name }}
-        run: python3 scripts/ci-test-scope.py
+        run: cargo run --locked --quiet -p bridge-tools --bin ci-test-scope
   android-compile:
     needs: change-scope
     if: needs.change-scope.outputs.android == 'true'
@@ -61,18 +62,19 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - run: python3 scripts/test-mobile-releases.py
-      - run: python3 scripts/test-mobile-downloads.py
-      - run: python3 scripts/test-ios-downloads.py
-      - run: python3 scripts/test-ios-events.py
-      - run: python3 scripts/test-ios-cloud-network.py
-      - run: python3 scripts/test-ios-notification-routing.py
-      - run: python3 scripts/test-ios-notification-source.py
-      - run: python3 scripts/test-ios-notification-sources.py
+      - run: cargo run --locked --quiet -p bridge-tools --bin test-mobile-releases
+      - run: cargo run --locked --quiet -p bridge-tools --bin test-mobile-downloads
+      - run: cargo run --locked --quiet -p bridge-tools --bin test-ios-downloads
+      - run: cargo run --locked --quiet -p bridge-tools --bin test-ios-events
+      - run: cargo run --locked --quiet -p bridge-tools --bin test-ios-cloud-network
+      - run: cargo run --locked --quiet -p bridge-tools --bin test-ios-notification-routing
+      - run: cargo run --locked --quiet -p bridge-tools --bin test-ios-notification-source
+      - run: cargo run --locked --quiet -p bridge-tools --bin test-ios-notification-sources
   # These five matrix names are required by main's existing branch protection.
   test:
     name: test (${{ matrix.os == 'ubuntu-24.04' && 'ubuntu-latest' || matrix.os }}, ${{ matrix.python }})
@@ -154,6 +156,7 @@ jobs:
       PLAYWRIGHT_BROWSERS_PATH: .local/tools/playwright
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -177,24 +180,11 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
       - name: Require every selected check to succeed
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-        run: |
-          python3 - <<'PYTHON'
-          import json, os, runpy
-          needs = json.loads(os.environ['NEEDS_JSON'])
-          if needs['change-scope']['result'] != 'success':
-              raise SystemExit('Change classification failed')
-          outputs = needs['change-scope']['outputs']
-          jobs = {'backend': 'test', 'ui': 'ui-tests', 'frontend': 'frontend-tests', 'browser': 'browser-tests',
-                  'android': 'android-compile', 'ios': 'ios-compile', 'mobile_update': 'mobile-update-tests'}
-          if any(outputs.get(key) not in ('true', 'false') for key in jobs):
-              raise SystemExit('Missing or invalid check selection')
-          scope = {key: outputs[key] == 'true' for key in jobs}
-          results = {key: needs[job]['result'] for key, job in jobs.items()}
-          runpy.run_path('scripts/ci-test-scope.py')['verify_results'](scope, results)
-          PYTHON
+        run: cargo run --locked --quiet -p bridge-tools --bin ci-test-scope -- --verify-needs
 
   cloud-transport:
     if: github.event_name == 'workflow_dispatch' && inputs.cloud_transport_only == true

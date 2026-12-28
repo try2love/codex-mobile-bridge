@@ -144,7 +144,7 @@ enabled=false
                 from bridge.app.service import Bridge
                 from bridge.api.httpd import GatewayServer
                 from bridge.features.auth.auth import password_record
-                gateway = Bridge(home, root/'gateway', ipc_path=str(root/'unused.sock'), codex_bin=runtime,
+                gateway = Bridge(home, root/'gateway', codex_bin=runtime,
                                  observation_enabled=lambda: False)
                 gateway.side_chats.chats[parent['id']] = chat
                 web = GatewayServer(('127.0.0.1', 18315), gateway,

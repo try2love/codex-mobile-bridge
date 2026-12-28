@@ -160,7 +160,7 @@ def serve(provider, legacy, steps, live_watch):
         (home / 'late.md').write_text('Long body file preview', encoding='utf-8')
         watch_sources = add_watch_source(home) if live_watch else None
         bridge = Bridge(home, data, codex_bin=home / 'missing-test-runtime',
-                        ipc_path=str(home / 'missing-test-socket'), observation_enabled=lambda: False)
+                        observation_enabled=lambda: False)
         try:
             config = {'origins': [], 'auth': {'mode': 'password', 'username': 'fixture',
                        **password_record('session-transfer-test-only')}}

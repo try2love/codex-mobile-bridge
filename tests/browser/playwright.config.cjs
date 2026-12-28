@@ -27,10 +27,10 @@ module.exports = defineConfig({
     ];
   }),
   webServer: {
-    command: `${process.platform === 'win32' ? 'python' : 'python3'} -B tests/browser/bootstrap-fixture.py --port 18279`,
+    command: 'cargo run --quiet --locked -p bridge-tools --bin bootstrap-fixture -- --port 18279',
     cwd: root,
     url: baseURL + '/__fixture_health',
     reuseExistingServer: false,
-    timeout: 30000,
+    timeout: 180000,
   },
 });

@@ -1,13 +1,17 @@
 @echo off
-setlocal
-pushd "%~dp0"
-call py -3 -c "import sys; sys.exit(sys.version_info < (3, 9))" >nul 2>&1
-if not errorlevel 1 (
-    call py -3 -B "%~dp0run.py" --lan %*
-) else (
-    call python -B "%~dp0run.py" --lan %*
+setlocal DisableDelayedExpansion
+if /i "%~1"=="--help" goto help
+if not "%~1"=="" (
+    echo This launcher only opens the local desktop. Run start.cmd --help for usage. 1>&2
+    exit /b 2
 )
+pushd "%~dp0" || exit /b 1
+cargo.exe run --locked -p bridge-desktop
 set "result=%errorlevel%"
 popd
-if not "%result%"=="0" pause
 exit /b %result%
+
+:help
+echo start.cmd opens the local Tauri desktop. Close its window to exit.
+echo For the phone and Web gateway, run bridge-cli in a Linux terminal.
+exit /b 0

@@ -1,9 +1,7 @@
 import asyncio
+from contextlib import closing
 import json
-import os
 from pathlib import Path
-import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -12,6 +10,7 @@ try:
     from aiohttp.test_utils import TestServer, TestClient
     from relay.server import create_app, STATE, COOKIE as PHONE_COOKIE
     from relay.admin import COOKIE
+    from relay.registry import Registry
 except ImportError:
     aiohttp = None
 
@@ -66,12 +65,11 @@ class AdminTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.headers['Cache-Control'], 'no-store')
         self.assertIn("frame-ancestors 'none'", response.headers['Content-Security-Policy'])
 
-    async def test_terminal_invitation_web_invitation_device_online_and_revoke(self):
+    async def test_separate_registry_web_invitation_device_online_and_revoke(self):
         headers = await self.login()
-        result = await asyncio.to_thread(subprocess.run,
-            [sys.executable, '-B', '-m', 'relay', '--data-dir', self.temp.name, 'invite', '--owner', 'CLI Alice'],
-            cwd=ROOT, env={**os.environ, 'DISPLAY': '', 'WAYLAND_DISPLAY': ''}, capture_output=True, text=True, check=True)
-        cli_invite = json.loads(result.stdout)['invitation']
+        # The standalone command is exercised by rust/relay/tests/relay_admin.rs.
+        with closing(Registry(self.temp.name)) as other:
+            separate_invite = other.invite('Alice')['invitation']
         response = await self.client.post('/relay/admin/invite', headers=headers, json={'owner': 'Web Bob', 'hours': 1})
         self.assertEqual(response.status, 201)
         invitation = (await response.json())['invitation']
@@ -85,8 +83,8 @@ class AdminTests(unittest.IsolatedAsyncioTestCase):
             response = await self.client.get('/relay/admin/overview', headers=headers)
             body = await response.json()
             self.assertTrue(body['devices'][0]['online'])
-            self.assertEqual({r['owner'] for r in body['invitations']}, {'CLI Alice', 'Web Bob'})
-            for secret in (invitation, cli_invite, device['deviceToken'], phone_token):
+            self.assertEqual({r['owner'] for r in body['invitations']}, {'Alice', 'Web Bob'})
+            for secret in (invitation, separate_invite, device['deviceToken'], phone_token):
                 self.assertNotIn(secret, json.dumps(body))
             self.assertTrue(next(r for r in body['invitations'] if r['owner'] == 'Web Bob')['used'])
             with self.assertRaises(PermissionError): self.r.register(invitation, 'replay')
@@ -132,13 +130,11 @@ class AdminTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.post('/relay/admin/login', json={'key': self.r.rotate_admin_token()}, headers={'Origin': self.url})
         self.assertIn('Secure', response.headers['Set-Cookie'])
 
-    async def test_cli_rotation_session_expiry_and_logout(self):
+    async def test_separate_registry_rotation_session_expiry_and_logout(self):
         key = self.r.rotate_admin_token()
         headers = await self.login(key)
-        result = await asyncio.to_thread(subprocess.run,
-            [sys.executable, '-B', '-m', 'relay', '--data-dir', self.temp.name, 'admin-token'],
-            cwd=ROOT, env={**os.environ, 'DISPLAY': '', 'WAYLAND_DISPLAY': ''}, capture_output=True, text=True, check=True)
-        new_key = json.loads(result.stdout)['adminToken']
+        with closing(Registry(self.temp.name)) as other:
+            new_key = other.rotate_admin_token()
         response = await self.client.get('/relay/admin/overview', headers=headers)
         self.assertEqual(response.status, 401)
         response = await self.client.post('/relay/admin/login', json={'key': key}, headers={'Origin': self.url})

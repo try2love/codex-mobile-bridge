@@ -6,4 +6,4 @@
 - 保留 token、当前 WebView、URL origin、窗口焦点、大小限制以及导航主框架/用户手势检查。共享 JS 不能替代原生端的校验，不能新增不受限的 JavascriptInterface。
 - `GatewayURL`、下载、通知和文件选择保留原来的 URL、Cookie、已保存电脑与回调代际边界。普通 APK 不包含 Firebase SDK；推送特有依赖只在 `android-push`。
 - Java 包名与清单入口保持一致；新源文件由既有递归源码构建发现。不要因目录整理改 applicationId、版本或签名。
-- 源码回归：`node --test mobile/tests/*.test.cjs`。`scripts/test-mobile-*.py` 会运行 JDK/Swift 等工具；构建、安装及真机验证必须符合本次任务范围。
+- 源码回归：`node --test mobile/tests/*.test.cjs`。`cargo run --locked -p bridge-tools --bin test-mobile-<name>` 与 `test-android-<name>` 会运行 JDK/Swift 等工具；构建、安装及真机验证必须符合本次任务范围。

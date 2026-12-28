@@ -15,13 +15,13 @@ test('iOS cloud is a main-target native feature with its library and upstream li
   assert.match(project, /LICENSE\.upstream in Resources/);
   assert.match(project, /CMB_CLOUD_LIBRARY_PATH = "\$\(DERIVED_FILE_DIR\)\/cloud-native\/\$\(CMB_CLOUD_RUST_TARGET\)\/libcmb_cloud\.a"/);
   assert.match(project, /OTHER_LDFLAGS = \([^\n]+"\$\(CMB_CLOUD_LIBRARY_PATH\)"/);
-  assert.match(project, /build-mobile-cloud-prototype\.py/);
+  assert.match(project, /build-mobile-cloud-prototype/);
   assert.match(project, /aarch64-apple-ios-sim/);
   assert.match(account, /@_silgen_name\("cmb_cloud_call"\)/);
   assert.doesNotMatch(account + app, /CMB_CLOUD_PROTOTYPE/);
-  const builder = read('scripts/build-mobile-ios.py');
-  for (const source of ['mobile/shared/cloud', 'scripts/build-mobile-cloud-prototype.py', 'mobile/ios/BridgePreview/CloudAccount.swift']) assert.ok(builder.includes(source), source);
-  assert.match(builder, /'LICENSE', 'NOTICE', 'LICENSE\.upstream'/);
+  const builder = read('rust/tools/src/bin/build-mobile-ios.rs');
+  for (const source of ['mobile/shared/cloud', 'rust/tools/src/bin/build-mobile-cloud-prototype.rs', 'mobile/ios/BridgePreview/CloudAccount.swift']) assert.ok(builder.includes(source), source);
+  for (const notice of ['"LICENSE"', '"NOTICE"', '"LICENSE.upstream"']) assert.ok(builder.includes(notice), notice);
 });
 
 test('iOS settings opens the independent cloud page and pairing is an explicit device action', () => {

@@ -34,7 +34,7 @@ class InitialWslInventoryTests(unittest.TestCase):
         self.patch('bridge.clients.manager.windows_session.status', return_value={'state': 'unavailable'})
         self.running = self.patch('bridge.platforms.windows.wsl.running_distributions', return_value=['Ubuntu'])
         self.process = self.patch('bridge.platforms.windows.wsl.subprocess.run', side_effect=self.read)
-        self.launch = self.patch('bridge.platforms.windows.wsl.ensure_daemon', side_effect=AssertionError('No native start'))
+        self.assertFalse(hasattr(wsl, 'ensure_daemon'))
 
     def patch(self, name, **kwargs):
         value = patch(name, **kwargs)
@@ -62,7 +62,7 @@ class InitialWslInventoryTests(unittest.TestCase):
         self.assertEqual(self.entries.bridges, {})
         self.assertFalse(self.entries.path.exists())
         self.assertFalse(self.manager.claude_wsl.path.exists())
-        self.launch.assert_not_called()
+        self.assertFalse(hasattr(wsl, 'ensure_daemon'))
 
     def test_first_inventory_discovers_both_running_targets_and_later_views_reuse_candidates(self):
         self.assert_targets(self.inventory())
@@ -137,7 +137,7 @@ class InitialWslInventoryTests(unittest.TestCase):
         self.assertEqual([path.read_bytes() for path in paths], before)
         self.assertIs(self.entries.bridges[codex['id']], owner)
         self.assertEqual(owner.tasks, {'turn': 'active'})
-        self.launch.assert_not_called()
+        self.assertFalse(hasattr(wsl, 'ensure_daemon'))
 
     def test_manual_wsl_scan_satisfies_initial_pass_and_remains_repeatable(self):
         self.manager.control({'action': 'scan-wsl'})

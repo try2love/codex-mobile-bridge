@@ -184,6 +184,20 @@ class ChatTimeline {
     requestAnimationFrame(()=>this.suppress=false);
   }
   read(action,params={}){return this.request(this.url(action)+'&'+new URLSearchParams(params),undefined,this.abort.signal);}
+  async refreshMeta(){
+    if(this.abort.signal.aborted||!this.active()||this.cached)return false;
+    if(this.sync){this.wakeSync();return false;}
+    const previous=this.meta,generation=this.generation;
+    const {meta}=await this.read('timeline',{limit:1});
+    if(!meta||this.abort.signal.aborted||!this.active()||this.cached||this.sync||
+       this.generation!==generation||this.meta!==previous)return false;
+    // A one-row probe cannot describe how much history is already on screen.
+    this.meta={...meta,historyComplete:previous?.historyComplete??meta.historyComplete};
+    this.pendingRequests=!!meta.requests?.length;
+    this.renderMeta({...this.meta,files:[...this.files.values()]});
+    this.refreshActions();
+    return true;
+  }
   async start(){
     if(this.sync){
       const sync=this.sync;this.historyStatus();
@@ -316,7 +330,7 @@ class ChatTimeline {
   }
   readDetails(row,offset){
     if(this.sync&&row.detailCursor)return this.sync.read('body',{key:row.detailCursor,offset,version:row.version});
-    return this.read('detail',{key:this.epoch+'.'+row.key,offset,version:row.version});
+    return this.read('detail',{key:row.detailCursor||this.epoch+'.'+row.key,offset,version:row.version});
   }
   async readPatch(row,fileIndex,offset=0){
     if(this.rows.get(row.key)?.row.version!==row.version)throw Error(timelineText('文件变更已更新，请重新打开'));
@@ -400,7 +414,10 @@ class ChatTimeline {
     return node;
   }
   fileUrl(file){
-    return file.scope==='host'?this.url('workspace/download')+'&scope=host&path='+encodeURIComponent(file.path):this.url('files/'+file.id);
+    if(file.scope==='project'||file.scope==='host'){
+      return this.url('workspace/download')+'&scope='+file.scope+'&path='+encodeURIComponent(file.path);
+    }
+    return this.url('files/'+file.id);
   }
   fullText(row){
     const valid=()=>!this.abort.signal.aborted&&this.rows.get(row.key)?.row.version===row.version;

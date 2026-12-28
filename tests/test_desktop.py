@@ -44,7 +44,7 @@ class DesktopTests(unittest.TestCase):
             ('nt', old, str(old), old)):
             with self.subTest(platform=platform, automatic=automatic, explicit=explicit):
                 desktop = Desktop(self.directory)
-                preferences = {'codexHome': str(self.directory), 'codexBin': explicit, 'ipcPath': ''}
+                preferences = {'codexHome': str(self.directory), 'codexBin': explicit}
                 def bridge(home, directory, **options):
                     return SimpleNamespace(catalog_reader=Catalog(home, options['codex_bin']))
                 with patch.object(desktop, 'preferences', return_value=preferences), \
@@ -426,13 +426,25 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(self.desktop.config(), before)
 
     def test_arguments_are_preserved_as_separate_values(self):
-        value = self.value();value['preferences'].update(ipcPath='pipe with spaces', codexBin='/path with spaces/codex', tunnel=False)
+        value = self.value();value['preferences'].update(codexBin='/path with spaces/codex', tunnel=False)
         self.desktop.save(value)
         argv = self.desktop.argv()
         self.assertEqual(argv[argv.index('--port')+1], '8787')
         self.assertEqual(argv[argv.index('--codex-bin')+1], '/path with spaces/codex')
+        self.assertNotIn('--ipc-path', argv)
         self.assertNotIn('--tunnel', argv)
         self.assertIn('--lan', argv)
+
+    def test_saved_legacy_ipc_path_is_ignored_and_removed_from_preferences(self):
+        path = self.directory/'old-desktop-ipc'
+        (self.directory/'desktop.json').write_text(json.dumps({'codexHome': str(self.directory),
+            'ipcPath': str(path), 'codexBin': ''}), encoding='utf-8')
+        preferences = self.desktop.preferences()
+        self.assertNotIn('ipcPath', preferences)
+        value = self.value()
+        self.desktop.save(value)
+        saved = json.loads((self.directory/'desktop.json').read_text(encoding='utf-8'))
+        self.assertNotIn('ipcPath', saved)
 
     def test_running_gateway_is_adopted_without_duplicate_spawn(self):
         self.desktop.status = lambda: {'running': True}

@@ -201,7 +201,7 @@ class CodexRestart:
             return drafts
         self.release_native_lock()
         started = self._native(native.start, self.record['daemon'], self.record.get('terminationRequested', False))
-        runtime = self.endpoint.runtime(allow_start=False)
+        runtime = self.endpoint.runtime()
         self.runtime = runtime
         self.temporary = False
         self._idle()
@@ -229,7 +229,7 @@ class CodexRestart:
                     self.endpoint._managed_routes[sid] = (self.endpoint.generation, *saved_route[1:])
                 self.endpoint._check_account_route(runtime, thread)
                 self.endpoint.subscriptions[sid] = self.endpoint.generation
-                session = self.endpoint.session(sid, attach=False)
+                session = self.endpoint.account_session(sid)
                 with session.condition:
                     session.state['currentPermissions'] = policy
                 continue
@@ -257,7 +257,7 @@ class CodexRestart:
                 raise ValueError('WSL 原会话身份、目录或模型尚未恢复核验')
             if actual != policy:
                 raise ValueError('WSL 原会话权限尚未恢复核验')
-            session = self.endpoint.session(sid, attach=False)
+            session = self.endpoint.account_session(sid)
             with session.condition:
                 session.state['currentPermissions'] = actual
                 session.state['latestModel'] = expected['model']

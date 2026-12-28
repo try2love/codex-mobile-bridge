@@ -2,6 +2,10 @@
 
 Status: implemented
 
+[Rust 网关迁移提案](../../proposed/architecture/2026-12-16-rust-tauri-gateway.md)保留本篇的传输归属和授权边界。
+
+当前 Tauri 桌面仅作本机命令宿主，不承载本篇旧桌面流程所需的 Gateway；相关迁移边界见[Tauri 桌面仅作本机命令宿主](2026-12-20-rust-desktop-command-host.md)。Linux `bridge-cli` 是唯一 Gateway 服务入口，生命周期见[CLI 无套接字服务控制决定](2026-12-19-rust-desktop-exit-and-socketless-cli-service.md)。本篇的既有云传输协议与移动端授权保持独立，不构成 Rust/Tauri 桌面云接入已迁移的证明。
+
 ## Problem
 
 EasyTier 仅承担手机直连，Bridge 业务中继与网页代理分别维护传输。用户要求直连、中继及云网页全部替换，并计划以后把 vnt-remote 内嵌到 Bridge。继续维护多套数据通道会重复连接生命周期、流量统计和失败恢复，也容易让传输就绪被误报成直连成功。

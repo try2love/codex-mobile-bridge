@@ -1,5 +1,7 @@
 # 已有穿透 / 反向代理接入（v2.1.0）
 
+> **旧版 Electron/Python 客户端说明：** 本文要求桌面 Gateway 监听 HTTP，只适用于旧版桌面运行链，不适用于 Rust/Tauri 桌面。Rust/Tauri 桌面退出即结束且不提供 Gateway；需要持续服务时使用 Linux `bridge-cli`。
+
 此方式适合已自行配置好 SakuraFrp、其他 HTTPS 穿透服务，或运行在**本机**的 HTTPS 反向代理。Bridge 只保存手机访问的公开地址；穿透客户端、域名、证书和代理由你在原服务中管理。此连接选项已在 [v2.1.0 正式版](https://github.com/try2love/codex-mobile-bridge/releases/tag/v2.1.0)中提供。
 
 1. 在穿透或代理服务中，把 HTTP 上游设为运行 Bridge 的这台电脑的回环地址，例如 `http://127.0.0.1:8787`。`8787` 仅是示例，须使用桌面 App 当前显示的**实际网关端口**。若服务运行在容器中，容器内的 `127.0.0.1` 不一定指向电脑，请先确认网络路径；这类跨设备代理应使用下方的 NAS 进阶方式。

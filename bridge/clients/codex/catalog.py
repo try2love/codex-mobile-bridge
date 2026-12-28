@@ -636,17 +636,8 @@ class Catalog:
     def find_ssh_runtime(home):
         """Locate the App-managed SSH runtime without installing or starting a daemon."""
         home = Path(home)
-        state = home / 'app-server-daemon'
         dedicated = home / 'packages/app-server-daemon'
-        if os.path.lexists(dedicated / 'current') or any(os.path.lexists(state / name) for name in
-                ('daemon.pid', 'daemon.stderr.log', 'daemon-updater.pid', 'daemon-updater.stderr.log')):
-            root = dedicated
-        elif any(os.path.lexists(state / name) for name in
-                 ('app-server.pid', 'app-server.stderr.log', 'app-server-updater.pid', 'app-server-updater.stderr.log')):
-            root = home / 'packages/standalone'
-        else:
-            root = dedicated
-        for candidate in (root / 'current/bin/codex', root / 'current/codex'):
+        for candidate in (dedicated / 'current/bin/codex', dedicated / 'current/codex'):
             if candidate.is_file() and os.access(candidate, os.X_OK):
                 return str(candidate)
         fallback = shutil.which('codex') or str(Path.home() / '.local/bin/codex')

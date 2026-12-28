@@ -44,15 +44,3 @@ class HostFileLinksTests(TestCase):
         self.assertEqual(len(rows), 2)
         self.assertFalse(rows[1]['image'])
         self.assertEqual(rows[1]['path'], '/outside/image.png')
-
-    def test_wsl_page_and_full_detail_keep_linux_paths_on_the_selected_entry(self):
-        from bridge.features.endpoints.wsl import WslEntry
-        from bridge.features.sessions.timeline import Timeline
-        snapshot = {'sequence': 1, 'cwd': '/linux/project', 'turns': [{'id': 'turn', 'messages': [
-            {'id': 'reply', 'kind': 'agentMessage', 'role': 'assistant', 'text': '[report](/linux/outside/report.txt)'}]}], 'requests': []}
-        session = SimpleNamespace(condition=threading.RLock(), timeline=Timeline())
-        entry = SimpleNamespace(session=lambda *a, **kw: session, view=lambda *a, **kw: snapshot)
-        page = WslEntry.timeline_read(entry, 'native-session')
-        self.assertEqual(page['files'][0]['path'], '/linux/outside/report.txt')
-        detail = WslEntry.timeline_read(entry, 'native-session', 'detail', cursor=session.timeline.cursor(page['rows'][0]['key']))
-        self.assertEqual(detail['files'], page['files'])

@@ -7,7 +7,6 @@ from unittest.mock import Mock, patch
 
 from bridge.app.service import Bridge, LiveSession
 from bridge.clients.codex.ipc import IPCError
-from bridge.clients.codex.cli_session import CliSessions
 from bridge.features.sessions.create import CreationError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -173,41 +172,6 @@ class CodexCreationHandoff(unittest.TestCase):
         self.bridge.create_chat('local|project', 'Fixture', self.request_id)
         self.bridge._target.assert_not_called()
         self.bridge.ipc.request.assert_not_called()
-
-
-class CodexCliCreationChoice(unittest.TestCase):
-    def test_cli_retains_its_original_runtime_and_choice_for_first_send(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / '.tmp') as directory:
-            home = Path(directory)
-            thread_id = str(uuid.uuid4())
-            cli = CliSessions(home, lambda *_: None, lambda: None)
-            cli.client.process = object()
-            cli.client.is_loaded = Mock(return_value=True)
-            cli._connect_explicit = Mock(return_value={'codexHome': str(home)})
-            cli._queue_refresh = Mock()
-            thread = {'id': thread_id, 'cwd': directory, 'modelProvider': 'fixture-provider',
-                      'status': {'type': 'idle'}, 'turns': []}
-            runtime_choice, sends = {}, []
-
-            def request(method, params, **options):
-                if method == 'thread/start':
-                    runtime_choice.update(model=params['model'], effort=params['config']['model_reasoning_effort'])
-                    return {'thread': thread, 'model': runtime_choice['model'], 'reasoningEffort': runtime_choice['effort']}
-                if method == 'thread/read':
-                    return {'thread': thread}
-                if method == 'turn/start':
-                    sends.append(dict(runtime_choice))
-                return {}
-
-            cli.client.request = Mock(side_effect=request)
-            state = cli.create(directory, 'Fixture', model='gpt-6-sol', effort='low')
-            self.assertEqual((state['latestModel'], state['latestReasoningEffort']), ('gpt-6-sol', 'low'))
-            cli.call(thread_id, 'thread-follower-start-turn', {'turnStart': {
-                'request': {'input': [{'type': 'text', 'text': 'Fixture'}]}, 'context': {'inheritThreadSettings': True}}})
-            self.assertEqual(sends, [{'model': 'gpt-6-sol', 'effort': 'low'}])
-            self.assertEqual(cli.metadata[thread_id]['modelProvider'], 'fixture-provider')
-            self.assertEqual(cli.metadata[thread_id]['cwd'], directory)
-            self.assertNotIn('thread/resume', [call.args[0] for call in cli.client.request.call_args_list])
 
 
 if __name__ == '__main__':

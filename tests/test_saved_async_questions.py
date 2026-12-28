@@ -58,8 +58,7 @@ class SavedAsyncQuestionTests(unittest.TestCase):
         self.assertEqual(self.bridge.session(THREAD).pending_requests()[0]['params']['questions'], [second])
         self.assertEqual(self.fixture.state, original)
         self.bridge.close()
-        self.bridge = Bridge(self.root, self.root / 'data', ipc_path=self.fixture.path,
-                             codex_bin=self.root / 'fixture-codex-not-installed')
+        self.bridge = support.fixture_bridge(self.root, self.fixture)
         self.assertEqual(self.bridge.view(THREAD)['requests'][0]['params']['questions'], [second])
         self.opened_desktop.assert_not_called()
         self.assertFalse(any(row.get('method', '').startswith('thread-follower-') for row in self.fixture.requests))

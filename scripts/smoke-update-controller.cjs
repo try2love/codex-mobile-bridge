@@ -8,7 +8,7 @@ const root=path.resolve(__dirname,'..'),currentVersion=require('../package.json'
 // Increment the patch for stable builds, or the sequence for preview builds.
 const nextVersion=currentVersion.replace(/\d+$/,number=>String(Number(number)+1));
 const quickTunnel=process.argv.includes('--quick-tunnel');
-const mac=process.platform==='darwin',python=process.platform==='win32'?'python':'python3';
+const mac=process.platform==='darwin';
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function until(callback,label,ms=45000){
   const end=Date.now()+ms;let last;
@@ -81,23 +81,9 @@ async function bumpCandidate(appRoot,asarPath,resources,version){
   }
 }
 function makeZip(source,destination){
-  const script=`
-import os,stat,sys,zipfile
-source,destination=sys.argv[1:]
-with zipfile.ZipFile(destination,'w',compression=zipfile.ZIP_DEFLATED,allowZip64=True) as archive:
-    for root,dirs,files in os.walk(source):
-        for name in dirs+files:
-            full=os.path.join(root,name)
-            arc=os.path.relpath(full,source).replace(os.sep,'/')
-            if os.path.islink(full):
-                info=zipfile.ZipInfo(arc)
-                info.create_system=3
-                info.external_attr=(stat.S_IFLNK|0o777)<<16
-                archive.writestr(info,os.readlink(full))
-            else:
-                archive.write(full,arc)
-`;
-  return run(python,['-c',script,source,destination]);
+  return process.platform==='win32'
+    ?run('tar',['-acf',destination,'-C',source,'.'])
+    :run('zip',['-qry',destination,'.'],{cwd:source});
 }
 function worker(executable,data,action,payload){return new Promise((resolve,reject)=>{
   const child=spawn(executable,[action,'--data-dir',data],{env:{...process.env,PYINSTALLER_RESET_ENVIRONMENT:'1'},windowsHide:true});

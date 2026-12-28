@@ -178,6 +178,12 @@ function groupChatProcessNodes(container,nodes,{compact}){
     if(!run.length)return;
     const key='process-group:'+run[0].dataset.key;
     let group=groups.get(key)||run.map(node=>node.__chatProcessGroup).find(value=>value&&value.__prose===prose&&![...next.values()].includes(value));
+    // Commentary has one persistent message and no nested disclosure. Avoid
+    // forcing layout for every prior paragraph while streaming the next one.
+    if(prose&&group?.__prose&&group.__compact===compact&&group.__body.firstChild===run[0]&&
+       group.__chatTurnControl===run[0].__chatTurnControl&&group.__turnStatus===group.__chatTurnControl?.__chatTurn?.status){
+      next.set(key,group);result.push(group);run=[];return;
+    }
     if(!group){
       group=document.createElement('div');group.className='chat-process-group';group.dataset.key=key;
       const inner=document.createElement('div');inner.className='chat-process-group-inner';

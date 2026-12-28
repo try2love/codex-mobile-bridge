@@ -51,8 +51,7 @@ class ManualWslProfiles(unittest.TestCase):
 
     def test_real_control_registers_both_families_without_constructing_an_execution_owner(self):
         with patch('bridge.clients.instances.sys.platform', 'win32'), \
-             patch.object(wsl, 'running_distributions', return_value=['Ubuntu-24.04']), \
-             patch.object(wsl, 'ensure_daemon') as start:
+             patch.object(wsl, 'running_distributions', return_value=['Ubuntu-24.04']):
             caps = self.manager.control({'action': 'client-profiles', 'operation': 'list'})['capabilities']
             self.assertEqual({r['family'] for r in caps if r.get('wslSupported')}, {'codex', 'claude'})
             for family, factory in (('codex', entry_id), ('claude', claude_id)):
@@ -65,7 +64,7 @@ class ManualWslProfiles(unittest.TestCase):
                     else:
                         self.assertEqual(probe.call_args.args[::2], ('Ubuntu-24.04', 'alice'))
                         self.assertIn('selected_directory', probe.call_args.args[1])
-            start.assert_not_called()
+            self.assertFalse(hasattr(wsl, 'ensure_daemon'))
         self.assertFalse(self.codex.bridges)
         self.assertFalse(self.manager.instances.children)
         self.assertEqual(Entries(self.root).entries[0]['home'], self.home)

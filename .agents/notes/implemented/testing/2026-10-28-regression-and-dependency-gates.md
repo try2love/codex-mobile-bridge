@@ -8,7 +8,11 @@ Status: implemented
 
 ## 决策
 
+Codex 的历史传输浏览器验收用同一份 Rust Gateway 路由、真实密码登录以及隔离 SQLite 和 JSONL 历史。Playwright 每次启动独立回环监听器，关闭标准输入后等待退出。仅限测试编译的入口拒绝使用外部目录和原生写操作。继续走旧控制器会让浏览器用例通过时漏掉 Rust 网关中的历史字段和权限差异。保留旧版来源和其他客户端的兼容用例，待对应运行路径接通后逐项迁移。
+
 Playwright 在 Chromium 和 WebKit 的宽、窄视口中，以生产资源运行现有回环夹具。不复用既有服务；阻止访问夹具 origin 之外的浏览器请求。每项检查都实际调用并等待完成。失败截图、追踪及 JSON 结果在本地保留于 `.tmp/browser-results`，在 CI 中作为失败产物保存。
+
+启动故障与列表优先加载由 `bridge-tools` 的 `bootstrap-fixture`、`list-first-fixture` 提供。两者只在回环地址服务合成数据和白名单资源。浏览器启动故障、脚本重试、CSP、版本化缓存及写入次数必须在真实页面断言。涉及持久化显示偏好时，测试应直接调用 Gateway 的认证、设置和订阅实现，独立复制一套 HTTP 行为将漏掉产品链上的回归。
 
 v2.1.6 WebKit 的失败脚本 URL 缓存是与 PR #88 相关的已知基线问题。只有匹配已观察到的资源错误特征、服务端单次请求、无运行时错误且应用脚本未执行时，才记为预期失败。报告将这些已知失败与功能通过分开。其他失败仍直接使检查失败；页面恢复后运行全部正常断言。本决定记录既有限制，不修改产品或纳入无关 PR。
 
@@ -37,7 +41,7 @@ AST 检查在不导入应用的情况下分析直接、相对及字符串字面�
 
 ## 测试
 
-`test_module_boundaries.py` 覆盖仓库及应拒绝的合成导入；`test_ci_mobile_scope.py` 在合成 Git 仓库检查重命名/删除。`npm run test:browser` 实际调用浏览器夹具。源码测试与原生构建分开报告。执行限制、下载不可用和已知基线失败明确记录，绝不计为功能通过。
+`test_module_boundaries.py`（在 `refactor/rust-tauri` 过渡期已由 [Python 模块边界检查与回归迁移至 Rust](2026-12-24-rust-module-boundary-checker.md) 迁移为 `bridge-tools` 的 `check-boundaries` 与 `rust/tools/tests/check_boundary_rules.rs`）覆盖仓库及应拒绝的合成导入；`test_ci_mobile_scope.py` 在合成 Git 仓库检查重命名/删除。`npm run test:browser` 实际调用浏览器夹具。源码测试与原生构建分开报告。执行限制、下载不可用和已知基线失败明确记录，绝不计为功能通过。
 
 2026-10-28 本地统一验收：Python 源码回归发现 2678 项，2596 项通过、82 项因平台、原生执行或可选依赖条件跳过；Node 1206 项通过、1 项 Windows 专项跳过。浏览器使用本机 Chrome 和项目内 WebKit，在四种引擎/视口组合中有 42 项正常通过，2 项复现上述 WebKit 已知失败，无意外失败。移动端 Java/Swift 版本选择检查和 148 项下载、安装恢复检查通过；新增依赖与移动编译范围的 6 项测试，以及 CI 汇总脚本的 9 种成功、失败、取消或跳过组合均通过。67 篇 Agent note 的目录、格式与链接检查通过，归档检查通过。
 

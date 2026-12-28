@@ -1,12 +1,10 @@
 'use strict';
-const {test,expect}=require('@playwright/test');
-const {spawn}=require('node:child_process'),{createInterface}=require('node:readline'),path=require('node:path');
+const {transferTest,expect}=require('./transfer-gateway.cjs');
 
-for(const provider of ['codex','claude','deepseek','zcode','antigravity'])test(provider+' prefetches two turns through production HTTP and shows them before a delayed manual read',async({page,context})=>{
-  const server=spawn('python3',['-B','tests/browser/session-transfer-http-fixture.py','--provider',provider],{cwd:path.resolve(__dirname,'../..')});
-  const lines=createInterface({input:server.stdout});let release;
+for(const provider of ['codex','claude','deepseek','zcode','antigravity'])transferTest({provider})(provider+' prefetches two turns through production HTTP and shows them before a delayed manual read',async({page,context,transfer})=>{
+  const {origin}=transfer;
+  let release;
   try{
-    const origin=await new Promise((resolve,reject)=>{lines.once('line',resolve);server.once('error',reject);});
     const gate=new Promise(resolve=>{release=resolve;});let hold=false,held=0;
     const pages=[];
     await context.route('**/*',async route=>{
@@ -45,5 +43,5 @@ for(const provider of ['codex','claude','deepseek','zcode','antigravity'])test(p
     await expect(chat).not.toContainText('Question 80');
     hold=false;release();await expect(chat).toContainText('Question 80');
     await expect(chat).toContainText('Answer 89');
-  }finally{release?.();lines.close();server.kill();await new Promise(resolve=>{server.once('exit',resolve);if(server.exitCode!==null)resolve();});}
+  }finally{release?.();}
 });

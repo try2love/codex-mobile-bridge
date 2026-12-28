@@ -137,19 +137,13 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('手机网关', result.stdout.decode('utf-8'))
 
-    @unittest.skipUnless(os.name == 'nt', 'Windows command launchers')
-    def test_launchers_fall_back_when_py_has_no_interpreter(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / '.tmp', prefix='launcher ') as folder:
-            root = Path(folder)
-            (root / 'py.cmd').write_text('@exit /b 1\n', encoding='ascii')
-            (root / 'python.cmd').write_text('@"' + sys.executable + '" %*\n', encoding='utf-8')
-            env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ.get('PATH', os.defpath))
-            for script in ('start.cmd', 'start-tunnel.cmd', 'stop.cmd'):
-                with self.subTest(script=script):
-                    result = subprocess.run(['cmd.exe', '/d', '/c', str(ROOT / script), '--help'],
-                        cwd=ROOT, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertIn(b'--config', result.stdout)
+    def test_explicit_legacy_commands_keep_the_same_config_option(self):
+        for script in ('run.py', 'stop.py'):
+            with self.subTest(script=script):
+                result = subprocess.run([sys.executable, '-B', str(ROOT / script), '--help'],
+                    cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(b'--config', result.stdout)
 
     def test_stale_record_never_signals_a_process(self):
         with tempfile.TemporaryDirectory(dir=ROOT / '.tmp') as folder:
@@ -222,8 +216,7 @@ class LifecycleTests(unittest.TestCase):
             with (root / 'output.log').open('wb') as log:
                 # This startup test must not discover a real installed runtime
                 # or attach to the user's globally named Windows desktop pipe.
-                isolated_windows = (['--codex-bin', str(root / 'missing-codex.exe'),
-                                     '--ipc-path', r'\\.\pipe\cmb-startup-test-' + uuid.uuid4().hex]
+                isolated_windows = (['--codex-bin', str(root / 'missing-codex.exe')]
                                     if os.name == 'nt' else [])
                 process = subprocess.Popen([sys.executable, '-B', str(ROOT / 'run.py'),
                     '--port', str(port), '--config', str(config), '--codex-home', str(root), *isolated_windows],

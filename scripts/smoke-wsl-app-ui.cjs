@@ -18,15 +18,16 @@ async function main(){
  const navigationFixture=process.env.CMB_NAVIGATION_FIXTURE==='1';
  const assets=JSON.parse(fs.readFileSync(path.join(root,'web/assets.json'))),requests=[],unexpected=[];let scanned=navigationFixture,enabled=navigationFixture,nativeEnabled=true,cdp;
  for(const match of fs.readFileSync(path.join(root,'bridge/api/assets.py'),'utf8').matchAll(/"(\/vendor\/[^"]+)": \("([^"]+)"/g))assets[match[1]]=match[2];
- const native=()=>({id:'desktop',name:'Codex',kind:'desktop',enabled:nativeEnabled,installed:true,configured:true,selectable:true,connected:nativeEnabled,running:true,canQuitDesktop:true});
+ const native=()=>({id:'desktop',name:'Codex',kind:'desktop',enabled:nativeEnabled,installed:true,configured:true,selectable:true,manageEnabled:true,connected:nativeEnabled,running:true,canQuitDesktop:false});
  const entry=()=>({id:wsl,name:'WSL · Ubuntu · fixture',kind:'wsl-cli',icon:'codex',enabled,installed:true,configured:true,selectable:true,connected:enabled,running:enabled,canQuitDesktop:false,canForceQuit:false,reason:'账号与模型接入由 WSL 中的原工具管理。'});
- const clients=()=>({wslSupported:true,gatewayRunning:true,computer:'Synthetic Windows fixture',clients:[{...native(),id:'codex',name:'Codex',enabled:nativeEnabled||enabled,desktopEnabled:nativeEnabled,nativeConfigured:true,nativeSelectable:true,entries:[native(),...(scanned?[entry()]:[])]},...['claude','deepseek'].map(id=>({id,name:id==='claude'?'Claude':'DSH',enabled:navigationFixture,installed:navigationFixture,configured:navigationFixture,connected:navigationFixture,running:navigationFixture,selectable:navigationFixture}))]});
+ const clients=()=>({wslSupported:true,wslManagementAvailable:true,gatewayRunning:true,computer:'Synthetic Windows fixture',clients:[{...native(),id:'codex',name:'Codex',enabled:nativeEnabled||enabled,desktopEnabled:nativeEnabled,nativeConfigured:true,nativeSelectable:true,entries:[native(),...(scanned?[entry()]:[])]},...['claude','deepseek'].map(id=>({id,name:id==='claude'?'Claude':'DSH',enabled:navigationFixture,installed:navigationFixture,configured:navigationFixture,connected:navigationFixture,running:navigationFixture,selectable:navigationFixture}))]});
  const models=[{id:'group/auto-gpt-6-1-sol',name:'Magpie 分组模型',efforts:['low','medium','high'],defaultEffort:'high'},{id:'group/id-only',name:'group/id-only',efforts:['medium'],defaultEffort:'medium'},{id:'group/another',name:'另一分组',efforts:['high'],defaultEffort:'high'}];
  const server=http.createServer(async(req,res)=>{
   const url=new URL(req.url,'http://fixture'),pathname=url.pathname;let body='';for await(const chunk of req)body+=chunk;body=body?JSON.parse(body):undefined;
   const json=value=>{res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify(value));};
   if(pathname.startsWith('/api/')){
    requests.push({path:pathname,query:Object.fromEntries(url.searchParams),body});
+   if(pathname==='/api/updates'){res.writeHead(404,{'Content-Type':'application/json'});return res.end(JSON.stringify({error:'Synthetic updates stream unavailable'}));}
    if(navigationFixture&&pathname.startsWith('/api/desktop-sessions/')){
     assert.equal(req.method,'GET','Navigation fixtures never accept session writes');
     const [,provider,action]=pathname.match(/^\/api\/desktop-sessions\/(claude|deepseek)\/(.+)$/)||[];
@@ -37,8 +38,14 @@ async function main(){
     if(action==='account')return json({visible:false});
    }
    if(pathname==='/api/auth')return json({authenticated:true,...(navigationFixture?{draftIdentity:'navigation-fixture-gateway',listCacheIdentity:'a'.repeat(64)}:{}),csrf:'fixture',uiLanguage:'zh',computer:{name:'Synthetic Windows fixture',platform:'win32'}});
-   if(pathname==='/api/clients'){if(body?.action==='scan-wsl')scanned=true;else if(body){assert.ok([wsl,'codex'].includes(body.provider));assert.equal(body.quitDesktop||false,false);if(body.provider===wsl)enabled=body.enabled;else nativeEnabled=body.enabled;}return json(clients());}
+   if(pathname==='/api/network-adaptation')return json({enabled:false,canEdit:false});
+   if(pathname==='/api/clients'){
+    if(body?.action==='scan-wsl')return json({wslSupported:true,distributions:['Ubuntu']});
+    if(body?.action==='register-wsl'){assert.deepEqual(body,{action:'register-wsl',distribution:'Ubuntu',user:'alice',home:'/home/alice/.codex',label:'Ubuntu fixture'});scanned=true;enabled=true;return json(clients());}
+    if(body){assert.ok([wsl,'codex'].includes(body.provider));assert.equal(body.quitDesktop||false,false);if(body.provider===wsl)enabled=body.enabled;else nativeEnabled=body.enabled;}return json(clients());
+   }
    if(pathname==='/api/accounts')return json({accounts:[],current:{status:'ready',kind:'external',name:url.searchParams.has('entry')?'WSL Magpie':'Native fixture'},scope:url.searchParams.has('entry')?'wsl':'desktop',scopeLabel:'WSL fixture',management:{external:true},canSwitch:false,canManageDesktop:false,blockers:[]});
+   if(pathname==='/api/wsl-accounts'){assert.equal(url.searchParams.get('provider'),'codex');assert.equal(url.searchParams.get('entry'),wsl);return json({provider:'codex',entry:wsl,available:true,identity:'synthetic-wsl-account',target:{distribution:'Ubuntu',user:'alice',configDir:'/home/alice/.codex'},accounts:[],capabilities:{save:false,import:false,switch:false}});}
    if(pathname==='/api/cli-access')return json({codex:{accounts:[],activeId:null}});
    if(pathname==='/api/account')return json({visible:false});
    if(pathname==='/api/activity')return json({sessions:[]});

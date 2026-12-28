@@ -8,6 +8,20 @@ const source=fs.readFileSync('web/features/accounts/wsl-accounts.js','utf8');
 function panel({read=async entry=>snapshot(entry),request=async()=>({}),desktop=false,onSwitched,provider='codex'}={}){const ctx={document:{createElement:tag=>new Node(tag),addEventListener(){},removeEventListener(){}},BridgeI18n:{t:key=>key,locale:()=> 'en'},Date};vm.createContext(ctx);vm.runInContext(source+'\nthis.Panel=WslAccountsPanel',ctx);return new ctx.Panel({root:new Node('div'),provider,read,request,desktop,onSwitched});}
 function snapshot(entry){return{provider:'codex',entry,identity:'identity-'+entry,target:{distribution:'Ubuntu',user:'user',configDir:'/home/user/.codex'},available:true,blockers:[],capabilities:{save:true,import:true,switch:true,models:true},accounts:[{id:'saved',kind:'api',name:'Saved'}]};}
 function all(node){return[node,...node.children.flatMap(child=>child instanceof Node?all(child):[])];}
+test('WSL account edits and model reads bind the visible store revision',async()=>{
+  const requests=[];
+  const p=panel({desktop:true,read:async entry=>({...snapshot(entry),storeRevision:'initial'}),
+    request:async value=>{
+      requests.push({...value});
+      return {...snapshot(value.entry),storeRevision:'revision-'+requests.length};
+    }});
+  await p.select('target');
+  await p.perform('save-api',{name:'Name',apiKey:'fixture'});
+  await p.perform('rename',{id:'saved',name:'Edited'});
+  await p.perform('delete',{id:'saved'});
+  await p.perform('models',{id:'other'});
+  assert.deepEqual(requests.map(request=>request.expectedRevision),['initial','revision-1','revision-2','revision-3']);
+});
 test('a late previous-environment snapshot cannot overwrite the selected scope',async()=>{let resolve;const p=panel({read:entry=>entry==='old'?new Promise(done=>resolve=done):Promise.resolve(snapshot(entry))});const old=p.select('old');await p.select('new');resolve(snapshot('old'));await old;assert.equal(p.entry,'new');assert.equal(p.value.entry,'new');});
 test('clear invalidates pending mutation and clears API fields',async()=>{let resolve;const sent=[];const p=panel({desktop:true,request:value=>{sent.push(value);return new Promise(done=>resolve=done);}});await p.select('old');p.key.value='secret';const pending=p.perform('save-api',{apiKey:p.key.value});assert.equal(p.key.value,'');p.select('new');resolve(snapshot('old'));await pending;assert.equal(p.entry,'new');assert.equal(p.value.entry,'new');assert.equal(sent[0].apiKey,'');});
 test('authenticated web exposes credential enrollment alongside saved switches and models',async()=>{const p=panel();await p.select('wsl');const nodes=all(p.root);assert.equal(nodes.some(node=>node.tagName==='input'),true);assert.equal(nodes.some(node=>node.textContent==='切换到此接入'),true);assert.equal(nodes.some(node=>node.textContent==='查看上游模型'),true);});
@@ -113,4 +127,26 @@ test('stopped WSL starts only through the explicit selected-environment button',
  const connect=all(p.root).find(node=>node.textContent==='启动并连接 WSL');assert.ok(connect);assert.equal(connect.disabled,false);
  await connect.onclick();assert.equal(calls.length,1);assert.deepEqual(calls[0],{provider:'codex',entry:'stopped',action:'connect'});assert.equal(p.value.available,true);
  assert.equal(all(p.root).some(node=>node.textContent==='启动并连接 WSL'),false);
+});
+
+test('WSL model results expire with the profile revision, including late refresh errors',async()=>{
+  let revision='one';
+  let reply={models:[{id:'first'}],storeRevision:revision};
+  const view=panel({desktop:true,read:async entry=>({...snapshot(entry),storeRevision:revision}),request:async()=>reply});
+  await view.select('target');
+  await view.perform('models',{id:'saved'});
+  assert.equal(view.models.size,1);
+  revision='two';
+  await view.refresh();
+  assert.equal(view.models.size,0);
+  await view.perform('models',{id:'saved'});
+  assert.equal(view.models.size,0);
+  assert.match(view.error,/已变化/);
+  reply={models:[{id:'second'}],storeRevision:revision,cache:{state:'stale'},modelError:'Refresh failed'};
+  await view.perform('models',{id:'saved',refresh:true});
+  assert.equal(view.error,'Refresh failed');
+  assert.equal(view.models.get('saved').models[0].id,'second');
+  view.request=async()=>{throw Error('Profile changed');};
+  await view.perform('models',{id:'saved',refresh:true});
+  assert.equal(view.models.size,0);
 });

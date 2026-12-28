@@ -131,19 +131,18 @@ test('mobile Intel build and supplement keep the same archive and regression che
   assert.equal(mobile.jobs.ios['runs-on'],'macos-15-intel');
   const supplement=mobile.jobs['mobile-update-tests'];
   assert.equal(supplement.if,'inputs.intel_fallback == true || inputs.checks_only == true');assert.equal(supplement['runs-on'],'macos-15-intel');
-  assert.deepEqual(supplement.steps.filter(step=>step.uses==='actions/setup-java@v4'||step.run?.startsWith('python3 scripts/')),
-    ci.jobs['mobile-update-tests'].steps.filter(step=>step.uses==='actions/setup-java@v4'||step.run?.startsWith('python3 scripts/')));
+  assert.deepEqual(supplement.steps.filter(step=>step.uses==='actions/setup-java@v4'||step.run?.startsWith('cargo run --locked --quiet -p bridge-tools --bin test-')),
+    ci.jobs['mobile-update-tests'].steps.filter(step=>step.uses==='actions/setup-java@v4'||step.run?.startsWith('cargo run --locked --quiet -p bridge-tools --bin test-')));
   for(const job of [mobile.jobs.ios,supplement]){
     const validation=job.steps.find(step=>step.name==='Validate frozen Intel supplement source');assert.ok(validation);
-    assert.ok(validation.run.includes("re.fullmatch(r'[0-9a-f]{40}', source)"));
-    assert.ok(validation.run.includes("['git', 'rev-parse', 'HEAD']"));
-    assert.ok(validation.run.includes("'"+version+"'"));
+    assert.equal(validation.run,'cargo run --locked --quiet -p bridge-tools --bin prepare-upgrade-acceptance -- intel');
+    assert.equal(validation.env.SOURCE_REF,'${{ inputs.source_ref }}');
     const checkout=job.steps.find(step=>step.uses==='actions/checkout@v4');
     assert.ok(checkout.with.ref.includes('inputs.source_ref'));
     assert.ok(job.steps.indexOf(validation)>job.steps.indexOf(checkout));
   }
-  assert.ok(mobile.jobs.ios.steps.some(step=>/^python scripts\/build-mobile-ios\.py$/m.test(step.run||'')));
-  assert.ok(mobile.jobs.ios.steps.some(step=>step.run?.includes('node --test mobile/tests/*.test.cjs')&&step.run.includes('test_mobile_ios_build.py')));
+  assert.ok(mobile.jobs.ios.steps.some(step=>/^cargo run --locked -p bridge-tools --bin build-mobile-ios$/m.test(step.run||'')));
+  assert.ok(mobile.jobs.ios.steps.some(step=>step.run?.includes('node --test mobile/tests/*.test.cjs')&&step.run.includes('cargo test --locked -p bridge-tools --bin build-mobile-ios')));
 });
 
 test('desktop packages stay flat while VNT corresponding source remains separately archived',()=>{

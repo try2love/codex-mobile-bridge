@@ -794,7 +794,8 @@ class RelayIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(response.status,(503,504))
         self.assertEqual(self.created,[])
 
-    async def test_cli_admin_without_removed_desktop_registration(self):
+    async def test_separate_registry_without_removed_desktop_registration(self):
+        from contextlib import closing
         import os
         import subprocess
         import sys
@@ -804,9 +805,8 @@ class RelayIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn('invalid choice', result.stderr)
         self.assertFalse((Path(self.temp.name)/'private').exists())
-        result = await asyncio.to_thread(subprocess.run,[sys.executable,'-B','-m','relay','--data-dir',str(Path(self.temp.name)/'relay'),'invite','--owner','cli-user'],
-                                         text=True,capture_output=True,check=True,cwd=ROOT,env=environment)
-        invitation = json.loads(result.stdout)['invitation']
+        with closing(Registry(Path(self.temp.name)/'relay')) as other:
+            invitation = other.invite('cli-user')['invitation']
         response = await self.client.post('/relay/register',json={'invitation':invitation,'name':'CLI computer'})
         self.assertEqual(response.status,201)
 

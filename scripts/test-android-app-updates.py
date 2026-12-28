@@ -50,7 +50,7 @@ run(jdk / 'bin/javac', '--release', '8', '-encoding', 'UTF-8', '-cp', str(androi
     ROOT / 'mobile/tests/AppUpdateNotificationTests.java')
 run(build / 'd8', '--lib', android, '--min-api', '26', '--output', work / 'dex',
     *sorted((work / 'classes').rglob('*.class')), zxing)
-run(sys.executable, '-B', ROOT / 'scripts/build-offline-shell.py', work / 'offline-shell')
+run('cargo', 'run', '--locked', '--quiet', '-p', 'bridge-tools', '--bin', 'build-offline-shell', '--', work / 'offline-shell')
 with zipfile.ZipFile(work / 'base.apk', 'a') as archive:
     for path in (work / 'dex').glob('*.dex'):
         archive.write(path, path.name)

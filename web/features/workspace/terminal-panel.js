@@ -19,6 +19,11 @@ class TerminalPanel {
         try{
           const result=await this.workbench.request(this.url('&id='+this.id+'&after='+this.cursor+'&waitMs=0'));
           if(this.disposed)return;
+          if(result.mode==='command'){
+            this.hadId=false;this.id=null;
+            try{sessionStorage.removeItem(this.key);sessionStorage.removeItem(this.key+':directory');}catch{}
+            this.fallback=new CommandTerminalPanel(this.workbench,this.session,this.tab,this.directory);return;
+          }
           this.render(result);this.apply(result);this.startDuplex();this.watchOutput();this.focusOnSelect();return;
         }catch(e){
           if(this.disposed)return;
@@ -28,7 +33,7 @@ class TerminalPanel {
         }
       }
       const info=await this.workbench.request(this.url(this.directory==='home'?'&directory=home':''));if(this.disposed)return;
-      if(info.mode==='command'){this.fallback=new CommandTerminalPanel(this.workbench,this.session,this.tab);return;}
+      if(info.mode==='command'){this.fallback=new CommandTerminalPanel(this.workbench,this.session,this.tab,this.directory);return;}
       this.render(info);
       const result=await this.workbench.request(this.url(),{action:'open',id:this.id,cols:this.term.cols,rows:this.term.rows,...(this.directory==='home'?{directory:'home'}:{})});
       if(this.disposed){if(!this.hadId)this.workbench.request(this.url(),{action:'close',id:this.id}).catch(()=>{});return;}

@@ -2,6 +2,8 @@
 
 Status: implemented
 
+本文修复的目标 Linux Python worker 已由 [Python Direct Codex Gateway 退役](../simplification/2026-12-18-python-direct-codex-gateway-retirement.md)删除；保留权限边界与失败模式的历史记录，不表示当前仍有该生命周期入口。
+
 ## 问题
 
 真实 SSH 的隔离 Codex 0.164.0 在当前用户所有、权限 0700 的 home 与 app-server-daemon 目录内，原样创建了 0664 的 daemon.pid 和 daemon.lock。旧 worker 把这两种原生文件与 Bridge 自有回执统一按 022 写权限拒绝，因此首次 inspect 就失败，尚未创建线程或派发信号。只读核验确认 PID、bootId、出生时间、映像、home、managed-daemon 角色和 socket peer 一致；不能修改现场文件权限来把该失败算作通过。

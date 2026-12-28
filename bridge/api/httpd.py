@@ -29,7 +29,7 @@ from socketserver import TCPServer
 from urllib.parse import parse_qs, parse_qsl, urlsplit, quote
 
 from bridge.clients.manager import DesktopSessions, READS, WRITES
-from bridge.app.service import SubmissionRejected
+from bridge.app.service import DirectCodexRetiredError, SubmissionRejected
 from bridge.clients.uploads import DesktopUploads
 from bridge.clients.deepseek.legacy_gateway import Harness
 from bridge.clients.deepseek.legacy_proxy import proxy as harness_proxy
@@ -74,7 +74,7 @@ from bridge.features.sessions.sync import parse_query as sync_query, wait_for_wa
 from bridge.features.sessions.offline_delivery import DeliveryBlocked, request as delivery_request
 from bridge.features.sessions.history_transfer import HistoryTransfer, HistorySources, CHUNK_BYTES as HISTORY_CHUNK_BYTES
 
-THREAD_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})(?:/(events|send|continue-task|delivery|stop|history|respond|reconnect|cli-network|queue|catalog|settings|permissions|poll|timeline|conversation|process|changes|sync|detail|notifications|uploads|message-action|message-management|rename|pin|archive|delete|organization|compact))?$")
+THREAD_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})(?:/(events|send|continue-task|delivery|stop|history|respond|reconnect|queue|catalog|settings|permissions|poll|timeline|conversation|process|changes|sync|detail|notifications|uploads|message-action|message-management|rename|pin|archive|delete|organization|compact))?$")
 UPLOAD_PREVIEW_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})/uploads/([0-9a-f-]{36})/preview$")
 UPLOAD_THUMB_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})/uploads/([0-9a-f-]{36})/thumb$")
 DESKTOP_IMAGE_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})/desktop-images/([0-9a-f]{64})$")
@@ -1182,35 +1182,30 @@ class Handler(BaseHTTPRequestHandler):
                 report = self.server.bridge.discovery_diagnostics(query.get('thread', [None])[0])
                 return self.output(200, report, content_disposition='attachment; filename="codex-session-diagnostics.json"')
             if not write and path == "/api/sessions":
-                wsl_inventory_only = False
                 native_enabled = True
                 if self.server.desktop_sessions:
                     native_enabled = bool(self.server.desktop_sessions.enabled('codex'))
                     entry = query.get('entry', ['desktop'])[0]
                     if query.get('scope') == ['host'] and entry == 'desktop':
                         entry = query.get('host', ['local'])[0]
-                    if entry == 'local' and 'entry' not in query and not native_enabled:
-                        entries = getattr(self.server.bridge, 'entries', None)
-                        wsl_inventory_only = bool(entries is not None and entries.hosts())
-                    if not wsl_inventory_only:
-                        self.server.desktop_sessions.require_enabled(
-                            entry if entry.startswith(('wsl:', 'codex:')) else 'codex')
+                    if entry not in ('desktop', 'local'):
+                        raise DirectCodexRetiredError('Python Gateway 已停止 SSH/WSL Direct Codex 会话接入，请使用 Rust/Tauri 客户端。')
+                    self.server.desktop_sessions.require_enabled('codex')
                 source = query.get('source', ['all'])[0]
                 if source not in ('all', 'desktop', 'cli', 'ide', 'wsl'):
                     raise ValueError('不支持的会话来源')
                 feed = self.server.notifications.mobile.checkpoint() if self.server.notifications else None
                 entry = query.get('entry', [None])[0]
+                if entry and entry not in ('desktop', 'all'):
+                    raise DirectCodexRetiredError('Python Gateway 已停止 SSH/WSL Direct Codex 会话接入，请使用 Rust/Tauri 客户端。')
                 if query.get('scope', [None])[0] == 'host':
                     if entry not in (None, 'desktop'):
                         raise ValueError('Codex 入口与主机范围不能同时指定')
                     host = query.get('host', ['local'])[0]
-                    host_infos = dict(self.server.bridge.hosts.hosts()) if native_enabled else {}
-                    entries = getattr(self.server.bridge, 'entries', None)
-                    registered = entries.hosts() if entries is not None and entry != 'desktop' else {}
-                    if host.startswith('codex:'):
-                        host_infos = {host: registered[host]} if host in registered else {}
-                    else:
-                        host_infos = codex_list_hosts(host_infos, registered)
+                    if host != 'local':
+                        raise DirectCodexRetiredError('Python Gateway 已停止 SSH/WSL Direct Codex 会话接入，请使用 Rust/Tauri 客户端。')
+                    host_infos = {}
+                    registered = {}
                     if host != 'local' and host not in host_infos:
                         raise ValueError('未知 Codex 主机')
                     offset = max(0, int(query.get('offset', [0])[0]))
@@ -1219,23 +1214,10 @@ class Handler(BaseHTTPRequestHandler):
                                    archived=query.get('archived', ['false'])[0] == 'true',
                                    source=source, include_sources=True,
                                    **({'pin_order': True} if query.get('order') == ['recent'] else {}))
-                    if wsl_inventory_only:
-                        rows, available, errors = [], [], []
-                    elif host.startswith('wsl:'):
-                        target = self.server.bridge.for_host(host)
-                        options['source'] = 'wsl' if source in ('all', 'wsl') else 'desktop'
-                        try:
-                            rows, available = target.list(**options)
-                            errors = []
-                        except (RemoteUnavailable, StoreUnavailable) as exc:
-                            rows, available = [], []
-                            errors = [{'host': host, 'label': host_info['label'], 'error': str(exc)}]
-                    else:
-                        target = self.server.bridge.for_host(host)
-                        options.update(local_only=True,
-                                       host_label=host_info.get('displayName') or host_info.get('alias') or host_info.get('label'))
-                        rows, available = target.list(**options)
-                        errors = target.host_errors
+                    target = self.server.bridge.for_host(host)
+                    options.update(local_only=True, host_label=getattr(self.server.bridge, 'host_label', 'local'))
+                    rows, available = target.list(**options)
+                    errors = target.host_errors
                     return self.output(200, {'sessions': rows, 'availableSources': available,
                                              'unavailableHosts': errors,
                                              'remoteHosts': list(host_infos) if host == 'local' else [],
@@ -1251,24 +1233,10 @@ class Handler(BaseHTTPRequestHandler):
                     "sessions": rows, "availableSources": available,
                     "unavailableHosts": self.server.bridge.host_errors,
                     'notificationRead': {key: feed[key] for key in ('streamId', 'cursor')} if feed else None})
-            if path == '/api/codex/entries':
-                entries = getattr(self.server.bridge, 'entries', None)
-                if entries is None:
-                    return self.output(200, {'entries': []})
-                if not write:
-                    return self.output(200, entries.public())
-                body = self.read_json()
-                if body == {'action': 'scan'}:
-                    return self.output(200, entries.scan())
-                if set(body) == {'action', 'id'} and body['action'] == 'connect':
-                    if self.server.desktop_sessions:
-                        self.server.desktop_sessions.require_enabled(body['id'])
-                    return self.output(200, entries.get(body['id']).connect())
-                if set(body) != {'action', 'id', 'enabled'} or body['action'] != 'configure':
-                    raise ValueError('Codex 入口请求无效')
-                return self.output(200, entries.configure(body['id'], body['enabled']))
             if path in ('/api/projects', '/api/projects/browse', '/api/projects/trust', '/api/projects/models'):
                 entry = query.get('entry', ['desktop'])[0]
+                if entry != 'desktop':
+                    raise DirectCodexRetiredError('Python Gateway 已停止 SSH/WSL Direct Codex 项目接入，请使用 Rust/Tauri 客户端。')
                 if self.server.desktop_sessions:
                     self.server.desktop_sessions.require_enabled(entry if entry.startswith(('wsl:', 'codex:')) else 'codex')
                 if entry != 'desktop':
@@ -1313,6 +1281,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError('会话状态请求无效')
                 rows = []
                 for host, identifiers in groups.items():
+                    if host != 'local':
+                        raise DirectCodexRetiredError('Python Gateway 已停止 SSH/WSL Direct Codex 会话接入，请使用 Rust/Tauri 客户端。')
                     if self.server.desktop_sessions:
                         self.server.desktop_sessions.require_enabled(host if host.startswith(('wsl:', 'codex:')) else 'codex')
                     rows.extend(self.server.bridge.for_host(host).activity(identifiers))
@@ -1323,6 +1293,8 @@ class Handler(BaseHTTPRequestHandler):
                 selected = requested(body)
                 model_options = {'model_options': selected} if selected else {}
                 entry = query.get('entry', ['desktop'])[0]
+                if entry != 'desktop':
+                    raise DirectCodexRetiredError('Python Gateway 已停止 SSH/WSL Direct Codex 会话创建，请使用 Rust/Tauri 客户端。')
                 if self.server.desktop_sessions:
                     self.server.desktop_sessions.require_enabled(entry if entry.startswith(('wsl:', 'codex:')) else 'codex')
                 if entry != 'desktop':
@@ -1427,9 +1399,11 @@ class Handler(BaseHTTPRequestHandler):
                     {'host_files': True, 'path': query.get('path', [''])[0]} if host_files else {}))
                 path = '/api/sessions/' + bridge.identifier + '/' + operation
             else:
-                bridge = self.server.bridge.for_host(query.get("host", ["local"])[0])
+                host = query.get("host", ["local"])[0]
+                if host != 'local':
+                    raise DirectCodexRetiredError('Python Gateway 已停止 SSH/WSL Direct Codex 会话接入，请使用 Rust/Tauri 客户端。')
+                bridge = self.server.bridge.for_host(host)
                 if path.startswith('/api/sessions') and self.server.desktop_sessions:
-                    host = query.get('host', ['local'])[0]
                     self.server.desktop_sessions.require_enabled(host if host.startswith(('wsl:', 'codex:')) else 'codex')
             side = query.get('side', [None])[0]
             if side is not None and self.server.auth.config.get('mode') == 'none':
@@ -1620,10 +1594,6 @@ class Handler(BaseHTTPRequestHandler):
                 body = self.read_json() if write else None
                 rid, account = delivery_request(query, self.server.auth.session_sync['gatewayId'], thread_id, body)
                 return self.output(200, bridge.offline_delivery(thread_id, rid, account, body))
-            if action == 'cli-network':
-                if not hasattr(bridge, 'cli_network'):
-                    raise ValueError('只支持本机 Codex CLI')
-                return self.output(200, bridge.cli_network(thread_id, self.read_json() if write else None))
             if action == 'delete':
                 if not hasattr(bridge, 'deletion'):
                     raise ValueError('此接入暂不支持永久删除，请在原客户端操作')
@@ -1754,6 +1724,9 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("请求回应格式不正确")
                 result = bridge.respond(thread_id, body.get("requestId"), response)
             elif action == "reconnect":
+                store = getattr(bridge, 'store', None)
+                if store is not None and store.get(thread_id).get('origin') == 'cli':
+                    return self.output(404, {"error": "接口不存在"})
                 if 'rebuild' in body and (body.get('rebuild') is not True or body.get('activate') is not True or set(body) != {'activate', 'rebuild'}):
                     raise ValueError('重建连接请求无效')
                 if body.get('activate') is True:
@@ -1794,6 +1767,9 @@ class Handler(BaseHTTPRequestHandler):
         except SubmissionRejected as exc:
             self.close_connection = True
             self.output(400, {"error": str(exc), "code": "send_not_submitted"})
+        except DirectCodexRetiredError:
+            self.close_connection = True
+            self.output(404, {"error": "接口不存在"})
         except CatalogIdentityChanged as exc:
             self.close_connection = True
             self.output(409, {"error": str(exc), "code": exc.code})

@@ -134,7 +134,8 @@ class DesktopSessionsView {
     if(window.BridgeCloudWorkbench&&window.OfflineChatReader?.enabled)return;
     const key=this.listSnapshotKey(provider),view=this.providerViews.get(provider);if(!key||!view?.snapshotReady)return;
     const current=provider===this.provider?{query:this.search.value,archived:this.archived.checked,listMode:this.listMode.value,surface:this.surfaceSelection,scroll:this.rowsRoot.scrollTop}:view;
-    const rows=(view.rows||[]).slice(0,200).map(row=>({id:row.id,nativeId:row.nativeId,title:row.title,cwd:row.cwd,backend:row.backend,surfaceDirKey:row.surfaceDirKey,runtime:row.runtime,host:row.host,hostLabel:row.hostLabel,projectId:row.projectId,projectName:row.projectName,sectionId:row.sectionId,sectionName:row.sectionName,updatedAt:row.updatedAt,lastUserInputAt:row.lastUserInputAt,archived:row.archived,model:row.model,modelDisplayName:row.modelDisplayName,effort:row.effort,composerCapabilities:row.composerCapabilities}));
+    const savedRows=(view.rows||[]).filter(row=>!(row.runtime==='ssh'&&row.id?.startsWith('claude:remote-')));
+    const rows=savedRows.slice(0,200).map(row=>({id:row.id,nativeId:row.nativeId,title:row.title,cwd:row.cwd,backend:row.backend,surfaceDirKey:row.surfaceDirKey,runtime:row.runtime,host:row.host,hostLabel:row.hostLabel,projectId:row.projectId,projectName:row.projectName,sectionId:row.sectionId,sectionName:row.sectionName,updatedAt:row.updatedAt,lastUserInputAt:row.lastUserInputAt,archived:row.archived,model:row.model,modelDisplayName:row.modelDisplayName,effort:row.effort,composerCapabilities:row.composerCapabilities}));
     try{const snapshot=JSON.stringify({rows,query:current.query||'',archived:current.archived===true,listMode:current.listMode||'recent',surface:current.surface||'all',scroll:current.scroll||0});if(snapshot.length<=512*1024){(window.BridgeLocalStateStorage||localStorage).setItem(key,snapshot);sessionStorage.removeItem(key);}}catch{}
   }
   sharedRead(provider,action,sid=null){
@@ -339,12 +340,47 @@ class DesktopSessionsView {
     },{active:()=>!this.previewOnly&&provider===this.provider&&!this.root.hidden,
       failed:error=>{if(provider===this.provider)this.listSync.reportFailure(error);}});
   }
+  async readClaudeHosts(hosts,task,generation){
+    const current=()=>task===this.remoteListRead&&task.current()&&generation===this.generation&&
+      this.provider==='claude'&&!this.previewOnly&&!window.OfflineChatReader?.enabled&&!document.hidden&&!this.root.hidden;
+    const pending=hosts.slice(),unavailable=[];
+    const readHost=async()=>{
+      while(current()&&pending.length){
+        const {hostId,displayName}=pending.shift();
+        let page;
+        // An unavailable host must not switch the whole workbench to offline mode.
+        try{page=await this.request(this.path('list',null,'claude',{host:hostId}),undefined,undefined,current,true);}
+        catch{unavailable.push(displayName||hostId);continue;}
+        if(!current())return;
+        if(page?.hostId!==hostId||!Array.isArray(page.sessions)){
+          unavailable.push(displayName||hostId);
+          continue;
+        }
+        if(!page.sessions.length)continue;
+        const rows=page.sessions.filter(row=>row.host===hostId&&row.runtime==='ssh'&&row.access?.readOnly===true);
+        for(const row of rows)this.pinPreferences?.observe({provider:'claude',host:hostId,id:row.id},row.bridgePinned,task.pinRead);
+        this.rows=this.rows.concat(rows);
+        this.updateActivity(this.rows,true);
+        this.renderList();
+        this.rememberView();
+      }
+    };
+    await Promise.all(Array.from({length:Math.min(4,hosts.length)},readHost));
+    if(current()&&unavailable.length){
+      this.listStatus.textContent=BridgeI18n.t('无法读取 SSH 历史')+' · '+unavailable.join('、');
+    }
+  }
   refreshList(){
     const generation=this.generation,provider=this.provider;if(this.previewOnly||provider==='codex'||document.hidden||this.root.hidden||this.renderConnectionStatus())return Promise.resolve(false);
     const task=this.sharedRead(provider,'list');if(this.listRead?.task===task&&this.listRead.generation===generation)return this.listRead.promise;
     const reading={task,generation};this.listRead=reading;
+    this.remoteListRead=task;
     reading.promise=(async()=>{
-      try{const value=await task.promise;if(!task.current()||generation!==this.generation)return false;this.rows=value.sessions||[];for(const row of this.rows)this.pinPreferences?.observe({provider,host:row.host||'local',id:row.id},row.bridgePinned,task.pinRead);this.updateActivity(this.rows,value.connected!==false);this.listStatusKind=value.sessionAccess?'connection':'list';this.listStatus.textContent=value.sessionAccess?BridgeI18n.t('可在聊天中继续原生会话。'):value.readOnly?BridgeI18n.t('本机历史（只读）'):value.connected===false?BridgeI18n.t('尚未连接'):this.rows.length?'':BridgeI18n.t('电脑上还没有聊天');this.renderConnectionStatus();this.renderList();this.rememberView();this.onListReady?.(provider,value);if(value.connected===false&&!value.readOnly)throw Error(BridgeI18n.t('尚未连接'));this.listSync.acknowledgeSuccess();return true;}
+      try{const value=await task.promise;if(!task.current()||generation!==this.generation)return false;this.rows=value.sessions||[];for(const row of this.rows)this.pinPreferences?.observe({provider,host:row.host||'local',id:row.id},row.bridgePinned,task.pinRead);this.updateActivity(this.rows,value.connected!==false);this.listStatusKind=value.sessionAccess?'connection':'list';this.listStatus.textContent=value.sessionAccess?BridgeI18n.t('可在聊天中继续原生会话。'):value.readOnly?BridgeI18n.t(value.remoteHosts?.length?'只读':'本机历史（只读）'):value.connected===false?BridgeI18n.t('尚未连接'):this.rows.length?'':BridgeI18n.t('电脑上还没有聊天');this.renderConnectionStatus();this.renderList();this.rememberView();this.onListReady?.(provider,value);if(value.connected===false&&!value.readOnly)throw Error(BridgeI18n.t('尚未连接'));this.listSync.acknowledgeSuccess();
+        if(provider==='claude'&&Array.isArray(value.remoteHosts)&&value.remoteHosts.length){
+          void this.readClaudeHosts(value.remoteHosts,task,generation);
+        }
+        return true;}
       catch(error){if(!task.current()||generation!==this.generation)return false;this.updateActivity(this.rows,false);this.renderIndicators();if(!this.renderConnectionStatus()){this.listStatusKind='error';this.listStatus.textContent=this.rows.length?'':BridgeI18n.t(error.message);if(!this.listSync.busy)this.listSync.reportFailure(error);}if(this.sid&&!this.state)this.error.textContent=BridgeI18n.t(error.message);throw error;}
       finally{if(this.listRead===reading)this.listRead=null;}
     })();return reading.promise;
@@ -363,7 +399,7 @@ class DesktopSessionsView {
     const groups=new Map();for(const row of rows){const project=Object.hasOwn(row,'projectId')?(row.projectName||BridgeI18n.t('未分配项目')):(row.cwd||BridgeI18n.t('电脑上的聊天'));const key=this.listMode.value==='project'?JSON.stringify([row.host||'local',Object.hasOwn(row,'projectId')||row.sectionId?row.backend||'desktop':'',row.projectId??project,row.sectionId||'']):'';if(!groups.has(key))groups.set(key,[]);groups.get(key).push(row);}
     const hasPins=this.listMode.value==='recent'&&rows.some(row=>row.bridgePinned);let pinSection=null;
     for(const [name,items] of groups){let target=this.rowsRoot;const first=items[0],project=Object.hasOwn(first,'projectId')?(first.projectName||BridgeI18n.t('未分配项目')):(first.cwd||BridgeI18n.t('电脑上的聊天'));if(name){const group=this.node('details','project-group ds-session-group'),key=JSON.stringify([this.provider,this.listMode.value,name]);group.open=!this.collapsedGroups.has(key);group.ontoggle=()=>{if(!group.isConnected)return;if(group.open)this.collapsedGroups.delete(key);else this.collapsedGroups.add(key);try{localStorage.setItem('bridge-desktop-session-groups',JSON.stringify([...this.collapsedGroups]));}catch{}};group.append(chatProjectSummary(this.node.bind(this),[project,first.sectionName].filter(Boolean).join(' · '),first));this.rowsRoot.append(group);target=group;}
-      for(const row of items){if(hasPins&&pinSection!==row.bridgePinned){pinSection=row.bridgePinned;target.append(this.translated('h3',pinSection?'置顶聊天':'最近聊天','muted'));}const button=this.button('',()=>this.open(row.id,{continueSelected:true}));button.disabled=this.previewOnly===true;button.className='session ds-session-row'+(name?' project-session':'')+(row.id===this.sid?' selected':'');button.dataset.id=row.id;button.dataset.provider=this.provider;const location=row.runtime==='wsl'?[row.hostLabel||row.host,row.cwd].filter(Boolean).join(' · '):row.cwd||'',time=chatListTime(row.lastUserInputAt);button.append(this.node('strong','',row.title||BridgeI18n.t('新会话')));if(!name){const kind=this.node('span','ds-session-type',labels[row.backend]?(row.runtime==='wsl'&&row.backend==='cli'?'CLI · WSL':labels[row.backend]):Object.keys(labels).length?BridgeI18n.t('其他来源'):'APP');kind.setAttribute('aria-label',BridgeI18n.t('会话类型')+': '+kind.textContent);button.append(kind);}if(!name&&row.sectionName)button.append(this.node('span','session-source',row.sectionName));if(!name&&row.pinPending)button.append(this.translated('span','置顶设置待同步','session-source'));if(!name&&(location||time)){const meta=this.node('small');if(location)meta.append(this.node('span','',location));if(time)meta.append(this.node('time','',time));button.append(meta);}if(name){button.title=[row.title,location,row.pinPending?BridgeI18n.t('置顶设置待同步'):''].filter(Boolean).join(' · ');button.setAttribute('aria-label',button.title);}this.onSessionMenu?.(button,row,this.provider);target.append(button);}
+      for(const row of items){if(hasPins&&pinSection!==row.bridgePinned){pinSection=row.bridgePinned;target.append(this.translated('h3',pinSection?'置顶聊天':'最近聊天','muted'));}const button=this.button('',()=>this.open(row.id,{continueSelected:true}));button.disabled=this.previewOnly===true;button.className='session ds-session-row'+(name?' project-session':'')+(row.id===this.sid?' selected':'');button.dataset.id=row.id;button.dataset.provider=this.provider;const location=['wsl','ssh'].includes(row.runtime)?[row.hostLabel||row.host,row.cwd].filter(Boolean).join(' · '):row.cwd||'',time=chatListTime(row.lastUserInputAt);button.append(this.node('strong','',row.title||BridgeI18n.t('新会话')));if(!name){const kind=this.node('span','ds-session-type',labels[row.backend]?(row.runtime==='wsl'&&row.backend==='cli'?'CLI · WSL':labels[row.backend]):Object.keys(labels).length?BridgeI18n.t('其他来源'):'APP');kind.setAttribute('aria-label',BridgeI18n.t('会话类型')+': '+kind.textContent);button.append(kind);}if(!name&&row.sectionName)button.append(this.node('span','session-source',row.sectionName));if(!name&&row.pinPending)button.append(this.translated('span','置顶设置待同步','session-source'));if(!name&&(location||time)){const meta=this.node('small');if(location)meta.append(this.node('span','',location));if(time)meta.append(this.node('time','',time));button.append(meta);}if(name){button.title=[row.title,location,row.pinPending?BridgeI18n.t('置顶设置待同步'):''].filter(Boolean).join(' · ');button.setAttribute('aria-label',button.title);}this.onSessionMenu?.(button,row,this.provider);target.append(button);}
     }
     if(!rows.length&&this.rows.length)this.rowsRoot.append(this.translated('p','没有匹配的聊天','muted ds-list-empty'));this.rowsRoot.scrollTop=scroll;if(anchor){const next=[...this.rowsRoot.querySelectorAll('.session')].find(node=>node.dataset.id===anchor.dataset.id);if(next)this.rowsRoot.scrollTop+=next.getBoundingClientRect().top-this.rowsRoot.getBoundingClientRect().top-offset;}this.renderIndicators();this.saveListSnapshot(this.provider);
   }
@@ -408,7 +444,7 @@ class DesktopSessionsView {
       this.loadNotificationPolicy();
       const client=this.clientStates?.find(row=>row.id===this.provider);
       if(continueSelected&&this.resumeSelected===sid&&this.provider==='zcode'&&client?.pipeReady===true&&this.canResume()){this.resumeSelected=null;await this.continueChat();}
-      else if(ClientIdentity.family(this.provider)==='deepseek'&&this.isChatOpen&&!this.root.hidden&&!document.hidden&&
+      else if(ClientIdentity.family(this.provider)==='deepseek'&&this.state?.access?.gateway!=='rust'&&this.isChatOpen&&!this.root.hidden&&!document.hidden&&
               window.BridgeChatForeground!==false&&navigator.onLine!==false&&!this.workbench.isFileVisible&&this.canResume())await this.continueChat();
     }catch(error){if(generation===this.generation&&sid===this.sid)this.showReadFailure(error);}
   }
@@ -425,6 +461,8 @@ class DesktopSessionsView {
     const scope=window.BridgeChatSync?.scope(provider,'local',sid,legacyScope);
     const family=ClientIdentity.family(provider);
     const updates={kind:'session',provider:family,entry:provider===family?'':provider,host:'local',id:sid};
+    // Remote saved logs have no local file watcher. Use the existing scoped polling path.
+    if(provider==='claude'&&sid.startsWith('claude:remote-'))updates.pollOnly=true;
     const target=this.syncUnavailableRevision!==revision&&(offline||scope)&&window.BridgeChatSync
       ?{scope,offline,legacyScope,provider,updates,title:this.state?.title,url:this.path('sync',sid,provider),request:this.request,
         authorized:()=>active()&&legacyScope===this.historyCacheScope()}:null;
@@ -589,13 +627,17 @@ class DesktopSessionsView {
     this.notificationRead=this.freshDetail&&!value.loadingHistory&&!value.session.loadingHistory?value.notificationRead:null;
     if(!cached&&!offline)this.bindDraftScope(value);
     this.state={...value.session,modelCatalogIdentity:value.modelCatalogIdentity??value.session.modelCatalogIdentity??'',capabilities:value.capabilities||value.session.capabilities||{},maxRequestBytes:value.maxRequestBytes||value.session.maxRequestBytes||0};
+    if(!cached&&this.workbench.current&&this.state.access?.gateway==='rust'){
+      this.workbench.current.access=this.state.access;
+      this.workbench.current.cwd=this.state.cwd;
+    }
     this.queued=!cached&&!offline&&(Array.isArray(value.queued)?value.queued:Array.isArray(value.submissions)?value.submissions:[])||[];
     if(this.freshDetail&&value.draftAccountIdentity&&this.sid){
       void window.BridgeOfflineComposer?.observe({provider:this.provider,host:'local',session:this.sid},{
         gateway:this.draftGateway||window.BridgeChatSyncCache?.owner?.gatewayId,account:value.draftAccountIdentity,canSend:this.canMutate()&&this.state.capabilities.send===true,title:this.state.title,
       }).catch(()=>{});
     }
-    this.title.textContent=this.state.title;this.setStatus(value.readOnly?'本机历史（只读）':cached?'正在连接…':!this.canMutate()?(this.state.backend==='cli'?'历史记录':'尚未连接'):this.state.requests?.length?'等待回应':this.state.status==='active'?'运行中':'已连接');this.updateComposer();if(!this.syncTimeline&&!(value.loadingHistory&&!value.messages?.length&&this.historyMessages?.length))this.applyHistory(value,cached);
+    this.title.textContent=this.state.title;this.setStatus(value.readOnly?(this.state.runtime==='ssh'?'只读':'本机历史（只读）'):cached?'正在连接…':!this.canMutate()?(this.state.backend==='cli'?'历史记录':'尚未连接'):this.state.requests?.length?'等待回应':this.state.status==='active'?'运行中':'已连接');this.updateComposer();if(!this.syncTimeline&&!(value.loadingHistory&&!value.messages?.length&&this.historyMessages?.length))this.applyHistory(value,cached);
     this.readFeedback?.contentChanged();
     if(!cached&&!this.syncTimeline&&!value.loadingHistory&&!value.session.loadingHistory)this.readFeedback?.finish();
     const requests=this.canMutate()?this.state.requests||[]:[],stamp=JSON.stringify([requests,BridgeI18n.language()]);if(stamp!==this.requestStamp){this.renderRequests(requests);this.requestStamp=stamp;}
@@ -1051,7 +1093,9 @@ class DesktopSessionsView {
     try{
       const id=requestId||this.pending.get(key)||this.requestId();
       if(action==='send'||!requestId)this.pending.set(key,id);
-      const result=await this.request(this.path(action,null,provider),{...body,id,sessionId});
+      const target=['send','compact'].includes(action)&&provider==='antigravity'&&this.state?.access?.gateway==='rust'?this.state.sendTarget:null;
+      const expected=sessionId&&(provider==='deepseek'||provider==='claude')&&this.state?.access?.gateway==='rust'&&this.state.controlRevision;
+      const result=await this.request(this.path(action,null,provider),{...body,...(target?{expectedTurnId:target.expectedTurnId,modelRevision:target.modelRevision}:{}),...(expected?{expectedState:expected}:{}),id,sessionId});
       if(result.status==='blocked'){
         if(action==='send'){
           // Only the gateway receipt for this exact write can retire its saved send ID.
@@ -1149,12 +1193,18 @@ class DesktopSessionsView {
       });
     }
     const mode=this.toolbar.actionMode();
+    if(this.provider==='antigravity'&&this.attachments.rows.length&&(mode!=='send'||this.state?.capabilities?.attachments!==true)){
+      this.error.textContent=BridgeI18n.t('请等待当前回复结束后直接发送附件');return;
+    }
     const raw=this.input.value,submittedQuotes=JSON.stringify(this.quotes?.quotes||[]),text=(this.quotes?this.quotes.serialize(raw):raw).trim(),ids=this.state?.capabilities?.attachments===true?this.attachments.ids():[],references=this.attachments.references(),submittedAttachmentIds=this.attachments.rows.map(row=>row.id),selected=this.selectedSkills();
     if((!text&&!ids.length&&!references.length)||!this.sid||!this.state||!this.freshDetail||this.busy||this.stopping||this.state.capabilities.send!==true||this.state.capabilities.sendModes?.[mode]===false||mode==='queue'&&this.state.capabilities.queue!==true||mode==='steer'&&(this.state.status!=='active'||this.state.capabilities.steer!==true)||references.length&&this.state.capabilities.projectReferences!==true||ids.length&&!this.attachments.ready())return;
     if(text.length>100000){this.error.textContent=BridgeI18n.t('消息含引用超过 100000 字符，请缩短后发送');return;}
     if(this.overRequestLimit(ids.length?this.attachments.rows:[])){this.error.textContent=BridgeI18n.t(this.requestLimitMessage());return;}
     if([...selected.values()].some(s=>s.invalid)){this.error.textContent=BridgeI18n.t('已选 Skill 已失效，请刷新列表后重新选择');return;}
     const sid=this.sid,provider=this.provider,key=JSON.stringify([provider,sid]),scope=this.draftScope;
+    if(provider==='antigravity'&&mode!=='send'&&(selected.size||/^\/[a-z0-9_-]+(?:\s|$)/i.test(text))){
+      this.error.textContent=BridgeI18n.t('原会话运行中，排队或插话暂不支持 /指令 与 Skill，请等待当前回复结束后直接发送');return;
+    }
     const body={text,mode,...!this.workMode.hidden&&!this.workMode.disabled&&mode==='send'?{workMode:this.workModes.value('send')}:{}} ,skills=this.state.capabilities.skills===true?[...selected.keys()].sort():[];
     if(body.workMode==='goal'&&(ids.length||references.length||skills.length)){this.error.textContent=BridgeI18n.t('请先发送附件和 Skill，再单独设定目标');return;}
     if(ids.length)body.attachments=ids;if(references.length)body.references=references;if(skills.length)body.plugins=skills;
@@ -1303,7 +1353,8 @@ class DesktopSessionsView {
       const mode=option.value??option.id;
       const commit=async confirmed=>{
         if(!current())return dialog.close();
-        if(await this.mutate('access',{mode,...(confirmed?{confirmed:true}:{})}))dialog.close();
+        const binding=this.provider==='antigravity'&&this.state?.access?.gateway==='rust'?{accessRevision:value.accessRevision}:{};
+        if(await this.mutate('access',{mode,...binding,...(confirmed?{confirmed:true}:{})}))dialog.close();
       };
       const button=this.button('',()=>{
         if(!current())return dialog.close();

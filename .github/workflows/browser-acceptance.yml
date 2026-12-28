@@ -24,6 +24,7 @@ jobs:
       PLAYWRIGHT_BROWSERS_PATH: .local/tools/playwright
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@v4
         with:
           node-version: '24'

@@ -2,6 +2,8 @@
 
 Status: implemented
 
+2026-12-18 当前状态：本篇早期“独立 Codex 配置、VS Code 与 Linux 保留原接入”仅描述当时 Python Direct CLI 迁移边界；Python Gateway 的 Direct Codex 会话连接、恢复、创建与写入现已退役，见[Python Direct Codex Gateway 退役](../simplification/2026-12-18-python-direct-codex-gateway-retirement.md)。本篇关于 Codex App 共享 runtime、原生身份与元数据写入的决定仍有效。
+
 后续[普通启动登记独立修复](../bug-fix/2026-12-01-persistent-codex-launch-repair.md)只维护未来启动入口，继续遵守本篇唯一 writer 和原生数据边界。
 
 后续[普通 GUI 启动自动接入](../feature/2026-11-22-codex-ordinary-launch.md)部分取代本篇仅网关启动才共享的限制；原 App 持有、身份与事务规则保留。
@@ -52,4 +54,4 @@ Mac 适配器由原 App 持有，保留原始初始化与其他配置，仅将�
 
 [自动准备原生连接](../feature/2026-11-12-native-runtime-startup-preparation.md)部分取代本篇仅手动初始化的入口决定。已共享直接复用；未共享在确认空闲后正常准备，未知事务不自动重放；本篇的传输、身份、写入与数据删除边界保持。
 
-新版由 utility host 持有运行时的接入见[宿主进程与旧 IPC 并存](../bug-fix/2026-11-21-hosted-codex-desktop.md)。旧版继续使用本篇原路径；新版保留同一原生 stdio writer，并在其旁提供经身份核验的私有控制与元数据端点。
+新版由 utility host 持有运行时的接入见[宿主进程与旧 IPC 并存](../bug-fix/2026-11-21-hosted-codex-desktop.md)。保留同一原生 stdio writer 和经身份核验的私有控制/元数据端点；旧本机 `codex-ipc` follower 现已由[移除旧本机 Codex Desktop IPC 兼容](../simplification/2026-12-17-codex-desktop-retire-legacy-local-ipc.md)退役，原生聊天与配置数据仍按本篇规则保留。

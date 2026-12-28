@@ -17,6 +17,11 @@ PACKAGE = 'dsh-codex-mobile-bridge'
 # Wire schemas are reviewed independently of plugin release versions.
 PROTOCOL = 1
 SUPPORTED_REVISIONS = (9, 11)
+# Previously exported manifests with upstream development scripts, LF and CRLF.
+LEGACY_MANIFEST_DIGESTS = {
+    '9f5b7c2fd155049f6fedef338f77706845a567819f5bd59c1f85dd4bfd48bcb0',
+    '87a2083b855ae0967fbd09216156f13d7f4bbb63b018c64f7166f27f7c0c3d10',
+}
 
 
 class PluginUpgradeRequired(ValueError):
@@ -111,6 +116,8 @@ class ManualDeepSeek(DeepSeek):
             expected = package_files()
             for name in ('host.mjs', 'index.mjs', 'package.json', 'cordis.patch.yml'):
                 content = (package/name).read_bytes()
+                if name == 'package.json' and hashlib.sha256(content).hexdigest() in LEGACY_MANIFEST_DIGESTS:
+                    continue
                 if content != expected[name]:
                     raise PluginUpgradeRequired('DSH 旧通用插件缺少可核验的协议声明，请在原客户端升级插件；原绑定和凭据保留')
             return

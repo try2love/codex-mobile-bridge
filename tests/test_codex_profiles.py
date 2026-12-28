@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 from unittest.mock import Mock
 
-from bridge.app.service import Bridge
+from bridge.app.service import Bridge, DirectCodexRetiredError
 from bridge.clients.codex.ipc import IPCError
 from bridge.features.endpoints.registry import Entries, local_entry_id
 from tests.test_cli_bridge_integration import CliBridgeFixture
@@ -106,37 +106,14 @@ class IdeProfileTests(CliBridgeFixture):
         self.assertEqual(self.bridge.store.list(source='cli'), [])
         self.assertEqual(self.bridge.store.get(self.thread_id)['origin'], 'ide')
         self.assertEqual(self.bridge.store.available_sources(), ['ide'])
-        rows = self.bridge.list(local_only=True)
-        self.assertEqual(rows[0]['host'], self.bridge.host)
-        self.assertEqual(rows[0]['hostLabel'], 'IDE fixture')
+        with self.assertRaisesRegex(DirectCodexRetiredError, 'SSH/WSL Direct Codex 会话接入'):
+            self.bridge.list(local_only=True)
         self.cli.attach.assert_not_called()
 
-    def test_project_grouping_uses_the_selected_profiles_own_registry(self):
-        cwd = self.native_state['cwd']
-        self.bridge.hosts.state = lambda: {'local-projects': {'profile': {
-            'id': 'profile', 'name': 'Profile project', 'rootPaths': [cwd]}}}
-        primary_home = self.home / 'primary-home'
-        primary_home.mkdir()
-        primary = Bridge(primary_home, primary_home / 'data', codex_bin=__file__)
-        self.addCleanup(primary.close)
-        primary.hosts.state = lambda: {'local-projects': {'primary': {
-            'id': 'primary', 'name': 'Primary project', 'rootPaths': [cwd]}}}
-        primary.entries.get = lambda host: self.bridge
-        rows = primary.list(source='ide', entry=self.bridge.host)
-        self.assertEqual([(row['id'], row['projectKey']) for row in rows],
-                         [(self.thread_id, self.bridge.host + '|profile')])
-
-    def test_explicit_headless_attach_keeps_identity_and_local_filesystem(self):
-        session = self.bridge.activate(self.thread_id)
-        self.assertTrue(session.connected)
-        self.cli.attach.assert_called_once_with(self.thread_id, explicit=True)
-        self.assertEqual(session.origin, 'ide')
-        self.assertEqual(session.runtime, 'cli')
-        self.assertEqual(self.bridge.native_host, 'local')
-        project = self.bridge.register_project(str(self.home), host=self.bridge.host, kind='cli')
-        self.assertEqual(project['host'], self.bridge.host)
-        self.assertEqual(self.bridge.project_host(project['key']), self.bridge.host)
-        self.assertEqual(self.bridge.project_environments()[0]['host'], self.bridge.host)
+    def test_ide_activation_does_not_fall_back_to_retired_direct_cli(self):
+        with self.assertRaisesRegex(DirectCodexRetiredError, '不再将 VS Code 会话回退到 Direct Codex CLI'):
+            self.bridge.activate(self.thread_id)
+        self.cli.attach.assert_not_called()
 
     def test_owner_timeout_never_starts_a_competing_writer(self):
         self.bridge.ipc.connect = Mock()
@@ -145,12 +122,10 @@ class IdeProfileTests(CliBridgeFixture):
             self.bridge.activate(self.thread_id)
         self.cli.attach.assert_not_called()
 
-    def test_mutation_after_editor_closes_requires_explicit_headless_resume(self):
-        with self.assertRaisesRegex(IPCError, '主动继续'):
+    def test_mutation_after_editor_closes_cannot_resume_through_direct_cli(self):
+        with self.assertRaisesRegex(DirectCodexRetiredError, '不再将 VS Code 会话回退到 Direct Codex CLI'):
             self.bridge._target(self.thread_id)
         self.cli.attach.assert_not_called()
-        self.assertTrue(self.bridge.activate(self.thread_id).connected)
-        self.cli.attach.assert_called_once_with(self.thread_id, explicit=True)
 
     def test_windows_ide_snapshot_follows_same_directory_and_reuses_verified_cwd(self):
         from unittest.mock import patch
@@ -215,7 +190,6 @@ class IdeProfileTests(CliBridgeFixture):
         self.bridge.ipc.client_id='current'
         result=row['_release'](False)
         self.assertEqual(result['status'], 'detached')
-        self.assertTrue(self.bridge.released_cli.contains(self.thread_id))
         self.assertFalse(session.connected)
         self.bridge._attach(session)
         self.cli.attach.assert_not_called()

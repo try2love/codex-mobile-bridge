@@ -53,7 +53,7 @@ python3 -B scripts/zcode-prototype.py --state .tmp/zcode-state detach
 ```sh
 node --test tests/zcode-prototype.test.mjs
 python3 -B -m unittest discover -s tests -p test_zcode_prototype.py -v
-python3 -B scripts/check-boundaries.py
+npm run test:boundaries
 ```
 
 ## Mac Test 手机入口

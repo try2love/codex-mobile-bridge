@@ -25,9 +25,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -40,7 +37,7 @@ jobs:
           LOCAL_MAC_PLAN: ${{ inputs.local_mac_plan }}
         run: node scripts/import-preview-local-mac.cjs
       - name: Repeat Mac artifact privacy inspection on GitHub
-        run: python3 scripts/check-artifact-privacy.py .tmp/local-mac-import --report .tmp/local-mac-privacy.json
+        run: cargo run --locked --quiet -p bridge-tools --bin check-artifact-privacy -- .tmp/local-mac-import --report .tmp/local-mac-privacy.json
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-macOS-arm64
@@ -71,9 +68,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
       - name: Reuse only passed, source-equivalent hosted packages
         env:
           GH_TOKEN: ${{ github.token }}
@@ -83,7 +77,7 @@ jobs:
           REUSE_WINDOWS_RUN_ID: '48352948803'
           REUSE_WINDOWS_SOURCE_REF: 53b31ff726ae63ce97d1044dfa04335bae3fe928
           REUSE_ARTIFACT: ${{ matrix.artifact }}
-        run: python scripts/reuse-desktop-artifacts.py
+        run: cargo run --locked --quiet -p bridge-tools --bin reuse-desktop-artifacts
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}

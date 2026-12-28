@@ -2,6 +2,8 @@
 
 Status: implemented
 
+[Rust 网关迁移提案](../../proposed/architecture/2026-12-16-rust-tauri-gateway.md)不以新语言替代原生能力证明。
+
 ## Problem
 
 用户要求排查业务代码中手写的哈希指纹，并找到不依赖不断追加指纹的替代方式。改动前的扫描确认三处生产判断共含 50 条固定 SHA-256 字符串：DSH 官方接入 `setup.py` 44 条、DSH 手动旧包 `manual.py` 4 条、Claude 文件归档 `file_archive.py` 2 条。它们不是同一种契约，不能统一删掉或统一替换成一个版本字符串比较。

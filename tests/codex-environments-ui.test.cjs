@@ -116,7 +116,7 @@ test('Codex CLI exposes configured SSH environments before any project exists an
  const ui=fixture({listSource:'cli',host:'build-host'});
  ui.setHandler(async(url,body)=>{
   if(url==='/api/projects/browse')return {path:'/srv/work',home:'/home/fixture',parent:'/srv',roots:[],directories:[],identity:'ssh-directory'};
-  if(url==='/api/projects')return body?{project:{key:'cli|build-host|new'}}:{projects:[],environments:[{key:'cli|local',type:'cli',host:'local',name:'此电脑 · Codex CLI'},{key:'cli|build-host',type:'cli',host:'build-host',name:'Build host · Codex CLI'}]};
+  if(url===(body?'/api/projects':'/api/projects?kind=cli'))return body?{project:{key:'cli|build-host|new'}}:{projects:[],environments:[{key:'cli|local',type:'cli',host:'local',name:'此电脑 · Codex CLI'},{key:'cli|build-host',type:'cli',host:'build-host',name:'Build host · Codex CLI'}]};
   return {id:'created',host:'build-host'};
  });
  await ui.$('new-chat').onclick();assert.equal(ui.$('new-chat-entry').value,'cli|build-host');assert.equal(ui.$('new-chat-entry-label').hidden,false);assert.equal(ui.$('new-chat-submit').disabled,true);
@@ -144,7 +144,7 @@ test('non-Windows gateway omits WSL form controls and does not load or query WSL
 test('selecting an SSH environment reads only its projects and ignores a late response after switching local',async()=>{
  const ui=fixture({listSource:'cli'}),environments=[{key:'cli|local',type:'cli',host:'local',name:'Local'},{key:'cli|ssh',type:'cli',host:'ssh',name:'SSH'}];
  let remote;
- ui.setHandler(url=>url==='/api/projects'?Promise.resolve({projects:[project('local','local-project')],environments}):new Promise(resolve=>{assert.equal(url,'/api/projects?host=ssh');remote=resolve;}));
+ ui.setHandler(url=>url==='/api/projects?kind=cli'?Promise.resolve({projects:[project('local','local-project')],environments}):new Promise(resolve=>{assert.equal(url,'/api/projects?host=ssh');remote=resolve;}));
  await ui.$('new-chat').onclick();assert.equal(ui.calls.length,1);
  ui.$('new-chat-entry').value='cli|ssh';const loading=ui.$('new-chat-entry').onchange();
  assert.equal(ui.$('new-chat-project').disabled,true);
@@ -153,13 +153,13 @@ test('selecting an SSH environment reads only its projects and ignores a late re
  const second=ui.$('new-chat-entry').onchange();ui.$('new-chat-entry').value='cli|local';await ui.$('new-chat-entry').onchange();
  remote({projects:[project('ssh','stale-project')]});await second;
  assert.equal(ui.$('new-chat-project').value,'local-project');assert.equal(ui.$('new-chat-submit').disabled,false);
- assert.deepEqual(ui.calls.map(row=>row.url),['/api/projects','/api/projects?host=ssh','/api/projects?host=ssh']);
+ assert.deepEqual(ui.calls.map(row=>row.url),['/api/projects?kind=cli','/api/projects?host=ssh','/api/projects?host=ssh']);
 });
 test('opening new CLI chat from an SSH conversation completes its selected project inventory once',async()=>{
  const ui=fixture({listSource:'cli',host:'ssh'});
- ui.setHandler(async url=>url==='/api/projects'?{projects:[],environments:[{key:'cli|ssh',type:'cli',host:'ssh',name:'SSH'}]}:{projects:[project('ssh','first-ssh-project')]});
+ ui.setHandler(async url=>url==='/api/projects?kind=cli'?{projects:[],environments:[{key:'cli|ssh',type:'cli',host:'ssh',name:'SSH'}]}:{projects:[project('ssh','first-ssh-project')]});
  await ui.$('new-chat').onclick();assert.equal(ui.$('new-chat-project').value,'first-ssh-project');
- assert.deepEqual(ui.calls.map(row=>row.url),['/api/projects','/api/projects?host=ssh']);
+ assert.deepEqual(ui.calls.map(row=>row.url),['/api/projects?kind=cli','/api/projects?host=ssh']);
 });
 test('creating a new chat unchecks archived filter and renderQueue tolerates missing row text',async()=>{
  const ui=fixture({listSource:'desktop'});

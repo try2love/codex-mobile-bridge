@@ -261,24 +261,24 @@ EF1320000000000000000010 /* Build native cloud */ = {
     alwaysOutOfDate = 1;
     buildActionMask = 2147483647;
     files = ();
-    inputPaths = ("$(SRCROOT)/../../native/bridge-vnt", "$(SRCROOT)/../NOTICE.md", "$(SRCROOT)/../shared/cloud", "$(SRCROOT)/../../scripts/build-mobile-cloud-prototype.py", "$(SRCROOT)/../../web");
+    inputPaths = ("$(SRCROOT)/../../native/bridge-vnt", "$(SRCROOT)/../NOTICE.md", "$(SRCROOT)/../shared/cloud", "$(SRCROOT)/../../rust/tools/src/bin/build-mobile-cloud-prototype.rs", "$(SRCROOT)/../../web");
     name = "Build native cloud";
     outputPaths = ("$(CMB_CLOUD_LIBRARY_PATH)", "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/VNT-Apache-2.0.txt", "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Mobile-NOTICE.md");
     runOnlyForDeploymentPostprocessing = 0;
     shellPath = /bin/sh;
-    shellScript = "set -eu\ncase \"$PLATFORM_NAME\" in\n  iphoneos) platform=ios ;;\n  iphonesimulator) platform=ios-sim ;;\n  *) echo \"Unsupported native cloud platform: $PLATFORM_NAME\" >&2; exit 1 ;;\nesac\nif [ \"$CONFIGURATION\" = Debug ]; then set -- --debug; else set --; fi\n/usr/bin/python3 -B \"$SRCROOT/../../scripts/build-mobile-cloud-prototype.py\" \"$platform\" \"$@\" --output-dir \"$DERIVED_FILE_DIR/cloud-native\"\nmkdir -p \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\"\ncp \"$SRCROOT/../../native/bridge-vnt/vendor/vnt-core/LICENSE\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/VNT-Apache-2.0.txt\"\ncp \"$SRCROOT/../NOTICE.md\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Mobile-NOTICE.md\"\n";
+    shellScript = "set -eu\nexport PATH=\"$HOME/.cargo/bin:$SRCROOT/../../.local/tools/rust/cargo/bin:$PATH\"\ncase \"$PLATFORM_NAME\" in\n  iphoneos) platform=ios ;;\n  iphonesimulator) platform=ios-sim ;;\n  *) echo \"Unsupported native cloud platform: $PLATFORM_NAME\" >&2; exit 1 ;;\nesac\nif [ \"$CONFIGURATION\" = Debug ]; then set -- --debug; else set --; fi\ncd \"$SRCROOT/../..\"\ncargo run --locked -p bridge-tools --bin build-mobile-cloud-prototype -- \"$platform\" \"$@\" --output-dir \"$DERIVED_FILE_DIR/cloud-native\"\nmkdir -p \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\"\ncp \"$SRCROOT/../../native/bridge-vnt/vendor/vnt-core/LICENSE\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/VNT-Apache-2.0.txt\"\ncp \"$SRCROOT/../NOTICE.md\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Mobile-NOTICE.md\"\n";
 };
 ED0000000000000000000010 /* Package chat shell */ = {
     isa = PBXShellScriptBuildPhase;
     alwaysOutOfDate = 1;
     buildActionMask = 2147483647;
     files = ();
-    inputPaths = ("$(SRCROOT)/../../web", "$(SRCROOT)/../../scripts/build-offline-shell.py", "$(SRCROOT)/../../bridge/api", "$(SRCROOT)/../../bridge/resources.py", "$(SRCROOT)/../../bridge/__init__.py");
+    inputPaths = ("$(SRCROOT)/../../web", "$(SRCROOT)/../../rust/tools/src/bin/build-offline-shell.rs", "$(SRCROOT)/../../rust/tools/src/web_assets.rs");
     name = "Package chat shell";
     outputPaths = ("$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/offline-shell");
     runOnlyForDeploymentPostprocessing = 0;
     shellPath = /bin/sh;
-    shellScript = "/usr/bin/python3 -B \"$SRCROOT/../../scripts/build-offline-shell.py\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/offline-shell\"\n";
+    shellScript = "set -eu\nexport PATH=\"$HOME/.cargo/bin:$SRCROOT/../../.local/tools/rust/cargo/bin:$PATH\"\ncd \"$SRCROOT/../..\"\ncargo run --locked -p bridge-tools --bin build-offline-shell -- \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/offline-shell\"\n";
 };
 /* End PBXShellScriptBuildPhase section */
 

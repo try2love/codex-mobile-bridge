@@ -1,0 +1,62 @@
+[workspace]
+resolver = "3"
+members = [
+    "rust/application", "rust/cli", "rust/claude", "rust/codex", "rust/desktop", "rust/domain",
+    "rust/dsh-package", "rust/gateway", "rust/model-catalog", "rust/network", "rust/platform", "rust/providers", "rust/relay",
+    "rust/remote", "rust/storage", "rust/tools", "rust/transport", "rust/zcode",
+]
+exclude = ["mobile/shared/cloud", "native/bridge-vnt", "native/bridge-vnt/vendor/vnt-core"]
+
+[workspace.package]
+version = "0.1.1"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+bridge-domain = { path = "rust/domain" }
+bridge-dsh-package = { path = "rust/dsh-package" }
+bridge-model-catalog = { path = "rust/model-catalog" }
+bridge-app = { path = "rust/application" }
+bridge-storage = { path = "rust/storage" }
+bridge-codex = { path = "rust/codex" }
+bridge-claude = { path = "rust/claude" }
+bridge-gateway = { path = "rust/gateway" }
+bridge-transport = { path = "rust/transport" }
+bridge-zcode = { path = "rust/zcode" }
+bridge-platform = { path = "rust/platform" }
+bridge-providers = { path = "rust/providers" }
+bridge-network = { path = "rust/network" }
+anyhow = "1"
+base64 = "0.22"
+async-trait = "0.1"
+axum = { version = "0.8", features = ["json", "query"] }
+futures-util = "0.3"
+hex = "0.4"
+libc = "0.2"
+hmac = "0.12"
+pbkdf2 = "0.12"
+rand = "0.9"
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+subtle = "2"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "io-util", "net", "time", "process", "signal"] }
+tokio-stream = "0.1"
+uuid = { version = "1", features = ["serde", "v4", "v5"] }
+url = "2"
+zeroize = { version = "1.9", features = ["serde"] }
+
+[profile.dev]
+debug = 0
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.pbkdf2]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+strip = "symbols"

@@ -1,6 +1,6 @@
-# 自建中继（v2 内测）
+# 自建共享中继（Linux）
 
-> 归档：邀请码中继已从桌面网关移除，不再随网关启动。本文仅保留独立 relay 服务的历史配置说明。个人访问请使用 [自有服务器 + SSH](server-ssh.md) 或 [Tailscale](tailscale.md)。
+本文说明如何部署独立的 `bridge-relay` 服务。用户端需要支持邀请码协议的出站连接器。Rust/Tauri 桌面只提供本机命令，Linux `bridge-cli` 提供本机网关，两者目前均未接入此连接器。
 
 一台公网服务器可以为多位用户转发连接。每位用户安装自己的电脑网关，继续使用自己电脑上的 Codex、模型账号与项目。
 
@@ -10,8 +10,6 @@
 ```
 
 **中继服务器不需要 GUI、显示器、Electron 或 Codex，也不需要模型 API Key。** 它可以运行在只有 SSH 的 Linux 云服务器上。任务仍在用户电脑或其既有 SSH 项目主机执行；电脑、Codex 与网关需保持在线。
-
-当前开发版可在 **网络访问 → 自建中继 · 内测** 配置自己的服务器，默认未注册、不启用。旧版本安装包可能隐藏或不包含该入口；本文对应当前源码。它不是由项目方托管的公共服务。
 
 ## 选择 SSH 固定入口还是自建中继
 
@@ -24,24 +22,25 @@
 
 ## 管理员准备服务器
 
-准备普通服务用户 `codex-relay`、Python 3.9+（建议 3.13）、公网域名和 HTTPS 反向代理。以下路径是示例，按实际部署调整；不要复制用户的 `.codex`、电脑私有数据或模型凭据到服务器。
+准备普通服务用户 `codex-relay`、公网域名和 HTTPS 反向代理。服务端只需同架构的 Linux 可执行文件，管理后台、工作台和预览资源已内嵌。用户的 `.codex`、电脑私有数据和模型凭据保留在用户电脑上。
 
-将此分支源码放到 `/opt/codex-mobile-bridge`，在项目目录创建独立环境：
+从源码构建时，在 Linux 仓库根目录运行 `bash scripts/cargo-linux.sh package-linux relay`，使用输出路径中的压缩包与同名 `.sha256` 文件。下例在服务器上校验并安装 x64 包，ARM64 机器使用 arm64 包。管理员准备好 `/opt/codex-mobile-bridge` 和仅服务用户可读写的状态目录。
 
 ```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements-relay.txt
+sha256sum -c bridge-relay-linux-x64.tar.gz.sha256
+tar -xzf bridge-relay-linux-x64.tar.gz
+install -m 755 bridge-relay-linux-x64/bridge-relay /opt/codex-mobile-bridge/bridge-relay
 ```
 
 前台运行（普通用户，不需要桌面会话）：
 
 ```sh
-.venv/bin/python -B -m relay --data-dir /var/lib/codex-bridge-relay serve --origin https://relay.example.com
+/opt/codex-mobile-bridge/bridge-relay --data-dir /var/lib/codex-bridge-relay serve --origin https://relay.example.com
 ```
 
 数据目录必须可由服务用户读写，且不对其他用户开放。服务默认仅监听 `127.0.0.1:18790`。外部 HTTPS 代理须保留原始 Host，支持 WebSocket Upgrade，读取超时至少 120 秒，上传正文上限至少 20 MiB。关闭 API 缓存和写请求自动重试；不要把 `18790` 直接暴露到公网。域名、证书和服务器配置由管理员准备。
 
-长期运行可使用 [systemd 服务模板](../deploy/relay/codex-bridge-relay.service)。先修改域名和项目路径、确认普通服务用户存在，再由管理员安装并启动服务。模板不安装系统软件，不要求 GUI。
+长期运行可使用包内的 `codex-bridge-relay.service`。先修改域名与安装路径、确认服务用户存在，再由管理员安装并启动服务。systemd 创建权限为 `0700` 的状态目录，停止时发送 `SIGINT`。替换旧服务前先停服并备份完整状态目录，保证同一时刻只有一个服务进程使用该目录。
 
 无凭据健康检查：`GET /health`。响应只表示中继服务存活，不代表某位用户的电脑已在线。
 
@@ -52,7 +51,7 @@ python3 -m venv .venv
 首次使用，以同一个服务用户在服务器终端生成独立管理密钥：
 
 ```sh
-.venv/bin/python -B -m relay --data-dir /var/lib/codex-bridge-relay admin-token
+/opt/codex-mobile-bridge/bridge-relay --data-dir /var/lib/codex-bridge-relay admin-token
 ```
 
 妥善保存返回的 `adminToken`，打开 **`https://relay.example.com/relay/admin/`**，粘贴密钥登录。该地址与手机入口、电脑连接共用同一域名和同一后端端口 `18790`；现有 HTTPS 代理把整个域名转发到该端口即可，无需为后台另开端口。它不是直接公开的 HTTP 管理端口。
@@ -70,10 +69,10 @@ python3 -m venv .venv
 
 ## 发放邀请码与管理设备
 
-在服务器项目目录，以同一个服务用户执行：
+以同一个服务用户执行：
 
 ```sh
-.venv/bin/python -B -m relay --data-dir /var/lib/codex-bridge-relay invite --owner alice --hours 24
+/opt/codex-mobile-bridge/bridge-relay --data-dir /var/lib/codex-bridge-relay invite --owner alice --hours 24
 ```
 
 把返回的 `invitation` 私下交给对应用户。每个邀请码只注册一台电脑，默认 24 小时过期。`owner` 是管理员的归属标签，无需绑定模型服务商。多台电脑分别发放邀请码。
@@ -81,20 +80,20 @@ python3 -m venv .venv
 查看已注册设备（不显示设备令牌）：
 
 ```sh
-.venv/bin/python -B -m relay --data-dir /var/lib/codex-bridge-relay devices
+/opt/codex-mobile-bridge/bridge-relay --data-dir /var/lib/codex-bridge-relay devices
 ```
 
 撤销某台电脑及它的全部手机授权：
 
 ```sh
-.venv/bin/python -B -m relay --data-dir /var/lib/codex-bridge-relay revoke DEVICE_ID
+/opt/codex-mobile-bridge/bridge-relay --data-dir /var/lib/codex-bridge-relay revoke DEVICE_ID
 ```
 
 撤销后新请求立即拒绝，既有设备连接在下一次维护检查时关闭（最多约 5 秒）。已经提交给 Codex 的操作不会因此撤回。
 
-## 用户连接电脑与手机
+## 兼容旧客户端的连接流程
 
-1. 使用包含此分支功能的电脑客户端。源码运行需先安装 `requirements-relay.txt`。
+1. 确认电脑客户端包含邀请码中继入口。
 2. 在 **网络访问 → 自建中继 · 内测** 填写管理员提供的 HTTPS 地址、邀请码和电脑名称，确认信任中继运营者后注册。
 3. 在 **概览** 启动或重新启动网关，再回到共享中继中刷新，确认电脑在线。
 4. 点击 **生成手机配对**，用手机浏览器或 v2 手机 App 打开二维码或链接。链接有效期为 5 分钟。

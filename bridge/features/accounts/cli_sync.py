@@ -155,9 +155,6 @@ class LocalCliSync:
         if not reconcile and cli.daemon_status() != 'running':
             return False
         if not reconcile:
-            with cli.lock:
-                if cli.attaching or any(cli.requests.values()):
-                    raise ValueError('请先完成本机 CLI 连接或待处理请求后再同步账号')
             accounts.idle()
         client, generation = self._api_runtime()
         config = client.request('config/read', {'includeLayers': False}, replay_safe=True)['config']
@@ -351,9 +348,6 @@ class LocalCliSync:
 
     def _codex_idle(self, *, allow_running_daemon=False):
         cli = self.bridge.cli_sessions
-        with cli.lock:
-            if cli.joined or cli.attaching or cli.requests:
-                raise ValueError('请先结束或断开本机 Codex CLI 会话后再切换接入')
         if self._accounts().blockers():
             raise ValueError('有任务或待发送消息，请先处理后再切换接入')
         if not allow_running_daemon and cli.daemon_may_be_running():

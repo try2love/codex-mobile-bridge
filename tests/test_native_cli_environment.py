@@ -16,7 +16,7 @@ ROOT=Path(__file__).resolve().parents[1]
 
 class NativeCliEnvironmentTests(unittest.TestCase):
     def test_real_ssh_payloads_load_without_tomllib_or_an_installed_bridge(self):
-        from bridge.clients.codex.remote import RemoteCatalog, RemoteCliModels
+        from bridge.clients.codex.remote import RemoteCatalog
         runner = r'''
 import builtins, json, pathlib, shutil, sys
 from unittest.mock import patch
@@ -37,8 +37,7 @@ with patch.object(pathlib.Path, 'home', return_value=pathlib.Path.cwd()), patch.
     assert not namespace['magpie_managed']({'model_provider':'custom'})
 print('isolated-ssh-compatible')
 '''
-        for name, source in (('catalog',RemoteCatalog('fixture')._source()),
-                             ('cli-models',RemoteCliModels._source())):
+        for name, source in (('catalog',RemoteCatalog('fixture')._source()),):
             with self.subTest(payload=name), tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as folder:
                 result = subprocess.run([sys.executable,'-I','-S','-B','-c',runner], input=json.dumps(source),
                     cwd=folder, capture_output=True, text=True, timeout=10)

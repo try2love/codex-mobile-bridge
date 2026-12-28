@@ -55,7 +55,7 @@ class DaemonEnvironmentTests(unittest.TestCase):
                 path.write_text(json.dumps(record))
                 with patch.dict(os.environ, {'CMB_SYNTHETIC_ENV_KEY': 'gateway-value'}):
                     values, identity = read_daemon_environment(home, executable,
-                        {'CMB_SYNTHETIC_ENV_KEY'})
+                        {'CMB_SYNTHETIC_ENV_KEY'}, allow_legacy_record=False)
                 self.assertEqual(values, {'CMB_SYNTHETIC_ENV_KEY': 'child-value'})
                 self.assertTrue(identity)
                 self.assertNotIn('child-value', repr(identity))
@@ -78,6 +78,16 @@ class DaemonEnvironmentTests(unittest.TestCase):
 
 
 class DaemonAbsenceTests(unittest.TestCase):
+    def test_direct_environment_reader_rejects_legacy_pid_record(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as directory:
+            home = Path(directory)
+            state = home/'app-server-daemon'
+            state.mkdir()
+            (state/'app-server.pid').write_text(json.dumps({'pid': os.getpid()}))
+            with self.assertRaisesRegex(DaemonEnvironmentUnavailable, 'PID record is unavailable'):
+                read_daemon_environment(home, sys.executable, {'CMB_SYNTHETIC_ENV_KEY'},
+                                        allow_legacy_record=False)
+
     def test_pid_records_require_proven_absence_and_reject_unknown(self):
         from bridge.platforms.codex_daemon_env import daemon_process_absent
         with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as directory:

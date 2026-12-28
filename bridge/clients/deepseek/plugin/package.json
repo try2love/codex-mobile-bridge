@@ -34,9 +34,5 @@
   },
   "bugs": {
     "url": "https://github.com/try2love/dsh-codex-mobile-bridge/issues"
-  },
-  "scripts": {
-    "test": "node --test tests/*.test.mjs",
-    "pack:local": "python3 scripts/package.py"
   }
 }

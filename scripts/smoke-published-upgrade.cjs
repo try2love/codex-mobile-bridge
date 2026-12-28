@@ -68,7 +68,7 @@ async function install(archive,target,work,phase,reinstall=false){
   }else if(process.platform==='win32'){
     // NSIS requires /D last and unquoted. Reject shell metacharacters in paths.
     assert.ok(!/["\r\n&|<>^%]/.test(archive+target),'Unsafe installer path');
-    execFileSync('python',['-c',`import subprocess,sys; subprocess.run('"'+sys.argv[1]+'" /S /D='+sys.argv[2],check=True,timeout=180)`,archive,target],{timeout:190000,stdio:'inherit'});
+    execFileSync(archive,['/S','/D='+target],{timeout:190000,stdio:'inherit',windowsVerbatimArguments:true});
   }else{
     // Hosted ephemeral runner only. Explicitly permit downgrading for rollback.
     execFileSync('sudo',['apt-get','install','-y','--allow-downgrades',...(reinstall?['--reinstall']:[]),archive],{timeout:180000,stdio:'inherit'});
@@ -541,8 +541,7 @@ async function main(){
   assert.equal(require('../package.json').version,candidateVersion);
   const {chromium}=require('@playwright/test'),directory=path.resolve('.tmp/published-upgrade'),results=[];
   // A same-version metadata match cannot prove the running gateway contains the patch.
-  const candidateActivitySha256=execFileSync(process.platform==='win32'?'python':'python3',['-c',
-    "from pathlib import Path; import hashlib; from bridge.api.assets import served_asset_bytes; print(hashlib.sha256(served_asset_bytes(Path('web'), '/activity.js')).hexdigest())"],{encoding:'utf8'}).trim();
+  const candidateActivitySha256=createHash('sha256').update(Buffer.concat(require('../web/assets.json')['/activity.js'].map(file=>require('node:fs').readFileSync(path.join(__dirname,'../web',file))))).digest('hex');
   assert.match(candidateActivitySha256,/^[a-f0-9]{64}$/);
   let native=process.platform!=='linux',nativeLimit;
   try{
@@ -616,7 +615,7 @@ async function main(){
         if(baseline===candidateVersion)assert.notEqual(archiveDigests['original-'+path.basename(baselineArchive)],archiveDigests[path.basename(candidateArchive)],'same-version candidate package must differ from original baseline');
         await install(baselineArchive,target,work,'baseline');await useRuntime();await verifyVersion(baseline);
         await fs.mkdir(path.join(data,'synthetic-codex'));
-        const settings=await worker('snapshot');Object.assign(settings.preferences,{port,lan:true,localAccess:true,autoStart:false,tunnel:false,connections:[],codexHome:path.join(data,'synthetic-codex'),ipcPath:path.join(data,'fixture.sock')});
+        const settings=await worker('snapshot');Object.assign(settings.preferences,{port,lan:true,localAccess:true,autoStart:false,tunnel:false,connections:[],codexHome:path.join(data,'synthetic-codex')});
         Object.assign(settings.auth,{username:'admin',password:randomUUID(),sessionHours:0});await worker('save',settings);await fs.writeFile(path.join(data,'notification-watches.json'),'[]\n');
         const policy=baselinePolicy(baseline);
         await inspectDesktop(files.app,data,baseline,work,'baseline',async({ui,main})=>{

@@ -83,7 +83,7 @@ class CliProviderMismatch(IPCError):
 
 def native_recovery_target(home, config, source_provider, environment, layers=()):
     """Adopt this home's current native configuration without changing its files."""
-    from bridge.clients.codex.cli_session import CliSessions
+    from bridge.clients.codex.cli_session import CodexCliRuntime
     profile = (config.get('profiles') or {}).get(config.get('profile')) or {}
     effective = {**config, **profile}
     provider = effective.get('model_provider') or 'openai'
@@ -105,7 +105,7 @@ def native_recovery_target(home, config, source_provider, environment, layers=()
     required = {name for name in (definition.get('env_key'),
                 *(definition.get('env_http_headers') or {}).values()) if isinstance(name, str) and name}
     missing = sorted(name for name in required if not environment.get(name))
-    old_names = CliSessions._required_model_environment(effective, source_provider)
+    old_names = CodexCliRuntime._required_model_environment(effective, source_provider)
     if source_provider not in aliases:
         missing += sorted(required & (old_names | set(AUTH_ENV_NAMES)))
     if missing:
@@ -113,7 +113,7 @@ def native_recovery_target(home, config, source_provider, environment, layers=()
                          '；不会借用旧接入或网关终端的值，未启动服务。')
     clear = set(AUTH_ENV_NAMES)
     for identifier in {*definitions, source_provider, provider}:
-        clear.update(CliSessions._required_model_environment(effective, identifier))
+        clear.update(CodexCliRuntime._required_model_environment(effective, identifier))
     values = {name: None for name in clear}
     values.update({name: environment[name] for name in required})
     try:

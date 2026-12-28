@@ -174,6 +174,59 @@ async function expectNoOverflow(locator) {
   expect(await locator.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
 }
 
+test('Antigravity account panel shows source quotas without granting account changes', async ({page, browserName}) => {
+  const check = await openOverview(page, browserName);
+  await page.evaluate(() => {
+    const read = bridgeDesktop.desktopSessions;
+    bridgeDesktop.desktopServiceMode = 'cli-only';
+    overviewFixture.clients.push({
+      id: 'antigravity', kind: 'desktop-profile', name: 'Antigravity', installed: true,
+      readOnly: true, enabled: false, selectable: false, configured: true,
+      capabilities: {management: true, accounts: true, localModelSettings: true},
+    });
+    overviewFixture.antigravity = [];
+    bridgeDesktop.desktopSessions = async request => {
+      if (request.action === 'antigravity-management') return {readOnly: true, surfaces: []};
+      if (request.provider !== 'antigravity') return read(request);
+      overviewFixture.antigravity.push(request);
+      if (request.action === 'accounts') return {
+        accounts: [{id: 'app:fixture', surface: 'app', name: 'Antigravity 2.0 · Fixture', saved: false, kind: 'official'}],
+        activeIds: ['app:fixture'], activeId: 'app:fixture', modelCatalogIdentity: 'app-scope',
+        readOnly: true, canImport: false, canSwitch: false, capabilities: {models: true, quota: false, addApi: false},
+      };
+      return {cache: {identity: request.refresh ? 'changed' : 'app-scope'}, groups: [
+        {label: 'Antigravity 2.0', surface: 'app', models: [{id: 'fixture', name: 'Fixture Model',
+          quotaWindows: [{id: 'daily', windowDurationMins: 1440, remainingPercent: 25}]}]},
+        {label: 'Antigravity IDE', surface: 'ide', models: [], notice: '原生账号暂不可用'},
+      ]};
+    };
+    overviewFixture.pushClients();
+  });
+  await page.locator('[data-tab="accounts"]').click();
+  const row = page.locator('#client-overview [data-client-id="antigravity"]');
+  await expect(row.locator('input')).toBeDisabled();
+  expect(await page.evaluate(() => overviewFixture.antigravity)).toEqual([]);
+  await row.getByRole('button', {name: '管理', exact: true}).click();
+  const panel = page.locator('[data-client-config="antigravity"]');
+  await expect(panel.locator('.accounts-client-card')).toContainText('Antigravity 2.0 · Fixture');
+  await expect(panel.locator('[data-antigravity-management]')).toBeVisible();
+  await expect(panel.getByRole('button', {name: /添加 API|删除|切换到此接入/})).toHaveCount(0);
+  await panel.getByRole('button', {name: '查看可用模型'}).click();
+  await expect(panel.locator('.accounts-models')).toContainText('原生账号暂不可用');
+  await expect(panel.locator('.accounts-model-row')).toContainText('Fixture Model');
+  await expect(panel.locator('.accounts-model-row')).toContainText('25%');
+  await panel.getByRole('button', {name: '刷新模型'}).click();
+  await expect(panel.locator('.accounts-models')).toContainText('账号已切换');
+  await expect(panel.locator('.accounts-model-row')).toHaveCount(0);
+  const scope = {provider: 'antigravity', entry: 'antigravity'};
+  expect(await page.evaluate(() => overviewFixture.antigravity)).toEqual([
+    {...scope, action: 'accounts', operation: 'list'},
+    {...scope, action: 'account', refresh: false},
+    {...scope, action: 'account', refresh: true},
+  ]);
+  await check();
+});
+
 test('leaving the desktop document releases its subscription once without treating visibility as departure', async ({page, browserName}) => {
   const check = await openOverview(page, browserName);
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));

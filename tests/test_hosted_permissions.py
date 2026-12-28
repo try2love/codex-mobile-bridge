@@ -11,7 +11,6 @@ from bridge.app.service import Bridge, LiveSession
 from bridge.clients.codex.app_server import AppServerError, AppServerUnsupported, AppServerUnknownResult
 from bridge.features.sessions.model import permission_mode
 import test_hosted_desktop as support
-import test_codex_cli_session as cli_support
 
 
 class HostedPermissionTests(unittest.TestCase):
@@ -120,24 +119,6 @@ class HostedPermissionTests(unittest.TestCase):
         self.bridge._call = Mock(side_effect=call)
         self.assertTrue(Bridge.permissions(self.bridge, 't', 'auto-review')['confirmed'])
         self.assertEqual(self.native_settings, [])
-
-
-class CliPermissionContractTests(unittest.TestCase):
-    setUp = cli_support.CliSessionTests.setUp
-    tearDown = cli_support.CliSessionTests.tearDown
-
-    def test_cli_native_permission_contract_stays_three_fields(self):
-        self.sessions.attach('thread-a', explicit=True)
-        self.sessions._queue_refresh = Mock()
-        settings = {'permissions': ':workspace', 'approvalPolicy': 'on-request', 'approvalsReviewer': 'auto_review'}
-        self.assertEqual(self.sessions.call('thread-a', 'thread-follower-update-thread-settings',
-                         {'threadSettings': settings}), {'applied': True})
-        self.assertIn(('thread/settings/update', {'threadId': 'thread-a', **settings}), self.fake.sent)
-        before = len(self.fake.sent)
-        with self.assertRaises(AppServerUnsupported):
-            self.sessions.call('thread-a', 'thread-follower-update-thread-settings', {'threadSettings': {
-                **settings, 'activePermissionProfile': {'id': ':workspace', 'extends': None}}})
-        self.assertNotIn('thread/settings/update', [method for method, _ in self.fake.sent[before:]])
 
 
 if __name__ == '__main__':

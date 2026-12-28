@@ -12,7 +12,6 @@ from unittest.mock import Mock, patch
 
 from bridge.features.sessions.organization import organization
 from bridge.app.service import Bridge
-from bridge.features.endpoints.wsl import WslEntry
 from bridge.clients.codex.remote import RemoteStore
 import test_bridge
 
@@ -181,13 +180,6 @@ class OrganizationTests(unittest.TestCase):
         self.assertEqual(result['host'], 'local')
         self.assertEqual(runtime.call_args.args[:3], ('original-runtime', Path('/original-home'), str(Path('/original-home'))))
         bridge.session.assert_called_once_with(self.identifier, attach=False, background=True)
-
-    def test_wsl_connects_original_runtime_without_start_or_activation(self):
-        entry = SimpleNamespace(store=Mock(), runtime=Mock(return_value=SimpleNamespace(request=self.request)), host='wsl:fixture')
-        entry.store.get.return_value = {'cwd': '/original'}
-        self.assertEqual(WslEntry.organization.__wrapped__(entry, self.identifier)['host'], 'wsl:fixture')
-        entry.runtime.assert_called_once_with(allow_start=False)
-        self.assertFalse(self.writes())
 
     def test_ssh_uses_the_selected_host_and_self_contained_source(self):
         store = Mock(spec=RemoteStore)

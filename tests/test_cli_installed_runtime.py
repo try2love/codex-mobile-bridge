@@ -1,12 +1,9 @@
 """Cold local CLI continuation uses an installed executable without an App."""
-import json
 import subprocess
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from bridge.app.service import Bridge
-from bridge.clients.codex.app_server import AppServerUnavailable
-from bridge.clients.codex.ipc import IPCError
+from bridge.app.service import Bridge, DirectCodexRetiredError
 from tests.test_cli_bridge_integration import CliBridgeFixture
 from tests.test_codex_cli_session import FakeClient
 
@@ -37,44 +34,48 @@ class InstalledLocalCliTests(CliBridgeFixture):
         self.fake.request = request
         self.native.client = self.fake
 
-    def test_default_local_entry_can_continue_with_only_a_path_cli(self):
+    def test_installed_cli_inventory_does_not_enable_direct_reconnect(self):
         self.assertFalse((self.home / 'packages').exists())
         self.assertFalse((self.home / 'app-server-control').exists())
         self.assertTrue(self.native.available())
-        self.fake.connect = Mock(side_effect=[AppServerUnavailable('no socket'), self.fake.server_info])
-        report = {'status': 'started', 'socketPath': self.fake.socket_path}
-        with patch('bridge.clients.codex.cli_session.subprocess.run', return_value=
-                subprocess.CompletedProcess([], 0, json.dumps(report))) as run, \
-                patch.dict('os.environ', {'CODEX_SQLITE_HOME': '/default/sqlite'}):
-            session = self.bridge.activate(self.thread_id)
-        self.assertEqual((session.origin, session.runtime, session.connected), ('cli', 'cli', True))
-        self.assertEqual(run.call_args.args[0], [str(self.installed), 'app-server', 'daemon', 'start'])
-        self.assertEqual(run.call_args.kwargs['env']['CODEX_HOME'], str(self.home))
-        self.assertEqual(run.call_args.kwargs['env']['CODEX_SQLITE_HOME'], '/default/sqlite')
-        self.assertEqual([params for method, params in self.fake.sent if method == 'thread/resume'],
-                         [{'threadId': self.thread_id, 'excludeTurns': True}])
-        self.assertFalse(any(method in ('thread/start', 'turn/start') for method, _ in self.fake.sent))
+        access = self.bridge._access('cli')
+        self.assertFalse(access['canReconnect'])
+        self.assertIn('Direct Codex', access['reason'])
+        with patch('bridge.clients.codex.cli_session.subprocess.run') as run, \
+                patch.object(self.fake, 'connect') as connect:
+            with self.assertRaises(DirectCodexRetiredError):
+                self.bridge.activate(self.thread_id)
+        run.assert_not_called()
+        connect.assert_not_called()
+        self.assertFalse(any(method in ('thread/resume', 'thread/start', 'turn/start')
+                             for method, _ in self.fake.sent))
         self.bridge.ipc.connect.assert_not_called()
 
-    def test_installed_cli_with_another_home_cannot_resume(self):
+    def test_installed_cli_inventory_never_connects_to_the_runtime(self):
+        with patch.object(self.fake, 'connect') as connect:
+            self.assertTrue(self.native.available())
+        connect.assert_not_called()
+
+    def test_existing_control_socket_without_proxy_executable_is_not_reconnectable(self):
+        socket = Path(self.fake.socket_path)
+        socket.parent.mkdir(parents=True)
+        socket.touch()
+        self.native.configured_cli = str(self.home / 'missing-codex')
+        with patch('bridge.clients.codex.cli_session.shutil.which', return_value=None), \
+                patch('bridge.clients.codex.cli_session.Catalog.find_runtime', return_value=None):
+            self.assertFalse(self.native.available())
+
+    def test_installed_cli_cannot_resume_through_retired_python_gateway(self):
+        control_socket = Path(self.fake.socket_path)
+        control_socket.parent.mkdir(parents=True)
+        control_socket.touch()
         self.fake.server_info['codexHome'] = str(self.home / 'another-home')
-        with self.assertRaisesRegex(IPCError, 'another home'):
-            self.bridge.activate(self.thread_id)
+        with patch.object(self.fake, 'connect') as connect:
+            with self.assertRaises(DirectCodexRetiredError):
+                self.bridge.activate(self.thread_id)
+        connect.assert_not_called()
         self.assertEqual(self.fake.sent, [])
         self.bridge.ipc.connect.assert_not_called()
-
-    def test_explicit_runtime_path_is_used_without_path_or_desktop_discovery(self):
-        configured = Bridge(self.home, self.home / 'configured-data', codex_bin=self.installed)
-        self.addCleanup(configured.close)
-        native = configured.cli_sessions
-        report = {'status': 'started', 'socketPath': native.client.socket_path}
-        with patch('bridge.clients.codex.cli_session.shutil.which', return_value=None), \
-             patch('bridge.clients.codex.cli_session.Catalog.find_runtime', side_effect=AssertionError('No desktop fallback')), \
-             patch('bridge.clients.codex.cli_session.subprocess.run', return_value=
-                   subprocess.CompletedProcess([], 0, json.dumps(report))) as run:
-            native._start_daemon()
-        self.assertEqual(native.configured_cli, self.installed)
-        self.assertEqual(run.call_args.args[0], [str(self.installed), 'app-server', 'daemon', 'start'])
 
     def test_only_an_independent_home_clears_the_default_database_environment(self):
         extra = self.home / 'independent-home'
@@ -84,12 +85,6 @@ class InstalledLocalCliTests(CliBridgeFixture):
         self.addCleanup(independent.close)
         for native, expected in ((self.native, '/default/sqlite'), (independent.cli_sessions, None)):
             with self.subTest(home=str(native.home)), patch.dict('os.environ', {'CODEX_SQLITE_HOME': '/default/sqlite'}):
-                report = {'status': 'started', 'socketPath': native.client.socket_path}
-                with patch('bridge.clients.codex.cli_session.subprocess.run', return_value=
-                        subprocess.CompletedProcess([], 0, json.dumps(report))) as run:
-                    native._start_daemon()
-                self.assertEqual(run.call_args.kwargs['env']['CODEX_HOME'], str(native.home))
-                self.assertEqual(run.call_args.kwargs['env'].get('CODEX_SQLITE_HOME'), expected)
                 socket = Path(native.client.socket_path)
                 socket.parent.mkdir(parents=True, exist_ok=True)
                 socket.touch()
@@ -98,14 +93,3 @@ class InstalledLocalCliTests(CliBridgeFixture):
                     self.assertEqual(native.daemon_status(), 'running')
                 self.assertEqual(run.call_args.kwargs['env']['CODEX_HOME'], str(native.home))
                 self.assertEqual(run.call_args.kwargs['env'].get('CODEX_SQLITE_HOME'), expected)
-
-    def test_installed_daemon_start_must_confirm_this_home_socket(self):
-        self.fake.connect = Mock(side_effect=AppServerUnavailable('no socket'))
-        report = {'status': 'started', 'socketPath': str(self.home / 'another-home' / 'control.sock')}
-        with patch('bridge.clients.codex.cli_session.subprocess.run', return_value=
-                subprocess.CompletedProcess([], 0, json.dumps(report))) as run:
-            with self.assertRaisesRegex(IPCError, 'another home'):
-                self.bridge.activate(self.thread_id)
-        run.assert_called_once()
-        self.assertEqual(self.fake.sent, [])
-        self.bridge.ipc.connect.assert_not_called()

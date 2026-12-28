@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path, PurePosixPath
 
 from bridge.api.assets import FONT_ROUTE, PDF_CMAP_ROUTE, PDF_FONT_ROUTE, STATIC
-from bridge.clients.codex.remote import RemoteCatalog, RemoteCliModels
+from bridge.clients.codex.remote import RemoteCatalog
 from bridge.clients.claude.remote import worker_source as claude_worker_source
 from bridge.features.auth import tls
 from bridge.features.accounts.wsl_account_payload import worker_source
@@ -44,7 +44,6 @@ SSH_SOURCES = {
     'bridge/features/sessions/store.py': ['SessionStore'],
     'bridge/features/sessions/message_management.py': ['snapshot', 'mutate'],
     'bridge/clients/codex/catalog.py': ['Catalog'],
-    'bridge/clients/codex/remote_models.py': ['remote_model_worker'],
     'bridge/clients/codex/configuration.py': ['magpie_managed'],
     'bridge/features/sessions/create.py': ['create_empty', 'fork_copy', 'rename_thread'],
     'bridge/features/sessions/organization.py': ['organization'],
@@ -60,7 +59,6 @@ SSH_SOURCES = {
 PLATFORM_SOURCES = {
     'bridge/platforms/codex_daemon_env.py',
     'bridge/platforms/linux/codex_daemon_env.py',
-    'bridge/platforms/linux/codex_cli_control.py',
     'bridge/platforms/macos/codex_daemon_env.py',
     'bridge/platforms/macos/force_exit.py',
     'bridge/platforms/windows/codex_daemon_env.py',
@@ -179,9 +177,6 @@ class ResourceLayoutTests(unittest.TestCase):
                 self.assertFalse(any(name.name.startswith('bridge') for name in node.names))
         cases = [{'name': 'catalog-with-models-and-tls', 'source': source,
                   'symbols': [symbol for name in sorted(combined) for symbol in SSH_SOURCES[name]]}]
-        cases.append({'name': 'native-cli-models-with-platform-readers',
-                      'source': RemoteCliModels._source(),
-                      'symbols': ['remote_model_worker', 'read_daemon_environment']})
         cases.append({'name': 'wsl-accounts-with-models-and-tls',
                       'source': worker_source()+'\nassert codex_updater(Path("/unused"),"/fixture/codex",[b"codex",b"app-server",b"--managed-daemon"],{},Path.cwd()) is None\n',
                       'symbols': ['AccountStore', 'execute', 'fetch_models', 'model_catalog', 'codex_updater']})
@@ -219,17 +214,13 @@ class ResourceLayoutTests(unittest.TestCase):
                     and isinstance(node.left, ast.Call) and ast.unparse(node.left.func) == 'certifi.where'):
                 destinations.append(ast.literal_eval(node.right))
         self.assertEqual(destinations, [':'+tls.BUNDLED_CA.parent.relative_to(ROOT).as_posix()])
-        helper = ast.parse((ROOT/'scripts/build-client-helpers.py').read_text())
-        source_assignment = next(node for node in ast.walk(helper) if isinstance(node, ast.Assign)
-                                 and any(isinstance(target, ast.Name) and target.id == 'source' for target in node.targets))
-        names = {'root': ROOT}
-        names['source'] = path_expression(source_assignment.value, names)
+        helper = (ROOT/'rust/tools/src/bin/build-client-helpers.rs').read_text(encoding='utf-8')
         sources = set()
-        for node in ast.walk(helper):
-            if (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div)
-                    and isinstance(node.right, ast.Constant) and isinstance(node.right.value, str)
-                    and node.right.value.endswith(('.swift', '.cs'))):
-                sources.add(path_expression(node, names).relative_to(ROOT).as_posix())
+        for platform_dir in ('macos', 'windows'):
+            for name in NATIVE_SOURCES:
+                prefix = f'bridge/platforms/{platform_dir}/'
+                if name.startswith(prefix) and f'"{name.removeprefix(prefix)}"' in helper:
+                    sources.add(name)
         self.assertEqual(sources, NATIVE_SOURCES)
 
 

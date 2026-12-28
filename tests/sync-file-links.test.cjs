@@ -1,10 +1,10 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm');
 
-async function fixture(){
+async function fixture(timers={setTimeout,clearTimeout}){
  const stored=new Map(),context=vm.createContext({window:{addEventListener(){},removeEventListener(){},dispatchEvent(){}},document:{hidden:false},navigator:{onLine:true},
    sessionStorage:{getItem:key=>stored.get(key)||null,setItem:(key,value)=>stored.set(key,value),removeItem:key=>stored.delete(key)},
-   setTimeout,clearTimeout,CustomEvent:class{constructor(type,options){this.type=type;this.detail=options?.detail;}},URLSearchParams,TextEncoder,crypto:require('node:crypto').webcrypto,BridgeI18n:{t:value=>value}});
+   ...timers,CustomEvent:class{constructor(type,options){this.type=type;this.detail=options?.detail;}},URLSearchParams,TextEncoder,crypto:require('node:crypto').webcrypto,BridgeI18n:{t:value=>value}});
  for(const file of ['sync-cache.js','sync-transport.js'])vm.runInContext(fs.readFileSync('web/features/chat/'+file,'utf8'),context);
  const cache=context.window.BridgeChatSyncCache;
  await cache.bind({sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)},listCacheIdentity:'fixture'});
@@ -198,23 +198,29 @@ test('a late native binding cannot persist a response after the account generati
  assert.equal((await writing).discarded,true);
 });
 
-for(const blocked of ['known','write'])test('browser foreground displays a fresh page while cache '+blocked+' is stalled',async()=>{
- const f=await fixture();
+// Check the actual cache deadline and advance it after pending microtasks.
+// Racing two real timers also measures scheduling delays in the test worker.
+const cacheTimers={
+ setTimeout(callback,delay){assert.equal(delay,50);return setImmediate(callback);},
+ clearTimeout:clearImmediate,
+};
+for(const blocked of ['known','write'])test('browser foreground displays a fresh page while cache '+blocked+' is stalled',{timeout:2000},async()=>{
+ const f=await fixture(cacheTimers);
  f.cache[blocked]=()=>new Promise(()=>{});
  let requests=0;
  const target={scope:f.scope,url:'/fixture/sync',authorized:()=>true,request:async()=>{requests++;return f.page;}};
- const page=await Promise.race([f.read(target,'recent',{},'manual',()=>true),new Promise(resolve=>setTimeout(()=>resolve(null),80))]);
+ const page=await f.read(target,'recent',{},'manual',()=>true);
  assert.equal(page?.rows?.[0]?.text,f.row.text);
  assert.equal(requests,1);
 });
 
-test('browser body reads bypass stalled disk and reuse the authorized resident chunk',async()=>{
- const f=await fixture();f.cache.disk.get=()=>new Promise(()=>{});
+test('browser body reads bypass stalled disk and reuse the authorized resident chunk',{timeout:2000},async()=>{
+ const f=await fixture(cacheTimers);f.cache.disk.get=()=>new Promise(()=>{});
  const body={key:f.row.key,version:f.row.version,offset:0,text:f.row.text,next:null,files:f.files};let requests=0;
  const target={scope:f.scope,url:'/fixture/sync',authorized:()=>true,request:async()=>{requests++;return body;}};
  const params={key:body.key,version:body.version,offset:0};
  for(let i=0;i<2;i++){
-  const page=await Promise.race([f.read(target,'body',params,'manual',()=>true),new Promise(resolve=>setTimeout(()=>resolve(null),80))]);
+  const page=await f.read(target,'body',params,'manual',()=>true);
   assert.equal(page?.text,body.text);assert.equal(page.files[0].path,f.files[0].path);
  }
  assert.equal(requests,1);

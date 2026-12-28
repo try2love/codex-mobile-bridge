@@ -26,19 +26,18 @@ module.exports=async context=>{
   const codesign=(target,id,preserve=false)=>run('/usr/bin/codesign',[
     '--force','--sign',identity,'--timestamp=none','--identifier',id,
     ...(preserve?['--preserve-metadata=entitlements,flags']:[]),target]);
-  const bundleScript=path.join(root,'scripts/zcode_starter_bundle.py');
-  const python='python3';
+  const cargoArgs=sub=>['run','--locked','--quiet','-p','bridge-tools','--bin','zcode-starter-bundle','--',sub,app];
   const broker=path.join(app,'Contents/Resources/gateway/codex-mobile-gateway');
   codesign(broker,'codex-mobile-gateway',true);
-  run(python,[bundleScript,'prepare',app]);
+  run('cargo',cargoArgs('prepare'));
   codesign(path.join(app,'Contents/Helpers/CMBZCodePipeStarter.app'),product+'.zcode-pipe-starter');
-  const record=JSON.parse(run(python,[bundleScript,'identity',app]));
+  const record=JSON.parse(run('cargo',cargoArgs('identity')));
   if(record.product!==appId||record.version!==context.packager.appInfo.version)
     throw Error('ZCode component identity does not match this release.');
   fs.writeFileSync(path.join(app,'Contents/Resources/zcode-pipe-identity.json'),authorize(record,key,trusted));
-  // Do not use --deep: the nested broker hashes above must remain final.
+  // Do not use --deep: the nested broker hashes above must remain final.\r
   codesign(app,appId,true);
   run('/usr/bin/codesign',['--verify','--deep','--strict',app]);
-  run(python,[bundleScript,'verify',app]);
+  run('cargo',cargoArgs('verify'));
 };
 module.exports.authorize=authorize;

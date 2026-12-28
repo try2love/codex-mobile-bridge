@@ -8,6 +8,12 @@ Claude CLI 适配器只读取本机原生历史。手机无法使用所选 SSH �
 
 ## 决策
 
+### Rust 读取范围
+
+[Windows Tauri](2026-12-20-rust-tauri-claude-readonly-history.md) 与 [Linux 网关](../architecture/2026-12-23-rust-linux-cli-ssh-readonly-helper.md)使用同一只读助手。目标用户的 `CLAUDE_CONFIG_DIR` 或其系统主目录下的 `.claude` 决定历史来源。助手仅接受列表、详情和同步查询。已有 Python 工作程序的远端原生控制、附件和上传仍属于旧链，不能从保存历史推断控制权限。
+
+### 原有工作程序
+
 复用 App 信任的 SSH 主机别名及严格的非交互 SSH 传输，在远程登录 shell 中运行独立的标准库工作程序。被动列表/详情读取主机自身 Claude 配置和 JSONL 历史，不激活会话。网关 ID 绑定主机 ID、配置来源和原生会话 UUID。显式恢复重新检查配置、历史、认证、cwd、模型、权限模式和原生会话注册表，再以 Claude stream-json 进程替换工作程序。模型、权限、Skill、批准和中断控制使用该进程。SSH 丢失时，不确定写入保持未确认；Bridge 不自动重放。
 
 上传 ID 仍受 Bridge 台账作用域限制。远程发送时，经过验证的字节通过选定 SSH 别名传输到该远程 Claude 配置下的私有不可变文件。只有生成的远程路径进入模型消息。绝不把本地网关上传路径当成远程文件引用。后续操作要求远程配置和 SSH 别名保持不变。不向主机复制本地 Claude 设置或凭据。

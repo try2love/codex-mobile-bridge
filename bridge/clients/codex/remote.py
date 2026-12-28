@@ -6,12 +6,11 @@ import json
 import sqlite3
 import os
 import re
-import shlex
 import subprocess
 import tempfile
 import threading
 import time
-from pathlib import Path, PurePath
+from pathlib import Path
 
 from bridge.clients.codex.catalog import CatalogError, CatalogIdentityChanged
 from bridge.features.network.retry import (
@@ -128,23 +127,6 @@ def ssh_download(alias, source):
 def payload(value):
     data = base64.b64encode(json.dumps(value).encode()).decode()
     return 'json.loads(__import__("base64").b64decode(' + repr(data) + '))'
-
-
-@contextmanager
-def ssh_cli_probe(alias, value):
-    """Read the inspected native endpoint, never start the target daemon."""
-    from bridge.clients.codex.app_server import CodexAppServer
-    generation = value['generation']
-    inner = ('export CODEX_HOME=' + shlex.quote(generation['home']) + '; exec ' +
-             shlex.quote(generation['executable']) + ' app-server proxy --sock ' + shlex.quote(generation['socket']))
-    command = ssh_command(alias)
-    command[-1] = 'exec "$SHELL" -lc ' + shlex.quote(inner)
-    client = CodexAppServer(generation['socket'], command=command, check_socket=False,
-                            client_name='codex-mobile-bridge-target-check')
-    try:
-        yield client
-    finally:
-        client.close()
 
 
 class RemoteStore:
@@ -443,71 +425,6 @@ class RemoteCatalog:
         except RemoteUnavailable as exc:
             raise CatalogError(str(exc)) from exc
         return result
-
-
-class RemoteCliModels:
-    """Read a joined CLI's API catalog on its SSH host without returning secrets."""
-
-    def __init__(self, alias):
-        self.alias = alias
-
-    @staticmethod
-    def _source():
-        source = source_text('features/auth/tls.py') + '\n'
-        source += source_text('features/accounts/models.py').replace(
-            'from bridge.features.auth.tls import client_context', '') + '\n'
-        source += source_text('clients/codex/configuration.py') + '\n'
-        source += _catalog_source() + '\n'
-        source += source_text('platforms/linux/codex_daemon_env.py') + '\n'
-        source += '_linux_read_process_environment = read_process_environment\n'
-        source += source_text('platforms/macos/force_exit.py') + '\n'
-        source += source_text('platforms/macos/codex_daemon_env.py').replace(
-            'from bridge.platforms.macos.force_exit import Native', '') + '\n'
-        source += '_macos_read_process_environment = read_process_environment\n'
-        dispatcher = source_text('platforms/codex_daemon_env.py')
-        dispatcher = dispatcher.replace(
-            'from bridge.platforms.macos.codex_daemon_env import read_process_environment',
-            'read_process_environment = _macos_read_process_environment').replace(
-            'from bridge.platforms.linux.codex_daemon_env import read_process_environment',
-            'read_process_environment = _linux_read_process_environment').replace(
-            'from bridge.platforms.windows.codex_daemon_env import read_process_environment',
-            "raise DaemonEnvironmentUnavailable('SSH Windows model catalog is unsupported')")
-        source += dispatcher + '\n'
-        source += source_text('clients/codex/remote_models.py') + '\n'
-        return source
-
-    def _call(self, operation, home, cwd, provider, config, account=None, native_models=None):
-        home = str(home) if isinstance(home, PurePath) else home
-        cwd = str(cwd) if isinstance(cwd, PurePath) else cwd
-        value = {'operation': operation, 'home': home, 'cwd': cwd, 'provider': provider,
-                 'config': config, 'account': account or {}, 'nativeModels': native_models or []}
-        source = self._source() + '\nprint(json.dumps(remote_model_worker(' + payload(value) + '), ensure_ascii=False))\n'
-        try:
-            result = ssh_read(self.alias, source, timeout=120 if operation == 'models' else 20)
-        except RemoteUnavailable as exc:
-            raise CatalogError(str(exc)) from exc
-        if not isinstance(result, dict):
-            raise CatalogError('SSH 模型目录格式无效')
-        if result.get('error'):
-            raise CatalogError(result['error'])
-        identity = result.get('identity')
-        if not isinstance(identity, str) or len(identity) != 64 or any(char not in '0123456789abcdef' for char in identity):
-            raise CatalogError('SSH 模型目录身份无效')
-        return result
-
-    def identity(self, home, cwd, provider, config, account=None):
-        return self._call('identity', home, cwd, provider, config, account)['identity']
-
-    def read_models(self, home, cwd, provider, config, account=None, native_models=None):
-        return self._call('models', home, cwd, provider, config, account, native_models)
-
-
-def remote_model_identity(alias, home, cwd, provider, config, account=None):
-    return RemoteCliModels(alias).identity(home, cwd, provider, config, account)
-
-
-def remote_model_catalog(alias, home, cwd, provider, config, account=None, native_models=None):
-    return RemoteCliModels(alias).read_models(home, cwd, provider, config, account, native_models)
 
 
 def _windows_path(path):

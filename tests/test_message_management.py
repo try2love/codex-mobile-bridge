@@ -11,7 +11,6 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from bridge.app.service import Bridge, LiveSession
-from bridge.features.endpoints.wsl import WslEntry, Session
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -36,20 +35,6 @@ class MessageManagementTests(unittest.TestCase):
         b._dispatch = Mock(side_effect=lambda session,key,entry: b.submissions[key].update(status='accepted'))
         b.live[self.thread].connected = True
         b.live[self.thread].state = {'threadRuntimeStatus': {'type': 'idle'}}
-        return b
-
-    def wsl(self):
-        b = WslEntry.__new__(WslEntry)
-        b.host='wsl:fixture'; b.lock=threading.RLock(); b.write_lock=threading.RLock()
-        b.closed=threading.Event(); b._draft_identity_pending=set(); b.live={self.thread:Session(self.thread)}
-        b.receipts_path=Path(self.temp.name)/'operations.json'
-        b.receipts={self.thread+':send:'+i: {'entry':{'text':i,'mode':'queue'},'result':{'id':i,'status':'queued'}} for i in self.ids[:3]}
-        b._management_identity=Mock(return_value='account-a')
-        b.session=Mock(side_effect=lambda identifier,attach=False,**options: b.live[identifier])
-        b._target=Mock(return_value=(None,{'status':{'type':'idle'}}))
-        def send(identifier,text,submission_id,**options):
-            b.receipts[identifier+':send:'+submission_id]['result']['status']='accepted'
-        b._send=Mock(side_effect=send)
         return b
 
     def action(self,b,action,**fields):
@@ -148,13 +133,6 @@ class MessageManagementTests(unittest.TestCase):
         self.assertEqual(list(b.submissions),[self.thread+':'+self.ids[2],hidden,self.thread+':'+self.ids[0],other])
         self.assertEqual(b.submissions[other]['text'],'other')
 
-    def test_wsl_reorder_persisted_and_dispatch_locks_head(self):
-        b=self.wsl();self.action(b,'reorder',ids=list(reversed(self.ids[:3])))
-        b.receipts=json.loads(b.receipts_path.read_text(encoding='utf-8'));b._dispatch_queued(self.thread)
-        self.assertEqual(b._send.call_args.args[2],self.ids[2])
-        self.action(b,'withdraw',id=self.ids[1]);b._dispatch_queued(self.thread)
-        self.assertEqual(b._send.call_args.args[2],self.ids[0])
-
     def test_reorder_waits_for_dispatch_and_rejects_changed_generation(self):
         b=self.native();session=b.live[self.thread]
         body={'action':'withdraw','id':self.ids[0],'expectedAccount':'account-a','version':b.message_management(self.thread)['version']}
@@ -190,22 +168,6 @@ class MessageManagementTests(unittest.TestCase):
             b.manage_messages(self.thread,{'action':'withdraw','version':old['version'],'expectedAccount':'account-a','id':self.ids[0]})
         self.assertEqual(len(b.message_management(self.thread)['queue']),3)
 
-    def test_wsl_identity_query_is_cached_only_and_probe_source_is_read_only(self):
-        b=self.wsl();del b._management_identity
-        b.live[self.thread].state['modelProvider']='openai'
-        b._draft_identity_cache={};b._draft_identity_pending=set();b.row={'distribution':'Fixture'}
-        b.read=Mock(return_value={'identity':'opaque-target-owner'})
-        self.assertEqual(b._management_identity(self.thread),'')
-        b.read.assert_not_called()
-        b._probe_draft_identity('openai')
-        source=b.read.call_args.args[1];compile(source,'wsl-account-digest','exec')
-        self.assertIn('codex_account_identity(home,',source)
-        self.assertNotIn('turn/start',source);self.assertNotIn('thread/resume',source)
-        identity=b.message_management(self.thread)['draftAccountIdentity'];self.assertEqual(len(identity),64)
-        b.read.assert_called_once()
-        b._draft_identity_cache['openai']=(time.monotonic()-31,identity)
-        self.assertEqual(b._management_identity(self.thread),'');b.read.assert_called_once()
-
     def test_goal_create_receipt_is_not_misreported_as_absent_or_exposed_for_replay(self):
         b=self.native();identifier=self.ids[4]
         b.goal_commands[self.thread+':'+identifier]={'action':'create','state':'confirmed'}
@@ -221,10 +183,6 @@ class MessageManagementTests(unittest.TestCase):
         b._save_ledger=Mock(side_effect=OSError('disk unavailable'))
         with self.assertRaises(OSError):self.action(b,'withdraw',id=self.ids[0])
         self.assertEqual(b.submissions,before)
-        w=self.wsl();before=copy.deepcopy(w.receipts)
-        with patch('bridge.features.endpoints.wsl.private_json',side_effect=OSError('disk unavailable')):
-            with self.assertRaises(OSError):self.action(w,'withdraw',id=self.ids[0])
-        self.assertEqual(w.receipts,before)
 
     def test_native_edit_retains_slot_metadata_restart_and_real_dispatch_uses_new_body(self):
         b=self.native();identifier=self.ids[1];key=self.thread+':'+identifier
@@ -263,31 +221,6 @@ class MessageManagementTests(unittest.TestCase):
         with self.assertRaises(ValueError):b.send(self.thread,identifier,identifier,mode='queue')
         self.assertEqual(b.submissions[self.thread+':'+identifier]['text'],'new body');b._dispatch.assert_not_called()
 
-    def test_wsl_edit_updates_fingerprint_keeps_slot_and_real_send_after_restart(self):
-        b=self.wsl();identifier=self.ids[0];key=self.thread+':send:'+identifier
-        order=list(b.receipts);edit_id=str(uuid.uuid4())
-        b.receipts[key]['entry']['target']={'cwd':'/original','modelProvider':'openai'}
-        b.receipts[key]['entry']['attachments']=[]
-        b.receipts[key]['entry'].update(skills=[],workMode=None,goalActivation=None)
-        self.action(b,'edit',id=identifier,text='new WSL正文',editId=edit_id)
-        self.assertEqual(list(b.receipts),order)
-        b.receipts=json.loads(b.receipts_path.read_text(encoding='utf-8'));b.data_dir=Path(self.temp.name)
-        b.uploads=SimpleNamespace(resolve=Mock(return_value=[]));b._resolve_skills=Mock(return_value=[])
-        b.row={'distribution':'Fixture','home':'/home/fixture/.codex'}
-        b.read=Mock(return_value={'managed':False});b._managed_routes={};b.generation=0
-        runtime=SimpleNamespace(request=Mock(return_value={'turn':{'id':'turn'}}))
-        b._target=Mock(return_value=(runtime,{'status':{'type':'idle'},'cwd':'/original','modelProvider':'openai'}))
-        b._subscribe=Mock();b._send=WslEntry._send.__get__(b)
-        with self.assertRaises(ValueError):b._send(self.thread,identifier,identifier,mode='queue')
-        runtime.request.assert_not_called()
-        b._dispatch_queued(self.thread)
-        b.read.assert_called_once()
-        self.assertEqual(runtime.request.call_args.args[1]['input'][0]['text'],'new WSL正文')
-        self.assertEqual(b.receipts[key]['result']['status'],'accepted')
-        receipt=b.message_management(self.thread,[identifier])['receipts'][0]
-        self.assertEqual(receipt['edit'],{'id':edit_id,'text':'new WSL正文','status':'applied'})
-        with self.assertRaises(ValueError):self.action(b,'edit',id=identifier,text='late',editId=str(uuid.uuid4()))
-
     def test_edit_racing_dispatch_rejects_without_requeue_or_overwriting(self):
         b=self.native();session=b.live[self.thread];identifier=self.ids[0];key=self.thread+':'+identifier
         request={'action':'edit','id':identifier,'text':'too late','editId':str(uuid.uuid4()),
@@ -316,14 +249,6 @@ class MessageManagementTests(unittest.TestCase):
                     self.assertEqual(first['draftAccountIdentity'],'');self.assertTrue(first['identityPending'])
                     self.assertTrue(second['identityPending']);thread.assert_called_once();thread.return_value.start.assert_called_once()
                 b.session.assert_not_called()
-                w=self.wsl();del w._management_identity
-                w.live[self.thread].state['modelProvider']='openai';w._draft_identity_cache={};w._draft_identity_pending=set()
-                if expired:w._draft_identity_cache['openai']=(time.monotonic()-31,'old')
-                with patch('bridge.features.endpoints.wsl.threading.Thread') as thread:
-                    first=w.message_management(self.thread);second=w.message_management(self.thread)
-                    self.assertEqual(first['draftAccountIdentity'],'');self.assertTrue(first['identityPending'])
-                    self.assertTrue(second['identityPending']);thread.assert_called_once();thread.return_value.start.assert_called_once()
-                w.session.assert_not_called();w._target.assert_not_called()
 
     def test_edit_rejects_unknown_hidden_and_non_body_fields(self):
         b=self.native();key=self.thread+':'+self.ids[0];b.submissions[key]['status']='unknown'
@@ -334,25 +259,8 @@ class MessageManagementTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.action(b,'edit',id=self.ids[0],text='changed',editId=str(uuid.uuid4()),workMode='default')
         self.assertEqual(b.submissions[key]['text'],self.ids[0])
 
-    def test_wsl_dispatch_and_edit_serialize_and_dispatched_head_rejects_edit(self):
-        b=self.wsl();identifier=self.ids[0];entered=threading.Event();release=threading.Event();done=threading.Event();errors=[]
-        request={'action':'edit','id':identifier,'text':'too late','editId':str(uuid.uuid4()),
-                 'version':b.message_management(self.thread)['version'],'expectedAccount':'account-a'}
-        def target(*args):
-            entered.set();self.assertTrue(release.wait(2));return None,{'status':{'type':'idle'}}
-        b._target.side_effect=target
-        dispatch=threading.Thread(target=lambda:b._dispatch_queued(self.thread));dispatch.start();self.assertTrue(entered.wait(1))
-        def edit():
-            try:b.manage_messages(self.thread,request)
-            except ValueError as error:errors.append(error)
-            finally:done.set()
-        worker=threading.Thread(target=edit);worker.start();self.assertFalse(done.wait(.05));release.set()
-        dispatch.join(2);worker.join(2);self.assertFalse(worker.is_alive());self.assertFalse(dispatch.is_alive())
-        self.assertEqual(len(errors),1);self.assertEqual(b.receipts[self.thread+':send:'+identifier]['entry']['text'],identifier)
-        self.assertEqual(b.receipts[self.thread+':send:'+identifier]['result']['status'],'accepted')
-
     def test_probe_completes_between_identity_snapshot_and_pending_flag_next_get_recovers(self):
-        for b in (self.native(),self.wsl()):
+        for b in (self.native(),):
             with self.subTest(engine=type(b).__name__):
                 # Deterministically complete the probe after the response's initial
                 # identity read but before its final pending-state read.

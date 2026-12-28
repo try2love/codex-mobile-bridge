@@ -18,7 +18,7 @@ def daemon_scope_user():
     return 'uid:' + str(os.geteuid())
 
 
-def read_daemon_environment(home, executable, names, *, require_home=False):
+def read_daemon_environment(home, executable, names, *, require_home=False, allow_legacy_record=True):
     """Return (selected values, process generation); never export a full environment."""
     home = Path(home).resolve()
     expected = Path(executable).resolve()
@@ -29,7 +29,8 @@ def read_daemon_environment(home, executable, names, *, require_home=False):
                              name and '=' not in name and '\0' not in name}) or len(names) > 32):
         raise DaemonEnvironmentUnavailable('Invalid daemon environment request')
     state = home / 'app-server-daemon'
-    record = next((state / name for name in ('daemon.pid', 'app-server.pid')
+    record_names = ('daemon.pid', 'app-server.pid') if allow_legacy_record else ('daemon.pid',)
+    record = next((state / name for name in record_names
                    if (state / name).is_file()), None)
     if record is None or record.is_symlink():
         raise DaemonEnvironmentUnavailable('Codex daemon PID record is unavailable')

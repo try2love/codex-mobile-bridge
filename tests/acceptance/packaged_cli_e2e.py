@@ -420,10 +420,10 @@ def seed_claude(project):
 
 def verify_native_idle(codex_home, codex_cli, claude_profile):
     from bridge.clients.claude.session_registry import assert_profile_idle
-    from bridge.clients.codex.cli_session import CliSessions
+    from bridge.clients.codex.cli_session import CodexCliRuntime
     assert_profile_idle(claude_profile)
     if codex_cli is not None:
-        cli = CliSessions(codex_home, lambda *_: None, lambda: None, cli=str(codex_cli))
+        cli = CodexCliRuntime(codex_home, cli=str(codex_cli))
         require(not cli.daemon_may_be_running(),
                 'Task-owned Codex daemon still runs or has unknown native status')
 
@@ -451,79 +451,21 @@ def ready_clients(http):
         time.sleep(.25)
 
 
-def verify_codex(http, thread_id, project, server, result):
+def verify_codex(http, thread_id, result):
     path = '/api/sessions/' + thread_id
     listed = http.checked('GET', '/api/sessions?source=cli')['sessions']
     require(any(row.get('id') == thread_id for row in listed), 'Closed native Codex session absent from HTTP list')
-    def state_with(marker):
-        state = http.checked('GET', path)
-        return state if marker in json.dumps(state) else None
-    def state_field(name, value):
-        state = http.checked('GET', path)
-        return state if state.get(name) == value else None
-    saved = wait_for(lambda: state_with('CODEX_SEED_REPLY'),
-                     'saved Codex history before activation')
+    saved = http.checked('GET', path)
     require(saved.get('access', {}).get('source') == 'cli' or saved.get('origin') == 'cli',
             'Saved Codex session origin changed')
+    require(saved.get('access', {}).get('readOnly') is True and
+            saved.get('access', {}).get('canReconnect') is False,
+            'Retired Python Gateway exposed a writable Direct Codex session')
     result['codexListedClosed'] = True
-    resumed = http.checked('POST', path+'/reconnect', {'activate': True})
-    require(resumed.get('connected') is True, 'Explicit Codex resume did not connect')
-    def connected_state():
-        state = http.checked('GET', path)
-        return state if state.get('connected') else None
-    state = wait_for(connected_state, 'Codex connected state')
-    require(state.get('provider') == 'fixture' and Path(state.get('cwd', '')).resolve() == project,
-            'Codex provider or cwd changed during resume')
-    require(state.get('model') == CODEX_MODEL, 'Initial effective Codex model changed')
-    initial_permission = state.get('permissionMode')
-    require(isinstance(initial_permission, str), 'Initial effective Codex permission missing')
-    effort = state.get('effort') if state.get('effort') in (
-        'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra') else 'medium'
-    changed_model = http.checked('POST', path+'/settings',
-                                 {'model': CODEX_MODEL_ALT, 'effort': effort})
-    require(changed_model.get('applied') is True and changed_model.get('confirmed') is True,
-            'Native Codex model change was not confirmed')
-    wait_for(lambda: state_field('model', CODEX_MODEL_ALT), 'changed Codex model')
-    options = http.checked('GET', path+'/permissions')
-    available = {row.get('preset') for row in options.get('options', [])
-                 if row.get('available') is True}
-    alternate = next((preset for preset in ('ask', 'full-access')
-                      if preset != initial_permission and preset in available), None)
-    require(alternate is not None, 'Native Codex offered no alternate ask/full-access permission mode')
-    changed_permission = http.checked('POST', path+'/permissions',
-        {'preset': alternate, 'confirmed': alternate == 'full-access', 'expectedRuntime': 'cli'})
-    require(changed_permission.get('applied') is True and
-            changed_permission.get('confirmed') is True and
-            changed_permission.get('permissionMode') == alternate,
-            'Native Codex permission change was not confirmed')
-    wait_for(lambda: state_field('permissionMode', alternate), 'changed Codex permission')
-    result['codexModelAndPermissionSwitched'] = True
-    reply_count = len([row for row in server.calls if row['kind'] == 'model'])
-    sent = http.checked('POST', path+'/send', {'text': 'CODEX_HTTP_SEND; synthetic only.',
-                                               'id': str(uuid.uuid4())})
-    require(sent.get('status') in ('accepted', 'queued'), 'Codex send not accepted')
-    wait_for(lambda: len([row for row in server.calls if row['kind'] == 'model']) > reply_count,
-             'Codex HTTP model request')
-    final_state = wait_for(lambda: state_with('CODEX_HTTP_REPLY'), 'Codex HTTP assistant reply')
-    wait_for(lambda: state_field('status', 'idle'), 'Codex HTTP turn completion')
-    require(final_state.get('model') == CODEX_MODEL_ALT and
-            final_state.get('permissionMode') == alternate and
-            any(row['kind'] == 'model' and row['model'] == CODEX_MODEL_ALT
-                for row in server.calls[reply_count:]),
-            'Codex next turn did not retain selected model and permission')
-    result['codexHttpReply'] = True
-    goal_id = str(uuid.uuid4())
-    goal = http.checked('POST', path+'/send', {'text': 'Synthetic package acceptance goal',
-                                              'id': goal_id, 'workMode': 'goal'})
-    goal_value = goal.get('result') or {}
-    if 'goal' in goal_value:
-        goal_value = goal_value['goal']
-    require(goal.get('confirmed') is True and goal_value.get('status') == 'active',
-            'Codex Goal was not confirmed by the native runtime')
-    cleared = http.checked('POST', path+'/goal/cancel', {'id': str(uuid.uuid4()),
-        'expected': goal_value})
-    require(cleared.get('confirmed') is True, 'Codex Goal clear not confirmed')
-    result['codexGoalSetClear'] = True
+    status, value, _ = http.request('POST', path+'/reconnect', {'activate': True})
+    require(status == 404 and value == {'error': '接口不存在'},
+            'Retired Python Gateway exposed a legacy Direct Codex reconnect route')
+    result['codexDirectLegacyRouteAbsent'] = True
 
 
 def verify_claude(http, sid, project, server, markers, result):
@@ -725,8 +667,7 @@ def main():
         settings = worker.call('snapshot')
         settings['preferences'].update({'port': _free_port(), 'lan': False,
             'connections': [], 'autoStart': False, 'tunnel': False,
-            'codexHome': str(codex_home), 'codexBin': str(codex_cli),
-            'ipcPath': str(run/'missing-desktop-ipc')})
+            'codexHome': str(codex_home), 'codexBin': str(codex_cli)})
         settings['auth']['password'] = PASSWORD
         worker.call('save', settings)
         started = True  # A timed-out start may still have launched this isolated gateway.
@@ -758,7 +699,7 @@ def main():
                 'Installed gateway did not enable Claude CLI access')
         result['checks']['claudeCliEnabledWithoutDesktop'] = True
         result['stage'] = 'codex-http'
-        verify_codex(http, codex_id, project, servers[0], result['checks'])
+        verify_codex(http, codex_id, result['checks'])
         result['stage'] = 'claude-http'
         verify_claude(http, claude_id, project, servers[1], markers, result['checks'])
         result['stage'] = 'restart-history'

@@ -15,11 +15,7 @@ from bridge.api.httpd import GatewayServer
 from bridge.features.auth.auth import password_record
 from relay.protocol import validate as validate_relay
 from bridge.app.service import Bridge
-from bridge.clients.codex.app_server import AppServerUnavailable
 from bridge.clients.codex.ipc import IPCError
-from bridge.clients.codex.cli_session import CliSessions
-from bridge.clients.codex.shared_server import SharedServer
-from bridge.features.endpoints.wsl import WslEntry
 from bridge.features.sessions.archive import ArchiveCommands
 from bridge.features.sessions.create import ArchiveNotSent, ArchiveRejected, archive_thread, check_archive_runtime
 from bridge.features.sessions.pins import SessionPins
@@ -154,39 +150,6 @@ class SessionManagement(unittest.TestCase):
             with self.assertRaises(ArchiveNotSent): commands.perform(self.sid, True, str(uuid.uuid4()), read, prepare)
         self.assertEqual(json.loads(commands.path.read_text()), {})
 
-    def test_cli_archive_uses_same_home_control_runtime_and_never_resumes(self):
-        cli = CliSessions(self.home, lambda *_: None, lambda: None)
-        cli.client = Mock()
-        cli.client.connect.return_value = {'codexHome': str(self.home)}
-        cli._start_daemon = Mock()
-        cli.client.request.return_value = {'thread': {'id': self.sid, 'status': {'type': 'idle'}}}
-        call = cli.archive_call(self.sid, True, [self.sid])
-        call()
-        self.assertEqual([c.args[0] for c in cli.client.request.call_args_list], ['thread/read', 'thread/archive'])
-        cli._start_daemon.assert_not_called()
-        cli.client.connect.return_value = {'codexHome': '/different/home'}
-        with self.assertRaises(Exception): cli.archive_call(self.sid, False, [self.sid])
-
-    def test_confirmed_cli_archive_refuses_connection_change_after_stopping(self):
-        cli = CliSessions(self.home, lambda *_: None, lambda: None)
-        cli.client = Mock(); cli.client.connect.return_value = {'codexHome': str(self.home)}
-        def changed():cli.client.process = object()
-        with patch('bridge.features.sessions.create.stop_archive_runtime') as stop:
-            call = cli.archive_call(self.sid, True, [self.sid], disconnect=True, check_scope=changed)
-            with self.assertRaises(AppServerUnavailable):call()
-            stop.assert_called_once()
-            cli.client.request.assert_not_called()
-
-    def test_explicit_cli_archive_starts_only_original_control_daemon_if_stopped(self):
-        cli = CliSessions(self.home, lambda *_: None, lambda: None)
-        cli.client = Mock()
-        cli.client.connect.side_effect = [AppServerUnavailable('stopped'), {'codexHome': str(self.home)}]
-        cli.client.request.return_value = {'thread': {'id': self.sid, 'status': {'type': 'notLoaded'}}}
-        cli._start_daemon = Mock()
-        cli.archive_call(self.sid, True, [self.sid])()
-        cli._start_daemon.assert_called_once_with()
-        self.assertEqual([call.args[0] for call in cli.client.request.call_args_list], ['thread/read', 'thread/archive'])
-
     def test_only_ipc_connect_file_absence_can_bypass_desktop_probe(self):
         bridge = Bridge.__new__(Bridge)
         bridge.host = 'local'; bridge.codex_home = self.home
@@ -227,44 +190,6 @@ class SessionManagement(unittest.TestCase):
             follower.connect.side_effect = IPCError('timeout')
             with self.assertRaisesRegex(ValueError, '无法确认'):
                 bridge.assert_desktop_idle(identifiers=[self.sid], allow_stopped_app=True)
-
-    def test_wsl_archive_and_unarchive_preserve_entry_runtime_and_guard_receipts(self):
-        entry = WslEntry.__new__(WslEntry)
-        entry.host = 'wsl:fixture'; entry.write_lock = threading.RLock(); entry.closed = threading.Event()
-        entry.lock = threading.RLock(); entry.live = {}; entry.receipts = {}
-        native = {'archived': False, 'cwd': '/home/user/project', 'model_provider': 'fixture', 'status': 'idle'}
-        entry.store = SimpleNamespace(lock=threading.RLock(), cache={}, get=lambda sid: dict(native),
-                                     lifecycle_threads=lambda **_: [{'id': self.sid}],
-                                     archive_flags=lambda sid: {sid: bool(native['archived'])})
-        entry.archive_commands = ArchiveCommands(self.home)
-        runtime = Mock()
-        def request(method, params):
-            if method == 'thread/read': return {'thread': {'id': self.sid, 'status': {'type': native['status']}}}
-            if method == 'thread/turns/list':return {'data': [{'id': 'turn-fixture', 'status': 'inProgress'}]}
-            if method == 'thread/backgroundTerminals/list':return {'data': []}
-            if method == 'turn/interrupt':
-                native['status'] = 'idle'
-                return {}
-            native['archived'] = method == 'thread/archive'
-            return {}
-        runtime.request.side_effect = request
-        entry.runtime = Mock(return_value=runtime)
-        self.assertTrue(entry.archive(self.sid, True, str(uuid.uuid4()))['archived'])
-        self.assertFalse(entry.archive(self.sid, False, str(uuid.uuid4()))['archived'])
-        entry.runtime.assert_called_with(allow_start=True)
-        self.assertEqual(native['cwd'], '/home/user/project')
-        self.assertEqual(native['model_provider'], 'fixture')
-        self.assertTrue({'thread/archive', 'thread/unarchive'} <= SharedServer.METHODS)
-        self.assertFalse(any(call.args[0] in ('thread/resume', 'turn/start') for call in runtime.request.call_args_list))
-        native['status'] = 'active'
-        self.assertTrue(entry.archive(self.sid, True, str(uuid.uuid4()), disconnect=True)['archived'])
-        self.assertEqual(native['status'], 'idle')
-        writes = [call.args for call in runtime.request.call_args_list if call.args[0] == 'turn/interrupt']
-        self.assertEqual(writes, [('turn/interrupt', {'threadId': self.sid, 'turnId': 'turn-fixture'})])
-        self.assertFalse(entry.archive(self.sid, False, str(uuid.uuid4()))['archived'])
-        entry.receipts = {self.sid + ':send:x': {'result': {'status': 'unknown'}}}
-        with self.assertRaisesRegex(ValueError, '待核对'): entry.archive(self.sid, True, str(uuid.uuid4()))
-
 
 class SessionManagementHttp(unittest.TestCase):
     @classmethod

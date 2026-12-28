@@ -21,8 +21,7 @@ class LocalCliSyncTests(unittest.TestCase):
         (self.home/'config.toml').write_text('model="before"\n')
         (self.home/'auth.json').write_text('{"OPENAI_API_KEY":"before"}')
         client = SimpleNamespace(socket_path=str(self.root/'missing.sock'))
-        cli = SimpleNamespace(lock=threading.RLock(), joined={}, attaching=set(), requests={}, client=client,
-                              daemon_may_be_running=Mock(return_value=False))
+        cli = SimpleNamespace(client=client, daemon_may_be_running=Mock(return_value=False))
         self.bridge = SimpleNamespace(codex_home=self.home, data_dir=self.root,
             catalog_reader=SimpleNamespace(executable=self.root/'codex-bin'), remote_bridges={},
             live={}, submissions={}, lock=threading.RLock(), cli_sessions=cli)
@@ -599,25 +598,6 @@ class ManagedApiSwitchTests(unittest.TestCase):
         methods = [call.args[0] for call in self.client.request.call_args_list]
         self.assertEqual(methods.count('account/login/start'), 1)
 
-    def test_account_notification_before_login_response_does_not_hold_cli_reader_lock(self):
-        request = self.client.request.side_effect
-        delivered = threading.Event()
-        def response(method, params, **kwargs):
-            if method == 'account/login/start':
-                def notification():
-                    with self.bridge.cli_sessions.lock:
-                        delivered.set()
-                reader = threading.Thread(target=notification, daemon=True)
-                reader.start()
-                if not delivered.wait(1):
-                    raise AssertionError('reader blocked before login response')
-                reader.join(1)
-            return request(method, params, **kwargs)
-        self.client.request.side_effect = response
-        self.accounts.switch(self.value())
-        self.assertTrue(delivered.is_set())
-        self.assertEqual(self.accounts.state['phase'], 'complete')
-
     def test_unknown_saved_credential_version_change_cannot_clear_or_replay(self):
         from bridge.clients.codex.app_server import AppServerUnknownResult
         self.failure = AppServerUnknownResult('lost response')
@@ -639,23 +619,7 @@ class ManagedApiSwitchTests(unittest.TestCase):
             self.accounts.switch(self.value())
         self.assertEqual(self.writes, [])
 
-    def test_idle_joined_thread_keeps_its_connection_during_hot_sync(self):
-        joined = {'idle-thread': {'status': 'idle'}}
-        self.bridge.cli_sessions.joined = joined
-        self.bridge.cli_sessions.requests = {'idle-thread': {}}
-        self.accounts.switch(self.value())
-        self.assertIs(self.bridge.cli_sessions.joined, joined)
-        self.assertEqual(self.writes, ['fixture-B'])
-        self.assertEqual(self.accounts.state['phase'], 'complete')
-
-    def test_unsettled_cli_request_still_blocks_hot_sync(self):
-        self.bridge.cli_sessions.requests = {'idle-thread': {'approval': {'id': 'approval'}}}
-        with self.assertRaisesRegex(ValueError, '待处理请求'):
-            self.accounts.switch(self.value())
-        self.assertEqual(self.writes, [])
-
     def test_native_active_or_background_work_blocks_even_an_idle_joined_view(self):
-        self.bridge.cli_sessions.joined = {'idle-thread': {'status': 'idle'}}
         for reason in ('运行中的任务', '有后台任务或状态未知', '状态未知'):
             with self.subTest(reason=reason), patch.object(LocalCliSync, 'check_idle_daemon', side_effect=ValueError(reason)):
                 with self.assertRaisesRegex(ValueError, reason):

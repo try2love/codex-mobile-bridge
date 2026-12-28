@@ -54,7 +54,6 @@ def main(connections=None, connection_secrets=None, *, defer_legacy_credentials=
     tunnel_name = 'cloudflared.exe' if os.name == 'nt' else 'cloudflared'
     tunnel_bin = ROOT / '.local/bin' / tunnel_name
     parser.add_argument("--cloudflared", type=Path, default=tunnel_bin if tunnel_bin.is_file() else Path(shutil.which(tunnel_name) or str(tunnel_bin)), help="Cloudflare 客户端路径")
-    parser.add_argument("--ipc-path", help="桌面 IPC 地址；Windows 为本机命名管道路径")
     parser.add_argument("--codex-bin", type=Path, help="桌面 App 的 Codex 可执行文件路径")
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--origin", action="append", default=[], help="允许的 HTTPS 穿透源，例如 https://codex.example.com")
@@ -134,7 +133,7 @@ def main(connections=None, connection_secrets=None, *, defer_legacy_credentials=
     if '::1' in ipv6_addresses:
         config['origins'].append(f'http://[::1]:{args.port}')
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    bridge = Bridge(args.codex_home, args.config.parent, ipc_path=args.ipc_path, codex_bin=args.codex_bin,
+    bridge = Bridge(args.codex_home, args.config.parent, codex_bin=args.codex_bin,
                     desktop_account_events=True)
     servers = []
     tailscale_port = None

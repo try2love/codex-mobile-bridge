@@ -19,7 +19,6 @@ from bridge.features.workspace.workspace import Workspace, operate
 from bridge.features.workspace.preferences import transfer_settings
 from bridge.app.service import Bridge
 from bridge.clients.codex.remote import RemoteStore
-from bridge.features.endpoints.wsl import WslEntry
 
 CHUNK = 1024 * 1024
 OWNER = 'a' * 64
@@ -163,33 +162,26 @@ class ChunkTests(unittest.TestCase):
         with self.assertRaises(PermissionError): self.call('append', b'abc')
         self.assertEqual(victim.read_bytes(), b'abc')
 
-    def test_ssh_and_wsl_execute_the_same_self_contained_transaction_at_the_target(self):
+    def test_ssh_executes_the_same_self_contained_transaction_at_the_target(self):
         def execute(source):
             output = io.StringIO()
             with contextlib.redirect_stdout(output): exec(compile(source, '<isolated-target>', 'exec'), {})
             return json.loads(output.getvalue())
-        for kind in ('ssh', 'wsl'):
-            target = self.root / kind; target.mkdir()
-            store = RemoteStore('fixture'); store.get = lambda _: {'cwd': str(target)}
-            if kind == 'ssh':
-                bridge = SimpleNamespace(local=False, store=store)
-                operation = lambda params: Bridge.workspace(bridge, support.THREAD, 'upload', params)
-                transport = patch('bridge.app.service.ssh_read', side_effect=lambda alias, source, timeout: execute(source))
-            else:
-                bridge = SimpleNamespace(store=store, row={'distribution': 'fixture'}, write_lock=threading.RLock(),
-                                         _require_open=lambda: None, read=lambda distro, source, timeout: execute(source))
-                operation = lambda params: WslEntry.workspace(bridge, support.THREAD, 'upload', params)
-                transport = contextlib.nullcontext()
-            identifier = str(uuid.uuid4())
-            params = dict(path='target', encoded='', limit=60 * CHUNK, upload_id=identifier, action='start',
-                          offset=0, total=3, owner=OWNER, digest='0' * 64)
-            with transport:
-                operation(params)
-                operation({**params, 'action': 'append', 'encoded': 'YWJj', 'digest': hashlib.sha256(b'abc').hexdigest()})
-                self.assertFalse((target / 'target').exists())
-                result = operation({**params, 'action': 'finish', 'offset': 3, 'digest': advance('0' * 64, b'abc')})
-                self.assertEqual(result['sha256'], hashlib.sha256(b'abc').hexdigest())
-            self.assertEqual((target / 'target').read_bytes(), b'abc')
+        target = self.root / 'ssh'; target.mkdir()
+        store = RemoteStore('fixture'); store.get = lambda _: {'cwd': str(target)}
+        bridge = SimpleNamespace(local=False, store=store)
+        operation = lambda params: Bridge.workspace(bridge, support.THREAD, 'upload', params)
+        transport = patch('bridge.app.service.ssh_read', side_effect=lambda alias, source, timeout: execute(source))
+        identifier = str(uuid.uuid4())
+        params = dict(path='target', encoded='', limit=60 * CHUNK, upload_id=identifier, action='start',
+                      offset=0, total=3, owner=OWNER, digest='0' * 64)
+        with transport:
+            operation(params)
+            operation({**params, 'action': 'append', 'encoded': 'YWJj', 'digest': hashlib.sha256(b'abc').hexdigest()})
+            self.assertFalse((target / 'target').exists())
+            result = operation({**params, 'action': 'finish', 'offset': 3, 'digest': advance('0' * 64, b'abc')})
+            self.assertEqual(result['sha256'], hashlib.sha256(b'abc').hexdigest())
+        self.assertEqual((target / 'target').read_bytes(), b'abc')
 
 
 class ChunkHttpTests(unittest.TestCase):

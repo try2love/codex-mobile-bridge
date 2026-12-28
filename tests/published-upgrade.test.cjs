@@ -84,7 +84,7 @@ test('same-version UI refresh replaces cached catalogue metadata before selectio
   const list=id=>({current:version,releases:[{version,assets:[{id,name,format:'zip'}]}]});
   const refresh={hidden:false,disabled:false,scrollIntoView(){},getBoundingClientRect:()=>({x:0,y:0,width:100,height:30}),contains:element=>element===refresh};
   const select={value:'',dispatchEvent(){context.updateVersionsState.version=select.value;context.snapshot={update:{state:'available',selected:true,current:version,version}};}};
-  const context=vm.createContext({innerWidth:1000,innerHeight:800,Event:class{},
+  const context=vm.createContext({innerWidth:1000,innerHeight:800,Event:class{},desktopServiceMode:'managed',
     document:{getElementById:id=>id==='update-versions-refresh'?refresh:select,elementFromPoint:()=>refresh},
     updateVersionsState:{value:list('original'),version:'',loading:false,selecting:false},snapshot:{update:{}},
     acceptance:{requests:[],updater:{catalogueAssets:new Map([['new',{asset:{sha256}}]])}},
@@ -214,7 +214,7 @@ test('channel acceptance waits for the real renderer to settle before and after 
   const {changeUpdateChannel}=require('../scripts/smoke-published-upgrade.cjs');
   const source=sync.readFileSync(path.join(__dirname,'../desktop/shell/renderer.js'),'utf8');
   const handler=source.slice(source.indexOf('async function checkUpdateChannel(){'),source.indexOf("$('check-update').onclick"));
-  const calls=[],channel={value:'preview'},context=vm.createContext({
+  const calls=[],channel={value:'preview'},context=vm.createContext({desktopServiceMode:'managed',
     updateBusy:false,updateCacheState:{deleting:false},updateChannel:'preview',snapshot:{update:{state:'current',channel:'preview'}},
     $:()=>channel,document:{getElementById:()=>channel},Event:class{},renderUpdate(){},feedback(){},
     api:{checkUpdate:async({channel})=>{calls.push(channel);context.snapshot.update={state:channel==='stable'?'error':'current',channel};}},

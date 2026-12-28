@@ -420,8 +420,21 @@ class ClientNavigation {
     dialog.addEventListener('close',()=>{this.clientPicker.setAttribute('aria-expanded','false');this.pickerDialog=null;this.pickerRows=null;this.clientPicker.focus();},{once:true});dialog.showModal();this.paintClientPicker();window.BridgeMobileChannels?.mount(dialog);
   }
   paintClientPicker(){
-    if(!this.pickerDialog?.open)return;this.pickerRows.replaceChildren();
-    for(const client of this.clients.filter(row=>row.enabled)){const button=document.createElement('button'),name=document.createElement('span'),check=document.createElement('span');button.type='button';button.dataset.clientId=client.id;name.textContent=client.name;check.textContent=client.id===this.activeClient()?'✓':'';check.setAttribute('aria-hidden','true');button.setAttribute('aria-pressed',String(client.id===this.activeClient()));button.append(this.icon(client.id),name,check);button.onclick=()=>{this.pickerDialog.close();this.choose(client.id).catch(error=>this.notify(error.message));};this.pickerRows.append(button);}
+    if(!this.pickerDialog?.open)return;
+    const clients=this.clients.filter(row=>row.enabled),active=this.activeClient();
+    // A status refresh between pointer down and up must preserve the click target.
+    const stamp=JSON.stringify([active,clients.map(({id,name})=>[id,name])]);
+    if(this.pickerRows.dataset.stamp===stamp)return;
+    this.pickerRows.replaceChildren();
+    for(const client of clients){
+      const button=document.createElement('button'),name=document.createElement('span'),check=document.createElement('span');
+      button.type='button';button.dataset.clientId=client.id;name.textContent=client.name;
+      check.textContent=client.id===active?'✓':'';check.setAttribute('aria-hidden','true');
+      button.setAttribute('aria-pressed',String(client.id===active));button.append(this.icon(client.id),name,check);
+      button.onclick=()=>{this.pickerDialog.close();this.choose(client.id).catch(error=>this.notify(error.message));};
+      this.pickerRows.append(button);
+    }
+    this.pickerRows.dataset.stamp=stamp;
   }
   managementState(client){
     if(this.operationFailures?.get(client.id)?.uncertain)return '结果待确认';

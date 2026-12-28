@@ -2,6 +2,10 @@
 
 Status: implemented
 
+[Rust 网关迁移提案](../../proposed/architecture/2026-12-16-rust-tauri-gateway.md)沿用事件失效约束。当前 Tauri 仅作本机命令宿主，不承载 Gateway；网页更新订阅仅适用于由 Linux `bridge-cli` 提供的 Gateway，Tauri 本机命令不替代该订阅。桌面边界见[Tauri 桌面仅作本机命令宿主](2026-12-20-rust-desktop-command-host.md)。
+
+[Rust Codex 原生事件只读失效](2026-12-16-rust-codex-live-invalidation.md)复用网关 session 更新订阅，只传失效索引，不将原生 JSON-RPC payload 放入桌面 IPC 或浏览器事件总线。
+
 ## Problem
 
 桌面窗口每 3 秒取状态，托盘每 5 秒兜底读取，云设备面板每 2 秒查目录；即使没有设备或配置变化，网关还每 5 秒向云端拉绑定列表供推送和权限复核。用户要求桌面也使用 WebSocket 并统一事件入口，减少空闲请求和重复采集。

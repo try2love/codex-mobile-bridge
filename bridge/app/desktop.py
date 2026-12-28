@@ -66,7 +66,7 @@ class Desktop:
             discovered = saved['discovered'] if inventory_current(saved, inputs) else discover_clients(inputs)
             runtime = p.get('codexBin')
             self.local_bridge = Bridge(Path(p['codexHome']).expanduser(), self.data_dir,
-                                       ipc_path=p.get('ipcPath') or None, codex_bin=runtime or None,
+                                       codex_bin=runtime or None,
                                        desktop_account_events=True)
             if not runtime:
                 reader = self.local_bridge.catalog_reader
@@ -127,8 +127,9 @@ class Desktop:
                     'localAccess': True, 'tunnel': (self.data_dir/'外网地址.txt').exists(),
                     'cloudflared': detected,
                     'codexHome': os.environ.get('CODEX_HOME', str(Path.home()/'.codex')),
-                    'ipcPath': '', 'codexBin': ''}
+                    'codexBin': ''}
         saved = read_json(self.data_dir/'desktop.json', {})
+        saved.pop('ipcPath', None)
         if not saved.get('cloudflared') or not Path(saved['cloudflared']).is_file():
             saved['cloudflared'] = defaults['cloudflared']
         if 'lanInterfaces' not in saved:
@@ -363,9 +364,9 @@ class Desktop:
         for key in ('lan', 'tunnel', 'autoStart', 'localAccess'):
             if not isinstance(preferences[key], bool):
                 raise ValueError('网络开关格式不正确')
-        for key in ('codexHome', 'codexBin', 'ipcPath', 'cloudflared'):
+        for key in ('codexHome', 'codexBin', 'cloudflared'):
             if not isinstance(preferences[key], str) or '\x00' in preferences[key] or len(preferences[key]) > 4096:
-                raise FieldError('路径格式不正确', {'codexHome': 'codex-home', 'codexBin': 'codex-bin', 'ipcPath': 'ipc-path', 'cloudflared': 'cloudflared'}[key])
+                raise FieldError('路径格式不正确', {'codexHome': 'codex-home', 'codexBin': 'codex-bin', 'cloudflared': 'cloudflared'}[key])
         if not Path(preferences['codexHome']).expanduser().is_dir():
             raise FieldError('Codex 数据目录不存在', 'codex-home')
         if self.status()['running'] and any(preferences[k] != old_preferences[k] for k in preferences if k != 'autoStart'):
@@ -401,7 +402,7 @@ class Desktop:
         origins = list(dict.fromkeys(extra + access.public_urls(preferences)))
         if self.status()['running'] and origins != config.get('origins', []):
             raise ValueError('请先停止网关再更改 HTTPS 地址，保存后重新启动')
-        if any(preferences[k] != old_preferences[k] for k in ('codexHome', 'codexBin', 'ipcPath')):
+        if any(preferences[k] != old_preferences[k] for k in ('codexHome', 'codexBin')):
             self.close_local(check_busy=True)
         # Validate all values before writing any setting.
         notification_value = value.get('notifications', {})
@@ -427,7 +428,7 @@ class Desktop:
         for flag, key in [('--lan', 'lan'), ('--tunnel', 'tunnel')]:
             if p[key]:
                 args.append(flag)
-        for flag, key in [('--cloudflared', 'cloudflared'), ('--ipc-path', 'ipcPath'), ('--codex-bin', 'codexBin')]:
+        for flag, key in [('--cloudflared', 'cloudflared'), ('--codex-bin', 'codexBin')]:
             if p[key]:
                 args.extend([flag, p[key]])
         return args

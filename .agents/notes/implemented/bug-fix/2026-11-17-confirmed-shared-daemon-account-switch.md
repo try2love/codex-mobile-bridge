@@ -2,6 +2,8 @@
 
 Status: implemented
 
+Rust/Tauri Windows 在原版账号页沿用显式确认与同代去重。见[共享服务正常退出](../feature/2026-12-28-windows-codex-account-drain.md)。
+
 ## 问题
 
 默认 Codex 配置由 Desktop 与 CLI 共用。账号切换在 CLI daemon 存活或状态未知时直接拒绝，导致界面已有的任务确认无法完成切换；无条件退出整个共享服务又会影响其他客户端和任务。

@@ -2,6 +2,8 @@
 
 Status: implemented
 
+其中 SSH/WSL Direct Codex 范围操作属于已退役的 Python 接线，由 [Python Direct Codex Gateway 退役](../simplification/2026-12-18-python-direct-codex-gateway-retirement.md)取代；本文所述远端 worker 不再是当前能力。
+
 ## 问题
 
 同一 Codex home 的多个连接共用原生 daemon。逐行退订不能证明 writer 已解除；逐行退出又会对同一个服务重复操作。“全部释放”还必须限定当前主机、用户和配置，不能把其它 home 的连接一起结束。
@@ -18,7 +20,7 @@ worker 的 `releasing` 展示状态不代替派发证据：缓慢只读检查期
 
 正常退出复用原 `graceful_only` 平台通路与最终闲态核验；只有原生 writer 退出才报告 `released`。单条选择如需退出整个服务，也在同一预览中明确其它连接的影响。新的明确 `scopeForce` 意图复用[已核验代次的显式强制](2026-11-11-cli-explicit-force.md)，可以升级整个范围的等待或未知结果；旧未知业务不重放，旧操作结果保留。相同请求 ID 只返回回执，并发相同确认也只建立一个 worker。
 
-本点接入可直接核验的本机默认与独立 Codex home。SSH/WSL 的稳定范围字段和回调采用相同合同，其目标端生命周期控制由[远端 CLI 接线](2026-11-11-codex-remote-cli-lifecycle.md)补齐；不以本机信号或退订冒充远端 writer 已释放。Claude 独占 stdio 执行器的释放与强制另行处理。
+本点当时接入可直接核验的本机默认与独立 Codex home。SSH/WSL 的稳定范围字段和回调采用相同合同，其目标端生命周期控制由[远端 CLI 接线](2026-11-11-codex-remote-cli-lifecycle.md)补齐；不以本机信号或退订冒充远端 writer 已释放。Python Direct Codex scope 接线已退役；Claude 独占 stdio 执行器的释放与强制另行处理。
 
 ## 备选方案
 

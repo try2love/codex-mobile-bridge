@@ -2,6 +2,10 @@
 
 Status: implemented
 
+[Rust 网关迁移提案](../../proposed/architecture/2026-12-16-rust-tauri-gateway.md)将远端源码注入改为经确认的独立助手，保留原生 CLI 归属。
+
+Linux CLI 预览与 Tauri 桌面共用网关库，分别打包与运行，见[单进程桌面与 Linux 双入口决策](../architecture/2026-12-16-rust-single-process-hosts.md)。
+
 模型、Skill、计划和本地 Goal 限制由 [CLI 会话控制](2026-10-14-cli-session-controls.md)替代；权限限制由 [CLI 权限切换](2026-10-14-cli-permission-switching.md)替代。编辑/分叉、重命名和旁支聊天限制仍有效。
 
 下述按来源排除 Desktop 的规则由[现有执行归属路由](../bug-fix/2026-10-14-cli-existing-owner.md)部分替代：CLI 来源只描述起源，已活跃的 Desktop 归属进程会被复用，不创建替代运行时。

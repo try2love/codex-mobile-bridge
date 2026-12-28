@@ -12,6 +12,8 @@ PR #256 的手机标签栏双环只覆盖 Codex，PR #257 的紧凑模型工具�
 
 Antigravity 的 `quota.py` 将原生额度池转换为既有 `windowDurationMins`、`remainingPercent`、`resetsAt` 格式。模型归属只接受明确原生成员或唯一精确名称，不依据家族名称猜测。缺失、布尔、非有限和越界数值为未知；明确零值保留。新 RPC 缓存按原生进程与账号隔离，读取前后核验，失败也限制重试频率；同身份失败保留成功值与时间，身份变化清空。模型目录更新时间不被额度刷新覆盖。
 
+[Antigravity 桌面账号面板](2026-11-10-antigravity-native-integration.md)通过 Rust 原生适配器从 GetUserStatus 读取旧版单窗和点数。打开模型目录时另读 RetrieveUserQuotaSummary，按同一来源、目录对象、服务和登录隔离最近结果，显式刷新绕过 60 秒缓存。失败保留同一身份的上次成功时间并标记过期，身份不明时丢弃。新协议缺少测量值时显示未知，旧协议只在确有 quotaInfo 或 planStatus 对象时解释省略的零值。复用模型列表的更新时间会让旧额度看起来像刚刚刷新，因此额度另记 checkedAt。
+
 模型面板只在前台可见、具有窗口数据时每分钟读取，保留选择及展开状态；关闭、离开或销毁停止刷新。Claude 的手动查询边界保持成立。自动继续仍使用独立的 fresh 后端门禁。
 
 来源：windowmmk 的 PR #257，提交 `6c69a3dcf4a2e4b9109b594ebae49227655b56dd`，作者 `196895690+windowmmk@users.noreply.github.com`。本地选择性改写保留贡献归属，不声明远端合并。

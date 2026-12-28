@@ -1,2 +1,9 @@
 'use strict';
-BridgeFileActions.mountSettings(document.querySelector('[data-panel=advanced]'),value=>window.bridgeDesktop.transferSettings(value),{ready:()=>true}).id='file-transfer-settings';
+{
+  const api = window.bridgeDesktop;
+  const available = api.desktopServiceMode !== 'cli-only';
+  const field = BridgeFileActions.mountSettings(document.querySelector('[data-panel=advanced]'),
+    value => api.transferSettings(value), {ready: () => available});
+  field.id = 'file-transfer-settings';
+  field.disabled = !available;
+}

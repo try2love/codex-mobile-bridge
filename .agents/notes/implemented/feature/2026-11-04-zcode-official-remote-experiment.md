@@ -58,3 +58,5 @@ Mac Test `2.2.0-preview.test.128.8` 构建与签名通过，冻结 PYZ 包含官
 ## 既有记录审计
 
 [应用管理记录](../../implemented/architecture/2026-11-03-zcode-desktop-management.md) 部分重叠：本机默认路径仍成立，本实验只验证显式选择的官方中继。双方互链保留原理由。[历史读取记录](../../implemented/feature/2026-11-03-zcode-saved-history.md) 属于独立展示职责，不替代控制能力，保持不变。没有被本实验完全吸收的提案。
+
+[Rust/Tauri 官方远控提案](../../proposed/architecture/2026-12-21-rust-tauri-zcode-official-remote.md)将逐步替换 Electron/Python consumer；本文的 SID/MID、fresh ticket、Relay owner epoch、KICKED 和未知写入回执边界继续作为行为契约。提案尚未实现，不改变旧 consumer 当前使用本机 RPC 的事实。

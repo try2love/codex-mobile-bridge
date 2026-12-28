@@ -934,27 +934,6 @@ class Accounts:
             self.save()
             return self.desktop_status()
 
-    @staticmethod
-    def _native_cli_connection(bridge, identifier, session):
-        """Identify a native route for this audit; this is not Desktop absence."""
-        if (getattr(session, 'runtime', None) != 'cli' or
-                getattr(session, 'owner', None) != 'cli:' + identifier):
-            return None
-        cli = getattr(bridge, 'cli_sessions', None)
-        if cli is None:
-            return None
-        with cli.lock:
-            process = getattr(cli.client, 'process', None)
-            info = getattr(cli.client, 'server_info', None)
-            expected = cli.remote_home if cli.alias else cli.home
-            token = cli.metadata.get(identifier, {}).get('connectionToken')
-            if (process is None or cli.joined.get(identifier) is not process or not info or
-                    not token or not expected or Path(info.get('codexHome', '')) != Path(expected)):
-                return None
-            if not cli.alias and Path(expected).resolve() != Path(bridge.codex_home).resolve():
-                return None
-            return (process, token, str(expected)) if process.poll() is None else None
-
     def blockers(self):
         result = []
         for bridge in [self.bridge, *self.bridge.remote_bridges.values()]:

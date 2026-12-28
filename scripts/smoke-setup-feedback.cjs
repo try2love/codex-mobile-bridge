@@ -109,6 +109,6 @@ app.on('browser-window-created',(_,win)=>{
   const net=require('node:net'),server=net.createServer();await new Promise(r=>server.listen(0,'127.0.0.1',r));const port=server.address().port;await new Promise(r=>server.close(r));
   const initial=await worker('snapshot');
   // A no-op connector tests launch validation without creating an external tunnel.
-  initial.preferences={...initial.preferences,port,lan:false,codexHome:data,ipcPath:path.join(data,'missing.sock'),cloudflared:'/usr/bin/true',connections:[]};
+  initial.preferences={...initial.preferences,port,lan:false,codexHome:data,cloudflared:'/usr/bin/true',connections:[]};
   await worker('save',initial);require('../desktop/main.cjs');
 })().catch(error=>{console.error(error);app.exit(1);});

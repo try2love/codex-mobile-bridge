@@ -2,3 +2,11 @@
 /.agents/notes/archived/** text eol=lf
 # Generated SVG checks compare exact bytes across platform checkouts.
 /assets/process-icons/*.svg text eol=lf
+/scripts/*linux*.sh text eol=lf
+/scripts/smoke-rust-pairing.sh text eol=lf
+/start-linux.sh text eol=lf
+/*.command text eol=lf
+/scripts/*macos*.sh text eol=lf
+/scripts/package-rust-helper.sh text eol=lf
+/scripts/package-rust-product.sh text eol=lf
+/tests/fixtures/*packaging.sh text eol=lf

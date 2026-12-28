@@ -291,6 +291,9 @@ class ChatTimelineSync {
     const status=this.turns.get(group.turnId)?.status;
     const query={key:group.cursor,...(direction==='earlier'?{before:group.previous}:direction==='later'?{after:group.next}:
       status==='inProgress'||chatTurnStopped(status)&&group.runningWindow?{after:'latest'}:{})};
+    // Keep the first paint small. Once a running group is open, fill its gaps
+    // in a single cache-sized window per request instead of repainting every 20 rows.
+    if(direction==='earlier'&&group.filling&&group.runningWindow&&!this.target.offline)query.limit=100;
     try{
       const page=await this.read('process',query,source);
       if(!page||!this.active()||group.loading!==loading||group.version!==version||this.processes.get(key)!==group)return;

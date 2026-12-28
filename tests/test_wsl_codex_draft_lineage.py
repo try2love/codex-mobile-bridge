@@ -36,7 +36,6 @@ class WslCodexDraftLineageTests(unittest.TestCase):
                     'home': str(self.home), 'label': 'Fixture'}
         with patch.object(threading.Thread, 'start'):
             self.entry = WslEntry(self.row, Path(self.temp.name)/'endpoint')
-        self.entry.worker = Mock()  # No maintenance thread is started in this fixture.
         self.addCleanup(self.entry.close)
         self.rows = [{'id': str(uuid.uuid4()), 'cwd': '/project/'+str(i),
                       'model_provider': 'original_api', 'archived': i >= 401} for i in range(403)]
@@ -108,26 +107,18 @@ class WslCodexDraftLineageTests(unittest.TestCase):
         self.entry.store.history.assert_not_called()
         self.assertEqual((self.entry.data_dir/'account-drafts.json').stat().st_mode & 0o777, 0o600)
 
-    def test_view_uses_persistent_wrapped_lineage_and_external_changes_do_not_get_it(self):
+    def test_account_draft_lineage_persists_without_history_or_runtime_access(self):
         snapshot = self.entry.capture_account_drafts('original_api')
         self.entry.complete_account_drafts(snapshot, self.switch(1))
         sid = self.rows[-2]['id']  # Archived and never live/subscribed.
-        view = Mock(side_effect=lambda **_kwargs: {'id': sid, 'turns': [], 'connected': False})
-        session = SimpleNamespace(connected=False, view=view)
-        self.entry.session = lambda *_args, **_kwargs: session
-        self.entry._management_identity = lambda *_args, **_kwargs: ''
-        self.entry._view_features = lambda _session, result: result
-        result = self.entry.view(sid)
-        view.assert_called_once_with(process_bodies=True)
-        self.assertEqual(result['draftContinuation']['entry'], self.entry.host)
-        self.assertEqual(result['draftContinuation']['previousAccountIdentities'], [snapshot['accountIdentity']])
-        self.assertEqual(result['draftAccountIdentity'], result['draftContinuation']['accountIdentity'])
-        self.rows[-2]['cwd'] = '/externally-changed'
-        self.assertNotIn('draftContinuation', self.entry.view(sid))
-        self.rows[-2]['cwd'] = '/project/402'
-        with (self.home/'config.toml').open('a') as stream:
-            stream.write('# external configuration edit\n')
-        self.assertNotIn('draftContinuation', self.entry.view(sid))
+        records = json.loads((self.entry.data_dir/'account-drafts.json').read_text(encoding='utf-8'))
+        record = records['sessions'][sid]
+        self.assertEqual(record['previousAccountIdentities'], [snapshot['accountIdentity']])
+        self.assertEqual(record['accountIdentity'], codex_account_identity(
+            self.home, 'original_api', shared_auth=True, toml_loads=worker._toml_loads))
+        self.assertEqual(record['cwd'], self.rows[-2]['cwd'])
+        self.entry.runtime.assert_not_called()
+        self.entry.store.history.assert_not_called()
 
     def test_changed_catalog_tuple_or_entry_rejects_before_persisting_any_lineage(self):
         snapshot = self.entry.capture_account_drafts('original_api')
@@ -153,6 +144,7 @@ class WslCodexDraftLineageTests(unittest.TestCase):
         # the lifecycle transaction's final receipt reached disk or the client.
         self.entry.complete_account_drafts(middle, applied)
         self.assertEqual((self.entry.data_dir/'account-drafts.json').read_bytes(), persisted)
-        hint = self.entry._account_draft_continuation(self.rows[0]['id'])
-        self.assertEqual(hint['previousAccountIdentities'], [before['accountIdentity'], middle['accountIdentity']])
+        records = json.loads((self.entry.data_dir/'account-drafts.json').read_text(encoding='utf-8'))
+        self.assertEqual(records['sessions'][self.rows[0]['id']]['previousAccountIdentities'],
+                         [before['accountIdentity'], middle['accountIdentity']])
         self.entry.runtime.assert_not_called()

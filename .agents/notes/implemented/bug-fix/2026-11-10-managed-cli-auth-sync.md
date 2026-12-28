@@ -2,6 +2,8 @@
 
 Status: implemented
 
+Windows Tauri 的[同路由 API 切换](../feature/2026-12-28-windows-codex-live-api.md)沿用本篇的原生缓存与文件双重核验。账号列表签发一次性票据，未知结果按原进程代次核对。
+
 [同 home 原生账号跟随](../feature/2026-11-11-cli-follows-native-account.md)补充原生外部文件变化的行为：显式接续优先核验已生效认证，必要时安全等待重建。这里的明确受管 login 写入、未知回执和原理保留。
 
 ## 问题

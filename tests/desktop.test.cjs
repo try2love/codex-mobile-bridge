@@ -104,7 +104,7 @@ function descendants(node){return [node,...(node.children||[]).flatMap(descendan
 
 // Exercise the real renderer's start and polling handlers with a controlled
 // backend and clock. DOM layout and input editing are outside these checks.
-async function renderer(initialLanguage='zh-CN',{autoStart=false,hidden=false,loginStartup,AccountsPanel,DesktopConnectionsPanel,platform='darwin'}={}){
+async function renderer(initialLanguage='zh-CN',{autoStart=false,hidden=false,loginStartup,AccountsPanel,DesktopConnectionsPanel,platform='darwin',desktopServiceMode}={}){
   const fs=require('node:fs'),vm=require('node:vm');
   const nodes=new Map();
   function node(){return {parentNode:{insertBefore(){}},showModal(){this.open=true;},close(){this.open=false;this.onclose?.();},getAnimations(){return [];},animate(){},scrollIntoView(){},focus(){},addEventListener(){},closest(){return null;},querySelector(){return null;},value:'',checked:false,hidden:false,textContent:'',dataset:{},
@@ -119,15 +119,15 @@ async function renderer(initialLanguage='zh-CN',{autoStart=false,hidden=false,lo
     auth:{mode:'password',username:'admin'},notifications:{enabled:false,server:'https://ntfy.sh',topic:'',webhookTemplates:{generic:'{"event":"{{event}}"}',feishu:JSON.stringify({msg_type:'text',content:{text:'{{title}}\n{{body}}\n{{url}}'}}),dingtalk:'{"msgtype":"text"}',discord:'{"content":"{{body}}"}',telegram:'{"chat_id":"","text":"{{body}}"}'}},
     notificationStatus:{},origins:[],urls:[],dataDir:'/test',credentialsAvailable:false};
   let now=1000,subscriber,gateway;
-  const calls=[];
-  const api={platform,account:async()=>({visible:false}),language:async()=>initialLanguage,setLanguage:async value=>value,snapshot:async()=>{calls.push('snapshot');return structuredClone(value);},start:async()=>{calls.push('start');return {started:true,message:'正在启动网关'};},
+  const calls=[],nativeTitles=[];
+  const api={platform,desktopServiceMode,setTitle:async title=>{nativeTitles.push(title);},account:async()=>({visible:false}),language:async()=>initialLanguage,setLanguage:async value=>value,snapshot:async()=>{calls.push('snapshot');return structuredClone(value);},start:async()=>{calls.push('start');return {started:true,message:'正在启动网关'};},
     save:async payload=>{value.preferences={...value.preferences,...payload.preferences};value.auth={...value.auth,...payload.auth};return structuredClone(value);},logs:async()=>({text:''}),notificationWatches:async()=>({watches:[]}),onEvents:callback=>{subscriber=callback;}};
   api.cliAccess=async payload=>{calls.push({cliAccess:structuredClone(payload)});return payload.operation==='environments'?{provider:payload.provider,environments:[]}:{provider:payload.provider,entry:payload.entry,identity:'fixture-identity',available:true,accounts:[],blockers:[],capabilities:{switch:true,models:true}};};
   const DesktopOverview=class{
     widgets={syncVisibility(){}};
     refreshClients(){}
     renderAddressStatus(){}
-    render(snapshot,actions){gateway={running:snapshot.runtime.running,...actions};}
+    render(snapshot,actions){gateway={running:snapshot.runtime.running,...actions};nodes.get('hero-port-chip').disabled=false;}
   };
   const context=vm.createContext({window:{bridgeDesktop:api,addEventListener(){}},AccountsPanel,DesktopConnectionsPanel,DesktopOverview,Option:function(text,value){return Object.assign(node(),{textContent:text,value});},
     localStorage:{getItem(){return null;},setItem(){}},document:{body:node(),head:{append(script){script.onload?.();}},hidden,addEventListener(name,fn){this[name]=fn;},documentElement:{},getElementById:id=>nodes.get(id),createElement:node,querySelector:()=>node(),querySelectorAll:selector=>selector==='[data-set-language]'?languageButtons:[]},
@@ -135,8 +135,15 @@ async function renderer(initialLanguage='zh-CN',{autoStart=false,hidden=false,lo
   for(const name of ['web/shared/i18n.js','desktop/shared/secret-fields.js','desktop/shared/controls.js','desktop/features/connections/tailscale-editor.js','desktop/features/connections/credentials.js','desktop/features/connections/connection-editor.js','desktop/features/connections/network-settings.js','desktop/features/connections/connections.js','desktop/features/connections/pairing.js','web/features/accounts/account.js','desktop/features/notifications/watches.js','web/features/accounts/wsl-accounts.js','web/shared/quota-continuation.js','desktop/shell/renderer.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'..',name),'utf8'),context);
   await new Promise(setImmediate);
   const run=code=>vm.runInContext(code,context);
-  return {nodes,value,context,api,calls,run,languageButtons,get gateway(){return gateway;},publish:event=>subscriber(structuredClone(event)),poll:()=>run('refresh()'),advance:ms=>{now+=ms;},start:()=>nodes.get('start').onclick()};
+  return {nodes,value,context,api,calls,nativeTitles,run,languageButtons,get gateway(){return gateway;},publish:event=>subscriber(structuredClone(event)),poll:()=>run('refresh()'),advance:ms=>{now+=ms;},start:()=>nodes.get('start').onclick()};
 }
+
+test('localized page title remains synchronized with the native desktop title',async()=>{
+  const ui=await renderer();
+  assert.equal(ui.nativeTitles.at(-1),'Codex 手机网关');
+  await ui.languageButtons.find(button=>button.dataset.setLanguage==='en').click();
+  assert.equal(ui.nativeTitles.at(-1),'Codex Mobile Bridge');
+});
 
 test('a new desktop event supersedes an older pending snapshot without refetching',async()=>{
   const ui=await renderer();let resolve;
@@ -187,6 +194,18 @@ test('desktop tab transitions update visibility before Codex account polling res
   events.length=0;
   ui.run("tab('accounts')");ui.run("tab('overview')");ui.run("tab('accounts')");
   assert.deepEqual(events,[['refresh',false],['resume',true],['refresh',false]]);
+});
+
+test('Tauri keeps the original quota setting visible but never calls the unavailable continuation action',async()=>{
+  const ui=await renderer('zh-CN',{desktopServiceMode:'cli-only'}),requests=[];
+  ui.api.accounts=async value=>{requests.push(value);return {enabled:false,tasks:[]};};
+  const setting=ui.nodes.get('quota-continue-setting'),input=ui.nodes.get('quota-continue-enabled');
+  await ui.context.document['bridge-client-config']({detail:'codex'});
+  ui.run("tab('accounts')");
+  assert.equal(setting.hidden,false);
+  assert.equal(input.disabled,true);
+  assert.equal(ui.nodes.get('quota-continue-error').textContent,'');
+  assert.deepEqual(requests,[]);
 });
 
 for(const transferFirst of [false,true])test(`independent transfer settings ${transferFirst?'before':'after'} snapshot do not block gateway startup or hide real drafts`,async()=>{
@@ -529,6 +548,34 @@ test('automatic gateway startup works without a Documents permission API',async(
   const ui=await renderer('zh-CN',{autoStart:true});
   assert.deepEqual(ui.calls,['snapshot','start','snapshot']);
   assert.equal(ui.gateway.starting,true);
+});
+
+test('Tauri preserves the original layout while disabling Gateway-only actions',async()=>{
+  const ui=await renderer('zh-CN',{desktopServiceMode:'cli-only'});
+  await ui.poll();
+  assert.equal(ui.nodes.get('hero-card').hidden,false);
+  assert.equal(ui.nodes.get('clients-title').hidden,false);
+  assert.equal(ui.nodes.get('entrances-title').hidden,false);
+  assert.equal(ui.nodes.get('start').disabled,true);
+  assert.equal(ui.nodes.get('hero-port-chip').disabled,true);
+  assert.equal(ui.nodes.get('overview-workbench').disabled,true);
+  await ui.start();
+  assert.deepEqual(ui.calls,['snapshot','snapshot']);
+});
+
+test('Tauri keeps the original device card and treats the Gateway inventory as empty',async()=>{
+  const fs=require('node:fs'),vm=require('node:vm');
+  const context=vm.createContext({});
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../desktop/features/overview/widgets.js'),'utf8'),context);
+  const OverviewWidgets=vm.runInContext('OverviewWidgets',context);
+  const widget=Object.create(OverviewWidgets.prototype),data={};let reads=0,rendered=0;
+  widget.api={desktopServiceMode:'cli-only',devices:async()=>{reads++;return {sessions:[{}]};}};
+  widget.data=data;widget.renderDevices=()=>{rendered++;};widget.renderActivity=()=>{};
+  await widget.readDevices(data);
+  assert.equal(reads,0);
+  assert.equal(data.sessions.length,0);
+  assert.equal(data.devicesError,false);
+  assert.equal(rendered,1);
 });
 
 test('shared gateway controls keep pending operations guarded across pages',async()=>{
@@ -1013,6 +1060,51 @@ test('desktop update selector only queries and explicit install passes the displ
   assert.equal(checked.channel,'preview');assert.equal(installed,undefined);assert.match(ui.nodes.get('install-update').textContent,/安装预览版/);
   await ui.nodes.get('install-update').onclick();assert.equal(installed.candidateId,'checked');
   ui.value.update={...ui.value.update,intent:'return-stable',version:'2.2.1'};await ui.poll();assert.match(ui.nodes.get('install-update').textContent,/返回稳定版/);
+});
+test('verified Tauri channel candidate downloads from the original update button without authorizing install',async()=>{
+  const ui=await renderer();
+  const downloads=[];
+  let installs=0;
+  ui.api.installUpdate=async()=>{installs++;};
+  ui.api.downloadUpdate=async request=>{
+    downloads.push({...request});
+    ui.value.update={...ui.value.update,state:'downloaded',path:'/cache/release.zip'};
+  };
+  const checked={current:'2.2.2',version:'2.2.3',state:'available',candidateId:'reviewed',canInstall:false,manualInstall:true};
+  ui.value.update=checked;
+  await ui.poll();
+  const button=ui.nodes.get('install-update');
+  assert.equal(button.hidden,true);
+  await button.onclick();
+  ui.value.update={...checked,canDownload:true};
+  await ui.poll();
+  assert.equal(button.hidden,false);
+  assert.equal(button.textContent,'下载所选版本');
+  assert.deepEqual(downloads,[]);
+  await button.onclick();
+  assert.deepEqual(downloads,[{candidateId:'reviewed'}]);
+  assert.equal(button.hidden,true);
+  assert.match(ui.nodes.get('update-state').textContent,/release[.]zip/);
+  assert.equal(installs,0);
+});
+test('the signed Windows installer uses the current candidate and the original handoff status',async()=>{
+  const ui=await renderer('zh-CN',{platform:'win32'});
+  const submitted=[];
+  const installerName='Codex-Mobile-Bridge-2.3.0-Windows-x64-Setup.exe';
+  ui.value.update={current:'2.2.3',version:'2.3.0',state:'available',candidateId:'verified',
+    installerName,canInstall:true,canDownload:true,manualInstall:true};
+  ui.api.installUpdate=async request=>{
+    submitted.push({...request});
+    ui.value.update={...ui.value.update,state:'installer-handoff',candidateId:null,path:'/cache/'+installerName};
+  };
+  await ui.poll();
+  const button=ui.nodes.get('install-update');
+  assert.equal(button.hidden,false);
+  assert.equal(button.textContent,'下载并打开安装包');
+  await button.onclick();
+  assert.deepEqual(submitted,[{candidateId:'verified'}]);
+  assert.equal(button.hidden,true);
+  assert.match(ui.nodes.get('update-state').textContent,/当前版本仍在运行/);
 });
 test('Linux handoff UI keeps running-version truth and manual fallback avoids a restart promise',async()=>{
   const ui=await renderer('zh-CN',{platform:'linux'});

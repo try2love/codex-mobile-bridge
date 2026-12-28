@@ -18,11 +18,11 @@ for module in runtime_packages.values():
         import_module(module)
     except ImportError:
         raise SystemExit('Missing desktop runtime dependency: '+module+'. Install requirements-desktop.txt with this Python before building.') from None
-subprocess.run([sys.executable, str(root/'scripts/build-client-helpers.py')], check=True)
-subprocess.run([sys.executable, str(root/'scripts/build-vnt.py')], check=True)
-subprocess.run([sys.executable, str(root/'scripts/bundle-cloudflared.py')], check=True)
+subprocess.run(['cargo', 'run', '--locked', '--quiet', '-p', 'bridge-tools', '--bin', 'build-client-helpers'], cwd=root, check=True)
+subprocess.run(['cargo', 'run', '--locked', '--quiet', '-p', 'bridge-tools', '--bin', 'build-vnt'], cwd=root, check=True)
+subprocess.run(['cargo', 'run', '--locked', '--quiet', '-p', 'bridge-tools', '--bin', 'bundle-cloudflared'], cwd=root, check=True)
 if sys.platform == 'win32':
-    subprocess.run([sys.executable, str(root/'scripts/bundle-conpty.py')], check=True)
+    subprocess.run(['cargo', 'run', '--locked', '--quiet', '-p', 'bridge-tools', '--bin', 'bundle-conpty'], cwd=root, check=True)
 command = [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean', '--onedir', '--name', 'codex-mobile-gateway',
            '--distpath', str(root/'dist'), '--workpath', str(root/'.tmp/pyinstaller'), '--specpath', str(root/'.tmp'),
            '--add-data', str(root/'web')+':web']

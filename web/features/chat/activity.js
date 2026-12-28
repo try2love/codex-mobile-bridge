@@ -375,13 +375,14 @@ function renderChatActivityLabel(heading,row,provider='codex'){
 // Native pages stay bounded; collect before rendering once, preserving a manual
 // continuation after four pages or a transport failure.
 async function readChatHistoryBatch(read,before,{known=new Set(),current=()=>true}={}){
-  const pages=[],seen=new Set();let cursor=before;
+  const pages=[],seen=new Set([before]);let cursor=before;
   for(let count=0;count<4;count++){
     let page;
     try{page=await read(cursor);}catch(error){return current()?{pages,error}:{pages:[],cancelled:true};}
     if(!current())return {pages:[],cancelled:true};
     if(page.reset||pages.length&&page.epoch!==pages[0].epoch)return {pages:[],reset:page};
-    if(page.hasMore&&(!page.rows.length||page.before===cursor||seen.has(page.before)))return {pages,stalled:true};
+    // A bounded rollout window may contain no visible rows. Only cursor progress matters.
+    if(page.hasMore&&(page.before==null||page.before===''||seen.has(page.before)))return {pages,stalled:true};
     pages.push(page);seen.add(page.before);
     if(!page.hasMore||page.rows.some(row=>!known.has(row.key??row.id)&&!chatActivityKind(row)))break;
     cursor=page.before;

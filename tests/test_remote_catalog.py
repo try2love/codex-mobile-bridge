@@ -154,7 +154,7 @@ for line in sys.stdin:
             self.assertEqual(len(calls), 3)
             self.assertFalse(reader.skill_refreshing)
 
-    def test_ssh_runtime_retains_legacy_and_path_fallbacks(self):
+    def test_ssh_runtime_ignores_legacy_standalone_and_retains_path_fallbacks(self):
         from bridge.clients.codex.catalog import Catalog
         with tempfile.TemporaryDirectory(dir=ROOT / '.tmp') as folder:
             home = Path(folder) / '.codex'
@@ -167,9 +167,9 @@ for line in sys.stdin:
             with patch('pathlib.Path.home', return_value=Path(folder)), patch('shutil.which', return_value=None) as which:
                 self.assertEqual(Catalog.find_ssh_runtime(home), str(paths[1]))
                 (state / 'app-server.pid').write_text('synthetic')
-                self.assertEqual(Catalog.find_ssh_runtime(home), str(paths[0]))
+                self.assertEqual(Catalog.find_ssh_runtime(home), str(paths[1]))
                 (state / 'daemon.pid').write_text('synthetic')
-                self.assertEqual(Catalog.find_ssh_runtime(home), str(paths[1]), 'Never select stale standalone when dedicated daemon is present')
+                self.assertEqual(Catalog.find_ssh_runtime(home), str(paths[1]))
                 which.return_value = str(paths[2])
                 self.assertEqual(Catalog.find_ssh_runtime(home), str(paths[2]))
 

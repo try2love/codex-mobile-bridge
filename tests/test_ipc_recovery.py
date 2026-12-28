@@ -71,38 +71,23 @@ class RecoveryTests(unittest.TestCase):
             request.assert_called_once()
         self.assertFalse(session.connected)
 
-    def test_idle_release_never_initializes_an_absent_or_closed_legacy_route(self):
-        ipc = self.bridge.ipc
-        with patch.object(ipc, '_legacy_connection', side_effect=AssertionError('retirement must not connect')):
-            for legacy in (None, DesktopIPC('/fixture/not-connected')):
-                session = self.bridge.session(THREAD)
-                session.touched = time.monotonic() - 301
-                ipc.hosted = True
-                ipc.legacy_owners.add(session.owner)
-                ipc.legacy = legacy
-                try:
-                    self.bridge._maintain_session(session)
-                    self.assertNotIn(THREAD, self.bridge.live)
-                finally:
-                    ipc.hosted = False
-                    ipc.legacy_owners.clear()
-                    ipc.legacy = None
-
-    def test_idle_release_uses_the_existing_legacy_subscription(self):
+    def test_idle_release_does_not_reconnect_the_retired_local_route(self):
         ipc = self.bridge.ipc
         session = self.bridge.session(THREAD)
         session.touched = time.monotonic() - 301
         ipc.hosted = True
-        ipc.legacy_owners.add(session.owner)
-        legacy = ipc.legacy = Mock()
+        disconnected = IPCError('桌面连接已断开')
         try:
-            with patch.object(ipc, '_legacy_connection', side_effect=AssertionError('must not reconnect')):
+            with patch.object(ipc, '_send', side_effect=disconnected) as send, \
+                    patch.object(ipc, '_remote_connection', side_effect=AssertionError('local release used remote routing')):
                 self.bridge._maintain_session(session)
-            legacy.follow.assert_called_once_with(THREAD, session.owner, False, self.bridge.native_host)
+            self.assertEqual(send.call_count, 1)
+            message = send.call_args.args[0]
+            self.assertEqual(message['method'], 'thread-stream-following-changed')
+            self.assertEqual(message['params'], {'hostId': 'local', 'conversationId': THREAD, 'following': False})
+            self.assertNotIn(THREAD, self.bridge.live)
         finally:
             ipc.hosted = False
-            ipc.legacy = None
-            ipc.legacy_owners.clear()
 
     def test_uncertain_write_is_never_replayed_as_an_owner_recovery(self):
         session = self.bridge.session(THREAD)

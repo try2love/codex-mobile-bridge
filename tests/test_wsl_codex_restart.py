@@ -88,7 +88,7 @@ class WslCodexColdRestartTests(unittest.TestCase):
         self.entry._account_route = lambda: {'managed': False}
         self.entry.capture_account_drafts = Mock(return_value={})
         self.entry.complete_account_drafts = Mock(return_value=[])
-        self.session = self.entry.session(self.identifier, attach=False)
+        self.session = self.entry.account_session(self.identifier)
         self.session.loading = False
         self.daemon = {'pid': 123, 'startTicks': '456', 'executable': '/fixture/codex', 'socket': '/fixture/control.sock'}
         self.entry.daemon_identity = dict(self.daemon)
@@ -111,7 +111,7 @@ class WslCodexColdRestartTests(unittest.TestCase):
         self.inspect = self.mocks.start(patch.object(native, 'inspect', side_effect=lambda *_: {'daemons': [self.daemon] if self.running else [], 'blockers': []}))
         self.stop = self.mocks.start(patch.object(native, 'stop', side_effect=self.stop_native))
         self.start = self.mocks.start(patch.object(native, 'start', side_effect=self.start_native))
-        def runtime(allow_start=False):
+        def runtime():
             self.entry.server = self.new
             self.entry.generation = 'replacement-generation'
             return self.new
@@ -286,7 +286,7 @@ class WslCodexColdRestartTests(unittest.TestCase):
             return original_new(method, params)
         self.old.request, self.new.request = old_request, new_request
         self.entry.subscriptions[second] = self.entry.generation
-        self.entry.session(second, attach=False).loading = False
+        self.entry.account_session(second).loading = False
         first = self.accounts.change(self.request())
         self.assertTrue(first['restartPending'])
         pending = json.loads((self.entry.data_dir / 'account-restart.json').read_text())
@@ -318,9 +318,8 @@ class WslCodexColdRestartTests(unittest.TestCase):
         self.assertTrue(result['restartVerified'])
         self.assertEqual(result['draftContinuations'][0]['id'], self.identifier)
         self.assertEqual(result['draftContinuations'][0]['previousAccountIdentity'], old)
-        view = self.entry.view(self.identifier, attach=False)
-        self.assertEqual(view['draftContinuation']['accountIdentity'], view['draftAccountIdentity'])
-        self.assertEqual(view['draftContinuation']['previousAccountIdentities'], [old])
+        saved = json.loads((self.entry.data_dir/'account-drafts.json').read_text(encoding='utf-8'))
+        self.assertEqual(saved['sessions'][self.identifier]['previousAccountIdentities'], [old])
 
     def test_stopped_daemon_offline_history_receives_draft_lineage_without_starting_codex(self):
         del self.entry.capture_account_drafts

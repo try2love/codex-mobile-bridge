@@ -1,0 +1,32 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Codex Mobile Bridge",
+  "version": "0.1.0",
+  "identifier": "org.codexmobilebridge.rust.preview",
+  "build": { "frontendDist": "frontend" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [{
+      "label": "main", "title": "Codex Mobile Bridge", "url": "desktop/index.html", "visible": false,
+      "width": 1100, "height": 850, "minWidth": 820, "minHeight": 640
+    }],
+    "security": {
+      "capabilities": [{
+        "identifier": "local-console",
+        "windows": ["main"],
+        "permissions": ["allow-desktop-action", "allow-client-install-snapshot", "core:window:allow-set-title", "core:event:allow-listen", "core:event:allow-unlisten"]
+      }, {
+        "identifier": "zcode-login",
+        "windows": ["zcode-login"],
+        "local": false,
+        "remote": { "urls": ["https://zcode.z.ai/remote/v4*"] },
+        "permissions": ["allow-zcode-login-complete"],
+        "platforms": ["windows"]
+      }]
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["../../desktop/assets/icon.png", "../../desktop/assets/icon.ico"]
+  }
+}

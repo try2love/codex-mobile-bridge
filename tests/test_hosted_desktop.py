@@ -21,6 +21,19 @@ from bridge.clients.codex.ipc import DesktopIPC, IPCError, validate_stream_state
 
 
 class HostedOwnerTests(unittest.TestCase):
+    def test_hosted_sessions_never_construct_the_retired_cli_proxy(self):
+        with tempfile.TemporaryDirectory() as folder:
+            router = Mock()
+            with patch('bridge.clients.codex.cli_session.CodexAppServer',
+                       side_effect=AssertionError('Hosted must not construct the legacy CLI proxy')) as legacy_client:
+                sessions = HostedSessions(folder, router, lambda *_: None, lambda *_: None)
+            try:
+                self.assertIsInstance(sessions.client, desktop_host._NativeClient)
+                self.assertIs(sessions.client.router, router)
+                legacy_client.assert_not_called()
+            finally:
+                sessions._disconnect()
+
     def test_desktop_readiness_uses_native_endpoint_or_real_desktop_snapshot(self):
         from bridge.app.service import Bridge
         bridge = SimpleNamespace(local=True, observation_enabled=lambda:True, codex_home=Path('/fixture'),
@@ -82,12 +95,35 @@ class HostedOwnerTests(unittest.TestCase):
             self.assertEqual(runtime.desktop_owner(main, main['image']), (main, None))
             self.assertEqual(runtime.desktop_owner(host, main['image']), (main, host))
 
-    def test_invalid_hosted_record_never_falls_back_to_the_legacy_socket(self):
+    def test_invalid_hosted_record_never_connects_to_the_old_socket(self):
         ipc = DesktopIPC('/legacy.sock', codex_home='/fixture')
         with patch.object(runtime, 'hosted_endpoint', side_effect=ValueError('generation changed')), \
              patch('bridge.clients.codex.ipc.connect_stream') as connect:
             with self.assertRaises(IPCError): ipc.connect()
             connect.assert_not_called()
+
+    def test_missing_hosted_endpoint_rejects_old_local_ipc_without_connecting(self):
+        ipc = DesktopIPC('/legacy.sock', codex_home='/fixture')
+        with patch.object(runtime, 'hosted_endpoint', return_value=None), \
+             patch('bridge.clients.codex.ipc.connect_stream') as connect:
+            with self.assertRaisesRegex(IPCError, '旧 IPC 连接不再兼容'):
+                ipc.connect()
+            connect.assert_not_called()
+
+    def test_existing_hosted_socket_is_closed_if_its_record_disappears_before_request(self):
+        disconnected = Mock()
+        ipc = DesktopIPC('/legacy.sock', on_disconnect=disconnected, codex_home='/fixture')
+        old = Mock()
+        ipc.socket, ipc.client_id, ipc.hosted = old, 'client', True
+        ipc.path, ipc.hosted_generation = '/fixture/host.sock', 'generation'
+        with patch.object(runtime, 'hosted_endpoint', return_value=None), \
+                patch.object(ipc, '_send') as send:
+            with self.assertRaisesRegex(IPCError, '本机 Codex Desktop 连接已变化'):
+                ipc.request('thread-owner-discovery', {'conversationId': 'thread'})
+            send.assert_not_called()
+        old.shutdown.assert_called_once()
+        old.close.assert_called_once()
+        disconnected.assert_called_once()
 
     def test_windows_follower_owns_a_duplicate_and_closes_it_on_setup_failure(self):
         from bridge.platforms.windows import local_service
@@ -669,6 +705,41 @@ class HostedSessionTests(unittest.TestCase):
         self.assertEqual([m for m in self.writes if m.get('id') == 41],
                          [{'id': 41, 'result': {'decision': 'decline'}}])
 
+    def test_approval_and_user_input_reply_to_original_jsonrpc_id(self):
+        self.sessions.attach('t')
+        for request_id, method, desktop_method, payload, expected in [
+            (73, 'item/commandExecution/requestApproval', 'thread-follower-command-approval-decision',
+             {'decision': 'decline'}, {'decision': 'decline'}),
+            (74, 'item/tool/requestUserInput', 'thread-follower-submit-user-input',
+             {'response': {'answers': {'choice': {'answers': ['continue']}}}},
+             {'answers': {'choice': {'answers': ['continue']}}}),
+        ]:
+            with self.subTest(method=method), patch.object(self.sessions, '_queue_refresh'):
+                self.router.from_native({'id': request_id, 'method': method,
+                                         'params': {'threadId': 't'}})
+                self.assertEqual(self.sessions.call('t', desktop_method,
+                                                    {'requestId': request_id, **payload}), {'submitted': True})
+                self.assertEqual([message for message in self.writes if message.get('id') == request_id],
+                                 [{'id': request_id, 'result': expected}])
+                self.assertNotIn(request_id, self.sessions.requests['t'])
+
+    def test_uncertain_hosted_approval_response_is_never_replayed(self):
+        self.sessions.attach('t')
+        request_id = 91
+        self.router.from_native({'id': request_id, 'method': 'item/tool/requestUserInput',
+                                 'params': {'threadId': 't'}})
+        with patch.object(self.router, 'respond',
+                          side_effect=AppServerUnknownResult('response may have been sent')) as respond, \
+                patch.object(self.sessions, '_queue_refresh'):
+            with self.assertRaises(AppServerUnknownResult):
+                self.sessions.call('t', 'thread-follower-submit-user-input',
+                    {'requestId': request_id, 'response': {'answers': {'choice': {'answers': ['yes']}}}})
+            self.assertNotIn(request_id, self.sessions.requests['t'])
+            with self.assertRaises(AppServerUnavailable):
+                self.sessions.call('t', 'thread-follower-submit-user-input',
+                    {'requestId': request_id, 'response': {'answers': {'choice': {'answers': ['yes']}}}})
+            respond.assert_called_once_with(request_id, {'answers': {'choice': {'answers': ['yes']}}}, thread_id='t')
+
     def test_production_ipc_handshake_follow_and_owner_use_the_same_runtime(self):
         left, right = socket.socketpair()
         self.addCleanup(left.close); self.addCleanup(right.close)
@@ -693,20 +764,19 @@ class HostedSessionTests(unittest.TestCase):
             self.assertTrue(delivered.wait(2))
             self.assertEqual(snapshots[-1]['params']['change']['conversationState']['id'], 't')
             ipc.follow('t', owner, False)
-            with patch.object(ipc, '_legacy_connection') as old:
+            with patch.object(ipc, '_remote_connection') as remote:
                 with self.assertRaisesRegex(IPCError, 'no-client-found'):
                     ipc.request('thread-owner-discovery', {'hostId': 'local', 'conversationId': 'cold'})
-                old.assert_not_called()
-            legacy = Mock()
-            legacy.request.return_value = {'resultType': 'success', 'handledByClientId': 'original-ide-owner',
-                                           'result': {'ok': True}}
-            with patch.object(ipc, '_legacy_connection', return_value=legacy):
-                self.assertEqual(ipc.owner('ide-thread'), 'original-ide-owner')
-                ipc.follow('ide-thread', 'original-ide-owner')
-                legacy.follow.assert_called_once_with('ide-thread', 'original-ide-owner', True, 'local')
-                ipc.request('thread-follower-interrupt-turn', {'conversationId': 'ide-thread'},
-                            target='original-ide-owner')
-                self.assertEqual(legacy.request.call_args.args[0], 'thread-follower-interrupt-turn')
+                remote.assert_not_called()
+            remote = Mock()
+            remote.request.return_value = {'resultType': 'success', 'result': {'ok': True}}
+            with patch.object(ipc, '_remote_connection', return_value=remote):
+                self.assertEqual(ipc.request('thread-follower-interrupt-turn', {'conversationId': 'remote-thread'},
+                                             target='remote-owner', host='remote:test')['result'], {'ok': True})
+                remote.request.assert_called_once_with('thread-follower-interrupt-turn',
+                    {'conversationId': 'remote-thread'}, 'remote-owner', 'remote:test', 15, deadline=None)
+                ipc.follow('remote-thread', 'remote-owner', host='remote:test')
+                remote.follow.assert_called_once_with('remote-thread', 'remote-owner', True, 'remote:test')
         self.assertFalse(any(m.get('method') in ('thread/resume', 'turn/start') for m in self.writes))
 
     def test_quota_preflight_reads_fresh_native_failure_through_hosted_ipc(self):

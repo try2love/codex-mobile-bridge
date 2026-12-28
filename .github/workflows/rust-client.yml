@@ -1,0 +1,130 @@
+name: Rust client
+on:
+  pull_request:
+    paths: ['rust/**', 'Cargo.*', 'scripts/check-rust-boundaries.cjs', 'scripts/*linux*.sh', 'scripts/*windows*.ps1', 'scripts/package-rust-*', 'scripts/smoke-rust-web.cjs', 'docs/linux-rust.md', 'docs/macos-rust.md', 'docs/windows-rust.md', 'desktop/**', 'web/**', 'bridge/clients/deepseek/plugin/**', 'bridge/clients/deepseek/host.mjs', 'bridge/clients/LICENSE.coding-mobile', 'LICENSE', 'NOTICE', 'package.json', '.github/workflows/rust-client.yml']
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  remote-helper:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: bash scripts/package-rust-linux.sh remote
+      - name: Verify helper manifest
+        shell: bash
+        run: |
+          test -f .local/remote-helper/linux-x64/bridge-remote
+          test -f .local/remote-helper/linux-x64/bridge-remote.manifest.json
+          sum=$(sha256sum .local/remote-helper/linux-x64/bridge-remote | cut -d ' ' -f 1)
+          manifest_sum=$(sed -n 's/.*"sha256": "\([0-9a-f]\{64\}\)".*/\1/p' .local/remote-helper/linux-x64/bridge-remote.manifest.json)
+          test "$sum" = "$manifest_sum"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bridge-remote-linux-x64
+          path: .local/remote-helper/linux-x64/*
+          if-no-files-found: error
+  linux-cli:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y util-linux
+      - run: cargo test --locked -p bridge-cli -p bridge-gateway
+      - run: bash scripts/package-rust-linux.sh cli
+      - run: cd dist/rust-linux && sha256sum -c *.sha256
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify packaged CLI, SSH helper and Gateway lifecycle
+        shell: bash
+        run: |
+          tar -xzf dist/rust-linux/bridge-cli-*.tar.gz -C dist/rust-linux
+          node scripts/smoke-rust-web.cjs --packaged --ssh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bridge-cli-linux-${{ runner.arch }}
+          path: dist/rust-linux/bridge-cli-*.tar.gz*
+          if-no-files-found: error
+  client:
+    needs: remote-helper
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-26, macos-15-intel, ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev xvfb xauth openbox xdotool wmctrl x11-utils iproute2 dbus-x11 zip unzip
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - run: rustup default stable
+      - run: node scripts/check-rust-boundaries.cjs
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - run: cargo build --locked --workspace
+      - if: runner.os == 'Windows'
+        uses: actions/download-artifact@v4
+        with:
+          name: bridge-remote-linux-x64
+          path: .local/remote-helper/linux-x64
+      - if: runner.os == 'Windows'
+        name: Build and verify Windows Rust package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/package-rust-windows.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Windows Rust package failed with exit code $LASTEXITCODE." }
+          $zip = Resolve-Path -LiteralPath 'dist/rust-windows/bridge-desktop-windows-x64.zip'
+          $checksumPath = "$($zip).sha256"
+          $line = (Get-Content -LiteralPath $checksumPath -Raw).Trim()
+          if ($line -notmatch '^([0-9a-f]{64})  bridge-desktop-windows-x64\.zip$') { throw 'Invalid Windows Rust package checksum sidecar.' }
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne $Matches[1]) { throw 'Windows Rust package checksum mismatch.' }
+      - if: runner.os == 'Windows'
+        name: Exercise isolated Windows install transaction
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/test-rust-windows-preview-install.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Windows preview install test failed with exit code $LASTEXITCODE." }
+      - if: runner.os == 'Linux'
+        name: Smoke desktop without Gateway listener
+        run: |
+          bash scripts/package-rust-linux.sh desktop
+          cd dist/rust-linux
+          sha256sum -c *.sha256
+          tar -xzf bridge-desktop-*.tar.gz
+          desktop=$(realpath bridge-desktop-*/bridge-desktop)
+          cd ../..
+          dbus-run-session -- xvfb-run -a bash -ec 'export CMB_TEST_DISPLAY="$DISPLAY"; timeout 90 bash scripts/smoke-rust-linux.sh "$1"' smoke "$desktop"
+      - if: matrix.os == 'ubuntu-22.04'
+        name: Smoke Linux CLI Gateway persistence and web UI
+        run: |
+          npm ci --ignore-scripts
+          npx playwright install --with-deps chromium webkit
+          node scripts/smoke-rust-web.cjs
+      - if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bridge-desktop-linux-${{ runner.arch }}
+          path: dist/rust-linux/bridge-desktop-*.tar.gz*
+          if-no-files-found: error
+      - if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bridge-desktop-windows-x64
+          path: dist/rust-windows/bridge-desktop-windows-x64.zip*
+          if-no-files-found: error

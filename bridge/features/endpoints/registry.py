@@ -13,7 +13,6 @@ except ModuleNotFoundError:  # Python 3.9 and 3.10 gateway builds
     from bridge.vendor.wsl_tomli import loads as load_toml
 
 from bridge.app.lifecycle import private_json
-from bridge.clients.codex.remote import RemoteUnavailable
 
 
 def codex_list_hosts(ssh_hosts, entries):
@@ -335,17 +334,6 @@ class Entries:
                     from bridge.features.endpoints.wsl import WslEntry
                     self.bridges[identifier] = WslEntry(row, self.directory / identifier[4:])
             return self.bridges[identifier]
-
-    def lists(self, **options):
-        with self.lock:
-            identifiers = [r['id'] for r in self.entries if r.get('enabled', True)]
-        groups, errors = [], []
-        for identifier in identifiers:
-            try:
-                groups.extend(self.get(identifier).list(**options))
-            except (OSError, ValueError, RemoteUnavailable) as exc:
-                errors.append({'host': identifier, 'label': 'WSL', 'error': str(exc)})
-        return groups, errors
 
     def close(self):
         self.closed.set()

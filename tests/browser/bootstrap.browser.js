@@ -1,4 +1,4 @@
-// Use only with bootstrap-fixture.py, then call and await this function.
+// Use only with bridge-tools bootstrap-fixture, then call and await this function.
 async function runBootstrapBrowserChecks(){
   const state=await (await fetch('/__state')).json(),probe=window.__startupTest;
   const check=(value,message)=>{if(!value)throw Error(message);};

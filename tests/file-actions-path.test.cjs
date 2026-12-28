@@ -17,6 +17,15 @@ test('file and folder menus copy target metadata and retain download URLs',async
     await copy.onclick();assert.equal(c.copied,absolutePath);assert.deepEqual(calls,['/workspace/info?path=中文/item']);
   }
 });
+test('unavailable archive and large downloads keep the existing copy action only',()=>{
+ for(const kind of ['file','directory']){
+  const c=fixture(),session={},workbench={current:session,url:()=>'/download'};
+  c.window.BridgeFileActions.menu(workbench,session,{kind,name:'item',path:'item',downloadable:false});
+  const items=c.document.body.children[0].children;
+  assert.equal(items.some(n=>n.tag==='a'||n.tag==='p'),false);
+  assert.ok(items.some(n=>n.textContent==='复制绝对路径'));
+ }
+});
 test('a changed workspace cannot copy a stale target path',async()=>{
   const c=fixture(),session={},workbench={current:session,url:()=>'/info',request:async()=>{workbench.current={};return {absolutePath:'/secret'};}};
   c.window.BridgeFileActions.menu(workbench,session,{kind:'file',name:'item',path:'item'});

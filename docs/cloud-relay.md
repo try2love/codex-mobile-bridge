@@ -5,6 +5,14 @@ recorded separately, not a guarantee of signed push delivery. Direct LAN/HTTPS, 
 shared-relay access remain independent. No real coding-client session is created,
 resumed, or switched by cloud notification observation.
 
+> **Legacy runtime note:** The setup and IPC details below describe the Python/Electron
+> client that is retained only as migration reference. The Rust/Tauri desktop does not
+> start a separate local management worker, host an HTTP Gateway, or create a Bridge
+> named pipe or Unix socket. On Linux, only `bridge-cli` keeps a service process after its
+> interactive console exits, using a private lock/status file and pidfd rather than a
+> management socket. See [Rust client boundaries](codex-cli.md) and [Linux Rust guide](linux-rust.md)
+> for the current runtime.
+
 ## Desktop setup and approval
 
 Source desktop runs require the Python dependencies in `requirements-desktop.txt`,

@@ -24,7 +24,7 @@ from bridge.features.sessions.model import retain_async_question_answers
 
 from .app_server import (AppServerError, AppServerRequestNotSent, AppServerUnavailable, AppServerUnsupported,
                          AppServerUnknownResult, response_result)
-from .cli_session import CliSessions
+from .cli_session import AppServerSessions
 from .desktop_stdio import DesktopStdio, MAX_LINE, METADATA_METHODS
 from .ipc_json import FrameReader, JsonLine, iter_wire_json
 from .ipc import DesktopIPC, IPCError, validate_stream_state
@@ -124,12 +124,11 @@ class _NativeClient:
             self.router.respond(request_id, result, thread_id=request['params']['threadId'])
 
 
-class HostedSessions(CliSessions):
+class HostedSessions(AppServerSessions):
     """Reuse native event normalization and operations, with no CLI activation."""
     def __init__(self, home, router, on_state, on_disconnect):
-        super().__init__(home, self._mark_dirty, on_disconnect)
+        super().__init__(home, self._mark_dirty, on_disconnect, app_server_client=_NativeClient(router))
         self.publish_state = on_state
-        self.client = _NativeClient(router)
         self.router = router
         self.app_metadata = {}
         self.subscribers = {}
@@ -185,7 +184,7 @@ class HostedSessions(CliSessions):
         return self.refresh(thread_id)
 
     def _state(self, thread, requests, metadata):
-        state = CliSessions._state(thread, requests, metadata)
+        state = AppServerSessions._state(thread, requests, metadata)
         if 'turnsPagination' in thread:
             state['turnsPagination'] = dict(thread['turnsPagination'])
         for original, turn in zip(thread.get('turns', []), state['turns']):

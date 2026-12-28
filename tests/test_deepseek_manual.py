@@ -105,6 +105,7 @@ class ManualPluginTests(unittest.TestCase):
             self.assertEqual(set(archive.getnames()), {'package/'+name for name in package_files()})
             manifest = json.load(archive.extractfile('package/package.json'))
             self.assertEqual(manifest['engines']['dsh'], '*')
+            self.assertNotIn('scripts', manifest)
         with self.assertRaises(FileExistsError): export_package(str(self.root))
 
     def modern(self, version='0.2.0', revision=11):

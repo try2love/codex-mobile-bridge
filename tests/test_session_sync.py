@@ -473,50 +473,6 @@ def raw_example():
     ]} for turn in example_turns() for user, tool, assistant in [turn['messages']]]
 
 
-class WslProviderSyncTests(unittest.TestCase):
-    def test_wsl_passive_follow_and_remote_revision_do_not_activate_a_writer(self):
-        from bridge.features.endpoints.wsl import Session, WslEntry
-        session = Session(test_bridge.THREAD)
-        read_store = Mock()
-        read_store.history_revision.return_value = [7, 8, 9]
-        read_store.history.return_value = {'id': test_bridge.THREAD, 'turns': raw_example()}
-        endpoint = SimpleNamespace(store=read_store, session=Mock(return_value=session),
-                                   view=lambda sid, **opts: session.view(process_bodies=opts['process_bodies']),
-                                   _refresh=Mock())
-        endpoint._sync_saved_history = lambda current, **opts: WslEntry._sync_saved_history(endpoint, current, **opts)
-        read = lambda mode, **opts: WslEntry.timeline_read(endpoint, test_bridge.THREAD, 'sync', sync_mode=mode, **opts)
-        recent = read('recent')
-        older = read('older', before=recent['before'], limit=100)
-        self.assertEqual(sum(sync.primary(row) for row in recent['rows']), 20)
-        self.assertEqual(sum(sync.primary(row) for row in older['rows']), 100)
-        self.assertTrue(read('older', before=recent['before'], limit=100, ifVersion=older['version'])['notModified'])
-        self.assertTrue(read('watch', ifVersion=recent['sourceVersion'])['notModified'])
-        self.assertEqual(read_store.history.call_count, 1)
-        endpoint._refresh.assert_not_called()
-        endpoint.session.assert_called_with(test_bridge.THREAD, attach=False)
-
-    def test_cached_wsl_detail_after_gateway_restart_reaches_older_than_eight_windows(self):
-        from bridge.features.endpoints.wsl import Session, WslEntry
-        session = Session(test_bridge.THREAD)
-        turns = [{'turnId': f't-{i}', 'status': 'completed', 'items': [
-            {'id': f'a-{i}', 'type': 'agentMessage', 'text': f'answer {i}'}]} for i in range(901)]
-        store = Mock()
-        store.history_revision.return_value = [1, 2, 3]
-        store.history.side_effect = lambda sid, turn_limit: {
-            'id': sid, 'turns': turns[-turn_limit:],
-            'turnsPagination': {'hasLoadedOldest': turn_limit >= len(turns)}}
-        endpoint = SimpleNamespace(store=store, session=Mock(return_value=session),
-                                   view=lambda sid, **opts: session.view(process_bodies=opts['process_bodies']),
-                                   _refresh=Mock())
-        endpoint._sync_saved_history = lambda current, **opts: WslEntry._sync_saved_history(endpoint, current, **opts)
-        key = projection([{'id': 't-0', 'messages': [
-            {'id': 'a-0', 'role': 'assistant', 'kind': 'agentMessage', 'text': 'answer 0'}]}]).rows[0]['key']
-        result = WslEntry.timeline_read(endpoint, test_bridge.THREAD, 'sync', sync_mode='body', key=key)
-        self.assertEqual(result['text'], 'answer 0')
-        self.assertLess(store.history.call_count, 9)
-        endpoint._refresh.assert_not_called()
-
-
 class CodexProviderSyncTests(unittest.TestCase):
     setUp = test_bridge.IntegrationTests.setUp
     tearDown = test_bridge.IntegrationTests.tearDown

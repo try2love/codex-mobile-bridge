@@ -96,17 +96,6 @@ class CodexDirectoryIdentity(unittest.TestCase):
             self.assertEqual(combined['skills'], first['skills'])
             self.assertEqual(fetch.call_count, 2)
 
-    def test_native_cli_default_provider_uses_same_effective_config_identity(self):
-        bridge = Bridge.__new__(Bridge)
-        bridge.host, bridge.codex_home = 'local', self.home
-        bridge.cli_sessions = SimpleNamespace(alias=None, client=SimpleNamespace(request=Mock(
-            side_effect=lambda method, params, **kwargs: {'config': {
-                'profile': 'chosen', 'profiles': {'chosen': {'model_provider': 'project-route'}}}}
-            if method == 'config/read' else {'account': {'type': 'chatgpt'}})))
-        self.assertEqual(bridge._native_model_identity(str(self.project), None),
-                         bridge._native_model_identity(str(self.project), 'project-route'))
-
-
 class DesktopDirectorySharing(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(dir=ROOT/'.tmp'); self.addCleanup(temporary.cleanup)

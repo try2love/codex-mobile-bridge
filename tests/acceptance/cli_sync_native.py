@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 
 from bridge.features.accounts.accounts import Accounts, ManagedRPC
 from bridge.features.accounts.cli_sync import LocalCliSync
-from bridge.clients.codex.cli_session import CliSessions
+from bridge.clients.codex.cli_session import CodexCliRuntime
 
 
 class MockAPI(BaseHTTPRequestHandler):
@@ -97,7 +97,7 @@ def main():
         for key in ('OPENAI_API_KEY', 'OPENAI_BASE_URL', 'CODEX_INTERNAL_ORIGINATOR_OVERRIDE',
                     'CODEX_THREAD_ID', 'CODEX_SESSION_ID'):
             proxy[key] = ''
-        cli = CliSessions(home, lambda *_: None, lambda *_: None, cli=executable)
+        cli = CodexCliRuntime(home, cli=executable)
         bridge = SimpleNamespace(codex_home=home, data_dir=root, catalog_reader=SimpleNamespace(
             executable=Path(executable)), remote_bridges={}, live={}, submissions={},
             lock=threading.RLock(), cli_sessions=cli)
@@ -129,14 +129,6 @@ def main():
                 assert sync.verify('codex', a)['status'] == 'verified'
                 native_turn(home, executable, project, a['model'])
                 assert len([call for call in servers[0].calls if call[0] == 'model']) == 2
-                cli.joined['fixture-thread'] = object()
-                try:
-                    sync.preflight('codex')
-                except ValueError:
-                    pass
-                else:
-                    raise AssertionError('Joined CLI session did not block switching')
-                cli.joined.clear()
                 state = home/'app-server-daemon'
                 state.mkdir()
                 (state/'daemon.pid').write_text('999999999\n')
@@ -155,7 +147,7 @@ def main():
                 expected = ('model', '/v1/responses', 'Bearer fixture-key-B', 'fixture-model-B')
                 assert expected in servers[1].calls, [(kind, path, model) for kind, path, _, model in servers[1].calls]
                 blocked = sum(kind == 'external' for server in servers for kind, *_ in server.calls)
-                print('PASS: stopped Desktop; native A/B endpoints, credentials, and models; injected B rollback restores A native turn; joined and unknown-daemon blockers; '
+                print('PASS: stopped Desktop; native A/B endpoints, credentials, and models; injected B rollback restores A native turn; unknown-daemon blocker; '
                       f'{blocked} external CONNECT attempts denied')
         finally:
             for server in servers:

@@ -79,7 +79,7 @@ java += list((work / 'gen').rglob('*.java')) + [ROOT / 'mobile/tests/AndroidClou
 run(jdk / 'bin/javac', '--release', '8', '-encoding', 'UTF-8', '-classpath', str(android) + os.pathsep + str(tools / 'zxing-core-3.5.3.jar'), '-d', work / 'classes', *java)
 run(build_tools / 'd8', '--lib', android, '--min-api', '26', '--output', work / 'dex', *list((work / 'classes').rglob('*.class')), tools / 'zxing-core-3.5.3.jar')
 shell = work / 'offline-shell'
-run('python3', '-B', ROOT / 'scripts/build-offline-shell.py', shell)
+run('cargo', 'run', '--locked', '--quiet', '-p', 'bridge-tools', '--bin', 'build-offline-shell', '--', shell)
 with zipfile.ZipFile(work / 'base.apk', 'a') as archive:
     archive.writestr('assets/cmb-cloud.enabled', 'fixture')
     archive.write(ROOT / 'mobile/shared/cloud/src/host.js', 'assets/cmb-cloud-host.js')

@@ -42,8 +42,7 @@ class SshIsolationTests(unittest.TestCase):
         local, remote = Bridge.__new__(Bridge), Bridge.__new__(Bridge)
         local.host, remote.host = 'local', 'remote:fixture'
         local.accounts = remote.accounts = accounts
-        local._cli_recovery_record = remote._cli_recovery_record = lambda: {}
-        local.released_cli = Mock(); local.ipc = Mock(); local.ipc.endpoint_changed.return_value = False
+        local.ipc = Mock(); local.ipc.endpoint_changed.return_value = False
         session = LiveSession('local-thread')
         session.connected = True
         session.runtime = 'desktop'

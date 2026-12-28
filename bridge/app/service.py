@@ -30,7 +30,7 @@ from bridge.clients.codex.ipc import (DesktopIPC, IPCError, StreamCompatibilityE
                                      KNOWN_STREAM_VERSIONS, validate_stream_version, validate_stream_state)
 from bridge.clients.errors import TaskStateUnavailable, TaskAuditIncomplete
 from bridge.clients.codex.app_server import AppServerError, AppServerUnavailable
-from bridge.clients.codex.cli_session import CliSessions
+from bridge.clients.codex.cli_session import CodexCliRuntime
 from bridge.features.sessions.identity import same_cwd
 from bridge.clients.desktop_app import DesktopApp
 from bridge.clients.codex.transport import ipc_endpoint
@@ -41,8 +41,7 @@ from bridge.features.workspace.files import artifact_paths, referenced_model_ima
 from bridge.features.workspace.visualize import identifier as visualization_id, read_source as read_visualization
 from bridge.features.workspace.visualize_payload import read_request as visualization_read_request
 from bridge.features.workspace.workspace import operate as workspace_operation
-from bridge.clients.codex.catalog import Catalog, CatalogError, CatalogIdentityChanged, ModelStore, MODEL_REFRESH_SECONDS
-from bridge.platforms.codex_daemon_env import DaemonEnvironmentUnavailable
+from bridge.clients.codex.catalog import Catalog
 from bridge.clients.codex.remote import AppHosts, RemoteStore, RemoteCatalog, RemoteUnavailable, ssh_read, ssh_download, payload, project_path_name, ssh_connection, retry_ssh
 from bridge.features.sessions.create import (
     archive_thread, rename_thread, independent_directory, create_empty, fork_copy, fork_attached, open_in_desktop, open_project_in_desktop,
@@ -53,10 +52,6 @@ from bridge.features.sessions.archive import ArchiveCommands
 from bridge.features.sessions.deletion import DeleteCommands, deletion_scope, delete_native
 from bridge.features.sessions.compaction import CompactCommands
 from bridge.features.sessions.quota_continue import candidate as quota_candidate, CONTINUE_TEXT, quota_windows, scope_stamp, QuotaDeferred
-from bridge.features.sessions.cli_release import ReleasedSessions
-from bridge.features.sessions.cli_force import CliForce, maintenance_daemon_status
-from bridge.features.sessions.cli_scope import CliScope
-from bridge.features.sessions.cli_maintenance import CliMaintenance, CliTasksPending, maintenance_receipt
 from bridge.features.sessions.organization_commands import OrganizationCommands
 from bridge.features.sessions.organization import OrganizationNotSent
 from bridge.features.sessions.pins import SessionPins
@@ -79,6 +74,10 @@ from bridge.clients.codex.remote import upload_file
 
 class SubmissionRejected(ValueError):
     """The request was rejected before any submission was recorded or sent."""
+
+
+class DirectCodexRetiredError(RuntimeError):
+    pass
 
 
 class LiveSession:
@@ -137,7 +136,6 @@ class LiveSession:
         self.history_time_key = None
         self.history_time_attempts = 0
         self.error = None
-        self.cli_recovery = None
         self.rebuild_recommended = False
         self.desktop_restart_recommended = False
         self.desktop_stream_error = None
@@ -333,12 +331,8 @@ class LiveSession:
             result["loadingHistory"] = self.state is None and self.history_state is None
             if self.access is not None:
                 result["access"] = dict(self.access)
-            if self.cli_recovery is not None:
-                result['cliRecovery'] = dict(self.cli_recovery)
-                if self.cli_recovery.get('reason') == 'modelProviderMismatch' and 'access' in result:
-                    result['access'].update(readOnly=True, canSend=False)
             result['capabilities']['resumeTask'] = bool(self.connected and not self.activating and not self.connecting and
-                not result['loadingHistory'] and self.runtime in ('desktop', 'cli') and resumable_turn(source) and
+                not result['loadingHistory'] and self.runtime == 'desktop' and resumable_turn(source) and
                 (self.access is None or result.get('access', {}).get('canSend')))
             self.tool_images = {
                 attachment['desktopId']: dict(attachment)
@@ -383,10 +377,6 @@ class Bridge:
         self.archive_commands = ArchiveCommands(data_dir)
         self.delete_commands = DeleteCommands(data_dir, private_json)
         self.compact_commands = CompactCommands(data_dir, private_json)
-        self.released_cli = ReleasedSessions(data_dir, private_json)
-        self.cli_maintenance = CliMaintenance()
-        self.cli_force = CliForce(self, private_json)
-        self.cli_scope = CliScope(self, private_json)
         self.organization_commands = OrganizationCommands(data_dir, private_json)
         self.hosts = AppHosts(codex_home)
         self.directory_projects = Projects(data_dir)
@@ -428,20 +418,18 @@ class Bridge:
         self._open_desktop = open_in_desktop
         self.live = {}
         self.origins = {}
-        self.cli_sessions = cli_sessions or CliSessions(self.codex_home, self._cli_state, self._cli_disconnected,
-            cli=codex_bin or 'codex', alias=alias, allow_installed_runtime=self.local, clear_sqlite_home=host.startswith('codex:'))
+        self.cli_sessions = cli_sessions or CodexCliRuntime(
+            self.codex_home, cli=codex_bin or 'codex', alias=alias,
+            clear_sqlite_home=host.startswith('codex:'))
         self.lock = threading.RLock()
         self.reconnect_pending = {}
-        self.ipc = DesktopIPC(ipc_path or ipc_endpoint(codex_home), self._event, self._disconnected,
-                              codex_home=codex_home if host == 'local' and not ipc_path else None)
+        local_desktop = host == 'local'
+        endpoint = ipc_endpoint(codex_home) if local_desktop else ipc_path or ipc_endpoint(codex_home)
+        self.ipc = DesktopIPC(endpoint, self._event, self._disconnected,
+                              codex_home=codex_home if local_desktop else None)
         self.side_chats = SideChats(codex_bin, self.codex_home, self.data_dir, self.native_host,
                                    executable_getter=executable_getter, **_runtime_scope(host))
         self.closed = threading.Event()
-        self.native_model_store = ModelStore(self.data_dir)
-        self.native_model_lock = threading.Lock()
-        self.native_model_reads = {}
-        self.native_model_timers = {}
-        self.native_model_refreshing = set()
         Path(data_dir).mkdir(parents=True, exist_ok=True, mode=0o700)
         self.ledger_path = Path(data_dir) / "submissions.json"
         self.submit_lock = threading.Lock()
@@ -462,15 +450,6 @@ class Bridge:
         for key, value in self.submissions.items():
             if value.get("status") == "queued":
                 self.live.setdefault(key.split(":")[0], LiveSession(key.split(":")[0], question_skips=self.question_skips))
-        if alias and isinstance(self.cli_sessions, CliSessions):
-            from bridge.clients.codex.remote import ssh_cli_probe
-            self.cli_scope.target = SimpleNamespace(
-                control=self.cli_sessions.lifecycle, label=self.entry_label or self.host,
-                enabled=self.observation_enabled, guard=lambda: self.accounts.gate if self.accounts else self.message_lock,
-                saved=lambda sid, home: self.cli_sessions.store.call('get', {'thread_id': sid}, home=home),
-                probe=lambda value: ssh_cli_probe(alias, value), impact=self._target_cli_impact,
-                pending=self._target_cli_pending, cancel_queued=self._target_cli_cancel_queued,
-                released=self._target_cli_released)
         threading.Thread(target=self._maintain, daemon=True).start()
         threading.Thread(target=self._upload_gc, daemon=True).start()
 
@@ -552,39 +531,14 @@ class Bridge:
     def _session_goal_available(self, session):
         with session.condition:
             native = session.connected and session.runtime == 'cli'
-            known = session.native_goal_supported
-        if not native:
-            return self._goal_runtime_available()
-        if known is None:
-            try:
-                known = self.cli_sessions.supports_goal(session.id)
-            except GoalError:
-                return False
-            with session.condition:
-                if session.connected and session.runtime == 'cli':
-                    session.native_goal_supported = known
-                    session.access = self._access(session.origin, session)
-                    session.changed()
-        return known is True
+        return False if native else self._goal_runtime_available()
 
     def _refresh_session_goal(self, session):
         if not self._session_goal_available(session):
             return False
         with session.condition:
             native = session.connected and session.runtime == 'cli'
-            due = time.monotonic() >= session.native_goal_refresh_at
-        if native and due:
-            try:
-                goal = normalize_goal_result(self.cli_sessions.get_goal(session.id))
-            except GoalError:
-                return True
-            with session.condition:
-                if session.connected and session.runtime == 'cli' and session.state is not None:
-                    if session.state.get('threadGoal') != goal:
-                        session.state['threadGoal'] = goal
-                        session.changed()
-                    session.native_goal_refresh_at = time.monotonic() + 2
-        return True
+        return not native
 
     def _save_goal_commands(self):
         target = self.goal_commands_path.with_suffix('.tmp')
@@ -594,19 +548,20 @@ class Bridge:
 
     def _native_goal_state(self, thread_id, *, strict=False):
         session = self.live.get(thread_id)
-        if not self.local and not (session and session.origin in ('cli', 'ide') and session.connected and session.runtime == 'cli'):
+        if session and session.runtime == 'cli':
+            raise GoalUnsupported('Python Gateway 的 Direct Codex 目标操作已退役，请使用 Rust/Tauri 客户端。')
+        if not self.local:
             raise GoalUnsupported('目标模式暂不支持 SSH 桌面会话')
-        if self.goal or session and session.origin in ('cli', 'ide') and session.runtime == 'cli':
+        if self.goal:
             try:
                 native = self._goal_call('get_goal', thread_id)
                 # A successful empty answer is authoritative. Do not let a stale
                 # desktop snapshot resurrect a goal that native state has cleared.
                 return normalize_goal_result(native)
             except GoalUnsupported:
-                if session and session.runtime == 'cli':
-                    raise
+                pass
             except GoalError:
-                if strict or session and session.runtime == 'cli':
+                if strict:
                     raise
         native = normalize_goal(read_native_goal(self.codex_home, thread_id))
         if strict and native is None and not native_goal_absent(self.codex_home, thread_id):
@@ -828,18 +783,19 @@ class Bridge:
         raise ValueError('请选择电脑 App 中已保存的项目')
 
     def projects(self, host=None):
-        if host is not None and host not in ({self.host} if self.host.startswith('codex:') else {'local', *self.hosts.hosts()}):
-            raise ValueError('项目环境不存在')
-        hosts = ({self.host} if self.host.startswith('codex:') else {'local', *self.hosts.hosts()}) if host is None else {host}
+        if self.host != 'local' or host not in (None, 'local'):
+            raise DirectCodexRetiredError('Python Gateway 已停止 SSH/WSL Direct Codex 项目接入，请使用 Rust/Tauri 客户端。')
+        hosts = {'local'}
         projects = [dict(project, type=project.get('type', 'desktop'))
-                    for project in self.directory_projects.list(hosts)]
+                    for project in self.directory_projects.list(hosts)
+                    if project.get('type', 'desktop') == 'desktop']
         def identity(project):
             cwd = project.get('cwd') or ''
             cwd = os.path.normcase(os.path.realpath(cwd)) if project['host'] == 'local' else cwd.rstrip('/')
             return project['host'], cwd, project.get('type', 'desktop')
         known = {identity(project): project for project in projects}
         for project in self.hosts.projects():
-            if project['host'] not in hosts:
+            if project['host'] != 'local':
                 continue
             key = identity(project)
             if key in known:
@@ -848,60 +804,29 @@ class Bridge:
                 row = dict(project, type='desktop', nativeProject=True)
                 projects.append(row)
                 known[key] = row
-        candidates = [(self.host, self)] if self.host in hosts else []
-        if self.host == 'local':
-            for remote_host in self.hosts.hosts():
-                if remote_host in hosts:
-                    candidates.append((remote_host, self.for_host(remote_host)))
-        def read(candidate):
-            try:
-                if host is None and isinstance(candidate[1].store, RemoteStore):
-                    return candidate[1].store.poll('list', {'limit': 500})
-                return candidate[1].store.list(limit=500)
-            except (StoreUnavailable, RemoteUnavailable):
-                return []
-        with ThreadPoolExecutor(max_workers=max(1, min(4, len(candidates)))) as pool:
-            groups = list(pool.map(read, candidates))
-        seen = {(project['host'], project['cwd']) for project in projects if project.get('type') == 'cli'}
-        for (host, bridge), rows in zip(candidates, groups):
-            for row in rows:
-                cwd = row.get('cwd')
-                if row.get('origin') not in ('cli', 'ide') or not isinstance(cwd, str) or not cwd or (host, cwd) in seen:
-                    continue
-                seen.add((host, cwd))
-                label = self.host_label if host == self.host else self.hosts.hosts()[host].get('displayName', host)
-                projects.append({'key': 'cli|' + host + '|' + hashlib.sha256(cwd.encode()).hexdigest()[:20],
-                                 'type': 'cli', 'host': host, 'hostLabel': label,
-                                 'name': project_path_name(cwd) or cwd, 'cwd': cwd})
         for project in projects:
             project['environment'] = project.get('type', 'desktop') + '|' + project['host']
         return projects
 
     def project_environments(self):
-        hosts = {self.host: {'displayName': self.host_label}} if self.host.startswith('codex:') else {'local': {'displayName': '此电脑'}, **self.hosts.hosts()}
-        return [{'key': kind + '|' + host, 'type': kind, 'surface': kind, 'host': host,
-                 'hostLabel': info.get('displayName') or info.get('alias') or host,
-                 'name': (info.get('displayName') or info.get('alias') or host) +
-                         (' · Codex App' if kind == 'desktop' else ' · Codex CLI')}
-                for host, info in hosts.items() for kind in (('cli',) if self.host.startswith('codex:') else ('desktop', 'cli'))]
+        if self.host != 'local':
+            return []
+        return [{'key': 'desktop|local', 'type': 'desktop', 'surface': 'desktop', 'host': 'local',
+                 'hostLabel': '此电脑', 'name': '此电脑 · Codex App'}]
 
     @operation(host='host')
     def register_project(self, path, create=False, host='local', kind='desktop'):
-        if kind not in ('desktop', 'cli'):
+        if kind == 'cli':
+            raise DirectCodexRetiredError('Python Gateway 已停止 Direct Codex 项目登记，请使用 Rust/Tauri 客户端。')
+        if kind != 'desktop':
             raise ValueError('未知聊天类型')
-        if host == self.host and self.local:
+        if host == 'local' and self.local:
             identity = project_directory(path, create)
             label = '此电脑'
         else:
-            info = self.hosts.hosts().get(host)
-            if info is None: raise ValueError('请选择已登记的运行主机')
-            source = source_text('features/sessions/create.py')
-            source += '\nprint(json.dumps(project_directory(**' + payload({'value': path, 'create': create}) + ')))\n'
-            identity = ssh_read(info['alias'], source)
-            label = info.get('displayName') or info['alias']
-        return self.directory_projects.save(host, label, identity,
-            scope='cli' if kind == 'cli' else None, type=kind, environment=kind+'|'+host,
-            hostIdentity=None if host == self.host and self.local else info['alias'])
+            raise DirectCodexRetiredError('Python Gateway 已停止 SSH/WSL Direct Codex 项目登记，请使用 Rust/Tauri 客户端。')
+        return self.directory_projects.save(host, label, identity, type=kind, environment=kind+'|'+host,
+            hostIdentity=None)
 
     @operation(host='host')
     def project_directories(self, host, path=None, hidden=False, name=None, identity=None):
@@ -992,7 +917,9 @@ class Bridge:
     def creation_models(self, project_key=None, kind='desktop', refresh=False, host=None, path=None):
         if self.host.startswith('codex:'):
             kind = 'cli'
-        if kind not in ('desktop', 'cli'):
+        if kind == 'cli':
+            raise DirectCodexRetiredError('Python Gateway 已停止 Direct Codex 模型目录接入，请使用 Rust/Tauri 客户端。')
+        if kind != 'desktop':
             raise ValueError('未知聊天类型')
         if project_key in ('local|independent', self.host+'|independent') and self.local:
             root = self.data_dir/'independent-chats'
@@ -1005,27 +932,16 @@ class Bridge:
                                 (row.get('type') or row.get('kind') or row.get('surface') or 'desktop') == kind), None)
             if environment is None:
                 raise ValueError('运行环境已变化，请重新选择')
-            if host == self.host and self.local:
-                cwd = project_directory(path)['cwd']
-            else:
-                source = source_text('features/sessions/create.py')+'\nprint(json.dumps(project_directory(**'+payload({'value': path})+')))\n'
-                cwd = ssh_read(self.hosts.hosts()[host]['alias'], source)['cwd']
+            if host != 'local' or not self.local:
+                raise DirectCodexRetiredError('Python Gateway 已停止 SSH/WSL Direct Codex 项目接入，请使用 Rust/Tauri 客户端。')
+            cwd = project_directory(path)['cwd']
             project = {'host': host, 'cwd': cwd}
         else:
             project = None
         if project is None:
             raise ValueError('请选择电脑 App 中已保存的项目')
         target = self.for_host(project['host'])
-        if kind == 'cli':
-            try:
-                config = target.cli_sessions.creation_context(project['cwd'])
-                provider = config.get('model_provider') or 'openai'
-                value = target._native_models(None, project['cwd'], provider, refresh=refresh)
-            except AppServerError as exc:
-                raise CreationError(str(exc)) from exc
-            value = {**value, 'currentModel': config.get('model'), 'currentEffort': config.get('model_reasoning_effort')}
-        else:
-            value = target.catalog_reader.get_kind('models', project['cwd'], refresh=refresh)
+        value = target.catalog_reader.get_kind('models', project['cwd'], refresh=refresh)
         return {**value, 'capabilities': {'models': True, 'effort': True, 'manualModels': True, 'manualEffort': True}}
 
     @operation(project='project_key')
@@ -1033,13 +949,15 @@ class Bridge:
         from bridge.features.sessions.creation_models import intent
         model_options = model_options or {}
         if self.host.startswith('codex:'):
-            kind = 'cli'
+            raise DirectCodexRetiredError('Python Gateway 的 Direct Codex 会话创建已退役，请使用 Rust/Tauri 客户端。')
+        if kind == 'cli':
+            raise DirectCodexRetiredError('Python Gateway 已停止 Direct Codex 会话创建，请使用 Rust/Tauri 客户端。')
         if not isinstance(request_id, str):
             raise ValueError('创建请求标识无效')
         uuid.UUID(request_id)
         if not isinstance(title, str) or len(title.strip()) > 120:
             raise ValueError('聊天名称不能超过 120 字')
-        if kind not in ('desktop', 'cli'):
+        if kind != 'desktop':
             raise ValueError('未知聊天类型')
         available = [project for project in self.projects(host=self.project_host(project_key))
                      if (project.get('type') or 'desktop') == kind]
@@ -1065,13 +983,7 @@ class Bridge:
                     validate(model_options, self.creation_models(project_key, kind))
                 if project.get('hostIdentity') and self.hosts.hosts().get(project['host'], {}).get('alias') != project['hostIdentity']:
                     raise ValueError('原 SSH 主机配置已变化，请重新选择项目')
-                if kind == 'cli':
-                    cli_bridge = self.for_host(project['host'])
-                    if (not cli_bridge.local and
-                            cli_bridge.cli_sessions.alias != self.hosts.hosts()[project['host']]['alias']):
-                        raise ValueError('原 SSH 主机配置已变化，请重启网关后重新选择项目')
-                if kind == 'desktop':
-                    self.ipc.connect()
+                self.ipc.connect()
                 entry = {'project': project_key, 'title': title, 'kind': kind,
                          'cwd': project['cwd'], 'host': project['host'],
                          'directoryIdentity': project.get('directoryIdentity'), 'at': time.time()}
@@ -1083,98 +995,30 @@ class Bridge:
                 if (kind == 'desktop' and project.get('directoryIdentity') and
                         (not project.get('nativeProject') or entry.get('phase') in ('registering-project', 'project-ready'))):
                     project = self._confirm_desktop_project(project, entry)
-                if kind == 'cli':
-                    def mark_started():
-                        entry['started'] = True
-                        self._save_creations()
-
-                    def mark_created(created_id):
-                        entry['id'] = created_id
-                        self._save_creations()
-
-                    try:
-                        if project.get('directoryIdentity'):
-                            if cli_bridge.local:
-                                project_directory(project['cwd'], expected=project['directoryIdentity'])
-                            else:
-                                source = source_text('features/sessions/create.py')
-                                source += '\nprint(json.dumps(project_directory(**' + payload({
-                                    'value': project['cwd'], 'expected': project['directoryIdentity']}) + ')))\n'
-                                ssh_read(cli_bridge.cli_sessions.alias, source)
-                        if (not cli_bridge.local and
-                                cli_bridge.cli_sessions.alias != self.hosts.hosts().get(project['host'], {}).get('alias')):
-                            raise ValueError('原 SSH 主机配置已变化，请重启网关后重新选择项目')
-                        runtime_cwd = project['cwd'] or independent_directory(self.data_dir, request_id)
-                        state = cli_bridge.cli_sessions.create(
-                            runtime_cwd, title, on_start=mark_started, on_created=mark_created,
-                            **{key: model_options[key] for key in ('model', 'effort') if key in model_options})
-                        thread_id = state['id']
-                    except AppServerUnavailable:
-                        if not entry.get('started'):
-                            del self.creations[request_id]
-                            self._save_creations()
-                        raise
-                elif project['host'] == 'local':
-                    try:
-                        cwd = (project_directory(project['cwd'], expected=project['directoryIdentity'])['cwd']
-                               if project.get('directoryIdentity') else project['cwd']) or independent_directory(self.data_dir, request_id)
-                        native_project = ({'name': project.get('name'),
-                            'required': bool(project.get('directoryIdentity') and not project.get('nativeProject'))} if project['cwd'] else None)
-                        if entry.get('phase') == 'project-ready':
-                            entry['phase'] = 'creating-thread'
-                            self._save_creations()
-                        thread_id = create_empty(self.catalog_reader.executable, self.codex_home, cwd, title,
-                                                 project=native_project, **{key: model_options[key] for key in ('model', 'effort') if key in model_options})
-                        entry['runtimeCwd'] = cwd
-                    except CreationUnavailable:
-                        # No thread mutation happened: retrying this request cannot
-                        # create a duplicate. Keep uncertain post-start results recorded.
-                        if entry.get('phase') == 'creating-thread':
-                            entry['phase'] = 'project-ready'
-                        else:
-                            del self.creations[request_id]
-                        self._save_creations()
-                        raise
-                else:
-                    host = self.hosts.hosts()[project['host']]
-                    source = source_text('features/sessions/create.py')
-                    source += '\nimport shutil\nhome=Path(os.environ.get("CODEX_HOME", str(Path.home()/".codex")))\n'
-                    source += 'runtime=shutil.which("codex") or str(Path.home()/".local/bin/codex")\n'
-                    if project.get('directoryIdentity'):
-                        source += 'project_directory(**' + payload({'value': project['cwd'], 'expected': project['directoryIdentity']}) + ')\n'
-                    source += 'print(json.dumps({"id":create_empty(runtime, home, **' + payload({'cwd': project['cwd'], 'title': title,
-                        **{key: model_options[key] for key in ('model', 'effort') if key in model_options}}) + ')}))\n'
+                try:
+                    cwd = (project_directory(project['cwd'], expected=project['directoryIdentity'])['cwd']
+                           if project.get('directoryIdentity') else project['cwd']) or independent_directory(self.data_dir, request_id)
+                    native_project = ({'name': project.get('name'),
+                        'required': bool(project.get('directoryIdentity') and not project.get('nativeProject'))} if project['cwd'] else None)
                     if entry.get('phase') == 'project-ready':
                         entry['phase'] = 'creating-thread'
                         self._save_creations()
-                    thread_id = ssh_read(host['alias'], source, timeout=90)['id']
+                    thread_id = create_empty(self.catalog_reader.executable, self.codex_home, cwd, title,
+                                             project=native_project, **{key: model_options[key] for key in ('model', 'effort') if key in model_options})
+                    entry['runtimeCwd'] = cwd
+                except CreationUnavailable:
+                    if entry.get('phase') == 'creating-thread':
+                        entry['phase'] = 'project-ready'
+                    else:
+                        del self.creations[request_id]
+                    self._save_creations()
+                    raise
                 uuid.UUID(thread_id)
                 entry['id'] = thread_id
                 if kind == 'desktop' and model_options:
                     entry['modelSettingsPhase'] = 'pending'
                 self._save_creations()
-                if kind == 'cli':
-                    bridge = cli_bridge
-                    with bridge.lock:
-                        session = bridge.live.setdefault(thread_id, LiveSession(thread_id, question_skips=bridge.question_skips))
-                    with session.condition:
-                        session.origin = 'cli'
-                        session.origin_verified = True
-                        session.saved_cwd = runtime_cwd
-                        session.saved_provider = state['modelProvider']
-                        session.runtime = 'cli'
-                        session.owner = 'cli:' + thread_id
-                        session.connected = True
-                        session.state = state
-                        session.access = bridge._access('cli', session)
-                        session.changed()
-            bridge = self.for_host(entry['host'])
-            if isinstance(bridge.store, RemoteStore):
-                with bridge.store.lock:
-                    bridge.store.cache.clear()
-            if kind == 'cli':
-                return {'id': entry['id'], 'host': entry['host'], 'opened': False,
-                        'message': 'CLI 聊天已创建，可在此继续'}
+            bridge = self
             try:
                 open_in_desktop(entry['id'], entry['host'])
                 opened = True
@@ -1394,7 +1238,7 @@ class Bridge:
         with self.lock:
             if host not in self.remote_bridges:
                 folder = self.data_dir / 'hosts' / hashlib.sha256(host.encode()).hexdigest()[:16]
-                self.remote_bridges[host] = Bridge(self.codex_home, folder, host, available[host]['alias'], ipc_path=self.ipc.path,
+                self.remote_bridges[host] = Bridge(self.codex_home, folder, host, available[host]['alias'], ipc_path=self.ipc.original_path,
                                                   observation_enabled=lambda: self.observation_enabled())
                 self.remote_bridges[host].accounts = self.accounts
             return self.remote_bridges[host]
@@ -1426,16 +1270,6 @@ class Bridge:
         deadline = time.monotonic() + timeout
         unknown = '无法确认 Codex 桌面任务状态，请检查桌面后重试'
         busy = 'Codex 有任务运行或等待确认，请先结束任务再关闭'
-        desktop_absent = {}
-
-        def native_connection(host, identifier):
-            source = self if host == self.host else self.remote_bridges.get(host)
-            if source is None:
-                return None
-            with source.lock:
-                session = source.live.get(identifier)
-            return Accounts._native_cli_connection(source, identifier, session)
-
         def remaining():
             value = deadline - time.monotonic()
             if value <= 0:
@@ -1443,21 +1277,8 @@ class Bridge:
                 raise TaskAuditIncomplete('Codex 任务核验超时，仍有会话未检查，请稍后重试')
             return value
 
-        def check_submissions(*, final=False):
+        def check_submissions():
             blockers = self.accounts.blockers()
-            if desktop_only:
-                affected = []
-                for row in blockers:
-                    key = (row.get('host'), row.get('id'))
-                    connection = native_connection(*key) if row['reason'] in ('running', 'approval') else None
-                    # Defer native routes to this operation's owner audit. Only
-                    # its exact no-client-found response can exempt the task.
-                    if connection is not None:
-                        if not final or desktop_absent.get(key) == connection:
-                            continue
-                        raise TaskStateUnavailable(unknown)
-                    affected.append(row)
-                blockers = affected
             if identifiers is not None:
                 blocked = [row for row in blockers if row['host'] == self.host and row['id'] in identifiers]
             else:
@@ -1478,7 +1299,7 @@ class Bridge:
             if desktop_only:
                 for host, source in self.remote_bridges.items():
                     with source.lock:
-                        if any(getattr(live, 'runtime', None) == 'cli' and getattr(live, 'connected', False)
+                        if any(getattr(live, 'origin', None) == 'desktop' and getattr(live, 'connected', False)
                                for live in source.live.values()):
                             sources[host] = source
             for host in hosts:
@@ -1528,8 +1349,7 @@ class Bridge:
                     with source.lock:
                         source_identifiers.update(sid for sid, live in source.live.items() if (
                                            getattr(live, "origin", "desktop") == "desktop" or
-                                           (getattr(live, "runtime", "desktop") == "desktop" and getattr(live, "connected", False)) or
-                                           (desktop_only and getattr(live, 'runtime', None) == 'cli' and getattr(live, 'connected', False))))
+                                           (getattr(live, "runtime", "desktop") == "desktop" and getattr(live, "connected", False))))
                 threads.extend((host, sid) for sid in sorted(source_identifiers))
         finally:
             for read in reads.values():
@@ -1647,19 +1467,12 @@ class Bridge:
             def inspect_thread(host, sid, budget):
                 if time.monotonic() >= deadline or disconnected:
                     return True
-                native = native_connection(host, sid) if desktop_only else None
                 try:
                     response = ipc.request('thread-owner-discovery', {'hostId': host, 'conversationId': sid},
                                            host=host, timeout=min(11, budget),
                                            deadline=min(deadline, time.monotonic() + budget))
                 except IPCError as exc:
                     if str(exc) == 'no-client-found':
-                        if native is not None and native_connection(host, sid) == native:
-                            with condition:
-                                if disconnected or time.monotonic() >= deadline:
-                                    return True
-                                desktop_absent[(host, sid)] = native
-                            return False
                         live = sources[host].live.get(sid)
                         return bool(live and (getattr(live, 'owner', None) or
                                               getattr(live, 'desktop_restart_recommended', False)))
@@ -1715,14 +1528,8 @@ class Bridge:
                 return unavailable
 
             unavailable = inspect_threads(threads)
-            if desktop_only and desktop_absent:
-                # Absence has no live snapshot subscription. Recheck native
-                # candidates immediately before the final lifecycle decision.
-                native_threads = list(desktop_absent)
-                desktop_absent.clear()
-                unavailable = inspect_threads(native_threads) or unavailable
             remaining()
-            check_submissions(final=True)
+            check_submissions()
             with condition:
                 if disconnected:
                     raise TaskStateUnavailable(unknown)
@@ -1755,10 +1562,10 @@ class Bridge:
 
     def _access(self, origin, session=None):
         desktop = origin not in ('cli', 'ide') and not self.host.startswith('codex:')
-        connected = bool(session and session.connected)
+        connected = bool(session and session.connected and origin != 'cli')
         desktop_controls = desktop or bool(connected and origin == 'ide' and session.runtime == 'desktop' and self.local)
         writable = desktop or connected
-        reconnect = desktop or origin == 'ide' or origin == 'cli' and self.cli_sessions.available()
+        reconnect = desktop or origin == 'ide'
         cli_controls = connected and origin in ('cli', 'ide')
         goal = (self._goal_runtime_available()
                 if not session or session.runtime != 'cli' else session.native_goal_supported is True)
@@ -1771,7 +1578,8 @@ class Bridge:
                 'canUseModes': desktop or cli_controls,
                 'canUseGoal': (desktop and self.host == 'local') or cli_controls and goal,
                 'canUseSideChat': desktop_controls, 'canEditMessages': desktop_controls,
-                'reason': None if reconnect else '未找到可用的 Codex CLI 后台服务或已安装的服务包；请先在电脑上安装或更新 Codex CLI，并运行一次。'}
+                'reason': None if reconnect else ('Python Gateway 的 Direct Codex 连接已退役，请使用 Rust/Tauri 客户端。'
+                    if origin == 'cli' else '未发现可接入的 Codex Desktop。')}
         if session and session.desktop_stream_error:
             access.update({key: False for key in access if key.startswith('can')})
             access.update(readOnly=True, reason=session.desktop_stream_error)
@@ -1786,1042 +1594,6 @@ class Bridge:
         elif metadata.get('origin') == 'cli':
             raise ValueError('此功能请在原 CLI 中操作。')
 
-    def cli_network(self, thread_id, body=None, *, automatic=False, _waiting=None, _follow_account=False):
-        from bridge.clients.codex.cli_session import _managed_cli
-        from bridge.clients.codex.daemon_network import (inspect_proxy, configuration_stamp,
-            graceful_restart_supported, system_proxy_user_layer, enable_system_proxy_following,
-            native_recovery_target, daemon_version, CliProviderMismatch, file_auth_provider, AUTH_ENV_NAMES,
-            automatic_proxy_update)
-        from bridge.features.accounts.cli_sync import LocalCliSync
-        from bridge.clients.codex.daemon_lifecycle import maintenance_lock
-        from bridge.clients.codex.release import ReleaseNotSent
-        from bridge.platforms.codex_daemon_env import read_daemon_environment, configuration_after_start
-        from contextlib import closing
-        from bridge.clients.codex.app_server import CodexAppServer
-        import sys
-        origin = self.store.get(thread_id).get('origin')
-        if (self.host != 'local' and not self.host.startswith('codex:') or origin not in ('cli', 'ide')
-                or _follow_account and origin != 'cli'):
-            raise ValueError('只支持本机 Codex CLI')
-        if isinstance(body, dict) and body.get('action') == 'forcePreview' and set(body) == {'action'}:
-            return self.cli_force.preview(thread_id)
-        if isinstance(body, dict) and body.get('action') == 'force':
-            if (set(body) != {'action', 'confirmed', 'generation', 'operationId', 'requestId'}
-                    or body['confirmed'] is not True or not isinstance(body['generation'], str)
-                    or not isinstance(body['requestId'], str)
-                    or body['operationId'] is not None and not isinstance(body['operationId'], str)):
-                raise ValueError('请预览并确认强制退出范围')
-            return self.cli_force.execute(thread_id, body['requestId'], body['generation'], operation=body['operationId'])
-        if isinstance(body, dict) and body.get('action') == 'reconnect':
-            if (set(body) != {'action', 'confirmed', 'generation', 'requestId'} or body['confirmed'] is not True
-                    or not isinstance(body['generation'], str) or not isinstance(body['requestId'], str)):
-                raise ValueError('请检查并确认重新连接当前保存的 CLI 会话')
-            return self.cli_force.reconnect(thread_id, body['requestId'], body['generation'])
-        if sys.platform not in ('darwin', 'linux', 'win32'):
-            if body is not None:
-                raise ValueError('此平台请在电脑上正常重启 CLI 服务')
-            return {'canRecover': False, 'message': '此平台请在电脑上正常重启 CLI 服务'}
-        cli = self.cli_sessions
-        if _follow_account and (cli.alias is not None or cli.home.resolve() != self.accounts.home.resolve()):
-            raise IPCError('当前 CLI 账号不属于此配置；操作未发送。')
-        if isinstance(body, dict) and set(body) == {'action', 'operationId'} and body['action'] in ('status', 'cancel'):
-            with self.cli_maintenance.lock:
-                record = self._cli_recovery_record()
-                if body['action'] == 'status':
-                    forced = self.cli_force.status(thread_id, body['operationId'])
-                    if forced is not None:
-                        return forced
-                if (record.get('purpose') != 'recovery' or record.get('operationId') != body['operationId']
-                        or record.get('threadId') != thread_id or record.get('host') != self.host
-                        or record.get('home') != str(cli.home.resolve())):
-                    raise ValueError('恢复请求已变化，请重新检查')
-                if body['action'] == 'cancel':
-                    if record['phase'] != 'waiting':
-                        raise ValueError('恢复已开始或结束，不能取消等待')
-                    record['phase'] = 'cancelled'
-                    private_json(self.data_dir/'cli-daemon-recovery.json', record)
-                    self.cli_maintenance.cancel()
-                return self.cli_maintenance.status(record)
-        if body is None and not automatic:
-            record = self._cli_recovery_record()
-            if (record.get('purpose') == 'recovery' and record.get('phase') == 'waiting'
-                    and record.get('host') == self.host and record.get('home') == str(cli.home.resolve())):
-                return self.cli_maintenance.status(record)
-        confirmation = isinstance(body, dict) and body.get('confirmed') is True
-        home_lock = maintenance_lock(cli.home) if confirmation else nullcontext()
-        with self.accounts.gate, cli.start_lock, home_lock:
-            recovery = self._cli_recovery_record()
-            if recovery.get('unresolvedResume'):
-                if body is not None:
-                    raise ValueError('以前的 CLI 接续结果仍未知；请重新检查并明确确认从保存状态连接。')
-                return (dict(self.cli_force.reconnect_preview(thread_id), maintenancePending=True)
-                        if not automatic else {'canRecover': False, 'requiresConfirmation': True,
-                        'maintenancePending': True, 'message': '以前的 CLI 接续结果仍未知；请检查并明确确认重新连接。'})
-            maintenance = recovery.get('purpose') == 'recovery'
-            waiting = maintenance and recovery.get('phase') == 'waiting'
-            if maintenance and (recovery['host'] != self.host or recovery['home'] != str(cli.home.resolve())):
-                raise ValueError('CLI 恢复记录不属于此配置，未退出服务')
-            if (_waiting is None and maintenance and body == recovery['confirmation']
-                    and thread_id == recovery['threadId']):
-                with self.cli_maintenance.lock:
-                    recovery = self._cli_recovery_record()
-                    if recovery['phase'] == 'waiting':
-                        if self.closed.is_set() or not self.observation_enabled():
-                            raise ValueError('CLI 接入已停用或网关正在关闭')
-                        self._start_cli_maintenance(recovery)
-                    return self.cli_maintenance.status(recovery)
-            if waiting and _waiting is None:
-                if body is not None:
-                    raise ValueError('此配置已有等待中的 CLI 恢复，请先查看该请求')
-                return self.cli_maintenance.status(recovery)
-            if _waiting is not None and (not waiting or recovery['operationId'] != _waiting
-                    or recovery['threadId'] != thread_id or recovery['confirmation'] != body
-                    or self.released_cli.contains(thread_id) != recovery['wasReleased']
-                    or self.closed.is_set() or not self.observation_enabled()):
-                raise ValueError('等待期间 CLI 恢复请求或配置已变化，未退出服务')
-            executable = _managed_cli(cli.home)
-            if executable is None:
-                raise ValueError('无法核对当前 CLI 服务')
-            if recovery.get('phase') == 'released':
-                return {'canRecover': False, 'message': '此配置已正常释放；请继续原会话以核验并重新连接。'}
-            if recovery.get('phase') == 'resuming':
-                target = recovery['providerTarget']
-                message = '已确认的接入恢复结果待核对；不会重复 resume 或退出共享服务。'
-                if target['before']['id'] == thread_id and not automatic:
-                    identity = read_daemon_environment(cli.home, executable, ())[1]
-                    if (hashlib.sha256(json.dumps(identity).encode()).hexdigest() != recovery.get('resumedGeneration')
-                            or configuration_stamp(cli.home) != recovery['configuration']):
-                        return {'canRecover': False, 'message': '原生服务或目标配置已变化，原接入恢复结果仍待核对；不会重复 resume。'}
-                    with closing(CodexAppServer(cli.client.socket_path, cli=executable,
-                                                client_name='codex-mobile-bridge-target-check')) as probe:
-                        if Path(probe.connect()['codexHome']).resolve() != cli.home.resolve():
-                            raise ValueError('原生服务不属于此配置')
-                        thread = probe.request('thread/read', {'threadId': thread_id, 'includeTurns': False}, replay_safe=True)['thread']
-                        config = probe.request('config/read', {'includeLayers': False}, replay_safe=True)['config']
-                        self._verify_cli_target(probe, config, target, cli, executable)
-                    if (read_daemon_environment(cli.home, executable, ())[1] != identity
-                            or configuration_stamp(cli.home) != recovery['configuration']):
-                        raise ValueError('原生服务已变化，原恢复结果仍待核对；不会重复 resume。')
-                    from bridge.features.sessions.identity import same_cwd
-                    if thread.get('modelProvider') not in {
-                            target['provider'], target['before']['modelProvider'], target.get('historicalProvider')}:
-                        raise ValueError('原会话历史提供商身份已变化，恢复结果仍待核对')
-                    persisted = cli.persisted_identity(thread)
-                    applied = (target['provider'] != target['before']['modelProvider'] or
-                               recovery.get('resumeWasCold') and thread.get('status', {}).get('type') in ('idle', 'active'))
-                    if (applied and thread.get('id') == thread_id and persisted['modelProvider'] == target['provider']
-                            and same_cwd(thread.get('cwd'), target['before']['cwd'], os.name == 'nt')):
-                        recovery.update(phase='complete', providerPhase='checkedUnknown', resumeReceipt='unknown')
-                        private_json(self.data_dir / 'cli-daemon-recovery.json', recovery)
-                        message = '当前线程状态和目标配置已核验，原 resume 回执仍未知；不会重放。若连接订阅待核对，请先从 CLI 面板核验或释放。'
-                return {'canRecover': False, 'requiresConfirmation': True,
-                        'maintenancePending': automatic and target['before']['id'] == thread_id,
-                        'message': message}
-            if recovery.get('phase') == 'configuringUnknown':
-                message = '系统代理跟随设置的写入结果待核对；不会重放设置或退出 CLI 服务。'
-                if not automatic:
-                    with closing(CodexAppServer(cli.client.socket_path, cli=executable,
-                                                client_name='codex-mobile-bridge-network-check')) as probe:
-                        probe.connect()
-                        snapshot = probe.request('config/read', {'includeLayers': True}, replay_safe=True)
-                        layer = system_proxy_user_layer(snapshot, cli.home)
-                        if (layer['config'].get('features') or {}).get('respect_system_proxy') is True:
-                            recovery['phase'] = 'complete'
-                            private_json(self.data_dir / 'cli-daemon-recovery.json', recovery)
-                            message = '系统代理跟随设置已确认保存，CLI 服务尚未恢复；请重新检查网络并确认恢复。'
-                return {'canRecover': False,
-                        'requiresConfirmation': True, 'message': message}
-            if recovery.get('phase') in ('draining', 'stopped', 'starting'):
-                pending_message = '此前 CLI 服务正在排空或等待接续，请检查 CLI 网络；不会重复请求退出'
-                if automatic:
-                    return {'canRecover': False, 'requiresConfirmation': True,
-                            'maintenancePending': True, 'message': pending_message}
-                resume_stamp = hashlib.sha256(json.dumps(recovery, sort_keys=True).encode()).hexdigest()
-                if body is not None:
-                    if body != {'confirmed': True, 'generation': resume_stamp}:
-                        raise ValueError('恢复状态已变化，请重新检查')
-                    if self._resume_cli_recovery(cli, executable, recovery):
-                        return {'recovered': True, 'connected': False}
-                else:
-                    status = maintenance_daemon_status(cli, recovery)
-                    if status == 'running':
-                        try:
-                            self._resume_cli_recovery(cli, executable, recovery, check_only=True)
-                        except (ValueError, OSError, AppServerError) as error:
-                            return {'canRecover': False, 'message': str(error)}
-                        if recovery['phase'] == 'complete':
-                            return {'canRecover': False, 'recovered': True,
-                                    'message': 'CLI 服务恢复已核验，请继续原会话；检查未启动会话或重放操作。'}
-                    can_resume = (status == 'stopped' and recovery['phase'] != 'starting'
-                                  and bool(cli.recovery_environment))
-                    return {'canRecover': can_resume, 'generation': resume_stamp, 'message':
-                            '原 CLI 已退出。请确认恢复期间其他客户端不再发起任务，再恢复此共享服务。' if can_resume else pending_message}
-            if _follow_account:
-                generation = read_daemon_environment(cli.home, executable, ())[1]
-                updates, stamp = {}, 'account'
-            else:
-                generation, updates, stamp = inspect_proxy(cli.home, executable)
-            configuration = configuration_stamp(cli.home)
-            generation_key = hashlib.sha256(json.dumps(generation).encode()).hexdigest()
-            if _waiting is not None and (recovery['generation'] != generation_key or recovery['configuration'] != configuration):
-                raise ValueError('等待期间原生服务或配置已变化，未退出服务')
-            follow_system_proxy = bool(updates) and sys.platform == 'darwin'
-            baseline = cli.configuration_stamp
-            if _follow_account and cli.configuration_generation not in (None, generation_key):
-                baseline = None
-            configuration_changed = (configuration != baseline
-                if baseline is not None else configuration_after_start(cli.home, generation))
-            plan, target, original, target_thread = None, None, None, None
-            auto_proxy = None
-            if not automatic or _follow_account:
-                try:
-                    with closing(CodexAppServer(cli.client.socket_path, cli=executable,
-                                                client_name='codex-mobile-bridge-target-check')) as probe:
-                        runtime_info = probe.connect()
-                        if Path(runtime_info['codexHome']).resolve() != cli.home.resolve():
-                            raise ValueError('原生服务不属于此配置，未恢复服务')
-                        before = probe.request('thread/read', {'threadId': thread_id, 'includeTurns': False}, replay_safe=True)['thread']
-                        snapshot = probe.request('config/read', {'includeLayers': True, 'cwd': before.get('cwd')}, replay_safe=True)
-                        config = snapshot['config']
-                    if (not isinstance(config, dict) or before.get('id') != thread_id
-                            or not before.get('cwd') or not before.get('modelProvider')):
-                        raise ValueError('无法核验原会话身份，未恢复服务')
-                    historical_provider = before['modelProvider']
-                    target_thread = cli.persisted_identity(before)
-                except (AppServerError, ValueError, OSError, KeyError, TypeError) as error:
-                    if _follow_account and configuration_changed:
-                        raise IPCError('CLI 接入已变化，但无法核验当前原生配置和会话；操作未发送。') from error
-                    raise
-                if _waiting is not None and target_thread != recovery['targetThread']:
-                    raise ValueError('恢复目标的会话身份已变化，未恢复服务')
-                before = {**before, **target_thread}
-                names = {*AUTH_ENV_NAMES, 'CODEX_SQLITE_HOME', 'NO_PROXY', 'no_proxy'}
-                if not updates:
-                    from bridge.clients.codex.daemon_network import PROXY_NAMES
-                    names.update(PROXY_NAMES)
-                for provider in {*((config.get('model_providers') or {}).keys()), before['modelProvider'], config.get('model_provider') or 'openai'}:
-                    names.update(cli._required_model_environment(config, provider))
-                try:
-                    original, identity = read_daemon_environment(cli.home, executable, names)
-                    if identity != generation:
-                        raise ValueError('原生服务已变化，请重新检查')
-                except (ValueError, OSError) as error:
-                    if _follow_account and configuration_changed:
-                        raise IPCError('CLI 接入已变化，但无法核验同代原生服务；操作未发送。') from error
-                    raise
-                sync = LocalCliSync(self)
-                try:
-                    target = sync.recovery_target(config)
-                    if target is None:
-                        target = native_recovery_target(cli.home, config, before['modelProvider'], original, snapshot.get('layers') or [])
-                except (ValueError, OSError) as error:
-                    if _follow_account and configuration_changed:
-                        raise IPCError('当前 CLI 接入变化尚未核验；本次操作未发送。' + str(error)) from error
-                    raise
-                provider = before['modelProvider'] if before['modelProvider'] in target['aliases'] else target['provider']
-                if (daemon_version(runtime_info) in ('0.167.0', '0.167.0-alpha.3.2')
-                        and target['provider'] != before['modelProvider']):
-                    error = CliProviderMismatch(before['modelProvider'], target['provider'])
-                    if _follow_account or body is not None:
-                        raise error
-                    return {'canRecover': False, **error.details, 'message': str(error)}
-                if (_follow_account and self.host == 'local' and cli.home.resolve() == self.codex_home.resolve()
-                        and sys.platform in ('darwin', 'win32')):
-                    desired = ({**original, **target['environment']}
-                               if configuration_changed or provider != before['modelProvider'] else original)
-                    auto_proxy, updates = automatic_proxy_update(config, provider, original, desired)
-                    if updates:
-                        stamp = hashlib.sha256(json.dumps([stamp, updates], sort_keys=True).encode()).hexdigest()
-                if _follow_account and configuration_changed and provider == before['modelProvider']:
-                    try:
-                        route_changed = (configuration['config.toml'] != baseline['config.toml']
-                            if baseline is not None else configuration_after_start(cli.home, generation, files=('config.toml',)))
-                        if not route_changed and not target.get('unknownAuthSource'):
-                            with closing(CodexAppServer(cli.client.socket_path, cli=executable,
-                                                        client_name='codex-mobile-bridge-auth-check')) as probe:
-                                if Path(probe.connect()['codexHome']).resolve() != cli.home.resolve():
-                                    raise ValueError('原生服务不属于此配置')
-                                matched = sync.current_file_auth_matches(probe, target)
-                            if (matched is True or matched is None and not file_auth_provider(config, provider)):
-                                if (configuration_stamp(cli.home) != configuration
-                                        or read_daemon_environment(cli.home, executable, ())[1] != generation):
-                                    raise ValueError('核验账号期间原生配置已变化，未接续会话')
-                                cli.configuration_stamp = configuration
-                                cli.configuration_generation = generation_key
-                                if not auto_proxy:
-                                    return {'canRecover': False, 'followed': True}
-                                configuration_changed = False
-                    except (ValueError, OSError, AppServerError, KeyError, TypeError) as error:
-                        # File age is sufficient evidence of drift on a fresh gateway.
-                        # A failed native probe must not fall back to sending with the old cache.
-                        raise IPCError('无法核验此配置的原生认证缓存；操作未发送。') from error
-                if configuration_changed or provider != before['modelProvider']:
-                    if target.get('unknownAuthSource'):
-                        error = '当前原生认证存储不是已核验的 file 来源，无法确认新账号；请在原工具核验认证来源。'
-                        raise (IPCError if _follow_account else ValueError)(error)
-                    if (_follow_account and not target.get('accountId') and file_auth_provider(config, provider)
-                            and (target.get('kind') is None or any(original.get(name) for name in ('CODEX_API_KEY', 'CODEX_ACCESS_TOKEN')))):
-                        raise IPCError('此 CLI 的文件认证或原生注入来源尚未核验，请先在原客户端同步；本次操作未发送。')
-                    if (_follow_account and target.get('kind') in ('api', 'chatgpt')
-                            and sync.file_auth_identity(target['kind']) is None):
-                        raise IPCError('此配置的原生认证文件尚未核验；本次操作未发送。')
-                    plan = {key: target.get(key) for key in ('accountId', 'identity', 'external', 'kind')}
-                    plan.update(provider=provider, before=target_thread)
-                    plan['historicalProvider'] = historical_provider
-                    follow_system_proxy = False  # Adopting native auth/config never rewrites those files.
-            preview_salt = (recovery['previewSalt'] if _waiting is not None else recovery['operationId']
-                            if maintenance and recovery['phase'] in ('cancelled', 'failed') else None)
-            stamp = hashlib.sha256(json.dumps([stamp, generation_key, configuration, follow_system_proxy, target_thread, plan,
-                target.get('identity') if target else None, preview_salt], sort_keys=True).encode()).hexdigest()
-            if _waiting is not None and recovery.get('followProxy') and body != {'confirmed': True, 'generation': stamp}:
-                raise ValueError('等待期间当前系统代理已变化，请重新继续会话；未退出服务')
-            if not updates and not configuration_changed and plan is None:
-                if automatic:
-                    cli.configuration_stamp = configuration
-                    cli.configuration_generation = generation_key
-                if _follow_account and _waiting is not None:
-                    return {'followed': True}
-                if body is not None:
-                    raise ValueError('网络状态已变化，请重新检查')
-                return {'canRecover': False, 'message': '未检测到可恢复的失效本机代理'}
-            message = ('原 CLI 使用的本机代理已失效，当前系统代理可用。' if updates else
-                       'CLI 认证或配置已变化，需要核对共享服务后恢复。')
-            if plan:
-                message += ('按此 home 当前原生配置继续本会话；不修改其 auth/config。' if plan.get('external') else
-                            '使用此 home 当前已选择并核验的 CLI 接入继续本会话。')
-                if plan['provider'] != plan['before']['modelProvider']:
-                    message += ('本次只将此会话从 ' + plan['before']['modelProvider'] + ' 改为 ' + plan['provider'] +
-                                '，保留会话 ID、历史和工作目录；之后的历史会由目标接入处理。')
-            if follow_system_proxy:
-                message += ('恢复时会在此 CODEX_HOME 的 CLI 用户配置中保存 features.respect_system_proxy=true，'
-                            '使使用此配置的其他客户端今后加载的会话也跟随系统代理；不修改系统代理。')
-            if _follow_account and body is None:
-                if not graceful_restart_supported(runtime_info):
-                    raise IPCError('当前 CLI 版本的正常重建能力尚未核验；请在原客户端同步账号。')
-                self._check_windows_cli_drain(cli, executable, generation)
-                confirmation = {'confirmed': True, 'generation': stamp}
-                message = ('正在等待此配置的任务安全结束，以采用当前系统代理。' if auto_proxy else
-                           '正在等待此配置的任务安全结束，以同步当前原生 CLI 接入。')
-                return self._queue_cli_maintenance(target_thread, confirmation, generation_key, configuration,
-                    preview_salt, message, follow_account=True, follow_proxy=bool(auto_proxy))
-            if automatic and not _follow_account:
-                return {'canRecover': False, 'requiresConfirmation': True,
-                        'message': message + '请从会话菜单检查 CLI 网络并确认恢复；不会自动退出共享服务。'}
-            if body is not None and body != {'confirmed': True, 'generation': stamp}:
-                raise ValueError('恢复目标或网络状态已变化，请重新检查')
-            try:
-                live = self.live.get(thread_id)
-                if live and live.desktop_owner_probe == 'found':
-                    raise ValueError('当前会话由 Codex App 持有')
-                with closing(CodexAppServer(cli.client.socket_path, cli=executable,
-                                            client_name='codex-mobile-bridge-network-check')) as probe:
-                    info = probe.connect()
-                    if not graceful_restart_supported(info):
-                        raise ValueError('当前 CLI 版本尚未核验安全排空能力，请在电脑端正常重启后继续')
-                    self._check_windows_cli_drain(cli, executable, generation)
-                    LocalCliSync.check_idle_daemon(probe, cli.home)
-                    if body is not None or follow_system_proxy:
-                        snapshot = probe.request('config/read', {'includeLayers': follow_system_proxy}, replay_safe=True)
-                        config = snapshot['config']
-                        if follow_system_proxy:
-                            layer = system_proxy_user_layer(snapshot, cli.home)
-                if (cli.attaching or any(cli.requests.values()) or
-                        any(row.get('cleanupOnly') for row in cli.metadata.values()) or
-                        any(row.get('status') in ('queued', 'unknown') for row in self.submissions.values())):
-                    raise CliTasksPending('请先处理当前配置的待确认或待发送操作')
-            except CliTasksPending as error:
-                if _waiting is not None:
-                    raise
-                message += ' 将等待此配置的全部任务安全结束。' + str(error)
-                if body is None:
-                    return {'canRecover': True, 'willWait': True, 'generation': stamp, 'message': message}
-                return self._queue_cli_maintenance(target_thread, body, generation_key, configuration, preview_salt, message)
-            except ValueError as error:
-                if body is not None:
-                    raise
-                return {'canRecover': False, 'message': message + str(error)}
-            if body is None:
-                return {'canRecover': True, 'generation': stamp, 'message': message}
-            # Preserve credentials and provider routing from this exact process, even
-            # when the gateway was launched with a different shell environment.
-            original, identity = read_daemon_environment(cli.home, executable, names)
-            if identity != generation:
-                raise ValueError('原生服务已变化，请重新检查')
-            if configuration_stamp(cli.home) != configuration:
-                raise ValueError('CLI 认证或配置正在更新，请稍后继续；未重启服务')
-            if self.closed.is_set() or not self.observation_enabled():
-                raise ValueError('CLI 接入已停用或网关正在关闭，未退出服务')
-            preserved = {name: original.get(name) for name in names}
-            if target and (not auto_proxy or plan):
-                preserved.update(target['environment'])
-            if auto_proxy:
-                for name in updates:
-                    preserved.pop(name, None)  # The verified replacement wins over the original pair.
-            setting_saved = False
-            setting_dispatched = False
-            receipt = maintenance_receipt(recovery) if _waiting is not None else {}
-            def before_setting_write():
-                nonlocal setting_dispatched
-                if _waiting is not None:
-                    self._verify_cli_recovery_thread(probe, cli, target_thread)
-                with self.cli_maintenance.lock:
-                    self._verify_cli_waiting_dispatch(_waiting)
-                    if (read_daemon_environment(cli.home, executable, ())[1] != generation
-                            or configuration_stamp(cli.home) != configuration):
-                        raise ValueError('原生服务或配置已变化，未保存代理设置')
-                    private_json(self.data_dir / 'cli-daemon-recovery.json', {
-                        **receipt, 'phase': 'configuringUnknown', 'generation': generation_key})
-                    setting_dispatched = True
-            try:
-                if follow_system_proxy:
-                    with closing(CodexAppServer(cli.client.socket_path, cli=executable,
-                                                client_name='codex-mobile-bridge-network-setting')) as probe:
-                        if Path(probe.connect()['codexHome']).resolve() != cli.home.resolve():
-                            raise ValueError('原生服务不属于此配置，未保存代理设置')
-                        setting_saved = enable_system_proxy_following(probe, cli.home,
-                            expected_version=layer['version'], before_write=before_setting_write)
-                    if setting_dispatched and _waiting is None:
-                        private_json(self.data_dir / 'cli-daemon-recovery.json', recovery)
-                    after = configuration_stamp(cli.home)
-                    if after['auth.json'] != configuration['auth.json']:
-                        raise ValueError('CLI 认证正在更新，请稍后重新检查；未重启服务')
-                    configuration = after
-                self._drain_cli_daemon(cli, executable, generation, configuration, updates,
-                                       preserved, follow_system_proxy=follow_system_proxy, provider_plan=plan,
-                                       waiting_operation=_waiting, setting_verified=setting_saved,
-                                       auto_proxy=auto_proxy)
-                if self.closed.is_set() or not self.observation_enabled():
-                    raise ValueError('CLI 已正常退出；接入已停用或关闭，未重新启动服务')
-                self._resume_cli_recovery(cli, executable, self._cli_recovery_record())
-            except Exception as error:
-                if (isinstance(error, ReleaseNotSent) and isinstance(error.__cause__, CliTasksPending)
-                        and not setting_dispatched and not setting_saved):
-                    if _waiting is not None:
-                        raise error.__cause__
-                    message += ' 将等待此配置的全部任务安全结束。' + str(error)
-                    return self._queue_cli_maintenance(target_thread, body, generation_key, configuration, preview_salt, message)
-                if getattr(error, 'system_proxy_unknown', False):
-                    private_json(self.data_dir / 'cli-daemon-recovery.json', {
-                        **receipt, 'phase': 'configuringUnknown', 'generation': generation_key})
-                    raise ValueError('系统代理跟随设置的写入结果待核对；未请求退出服务，不会自动重放设置。') from error
-                if setting_saved or getattr(error, 'system_proxy_saved', False):
-                    raise ValueError('系统代理跟随设置已保存，CLI 服务尚未恢复：' + str(error)) from error
-                if setting_dispatched:
-                    private_json(self.data_dir / 'cli-daemon-recovery.json', recovery)
-                raise
-        if self.closed.is_set() or not self.observation_enabled():
-            raise ValueError('接入已停用或关闭，未重新连接会话')
-        if plan:
-            session = self._activate_cli_recovery(thread_id, plan)
-        elif _waiting is not None:
-            session = self.activate(thread_id, _expected_cli=target_thread)
-        else:
-            session = self.activate(thread_id)
-        return {'connected': session.connected}
-
-    def _queue_cli_maintenance(self, target_thread, body, generation, configuration, preview_salt, message, *,
-                               follow_account=False, follow_proxy=False):
-        if self.closed.is_set() or not self.observation_enabled():
-            raise ValueError('CLI 接入已停用或网关正在关闭')
-        record = {'purpose': 'recovery', 'phase': 'waiting', 'operationId': str(uuid.uuid4()),
-                  'threadId': target_thread['id'], 'targetThread': target_thread,
-                  'host': self.host, 'home': str(self.cli_sessions.home.resolve()),
-                  'confirmation': body, 'generation': generation, 'configuration': configuration,
-                  'previewSalt': preview_salt, 'message': message,
-                  'wasReleased': self.released_cli.contains(target_thread['id']), 'followAccount': follow_account}
-        if follow_proxy:
-            record['followProxy'] = True
-        with self.cli_maintenance.lock:
-            private_json(self.data_dir/'cli-daemon-recovery.json', record)
-            self._start_cli_maintenance(record)
-            return self.cli_maintenance.status(record)
-
-    def _verify_cli_waiting_dispatch(self, operation_id, *, setting_verified=False):
-        if operation_id is None:
-            return
-        current = self._cli_recovery_record()
-        phase = 'configuringUnknown' if setting_verified else 'waiting'
-        if (current.get('operationId') != operation_id or current.get('phase') != phase
-                or self.closed.is_set() or not self.observation_enabled()):
-            raise ValueError('恢复已取消或接入已停用，未发起下一步操作')
-
-    @staticmethod
-    def _verify_cli_recovery_thread(probe, cli, target):
-        thread = probe.request('thread/read', {'threadId': target['id'], 'includeTurns': False}, replay_safe=True)['thread']
-        if cli.persisted_identity(thread) != target:
-            raise ValueError('恢复目标的会话身份已变化，未派发维护操作')
-
-    def _start_cli_maintenance(self, record):
-        identifier, thread = record['operationId'], record['threadId']
-        def finish(result, error):
-            with self.accounts.gate, self.cli_sessions.start_lock, self.cli_maintenance.lock:
-                current = self._cli_recovery_record()
-                if (current.get('operationId') != identifier or current.get('phase') == 'cancelled'
-                        or self.closed.is_set()):
-                    return
-                if error is not None:
-                    if current['phase'] == 'waiting':
-                        current['phase'] = 'failed'
-                    current['maintenanceError'] = (str(error) if isinstance(error, (ValueError, IPCError))
-                                                   else 'CLI 恢复未能完成，请重新检查；不会自动重放操作。')
-                else:
-                    current['maintenanceResult'] = result
-                private_json(self.data_dir/'cli-daemon-recovery.json', current)
-        self.cli_maintenance.start(identifier,
-            lambda: self._attempt_cli_maintenance(thread, record['confirmation'], identifier, record.get('followAccount', False)), finish)
-
-    def _attempt_cli_maintenance(self, thread, confirmation, identifier, follow_account):
-        with self.entry_gate if self.entry_gate is not None else nullcontext(), self.accounts.gate:
-            self.accounts.check_ready()
-            result = self.cli_network(thread, confirmation, _waiting=identifier, _follow_account=follow_account)
-            if not follow_account or not result.get('followed'):
-                return result
-            with self.cli_maintenance.lock:
-                self._verify_cli_waiting_dispatch(identifier)
-                record = self._cli_recovery_record()
-                record['phase'] = 'complete'
-                private_json(self.data_dir/'cli-daemon-recovery.json', record)
-            return {'connected': self.activate(thread, _expected_cli=record['targetThread']).connected}
-
-    def _completed_cli_release(self, thread_id, record):
-        """Recognize a completed release, never an unfinished network recovery."""
-        if record.get('purpose') == 'release':
-            try:
-                uuid.UUID(record['operationId'])
-                identity = record['releasedThread']
-                return (record.get('phase') == 'released' and bool(identity.get('id'))
-                        and bool(identity.get('cwd')) and bool(identity.get('modelProvider'))
-                        and record['releaseKey'] in record['connections'])
-            except (ValueError, KeyError, TypeError):
-                return False
-        # Exact legacy .8 single-connection format. A natural thread unload has
-        # a different receipt and cannot prove this shared daemon was stopped.
-        if (set(record) != {'generation', 'phase', 'configuration', 'connections'} or
-                record['phase'] != 'stopped' or len(record['connections']) != 1):
-            return False
-        directory = self.data_dir
-        if self.host.startswith('codex:') and directory.parent.name == 'codex-entries':
-            directory = directory.parent.parent
-        try:
-            jobs = json.loads((directory/'cli-release-operations.json').read_text())
-            for identifier, job in jobs.items():
-                uuid.UUID(identifier)
-                if (job.get('id') != identifier or job.get('mode') != 'unload' or
-                        job.get('connections') != record['connections'] or len(job.get('results', [])) != 1):
-                    continue
-                row = job['results'][0]
-                if (row.get('key') == record['connections'][0] and row.get('sessionId')
-                        and row.get('host') == self.host and row.get('provider') == 'codex'
-                        and row.get('status') == 'released'
-                        and row.get('notice') == '已正常退出此配置的共享 CLI 服务，原生占用已释放'):
-                    saved = self.cli_sessions.store.get(row['sessionId'])
-                    record.update(purpose='release', phase='released', operationId=identifier,
-                        releaseKey=row['key'], releasedThread={'id': row['sessionId'], 'cwd': saved['cwd'],
-                                                             'modelProvider': saved['model_provider']})
-                    private_json(self.data_dir/'cli-daemon-recovery.json', record)
-                    return True
-        except (OSError, ValueError, KeyError, TypeError):
-            pass
-        return False
-
-    def _continue_released_cli(self, cli, executable, record, thread_id, *, fresh_continuation=False):
-        from bridge.clients.codex.daemon_network import configuration_stamp, native_recovery_target, file_auth_provider, AUTH_ENV_NAMES, PROXY_NAMES
-        from bridge.features.accounts.cli_sync import LocalCliSync
-        from bridge.features.endpoints.registry import load_toml
-        configuration = configuration_stamp(cli.home)
-        changed = configuration != record['configuration']
-        saved = cli.store.get(record['releasedThread']['id'])
-        if {'id': saved['id'], 'cwd': saved['cwd'], 'modelProvider': saved['model_provider']} != record['releasedThread']:
-            raise ValueError('释放后的原会话身份已变化，请重新核验；未启动 CLI')
-        saved = cli.store.get(thread_id)
-        status = maintenance_daemon_status(cli, record)
-        if status == 'stopped' or changed:
-            path = cli.home/'config.toml'
-            config = load_toml(path.read_text(encoding='utf-8') if path.exists() else '')
-            previous = cli.recovery_environment
-            known = previous and previous['generation'] == record['generation']
-            values = dict(previous['preserved']) if known else {}
-            native = native_recovery_target(cli.home, config, saved['model_provider'], values)
-            sync = LocalCliSync(self)
-            selected = sync.recovery_target(config)
-            target = selected or native
-            if changed or fresh_continuation and not known:
-                effective = {**config, **((config.get('profiles') or {}).get(config.get('profile')) or {})}
-                if target['provider'] != saved['model_provider']:
-                    raise ValueError('释放后的当前提供商与原会话不同，未启动服务')
-                if (target.get('unknownAuthSource') or target.get('kind') not in ('api', 'chatgpt')
-                        or not file_auth_provider(effective, target['provider'])
-                        or sync.file_auth_identity(target['kind']) is None):
-                    raise ValueError('释放后的当前 CLI 配置或认证尚未核验；未沿用旧环境，未启动服务')
-                record = {**record, 'releasedConfiguration': record['configuration'], 'configuration': configuration,
-                          'releasedAuth': {'provider': target['provider'], 'kind': target['kind'], 'cwd': saved['cwd']}}
-                if not known:
-                    values = dict.fromkeys((*AUTH_ENV_NAMES, *PROXY_NAMES, 'NO_PROXY', 'no_proxy'))
-                values.update(native['environment'])
-            elif not known and selected is None:
-                raise ValueError('此前 CLI 进程环境已不可核验，请在原客户端核验接入并正常启动；不会借用网关环境')
-            if saved['model_provider'] not in target['aliases']:
-                raise ValueError('当前所选 CLI 接入与原会话提供商不同，请检查 CLI 网络并明确确认；未迁移会话')
-            if selected:
-                values.update(native['environment'])
-                values.update(selected['environment'])
-            if not known:
-                values['CODEX_SQLITE_HOME'] = None
-            if status == 'stopped':
-                cli.recovery_environment = {'generation': record['generation'], 'updates': {}, 'preserved': values}
-        self._resume_cli_recovery(cli, executable, record)
-
-    def _recover_cli_environment(self, thread_id, *, defer_start=False, follow_account=False):
-        """Keep environment diagnostics advisory; an unfinished drain stays blocked."""
-        from bridge.clients.codex.cli_session import CliSessions, _managed_cli, _local_cli
-        from bridge.clients.codex.daemon_lifecycle import maintenance_lock
-        from bridge.clients.codex.daemon_network import configuration_stamp
-        from bridge.platforms.codex_daemon_env import DaemonEnvironmentUnavailable
-        cli = self.cli_sessions
-        record = self._cli_recovery_record()
-        if self.cli_scope.target is not None:
-            if record.get('targetGeneration') and record.get('phase') in ('waiting', 'draining'):
-                raise IPCError('目标 CLI 正在等待释放或退出待核验；请取消等待、检查结果或明确强制释放，操作未发送。')
-            # The target's later explicit cold start uses only its own home
-            # and login environment; local account/proxy recovery never runs.
-            return
-        if record.get('unresolvedResume'):
-            raise IPCError('以前的 CLI 接续结果仍未知；请检查并明确确认从保存状态重新连接，操作未发送。')
-        release_candidate = (isinstance(cli, CliSessions) and cli.alias is None and
-                (self.host == 'local' or self.host.startswith('codex:')) and
-                record.get('phase') in ('released', 'stopped'))
-        if release_candidate:
-            try:
-                with self.accounts.gate, cli.start_lock:
-                    record = self._cli_recovery_record()
-                    if self._completed_cli_release(thread_id, record):
-                        if defer_start:
-                            return False
-                        executable = _managed_cli(cli.home)
-                        if executable is None and cli.allow_installed_runtime:
-                            executable = _local_cli(cli.home, cli.configured_cli)
-                        if executable is None:
-                            raise ValueError('无法核对已释放的 CLI 运行组件')
-                        with maintenance_lock(cli.home):
-                            self._continue_released_cli(cli, executable, record, thread_id)
-                        return
-            except (ValueError, OSError, KeyError, AppServerError) as error:
-                raise IPCError('已释放的 CLI 尚未重新连接：' + str(error)) from error
-        if record.get('phase') == 'released':
-            raise IPCError('已释放的 CLI 回执尚未匹配当前会话，请先检查原释放结果；未启动服务')
-        pending_phases = ('waiting', 'draining', 'stopped', 'starting')
-        pending = (record.get('phase') in pending_phases or
-                   record.get('phase') == 'resuming' and record['providerTarget']['before']['id'] == thread_id)
-        if (not isinstance(cli, CliSessions) or cli.alias is not None or
-                not (self.host == 'local' or self.host.startswith('codex:'))):
-            return
-        if _managed_cli(cli.home) is None:
-            if pending or record.get('phase') in ('resuming', 'configuringUnknown'):
-                raise IPCError('CLI 服务恢复结果尚未核对且运行组件不可用；操作未发送，不会跳过待核验回执。')
-            return
-        if not Path(cli.client.socket_path).exists() and not pending:
-            return
-        follow_account = (follow_account and sys.platform in ('darwin', 'linux', 'win32')
-                          and self.store.get(thread_id).get('origin') == 'cli')
-        known_drift = (follow_account and cli.configuration_stamp is not None
-                       and configuration_stamp(cli.home) != cli.configuration_stamp)
-        if not pending and not follow_account:
-            self._verify_cli_file_auth(thread_id)
-        try:
-            result = (self.cli_network(thread_id, automatic=True, _follow_account=True) if follow_account
-                      else self.cli_network(thread_id, automatic=True))
-            pending = pending or bool(result.get('maintenancePending'))
-            if pending and result.get('requiresConfirmation'):
-                if result.get('operationId'):
-                    error = IPCError(result['message'] + '；本次操作未发送。')
-                    error.details = {'reason': 'cliMaintenancePending', 'operationId': result['operationId'],
-                                     'threadId': result['threadId']}
-                    raise error
-                raise ValueError(result['message'])
-            if follow_account and not pending:
-                self._verify_cli_file_auth(thread_id)
-        except DaemonEnvironmentUnavailable as error:
-            # Native identity could not be established. Keep the original
-            # runtime; native admission still protects every following request.
-            if pending or self._cli_recovery_record().get('phase') in pending_phases:
-                raise IPCError('CLI 服务恢复结果尚未核对，请先检查 CLI 网络；操作未发送。') from error
-            if known_drift:
-                raise IPCError('CLI 接入已变化，但无法核验原生服务；操作未发送。') from error
-            return
-        except (ValueError, OSError, AppServerError) as error:
-            if pending or self._cli_recovery_record().get('phase') in pending_phases:
-                raise IPCError('CLI 连接恢复暂受阻：' + str(error) + '；原任务和未确认操作保持不变。') from error
-            if known_drift:
-                raise IPCError('CLI 接入已变化，尚未核验；操作未发送。') from error
-            # A changed credential file or an unreachable inherited proxy does
-            # not prove this thread needs it (NO_PROXY, local providers, pooled
-            # connections and native token refresh can still work).
-
-    def _verify_cli_file_auth(self, thread_id):
-        from contextlib import closing
-        from bridge.clients.codex.app_server import CodexAppServer
-        from bridge.clients.codex.cli_session import CliSessions, _managed_cli
-        from bridge.clients.codex.daemon_network import verify_file_auth
-        from bridge.platforms.codex_daemon_env import read_daemon_environment
-        cli = self.cli_sessions
-        if not isinstance(cli, CliSessions) or cli.alias is not None:
-            return
-        with cli.lock:
-            binding = ((cli.metadata.get(thread_id) or {}).get('fileAuthGeneration')
-                       if cli.client.process is not None and cli.joined.get(thread_id) is cli.client.process else None)
-        if not binding:
-            return
-        executable = _managed_cli(cli.home)
-        if executable is None or not Path(cli.client.socket_path).exists():
-            return
-        try:
-            generation = read_daemon_environment(cli.home, executable, ())[1]
-            if hashlib.sha256(json.dumps(generation).encode()).hexdigest() != binding:
-                return
-            with closing(CodexAppServer(cli.client.socket_path, cli=executable,
-                                        client_name='codex-mobile-bridge-auth-check')) as probe:
-                if Path(probe.connect()['codexHome']).resolve() != cli.home.resolve():
-                    return
-                thread = probe.request('thread/read', {'threadId': thread_id, 'includeTurns': False}, replay_safe=True)['thread']
-                if thread.get('id') != thread_id or not thread.get('modelProvider'):
-                    return
-                config = probe.request('config/read', {'includeLayers': False}, replay_safe=True)['config']
-                mismatch = None
-                try:
-                    verify_file_auth(probe, cli.home, config, thread['modelProvider'], known_factory=True)
-                except IPCError as error:
-                    mismatch = error
-            if mismatch and read_daemon_environment(cli.home, executable, ())[1] == generation:
-                raise mismatch
-        except (AppServerError, OSError, ValueError):
-            # Inspection failure cannot prove the cached credential is wrong.
-            return
-
-    def _cli_recovery_record(self):
-        path = self.data_dir / 'cli-daemon-recovery.json'
-        # Windows readers do not share deletion; cancellation replaces this
-        # record under the same lock after the short read has closed its handle.
-        with self.cli_maintenance.lock:
-            return json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
-
-    def _activate_cli_recovery(self, thread_id, plan):
-        from bridge.clients.codex.cli_session import _managed_cli
-        from bridge.clients.codex.daemon_network import configuration_stamp
-        from bridge.platforms.codex_daemon_env import read_daemon_environment
-        cli = self.cli_sessions
-        record = self._cli_recovery_record()
-        if (record.get('phase') != 'complete' or record.get('providerPhase') != 'authorized'
-                or record.get('providerTarget') != plan or plan['before']['id'] != thread_id
-                or configuration_stamp(cli.home) != record['configuration']):
-            raise IPCError('已确认的目标接入或会话已变化，请重新检查；未迁移会话。')
-        generation = read_daemon_environment(cli.home, _managed_cli(cli.home), ())[1]
-        if hashlib.sha256(json.dumps(generation).encode()).hexdigest() != record.get('resumedGeneration'):
-            raise IPCError('原生服务已变化，请重新检查并确认；未迁移会话。')
-        dispatched = False
-        def before_resume():
-            nonlocal dispatched
-            current = read_daemon_environment(cli.home, _managed_cli(cli.home), ())[1]
-            if (hashlib.sha256(json.dumps(current).encode()).hexdigest() != record.get('resumedGeneration')
-                    or configuration_stamp(cli.home) != record['configuration']):
-                raise IPCError('原生服务或已确认目标已变化；未迁移会话。')
-            record['phase'] = 'resuming'
-            record['resumeWasCold'] = True  # CliSessions checked notLoaded before invoking this callback.
-            private_json(self.data_dir / 'cli-daemon-recovery.json', record)
-            dispatched = True
-        try:
-            session = self.live.get(thread_id)
-            with cli.lock:
-                joined = cli.joined.get(thread_id) is not None and cli.joined.get(thread_id) is cli.client.process
-            if session and session.runtime == 'cli' and not joined:
-                with session.condition:
-                    session.connected = False
-                    session.changed()
-            session = self.activate(thread_id, _cli_recovery=(plan, before_resume))
-            if not dispatched or session.runtime != 'cli':
-                raise IPCError('已确认的原生接续尚未执行，请重新核对连接；未确认目标接入生效。')
-        except Exception as error:
-            native = error
-            while getattr(native, '__cause__', None) is not None:
-                native = native.__cause__
-            if dispatched and getattr(native, 'rpc_error', None) is not None:
-                record.update(phase='complete', providerPhase='failed')
-                private_json(self.data_dir / 'cli-daemon-recovery.json', record)
-            raise
-        record.update(phase='complete', providerPhase='complete')
-        private_json(self.data_dir / 'cli-daemon-recovery.json', record)
-        if plan.get('kind') == 'api':
-            with cli.lock:
-                metadata = cli.metadata.get(thread_id)
-                if (metadata and metadata.get('modelProvider') == plan['provider'] and not metadata.get('cleanupOnly')
-                        and cli.client.process is not None and cli.joined.get(thread_id) is cli.client.process):
-                    metadata['fileAuthGeneration'] = record['resumedGeneration']
-        return session
-
-    def _verify_cli_target(self, probe, config, plan, cli, executable):
-        from bridge.features.accounts.cli_sync import LocalCliSync
-        from bridge.clients.codex.daemon_network import native_recovery_target, AUTH_ENV_NAMES
-        from bridge.platforms.codex_daemon_env import read_daemon_environment
-        snapshot = probe.request('config/read', {'includeLayers': True, 'cwd': plan['before']['cwd']}, replay_safe=True)
-        config = snapshot['config']
-        sync = LocalCliSync(self)
-        target = sync.recovery_target(config)
-        if target is None:
-            names = set(AUTH_ENV_NAMES) | cli._required_model_environment(config, plan['provider'])
-            environment, _ = read_daemon_environment(cli.home, executable, names)
-            target = native_recovery_target(cli.home, config, plan['before']['modelProvider'], environment, snapshot.get('layers') or [])
-        if target['identity'] != plan['identity'] or plan['provider'] not in target['aliases']:
-            raise ValueError('目标接入已变化，未迁移会话；请重新检查并确认')
-        if target.get('accountId'):
-            sync.verify_runtime_auth(probe, target)
-        elif sync.current_file_auth_matches(probe, target) is False:
-            raise ValueError('新服务尚未使用已核验的原生认证，未接续会话')
-
-    @staticmethod
-    def _check_windows_cli_drain(cli, executable, generation):
-        if sys.platform == 'win32':
-            from bridge.platforms.codex_daemon_env import read_daemon_environment
-            from bridge.platforms.windows.codex_daemon_env import SHUTDOWN_FLAG
-            values, current = read_daemon_environment(cli.home, executable, {SHUTDOWN_FLAG})
-            if current != generation or values.get(SHUTDOWN_FLAG) != '1':
-                raise IPCError('当前 CLI 的正常排空能力或进程身份尚未核验；请在原客户端处理。')
-
-    def _drain_cli_daemon(self, cli, executable, generation, configuration, updates, preserved, connections=(), *,
-                          follow_system_proxy=False, provider_plan=None, release_operation=None,
-                          waiting_operation=None, setting_verified=False, auto_proxy=None):
-        from contextlib import closing, nullcontext
-        from bridge.clients.codex.app_server import CodexAppServer, daemon_shutting_down
-        from bridge.clients.codex.daemon_lifecycle import request_windows_shutdown
-        from bridge.clients.codex.daemon_network import (configuration_stamp, graceful_restart_supported,
-            current_proxy_replacement, proxy_update_stamp, reachable)
-        from bridge.clients.codex.release import ReleaseNotSent
-        from bridge.features.accounts.cli_sync import LocalCliSync
-        from bridge.platforms.codex_daemon_env import stop_daemon_gracefully
-        key = hashlib.sha256(json.dumps(generation).encode()).hexdigest()
-        previous = self._cli_recovery_record()
-        if previous.get('phase') == 'waiting' and release_operation and previous.get('operationId') != waiting_operation:
-            raise ReleaseNotSent('此配置已有等待中的 CLI 恢复，请先取消恢复等待')
-        own_setting = (waiting_operation is not None and setting_verified
-                       and previous.get('operationId') == waiting_operation and previous.get('phase') == 'configuringUnknown')
-        if previous.get('phase') == 'resuming' or (not own_setting and previous.get('generation') == key
-                and previous.get('phase') in ('configuringUnknown', 'draining', 'starting')):
-            raise ValueError('原 CLI 正在排空或退出结果待核对，不会重复发送退出信号')
-        drain = nullcontext()
-        if sys.platform == 'win32':
-            from bridge.platforms.windows.codex_daemon_env import windows_daemon_drain
-            drain = windows_daemon_drain(cli.home, executable, generation)
-        with drain as windows:
-            known_shutdown = (windows is not None and cli.configuration_generation == key
-                              and cli.client.is_shutting_down)
-            observe = windows is not None and (windows.observe_only or known_shutdown)
-            if not observe:
-                with closing(CodexAppServer(cli.client.socket_path, cli=executable,
-                                            client_name='codex-mobile-bridge-final-idle-check')) as probe:
-                    try:
-                        if not graceful_restart_supported(probe.connect()):
-                            raise ValueError('当前 CLI 版本尚未核验安全排空能力，请在电脑端正常重启')
-                        LocalCliSync.check_idle_daemon(probe, cli.home)
-                        if waiting_operation is not None:
-                            self._verify_cli_recovery_thread(probe, cli, previous['targetThread'])
-                    except Exception as error:
-                        if windows is None or not (getattr(probe, 'is_shutting_down', False)
-                                or daemon_shutting_down(getattr(error, 'rpc_error', None))):
-                            raise ReleaseNotSent(error) from error
-                        observe = True
-            receipt = maintenance_receipt(previous) if waiting_operation is not None else {}
-            if previous.get('scopeRequestId') == waiting_operation and waiting_operation is not None:
-                receipt.update({name: previous[name] for name in (
-                    'scopeRequestId', 'scopeKey', 'scopeBinding', 'scopeBefore', 'scopeProcessGeneration', 'scopeImpact')})
-            record = {**receipt, 'generation': key, 'phase': 'draining', 'configuration': configuration,
-                      'connections': sorted(set(connections) |
-                          {row['connectionToken'] for row in cli.metadata.values() if row.get('connectionToken')} |
-                          {token for token, process in cli.release_receipts.items() if process is cli.client.process})}
-            if follow_system_proxy:
-                record['followSystemProxy'] = True
-            if auto_proxy:
-                scheme = auto_proxy['scheme']
-                record['automaticProxy'] = {'scheme': scheme, 'stamp': proxy_update_stamp(updates, scheme)}
-            if provider_plan:
-                record['providerTarget'] = provider_plan
-                record['providerPhase'] = 'authorized'
-            if release_operation:
-                operation_id, identity, release_key = release_operation
-                record.update(purpose='release', operationId=operation_id, releasedThread=identity, releaseKey=release_key)
-            def checkpoint():
-                if (auto_proxy and not observe and
-                        (current_proxy_replacement(auto_proxy) != updates or reachable(auto_proxy['previous']))):
-                    raise ReleaseNotSent('当前系统代理已变化，请重新继续会话；未退出服务')
-                if configuration_stamp(cli.home) != configuration or self.closed.is_set() or not self.observation_enabled():
-                    raise ReleaseNotSent('配置正在变化或接入已关闭，未退出服务')
-                with self.cli_maintenance.lock:
-                    self._verify_cli_waiting_dispatch(waiting_operation, setting_verified=own_setting)
-                    if record.get('scopeRequestId'):
-                        self.cli_scope.check_cancelled(record['scopeRequestId'])
-                    cli.recovery_environment = {'generation': key, 'updates': updates, 'preserved': preserved}
-                    if auto_proxy:
-                        cli.recovery_environment['autoProxySpec'] = auto_proxy
-                    private_json(self.data_dir / 'cli-daemon-recovery.json', record)
-                    if record.get('scopeRequestId'):
-                        self.cli_scope.dispatched.add(record['scopeRequestId'])
-            if windows is None:
-                checkpoint()
-                stop_daemon_gracefully(cli.home, executable, generation, graceful_only=True)
-            else:
-                if observe:
-                    if not windows.observe_only:
-                        windows.remember_shutdown()
-                    checkpoint()
-                else:
-                    request_windows_shutdown(windows, checkpoint)
-                windows.wait(10)
-        cli.close()
-        if cli.daemon_status() != 'stopped':
-            raise ValueError('原 CLI 退出仍待核对，不会重复发送退出信号')
-        cli.drained_connections.update(record['connections'])
-        record['phase'] = 'released' if record.get('purpose') == 'release' else 'stopped'
-        private_json(self.data_dir / 'cli-daemon-recovery.json', record)
-
-    def _resume_cli_recovery(self, cli, executable, record, *, check_only=False):
-        from contextlib import closing
-        from bridge.clients.codex.app_server import CodexAppServer
-        from bridge.clients.codex.cli_session import _managed_cli
-        from bridge.clients.codex.daemon_network import (configuration_stamp, current_proxy_replacement,
-            file_auth_provider, proxy_update_stamp)
-        from bridge.platforms.codex_daemon_env import read_daemon_environment
-        def current_generation():
-            auto_proxy = record.get('automaticProxy')
-            if not auto_proxy:
-                return read_daemon_environment(cli.home, executable, ())[1]
-            scheme = auto_proxy.get('scheme')
-            if scheme not in ('http', 'https'):
-                raise ValueError('当前代理恢复回执无法核验；未接续会话')
-            key = scheme + '_proxy'
-            values, generation = read_daemon_environment(cli.home, executable, (key, key.upper()))
-            if proxy_update_stamp(values, scheme) != auto_proxy.get('stamp'):
-                raise ValueError('当前 CLI 代理环境与已核验的恢复目标不符；不会再次退出服务')
-            if configuration_stamp(cli.home) != record['configuration']:
-                raise ValueError('核验新代理时 CLI 配置已变化；未接续会话')
-            return generation
-
-        def verify_proxy_setting():
-            released_auth = record.get('releasedAuth')
-            if record.get('followSystemProxy') or record.get('providerTarget') or released_auth:
-                with closing(CodexAppServer(cli.client.socket_path, cli=executable,
-                                            client_name='codex-mobile-bridge-network-verify')) as probe:
-                    info = probe.connect()
-                    if Path(info['codexHome']).resolve() != cli.home.resolve():
-                        raise ValueError('CLI 服务不属于此配置，恢复结果待核对')
-                    params = {'includeLayers': False}
-                    if released_auth:
-                        params['cwd'] = released_auth['cwd']
-                    config = probe.request('config/read', params, replay_safe=True)['config']
-                    if record.get('followSystemProxy') and (config.get('features') or {}).get('respect_system_proxy') is not True:
-                        raise ValueError('新 CLI 服务尚未启用系统代理跟随，请核对配置；不会再次退出服务')
-                    plan = record.get('providerTarget')
-                    if plan:
-                        self._verify_cli_target(probe, config, plan, cli, executable)
-                    if released_auth:
-                        from bridge.features.accounts.cli_sync import LocalCliSync
-                        provider = released_auth['provider']
-                        if ((config.get('model_provider') or 'openai') != provider or not file_auth_provider(config, provider)
-                                or LocalCliSync(self).current_file_auth_matches(probe, released_auth) is not True
-                                or configuration_stamp(cli.home) != record['configuration']):
-                            raise ValueError('释放后的原生服务未确认当前认证；未接续会话')
-        status = maintenance_daemon_status(cli, record)
-        if status == 'running':
-            generation = read_daemon_environment(cli.home, executable, ())[1]
-            if hashlib.sha256(json.dumps(generation).encode()).hexdigest() == record['generation']:
-                raise ValueError('原 CLI 仍在排空任务，请等待完成；不会重复发送退出信号')
-            if record.get('automaticProxy') and current_generation() != generation:
-                raise ValueError('核验期间 CLI 进程已变化；不会再次退出服务')
-            verify_proxy_setting()
-            record['resumedGeneration'] = hashlib.sha256(json.dumps(generation).encode()).hexdigest()
-            if record.get('releasedAuth') or record.get('providerTarget'):
-                cli.configuration_stamp = record['configuration']
-                cli.configuration_generation = record['resumedGeneration']
-            record['phase'] = 'complete'
-            private_json(self.data_dir / 'cli-daemon-recovery.json', record)
-            return False
-        if check_only:
-            return False
-        if status != 'stopped' or record['phase'] == 'starting':
-            raise ValueError('CLI 服务启停结果待核对，请在电脑端检查；不会重放操作')
-        environment = cli.recovery_environment
-        if not environment or environment['generation'] != record['generation']:
-            raise ValueError('此前服务环境已无法重新核验，请在电脑端正常启动此配置后继续')
-        updates = environment['updates']
-        if record.get('automaticProxy'):
-            spec = environment.get('autoProxySpec')
-            updates = current_proxy_replacement(spec) if spec else {}
-            if not updates:
-                raise ValueError('此配置的系统代理暂不可用；可用后请重新确认恢复，不会借用其他代理')
-            scheme = spec['scheme']
-            record['automaticProxy'] = {'scheme': scheme, 'stamp': proxy_update_stamp(updates, scheme)}
-        if configuration_stamp(cli.home) != record['configuration']:
-            raise ValueError('退出期间认证或配置已变化，请在电脑端正常启动此配置后继续')
-        cli.drained_connections.update(record['connections'])
-        record['phase'] = 'starting'
-        private_json(self.data_dir / 'cli-daemon-recovery.json', record)
-        cli._start_daemon(updates, environment['preserved'])
-        cli.daemon_start_generation += 1
-        executable = _managed_cli(cli.home) or executable
-        verify_proxy_setting()
-        record['resumedGeneration'] = hashlib.sha256(json.dumps(current_generation()).encode()).hexdigest()
-        cli.configuration_stamp = record['configuration']
-        cli.configuration_generation = record['resumedGeneration']
-        record['phase'] = 'complete'
-        private_json(self.data_dir / 'cli-daemon-recovery.json', record)
-        return True
-
-    def _cli_state(self, thread_id, state):
-        if not isinstance(state, dict) or state.get('id') != thread_id:
-            return
-        with self.lock:
-            session = self.live.get(thread_id)
-        if session is None or session.origin not in ('cli', 'ide') or self.closed.is_set():
-            return
-        with session.condition:
-            if (session.origin == 'ide' and session.desktop_owner_probe == 'found' or
-                    not session.native_attaching and not (session.runtime == 'cli' and session.connected)):
-                return
-            newly_connected = not session.connected or session.runtime != 'cli'
-            session.state = state
-            if state.get('modelProvider'):
-                session.saved_provider = state['modelProvider']
-            session.runtime = 'cli'
-            session.owner = 'cli:' + thread_id
-            session.connected = True
-            session.discovering = False
-            session.error = None
-            if newly_connected:
-                session.cli_recovery = None
-            session.access = self._access(session.origin, session)
-            session.changed()
-        if newly_connected:
-            logging.getLogger(__name__).info("Codex connection transition thread=%s cause=native_attached", thread_id)
-        with self.lock:
-            self.notification_dirty.add(thread_id)
-        self.notification_event.set()
-
-    def _cli_disconnected(self, thread_id=None):
-        if not self.closed.is_set():
-            logging.getLogger(__name__).info("Codex connection transition thread=%s cause=%s",
-                                            thread_id or 'all', 'native_thread_revoked' if thread_id else 'native_proxy_disconnected')
-        with self.lock:
-            sessions = list(self.live.values())
-        for session in sessions:
-            if thread_id is None or session.id == thread_id:
-                with session.condition:
-                    session.native_goal_supported = None
-                self._invalidate(session, 'CLI 连接已断开，请重新连接；未自动重发任何操作。', runtime='cli')
-        with self.lock:
-            observers = list(self.cli_notifications.values())
-            self.notification_cursor = 0
-            self.notification_boundary.clear()
-        for observer in observers:
-            if thread_id is None or observer.id == thread_id:
-                self.release_notification_session(observer)
-        self.notification_event.set()
-
     def cli_connections(self):
         rows = []
         with self.lock:
@@ -2834,182 +1606,7 @@ class Bridge:
             rows.append({'key': ':'.join([self.host, session.id, owner, generation]), 'sessionId': session.id,
                          'provider': 'codex', 'title': session.view().get('title') or session.id,
                          'host': self.host, 'location': self.host_label + ' · VS Code', '_release': release})
-        for row in self.cli_sessions.cli_connections():
-            callback, sid = row['_release'], row['sessionId']
-            release = lambda stop, callback=callback, sid=sid: self._release_cli_connection(sid, callback, stop)
-            callbacks = {}
-            callbacks.update(self.cli_force_callbacks({**row, 'host': self.host}))
-            if '_check' in row:
-                callbacks['_check'] = lambda callback=row['_check'], sid=sid, key=row['key']: self._check_cli_connection(
-                    sid, callback, key=key)
-                from bridge.clients.codex.daemon_network import graceful_restart_supported
-                if (self.cli_sessions.alias is None and sys.platform in ('darwin', 'linux', 'win32') and
-                        graceful_restart_supported(getattr(self.cli_sessions.client, 'server_info', None) or {})):
-                    callbacks['canUnload'] = True
-                    callbacks['_unload'] = lambda operation_id, callback=row['_check'], sid=sid, key=row['key']: self._unload_cli_connection(sid, key, callback, operation_id)
-            rows.append({**row, 'host': self.host, '_release': release, **callbacks})
-        if self.host == 'local':
-            with self.lock:
-                sources = list(self.remote_bridges.values())
-            if self.entries is not None:
-                with self.entries.lock:
-                    sources += list(self.entries.bridges.values())
-            for source in sources:
-                rows.extend(source.cli_connections())
         return rows
-
-    def cli_force_callbacks(self, row):
-        if row.get('provider') != 'codex':
-            return {}
-        host = row.get('host')
-        if host != self.host:
-            if self.host == 'local':
-                with self.lock:
-                    remote = self.remote_bridges.get(host)
-                if remote is not None:
-                    return remote.cli_force_callbacks(row)
-            if self.host == 'local' and isinstance(host, str) and host.startswith(('codex:', 'wsl:')) and self.entries is not None:
-                with self.entries.lock:
-                    entry = self.entries.bridges.get(host)
-                if entry is None and host.startswith('wsl:'):
-                    try:
-                        entry = self.entries.get(host)
-                    except (ValueError, KeyError, OSError):
-                        return {}
-                if entry is not None:
-                    return entry.cli_force_callbacks(row)
-            return {}
-        sid, key = row.get('sessionId'), row.get('key')
-        if self.cli_scope.target is not None and isinstance(sid, str) and isinstance(key, str):
-            with self.lock:
-                origin = self.origins.get(sid) or getattr(self.live.get(sid), 'origin', None)
-            if origin is not None and origin != 'cli':
-                return {}
-            return {**self.cli_scope.descriptor(), 'canForce': True,
-                    '_force_preview': lambda: self.cli_scope.preview(sid, key),
-                    '_force': lambda op, binding: self._release_cli_scope(sid, key, op, binding, force=True),
-                    '_scope_preview': lambda: self.cli_scope.preview(sid, key),
-                    '_scope_release': lambda op, binding: self._release_cli_scope(sid, key, op, binding),
-                    '_scope_force': lambda op, binding: self._release_cli_scope(sid, key, op, binding, force=True),
-                    '_scope_cancel': self.cli_scope.cancel,
-                    '_check': lambda: self._check_cli_connection(sid, None, key=key)}
-        if not isinstance(sid, str) or not isinstance(key, str) or not self.cli_force.available():
-            return {}
-        try:
-            if self.store.get(sid).get('origin') != 'cli':
-                return {}
-        except (KeyError, OSError, StoreUnavailable):
-            return {}
-        return {**self.cli_scope.descriptor(), 'canForce': True,
-                '_force_preview': lambda: self.cli_force.preview(sid, connection=key),
-                '_force': lambda operation_id, generation: self._force_cli_connection(sid, key, operation_id, generation),
-                '_scope_preview': lambda: self.cli_scope.preview(sid, key),
-                '_scope_release': lambda operation_id, generation: self._release_cli_scope(sid, key, operation_id, generation),
-                '_scope_force': lambda operation_id, generation: self._release_cli_scope(sid, key, operation_id, generation, force=True),
-                '_scope_cancel': self.cli_scope.cancel,
-                '_check': lambda: self._check_cli_connection(sid, None, key=key)}
-
-    @operation
-    def _release_cli_scope(self, sid, key, operation_id, generation, *, force=False):
-        return (self.cli_scope.force if force else self.cli_scope.release)(sid, key, operation_id, generation)
-
-    def _target_cli_membership(self, home=None, *, refresh=False):
-        """Resolve old receipts in the verified target home, never infer from an absent cache."""
-        with self.submit_lock:
-            entries = {key: dict(row) for key, row in self.submissions.items()
-                       if row.get('status') in ('queued', 'unknown')}
-        if home is None:
-            cached = self.cli_scope.target.control.cached() if self.cli_scope.target else None
-            home = (cached or {}).get('generation', {}).get('home')
-        stamp = (home, [(key, row['status'], row.get('runtime'), row.get('origin'), row.get('cliHome'), row.get('cliHomeVerified'))
-                        for key, row in entries.items()])
-        previous = getattr(self, '_cli_scope_membership', None)
-        if not refresh and previous and previous[0] == stamp:
-            return previous[1]
-        members, saved = {}, {}
-        for key, row in entries.items():
-            kind, sid = 'unknown', key.split(':', 1)[0]
-            if row.get('runtime') == 'cli' and row.get('cliHome') and home:
-                kind = 'cli' if row['cliHome'] == home else 'other' if row.get('cliHomeVerified') else 'unknown'
-            elif row.get('runtime') == 'desktop' and row.get('origin') in ('desktop', 'ide'):
-                kind = 'other'
-            elif home and self.cli_scope.target:
-                if sid not in saved:
-                    try:
-                        saved[sid] = self.cli_scope.target.saved(sid, home).get('origin')
-                    except (ValueError, KeyError, OSError, RuntimeError, StoreUnavailable):
-                        saved[sid] = None
-                kind = 'cli' if saved[sid] == 'cli' else 'other' if saved[sid] == 'desktop' else 'unknown'
-            members[key] = kind
-        self._cli_scope_membership = stamp, members
-        return members
-
-    def _target_cli_impact(self, home=None):
-        rows = [{'sessionId': row['sessionId'], 'connectionKey': row['key']}
-                for row in self.cli_sessions.cli_connections()]
-        known = {row['sessionId'] for row in rows}
-        for key, kind in self._target_cli_membership(home, refresh=True).items():
-            sid = key.split(':', 1)[0]
-            if kind == 'cli' and sid not in known:
-                rows.append({'sessionId': sid, 'connectionKey': None})
-                known.add(sid)
-        return rows
-
-    def _target_cli_pending(self, home=None):
-        members = self._target_cli_membership(home)
-        with self.cli_sessions.lock:
-            return bool(self.cli_sessions.attaching or any(self.cli_sessions.requests.values())
-                        or any(kind != 'other' for kind in members.values()))
-
-    def _target_cli_cancel_queued(self, home=None, operation_id=None, scope_key=None):
-        members = self._target_cli_membership(home)
-        with self.submit_lock:
-            rows = [key for key, row in self.submissions.items()
-                    if row.get('status') == 'queued' and members.get(key) == 'cli']
-            unresolved = [key for key, row in self.submissions.items()
-                          if row.get('status') == 'queued' and members.get(key, 'unknown') == 'unknown']
-            for key in rows:
-                self.submissions[key]['status'] = 'cancelled'
-            for key in unresolved:
-                self.submissions[key]['cliRelease'] = {'requestId': operation_id, 'home': home, 'scopeKey': scope_key}
-            if rows or unresolved:
-                self._save_ledger()
-        return {'cancelledQueued': len(rows), 'unresolvedQueued': unresolved}
-
-    def _settle_scope_queued(self, session, key):
-        with self.submit_lock:
-            marker = (self.submissions.get(key) or {}).get('cliRelease')
-        if not marker:
-            return False
-        kind = self._target_cli_membership(marker['home'], refresh=True).get(key, 'unknown')
-        with self.submit_lock:
-            row = self.submissions.get(key)
-            if not row or row.get('status') != 'queued':
-                return True
-            if kind == 'cli':
-                row['status'] = 'cancelled'
-            elif kind == 'other':
-                row.pop('cliRelease', None)
-            else:
-                return True
-            self._save_ledger()
-        with session.condition:
-            session.changed()
-        return kind != 'other'
-
-    def _target_cli_released(self, result):
-        tokens = {row['connectionKey'] for row in result['impact'] if row['connectionKey']}
-        current = self.cli_sessions.cli_connections()
-        if all(row['key'] in tokens for row in current):
-            self.cli_sessions.close()
-        self.cli_scope.record_local_released(result)
-
-    @operation
-    def _force_cli_connection(self, sid, key, operation_id, generation):
-        result = self.cli_force.execute(sid, operation_id, generation, connection=key)
-        if result['status'] == 'released':
-            self.cli_scope.record_released(result)
-        return result
 
     def _release_ide_follower(self, sid, owner, generation, stop):
         session = self.live[sid]
@@ -3042,85 +1639,8 @@ class Bridge:
             self._record_cli_release(session, result)
             return result
 
-    @operation
-    def _unload_cli_connection(self, sid, key, check, operation_id=None):
-        """Explicit maintenance confirmation; never called by reading or reconnecting."""
-        from bridge.clients.codex.cli_session import _managed_cli
-        from bridge.clients.codex.daemon_network import AUTH_ENV_NAMES, PROXY_NAMES, configuration_stamp
-        from bridge.clients.codex.daemon_lifecycle import maintenance_lock
-        from bridge.clients.codex.release import ReleaseNotSent
-        from bridge.platforms.codex_daemon_env import read_daemon_environment
-        session = self.session(sid, attach=False, background=True)
-        cli = self.cli_sessions
-        with (session.activation_lock, session.action_lock, session.attach_lock, self.accounts.gate, cli.start_lock,
-              maintenance_lock(cli.home)):
-            try:
-                verified = check()
-                if verified['status'] == 'released':
-                    self._record_cli_release(session, verified)
-                    return verified
-                if (verified['status'] != 'detached' or cli.alias is not None or
-                        sys.platform not in ('darwin', 'linux', 'win32') or cli.attaching or any(cli.requests.values()) or
-                        any(row.get('cleanupOnly') for row in cli.metadata.values()) or
-                        any(row.get('status') in ('queued', 'unknown') for row in self.submissions.values())):
-                    raise ValueError('原生占用尚不能安全释放，请先处理此配置的任务和待确认操作')
-                executable = _managed_cli(cli.home)
-                if executable is None:
-                    raise ValueError('无法核对当前 CLI 服务')
-                config = cli.client.request('config/read', {'includeLayers': False}, replay_safe=True)['config']
-                before = cli.client.request('thread/read', {'threadId': sid, 'includeTurns': False}, replay_safe=True)['thread']
-                identity = cli.persisted_identity(before)
-                names = {*AUTH_ENV_NAMES, *PROXY_NAMES, 'CODEX_SQLITE_HOME', 'NO_PROXY', 'no_proxy'}
-                for provider in (config.get('model_providers') or {}):
-                    names.update(cli._required_model_environment(config, provider))
-                original, generation = read_daemon_environment(cli.home, executable, names)
-                self._check_windows_cli_drain(cli, executable, generation)
-            except Exception as error:
-                raise ReleaseNotSent(error) from error
-            self._drain_cli_daemon(cli, executable, generation, configuration_stamp(cli.home), {},
-                                   {name: original.get(name) for name in names}, connections=(key,),
-                                   release_operation=(operation_id or str(uuid.uuid4()), identity, key))
-            result = {'status': 'released', 'notice': '已正常退出此配置的共享 CLI 服务，原生占用已释放'}
-            self._record_cli_release(session, result)
-            return result
-
-    @operation
-    def _check_cli_connection(self, sid, callback, *, key=None):
-        session = self.session(sid, attach=False, background=True)
-        with session.activation_lock, session.action_lock, session.attach_lock:
-            if key is not None and self.cli_scope.target is not None:
-                with self.cli_scope.target.guard():
-                    scoped = self.cli_scope.check(key)
-                    if scoped is not None:
-                        if scoped['status'] == 'released':
-                            self.cli_scope.record_released(scoped)
-                        return scoped
-            if key is not None and self.cli_force.available():
-                forced = self.cli_force.check_connection(sid, key)
-                if forced is not None:
-                    if forced['status'] == 'released':
-                        self.cli_scope.record_released(forced)
-                    return forced
-                scoped = self.cli_scope.check(key)
-                if scoped is not None:
-                    if scoped['status'] == 'released':
-                        self.cli_scope.record_released(scoped)
-                    return scoped
-            record = self._cli_recovery_record()
-            if (record.get('phase') in ('draining', 'stopped') and isinstance(self.cli_sessions, CliSessions)
-                    and self.cli_sessions.daemon_status() == 'stopped'):
-                self.cli_sessions.drained_connections.update(record['connections'])
-                record['phase'] = 'released' if record.get('purpose') == 'release' else 'stopped'
-                private_json(self.data_dir / 'cli-daemon-recovery.json', record)
-            if callback is None:
-                return {'status': 'unknown', 'error': '原连接无法自动核验，请在原客户端检查。'}
-            result = callback()
-            self._record_cli_release(session, result)
-            return result
-
     def _record_cli_release(self, session, result):
         if result['status'] in ('released', 'detached'):
-            self.released_cli.set(session.id, True)
             with self.lock:
                 observer = self.cli_notifications.get(session.id)
             if observer is not None:
@@ -3155,25 +1675,12 @@ class Bridge:
              local_only=False, host_label=None, entry=None, pin_order=False):
         if source not in ('all', 'desktop', 'cli', 'ide', 'wsl'):
             raise ValueError('不支持的会话来源')
+        if self.host.startswith(('codex:', 'wsl:')):
+            raise DirectCodexRetiredError('Python Gateway 已停止 SSH/WSL Direct Codex 会话接入，请使用 Rust/Tauri 客户端。')
         if entry and entry not in ('desktop', 'all'):
-            self.host_errors = []
-            target = self.for_host(entry)
-            try:
-                return target.list(query=query, limit=limit, offset=offset, archived=archived,
-                                   source=source, include_sources=include_sources, pin_order=pin_order)
-            except (RemoteUnavailable, StoreUnavailable) as exc:
-                self.host_errors = [{'host': entry, 'label': host_label or 'WSL', 'error': str(exc)}]
-                return ([], []) if include_sources else []
+            raise DirectCodexRetiredError('Python Gateway 已停止 SSH/WSL Direct Codex 会话接入，请使用 Rust/Tauri 客户端。')
         entry_errors = []
         sources = [(self, host_label or self.host_label)]
-        if self.host == 'local' and not local_only:
-            entries = self.entries.hosts() if self.entries is not None and entry != 'desktop' else {}
-            for host, info in codex_list_hosts(self.hosts.hosts(), entries).items():
-                label = info.get('displayName') or info.get('label') or info.get('alias') or host
-                try:
-                    sources.append((self.for_host(host), label))
-                except (OSError, ValueError, KeyError) as exc:
-                    entry_errors.append({'host': host, 'label': label, 'error': str(exc)})
         def read(host_source):
             bridge, label = host_source
             try:
@@ -3209,7 +1716,7 @@ class Bridge:
                         session = bridge.live.get(row['id'])
                         bridge.origins[row['id']] = row.get('origin', 'desktop')
                         row['bridgePinned'] = row['id'] in pins
-                        row['connected'] = bool(session and session.connected)
+                        row['connected'] = bool(session and session.connected and row.get('origin') != 'cli')
                         row['access'] = bridge._access(row.get('origin', 'desktop'), session)
                         row['title'] = row.get('name') or row.get('title') or '未命名聊天'
                         if session is not None:
@@ -3304,12 +1811,6 @@ class Bridge:
                 source.notification_cursor = cursor
             except (IPCError, RemoteUnavailable, StoreUnavailable):
                 pass  # Preserve the cursor so the next discovery can recover.
-        if self.host == 'local' and self.entries is not None:
-            for identifier in self.entries.hosts():
-                try:
-                    rows.extend(self.entries.get(identifier).notification_candidates())
-                except (IPCError, RemoteUnavailable, StoreUnavailable, KeyError, OSError, ValueError):
-                    pass
         return rows
 
     def notification_updates(self):
@@ -3328,12 +1829,6 @@ class Bridge:
                     if session.connected and (session.origin == 'cli' or session.watched or state.get('threadRuntimeStatus', {}).get('type') == 'active' or
                             any(t.get('status') == 'inProgress' for t in ordered_turns(state)) or pending_requests(state)):
                         rows.append({'id': session.id, 'host': source.host})
-        if self.host == 'local' and self.entries is not None:
-            # Existing instances only: a UI poll never registers or starts WSL.
-            with self.entries.lock:
-                entries = list(self.entries.bridges.values())
-            for entry in entries:
-                rows.extend(entry.notification_updates())
         return rows
 
     def release_notification_session(self, session):
@@ -3414,60 +1909,16 @@ class Bridge:
         return session
 
     def _cli_notification_session(self, thread_id):
-        # Keep observer state out of live execution sessions: a read-only native
-        # status must never grant write capabilities or satisfy activate().
         with self.lock:
             session = self.cli_notifications.setdefault(thread_id, LiveSession(thread_id))
         with session.condition:
-            session.runtime, session.origin = 'cli-observer', 'cli'
-            session.access = {'source': 'cli', 'runtime': None, 'readOnly': True,
-                              'canSend': False, 'canInterrupt': False, 'canApprove': False,
-                              'canReconnect': False}
-            if self.closed.is_set() or not self.observation_enabled() or self.released_cli.contains(thread_id):
-                session.connected = False
-                session.state = None
-                return session
-            if not session.watched:
-                session.notification_probe_until = time.monotonic() + 10
+            session.runtime, session.origin = 'cli-retired', 'cli'
+            session.access = self._access('cli', session)
             session.watched = True
-            if session.notification_connecting or time.monotonic() < session.retry_at:
-                return session
-            if not self.notification_slots.acquire(blocking=False):
-                session.notification_probe_until = time.monotonic() + 10
-                return session
-            session.notification_connecting = True
-            session.notification_probe_until = time.monotonic() + 10
-            epoch = session.connection_epoch
-            session.retry_at = time.monotonic() + 5
-            session.state, session.connected = None, False
-        def observe():
-            try:
-                state = self.cli_sessions.observe(thread_id)
-                with session.condition:
-                    if (session.connection_epoch == epoch and session.watched and not self.closed.is_set()
-                            and self.observation_enabled() and not self.released_cli.contains(thread_id)):
-                        session.state = self.cli_notification_waits.project(thread_id, state) if state is not None else None
-                        session.connected = state is not None
-                        if state is None:
-                            session.retry_at = time.monotonic() + 15
-                        session.changed()
-                    elif session.connection_epoch == epoch:
-                        session.state, session.connected = None, False
-                        session.changed()
-            except (AppServerError, RemoteUnavailable, OSError, ValueError, KeyError):
-                with session.condition:
-                    if session.connection_epoch == epoch:
-                        session.state, session.connected = None, False
-                        session.retry_at = time.monotonic() + 15
-                        session.changed()
-            finally:
-                with session.condition:
-                    session.notification_connecting = False
-                    session.condition.notify_all()
-                self.notification_slots.release()
-                self.notification_event.set()
-        threading.Thread(target=observe, daemon=True, name='cli-notification-read').start()
-        return session
+            session.connected = False
+            session.state = None
+            session.changed()
+            return session
 
     @operation(entry_only=True)
     def upload(self, thread_id, identifier, name, data):
@@ -3846,8 +2297,6 @@ class Bridge:
             probe_sequence = session.owner_probe_sequence
             epoch = session.connection_epoch
         with session.attach_lock:
-            if self.released_cli.contains(session.id):
-                return
             if session.connected or self.closed.is_set() or not self.observation_enabled():
                 return
             if isinstance(self.store, RemoteStore):
@@ -3873,13 +2322,16 @@ class Bridge:
                     session.changed()
                 return
             if session.origin == 'cli':
-                # Source is the execution route. Passive reads never probe App
-                # owners or resume a native thread; explicit activation does.
                 with session.condition:
+                    session.owner = None
+                    session.runtime = 'cli-retired'
+                    session.connected = False
+                    session.state = None
                     session.desktop_owner_probe = 'absent'
                     session.access = self._access(session.origin, session)
+                    session.changed()
                 return
-            if session.origin in ('cli', 'ide'):
+            if session.origin == 'ide':
                 with session.condition:
                     # A concurrent read may have completed this same discovery
                     # while we waited for attach_lock. Reuse only that overlap.
@@ -3916,15 +2368,14 @@ class Bridge:
                             return
                         session.discovering = False
                         absent = self._owner_absent(exc, ipc_connected)
-                        if absent or session.origin == 'cli' and (not ipc_connected or
-                                str(exc) == '桌面读取超时；尚未取得实时会话状态。'):
+                        if absent:
                             session.owner = None
                             session.desktop_owner_probe = 'absent'
                             session.error = None
                         else:
                             session.desktop_owner_probe = 'unknown'
                             session.error = ('VS Code 原会话未响应，尚未确认执行归属。请重新连接；如使用旧版 Codex 扩展，请先更新扩展。'
-                                             if session.origin == 'ide' and str(exc) == '桌面读取超时；尚未取得实时会话状态。' else str(exc))
+                                             if str(exc) == '桌面读取超时；尚未取得实时会话状态。' else str(exc))
                         session.access = self._access(session.origin, session)
                         session.changed()
                 with session.condition:
@@ -3939,7 +2390,7 @@ class Bridge:
                 if not self.observation_enabled():
                     self.suspend_observation()
                     return
-                owner = (self.ipc.owner(session.id, host=self.native_host, legacy_discovery=False)
+                owner = (self.ipc.owner(session.id, host=self.native_host)
                          if self.ipc.hosted and self.native_host == 'local' else None)
                 with session.condition:
                     session.owner = owner
@@ -3954,7 +2405,7 @@ class Bridge:
                 with session.condition:
                     session.discovering = False
                     session.connected = False
-                    session.error = None if session.origin in ('cli', 'ide') else str(exc)
+                    session.error = str(exc)
                     session.access = self._access(session.origin, session)
                     session.changed()
 
@@ -4041,6 +2492,8 @@ class Bridge:
 
     @operation
     def rebuild_connection(self, thread_id):
+        if self.store.get(thread_id).get('origin') == 'cli':
+            raise DirectCodexRetiredError('Python Gateway 的 Direct Codex 会话连接已退役，请使用 Rust/Tauri 客户端。')
         session = self.session(thread_id, background=True)
         self._load_session_origin(session)
         if session.origin != 'desktop' or self.host != 'local':
@@ -4072,37 +2525,11 @@ class Bridge:
                 session.changed()
                 raise IPCError(session.error) from exc
 
-    @staticmethod
-    def _record_cli_follow_error(session, error):
-        with session.condition:
-            session.error = str(error)
-            session.cli_recovery = getattr(error, 'details', None)
-            session.changed()
-
-    def _verify_cli_submission_account(self, session):
-        # Recheck at dispatch admission, regardless of a turn ending after
-        # connection lookup. Existing task answers take their own guarded path.
-        try:
-            self._recover_cli_environment(session.id, follow_account=True)
-        except IPCError as error:
-            self._record_cli_follow_error(session, error)
-            raise
-        with session.condition:
-            if session.cli_recovery is not None:
-                session.cli_recovery = session.error = None
-                session.changed()
-
     @operation
-    def activate(self, thread_id, *, allow_ide_resume=True, _transport_rebuilt=False, _cli_recovery=None, _expected_cli=None,
-                 _defer_cli_account=False):
+    def activate(self, thread_id, *, _transport_rebuilt=False):
         """Explicit phone operation only; reads and notification watches never navigate."""
-        from bridge.clients.codex.daemon_network import CliProviderMismatch
-        if _cli_recovery is None:
-            record = self._cli_recovery_record()
-            plan = record.get('providerTarget')
-            if (plan and plan['before']['id'] == thread_id and record.get('phase') == 'complete'
-                    and record.get('providerPhase') == 'authorized'):
-                return self._activate_cli_recovery(thread_id, plan)
+        if self.store.get(thread_id).get('origin') == 'cli':
+            raise DirectCodexRetiredError('Python Gateway 的 Direct Codex 会话连接已退役，请使用 Rust/Tauri 客户端。')
         session = self.session(thread_id, background=True)
         with session.condition:
             if session.desktop_stream_error and not session.connected:
@@ -4110,26 +2537,6 @@ class Bridge:
         if self.host.startswith('codex:') and self.store.get(thread_id).get('origin') == 'desktop':
             raise ValueError('此独立入口只接入原 VS Code / CLI 会话')
         with session.activation_lock:
-            self.released_cli.set(thread_id, False)
-            follow_account = _cli_recovery is None and _expected_cli is None
-            environment_checked = not follow_account or session.runtime == 'cli'
-            with session.condition:
-                state = session.state or {}
-                idle_cli = ((state.get('threadRuntimeStatus') or {}).get('type') == 'idle'
-                            and not session.pending_requests() and (state.get('goal') or {}).get('status') != 'active'
-                            and not any(turn.get('status') == 'inProgress' for turn in ordered_turns(state)))
-            # A running task must retain its stop/approval/Goal controls even
-            # while connection configuration is waiting for a safe recovery.
-            if follow_account and environment_checked and (not session.connected or idle_cli and not _defer_cli_account):
-                try:
-                    environment_checked = self._recover_cli_environment(thread_id, defer_start=True, follow_account=follow_account) is not False
-                except IPCError as error:
-                    self._record_cli_follow_error(session, error)
-                    raise
-                with session.condition:
-                    if session.cli_recovery is not None:
-                        session.cli_recovery = session.error = None
-                        session.changed()
             endpoint_changed = not _transport_rebuilt and session.runtime == 'desktop' and self.ipc.endpoint_changed()
             replace_transport = endpoint_changed or (not _transport_rebuilt and session.runtime == 'desktop' and
                 not self.ipc.hosted and not session.connected and session.rebuild_recommended)
@@ -4173,45 +2580,12 @@ class Bridge:
                     self._attach(session)
                 if session.connected:
                     return session
-                if session.origin == 'ide' and not allow_ide_resume:
-                    raise IPCError(session.error or 'VS Code 原会话尚未连接。若编辑器已关闭，请主动继续此会话以启用后台接续。')
                 if session.origin == 'ide' and session.desktop_owner_probe != 'absent':
                     raise IPCError(session.error or '正在等待原 Codex App 会话快照；未启动 CLI 后台服务。')
+                if session.origin == 'ide':
+                    raise DirectCodexRetiredError('Python Gateway 不再将 VS Code 会话回退到 Direct Codex CLI；请使用 Rust/Tauri 客户端。')
                 if self.closed.is_set():
                     raise IPCError('网关正在停止；操作未发送，请稍后重试。')
-                if session.origin in ('cli', 'ide'):
-                    with session.attach_lock:
-                        with session.condition:
-                            if session.connected:
-                                return session
-                            if session.origin == 'ide' and session.desktop_owner_probe != 'absent':
-                                raise IPCError(session.error or '正在等待原 Codex App 会话快照；未启动 CLI 后台服务。')
-                            session.native_attaching = True
-                        try:
-                            try:
-                                if not environment_checked:
-                                    self._recover_cli_environment(session.id, follow_account=follow_account)
-                                if _cli_recovery:
-                                    plan, before_resume = _cli_recovery
-                                    state = self.cli_sessions.attach(session.id, explicit=True,
-                                        target_provider=plan['provider'] if plan['provider'] != plan['before']['modelProvider'] else None,
-                                        expected_identity=plan['before'], before_resume=before_resume)
-                                else:
-                                    released = self._cli_recovery_record()
-                                    expected = _expected_cli or (released.get('releasedThread') if released.get('purpose') == 'release'
-                                                and released.get('phase') == 'complete'
-                                                and (released.get('releasedThread') or {}).get('id') == session.id else None)
-                                    state = (self.cli_sessions.attach(session.id, explicit=True, expected_identity=expected)
-                                             if expected else self.cli_sessions.attach(session.id, explicit=True))
-                            except AppServerError as exc:
-                                raise (CliProviderMismatch.from_native(exc) or IPCError(str(exc))) from exc
-                            self._cli_state(session.id, state)
-                            if not session.connected:
-                                raise IPCError('CLI 会话尚未恢复；操作未发送，请重试继续会话。')
-                            return session
-                        finally:
-                            with session.condition:
-                                session.native_attaching = False
                 if session.last_activation is not None and time.monotonic() - session.last_activation < 20:
                     raise IPCError(session.error or '桌面仍在加载此聊天；操作未发送，请稍后重试。')
                 session.last_activation = time.monotonic()
@@ -4239,7 +2613,6 @@ class Bridge:
                     else:
                         session.error = ('桌面执行连接尚未恢复，建议点击“重建连接”。操作未发送。'
                                          if session.rebuild_recommended else str(exc))
-                    session.cli_recovery = getattr(exc, 'details', None)
                     error = session.error
                 raise IPCError(error) from exc
             finally:
@@ -4273,7 +2646,7 @@ class Bridge:
             return
         with self.lock:
             session = self.live.get(params.get("conversationId"))
-        if session is None or self.released_cli.contains(session.id):
+        if session is None:
             return
         change = params.get("change", {})
         with session.condition:
@@ -4425,9 +2798,6 @@ class Bridge:
         with self.submit_lock:
             queued = [(k, dict(v)) for k, v in self.submissions.items() if k.startswith(session.id + ":") and v["status"] == "queued"]
         if queued and session.connected and session.view().get("status") == "idle":
-            for paused_key, paused in queued:
-                if paused.get('cliRelease'):
-                    self._settle_scope_queued(session, paused_key)
             with self.submit_lock:
                 queued = [(key, dict(row)) for key, row in self.submissions.items() if key.startswith(session.id + ':')
                           and row['status'] == 'queued' and not row.get('cliRelease')]
@@ -4494,11 +2864,8 @@ class Bridge:
                 # 远程主机探测等外层瞬时异常同样不应终止后台维护循环。
                 logging.getLogger(__name__).exception("后台维护循环迭代失败")
 
-    def _target(self, thread_id, *, defer_cli_account=False):
-        if self.released_cli.contains(thread_id):
-            raise IPCError('CLI 连接已释放，请点击继续会话重新连接')
-        options = {'_defer_cli_account': True} if defer_cli_account else {}
-        session = self.activate(thread_id, allow_ide_resume=False, **options)
+    def _target(self, thread_id):
+        session = self.activate(thread_id)
         with session.condition:
             if not session.connected or not session.owner:
                 raise IPCError(session.error or "请先在桌面 App 打开此聊天")
@@ -4512,14 +2879,9 @@ class Bridge:
         # The existing desktop owner retains this thread's provider and credentials.
         # A newly selected default account must not gate unrelated existing providers.
         if session.runtime == "cli":
-            try:
-                return self.cli_sessions.call(session.id, method, params, timeout=timeout)
-            except AppServerError as exc:
-                raise IPCError(str(exc)) from exc
-        if 'resumeTurnId' in params and not (self.ipc.hosted and self.native_host == 'local' and
-                                             session.owner not in self.ipc.legacy_owners):
-            # This preflight target belongs to Bridge's native adapter only.
-            # Official Desktop IPC retains its original start-turn shape.
+            raise DirectCodexRetiredError('Python Gateway 的 Direct Codex 会话操作已退役，请使用 Rust/Tauri 客户端。')
+        if 'resumeTurnId' in params and not (self.ipc.hosted and self.native_host == 'local'):
+            # The preflight target belongs only to the hosted local adapter.
             params = {key: value for key, value in params.items() if key != 'resumeTurnId'}
         try:
             return self.ipc.request(method, {"conversationId": session.id, **params}, target=session.owner, host=self.native_host, timeout=timeout)["result"]
@@ -4970,7 +3332,7 @@ class Bridge:
                     attachments.append({'type': 'file', 'name': name})
 
     def _overlay_native_goal(self, session, thread_id, view):
-        if not self.local or session.runtime == "cli":
+        if not self.local or session.origin == 'cli' or session.runtime == "cli":
             return view
         native_goal = normalize_goal(read_native_goal(self.codex_home, thread_id))
         if native_goal:
@@ -5188,132 +3550,10 @@ class Bridge:
             result['meta']['forkedFrom'] = self._fork_origin(thread_id)
         return result
 
-    def _native_model_identity(self, cwd, provider):
-        request = self.cli_sessions.client.request
-        config = request('config/read', {'includeLayers': False, 'cwd': cwd}, replay_safe=True).get('config') or {}
-        if not isinstance(config, dict):
-            config = {}
-        try:
-            account = request('account/read', {'refreshToken': False}, replay_safe=True).get('account') or {}
-        except AppServerError:
-            account = {}
-        if not isinstance(account, dict):
-            account = {}
-        try:
-            local_auth = hashlib.sha256((self.codex_home/'auth.json').read_bytes()).hexdigest() if self.local else None
-        except OSError:
-            local_auth = None
-        runtime_home = (self.cli_sessions.remote_home if self.cli_sessions.alias is not None
-                        else self.codex_home)
-        profile = (config.get('profiles') or {}).get(config.get('profile')) or {}
-        if not isinstance(profile, dict):
-            profile = {}
-        effective = {**config, **profile}
-        provider = provider or effective.get('model_provider') or 'openai'
-        configured_catalog = (bool(effective.get('model_catalog_json')) and
-                              provider == (effective.get('model_provider') or 'openai'))
-        environment_identity = None
-        if (hasattr(self.cli_sessions, 'model_environment_identity') and
-                not configured_catalog and (Catalog.custom_provider(effective, provider) or
-                                            account.get('type') == 'apiKey')):
-            try:
-                environment_identity = self.cli_sessions.model_environment_identity(config, provider, account, cwd=cwd)
-            except (DaemonEnvironmentUnavailable, CatalogError) as exc:
-                raise AppServerUnavailable('无法核验当前 CLI 后台服务的启动环境，请重新连接后刷新模型列表') from exc
-        return ModelStore.key('codex-cli-models-v3', self.host, self.cli_sessions.alias,
-                              str(runtime_home), cwd, provider, config, account, local_auth,
-                              environment_identity)
-
-    def _schedule_native_model_refresh(self, key, thread_id, cwd, provider, updated_at, replace=False):
-        if thread_id is None or not self.observation_enabled():
-            return
-        with self.native_model_lock:
-            if replace and key in self.native_model_timers:
-                self.native_model_timers.pop(key).cancel()
-            if self.closed.is_set() or key in self.native_model_timers:
-                return
-            delay = max(1, updated_at + MODEL_REFRESH_SECONDS - time.time())
-            def due():
-                with self.native_model_lock:
-                    self.native_model_timers.pop(key, None)
-                    if key in self.native_model_refreshing or self.closed.is_set() or not self.observation_enabled():
-                        return
-                    self.native_model_refreshing.add(key)
-                try:
-                    if self._native_model_identity(cwd, provider) == key:
-                        self._native_models(thread_id, cwd, provider, refresh=True)
-                except (OSError, ValueError, AppServerError):
-                    pass
-                finally:
-                    with self.native_model_lock:
-                        self.native_model_refreshing.discard(key)
-                    if not self.closed.is_set() and self.observation_enabled():
-                        try:
-                            record = self.native_model_store.read(key)
-                        except (OSError, sqlite3.DatabaseError, ValueError):
-                            record = None
-                        if record:
-                            self._schedule_native_model_refresh(key, thread_id, cwd, provider,
-                                                                max(record[0], time.time()-MODEL_REFRESH_SECONDS+300))
-            timer = threading.Timer(delay, due)
-            timer.daemon = True
-            self.native_model_timers[key] = timer
-            timer.start()
-
-    def _native_models(self, thread_id, cwd, provider, refresh=False):
-        stable = ModelStore.directory
-
-        identity = self._native_model_identity(cwd, provider)
-        try:
-            persisted = self.native_model_store.read(identity)
-        except (OSError, sqlite3.DatabaseError, ValueError):
-            persisted = None
-        if persisted and not refresh:
-            self._schedule_native_model_refresh(identity, thread_id, cwd, provider, persisted[0])
-            return {**stable(persisted[1]), 'cache': {'state': 'fresh' if time.time()-persisted[0] < MODEL_REFRESH_SECONDS else 'stale',
-                                                    'updatedAt': persisted[0], 'identity': identity}}
-        with self.native_model_lock:
-            lock = self.native_model_reads.setdefault(identity, threading.Lock())
-        with lock:
-            if not refresh:
-                try:
-                    persisted = self.native_model_store.read(identity)
-                except (OSError, sqlite3.DatabaseError, ValueError):
-                    persisted = None
-                if persisted:
-                    return {**stable(persisted[1]), 'cache': {'state': 'fresh', 'updatedAt': persisted[0], 'identity': identity}}
-            try:
-                value = (self.cli_sessions.model_catalog(cwd, provider) if thread_id is None else
-                         self.cli_sessions.get_kind(thread_id, 'models', refresh=refresh,
-                                                    query='', offset=0, limit=200, ids=None))
-            except (OSError, ValueError, AppServerError):
-                if self._native_model_identity(cwd, provider) != identity:
-                    raise CatalogIdentityChanged('账号身份已变化，请重新读取模型列表')
-                if persisted:
-                    return {**stable(persisted[1]), 'modelError': '模型列表刷新失败，已保留上次结果',
-                            'cache': {'state': 'stale', 'updatedAt': persisted[0], 'identity': identity}}
-                return {'models': [], 'modelError': '模型目录暂不可用，可手动填写模型',
-                        'fastMode': {'allowed': False}, 'cache': {'state': 'unavailable', 'identity': identity}}
-            if self._native_model_identity(cwd, provider) != identity:
-                raise CatalogIdentityChanged('账号身份已变化，请重新读取模型列表')
-            if not value.get('models') and not value.get('modelError'):
-                value = {**value, 'modelError': '模型目录暂不可用，可手动填写模型'}
-            if not value.get('modelError'):
-                try:
-                    updated_at = self.native_model_store.write(identity, stable(value))
-                    self._schedule_native_model_refresh(identity, thread_id, cwd, provider, updated_at, replace=True)
-                except (OSError, sqlite3.DatabaseError):
-                    updated_at = time.time()
-            elif persisted:
-                return {**stable(persisted[1]), 'modelError': value['modelError'],
-                        'cache': {'state': 'stale', 'updatedAt': persisted[0], 'identity': identity}}
-            if self._native_model_identity(cwd, provider) != identity:
-                raise CatalogIdentityChanged('账号身份已变化，请重新读取模型列表')
-            return {**value, 'cache': {'state': 'fresh', 'updatedAt': updated_at, 'identity': identity}} if not value.get('modelError') else {
-                **value, 'cache': {'state': 'unavailable', 'identity': identity}}
-
     def catalog(self, thread_id, refresh=False, kind=None, query='', offset=0, limit=200, ids=None):
         session = self.session(thread_id, attach=False, background=True)
+        if session.origin == 'cli' or session.runtime == 'cli':
+            raise DirectCodexRetiredError('Python Gateway 的 Direct Codex 模型目录已退役，请使用 Rust/Tauri 客户端。')
         if session.origin not in ('cli', 'ide'):
             try:
                 session = self.session(thread_id, attach=False)
@@ -5323,24 +3563,12 @@ class Bridge:
                 pass
         with session.condition:
             state = session.state if session.connected else session.history_state or session.state or {}
-            native = session.origin in ('cli', 'ide') and session.runtime == 'cli' and session.connected
             if session.origin in ('cli', 'ide') and not session.connected:
                 raise ValueError('请先继续此会话，再读取模型或 Skill')
             cwd = state.get("cwd") or session.saved_cwd
             model = state.get("latestModel")
             effort = state.get("latestReasoningEffort") or (state.get("latestThreadSettings") or {}).get("effort")
             provider = state.get('modelProvider') or session.saved_provider
-        if native:
-            if kind in ('models', 'skills'):
-                value = (self._native_models(thread_id, cwd, provider, refresh=refresh) if kind == 'models' else
-                         self.cli_sessions.get_kind(thread_id, kind, refresh=refresh, query=query,
-                                                    offset=offset, limit=limit, ids=ids))
-                return {**value, 'kind': kind, **({'currentModel': model or value.get('currentModel'),
-                        'currentEffort': effort or value.get('currentEffort')} if kind == 'models' else {})}
-            models = self._native_models(thread_id, cwd, provider, refresh=refresh)
-            skills = self.cli_sessions.get_kind(thread_id, 'skills', refresh=refresh)
-            return {**models, **skills, 'currentModel': model or models.get('currentModel'),
-                    'currentEffort': effort or models.get('currentEffort')}
         if kind in ('models', 'skills'):
             value = self.catalog_reader.get_kind(
                 kind, cwd, refresh=refresh, provider=provider,
@@ -5369,9 +3597,7 @@ class Bridge:
         with session.condition:
             cwd = session.state.get("cwd") or str(self.codex_home)
         identifiers = sorted(set(skills))
-        rows = (self.cli_sessions.validate_skills(session.id, identifiers)
-                if session.origin in ('cli', 'ide') and session.runtime == 'cli'
-                else self.catalog_reader.validate_skills(cwd, identifiers))
+        rows = self.catalog_reader.validate_skills(cwd, identifiers)
         by_id = {row["id"]: row for row in rows}
         selected = []
         for key in identifiers:
@@ -5390,24 +3616,26 @@ class Bridge:
                 with self.store.lock:
                     self.store.cache.clear()
             metadata = self.store.get(thread_id)
+            if metadata.get('origin') == 'cli':
+                raise DirectCodexRetiredError('Python Gateway 的 Direct Codex 会话操作已退役，请使用 Rust/Tauri 客户端。')
+            if disconnect and metadata.get('origin') == 'ide':
+                raise DirectCodexRetiredError('Python Gateway 不再将 VS Code 会话回退到 Direct Codex CLI；请使用 Rust/Tauri 客户端。')
             metadata['_archiveFlags'] = self.store.archive_flags(thread_id)
             return metadata
         def prepare(metadata):
             identifiers = [row['id'] for row in self.store.lifecycle_threads(root_id=thread_id)]
-            if not (disconnect and metadata.get('origin') in ('cli', 'ide')):
-                self.assert_desktop_idle(identifiers=identifiers, allow_missing_ipc=metadata.get('origin') in ('cli', 'ide'),
-                                         allow_stopped_app=metadata.get('origin') == 'desktop')
+            if metadata.get('origin') == 'ide':
+                session = self.session(thread_id, attach=False, background=True)
+                with session.condition:
+                    if not session.connected or session.runtime != 'desktop':
+                        raise DirectCodexRetiredError('Python Gateway 不再将 VS Code 会话回退到 Direct Codex CLI；请使用 Rust/Tauri 客户端。')
+            self.assert_desktop_idle(identifiers=identifiers, allow_missing_ipc=metadata.get('origin') == 'ide',
+                                     allow_stopped_app=metadata.get('origin') == 'desktop')
             with self.submit_lock:
                 ledgers = (self.submissions, self.goal_commands, self.message_actions)
                 if any((key.split(':')[0] in identifiers or row.get('source') in identifiers or row.get('id') in identifiers) and row.get('status', row.get('state')) in
                        ('queued', 'unknown', 'pending', 'sent') for ledger in ledgers for key, row in ledger.items()):
                     raise ValueError('聊天有排队或待核对操作，请先在原客户端处理')
-            if metadata.get('origin') in ('cli', 'ide'):
-                def check_scope():
-                    if set(identifiers) != {row['id'] for row in self.store.lifecycle_threads(root_id=thread_id)}:
-                        raise ValueError('子会话范围已变化，尚未发送归档请求')
-                return self.cli_sessions.archive_call(thread_id, archived, identifiers,
-                    **({'disconnect': True, 'check_scope': check_scope} if disconnect else {}))
             def call():
                 if isinstance(self.store, RemoteStore):
                     source = source_text('features/sessions/create.py')
@@ -5426,6 +3654,8 @@ class Bridge:
         uuid.UUID(thread_id)
         if isinstance(self.store, RemoteStore):
             raise ValueError('此 SSH 接入暂不支持永久删除，请在原客户端操作')
+        if self.store.get(thread_id).get('origin') == 'cli':
+            raise DirectCodexRetiredError('Python Gateway 的 Direct Codex 会话操作已退役，请使用 Rust/Tauri 客户端。')
         read = lambda: deletion_scope(self.store, thread_id)
         if request_id is None:
             return self.delete_commands.preview(read, self.store.existing_ids)
@@ -5438,14 +3668,17 @@ class Bridge:
         def prepare(snapshot):
             identifiers = snapshot['scope']
             metadata = self.store.get(thread_id)
+            if metadata.get('origin') == 'ide':
+                session = self.session(thread_id, attach=False, background=True)
+                with session.condition:
+                    if not session.connected or session.runtime != 'desktop':
+                        raise DirectCodexRetiredError('Python Gateway 不再将 VS Code 会话回退到 Direct Codex CLI；请使用 Rust/Tauri 客户端。')
             with self.submit_lock:
                 ledgers = (self.submissions, self.goal_commands, self.message_actions)
                 if any((key.split(':')[0] in identifiers or row.get('source') in identifiers or row.get('id') in identifiers)
                        and row.get('status', row.get('state')) in ('queued', 'unknown', 'pending', 'sent')
                        for ledger in ledgers for key, row in ledger.items()):
                     raise ValueError('聊天有排队或待核对操作，请先处理后再删除')
-            if metadata.get('origin') in ('cli', 'ide'):
-                return self.cli_sessions.delete_call(snapshot, read)
             self.assert_desktop_idle(identifiers=identifiers, allow_stopped_app=True)
             def call():
                 from bridge.features.sessions.deletion import DeleteNotSent
@@ -5496,9 +3729,11 @@ class Bridge:
 
     @operation
     def organization(self, thread_id, change=None):
-        from bridge.features.sessions.create import _runtime_operation
         uuid.UUID(thread_id)
         metadata = self.store.get(thread_id)
+        if metadata.get('origin') == 'cli':
+            raise DirectCodexRetiredError('Python Gateway 的 Direct Codex 会话操作已退役，请使用 Rust/Tauri 客户端。')
+        from bridge.features.sessions.create import _runtime_operation
         session = self.session(thread_id, attach=False, background=True)
         def execute(change):
             if isinstance(self.store, RemoteStore):
@@ -5537,8 +3772,8 @@ class Bridge:
     @operation
     def linux_permission_options(self, thread_id):
         session = self.session(thread_id, attach=False, background=True)
-        if session.connected and session.runtime == 'cli':
-            return self.cli_sessions.permission_options(thread_id)[1]
+        if session.origin == 'cli' or session.runtime == 'cli':
+            raise DirectCodexRetiredError('Python Gateway 的 Direct Codex 权限操作已退役，请使用 Rust/Tauri 客户端。')
         if not linux_permissions.enabled(self.native_host):
             raise ValueError('此主机未启用 Linux 权限检查')
         self.store.get(thread_id)
@@ -5554,24 +3789,13 @@ class Bridge:
         if preset == 'full-access' and confirmed is not True:
             raise ValueError('请确认完全访问权限')
         session = self._target(thread_id)
+        if session.origin == 'cli' or session.runtime == 'cli':
+            raise DirectCodexRetiredError('Python Gateway 的 Direct Codex 权限操作已退役，请使用 Rust/Tauri 客户端。')
         if not self._access(session.origin, session)['canChangePermissions']:
             raise ValueError('此会话暂不能修改权限')
         with session.action_lock:
             if expected_runtime is not None and (not session.connected or session.runtime != expected_runtime):
                 raise ValueError('会话运行时已变化，请重新打开权限面板')
-            if session.runtime == 'cli':
-                facts, options = self.cli_sessions.permission_options(thread_id)
-                linux_permissions.require_permission(options, preset)
-                settings = linux_permissions.permission_settings(preset, facts)
-                with session.condition:
-                    before = session.sequence
-                self._call(session, 'thread-follower-update-thread-settings', {'threadSettings': settings})
-                with session.condition:
-                    applied = session.condition.wait_for(lambda:
-                        session.sequence > before and
-                        linux_permissions.current_mode(session.state) == preset, timeout=5)
-                return {'applied': True, 'confirmed': applied, 'permissionMode':
-                        linux_permissions.current_mode(session.state)}
             profile = ':danger-full-access' if preset == 'full-access' else ':workspace'
             settings = {'approvalPolicy': 'never' if preset == 'full-access' else 'on-request',
                         'approvalsReviewer': 'auto_review' if preset == 'auto-review' else 'user',
@@ -5693,8 +3917,8 @@ class Bridge:
     def _goal_call(self, method, *args):
         """Use the owner when available, otherwise the isolated sidecar."""
         session = self.live.get(args[0]) if args else None
-        if session and session.origin in ('cli', 'ide') and session.runtime == 'cli':
-            return getattr(self.cli_sessions, method)(*args)
+        if session and session.runtime == 'cli':
+            raise GoalUnsupported('Python Gateway 的 Direct Codex 目标操作已退役，请使用 Rust/Tauri 客户端。')
         if self.owner_goal is not None:
             # A configured owner transport is authoritative. Never silently
             # fall back after the owner path was selected: that could create a
@@ -5717,13 +3941,15 @@ class Bridge:
     def _goal_control(self, thread_id, request_id, action, *, status=None, objective=None, ui_locale=None, expected=None):
         uuid.UUID(request_id)
         session = self.session(thread_id, attach=False, background=True)
-        if not self.local and not (session.origin in ('cli', 'ide') and session.connected and session.runtime == 'cli'):
+        if session.origin == 'cli' or session.runtime == 'cli':
+            raise DirectCodexRetiredError('Python Gateway 的 Direct Codex 目标操作已退役，请使用 Rust/Tauri 客户端。')
+        if not self.local:
             raise ValueError('目标模式暂不支持 SSH 主机')
-        if session.origin not in ('cli', 'ide') and self.goal is None:
+        if self.goal is None and self.owner_goal is None:
             raise ValueError('目标模式暂不支持 SSH 主机')
-        if session.origin in ('cli', 'ide') and not session.connected:
+        if session.origin == 'ide' and not session.connected:
             raise ValueError('请先继续此会话，再操作目标')
-        if session.origin in ('cli', 'ide') and not self._session_goal_available(session):
+        if session.origin == 'ide' and not self._session_goal_available(session):
             raise ValueError('当前 Codex 会话暂不支持目标模式')
         # Match the queue dispatcher lock order and serialize state + activation.
         with session.action_lock, self.goal_lock:
@@ -6049,28 +4275,21 @@ class Bridge:
             raise ValueError("补充当前任务时不能切换工作模式")
         if work_mode == "goal" and (mode != "send" or not text.strip() or len(text) > 4000):
             raise ValueError("目标需在当前任务结束后直接发送，且不超过 4000 字")
-        with self.lock:
-            current = self.live.get(thread_id)
-        target_options = {'defer_cli_account': True} if current and current.runtime == 'cli' and current.connected else {}
         if work_mode == "goal":
             if identifiers or references:
                 raise ValueError("目标模式暂不支持附件")
             if skills:
                 raise ValueError("目标模式只接受纯文本目标")
+            session = self._target(thread_id)
+            if session.origin == 'cli' or session.runtime == 'cli':
+                raise DirectCodexRetiredError('Python Gateway 的 Direct Codex 目标操作已退役，请使用 Rust/Tauri 客户端。')
             if not self.local:
-                session = self.session(thread_id, attach=False, background=True)
-                if not (session.origin in ('cli', 'ide') and session.connected and session.runtime == 'cli'):
-                    raise ValueError('目标模式暂不支持 SSH 主机')
-            session = self._target(thread_id, **target_options)
-            if not self.local and not (session.origin in ('cli', 'ide') and session.connected and session.runtime == 'cli'):
                 raise ValueError('目标模式暂不支持 SSH 主机')
-            if session.origin not in ('cli', 'ide') and self.goal is None:
+            if self.goal is None and self.owner_goal is None:
                 raise ValueError('目标模式暂不支持 SSH 主机')
-            if session.origin in ('cli', 'ide') and not self._session_goal_available(session):
+            if session.origin == 'ide' and not self._session_goal_available(session):
                 raise ValueError('当前 Codex 会话暂不支持目标模式')
             with session.action_lock, self.goal_lock:
-                if session.runtime == 'cli':
-                    self._verify_cli_submission_account(session)
                 response = self._goal_command(session, thread_id, submission_id, "create", objective=text,
                                               ui_locale=ui_locale or activation.get("uiLocale") if activation else ui_locale)
                 result = {"status": "unknown" if response.get("status") == "unknown" else "accepted",
@@ -6084,7 +4303,7 @@ class Bridge:
         elif _resume_turn is not None:
             session = self.session(thread_id, attach=False, background=True)
         else:
-            session = self._target(thread_id, **target_options)
+            session = self._target(thread_id)
         access = self._access(session.origin, session)
         try:
             if work_mode is not None and not access['canUseModes']:
@@ -6124,7 +4343,7 @@ class Bridge:
                         raise ValueError('仍有待发送或结果未确认的操作，请先核对')
             with session.condition:
                 if _resume_turn is not None and (not session.connected or session.activating or session.connecting or
-                        session.state is None or session.runtime not in ('desktop', 'cli') or
+                        session.state is None or session.runtime != 'desktop' or
                         not session.owner or not access['canSend'] or
                         resumable_turn(session.state or {}) != _resume_turn):
                     raise ValueError('原生任务已变化或正在等待确认，请刷新后再继续')
@@ -6157,27 +4376,7 @@ class Bridge:
                     if plan_response["action"] == "implement":
                         if text != "Implement the following plan:\n\n" + pending.get("params", {}).get("planContent", ""):
                             raise ValueError("计划已更新，请刷新后重试")
-            if session.runtime == 'cli' and _async_response is None:
-                self._verify_cli_submission_account(session)
-            admission = None
-            if self.cli_scope.target is not None and session.runtime == 'cli' and _async_response is None:
-                with self.cli_sessions.lock:
-                    admission = (self.cli_sessions.client.process,
-                                 self.cli_sessions.metadata.get(thread_id, {}).get('connectionToken'))
             with self.submit_lock:
-                if admission is not None:
-                    # Force records draining before acquiring this same lock to
-                    # cancel accepted queues. No target I/O belongs in this gate.
-                    record = self._cli_recovery_record()
-                    with self.cli_sessions.lock:
-                        process, token = admission
-                        current_token = self.cli_sessions.metadata.get(thread_id, {}).get('connectionToken')
-                        current = (process is not None and token and process is self.cli_sessions.client.process
-                                   and process is self.cli_sessions.joined.get(thread_id) and token == current_token)
-                    if (not current or record.get('targetGeneration') and (
-                            record.get('phase') in ('waiting', 'draining') or
-                            record.get('phase') == 'released' and token in record.get('connections', ()))):
-                        raise IPCError('目标 CLI 释放意图或连接已变化，请明确重新连接后发送；消息未入队。')
                 entry = {"text": text, "mode": mode, "skills": selected, "status": "queued" if mode == "queue" else "unknown", "at": time.time()}
                 if _resume_turn is not None:
                     entry['resumeTurnId'] = _resume_turn
@@ -6185,12 +4384,6 @@ class Bridge:
                     entry['deliveryAccount'] = _delivery_account
                     entry['deliveryFingerprint'] = _delivery_intent
                     entry['deliveryBeforeTurn'] = before_turn
-                if self.cli_scope.target is not None:
-                    entry.update(origin=session.origin, runtime=session.runtime)
-                    if session.runtime == 'cli' and self.cli_sessions.remote_home:
-                        cached = self.cli_scope.target.control.cached()
-                        entry['cliHome'] = cached['generation']['home'] if cached else str(self.cli_sessions.remote_home)
-                        entry['cliHomeVerified'] = bool(cached)
                 if identifiers:
                     entry['attachments'] = identifiers
                 if references:
@@ -6214,8 +4407,6 @@ class Bridge:
     @operation
     def _send_queued(self, session, key, entry):
         with session.action_lock:
-            if self._settle_scope_queued(session, key):
-                return
             with session.condition:
                 if not session.connected or session.state.get("threadRuntimeStatus", {}).get("type") != "idle":
                     return
@@ -6306,19 +4497,18 @@ class Bridge:
     @operation
     def compact(self, thread_id, request_id):
         session = self.session(thread_id, attach=False)
+        if session.origin == 'cli' or session.runtime == 'cli':
+            raise DirectCodexRetiredError('Python Gateway 的 Direct Codex 会话操作已退役，请使用 Rust/Tauri 客户端。')
         with session.action_lock:
             def prepare():
                 with session.condition:
                     identity = (session.runtime, session.owner)
                     if not session.connected or not session.owner:
                         raise ValueError('请先连接原会话后再压缩上下文')
-                if session.runtime == 'cli':
-                    self.cli_sessions.refresh(thread_id)
-                else:
-                    try:
-                        self.assert_desktop_idle(timeout=8, identifiers=[thread_id])
-                    except ValueError as exc:
-                        raise ValueError('原生会话忙碌或状态暂不可确认，请稍后再压缩上下文') from exc
+                try:
+                    self.assert_desktop_idle(timeout=8, identifiers=[thread_id])
+                except ValueError as exc:
+                    raise ValueError('原生会话忙碌或状态暂不可确认，请稍后再压缩上下文') from exc
                 with session.condition:
                     view = session.view()
                     if (not session.connected or identity != (session.runtime, session.owner) or
@@ -6502,8 +4692,6 @@ class Bridge:
             if any(not job.done.is_set() for job in
                    (*self.terminals.jobs.values(), *self.terminals.sessions.values())):
                 raise ValueError('此客户端有未关闭的终端，请先关闭后再移除')
-        if self.cli_sessions.cli_connections():
-            raise ValueError('请先释放此客户端的 CLI 连接，再移除配置')
         with self.side_chats.lock:
             if any(not chat.closed for chat in self.side_chats.chats.values()):
                 raise ValueError('请先结束此客户端的旧侧边聊天，再移除配置')
@@ -6522,10 +4710,10 @@ class Bridge:
         for session in sessions:
             with session.condition:
                 state = session.state or {}
-                if session.runtime == 'cli' and (session.pending_requests() or
-                        state.get('threadRuntimeStatus', {}).get('type') == 'active' or
+                if session.origin == 'ide' and session.connected and session.runtime == 'desktop' and (
+                        session.pending_requests() or state.get('threadRuntimeStatus', {}).get('type') == 'active' or
                         any(turn.get('status') == 'inProgress' for turn in ordered_turns(state))):
-                    impact.setdefault('CLI 对话', []).append(session.id)
+                    impact.setdefault('VS Code 对话', []).append(session.id)
         if self.entries is not None:
             with self.entries.lock:
                 sources.extend(self.entries.bridges.values())
@@ -6550,13 +4738,8 @@ class Bridge:
         if getattr(self, 'wsl_accounts', None):
             self.wsl_accounts.close()
         self.closed.set()
-        self.cli_maintenance.cancel()
         if hasattr(self.catalog_reader, 'stop_model_refresh'):
             self.catalog_reader.stop_model_refresh()
-        with self.native_model_lock:
-            for timer in self.native_model_timers.values():
-                timer.cancel()
-            self.native_model_timers.clear()
         if self.entries is not None:
             self.entries.close()
         if self.accounts:

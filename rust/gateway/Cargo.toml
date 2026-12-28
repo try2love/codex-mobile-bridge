@@ -1,0 +1,56 @@
+[package]
+name = "bridge-gateway"
+build = "../web-assets/build.rs"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bridge-domain.workspace = true
+bridge-app.workspace = true
+bridge-network.workspace = true
+bridge-storage.workspace = true
+bridge-codex.workspace = true
+bridge-zcode.workspace = true
+bridge-providers.workspace = true
+bridge-platform.workspace = true
+async-trait.workspace = true
+anyhow.workspace = true
+axum = { workspace = true, features = ["ws"] }
+futures-util = "0.3"
+http-body-util = "0.1"
+percent-encoding = "2"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["fs"] }
+tokio-stream.workspace = true
+tokio-util = { version = "0.7", features = ["rt", "io"] }
+uuid.workspace = true
+subtle.workspace = true
+sha2.workspace = true
+hex.workspace = true
+libc.workspace = true
+base64 = "0.22"
+tempfile.workspace = true
+url.workspace = true
+
+[build-dependencies]
+serde_json.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cookie = "0.18"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+regex = "1"
+tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+zeroize.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+bridge-dsh-package.workspace = true
+rusqlite.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+tower = { version = "0.5", features = ["util"] }

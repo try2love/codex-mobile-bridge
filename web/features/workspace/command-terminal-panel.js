@@ -29,8 +29,8 @@ const TerminalFont=(()=>{
 })();
 
 class CommandTerminalPanel {
-  constructor(workbench, session, tab) {
-    Object.assign(this, {workbench, session, tab}); this.disposed=false; this.cursor=0; this.output='';
+  constructor(workbench, session, tab, directory='project') {
+    Object.assign(this, {workbench, session, tab, directory:directory==='home'?'home':'project'}); this.disposed=false; this.cursor=0; this.output='';
     this.visibility=()=>{if(document.hidden)this.readController?.abort();};
     document.addEventListener('visibilitychange',this.visibility);
     this.key='terminal:'+session.key;
@@ -55,7 +55,7 @@ class CommandTerminalPanel {
     this.load();
   }
   applyFontSize(size){TerminalFont.paint(this.fontControl,size);this.screen.style.fontSize=size+'px';this.command.style.fontSize=Math.max(16,size)+'px';this.prompt.style.fontSize=size+'px';}
-  url(extra='') {return this.workbench.endpoint(this.session,'terminal')+extra;}
+  url(extra='') {return this.workbench.endpoint(this.session,'terminal')+(this.directory==='home'?'&directory=home':'')+extra;}
   async load() {
     try {
       const info=await this.workbench.request(this.url());if(this.disposed)return;
@@ -71,7 +71,7 @@ class CommandTerminalPanel {
     this.running=true;this.run.disabled=true;this.stop.disabled=true;this.id=uuid();this.remember();this.cursor=0;
     this.output='';this.commandText=this.prompt.textContent+' '+command+'\n';this.screen.textContent=this.commandText;this.status.textContent=BridgeI18n.t('正在启动…');
     try {
-      const result=await this.workbench.request(this.url(),{action:'start',id:this.id,command});
+      const result=await this.workbench.request(this.url(),{action:'start',id:this.id,command,directory:this.directory});
       if(this.disposed)return;this.command.value='';this.apply(result);
     } catch(e){if(!this.disposed)this.status.textContent=e.message+BridgeI18n.t(' · 正在查询执行状态，不会重复执行。');}
     finally{this.watchOutput();}

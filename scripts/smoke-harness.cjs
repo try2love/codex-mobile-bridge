@@ -9,7 +9,7 @@ fs.mkdirSync(dataDir,{recursive:true});
 const portServer=net.createServer();
 portServer.listen(0,'127.0.0.1',()=>{
   const port=portServer.address().port;portServer.close(()=>{
-    fs.writeFileSync(path.join(dataDir,'desktop.json'),JSON.stringify({port,lan:false,localAccess:true,connections:[],codexHome:dataDir,ipcPath:path.join(dataDir,'fixture.sock')}),{mode:0o600});
+    fs.writeFileSync(path.join(dataDir,'desktop.json'),JSON.stringify({port,lan:false,localAccess:true,connections:[],codexHome:dataDir}),{mode:0o600});
     app.on('browser-window-created',(_,win)=>{
       win.webContents.once('did-finish-load',async()=>{
         const evaluate=code=>win.webContents.executeJavaScript(code);

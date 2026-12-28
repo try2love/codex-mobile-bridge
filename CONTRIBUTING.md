@@ -11,6 +11,8 @@
 
 ## 修改边界
 
+- Rust 客户端按[架构导航](docs/architecture/README.md#rust-客户端预览)维护。Windows x64 本地观察用同路径预览替换与回滚按[Windows 说明](docs/windows-rust.md)执行；这不等于正式安装升级或旧 Python 运行链退役。根工作区与移动端和 VNT 的 Cargo 锁文件分离。新依赖先检查 `node scripts/check-rust-boundaries.cjs`，不得将 Tauri、Axum 或数据库引入领域层。只读适配器不声明原生写权限；运行时不回调 Python 或 Electron 补齐缺失能力。
+
 - 跨本机、直连和云接入的共用行为在共享模块维护，对受影响的入口一起验证。同步上游时核对各自的功能与约束，处理文本冲突后继续检查整个行为差异。见[统一维护范围](.agents/notes/implemented/process/2026-11-30-unified-maintenance-scope.md)。
 - 开始任务时读取 `.agents/skills/` 中适用的项目 Skill。非平凡行为、架构、跨文件契约、流程工具链、测试策略或数据格式改动，按 [Write Notes Like DeepSeek](.agents/skills/write-notes-like-deepseek/SKILL.md) 同步决策笔记；Apple 平台和跨平台界面设计工作按 [Apple Design](.agents/skills/apple-design/SKILL.md) 评审。
 - 平台模块只处理系统操作，不导入上层业务、客户端、HTTP 或应用组装模块。
