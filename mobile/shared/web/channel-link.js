@@ -18,7 +18,24 @@
   const reads=new Set(), requests=new Map(), peers=new Set();
   const native = action => window.prompt('codexbridge-channels:__BRIDGE_CLIPBOARD_TOKEN__',action);
   let confirmAt=0, trafficVersion=0, proofTrafficVersion=0;
-  let nextLanCheck=0, lastProof=-Infinity, lastTraffic=-Infinity, lastReport=-Infinity;
+  let nextLanCheck=0, lastProof=-Infinity, lastTraffic=-Infinity, lastReport=-Infinity, lastSlowRace=-Infinity;
+  // 挂在当前信道上的数据请求超过 SLOW_TRAFFIC_MS 还没有任何成功流量时，
+  // 不等它超时再判失败：立刻让原生层并行探测其他候选入口。
+  const SLOW_TRAFFIC_MS=5000, SLOW_RACE_GAP=60000;
+  let slowTimer=0, slowPending=0;
+  function clearSlow(){clearTimeout(slowTimer);slowTimer=0;}
+  function armSlowRace(){
+    if(slowTimer||preview||verifying||document.hidden)return;
+    const version=trafficVersion;
+    slowTimer=setTimeout(()=>{
+      slowTimer=0;
+      if(!slowPending||preview||verifying||document.hidden||trafficVersion!==version)return;
+      const now=performance.now();
+      if(now-lastSlowRace<SLOW_RACE_GAP)return;
+      lastSlowRace=now;
+      autoRoute('retry');
+    },SLOW_TRAFFIC_MS);
+  }
   function lan(address){
     try{
       const host=new URL(address).hostname;
@@ -55,6 +72,7 @@
     if(/^\/api\/(?:auth|health|login|pair|connection\/prove)(?:[/?]|$)/.test(path))return;
     const now=performance.now(), recovered=down||failures>0;
     lastTraffic=now;trafficVersion++;failures=0;confirmAt=0;backoff=3000;lastRace=0;
+    clearSlow();
     if(!verifying)clearTimeout(timer);
     if(down)state(false);
     if(recovered||now-lastReport>=30000){lastReport=now;native('traffic:'+Math.min(120000,Math.max(0,Math.round(now-started))));}
@@ -67,6 +85,7 @@
   function finish(id,error){
     const call=requests.get(id);if(!call)return;
     requests.delete(id);call.signal?.removeEventListener('abort',call.abort);call.peer.pending--;
+    if(call.method==='GET'||call.method==='HEAD'){slowPending=Math.max(0,slowPending-1);if(!slowPending)clearSlow();}
     if(error){call.reject(error);try{call.stream?.error(error);}catch{}}
     reap(call.peer);
   }
@@ -115,7 +134,10 @@
       const abort=()=>{peer.port.postMessage({type:'abort',id});finish(id,signalError());};
       requests.set(id,{resolve,reject,abort,peer,method,path,started,signal:req.signal});peer.pending++;
       req.signal.addEventListener('abort',abort,{once:true});
-      try{peer.port.postMessage({type:'fetch',id,path,method,headers:headers(req.headers),body},body?[body]:[]);}
+      try{
+        peer.port.postMessage({type:'fetch',id,path,method,headers:headers(req.headers),body},body?[body]:[]);
+        if(method==='GET'||method==='HEAD'){slowPending++;armSlowRace();}
+      }
       catch(e){finish(id,e);}
     });
   }
@@ -187,7 +209,12 @@
       clearTimeout(timer);verifying=0;
       if(!ok && trafficVersion>proofTrafficVersion)return;
       if(ok){failures=0;backoff=3000;lastRace=0;lastProof=performance.now();if(down)state(false);preferLan();return;}
-      if(++failures===1){confirmAt=performance.now()+1150;timer=setTimeout(()=>this.check(),1200);return;}
+      if(++failures===1){
+        // 第一次验证失败就并行探测全部候选，不再等第二轮 12 秒验证；
+        // 1.15 秒确认只决定何时把页面标成断线。
+        autoRoute('retry');
+        confirmAt=performance.now()+1150;timer=setTimeout(()=>this.check(),1200);return;
+      }
       const first=!down;if(first)state(true);
       const now=performance.now();if(first || now-lastRace>=backoff){
         lastRace=now;autoRoute(first?'outage':'retry');backoff=Math.min(60000,backoff*2);
@@ -206,7 +233,7 @@
         if(native('ready:'+nonce)!=='accepted'){reject();return;}
         if(window.BridgeDirect)window.BridgeDirect.select(nonce);
         detach();const prev=current;current=peer.port?peer:null;preview=null;target=next;
-        ++cycle;verifying=0;clearTimeout(timer);failures=0;backoff=3000;lastRace=0;lastTraffic=-Infinity;lastProof=performance.now();nextLanCheck=0;
+        ++cycle;verifying=0;clearTimeout(timer);failures=0;backoff=3000;lastRace=0;lastTraffic=-Infinity;lastSlowRace=-Infinity;lastProof=performance.now();nextLanCheck=0;clearSlow();slowPending=0;
         for(const a of reads)a.abort();
         for(const c of [...requests.values()])if(c.peer===prev && c.method!=='POST')c.abort();
         reap(prev);if(!current)reap(peer);state(false);

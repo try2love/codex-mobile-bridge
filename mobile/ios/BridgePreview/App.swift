@@ -1473,14 +1473,14 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     }
     private var channelJobs=[UUID:Task<Void,Never>]()
     private func cancelChannelJobs(){inspectionGeneration=nil;channelJobs.values.forEach{$0.cancel()};channelJobs.removeAll()}
-    private func sweep(_ address:String,_ d:[String:Any],targets:[String],current:@escaping ()->Bool,
+    private func sweep(_ address:String,_ d:[String:Any],targets:[String],budget:TimeInterval?=nil,current:@escaping ()->Bool,
                        sample:@escaping (String,Int?,Bool)->Void,exhausted:@escaping ()->Void,finished:@escaping ()->Void={}){
         guard let id=d["deviceId"] as? String,let root=DeviceBinding.load(GatewayChannels.vault(id)) else{exhausted();finished();return}
         let job=UUID()
         channelJobs[job]=Task { @MainActor in
             defer{channelJobs.removeValue(forKey:job);finished()}
             var any=false
-            await GatewayChannels.probe(d,root:root.token,targets:targets){ url,ms in
+            await GatewayChannels.probe(d,root:root.token,targets:targets,budget:budget){ url,ms in
                 guard current(),DeviceBinding.load(GatewayChannels.vault(id))?.cookie==root.cookie,
                       self.channelRecord(address)?["anchor"] as? String==d["anchor"] as? String else{return}
                 let result=ms ?? (self.pageReady && url==self.origin && ProcessInfo.processInfo.systemUptime-(self.routeTraffic[url] ?? -30)<30 ? self.routeTimes[id]?[url]:nil)
@@ -1510,7 +1510,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         if cmd.hasPrefix("verify:"),let id=Int(cmd.dropFirst(7)),id>0 {
             func valid()->Bool {web===page && origin==address && UIApplication.shared.applicationState == .active}
             func result(_ ok:Bool){page.evaluateJavaScript("window.BridgeChannelLink?.result(\(id),\(ok))",completionHandler:nil)}
-            sweep(address,d,targets:[address],current:valid,sample:{_,ms,_ in if ms != nil{result(true)}},exhausted:{result(false)})
+            // 5 秒预算：一次验证失败（4 秒超时）就回 JS 立刻并行竞速全部候选，不再等 12 秒三轮重试。
+            sweep(address,d,targets:[address],budget:5,current:valid,sample:{_,ms,_ in if ms != nil{result(true)}},exhausted:{result(false)})
             return "started"
         }
         if cmd.hasPrefix("traffic:"),let ms=Int(cmd.dropFirst(8)),(0...120000).contains(ms),let id=d["deviceId"] as? String {

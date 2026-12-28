@@ -105,25 +105,27 @@ enum GatewayChannels {
         let origin = DirectGatewayProtocol.secure(address)
         return endpoints(descriptor).contains { DirectGatewayProtocol.secure($0) == origin }
     }
-    static func proves(_ device: String, target: String, token: String) async -> Bool {
-        let key = ConnectionDiscovery.hash(token), deadline = ProcessInfo.processInfo.systemUptime + 12
+    static func proves(_ device: String, target: String, token: String, budget: TimeInterval? = nil) async -> Bool {
+        let key = ConnectionDiscovery.hash(token), deadline = ProcessInfo.processInfo.systemUptime + (budget ?? 12)
         let nonce = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased()
-        for budget in [4.0, 8.0] {
-            let remaining = min(budget, deadline - ProcessInfo.processInfo.systemUptime)
-            guard !Task.isCancelled, remaining > 0 else { return false }
+        for attempt in 0..<2 {
+            let allowed = attempt == 0 ? 4.0 : 8.0
+            let remaining = min(allowed, deadline - ProcessInfo.processInfo.systemUptime)
+            // 后续轮次剩余时间不够半次尝试就不开始，避免死信道跑满预算。
+            guard !Task.isCancelled, remaining > (attempt == 0 ? 0.2 : 1.5) else { return false }
             let probe = ConnectionDiscovery(probeTimeout: remaining)
             defer { probe.cancel() }
             do {
                 let response = try await probe.read(target + "/api/connection/prove?device=" + device + "&id=" + ConnectionDiscovery.hash(key) + "&challenge=" + nonce, verifier:key)
                 guard response["deviceId"] as? String == device, let code = response["proof"] as? String else { return false }
                 return ConnectionDiscovery.verify(code, key: key, device: device, target: DirectGatewayProtocol.secure(target), nonce: nonce)
-            } catch let error as URLError where error.code == .timedOut && budget == 4 {
+            } catch let error as URLError where error.code == .timedOut && attempt == 0 {
                 continue
             } catch { return false }
         }
         return false
     }
-    static func probe(_ descriptor:[String:Any], root:String, targets:[String], sample:@escaping @MainActor (String,Int?) -> Void) async {
+    static func probe(_ descriptor:[String:Any], root:String, targets:[String], budget:TimeInterval? = nil, sample:@escaping @MainActor (String,Int?) -> Void) async {
         guard let id=descriptor["deviceId"] as? String, let anchor=descriptor["anchor"] as? String else { return }
         let limit=min(8,max(1,(descriptor["race"] as? [String:Any])?["parallel"] as? Int ?? 4))
         await withTaskGroup(of:(String,Int?).self) { group in
@@ -132,7 +134,7 @@ enum GatewayChannels {
                 group.addTask {
                     await ChannelProbeSlots.shared.acquire()
                     let start=ProcessInfo.processInfo.systemUptime
-                    let ok=await proves(id,target:url,token:token(root,anchor:anchor,target:url))
+                    let ok=await proves(id,target:url,token:token(root,anchor:anchor,target:url),budget:budget)
                     await ChannelProbeSlots.shared.release()
                     return (url,ok ? Int((ProcessInfo.processInfo.systemUptime-start)*1000) : nil)
                 }

@@ -190,3 +190,38 @@ test('document-start routing preserves the cloud host installed before DOMConten
   assert.deepEqual(seen,[[local+'/api/auth',grant],['https://other.invalid/api/auth',null]]);
   assert.deepEqual(calls,[]);
 });
+
+test('the first failed verification starts a parallel race while the debounce only delays the down state', () => {
+  const menu={current:lan,rows:[{url:lan},{url:other}],mode:'auto',localNetwork:true};
+  const {link,calls,advance}=fixture(menu);
+  link.check();link.result(1,false);
+  assert.equal(link.down,false,'one failed proof does not declare an outage yet');
+  assert.deepEqual(calls.filter(v=>/^(retry|outage):/.test(v)),['retry:'+JSON.stringify([other])],
+    'candidates race as soon as the first proof fails, without waiting for a second 12s round');
+  advance(1200);link.check();link.result(2,false);
+  assert.equal(link.down,true);
+  assert.equal(calls.at(-1),'outage:'+JSON.stringify([other]));
+});
+
+test('a routed GET that hangs on the current channel races candidates after five seconds', async () => {
+  const menu={current:pub,rows:[{url:pub},{url:other},{url:lan}],mode:'auto',localNetwork:true};
+  const {link,window,calls,advance}=fixture(menu);
+  const popup={close(){}};window.open=()=>popup;
+  const posted=[],port={postMessage(m){posted.push(m);},close(){}};
+  window.prompt=(_,action)=>{calls.push(action);return action==='ready:n1'?'accepted':action==='read'?JSON.stringify(menu):'ok';};
+  link.start();
+  link.prepare(other,'n1','fixture-device');
+  const event=new Event('message');
+  Object.assign(event,{source:popup,origin:other,data:{kind:'bridge-route-ready',nonce:'n1',csrf:'fixture-csrf'},ports:[port]});
+  window.dispatchEvent(event);
+  assert.equal(link.address,other);
+  const pending=window.fetch(pub+'/api/sessions');
+  assert.equal(posted.length,1);
+  advance(4999);
+  assert.deepEqual(calls.filter(v=>v.startsWith('retry:')),[]);
+  advance(1);
+  assert.deepEqual(calls.filter(v=>v.startsWith('retry:')),['retry:'+JSON.stringify([lan])],
+    'a request hanging past five seconds is evidence enough to probe other candidates');
+  port.onmessage({data:{type:'error',id:posted[0].id},target:port});
+  await pending.catch(()=>{});
+});
