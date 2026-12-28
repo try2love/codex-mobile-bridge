@@ -22,7 +22,7 @@
 
 # Codex Mobile Bridge · A remote workbench for desktop agents
 
-> **v2.2.4-preview.4** reduces repeated downloads of long replies across all five clients and adds HTTPS and device verification for direct LAN connections. Update both your computer and phone. Read the [upgrade notes](RELEASE_NOTES.md#v224-preview4) first. v2.2.3 remains the latest stable release.
+> **v2.2.4-preview.5** adds suggestions in the empty composer and reads replies aloud with a local voice. It also improves remote connections, images and downloads. Read the [upgrade notes](RELEASE_NOTES.md#v224-preview5) before updating both your computer and phone. v2.2.3 remains the latest stable release.
 
 > **v2.2.3 stable:** Cloud access and HarmonyOS packages, a new gateway overview, better chat reading and custom layouts, and improved native connections, live updates and mobile recovery. Update the gateway and mobile app together. See the [release notes](RELEASE_NOTES.md#v223).
 
@@ -659,6 +659,8 @@ npm run test:desktop
 Report the OS, App/runtime version, branch/commit and redacted reproduction steps when opening an issue. Include logs without credentials or private chat content. Current verification boundaries are recorded in [VERIFICATION.md](VERIFICATION.md).
 
 ## Acknowledgements
+
+For v2.2.4-preview.5, thanks to [@pcj1997](https://github.com/pcj1997) for Codex message prediction, Space to accept, IME safeguards and shared relay support ([#352](https://github.com/try2love/codex-mobile-bridge/pull/352)). We adapted this work across clients and added draft protection and on-demand generation.
 
 For v2.2.4-preview.4, thanks to [@GoTop](https://github.com/GoTop) for fixing repeated saves of offline context ([#340](https://github.com/try2love/codex-mobile-bridge/pull/340)). We adapted parts of their work on session list reads ([#345](https://github.com/try2love/codex-mobile-bridge/pull/345)), Claude 1M model recognition ([#346](https://github.com/try2love/codex-mobile-bridge/pull/346)), API error display ([#347](https://github.com/try2love/codex-mobile-bridge/pull/347)) and pagination in large local and SSH conversations ([#349](https://github.com/try2love/codex-mobile-bridge/pull/349)). Thanks to [@windowmmk](https://github.com/windowmmk) for recognizing the renamed Antigravity Linux AppImage ([#351](https://github.com/try2love/codex-mobile-bridge/pull/351)).
 

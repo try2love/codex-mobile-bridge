@@ -22,7 +22,7 @@
 
 # Codex Mobile Bridge · 多客户端远程工作台
 
-> **v2.2.4-preview.4** 五类客户端按需续读长回复，减少重复传输。局域网直连升级为 HTTPS，新增设备验证。请同时更新电脑和手机，先阅读[升级提示](RELEASE_NOTES.md#v224-preview4)。v2.2.3 仍为最新稳定版。
+> **v2.2.4-preview.5** 空白输入框可采用输入建议，回复可用本机声音朗读。改进远程连接、图片和文件下载。请同步更新电脑和手机，先阅读[升级提示](RELEASE_NOTES.md#v224-preview5)。v2.2.3 仍为最新稳定版。
 
 > **v2.2.3 正式版**：新增云接入与鸿蒙安装包，升级网关概览、聊天阅读与布局自定义，完善原生连接、实时同步和手机恢复。建议网关与手机 App 配套更新。详见[发布说明](RELEASE_NOTES.md#v223)。
 
@@ -955,6 +955,8 @@ python3 -B -m unittest discover -s tests -v
 欢迎提交 [Issue](https://github.com/try2love/codex-mobile-bridge/issues) 或 Pull Request。请附上系统、App/运行时版本、连接方式和脱敏后的错误信息。不要提交 API key、网关密码、完整聊天记录或私有配置文件。
 
 ## 致谢
+
+v2.2.4-preview.5 感谢 [@pcj1997](https://github.com/pcj1997) 贡献 Codex 消息预测、空格采用、输入法保护和共享中继支持（[#352](https://github.com/try2love/codex-mobile-bridge/pull/352)）。我们在此基础上适配了多种客户端，增加了空草稿保护和按需生成。
 
 v2.2.4-preview.4 感谢 [@GoTop](https://github.com/GoTop) 修复离线上下文反复保存的问题（[#340](https://github.com/try2love/codex-mobile-bridge/pull/340)）。我们还采纳并适配了他的部分改动，减少会话列表的重复读取（[#345](https://github.com/try2love/codex-mobile-bridge/pull/345)），改进 Claude 的 1M 模型识别（[#346](https://github.com/try2love/codex-mobile-bridge/pull/346)）、API 报错显示（[#347](https://github.com/try2love/codex-mobile-bridge/pull/347)）以及本地和 SSH 大会话翻页（[#349](https://github.com/try2love/codex-mobile-bridge/pull/349)）。感谢 [@windowmmk](https://github.com/windowmmk) 补充新版 Antigravity Linux AppImage 的识别（[#351](https://github.com/try2love/codex-mobile-bridge/pull/351)）。
 
