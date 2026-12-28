@@ -18,6 +18,36 @@ async function ready(page, scenario = 'success') {
   });
 }
 
+test('chat file icons respect resolved files and keep download and image actions',async({page},info)=>{
+  await ready(page);
+  await page.evaluate(async()=>{
+    await BridgeFeatures.load('chat');
+    const host=document.createElement('section');host.className='chat';host.id='file-links';document.body.replaceChildren(host);
+    const root=document.createElement('div');host.append(root);
+    const files=['test.APK','details.png','report.md'].map((name,index)=>({id:String(index+1).repeat(64),name,reference:'/fixture/'+name,image:index===1}));
+    window.fileLookups=[];
+    BridgeFileActions.register(host,{current:{},size:String,request:async url=>{
+      fileLookups.push(url);
+      return {kind:'file',name:files[0].name,path:files[0].reference,size:42,clickDownloadMiB:10};
+    }});
+    renderMarkdown(root,'[下载安卓 Test](/fixture/test.APK)\n\n[查看新版设备详情](/fixture/details.png)\n\n[报告](/fixture/report.md)\n\n[网站](https://example.com/test.apk) [其他](/unknown/test.png)',files,file=>'/api/sessions/11111111-1111-4111-8111-111111111111/files/'+file.id);
+  });
+  const links=page.locator('#file-links a');
+  await expect(links).toHaveCount(4);
+  expect(await links.evaluateAll(nodes=>nodes.map(node=>node.firstElementChild?.dataset.icon||''))).toEqual(['download','image','document','']);
+  const icon=links.first().locator('svg');
+  await expect(icon).toHaveAttribute('aria-hidden','true');
+  await expect(icon).toHaveCSS('pointer-events','none');
+  await expect(links.first()).toHaveAccessibleName('下载安卓 Test');
+  await expect(links.nth(1)).toHaveAttribute('data-image-preview',await links.nth(1).getAttribute('href'));
+  expect(await page.evaluate(()=>fileLookups)).toEqual([]);
+  await page.locator('#file-links .markdown-body').screenshot({path:info.outputPath('chat-links.png')});
+  const box=await icon.boundingBox();
+  await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
+  await expect(page.locator('dialog[open] a[download]')).toHaveAttribute('download','test.APK');
+  expect(await page.evaluate(()=>fileLookups.length)).toBe(1);
+});
+
 test('session filters survive a cold list without gateway sync across browser and mobile shells',async({browser,baseURL})=>{
   for(const host of ['browser','iOS','Android','HarmonyOS']){
     const context=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,
