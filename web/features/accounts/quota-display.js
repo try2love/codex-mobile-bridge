@@ -78,7 +78,17 @@ const QuotaDisplay=(()=>{
     button.title=[t('剩余额度'),...values.map(description),stale?t('保留上次结果，数据尚未更新'):''].filter(Boolean).join('\n');button.setAttribute('aria-label',button.title);
   }
   function accountWindows(value){if(!value?.visible||!Array.isArray(value.limits))return [];const bucket=value.limits.find(row=>row.id==='codex')||(value.limits.length===1?value.limits[0]:null);return bucket?.windows||[];}
-  return {windows,label,columns,badges,details,pools,summary,tool,renderTool,accountWindows,description,time,t};
+  function walletAmount(value){
+    // Keep the provider's decimal precision and at most two insignificant currency places.
+    const text=String(value??'').trim();
+    if(/^[+-]?0+(?:\.0+)?e[+-]?\d+$/i.test(text))return '0';
+    if(!/^[+-]?\d+\.\d{3,}$/.test(text))return text;
+    let end=text.length;
+    const cents=text.indexOf('.')+3;
+    while(end>cents&&text[end-1]==='0')end--;
+    return text.slice(0,end);
+  }
+  return {windows,label,columns,badges,details,pools,summary,tool,renderTool,accountWindows,description,time,walletAmount,t};
 })();
 
 class AccountQuotaIndicator {

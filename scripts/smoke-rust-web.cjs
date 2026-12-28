@@ -1,9 +1,11 @@
 'use strict';
 const assert = require('node:assert/strict');
-const {createHash, randomBytes, randomUUID, pbkdf2Sync} = require('node:crypto');
+const {createHash, createHmac, generateKeyPairSync, randomBytes, randomUUID, pbkdf2Sync, sign, X509Certificate} = require('node:crypto');
 const {spawn} = require('node:child_process');
 const {once} = require('node:events');
 const fs = require('node:fs');
+const http = require('node:http');
+const https = require('node:https');
 const path = require('node:path');
 const {DatabaseSync} = require('node:sqlite');
 const {setTimeout: delay} = require('node:timers/promises');
@@ -39,7 +41,8 @@ function fixture(home, dataDir) {
   fs.writeFileSync(path.join(dataDir, '.rust-gateway-v1'), '');
   const salt = randomBytes(16).toString('hex');
   fs.writeFileSync(path.join(dataDir, 'profile.json'), JSON.stringify({
-    port: 0, lan: !!pairingAddress, lanInterfaces: pairingAddress ? [pairingAddress] : null, codexHome: home, autoStart: false,
+    port: pairingAddress ? 38787 : 0, lan: !!pairingAddress, lanInterfaces: pairingAddress ? [pairingAddress] : null,
+    codexHome: home, autoStart: false,
     language: 'zh-CN', username: 'admin', sessionHours: 12, salt,
     hash: pbkdf2Sync(password, Buffer.from(salt, 'hex'), 600000, 32, 'sha256').toString('hex'),
   }), {mode: 0o600});
@@ -119,7 +122,7 @@ function consoleProcess(binary, home, environment = process.env) {
   child.stdout.setEncoding('utf8');
   child.stdout.on('data', chunk => { output = (output + chunk).slice(-12000); });
   return {child, closed: once(child, 'exit'), shows: text => stripVTControlCharacters(output).includes(text),
-    pairingLink() { return stripVTControlCharacters(output).match(/http:\/\/[\d.]+:\d+\/#pair=[\w-]{43}/)?.[0]; },
+    pairingLink() { return stripVTControlCharacters(output).match(/https:\/\/[\d.]+(?::\d+)?\/#pair=[\w-]{43}/)?.[0]; },
     key(value) { output = ''; child.stdin.write(value); }};
 }
 
@@ -604,10 +607,79 @@ async function exerciseConsoleDevices(address, control, profile) {
   console.log('Console-only device usage, rename, cancellation, revocation, IP block and unblock passed');
 }
 
+const pairToken = link => new URL(link).hash.slice('#pair='.length);
+const digest = value => createHash('sha256').update(value).digest('hex');
+const mac = (key, value) => createHmac('sha256', key).update(value).digest('hex');
+
+function requestFromPairingFixture(url, {ca, method = 'GET', headers = {}, body} = {}) {
+  return new Promise((resolve, reject) => {
+    const transport = url.protocol === 'https:' ? https : http;
+    const req = transport.request(url, {method, headers, ca, agent:false, timeout:6000}, response => {
+      const chunks = [];
+      response.on('data', data => chunks.push(data));
+      response.on('error', reject);
+      response.on('end', () => resolve({status:response.statusCode, headers:response.headers,
+        text:Buffer.concat(chunks).toString()}));
+    });
+    req.on('error', reject);
+    req.on('timeout', () => req.destroy(new Error('Gateway request timed out')));
+    req.end(body);
+  });
+}
+
+async function fetchPairingAnchor(origin, secret, headers) {
+  const url = new URL('/api/connection/certificate', origin);
+  url.protocol = 'http:';
+  const challenge = randomBytes(32).toString('hex');
+  const verifier = digest(secret);
+  url.search = new URLSearchParams({id:digest(verifier), challenge}).toString();
+  const response = await requestFromPairingFixture(url, {headers});
+  if (response.status !== 200) return {status:response.status};
+  assert.ok(!response.headers['set-cookie']);
+  const anchor = JSON.parse(response.text);
+  const der = Buffer.from(anchor.certificate, 'base64');
+  assert.ok(anchor.proof === mac(verifier, ['cmb-lan-v1', origin, challenge, digest(der)].join('\n')));
+  return {status:200, ca:new X509Certificate(der).toString()};
+}
+
+function pairingDevice(origin, ca) {
+  const {privateKey, publicKey} = generateKeyPairSync('ec', {namedCurve:'prime256v1'});
+  const point = publicKey.export({format:'der', type:'spki'}).subarray(-65).toString('base64url');
+  let epoch;
+  const proof = (method, target) => {
+    const nonce = randomBytes(16).toString('base64url');
+    const message = ['cmb-device-v1', epoch.instance, origin, method, target, epoch.clock, nonce].join('\n');
+    const signature = sign('sha256', Buffer.from(message), {key:privateKey, dsaEncoding:'ieee-p1363'});
+    return ['v1', point, epoch.clock, nonce, signature.toString('base64url')].join('.');
+  };
+  const request = (target, {body, cookie, csrf, device, originHeader = origin} = {}) => {
+    const method = body === undefined ? 'GET' : 'POST';
+    const headers = {'User-Agent':'BridgeMobile/2.2.4-Android BridgeBuild/87', Origin:originHeader};
+    if (cookie) headers.Cookie = cookie;
+    if (csrf) headers['X-CSRF-Token'] = csrf;
+    if (device !== false) headers['X-CMB-Device'] = device || proof(method, target);
+    const json = body === undefined ? undefined : JSON.stringify(body);
+    if (json !== undefined) Object.assign(headers, {'Content-Type':'application/json', 'Content-Length':Buffer.byteLength(json)});
+    return requestFromPairingFixture(new URL(target, origin), {ca, method, headers, body:json});
+  };
+  const auth = async options => {
+    const response = await request('/api/auth', options);
+    assert.equal(response.status, 200);
+    return JSON.parse(response.text);
+  };
+  return {request, proof, auth, async refresh() {
+    epoch = (await auth({device:false})).deviceProof;
+    assert.equal(epoch.version, 1);
+    assert.match(epoch.instance, /^[a-f0-9]{32}$/);
+    return epoch.instance;
+  }};
+}
+
 async function exercisePairing(control, state, profile) {
   const [loopback, origin] = state.urls;
   assert.equal(state.urls.length, 2);
   assert.equal(new URL(origin).hostname, pairingAddress);
+  assert.equal(new URL(origin).protocol, 'https:');
   const press = async (key, expected) => {
     control.key(key);
     await waitForConsole(control, expected);
@@ -617,31 +689,40 @@ async function exercisePairing(control, state, profile) {
     await press('\r', '撤销并返回');
     const link = control.pairingLink();
     assert.ok(link?.startsWith(origin + '/#pair='), 'missing link for the selected LAN address');
-    const token = new URL(link).hash.slice('#pair='.length);
+    const token = pairToken(link);
     for (const name of fs.readdirSync(profile)) {
       const file = path.join(profile, name);
       if (fs.lstatSync(file).isFile()) assert.ok(!fs.readFileSync(file).includes(token), 'pairing token persisted');
     }
     return link;
   };
-  const rejected = async (link, address) => {
-    const response = await fetch(new URL('/api/pair', address), {
-      method:'POST', headers:{Origin:address, 'Content-Type':'application/json'},
-      body:JSON.stringify({token:new URL(link).hash.slice('#pair='.length)}), redirect:'error',
-    });
-    assert.equal(response.status, 401);
-    assert.ok(!response.headers.has('set-cookie'));
-  };
   await press('d', '登录设备与手机配对');
-  const revoked = await issue();
+  const revoked = pairToken(await issue());
+  const anchor = await fetchPairingAnchor(origin, revoked);
+  assert.equal(anchor.status, 200);
+  assert.equal((await fetchPairingAnchor(origin, revoked, {Cookie:'sample=forbidden'})).status, 403);
+  const insecure = new URL('/api/auth', origin);
+  insecure.protocol = 'http:';
+  assert.equal((await requestFromPairingFixture(insecure)).status, 403);
+  await assert.rejects(requestFromPairingFixture(new URL('/api/auth', origin)),
+    {code:'UNABLE_TO_VERIFY_LEAF_SIGNATURE'});
+  const phone = pairingDevice(origin, anchor.ca);
+  const instance = await phone.refresh();
   await press('\x1b', '配对链接已撤销');
-  await rejected(revoked, origin);
+  assert.equal((await fetchPairingAnchor(origin, revoked)).status, 403);
+  assert.equal((await phone.request('/api/pair', {body:{token:revoked}})).status, 401);
   for (const engine of [chromium, webkit]) {
     const browser = await launchBrowser(engine);
     try {
-      const page = await browser.newPage({viewport:{width:390, height:840}});
+      // The independent phone fixture first verified the live leaf against
+      // the profile anchor. These disposable contexts exercise the Web UI.
+      const page = await browser.newPage({viewport:{width:390, height:840}, ignoreHTTPSErrors:true});
       const link = await issue();
-      await rejected(link, loopback);
+      const token = pairToken(link);
+      const wrongOrigin = await fetch(new URL('/api/pair', loopback), {method:'POST',
+        headers:{Origin:loopback,'Content-Type':'application/json'}, body:JSON.stringify({token})});
+      assert.equal(wrongOrigin.status, 401);
+      assert.ok(!wrongOrigin.headers.has('set-cookie'));
       let submissions = 0;
       page.on('request', request => {
         if (new URL(request.url()).pathname === '/api/pair') submissions++;
@@ -652,12 +733,18 @@ async function exercisePairing(control, state, profile) {
         page.waitForResponse(response => new URL(response.url()).pathname === '/api/pair'),
         page.goto(link),
       ]).catch(() => { throw new Error(engine.name() + ' pairing navigation or exchange failed'); });
-      assert.equal(exchange.status(), 200);
+      if (exchange.status() !== 200) {
+        const headers = await exchange.request().allHeaders();
+        const context = await page.evaluate(() => ({secure:isSecureContext, subtle:!!globalThis.crypto?.subtle}));
+        throw new Error(engine.name() + ' rejected pair request ' + JSON.stringify({status:exchange.status(),
+          origin:headers.origin, fetchSite:headers['sec-fetch-site'], signed:!!headers['x-cmb-device'],
+          context, message:(await exchange.json()).error}));
+      }
       const chat = page.getByText('Smoke chat', {exact:true}).first();
       await chat.waitFor();
       assert.ok(!page.url().includes('#pair='));
       await waitForConsole(control, '配对链接已使用');
-      await rejected(link, origin);
+      assert.equal((await phone.request('/api/pair', {body:{token}})).status, 401);
       await page.reload();
       await chat.waitFor();
       assert.equal(submissions, 1);
@@ -672,7 +759,102 @@ async function exercisePairing(control, state, profile) {
       await browser.close();
     }
   }
+  const token = pairToken(await issue());
+  assert.equal((await phone.request('/api/pair', {body:{token}, device:false})).status, 403);
+  const paired = await phone.request('/api/pair', {body:{token}});
+  assert.equal(paired.status, 200);
+  assert.match(paired.headers['set-cookie'][0], /; Secure\b/);
+  const cookie = paired.headers['set-cookie'][0].split(';')[0];
+  const [cookieName, rootToken] = cookie.split('=');
+  const proof = phone.proof('GET', '/api/auth');
+  const auth = await phone.auth({cookie, device:proof});
+  assert.ok(auth.authenticated && auth.trustedDevice);
+  assert.equal(auth.mobileRoutes.endpoints[0], origin);
+  assert.deepEqual(auth.mobileRoutes.unbound, []);
+  assert.equal((await phone.auth({cookie, device:proof})).authenticated, false);
+  assert.equal((await phone.request('/api/sessions', {cookie, device:false})).status, 401);
+  assert.equal((await phone.request('/api/sessions', {cookie, originHeader:loopback})).status, 403);
+  assert.equal((await phone.request('/api/sessions', {cookie})).status, 200);
+  assert.ok((await fetchPairingAnchor(origin, rootToken)).ca === anchor.ca);
+  const scope = 'cmbroute1_' + mac(rootToken, 'gateway-route-v1\n' + origin);
+  const scopeKey = digest(scope);
+  const challenge = randomBytes(32).toString('hex');
+  const query = new URLSearchParams({device:auth.mobileRoutes.deviceId, id:digest(scopeKey), challenge});
+  const verification = await phone.request('/api/connection/prove?' + query, {device:false});
+  assert.equal(verification.status, 200);
+  const identity = JSON.parse(verification.text);
+  assert.equal(identity.deviceId, auth.mobileRoutes.deviceId);
+  assert.ok(identity.proof === mac(scopeKey, [identity.deviceId, origin, challenge].join('\n')));
+  const routeCookie = cookieName + '=' + scope;
+  assert.equal((await phone.auth({cookie:routeCookie})).authenticated, true);
+  const renewed = await phone.request('/api/connection/routes', {cookie:routeCookie, csrf:auth.csrf,
+    body:{deviceId:identity.deviceId, bindings:{[origin]:{digest:scopeKey,
+      proof:mac(digest(mac(rootToken, 'gateway-route-renew-v1')),
+        ['route-grant-v1', identity.deviceId, origin, scopeKey].join('\n'))}}}});
+  assert.equal(renewed.status, 200);
+  await waitForConsole(control, '配对链接已使用');
   await press('\x1b', '网关运行中');
+  console.log('Private TLS anchor, device proof, mobile routes and renewal passed');
+  return {origin, ca:anchor.ca, instance, phone, routeCookie, cookieName,
+    sync:auth.sessionSync, draft:auth.draftIdentity};
+}
+
+function addPreProofDevice(profile, cookieName) {
+  // The stopped, disposable profile predates device-bound sessions. The old
+  // row lacks both a key and routes, and can only resume after local approval.
+  const db = new DatabaseSync(path.join(profile, 'auth-state.sqlite3'));
+  const token = randomBytes(32).toString('base64url');
+  try {
+    const row = db.prepare('SELECT payload FROM auth_state WHERE id = 1').get();
+    const state = JSON.parse(Buffer.from(row.payload).toString());
+    state.book.sessions[digest(token)] = {csrf:randomBytes(32).toString('hex'), expiresAt:0,
+      ip:pairingAddress, source:'direct', trustedDevice:true, name:'Prior phone'};
+    db.prepare('UPDATE auth_state SET payload = ? WHERE id = 1').run(Buffer.from(JSON.stringify(state)));
+  } finally {
+    db.close();
+  }
+  return cookieName + '=' + token;
+}
+
+async function exercisePairingRestart(control, previous, cookie) {
+  const {phone, routeCookie, instance, origin, ca} = previous;
+  const press = async (key, expected) => {
+    control.key(key);
+    await waitForConsole(control, expected);
+  };
+  assert.equal((await phone.request('/api/sessions', {cookie:routeCookie})).status, 401);
+  assert.notEqual(await phone.refresh(), instance);
+  const restored = await phone.auth({cookie:routeCookie});
+  assert.ok(restored.authenticated && restored.trustedDevice);
+  assert.deepEqual(restored.sessionSync, previous.sync);
+  assert.deepEqual(restored.draftIdentity, previous.draft);
+  const prior = pairingDevice(origin, ca);
+  await prior.refresh();
+  assert.equal((await prior.request('/api/sessions', {cookie:routeCookie})).status, 401);
+  assert.equal((await prior.auth({cookie, device:false})).authStatus, 'unknownRejected');
+  const pending = await prior.auth({cookie});
+  assert.equal(pending.authStatus, 'confirmationPending');
+  assert.match(pending.deviceConfirmation, /^\d{6}$/);
+  assert.equal((await prior.request('/api/sessions', {cookie})).status, 401);
+  await press('d', '登录设备与手机配对');
+  await press('\x1b[B', '原设备等待确认');
+  await press('c', '请输入所选手机上显示的六位确认码');
+  await press(pending.deviceConfirmation + '\r', '确认允许所选手机');
+  await press('y', '设备状态已更新');
+  const approved = await prior.auth({cookie});
+  assert.ok(approved.authenticated && approved.trustedDevice);
+  assert.equal((await phone.request('/api/sessions', {cookie})).status, 401);
+  assert.equal((await prior.request('/api/sessions', {cookie})).status, 200);
+  await press('\x1b[B', 'phone');
+  await press('x', '确认撤销');
+  await press('y', '设备状态已更新');
+  assert.equal((await prior.request('/api/sessions', {cookie})).status, 401);
+  assert.equal((await phone.request('/api/sessions', {cookie:routeCookie})).status, 200);
+  await press('x', '确认撤销');
+  await press('y', '设备状态已更新');
+  assert.equal((await phone.request('/api/sessions', {cookie:routeCookie})).status, 401);
+  await press('\x1b', '网关运行中');
+  console.log('Stable LAN identity, restart, prior-device confirmation and separate revocations passed');
 }
 
 async function exerciseNativeSubscription(address, home) {
@@ -1213,7 +1395,14 @@ async function main() {
       return;
     }
     if (pairingAddress) {
-      await exercisePairing(control, state, profile);
+      const previous = await exercisePairing(control, state, profile);
+      assert.equal(await stopFromConsole(binary, folder, control), 0);
+      const cookie = addPreProofDevice(profile, previous.cookieName);
+      control = consoleProcess(binary, folder);
+      await waitForConsole(control);
+      const next = await waitForService(profile, true);
+      assert.deepEqual(next.urls, state.urls);
+      await exercisePairingRestart(control, previous, cookie);
       assert.equal(await stopFromConsole(binary, folder, control), 0);
       control = null;
       return;

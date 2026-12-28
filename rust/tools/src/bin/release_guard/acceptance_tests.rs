@@ -12,7 +12,7 @@ fn immutable_history_first() {
         assert!(guard(&bad, |_| panic!()).is_err());
         assert!(intel(&bad, &a, &json!({"version":VERSION})).is_err());
     }
-    assert_eq!(BASE, "4fff15109d6a67d88e42c9577a76db5f843e0ea8");
+    assert_eq!(BASE, "ae665c0718755ae1fae297682079445f13f6fbf3");
     assert!(
         guard(&a, |args| {
             assert_eq!(args, ["merge-base", "--is-ancestor", BASE, &a]);
@@ -23,7 +23,7 @@ fn immutable_history_first() {
     let product = serde_json::from_str(include_str!("../../../../../package.json")).unwrap();
     intel(&a, &a, &product).unwrap();
     assert!(intel(&a, &"b".repeat(40), &product).is_err());
-    assert_eq!(VERSION, "2.2.3");
+    assert_eq!(VERSION, "2.2.4-preview.4");
     for (v, _, _) in BASELINES {
         if v != VERSION {
             assert!(intel(&a, &a, &json!({"version":v})).is_err());
@@ -130,8 +130,8 @@ fn original_packages_and_hashes() -> Result<()> {
             continue;
         }
         let list = result?;
-        assert_eq!(downloads, 29);
-        assert_eq!(list.len(), 8);
+        assert_eq!(downloads, 41);
+        assert_eq!(list.len(), 11);
         assert_eq!(
             list.iter()
                 .map(|v| v["version"].as_str().unwrap())
@@ -142,9 +142,12 @@ fn original_packages_and_hashes() -> Result<()> {
                 "2.2.2-preview.2",
                 "2.2.2-preview.3",
                 "2.2.2-preview.4",
-                "2.2.2",
+                "2.2.3",
                 "2.2.3-preview.3",
-                "2.2.3-preview.4"
+                "2.2.3-preview.4",
+                "2.2.4-preview.1",
+                "2.2.4-preview.2",
+                "2.2.4-preview.3"
             ]
         );
         for (i, (v, folder, _)) in BASELINES.iter().enumerate() {

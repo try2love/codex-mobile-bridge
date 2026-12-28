@@ -19,6 +19,31 @@ class NativePushTests(unittest.TestCase):
     def event(self, completed=False):
         self.feed.append([str(self.feed.read()['cursor'])], {'id': THREAD, 'host': 'local'}, 'private title', 'private text', completed)
     def register(self): self.push.register(self.body, 'owner', 'https://codex.try2love.com')
+    def test_worker_wakes_for_append_while_another_notification_is_sending(self):
+        from bridge.features.notifications.channels import Notifications
+        manager = Notifications(None, self.path)
+        self.addCleanup(manager.close)
+        manager.mobile = self.feed
+        manager.mobile_push = self.push
+        write_json(self.path/'notifications.json', {'mobileEnabled': True})
+        self.register()
+        self.event()
+        def send(config, device, event):
+            if event['sequence'] == 1:
+                self.event(True)
+            else:
+                manager.closed.set()
+        self.sender.side_effect = send
+        waits = []
+        def wait(version, timeout):
+            waits.append((version, self.feed.version()))
+            if len(waits) > 2:
+                self.fail('notification worker stalled')
+        with unittest.mock.patch.object(self.feed, 'wait', side_effect=wait):
+            manager._push_run()
+        self.assertLess(*waits[0])
+        self.assertEqual([call.args[2]['kind'] for call in self.sender.call_args_list], ['request', 'completion'])
+
     def test_skip_history_retry_persist_no_duplicate(self):
         self.event(); self.register(); self.push.drain(True); self.sender.assert_not_called()
         self.event(); self.sender.side_effect = OSError('secret provider failure'); self.push.drain(True)
@@ -67,11 +92,14 @@ class NativePushTests(unittest.TestCase):
         from bridge.features.notifications.channels import Notifications
         server=GatewayServer(('127.0.0.1',0),object(),{'auth':{'mode':'password','username':'test',**password_record('long-password')},'origins':['https://gateway.example']},ROOT/'web')
         server.notifications=Notifications(None,self.path)
-        token,session=server.auth.new_session('127.0.0.1')
+        from device_signer import DeviceSigner
+        device = DeviceSigner()
+        token,session=server.auth.new_session('127.0.0.1', device_key=device.public)
         worker=threading.Thread(target=server.serve_forever,daemon=True);worker.start()
         def request(csrf='',origin='https://gateway.example',cookie=True):
             c=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=3)
             headers={'Host':'gateway.example','Origin':origin,'Content-Type':'application/json','X-CSRF-Token':csrf}
+            headers['X-CMB-Device'] = device.sign(server, origin, 'POST', '/api/mobile/push')
             if cookie:headers['Cookie']='codex_mobile_session='+token
             c.request('POST','/api/mobile/push',json.dumps(self.body),headers);r=c.getresponse();status=r.status;r.read();c.close();return status
         try:

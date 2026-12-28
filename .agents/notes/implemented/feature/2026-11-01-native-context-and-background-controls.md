@@ -16,7 +16,9 @@ Codex 前台同步优先使用原生用量。有连接但缺少实时读数时�
 
 后台状态复用 AgentsPanel 和现有工作台标签。只在面板可见时沿用十秒刷新，停止是独立写请求，复用 DesktopSessions 的幂等回执，不自动重放。ZCode 从原会话 backgroundWorks 取运行状态，停止前核对 workId、running 与 cancellable。DSH 仅读取当前会话拥有的 jobs 和直接子任务目录；不展示无归属或其他会话的任务，不调用会消耗输出游标的 read。子任务未驻留时显示未知，不能推断为已完成。停止分别使用 jobs.kill 的会话权限和 subagents.interrupt 的 user/parentSessionId 权限。
 
-Codex App 经原 owner 的 thread-follower-compact-thread 调用，CLI 与 WSL 经原 daemon 的 thread/compact/start 调用。原生命令可能中断活动回合，因此只允许已连接目标通过新鲜空闲检查后提交；不唤醒历史会话，也不扫描或干预其他聊天。Codex 本机、SSH 和 WSL 复用 CompactCommands 的持久化请求记录，先保存未知状态再发送；相同请求直接返回原回执，未知结果不自动重发。
+压缩按钮和 /compact 共用同一判断。compactSupported 表示有原生入口，只有 compact 才能执行。运行中、待确认和排队期间保留已知入口并禁用，旧客户端仍可仅凭 compact 授权。
+
+Codex App 经原 owner 的 thread-follower-compact-thread 调用，CLI 与 WSL 经原 daemon 的 thread/compact/start 调用。原生命令可能中断活动回合，只允许已连接目标通过新鲜检查后提交。除空闲状态外，systemError 还须有末轮标识、终态和完成时间，且没有活动任务、待处理请求或重试。此例外不适用于退出和切换账号。不会唤醒历史会话或干预其他聊天。Codex 本机、SSH 和 WSL 复用 CompactCommands 的持久化请求记录，先保存未知状态再发送。相同请求直接返回原回执，未知结果不自动重发。
 
 Claude App、CLI、SSH 与 WSL 复用原生命令检查。CLI、SSH 与 WSL 要求已注册的 builtin compact；Claude App 会投影 SDK 命令并丢弃 builtin，因而仅对 App 兼容已核实的 compact 原生描述及参数提示。显式 builtin=false、仅有名称、自定义描述与项目来源后缀均拒绝；未来原生描述变更会关闭此兼容路径，不能退回仅按名称分派。App 通过原会话 sendMessage，CLI 经既有 stream-json 输入；它们都是原生 slash 分派，不用自然语言模拟压缩。命令目录只在显式操作或既有 CLI 初始化时读取，不在被动刷新中启动查询。原生接收只表示已提交，只有 compact_boundary 等原生结束证据才能确认实际压缩完成。
 
@@ -56,9 +58,9 @@ Codex／Claude 新增 15 项 Python 定向检查及 3 项共享入口检查通�
 
 ### 账号与代理故障定位
 
-上述上游失败发生在账号与代理修复前。Claude CLI 当前选中的 Cockpit 实例保留失效旧凭据；同一供应商的旧凭据读取模型目录返回 401，现有 App 账号凭据返回 200。按用户授权对同一 CLI 账号及实例设置同步有效凭据，保留供应商、账号标识和加密格式，模型固定为 claude-sonnet-4-5-20250929。独立会话完成原生压缩，compact_boundary 的 trigger=manual，41,401 Token 降至 1,613，原生耗时 33,741ms，最终 success／idle。
+上述上游失败发生在账号与代理修复前。Claude CLI 当前选中的独立实例保留失效旧凭据；同一供应商的旧凭据读取模型目录返回 401，现有 App 账号凭据返回 200。按用户授权对同一 CLI 账号及实例设置同步有效凭据，保留供应商、账号标识和加密格式，模型固定为 claude-sonnet-4-5-20250929。独立会话完成原生压缩，compact_boundary 的 trigger=manual，41,401 Token 降至 1,613，原生耗时 33,741ms，最终 success／idle。
 
-Claude App 指向 Cockpit 本地映射留下的无监听回环端口。开启 Cockpit 后新端口出现并属于该进程，证实其生命周期依赖。改为同一供应商及凭据的原生直连配置，恢复模型目录，将指定 Sonnet 放在默认位置并移除旧 Haiku；Cockpit 账号元数据与原生保存结果同步。重启仅在所有 App 会话即时确认空闲后正常执行。Cockpit 已退出时，独立 App 会话仍以指定 Sonnet 返回测试标记，证明请求不再依赖临时中转进程。
+Claude App 指向本地代理已停止监听的回环端口。重启代理后，新端口归该进程所有。改为同一供应商及凭据的原生直连配置，恢复模型目录，将指定 Sonnet 放在默认位置并移除旧 Haiku，独立账号元数据与原生保存结果同步。重启仅在所有 App 会话即时确认空闲后正常执行。本地代理退出后，独立 App 会话仍以指定 Sonnet 返回测试标记，证明请求不再依赖临时中转进程。
 
 Codex CLI 常驻 daemon 的启动环境仍指向旧代理端口；当前系统代理和 Codex App 已使用另一端口，旧端口无监听。原 daemon 尚有活动回合，未重启、终止或改写其会话。使用同版本原生二进制、原有账号及当前代理的隔离实例完成非空历史压缩，原生 contextCompaction 完成事件、compacted 历史及 task_complete 均落盘，耗时 2,961ms；测试进程正常关闭，临时认证副本删除。该结果不代表原 daemon 已恢复，仍须在其任务空闲后正常重启以更新启动环境。
 

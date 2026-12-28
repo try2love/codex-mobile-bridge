@@ -14,34 +14,9 @@ use std::{
 
 pub const VERSION_KEY: &str = "v";
 
-pub const HTML_PREVIEW_SHELL_PATH: &str = "/html-preview-shell";
-pub const HTML_PREVIEW_SHELL_CSP: &str = concat!(
-    "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; ",
-    "style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; ",
-    "connect-src 'none'; frame-src 'none'; object-src 'none'; worker-src 'none'; ",
-    "base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
-);
-
-pub const VISUALIZE_SHELL_PATH: &str = "/visualize-shell";
-pub const VISUALIZE_SHELL_CSP: &str = concat!(
-    "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' ",
-    "https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com ",
-    "https://persistent.oaistatic.com/plugins/visualize/; ",
-    "style-src 'unsafe-inline' https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net ",
-    "https://unpkg.com https://persistent.oaistatic.com/plugins/visualize/ ",
-    "https://fonts.googleapis.com https://fonts.bunny.net; ",
-    "font-src data: https://fonts.gstatic.com https://fonts.bunny.net; img-src data: blob:; ",
-    "media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; ",
-    "worker-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
-);
-
-pub const MERMAID_SHELL_PATH: &str = "/mermaid-render-shell";
-
-pub fn mermaid_shell_csp(origin: &str) -> String {
-    format!(
-        "sandbox allow-scripts; default-src 'none'; script-src {origin}; style-src 'unsafe-inline'; style-src-attr 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
-    )
-}
+#[path = "../../web-assets/renderers.rs"]
+mod renderers;
+pub use renderers::*;
 
 pub fn page_csp(origin: &str, style_nonce: Option<&str>) -> String {
     let style_source = match style_nonce {
@@ -106,8 +81,10 @@ static EMBEDDED_VISUALIZE_SHELL: LazyLock<Vec<u8>> = LazyLock::new(|| {
 });
 
 static EMBEDDED_MERMAID_SHELL: LazyLock<Vec<u8>> = LazyLock::new(|| {
-    assemble_mermaid_shell(EMBEDDED_MERMAID_SHELL_TEMPLATE, &EMBEDDED_CATALOG)
-        .expect("embedded Mermaid shell scripts must match allowlist")
+    assemble_mermaid_shell(EMBEDDED_MERMAID_SHELL_TEMPLATE, |url| {
+        EMBEDDED_CATALOG.current_version(url)
+    })
+    .expect("embedded Mermaid shell scripts must match allowlist")
 });
 
 impl StaticCatalog {
@@ -382,17 +359,6 @@ pub fn mime_for_public_path(url: &str) -> &'static str {
     }
 }
 
-pub fn assemble_visualize_shell(template: &str, style_css: &str, runtime_js: &str) -> Vec<u8> {
-    let mut source = template.to_owned();
-    for (key, content) in [("STYLE", style_css), ("RUNTIME", runtime_js)] {
-        let encoded = serde_json::to_string(content)
-            .expect("valid string serialization")
-            .replace('<', "\\u003c");
-        source = source.replace(&format!("__{key}__"), &encoded);
-    }
-    source.into_bytes()
-}
-
 #[cfg(test)]
 pub fn visualize_shell_bytes(web_dir: &std::path::Path) -> Result<Vec<u8>, String> {
     let shared = web_dir.join("shared");
@@ -407,28 +373,6 @@ pub fn visualize_shell_bytes(web_dir: &std::path::Path) -> Result<Vec<u8>, Strin
 
 pub fn embedded_visualize_shell_bytes() -> &'static [u8] {
     &EMBEDDED_VISUALIZE_SHELL
-}
-
-pub fn assemble_mermaid_shell(template: &str, catalog: &StaticCatalog) -> Result<Vec<u8>, String> {
-    let mut body = template.to_owned();
-    for (relative, public) in [
-        (
-            "vendor/mermaid/mermaid.min.js",
-            "/vendor/mermaid/mermaid.min.js",
-        ),
-        ("mermaid-render-frame.js", "/mermaid-render-frame.js"),
-    ] {
-        let Some(version) = catalog.current_version(public) else {
-            return Err(format!("Missing fixed Mermaid shell script: {public}"));
-        };
-        let old = format!("src=\"{relative}\"");
-        let new = format!("src=\"{relative}?v={version}\"");
-        if body.matches(&old).count() != 1 {
-            return Err(format!("Missing fixed Mermaid shell script: {public}"));
-        }
-        body = body.replace(&old, &new);
-    }
-    Ok(body.into_bytes())
 }
 
 pub fn embedded_mermaid_shell_bytes() -> &'static [u8] {
@@ -1136,6 +1080,7 @@ mod tests {
             "/vendor/katex/katex.min.js",
             "/vendor/katex/katex.min.css",
             "/style.css",
+            "/device-worker.js",
             "/manifest.webmanifest",
             "/icon.png",
             "/icon-ui.png",

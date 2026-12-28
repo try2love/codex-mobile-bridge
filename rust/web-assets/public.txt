@@ -4,6 +4,7 @@
 /composer-toolbar-editor.js
 /cloud-web.js
 /host.js
+/device-worker.js
 /layout.js
 /list-sync.js
 /permissions.js

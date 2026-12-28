@@ -6,7 +6,8 @@ use bridge_storage::device_info::{
     DeviceInfo, describe_device, refresh_device, validate_device_name,
 };
 use bridge_storage::session_transfer::{
-    PAIRING_MAX_FAILURES, PAIRING_TOKEN_LEN, PAIRING_TTL_SECS, gateway_display_id,
+    PAIRING_MAX_FAILURES, PAIRING_TOKEN_LEN, PAIRING_TTL_SECS, RouteBindingState,
+    gateway_display_id,
 };
 use bridge_storage::{AuthStateStore, Profile, TransferUsageRecord, TransferUsageStore, secret};
 use serde::{Deserialize, Serialize, de::Deserializer, de::Error as DeError};
@@ -19,6 +20,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
 use tokio::sync::{Semaphore, watch};
 use uuid::Uuid;
+
+mod device;
+pub(crate) use device::DeviceRequest;
 
 const MAX_FAILURE_ADDRESSES: usize = 256;
 
@@ -67,12 +71,30 @@ impl PairingProof {
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 pub enum AuthDevicesCommand {
     List,
-    Usage { id: String },
-    Save { policy: IpAccessPolicy },
-    Unblock { ip: IpAddr },
-    Revoke { id: String },
-    Block { id: String },
-    Rename { id: String, name: String },
+    Usage {
+        id: String,
+    },
+    Save {
+        policy: IpAccessPolicy,
+    },
+    Unblock {
+        ip: IpAddr,
+    },
+    Revoke {
+        id: String,
+    },
+    Block {
+        id: String,
+    },
+    Rename {
+        id: String,
+        name: String,
+    },
+    #[serde(rename = "approve-device")]
+    ApproveDevice {
+        id: String,
+        code: String,
+    },
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -92,6 +114,10 @@ pub struct Session {
     #[serde(default)]
     pub trusted_device: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    device_key: Option<String>,
+    #[serde(default)]
+    routes: RouteBindingState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_info: Option<DeviceInfo>,
 }
 
@@ -106,6 +132,8 @@ struct Grant {
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Book {
+    #[serde(skip)]
+    pending: Vec<device::Pending>,
     sessions: HashMap<String, Session>,
     grants: HashMap<Uuid, Grant>,
     failures: HashMap<IpAddr, Vec<u64>>,
@@ -172,7 +200,8 @@ impl Book {
     fn prune(&mut self) -> bool {
         let before = (self.sessions.len(), self.grants.len());
         let now = unix_seconds();
-        self.sessions.retain(|_, session| session.expires_at > now);
+        self.sessions.retain(|_, session| session.valid_at(now));
+        self.pending.retain(|entry| entry.current(&self.sessions));
         self.grants.retain(|_, grant| grant.expires_at > now);
         let mut changed = before != (self.sessions.len(), self.grants.len());
         for (failures, window) in [
@@ -249,6 +278,8 @@ pub struct RequestClient {
 }
 
 pub struct Auth {
+    pub(crate) lan: Option<crate::lan::PublicIdentity>,
+    proofs: device::Proofs,
     book: Mutex<Book>,
     access_changed: watch::Sender<()>,
     login_slot: Arc<Semaphore>,
@@ -266,6 +297,8 @@ impl Auth {
         let cookie_suffix = id.simple().to_string();
         Self {
             book: Mutex::new(Book::default()),
+            lan: None,
+            proofs: device::Proofs::default(),
             access_changed: watch::channel(()).0,
             login_slot: Arc::new(Semaphore::new(1)),
             store: None,
@@ -348,6 +381,8 @@ impl Auth {
         );
         let auth = Self {
             book: Mutex::new(state.book),
+            lan: None,
+            proofs: device::Proofs::default(),
             access_changed: watch::channel(()).0,
             login_slot: Arc::new(Semaphore::new(1)),
             store: Some(store),
@@ -474,11 +509,18 @@ impl Auth {
     }
 
     pub(crate) fn register_pairing(&self, proof: PairingProof) -> Result<Value, String> {
-        let address = proof
-            .origin
-            .strip_prefix("http://")
-            .and_then(|host| host.parse::<std::net::SocketAddrV4>().ok());
-        if !address.is_some_and(|socket| socket.ip().is_private()) {
+        let address = proof.origin.strip_prefix("https://").and_then(|host| {
+            host.parse::<std::net::SocketAddrV4>().ok().or_else(|| {
+                host.parse()
+                    .ok()
+                    .map(|ip| std::net::SocketAddrV4::new(ip, 443))
+            })
+        });
+        if !address.is_some_and(|socket| {
+            socket.ip().is_private()
+                && socket.port() != 0
+                && crate::lan::origin(socket.into()) == proof.origin
+        }) {
             return Err("手机无法使用本机回环地址，请先配置局域网入口".into());
         }
         let mut book = self.book.lock().unwrap();
@@ -561,12 +603,24 @@ impl Auth {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn create(
         &self,
         headers: &HeaderMap,
         hours: u16,
         address: IpAddr,
         proof: LoginProof<'_>,
+    ) -> Result<(String, String), LoginFailure> {
+        self.create_bound(headers, hours, address, proof, None)
+    }
+
+    pub(crate) fn create_bound(
+        &self,
+        headers: &HeaderMap,
+        hours: u16,
+        address: IpAddr,
+        proof: LoginProof<'_>,
+        device_key: Option<String>,
     ) -> Result<(String, String), LoginFailure> {
         let mut book = self.book.lock().unwrap();
         if !self.permitted_locked(&book, address) {
@@ -582,15 +636,24 @@ impl Auth {
             *book = next;
             return Err(LoginFailure::Denied);
         }
-        if let Some(previous) = self.token(headers) {
-            next.sessions.remove(&token_key(previous));
+        if let Some(previous) = self.token(headers)
+            && let Some((owner, _)) = self.resolve_token(&next, headers, previous)
+        {
+            let owner = owner.to_owned();
+            next.sessions.remove(&owner);
         }
         if next.sessions.len() >= 64 {
             return Err(LoginFailure::Full);
         }
-        let token = secret();
+        let trusted_device = device_key.is_some()
+            && user_agent(headers).is_some_and(bridge_storage::device_info::is_mobile_client);
+        let token = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());
         let csrf = secret();
-        let expires_at = unix_seconds().saturating_add(u64::from(hours) * 3600);
+        let expires_at = if trusted_device || hours == 0 {
+            0
+        } else {
+            unix_seconds().saturating_add(u64::from(hours) * 3600)
+        };
         next.sessions.insert(
             token_key(&token),
             Session {
@@ -601,14 +664,20 @@ impl Auth {
                 last_seen: unix_seconds(),
                 name: String::new(),
                 source: "direct".into(),
-                trusted_device: false,
+                trusted_device,
+                device_key,
+                routes: RouteBindingState::default(),
                 client_info: user_agent(headers).map(describe_device),
             },
         );
         self.persist(&next).map_err(|_| LoginFailure::Storage)?;
         *book = next;
         self.access_changed.send_replace(());
-        Ok((self.header(&token), csrf))
+        let mut cookie = self.header(&token);
+        if trusted_device {
+            cookie.push_str("; Max-Age=34560000");
+        }
+        Ok((cookie, csrf))
     }
 
     pub fn header(&self, token: &str) -> String {
@@ -630,23 +699,30 @@ impl Auth {
     }
 
     fn token<'header>(&self, headers: &'header HeaderMap) -> Option<&'header str> {
-        Self::cookie_value(headers, &self.cookie).or_else(|| {
-            Self::cookie_value(headers, &format!("codex_bridge_{}", self.cookie_suffix))
-        })
+        Self::cookie_value(headers, &self.cookie)
+            .or_else(|| {
+                Self::cookie_value(headers, &format!("codex_bridge_{}", self.cookie_suffix))
+            })
+            .or_else(|| Self::cookie_value(headers, "codex_mobile_session"))
     }
 
     // Only migrate an authenticated preview session from this same profile.
     pub(crate) fn migrate_cookie(&self, headers: &HeaderMap, response: &mut HeaderMap) {
         use axum::http::header::SET_COOKIE;
-        let legacy = format!("codex_bridge_{}", self.cookie_suffix);
-        let Some(value) = Self::cookie_value(headers, &legacy) else {
-            return;
-        };
-        if Self::cookie_value(headers, &self.cookie).is_none() && valid_hex(value, 64) {
-            response.append(SET_COOKIE, self.header(value).parse().unwrap());
+        let legacy_preview = format!("codex_bridge_{}", self.cookie_suffix);
+        for legacy in [&*legacy_preview, "codex_mobile_session"] {
+            let Some(value) = Self::cookie_value(headers, legacy) else {
+                continue;
+            };
+            if Self::cookie_value(headers, &self.cookie).is_none()
+                && (valid_hex(value, 64) || device::valid_token(value))
+            {
+                response.append(SET_COOKIE, self.header(value).parse().unwrap());
+            }
+            let clear = format!("{legacy}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
+            response.append(SET_COOKIE, clear.parse().unwrap());
+            break;
         }
-        let clear = format!("{legacy}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
-        response.append(SET_COOKIE, clear.parse().unwrap());
     }
 
     pub(crate) async fn access_revoked(&self, headers: &HeaderMap, client: RequestClient) {
@@ -670,7 +746,7 @@ impl Auth {
     pub(crate) fn active_owner(&self, owner: &str) -> bool {
         let book = self.book.lock().unwrap();
         book.sessions.get(owner).is_some_and(|session| {
-            session.expires_at > unix_seconds() && self.permitted_locked(&book, session.ip)
+            session.valid_at(unix_seconds()) && self.permitted_locked(&book, session.ip)
         })
     }
 
@@ -680,14 +756,11 @@ impl Auth {
         if book.prune() {
             let _ = self.persist(&book);
         }
-        let key = token_key(token);
-        let permitted = book
-            .sessions
-            .get(&key)
-            .is_some_and(|session| self.permitted_locked(&book, session.ip));
-        if !permitted {
+        let (key, session) = self.resolve_token(&book, headers, token)?;
+        if !self.permitted_locked(&book, session.ip) {
             return None;
         }
+        let key = key.to_owned();
         let now = unix_seconds();
         let mut changed = false;
         if let Some(session) = book.sessions.get_mut(&key) {
@@ -728,7 +801,7 @@ impl Auth {
         let Some(session) = book.sessions.get(&record.owner) else {
             return Ok(());
         };
-        if session.expires_at <= unix_seconds() || !self.permitted_locked(&book, session.ip) {
+        if !session.valid_at(unix_seconds()) || !self.permitted_locked(&book, session.ip) {
             return Ok(());
         }
         self.transfer_usage
@@ -745,7 +818,7 @@ impl Auth {
             let Some(session) = book.sessions.get(id) else {
                 return Err("登录设备已失效".into());
             };
-            if session.expires_at <= unix_seconds() || !self.permitted_locked(&book, session.ip) {
+            if !session.valid_at(unix_seconds()) || !self.permitted_locked(&book, session.ip) {
                 return Err("登录设备已失效".into());
             }
             return self
@@ -775,6 +848,10 @@ impl Auth {
             AuthDevicesCommand::List if !pruned => return Ok(snapshot(&book, &policy)),
             AuthDevicesCommand::List => Ok(snapshot(&book, &policy)),
             AuthDevicesCommand::Usage { .. } => Err("无效的设备管理操作".into()),
+            AuthDevicesCommand::ApproveDevice { id, code } => {
+                book.approve_device(&id, &code)?;
+                Ok(snapshot(&book, &policy))
+            }
             AuthDevicesCommand::Save { policy: next } => {
                 *policy = next.normalize().map_err(|error| error.to_string())?;
                 let allowed = policy.clone();
@@ -865,7 +942,10 @@ impl Auth {
         if let Some(token) = self.token(headers) {
             let mut book = self.book.lock().unwrap();
             let previous = book.clone();
-            let owner = token_key(token);
+            let Some((owner, _)) = self.resolve_token(&book, headers, token) else {
+                return Ok(());
+            };
+            let owner = owner.to_owned();
             if book.sessions.remove(&owner).is_some() {
                 if let Err(error) = self.persist(&book) {
                     *book = previous;
@@ -937,6 +1017,7 @@ fn snapshot(book: &Book, policy: &IpAccessPolicy) -> Value {
                 "name": session.name,
                 "source": session.source,
                 "trustedDevice": session.trusted_device,
+                "confirmationPending": book.pending.iter().any(|item| item.owner == *id && item.current(&book.sessions)),
                 "created": session.created_at,
                 "lastSeen": session.last_seen,
                 "expires": session.expires_at,
@@ -975,7 +1056,7 @@ mod tests {
     #[test]
     fn pairing_is_single_use_and_scoped_to_an_enabled_lan_origin() {
         let auth = Auth::new(Uuid::new_v4());
-        let origin = "http://192.168.10.12:8787";
+        let origin = "https://192.168.10.12:8787";
         let create = || {
             auth.grant(Pairing::Create { url: origin.into() }, origin)
                 .unwrap()["url"]
@@ -995,7 +1076,7 @@ mod tests {
             LoginFailure::Denied
         );
         assert_eq!(
-            pair(&auth, &current, "http://192.168.10.13:8787", address).unwrap_err(),
+            pair(&auth, &current, "https://192.168.10.13:8787", address).unwrap_err(),
             LoginFailure::Denied
         );
         assert!(pair(&auth, &current, origin, address).is_ok());
@@ -1009,7 +1090,7 @@ mod tests {
     #[test]
     fn pair_is_not_spent_on_denied_address_full_book_or_expired_grant() {
         let auth = Auth::new(Uuid::new_v4());
-        let origin = "http://192.168.10.12:8787";
+        let origin = "https://192.168.10.12:8787";
         let address = "192.168.10.15".parse().unwrap();
         let (proof, link) = PairingProof::prepare(origin);
         let token = link.split_once("#pair=").unwrap().1;
@@ -1044,7 +1125,7 @@ mod tests {
     #[test]
     fn pair_attempts_expire_independently_of_password_and_other_addresses() {
         let auth = Auth::new(Uuid::new_v4());
-        let origin = "http://192.168.10.12:8787";
+        let origin = "https://192.168.10.12:8787";
         let address = "192.168.10.15".parse().unwrap();
         for _ in 0..PAIRING_MAX_FAILURES {
             assert_eq!(
@@ -1249,7 +1330,7 @@ mod tests {
         let directory = Directory::open(root.path().join("data"))?;
         let profile = Profile::new(root.path().join("codex"), 8787, "a-long-test-password")?;
         let auth = Auth::open(&profile, AuthStateStore::open(&directory)?)?;
-        let origin = "http://192.168.10.12:8787";
+        let origin = "https://192.168.10.12:8787";
         let value = auth
             .grant(Pairing::Create { url: origin.into() }, origin)
             .map_err(anyhow::Error::msg)?;

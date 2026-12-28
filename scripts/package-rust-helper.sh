@@ -14,7 +14,7 @@ case $(uname -s):$(uname -m) in
   Darwin:arm64) platform=macos; architecture=aarch64; hash=(shasum -a 256) ;;
   *) echo 'Unsupported native helper platform.' >&2; exit 1 ;;
 esac
-version=$(sed -n '/^\[workspace\.package\]$/,/^\[/s/^version = "\([^"]*\)"$/\1/p' Cargo.toml)
+version=$(sed -n '/^\[workspace\.package\][[:space:]]*$/,/^\[/s/^version = "\([^"]*\)"[[:space:]]*$/\1/p' Cargo.toml)
 if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo 'Cannot read the workspace helper version.' >&2
   exit 1

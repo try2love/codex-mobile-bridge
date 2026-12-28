@@ -99,6 +99,10 @@ export class OfflineBridge {
   }
   private async handle(event: ArchiveObject, generation: number, cookie: string): Promise<Object | null> {
     const type = event['type'] as string;
+    if (type === 'ready' && CloudScope.get(this.base()) && this.current(generation, cookie)) {
+      this.publish();
+      return null;
+    }
     if (type === 'preview') {
       const action = event['action'] as string, base = this.base();
       if (!CloudScope.get(base) || !this.current(generation, cookie) || !['list', 'session', 'transferAttachment'].includes(action)) { throw new Error('缓存预览不可用'); }
@@ -108,7 +112,15 @@ export class OfflineBridge {
         if (!this.current(generation, cookie)) { throw new Error('页面已变化'); }
         const account = await this.archive.forAddress(address);
         if (!account || account.status !== 'valid' || account.gateway !== gateway || account.identity !== event['identity']) { throw new Error('缓存账号已变化'); }
-        if (action === 'list') { const result = await this.archive.list(account); result['composerWritable'] = false; return result; }
+        if (action === 'list') {
+          if (event['snapshotOnly'] === true) {
+            const snapshot: ArchiveObject = { 'sessions': [], 'composerWritable': false };
+            return snapshot;
+          }
+          const result = await this.archive.list(account);
+          result['composerWritable'] = false;
+          return result;
+        }
         if (action === 'session') { return this.archive.page(account, event['sessionId'] as string, event); }
         return this.transfers?.command(account, action, event) ?? null;
       });
@@ -139,9 +151,13 @@ export class OfflineBridge {
       if (!this.current(generation, cookie)) { throw new Error('登录已变化'); }
       const current = await this.archive.current(account);
       if (OfflineArchive.composerAction(type)) { return this.archive.composer(current, type, event); }
+      if (type === 'catalog') {
+        await this.archive.catalog(current, event); return { 'saved': true } as ArchiveObject;
+      }
       if (type === 'merge') {
         if (!['manual', 'live'].includes(event['source'] as string) && !(event['source'] === 'prefetch' && this.network?.unmetered)) { throw new Error('不允许后台预取'); }
-        await this.archive.merge(current, event); return { 'saved': true } as ArchiveObject;
+        const retained = await this.archive.merge(current, event);
+        return { 'saved': true, 'retained': retained } as ArchiveObject;
       }
       if (type === 'appearance' || type === 'auth') {
         if (event['appearance']) { await this.archive.db.run('INSERT OR REPLACE INTO appearance VALUES(?,?)', [current.id, JSON.stringify(event['appearance'])]); }

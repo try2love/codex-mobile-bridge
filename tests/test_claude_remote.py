@@ -167,17 +167,7 @@ class RemoteWorkerContract(unittest.TestCase):
         event = {'type': 'user', 'cwd': '/项目/中文目录',
                  'message': {'role': 'user', 'content': '中文标题\n正文内容'}}
         path.write_text(json.dumps(event, ensure_ascii=False)+'\n', encoding='utf-8')
-        original = Path.open
-        reads = []
-
-        def opening(target, *args, **kwargs):
-            if target == path:
-                reads.append(kwargs.get('encoding'))
-            return original(target, *args, **kwargs)
-
-        with patch.object(Path, 'open', opening):
-            self.assertEqual(remote_worker.events(path), [event])
-        self.assertEqual(reads, ['utf-8'])
+        self.assertEqual(remote_worker.history_page(path, 'fixture')['events'][0]['message'], event['message'])
         saved_path = self.root/'中文项目'/(self.native + '.jsonl')
         saved_path.parent.mkdir()
         saved_path.write_text(path.read_text(encoding='utf-8'), encoding='utf-8')
@@ -217,6 +207,80 @@ class RemoteWorkerContract(unittest.TestCase):
                                    'historyLimit': 1})['value']
         self.assertEqual([event['uuid'] for event in history['events']], ['tail'])
         self.assertGreater(self.path.stat().st_size, 20_000_000)
+
+    def test_worker_history_skips_recordless_blob_region(self):
+        from bridge.clients.claude import history
+        path = self.root/'blobs.jsonl'
+        with path.open('w', encoding='utf-8') as target:
+            target.write(json.dumps({'type': 'user', 'uuid': 'old-user', 'cwd': str(self.cwd),
+                                     'message': {'content': 'old question'}}) + '\n')
+            target.write(json.dumps({'type': 'assistant', 'uuid': 'old-answer', 'cwd': str(self.cwd),
+                                     'message': {'role': 'assistant', 'content': 'old answer'}}) + '\n')
+            blob = json.dumps({'type': 'api-request-blob', 'payload': 'x' * (1024 * 1024)}) + '\n'
+            for _ in range(6):
+                target.write(blob)
+            target.write(json.dumps({'type': 'user', 'uuid': 'new-user', 'cwd': str(self.cwd),
+                                     'message': {'content': 'new question'}}) + '\n')
+            target.write(json.dumps({'type': 'assistant', 'uuid': 'new-answer', 'cwd': str(self.cwd),
+                                     'message': {'role': 'assistant', 'content': 'new answer'}}) + '\n')
+        for reader in ('worker', 'bridge'):
+            seen, before, more = [], None, True
+            # Six 1 MiB blobs fit in two 4 MiB windows when the cursor also
+            # advances past hidden records already scanned alongside messages.
+            for _ in range(2):
+                if reader == 'worker':
+                    page = remote_worker.history_page(path, 'fixture', before=before, limit=40)
+                    events, before, more = page['events'], page['history']['before'], page['history']['hasMore']
+                else:
+                    events, before, more = history.page(path, 'fixture', before, 40)
+                seen = [event['uuid'] for event in events] + seen
+                if not more:
+                    break
+            self.assertFalse(more, reader)
+            self.assertEqual(seen, ['old-user', 'old-answer', 'new-user', 'new-answer'], reader)
+
+    def test_page_closes_at_scan_cap_instead_of_failing(self):
+        # Several ~1.2MB records: one 100-record page would scan past the 4MB cap.
+        from bridge.clients.claude import history
+        path = self.root/'big.jsonl'
+        with path.open('w') as target:
+            for index in range(6):
+                target.write(json.dumps({'type': 'assistant', 'uuid': f'big{index}', 'cwd': str(self.cwd),
+                    'message': {'role': 'assistant', 'content': 'x' * 1_200_000}}) + '\n')
+        for reader in ('worker', 'bridge'):
+            seen, before = [], None
+            for _ in range(10):
+                if reader == 'worker':
+                    page = remote_worker.history_page(path, 'fixture', before=before, limit=100)
+                    events, before, more = page['events'], page['history']['before'], page['history']['hasMore']
+                else:
+                    events, before, more = history.page(path, 'fixture', before, 100)
+                self.assertTrue(events)
+                seen = [event['uuid'] for event in events] + seen
+                if not more:
+                    break
+            self.assertEqual(seen, [f'big{index}' for index in range(6)], reader)
+
+    def test_single_record_streams_across_scan_budget(self):
+        from bridge.clients.claude import history
+        path = self.root/'huge.jsonl'
+        path.write_text(json.dumps({'type': 'assistant', 'uuid': 'huge', 'cwd': str(self.cwd),
+            'message': {'role': 'assistant', 'content': 'x' * 5_000_000}}) + '\n', encoding='utf-8')
+        for events in (remote_worker.history_page(path, 'fixture', limit=100)['events'],
+                       history.page(path, 'fixture', None, 100)[0]):
+            content = events[0]['message']['content']
+            self.assertEqual(content.chars, 5_000_000)
+            self.assertEqual(content.slice(4_999_998, 5_000_000), 'xx')
+
+    def test_standalone_worker_streams_entire_large_record(self):
+        origin = self.run_worker({'operation': 'list'})['value']['profile']['origin']
+        with self.path.open('a') as target:
+            target.write(json.dumps({'type': 'assistant', 'message': {'content': 'x' * 5_000_000}}) + '\n')
+        value = self.run_worker({'operation': 'history', 'origin': origin, 'native': self.native,
+                                 'scope': 'test-host-session', 'historyLimit': 1})
+        self.assertTrue(value['ok'])
+        self.assertEqual(len(value['value']['events'][0]['message']['content']), 5_000_000)
+        self.assertTrue(value['value']['history']['hasMore'])
 
     def test_remote_page_reads_valid_final_line_and_ignores_saved_approval(self):
         with self.path.open('a') as target:
@@ -324,6 +388,8 @@ class RemoteWorkerContract(unittest.TestCase):
     def test_saved_api_error_preserves_previous_real_model(self):
         original = self.path.read_text()
         errors = [
+            {'type': 'assistant', 'message': {'role': 'assistant', 'model': 'bad', 'isApiErrorMessage': True,
+                                             'usage': {'input_tokens': 0}, 'content': 'API error'}},
             {'type': 'assistant', 'isApiErrorMessage': True,
              'message': {'role': 'assistant', 'model': 'error-placeholder', 'content': 'rate limited'}},
             {'type': 'assistant',
@@ -541,6 +607,17 @@ class RemoteAdapterContract(unittest.TestCase):
         self.assertEqual(calls[0]['operation'], 'history')
         self.assertEqual((calls[0]['historyBefore'], calls[0]['historyLimit']), ('cursor', 10))
 
+    def test_worker_reply_retains_text_and_closes_private_spool(self):
+        body = 'first' + 'q' * 500_000 + '末尾'
+        def reply(**options):
+            self.output = options['stdout']
+            self.output.write(json.dumps({'ok': True, 'value': {'text': body}}).encode())
+            return SimpleNamespace(returncode=0)
+        result = remote.worker_reply({'operation': 'history'}, reply)
+        text = result['value']['text']
+        self.assertTrue(self.output.closed)
+        self.assertEqual(text.slice(0, text.chars), body)
+
     def test_live_detail_uses_recent_page_and_only_the_unpersisted_stream_tail(self):
         row = self.cli._row('ssh:test', self.hosts.hosts()['ssh:test'],
                             {**self.row, 'stamp': [1, 2, 3, 4]})
@@ -553,7 +630,7 @@ class RemoteAdapterContract(unittest.TestCase):
         live = events[:1] + [result('R1')] + events[1:] + [result('R2'),
             {'type': 'assistant', 'uuid': 'new', 'message': {'role': 'assistant', 'content': 'not saved'}}]
         owned = SimpleNamespace(origin=row['origin'], process=Mock(), error=None,
-            condition=threading.Condition(), events=live, pending={}, active=False,
+            condition=threading.Condition(), events=live, pending={}, active=False, finished=False,
             catalog={}, model=None, permission=None)
         owned.process.poll.return_value = None
         self.cli.owned[sid] = owned

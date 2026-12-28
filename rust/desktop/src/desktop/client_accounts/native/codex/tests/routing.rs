@@ -49,8 +49,11 @@ async fn turn(
         if state == Some("completed") {
             break;
         }
+        // A persisted snapshot can show an interrupted turn while the live
+        // owner is settling it. Re-read the same ID, never submit a new turn.
         ensure!(
-            matches!(state, None | Some("inProgress")) && tokio::time::Instant::now() < deadline,
+            matches!(state, None | Some("inProgress" | "interrupted"))
+                && tokio::time::Instant::now() < deadline,
             "native routing turn did not complete: {state:?}"
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -111,7 +114,9 @@ async fn existing_thread(
         json!({"threadId":id,"name":"Routing fixture"}),
     )
     .await?;
-    turn(&mut server, id, calls).await?;
+    turn(&mut server, id, calls)
+        .await
+        .context("original thread")?;
     server
         .close()
         .await
@@ -177,7 +182,7 @@ pub(super) async fn exercise(console: &Console, home: &Path, root: &Path) -> Res
         let id = response["thread"]["id"]
             .as_str()
             .context("missing native thread")?;
-        turn(&mut server, id, &mut calls).await?;
+        turn(&mut server, id, &mut calls).await.context(provider)?;
     }
     let resumed = rpc(
         &mut server,
@@ -189,7 +194,9 @@ pub(super) async fn exercise(console: &Console, home: &Path, root: &Path) -> Res
     )
     .await?;
     ensure!(resumed["thread"]["modelProvider"] == "openai" && resumed["thread"]["id"] == existing);
-    turn(&mut server, &existing, &mut calls).await?;
+    turn(&mut server, &existing, &mut calls)
+        .await
+        .context("resumed thread")?;
     server
         .close()
         .await

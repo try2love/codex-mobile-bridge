@@ -28,7 +28,7 @@ final class GatewayProbe {
   HttpURLConnection c=null;
   try{
    if(cancelled)return false;
-   c=(HttpURLConnection)new URL(GatewayURL.origin(origin)+"/api/auth").openConnection();connection=c;
+   c=DirectTransport.connect(GatewayURL.origin(origin)+"/api/auth");connection=c;
    c.setConnectTimeout(remaining(deadline));c.setReadTimeout(remaining(deadline));c.setInstanceFollowRedirects(false);c.setUseCaches(false);
    c.setRequestProperty("Accept","application/json");
    if(cancelled)return false;

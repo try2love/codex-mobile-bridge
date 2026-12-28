@@ -1054,6 +1054,8 @@ pub fn router(state: Shared) -> Router {
     routes
         .route("/api/health", get(health))
         .route("/api/auth", get(auth))
+        .route("/api/connection/prove", get(crate::lan::prove))
+        .route("/api/connection/routes", post(crate::lan::renew))
         .route(
             "/api/display-preferences",
             get(crate::preferences::read).post(crate::preferences::write),
@@ -1551,10 +1553,36 @@ fn meter_response(response: Response, auth: Arc<Auth>, context: TransferContext)
 }
 
 async fn guard(State(service): State<Shared>, request: Request, next: Next) -> Response {
+    let mut response = guarded(&service, request, next).await;
+    if service.secure_transport() {
+        let headers = response.headers_mut();
+        headers.insert(
+            "x-cmb-instance",
+            service.instance.simple().to_string().parse().unwrap(),
+        );
+        headers.insert("x-cmb-clock", service.auth.proof_clock().into());
+        for (name, cookie) in headers.iter_mut() {
+            if name == header::SET_COOKIE
+                && let Ok(value) = cookie.to_str()
+            {
+                *cookie = format!("{value}; Secure").parse().unwrap();
+            }
+        }
+    }
+    response
+}
+
+async fn guarded(service: &Shared, request: Request, next: Next) -> Response {
     let peer = request
         .extensions()
         .get::<ConnectInfo<std::net::SocketAddr>>()
         .map(|info| info.0.ip())
+        .or_else(|| {
+            request
+                .extensions()
+                .get::<ConnectInfo<crate::lan::LanPeer>>()
+                .map(|info| info.0.address.ip())
+        })
         .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
     let peer = bridge_domain::normalize_ip(peer);
     let mut request = request;
@@ -1567,7 +1595,14 @@ async fn guard(State(service): State<Shared>, request: Request, next: Next) -> R
         .and_then(|host| host.to_str().ok());
     let write = !matches!(*request.method(), Method::GET | Method::HEAD);
     let origin = headers.get(header::ORIGIN);
-    if host != service.origin.strip_prefix("http://")
+    if headers.get_all(header::HOST).iter().count() != 1
+        || headers.get_all(header::ORIGIN).iter().count() > 1
+        || headers.get_all(header::COOKIE).iter().count() > 1
+        || headers.get_all("x-csrf-token").iter().count() > 1
+        || !service.secure_transport() && !peer.is_loopback()
+        || request.uri().authority().is_some()
+        || request.uri().scheme().is_some()
+        || host != service.origin.split_once("://").map(|(_, value)| value)
         || (write || origin.is_some())
             && origin.and_then(|value| value.to_str().ok()) != Some(&service.origin)
     {
@@ -1614,7 +1649,7 @@ async fn guard(State(service): State<Shared>, request: Request, next: Next) -> R
     let requires_auth = (is_api
         && !matches!(
             path.as_str(),
-            "/api/health" | "/api/auth" | "/api/login" | "/api/pair"
+            "/api/health" | "/api/auth" | "/api/login" | "/api/pair" | "/api/connection/prove"
         ))
         || is_protected_shell
         || harness;
@@ -1625,14 +1660,30 @@ async fn guard(State(service): State<Shared>, request: Request, next: Next) -> R
             error(StatusCode::FORBIDDEN, "此 IP 不允许访问网关"),
         );
     }
+    let device = service.auth.inspect_device(
+        &mut request,
+        service.instance,
+        &service.origin,
+        peer,
+        !service.secure_transport(),
+    );
+    if service.secure_transport()
+        && matches!(path.as_str(), "/api/login" | "/api/pair")
+        && device.key.is_none()
+    {
+        return apply_security_headers(
+            &service.origin,
+            true,
+            error(StatusCode::FORBIDDEN, "请更新手机 App 或刷新页面后再登录"),
+        );
+    }
+    request.extensions_mut().insert(device);
+    let headers = request.headers();
     if requires_auth {
         // The official client can only send its browser Origin, never a Bridge
         // CSRF token. Keep this exception inside the private mount. All other
         // Bridge mutations still need both Origin and the session token.
-        if harness
-            && (headers.get_all(header::HOST).iter().count() != 1
-                || headers.get_all(header::ORIGIN).iter().count() > 1
-                || (headers.contains_key(header::UPGRADE) && origin.is_none()))
+        if harness && headers.contains_key(header::UPGRADE) && !headers.contains_key(header::ORIGIN)
         {
             return apply_security_headers(
                 &service.origin,
@@ -1775,6 +1826,7 @@ async fn auth(
     State(service): State<Shared>,
     headers: HeaderMap,
     Extension(client): Extension<RequestClient>,
+    Extension(device): Extension<crate::auth::DeviceRequest>,
 ) -> Response {
     let session = service.auth.session(&headers);
     let codex_enabled = service
@@ -1787,7 +1839,17 @@ async fn auth(
     let mut data = json!({"authenticated":session.is_some(),"csrf":null,"uiLanguage":service.profile.language,
         "trustedDevice":false,"instanceId":service.instance,"loginStatus":service.auth.login_status_for(client.address),"cookieName":service.auth.cookie,
         "notifications":true,"passwordless":false,"transport":"sse"});
+    if service.secure_transport() {
+        data["deviceProof"] = json!({"version":1,"instance":service.instance.simple().to_string(),"clock":service.auth.proof_clock()});
+    }
     if let Some(session) = session {
+        if session.trusted_device && service.secure_transport() {
+            match service.auth.mobile_routes(&headers, &service.display_id) {
+                Ok(Some(routes)) => data["mobileRoutes"] = routes,
+                Ok(None) => {}
+                Err(_) => return error(StatusCode::SERVICE_UNAVAILABLE, "无法保存手机信道状态"),
+            }
+        }
         #[cfg(target_os = "linux")]
         if service.harness.running() {
             data["harnessWeb"] = json!(true);
@@ -1860,7 +1922,15 @@ async fn auth(
             .migrate_cookie(&headers, response.headers_mut());
         response
     } else {
-        data["authStatus"] = json!("anonymous");
+        data["authStatus"] = json!(if device.rejected {
+            "unknownRejected"
+        } else {
+            "anonymous"
+        });
+        if let Some(code) = device.confirmation {
+            data["authStatus"] = json!("confirmationPending");
+            data["deviceConfirmation"] = json!(code);
+        }
         Json(data).into_response()
     }
 }
@@ -1878,8 +1948,9 @@ fn authorize(
     headers: &HeaderMap,
     proof: Result<LoginProof<'_>, LoginFailure>,
     address: IpAddr,
+    device: crate::auth::DeviceRequest,
 ) -> Response {
-    match proof.and_then(|proof| service.auth.create(headers, service.profile.session_hours, address, proof)) {
+    match proof.and_then(|proof| service.auth.create_bound(headers, service.profile.session_hours, address, proof, device.key)) {
         Ok((cookie, csrf)) => ([(header::SET_COOKIE, cookie)], Json(json!({"csrf":csrf}))).into_response(),
         Err(LoginFailure::Denied) => (
             StatusCode::UNAUTHORIZED,
@@ -1901,6 +1972,7 @@ async fn login(
     State(service): State<Shared>,
     headers: HeaderMap,
     Extension(client): Extension<RequestClient>,
+    Extension(device): Extension<crate::auth::DeviceRequest>,
     Json(input): Json<Credentials>,
 ) -> Response {
     let proof = match service
@@ -1917,7 +1989,7 @@ async fn login(
         Ok(false) => Err(LoginFailure::Denied),
         Err(_) => Err(LoginFailure::Storage),
     };
-    authorize(&service, &headers, proof, client.address)
+    authorize(&service, &headers, proof, client.address, device)
 }
 
 #[derive(Deserialize)]
@@ -1929,6 +2001,7 @@ async fn pair(
     State(service): State<Shared>,
     headers: HeaderMap,
     Extension(client): Extension<RequestClient>,
+    Extension(device): Extension<crate::auth::DeviceRequest>,
     Json(input): Json<Pair>,
 ) -> Response {
     authorize(
@@ -1939,6 +2012,7 @@ async fn pair(
             origin: &service.origin,
         }),
         client.address,
+        device,
     )
 }
 

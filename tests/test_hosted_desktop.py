@@ -18,6 +18,7 @@ from bridge.clients.codex.desktop_stdio import DesktopStdio
 from bridge.clients.codex.app_server import AppServerRequestNotSent, AppServerUnavailable, AppServerUnknownResult
 from bridge.clients.codex.desktop_host import HostedSessions, CONTROL_METHODS, _Follower, MetadataClient
 from bridge.clients.codex.ipc import DesktopIPC, IPCError, validate_stream_state
+from bridge.clients.codex.remote import AppHosts
 
 
 class HostedOwnerTests(unittest.TestCase):
@@ -633,7 +634,7 @@ class HostedSessionTests(unittest.TestCase):
             follower.handle({**request, 'params': {**request['params'], 'conversationId': 'cold'}})
         self.assertFalse(follower.closed)
         self.assertIn('t', self.sessions.joined)
-        self.assertEqual(follower.following, {'t'})
+        self.assertEqual(follower.following, {'t': 'local'})
 
     def test_streamed_new_turn_keeps_previously_observed_history(self):
         self.sessions.attach('t')
@@ -744,6 +745,11 @@ class HostedSessionTests(unittest.TestCase):
         left, right = socket.socketpair()
         self.addCleanup(left.close); self.addCleanup(right.close)
         token, generation, owner = 'a' * 64, 'fixture-generation', 'desktop-runtime:fixture-generation'
+        remote_host = 'remote-ssh-discovered:fixture'
+        Path(self.temp.name, '.codex-global-state.json').write_text(json.dumps({
+            'codex-managed-remote-connections': [{'hostId': remote_host, 'alias': 'fixture'}],
+            'remote-projects': [{'id': 'project', 'hostId': remote_host, 'remotePath': self.thread['cwd']}],
+            'thread-project-membership-host-ids': {'t': remote_host}}), encoding='utf-8')
         follower = _Follower(right, owner, token, generation, self.sessions)
         self.addCleanup(follower.close)
         self.sessions.on_state = follower.snapshot

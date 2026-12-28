@@ -58,7 +58,7 @@ inputs=(Cargo.toml Cargo.lock rust web desktop relay/web package.json LICENSE NO
 # directories, SDKs and generated mobile outputs out of the build copy.
 if [[ $1 == test || $1 == clippy || $1 == check ]]; then
   inputs+=(.github/workflows scripts tests bridge docs/architecture/dependency-exceptions.json
-           mobile/android mobile/ios mobile/licenses mobile/tests mobile/shared/web
+           mobile/android mobile/ios mobile/harmony mobile/licenses mobile/tests mobile/shared/web
            mobile/NOTICE.md mobile/shared/cloud/LICENSE.upstream mobile/shared/cloud/src/host.js
            native/bridge-vnt/vendor/vnt-core/LICENSE)
 else

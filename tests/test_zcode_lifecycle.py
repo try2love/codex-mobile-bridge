@@ -50,6 +50,77 @@ class ZCodeLifecycleTests(unittest.TestCase):
     def toggle(self, enabled, **options):
         return self.manager.toggle_client({'provider': 'zcode', 'enabled': enabled, **options})
 
+    def desktop_sign_in(self, *, runtime=False, verified=True):
+        from bridge.clients.zcode.pipe_host import PipeHostClient
+        pipe = Mock(spec=PipeHostClient)
+        pipe.application = self.manager.config['discovered']['zcode']['application']
+        pipe.supported.return_value = True
+        pipe.owner.return_value = {'pid': 77, 'birth': [1, 2], 'started': [3, 4]}
+        self.manager.zcode_pipe = pipe
+        self.manager._configure_zcode()
+        grant = {'provider': 'zai', 'user': 'fixture', 'jwt': 'test-jwt', 'desktop': {'access': 'test-access'}}
+        redeem = patch('bridge.clients.local_rpc.LocalService.redeem_desktop_login', return_value=grant)
+        self.addCleanup(redeem.stop)
+        redeem.start()
+        def call(value):
+            self.assertEqual(value['expectedProcess']['pid'], 77)
+            if value['action'] == 'login-prepare':
+                self.assertNotIn('jwt', value['body'])
+                return {'state': 'prepared', 'hasRuntime': runtime}
+            if value['action'] == 'lifecycle':
+                return {'complete': False, 'sessions': []}
+            if value['action'] == 'login-commit':
+                self.assertEqual(value['body']['desktop'], grant['desktop'])
+                raise TimeoutError('did not receive original reply')
+            if value['action'] == 'login-verify':
+                self.assertNotIn('jwt', value['body'])
+                return {'state': 'verified' if verified else 'changed'}
+            raise AssertionError(value['action'])
+        pipe.call.side_effect = call
+        return pipe, {'action': 'activate-zcode-desktop', 'ticket': 'a'*64}
+
+    def test_verified_switch_queries_receipt_without_replaying_or_changing_relay(self):
+        pipe, request = self.desktop_sign_in()
+        initial = json.dumps(self.manager.config, sort_keys=True)
+        adapter = self.manager.adapters['zcode']
+        adapter._adopt_process(pipe.owner())
+        adapter.sid = 'sess_old'
+        adapter.bindings['/old'] = {'processId': 123}
+        self.assertEqual(self.manager.control(request), {'verified': True})
+        self.assertIsNone(adapter.sid)
+        self.assertEqual(adapter.bindings, {})
+        self.assertEqual(adapter.application_owner, pipe.owner())
+        self.assertEqual([c.args[0]['action'] for c in pipe.call.call_args_list],
+                         ['login-prepare','login-commit','login-verify'])
+        self.assertEqual(json.dumps(self.manager.config, sort_keys=True), initial)
+        pipe.start.assert_not_called()
+        with self.assertRaises(ValueError):
+            self.manager.client_accounts('zcode', {'operation':'activate-zcode-desktop'})
+        with self.assertRaises(ValueError):
+            self.manager.control({**request, 'entry':'zcode'})
+
+    def test_switch_never_displaces_an_unverified_original_or_claims_a_different_login(self):
+        pipe, request = self.desktop_sign_in(verified=False)
+        with self.assertRaisesRegex(ValueError, '未能核验'):
+            self.manager.control(request)
+        pipe.call.reset_mock()
+        pipe.owner.return_value = None
+        with self.assertRaisesRegex(ValueError, '正常退出'):
+            self.manager.control(request)
+        pipe.call.assert_not_called()
+        pipe.start.assert_not_called()
+
+    def test_switch_rejects_uncertain_runtime_and_misrouted_tickets(self):
+        pipe, request = self.desktop_sign_in(runtime=True)
+        with self.assertRaisesRegex(ValueError, '任务'):
+            self.manager.control(request)
+        self.assertEqual([c.args[0]['action'] for c in pipe.call.call_args_list], ['login-prepare','lifecycle'])
+        with self.assertRaisesRegex(ValueError, '未通过'):
+            self.manager.control({**request, 'ticket':'x'})
+        self.manager.gateway_running = False
+        with self.assertRaisesRegex(ValueError, '启动网关'):
+            self.manager.control(request)
+
     def test_gateway_starts_private_pipe_by_default_and_never_opens_a_port(self):
         from bridge.clients.zcode.pipe_host import PipeHostClient
         process = {'pid': 77, 'birth': [1, 2], 'started': [3, 4]}

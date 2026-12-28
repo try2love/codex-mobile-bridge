@@ -13,12 +13,15 @@ def installation(application):
         return linux_installation(path)
     if sys.platform == 'win32':
         from bridge.platforms.windows.executable import product_version
-        if not path.is_absolute() or path.name.lower() != 'zcode.exe' or not path.is_file():
+        try:
+            if not path.is_absolute() or path.name.lower() != 'zcode.exe' or not path.is_file():
+                return None
+            path = path.resolve()
+            if not (path.parent/'resources/app.asar').is_file():
+                return None
+            version = product_version(path)
+        except (OSError, RuntimeError):
             return None
-        path = path.resolve()
-        if not (path.parent/'resources/app.asar').is_file():
-            return None
-        version = product_version(path)
         if version:
             return {'executable': str(path), 'version': '.'.join(version.split('.')[:3])}
     return None

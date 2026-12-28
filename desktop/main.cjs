@@ -117,7 +117,7 @@ function sendDesktopEvent(value){
 }
 function publishDesktopEvents(topics){
   if(quitting||updateQuitting)return;
-  if(topics.includes('directory'))sendDesktopEvent({directory:true});
+  if(topics.includes('directory'))sendDesktopEvent({directory:true,...(topics.includes('pairing')?{pairing:true}:{})});
   if(topics.includes('clients'))sendDesktopEvent({clients:true});
   if(topics.includes('accounts'))sendDesktopEvent({accounts:true});
   if(topics.includes('update'))sendDesktopEvent({update:updater?.status()});
@@ -160,9 +160,11 @@ function localWorkerOptions(){
 }
 function worker(action,payload){
   if(action==='snapshot'&&updateQuitting)return Promise.resolve({...lastSnapshot,update:updater.status()});
-  if(setupPending&&['save','network-settings','start','stop'].includes(action))return Promise.reject(Error('请等待服务器操作完成。'));
-  if(action==='start'||action==='network-settings')payload={...payload,connectionSecrets};
-  const writes=(action==='cloud'&&!['status','capabilities','sponsorship','devices'].includes(payload?.action))||(action==='cli-access'&&payload?.action!=='list')||(action==='network-adaptation'&&payload?.action!=='status')||(['harness','desktop-sessions'].includes(action)&&!['status','clients','detect'].includes(payload?.action))||['server-setup','connection-credentials','save','network-settings','start','stop','devices','notification-watches','webhook-endpoint', 'transfer-settings'].includes(action);
+  const passwordAction=action==='change-password'||action==='retry-password-start';
+  const moduleSave=['auth-settings','startup-settings','notification-settings'].includes(action);
+  if(setupPending&&(passwordAction||moduleSave||['save','network-settings','start','stop'].includes(action)))return Promise.reject(Error('请等待服务器操作完成。'));
+  if(passwordAction||action==='start'||action==='network-settings')payload={...payload,connectionSecrets};
+  const writes=passwordAction||moduleSave||(action==='cloud'&&!['status','capabilities','sponsorship','devices'].includes(payload?.action))||(action==='cli-access'&&payload?.action!=='list')||(action==='network-adaptation'&&payload?.action!=='status')||(['harness','desktop-sessions'].includes(action)&&!['status','clients','detect'].includes(payload?.action))||['server-setup','connection-credentials','save','network-settings','start','stop','devices','notification-watches','webhook-endpoint', 'transfer-settings'].includes(action);
   if(writes&&updater?.busy)return Promise.reject(Error('正在更新应用，请稍候。'));
   if(writes)workerWrites++;
   if(action==='snapshot'&&snapshotPending)return snapshotPending;
@@ -180,7 +182,7 @@ function worker(action,payload){
       currentProfile(value);
       return value===null?runWorker(options,action,payload):value;
     });
-  }else if(['cloud','accounts','account','cli-access','desktop-sessions','start','stop','network-settings','save'].includes(action)){
+  }else if(passwordAction||['cloud','accounts','account','cli-access','desktop-sessions','start','stop','network-settings','save'].includes(action)){
     request=managementWorker.call(options,action,payload);
   }else request=runWorker(options,action,payload);
   const result=request.then(value=>['snapshot','save'].includes(action)?{...value,networkInterfaces:value.networkInterfaces??interfaces(),cloudflaredInstall:installStatus,update:updater?.status(),updateResult:updateResult(),updateManaged:updateManaged(),loginStartup:loginStartup.status()}:value).finally(()=>{if(writes)workerWrites--;});
@@ -192,7 +194,10 @@ function worker(action,payload){
     snapshotPending=pending;
     return pending;
   }
-  return deviceList?result.then(currentProfile):result;
+  return deviceList||moduleSave||passwordAction||accountCommand(action,payload)?result.then(currentProfile):result;
+}
+function accountCommand(action,payload){
+  return action==='accounts'||action==='cli-access'||action==='desktop-sessions'&&payload?.action==='accounts';
 }
 async function installUpdate(candidate){
   if(process.platform==='linux'||candidate.manualInstall){
@@ -400,8 +405,51 @@ function register(){
     fs.writeFileSync(path.join(directory,'language.json'),JSON.stringify({language:value}));
     language=value;const title=t('Codex 手机网关');if(window.getTitle()!==title)window.setTitle(title);tray?.relabel();return language;
   });
-  for(const action of ['snapshot','network-settings','save','start','stop','logs','test-notification','webhook-endpoint','network-adaptation','check-entry','tailscale-setup','devices','account', 'accounts', 'cli-access', 'harness', 'desktop-sessions','notification-watches', 'transfer-settings'])ipcMain.handle('bridge:'+action,async(event,payload)=>{
+  const moduleActions=['auth-settings','startup-settings','notification-settings'];
+  for(const action of [...moduleActions,'change-password','retry-password-start','snapshot','network-settings','save','start','stop','logs','test-notification','webhook-endpoint','network-adaptation','check-entry','tailscale-setup','devices','account', 'accounts', 'cli-access', 'harness', 'desktop-sessions','notification-watches', 'transfer-settings'])ipcMain.handle('bridge:'+action,async(event,payload,directory)=>{
     authorize(event);
+    if((moduleActions.includes(action)||accountCommand(action,payload)||['save','transfer-settings','logs','test-notification','webhook-endpoint'].includes(action)||
+        action==='devices'&&(directory!==undefined||payload?.action!=='list'))&&directory!==dataDir)
+      throw Error('网关资料目录已变化，请重新打开管理页。');
+    if(action==='save'&&(payload?.passwordChange||payload?.auth?.password))throw Error('请在登录验证中单独修改密码。');
+    if(action==='desktop-sessions'&&payload?.action==='activate-zcode-desktop')throw Error('登录方式未通过验证');
+    if(action==='desktop-sessions'&&payload?.action==='accounts'&&typeof payload.operation==='string'&&payload.operation.startsWith('login-')){
+      if(updater?.busy)throw Error('正在更新应用，请稍候。');
+      if(payload.provider==='zcode'){
+        const service=officialService();
+        try{
+          const result=await service.enrollment(payload,async(ticket,name)=>{
+            const choice=await dialog.showMessageBox(window,{type:'question',buttons:[t('取消'),t('切换到桌面端')],
+              defaultId:0,cancelId:0,message:t('切换 ZCode 桌面账号？'),detail:name+'\n'+t('将打开或刷新 ZCode 窗口，请先保存草稿。官方远控账号保持不变。')});
+            if(choice.response!==1)return {cancelled:true};
+            if(service!==officialRemote||service.disposed||directory!==dataDir)throw Error('官方远控配置已变化，请刷新后重试');
+            return worker(action,{action:'activate-zcode-desktop',ticket});
+          });
+          if(service!==officialRemote||service.disposed||directory!==dataDir)throw Error('官方远控配置已变化，请刷新后重试');
+          return result;
+        }catch(error){
+          const safe=['登录方式未通过验证','登录已过期，请重新登录','请先完成或取消正在进行的登录','官方远控配置已变化，请刷新后重试',
+            '请先在连接设置中保存本机官方远控链接','请先断开官方远控并关闭登录窗口','此账号下未找到链接对应的本机设备'];
+          if(payload.operation==='login-desktop'){
+            safe.push('请重新授权此账号以用于桌面端','请先启动网关，再切换 ZCode 桌面账号',
+              '请先正常退出 ZCode，再切换桌面账号','无法核验 ZCode 的本机连接，请检查安装后重试',
+              'ZCode 有任务运行或任务状态尚未确认，请稍后重试','ZCode 登录状态有变化，请刷新后重试',
+              '此 ZCode 暂不支持桌面登录切换','切换未完成，已恢复原桌面登录');
+            throw Error(safe.includes(error.message)?error.message:'未能核验桌面登录，请在 ZCode 中检查当前账号');
+          }
+          throw Error(safe.includes(error.message)?error.message:'官方远控账号操作失败，请重试');
+        }
+      }
+      if(payload.operation==='login-open'){
+        if(payload.provider!=='deepseek')throw Error('登录方式未通过验证');
+        const result=await worker(action,payload);
+        if(directory!==dataDir||typeof result?.url!=='string'||result.url.length>8192||
+           !/^https:\/\/platform\.deepseek\.com\/dsh\/authorize(?:\?[^\\#\s]*)?$/.test(result.url))
+          throw Error('登录方式未通过验证');
+        try{await shell.openExternal(result.url);}catch{throw Error('无法打开登录页，请重试');}
+        return {opened:true};
+      }
+    }
     if(action==='desktop-sessions'&&payload?.action?.startsWith('zcode-official-')){
       if(updater?.busy)throw Error('正在更新应用，请稍候。');
       const service=officialService();
@@ -428,19 +476,36 @@ function register(){
     }
     if(action==='accounts'){
       if(updater?.busy&&payload?.action!=='list')throw Error('正在更新应用，请稍候。');
-      if(payload?.action==='openLogin'){
-        const value=await worker('accounts',{action:'list',...(payload.entry?{entry:payload.entry}:{})}),url=new URL(value.enrollment?.authUrl||'');
-        if(value.enrollment?.phase!=='waiting'||url.protocol!=='https:'||!['auth.openai.com','chatgpt.com','auth0.openai.com'].includes(url.hostname))throw Error('登录已过期，请重新登录');
-        await shell.openExternal(url.href);return value;
+      if(payload?.action==='scanAuth')throw Error('请通过文件选择器导入登录');
+      if(payload?.action==='chooseAuthFile'){
+        const revision=profileRevision;
+        const result=await dialog.showOpenDialog(window,{properties:['openFile','showHiddenFiles'],filters:[{name:'Codex auth.json',extensions:['json']}]});
+        if(profileRevision!==revision)throw Error('网关资料目录已变化，请重新打开管理页。');
+        const entry=payload.entry||'desktop';
+        if(result.canceled||!result.filePaths[0])return worker('accounts',{action:'list',entry});
+        return worker('accounts',{action:'scanAuth',entry,source:result.filePaths[0]});
+      }
+      if(['openLogin','copyLoginCode','copyLoginLink'].includes(payload?.action)){
+        const value=await worker('accounts',{action:'list',...(payload.entry?{entry:payload.entry}:{})});
+        const login=value.enrollment;
+        if(login?.phase!=='waiting'||!login.authUrl||(payload.loginId&&payload.loginId!==login.id))throw Error('登录已过期，请重新登录');
+        const url=new URL(login.authUrl);
+        if(url.protocol!=='https:'||url.username||url.password||url.port||!['auth.openai.com','chatgpt.com','auth0.openai.com'].includes(url.hostname))throw Error('登录已过期，请重新登录');
+        if(payload.action==='copyLoginCode'){
+          if(login.loginMethod!=='chatgptDeviceCode'||!/^[A-Za-z0-9-]{4,32}$/.test(login.userCode||''))throw Error('登录已过期，请重新登录');
+          clipboard.writeText(login.userCode);
+        }else if(payload.action==='copyLoginLink')clipboard.writeText(url.href);
+        else await shell.openExternal(url.href);
+        return value;
       }
     }
     if(action==='desktop-sessions'&&payload?.action==='copy-claude-workspace'){const value=await worker(action,{action:'status'});clipboard.writeText(value.claudeWorkspace);return {copied:true};}
     if(action==='desktop-sessions'&&payload?.action==='prepare-claude'){const value=await worker(action,payload);clipboard.writeText(value.script);delete value.script;return value;}
-    if(action==='network-settings'&&payload?.dataDir!==dataDir)throw Error('网关资料目录已变化，请重新打开管理页。');
+    if(['network-settings','change-password','retry-password-start'].includes(action)&&payload?.dataDir!==dataDir)throw Error('网关资料目录已变化，请重新打开管理页。');
     if(action==='notification-watches'&&payload?.action==='list'&&payload.dataDir!==undefined&&payload.dataDir!==dataDir)throw Error('网关资料目录已变化，请重新打开管理页。');
-    if(action==='save'&&payload?.loginStartup!==undefined){
+    if(action==='startup-settings'&&payload?.loginStartup!==undefined){
       loginStartup.validate(payload.loginStartup);
-      if(payload.loginStartup)payload={...payload,preferences:{...payload.preferences,autoStart:true}};
+      if(payload.loginStartup)payload={...payload,autoStart:true};
     }
     try{
       const value=await worker(action,payload);
@@ -448,9 +513,15 @@ function register(){
         if(payload.value===null||payload.credential?.remember)delete connectionSecrets[payload.id];
         else if(payload.credential)connectionSecrets[payload.id]={...payload.credential.secrets};
       }
-      if(action==='save'&&payload?.loginStartup!==undefined){loginStartup.set(payload.loginStartup);value.loginStartup=loginStartup.status();}
+      if(action==='change-password'&&value.confirmation)return value;
+      if(action==='startup-settings'){
+        try{
+          if(payload.loginStartup!==undefined)loginStartup.set(payload.loginStartup);
+          value.loginStartup=loginStartup.status();
+        }finally{desktopEvents.publish('snapshot');}
+      }
       if(action==='snapshot')tray?.observe(value);
-      if(['save','start','stop','webhook-endpoint'].includes(action)||
+      if(['save','start','stop','webhook-endpoint','change-password','retry-password-start','auth-settings','notification-settings'].includes(action)||
           action==='notification-watches'&&payload?.action!=='list'||
           action==='network-adaptation'&&payload?.action==='set')desktopEvents.publish('snapshot');
       return value;
@@ -472,6 +543,14 @@ function register(){
   });
   ipcMain.handle('bridge:read-credentials',async(event,value={})=>{
     authorize(event);
+    if(value.channel==='login'){
+      const revision=profileRevision;
+      if(value.dataDir!==dataDir||!value.passwordRevision||Object.keys(value).length!==3)
+        throw Error('设置已变化，请关闭后重新打开。');
+      const result=await worker('read-credentials',value);
+      if(revision!==profileRevision)throw Error('设置已变化，请关闭后重新打开。');
+      return result;
+    }
     if(value.id&&connectionSecrets[value.id])return {...connectionSecrets[value.id]};
     return worker('read-credentials',value);
   });
@@ -580,10 +659,11 @@ function register(){
     authorize(event);
     if(target==='releases')return shell.openExternal('https://github.com/try2love/codex-mobile-bridge/releases');
     if(target==='project-home')return shell.openExternal('https://github.com/try2love/codex-mobile-bridge');
+    if(target==='https://gemini-resets.com/zh-CN?ref=gh-codex-mobile-bridge'||
+       typeof target==='string'&&/^https:\/\/x\.com\/[a-zA-Z0-9_]{1,15}\/status\/[0-9]{1,20}$/.test(target))return shell.openExternal(target);
     if(target==='project-issues')return shell.openExternal('https://github.com/try2love/codex-mobile-bridge/issues');
     if(target==='project-pulls')return shell.openExternal('https://github.com/try2love/codex-mobile-bridge/pulls');
     if(target==='cloud-server-source')return shell.openExternal('https://github.com/mc373906408/codex-mobile-bridge-server');
-    if(target==='credentials')return shell.openPath(path.join(dataDir,'首次登录.txt'));
     if(target==='data')return shell.openPath(dataDir);
     if(target==='tailscale-download')return shell.openExternal('https://tailscale.com/download');
     if(target==='tailscale-help')return shell.openExternal('https://tailscale.com/docs/how-to/quickstart');

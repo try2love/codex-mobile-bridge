@@ -8,6 +8,10 @@ Rust 网关此前把登录会话、配对 grant 和失败次数放在每个 `Aut
 
 ## Decision
 
+[Preview 4](../process/2026-12-28-upstream-preview4-rust-tauri.md) 起，回环入口保留本机 HTTP，私网地址使用每个 Rust 资料目录独立持有的根证书签发短期服务器证书。公开引导请求只返回证书和与入口、挑战绑定的证明。登录和兑换要求设备持有相应密钥，Cookie 带 `Secure`。HTTP 与 WebSocket 在入口验证精确方法、路径及查询、Origin、进程代次、时间窗和单次 nonce。每个登录只接受绑定密钥的证明。路由续绑再验证当前路由、CSRF、设备标识和目标声明。重启保留设备身份并更换签名代次。
+
+旧 Rust 可信设备的确认申请只在本次进程内保存五分钟。持有旧 Cookie 的客户端先证明设备密钥，再由操作者在控制台选定登录并输入同一手机上的六位码。确认完成后只保留该公钥。已登录设备可沿用同一地址从 HTTP 到 HTTPS 的旧路由摘要。旧 Python 资料按[显式导入范围](../feature/2026-12-22-rust-cli-legacy-profile-import.md)处理。
+
 原生直连使用实例专属的 `codex_mobile_session_<24 位小写十六进制>`，后缀取自当前 Rust 认证账本的持久随机值。旧 Rust 预览浏览器在同一资料目录内仍能提交原名称。仅当新名称缺席且旧令牌通过当前账本、有效期和 IP 检查时，`/api/auth` 才用相同令牌更新名称并清除旧名。新名存在时始终以新名为准。会话时长与可信设备标记由服务端账本决定，原生 User-Agent 只用于识别客户端。原生客户端按固定格式选择 Cookie，保留旧名前缀会使[移动订阅](2026-12-24-rust-mobile-events-runtime.md)在请求发出前失去登录身份。
 
 Rust 网关现在为所有 HTTP 监听入口共享一个 `Auth` 服务，并在新的 Rust 资料目录中使用 `bridge_storage::AuthStateStore` 持久化认证状态。SQLite 只保存版本化的单行 blob，事务写入、WAL/FULL 同步、五秒 busy timeout、大小上限和私有文件权限由存储层强制；损坏、未知 schema、符号链接和超限状态失败关闭。Bearer token 只以 SHA-256 摘要作为会话键落盘，cookie 命名空间和会话在同一网关重启后保持，用户名、盐或密码哈希变化会撤销已有会话与配对 grant。

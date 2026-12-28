@@ -43,7 +43,7 @@ async function runCodexGatewayInitializationChecks(){
   const panel=Object.assign(Object.create(DesktopConnectionsPanel.prototype),{
     clients:[{id:'codex',name:'Codex',installed:true,configured:true,enabled:true,running:true,
       connected:false,canInitializeDesktop:true,setupStatus:'needs-initialization'}],
-    root,gatewayRunning:true,clientsRevision:0,statusRevision:0,accountPanels:{},operationFailures:new Map(),
+    root,gatewayRunning:true,summaryRunning:()=>true,clientsRevision:0,statusRevision:0,accountPanels:{},operationFailures:new Map(),
     api:{accounts:async body=>{calls.push(body);return {switch:{phase:'preparing'}};}},feedback(){},
     renderDetails(){},renderAccount(){},resumeAccounts(){},syncPolling(){},renderScan(){},refreshClients:async()=>{}
   });
@@ -56,7 +56,7 @@ async function runCodexGatewayInitializationChecks(){
     [...dialog.querySelectorAll('button')].find(button=>button.textContent==='开始初始化').click();await pending;
     check(calls.length===1&&calls[0].action==='initializeDesktopRuntime','gateway calls the same account transaction once');
     panel.clients[0]={...panel.clients[0],connected:true};panel.renderClients();
-    check([...root.querySelectorAll('button')].some(button=>button.textContent==='重新初始化连接'),'gateway retains explicit manual recovery for reported connections');
+    check(![...root.querySelectorAll('button')].some(button=>button.textContent==='重新初始化连接')&&root.textContent.includes('已连接'),'gateway home shows the connected state without duplicating the detail recovery action');
     return {width:innerWidth,passed:checks.length,checks};
   }finally{root.remove();}
 }

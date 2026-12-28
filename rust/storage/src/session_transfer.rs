@@ -589,6 +589,8 @@ impl RouteToken {
 pub struct RouteBindingState {
     #[serde(default)]
     pub route_bindings: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub route_upgrade: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route_renewal: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -692,7 +694,7 @@ impl RouteBindingState {
             .collect();
         if current != self.route_bindings || self.route_renewal.as_deref() != Some(&verifier) {
             self.route_legacy_renewal = None;
-            self.route_bindings = current;
+            self.replace_bindings(current);
             self.route_renewal = Some(verifier);
             return true;
         }
@@ -707,6 +709,45 @@ impl RouteBindingState {
             .collect()
     }
 
+    fn replace_bindings(&mut self, current: BTreeMap<String, String>) {
+        self.route_upgrade = current
+            .iter()
+            .filter_map(|(target, digest)| {
+                let authority = target.strip_prefix("https://")?;
+                let old = format!("http://{authority}");
+                let previous = match self.route_bindings.get(target) {
+                    None if !current.contains_key(&old) => self.route_bindings.get(&old),
+                    Some(same) if same == digest => self.route_upgrade.get(target),
+                    _ => None,
+                }?;
+                Some((target.clone(), previous.clone()))
+            })
+            .collect();
+        self.route_bindings = current;
+    }
+
+    /// Keep the old credential only for an in-place HTTP to HTTPS transition.
+    pub fn route_digests(&self, target: &str, device_bound: bool) -> [Option<&str>; 2] {
+        if let Some(value) = self.route_bindings.get(target) {
+            let alias = if device_bound {
+                self.route_upgrade.get(target).map(String::as_str)
+            } else {
+                None
+            };
+            return [Some(value), alias];
+        }
+        let previous = target
+            .strip_prefix("https://")
+            .map(|authority| format!("http://{authority}"));
+        [
+            previous
+                .as_ref()
+                .and_then(|origin| self.route_bindings.get(origin))
+                .map(String::as_str),
+            None,
+        ]
+    }
+
     /// Resolve a `cmbroute1_...` cookie to a parent-scoped `RouteToken` in constant time.
     pub fn resolve_route_cookie(
         &self,
@@ -717,9 +758,12 @@ impl RouteBindingState {
         if !cookie_value.starts_with(ROUTE_TOKEN_PREFIX) {
             return None;
         }
-        let stored = self.route_bindings.get(target_origin)?;
         let digest = sha256_hex(cookie_value);
-        constant_time_eq_hex(stored, &digest).then(|| RouteToken::new(cookie_value, parent_key))
+        self.route_digests(target_origin, true)
+            .into_iter()
+            .flatten()
+            .any(|stored| constant_time_eq_hex(stored, &digest))
+            .then(|| RouteToken::new(cookie_value, parent_key))
     }
 
     /// Authorize exact new route origins from a signed phone renewal statement (`ConnectionDiscovery.renew`).
@@ -783,7 +827,7 @@ impl RouteBindingState {
             if self.route_renewal.is_none() {
                 self.route_legacy_renewal = Some(verifier);
             }
-            self.route_bindings = proposed;
+            self.replace_bindings(proposed);
             return Ok(true);
         }
         Ok(false)

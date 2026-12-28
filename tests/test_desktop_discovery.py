@@ -33,6 +33,17 @@ class DiscoveryTests(unittest.TestCase):
         return discover_clients(preferences, platform='darwin', home=self.home,
                                 env=env or {}, applications=[self.applications])
 
+    def scan_linux_menu(self, env, preferences=None):
+        from bridge.platforms.linux import discovery
+
+        # A real installation under /usr/lib or /opt precedes the test menu.
+        candidates = discovery.candidates
+        def local_candidates(*args, **kwargs):
+            return (path for path in candidates(*args, **kwargs) if path.is_relative_to(self.root))
+
+        with patch.object(discovery, 'candidates', local_candidates):
+            return discover_clients(preferences, platform='linux', home=self.home, env=env)
+
     def test_original_and_renamed_bundles_discovered_without_gateway(self):
         codex = self.bundle('ChatGPT', 'codex')
         claude = self.bundle('My Claude', 'claude')
@@ -55,9 +66,54 @@ class DiscoveryTests(unittest.TestCase):
         self.assertTrue(self.scan_mac()['codex']['installed'])
         self.assertNotEqual(self.scan_mac()['codex']['application'], str(wrong))
 
+    def test_unchanged_mac_bundles_share_parsing_but_not_trust(self):
+        identifiers = {**BUNDLE_IDS, 'antigravity': 'com.google.antigravity'}
+        apps = {key: self.bundle('Renamed '+key, key, identifier) for key, identifier in identifiers.items()}
+        with patch.object(plistlib, 'loads', wraps=plistlib.loads) as read:
+            self.assertEqual(set(self.scan_mac()), set(identifiers))
+            self.assertEqual(read.call_count, len(apps))
+            (apps['claude']/'Contents/MacOS/Renamed claude').unlink()
+            self.assertFalse(self.scan_mac()['claude']['installed'])
+            self.assertEqual(read.call_count, len(apps))
+            metadata = apps['codex']/'Contents/Info.plist'
+            replacement = metadata.with_suffix('.new')
+            replacement.write_bytes(plistlib.dumps({
+                'CFBundleIdentifier': 'com.example.other', 'CFBundleExecutable': 'Renamed codex'}))
+            replacement.replace(metadata)
+            self.assertFalse(self.scan_mac()['codex']['installed'])
+            self.assertEqual(read.call_count, len(apps)+1)
+
+    @unittest.skipUnless(os.name == 'posix', 'macOS application links')
+    def test_bundle_alias_preserves_identity_but_members_must_belong_to_the_bundle(self):
+        from bridge.platforms.macos import discovery
+
+        for provider, identifier in {**BUNDLE_IDS, 'antigravity': 'com.google.antigravity'}.items():
+            app = self.bundle(provider, provider, identifier)
+            alias = self.home/(provider+'.app')
+            alias.symlink_to(app, target_is_directory=True)
+            main = app/'Contents/MacOS'/provider
+            self.assertTrue(discovery.candidate(alias, identifier))
+            self.assertEqual(discovery.bundle_executable(alias), main)
+            for member in (main, app/'Contents/Info.plist'):
+                with self.subTest(provider=provider, member=member.name):
+                    external = self.home/member.name
+                    member.rename(external)
+                    member.symlink_to(external)
+                    try:
+                        self.assertIsNone(discovery.candidate(alias, identifier))
+                        if provider == 'codex':
+                            self.assertEqual(discovery.codex_from_runtime(app/'Contents/Resources/codex'), '')
+                            with self.assertRaises(ValueError):
+                                discovery.bundle_executable(alias)
+                    finally:
+                        member.unlink()
+                        external.rename(member)
+
     def test_malformed_unrelated_plist_does_not_abort_discovery(self):
         broken = self.bundle('AAA Broken', 'codex', 'com.example.unrelated')
         plist = broken/'Contents/Info.plist'
+        plist.write_bytes(plistlib.dumps([]))
+        self.assertFalse(self.scan_mac()['codex']['installed'])
         plist.write_bytes(b'<?xml version="1.0"?>\n<plist><dict>\x00</dict></plist>')
         codex = self.bundle('ChatGPT', 'codex')
         claude = self.bundle('My Claude', 'claude')
@@ -99,19 +155,71 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(rows['claude']['dataDirectory'], str(self.root/'Roaming/Claude'))
 
     def test_linux_desktop_entry_handles_spaces_without_launching_command(self):
+        from test_linux_appimage import image
         executable = self.root/'My applications/Harness.AppImage'
         executable.parent.mkdir()
-        executable.write_bytes(b'appimage')
-        executable.chmod(0o700)
+        image(executable)
         entries = self.home/'.local/share/applications'
         entries.mkdir(parents=True)
         (entries/'deepseek.desktop').write_text(
             '[Desktop Entry]\nName=DeepSeek Harness\nType=Application\nExec="'+str(executable)+'" %U\n')
-        with patch('bridge.platforms.linux.discovery.shutil.which', return_value=None):
-            rows = discover_clients(platform='linux', home=self.home,
-                                    env={'PATH': '', 'XDG_DATA_DIRS': str(self.root/'empty')})
+        rows = self.scan_linux_menu({'PATH': '', 'XDG_DATA_DIRS': str(self.root/'empty')})
         self.assertEqual(rows['deepseek']['executable'], str(executable))
         self.assertEqual(rows['deepseek']['dataDirectory'], str(self.home/'.dsh'))
+
+    def test_linux_desktop_entries_are_read_once_per_scan_across_clients(self):
+        import configparser
+        from test_zcode_linux import package
+
+        entries = self.home/'.local/share/applications'
+        entries.mkdir(parents=True)
+        env = {'PATH': '', 'XDG_DATA_DIRS': str(self.root/'empty')}
+        expected = {}
+        for provider, label, name in (
+                ('codex', 'ChatGPT', 'ChatGPT'), ('claude', 'Claude Desktop', 'claude-desktop'),
+                ('deepseek', 'DeepSeek Harness', 'deepseek-harness'), ('zcode', 'ZCode', 'zcode'),
+                ('antigravity', 'Antigravity App', 'antigravity-app')):
+            folder = self.root/('custom '+provider)
+            folder.mkdir()
+            exe = folder/name
+            if provider == 'zcode':
+                package(folder)
+            else:
+                exe.write_bytes(b'\x7fELFfixture')
+                exe.chmod(0o755)
+            if provider == 'antigravity':
+                product = folder/'resources/app/product.json'
+                product.parent.mkdir(parents=True)
+                product.write_text('{"applicationName":"antigravity","ideVersion":"2.43.0"}')
+            entry = entries/(name+'.desktop')
+            entry.write_text(f'[Desktop Entry]\nType=Application\nName={label}\nExec="{exe}" %U\n')
+            expected[provider] = exe, entry
+        with patch.object(configparser.ConfigParser, 'read', autospec=True,
+                          side_effect=configparser.ConfigParser.read) as read:
+            rows = self.scan_linux_menu(env)
+            self.assertEqual(read.call_count, len(expected))
+        for provider, (exe, entry) in expected.items():
+            self.assertEqual(rows[provider]['executable'], str(exe))
+            self.assertEqual(rows[provider]['discoveryFile'], str(entry))
+        self.assertEqual(rows['antigravity']['installations']['app']['version'], '2.43.0')
+        # A new scan sees the updated menu. No positive or negative XDG cache leaks between scans.
+        expected['antigravity'][1].write_text('[Desktop Entry]\nType=Application\nName=Unrelated\n')
+        self.assertNotIn('antigravity', self.scan_linux_menu(env))
+
+    def test_linux_menu_display_name_does_not_select_unrelated_programs(self):
+        apps = self.root/'data/applications'
+        apps.mkdir(parents=True)
+        program = self.root/'unrelated'
+        program.write_bytes(b'\x7fELFfixture')
+        program.chmod(0o755)
+        for label in ('Codex', 'Claude Desktop', 'DeepSeek Harness', 'ZCode', 'Antigravity App'):
+            (apps/(label+'.desktop')).write_text(
+                f'[Desktop Entry]\nType=Application\nName={label}\nExec="{program}" %U\n')
+        env = {'PATH': '', 'XDG_DATA_HOME': str(apps.parent), 'XDG_DATA_DIRS': str(self.root/'empty')}
+        rows = self.scan_linux_menu(env)
+        self.assertFalse(any(row['executable'] == str(program) for row in rows.values()))
+        selected = self.scan_linux_menu(env, {'codexApplication': str(program)})
+        self.assertEqual(selected['codex']['executable'], str(program))
 
     @unittest.skipIf(os.name == 'nt', 'POSIX executable permissions and symlinks')
     def test_linux_launcher_resolves_real_gui_without_executing_script(self):

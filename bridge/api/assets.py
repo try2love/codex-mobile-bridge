@@ -14,6 +14,7 @@ STATIC = {"/file-actions.js": ("file-actions.js", "text/javascript; charset=utf-
           "/composer-toolbar-editor.css": ("features/chat/composer-toolbar-editor.css", "text/css; charset=utf-8"),
           "/composer-toolbar-editor.js": ("features/chat/composer-toolbar-editor.js", "text/javascript; charset=utf-8"),
           "/cloud-web.js": ("hosts/cloud-web.js", "text/javascript; charset=utf-8"),
+          "/device-worker.js": ("shared/device-proof.js", "text/javascript; charset=utf-8"),
           "/host.js": ("hosts/environment.js", "text/javascript; charset=utf-8"),
           "/layout.js": ("layouts/viewport.js", "text/javascript; charset=utf-8"),
           "/permissions.js": ("permissions.js", "text/javascript; charset=utf-8"),

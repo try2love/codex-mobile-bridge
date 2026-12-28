@@ -139,6 +139,19 @@ test('context dialog updates in place as readings and available operations chang
   await expect(close).toBeFocused();
   expect(await page.evaluate(()=>window.contextFixtureDialog===contextUsageControl.dialog)).toBe(true);
 
+  const action=(status,compact)=>page.evaluate(({status,compact})=>{
+    contextUsageControl.update({...contextUsageControl.state,status,capabilities:{compactSupported:true,compact}});
+    return ComposerCommands.controls({context:contextUsageControl}).find(row=>row.id==='compact')?.enabled;
+  },{status,compact});
+  expect(await action('active',false)).toBe(false);
+  await expect(compact).toBeVisible();
+  await expect(compact).toBeDisabled();
+  await expect(dialog).toContainText('任务运行中，结束后可压缩上下文。');
+  expect(await action('systemError',false)).toBe(false);
+  expect(await action('systemError',true)).toBe(true);
+  await expect(compact).toBeEnabled();
+  await expect(dialog).not.toContainText('任务运行中');
+
   await context.setOffline(true);
   await expect(dialog).toContainText('连接恢复后更新');
   await expect(compact).toBeDisabled();

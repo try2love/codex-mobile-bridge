@@ -138,7 +138,7 @@ class CloudWebTests(unittest.IsolatedAsyncioTestCase):
         self.web.send.assert_awaited_once_with({'kind': 'stream_error', 'stream_id': 1})
         self.assertNotIn(1, self.web.tasks)
 
-    async def test_creation_models_keep_selected_project_host_and_entry_through_live_http(self):
+    async def test_creation_models_keep_desktop_host_and_reject_retired_cli_entry(self):
         catalog = {'models': [{'id': 'chosen', 'efforts': ['high']}], 'cache': {'identity': 'project-account'}}
         target = self.server.bridge
         target.creation_models.return_value = catalog
@@ -155,10 +155,10 @@ class CloudWebTests(unittest.IsolatedAsyncioTestCase):
         separate.creation_models.return_value = {**catalog, 'cache': {'identity': 'separate-account'}}
         query = urlencode({'entry': entry, 'kind': 'cli', 'host': entry, 'path': 'D:/Other Project'})
         start, raw = await self.proxy('/api/projects/models?' + query)
-        self.assertEqual(start['status'], 200, raw)
-        self.assertEqual(json.loads(raw)['cache']['identity'], 'separate-account')
-        target.entries.get.assert_called_once_with(entry)
-        separate.creation_models.assert_called_once_with(None, refresh=False, kind='cli', host=entry, path='D:/Other Project')
+        self.assertEqual(start['status'], 404, raw)
+        self.assertEqual(json.loads(raw), {'error': '接口不存在'})
+        target.entries.get.assert_not_called()
+        separate.creation_models.assert_not_called()
         separate.create_chat.assert_not_called()
 
     async def test_codex_directory_and_creation_reach_existing_validation_with_original_request_id(self):

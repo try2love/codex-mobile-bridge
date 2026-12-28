@@ -37,6 +37,37 @@ class ClaudeCliHistory(unittest.TestCase):
                                          'message': {'role': 'assistant', 'model': 'model-a',
                                                      'content': [{'type': 'text', 'text': str(index)}]}}) + '\n')
 
+    def test_api_failure_preserves_the_recorded_model_and_usage(self):
+        self.write(1)
+        with self.path.open('a', encoding='utf-8') as target:
+            target.write(json.dumps({'type': 'assistant', 'uuid': 'failure', 'isApiErrorMessage': True,
+                                     'message': {'model': 'bad-model', 'usage': {'input_tokens': 0},
+                                                 'role': 'assistant', 'content': 'rate limited'}})+'\n')
+        self.cli.listing()
+        page = self.cli.call('detail', self.sid, {'historyLimit': 40})
+        self.assertEqual(page['session']['model'], 'model-a')
+        self.assertIsNone(page['session']['contextUsage'])
+        self.assertEqual(page['messages'][-1]['role'], 'error')
+
+    def test_applied_hunk_survives_a_real_file_page_boundary(self):
+        from agent_edit_fixture import claude, HUNK, PATH
+        from bridge.clients.manager import DesktopSessions
+        from bridge.features.sessions import sync
+        events = claude({'filePath': PATH, 'structuredPatch': [HUNK]}, replace_all=True)
+        del events[2]['message']['content'][0]['is_error']
+        events[2]['sourceToolAssistantUUID'] = events[1]['uuid']
+        self.path.write_text(''.join(json.dumps({**event, 'cwd': str(self.root)}) + '\n' for event in events))
+        self.cli.listing()
+        newest = self.cli.call('detail', self.sid, {'historyLimit': 2})
+        older = self.cli.call('detail', self.sid, {'historyLimit': 2, 'historyBefore': newest['history']['before']})
+        timeline = DesktopSessions._project_history([newest['messages'], older['messages']], newest, False, True)
+        recent = sync.read(timeline, 'recent')
+        self.assertNotIn('structuredPatch', json.dumps(recent))
+        footer, = [row for row in recent['rows'] if row.get('fileSummary')]
+        self.assertEqual(footer['fileSummary']['files'], [{'path': PATH, 'added': 1, 'removed': 1}])
+        patch = sync.read(timeline, 'body', key=footer['detailCursor'], version=footer['version'], fileIndex=0)
+        self.assertIn('@@ -12,2 +12,2 @@\n context\n-before\n+after', patch['text'])
+
     def test_recent_then_older_pages_and_cached_metadata(self):
         self.write(280)
         with patch('bridge.clients.claude.cli_session._saved', wraps=_saved) as scan:
@@ -55,7 +86,7 @@ class ClaudeCliHistory(unittest.TestCase):
     def test_live_recent_page_does_not_reappend_persisted_stream_prefix(self):
         self.write(1000)
         events = [json.loads(line) for line in self.path.read_text().splitlines()][1:]
-        owned = SimpleNamespace(origin=self.origin, process=Mock(), error=None,
+        owned = SimpleNamespace(origin=self.origin, process=Mock(), error=None, finished=False,
             condition=threading.Condition(), events=events, pending={}, active=False,
             catalog={}, model=None, permission=None)
         owned.process.poll.return_value = None
@@ -89,7 +120,7 @@ class ClaudeCliHistory(unittest.TestCase):
                      'input': {'taskId': '7', 'status': 'completed'}}]}},
             {'type': 'result', 'uuid': 'finished', 'subtype': 'success', 'is_error': False,
              'num_turns': 1, 'modelUsage': {'model-a': {'contextWindow': 200}}}]
-        owned = SimpleNamespace(origin=self.origin, process=Mock(), error=None,
+        owned = SimpleNamespace(origin=self.origin, process=Mock(), error=None, finished=False,
             condition=threading.Condition(), events=events,
             pending={'approval': {'request': {'tool_name': 'Bash'}}}, active=True,
             catalog={}, model=None, permission=None)
@@ -108,7 +139,7 @@ class ClaudeCliHistory(unittest.TestCase):
     def test_live_events_without_a_saved_identity_match_are_preserved(self):
         self.write(80)
         events = [{'type': 'assistant', 'message': {'role': 'assistant', 'content': 'not saved'}}]
-        owned = SimpleNamespace(origin=self.origin, process=Mock(), error=None,
+        owned = SimpleNamespace(origin=self.origin, process=Mock(), error=None, finished=False,
             condition=threading.Condition(), events=events, pending={}, active=False,
             catalog={}, model=None, permission=None)
         owned.process.poll.return_value = None
@@ -126,7 +157,7 @@ class ClaudeCliHistory(unittest.TestCase):
         result = lambda rid: {'type': 'result', 'uuid': rid, 'subtype': 'success',
                               'is_error': False, 'num_turns': 1}
         events = [saved[0], result('R1'), saved[1], result('R2')]
-        owned = SimpleNamespace(origin=self.origin, process=Mock(), error=None,
+        owned = SimpleNamespace(origin=self.origin, process=Mock(), error=None, finished=False,
             condition=threading.Condition(), events=events, pending={}, active=False,
             catalog={}, model=None, permission=None)
         owned.process.poll.return_value = None
@@ -190,6 +221,34 @@ class ClaudeCliHistory(unittest.TestCase):
         result = self.cli.call('detail', self.sid, {'historyLimit': 1})
         self.assertEqual(result['messages'][0]['eventId'], 'tail')
         self.assertTrue(result['history']['hasMore'])
+
+    def test_blob_region_between_messages_does_not_block_older_pages(self):
+        # 真实会话里夹着成片的 api-request-blob（单条几百 KB、总计几十 MB）。
+        # 一页 4MB 扫下来可能一条可展示记录都没有，此时必须前移游标，而不是报错。
+        with self.path.open('w', encoding='utf-8') as target:
+            target.write(json.dumps({'type': 'user', 'uuid': 'old-user', 'cwd': str(self.root),
+                                     'message': {'content': 'old question'}}) + '\n')
+            target.write(json.dumps({'type': 'assistant', 'uuid': 'old-answer', 'cwd': str(self.root),
+                                     'message': {'role': 'assistant', 'content': 'old answer'}}) + '\n')
+            blob = json.dumps({'type': 'api-request-blob', 'payload': 'x' * (1024 * 1024)}) + '\n'
+            for _ in range(6):
+                target.write(blob)
+            target.write(json.dumps({'type': 'user', 'uuid': 'new-user', 'cwd': str(self.root),
+                                     'message': {'content': 'new question'}}) + '\n')
+            target.write(json.dumps({'type': 'assistant', 'uuid': 'new-answer', 'cwd': str(self.root),
+                                     'message': {'role': 'assistant', 'content': 'new answer'}}) + '\n')
+        self.cli.listing()
+        page = self.cli.call('detail', self.sid, {'historyLimit': 40})
+        self.assertEqual([message['eventId'] for message in page['messages']], ['new-user', 'new-answer'])
+        self.assertTrue(page['history']['hasMore'])
+        seen = []
+        for _ in range(6):
+            page = self.cli.call('detail', self.sid, {'historyLimit': 40,
+                                                      'historyBefore': page['history']['before']})
+            seen.extend(message['eventId'] for message in page['messages'])
+            if not page['history']['hasMore']:
+                break
+        self.assertEqual(seen, ['old-user', 'old-answer'])
 
     def test_sidechain_display_and_compaction_context_match_native_records(self):
         self.write(2)

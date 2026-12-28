@@ -4,10 +4,12 @@ import json
 import os
 import secrets
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from bridge.clients.codex import desktop_runtime as runtime
 from bridge.clients import lifecycle
+from bridge.platforms import QuitNotDispatched
 
 
 CHANGED = 'Codex 退出目标或配置已变化，请重新检查后再确认退出'
@@ -63,8 +65,8 @@ class QuitConfirmation:
                  'commands': {str(pid): hashlib.sha256(command.encode()).hexdigest() for pid, command in commands.items()}}
         # Keep birth/owner/ancestor identities, not just reusable PID numbers.
         value['processes'] = {str(pid): runtime.process_identity(pid) for pid in state['pids']}
-        if any(os.path.normcase(process['image']) != os.path.normcase(str(app.executable))
-               for process in value['processes'].values()):
+        image = os.path.normcase(str(app.executable))
+        if any(os.path.normcase(process['image']) != image for process in value['processes'].values()):
             raise ValueError(CHANGED)
         executable = Path(value['executable'])
         info = executable.stat()
@@ -77,7 +79,7 @@ class QuitConfirmation:
         if value['active.json'] is not None:
             record = value['active.json']
             if (record.get('ready') is not True or record.get('home') != str(self.home.resolve())
-                    or record.get('app', {}).get('image') != str(executable.resolve())):
+                    or record.get('app', {}).get('image') != image):
                 raise ValueError(CHANGED)
             runtime.verify_record(record)
             if record.get('transport') == 'desktop-stdio':
@@ -125,5 +127,22 @@ class QuitConfirmation:
     def submit(self, snapshot):
         self.check_submitted(snapshot)
         runtime.private_directory(self.receipt_path.parent)
-        runtime._write(self.receipt_path, json.dumps({
-            'version': 1, 'phase': 'submitted', 'target': self.target(snapshot)}))
+        receipt = {'version': 1, 'phase': 'submitted', 'target': self.target(snapshot)}
+        raw = json.dumps(receipt)
+        if len(raw) > runtime.RECORD_LIMIT:
+            raise ValueError(CHANGED)
+        runtime._write(self.receipt_path, raw)
+        return receipt
+
+    @contextmanager
+    def submitting(self, snapshot):
+        # Held under the shared initialization lock. A new attempt must still
+        # recheck tasks and identity and cannot reuse the consumed confirmation.
+        receipt = self.submit(snapshot)
+        try:
+            yield
+        except QuitNotDispatched:
+            if runtime._read(self.receipt_path) != receipt:
+                raise ValueError(PENDING) from None
+            self.receipt_path.unlink()
+            raise

@@ -28,7 +28,8 @@ cp "$source_root/docs/shared-relay.md" "$root/docs/"
 printf 'fixture license\n' > "$root/LICENSE"
 printf 'fixture notice\n' > "$root/NOTICE"
 printf 'fixture guide\n' > "$root/docs/linux-rust.md"
-printf '[workspace.package]\nversion = "0.1.0"\n' > "$root/Cargo.toml"
+# A Windows checkout copied to WSL can retain CRLF in Cargo.toml.
+printf '[workspace.package]\r\nversion = "0.1.0"\r\n' > "$root/Cargo.toml"
 cat > "$tools/uname" <<'TOOL'
 #!/bin/bash
 set -euo pipefail

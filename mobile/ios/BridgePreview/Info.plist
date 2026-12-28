@@ -13,13 +13,17 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>2.2.3</string>
+	<string>2.2.4</string>
 	<key>CFBundleVersion</key>
-	<string>145</string>
+	<string>176</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Verify your identity before viewing saved offline chats.</string>
+	<key>UIBackgroundModes</key>
+	<array><string>fetch</string></array>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array><string>$(PRODUCT_BUNDLE_IDENTIFIER).inbox</string></array>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>UILaunchScreen</key>
@@ -78,6 +82,6 @@
 		</dict>
 	</array>
 	<key>BridgeReleaseVersion</key>
-	<string>2.2.3</string>
+	<string>2.2.4-preview.4</string>
 </dict>
 </plist>

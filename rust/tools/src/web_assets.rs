@@ -25,6 +25,7 @@ pub const STATIC_URLS: &[(&str, &str)] = &[
     ),
     ("/cloud-web.js", "hosts/cloud-web.js"),
     ("/host.js", "hosts/environment.js"),
+    ("/device-worker.js", "shared/device-proof.js"),
     ("/layout.js", "layouts/viewport.js"),
     ("/list-sync.js", "shared/list-sync.js"),
     ("/permissions.js", "permissions.js"),

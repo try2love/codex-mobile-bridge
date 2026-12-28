@@ -3985,6 +3985,20 @@ impl Console {
                 bail!("桌面版不提供 Gateway 服务；服务模式仅由 Linux bridge-cli 提供")
             }
             "logs" => Ok(json!({"text":""})),
+            "startupSettings" => {
+                let enabled = take_login_startup_setting(&mut value)?
+                    .context("需要设置本机桌面的登录启动状态")?;
+                ensure!(
+                    value.as_object().is_some_and(|fields| fields.is_empty()),
+                    "登录启动设置含未知字段"
+                );
+                let _write = self.acquire_write_gate().await;
+                tokio::task::spawn_blocking(move || {
+                    apply_login_startup(enabled)?;
+                    Ok(json!({"autoStart":false,"loginStartup":login_startup_snapshot()?}))
+                })
+                .await?
+            }
             "pairing" | "devices" => bail!("桌面版不提供 HTTP Gateway 或手机配对"),
             "accounts" => {
                 if value.get("expectedRevision").is_some() {
@@ -5095,9 +5109,13 @@ async fn desktop_action(
     console: tauri::State<'_, Console>,
     action: String,
     value: Value,
+    expected_data_dir: Option<PathBuf>,
 ) -> Result<Value, String> {
     if window.label() != "main" {
         return Err("仅允许本地控制台".into());
+    }
+    if expected_data_dir.is_some_and(|path| path != console.directory.root()) {
+        return Err("资料目录已变化，请刷新后重试".into());
     }
     if action == "zcodeOfficialLoginStart" {
         if !value.is_null() {

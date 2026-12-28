@@ -22,6 +22,9 @@ use vnt_core::{
 };
 
 pub const PROTOCOL: &str = "vnt-v1";
+// Registration attempts are sequential. A stalled first address has its own
+// 10s deadline and must leave time for the alternate family and the peer route.
+const PEER_STARTUP_TIMEOUT: Duration = Duration::from_secs(25);
 pub const MOBILE_SERVICE: &str = "bridge.mobile.v1";
 pub const WEB_SERVICE: &str = "bridge.web.v1";
 pub const REMOTE_DESKTOP_SERVICE: &str = "bridge.remote-desktop.v1";
@@ -337,7 +340,7 @@ impl Runtime {
             .filter(|c| c.close_reason().is_none());
         let conn = match existing {
             Some(c) => c,
-            None => tokio::time::timeout(Duration::from_secs(10), async {
+            None => tokio::time::timeout(PEER_STARTUP_TIMEOUT, async {
                 // Registration may finish before the authenticated peer list.
                 // Starting QUIC early drops its first flight and incurs PTO.
                 while !self.0.api.is_direct(&self.0.peer)

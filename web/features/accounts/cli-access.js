@@ -64,6 +64,7 @@ class CliAccessPanel {
   clearDraftModels(){return ApiAccessEditor.clear(this);}
   discoverModels(){return ApiAccessEditor.discover(this);}
   clear(){
+    if(this.editorDetails)this.editorDetails.open=false;
     this.generation++;
     this.clearDraftModels();
     this.value=null;
@@ -76,7 +77,7 @@ class CliAccessPanel {
     this.render();
   }
   dispose(){this.clear();document.removeEventListener('bridge-language',this.onLanguage);}
-  resetForm(){this.clearDraftModels();this.editId=null;this.editKind=null;this.form.reset();this.key.input.value='';this.cancel.hidden=!this.modelSelect;this.render();}
+  resetForm(){this.clearDraftModels();this.editId=null;this.editKind=null;this.form.reset();this.key.input.value='';this.cancel.hidden=!this.modelSelect;if(this.editorDetails)this.editorDetails.open=false;this.render();}
   async refresh(){
     if(this.busy)return;
     const generation=++this.generation;
@@ -199,6 +200,7 @@ class CliAccessPanel {
     this.baseUrl.input.value=row.baseUrl||'';this.model.input.value=row.model||'';
     this.scheme.value=row.authScheme||'x-api-key';this.key.input.value='';this.cancel.hidden=false;this.render();
     if(this.root.parentNode?.tagName==='DETAILS')this.root.parentNode.open=true;
+    if(this.editorDetails)this.editorDetails.open=true;
     this.name.input.focus();
   }
   requestId(){

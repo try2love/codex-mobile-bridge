@@ -9,6 +9,7 @@ import json
 import threading
 from collections import OrderedDict
 
+from bridge.features.sessions.stream_json import StoredString
 from bridge.features.workspace.uploads import MAX_FILE, image_type
 
 
@@ -48,6 +49,8 @@ class HistoryImages:
         if not isinstance(value, dict):
             raise ValueError('原生图片响应无效')
         data, mime = value.get('data'), value.get('mediaType')
+        if isinstance(data, StoredString):
+            data = data.read(((MAX_FILE + 2) // 3) * 4)
         if not isinstance(data, str) or len(data) > ((MAX_FILE + 2) // 3) * 4:
             raise ValueError('图片超出预览大小限制')
         try:

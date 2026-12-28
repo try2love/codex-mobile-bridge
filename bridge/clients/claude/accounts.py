@@ -108,6 +108,10 @@ def _fingerprint(rows):
     return hashlib.sha256(json.dumps(parts, separators=(',', ':')).encode()).hexdigest()
 
 
+def _gateway_fingerprint(config):
+    return hashlib.sha256(json.dumps(config, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
 class _NoRedirect(request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -356,7 +360,7 @@ class ClaudeAccounts:
     def _current(self):
         gateway = self._gateway()
         if gateway:
-            fingerprint = hashlib.sha256(json.dumps(gateway['config'], sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+            fingerprint = _gateway_fingerprint(gateway['config'])
             return 'api', fingerprint, gateway
         if 'official' in self._ambiguous_profiles:
             raise ValueError(AMBIGUOUS_PROFILE)
@@ -449,12 +453,28 @@ class ClaudeAccounts:
 
     def import_current(self, name=''):
         """Save the current desktop login after the manager verifies native exit."""
+        self._save_profile(name)
+        return self.public()
+
+    def add_login(self, name, profile):
+        """Only read the dedicated, closed sign-in profile. Never inspect the active login."""
+        with self.lock:
+            if profile.home in (self.home, self.threep, self.mode_home):
+                raise ValueError('登录目录不匹配')
+            source = ClaudeAccounts(self.directory, profile.home, native_profile=profile)
+            return source._save_profile(name, new_login=True)
+
+    def _save_profile(self, name, *, new_login=False):
         with self.lock:
             if not isinstance(name, str) or len(name) > 120:
                 raise ValueError('账号名称不能超过 120 字')
             kind, fingerprint, gateway = self._current()
+            if new_login and kind != 'official':
+                raise ValueError('请在独立窗口登录 Claude 官方账号')
             index = self._index()
             existing = next((row for row in index['accounts'] if row['kind'] == kind and row.get('fingerprint') == fingerprint), None)
+            if new_login and existing:
+                return existing['id']
             identifier = existing['id'] if existing else uuid.uuid4().hex
             self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
             self.directory.chmod(0o700)
@@ -494,7 +514,7 @@ class ClaudeAccounts:
                 _remove(previous)
             finally:
                 _remove(staged)
-            return self.public()
+            return identifier
 
     def edit(self, identifier):
         """Desktop-only editor data; never return a saved credential."""
@@ -565,6 +585,9 @@ class ClaudeAccounts:
                 raise ValueError('API 地址须使用 HTTPS（本机可使用 HTTP），且不能包含凭据、查询参数或片段')
             key = value.get('apiKey', '')
             if key == '' and old:
+                if (url.rstrip('/') != old['config']['inferenceGatewayBaseUrl'].rstrip('/') or
+                        value.get('authScheme', 'bearer') != old['config'].get('inferenceGatewayAuthScheme', 'bearer')):
+                    raise ValueError('修改 API 地址、协议或认证方式后，请重新填写 API Key')
                 key = old['config'].get('inferenceGatewayApiKey')
             if not isinstance(key, str) or not re.fullmatch(r'[\x21-\x7e]{1,8192}', key):
                 raise ValueError('请输入有效的 API Key')
@@ -586,7 +609,7 @@ class ClaudeAccounts:
                           inferenceGatewayAuthScheme=auth)
             gateway = {'id': old['id'] if old else str(uuid.uuid4()), 'name': name, 'config': config}
             identifier = existing['id'] if existing else uuid.uuid4().hex
-            fingerprint = hashlib.sha256(json.dumps(config, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+            fingerprint = _gateway_fingerprint(config)
             index = self._index()
             self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
             self.directory.chmod(0o700)
@@ -680,19 +703,39 @@ class ClaudeAccounts:
         with self.lock:
             _remove(self._transaction(token))
 
+    def _switch_target(self, identifier):
+        if self._ambiguous_profiles:
+            raise ValueError(AMBIGUOUS_PROFILE)
+        row, snapshot = self._account(identifier)
+        manifest = _json(snapshot/'manifest.json')
+        invalid = 'Claude 账号快照不可用，请重新保存'
+        if manifest.get('fingerprint') != row.get('fingerprint') or manifest.get('kind') != row['kind']:
+            raise ValueError(invalid)
+        gateway = None
+        if row['kind'] == 'official':
+            actual = _fingerprint(_cookies(snapshot))
+        else:
+            gateway = _json(snapshot/'gateway.json')
+            if (not isinstance(gateway.get('config'), dict) or not isinstance(gateway.get('id'), str)
+                    or not isinstance(gateway.get('name'), str)):
+                raise ValueError(invalid)
+            gateway['id'] = str(uuid.UUID(gateway['id']))
+            actual = _gateway_fingerprint(gateway['config'])
+        if actual != row['fingerprint']:
+            raise ValueError(invalid)
+        return row, snapshot, gateway
+
+    def validate_saved(self, identifier):
+        with self.lock:
+            self._switch_target(identifier)
+
     def restore(self, identifier):
         """Apply a saved login only while stopped; return a private rollback ID."""
         with self.lock:
-            if self._ambiguous_profiles:
-                raise ValueError(AMBIGUOUS_PROFILE)
-            row, snapshot = self._account(identifier)
-            manifest = _json(snapshot/'manifest.json')
-            if manifest.get('fingerprint') != row.get('fingerprint') or manifest.get('kind') != row['kind']:
-                raise ValueError('Claude 账号快照不可用，请重新保存')
+            row, snapshot, gateway = self._switch_target(identifier)
             token = self._backup()
             try:
                 if row['kind'] == 'official':
-                    _cookies(snapshot)
                     for item in AUTH_ITEMS:
                         _remove(self.home/item)
                         if (snapshot/item).exists():
@@ -704,8 +747,7 @@ class ClaudeAccounts:
                         config[TOKEN_KEY] = auth[TOKEN_KEY]
                     private_json(self.home/'config.json', config)
                 else:
-                    gateway = _json(snapshot/'gateway.json')
-                    config_id = str(uuid.UUID(gateway['id']))
+                    config_id = gateway['id']
                     library = self.threep/'configLibrary'
                     meta = _json(library/'_meta.json')
                     entries = [entry for entry in meta.get('entries', []) if entry.get('id') != config_id]

@@ -29,6 +29,7 @@ E00000000000000000000009 /* mobile-system-bars.js in Resources */ = {isa = PBXBu
 F30000000000000000000001 = {isa = PBXBuildFile; fileRef = F30000000000000000000002; };
 E00000000000000000000002 /* WebScripts.swift in Sources */ = {isa = PBXBuildFile; fileRef = E00000000000000000000001; };
 FA7200000000000000000002 /* OfflineArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA7200000000000000000001; };
+FA7300000000000000000002 /* AppStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA7300000000000000000001; };
 FA7100000000000000000002 /* DisplayStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA7100000000000000000001; };
 E00000000000000000000004 /* mobile-ui.js in Resources */ = {isa = PBXBuildFile; fileRef = E00000000000000000000003; };
 FA4400000000000000000006 /* channel-link.js in Resources */ = {isa = PBXBuildFile; fileRef = FA4400000000000000000005; };
@@ -77,6 +78,7 @@ E00000000000000000000008 /* mobile-system-bars.js */ = {isa = PBXFileReference; 
 F30000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionDiscovery.swift; sourceTree = "<group>"; };
 E00000000000000000000001 /* WebScripts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebScripts.swift; sourceTree = "<group>"; };
 FA7200000000000000000001 /* OfflineArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineArchive.swift; sourceTree = "<group>"; };
+FA7300000000000000000001 /* AppStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStorage.swift; sourceTree = "<group>"; };
 FA7100000000000000000001 /* DisplayStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplayStorage.swift; sourceTree = "<group>"; };
 E00000000000000000000003 /* mobile-ui.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = ../shared/web/mobile-ui.js; sourceTree = SOURCE_ROOT; };
 FA4400000000000000000005 /* channel-link.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = ../shared/web/channel-link.js; sourceTree = SOURCE_ROOT; };
@@ -151,6 +153,7 @@ B00000000000000000000004, F40000000000000000000004,
                 DD1130000000000000000001 /* UURemote.swift */,
 E00000000000000000000001 /* WebScripts.swift */,
 FA7200000000000000000001 /* OfflineArchive.swift */,
+FA7300000000000000000001 /* AppStorage.swift */,
 FA7100000000000000000001 /* DisplayStorage.swift */,
 D00000000000000000000001,
 C00000000000000000000001,
@@ -294,6 +297,7 @@ ED0000000000000000000010 /* Package chat shell */ = {
                 DD1130000000000000000002 /* UURemote.swift in Sources */,
 E00000000000000000000002 /* WebScripts.swift in Sources */,
 FA7200000000000000000002 /* OfflineArchive.swift in Sources */,
+FA7300000000000000000002 /* AppStorage.swift in Sources */,
 FA7100000000000000000002 /* DisplayStorage.swift in Sources */,
 D00000000000000000000002,
 C00000000000000000000002,

@@ -44,7 +44,7 @@ class OverviewWidgets {
     const unverified = new Set(preferences.connections.filter(row => ['external', 'nas'].includes(row.accessMode))
       .map(row => row.publicUrl?.replace(/\/$/, '')));
     const remote = runtime.running ? (snapshot.notificationUrls || [])
-      .filter(url => url.startsWith('https://') && !unverified.has(url)) : [];
+      .filter(url => url.startsWith('https://') && !snapshot.lanUrls?.includes(url + '/') && !unverified.has(url)) : [];
     const directoryChanged = !previous || previous.dataDir !== dataDir;
     const runtimeChanged = directoryChanged || previous.instanceId !== runtime.instanceId || previous.running !== runtime.running;
     const accountChanged = directoryChanged || previous.codexHome !== preferences.codexHome;
@@ -65,7 +65,7 @@ class OverviewWidgets {
     }
 
     this.lanUrl = runtime.running && preferences.lan
-      ? connectionEntrances(urls, preferences.connections).find(entry => entry.kind === 'lan')?.url : undefined;
+      ? connectionEntrances(urls, preferences.connections, snapshot).find(entry => entry.kind === 'lan')?.url : undefined;
     const address = this.find('.transfer-addr');
     address.textContent = this.lanUrl ? new URL(this.lanUrl).host : '';
     address.title = address.textContent;
@@ -102,7 +102,12 @@ class OverviewWidgets {
     return this.readAccount(data);
   }
 
+  quotaVisible(data, id) {
+    return this.data === data && this.visible() && this.activeQuotaClient().id === id;
+  }
+
   async readClientQuota(data, client) {
+    if (!this.quotaVisible(data, client.id)) return;
     data.clientQuotas ??= {};
     const entry = data.clientQuotas[client.id] ??= {value: null, loading: false, error: false, retryAt: 0};
     if (entry.reading) return;
@@ -114,7 +119,7 @@ class OverviewWidgets {
       const value = await this.api.desktopSessions({
         action: 'accounts', provider: client.provider, ...scope, operation: 'list',
       });
-      if (this.data !== data) return;
+      if (!this.quotaVisible(data, client.id)) return;
       entry.value = value;
       entry.error = false;
       const row = this.activeClientRow(value);
@@ -169,13 +174,13 @@ class OverviewWidgets {
   }
 
   async readAccount(data) {
-    if (data.accountReading) return;
+    if (data.accountReading || !this.quotaVisible(data, 'codex')) return;
     data.accountReading = true;
     data.accountWaiting = false;
     clearTimeout(this.identityRetry);
     try {
       const accounts = await this.api.accounts({entry: 'desktop', action: 'list'});
-      if (this.data !== data) return;
+      if (!this.quotaVisible(data, 'codex')) return;
       const sameRevision = Boolean(accounts.managementRevision
         && accounts.managementRevision === data.accounts?.managementRevision);
       if (accounts.current?.status === 'checking' && data.accounts?.current?.status === 'ready' && sameRevision) {
@@ -201,7 +206,7 @@ class OverviewWidgets {
       }
 
       const cachedAge = Date.now() / 1000 - (cached?.checkedAt || 0);
-      const shouldRequest = Boolean(key && this.visible() && cached?.status !== 'loading'
+      const shouldRequest = Boolean(key && cached?.status !== 'loading'
         && cachedAge >= (cached?.error ? 60 : 300) && Date.now() >= (data.quota?.retryAt || 0));
       data.quotaLoading = shouldRequest;
       this.renderAccount();
@@ -251,11 +256,11 @@ class OverviewWidgets {
 
   scheduleAccountRetry(data) {
     data.accountWaiting = true;
-    if ((data.identityRetries || 0) >= 12 || !this.visible()) return;
+    if ((data.identityRetries || 0) >= 12 || !this.quotaVisible(data, 'codex')) return;
     const retry = (data.identityRetries || 0) + 1;
     data.identityRetries = retry;
     const delay = retry === 1 ? 75 : retry <= 3 ? 1000 : retry <= 7 ? 1500 : 2000;
-    this.identityRetry = setTimeout(() => { if (this.visible()) void this.readAccount(data); }, delay);
+    this.identityRetry = setTimeout(() => this.readAccount(data), delay);
   }
 
   currentLogin(accounts) {
@@ -362,7 +367,7 @@ class OverviewWidgets {
       bars = this.clientQuotaBars(usage);
       wallets = (usage?.balance?.wallets || []).slice(0, 2).map(w => ({
         currency: this.clean(w.currency),
-        remaining: this.clean(String(w.remaining ?? '')),
+        remaining: this.clean(QuotaDisplay.walletAmount(w.remaining)),
       }));
       emptyCopy = entry?.error ? '额度暂不可用'
         : !entry || entry.loading || (!value && entry.reading) ? '正在读取…'
@@ -399,8 +404,8 @@ class OverviewWidgets {
         const progress = tile.querySelector('progress');
         progress.value = bar.percent;
         progress.setAttribute('aria-label', bar.label);
-        progress.classList.toggle('is-empty', bar.percent === 0);
-        progress.classList.toggle('is-low', bar.percent > 0 && bar.percent < 20);
+        progress.classList.toggle('is-low', bar.percent === 0);
+        progress.classList.toggle('is-warn', bar.percent > 0 && bar.percent < 20);
         return tile;
       }));
     } else if (wallets.length) {
@@ -435,10 +440,13 @@ class OverviewWidgets {
     if (!reset) return '';
     const minutes = Math.ceil((reset * 1000 - Date.now()) / 60000);
     if (minutes <= 0) return t('等待刷新');
-    const [value, unit] = minutes >= 1440 ? [Math.floor(minutes / 1440), 'day']
-      : minutes >= 60 ? [Math.floor(minutes / 60), 'hour'] : [minutes, 'minute'];
-    const time = new Intl.NumberFormat(BridgeI18n.locale(), {style: 'unit', unit}).format(value);
-    return t('{time}后重置').replace('{time}', BridgeI18n.language() === 'zh' ? time.replace(/^(\d+)/, '$1 ') : time);
+    const format = (value, unit) => {
+      const text = new Intl.NumberFormat(BridgeI18n.locale(), {style: 'unit', unit}).format(value);
+      return BridgeI18n.language() === 'zh' ? text.replace(/^(\d+)/, '$1 ') : text;
+    };
+    const days = Math.floor(minutes / 1440), hours = Math.floor(minutes % 1440 / 60);
+    const time = [days && format(days, 'day'), hours && format(hours, 'hour')].filter(Boolean).join(' ');
+    return t('{time}后重置').replace('{time}', time || format(minutes, 'minute'));
   }
 
   async readDevices(data) {
@@ -452,7 +460,7 @@ class OverviewWidgets {
     }
     data.devicesReading = true;
     try {
-      const {sessions} = await this.api.devices({action: 'list'});
+      const {sessions} = await this.api.devices({action: 'list'}, this.gateway.dataDir);
       if (this.data !== data) return;
       data.sessions = [...sessions].sort((a, b) => (b.lastSeen || b.created) - (a.lastSeen || a.created));
       data.devicesError = false;
@@ -486,23 +494,27 @@ class OverviewWidgets {
     const devices = (sessions || []).slice(0, 6).map(row => {
       const {kind, platform} = row.clientInfo || {};
       return {
+        id: row.id,
         name: this.deviceName(row),
         mobile: kind === 'app' || ['Android', 'iOS', 'iPadOS', 'HarmonyOS'].includes(platform),
         active: this.gateway.running && (row.lastSeen || row.created) >= activeSince,
       };
     });
-    const signature = JSON.stringify([devices, BridgeI18n.language()]);
-    if (list.dataset.devices === signature) return;
-    list.dataset.devices = signature;
+    const {dataDir} = this.gateway;
+    const signature = JSON.stringify([dataDir, devices, BridgeI18n.language()]);
+    if (this.deviceSignature === signature) return;
+    this.deviceSignature = signature;
     const template = document.getElementById('overview-device-pill');
-    list.replaceChildren(...devices.map(({name, mobile, active}) => {
+    list.replaceChildren(...devices.map(({id, name, mobile, active}) => {
       const button = template.content.firstElementChild.cloneNode(true);
       button.classList.toggle('is-idle', !active);
       button.classList.toggle('is-mobile', mobile);
       button.querySelector('.device-pill-name').textContent = name;
       button.title = name + ' (' + t(active ? '近期活跃' : '非活跃') + ')';
       button.setAttribute('aria-label', button.title);
-      button.onclick = () => this.selectTab('devices');
+      button.onclick = () => {
+        if (dataDir === this.gateway.dataDir) this.selectTab('devices', id);
+      };
       return button;
     }));
   }

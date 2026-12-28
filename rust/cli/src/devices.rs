@@ -21,6 +21,8 @@ struct Login {
     name: String,
     last_seen: u64,
     client_info: ClientInfo,
+    #[serde(default)]
+    confirmation_pending: bool,
 }
 
 #[derive(Deserialize)]
@@ -55,6 +57,7 @@ impl Snapshot {
 
 enum Edit {
     Rename(String),
+    Approve(String),
     Allow,
     Block,
 }
@@ -99,9 +102,13 @@ impl Panel {
             .urls
             .iter()
             .filter(|url| {
-                url.strip_prefix("http://")
-                    .and_then(|host| host.parse::<SocketAddrV4>().ok())
-                    .is_some_and(|addr| addr.ip().is_private())
+                url.strip_prefix("https://").is_some_and(|host| {
+                    host.parse::<SocketAddrV4>()
+                        .is_ok_and(|addr| addr.ip().is_private())
+                        || host
+                            .parse::<std::net::Ipv4Addr>()
+                            .is_ok_and(|addr| addr.is_private())
+                })
             })
             .cloned()
             .collect();
@@ -194,12 +201,27 @@ impl Panel {
         let instance = self.status.instance_id;
         if let Page::Edit(kind, text) = &mut self.page {
             match action {
+                Action::Input(c) if matches!(kind, Edit::Approve(_)) => {
+                    if c.is_ascii_digit() && text.len() < 6 {
+                        text.push(c);
+                    }
+                }
                 Action::Input(c) if !c.is_control() && text.len() < 12000 => text.push(c),
                 Action::Backspace => {
                     text.pop();
                 }
                 Action::Submit => {
                     let (message, operation) = match kind {
+                        Edit::Approve(id) => {
+                            ensure!(text.len() == 6, "请输入手机上显示的六位确认码");
+                            (
+                                "确认允许所选手机继续访问网关？".to_owned(),
+                                Operation::Devices(Devices::ApproveDevice {
+                                    id: id.clone(),
+                                    code: text.clone(),
+                                }),
+                            )
+                        }
                         Edit::Rename(id) => {
                             let name = bridge_storage::device_info::validate_device_name(text)?;
                             (
@@ -294,11 +316,18 @@ impl Panel {
             }
             'a' => self.page = Page::Edit(Edit::Allow, addresses(&self.snapshot.policy.allowlist)),
             'f' => self.page = Page::Edit(Edit::Block, addresses(&self.snapshot.policy.blocklist)),
-            'u' | 'n' | 'x' | 'b' => {
+            'u' | 'n' | 'x' | 'b' | 'c' => {
                 if let Some(login) = self.snapshot.sessions.get(self.index) {
                     let id = login.id.clone();
                     let ip = login.ip;
                     self.page = match key {
+                        'c' => {
+                            ensure!(
+                                login.confirmation_pending,
+                                "所选设备没有待确认的请求，请按 R 刷新"
+                            );
+                            Page::Edit(Edit::Approve(id), String::new())
+                        }
                         'u' => {
                             let v = access::send(
                                 directory,
@@ -368,6 +397,9 @@ impl Panel {
                     )));
                     lines.push(Line::from(details));
                     lines.push(Line::from(format!("最近访问时间戳 {}", login.last_seen)));
+                    if login.confirmation_pending {
+                        lines.push(Line::from("原设备等待确认    C 输入手机确认码"));
+                    }
                     lines.push(Line::from("U 用量    N 改名    X 撤销登录    B 封禁 IP"));
                 } else if let Some(ip) = self
                     .snapshot
@@ -388,11 +420,16 @@ impl Panel {
             }
             Page::Edit(kind, text) => {
                 lines.push(Line::from(match kind {
+                    Edit::Approve(_) => "请输入所选手机上显示的六位确认码",
                     Edit::Rename(_) => "设备名称（最多 80 字）",
                     Edit::Allow => "允许名单（IP 用逗号分隔，留空关闭）",
                     Edit::Block => "手动封禁名单（IP 用逗号分隔，留空清除）",
                 }));
-                lines.push(Line::from(format!("{text}▏")));
+                if matches!(kind, Edit::Approve(_)) {
+                    lines.push(Line::from(format!("{}▏", "•".repeat(text.len()))));
+                } else {
+                    lines.push(Line::from(format!("{text}▏")));
+                }
                 "Enter 继续    Esc 取消"
             }
             Page::Origins => {

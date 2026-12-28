@@ -26,8 +26,10 @@ export class NativeBridge {
   private displayIdentity: Promise<string> | null = null;
   channels: ((value: string) => string | null) | undefined = undefined;
   offline: ((value: string) => string | null) | undefined = undefined;
+  route: (() => string) | undefined = undefined;
   systemBars: ((top: string, bottom: string, current: () => boolean) => void) | undefined = undefined;
   saveFile: ((name: string, bytes: Uint8Array, current: () => boolean) => void) | undefined = undefined;
+  appearanceChanged: (() => void) | undefined = undefined;
   constructor(controller: webview.WebviewController, guard: DocumentGuard, prefs: NativePreferences, token: string) {
     this.controller = controller; this.guard = guard; this.prefs = prefs; this.token = token;
   }
@@ -73,10 +75,11 @@ export class NativeBridge {
       }
     }
     if (action === 'codexbridge-theme' && ['system', 'light', 'dark'].includes(value)) {
-      this.prefs.save('theme', value).catch(() => {}); return 'saved';
+      this.prefs.save('theme', value).then(() => { this.appearanceChanged?.(); }).catch(() => {}); return 'saved';
     }
+    if (action === 'codexbridge-language' && value === '') { return this.prefs.read('language') || 'zh'; }
     if (action === 'codexbridge-language' && ['zh', 'en'].includes(value)) {
-      this.prefs.save('language', value).catch(() => {}); return 'saved';
+      this.prefs.save('language', value).then(() => { this.appearanceChanged?.(); }).catch(() => {}); return 'saved';
     }
     if (action === 'codexbridge-display' && value.length <= 65536) {
       const command = JSON.parse(value) as DisplayRequest;
@@ -93,7 +96,7 @@ export class NativeBridge {
   }
 
   private async display(command: DisplayRequest, generation: number): Promise<void> {
-    const base = this.guard.base, cookie = DeviceBinding.cookies(base);
+    const base = this.route ? this.route() : this.guard.base, cookie = DeviceBinding.cookies(base);
     const current = (): boolean => this.guard.accepts(this.controller.getUrl(), this.controller.getUrl(), generation) && DeviceBinding.cookies(base) === cookie;
     let value: Object | null = null, ok = true;
     try {

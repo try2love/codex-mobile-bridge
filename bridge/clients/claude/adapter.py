@@ -5,6 +5,7 @@ import json
 import re
 import secrets
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -12,17 +13,24 @@ from pathlib import Path
 import bridge.clients.claude.model as model
 from bridge.clients.claude.context import context_fields
 from bridge.clients.claude.setup import inspect_installation, console_source, developer_mode_enabled, native_action, running_app, claude_data_home, background_running_app
-from bridge.clients.errors import BridgeUnavailable, ResumePreflightBlocked
+from bridge.clients.errors import BridgeUnavailable, HistoryPageTooLarge, ResumePreflightBlocked
+from bridge.features.accounts.models import supports_effort, valid_effort
+from bridge.features.sessions.stream_json import JsonReader, JsonStream
 from bridge.clients.file_mentions import file_mentions
 from bridge.features.sessions.create import ArchiveNotSent
 from bridge.clients.claude.mailbox import FileDesktop, MAX_REQUEST, CONNECTOR_REVISION, workspace_trust_rejection
-from bridge.clients.claude.cli_session import ClaudeCli, project_account_identity, _supports_compact
+from bridge.clients.claude.cli_session import ClaudeCli, project_account_identity, _skill_catalog, _skill_message, _supports_compact
 from bridge.clients.claude.remote import RemoteClaudeCli
 from bridge.app.lifecycle import private_json
 from bridge.platforms.windows import session as windows_session
 from bridge.platforms.windows.session import DesktopUnavailable
 
 DESKTOP_WAIT_STATES = {'needs-screen-saver', 'needs-unlock', 'needs-desktop'}
+
+
+def _rejected(result):
+    return result is False or isinstance(result, dict) and any(
+        result.get(key) is False for key in ('ok', 'delivered', 'dispatched', 'applied'))
 
 
 def metadata_record_path(home, surface, native):
@@ -54,6 +62,43 @@ def metadata_record_path(home, surface, native):
                 except FileNotFoundError:
                     continue
     return matches[0] if len(matches) == 1 else None
+
+
+async def _history_detail(desktop, kind, native, options):
+    result = await desktop.call(kind, 'mobileDetail', native, *([options] if options else []))
+    if not isinstance(result, dict):
+        raise BridgeUnavailable('Claude 历史格式无效')
+    if result.get('historyPageTooLarge') is True and options and options['historyLimit'] > 1:
+        raise HistoryPageTooLarge('请缩小历史分页后重试')
+    if 'historyPart' not in result:
+        return result
+    # Each fragment is authenticated by the same desktop transport. A new
+    # connection cannot resume a transfer. Never publish an incomplete reply.
+    with tempfile.TemporaryFile() as stream:
+        transfer = None
+        number = 0
+        while True:
+            part = result.get('historyPart') if isinstance(result, dict) else None
+            if (not isinstance(part, dict) or type(part.get('number')) is not int or part['number'] != number
+                    or not isinstance(part.get('transfer'), str) or not re.fullmatch('[0-9a-f]{32}', part['transfer'])
+                    or number and transfer != part['transfer'] or type(part.get('done')) is not bool
+                    or not isinstance(part.get('text'), str) or not part['text'] and not part['done']):
+                raise BridgeUnavailable('Claude 历史分段已变化，请刷新')
+            transfer = part['transfer']
+            stream.write(part['text'].encode('utf-8'))
+            if part['done']:
+                break
+            number += 1
+            result = await desktop.call(kind, 'mobileHistoryPart', native, transfer, number)
+        size = stream.tell()
+        stream.seek(0)
+        try:
+            result = JsonReader(JsonStream(stream), size).read()
+            if not isinstance(result.get('session'), dict) or not isinstance(result.get('transcript'), list):
+                raise ValueError()
+            return result
+        except (ValueError, EOFError) as exc:
+            raise BridgeUnavailable('Claude 历史分段不完整，请刷新') from exc
 
 
 class Claude:
@@ -632,6 +677,7 @@ class Claude:
         elif not self.discovery:
             result.update(setupState='not-scanned', reason='请扫描本机客户端')
         result.update(self.cli.status())
+        result['localCliAvailable'] = result['cliAvailable']
         result['cliAvailable'] = result['cliAvailable'] or self.remote_cli.available()
         return result
 
@@ -664,7 +710,8 @@ class Claude:
         return {'models': 'setModel' in methods, 'effort': 'setEffort' in methods,
                 'manualModels': 'setModel' in methods, 'manualEffort': 'setEffort' in methods,
                 'permissions': 'setPermissionMode' in methods, 'attachments': 'sendMessage' in methods,
-                'skills': 'getSupportedCommands' in methods, 'queue': kind == 'code', 'steer': kind == 'code',
+                'skills': 'getSupportedCommands' in methods, 'multiSkills': False,
+                'queue': kind == 'code', 'steer': kind == 'code',
                 'fork': kind == 'code' and 'mobileFork' in methods,
                 'rename': 'mobileRename' in methods,
                 'archive': kind == 'code' and 'mobileArchive' in methods,
@@ -893,11 +940,15 @@ class Claude:
                     raise ValueError()
             except (AttributeError, KeyError, ValueError, TypeError):
                 raise ValueError('历史游标无效') from None
-        paged = kind == 'code' and 'mobileHistory' in self.desktop.capabilities.get(kind, [])
+        methods = self.desktop.capabilities.get(kind, [])
+        paged = (kind == 'code' and 'mobileHistory' in methods or
+                 'mobileTranscriptWindow' in methods and ('historyLimit' in body or history_before is not None))
         if action == 'detail' and native_before is not None and not paged:
             raise ValueError('当前 Claude 接入不支持历史分页')
-        detail = (await self.desktop.call(kind, 'mobileDetail', native, *([{'historyLimit': history_limit, 'historyBefore': native_before}] if paged else []))
-                  if action == 'detail' and 'mobileDetail' in self.desktop.capabilities.get(kind, []) else None)
+        detail = None
+        if action == 'detail' and 'mobileDetail' in methods:
+            options = {'historyLimit': history_limit, 'historyBefore': native_before} if paged else None
+            detail = await _history_detail(self.desktop, kind, native, options)
         row = model.session(kind, detail['session'] if detail is not None else await self.desktop.call(kind, 'getSession', native))
         if row['id'] != sid:
             raise BridgeUnavailable('桌面返回的会话标识不一致')
@@ -916,8 +967,9 @@ class Claude:
             # 而 None 会直接抛出 TypeError（HTTP 500），而非适配器统一的“不支持的数据结构”错误。
             row['lastPromptContextUsage'] = context_fields(model.rows(raw))['contextUsage']
             capabilities = self.session_capabilities(kind)
-            capabilities['compact'] = (capabilities['compact'] and row['runtimeKnown'] and
-                                       row['status'] == 'idle' and not row['requests'] and not row['archived'])
+            capabilities['compactSupported'] = capabilities['compact'] and not row['archived']
+            capabilities['compact'] = (capabilities['compactSupported'] and row['runtimeKnown'] and
+                                       row['status'] == 'idle' and not row['requests'])
             if row['contextUsage'] is not None:
                 capabilities = {**capabilities, 'contextUsage': True}
             history = detail.get('history', {}) if detail is not None else {}
@@ -948,7 +1000,12 @@ class Claude:
         if action == 'catalog':
             if body.get('section') == 'selection':
                 return {'currentModel': row.get('model'), 'currentEffort': row.get('effort')}
+            if body.get('section') == 'skills':
+                commands = await self.desktop.call(kind, 'getSupportedCommands', {'sessionId': native})
+                return {'skills': _skill_catalog({'commands': commands}), 'capabilities': {'skills': True}}
             value = await self.desktop.call(kind, 'mobileCatalog', native)
+            if 'skills' in value:
+                value['skills'] = _skill_catalog({'commands': value['skills']})
             value.update(currentModel=row.get('model'), currentEffort=row.get('effort'))
             native = self.session_capabilities(kind)
             value['capabilities'] = {**value.get('capabilities', {}), 'models': native['models'],
@@ -959,11 +1016,8 @@ class Claude:
             # Code uses the CLI's quoted @file grammar for whitespace paths.
             text = file_mentions(body.get('text', ''), body.get('resolvedReferences', []), quote=kind != 'cowork')
             if body.get('plugins'):
-                catalog = await self.desktop.call(kind, 'mobileCatalog', native)
-                offered = {skill['id'] for skill in catalog.get('skills', []) if skill.get('selectable') is not False}
-                if not isinstance(body['plugins'], list) or any(skill not in offered for skill in body['plugins']):
-                    raise ValueError('技能已不可用，请刷新后选择')
-                text = '请使用以下已安装技能：'+', '.join(body['plugins'])+'\n\n'+text
+                commands = await self.desktop.call(kind, 'getSupportedCommands', {'sessionId': native})
+                text = _skill_message({'commands': commands}, body['plugins'], text)
             images = []
             for image in body.get('resolvedImages', []):
                 match = re.fullmatch(r'data:(image/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/=]+)', image.get('url', ''))
@@ -1010,21 +1064,26 @@ class Claude:
             known = selected is not None
             if selected is None:
                 selected = {'id': identifier, 'efforts': []}
-            if 'effort' in body and (not isinstance(body.get('effort'), str) or
-                    (body['effort'] or body.get('manualEffort') is True) and not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', body['effort'])):
+            manual_effort = body.get('manualEffort') is True
+            if 'effort' in body and (body['effort'] != '' or manual_effort) and not valid_effort(body['effort']):
                 raise ValueError('请输入有效的思考强度')
-            if known and body.get('effort') and body.get('manualEffort') is not True and body['effort'] not in selected.get('efforts', []):
+            if known and body.get('effort') and not supports_effort(selected, body['effort'], manual=manual_effort):
                 raise ValueError('该模型不支持此思考强度')
             effort = body.get('effort') or (selected.get('defaultEffort') if kind == 'cowork' else None)
             if 'effort' in body and (not self.session_capabilities(kind)['effort'] or kind == 'cowork' and not effort):
                 raise ValueError('当前客户端未提供此思考强度设置')
-            if selected['id'] != row.get('model'):
-                await self.desktop.call(kind, 'setModel', native, selected['id'])
-            if 'effort' in body:
-                await self.desktop.call(kind, 'setEffort', native, effort)
+            offered = {item['id'] for item in catalog['models']} if known else set()
+            change_model = not model.same_selection(identifier, row.get('model'), offered)
+            unconfirmed = '桌面未确认模型设置，请刷新后检查'
+            if change_model and _rejected(await self.desktop.call(kind, 'setModel', native, identifier)):
+                raise BridgeUnavailable(unconfirmed)
+            if 'effort' in body and (change_model or not body['effort'] or effort != row.get('effort')):
+                if _rejected(await self.desktop.call(kind, 'setEffort', native, effort)):
+                    raise BridgeUnavailable(unconfirmed)
             observed = model.session(kind, await self.desktop.call(kind, 'getSession', native))
-            if observed.get('model') != selected['id'] or ('effort' in body and observed.get('effort') != effort):
-                raise BridgeUnavailable('桌面未确认模型设置，请刷新后检查')
+            if (observed['id'] != sid or not model.same_selection(identifier, observed.get('model'), offered)
+                    or 'effort' in body and observed.get('effort') != effort):
+                raise BridgeUnavailable(unconfirmed)
             result = True
         elif action == 'access':
             options = [{'value': mode, 'label': label, 'description': description} for mode, label, description in (
@@ -1055,7 +1114,7 @@ class Claude:
             result = await self.desktop.call(kind, 'respondToToolPermission', *args)
         else:
             raise ValueError('不支持的 Claude 操作')
-        if result is False or isinstance(result, dict) and any(result.get(k) is False for k in ('ok', 'delivered', 'dispatched', 'applied')):
+        if _rejected(result):
             raise BridgeUnavailable('桌面未接受操作，请检查原会话')
         return {'status': 'accepted'}
 

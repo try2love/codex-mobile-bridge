@@ -36,6 +36,7 @@ public final class MobileEventTests {
   void cutSubscriptions()throws IOException {for(Socket client:subscriptions)client.close();subscriptions.clear();}
   volatile String stream="fixture-stream";volatile int cursor=200,status=200,subscriptionStatus=200,unread=-1;volatile boolean enabled=true,pollCapable=false;
   volatile long revision;
+  volatile boolean closeBeforeBaseline;
   volatile JSONObject appUpdate;
   synchronized void changed(){revision++;notifyAll();}
   void advance(int value){cursor=value;changed();}
@@ -51,6 +52,7 @@ public final class MobileEventTests {
     if(subscriptionStatus!=200){client.getOutputStream().write(("HTTP/1.1 "+subscriptionStatus+" Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));return;}
     subscriptions.add(client);
     OutputStream out=client.getOutputStream();out.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+    if(closeBeforeBaseline)return;
     long sent=-1;
     while(!socket.isClosed()){
      long current=revision;
@@ -194,6 +196,7 @@ public final class MobileEventTests {
    check(NotificationCheckpoint.restore(encoded,"other").cursor==0,"Persisted checkpoint isolates accounts");
    check(NotificationCheckpoint.restore("malformed","binding").cursor==0,"Corrupt checkpoint safely baselines");
    subscriptions();
+   droppedSubscription();
    legacySubscriptions();
    sourceSelection();
    cloudSources();
@@ -267,9 +270,38 @@ public final class MobileEventTests {
    until(()->cloudCursor(app,source)==202,"Network recovery interrupts subscription backoff");
    long handover=TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-began);
    check(handover<1000,"Network signal must bypass the pending four-second retry");
+   check(recovered<2000,"A previously healthy subscription reconnects without the initial four-second delay");
    check(delivered.size()==before+2,"Handover retains the cursor without duplicate notices");
    System.out.println("PASS cloud subscription EOF recovery="+recovered+"ms, backoff interrupted="+handover+"ms, cursor/grant retained and idle silence");
   }finally{CloudNotificationSources.replace(new JSONObject().put("sources",new JSONArray()));CookieManager.getInstance().value="codex_mobile_session=fixture";}
+ }
+ static void droppedSubscription()throws Exception {
+  App app=new App();app.prefs.putBoolean("alerts",true);
+  try(Gateway gateway=new Gateway();NotificationReceiver receiver=new NotificationReceiver(app,()->{})){
+   gateway.closeBeforeBaseline=true;app.prefs.values.put("origins",Set.of(gateway.origin()));
+   receiver.configure(true,true);
+   until(()->!gateway.targets.isEmpty(),"Stream handshake attempted");
+   Thread.sleep(350);
+   check(gateway.targets.equals(List.of("/api/updates")),"Empty stream without a baseline must back off");
+  }
+  try(Gateway gateway=new Gateway();NotificationReceiver receiver=new NotificationReceiver(app,()->{})){
+   String address=gateway.origin();app.prefs.values.put("origins",Set.of(address));
+   receiver.configure(true,true);
+   until(()->cursor(app,address)==200,"Direct subscription baselines first");
+   int before=delivered.size();long started=System.nanoTime();
+   gateway.cutSubscriptions();gateway.advance(201);
+   until(()->cursor(app,address)==201,"Direct subscription catches up after EOF without a network callback");
+   long recovered=TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started);
+   check(recovered<2000,"Direct inbox waited "+recovered+"ms after a single stream loss");
+   check(delivered.size()==before+1,"Direct inbox replays only the missed event");
+   gateway.cutSubscriptions();status(receiver,NotificationReceiver.Status.RETRYING);
+   gateway.advance(202);Thread.sleep(350);
+   check(gateway.targets.stream().filter("/api/updates"::equals).count()==2,"Repeated stream loss must back off");
+   receiver.reconnect();
+   until(()->cursor(app,address)==202,"Network recovery interrupts repeated-loss backoff");
+   check(delivered.size()==before+2,"Recovery preserves the cursor");
+   System.out.println("PASS direct subscription EOF recovery="+recovered+"ms, repeated loss backs off");
+  }
  }
  static void cloudStartupRecovery()throws Exception {
   App app=new App();app.prefs.putBoolean("cloud-account-enabled",true);

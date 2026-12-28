@@ -45,6 +45,30 @@ test('only a verified live turn measures elapsed time from its native start',()=
  assert.equal(label({status:'completed',start,end:start+4000},{live:true,now:start+125000}),'已完成，用时 4 秒');
 });
 
+test('sleep labels separate planned duration, estimated remaining and native receipts',()=>{
+ const context=vm.createContext({Date,BridgeI18n:{t:s=>s}});
+ vm.runInContext(fs.readFileSync('web/features/chat/activity.js','utf8'),context);
+ const start=1700000000000,sleep={durationMs:5400000,startedAt:start,running:true};
+ const label=plan=>context.chatActivityLabel({role:'activity',kind:'sleep',sleep:plan,title:'sleep'});
+ assert.equal(label(sleep),'等待 1小时30分钟');
+ assert.equal(label({durationMs:500}),'计划等待 0.5秒');
+ assert.equal(label({durationMs:1500}),'计划等待 1.5秒');
+ assert.equal(label({durationMs:60250}),'计划等待 1分钟0.25秒');
+ assert.equal(label({durationMs:90000,elapsedMs:17000}),'已等待 17秒 · 计划 1分钟30秒');
+ assert.equal(label({durationMs:60000,elapsedMs:60400}),'已等待 1分钟');
+ assert.equal(label({durationMs:'5000'}),'sleep');
+ assert.equal(context.chatSleepRemaining(sleep,start+1313000,false),'剩余 1小时08分07秒');
+ assert.equal(context.chatSleepRemaining(sleep,start+5305000,true),'预计剩余 1分35秒');
+ assert.equal(context.chatSleepRemaining(sleep,start+5399999,false),'剩余 1秒');
+ assert.equal(context.chatSleepRemaining(sleep,start+5400000,false),'等待时间已到');
+ assert.equal(context.chatSleepRemaining(sleep,start+9400000,true),'等待时间已到 · 待同步');
+ assert.equal(context.chatSleepRemaining({...sleep,running:false},start+1000,true),'');
+ assert.equal(context.chatSleepRemaining({...sleep,startedAt:null},start+1000,true),'');
+ assert.equal(context.chatSleepRemaining(sleep,start-5000,true),'');
+ assert.equal(context.chatActivityLabel({role:'activity',kind:'commandExecution',text:'sleep 3 && date',
+   sleep:{durationMs:3000,prefix:true}}),'计划等待 3秒 · sleep 3 && date');
+});
+
 test('the visible turn clock corrects immediately on foreground return and stops for removed controls',()=>{
  const events=new Map(),timers=new Map();let seq=0,paints=0;
  const on=(name,callback)=>events.set(name,callback),document={hidden:false,addEventListener:on};
@@ -57,14 +81,21 @@ test('the visible turn clock corrects immediately on foreground return and stops
  document.hidden=false;events.get('visibilitychange')();assert.equal(paints,1);assert.equal(timers.size,1);
  window.BridgeChatForeground=false;events.get('bridge-chat-foreground')();assert.equal(timers.size,0);
  window.BridgeChatForeground=true;events.get('bridge-chat-foreground')();assert.equal(paints,2);
+ context.navigator={onLine:false};events.get('offline')();assert.equal(paints,3);assert.equal(timers.size,1);
+ window.OfflineChatReader={enabled:true,historyOnly:false};events.get('bridge-hot-offline')();
+ assert.equal(timers.size,1);assert.equal(paints,4);
+ events.get('pagehide')();assert.equal(timers.size,0);events.get('pageshow')();assert.equal(paints,5);
+ window.OfflineChatReader.historyOnly=true;events.get('bridge-hot-offline')();assert.equal(timers.size,0);
  node.isConnected=false;events.get('visibilitychange')();assert.equal(timers.size,0);
 });
 
 test('Claude connector preserves native timestamp while sanitizing the transcript',()=>{
  const source=fs.readFileSync('bridge/clients/claude/connector.js','utf8');
- const sanitizer=source.slice(source.indexOf('  function sanitize('),source.indexOf('  function callArgs('));
+ const sanitizer=source.slice(source.indexOf('  function transcriptRecord('),source.indexOf('  function callArgs('));
  const sanitize=vm.runInNewContext(sanitizer+';sanitize');
- const rows=sanitize('getTranscript',[{type:'user',uuid:'u',timestamp:'2026-11-09T09:24:00Z',secret:'private',message:{role:'user',content:'Hello'}}]);
+ const rows=sanitize('getTranscript',[{type:'system',subtype:'internal',timestamp:1},
+  {type:'user',uuid:'u',timestamp:'2026-11-09T09:24:00Z',secret:'private',message:{role:'user',content:'Hello'}}]);
+ assert.equal(rows.length,1);
  assert.equal(rows[0].timestamp,'2026-11-09T09:24:00Z');assert.equal(rows[0].secret,undefined);
 });
 
@@ -74,4 +105,17 @@ test('chat list time always includes HH:mm MM/dd using only a native clock',()=>
  assert.equal(ctx.chatListTime(now.getTime()),'03:04 '+pad(now.getMonth()+1)+'/'+pad(now.getDate()));
  const previous=new Date(2020,0,2,9,8);assert.equal(ctx.chatListTime(previous.getTime()),'09:08 01/02');
  for(const absent of [null,undefined,0,true,'yesterday','2026-11-22T03:04:05'])assert.equal(ctx.chatListTime(absent),'');
+});
+
+test('only the original user input anchors a running estimate, regardless of client',()=>{
+ const ctx=vm.createContext({Date});vm.runInContext(fs.readFileSync('web/features/chat/activity.js','utf8'),ctx);
+ const now=Date.now(),at=now-65000,turn={status:'inProgress'},row={role:'user',timestamp:at};
+ const estimate=(change={},fields={})=>ctx.chatInputClock({...turn,...fields,rows:[{row:{...row,...change}}]},now);
+ assert.equal(estimate(),at);
+ assert.equal(estimate({timestamp:new Date(at).toISOString(),originalQuestion:true}),at);
+ for(const change of [{originalQuestion:false},{role:'activity'},{role:'assistant'},{interaction:'response'},
+    {interaction:'supplement'},{interaction:'steer'},{kind:'steeringUserMessage'},{timestamp:null},{timestamp:now+1},{timestamp:'bad'}])
+   assert.equal(estimate(change),undefined);
+ for(const fields of [{start:at-1000},{end:now},{status:'completed'},{answerKey:'final'}])
+   assert.equal(estimate({},fields),undefined);
 });

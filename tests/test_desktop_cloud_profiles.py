@@ -68,6 +68,17 @@ class DesktopCloudProfilesTests(unittest.TestCase):
             'allowed': False, 'revision': 0, 'error': 'web_access_unavailable',
         })
 
+    def test_pairing_hints_require_the_live_process_and_same_connection_generation(self):
+        hint = {'binding_id': '55555555-5555-4555-8555-555555555555', 'requested_at_ms': 1000, 'expires_at_ms': 601000}
+        observed = {**self.second, 'pairing_requests': [{**hint, 'scan_token': 'must-not-cross-IPC'}]}
+        saved = self.aggregate(self.first, self.second)
+        for changes in ({}, {'connection_generation': 99}, {'runtime': {'pid': 101}}, {'gateway_id': 'other'}):
+            with self.subTest(changes=changes):
+                result, _ = self.snapshot(saved, self.aggregate(self.first, {**observed, **changes}))
+                first, second = result['profiles']
+                self.assertNotIn('pairing_requests', first)
+                self.assertEqual(second.get('pairing_requests'), None if changes else [hint])
+
     def test_stopped_cloud_control_forwards_profile_without_starting_services(self):
         value = {'action': 'status', 'profile_id': self.second['profile_id']}
         self.profiles.control.return_value = {'synthetic': 'scoped result'}

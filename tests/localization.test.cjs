@@ -20,7 +20,7 @@ test('client readiness errors and live notices translate in both desktop and web
  i18n.setLanguage('zh');
 });
 test('desktop module markup has translations, including dynamically inserted controls',()=>{
- for(const file of ['desktop/index.html','desktop/shell/layout.js'])
+ for(const file of ['desktop/index.html','desktop/shell/layout.js','desktop/features/clients/settings.js'])
   for(const m of fs.readFileSync(__dirname+'/../'+file,'utf8').matchAll(/data-i18n(?:-[a-z-]+)?="([^"]+)"/g))assert.ok(Object.hasOwn(i18n.dictionary,m[1]),file+': '+m[1]);
 });
 test('added EN dictionary entries translate cleanly and duplicate 全部会话 key is removed',()=>{

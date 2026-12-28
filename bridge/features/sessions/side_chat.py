@@ -17,11 +17,12 @@ from functools import partial
 from pathlib import Path
 
 from bridge.features.sessions.create import runtime_environment
-from bridge.features.sessions.model import attachment_prompt, normalize_state, normalize_request
-from bridge.features.sessions.tool_images import TOOL_IMAGE_CACHE, public_turns
+from bridge.features.sessions.model import attachment_prompt, model_settings, normalize_state, normalize_request
+from bridge.features.sessions.sleep import record_tool_timing
+from bridge.features.sessions.tool_images import TOOL_IMAGE_CACHE, public_turns, timeline_turns
 from bridge.features.workspace.uploads import Uploads
 from bridge.features.workspace.workspace import Workspace
-from bridge.features.accounts.models import valid_model_id
+from bridge.features.accounts.models import valid_effort, valid_model_id
 from bridge.features.sessions.timeline import Timeline
 
 
@@ -231,6 +232,7 @@ class SideChat:
                 source = params['turn']
                 turn = self._turn(source['id'])
                 if method == 'turn/started':
+                    turn.pop('_sleepTimings', None)
                     pending = next((row for row in self.submissions.values() if row['status'] == 'unknown' and row.get('mode') != 'steer' and not row.get('turnId')), None)
                     if pending is not None:
                         pending['turnId'] = source['id']
@@ -248,6 +250,7 @@ class SideChat:
                     self.state['requests'] = [r for r in self.state['requests'] if r['params'].get('turnId') != source['id']]
             elif method in ('item/started', 'item/completed'):
                 turn = self._turn(params['turnId'])
+                record_tool_timing(turn, method, params)
                 item = copy.deepcopy(params['item'])
                 index = next((i for i, x in enumerate(turn['items']) if x['id'] == item['id']), None)
                 if index is None:
@@ -278,6 +281,12 @@ class SideChat:
             self.condition.notify_all()
 
     def view(self):
+        return self._snapshot(public_turns)
+
+    def timeline_view(self):
+        return self._snapshot(timeline_turns)
+
+    def _snapshot(self, project_turns):
         with self.lock:
             result = normalize_state(self.state, self.ready and not self.closed and not self.error,
                                      image_cache=TOOL_IMAGE_CACHE)
@@ -306,17 +315,15 @@ class SideChat:
                     request['supported'] = False
                     request['params'] = {'message': '此请求暂不支持在侧边聊天处理，请停止本次回复。'}
             # Side-chat screenshots have no preview route; omit their descriptors.
-            return {**result, 'sequence': self.sequence, 'turns': public_turns(result['turns'], image_previews=False), 'parentId': self.parent, 'error': self.error,
+            return {**result, 'sequence': self.sequence, 'turns': project_turns(result['turns'], image_previews=False), 'parentId': self.parent, 'error': self.error,
                     'submissions': [{'id': k, 'status': v['status'], 'text': v['text'], 'mode': v.get('mode', 'send'), 'workMode': v.get('workMode', 'default'), 'attachments': v.get('attachments', []), 'error': v.get('error')} for k, v in self.submissions.items()]}
 
     def settings(self, model, effort, catalog):
         if not valid_model_id(model):
             raise ValueError("模型 ID 格式不正确")
-        if effort not in ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"):
+        if not valid_effort(effort):
             raise ValueError("请选择有效的推理强度")
-        known = next((m for m in catalog.get('models', []) if m['id'] == model), None)
-        if known and known.get('efforts') and effort not in known['efforts']:
-            raise ValueError("这个模型不支持所选推理强度")
+        model_settings(catalog, model, effort)
         with self.actions, self.lock:
             if not self.view()['connected']:
                 raise SideChatError('侧边聊天已失效，请关闭后新建')

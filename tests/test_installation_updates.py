@@ -49,6 +49,31 @@ class InstallationFixtures(unittest.TestCase):
 
 
 class InventoryFingerprintTests(InstallationFixtures):
+    def test_unreadable_cached_executable_invalidates_inventory_without_aborting_refresh(self):
+        image = self.file('WindowsApps/OpenAI.Codex_1/app/ChatGPT.exe')
+        config = self.cached(self.rows(image))
+        with patch.object(Path, 'is_file', side_effect=PermissionError('protected executable')):
+            self.assertFalse(inventory_current(config, {}))
+        self.assertTrue(inventory_current(config, {}))
+
+    def test_protected_package_manifest_keeps_cache_stable_until_access_returns(self):
+        image = self.file('WindowsApps/OpenAI.Codex_1/app/ChatGPT.exe')
+        manifest = self.file('WindowsApps/OpenAI.Codex_1/AppxManifest.xml')
+        rows = self.rows(image)
+        real_is_file = Path.is_file
+
+        def readable(path):
+            if path == manifest:
+                raise PermissionError('protected manifest')
+            return real_is_file(path)
+
+        config = self.cached(rows)
+        with patch.object(Path, 'is_file', readable):
+            self.assertFalse(inventory_current(config, {}))
+            config = self.cached(rows)
+            self.assertTrue(inventory_current(config, {}))
+        self.assertFalse(inventory_current(config, {}))
+
     def test_registered_package_fullname_change_invalidates_inventory_without_disk_changes(self):
         image = self.file('Codex.exe'); rows = self.rows(image); family = 'OpenAI.Codex_fixture'
         rows['codex']['packageFamilyName'] = family
@@ -67,6 +92,7 @@ class InventoryFingerprintTests(InstallationFixtures):
             ('macos', 'Codex.app/Contents/MacOS/Codex', 'Codex.app/Contents/Info.plist'),
             ('windows', 'OpenAI.Codex_1/app/Codex.exe', 'OpenAI.Codex_1/AppxManifest.xml'),
             ('linux', 'codex-desktop', 'resources/app.asar'),
+            ('unpacked', 'antigravity-app', 'resources/app/product.json'),
             ('antigravity-cli', 'agy', 'agy.version.json')):
             with self.subTest(platform=name):
                 image = self.file(name+'/'+binary)
@@ -502,6 +528,35 @@ class InstallationHandoffTests(InstallationFixtures):
         self.assertTrue(self.manager.config['discovered']['codex']['installed'])
         self.assertEqual(self.discovery.call_count, 2)
         self.launch.assert_not_called(); self.stop.assert_not_called()
+
+    def test_history_and_another_surface_do_not_hide_a_temporary_installation_gap(self):
+        old = self.previous['antigravity']
+        app = Path(old['installations']['app']['executable'])
+        cli = Path(old['installations']['cli']['executable'])
+        missing = copy.deepcopy(self.previous)
+        row = missing['antigravity']
+        row.update(historyAvailable=True, installations={}, executable='')
+        app.unlink()
+        cli.unlink()
+        self.discovery.side_effect = lambda _: copy.deepcopy(missing)
+        self.manager.scan(inventory_only=True)
+        self.manager.scan(inventory_only=True)
+        self.assertEqual(self.discovery.call_count, 1)
+        self.assertTrue(self.manager.config['discovered']['antigravity']['historyAvailable'])
+        for count, (surface, program) in enumerate((('cli', cli), ('app', app)), start=2):
+            program.write_bytes(b'reinstalled executable')
+            row['installations'][surface] = old['installations'][surface]
+            row['executable'] = str(program)
+            self.assertFalse(inventory_current(self.manager.config, self.preferences))
+            self.manager.scan(inventory_only=True)
+            self.manager.scan(inventory_only=True)
+            self.assertEqual(self.discovery.call_count, count)
+            current = self.manager.config['discovered']['antigravity']
+            self.assertEqual(set(current['installations']), set(row['installations']))
+            self.assertEqual(current['dataDirectory'], old['dataDirectory'])
+        self.assertNotIn('missingInstallationPaths', current)
+        self.launch.assert_not_called()
+        self.stop.assert_not_called()
 
     def test_removed_msix_package_is_rediscovered_at_a_new_version_path_after_the_gap(self):
         old_package = self.root/'WindowsApps/OpenAI.Codex_2.9'

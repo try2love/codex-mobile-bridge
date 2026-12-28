@@ -9,6 +9,9 @@ use std::{
 };
 use url::form_urlencoded;
 
+#[path = "../../../rust/web-assets/renderers.rs"]
+mod renderers;
+
 const VERSION_KEY: &str = "v";
 const INJECTED_HOST_SCRIPT: &[u8] = b"<head><script src=\"/cmb-cloud-host.js\"></script>";
 
@@ -38,6 +41,11 @@ const STATIC_ASSETS: &[(&str, &str, &str)] = &[
     (
         "/host.js",
         "hosts/environment.js",
+        "text/javascript; charset=utf-8",
+    ),
+    (
+        "/device-worker.js",
+        "shared/device-proof.js",
         "text/javascript; charset=utf-8",
     ),
     (
@@ -881,6 +889,41 @@ fn vendor_mime(public_path: &str) -> &'static str {
     }
 }
 
+fn assemble_renderers(builder: &mut Builder, out_dir: &Path) -> Result<String> {
+    use renderers::*;
+    let read = |file: &str| fs::read_to_string(builder.web_dir.join(file));
+    let html = read("features/workspace/html-preview-shell.html")?;
+    let visualize = assemble_visualize_shell(
+        &read("shared/visualize-shell.html")?,
+        &read("shared/visualize-runtime.css")?,
+        &read("shared/visualize-runtime.js")?,
+    );
+    let mermaid = read("shared/mermaid-render-shell.html")?;
+    let mut versions = BTreeMap::new();
+    for path in ["/vendor/mermaid/mermaid.min.js", "/mermaid-render-frame.js"] {
+        versions.insert(path, builder.served(path, &BTreeSet::new())?.1);
+    }
+    let mermaid = assemble_mermaid_shell(&mermaid, |url| versions.get(url).map(String::as_str))
+        .map_err(anyhow::Error::msg)?;
+    let mut arms = Vec::new();
+    for (index, (url, csp, data)) in [
+        (HTML_PREVIEW_SHELL_PATH, HTML_PREVIEW_SHELL_CSP.to_owned(), html.into_bytes()),
+        (VISUALIZE_SHELL_PATH, VISUALIZE_SHELL_CSP.to_owned(), visualize),
+        (MERMAID_SHELL_PATH, mermaid_shell_csp("{origin}"), mermaid),
+    ].into_iter().enumerate() {
+        let name = format!("cloud-renderer-{index}");
+        fs::write(out_dir.join(&name), data)?;
+        arms.push(format!(
+            "{} => Some(({}, include_bytes!(\"{name}\"))),",
+            serde_json::to_string(url)?, serde_json::to_string(&csp)?,
+        ));
+    }
+    Ok(format!(
+        "fn renderer(path: &str) -> Option<(&'static str, &'static [u8])>{{match path {{\n{}\n_=>None,}}}}\n",
+        arms.join("\n")
+    ))
+}
+
 fn assemble(web_dir: &Path, out_dir: &Path) -> Result<()> {
     let mut builder = Builder::new(web_dir)?;
     let mut entries: Vec<(String, &'static str)> = STATIC_ASSETS
@@ -931,16 +974,18 @@ fn assemble(web_dir: &Path, out_dir: &Path) -> Result<()> {
             "{url_json} => Some(({mime_json}, include_bytes!(\"{name}\"))),"
         ));
     }
-    let generated = format!(
+    let mut generated = format!(
         "fn asset(path: &str) -> Option<(&'static str, &'static [u8])>{{match path {{\n{}\n_=>None,}}}}\n",
         lines.join("\n")
     );
+    generated.push_str(&assemble_renderers(&mut builder, out_dir)?);
     fs::write(out_dir.join("assets.rs"), generated)?;
     Ok(())
 }
 
 fn main() {
     println!("cargo:rerun-if-changed=../../../web");
+    println!("cargo:rerun-if-changed=../../../rust/web-assets/renderers.rs");
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let web_dir = manifest_dir.join("../../../web");
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));

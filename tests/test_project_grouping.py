@@ -156,6 +156,44 @@ class ProjectGroupingTests(unittest.TestCase):
                 self.assertEqual(result['projectKey'], 'ssh|remote' if target == 'win32' else 'ssh|unassigned')
                 self.assertNotIn('_projectPlatform', result)
 
+    def test_remote_inventory_uses_one_read_and_scopes_unregistered_workspace_groups(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1] / '.tmp') as directory:
+            home = Path(directory)
+            with closing(sqlite3.connect(home / 'state_5.sqlite')) as db, db:
+                db.executescript("""
+                    CREATE TABLE threads(id TEXT, cwd TEXT, source TEXT, archived INTEGER, updated_at INTEGER, project_id TEXT);
+                    CREATE TABLE projects(id TEXT PRIMARY KEY, name TEXT);
+                    INSERT INTO projects VALUES ('native', 'Native project');
+                    CREATE TABLE project_roots(project_id TEXT, path TEXT);
+                    INSERT INTO project_roots VALUES ('native','/code/registered');
+                """)
+                db.executemany("INSERT INTO threads VALUES (?, ?, 'cli', 0, 1, ?)", [
+                    ('direct','/code/one',None), ('same','/code/one/',None), ('other','/src/one',None),
+                    ('known','/code/registered',None), ('home',str(Path.home()),None), ('root','/',None),
+                    ('relative','./test',None), ('bad','/a/../b',None), ('removed','/code/one',None),
+                    ('conflict','/code/one','absent'), ('marked','/code/one',None)])
+            def run_target(alias, source, **kwargs):
+                output = io.StringIO()
+                with patch('sys.platform', 'linux'), redirect_stdout(output):
+                    exec(source, {})
+                return json.loads(output.getvalue())
+            self.saved['projectless-thread-ids'] = ['removed']
+            with patch('bridge.clients.codex.remote.ssh_read', side_effect=run_target) as read:
+                rows, sources = RemoteStore('fixture').call('list_with_sources', {'project_scope': True}, home=home)
+                read.assert_called_once()
+            self.assertIn('cli', sources)
+            other = [dict(row) for row in rows if row['id'] == 'direct']
+            groups = {r['id']: r for r in self.hosts.decorate(rows, 'ssh', 'Remote', ['marked'])}
+            self.assertEqual(groups['known']['projectKey'], 'ssh|native')
+            self.assertEqual(groups['direct']['projectKey'], groups['same']['projectKey'])
+            self.assertNotEqual(groups['direct']['projectKey'], groups['other']['projectKey'])
+            self.assertNotEqual(groups['direct']['projectName'], groups['other']['projectName'])
+            self.assertIn('one', groups['direct']['projectName'])
+            self.assertNotEqual(groups['direct']['projectKey'], self.hosts.decorate(other, 'second', 'Remote')[0]['projectKey'])
+            for key in ('home','root','relative','bad','removed','conflict','marked'):
+                self.assertEqual(groups[key]['projectKey'], 'ssh|unassigned', key)
+            self.assertFalse(any(k.startswith('_') for row in rows for k in row))
+
     def test_remote_list_transports_target_platform_in_the_same_read(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1] / '.tmp') as directory:
             home = Path(directory)
@@ -348,6 +386,32 @@ class SqliteProjectGroupingTests(unittest.TestCase):
         self.assertEqual(self.hosts.hosts(cached=True)['ssh']['alias'], 'two')
         self.put('codex-managed-remote-connections', [])
         self.assertEqual(self.hosts.hosts(cached=True), {})
+
+    def test_host_cache_follows_current_account_switches_without_changing_registration(self):
+        prefix = 'electron-account-remote-preference:remote-connection-auto-connect-by-host-id:'
+        self.put('codex-managed-remote-connections', [
+            {'hostId': 'first', 'alias': 'one'}, {'hostId': 'second', 'alias': 'two'}])
+        self.put('remote-projects', [{'hostId': key, 'id': key, 'remotePath': '/work/' + key}
+                                     for key in ('first', 'second')])
+        self.put('electron-renderer-content-owner', 'account-A')
+        self.put(prefix + 'account-A', {'first': False, 'second': True})
+        self.put(prefix + 'account-B', {'first': True, 'second': False})
+        self.put(prefix + 'signed-out', {'first': True, 'second': True})
+        self.assertEqual(set(self.hosts.hosts(cached=True)), {'second'})
+        self.assertEqual({row['host'] for row in self.hosts.projects()}, {'local', 'second'})
+        self.assertEqual(set(self.hosts.lifecycle_hosts()), {'second'})
+        self.put(prefix + 'account-A', {'first': True, 'second': True})
+        self.assertEqual(set(self.hosts.hosts(cached=True)), {'first', 'second'})
+        self.put('electron-renderer-content-owner', 'account-B')
+        self.assertEqual(set(self.hosts.hosts(cached=True)), {'first'})
+        self.put('electron-renderer-content-owner', 'account-C')
+        self.assertEqual(self.hosts.hosts(cached=True), {})
+        self.put(prefix + 'account-C', {'first': 'false'})
+        self.assertEqual(self.hosts.hosts(), {})
+        self.put('electron-renderer-content-owner', None)
+        self.assertEqual(self.hosts.hosts(cached=True), {})
+        self.put('electron-renderer-content-owner', 'signed-out')
+        self.assertEqual(set(self.hosts.hosts(cached=True)), {'first', 'second'})
 
 
 if __name__ == '__main__':

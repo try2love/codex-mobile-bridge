@@ -71,3 +71,34 @@ def overlay(catalog, snapshot):
     if summary:
         value['usageSummary'] = summary
     return value
+
+
+def account_usage(snapshot):
+    """Project quota_snapshot output into the shared account-panel usage shape."""
+    if not isinstance(snapshot, dict):
+        return {'source': 'native', 'status': 'unavailable', 'limits': []}
+    limits = []
+    for raw in snapshot.get('groups') or ():
+        if not isinstance(raw, dict):
+            continue
+        windows = [dict(win) for win in (raw.get('windows') or ()) if isinstance(win, dict)]
+        if not windows:
+            continue
+        name = str(raw.get('name') or 'Model Quota').strip() or 'Model Quota'
+        slug = re.sub(r'[^a-z0-9]+', '-', name.casefold()).strip('-') or 'pool'
+        limits.append({'id': slug, 'name': name, 'windows': windows})
+    checked_at = snapshot.get('checkedAt')
+    raw_status = snapshot.get('status')
+    if raw_status == 'ready' and limits:
+        status = 'ready'
+    elif limits and raw_status == 'stale':
+        status = 'error'
+    else:
+        status = 'unavailable'
+    out = {'source': 'native', 'status': status, 'limits': limits}
+    if isinstance(checked_at, (int, float)):
+        out['checkedAt'] = checked_at
+        out['updatedAt'] = checked_at
+    if status == 'error':
+        out['error'] = '额度查询失败，请稍后重试'
+    return out

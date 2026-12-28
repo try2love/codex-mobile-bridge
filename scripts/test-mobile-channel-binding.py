@@ -17,7 +17,7 @@ files={
 'io/github/try2love/codexbridge/ChannelBindingTests.java':r'''package io.github.try2love.codexbridge;
 import java.net.*;import java.io.*;import java.nio.charset.StandardCharsets;import java.util.*;import android.content.*;import org.json.*;
 public class ChannelBindingTests {
- static final String NAME="codex_mobile_session_"+"1".repeat(24),ID="a".repeat(32),ADDRESS="https://same.example",OTHER="http://192.168.1.1:8788",ROOT="r".repeat(64),NEW="n".repeat(64);
+ static final String NAME="codex_mobile_session_"+"1".repeat(24),ID="a".repeat(32),ADDRESS="https://same.example",OTHER="https://192.168.1.1:8788",ROOT="r".repeat(64),NEW="n".repeat(64);
  static final Set<String> active=new HashSet<>();static boolean forged;static int calls;
  static class Prefs implements SharedPreferences {final Map<String,String> values=new HashMap<>();public String getString(String k,String d){return values.getOrDefault(k,d);}public Set<String> getStringSet(String k,Set<String> d){return d;}public Map<String,?> getAll(){return values;}}
  static void check(boolean ok,String msg){if(!ok)throw new AssertionError(msg);}
@@ -38,6 +38,11 @@ public class ChannelBindingTests {
   Context context=new Context();Prefs prefs=new Prefs();prefs.values.put("channel-anchor:"+ID,ADDRESS);
   JSONObject descriptor=new JSONObject().put("deviceId",ID).put("endpoints",new JSONArray().put(ADDRESS).put(OTHER));
   prefs.values.put("channels:"+ADDRESS,descriptor.toString());
+  Prefs previous=new Prefs(){
+   public Set<String> getStringSet(String key, Set<String> fallback){return Set.of(OTHER.replace("https://","http://"));}
+  };
+  check(!GatewayChannels.enabled(previous,ADDRESS,OTHER),"a disabled LAN endpoint stays disabled on upgrade");
+  check(GatewayChannels.enabled(previous,ADDRESS,ADDRESS),"unrelated channel stays enabled");
   DeviceBinding.root=new DeviceBinding.Credential(NAME,ROOT);active.add(NEW);
   GatewayChannels.Enrollment fresh=GatewayChannels.enroll(context,prefs,OTHER,descriptor,NAME,NEW);
   check(fresh!=null,"fresh trusted login must replace a revoked root using proof of the fresh binding");
@@ -68,7 +73,7 @@ for name,source in files.items():
  p=WORK/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(source)
 jdk=Path(os.environ['JAVA_HOME'])/'bin'
 src=ROOT/'mobile/android/src/io/github/try2love/codexbridge'
-subprocess.run([str(jdk/'javac'),'-d',str(WORK),*[str(src/name) for name in ['GatewayURL.java','ConnectionDiscovery.java','GatewayChannels.java']],*[str(WORK/name) for name in files]],check=True)
+subprocess.run([str(jdk/'javac'),'-d',str(WORK),str(ROOT / 'mobile/tests/DirectTransportFixture.java'), *[str(src/name) for name in ['GatewayURL.java','ConnectionDiscovery.java','GatewayChannels.java']],*[str(WORK/name) for name in files]],check=True)
 subprocess.run([str(jdk/'java'),'-cp',str(WORK),'io.github.try2love.codexbridge.ChannelBindingTests'],check=True,timeout=20)
 
 # A real delayed loopback response exceeds the former 1.8/2-second budgets.
@@ -111,10 +116,13 @@ try:
     subprocess.run([str(jdk/'javac'),'-cp',str(WORK),'-d',str(WORK),str(java)],check=True)
     swift=WORK/'probe.swift'
     app=(ROOT/'mobile/ios/BridgePreview/App.swift').read_text()
-    identity=app[app.index('enum MobileClientIdentity {'):app.index('\nprivate enum DeviceBinding {')]
+    identity=app[app.index('enum MobileClientIdentity {'):app.index('\nenum DeviceBinding {')]
     swift.write_text('import Foundation\nimport Darwin\n'+identity+'''
-@main struct Probe { static func main() async {let a=CommandLine.arguments;let result=await GatewayChannels.proves(a[1],target:a[2],token:a[3]);precondition(result == (a[4]=="true"))}}''')
-    subprocess.run(['xcrun','swiftc','-parse-as-library','-module-cache-path',str(WORK/'swift-cache'),str(ROOT/'mobile/ios/BridgePreview/GatewayURL.swift'),str(ROOT/'mobile/ios/BridgePreview/ConnectionDiscovery.swift'),str(swift),'-o',str(WORK/'probe')],check=True)
+@main struct Probe { static func main() async {let a=CommandLine.arguments
+ precondition(GatewayChannels.selectionId("http://192.168.1.9:8787")==GatewayChannels.selectionId("https://192.168.1.9:8787"))
+ precondition(GatewayChannels.selectionId("http://192.168.1.9:8787") != GatewayChannels.selectionId("https://192.168.1.9:8788"))
+ let result=await GatewayChannels.proves(a[1],target:a[2],token:a[3]);precondition(result == (a[4]=="true"))}}''')
+    subprocess.run(['xcrun','swiftc','-parse-as-library','-module-cache-path',str(WORK/'swift-cache'),str(ROOT / 'mobile/tests/DirectGatewayFixture.swift'), str(ROOT/'mobile/ios/BridgePreview/GatewayURL.swift'),str(ROOT/'mobile/ios/BridgePreview/ConnectionDiscovery.swift'),str(swift),'-o',str(WORK/'probe')],check=True)
     json_jar=Path(os.environ.get('JSON_JAR',str(ROOT/'.tmp/mobile-tools/json-20240303.jar')))
     if not json_jar.is_file(): raise RuntimeError('Set JSON_JAR to the existing org.json test dependency')
     for command in [[str(jdk/'java'),'-cp',str(json_jar)+os.pathsep+str(WORK),'io.github.try2love.codexbridge.DelayedProbe'],[str(WORK/'probe')]]:

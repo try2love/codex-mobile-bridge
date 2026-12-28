@@ -19,6 +19,7 @@ http-body-util = "0.1"
 futures-util = "*"
 http = "*"
 reqwest = { version = "*", features = ["json", "stream"] }
+ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 rustls-platform-verifier = "*"
 serde = { version = "*", features = ["derive"] }

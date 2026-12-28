@@ -14,7 +14,7 @@ function appendPairing(card,url,running,{dialog=false,transfer=!dialog}={}){
     image.width=image.height=320;image.hidden=true;
     const status=pairingLabel('p','',dialog?'qr-message':'qr-status');
     const error=pairingLabel('p','',dialog?'qr-message':'error');
-    const refresh=pairingLabel('button','',dialog?'btn btn-secondary squircle':'primary');
+    const refresh=pairingLabel('button','',dialog?'btn is-secondary squircle':'primary');
     status.setAttribute('role','status');error.setAttribute('role','alert');refresh.type='button';
     entry={url,dialog,transfer,node,image,status,error,refresh,grant:null,generation:0,busy:false,running};
     if(dialog){
@@ -71,7 +71,7 @@ function bindNetworkPairing(){
 function openNetworkPairing(url,{transfer=false}={}){
   const dialog=$('network-pairing');
   if(dialog.open||!snapshot?.runtime.running||!snapshot.urls.includes(url))return;
-  if(transfer&&(!snapshot.preferences.lan||!url.startsWith('http://')||isLoopbackAddress(url)))return;
+  if(transfer&&(!snapshot.preferences.lan||!isLanAddress(url,snapshot)))return;
   closeNetworkPairing();
   $('network-pairing-address').textContent=url;
   const entry=appendPairing($('network-pairing-content'),url,true,{dialog:true,transfer});
@@ -99,6 +99,10 @@ function closeNetworkPairing(){
   if(dialog.open)dialog.close();
 }
 
+function pairingSessionHint(hours){
+  if(!Number.isInteger(hours)||hours<0)return '';
+  return hours===0?t('手机 App 登录后长期有效。'):t('手机 App 登录后 {duration}内有效。').replace('{duration}',BridgeI18n.loginDuration(hours));
+}
 function renderPairingEntry(entry){
   const {grant}=entry;
   const remaining=grant?Math.max(0,Math.ceil(grant.expires-Date.now()/1000)):0;
@@ -109,16 +113,19 @@ function renderPairingEntry(entry){
   if(!active)entry.image.removeAttribute('src');
   const message=entry.busy?'正在检查连接并生成二维码…':state==='used'?'手机已登录，此二维码已失效。':state==='expired'?'二维码已过期，请刷新。':'';
   const time=Math.floor(remaining/60)+':'+String(remaining%60).padStart(2,'0');
+  const countdown=active?t('二维码剩余时间 {time}').replace('{time}',time):'';
+  const session=active?pairingSessionHint(grant.mobileHours):'';
+  const hint=t(entry.transfer?'使用新版手机 App 扫码，选择要保存到手机的会话，核对下载量后开始传输。':isLanAddress(entry.url,snapshot)?'使用 Bridge App 扫码，安全直连这台电脑。':'使用 Bridge App 或手机相机扫码登录。');
   entry.error.textContent=t(entry.errorMessage||'');entry.error.hidden=!entry.errorMessage;
   entry.refresh.textContent=t('刷新二维码');entry.refresh.disabled=entry.busy||!entry.running;
   if(entry.dialog){
     entry.status.textContent=t(message);
     entry.countdown.hidden=!active;
-    if(active)entry.countdown.textContent=t('有效期')+' '+time;
+    entry.countdown.textContent=countdown;
     if(networkPairing===entry){
       $('network-pairing-title').textContent=t(entry.transfer?'本地数据传输':'扫码连接');
       $('network-pairing-kind').textContent=t(entry.label);
-      $('network-pairing-note').textContent=t(entry.transfer?'使用新版手机 App 扫码，选择要保存到手机的会话，核对下载量后开始传输。':'使用 Bridge App 或手机相机扫码登录');
+      $('network-pairing-note').textContent=[hint,session].filter(Boolean).join(' ');
       const refresh=!entry.overview||!!entry.errorMessage||state==='expired'||state==='used';
       entry.refresh.hidden=!refresh;
       $('pairing-download').hidden=refresh;
@@ -126,9 +133,10 @@ function renderPairingEntry(entry){
     return;
   }
   entry.summary.textContent=t('扫码选择会话')+' '+new URL(entry.url).host+(entry.running?'':' ('+t('网关未启动')+')');
-  entry.status.textContent=message?t(message):active?t('剩余有效时间：')+time:'';
-  entry.hint.textContent=t('使用新版手机 App 扫码，选择要保存到手机的会话，核对下载量后开始传输。');
-  entry.privacy.textContent=t('二维码 5 分钟内有效，仅可使用一次。持有码即可登录，请勿分享截图；收起或刷新会撤销旧码。手机 App 绑定后可持续使用，直到退出登录或在“登录设备”中撤销；浏览器遵循登录有效期设置。');
+  entry.status.textContent=message?t(message):countdown;
+  entry.hint.textContent=hint;
+  const privacy=t('二维码 5 分钟内有效，仅可使用一次。持有码即可登录，请勿分享截图。收起或刷新会撤销旧码。');
+  entry.privacy.textContent=[privacy,session].filter(Boolean).join(' ');
 }
 function renderPairing(){for(const entry of qrEntries.values())renderPairingEntry(entry);}
 function refreshPairing(entry){

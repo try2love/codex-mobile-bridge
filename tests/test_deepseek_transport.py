@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from bridge.clients.deepseek.adapter import DeepSeek
-from bridge.clients.errors import BridgeUnavailable
+from bridge.clients.errors import BridgeUnavailable, HistoryPageTooLarge
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -54,7 +54,7 @@ class DeepSeekTransportTests(unittest.TestCase):
             def do_POST(self):
                 owner.bodies.append(json.loads(self.rfile.read(int(self.headers.get('Content-Length', '0')))))
                 owner.received.append((self.path, self.headers.get('Authorization')))
-                data = json.dumps({'connected': True, 'bridgeRevision': 11, 'sessions': [], 'error': 'Fixture rejected'}).encode()
+                data = getattr(owner, 'response', None) or json.dumps({'connected': True, 'bridgeRevision': 11, 'sessions': [], 'error': 'Fixture rejected'}).encode()
                 self.send_response(owner.status)
                 self.send_header('Content-Type', 'application/json')
                 self.send_header('Content-Length', str(len(data)))
@@ -102,6 +102,29 @@ class DeepSeekTransportTests(unittest.TestCase):
         with self.assertRaisesRegex(BridgeUnavailable, 'Fixture rejected'):
             self.adapter.call('list')
         self.assertEqual(self.forwarded, [])
+
+    def test_size_signal_only_applies_to_paged_history_reads(self):
+        with patch('bridge.clients.deepseek.adapter.MAX_RESPONSE_BYTES', 16):
+            with self.assertRaises(HistoryPageTooLarge):
+                self.adapter.call('detail', 'fixture', {'historyLimit': 40})
+            with self.assertRaises(BridgeUnavailable) as failure:
+                self.adapter.call('list', 'fixture')
+            self.assertNotIsInstance(failure.exception, HistoryPageTooLarge)
+            self.assertIn('messages', self.adapter.call('detail', 'fixture'))
+        self.assertEqual(len(self.received), 3)
+
+    def test_single_native_record_streams_past_page_budget_and_preserves_text(self):
+        from bridge.features.sessions.stream_json import StoredString
+        body = '完整的语句' * 50000 + '末尾'
+        self.response = json.dumps({'records': [{'event': {'type': 'assistant/message', 'seq': 4,
+            'data': {'message': {'content': body}}}}]}, ensure_ascii=False).encode()
+        with patch('bridge.clients.deepseek.adapter.MAX_RESPONSE_BYTES', 4096):
+            for options in ({'historyLimit': 1}, {}):
+                result = self.adapter.call('detail', 'fixture', options)
+                text = result['messages'][0]['text']
+                self.assertIsInstance(text, StoredString)
+                self.assertEqual(text.slice(0, text.chars), body)
+        self.assertEqual(len(self.received), 2)
 
     def test_malformed_http_responses_map_to_bridge_unavailable(self):
         # 半包 HTTPException、非法 JSON 响应体及非字典 HTTPError 错误体都应统一转为 BridgeUnavailable。

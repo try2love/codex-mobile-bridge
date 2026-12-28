@@ -1,4 +1,6 @@
 """Tests for Antigravity platform process filtering, endpoint caching, and LS RPC lock separation."""
+import http.client
+import io
 import json
 import os
 from pathlib import Path
@@ -181,6 +183,42 @@ class AntigravityPerfPlatformTests(unittest.TestCase):
             self.assertEqual(native.endpoint('app', self.home)['address'], 'http://127.0.0.1:23456')
             self.assertEqual(cand2.call_count, 1)
 
+    def test_detail_lookup_is_request_local_and_all_network_calls_still_verify_both_edges(self):
+        cli = AntigravityCli(self.home)
+        def lookup(surface, home):
+            return {'address': 'http://127.0.0.1:12345', 'token': 'fixture', 'surface': surface,
+                    'identity': {'pid': 1 if surface == 'app' else 2}}
+        with mock.patch('bridge.clients.antigravity.cli_session.endpoint', side_effect=lookup) as discover, \
+                mock.patch('bridge.clients.antigravity.cli_session.verify_endpoint') as verify, \
+                mock.patch.object(cli._opener, 'open', side_effect=lambda *a, **kw: io.BytesIO(b'{}')) as opened:
+            with cli.detail_scope():
+                self.assertTrue(cli.available())
+                for _ in range(3):
+                    self.assertEqual(cli.source_identity(), {'pid': 1})
+                self.assertEqual(discover.call_count, 1)
+                start = verify.call_count
+                cli.call_ls_rpc('GetUserStatus')
+                cli.call_ls_rpc('GetAllCascadeTrajectories')
+                self.assertEqual(verify.call_count - start, 4)
+                self.assertEqual(discover.call_count, 1)
+                self.assertEqual(cli.source_identity('ide'), {'pid': 2})
+                self.assertEqual(discover.call_count, 2)
+                worker = threading.Thread(target=cli.available)
+                worker.start()
+                worker.join(2)
+                self.assertEqual(discover.call_count, 3)
+                cli.call_ls_rpc('SendUserCascadeMessage')
+                self.assertEqual(discover.call_count, 4)
+                verify.side_effect = ValueError('listener replaced')
+                with self.assertRaises(BridgeUnavailable):
+                    cli.call_ls_rpc('GetUserStatus')
+                verify.side_effect = None
+                self.assertEqual(opened.call_count, 3)
+                self.assertTrue(cli.available())
+                self.assertEqual(discover.call_count, 5)
+            self.assertTrue(cli.available())
+            self.assertEqual(discover.call_count, 6)
+
     def test_readonly_rpcs_are_not_blocked_by_inflight_write_lock_and_writes_stay_serialized(self):
         cli = AntigravityCli(self.home)
         target = {'address': 'http://127.0.0.1:12345', 'token': 'tok', 'identity': {'pid': 1}, 'surface': 'app'}
@@ -215,9 +253,7 @@ class AntigravityPerfPlatformTests(unittest.TestCase):
                 body = json.dumps({'tasks': []}).encode()
             else:
                 body = b'{}'
-            resp = mock.MagicMock()
-            resp.__enter__.return_value.read.return_value = body
-            return resp
+            return io.BytesIO(body)
 
         with mock.patch('bridge.clients.antigravity.cli_session.endpoint', return_value=target), \
                 mock.patch('bridge.clients.antigravity.cli_session.verify_endpoint'), \
@@ -330,7 +366,8 @@ class AntigravityPerfPlatformTests(unittest.TestCase):
                 native.endpoint('ide', self.home)
             self.assertEqual(candidates2.call_count, 1)
 
-    @unittest.skipUnless(os.name == 'posix' and sys.platform == 'linux', 'Linux /proc AppImage trust cache')
+    @unittest.skipUnless(os.name == 'posix', 'AppImage fixture requires POSIX symlinks')
+    @mock.patch.object(sys, 'platform', 'linux')
     def test_appimage_runtime_trust_cache_avoids_repeat_env_and_type2_while_detecting_changes(self):
         from bridge.platforms.linux import appimage as linux_appimage
 
@@ -469,6 +506,159 @@ class AntigravityPerfPlatformTests(unittest.TestCase):
             pub_quota['groups'].clear()
             self.assertEqual(len(cli.quota_snapshot('app')['groups']), 1)
             self.assertGreater(len(cli_session_deepcopy_calls), 0)
+
+    def test_unpacked_installation_manifest_cache_isolation_and_tamper_invalidation(self):
+        app_dir = Path(self.temp.name) / 'unpacked_agy'
+        (app_dir / 'resources').mkdir(parents=True)
+        exe = app_dir / 'Antigravity'
+        exe.write_bytes(b'bin')
+        meta = json.dumps({'name': 'antigravity', 'productName': 'Antigravity', 'version': '2.39.0'}).encode()
+        idx = json.dumps({'files': {'package.json': {'size': len(meta), 'offset': '0'}}}).encode()
+        asar = app_dir / 'resources/app.asar'
+        asar.write_bytes(struct.pack('<4I', 4, 8 + len(idx), 4 + len(idx), len(idx)) + idx + meta)
+
+        with mock.patch.object(native, 'package_manifest', wraps=native.package_manifest) as pkg_spy:
+            first = native._unpacked_installation(exe)
+            second = native._unpacked_installation(exe)
+            self.assertEqual(first['surface'], 'app')
+            self.assertEqual(first['version'], '2.39.0')
+            self.assertEqual(second, first)
+            self.assertEqual(pkg_spy.call_count, 1)
+
+        # Patching package_manifest invalidates cached ASAR reader immediately.
+        with mock.patch.object(native, 'package_manifest', return_value={
+            'name': 'antigravity-ide', 'productName': 'Antigravity IDE', 'version': '2.99.0',
+        }) as patched:
+            alt = native._unpacked_installation(exe)
+            self.assertEqual(alt['surface'], 'ide')
+            self.assertEqual(patched.call_count, 1)
+
+        # Updating app.asar identity invalidates old cache entry cleanly.
+        tampered_meta = json.dumps({'name': 'unrelated', 'productName': 'Other', 'version': '0.0.0'}).encode()
+        tampered_idx = json.dumps({'files': {'package.json': {'size': len(tampered_meta), 'offset': '0'}}}).encode()
+        asar.write_bytes(struct.pack('<4I', 4, 8 + len(tampered_idx), 4 + len(tampered_idx), len(tampered_idx)) + tampered_idx + tampered_meta)
+        self.assertIsNone(native._unpacked_installation(exe))
+
+        # product.json path caches and invalidates on modification too.
+        prod_file = app_dir / 'resources/app/product.json'
+        prod_file.parent.mkdir(parents=True)
+        prod_file.write_text(json.dumps({'applicationName': 'antigravity', 'ideVersion': '2.39.0'}), encoding='utf-8')
+        with mock.patch.object(native.json, 'loads', wraps=native.json.loads) as json_spy:
+            p1 = native._unpacked_installation(exe)
+            p2 = native._unpacked_installation(exe)
+            self.assertEqual(p1['surface'], 'app')
+            self.assertEqual(p2, p1)
+            self.assertEqual(json_spy.call_count, 1)
+        prod_file.write_text(json.dumps({'applicationName': 'unrelated', 'ideVersion': '0'}), encoding='utf-8')
+        os.utime(prod_file, ns=(prod_file.stat().st_atime_ns, prod_file.stat().st_mtime_ns + 1_000_000))
+        self.assertIsNone(native._unpacked_installation(exe))
+
+    @unittest.skipUnless(os.name == 'posix', 'Synthetic /proc requires POSIX symlinks')
+    @mock.patch.object(sys, 'platform', 'linux')
+    def test_linux_listener_fd_hint_cache_fallback_and_socket_removal(self):
+        proc = Path(self.temp.name) / 'listener-proc'
+        (proc / 'net').mkdir(parents=True)
+        (proc / 'net/tcp').write_text(
+            '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n'
+            '   0: 0100007F:3039 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 99999\n'
+        )
+        (proc / 'net/tcp6').write_text('  sl  local_address\n')
+        fd_dir = proc / '777/fd'
+        fd_dir.mkdir(parents=True)
+        (fd_dir / '10').symlink_to('pipe:[1]')
+        (fd_dir / '11').symlink_to('socket:[99999]')
+
+        def map_proc(value):
+            text = str(value)
+            if text == '/proc':
+                return proc
+            if text.startswith('/proc/'):
+                return proc / text[len('/proc/'):]
+            return Path(text)
+
+        with mock.patch.object(native, 'Path', side_effect=map_proc):
+            with mock.patch.object(native.os, 'scandir', wraps=native.os.scandir) as scan_spy:
+                self.assertTrue(native._listener(777, 12345, 'ls'))
+                self.assertEqual(scan_spy.call_count, 1)
+                self.assertTrue(native._listener(777, 12345, 'ls'))
+                self.assertEqual(scan_spy.call_count, 1)
+
+                # Socket moves to a different fd -> falls back to scandir and updates hint.
+                (fd_dir / '11').unlink()
+                (fd_dir / '12').symlink_to('socket:[99999]')
+                self.assertTrue(native._listener(777, 12345, 'ls'))
+                self.assertEqual(scan_spy.call_count, 2)
+                self.assertTrue(native._listener(777, 12345, 'ls'))
+                self.assertEqual(scan_spy.call_count, 2)
+
+                # Socket gone -> rejects and evicts stale hint.
+                (fd_dir / '12').unlink()
+                self.assertFalse(native._listener(777, 12345, 'ls'))
+                self.assertNotIn((777, 12345), native._LISTENER_FD_HINT)
+
+    def test_call_ls_rpc_handles_http_client_exceptions_and_redacts_body(self):
+        cli = AntigravityCli(self.home)
+        target = {'address': 'http://127.0.0.1:12345', 'token': 'secret-tok', 'identity': {'pid': 1}, 'surface': 'app'}
+        for exc in (http.client.IncompleteRead(b'private-partial', 5), http.client.BadStatusLine('private-status')):
+            with self.subTest(exc=type(exc).__name__), \
+                    mock.patch('bridge.clients.antigravity.cli_session.endpoint', return_value=target), \
+                    mock.patch('bridge.clients.antigravity.cli_session.verify_endpoint'), \
+                    mock.patch('bridge.clients.antigravity.cli_session.invalidate_endpoint_cache') as inv, \
+                    mock.patch.object(cli._opener, 'open', side_effect=exc), \
+                    self.assertLogs('bridge.clients.antigravity.cli_session', level='WARNING') as logs:
+                with self.assertRaises(BridgeUnavailable):
+                    cli.call_ls_rpc('GetUserStatus')
+                inv.assert_called_once_with('app')
+                self.assertIn(type(exc).__name__, logs.output[0])
+                self.assertNotIn('private-', logs.output[0])
+
+    @unittest.skipUnless(os.name == 'posix', 'Synthetic /proc requires POSIX symlinks')
+    @mock.patch.object(sys, 'platform', 'linux')
+    def test_linux_candidates_skips_vanishing_process_and_listener_handles_missing_tcp6(self):
+        from bridge.platforms.linux import desktop as linux_desktop
+
+        proc = Path(self.temp.name) / 'resilient-proc'
+        (proc / 'net').mkdir(parents=True)
+        (proc / 'net/tcp').write_text(
+            '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n'
+            '   0: 0100007F:3039 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 88888\n'
+        )
+        (proc / '800/fd').mkdir(parents=True)
+        (proc / '800/fd/5').symlink_to('socket:[88888]')
+        ls_exe = str(self.home / 'antigravity/resources/bin/language_server')
+        Path(ls_exe).parent.mkdir(parents=True, exist_ok=True)
+        Path(ls_exe).write_bytes(b'ls')
+        main = self.home/'antigravity/antigravity'
+        main.write_bytes(b'\x7fELFfixture')
+        main.chmod(0o755)
+        product = main.parent/'resources/app/product.json'
+        product.parent.mkdir()
+        product.write_text(json.dumps({'applicationName': 'antigravity'}))
+
+        (proc / '801').mkdir(parents=True)  # No cmdline -> vanishes mid-scan
+        (proc / '800/cmdline').write_bytes(b'--app_data_dir\x00antigravity\x00')
+
+        def map_proc(value):
+            text = str(value)
+            if text == '/proc':
+                return proc
+            if text.startswith('/proc/'):
+                return proc / text[len('/proc/'):]
+            return Path(text)
+
+        with mock.patch.object(native, 'Path', side_effect=map_proc), \
+                mock.patch.object(linux_desktop, '_process_rows', return_value=[
+                    (proc / '801', ls_exe),
+                    (proc / '800', ls_exe),
+                ]):
+            cands = list(native._candidates())
+            self.assertEqual(len(cands), 1)
+            self.assertEqual(cands[0][0], 800)
+            # Missing /proc/net/tcp6 degrades cleanly while /proc/net/tcp present returns True.
+            self.assertTrue(native._listener(800, 12345, ls_exe))
+            (proc / 'net/tcp').unlink()
+            with self.assertRaises(FileNotFoundError):
+                native._listener(800, 12345, ls_exe)
 
 
 if __name__ == '__main__':

@@ -41,7 +41,7 @@ def _write_status(path, value):
 
 
 class DynamicListenerManager:
-    """Own dynamic LAN listeners and keep their HTTP origins in sync."""
+    """Own dynamic LAN listeners and keep their HTTPS origins in sync."""
 
     def __init__(self, root, port, bridge, config, web_dir, server_factory):
         self.root = root
@@ -53,6 +53,7 @@ class DynamicListenerManager:
         self.configure = lambda listener: None
         self.lock = threading.RLock()
         self.listeners = {}
+        self._stalled = {}
         self.active = []
         self.error = ''
         self._owned_origins = set()
@@ -75,7 +76,7 @@ class DynamicListenerManager:
             self.root.hosts.discard(parsed.netloc)
 
     def _set_origins(self, addresses):
-        new_origins = {f'http://{address}:{self.port}' for address in addresses}
+        new_origins = {f'https://{address}:{self.port}' for address in addresses}
         if new_origins == self._owned_origins:
             return
         # Change only this manager's LAN entries, preserving concurrent fixed,
@@ -85,6 +86,8 @@ class DynamicListenerManager:
         self.root.origins.update(new_origins)
         self.root.hosts.difference_update(urlsplit(origin).netloc for origin in removed)
         self.root.hosts.update(urlsplit(origin).netloc for origin in new_origins)
+        self.root.secure_hosts.difference_update(urlsplit(origin).netloc for origin in removed)
+        self.root.secure_hosts.update(urlsplit(origin).netloc for origin in new_origins)
         self._owned_origins = new_origins
 
     def _start(self, address):
@@ -96,19 +99,68 @@ class DynamicListenerManager:
         thread.start()
         return listener, thread
 
+    def _inactive(self):
+        # Require two separated observations of the *same* stale accept loop.
+        # A resume from sleep can make the first sample arbitrarily old.
+        now = time.monotonic()
+        inactive, stalled = [], {}
+        for address, (listener, thread) in self.listeners.items():
+            if not thread.is_alive():
+                inactive.append(address)
+                continue
+            progress = listener.accept_progress
+            if now - progress < 10:
+                continue
+            previous, since = self._stalled.get(address, (None, now))
+            stalled[address] = (progress, since if progress == previous else now)
+            if now - stalled[address][1] >= 5:
+                inactive.append(address)
+        self._stalled = stalled
+        return inactive
+
+    def needs_recovery(self):
+        with self.lock:
+            return bool(self._inactive())
+
+    CLOSE_TIMEOUT = 3.0
+
     def _close(self, entry):
         listener, thread = entry
-        listener.shutdown()
-        thread.join(timeout=3)
+        if thread.is_alive():
+            # BaseServer.shutdown waits for the serve loop. Bound that wait
+            # before releasing the port, including when the loop is stalled.
+            errors = []
+
+            def shutdown():
+                try:
+                    listener.shutdown()
+                except OSError as exc:
+                    errors.append(exc)
+
+            stop = threading.Thread(target=shutdown, daemon=True, name='gateway-lan-stop')
+            stop.start()
+            stop.join(self.CLOSE_TIMEOUT)
+            if errors:
+                raise errors[0]
+            if stop.is_alive():
+                LOGGER.warning('LAN accept loop did not stop in time. Closing the listener.')
         listener.server_close()
+        thread.join(timeout=0.1)
 
     def apply(self, addresses):
         desired = list(dict.fromkeys(addresses))
         with self.lock:
             previous = list(self.active)
-            if set(desired) == set(self.active) and not self.error:
-                return list(self.active), ''
             errors = []
+            inactive = self._inactive()
+            for address in inactive:
+                try:
+                    self._close(self.listeners[address])
+                    del self.listeners[address]
+                except OSError as exc:
+                    errors.append(f'{address}: {exc}')
+            if not inactive and set(desired) == set(previous) and not self.error:
+                return list(self.active), ''
             started = []
             for address in desired:
                 if address in self.listeners:
@@ -293,8 +345,8 @@ class RuntimeNetworkMonitor:
                 self._retry_at = 0.0
                 self._retry_delay = self.RETRY_MIN
             lan_ready = initial or now - self.pending_since >= self.stability
-            if lan_ready and (not self._initialized or desired != self.active or
-                              self.manager.error_message()) and now >= self._retry_at:
+            if (lan_ready and now >= self._retry_at and (not self._initialized or desired != self.active
+                    or self.manager.error_message() or self.manager.needs_recovery())):
                 self.active, error = self.manager.apply(desired)
                 if error:
                     self._retry_at = now + self._retry_delay

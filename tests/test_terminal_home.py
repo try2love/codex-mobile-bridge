@@ -1,6 +1,7 @@
 import os
 import io
 import json
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -123,6 +124,28 @@ class TerminalHomeTests(unittest.TestCase):
         self.assertEqual(result['host'], 'ssh:original-host')
         self.assertEqual(reader.call_args.args[0], 'original-host')
         self.assertIn('terminal_directory', reader.call_args.args[1])
+        self.assertIn('s.get(' + repr(self.thread) + ')', reader.call_args.args[1])
+        store.get.assert_not_called()
+        reader.assert_called_once()
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX remote source execution')
+    def test_ssh_binds_directory_and_validates_it_in_one_standalone_probe(self):
+        self.project.mkdir()
+        db = sqlite3.connect(self.home/'state_5.sqlite')
+        self.addCleanup(db.close)
+        with db:
+            db.execute('CREATE TABLE threads(id TEXT,cwd TEXT,source TEXT,archived INTEGER,updated_at INTEGER)')
+            db.execute("INSERT INTO threads VALUES (?,?,'cli',0,1)", (self.thread, str(self.project)))
+        self.bridge.store, self.bridge.local, self.bridge.host = RemoteStore('fixture'), False, 'ssh:fixture'
+        def probe(alias, source):
+            self.assertEqual(alias, 'fixture')
+            output = io.StringIO()
+            with redirect_stdout(output), patch.dict(os.environ, {'CODEX_HOME': str(self.home)}):
+                exec(source, {'__name__': 'standalone_terminal_probe'})
+            return json.loads(output.getvalue())
+        with patch('bridge.app.service.ssh_read', side_effect=probe) as reader:
+            self.assertEqual(self.call('info')['cwd'], str(self.project))
+            reader.assert_called_once()
 
     def test_ssh_failure_does_not_fall_back_to_gateway_home(self):
         store = RemoteStore('original-host'); store.get = Mock(return_value=self.row)

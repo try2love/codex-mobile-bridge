@@ -14,20 +14,23 @@ use std::{
     path::Path,
     process::Command,
 };
-const BASE: &str = "4fff15109d6a67d88e42c9577a76db5f843e0ea8";
-const BASELINES: [(&str, &str, bool); 8] = [
+const BASE: &str = "ae665c0718755ae1fae297682079445f13f6fbf3";
+const BASELINES: [(&str, &str, bool); 11] = [
     ("2.2.1", "old", false),
     ("2.2.2-preview.1", "preview1", true),
     ("2.2.2-preview.2", "preview2", true),
     ("2.2.2-preview.3", "preview3", true),
     ("2.2.2-preview.4", "preview4", true),
-    ("2.2.2", "previous-stable", false),
+    ("2.2.3", "previous-stable", false),
     ("2.2.3-preview.3", "previous-preview", true),
     ("2.2.3-preview.4", "current-preview", true),
+    ("2.2.4-preview.1", "preview-224-1", true),
+    ("2.2.4-preview.2", "preview-224-2", true),
+    ("2.2.4-preview.3", "preview-224-3", true),
 ];
 const MATRIX: [(&str, &str, &str, &str); 5] = [
     (
-        "macos-26",
+        "macos-15",
         "arm64",
         "desktop-macOS-arm64",
         "macOS-arm64.zip",
@@ -63,8 +66,8 @@ fn matrix(target: &str) -> Result<Value> {
         if match target {
             "all" => true,
             "Windows" => os == "windows-latest",
-            "remaining" => matches!(os, "windows-latest" | "macos-26"),
-            "hosted-without-mac-arm" => os != "macos-26",
+            "remaining" => matches!(os, "windows-latest" | "macos-15"),
+            "hosted-without-mac-arm" => os != "macos-15",
             _ => bail!("Unsupported acceptance platform"),
         } {
             list.push(json!({"os":os,"arch":arch,"artifact":artifact,"suffix":suffix}));
@@ -121,7 +124,14 @@ fn filenames(v: &str, suffix: &str) -> Vec<String> {
     if suffix == "Windows-x64-Setup.exe"
         && matches!(
             v,
-            "2.2.1" | "2.2.2-preview.4" | "2.2.2" | "2.2.3-preview.3" | "2.2.3-preview.4"
+            "2.2.1"
+                | "2.2.2-preview.4"
+                | "2.2.3"
+                | "2.2.3-preview.3"
+                | "2.2.3-preview.4"
+                | "2.2.4-preview.1"
+                | "2.2.4-preview.2"
+                | "2.2.4-preview.3"
         )
     {
         names.push(format!("Codex-Mobile-Bridge-{v}-Windows-x64.zip"))
@@ -290,10 +300,10 @@ fn main() -> Result<()> {
     let verified = baselines(work, &repo, &env::var("OLD_ASSET_SUFFIX")?, api, download)?;
     write_json(
         &work.join("provenance.json"),
-        &json!({"source":source,"candidateRun":run["html_url"],"buildSource":build,"sourceEquivalentChanges":build_changes,"baselines":verified,"acceptanceOnlyChanges":changed,"mode":"original-preview3-preview4-and-stable-updaters-to-ci-candidate-on-macos-windows; older-baselines-manual; updater-return-previous-stable","candidateManifest":"same-run CI signature using original shipped public key; no release publication","catalogue":"fixture release directory; original official baseline manifests/packages and signed CI candidate"}),
+        &json!({"source":source,"candidateRun":run["html_url"],"buildSource":build,"sourceEquivalentChanges":build_changes,"baselines":verified,"acceptanceOnlyChanges":changed,"mode":"original-preview3-preview4-224p1-224p2-224p3-and-stable-updaters-to-ci-candidate-on-macos-windows; older-baselines-manual; updater-return-previous-stable","candidateManifest":"same-run CI signature using original shipped public key; no release publication","catalogue":"fixture release directory; original official baseline manifests/packages and signed CI candidate"}),
     )?;
     println!(
-        "Verified official stable and preview1 through original preview4 packages and exact candidate build provenance"
+        "Verified official stable and preview packages through 2.2.4-preview.3 and exact candidate build provenance"
     );
     Ok(())
 }

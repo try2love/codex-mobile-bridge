@@ -14,9 +14,14 @@ final class GatewayChannels {
  static String preferenceKey(SharedPreferences prefs,String name,String address){
   JSONObject record=record(prefs,address);return name+":"+(record==null?address:record.optString("deviceId"));
  }
- static String selectionId(String url){return url.startsWith("https://")&&url.endsWith(".trycloudflare.com")?"quick-tunnel":url;}
+ static String selectionId(String url){return url.startsWith("https://")&&url.endsWith(".trycloudflare.com")?"quick-tunnel":DirectTransport.secure(url);}
+ static Set<String> disabled(SharedPreferences prefs,String computer){
+  Set<String> result=new HashSet<>();
+  for(String saved:prefs.getStringSet(preferenceKey(prefs,"disabled-channels",computer),Collections.emptySet()))result.add(selectionId(saved));
+  return result;
+ }
  static boolean enabled(SharedPreferences prefs,String computer,String url){
-  return !prefs.getStringSet(preferenceKey(prefs,"disabled-channels",computer),Collections.emptySet()).contains(selectionId(url));
+  return !disabled(prefs,computer).contains(selectionId(url));
  }
  static String vault(String id){return "https://"+id+".route.invalid";}
  static String sign(String key,String message)throws Exception{
@@ -32,9 +37,9 @@ final class GatewayChannels {
  static boolean proves(String device,String target,String secret)throws Exception{
   String key=ConnectionDiscovery.hash(secret),nonce=UUID.randomUUID().toString().replace("-","")+UUID.randomUUID().toString().replace("-","");
   ConnectionDiscovery probe=new ConnectionDiscovery();JSONObject reply;
-  try{reply=probe.readProbe(target+"/api/connection/prove?device="+device+"&id="+ConnectionDiscovery.hash(key)+"&challenge="+nonce);}
+  try{reply=probe.readProbe(DirectTransport.local(target+"/api/connection/prove?device="+device+"&id="+ConnectionDiscovery.hash(key)+"&challenge="+nonce,secret));}
   finally{probe.cancel();}
-  return device.equals(reply.optString("deviceId"))&&java.security.MessageDigest.isEqual(sign(key,device+"\n"+target+"\n"+nonce).getBytes(StandardCharsets.UTF_8),reply.optString("proof").getBytes(StandardCharsets.UTF_8));
+  return device.equals(reply.optString("deviceId"))&&java.security.MessageDigest.isEqual(sign(key,device+"\n"+DirectTransport.secure(target)+"\n"+nonce).getBytes(StandardCharsets.UTF_8),reply.optString("proof").getBytes(StandardCharsets.UTF_8));
  }
  static List<String> endpoints(JSONObject descriptor)throws Exception{
   JSONArray array=descriptor.getJSONArray("endpoints");List<String> urls=new ArrayList<>();
@@ -48,7 +53,7 @@ final class GatewayChannels {
   Enrollment(JSONObject descriptor,DeviceBinding.Credential root,DeviceBinding.Credential previous){this.descriptor=descriptor;this.root=root;this.previous=previous;}
  }
  static Enrollment enroll(Context ctx,SharedPreferences prefs,String address,JSONObject descriptor,String name,String secret)throws Exception{
-  if(descriptor==null||!descriptor.optString("deviceId").matches("[a-f0-9]{32}")||!DeviceBinding.name(name)||!endpoints(descriptor).contains(address))return null;
+  if(descriptor==null||!descriptor.optString("deviceId").matches("[a-f0-9]{32}")||!DeviceBinding.name(name)||!endpoints(descriptor).contains(DirectTransport.secure(address)))return null;
   String id=descriptor.getString("deviceId"),anchor=prefs.getString("channel-anchor:"+id,address);
   DeviceBinding.Credential previous=DeviceBinding.load(ctx,vault(id)),root=previous;
   if(root==null||!root.name.equals(name)||!token(root.token,anchor,address).equals(secret)){

@@ -2,10 +2,18 @@
 // per-view capability to another origin, to a redirect or to an asset URL.
 (()=>{
   'use strict';
-  window.BridgeCloudWorkbench=true;
+  const local=/^\/d\/([a-f0-9]{32})\/$/.exec(location.pathname);
+  if(!local)window.BridgeCloudWorkbench=true;
   const prefix='#cmb-cloud=';
   let grant='';
-  if(location.hash.startsWith(prefix)){
+  if(local){
+    grant=local[1];
+    const base='/d/'+grant;
+    window.BridgeRelayBase=base;
+    window.BridgeRelayURL=path=>typeof path==='string'&&/^\/api(?:\/|\?|$)/.test(path)?base+path:path;
+    window.BridgeRelayPath=path=>typeof path==='string'&&path.startsWith(base+'/')?path.slice(base.length):path;
+  }
+  else if(location.hash.startsWith(prefix)){
     const entry=/^([a-f0-9]{32})(?:&chat=([^&]+))?$/.exec(location.hash.slice(prefix.length));
     let chat='',valid=!!entry;
     if(entry?.[2]){
@@ -51,10 +59,11 @@
   }
   // Image elements cannot attach the view header. Keep the capability out of
   // image URLs and load only this loopback's API images through the same fetch.
+  const gateway=url=>url.origin===location.origin&&(local?window.BridgeRelayPath(url.pathname):url.pathname).startsWith('/api/');
   window.BridgeCloudImageSource=(image,source)=>{
     releaseImage(image);
     let url;try{url=new URL(source,location.href);}catch{image.src=source;return;}
-    if(url.origin!==location.origin||!url.pathname.startsWith('/api/')){image.src=source;return;}
+    if(!gateway(url)){image.src=source;return;}
     watchImages();
     const state={abort:new AbortController(),before:image.getAttribute('src'),url:null};
     images.set(image,state);activeImages.add(image);
@@ -73,10 +82,31 @@
   };
   window.BridgeCloudImageSource.release=releaseImage;
   const request=window.fetch.bind(window);
-  window.fetch=(input,options)=>{
+  let selected='';
+  const send=(input,options,channel=selected)=>{
     const outgoing=new Request(input,options), url=new URL(outgoing.url);
-    if(url.origin!==location.origin||!url.pathname.startsWith('/api/'))return request(outgoing);
+    if(!gateway(url))return request(outgoing);
     const headers=new Headers(outgoing.headers);headers.set('X-CMB-Cloud-View',grant);
+    if(local&&channel)headers.set('X-CMB-Channel',channel);
     return request(new Request(outgoing,{headers,redirect:'error',credentials:'omit'}));
   };
+  if(local){
+    let finish;
+    window.BridgeDirect={
+      send,select:nonce=>{selected=nonce;},bound:false,
+      beforeBind(){
+        saved=undefined; // Reload this authenticated gateway's persisted drafts.
+        this.bound=false;
+        return new Promise(resolve=>{
+          // Native code stores the verified cookie before offline sync asks
+          // for its own proof. Old hosts may only listen after page load.
+          const done=()=>{clearTimeout(timer);if(finish===done)finish=null;resolve();};
+          const timer=setTimeout(done,1500);
+          finish=done;document.dispatchEvent(new Event('bridge-direct-binding'));
+        });
+      },
+      saved(){this.bound=true;finish?.();}
+    };
+  }
+  window.fetch=send;
 })();

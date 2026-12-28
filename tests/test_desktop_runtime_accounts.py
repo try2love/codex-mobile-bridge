@@ -18,6 +18,28 @@ from bridge.clients.errors import TaskStateUnavailable, TaskAuditIncomplete
 class DesktopRuntimeAccountsTests(unittest.TestCase):
     tearDown = test_accounts.AccountsTests.tearDown
 
+    def test_disabled_ssh_audit_is_not_a_current_connection_error(self):
+        from bridge.clients.codex.remote import AppHosts
+        hosts = self.bridge.hosts = AppHosts(self.manager.home)
+        switches = {'a': False, 'b': True}
+        hosts.state = lambda: {'codex-managed-remote-connections': [
+            {'hostId': 'a', 'alias': 'old'}, {'hostId': 'b', 'alias': 'live'}],
+            'remote-connection-auto-connect-by-host-id': switches}
+        reason = '读取 SSH 主机“old”的会话索引失败，请检查该主机的 SSH 连接后重试'
+        self.manager.state = {'operation': 'desktopRuntime', 'phase': 'failed',
+                              'error': reason, 'taskStateUnavailable': True}
+        self.manager.desktop_preparation = {'state': 'waiting', 'reason': 'new format',
+                                            'taskStateUnavailable': True, 'auditHostId': 'a'}
+        self.assertEqual(self.manager.desktop_operation_status(), {'phase': 'idle'})
+        self.assertEqual(self.manager.desktop_runtime_status()['preparation'], {'state': 'idle'})
+        self.assertEqual(self.manager.state['error'], reason)
+        switches['a'] = True
+        self.assertEqual(self.manager.desktop_operation_status()['error'], reason)
+        self.assertTrue(self.manager.desktop_runtime_status()['preparation']['taskStateUnavailable'])
+        switches['a'] = False
+        self.manager.state['error'] = '部分任务状态无法核验'
+        self.assertTrue(self.manager.desktop_operation_status()['taskStateUnavailable'])
+
     def setUp(self):
         test_accounts.AccountsTests.setUp(self)
         self.bridge.host = 'local'
@@ -277,6 +299,57 @@ class DesktopRuntimeAccountsTests(unittest.TestCase):
         self.bridge.assert_desktop_idle.assert_called_once()
         self.mocks['stop'].assert_called_once()
         self.app.start.assert_called_once()
+
+    def test_external_relaunch_without_launcher_offers_initialization_only_for_same_process(self):
+        self.mocks['connect'].return_value = None
+        self.mocks['settings'].return_value = {'application': self.identity['image']}
+        self.bridge.assert_desktop_idle.side_effect = TaskStateUnavailable('unknown')
+        desktop_runtime.record_preparation(self.home, 'previous', complete=True)
+        for platform, module, birth in (('win32', 'windows', {'created': 42}), ('darwin', 'macos', {}),
+                                        ('linux', 'linux', {'bootId': 'boot'})):
+            with self.subTest(platform=platform), patch.object(accounts_module, 'sys', SimpleNamespace(platform=platform)), \
+                    patch('bridge.platforms.'+module+'.codex_daemon_env.read_process_environment') as environment, \
+                    patch('bridge.platforms.'+module+'.desktop.commands', return_value={41: str(self.app.executable)}):
+                self.mocks['identity'].return_value = {**self.identity, **birth}
+                self.mocks['inspect'].side_effect = [self.running, self.running]
+                environment.return_value = ({'CODEX_HOME': str(self.home)}, None)
+                self.assertTrue(self.manager.prepare_desktop_runtime(self.app, allow_cold_start=False))
+                self.assertIn('CODEX_CLI_PATH', environment.call_args.args[3])
+                self.assertTrue(self.manager.desktop_initialization_required())
+                public = self.manager.desktop_runtime_status()['preparation']
+                self.assertTrue(public['launcherMissing'])
+                self.assertTrue(public['taskStateUnavailable'])
+                self.assertNotIn('pid', json.dumps(public))
+                with patch.object(desktop_runtime, 'takeover_disabled', return_value=True):
+                    self.assertFalse(self.manager.desktop_initialization_required())
+                self.mocks['identity'].return_value = {**self.identity, 'birth': [999, 0]}
+                self.assertFalse(self.manager.desktop_initialization_required())
+                self.assertNotIn('launcherMissing', self.manager.desktop_runtime_status()['preparation'])
+                self.mocks['identity'].return_value = {**self.identity, **birth}
+                environment.return_value = ({'CODEX_HOME': str(self.home), 'CODEX_CLI_PATH': '/other/cli'}, None)
+                self.assertTrue(self.manager.prepare_desktop_runtime(self.app, allow_cold_start=False))
+                self.assertFalse(self.manager.desktop_initialization_required())
+        self.mocks['stop'].assert_not_called()
+        self.mocks['configure'].assert_not_called()
+        self.app.start.assert_not_called()
+
+    def test_external_relaunch_does_not_mistake_a_live_or_pending_writer_for_a_stale_record(self):
+        self.manager.unattached_desktop = self.identity
+        self.manager.desktop_preparation = {'state': 'waiting', 'launcherMissing': True}
+        self.mocks['settings'].return_value = {'application': self.identity['image']}
+        active = desktop_runtime.private_directory(desktop_runtime.directory(self.home)) / 'active.json'
+        previous = {'home': str(self.home.resolve()), 'app': {'pid': 17}, 'version': desktop_runtime.VERSION,
+                    'ready': True, 'runtime': {'pid': 33}}
+        desktop_runtime._write(active, json.dumps(previous))
+        with patch.object(desktop_runtime, 'runtime_alive', return_value=True) as alive:
+            self.assertFalse(self.manager.desktop_initialization_required())
+            alive.return_value = False
+            self.assertTrue(self.manager.desktop_initialization_required())
+            self.assertEqual(json.loads(active.read_text()), previous)
+            desktop_runtime._write(active, json.dumps({**previous, 'app': self.identity}))
+            self.assertFalse(self.manager.desktop_initialization_required())
+            desktop_runtime._write(active, json.dumps({**previous, 'ready': False, 'runtime': None}))
+            self.assertFalse(self.manager.desktop_initialization_required())
 
     def test_startup_busy_and_unknown_tasks_defer_without_blocking_account_state(self):
         self.mocks['connect'].return_value = None
@@ -775,7 +848,8 @@ class DesktopRuntimeAccountsTests(unittest.TestCase):
     @unittest.skipIf(os.name == 'nt', 'macOS shared runtime uses POSIX file locks')
     def test_unconfigured_mac_switch_hands_lock_to_worker_without_self_conflict(self):
         self.mocks['initialize_lock'].side_effect = self.real_initialization_lock
-        row = {'id': '1'*32, 'kind': 'api', 'name': 'Fixture'}
+        row = {'id': '1'*32, 'kind': 'api', 'name': 'Fixture', 'baseUrl': 'https://fixture.invalid/v1', 'model': 'fixture'}
+        accounts_module.private_json(self.manager.directory(row['id'])/'api.json', {'key': 'fixture'})
         self.manager.index['accounts'] = [row]
         self.manager.info.current = Mock(return_value={'id': None})
         def apply(selected, app):

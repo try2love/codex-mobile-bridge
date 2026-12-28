@@ -50,18 +50,6 @@ test('Tauri keeps the original quota-continuation markup without calling an unav
   assert.doesNotMatch(renderer, /Rust 预览|Rust preview/);
 });
 
-test('Tauri keeps the original transfer fieldset disabled without reading a Gateway policy', () => {
-  const field = {};
-  let ready;
-  const api = {desktopServiceMode: 'cli-only', transferSettings: () => assert.fail('unexpected Gateway call')};
-  require('node:vm').runInNewContext(read('desktop/features/files/settings.js'), {
-    window: {bridgeDesktop: api}, document: {querySelector: () => ({})},
-    BridgeFileActions: {mountSettings(_panel, _request, options) { ready = options.ready; return field; }},
-  });
-  assert.equal(field.id, 'file-transfer-settings');
-  assert.equal(field.disabled, true);
-  assert.equal(ready(), false);
-});
 
 test('account preflight stays Rust-only and cannot enable account switching UI', () => {
   const desktop = read('rust/desktop/src/desktop.rs');

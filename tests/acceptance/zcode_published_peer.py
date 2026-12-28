@@ -57,7 +57,8 @@ subprocess.run([sys.executable,'-m','PyInstaller','--noconfirm','--onedir',
  '--workpath',str(root/'build'),'--specpath',str(root),str(entry)],check=True,
  env={**os.environ,'PYINSTALLER_CONFIG_DIR':str(root/'pyinstaller-cache')})
 fixture=root/'hook-source';fixture.mkdir(exist_ok=True)
-for relative in ['scripts/sign-zcode-launcher.cjs','scripts/zcode_starter_bundle.py','bridge/platforms/macos/zcode-pipe-starter.m']:
+for relative in ['package.json','scripts/macos_compat.py','scripts/sign-zcode-launcher.cjs',
+                 'scripts/zcode_starter_bundle.py','bridge/platforms/macos/zcode-pipe-starter.m']:
  p=fixture/relative;p.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(source/relative,p)
 key=Ed25519PrivateKey.generate();private=key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()).decode();public=key.public_key().public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo)
 pub=fixture/'desktop/features/updates/update-public-key.pem';pub.parent.mkdir(parents=True,exist_ok=True);pub.write_bytes(public)

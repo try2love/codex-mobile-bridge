@@ -2,28 +2,43 @@
 
 import base64
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from functools import lru_cache
 import hashlib
 import json
 import shlex
 import subprocess
 import threading
 import time
+import tempfile
+import zlib
+from contextlib import nullcontext
 import uuid
 from pathlib import Path
 
 from bridge.clients.claude import model
 from bridge.clients.claude.context import context_fields
-from bridge.clients.claude.history import merge_live_page
-from bridge.clients.claude.cli_session import (_Owned, _message_content, _skill_catalog, _cli_catalog,
-                                                _set_cli_settings, _supports_compact, _compact_cli, _supports_rename, _rename_cli, MODES,
+from bridge.clients.claude.history import MAX_PAGE_BYTES, merge_live_page
+from bridge.clients.claude.cli_session import (_Owned, _message_content, _skill_message, _cli_catalog,
+                                                _set_cli_settings, _compact_capabilities, _compact_cli, _supports_rename, _rename_cli, MODES,
                                                 _verify_creation_settings, PERMISSION_OPTIONS, ResumePreflightBlocked)
 from bridge.clients.codex.remote import ssh_command
 from bridge.clients.errors import BridgeUnavailable
+from bridge.features.sessions.stream_json import JsonReader, JsonStream
 from bridge.features.network.retry import ConnectionUnavailable, TransportUnavailable, ssh_connection
 from bridge.features.network.stdio import run_with_input
 from bridge.clients.uploads import DesktopUploads
 from bridge.resources import source_text
 import ast
+
+
+@lru_cache(maxsize=2)
+def _history_helpers(module, names):
+    # Cache only the source extraction across SSH pages. A source change
+    # invalidates the key; no transcript or account data enters this cache.
+    readers = [node for node in ast.parse(module).body if isinstance(node, ast.FunctionDef) and node.name in names]
+    if len(readers) != len(names):
+        raise ValueError('Claude Code 远端历史读取模块无法加载')
+    return '\n\n'.join(ast.get_source_segment(module, node) for node in readers)
 
 
 def worker_source():
@@ -35,34 +50,55 @@ def worker_source():
         raise ValueError('Claude Code 远端归档模块无法加载')
     helper = source_text('clients/claude/file_archive.py')
     source = source.replace(marker, helper + '\narchive_file_state = state\narchive_file_change = change\narchive_supported = supported\narchive_assert_no_cli = assert_no_cli\n')
-    history = source_text('clients/claude/history.py')
-    readers = [node for node in ast.parse(history).body if isinstance(node, ast.FunctionDef) and
-               node.name in ('image_event', 'session_custom_title', 'local_command_text')]
-    if len(readers) != 3:
+    helpers = [f'MAX_PAGE_BYTES = {MAX_PAGE_BYTES}',
+               source_text('features/sessions/stream_json.py'),
+               _history_helpers(source_text('clients/claude/history.py'),
+                                ('image_event', 'session_custom_title', 'local_command_text', 'read_events'))]
+    helpers[-1] = helpers[-1].replace('    from bridge.features.sessions.stream_json import json_records\n', '')
+    marker = ('from bridge.features.sessions.stream_json import iter_wire_json, json_records, reverse_records\n'
+              'from bridge.clients.claude.history import MAX_PAGE_BYTES, image_event, session_custom_title, local_command_text, read_events')
+    if source.count(marker) != 1:
         raise ValueError('Claude Code 远端历史读取模块无法加载')
-    return source.replace('from bridge.clients.claude.history import image_event, session_custom_title, local_command_text',
-                          '\n\n'.join(ast.get_source_segment(history, node) for node in readers))
+    return source.replace(marker, '\n\n'.join(helpers))
 
 
 def _command(alias):
-    source = worker_source()
+    # Stay below the Windows command line limit as the standalone worker grows.
+    encoded = base64.b64encode(zlib.compress(worker_source().encode())).decode('ascii')
+    source = 'import base64,zlib;exec(zlib.decompress(base64.b64decode(' + repr(encoded) + ')))'
     inner = 'exec python3 -u -c ' + shlex.quote(source)
     return ssh_command(alias)[:-1] + ['exec "$SHELL" -lc ' + shlex.quote(inner)]
 
 
+def worker_reply(request, invoke):
+    """Read only transcript replies through a private spool, also on WSL."""
+    history = request.get('operation') in ('history', 'detail', 'image')
+    with tempfile.TemporaryFile() if history else nullcontext() as stream:
+        options = {'stdout': stream, 'stderr': subprocess.PIPE} if history else {'capture_output': True}
+        result = invoke(**options)
+        if result.returncode:
+            return {}
+        if not history:
+            return json.loads(result.stdout.strip())
+        size = stream.seek(0, 2)
+        stream.seek(0)
+        return JsonReader(JsonStream(stream), size).read()
+
+
 def _remote(alias, request, timeout=30):
-    try:
+    def invoke(**options):
         with ssh_connection(alias).attempt():
             try:
                 result = run_with_input(_command(alias), json.dumps(request, ensure_ascii=False)+'\n',
-                                        capture_output=True, text=True, encoding='utf-8', timeout=timeout)
+                                        text=True, encoding='utf-8', timeout=timeout, **options)
             except (OSError, subprocess.TimeoutExpired) as exc:
                 raise TransportUnavailable('SSH Claude Code 主机不可用，请检查连接') from exc
             if result.returncode == 255:
                 raise TransportUnavailable('SSH Claude Code 主机不可用，请检查连接')
-        if result.returncode != 0:
-            raise BridgeUnavailable('SSH Claude Code 主机不可用，请检查连接')
-        value = json.loads(result.stdout.strip())
+            return result
+
+    try:
+        value = worker_reply(request, invoke)
         if value.get('ok') is not True:
             raise BridgeUnavailable(value.get('message') or 'SSH Claude Code 读取失败')
         return value['value']
@@ -538,7 +574,7 @@ class RemoteClaudeCli:
                         'notice': notice,
                         'capabilities': {**row.get('capabilities', {}), 'resume': not live and not row.get('archived') and ready, 'send': live and public['connectionState'] == 'ready',
                                          'models': live, 'permissions': live, 'stop': live,
-                                         'compact': live and not owned.active and not owned.pending and _supports_compact(owned.catalog),
+                                         **_compact_capabilities(owned if live else None),
                                          'attachments': True, 'queue': False, 'steer': False, 'skills': live,
                                          'rename': public['capabilities']['rename']}}
             if row.get('archived'):
@@ -546,7 +582,7 @@ class RemoteClaudeCli:
             if action == 'catalog':
                 if not live:
                     return {'models': [], 'capabilities': {'models': False}, 'notice': '请先继续这条 Claude Code 会话'}
-                return _cli_catalog(owned, public, body.get('refresh') is True)
+                return _cli_catalog(owned, public, body.get('refresh') is True, section=body.get('section'))
             if action == 'access' and 'mode' not in body:
                 return {'status': 'accepted', 'mode': public['permissionMode'],
                         'options': [{'value': mode, 'label': label, 'description': description}
@@ -598,18 +634,11 @@ class RemoteClaudeCli:
             if action == 'send':
                 if body.get('mode') in ('queue', 'steer'):
                     raise ValueError('Claude Code CLI 暂不支持此发送选项')
-                selected = body.get('plugins') or []
-                if not isinstance(selected, list) or len(selected) > 1:
-                    raise ValueError('Claude Code CLI 每条消息只能调用一个 Skill')
-                if selected and selected[0] not in {skill['id'] for skill in _skill_catalog(owned.catalog)
-                                                    if skill['selectable']}:
-                    raise ValueError('技能已不可用，请刷新后选择')
+                message = _skill_message(owned.catalog, body.get('plugins'), body['text'])
                 with owned.condition:
                     if owned.active or owned.pending:
                         raise BridgeUnavailable('请等待当前 Claude Code 任务结束后再发送')
                 files = self._upload_files(row, body.get('resolvedFiles') or [])
-                message = ('/'+selected[0]+(' '+body['text'] if body['text'].strip() else '')
-                           if selected else body['text'])
                 content = _message_content({**body, 'text': message, 'resolvedFiles': files})
                 with owned.condition:
                     if owned.active or owned.pending:

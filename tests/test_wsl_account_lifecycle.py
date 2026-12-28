@@ -56,7 +56,7 @@ class WslOwnedAccountLifecycleTests(unittest.TestCase):
         self.process = Mock()
         self.process.poll.side_effect = lambda: 0 if self.exited else None
         self.process.wait.side_effect = self.finish
-        self.owned = SimpleNamespace(process=self.process, condition=threading.Condition(),
+        self.owned = SimpleNamespace(process=self.process, condition=threading.Condition(), finished=False,
                                      active=False, pending={}, error=None, events=[], catalog={}, model=None, permission='default',
                                      native=self.metadata['nativeId'], origin=self.metadata['origin'],
                                      cwd=self.metadata['cwd'], preflight={'status': 'ready', 'cwd': self.metadata['cwd']},
@@ -107,7 +107,7 @@ class WslOwnedAccountLifecycleTests(unittest.TestCase):
 
     def test_idle_owned_executor_released_before_switch_without_losing_thread_history_or_draft(self):
         retained = {name: (self.home / name).read_bytes() for name in ('history.jsonl', 'draft.json')}
-        with self.assertRaisesRegex(ValueError, '仍运行'), account_guard(self.bridge, 'claude', self.row):
+        with self.assertRaisesRegex(ValueError, '请先退出此 WSL 环境中的 Claude Code'), account_guard(self.bridge, 'claude', self.row):
             pass  # Reproduces the old idle-owned blocker; inspection stays passive.
         result = self.accounts.change(self.request())
         self.assertEqual(result['activeId'], self.target)

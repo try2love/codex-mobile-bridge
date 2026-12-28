@@ -3,12 +3,14 @@
 The App remains the sole initializer; native notifications/approvals reach it.
 Only request IDs are translated; no execution settings or responses are replayed.
 """
+import io
 import json
 import logging
 import secrets
 import threading
 from concurrent.futures import Future, TimeoutError
 
+from .ipc_json import FrameReader, JsonLine, iter_wire_json
 from .app_server import (AppServerUnavailable, AppServerUnknownResult, AppServerRequestNotSent,
                          AppServerMessageTooLarge)
 
@@ -16,6 +18,26 @@ from .app_server import (AppServerUnavailable, AppServerUnknownResult, AppServer
 MAX_LINE = 64 * 1024 * 1024
 METADATA_METHODS = frozenset(('thread/fork', 'thread/list', 'thread/inject_items', 'thread/name/set',
                               'thread/read', 'thread/backgroundTerminals/list', 'thread/delete'))
+
+
+def _forward_native_output(stream, router, stopped):
+    # Popen keeps stdin unbuffered; reading lines from its raw stdout would
+    # issue one OS read per byte and stall all replies behind large histories.
+    with io.BufferedReader(stream) as buffered:
+        while not stopped.is_set():
+            reader = FrameReader(JsonLine(buffered), None, 1024 * 1024, native_rpc=True)
+            message = reader.read(allow_eof=True)
+            if message is None:
+                return
+            router.from_native(message)
+
+
+def emit_native(output, message):
+    # Callers hold the output lock for the full record, including its newline.
+    for chunk in iter_wire_json(message):
+        output.write(chunk)
+    output.write(b'\n')
+    output.flush()
 
 
 class DesktopStdio:

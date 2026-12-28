@@ -1,4 +1,5 @@
 """Context readings from Claude's per-request assistant usage records."""
+from bridge.clients.claude.model import is_api_error
 
 
 def _count(value):
@@ -25,7 +26,7 @@ def context_fields(events):
             if capacity:
                 reading['contextWindow'] = capacity
             continue
-        if (event.get('type') != 'assistant' or event.get('isSidechain') or
+        if (event.get('type') != 'assistant' or is_api_error(event) or event.get('isSidechain') or
                 event.get('parent_tool_use_id') or event.get('isSynthetic') or
                 event.get('isMeta') or event.get('isCompactSummary')):
             continue

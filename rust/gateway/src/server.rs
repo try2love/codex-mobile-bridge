@@ -85,6 +85,10 @@ pub(crate) struct Gateway {
 }
 
 impl Gateway {
+    pub(crate) fn secure_transport(&self) -> bool {
+        self.origin.starts_with("https://")
+    }
+
     pub(crate) async fn remove_stale_session(&self, live: &Arc<LiveCodexThread>) {
         let id = live.thread_id();
         let mut sessions = self.live_sessions.write().await;
@@ -235,6 +239,9 @@ impl RunningGateway {
             ensure!(listeners.len() > 1, "所选局域网入口不可用");
         }
         let instance = Uuid::new_v4();
+        // Issue every listener before publishing any of them. A failed bind or
+        // certificate load must not leave a partial set of entry points alive.
+        let lan = crate::lan::configure(directory, &listeners)?;
         let codex = Arc::new(Codex::new(profile.codex_home.clone()));
         let claude = Arc::new(ClaudeCliStore::from_environment());
         let binding = std::env::var_os("CMB_DSH_BINDING")
@@ -290,6 +297,7 @@ impl RunningGateway {
         let transfer_usage = Arc::new(TransferUsageStore::open(directory)?);
         let auth = Arc::new(
             Auth::open(&profile, AuthStateStore::open(directory)?)?
+                .with_lan(lan.public)
                 .with_transfer_usage(transfer_usage),
         );
         let entries = listeners
@@ -298,7 +306,7 @@ impl RunningGateway {
                 let address = listener.local_addr()?;
                 Ok(Arc::new(Gateway {
                     directory: directory.clone(),
-                    origin: format!("http://{address}"),
+                    origin: crate::lan::origin(address),
                     local_management: address.ip().is_loopback(),
                     instance,
                     auth: auth.clone(),
@@ -358,7 +366,11 @@ impl RunningGateway {
         tokio::spawn(crate::notifications::deepseek_worker(entries[0].clone()));
         log(directory, "gateway ready")?;
         let mut http = JoinSet::new();
-        for (listener, entry) in listeners.into_iter().zip(&entries) {
+        for ((listener, entry), tls) in listeners.into_iter().zip(&entries).zip(lan.listeners) {
+            if let Some(acceptor) = tls {
+                http.spawn(crate::lan::serve(listener, acceptor, entry.clone()));
+                continue;
+            }
             http.spawn(
                 axum::serve(
                     listener,

@@ -162,7 +162,7 @@ const mode=MODE, label=LABEL, accelerator=mode==='wrong-accelerator'?'Ctrl+W':'C
 function open(){
   file.setAttribute('aria-expanded','true');content.hidden=false;
   window.fixture.expanded();
-  if(mode==='delayed-menu')setTimeout(render,200);else render();
+  if(mode==='delayed-menu')setTimeout(render,3400);else render();
 }
 function render(){
   content.innerHTML='<div role="menuitem" tabindex="0">退出登录</div><div role="menuitem" tabindex="0" class="quit"><span>'+label+'</span> <span>'+accelerator+'</span></div>';

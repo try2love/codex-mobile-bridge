@@ -570,13 +570,18 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
       await body();
       await longBody();
       const coldBodies=pages.filter(value=>value.mode==='body');
-      // Two tool chunks remain explicit; two reply chunks now arrive automatically.
-      expect(coldBodies).toHaveLength(4);
+      // Two tool chunks remain explicit. One automatic window carries both reply blocks.
+      expect(coldBodies).toHaveLength(3);
+      const windows=coldBodies.filter(({response})=>new URL(response.url()).searchParams.has('blocks'));
+      expect(windows).toHaveLength(1);
+      const reply=await windows[0].response.json();
+      expect(reply.kept).toEqual([6000,0]);
+      expect(reply.text).toContain('late.md');
       const requests=coldBodies.map(({response})=>{
         const query=new URL(response.url()).searchParams;
         return JSON.stringify(['key','version','offset'].map(key=>query.get(key)));
       });
-      expect(new Set(requests).size).toBe(4);
+      expect(new Set(requests).size).toBe(3);
       const coldBytes=await mappedBytes(pages);
       // Zero retransmission applies to committed records. Rendering is allowed
       // to finish before the independent persistence lane.
@@ -650,6 +655,8 @@ test('device usage is requested on open and signed-out users can clear selected 
     await page.locator('[data-open-appearance]:visible').first().click();
     await page.locator('#transfer-usage').click();
     await expect(page.locator('#transfer-usage-dialog [data-usage]')).toContainText(/\d[\d,.]* [KMGT]?B/);
+    await expect(page.locator('#transfer-usage-dialog th').nth(1)).toHaveText(/累计传输|Transferred/);
+    await expect(page.locator('#transfer-usage-dialog')).toContainText(/重复传输会累加|Repeated transfers count/);
     expect(summaries).toBe(1);
     await page.locator('[data-close="transfer-usage-dialog"]').click();
     const logout=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/logout');
@@ -961,6 +968,13 @@ transferTest({watch:true})('a reopened running turn reuses 100 committed steps w
     await expect(jump).toBeInViewport();
     await jump.click();
     await expect(final).toBeInViewport();
+    const wide=info.project.name.endsWith('wide');
+    if(wide){
+      await expect(finished).toHaveAttribute('aria-expanded','true');
+      await expect(contents.first()).toBeVisible();
+      await expect(contents.last()).toBeVisible();
+      await finished.click();
+    }
     await expect(finished).toHaveAttribute('aria-expanded','false');
     await expect(contents.first()).toBeHidden();
     await expect(contents.last()).toBeHidden();
@@ -1005,7 +1019,6 @@ transferTest({watch:true})('a reopened running turn reuses 100 committed steps w
     await append([event('task_complete',3809000,follow)]);
     const followDone=page.getByRole('button',{name:'已完成，用时 9 秒',exact:true});
     await expect(followDone).toBeInViewport();
-    const wide=info.project.name.endsWith('wide');
     await expect(followDone).toHaveAttribute('aria-expanded',String(wide));
     if(wide){await followDone.click();await expect(followContents.first()).toBeHidden();}
     await followDone.click();
@@ -1027,7 +1040,9 @@ transferTest({watch:true})('a reopened running turn reuses 100 committed steps w
     await expect(lastStep).toBeVisible();
     await stopControl.click();
     await expect(lastStep).toBeHidden();
-    await expect(outcome).toBeHidden();
+    // Folding cached steps keeps the interruption status readable.
+    await expect(outcome).toBeVisible();
+    await expect(outcome).toHaveText('已停止');
     await stopControl.click();
     await expect(lastStep).toBeVisible();
     await expect(outcome).toBeVisible();

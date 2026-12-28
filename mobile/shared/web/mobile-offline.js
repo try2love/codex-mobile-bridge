@@ -79,4 +79,14 @@
     window.addEventListener('message', connect);
   }
   publish({foreground: false, allowPrefetch: false, allowTransfer: false});
+  // On prompt-based bridges the verified native state can arrive before page load.
+  // Android already publishes it when its main-frame port connects.
+  if (!android) {
+    const ready = () => {
+      if (window.BridgeCloudWorkbench && !window.BridgeChatForeground)
+        window.CodexBridgeNativeOffline.request({type: 'ready'}).catch(() => {});
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ready, {once: true});
+    else ready();
+  }
 })();

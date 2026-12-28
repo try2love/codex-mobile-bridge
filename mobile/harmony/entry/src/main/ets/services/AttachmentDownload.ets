@@ -1,5 +1,6 @@
 import { common } from '@kit.AbilityKit';
-import { fileIo, picker } from '@kit.CoreFileKit';
+import { fileIo, fileUri, picker } from '@kit.CoreFileKit';
+import { filePreview } from '@kit.PreviewKit';
 import { util } from '@kit.ArkTS';
 import { GatewayHttp, GatewayResponse } from './GatewayHttp';
 import { GatewayUrl } from './GatewayUrl';
@@ -16,7 +17,7 @@ export class DownloadState {
   error: string = '';
   restart: boolean = false;
 }
-interface DownloadCheckpoint { version: number; address: string; route: string; identity: string; etag: string; state: DownloadState; }
+interface DownloadCheckpoint { version: number; address: string; route: string; identity: string; etag: string; state: DownloadState; preview?: string; }
 interface DownloadAuth { authenticated?: boolean; sessionSync?: DownloadIdentity; }
 interface DownloadIdentity { gatewayId: string; identity: string; }
 
@@ -25,6 +26,7 @@ export class AttachmentDownload {
   state: DownloadState = new DownloadState();
   private http: GatewayHttp = new GatewayHttp();
   private directory: string = '';
+  private previewName: string = '';
   private address: string = '';
   private route: string = '';
   private identity: string = '';
@@ -51,13 +53,15 @@ export class AttachmentDownload {
     if (raw) { try { name = decodeURIComponent(raw[1]); } catch {} }
     name = name.replace(/\\/g, '/').split('/').pop() || 'download';
     name = name.replace(/[\u0000-\u001f\u007f]/g, '_').trim();
-    return !name || name === '.' || name === '..' ? 'download' : name.slice(0, 180);
+    if (!name || name === '.' || name === '..') { return 'download'; }
+    const suffix = name.match(/\.[a-zA-Z0-9]{1,16}$/)?.[0] || '';
+    return name.length > 180 ? name.slice(0, 180 - suffix.length) + suffix : name;
   }
   private publish(): void { this.changed(this.state); }
-  private path(): string { return this.directory + '/attachment.part'; }
+  private path(): string { return this.directory + '/' + (this.previewName || 'attachment.part'); }
   private checkpoint(): void {
     if (!this.directory || !this.route) { return; }
-    const record: DownloadCheckpoint = { version: 1, address: this.address, route: this.route, identity: this.identity, etag: this.etag, state: this.state };
+    const record: DownloadCheckpoint = { version: 1, address: this.address, route: this.route, identity: this.identity, etag: this.etag, state: this.state, preview: this.previewName };
     const file = fileIo.openSync(this.directory + '/attachment.json.tmp', fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
     try { fileIo.writeSync(file.fd, JSON.stringify(record)); } finally { fileIo.closeSync(file); }
     fileIo.renameSync(this.directory + '/attachment.json.tmp', this.directory + '/attachment.json');
@@ -70,6 +74,10 @@ export class AttachmentDownload {
       if (fileIo.statSync(this.directory + '/attachment.json').size > 16384) { throw new Error('记录损坏'); }
       const row = JSON.parse(fileIo.readTextSync(this.directory + '/attachment.json')) as DownloadCheckpoint;
       const base = GatewayUrl.origin(row.address), state = row.state;
+      if (row.preview && /^preview-[0-9a-f-]{36}\.[a-z0-9]{1,16}$/.test(row.preview) && state.phase === 'complete') {
+        // An interrupted rename leaves the original attachment.part in place.
+        try { fileIo.statSync(this.directory + '/' + row.preview); this.previewName = row.preview; } catch {}
+      }
       if (row.version !== 1 || base !== row.address || !AttachmentDownload.accepts(base + row.route, base) ||
         !/^[a-f0-9]{64}$/.test(row.identity) || !Number.isSafeInteger(state.bytes) || state.bytes < 0 ||
         !Number.isSafeInteger(state.total) || state.total < state.bytes || state.total > 1073741824 ||
@@ -79,6 +87,9 @@ export class AttachmentDownload {
       this.state.phase = state.phase === 'complete' && state.bytes === state.total ? 'complete' : 'paused'; this.state.speed = 0;
       this.publish();
     } catch { this.cancel(); }
+    for (const name of fileIo.listFileSync(this.directory)) {
+      if (name !== this.previewName && name.startsWith('preview-')) { try { fileIo.unlinkSync(this.directory + '/' + name); } catch {} }
+    }
   }
   static strong(etag: string): boolean { return /^"[^"\r\n]{1,256}"$/.test(etag); }
   private static header(response: GatewayResponse, name: string): string {
@@ -91,10 +102,10 @@ export class AttachmentDownload {
   }
   cancel(): void {
     this.generation++; this.http.cancel();
-    for (const name of ['attachment.part', 'attachment.json', 'attachment.json.tmp']) {
+    for (const name of [this.previewName || 'attachment.part', 'attachment.json', 'attachment.json.tmp']) {
       if (this.directory) { try { fileIo.unlinkSync(this.directory + '/' + name); } catch {} }
     }
-    this.route = ''; this.state = new DownloadState(); this.state.phase = 'cancelled'; this.publish();
+    this.previewName = ''; this.route = ''; this.state = new DownloadState(); this.state.phase = 'cancelled'; this.publish();
   }
   private async authorize(base: string, cookie: string): Promise<string> {
     if (!cookie) { throw new Error('请先登录电脑网关'); }
@@ -192,13 +203,45 @@ export class AttachmentDownload {
       }
     } finally { try { fileIo.unlinkSync(incoming); } catch {} }
   }
-  async save(context: common.UIAbilityContext): Promise<void> {
+  private async authorizeFile(): Promise<() => boolean> {
     if (!this.route || this.state.phase !== 'complete') { throw new Error('下载未完成'); }
     const generation = this.generation, base = CloudScope.resolve(this.address), cookie = DeviceBinding.cookies(base);
-    if (await this.authorize(base, cookie) !== this.identity || generation !== this.generation) { throw new Error('登录身份已变化'); }
+    const current = (): boolean => generation === this.generation && this.state.phase === 'complete' &&
+      CloudScope.resolve(this.address) === base && DeviceBinding.cookies(base) === cookie;
+    if (await this.authorize(base, cookie) !== this.identity || !current()) { throw new Error('登录身份已变化'); }
+    return current;
+  }
+  static previewType(name: string): string {
+    const extension = name.toLowerCase().match(/\.([a-z0-9]{1,16})$/)?.[1] || '';
+    const formats: Record<string, string> = { 'txt': 'text/plain', 'md': 'text/plain', 'pdf': 'application/pdf',
+      'png': 'image/png', 'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'gif': 'image/gif', 'webp': 'image/webp',
+      'docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
+    return Object.keys(formats).includes(extension) ? formats[extension] : '';
+  }
+  async preview(context: common.UIAbilityContext): Promise<void> {
+    const current = await this.authorizeFile();
+    if (!current()) { return; }
+    const mimeType = AttachmentDownload.previewType(this.state.name);
+    if (!mimeType) { throw new Error('暂不支持此文件预览'); }
+    // Never grant the viewer a reusable download path. Rename instead of duplicating the file.
+    if (!this.previewName) {
+      const before = this.path(), extension = this.state.name.slice(this.state.name.lastIndexOf('.')).toLowerCase();
+      const name = 'preview-' + util.generateRandomUUID() + extension;
+      this.previewName = name;
+      try { this.checkpoint(); fileIo.renameSync(before, this.path()); }
+      catch (error) { this.previewName = ''; throw error as Error; }
+    }
+    const info: filePreview.PreviewInfo = { title: this.state.name, uri: fileUri.getUriFromPath(this.path()), mimeType };
+    await filePreview.openPreview(context, info);
+  }
+  async save(context: common.UIAbilityContext): Promise<void> {
+    const current = await this.authorizeFile();
+    if (!current()) { return; }
     const options = new picker.DocumentSaveOptions(); options.newFileNames = [this.state.name];
     const selected = await new picker.DocumentViewPicker(context).save(options);
-    if (selected.length !== 1 || generation !== this.generation || DeviceBinding.cookies(base) !== cookie) { return; }
+    if (selected.length !== 1 || !current()) { return; }
     const target = fileIo.openSync(selected[0], fileIo.OpenMode.READ_WRITE);
     try { fileIo.copyFileSync(this.path(), target.fd); } finally { fileIo.closeSync(target); }
     this.cancel();

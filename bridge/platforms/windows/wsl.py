@@ -1,6 +1,7 @@
 """WSL inventory and byte streams; daemon startup requires an explicit action."""
 import json
 import os
+import re
 import subprocess
 import threading
 import tempfile
@@ -31,8 +32,18 @@ def _distributions(running=True, *, strict=False):
     return [s.strip().lstrip('\ufeff') for s in text.splitlines() if s.strip().lstrip('\ufeff')]
 
 
+def _client_distribution(name):
+    return (isinstance(name, str) and bool(name) and not name.startswith('-')
+            and name.isprintable() and name == name.strip()
+            and name.casefold() not in ('docker-desktop', 'docker-desktop-data'))
+
+
+def installed_distributions():
+    return [name for name in _distributions(False) if _client_distribution(name)]
+
+
 def running_distributions(*, strict=False):
-    return _distributions(strict=strict)
+    return [name for name in _distributions(strict=strict) if _client_distribution(name)]
 
 
 def displayed_distributions(rows):
@@ -48,7 +59,7 @@ def displayed_distributions(rows):
 def command(distribution, user=None, allow_start=False):
     # Listing is repeated immediately before every invocation. Discovery is not
     # permission to wake a distribution later during a background request.
-    available = _distributions(False) if allow_start else running_distributions()
+    available = installed_distributions() if allow_start else running_distributions()
     if not isinstance(distribution, str) or distribution not in available:
         raise OSError('WSL 发行版已停止或不可用，请在电脑端启动后重新连接')
     args = ['wsl.exe', '--distribution', distribution]
@@ -66,6 +77,14 @@ def read(distribution, source, user=None, timeout=20, allow_start=False):
     except subprocess.TimeoutExpired as exc:
         raise TimeoutError('WSL 读取超时') from exc
     if result.returncode:
+        if allow_start:
+            # WSL reports service failures on stdout or stderr, sometimes as
+            # UTF-16. Do not expose process output, environment or paths.
+            for stream in (result.stderr, result.stdout):
+                message = stream[:8192].decode('utf-16-le' if b'\0' in stream else 'utf-8', 'replace')
+                code = re.search(r'\bWsl/(?:[A-Za-z0-9_]{1,32}/){0,5}(?:E_[A-Z0-9_]{1,64}|0x[\da-fA-F]{8}|WSL_E_[A-Z0-9_]{1,64})\b', message)
+                if code:
+                    raise OSError('WSL 启动失败，系统错误：' + code[0])
         raise OSError('WSL 读取失败，请检查发行版中的 Python 和用户权限')
     if len(result.stdout) > 24 * 1024 * 1024:
         raise OSError('WSL 响应过大')
@@ -73,6 +92,19 @@ def read(distribution, source, user=None, timeout=20, allow_start=False):
         return json.loads(result.stdout.decode('utf-8'))
     except (ValueError, UnicodeError) as exc:
         raise OSError('WSL 返回了无法识别的数据') from exc
+
+
+def start(distribution, user=None):
+    """Explicit opt-in for a single, freshly validated WSL target."""
+    if not _client_distribution(distribution):
+        raise ValueError('请选择已安装的 WSL 发行版')
+    try:
+        result = read(distribution, 'import json\nprint(json.dumps({"ok": True}))',
+                      user, timeout=65, allow_start=True)
+    except OSError as exc:
+        raise ValueError(str(exc)) from exc
+    if result != {'ok': True}:
+        raise ValueError('WSL 状态暂未确认，请刷新后重试')
 
 
 def configuration_source(user, directory):

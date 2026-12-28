@@ -107,7 +107,7 @@ class WslSessionTests(unittest.TestCase):
             'offline_delivery', 'respond', 'interrupt', 'archive', 'pin', 'rename', 'organization',
             'timeline_read', 'full_history', 'activity', 'permissions', 'settings', 'catalog',
             'creation_models', 'workspace', 'upload', 'manage_messages', '_dispatch_queued',
-            'release_connection', 'cli_connections', '_event', '_refresh', '_maintain',
+            'release_connection', 'cli_connections', 'released_cli', 'compact', '_event', '_refresh', '_maintain',
         )
         self.assertTrue(all(not hasattr(self.entry, name) for name in retired))
         self.assertTrue(hasattr(self.entry, 'account_session'))

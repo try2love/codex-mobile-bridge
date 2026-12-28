@@ -175,7 +175,8 @@ class CliDiagnosticsHttpTests(CliBridgeFixture):
         self.assertEqual(self.request('POST', route + '/reconnect', {'activate': True},
                                       headers={'Cookie': cookie})[0], 403)
         auth = {'Cookie': cookie, 'X-CSRF-Token': login['csrf']}
-        for body in ({}, {'progressive': True}, {'activate': True}, {'activate': True, 'rebuild': True}):
+        for body in ({}, {'progressive': True}, {'activate': True}, {'activate': True, 'rebuild': True},
+                     {'sshLoadedCli': True}, {'activate': True, 'sshDesktop': True}):
             with self.subTest(body=body):
                 status, _, result = self.request('POST', route + '/reconnect', body, headers=auth)
                 self.assertEqual(status, 404)

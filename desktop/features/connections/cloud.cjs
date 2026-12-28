@@ -7,12 +7,13 @@ const fields={
   'open-web':['origin','account_id','gateway_id','expected_revision','web_origin'],
   'web-access':['origin','account_id','gateway_id','allowed','expected_revision'],
   'delete-device':['origin','account_id','gateway_id','binding_id'],
+  'rename-device':['origin','account_id','gateway_id','binding_id','device_alias'],
   'signup-code':['origin','login'],'signup-verify':['origin','login','verification_code'],
   devices:[],access:['binding_id','allowed','expected_revision','confirm_pairing','replace_binding_id'],login:['origin','login','password','name'],
   register:['origin','login','password','registration_token'],
   forgot:['origin','login'],redeem:['code']
 };
-const profileActions=new Set(['status','entitlement','logout','migrate-credentials','open-web','web-access','delete-device','devices','access','redeem','set-enabled']);
+const profileActions=new Set(['status','entitlement','logout','migrate-credentials','open-web','web-access','delete-device','rename-device','devices','access','redeem','set-enabled']);
 const limits={origin:2048,web_origin:2048,login:320,password:1024,name:128,code:128,binding_id:36,replace_binding_id:36,account_id:36,gateway_id:36,verification_code:6,registration_token:43};
 
 function isExactHttpsOrigin(value){
@@ -53,6 +54,10 @@ function validateCloud(value={action:'status'}){
   if(value.profile_id!==undefined&&(typeof value.profile_id!=='string'||!/^[0-9a-f]{64}$/.test(value.profile_id)))throw Error('Invalid cloud profile');
   if(action==='set-enabled'&&!value.profile_id)throw Error('Invalid cloud profile');
   for(const key of allowed){
+    if(key==='device_alias'){
+      if(typeof value[key]!=='string'||Array.from(value[key]).length>80||/[\p{C}\p{Zl}\p{Zp}]/u.test(value[key]))throw Error('Invalid cloud field: '+key);
+      continue;
+    }
     if(key==='name'&&value[key]===undefined)continue;
     if(action==='access'&&['confirm_pairing','replace_binding_id'].includes(key)&&value[key]===undefined)continue;
     if(key==='confirm_pairing'){if(value[key]!==true||value.allowed!==true)throw Error('Invalid pairing confirmation');continue;}

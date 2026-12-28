@@ -8,7 +8,9 @@ import json
 import uuid
 from collections import OrderedDict
 
-from bridge.clients.codex.ipc_json import StoredString
+from bridge.features.sessions.stream_json import StoredString, text_length
+from bridge.features.sessions.model import reasoning_parts
+from bridge.features.sessions.review_context import ReviewCache
 
 PAGE_BYTES = 192 * 1024
 TEXT_PREVIEW = 8000
@@ -19,14 +21,10 @@ def encoded(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
 
 
-def _text_size(value):
-    return value.chars if isinstance(value, StoredString) else len(value)
-
-
 def _text_slice(parts, start, end):
     result = []
     for part in parts:
-        size = _text_size(part)
+        size = text_length(part)
         if start < size and end > 0:
             result.append(part.slice(max(0, start), min(size, end)) if isinstance(part, StoredString)
                           else part[max(0, start):end])
@@ -37,15 +35,15 @@ def _text_slice(parts, start, end):
     return ''.join(result)
 
 
-def _content_identity(value):
+def content_identity(value):
     if isinstance(value, StoredString):
         return {'ipcTextSha256': value.digest, 'chars': value.chars}
     if isinstance(value, str) and len(value) > 4096:
         return {'ipcTextSha256': hashlib.sha256(value.encode(errors='surrogatepass')).hexdigest(), 'chars': len(value)}
     if isinstance(value, dict):
-        return {key: _content_identity(part) for key, part in value.items()}
+        return {key: content_identity(part) for key, part in value.items()}
     if isinstance(value, (list, tuple)):
-        return [_content_identity(part) for part in value]
+        return [content_identity(part) for part in value]
     return value
 
 
@@ -62,7 +60,7 @@ def _activity_parts(message):
         return {key: message[key] for key in ('activityInputLength', 'activityOutputOffset')}
     if 'output' not in message:
         return {}
-    length = _text_size(message.get('text') or '')
+    length = text_length(message.get('text') or '')
     return {'activityInputLength': length,
             'activityOutputOffset': length + (2 if message.get('output') else 0)}
 
@@ -76,8 +74,12 @@ class Timeline:
         self.image_views = {}
         self.order_origin = 0
         self.details = {}
+        self.source_chars = 0
         self.detail_sources = {}
+        self.text_hashes = {}
         self.file_patches = {}
+        self.file_contexts = {}
+        self.review_cache = ReviewCache()
         self.detail_image_evidence = {}
         self.source_attachments = {}
         self.initial_users = set()
@@ -108,7 +110,11 @@ class Timeline:
                 ordinal = message.get('_timelineOrdinal', occurrences.get(identity, 0))
                 occurrences[identity] = ordinal + 1
                 entries.append((identity + (ordinal,), turn, message, message.get('_firstUser', message is first_user)))
-            if turn.get('status') == 'completed' and turn.get('fileChanges'):
+            # A settled tool can be proven even when a saved transcript lacks
+            # the turn's completion event. Never infer completion for the turn.
+            if turn.get('fileChanges') and (turn.get('status') == 'completed' or
+                    turn.get('status') == 'unknown' and turn.get('completionKnown') is False
+                    and turn.get('fileChangesBasis') == 'recorded'):
                 changes = turn['fileChanges']
                 added = sum(change['added'] for change in changes)
                 removed = sum(change['removed'] for change in changes)
@@ -116,7 +122,8 @@ class Timeline:
                            'activityType': 'file-diff',
                            'fileSummary': {'count': len(changes), 'added': added, 'removed': removed, 'basis': turn.get('fileChangesBasis', 'recorded'),
                                            'files': [{k: c[k] for k in ('path', 'added', 'removed')} for c in changes]},
-                           'text': '', '_filePatches': [c.get('diff', '') for c in changes]}
+                           'text': '', '_filePatches': [c.get('diff', '') for c in changes],
+                           '_fileContexts': [c.get('_context') for c in changes]}
                 entries.append(((turn['id'], summary['id'], summary['kind'], 0), turn, summary, False))
             if turn.get('error'):
                 entries.append(((turn['id'], 'error'), turn, None, False))
@@ -137,7 +144,9 @@ class Timeline:
         self.source_anchor = next((entry[0] for entry in entries[start:]
                                    if entry[2] is not None and entry[2].get('kind') != 'fileChanges' and not entry[2].get('_historyCarry')), None)
         rows, details, detail_sources, initial_users = [], {}, {}, set()
-        file_patches = {}
+        text_hashes = {}
+        source_chars = 0
+        file_patches, file_contexts = {}, {}
         self.source_attachments = {}
         for identity, turn, message, first_user in entries[start:]:
             if message is not None:
@@ -148,16 +157,24 @@ class Timeline:
                 parts = text if isinstance(text, tuple) else (text,)
                 activity = message['role'] in ('activity', 'fileChanges') and not assistant_output(message)
                 preview_limit = 180 if activity else TEXT_PREVIEW
-                size = sum(_text_size(part) for part in parts)
+                size = sum(text_length(part) for part in parts)
+                source_chars += size
                 attachments = [{k: str(a[k])[:4096 if k == 'path' else 300] for k in ('type', 'name', 'path', 'desktopId') if k in a}
                                for a in (message.get('attachments') or [])[:20]]
-                version_fields = [_content_identity(text), _activity_parts(message), turn.get('model'), turn.get('effort'), attachments, message.get('fileSummary'), message.get('activityFiles'),
-                                  _content_identity(message.get('_detailSource')), _content_identity(message.get('_filePatches')), message.get('agentEvent')]
-                activity_metadata = {field: message[field] for field in ('toolName', 'activityType', 'commandActions') if field in message}
+                version_fields = [content_identity(text), _activity_parts(message), turn.get('model'), turn.get('effort'), attachments, message.get('fileSummary'), message.get('activityFiles'),
+                                  content_identity(message.get('_detailSource')), content_identity(message.get('_filePatches')), message.get('agentEvent')]
+                activity_metadata = {field: message[field] for field in ('toolName', 'activityType', 'commandActions', 'sleep') if field in message}
                 if activity_metadata:
                     version_fields.append(activity_metadata)
+                contexts = message.get('_fileContexts')
+                if contexts and any(contexts):
+                    version_fields.append(content_identity(contexts))
+                    file_contexts[key] = contexts
                 version = hashlib.sha256(encoded(version_fields)).hexdigest()[:24]
-                row = {k: message[k] for k in ('role', 'kind', 'status', 'title', 'phase', 'requestId', 'interaction', 'toolName', 'activityType', 'commandActions', 'activityFiles', 'agentEvent', 'forkMessageId', 'editMessageId', 'revertStepIndex', 'revertMessageId') if k in message}
+                if isinstance(text, str) and isinstance(version_fields[0], dict):
+                    text_hashes[key] = version_fields[0]['ipcTextSha256'][:24]
+                row = {k: message[k] for k in ('role', 'kind', 'status', 'title', 'phase', 'requestId', 'interaction', 'activityFiles', 'agentEvent', 'forkMessageId', 'editMessageId', 'revertStepIndex', 'revertMessageId') if k in message}
+                row.update(activity_metadata)
                 row.update(key=key, turnId=turn['id'], order=len(rows), version=version,
                            text=_text_slice(parts, 0, preview_limit),
                            truncated=(activity and bool(text)) or size > TEXT_PREVIEW, turnStatus=turn.get('status'),
@@ -204,6 +221,10 @@ class Timeline:
                 details[key] = text
                 if message.get('_detailSource'):
                     detail_sources[key] = message['_detailSource']
+                    # Include lazy tool output without loading stored strings or
+                    # re-encoding the entire transcript just to size the window.
+                    source_chars += sum(text_length(value) for item in detail_sources[key]
+                                        for value in item.values() if isinstance(value, (str, StoredString)))
                     row['truncated'] = True
             else:
                 key = hashlib.sha256(encoded([turn['id'], 'error'])).hexdigest()[:24] + '-error'
@@ -246,7 +267,9 @@ class Timeline:
         for index, row in enumerate(rows):
             row['order'] = self.order_origin + index
         self.sequence = view['sequence']
+        self.text_hashes = text_hashes
         self.file_patches = file_patches
+        self.file_contexts = file_contexts
         # Keep native image evidence separate from response attachments, whose
         # private paths are removed by the authenticated presentation layer.
         self.image_views = {row['key']: [a['path'] for a in row.get('attachments', [])
@@ -258,6 +281,7 @@ class Timeline:
             if paths:
                 self.image_views[key] = paths
         self.rows, self.details = rows, details
+        self.source_chars = source_chars
         self.detail_sources, self.initial_users = detail_sources, initial_users
         self.detail_image_evidence.clear()
         self.positions = {row['key']: i for i, row in enumerate(rows)}
@@ -276,6 +300,8 @@ class Timeline:
                 self.conversation_rows.append(summary)
                 self.process_groups[key] = []
             self.process_groups[key].append(row)
+            if row.get('turnStatus') == 'inProgress' and row.get('sleep', {}).get('running'):
+                self.conversation_rows[-1]['sleep'] = row['sleep']
         for row in self.conversation_rows:
             if row.get('processCursor'):
                 entries = [(r['key'], r['version'], r.get('status'), r.get('title'), r.get('toolName'),
@@ -353,7 +379,7 @@ class Timeline:
             return {**self.page(projection=projection), 'reset': True}
         return {'epoch': self.epoch, 'sequence': self.sequence, 'rows': rows, 'meta': self.meta}
 
-    def detail(self, cursor, offset=0, version=None, fileIndex=None):
+    def detail(self, cursor, offset=0, version=None, fileIndex=None, *, blocks=1):
         position = self.position(cursor)
         if position is None:
             raise ValueError('这条内容已更新，请重新打开聊天')
@@ -363,7 +389,7 @@ class Timeline:
             if type(fileIndex) is not int or not 0 <= fileIndex < len(patches):
                 raise ValueError('此轮文件补丁不存在')
             text = patches[fileIndex]
-            size = _text_size(text)
+            size = text_length(text)
             offset = max(0, min(offset, size)) if version == row['version'] else 0
             end = min(size, offset + DETAIL_CHARS)
             return {'key': row['key'], 'version': row['version'], 'fileIndex': fileIndex,
@@ -383,11 +409,11 @@ class Timeline:
                 row['attachments'] = [{k: v for k, v in a.items() if k != 'data'} for a in value['attachments']]
         text = self.details[row['key']]
         parts = text if isinstance(text, tuple) else (text,)
-        size = sum(_text_size(part) for part in parts)
+        size = sum(text_length(part) for part in parts)
         offset = max(0, min(offset, size)) if version == row['version'] else 0
-        end = min(size, offset + DETAIL_CHARS)
+        end = min(size, offset + DETAIL_CHARS * blocks)
         return {'key': row['key'], 'version': row['version'], 'text': _text_slice(parts, offset, end),
-                **{field: row[field] for field in ('activityType', 'commandActions') if field in row},
+                **{field: row[field] for field in ('activityType', 'commandActions', 'sleep') if field in row},
                 **{key: row[key] for key in ('activityInputLength', 'activityOutputOffset') if key in row},
                 **({'attachments': row['attachments']} if row.get('attachments') else {}),
                 'offset': offset, 'next': end if end < size else None}
@@ -416,7 +442,7 @@ class Timeline:
         candidates = reversed(rows[max(0, end - limit):end]) if backward else rows[start:start + limit]
         selected, size = [], 0
         for row in candidates:
-            entry = {field: row[field] for field in ('key', 'version', 'role', 'kind', 'title', 'toolName', 'activityType', 'commandActions', 'status', 'turnId', 'turnStatus', 'timestamp', 'interaction', 'phase', 'originalQuestion', 'model', 'effort', 'turnStartedAt', 'turnCompletedAt', 'turnCompletionKnown', 'agentEvent') if field in row}
+            entry = {field: row[field] for field in ('key', 'version', 'role', 'kind', 'title', 'toolName', 'activityType', 'commandActions', 'sleep', 'status', 'turnId', 'turnStatus', 'timestamp', 'interaction', 'phase', 'originalQuestion', 'model', 'effort', 'turnStartedAt', 'turnCompletedAt', 'turnCompletionKnown', 'agentEvent') if field in row}
             entry['detailCursor'] = self.cursor(row['key'])
             entry.update({field: row[field] for field in ('activityInputLength', 'activityOutputOffset') if field in row})
             key = row['key']
@@ -425,10 +451,7 @@ class Timeline:
                 text = self.details.get(key, '')
                 sources = self.detail_sources.get(key)
                 if sources and row.get('kind') == 'reasoning':
-                    item = sources[0]
-                    summary = item.get('summary') or item.get('content') or ()
-                    if isinstance(summary, list):
-                        text = '\n'.join(part for part in summary if isinstance(part, str))
+                    text = '\n'.join(reasoning_parts(sources[0]))
                 elif sources and row.get('kind') == 'commandExecution':
                     text = sources[0].get('command') or ''
                 plain = row['role'] in ('assistant', 'reasoning', 'user') or row.get('kind') in ('step', 'reasoning', 'todo/write', 'plan')

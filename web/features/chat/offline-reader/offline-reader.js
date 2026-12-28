@@ -2,7 +2,7 @@
 (() => {
   const providers={codex:'Codex',claude:'Claude',deepseek:'DeepSeek',zcode:'ZCode',antigravity:'Antigravity'};
   const pending=new Map(),catalog=new Map();
-  let serial=0,selected=null,listing,hot=null,composerWritable;
+  let historyOnly=false,serial=0,selected=null,listing,hot=null,composerWritable;
   const reads=new Map();
   const cold=globalThis.document?.documentElement?.hasAttribute?.('data-bridge-offline')===true;
   function host(action,fields={}){
@@ -10,7 +10,7 @@
     return new Promise((resolve,reject)=>{
       const id=String(++serial),message={id,action,...fields};
       const timer=setTimeout(()=>{pending.delete(id);reject(Error('Offline reader unavailable'));},10000);
-      pending.set(id,{resolve,reject,timer});
+      pending.set(id,{resolve,reject,timer,patch:action==='session'&&fields.mode==='body'&&fields.fileIndex!==undefined});
       try{
         if(window.OfflineChatHost?.postMessage)window.OfflineChatHost.postMessage(JSON.stringify(message));
         else window.webkit.messageHandlers.offlineChat.postMessage(message);
@@ -22,6 +22,7 @@
     pending.delete(String(id));clearTimeout(task.timer);
     try{
       const reply=typeof value==='string'?JSON.parse(value):value;
+      if(!reply&&task.patch){task.resolve(null);return;}
       if(!reply||reply.error)throw Error(reply?.error||'Offline reader unavailable');
       task.resolve(reply);
     }catch(error){task.reject(error);}
@@ -29,7 +30,9 @@
   function list(refresh=false){
     if(refresh)listing=null;
     return listing||=(host('list').then(result=>{
-      composerWritable=result.composerWritable;
+      historyOnly=cold&&result.historyOnly===true;
+      composerWritable=historyOnly?false:result.composerWritable;
+      if(historyOnly)document.documentElement.setAttribute('data-history-only','');
       if(cold){
         if(result.nativeTheme)window.BridgeNativeTheme=result.nativeTheme;
         if(result.appearance){
@@ -101,6 +104,7 @@
             process={key,version:row.version,processCursor:row.kind==='processPage'?(row.processCursor||key):key,rows:[]};
             processes.push(process);rows.push({process});
           }
+          if(row.sleep?.running)process.sleep=row.sleep;
           if(row.kind!=='processPage')process.rows.push(row);
         }else{process=null;rows.push(row);}
       }
@@ -126,7 +130,7 @@
     return {rows,index,turns,readOnly:true,connected:false,before:state.before,hasMore:!!state.before,files:[],meta:state.meta,session:state.meta};
   }
   function recordRow(row){
-    return {...row,id:row.id||row.key,editable:false,forkable:false,detailCursor:row.detailCursor||(row.truncated?row.key:undefined),
+    return {...row,id:row.id||row.key,editable:false,forkable:false,detailCursor:row.detailCursor||(row.truncated||row.fileSummary?row.key:undefined),
       phase:row.phase||(row.role==='assistant'&&row.forkable===true?'final_answer':undefined),
       attachments:(row.attachments||[]).map(item=>({...item,offlineImage:raster(item.dataUrl)||raster(item.previewData)}))};
   }
@@ -136,7 +140,29 @@
     const first=prepend?(state?.first||0)-entries.length:0;
     if(state)state.first=first;
     const rows=(payload.rows||[]).map(row=>recordRow({...row,order:first+row.order}));
-    const turns=(payload.turns||[]).map(turn=>({...turn,processes:(turn.processes||[]).map(group=>({...group,order:first+group.order}))}));
+    const turns=(payload.turns||[]).map(turn=>{
+      // Older archives can have an extra marker before the question or after
+      // the answer. Keep its native cursor: it may own the only saved steps.
+      const messages=rows.filter(row=>row.turnId===turn.id);
+      const question=messages.find(row=>row.role==='user'&&row.interaction!=='response');
+      const answer=messages.findLast(row=>row.role==='assistant'&&row.phase==='final_answer');
+      const processes=(turn.processes||[]).map(group=>{
+        let order=first+group.order;
+        if(group.key.startsWith('offline-process:')){
+          if(question&&order<question.order)order=question.order+0.5;
+          if(answer&&order>answer.order)order=answer.order-0.5;
+        }
+        return {...group,order};
+      });
+      // A synthetic marker copied from a running step can be the last native
+      // record. Only trust explicit terminal evidence, never elapsed time.
+      if(turn.status==='inProgress'&&answer&&answer.turnCompletionKnown!==false&&
+          ['completed','failed','interrupted','cancelled','canceled'].includes(answer.turnStatus)){
+        return {...turn,processes,status:answer.turnStatus,completionKnown:answer.turnCompletionKnown,
+          startedAt:answer.turnStartedAt??turn.startedAt,completedAt:answer.turnCompletedAt??turn.completedAt};
+      }
+      return {...turn,processes};
+    });
     if(state){
       for(const row of rows)state.messages.set(row.key,{row});
       for(const turn of turns){
@@ -145,7 +171,7 @@
       }
     }
     const meta=state?.meta||{title:payload.title,readOnly:true,connected:false,requests:[],offlineSync:payload.syncedAt,offlineGaps:payload.gaps===true};
-    return {...payload,rows,index:rows,turns,files:[],readOnly:true,connected:false,meta,session:meta};
+    return {...payload,hasMore:!!payload.before,rows,index:rows,turns,files:[],readOnly:true,connected:false,meta,session:meta};
   }
   async function firstPage(archiveId){
     for(let attempt=0;attempt<30;attempt++){
@@ -170,8 +196,13 @@
     const state=reads.get(item.archiveId);
     if(!state)throw Error('Offline session changed');
     if(mode==='older'){
-      const payload=await host('session',{sessionId:item.archiveId,before:params.get('before')});
+      // A gateway read may have failed halfway through switching to the
+      // archive. Only the archive can issue the next local cursor.
+      const before=state.before;
+      if(!before)return {rows:[],index:[],turns:[],files:[],meta:state.meta,before:null,hasMore:false};
+      const payload=await host('session',{sessionId:item.archiveId,before});
       if(payload.id!==item.archiveId)throw Error('Offline session mismatch');
+      if(payload.before===before)throw Error('Offline cursor did not advance');
       state.before=payload.before;
       if(payload.recordPage===1)return projectPage(payload,state,true);
       return present(state,appendTurns(state,payload.turns),true);
@@ -193,6 +224,20 @@
     }
     if(mode==='body'){
       const saved=archived(state.messages,params.get('key')),offset=Number(params.get('offset')||0);
+      if(params.has('fileIndex')){
+        const fileIndex=Number(params.get('fileIndex')),row=saved?.row;
+        const context=params.has('fileContext'),stored=offset+(context?1e9:0);
+        const missing=()=>Object.assign(Error(context?'这段上下文尚未保存在本机':'此补丁尚未保存在离线记录中'),{code:'offline_patch_missing'});
+        if(!state.native||!Number.isSafeInteger(fileIndex)||fileIndex<0||!Number.isSafeInteger(offset)||offset<0||offset>=1e9||
+           context&&params.get('fileContext')!=='1'||
+           !row?.fileSummary?.files?.[fileIndex]||row.version!==params.get('version'))throw missing();
+        const part=await host('session',{sessionId:item.archiveId,mode:'body',key:row.key,version:row.version,fileIndex,offset:stored});
+        if(part?.key!==row.key||part.version!==row.version||part.offset!==stored||part.fileIndex!==fileIndex||
+           part.fileContext!==(context?1:undefined)||
+           part.available!==true||typeof part.text!=='string'||!part.text||
+           part.next!==null&&(!Number.isSafeInteger(part.next)||part.next<=offset))throw missing();
+        return {...part,offset,files:[]};
+      }
       if(!saved||saved.row.version!==params.get('version')||!Number.isSafeInteger(offset)||offset<0)
         throw Error('此段正文未保存到本机，请联网上看。');
       if(state.native){
@@ -210,13 +255,18 @@
     if(typeof cursor!=='string')return;
     return records.get(cursor)||records.get(cursor.slice(cursor.indexOf('.')+1));
   }
+  async function openArchive(){
+    const result=await list();
+    return {authenticated:true,csrf:'offline',uiLanguage:result.lang,computer:{name:result.name},
+      enabledClients:[...new Set([...catalog.values()].map(row=>row.provider))]};
+  }
   async function request(path,write){
     const url=new URL(path,'https://offline.invalid');
     if(write!==undefined)throw Error('Offline · Read only');
     const result=await list(),p=url.pathname,q=url.searchParams;
     const clients=[...new Map([...catalog.values()].map(row=>[row.provider,row.family]))]
       .map(([id,family])=>({id,name:providers[family],enabled:true,installed:true,available:true,selectable:true,connected:true}));
-    if(p==='/api/auth')return {authenticated:true,csrf:'offline',uiLanguage:result.lang,computer:{name:result.name},enabledClients:clients.map(row=>row.id)};
+    if(p==='/api/auth')return openArchive();
     if(p==='/api/clients')return {clients};
     const codex=/^\/api\/sessions\/([^/]+)\/sync$/.exec(p),desktop=/^\/api\/desktop-sessions\/([^/]+)\/(list|sync)$/.exec(p);
     if(codex||desktop?.[2]==='sync'){
@@ -283,6 +333,7 @@
     void host('close').catch(()=>{});return true;
   }
   function reconnect(){
+    if(historyOnly)return Promise.resolve();
     const anchor=window.OfflineChatReader.capture?.();
     return host('reconnect',selected?{sessionId:selected,...(anchor?{anchor}:{})}:{}).catch(error=>{
       document.dispatchEvent(new CustomEvent('bridge-offline-error',{detail:error.message}));
@@ -298,8 +349,13 @@
     selected=null;reads.clear();
     void list(true).catch(()=>{});
   }
-  window.OfflineChatReader={receive,request,projectPage,back,reconnect,raster,leaveSession,openAttachment,
+  window.OfflineChatReader={receive,request,openArchive,get historyOnly(){return historyOnly;},projectPage,back,reconnect,raster,leaveSession,openAttachment,
     composer(action,fields){
+      if(historyOnly){
+        if(action==='composerRead')return Promise.resolve({revision:0,value:null});
+        if(action==='composerPending')return Promise.resolve({sessions:[]});
+        return Promise.reject(Error('Offline · Read only'));
+      }
       if(!['composerRead','composerWrite','composerPending'].includes(action))return Promise.reject(Error('Unsupported composer action'));
       return host(action,fields);
     },

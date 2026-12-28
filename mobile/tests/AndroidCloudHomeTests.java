@@ -330,7 +330,59 @@ public final class AndroidCloudHomeTests extends Instrumentation {
         check(true,"restored cloud connections also refresh verified preference identity");
         runOnMainSync(app::home);until(()->card(CloudNative.A)!=null);CloudNative.displayGateway="";
     }
+    private void retainedHistory()throws Exception {
+        Context storage=new ContextWrapper(app) {
+            final File root=new File(app.getCacheDir(),"archive-test-"+System.nanoTime());
+            public File getNoBackupFilesDir(){return root;}
+            public File getCacheDir(){return new File(root,"cache");}
+        };
+        String first="http://192.0.2.1:8787",other="http://192.0.2.1:8788",last="https://tunnel.example";
+        String gateway="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",identity=gateway+gateway;
+        try(OfflineArchive archive=new OfflineArchive(storage)) {
+            OfflineArchive.Account account=archive.bind(first,"A",gateway,identity);
+            String session=new JSONArray(Arrays.asList("codex","local","12345678-1234-4234-9234-123456789010")).toString();
+            JSONObject msg=new JSONObject().put("key","answer").put("version","1").put("role","assistant").put("text","Saved").put("order",1);
+            long now=System.currentTimeMillis();
+            JSONObject turn=new JSONObject().put("id","turn").put("questionTime",now).put("messages",new JSONArray().put(msg));
+            JSONObject event=new JSONObject().put("sessionId",session).put("title","Test").put("syncedAt",now).put("clearRevision",0).put("turns",new JSONArray().put(turn));
+            archive.merge(account,event,false,"");
+            int[] copies={0};
+            DownloadProvider.OfflineWriter write=out->{copies[0]++;out.write(42);};
+            android.net.Uri original=DownloadProvider.prepareOffline(storage,account,now,identity,"saved.bin",1,write);
+            check(original.equals(DownloadProvider.prepareOffline(storage,account,now,identity,"saved.bin",1,write))
+                &&copies[0]==1,"reopening an offline attachment reuses the verified copy");
+            check(!original.equals(DownloadProvider.prepareOffline(storage,account,now,"changed","saved.bin",1,write)),
+                "equal length, different version never reuses the copy");
+            OfflineArchive.Account secondary=archive.bind(other,"B",gateway,"other");
+            check(!original.equals(DownloadProvider.prepareOffline(storage,secondary,now,identity,"saved.bin",1,write)),
+                "the same attachment in another account has a separate grant");
+            check(DownloadProvider.clearOffline(storage,java.util.Collections.singletonList(account.id),now,now+1)==2,
+                "clear only the matching account and time range");
+            DownloadProvider.prepareOffline(storage,account,now,identity,"saved.bin",1,write);
+            check(copies[0]==4,"after clearing, opening rebuilds the copy");
+            archive.status(account,"expired");
+            check(archive.linkRoute(first,last),"verified handoff links a new route");
+            OfflineArchive.Account renewed=archive.bind(first,"A",gateway,identity,last);
+            check(renewed.epoch==account.epoch+1&&archive.sessions(renewed).size()==1,"same identity renewal preserves readable sessions only");
+            check(!archive.linkRoute(first,other)&&archive.summary(renewed,true).startsWith("tunnel.example\n"),"conflicting handoff cannot replace latest successful channel");
+            archive.unlink(first,false);
+            OfflineArchive.Account detached=archive.account(renewed.id);
+            check(archive.forAddress(last)==null&&archive.sessions(detached).size()==1&&archive.summary(detached,true).contains("tunnel.example"),"removal retains last channel and offline data without routes");
+            archive.status(detached,"expired");
+            account=archive.bind(first,"A",gateway,identity);
+            check(archive.sessions(account).isEmpty(),"late expiry cannot undo unlink");
+            archive.merge(account,event,false,"");
+            archive.status(account,"revoked");
+            archive.status(account,"expired");
+            account=archive.bind(first,"A",gateway,identity);
+            check(!archive.hasReadableContent(account),"relogin after revocation needs per-session proof");
+            archive.status(account,"expired");
+            account=archive.bind(first,"A",gateway,identity);
+            check(!archive.hasReadableContent(account),"later renewal cannot restore revoked content");
+        }
+    }
     private void cloudRemoval(String direct)throws Exception {
+        retainedHistory();
         int initialOpens=CloudNative.opens;
         result.put("productionDisplayStorageAssertions",DisplayStorageTests.run(new File(app.getFilesDir(),"display-preference-tests-"+System.nanoTime())));
         CloudNative.extraProfile=true;

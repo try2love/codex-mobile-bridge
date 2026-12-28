@@ -9,6 +9,13 @@ const {QuotaDisplay:Q,AccountQuotaIndicator}=require('../web/features/accounts/q
 const windows=[{kind:'primary',remainingPercent:70,windowDurationMins:300,resetsAt:2000000000},{kind:'secondary',remainingPercent:0,windowDurationMins:10080}];
 const quota=(key='a',percent=70)=>({visible:true,accountKey:key,updatedAt:100,limits:[{id:'codex',windows:[{...windows[0],remainingPercent:percent},windows[1]]}]});
 const flatten=node=>[node,...node.children.flatMap(flatten)];
+test('wallet displays trim redundant decimal places without rounding money or losing a zero balance',()=>{
+  for(const [value,expected] of [['12.30000000','12.30'],['1020.000000','1020.00'],['3.00100000','3.001'],
+    ['-0.000001000','-0.000001'],['12345678901234567890.123456789000','12345678901234567890.123456789'],
+    [0,'0'],['0E-8','0'],['9.5','9.5'],['1000','1000'],['1E-7','1E-7'],['—','—'],[null,'']]){
+    assert.equal(Q.walletAmount(value),expected);
+  }
+});
 test('shared window projection supports Codex, Claude, daily token buckets and unknown data',()=>{
   assert.deepEqual(Q.windows(windows).map(Q.label),['5h','7d']);
   assert.equal(Q.windows([{windowDurationMins:1440,remainingPercent:45,remaining:9,total:20,unit:'tokens'}])[0].percent,45);

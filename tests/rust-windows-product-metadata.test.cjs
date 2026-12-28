@@ -7,7 +7,7 @@ const path = require('node:path');
 
 const root = path.join(__dirname, '..');
 const packager = fs.readFileSync(path.join(root, 'scripts/package-rust-windows.ps1'), 'utf8');
-const installer = fs.readFileSync(path.join(root, 'scripts/install-rust-windows-preview.ps1'), 'utf8');
+const installer = fs.readFileSync(path.join(root, 'scripts/install-rust-windows-preview.ps1'), 'utf8').replace(/\r\n/g, '\n');
 const transactionTests = fs.readFileSync(path.join(root, 'scripts/test-rust-windows-preview-install.ps1'), 'utf8');
 
 test('Windows Rust package separates product identity from Cargo helper version', () => {

@@ -1,6 +1,8 @@
 // Development-only bridge to the existing renderer service. Never starts a CLI.
 // Kept as a self-contained function so CDP can execute it without altering app.asar.
 export async function nativeRequest(request, environment) {
+  if (environment && ['login-prepare', 'login-commit', 'login-verify'].includes(request.action))
+    throw Error('Desktop sign-in requires the private desktop connection');
   // The official relay supplies the same native services and lease store. The
   // trusted runtime passes this argument; request data cannot select a transport.
   if (environment && environment.clientMode !== 'web-remote-replayable')
@@ -51,6 +53,8 @@ export async function nativeRequest(request, environment) {
     return hello;
   };
   const hasModels = typeof services.modelSelectionService?.getView === 'function';
+  const canCreateSession = () => typeof services.projectService?.prepareSession === 'function' &&
+    typeof services.projectService.readProjects === 'function' && hasModels;
   const hasSkills = typeof agent.getSkillReferenceCatalog === 'function';
   const hasAttachments = ['attachmentBeginV4', 'attachmentChunkV4', 'attachmentCommitV4', 'attachmentAbortV4']
     .every(name => typeof agent[name] === 'function');
@@ -62,9 +66,7 @@ export async function nativeRequest(request, environment) {
       const tree = await services.projectService.readTree({});
       if (tree == null) return { ready: false, stage: 'projects' };
       if (!Array.isArray(tree.tasks)) throw Error('ZCode 原 App 的项目会话服务协议不兼容');
-      const canCreate = typeof services.projectService.prepareSession === 'function' &&
-        typeof services.projectService.readProjects === 'function' && hasModels;
-      return { ready: true, ...(canCreate ? { canCreate: true } : {}) };
+      return { ready: true, ...(canCreateSession() ? { canCreate: true } : {}) };
     };
     const id = request.body?.startupId;
     if (!id) return check();
@@ -148,6 +150,150 @@ export async function nativeRequest(request, environment) {
     return { identity: digest ? [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('') : '',
       provider, name: profile.name || profile.displayName || profile.email || 'ZCode', email: profile.email || '' };
   };
+  const busySession = value => value.runtime.pendingRequestIds.length || value.projection.status !== 'idle' ||
+    value.projection.pendingPermissions.length || value.projection.activeToolCalls.length || value.projection.backgroundJobs.length;
+  if (['login-prepare', 'login-commit', 'login-verify'].includes(request.action)) {
+    const { oauthService: oauth, credentialService: vault } = services;
+    const body = request.body, slot = key + 'DesktopLogin';
+    const unavailable = { state: 'unsupported' };
+    await handshake();
+    if (!body || !['zai','bigmodel'].includes(body.provider) ||
+        !['getProviders','getAccountAvailability','restoreCachedSessionState'].every(k => typeof oauth?.[k] === 'function') ||
+        !['load','save','delete','inspectStore'].every(k => typeof vault?.[k] === 'function')) return unavailable;
+    const provider = body.provider;
+    if (!(await oauth.getProviders()).some(item => item.id === provider && item.enabled === true) ||
+        (await vault.inspectStore())?.status !== 'healthy') return unavailable;
+    const selected = async () => {
+      const current = await oauth.getAccountAvailability();
+      return current?.loginProvider === provider && current.userId === body.user &&
+        current.sessionRevision === body.revision && current.families?.includes(provider);
+    };
+    const matches = async () => {
+      if (!await selected()) return false;
+      const restored = await oauth.restoreCachedSessionState();
+      return restored?.status === 'authenticated' && restored.userInfo?.id === body.user && await selected();
+    };
+    if (request.action === 'login-verify') {
+      if (window[slot]) return { state: 'waiting' };
+      if (!await matches()) return { state: 'changed' };
+      return { state: 'verified', ...(canCreateSession() ? { canCreate: true } : {}) };
+    }
+    const pending = () => [...(window[key]?.sessions?.values() || (window[key] ? [window[key]] : []))].some(item => {
+      const live = item.lease.store.getState(), snap = live?.snapshot;
+      return live?.status !== 'live' || snap.queue.items.length || snap.pendingInteractions.length ||
+        snap.control.activeWorks.length || snap.pendingCommands?.length || snap.backgroundWorks?.length;
+    });
+    const inventory = async () => {
+      const processes = await agent.collectLocalRuntimeChildProcesses();
+      if (pending() || !Array.isArray(processes) || processes.length > 32 ||
+          processes.some(p => !Number.isInteger(p.pid) || p.pid <= 0) ||
+          new Set(processes.map(p => p.pid)).size !== processes.length) return null;
+      return processes.map(({pid, lane, workspacePath}) => ({pid, lane, workspacePath})).sort((a,b) => a.pid-b.pid);
+    };
+    // Observe only existing workspaces. A plugin helper is not a chat, and
+    // a desktop-only chat need not have a gateway conversation lease.
+    const audit = async runtime => {
+      if (!runtime.length) return false;
+      if (runtime.some(p => !p.workspacePath)) return runtime.length === 1 ? false : null;
+      try {
+        const tree = await services.projectService.readTree({ includeDeleted: true, includeDeletedTasks: true });
+        const tasks = [...tree.tasks, ...(tree.deletedTasks || [])];
+        if (tasks.some(t => t.hostId && t.hostId !== 'local')) return null;
+        for (const {pid, workspacePath, lane} of runtime) {
+          checkDeadline();
+          if (lane === 'mcp-status') continue;
+          const local = tasks.filter(t => t.workspacePath === workspacePath);
+          if (!lane && workspacePath === body.pluginWorkspace && !local.length) continue;
+          const target = {workspacePath, runtimePolicy:'existing-only'};
+          const current = await agent.getWorkspaceRuntimeIdentity(target);
+          if (current?.processId !== pid || current.workspaceKey !== workspacePath || !current.identity) return null;
+          const sessions = await agent.listSessions({...target, limit:201});
+          if (!Array.isArray(sessions) || sessions.length > 200 ||
+              local.some(t => !sessions.some(s => s.sessionId === t.taskId))) return null;
+          for (const {sessionId} of sessions) {
+            checkDeadline();
+            if (!sessionId) return null;
+            const value = await agent.readSession({...target, sessionId, messageLimit:1});
+            if (value?.session?.sessionId !== sessionId || busySession(value)) return null;
+          }
+          const still = await agent.getWorkspaceRuntimeIdentity(target);
+          if (still?.processId !== pid || still.identity !== current.identity) return null;
+        }
+        return JSON.stringify(runtime) === JSON.stringify(await inventory()) ? true : null;
+      } catch { return null; }
+    };
+    const owner = await oauth.getAccountAvailability();
+    const previous = JSON.stringify([owner.loginProvider, owner.userId, owner.sessionRevision]);
+    const runtime = await inventory();
+    if (!runtime) return { state: 'busy' };
+    const audited = await audit(runtime);
+    if (audited === null) return { state: 'busy' };
+    if (request.action === 'login-prepare') {
+      if (window[slot]?.writing) return { state: 'busy' };
+      window[slot] = { revision: body.revision, previous, runtime, agent, provider, user: body.user,
+        pluginWorkspace: body.pluginWorkspace, expiresAt: Date.now()+30000 };
+      return { state: 'prepared', hasRuntime: !!runtime.length, ...(audited ? {audited:true} : {}) };
+    }
+    const intent = window[slot];
+    if (!intent || intent.writing || intent.revision !== body.revision || intent.agent !== agent ||
+        intent.provider !== provider || intent.user !== body.user || intent.pluginWorkspace !== body.pluginWorkspace ||
+        intent.previous !== previous || Date.now() >= intent.expiresAt ||
+        JSON.stringify(intent.runtime) !== JSON.stringify(runtime)) return { state: 'changed' };
+    intent.writing = true;
+    try {
+      const { user, jwt, desktop } = body;
+      const token = value => typeof value === 'string' && value.length > 0 && value.length <= 16384 && !/\s/.test(value);
+      if (!token(jwt) || !token(desktop?.access) || !token(user) || !token(body.revision) ||
+          (desktop.refresh && !token(desktop.refresh)) || (desktop.linked && (provider !== 'zai' ||
+          !token(desktop.linked.customerId) || !token(desktop.linked.accessToken)))) return unavailable;
+      const username = desktop.name || desktop.email || user;
+      const profile = { user_id: user, name: username, ...(desktop.email ? { email: desktop.email } : {}) };
+      const target = { 'oauth:session_revision': body.revision, 'zcodejwttoken': jwt,
+        'oauth:linked_bigmodel': desktop.linked ? JSON.stringify({ userId: user, customerId: desktop.linked.customerId,
+          accessToken: desktop.linked.accessToken }) : null };
+      for (const family of ['zai','bigmodel','zai_cn']) {
+        const prefix = 'oauth:' + family + ':';
+        target[prefix+'access_token'] = family === provider ? desktop.access : null;
+        target[prefix+'refresh_token'] = family === provider ? desktop.refresh || null : null;
+        target[prefix+'user_info'] = family !== provider ? null : JSON.stringify(provider === 'zai' ? profile :
+          { id: user, username, displayName: username, rawProfile: profile });
+      }
+      target['oauth:active_provider'] = provider;
+      const keys = Object.keys(target), before = new Map(), written = [];
+      // This rollback image stays inside the original desktop process. Neither
+      // login values nor errors from the credential service cross the pipe.
+      const put = (k,v) => v === null ? vault.delete(k) : vault.save(k,v);
+      const same = async () => {
+        const now = await oauth.getAccountAvailability();
+        return JSON.stringify([now.loginProvider, now.userId, now.sessionRevision]) === previous;
+      };
+      for (const k of keys) before.set(k, await vault.load(k));
+      if (!await same() || pending() || JSON.stringify(await inventory()) !== JSON.stringify(runtime)) return { state: 'changed' };
+      try {
+        for (const k of keys) {
+          if (target[k] === before.get(k)) continue;
+          checkDeadline();
+          if (pending() || await vault.load(k) !== before.get(k) ||
+              (written.length && await vault.load('oauth:session_revision') !== body.revision)) throw Error();
+          written.push(k);
+          await put(k,target[k]);
+        }
+        for (const k of keys) if (await vault.load(k) !== target[k]) throw Error();
+        if (!await matches()) throw Error();
+        return { state: 'applied' };
+      } catch {
+        for (const k of written.reverse()) {
+          const value = await vault.load(k);
+          if (value === before.get(k)) continue;
+          if (value !== target[k] || await vault.load('oauth:session_revision') !== body.revision) return { state: 'unknown' };
+          await put(k,before.get(k));
+        }
+        for (const k of keys) if (await vault.load(k) !== before.get(k)) return { state: 'unknown' };
+        return { state: await same() ? 'restored' : 'unknown' };
+      } finally { before.clear(); }
+    } catch { return { state: 'unknown' }; }
+    finally { if (window[slot] === intent) window[slot] = { writing: false }; }
+  }
   const models = async (knownView) => {
     if (!hasModels) throw Error('ZCode 原 App 未提供模型目录');
     const view = knownView || await services.modelSelectionService.getView();
@@ -237,8 +383,7 @@ export async function nativeRequest(request, environment) {
       if (native.length > 200) return { complete: false, sessions };
       for (const row of native) {
         const value = await agent.readSession({ workspacePath, sessionId: row.sessionId, runtimePolicy: 'existing-only', messageLimit: 1 });
-        const busy = value.runtime.pendingRequestIds.length || value.projection.status !== 'idle' ||
-          value.projection.pendingPermissions.length || value.projection.activeToolCalls.length || value.projection.backgroundJobs.length;
+        const busy = busySession(value);
         const known = sessions.find(item => item.id === row.sessionId);
         if (known) { if (busy) known.status = 'active'; }
         else sessions.push({ id: row.sessionId, status: busy ? 'active' : 'idle', runtimeKnown: true });

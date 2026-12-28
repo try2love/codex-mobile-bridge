@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from bridge.clients.claude import model
 from bridge.clients.claude.adapter import Claude
-from bridge.clients.claude.cli_session import ClaudeCli, ClaudeControlRejected, ResumePreflightBlocked, _Owned, _skill_catalog, _model_catalog, _cli_catalog, _cli_selection, _set_cli_settings, _auth_ready, _events, _saved
+from bridge.clients.claude.cli_session import ClaudeCli, ClaudeControlRejected, ResumePreflightBlocked, _Owned, _skill_catalog, _model_catalog, _cli_catalog, _cli_selection, _set_cli_settings, _auth_ready, _saved
 from bridge.clients.errors import BridgeUnavailable
 from bridge.clients.manager import DesktopSessions
 from bridge.clients.uploads import DesktopUploads
@@ -141,7 +141,7 @@ class ClaudeCliContract(unittest.TestCase):
     def test_live_context_supersedes_saved_reading_and_compaction_clears_it(self):
         self.cli.listing()
         owner = SimpleNamespace(origin=self.profile['origin'], process=Mock(), error=None,
-                                condition=threading.Condition(), pending={}, active=True,
+                                condition=threading.Condition(), pending={}, active=True, finished=False,
                                 events=[{'type': 'assistant', 'message': {'id': 'live',
                                          'usage': {'input_tokens': 7, 'cache_read_input_tokens': 11}}}],
                                 model=None, permission=None, catalog={})
@@ -270,17 +270,8 @@ class ClaudeCliContract(unittest.TestCase):
         event = {'type': 'user', 'cwd': '/项目/中文目录',
                  'message': {'role': 'user', 'content': '中文标题\n正文内容'}}
         path.write_text(json.dumps(event, ensure_ascii=False)+'\n', encoding='utf-8')
-        original = Path.open
-        reads = []
-
-        def opening(target, *args, **kwargs):
-            if target == path:
-                reads.append(kwargs.get('encoding'))
-            return original(target, *args, **kwargs)
-
-        with patch.object(Path, 'open', opening):
-            self.assertEqual(_events(path), [event])
-        self.assertEqual(reads, ['utf-8'])
+        from bridge.clients.claude.history import page
+        self.assertEqual(page(path, 'fixture')[0][0]['message'], event['message'])
         saved_path = self.root/'中文项目'/(self.native + '.jsonl')
         saved_path.parent.mkdir()
         saved_path.write_text(path.read_text(encoding='utf-8'), encoding='utf-8')
@@ -543,6 +534,8 @@ class ClaudeCliContract(unittest.TestCase):
     def test_catalog_uses_only_native_loaded_user_project_and_plugin_commands(self):
         catalog = {'commands': [{'name': 'review', 'description': 'User skill'},
                     {'name': 'sample:check', 'description': 'Enabled plugin skill'},
+                    {'name': 'private', 'userInvocable': False}, {'name': 'legacy', 'user_invocable': False},
+                    {'name': 'hidden', 'hidden': True}, {'name': 'disabled', 'enabled': False},
                     {'name': 'compact', 'builtin': True}, {'name': 'invalid name'}]}
         names = {row['id']: row for row in _skill_catalog(catalog)}
         self.assertEqual(set(names), {'review', 'sample:check'})
@@ -556,6 +549,10 @@ class ClaudeCliContract(unittest.TestCase):
         owner.error = None
         self.cli.owned[self.native] = owner
         self.assertTrue(self.cli.call('detail', self.sid, {})['capabilities']['skills'])
+        owner.control.reset_mock()
+        skills = self.cli.call('catalog', self.sid, {'section': 'skills', 'refresh': True})
+        self.assertEqual({row['id'] for row in skills['skills']}, set(names))
+        owner.control.assert_not_called()
         self.assertEqual({row['id'] for row in self.cli.call('catalog', self.sid, {})['skills']}, set(names))
         with self.assertRaisesRegex(ValueError, '不可用'):
             self.cli.call('send', self.sid, {'text': 'try', 'plugins': ['private']})
@@ -837,6 +834,18 @@ class ClaudeCliModelContract(unittest.TestCase):
         self.assertEqual(len(result['models']), 2)
         self.assertEqual(len(self.owner.catalog['models']), 2)
         self.assertEqual(self.calls[0], {'subtype': 'list_models'})
+
+    def test_new_native_effort_round_trips_without_enabling_unsupported_models(self):
+        self.native_models[2]['supportedEffortLevels'] = ['future-7', 'auto', 'future-7', 'bad value', None]
+        self.native_models[3].update(supportsEffort=False, supportedEffortLevels=['future-7'])
+        rows = _cli_catalog(self.owner, {}, refresh=True)['models']
+        self.assertEqual(rows[2]['efforts'], ['auto', 'future-7'])
+        self.assertEqual(rows[3]['efforts'], [])
+        _set_cli_settings(self.owner, {'model': 'claude-sonnet-5-5', 'effort': 'future-7'})
+        self.assertEqual(self.state['effort'], 'future-7')
+        for model in ('claude-sonnet-5-5', 'claude-haiku-4-5-20251001'):
+            with self.subTest(model=model), self.assertRaises(ValueError):
+                _set_cli_settings(self.owner, {'model': model, 'effort': 'other', 'manualEffort': True})
 
     def test_empty_catalog_manual_model_and_effort_are_confirmed_by_native_settings(self):
         self.owner.catalog = {'models': []}

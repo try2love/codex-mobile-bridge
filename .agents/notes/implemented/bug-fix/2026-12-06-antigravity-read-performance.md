@@ -10,7 +10,17 @@ Status: implemented
 
 ## 决策
 
-- `bridge/platforms/antigravity.py`：在信任判断前先用纯字串 basename 过滤（仅放行 `language_server*` 与 `agy` / `agy.exe`）；为 `endpoint()` 增加 3s 正缓存（含 O(1) PID/listener 轻量复验）与 2s 负缓存（通过探针函数签名隔离测试 monkeypatch），以及 5s 已验证 AppImage PID 缓存；Linux `_listener()` 优先比对目标 socket inode 短路扫描；新增 `invalidate_endpoint_cache()`。
+在同一次详情读取里，同一来源只查找一次原生服务。线程和请求结束时丢弃查找结果，每次原生调用前后仍核验进程、映像与监听者。读取账号和写入前的身份核验继续走实时接口。校验失败后移除对应来源，下一次调用重新查找。
+
+桌面会话发送消息、切换模型和提交审批后保留当前时间线的订阅、展开状态和阅读位置，旧快照不能覆盖回执后的新状态。短时间内重进同一已确认就绪的聊天时，客户端可保留连接标识，历史预览仍不提供写权限。网关、登录身份和接入变化时丢弃这份临时状态。
+
+按 [#332](https://github.com/try2love/codex-mobile-bridge/pull/332) 复核 CLI 和 IDE 历史来源。原生步数按来源读取，过程与正文分页沿用后台读取，不额外查询账号。步数相同也可能发生结果替换。共享历史层只在明确空闲、没有待处理请求、日志修订仍一致时允许复用已核验的磁盘切片。监听到运行中、状态未知或新请求即撤销空闲证明。校验期间被淘汰的视图要求重新读取。
+
+翻页在同一份日志版本上短时复用解析结果和大字段偏移，限制缓存大小并随元数据改变失效。回滚和分叉仍直接读取日志。只在已确认原生列表缺少该会话、空闲且没有日志时跳过过期尾部探测，避免遗漏近期未写入日志的错误。尾部可选请求返回缺失时保留端点缓存。设置替换成功后再发布内存结果，连接数与空闲读包时间单独设限。
+
+过程与正文切片仅复用由两份日志版本及相同接入身份共同验证的空闲视图，保留最终版本复查和过期时间。运行中即使步数未变，也可能产生未写入日志的活动，仍回读详情。普通详情、最近消息和通知各自保留原刷新条件。
+
+- `bridge/platforms/antigravity.py` 先按映像名过滤无关进程。原生服务地址缓存命中时复查进程世代、[安装来源](2026-11-18-antigravity-appimage-runtime.md)与监听者。正缓存保留 3 秒，负缓存保留 2 秒，已验证 AppImage 运行时缓存保留 5 秒。主程序、清单等必要证据失效时不得等缓存自然过期。Linux `_listener()` 优先比对目标 socket inode，`invalidate_endpoint_cache()` 支持按来源失效。
 - `cli_session.py`：纯只读 RPC 移出 `self._lock`（保留写操作严格序列化且不重试），拆分 `_trajectories_lock` / `_quota_lock`，内部只读路径免除重复 `copy.deepcopy`（保留公开 `user_status()` / `quota_snapshot()` 拷贝隔离与 `0f8a54ad` 写前强制原生刷新）。
 - `adapter.py` & `store.py`：增加请求级 `_request_scope()` / `_available()` 复用并跳过无须 `_session()` 的分支（保持 `detail` `account_scope()` 强制刷新以兼容写前身份核验）；为 `_read_annotation_pbtxt()` 增加 512 条 `(path, mtime_ns, size)` LRU 缓存；为 `discover_projects()` 增加 5s TTL + DB stat 失效缓存。
 
@@ -27,6 +37,8 @@ Status: implemented
 热读延迟显著下降（`status` 14.8→2.8 ms、`list` 29.5→7.9 ms、`account` 93.2→18.6 ms、`detail` 133→33 ms、`tasks` 148→64 ms、`catalog` 142→55 ms），不放宽任何安全边界或写入校验。
 
 ## 验证
+
+回归覆盖两个来源共用原生会话编号、过程缓存未命中、日志不变时出现待办、读取途中淘汰缓存，以及空闲会话复用正文和工作目录。
 
 已在独立 PR 分支执行 `scripts/check-boundaries.py`、`test_antigravity*.py`、`test_pr297_safety_regressions.py` 与笔记格式校验。
 

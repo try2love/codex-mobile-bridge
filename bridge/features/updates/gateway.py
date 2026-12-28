@@ -33,7 +33,7 @@ CONFIG_FILES = ('config.json', 'desktop.json', 'desktop-appearance.json', 'auth-
                 'client-instances/entries.json', 'codex-entries/entries.json', 'cli-access/index.json',
                 'account-drafts.json', '.credential-vault/key', '.credential-vault/connections.enc',
                 '.credential-vault/cloud.enc', 'cloud-vault.json', 'cloud-account.json', 'cloud-profiles.json', 'cloud-bindings.json',
-                'cloud-access.json', 'cloud-web-access.json', 'cloud-entitlement.json', 'cloud-redemption.json',
+                'cloud-device-aliases.json', 'cloud-access.json', 'cloud-web-access.json', 'cloud-entitlement.json', 'cloud-redemption.json',
                 'zcode-official.json', 'zcode-official-auth.enc', 'zcode-official-auth.legacy.enc')
 ACCOUNT_FILES = ('index.json', 'switch.json', 'shared-daemon-stop.json', 'reset-dynamic.json',
                  'reminders.json', 'global-reset-watch.json')
@@ -614,13 +614,17 @@ def wait_parent(pid, timeout=45):
 
 def launch_app(target, transaction, plan, acknowledge=True):
     executable, _, _ = locations(target)
+    command = [str(executable)]
+    if sys.platform == 'darwin' and acknowledge:
+        from bridge.platforms.macos.updates import update_launch_command
+        command = update_launch_command(target, transaction)
     env = {**os.environ, 'CMB_UPDATE_DATA_DIR': plan['dataDir'], 'PYINSTALLER_RESET_ENVIRONMENT': '1'}
     for key in ('ELECTRON_RUN_AS_NODE', 'CMB_UPDATE_TRANSACTION', 'CMB_UPDATE_TOKEN', 'CMB_UPDATE_LAUNCHER_PID'):
         env.pop(key, None)
     if acknowledge:
         env.update(CMB_UPDATE_TRANSACTION=str(transaction), CMB_UPDATE_TOKEN=plan['token'])
     with (transaction / 'new-app.log').open('ab') as log:
-        child = subprocess.Popen([str(executable)], env=env, stdin=subprocess.DEVNULL,
+        child = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
                                  stdout=log, stderr=subprocess.STDOUT,
                                  **({'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt' else {'start_new_session': True}))
     write_json(transaction / 'launched.json', {'pid': child.pid})

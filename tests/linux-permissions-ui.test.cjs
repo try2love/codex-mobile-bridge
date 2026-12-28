@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 class Element {
-  constructor(){this.children=[];this.attributes={};this.listeners={};this.open=true;this.disabled=false;}
+  constructor(){this.children=[];this.attributes={};this.dataset={};this.listeners={};this.open=true;this.disabled=false;}
   append(...nodes){this.children.push(...nodes);}
   replaceChildren(...nodes){this.children=nodes;}
   setAttribute(key,value){this.attributes[key]=value;}

@@ -12,12 +12,11 @@ from bridge.app.lifecycle import private_json
 from bridge.app.service import Bridge
 from bridge.app.service import LiveSession
 from bridge.clients.claude.adapter import Claude
-from bridge.clients.claude.cli_session import _compact_cli, _supports_compact
+from bridge.clients.claude.cli_session import _compact_capabilities, _compact_cli, _supports_compact
 from bridge.clients.claude.model import gateway_id
 from bridge.clients.errors import BridgeUnavailable
 from bridge.features.sessions.compaction import CompactCommands
 import test_bridge
-import test_wsl_entries
 
 
 class CompactReceipts(unittest.TestCase):
@@ -59,16 +58,36 @@ class CompactReceipts(unittest.TestCase):
 
 class CodexOwnerGuard(unittest.TestCase):
     setUp = CompactReceipts.setUp
+
+    def test_terminal_error_can_compact_without_reclassifying_status(self):
+        session = LiveSession(self.sid)
+        session.connected, session.owner = True, 'original-owner'
+        last = {'turnId': 'turn-a', 'status': 'failed', 'items': [], 'error': {'message': 'session_turn_limit_exceeded'}}
+        session.state = {'id': self.sid, 'threadRuntimeStatus': {'type': 'systemError'}, 'turns': [last], 'requests': []}
+        bridge = SimpleNamespace(session=Mock(return_value=session), compact_commands=self.ledger,
+                                 assert_desktop_idle=Mock(), _call=Mock(), submit_lock=threading.Lock(), submissions={})
+        self.assertTrue(session.view()['capabilities']['compactSupported'])
+        self.assertFalse(session.view()['capabilities']['compact'])
+        last['turnCompletedAtMs'] = 5000
+        self.assertEqual(session.view()['status'], 'systemError')
+        self.assertTrue(session.view()['capabilities']['compact'])
+        bridge.submissions[self.sid + ':pending'] = {'status': 'unknown'}
+        with self.assertRaises(ValueError):
+            Bridge.compact(bridge, self.sid, self.rid)
+        bridge.submissions.clear()
+        self.assertEqual(Bridge.compact(bridge, self.sid, self.rid)['status'], 'accepted')
+        bridge._call.assert_called_once_with(session, 'thread-follower-compact-thread', {})
+
     def test_desktop_checks_only_selected_owner_and_never_activates(self):
         session = LiveSession(self.sid)
         session.connected, session.owner = True, 'original-owner'
         session.state = {'id': self.sid, 'threadRuntimeStatus': {'type': 'idle'}, 'turns': [], 'requests': []}
         bridge = SimpleNamespace(session=Mock(return_value=session), compact_commands=self.ledger,
-                                 assert_desktop_idle=Mock(), _call=Mock(), accounts=None)
+                                 assert_desktop_idle=Mock(), _call=Mock(), accounts=None, submit_lock=threading.Lock(), submissions={})
         result = Bridge.compact(bridge, self.sid, self.rid)
         self.assertEqual(result['status'], 'accepted')
         bridge.session.assert_called_once_with(self.sid, attach=False)
-        bridge.assert_desktop_idle.assert_called_once_with(timeout=8, identifiers=[self.sid])
+        bridge.assert_desktop_idle.assert_called_once_with(timeout=8, identifiers=[self.sid], compact_owner=session.owner)
         bridge._call.assert_called_once_with(session, 'thread-follower-compact-thread', {})
 
     def test_owner_change_after_preflight_is_rejected_before_intent(self):
@@ -77,35 +96,10 @@ class CodexOwnerGuard(unittest.TestCase):
         session.state = {'id': self.sid, 'threadRuntimeStatus': {'type': 'idle'}, 'turns': [], 'requests': []}
         bridge = SimpleNamespace(session=Mock(return_value=session), compact_commands=self.ledger,
                                  assert_desktop_idle=Mock(side_effect=lambda **kw:setattr(session,'owner','changed')),
-                                 _call=Mock(), accounts=None)
+                                 _call=Mock(), accounts=None, submit_lock=threading.Lock(), submissions={})
         with self.assertRaises(ValueError): Bridge.compact(bridge, self.sid, self.rid)
         bridge._call.assert_not_called()
         self.assertFalse(self.ledger.path.exists())
-
-
-class WslCompact(unittest.TestCase):
-    setUp = test_wsl_entries.WslSessionTests.setUp
-    make_entry = test_wsl_entries.WslSessionTests.make_entry
-
-    def test_native_compact_is_guarded_and_replay_safe(self):
-        native = self.entry.server.request
-        def request(method, params):
-            if method == 'thread/compact/start':
-                self.entry.server.calls.append((method, params))
-                return {}
-            return native(method, params)
-        self.entry.server.request = request
-        rid = str(uuid.uuid4())
-        result = self.entry.compact(self.identifier, rid)
-        self.assertEqual(result['status'], 'accepted')
-        self.assertEqual(self.entry.compact(self.identifier, rid), result)
-        calls = [p for m,p in self.entry.server.calls if m == 'thread/compact/start']
-        self.assertEqual(calls, [{'threadId': self.identifier}])
-
-    def test_busy_thread_is_not_interrupted_by_compact(self):
-        self.entry.server.thread['status'] = {'type': 'active', 'activeFlags': []}
-        with self.assertRaises(ValueError): self.entry.compact(self.identifier, str(uuid.uuid4()))
-        self.assertFalse(any(m == 'thread/compact/start' for m,p in self.entry.server.calls))
 
 
 class ClaudeNativeCompact(unittest.TestCase):
@@ -115,7 +109,9 @@ class ClaudeNativeCompact(unittest.TestCase):
 
     def test_cli_dispatches_registered_builtin_and_marks_active(self):
         owned = self.owned(); rid = str(uuid.uuid4())
+        self.assertEqual(_compact_capabilities(owned), {'compactSupported': True, 'compact': True})
         _compact_cli(owned, rid)
+        self.assertEqual(_compact_capabilities(owned), {'compactSupported': True, 'compact': False})
         owned.write.assert_called_once_with({'type': 'user', 'uuid': rid, 'message': {'role': 'user', 'content': '/compact'}})
         self.assertTrue(owned.active)
         with self.assertRaises(BridgeUnavailable): _compact_cli(owned, str(uuid.uuid4()))

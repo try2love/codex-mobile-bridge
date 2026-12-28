@@ -105,6 +105,8 @@ test('release caller grants reusable desktop read permissions and keeps ordinary
   assert.equal(local.jobs.reuse.permissions,undefined);
   const matrix=desktop.jobs.package.strategy.matrix.include;
   assert.ok(matrix.includes("inputs.build_target == 'intel'"));
+  const full=JSON.parse(matrix.match(/\|\| '([^']+)'\) \}\}$/)[1]);
+  assert.deepEqual(full.map(row=>[row.os,row.arch]),[['macos-15','arm64'],['macos-15-intel','x64'],['windows-latest','x64']]);
   const selected=JSON.parse(matrix.match(/inputs.build_target == 'mac-windows-reuse' && '([^']+)'/)[1]);
   assert.deepEqual(selected,[{os:'macos-26',arch:'arm64','app-dir':'mac-arm64'},{os:'windows-latest',arch:'x64'}]);
   const windows=JSON.parse(matrix.match(/inputs.build_target == 'windows-reuse' && '([^']+)'/)[1]);
@@ -171,6 +173,15 @@ test('publication requires the frozen main source for stable and keeps same-vers
   assert.throws(()=>run('2.2.3',{hotfix:true}));
   assert.throws(()=>run('2.2.3',{tag:'v2.2.3-preview.4'}));
   assert.throws(()=>run('2.2.4'));
+  assert.doesNotThrow(()=>run('2.2.4-preview.1',{main:'b'.repeat(40)}));
+  assert.throws(()=>run('2.2.4-preview.1',{hotfix:true}));
+  assert.doesNotThrow(()=>run('2.2.4-preview.2',{main:'b'.repeat(40)}));
+  assert.throws(()=>run('2.2.4-preview.2',{hotfix:true}));
+  assert.doesNotThrow(()=>run('2.2.4-preview.3',{main:'b'.repeat(40)}));
+  assert.throws(()=>run('2.2.4-preview.3',{hotfix:true}));
+  assert.doesNotThrow(()=>run('2.2.4-preview.4',{main:'b'.repeat(40)}));
+  assert.throws(()=>run('2.2.4-preview.4',{hotfix:true}));
+  assert.throws(()=>run('2.2.4-preview.5'));
   assert.doesNotThrow(()=>run('2.2.3-preview.4',{hotfix:true,main:'b'.repeat(40)}));
   const publish=workflow.jobs.publish.steps.find(step=>step.name==='Assemble, verify remote readback and publish the approved release').run;
   assert.ok(publish.includes("stable?['--prerelease=false','--latest=true']:['--prerelease','--latest=false']"));

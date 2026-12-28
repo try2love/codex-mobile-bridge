@@ -2,6 +2,7 @@
 
 import copy
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -10,7 +11,8 @@ import time
 from pathlib import Path
 
 from bridge.features.sessions.identity import same_cwd
-from bridge.features.sessions.model import context_usage, resumable_turn
+from bridge.features.sessions.model import codex_compaction_ready, context_usage, resumable_turn
+from bridge.features.sessions.sleep import record_tool_timing
 from bridge.clients.codex.app_server import (
     AppServerError, AppServerUnavailable, AppServerUnsupported, CodexAppServer)
 from bridge.clients.codex.catalog import Catalog
@@ -80,6 +82,18 @@ class CodexCliRuntime:
         state = self.home / 'app-server-daemon'
         if not socket_path.exists() and not os.path.lexists(state / 'daemon.pid'):
             return 'stopped'
+        if self.running_daemon_report():
+            return 'running'
+        if not socket_path.exists():
+            from bridge.platforms.codex_daemon_env import daemon_process_absent
+            if daemon_process_absent(self.home):
+                return 'stopped'
+        return 'unknown'
+
+    def running_daemon_report(self):
+        """Read the selected local installation's server report without starting it."""
+        if self.alias is not None:
+            return None
         try:
             executable = _local_cli(self.home, self.configured_cli)
             environment = os.environ.copy()
@@ -93,14 +107,10 @@ class CodexCliRuntime:
             if result.returncode == 0:
                 report = json.loads(result.stdout)
                 if isinstance(report, dict) and report.get('status') == 'running':
-                    return 'running'
+                    return report
         except (AppServerUnavailable, OSError, subprocess.TimeoutExpired, ValueError):
             pass
-        if not socket_path.exists():
-            from bridge.platforms.codex_daemon_env import daemon_process_absent
-            if daemon_process_absent(self.home):
-                return 'stopped'
-        return 'unknown'
+        return None
 
     def daemon_may_be_running(self):
         return self.daemon_status() != 'stopped'
@@ -199,6 +209,9 @@ class AppServerSessions:
                         continue
                     if not (turn.get('params') or {}).get('model') and (prior.get('params') or {}).get('model'):
                         turn['params'] = copy.deepcopy(prior['params'])
+                    # thread/read can omit the item event envelope.
+                    if prior.get('_sleepTimings') and prior.get('turnStartedAtMs') == turn.get('turnStartedAtMs'):
+                        turn['_sleepTimings'] = copy.deepcopy(prior['_sleepTimings'])
                 for turn_id, prior in previous_turns.items():
                     if turn_id in updated_turns and turn_id not in read_turn_ids:
                         state['turns'].append(copy.deepcopy(prior))
@@ -232,8 +245,7 @@ class AppServerSessions:
         self._check_joined_identity(thread_id)
         if desktop_method == 'thread-follower-compact-thread':
             state = self.refresh(thread_id)
-            if (state.get('threadRuntimeStatus', {}).get('type') != 'idle' or state.get('requests') or
-                    any(turn.get('status') == 'inProgress' for turn in state.get('turns', []))):
+            if not codex_compaction_ready(state):
                 raise AppServerUnavailable('请等待当前 Codex 任务结束后再压缩上下文')
             result = self.client.request('thread/compact/start', {'threadId': thread_id}, timeout=timeout)
             self._queue_refresh(thread_id)
@@ -408,14 +420,19 @@ class AppServerSessions:
 
     @staticmethod
     def _state(thread, requests, metadata):
-        status = thread.get('status') or {'type': 'idle'}
+        status = thread.get('status') or {'type': 'unknown'}
         turns = []
         for turn in thread.get('turns') or []:
             row = {'turnId': turn.get('id'), 'status': turn.get('status'),
                           'turnStartedAtMs': (turn.get('startedAt') or 0) * 1000,
                           'items': turn.get('items') or [], 'error': turn.get('error')}
+            for field in ('itemTimingsById', 'commandExecutionStartedAtMsById', 'completedItemIds'):
+                if isinstance(turn.get(field), dict):
+                    row[field] = turn[field]
             if turn.get('completedAt') is not None:
                 row['turnCompletedAtMs'] = turn['completedAt'] * 1000
+            if turn.get('willRetry'):
+                row['willRetry'] = True
             if turn.get('model'):
                 row['params'] = {'model': turn['model'], 'effort': turn.get('reasoningEffort')}
             turns.append(row)
@@ -542,6 +559,7 @@ class AppServerSessions:
                     state['turns'].append(row)
                 if method == 'turn/started':
                     row.pop('turnCompletedAtMs', None)
+                    row.pop('_sleepTimings', None)
                     model = turn.get('model') or state.get('latestModel')
                     effort = turn.get('reasoningEffort') or state.get('latestReasoningEffort')
                     if model:
@@ -576,6 +594,7 @@ class AppServerSessions:
                 turn = next((item for item in state['turns'] if item['turnId'] == params.get('turnId')), None)
                 if turn and isinstance(params.get('item'), dict):
                     item = params['item']
+                    record_tool_timing(turn, method, params)
                     items = turn['items']
                     for index, existing in enumerate(items):
                         if existing.get('id') == item.get('id'):

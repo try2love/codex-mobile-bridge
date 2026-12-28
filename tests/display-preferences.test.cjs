@@ -18,6 +18,55 @@ function gateway(id='a',values={}){
     return structuredClone({gatewayId:id,revision,values});
   }};
 }
+const listsProof=id=>({authenticated:true,displayPreferences:{...proof(id).displayPreferences,sessionLists:true}});
+test('client filters and grouping are separate changes and only allow listed values',async()=>{
+  const c=client(),g=gateway(),profile='codex:'+'f'.repeat(32);
+  await c.api.bind(listsProof('a'),g.request);
+  c.api.saveList('codex','source','desktop');c.api.saveList('claude','source','code');
+  c.api.saveList('antigravity','source','app');c.api.saveList(profile,'source','ide');
+  c.api.saveList('codex','mode','project');c.api.saveList(profile,'mode','recent');
+  c.api.saveList('deepseek','mode','project');c.api.saveList('zcode','source','desktop');
+  c.api.saveList('claude','source','ide');c.api.saveList('claude','query','private');
+  await tick();
+  assert.equal(g.calls.filter(Boolean).length,7);
+  const next=client();await next.api.bind(listsProof('a'),g.request);
+  assert.equal(next.api.getList('codex','source'),'desktop');
+  assert.equal(next.api.getList('codex','mode'),'project');
+  assert.equal(next.api.getList(profile,'source'),'ide');
+  assert.equal(next.api.getList('claude','source'),'code');
+  assert.equal(next.api.getList('deepseek','mode'),'project');
+  assert.equal(next.api.getList('antigravity','source'),'app');
+  assert.equal(next.api.getList('zcode','source'),undefined);
+  await next.api.bind(listsProof('b'),gateway('b').request);
+  assert.equal(next.api.getList(profile,'source'),undefined);
+  assert.equal(next.api.getList('codex','mode'),undefined);
+});
+test('old gateway stays local, migration never replaces a newer source or blocks other preferences',async()=>{
+  const c=client(new Map([['codex-source-filter','cli'],['list-mode','project']])),g=gateway();
+  await c.api.bind(proof('a'),g.request);
+  c.api.saveList('claude','source','cowork');c.edit({fontSize:24});await tick();
+  assert.equal(g.calls.filter(Boolean).length,1);assert.equal(g.values.appearance.fontSize,24);
+  const next=client(c.storage);await next.api.bind(proof('a'),g.request);
+  assert.equal(next.api.getList('claude','source'),'cowork');
+  await g.request('',{key:'list-source:codex',value:{value:'desktop'}});
+  await next.api.bind(listsProof('a'),g.request);
+  assert.equal(next.api.getList('codex','source'),'desktop');
+  assert.equal(g.values['list-mode:codex'].value,'project');
+  assert.equal(g.values['list-source:claude'].value,'cowork');
+  assert.ok(g.calls.filter(body=>body?.key.startsWith('list-')&&body.value.value!=='desktop').every(body=>body.ifAbsent));
+});
+test('a delayed first read and offline reload preserve explicit all and do not migrate other gateways',async()=>{
+  const c=client(),g=gateway('a',{'list-source:claude':{value:'code'}});
+  let finish;
+  const loading=c.api.bind(listsProof('a'),(path,body)=>body?g.request(path,body):new Promise(done=>finish=done));
+  c.api.saveList('claude','source','all');finish(g.snapshot());await loading;
+  assert.equal(g.values['list-source:claude'].value,'all');
+  c.navigator.onLine=false;c.api.saveList('antigravity','source','cli');
+  const next=client(c.storage),other=gateway('b');await next.api.bind(listsProof('b'),other.request);
+  assert.deepEqual(other.values,{});
+  await next.api.bind(listsProof('a'),g.request);
+  assert.equal(g.values['list-source:antigravity'].value,'cli');
+});
 test('old origin imports only once; explicit changes survive queued writes',async()=>{
   const c=client(new Map([['bridge-appearance',JSON.stringify({fontSize:18})]])),g=gateway();
   await c.api.bind(proof('a'),g.request);assert.equal(g.values.appearance.fontSize,18);

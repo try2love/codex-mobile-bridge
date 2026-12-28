@@ -1,3 +1,4 @@
+import { DirectTransport } from './DirectTransport';
 import { CloudScope } from './CloudScope';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { util } from '@kit.ArkTS';
@@ -14,17 +15,21 @@ export interface GatewayResponse {
 export class GatewayHttp {
   private sessions: Set<rcp.Session> = new Set();
   private timeout: number;
+  private revision: number = 0;
   constructor(timeout: number = 45000) { this.timeout = timeout; }
 
   private close(session: rcp.Session): void { if (this.sessions.delete(session)) { session.close(); } }
-  cancel(): void { for (const session of this.sessions) { this.close(session); } }
+  cancel(): void { this.revision++; for (const session of this.sessions) { this.close(session); } }
 
   async request(base: string, path: string, cookie: string, limit: number,
-    consume?: (data: ArrayBuffer) => void, body?: string, extra: Record<string, string> = {}): Promise<GatewayResponse> {
+    consume?: (data: ArrayBuffer) => void, body?: string, extra: Record<string, string> = {}, verifier: string = ''): Promise<GatewayResponse> {
     if (GatewayUrl.origin(base) !== base || !path.startsWith('/api/') ||
       /[%\\]|(?:^|\/)\.{1,2}(?:\/|$)/.test(path.split('?')[0]) || /[\r\n]/.test(cookie)) {
       throw new Error('无效网关请求');
     }
+    const revision = this.revision;
+    const local = await DirectTransport.route(base, cookie, verifier);
+    if (revision !== this.revision) { throw new Error('已取消连接'); }
     const chunks: Uint8Array[] = []; let bytes = 0, overflow = false, failed = false;
     let client: rcp.Session | undefined = undefined;
     client = rcp.createSession({ requestConfiguration: {
@@ -40,7 +45,7 @@ export class GatewayHttp {
     const session = client; this.sessions.add(session);
     try {
       const headers: Record<string, string> = {
-        'Origin': GatewayUrl.httpOrigin(base), 'User-Agent': MobileIdentity.userAgent(),
+        'Origin': GatewayUrl.httpOrigin(DirectTransport.secure(base)), 'User-Agent': MobileIdentity.userAgent(),
         'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Accept-Encoding': 'identity'
       };
       if (cookie.startsWith('cloud:')) { headers['X-CMB-Cloud-View'] = CloudScope.header(base, cookie); }
@@ -49,12 +54,12 @@ export class GatewayHttp {
         if (!['Range', 'If-Range', 'X-CSRF-Token'].includes(key) || /[\r\n]/.test(extra[key])) { throw new Error('无效请求头'); }
         headers[key] = extra[key];
       }
-      const request = new rcp.Request(base + path, body === undefined ? 'GET' : 'POST', headers);
+      const request = new rcp.Request(local + path, body === undefined ? 'GET' : 'POST', headers);
       if (body !== undefined) { request.content = body; }
       const response = await session.fetch(request);
       if (overflow || failed) { throw new Error('无法安全接收网关响应'); }
       // Fail closed even if the platform ever ignores the redirect option.
-      if (response.effectiveUrl && response.effectiveUrl.toString() !== base + path) {
+      if (response.effectiveUrl && response.effectiveUrl.toString() !== local + path) {
         throw new Error('网关地址发生跳转');
       }
       const joined = new Uint8Array(consume ? 0 : bytes); let offset = 0;
@@ -63,8 +68,8 @@ export class GatewayHttp {
     } finally { this.close(session); }
   }
 
-  async json(base: string, path: string, cookie: string, body?: string): Promise<Object> {
-    const response = await this.request(base, path, cookie, 2 * 1024 * 1024, undefined, body);
+  async json(base: string, path: string, cookie: string, body?: string, verifier: string = ''): Promise<Object> {
+    const response = await this.request(base, path, cookie, 2 * 1024 * 1024, undefined, body, {}, verifier);
     if (response.status !== 200) { throw new Error('网关请求失败 ' + response.status); }
     return JSON.parse(util.TextDecoder.create('utf-8', { ignoreBOM: true }).decodeToString(response.data)) as Object;
   }

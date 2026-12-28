@@ -4,7 +4,7 @@ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const root=path.resolve(__dirname,'..');
 function retried(url,attempt){const value=new URL(url,'https://gateway.test');value.searchParams.set('bridge_retry','0-'+attempt);return value.href;}
 
-function fixture({styles=[],scripts=[],deferred=false,shellSheet,preloadSupported=true,features=[],appearance=null,systemDark=false,connection,cloudWeb=false}={}){
+function fixture({styles=[],scripts=[],deferred=false,shellSheet,preloadSupported=true,features=[],appearance=null,systemDark=false,connection,cloudWeb=false,androidArchive=false}={}){
   let now=0,id=0,reloads=0;const timers=new Map(),events=new Map(),nodes=new Map(),requests=[],preloads=[],optionalRequests=[];
   function node(tag='div'){
     return {tagName:tag.toUpperCase(),hidden:false,textContent:'',style:{},dataset:{},open:false,relList:{supports:()=>preloadSupported},
@@ -25,11 +25,19 @@ function fixture({styles=[],scripts=[],deferred=false,shellSheet,preloadSupporte
   const context=vm.createContext({window,document,navigator:{userAgent:'fixture-no-secrets',connection},location:{href:'https://gateway.test/',hash:'',search:'',reload(){reloads++;}},
     localStorage:{getItem(key){return key==='bridge-appearance'?JSON.stringify(appearance):null;}},AbortController,Promise,URL,fetch(){},Date:class extends Date{static now(){return now;}},
     setTimeout(fn,delay){timers.set(++id,{fn,at:now+delay});return id;},clearTimeout(id){timers.delete(id);}});
+  if(androidArchive){
+    document.documentElement.hasAttribute=name=>name==='data-bridge-offline';
+    context.navigator.userAgent='BridgeMobile/2.2.3-Android';
+    context.location.origin='https://offline-reader.invalid';
+    context.location.replace=target=>{context.location.href=target;};
+    window.OfflineChatHost={};
+    nodes.get('bootstrap-retry').after=exit=>nodes.set('exit',exit);
+  }
   vm.runInContext(fs.readFileSync(path.join(root,'web/shared/bootstrap.js'),'utf8'),context);
   async function flush(){for(let i=0;i<8;i++)await Promise.resolve();}
   async function tick(ms){const end=now+ms;await flush();while(true){const due=[...timers].filter(([,t])=>t.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];if(!due)break;now=due[1].at;timers.delete(due[0]);due[1].fn();await flush();}now=end;await flush();}
   function finish(n,failed=false){const callback=n[failed?'onerror':'onload'];assert.equal(typeof callback,'function');if(failed)dispatch('error',{target:n});callback();}
-  return {nodes,requests,preloads,optionalRequests,window,document,dispatch,tick,finish,flush,domReady:()=>{document.readyState='interactive';domReady();},
+  return {location:context.location,nodes,requests,preloads,optionalRequests,window,document,dispatch,tick,finish,flush,domReady:()=>{document.readyState='interactive';domReady();},
     eagerFailure(){dispatch('error',{target:{id:'bridge-clipboard-script',tagName:'SCRIPT',src:'/message-actions.js?v=hash',parentNode:parent()}});},get reloads(){return reloads;}};
 }
 
@@ -76,6 +84,14 @@ test('failed eager clipboard script recovers before downstream execution without
   ui.domReady();assert.equal(ui.requests.length,1);ui.finish(ui.requests[0],true);assert.equal(ui.requests.length,2);
   assert.equal(ui.requests[0].src,retried('/message-actions.js?v=hash',2));
   assert.equal(ui.requests[1].src,retried('/message-actions.js?v=hash',3));ui.finish(ui.requests[1]);assert.equal(ui.requests[2].src,'/app.js');
+});
+
+test('an Android archive startup failure can exit without the WebView interface',()=>{
+  const ui=fixture({androidArchive:true,scripts:['/app.js']});
+  ui.window.BridgeBootstrap.failed(0,false);
+  assert.match(ui.nodes.get('bootstrap-title').textContent,/无法读取本机离线记录/);
+  ui.nodes.get('exit').onclick();
+  assert.equal(ui.location.href,'/close-history');
 });
 
 test('transient stylesheet failure recovers without showing the fatal page or changing its URL',async()=>{

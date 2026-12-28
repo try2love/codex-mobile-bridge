@@ -153,7 +153,7 @@ public final class ArtifactDownload {
    HttpURLConnection active=null;String target=url;
    try{
     for(int redirect=0;;redirect++){
-     active=(HttpURLConnection)new URL(target).openConnection();
+     active=(!update||gatewayUpdate)&&requestHeaders==null?DirectTransport.connect(target):(HttpURLConnection)new URL(target).openConnection();
      active.setConnectTimeout(15000);active.setReadTimeout(30000);active.setInstanceFollowRedirects(false);
      active.setRequestProperty("Range","bytes="+start+"-"+end);active.setRequestProperty("Accept-Encoding","identity");active.setRequestProperty("User-Agent","BridgeMobile/0.1-Android");
      if(requestHeaders!=null){for(java.util.Map.Entry<String,String> header:requestHeaders.read(target).entrySet())active.setRequestProperty(header.getKey(),header.getValue());}
@@ -162,7 +162,7 @@ public final class ArtifactDownload {
       if(!scope.equals(origin)){
        cookie=cloudCookie(cookie,origin);
        if(cookie.isEmpty())throw new Failure("登录已失效，请重新连接电脑后继续下载",false);
-       active.setRequestProperty("Origin",GatewayURL.httpOrigin(origin));
+       active.setRequestProperty("Origin",DirectTransport.secure(GatewayURL.httpOrigin(origin)));
       }
       if(cookie!=null&&!cookie.isEmpty())active.setRequestProperty("Cookie",cookie);
      }

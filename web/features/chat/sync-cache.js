@@ -26,10 +26,14 @@
       return this.ready;
     }
     get(scope,kind,keys){return this.readRefs(scope,keys.map(key=>[kind,key]));}
-    async readRefs(scope,refs){
+    async readRefs(scope,refs,onRead){
       if(!refs.length)return [];
       const db=await this.open(),store=db?.transaction('records').objectStore('records');
-      return Promise.all(refs.map(async ([kind,key])=>(store?await query(store.get(id(scope,kind,key))):this.volatile.get(id(scope,kind,key)))?.value));
+      return Promise.all(refs.map(async ([kind,key],index)=>{
+        const value=(store?await query(store.get(id(scope,kind,key))):this.volatile.get(id(scope,kind,key)))?.value;
+        onRead?.(index,value);
+        return value;
+      }));
     }
     async list(kind,scope){
       const db=await this.open();
@@ -49,13 +53,20 @@
         if(op.remove){if(store)store.delete(op.remove);else this.volatile.delete(op.remove);continue;}
         const keys=store?await query(store.index(op.field).getAllKeys([scope,op.value])):
           [...this.volatile.values()].filter(row=>row.scope===scope&&row[op.field]===op.value).map(row=>row.id);
-        for(const key of keys){if(store)store.delete(key);else this.volatile.delete(key);}
+        for(const key of keys){
+          if(op.keepBelow){
+            const [,kind,part]=JSON.parse(key);
+            if(kind==='chunk'&&Object.fromEntries(JSON.parse(part).slice(1)).offset<op.keepBelow)continue;
+          }
+          if(store)store.delete(key);else this.volatile.delete(key);
+        }
       }
       await done;return true;
     }
   }
+  const blockChars=16000;
   const fields=(value,names)=>Object.fromEntries(names.filter(name=>value?.[name]!==undefined).map(name=>[name,value[name]]));
-  const rowFields='key version id role kind turnId turnStatus order status title text timestamp phase truncated totalChars textLength byteLength attachments fileSummary activityFiles activityInputLength activityOutputOffset agentEvent toolName activityType commandActions model effort turnStartedAt turnCompletedAt turnCompletionKnown turnError originalQuestion interaction hasDetail processCursor detailCursor processCount count firstKey lastKey'.split(' ');
+  const rowFields='key version bodyChars bodyHash id role kind turnId turnStatus order status title text timestamp phase truncated totalChars textLength byteLength attachments fileSummary activityFiles activityInputLength activityOutputOffset agentEvent toolName activityType commandActions sleep model effort turnStartedAt turnCompletedAt turnCompletionKnown turnError originalQuestion interaction hasDetail processCursor detailCursor processCount count firstKey lastKey'.split(' ');
   const safeRow=row=>fields({...row,phase:row.phase||(row.role==='assistant'&&row.forkable===true?'final_answer':undefined)},rowFields);
   const contextFields=['contextUsage','contextUsageStatus','lastPromptContextUsage'];
   const safePage=page=>({
@@ -71,9 +82,32 @@
   };
   const dayOf=stamp=>{if(!stamp)return '日期未知';const d=new Date(stamp);return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');};
   const pageKey=(mode,p)=>JSON.stringify([mode,...Object.entries(p||{}).filter(([key])=>!['version','ifVersion','known','omitTurn','turnLimit'].includes(key)).sort()]);
+  // The reply being read is one page, regardless of how many transport blocks
+  // it takes. Keep its block references only for the active conversation.
+  const runningPage=pageKey('body',{});
+  const running=row=>row?.role==='assistant'&&row.bodyHash&&['inProgress','active'].includes(row.turnStatus);
   const native=()=>window.CodexBridgeNativeOffline;
   const isPhone=()=>!!(native()||typeof BridgeHost!=='undefined'&&BridgeHost.isNativeApp());
+  // Native bridges bound each message, in bytes on iOS. Large history pages
+  // can include many messages from the same turn, so split within a turn too.
+  function* nativeBatches(turns){
+    const encoder=new TextEncoder();
+    let batch=[],bytes=0;
+    for(const {id,questionTime,messages} of turns){
+      let part;
+      for(const message of messages){
+        const size=encoder.encode(JSON.stringify(message)).length+id.length*4+96;
+        if(batch.length&&bytes+size>1500000){yield batch;batch=[];bytes=0;part=null;}
+        if(!part){part={id,questionTime,messages:[]};batch.push(part);}
+        part.messages.push(message);bytes+=size;
+      }
+    }
+    if(batch.length)yield batch;
+  }
   class SessionCache {
+    deferred=new Map();
+    titles=new Map();
+    catalogQueue=new Map();
     constructor(disk){
       this.disk=disk;this.epoch=0;
       if(typeof BroadcastChannel==='function'){
@@ -87,7 +121,11 @@
     }
     supported(){return !!this.owner;}
     requireValidation(){
-      this.epoch++;this.verified.clear();
+      this.epoch++;this.verified.clear();this.runningScope=null;
+      for(const memory of this.resident.values()){
+        memory.bodyEpoch=null;delete memory.frame;delete memory.retained;delete memory.nativeReply;
+        for(const key of memory.pages.keys())if(JSON.parse(key)[0]==='body')memory.pages.delete(key);
+      }
       try{sessionStorage.setItem('bridge-cache-access-epoch',String(this.epoch));}catch{}
     }
     permitted(scope){
@@ -110,7 +148,8 @@
       const sync=auth?.sessionSync,valid=sync?.version===1&&/^[a-f0-9]{32}$/.test(sync.gatewayId)&&/^[a-f0-9]{64}$/.test(sync.identity);
       const tag=auth?.listCacheIdentity||'';
       if(this.owner?.gatewayId===sync?.gatewayId&&this.owner?.identity===sync?.identity&&tag===this.login&&valid)return;
-      this.generation++;this.verified.clear();this.seeded.clear();this.scopes.clear();this.resident.clear();
+      this.generation++;this.verified.clear();this.seeded.clear();this.scopes.clear();this.resident.clear();this.runningScope=null;
+      this.deferred.clear();this.titles.clear();this.catalogQueue.clear();this.nativeReady=null;
       this.owner=valid?{gatewayId:sync.gatewayId,identity:sync.identity}:null;this.login=tag;this.name=auth?.computer?.name||'';
       window.BridgeSyncPrefetch?.reset();
       if(this.owner){this.lastOwner=this.owner;this.nativeState=null;
@@ -127,10 +166,47 @@
     async suspend(status){
       const owner=this.owner||this.lastOwner||(()=>{try{return JSON.parse(sessionStorage.getItem('bridge-last-cache-owner'));}catch{return null;}})();
       this.generation++;this.requireValidation();this.seeded.clear();this.scopes.clear();this.resident.clear();this.owner=null;this.nativeState=null;
+      this.deferred.clear();this.titles.clear();this.catalogQueue.clear();this.nativeReady=null;
       window.BridgeSyncPrefetch?.reset();
       if(owner&&native())await native().request({type:'auth',...owner,status}).catch(()=>{});
     }
     event(type,extra={}){return native().request({type,...this.owner,...extra});}
+    updateNativeState(state){
+      const changed=this.nativeState?.clearRevision!==undefined&&this.nativeState.clearRevision!==state.clearRevision;
+      if(changed){
+        this.deferred.clear();this.titles.clear();this.catalogQueue.clear();
+        for(const memory of this.resident.values())delete memory.nativeReply;
+      }
+      this.nativeState=state;
+      return changed;
+    }
+    async catalog(provider,rows){
+      if(!this.owner||!native()||rows&&window.OfflineChatReader?.enabled)return;
+      if(this.nativeState&&this.nativeState.sessionCatalog!==1)return;
+      for(const row of rows||[]){
+        if(!row.id)continue;
+        const id=JSON.stringify([provider,provider==='codex'?row.host||'local':'local',row.id]);
+        const title=String(row.title||'').slice(0,512).replace(/[\uD800-\uDBFF]$/,'');
+        if(id.length<=4096&&this.titles.get(id)!==title)this.catalogQueue.set(id,title);
+      }
+      const owner=this.owner,state=this.nativeState||await this.nativeReady;
+      if(state?.sessionCatalog!==1||state.clearRevision===undefined)return;
+      const current=()=>owner===this.owner&&state.clearRevision===this.nativeState?.clearRevision;
+      while(this.catalogQueue.size&&current()){
+        const sessions=[];
+        for(const [id,title] of this.catalogQueue){
+          sessions.push({id,title});this.catalogQueue.delete(id);
+          if(sessions.length===100)break;
+        }
+        try{
+          await this.event('catalog',{sessions,clearRevision:state.clearRevision});
+          if(current())for(const {id,title} of sessions)this.titles.set(id,title);
+        }catch{
+          if(current())for(const {id,title} of sessions)if(!this.catalogQueue.has(id))this.catalogQueue.set(id,title);
+          break;
+        }
+      }
+    }
     active(scope){return !!this.owner&&this.scopes.has(scope);}
     memory(scope){
       let memory=this.resident.get(scope);
@@ -145,6 +221,11 @@
       Object.assign(out,{network:true,generation:this.generation,epoch:this.epoch,source,revision:memory.revision,
         clearRevision:this.nativeState?.clearRevision,nativeBinding:this.nativeReady,resident:new Map(memory.rows),bans:new Set(memory.bans)});
       if(!this.active(scope)){out.skip=true;return out;}
+      if(source==='manual'&&(mode==='recent'||mode==='body')&&this.runningScope!==scope){
+        const previous=this.resident.get(this.runningScope);
+        if(previous){previous.pages.delete(runningPage);delete previous.nativeReply;}
+        this.runningScope=scope;
+      }
       if(source!=='manual')for(const turn of memory.bans)out.append('omitTurn',turn);
       const page=memory.pages.get(pageKey(mode,params));
       out.cold=!page;
@@ -169,14 +250,29 @@
       if(out.toString().length>6500){out.delete('known');out.delete('ifVersion');out.delete('omitTurn');}
       return out;
     }
+    rememberPage(memory,key,value){
+      memory.pages.delete(key);memory.pages.set(key,value);
+      if(memory.pages.size>30){
+        const keys=memory.pages.keys(),first=keys.next().value;
+        memory.pages.delete(first===runningPage?keys.next().value:first);
+      }
+    }
     onlinePage(scope,mode,params,wire,validation){
       if(!this.active(scope)||validation.generation!==this.generation||validation.epoch!==this.epoch)return {discarded:true};
       const memory=this.memory(scope);
       if(validation.revision!==memory.revision)return {discarded:true};
       if(mode==='body'){
-        if(wire.notModified)return memory.pages.get(pageKey(mode,params))||null;
-        memory.pages.set(pageKey(mode,params),wire);
-        while(memory.pages.size>30)memory.pages.delete(memory.pages.keys().next().value);
+        if(wire.notModified)return this.residentBody(scope,params.key,params.offset)||null;
+        const row=memory.rows.get(wire.key),held=memory.pages.get(runningPage);
+        if(scope===this.runningScope&&validation.source!=='prefetch'&&running(row)&&row.version===wire.version){
+          const parts=held?.key===row.key&&held.turnId===row.turnId?held.parts:new Map();
+          parts.set(wire.offset,wire);
+          this.rememberPage(memory,runningPage,{key:row.key,turnId:row.turnId,parts});
+        }else{
+          if(held?.key===wire.key&&wire.next===null&&row?.version===wire.version&&validation.source!=='prefetch')
+            memory.pages.delete(runningPage);
+          this.rememberPage(memory,pageKey(mode,params),wire);
+        }
         return wire;
       }
       const prior=memory.pages.get(pageKey(mode,params)),index=wire.index||(wire.notModified?prior?.index:null);
@@ -189,12 +285,30 @@
         const row={...content,...item};rows.push(row);kept.push(item);
       }
       for(const key of wire.deleted||[])memory.rows.delete(key);
-      for(const row of rows){memory.rows.delete(row.key);memory.rows.set(row.key,safeRow(row));}
+      const held=memory.pages.get(runningPage);
+      if(held){
+        const prev=memory.rows.get(held.key),row=rows.find(item=>item.key===held.key);
+        const replaced=row&&(!row.truncated||row.turnId!==held.turnId||row.role!=='assistant');
+        // Keep the last running version until a changed final answer has read
+        // its verified prefix. A status-only completion needs no further read.
+        if(!prev||mode==='recent'&&!row||replaced||row&&row.version===prev.version&&!running(row)){
+          memory.pages.delete(runningPage);
+        }else if(row&&row.bodyChars<prev.bodyChars){
+          for(const offset of held.parts.keys())if(offset>=row.bodyChars)held.parts.delete(offset);
+        }
+      }
+      for(const row of rows){
+        memory.rows.delete(row.key);
+        memory.rows.set(row.key,{...safeRow(row),...fields(row,['bodyBase','baseChars','bodyTail']),
+          ...(row.bodyTail?{tailFiles:row.tailFiles||wire.files||[]}:{})});
+      }
+      if(wire.bodySync===1)memory.bodyEpoch=this.epoch;
+      if(mode==='recent'&&wire.frame&&kept.length===index.length)
+        memory.frame={token:wire.frame,index:index.map(item=>({...item})),turns:wire.turns||[]};
       while(memory.rows.size>400)memory.rows.delete(memory.rows.keys().next().value);
       if(validation.source==='manual')for(const row of rows)memory.bans.delete(row.turnId);
       const page={...wire,index:kept,rows,...(mode==='process'?{items:rows}:{})};
-      memory.pages.set(pageKey(mode,params),safePage(page));
-      while(memory.pages.size>30)memory.pages.delete(memory.pages.keys().next().value);
+      this.rememberPage(memory,pageKey(mode,params),safePage(page));
       return page;
     }
     async hydrateOnline(scope,wire,validation){
@@ -218,6 +332,7 @@
         if(!current())return null;
         const page=payload?.page;
         if(page?.recordPage!==1)return null;
+        if(page.rows?.length||page.turns?.length)this.scopes.get(scope).nativeHasHistory=true;
         if(!page.migrating||page.rows?.length||page.turns?.some(turn=>turn.processes?.length))
           return window.OfflineChatReader?.projectPage(page)||null;
         await new Promise(resolve=>setTimeout(resolve,150));
@@ -225,16 +340,133 @@
       return null;
     }
 
+    async localHints(scope,mode,params,known,preview){
+      // A cold WebView may have persistent rows even when the native port is
+      // still starting. Only advertise their versions, never grant local access.
+      const page=(await this.disk.get(scope,'page',[pageKey(mode,params)]))[0];
+      const rows=page?.index?.length?await this.disk.get(scope,'row',page.index.slice(-80).map(item=>item.key)):
+        mode==='recent'?(await preview)?.rows?.slice(-80).filter(row=>/^[0-9a-f]{24}-\d+$/.test(row.key)&&
+          /^[0-9a-f]{24}$/.test(row.version)&&!row.attachments?.length&&row.turnId&&['assistant','user'].includes(row.role)).map(safeRow):null;
+      if(!rows?.length)return null;
+      const hints=new URLSearchParams(known);
+      const resident=new Map(known.resident);
+      for(const row of rows){
+        if(!row||resident.has(row.key)||known.bans.has(row.turnId))continue;
+        resident.set(row.key,row);hints.append('known',row.key+':'+row.version);
+      }
+      if(hints.getAll('known').length>100||hints.toString().length>6500)return null;
+      return Object.assign(hints,known,{resident});
+    }
+
+    residentBody(scope,key,offset){
+      const pages=this.resident.get(scope)?.pages,held=pages?.get(runningPage);
+      const part=held&&held.key===key?held.parts.get(offset):null;
+      return part||pages?.get(pageKey('body',{key,offset}));
+    }
+    async nativePart(scope,body,source){
+      const {key,version,offset}=body,memory=this.memory(scope),revision=this.nativeState?.clearRevision;
+      // The preview and the online reader can advance at different rates.
+      // Share only one foreground reply and drop each block once both used it.
+      const preview=source==='preview';
+      let reply;
+      if(scope===this.runningScope&&source!=='prefetch'&&revision!==undefined){
+        reply=memory.nativeReply;
+        if(!reply||reply.key!==key||reply.version!==version||reply.revision!==revision){
+          reply=null;
+          if(preview)reply=memory.nativeReply={key,version,revision,parts:new Map()};
+        }
+      }
+      const held=reply?.parts.get(offset);
+      if(held){
+        if(held.preview!==preview)reply.parts.delete(offset);
+        return held.read;
+      }
+      const read=this.event('read',{sessionId:this.scopes.get(scope).sessionId,body}).then(seed=>{
+        const part=seed?.body;
+        if(revision!==this.nativeState?.clearRevision||!part||part.key!==key||part.version!==version||
+           part.offset!==offset||typeof part.text!=='string')return null;
+        const value=fields(part,['key','version','offset','next','text']);
+        if(part.noReferences===true)value.files=[];
+        return value;
+      }).catch(()=>null);
+      reply?.parts.set(offset,{preview,read});
+      const part=await read;
+      const entry=reply?.parts.get(offset);
+      if(entry?.read===read){
+        if(!part)reply.parts.delete(offset);
+        else if(preview)entry.text=part.text;
+      }
+      return part;
+    }
+    previewHints(scope,row,offset,count){
+      const memory=this.resident.get(scope),reply=memory?.nativeReply,info=this.scopes.get(scope);
+      if(!info||scope!==this.runningScope||!reply||reply.key!==row.key||reply.version!==row.version||
+         reply.revision!==this.nativeState?.clearRevision||memory.bans.has(row.turnId)||
+         this.nativeState.tombstones?.[info.sessionId]?.includes(row.turnId))return null;
+      // Never treat the preview as an authorized block or restore its file grants.
+      const hints=Array.from({length:count},(_,i)=>{
+        const text=reply.parts.get(offset+i*blockChars)?.text;
+        return text?{text}:null;
+      });
+      return hints.some(Boolean)?hints.map((hint,i)=>this.residentBody(scope,row.key,offset+i*blockChars)||hint):null;
+    }
+    async bodyWindow(scope,row,offset,count,validation,progress){
+      const memory=this.memory(scope),info=this.scopes.get(scope);
+      const valid=()=>this.active(scope)&&validation.generation===this.generation&&validation.epoch===this.epoch&&
+        validation.revision===memory.revision&&this.resident.get(scope)===memory&&!memory.bans.has(row.turnId);
+      if(!valid())return null;
+      const keys=Array.from({length:count},(_,i)=>pageKey('body',{key:row.key,offset:offset+i*blockChars}));
+      const recent=keys.map((_,i)=>this.residentBody(scope,row.key,offset+i*blockChars));
+      if(this.nativeState?.tombstones?.[info.sessionId]?.includes(row.turnId))
+        return validation.source==='manual'?keys.map(()=>null):false;
+      if(validation.source!=='prefetch'&&recent.every((part,i)=>part?.version===row.version||
+         row.bodyBase&&(part?.version===row.bodyBase||row.bodyTail&&offset+i*blockChars>=row.baseChars)))return recent;
+      const state=await this.state(scope);
+      if(!valid()||isPhone()&&(!state||validation.source==='prefetch'&&!state.allowPrefetch))return null;
+      const select=(part,i)=>part?.key===row.key&&part.offset===offset+i*blockChars&&
+        (!part.turnId||part.turnId===row.turnId)?part:null;
+      const parts=recent.map(select);
+      const hidden=removed=>removed?.includes(row.turnId)||state?.tombstones?.[info.sessionId]?.includes(row.turnId);
+      // A slow transaction can finish one block at a time. Never report even
+      // a partial window before its own deletion marker has been checked.
+      let visible=false;
+      await this.disk.readRefs(scope,[['local','removed'],...keys.map(key=>['chunk',key])],(index,value)=>{
+        if(index===0)visible=!hidden(value);
+        else{
+          const i=index-1;
+          parts[i]=select(value?.version===row.version?value:recent[i]||value,i);
+        }
+        if(visible&&valid())progress?.(parts.some(Boolean)?parts:undefined);
+      });
+      if(!valid())return false;
+      if(!visible)return validation.source==='manual'?keys.map(()=>null):false;
+      // A new WebView origin can have an empty IndexedDB and an intact native archive.
+      if(native()&&state.recordPages===1&&state.hasCachedSession!==false&&info.nativeHasHistory){
+        progress?.(parts);
+        await Promise.all(parts.map(async(part,i)=>{
+          if(part||!valid())return;
+          const body={key:row.key,version:row.version,offset:offset+i*blockChars};
+          const value=await this.nativePart(scope,body,validation.source);
+          if(!valid())return;
+          parts[i]=value;
+          progress?.(parts);
+        }));
+      }
+      return valid()?parts:null;
+    }
+
     async previewBody(scope,params){
       if(!this.active(scope))return null;
-      const owner=this.owner,gen=this.generation,epoch=this.epoch,revision=this.memory(scope).revision;
+      const owner=this.owner,gen=this.generation,epoch=this.epoch,memory=this.memory(scope),revision=memory.revision;
+      const current=()=>this.active(scope)&&owner===this.owner&&gen===this.generation&&epoch===this.epoch&&
+        memory===this.resident.get(scope)&&revision===memory.revision;
       let body;
       if(native()){
         const state=await this.nativeReady;
-        if(state?.recordPages!==1||owner!==this.owner||gen!==this.generation||epoch!==this.epoch)return null;
-        body=(await this.event('read',{sessionId:this.scopes.get(scope)?.sessionId,body:fields(params,['key','version','offset'])}))?.body;
+        if(state?.recordPages!==1||!current())return null;
+        body=await this.nativePart(scope,fields(params,['key','version','offset']),'preview');
       }else body=await this.read(scope,'body',params);
-      if(!this.active(scope)||owner!==this.owner||gen!==this.generation||epoch!==this.epoch||revision!==this.memory(scope).revision)return null;
+      if(!current())return null;
       if(body?.key!==params.key||body.version!==params.version||body.offset!==params.offset)return null;
       // Archive text is a read-only preview, never fresh file or action authority.
       return {...fields(body,['key','version','offset','text','next']),files:[]};
@@ -246,8 +478,7 @@
       try{
         const state=await this.event('state',{sessionId:this.scopes.get(scope).sessionId});
         if(!state||!this.active(scope))return null;
-        const changed=this.nativeState?.clearRevision!==undefined&&this.nativeState.clearRevision!==state.clearRevision;
-        this.nativeState=state;
+        const changed=this.updateNativeState(state);
         await this.applyNativeClear(scope,state,changed);
         return state;
       }catch{return null;}
@@ -274,7 +505,7 @@
         const memory=this.resident.get(scope);if(!memory)continue;
         memory.revision++;for(const turn of turns)memory.bans.add(turn);
         for(const [key,row] of memory.rows)if(memory.bans.has(row.turnId))memory.rows.delete(key);
-        memory.pages.clear();
+        memory.pages.clear();delete memory.frame;delete memory.retained;delete memory.nativeReply;
       }
       const detail={turnsByScope};
       if(broadcast)this.channel?.postMessage(detail);
@@ -292,11 +523,20 @@
     }
     async nativeChanged(){
       if(!this.owner||!native())return;
-      const owner=this.owner,state=await this.event('state');
+      // The page can bind before Android transfers its native message port.
+      // A later native state publication retries that authenticated binding,
+      // including when there are no cleared records to reconcile.
+      const owner=this.owner,ready=this.event('state');
+      this.nativeReady=ready.catch(()=>null);
+      const state=await ready;
       if(!state||this.owner!==owner)return;
+      const changed=this.updateNativeState(state);
+      if(!changed){
+        if(this.catalogQueue.size)void this.catalog();
+        const queued=[...this.deferred.values()];this.deferred.clear();
+        for(const retry of queued)retry();
+      }
       if(!Object.values(state.tombstones||{}).some(ids=>ids.length))return;
-      const changed=this.nativeState?.clearRevision!==undefined&&this.nativeState.clearRevision!==state.clearRevision;
-      this.nativeState=state;
       const catalogs=await this.disk.list('catalog');
       for(const {scope} of catalogs){
         const [gateway,identity]=JSON.parse(scope);
@@ -550,42 +790,101 @@
       this.verified.add(scope);
       return {...wire,index,rows};
     }
-    async commit(scope,mode,params,wire,{validation,source='manual',title}){
+    async commit(scope,mode,params,wire,{validation,source='manual',title,displayed=false,bodyParts}){
       const discard={discarded:true,index:[],rows:[],items:[],files:[],turns:[],meta:{}};
-      if(!this.active(scope)||validation&&(validation.generation!==this.generation||validation.epoch!==this.epoch))return discard;
+      const current=()=>this.active(scope)&&(!validation||validation.generation===this.generation&&(displayed||validation.epoch===this.epoch));
+      if(!current())return discard;
+      const retryKey=JSON.stringify([scope,pageKey(mode,params)]);
+      const defer=()=>{
+        if(displayed&&current()){
+          this.deferred.set(retryKey,()=>this.write(scope,mode,params,wire,{validation,source,title,displayed,bodyParts}).catch(()=>{}));
+          if(this.deferred.size>32)this.deferred.delete(this.deferred.keys().next().value);
+        }
+        return discard;
+      };
       if(validation?.network&&isPhone()&&validation.clearRevision===undefined){
-        const binding=await validation.nativeBinding;
-        if(binding?.clearRevision===undefined)return discard;
+        const initial=await validation.nativeBinding,binding=initial||this.nativeState;
+        if(binding?.clearRevision===undefined)return defer();
+        // A page painted before the port opened cannot restore a cleared turn.
+        if(!initial&&source==='manual')source='live';
         validation={...validation,clearRevision:binding.clearRevision};
       }
-      if(!this.active(scope)||validation&&(validation.generation!==this.generation||validation.epoch!==this.epoch))return discard;
+      if(!current())return discard;
       const gen=this.generation,key=pageKey(mode,params),state=await this.state(scope);
+      if(!current())return discard;
+      if(displayed&&!state)return defer();
       const [revision,removed]=await this.disk.get(scope,'local',['revision','removed']),rev=revision||0;
       if(validation&&(validation.network?validation.revision!==this.memory(scope).revision:validation.revision!==rev))return discard;
       if(validation&&isPhone()&&(validation.clearRevision===undefined||validation.clearRevision!==state?.clearRevision))return discard;
       if(isPhone()&&!state)return wire.notModified||wire.unchanged?.length?null:wire;
       const sessionId=this.scopes.get(scope).sessionId,bans=new Set([...(removed||[]),...(state?.tombstones?.[sessionId]||[])]);
       const options={source,legacyScope:this.scopes.get(scope)?.legacyScope,title:title||wire.session?.title||wire.meta?.title||'',sessionId,clearRevision:state?.clearRevision};
+      if(mode==='body'&&params.fileIndex!==undefined){
+        if(!native()||state.filePatches!==1||!displayed||wire.available!==true||typeof wire.text!=='string'||!wire.text||
+           wire.key!==params.key||wire.version!==params.version||wire.fileIndex!==params.fileIndex||wire.offset!==params.offset||
+           !Number.isSafeInteger(wire.fileIndex)||wire.fileIndex<0||!Number.isSafeInteger(wire.offset)||wire.offset<0||wire.offset>=1e9||
+           wire.fileContext!==params.fileContext||wire.fileContext!==undefined&&wire.fileContext!==1||
+           wire.next!==null&&(!Number.isSafeInteger(wire.next)||wire.next<=wire.offset))return wire;
+        const [owner]=await this.disk.get(scope,'row',[wire.key]);
+        if(!current()||owner?.version!==wire.version||!owner?.fileSummary?.files?.[wire.fileIndex]||bans.has(owner.turnId))return wire;
+        const patch={turnId:owner.turnId,...fields(wire,['key','version','fileIndex','offset','text','next','available'])};
+        // Wire offsets have at most nine digits. Use a separate range for
+        // omitted lines in all three native archives, keeping next on the wire scale.
+        if(wire.fileContext===1){
+          patch.fileContext=1;patch.offset+=1e9;
+        }else if(wire.offset===0&&Array.isArray(wire.context?.gaps)&&wire.context.gaps.length<=2048&&
+                 wire.context.gaps.every(n=>Number.isSafeInteger(n)&&n>=0)&&wire.context.gaps.reduce((a,b)=>a+b,0)<=50000){
+          patch.context={gaps:wire.context.gaps,complete:wire.context.complete===true};
+          if(['add','delete'].includes(wire.context.contentKind))patch.context.contentKind=wire.context.contentKind;
+        }
+        await this.event('merge',{...options,syncedAt:Date.now(),turns:[],deletedKeys:[],patch}).then(()=>this.deferred.delete(retryKey),defer);
+        return wire;
+      }
       if(mode==='body'){
-        const [part]=await this.disk.get(scope,'chunk',[key]);
-        if(wire.notModified)return part?.version===wire.version?part:null;
+        const memory=this.memory(scope),priorRevision=memory.revision,epoch=this.epoch;
+        if(wire.notModified){
+          const [part]=await this.disk.get(scope,'chunk',[key]);
+          return part?.version===wire.version?part:null;
+        }
         const [owner]=await this.disk.get(scope,'row',[wire.key]);
         if(!owner||bans.has(owner.turnId))return wire;
-        const boundaries=fields(wire,['activityInputLength','activityOutputOffset','activityType','commandActions']);
-        const data={...fields(wire,['key','version','offset','text','next','attachments','files']),...boundaries,turnId:owner.turnId};
-        const ops=[record(scope,'chunk',pageKey(mode,{...params,offset:wire.offset}),data,owner.turnId,wire.key)];
+        const boundaries=fields(wire,['activityInputLength','activityOutputOffset','activityType','commandActions','sleep']);
+        const parts=bodyParts||[wire];
+        if(bodyParts&&owner.version!==wire.version)return discard;
+        const data=parts.map(part=>({...fields(part,['key','version','offset','text','next','attachments','files']),...boundaries,turnId:owner.turnId}));
+        const ops=data.map(part=>record(scope,'chunk',pageKey(mode,{...params,offset:part.offset}),part,owner.turnId,wire.key));
         if(owner.version===wire.version&&Object.keys(boundaries).length){Object.assign(owner,boundaries);ops.push(record(scope,'row',wire.key,owner,owner.turnId));}
         if(!await this.disk.change(scope,ops,rev))return discard;
-        if(native()&&gen===this.generation&&this.active(scope))await this.event('merge',{...options,syncedAt:Date.now(),complete:false,
-          turns:[{id:owner.turnId,questionTime:0,messages:[{key:wire.key,version:wire.version,role:owner.role,text:owner.text||'',
-            order:owner.order||0,row:safeRow(owner),bodyPart:fields(wire,['offset','text','next'])}]}],deletedKeys:[]}).catch(()=>{});
+        // A saved chunk may be promoted while the disk is busy. Keep the
+        // confirmed version handy, without promoting a read-only preview.
+        if(!validation?.network&&current()&&this.epoch===epoch&&memory.revision===priorRevision&&
+           this.permitted(scope)&&wire.key===params.key&&owner.version===wire.version&&wire.offset===params.offset&&
+           !memory.bans.has(owner.turnId)&&Array.isArray(data[0].files)&&!memory.pages.has(key))
+          this.rememberPage(memory,key,data[0]);
+        if(native()&&current()){
+          // A missing receipt (including an older app) always gets every part.
+          const kept=memory.retained?.get(wire.key);
+          const send=bodyParts&&kept?.version===wire.version&&kept.revision===state.clearRevision
+            ?parts.filter(part=>part.offset>=kept.before):parts;
+          if(send.length)await this.event('merge',{...options,syncedAt:Date.now(),complete:false,
+            turns:[{id:owner.turnId,questionTime:0,messages:[{key:wire.key,version:wire.version,role:owner.role,text:owner.text||'',
+              order:owner.order||0,row:safeRow(owner),
+              ...(bodyParts?{bodyParts:Object.fromEntries(send.map(part=>[part.offset,{...fields(part,['offset','text','next']),
+                noReferences:part.files?.length===0&&!part.attachments}]))}
+                :{bodyPart:fields(wire,['offset','text','next'])})}]}],deletedKeys:[]}).then(()=>this.deferred.delete(retryKey),defer);
+        }
         return wire;
       }
       if(!Array.isArray(wire.index))return wire;
       const updated=new Map((wire.rows||wire.items||[]).map(row=>[row.key,row]));
       const keys=wire.index.map(item=>item.key);
       const ops=[],rows=[],turns=new Map(),turnIds=[...new Set(wire.index.map(row=>row.turnId).filter(Boolean))];
-      const [old,[previous],oldTurns]=await Promise.all([this.disk.get(scope,'row',keys),this.disk.get(scope,'local',['hot']),this.disk.get(scope,'turn',turnIds)]);
+      const cursor=mode==='process'?params.key:null;
+      const groupKey=cursor?.slice(cursor.indexOf('.')+1);
+      const [old,[previous],oldTurns,[group]]=await Promise.all([this.disk.get(scope,'row',keys),
+        this.disk.get(scope,'local',['hot']),this.disk.get(scope,'turn',turnIds),
+        groupKey?this.disk.get(scope,'row',[groupKey]):[]]);
+      const states=new Map((wire.turns||[]).map(turn=>[turn.id,turn]));
       const time=new Map(turnIds.map((t,i)=>[t,oldTurns[i]?.questionTime||0]));
       for(const turn of wire.turns||[]){
         if(dateOf(turn.questionTime))time.set(turn.id,dateOf(turn.questionTime));
@@ -601,16 +900,40 @@
           if(!held?.has(fresh.textRef))return null;
           row.text=held.get(fresh.textRef);delete row.textRef;
         }
-        if(cached&&cached.version!==row.version)ops.push({field:'parent',value:row.key});
+        if(cached&&cached.version!==row.version){
+          // Older text can only be used after the gateway validates its prefix or
+          // individual hashes. Drop unrelated, removed and out-of-range fragments.
+          const retain=row.truncated&&row.bodyHash&&cached.turnId===row.turnId&&row.role===cached.role;
+          if(!retain||cached.bodyChars>row.bodyChars)
+            ops.push({field:'parent',value:row.key,keepBelow:retain?row.bodyChars:0});
+        }
         rows.push(row);
         const body=safeRow(row);
-        if(fresh||!cached||['model','effort','timestamp','turnStartedAt','turnCompletedAt','turnCompletionKnown','turnError','turnStatus'].some(field=>cached[field]!==body[field]))
+        const state=states.get(row.turnId);
+        if(state){
+          for(const [from,to] of [['status','turnStatus'],['startedAt','turnStartedAt'],['completedAt','turnCompletedAt'],['completionKnown','turnCompletionKnown']]){
+            if(state[from]!=null)body[to]=state[from];
+          }
+        }
+        // Process pages count from zero. The archive uses conversation positions
+        // and an exclusive interval after the header, including on body updates.
+        // Leave the wire index and the displayed process page group-relative.
+        if(group?.kind==='processPage'&&group.turnId===row.turnId&&Number.isFinite(group.order)&&Number.isFinite(row.order))
+          body.order=group.order+row.order+0.25;
+        if(fresh||!cached||['order','model','effort','timestamp','turnStartedAt','turnCompletedAt','turnCompletionKnown','turnError','turnStatus'].some(field=>cached[field]!==body[field]))
           ops.push(record(scope,'row',row.key,body,row.turnId));
         if(!row.turnId)continue;
         const t=turns.get(row.turnId)||{id:row.turnId,questionTime:time.get(row.turnId)||0,messages:[]};
         if(row.role==='user'&&row.originalQuestion!==false&&row.interaction!=='response'&&!t.question){t.question=row.text;t.questionTime=dateOf(row.timestamp)||t.questionTime||dateOf(row.turnStartedAt);}
-        if(row.role==='assistant'&&row.phase!=='commentary')t.answer=row.text;
-        t.messages.push({key:row.key,version:row.version,role:row.role,text:row.text||'',order:row.order||0,row:safeRow(row)});
+        const metadata={...body};delete metadata.text;
+        // Keep the old final block out of the prefix, even at an exact
+        // boundary. Its null continuation must change when a reply grows.
+        const before=Math.floor((row.baseChars-1)/blockChars)*blockChars;
+        const base=cached||validation?.resident?.get(row.key);
+        const reuse=native()&&before>0&&base&&row.bodyBase===base.version&&base.turnId===row.turnId&&
+          base.role===row.role&&base.bodyChars===row.baseChars&&row.bodyChars>=row.baseChars;
+        t.messages.push({key:row.key,version:row.version,role:row.role,text:row.text||'',order:body.order||0,row:metadata,
+          ...(reuse?{reuseBody:{version:row.bodyBase,before}}:{})});
         turns.set(row.turnId,t);
       }
       for(const turn of turns.values())ops.push(record(scope,'turn',turn.id,{questionTime:turn.questionTime,day:dayOf(turn.questionTime)},turn.id));
@@ -644,10 +967,24 @@
         saved=false;
         try{sessionStorage.removeItem('bridge-cache-access:'+scope);}catch{}
       }
-      if(native()){
+      if(native()&&current()){
         // An empty authenticated response also confirms access to this one session.
-        await this.event('merge',{...options,syncedAt:Date.now(),complete:mode==='recent'&&!wire.hasMore,
-          turns:[...turns.values()],deletedKeys:[...deleted]}).catch(()=>{});
+        const batches=[...nativeBatches(turns.values())],syncedAt=Date.now();
+        const retained=this.memory(scope).retained=new Map();
+        if(!batches.length)batches.push([]);
+        try{
+          for(const [i,part] of batches.entries()){
+            if(!current())return discard;
+            const last=i===batches.length-1;
+            const receipt=await this.event('merge',{...options,syncedAt,complete:last&&mode==='recent'&&!wire.hasMore,
+              turns:part,deletedKeys:last?[...deleted]:[]});
+            for(const turn of part)for(const item of turn.messages){
+              if(item.reuseBody&&receipt?.retained?.[item.key]===item.reuseBody.before)
+                retained.set(item.key,{version:item.version,before:item.reuseBody.before,revision:state.clearRevision});
+            }
+          }
+          this.deferred.delete(retryKey);
+        }catch{defer();}
       }
       if(gen!==this.generation||!this.active(scope))return discard;
       if(mode==='recent')delete this.scopes.get(scope).held;
@@ -689,6 +1026,7 @@
     }
   }
   const cache=new SessionCache(new SyncDisk(isPhone()?null:globalThis.indexedDB));
+  cache.blockChars=blockChars;
   window.BridgeChatSyncCache=cache;
   window.addEventListener('offline',()=>cache.requireValidation());
   window.addEventListener('codexbridge-native-offline-state',()=>{void cache.nativeChanged().catch(()=>{});});

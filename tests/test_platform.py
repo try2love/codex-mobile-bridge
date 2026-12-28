@@ -105,7 +105,8 @@ class PlatformDataTests(unittest.TestCase):
             runtime = Path(folder) / 'OpenAI/Codex/bin/version/codex.exe'
             runtime.parent.mkdir(parents=True)
             runtime.touch()
-            with patch.dict(os.environ, {'LOCALAPPDATA': folder}):
+            with patch.dict(os.environ, {'LOCALAPPDATA': folder}), \
+                    patch('bridge.clients.codex.catalog.subprocess.run', return_value=subprocess.CompletedProcess([], 0, '')):
                 self.assertEqual(Catalog.find_runtime(), runtime)
 
     def test_utf8_history_and_global_state(self):

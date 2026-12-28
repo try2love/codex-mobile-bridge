@@ -5,6 +5,7 @@ mod auth;
 mod creation;
 #[cfg(target_os = "linux")]
 mod harness;
+mod lan;
 #[cfg(target_os = "linux")]
 pub use harness::Command as HarnessCommand;
 mod mobile_events;

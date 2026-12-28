@@ -52,6 +52,33 @@ class ArtifactCompatibilityTests(unittest.TestCase):
         link.symlink_to(outside)
         self.assertEqual(self.artifacts([str(link)]), {})
 
+    def test_file_uri_decodes_once_and_keeps_distinct_file_names(self):
+        from bridge.features.sessions.model import normalize_item
+        literal = self.project / '图%20片.png'
+        space = self.project / '图 片.png'
+        for file in (literal, space):
+            file.write_bytes(b'fixture')
+            self.assertEqual(reference_path(file.as_uri()), file)
+            image = normalize_item({'type': 'imageView', 'path': file.as_uri()})
+            self.assertEqual(image['attachments'][0]['path'], str(file))
+        self.assertEqual({item['path'] for item in self.artifacts([literal.as_uri(), space.as_uri()]).values()},
+                         {literal, space})
+        self.assertIsNone(reference_path('file://server/share/report.txt'))
+
+    def test_host_actions_match_file_uri_rules_without_network_or_parent_aliases(self):
+        from bridge.features.workspace.files import host_file_links
+        from bridge.features.workspace.paths import file_uri_path
+        for bad in ['file:///c:/foo%2fbar', 'file:///c:/foo%5cbar', 'file:///c:/foo:bar',
+                    'file://server/../share', 'file:////server/share', 'file://./share/file',
+                    'file:///C:/%2e%2e/foo', 'file://server/share:stream/file', 'file:///c:/%00foo']:
+            with self.subTest(uri=bad):
+                self.assertIsNone(file_uri_path(bad, windows=True, allow_unc=True))
+        refs = ['file:///q%3A/a%2520b', 'file:///q%3A/a%20b', 'file://server/share/file',
+                'file:///q:/folder%5creport', 'file:///q:/folder/../report']
+        links = host_file_links({'cwd': 'Q:/dir', 'turns': [{'items': [{
+            'type': 'agentMessage', 'text': '\n'.join('[file](<' + ref + '>)' for ref in refs)}]}]})
+        self.assertEqual({row['path'] for row in links}, {'q:/a%20b', 'q:/a b'})
+
     @unittest.skipUnless(os.name == 'nt', 'Windows path semantics')
     def test_windows_drive_and_extended_workspace_aliases(self):
         file = self.project / 'report.pdf'

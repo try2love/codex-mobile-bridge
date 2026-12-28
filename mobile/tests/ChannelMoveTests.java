@@ -6,7 +6,7 @@ public class ChannelMoveTests extends Context {
  static final String NAME="codex_mobile_session_"+"1".repeat(24),ID="a".repeat(32),ROOT="r".repeat(64),NEW="n".repeat(64);
  static final String SOURCE="https://10.248.248.248:8788",SAME="https://10.248.248.248:8790",HTTP="http://10.248.248.248:8790",OTHER="https://other-fixture.invalid";
  final Prefs prefs=new Prefs();final WebView web=new WebView();final Handler homeHandler=new Handler();final OfflineBridge offlineBridge=new OfflineBridge();
- int channelTicket=1;String origin,pageOrigin,arrivingVia="";boolean pageReady=true;
+ int channelTicket=1;String origin,pageOrigin,directBase,arrivingVia="";boolean pageReady=true;
  final Map<String,String> channelCookieOwners=new HashMap<>();
  boolean submitted;Peer pendingPeer;final List<String> connected=new ArrayList<>();
  static class Prefs implements SharedPreferences,SharedPreferences.Editor {
@@ -43,7 +43,9 @@ public class ChannelMoveTests extends Context {
   for(boolean opening:new boolean[]{true,false})for(String[] pair:new String[][]{{SOURCE,SAME},{SOURCE,HTTP},{HTTP,SOURCE},{SOURCE,OTHER}}){
    ChannelMoveTests f=new ChannelMoveTests(pair[0],pair[1],false);f.begin(pair[1],opening);
    check(opening?f.connected.equals(List.of(pair[1]+"/#draft")):f.finish(),"known gateway moves "+Arrays.toString(pair)+" opening="+opening+" connected="+f.connected+" writes="+CookieManager.writes+" targetBound="+(DeviceBinding.load(f,pair[1])!=null));
-   check(DeviceBinding.load(f,pair[1]).token.equals(GatewayChannels.token(ROOT,pair[0],pair[1])),"exact target credential");cases++;
+   check(DeviceBinding.load(f,pair[1]).token.equals(GatewayChannels.token(ROOT,pair[0],pair[1])),"exact target credential");
+   if(HTTP.equals(pair[1]))check(cookie(HTTP).isEmpty()&&!cookie(SAME).isEmpty(),"legacy LAN destinations only receive Secure cookies");
+   cases++;
   }
   for(boolean opening:new boolean[]{true,false}){
    ChannelMoveTests foreign=new ChannelMoveTests(SOURCE,SAME,true);foreign.begin(SAME,opening);check(!foreign.submitted&&CookieManager.writes==0&&foreign.pendingPeer==null&&foreign.connected.isEmpty(),"foreign gateway never overwritten or auto-opened");cases++;
@@ -67,6 +69,8 @@ public class ChannelMoveTests extends Context {
   check(CookieManager.writes==0&&enrolling.pendingPeer==null&&cookie(SOURCE).equals(NAME+"="+NEW),"new login awaiting root proof is not overwritten by an old channel result");cases++;
   ChannelMoveTests root=new ChannelMoveTests(SOURCE,SAME,false);CookieManager.afterSet=()->{CookieManager.seed(SOURCE,NAME+"="+NEW+"; Path=/; Secure; HttpOnly");check(cookie(SOURCE).equals(NAME+"="+NEW),"new cookie accepted before root");DeviceBinding.save(root,GatewayChannels.vault(ID),NAME,NEW);};root.begin(SAME,false);check(root.pendingPeer==null&&DeviceBinding.load(root,GatewayChannels.vault(ID)).token.equals(NEW)&&cookie(SOURCE).equals(NAME+"="+NEW)&&DeviceBinding.load(root,SAME)==null&&CookieManager.writes==1,"new login during write wins");cases++;
   ChannelMoveTests rollback=new ChannelMoveTests(SOURCE,SAME,false);rollback.begin(SAME,false);rollback.pendingPeer.rollback.run();check(cookie(SOURCE).equals(NAME+"="+ROOT),"failed peer restores source");cases++;
+  ChannelMoveTests legacy=new ChannelMoveTests(HTTP,SOURCE,false);legacy.begin(SOURCE,false);legacy.pendingPeer.rollback.run();
+  check(cookie(SOURCE).equals(NAME+"="+ROOT)&&cookie(HTTP).isEmpty(),"rollback upgrades a legacy login to Secure without losing it");cases++;
   ChannelMoveTests later=new ChannelMoveTests(SOURCE,SAME,false);later.begin(SAME,false);CookieManager.seed(SOURCE,NAME+"="+NEW+"; Path=/; Secure; HttpOnly");later.pendingPeer.rollback.run();check(cookie(SOURCE).equals(NAME+"="+NEW),"failure preserves later cookie");cases++;
   ChannelMoveTests stale=new ChannelMoveTests(SOURCE,SAME,false);stale.begin(SAME,false);stale.channelTicket++;check(!stale.finish()&&DeviceBinding.load(stale,SAME)==null&&cookie(SOURCE).equals(NAME+"="+DeviceBinding.load(stale,SOURCE).token)&&stale.channelCookieOwners.isEmpty(),"old ticket rejects commit and restores source");cases++;
   ChannelMoveTests anchor=new ChannelMoveTests(SOURCE,SAME,false);anchor.begin(SAME,false);anchor.prefs.putString("channel-anchor:"+ID,SAME);check(!anchor.finish()&&DeviceBinding.load(anchor,SAME)==null,"changed anchor cannot commit");cases++;

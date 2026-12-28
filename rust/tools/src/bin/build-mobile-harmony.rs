@@ -18,6 +18,8 @@ use std::{
 
 pub const SOURCE_PATHS: &[&str] = &[
     "mobile/harmony",
+    "mobile/android/res",
+    "mobile/android/src/io/github/try2love/codexbridge/MobileStrings.java",
     "mobile/shared/web",
     "mobile/shared/cloud",
     "native/bridge-vnt",
@@ -30,11 +32,13 @@ pub const SOURCE_PATHS: &[&str] = &[
     "rust/tools/src/browser_fixtures/mod.rs",
     "rust/tools/src/browser_fixtures/http_common.rs",
     "rust/tools/src/web_assets.rs",
+    "rust/web-assets/renderers.rs",
     "rust/tools/src/bin/mobile_zip/mod.rs",
     "rust/tools/src/bin/build_dependencies.rs",
     "rust/tools/src/bin/native_build_paths.rs",
     "rust/tools/src/bin/build-offline-shell.rs",
     "rust/tools/src/bin/prepare-harmony.rs",
+    "rust/tools/src/bin/harmony_native_ui/mod.rs",
     "rust/tools/src/bin/build-mobile-cloud-prototype.rs",
     "rust/tools/src/bin/build-mobile-harmony.rs",
     "scripts/build-dependencies.json",
@@ -45,6 +49,12 @@ pub const SOURCE_PATHS: &[&str] = &[
 ];
 
 pub const REQUIRED_SOURCES: &[&str] = &[
+    "rust/web-assets/renderers.rs",
+    "mobile/android/res/values/colors.xml",
+    "mobile/android/res/values-night/colors.xml",
+    "mobile/android/src/io/github/try2love/codexbridge/MobileStrings.java",
+    "mobile/harmony/entry/src/main/ets/components/PhoneUi.ets",
+    "mobile/harmony/entry/src/main/resources/rawfile/native-en.json",
     "mobile/harmony/AppScope/app.json5",
     "mobile/harmony/build-profile.json5",
     "Cargo.toml",
@@ -62,6 +72,7 @@ pub const REQUIRED_SOURCES: &[&str] = &[
     "mobile/harmony/INSTALL.md",
     "rust/tools/src/bin/build-mobile-harmony.rs",
     "rust/tools/src/bin/prepare-harmony.rs",
+    "rust/tools/src/bin/harmony_native_ui/mod.rs",
     "rust/tools/src/bin/build-offline-shell.rs",
     "mobile/shared/web/mobile-offline.js",
     "web/assets.json",

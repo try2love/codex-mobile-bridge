@@ -12,6 +12,8 @@
 
 /* Markdown messages keep tables and code within the phone viewport. */
 .markdown-body{white-space:normal;overflow-wrap:anywhere;min-width:0}
+.markdown-body .markdown-run{display:block;white-space:pre-line;overflow-wrap:anywhere;content-visibility:auto;contain-intrinsic-block-size:auto 4096px}
+.markdown-body code .markdown-run{white-space:pre-wrap}
 .markdown-body>:first-child{margin-top:0}.markdown-body>:last-child{margin-bottom:0}
 .markdown-body p,.markdown-body ul,.markdown-body ol,.markdown-body blockquote,.markdown-body pre,.markdown-table{margin:0 0 14px}
 .markdown-body h1,.markdown-body h2,.markdown-body h3,.markdown-body h4,.markdown-body h5,.markdown-body h6{margin:24px 0 12px;font-weight:650;line-height:1.45;letter-spacing:0}
@@ -58,6 +60,7 @@
 .host-error-row>span{min-width:0;overflow-wrap:anywhere}
 .host-error-row button{flex:none;min-width:32px;min-height:32px;margin:-6px -8px -6px 0;font-size:18px}
 .session-diagnostics-summary{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.6}
+#read-diagnostics-summary{max-height:42vh;overflow:auto;user-select:text;font-family:monospace;}
 #session-diagnostics-export[hidden]{display:none}
 
 #webhook-dialog .webhook-fields{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 10px;font-size:11px;line-height:1.5}#webhook-dialog .webhook-fields dt{font-family:ui-monospace,monospace}#webhook-dialog .webhook-fields dd{min-width:0;margin:0;color:var(--muted)}#webhook-url-eye{min-height:36px}

@@ -111,21 +111,23 @@ test('account login, live desktop assets, previews, computer storage and logout'
   if(signingOut&&revokedReads.has(r.request())&&[401,502].includes(r.status())&&/\/api\/(?:auth|display-preferences)$/.test(path))return;
   if(r.status()>=400&&path!='/favicon.ico'){const item={status:r.status(),path,document:new URL(page.url()).pathname,departing:departingEvents.slice(),signingOut};bad.push(item);r.text().then(body=>{item.body=body;},error=>{item.readError=error.message;});}
  });
- const pending=new Set(), eventStreams=new Set(), completedReads=new Set(), requestMeta=new WeakMap();let documentGeneration=0;
+ const pending=new Set(), eventStreams=new Set(), completedReads=new Set(), requestMeta=new WeakMap();let documentGeneration=0,lastReadActivity=0;
  // Aborted routed requests from a destroyed document need not emit a final
  // Playwright request event. Only the current document can block its logout.
  page.on('framenavigated',frame=>{
   if(frame!==page.mainFrame())return;
-  documentGeneration++;pending.clear();eventStreams.clear();completedReads.clear();
+  documentGeneration++;lastReadActivity=Date.now();pending.clear();eventStreams.clear();completedReads.clear();
  });
  page.on('response',response=>{const meta=requestMeta.get(response.request());if(meta)meta.status=response.status();});
  page.on('request',request=>{
   const path=new URL(request.url()).pathname;
   requestMeta.set(request,{documentGeneration});
-  (/\/api\/(?:updates|(?:cloud\/)?events)$/.test(path)?eventStreams:pending).add(request);
+  if(/\/api\/(?:updates|(?:cloud\/)?events)$/.test(path))eventStreams.add(request);
+  else{pending.add(request);lastReadActivity=Date.now();}
  });
  for(const event of ['requestfinished','requestfailed'])page.on(event,request=>{
-  pending.delete(request);eventStreams.delete(request);
+  if(pending.delete(request))lastReadActivity=Date.now();
+  eventStreams.delete(request);
   const meta=requestMeta.get(request);
   if(event==='requestfinished'&&meta?.documentGeneration===documentGeneration&&meta.status===200&&request.method()==='GET')
    completedReads.add(new URL(request.url()).pathname);
@@ -157,11 +159,17 @@ test('account login, live desktop assets, previews, computer storage and logout'
 	 await expect.poll(()=>same.evaluate(()=>fixtureEvents.includes('fixture-barrier'))).toBe(true);
 	 expect(await same.evaluate(()=>fixtureEvents.includes('fixture-cross'))).toBe(false);await same.close();
  await testInfo.attach('cloud-web',{body:await page.screenshot(),contentType:'image/png'});
- // Revocation cancels reads in flight. Finish the final list refresh before
- // checking the independent successful-logout path under injected latency.
- await expect.poll(()=>completedReads.has(new URL(page.url()).pathname+'api/sessions')).toBe(true);
- await expect.poll(()=>Array.from(pending,request=>({method:request.method(),path:new URL(request.url()).pathname}))).toEqual([]);
- await expect.poll(()=>eventStreams.size).toBeGreaterThan(0);
+ // Closing the other tab can trigger a focus refresh while the update stream
+ // reconnects. Check the final document in one sample, including the reads
+ // scheduled after subscription changes. Keep every unexpected response fatal.
+ const root=new URL(page.url()).pathname;
+ const required=['sessions','clients','display-preferences'].map(name=>root+'api/'+name);
+ await expect.poll(()=>({
+  missing:required.filter(path=>!completedReads.has(path)),
+  pending:Array.from(pending,request=>({method:request.method(),path:new URL(request.url()).pathname})),
+  streaming:eventStreams.size>0,
+  settled:Date.now()-lastReadActivity>=400,
+ }),{timeout:40000}).toEqual({missing:[],pending:[],streaming:true,settled:true});
  const logout=page.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/api/logout'));
  // A periodic read can begin after the idle check; revocation may reject only
  // those already pending GETs, never a new post-logout request or active error.

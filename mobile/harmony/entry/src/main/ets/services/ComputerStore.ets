@@ -44,6 +44,10 @@ export class ComputerStore {
   name(origin: string): string {
     return this.prefs?.getSync('name:' + GatewayUrl.origin(origin), '') as string || origin;
   }
+  recent(key: string): number { return this.prefs?.getSync('recent:' + key, 0) as number || 0; }
+  async connected(key: string): Promise<void> {
+    this.prefs?.putSync('recent:' + key, Date.now()); await this.prefs?.flush();
+  }
   async rename(origin: string, value: string): Promise<void> {
     if (!this.prefs || !this.list().includes(GatewayUrl.origin(origin)) || value.trim().length > 80) {
       throw new Error('无法保存电脑名称');

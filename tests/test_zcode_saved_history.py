@@ -49,6 +49,42 @@ class ZCodeSavedHistoryTests(unittest.TestCase):
                        '{"type":"text","text":"private runtime context","synthetic":true}')""")
             db.commit()
 
+    def test_long_saved_history_pages_keep_equal_timestamp_boundaries_and_skip_hidden_rows(self):
+        expected = ['0', '2']
+        with closing(sqlite3.connect(self.transcript)) as db:
+            db.execute('CREATE INDEX part_message ON part(session_id, message_id)')
+            for turn in range(240):
+                for index, (role, visible) in enumerate((('user', True), ('user', False), ('assistant', True))):
+                    mid = f'm{turn:03}-{index}'
+                    data = {'role': role, 'anchor': {'turnId': f'turn-{turn}'},
+                            'semantics': {'uiVisibility': 'visible' if visible else 'hidden'}}
+                    db.execute("INSERT INTO message VALUES (?, 'sess_ok', ?, 1000, ?)",
+                               (mid, 10 + turn, json.dumps(data)))
+                    db.execute("INSERT INTO part VALUES (?, 'sess_ok', ?, 0, 1000, ?)",
+                               (mid, mid, json.dumps({'type': 'text', 'text': mid})))
+                    if visible:
+                        expected.append(mid)
+            db.commit()
+        options = {'historySync': True, 'historyLimit': 37}
+        received = []
+        revisions = set()
+        while True:
+            page = saved_detail(self.home, 'sess_ok', options)
+            history = page['history']
+            revisions.add(history['revision'])
+            ids = [row['id'] for row in page['messages']]
+            self.assertLessEqual(len(ids), 37)
+            self.assertTrue(ids)
+            self.assertNotIn(ids[0], received)
+            received[:0] = ids
+            if not history['hasMore']:
+                self.assertIsNone(history['before'])
+                break
+            self.assertEqual(history['before'], ids[0])
+            options['historyBefore'] = history['before']
+        self.assertEqual(received, expected)
+        self.assertEqual(len(revisions), 1)
+
     def test_sync_can_use_saved_prefix_at_an_exact_existing_native_boundary(self):
         from bridge.clients.zcode.adapter import saved_prefix
         native = [{'visibility': 'visible', 'kind': 'assistantText', 'entityId': '2'}]
@@ -98,6 +134,30 @@ class ZCodeSavedHistoryTests(unittest.TestCase):
         self.assertIn('saved tool result', body['text'])
         self.assertNotIn('secret', json.dumps(body))
         self.assertNotIn('private tool result', json.dumps(messages))
+
+    def test_saved_edit_receipt_is_available_only_in_its_own_file_detail(self):
+        from bridge.clients.manager import DesktopSessions
+        from bridge.features.sessions import sync
+        with closing(sqlite3.connect(self.transcript)) as db:
+            db.execute("UPDATE message SET data=json_set(data,'$.anchor.turnId','turn-a') WHERE id IN ('0','2')")
+            middle = {'role': 'assistant', 'semantics': {'uiVisibility': 'visible'},
+                      'anchor': {'turnId': 'turn-a'}, 'finish': 'tool-calls'}
+            db.execute("INSERT INTO message VALUES ('middle','sess_ok',1,10,?)", (json.dumps(middle),))
+            for index, status in enumerate(('completed', 'error')):
+                detail = {'file': 'src/' + status, 'before': 'private_old', 'after': 'private_new'}
+                part = {'type': 'tool', 'tool': 'edit', 'state': {
+                    'status': status, 'output': 'done', 'metadata': {'filediff': detail}}}
+                db.execute("INSERT INTO part VALUES (?, 'sess_ok', 'middle', ?, 0, ?)",
+                           ('edit-' + status, index, json.dumps(part)))
+            db.commit()
+        saved = saved_detail(self.home, 'sess_ok', {'historySync': True})
+        timeline = DesktopSessions._project_history([saved['messages']], saved, False, True)
+        recent = sync.read(timeline, 'recent')
+        self.assertNotIn('private_old', json.dumps(recent))
+        row, = [r for r in recent['rows'] if r.get('fileSummary')]
+        self.assertEqual([c['path'] for c in row['fileSummary']['files']], ['src/completed'])
+        patch = sync.read(timeline, 'body', key=row['detailCursor'], version=row['version'], fileIndex=0)
+        self.assertIn('-private_old\n+private_new', patch['text'])
 
     def test_saved_composer_labels_preserve_routing_ids_without_live_permissions(self):
         for model, display, effort in [

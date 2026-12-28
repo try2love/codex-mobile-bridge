@@ -86,6 +86,10 @@ class IPCError(Exception):
     pass
 
 
+class DesktopUnavailable(IPCError):
+    """The endpoint is absent. A timeout or failed identity check never qualifies."""
+
+
 class DesktopIPC:
     # The native protocol has an unsigned 32-bit little-endian frame length.
     MAX_FRAME = (1 << 32) - 1
@@ -144,8 +148,10 @@ class DesktopIPC:
             except (OSError, ValueError, KeyError, TypeError):
                 return False  # An unverified replacement cannot select a route.
             with self.lock:
-                if self.socket and (not hosted or not self.hosted or self.path != hosted['path'] or
-                                    self.hosted_generation != hosted['generation']):
+                # The previous App may have exited before the replacement
+                # published its endpoint. No open chat is needed to reconnect.
+                if hosted and (not self.socket or not self.hosted or self.path != hosted['path'] or
+                               self.hosted_generation != hosted['generation']):
                     return True
             return False
         current = endpoint_identity(self.path)
@@ -201,7 +207,8 @@ class DesktopIPC:
                         sock.close()
                         raise IPCError('原生桌面连接对端身份无法核验，请查看网关诊断。') from exc
             except OSError as exc:
-                raise IPCError("桌面 App 未连接，请打开 Codex App。") from exc
+                kind = DesktopUnavailable if isinstance(exc, (FileNotFoundError, ConnectionRefusedError)) else IPCError
+                raise kind("桌面 App 未连接，请打开 Codex App。") from exc
             with self.lock:
                 if generation != self.generation or deadline is not None and time.monotonic() >= deadline:
                     sock.close()

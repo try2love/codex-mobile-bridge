@@ -76,3 +76,44 @@ test('cloud preview waits for the real native bridge handshake without waiting f
   expect(errors).toEqual([]);
  }finally{release();}
 });
+
+// WKWebView installs scripts at document end. ArkWeb installs them before the cloud host.
+for(const platform of ['iOS','HarmonyOS'])test(platform+' gets a verified snapshot through the prompt bridge before live auth',async({page,context,baseURL})=>{
+ await context.route('**/*',r=>new URL(r.request().url()).origin===baseURL?r.continue():r.abort());
+ let release;const auth=new Promise(resolve=>release=resolve);
+ await page.route('**/api/auth',async route=>{await auth;await route.fulfill({json:{authenticated:true,csrf:'live',sessionSync:owner,enabledClients:['codex']}});});
+ const script=readFileSync(path.join(root,'mobile/shared/web/mobile-offline.js'),'utf8').replaceAll('__BRIDGE_CLIPBOARD_TOKEN__','fixture-token');
+ const setup=({platform,owner},inject)=>{
+  Object.defineProperty(navigator,'userAgent',{value:'BridgeMobile/150-'+platform});
+  window.nativeCacheCommands=[];
+  window.prompt=(label,payload)=>{
+   if(label!=='codexbridge-offline:fixture-token')return null;
+   const command=JSON.parse(payload),id=command.requestId;
+   nativeCacheCommands.push(command);
+   queueMicrotask(()=>{
+    const reply=value=>window.CodexBridgeNativeOffline.receive('fixture-token',value);
+    if(command.type==='ready')reply({state:{foreground:true,allowPrefetch:false}});
+    const preview=command.type==='preview'&&command.action==='list'&&command.snapshotOnly&&
+     command.gatewayId===owner.gatewayId&&command.identity===owner.identity;
+    reply({id,ok:command.type!=='preview'||preview,value:preview?{sessions:[],composerWritable:false}:{}});
+   });
+   return 'queued';
+  };
+  if(platform==='HarmonyOS')inject();
+  window.BridgeCloudWorkbench=true;
+  const data=new Map([['cloud-list-owner-v1',JSON.stringify({owner,name:'Cache',lang:'zh'})],
+   ['codex-list-v1:'+owner.identity+':'+JSON.stringify(['',false,'all','recent']),JSON.stringify({rows:[{id:'cached',host:'local',title:'已缓存的聊天',projectName:'工作项目'}]})]]);
+  window.BridgeLocalStateStorage={get length(){return data.size;},key:i=>[...data.keys()][i],getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)};
+ };
+ await context.addInitScript({content:`(${setup})(${JSON.stringify({platform,owner})},()=>{${script}})`});
+ try{
+  await page.goto('/?case=session-menu',{waitUntil:'domcontentloaded'});
+  if(platform==='iOS')await page.evaluate(script);
+  await expect(page.locator('#sessions')).toContainText('已缓存的聊天',{timeout:3000});
+  expect(await page.evaluate(()=>nativeCacheCommands.map(c=>c.type))).toEqual(['ready','preview']);
+  expect(await page.evaluate(()=>[OfflineChatReader.enabled,Boolean(csrf)])).toEqual([true,false]);
+  release();
+  await expect(page.locator('#sessions')).toContainText('页面交互验证');
+  expect(await page.evaluate(()=>[OfflineChatReader.enabled,csrf])).toEqual([false,'live']);
+ }finally{release();}
+});

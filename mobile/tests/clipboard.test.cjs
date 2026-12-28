@@ -35,7 +35,7 @@ test('repeated native injection retains one set of handlers and one-click author
 test('language sync skips unchanged values and retries a rejected native save', () => {
   let language = 'zh', accepted = false;
   const events = {}, writes = [], context = { BridgeI18n: { language: () => language },
-    prompt: (command, value) => { writes.push(value); return accepted ? 'saved' : null; },
+    prompt: (command, value) => { if (value === '') return 'zh'; writes.push(value); return accepted ? 'saved' : null; },
     document: { addEventListener: (name, fn) => events[name] = fn } };
   context.window = context; context.top = context;
   vm.createContext(context);
@@ -105,4 +105,23 @@ test('both native hosts load the shared clipboard resource', () => {
   assert.match(swift, /clipboard = try Self\.source\("mobile-clipboard", bundle: bundle\)/);
   assert.match(java, /"mobile-clipboard\.js"/);
   assert.equal(fs.existsSync(path.join(root, 'mobile/android/assets/mobile-clipboard.js')), false);
+});
+
+test('native language wins over a stale document for ordinary and cloud entry without a write back',async()=>{
+ for(const cloud of [true,false])for(const readyState of ['loading','complete']){
+  let language='zh';
+  const events={},writes=[],field={value:'zh',onchange:()=>{language=field.value;events['bridge-language']();}};
+  const screen={hidden:true};
+  const context={BridgeCloudWorkbench:cloud,BridgeI18n:{language:()=>language},
+   prompt:(key,value)=>{if(!value)return 'en';writes.push(value);return 'saved';},
+   document:{readyState,getElementById:id=>id==='phone-language'?field:screen,addEventListener:(key,fn)=>events[key]=fn}};
+  context.window=context;context.top=context;
+  vm.runInNewContext(script.replace('__BRIDGE_NATIVE_LANGUAGE__','zh'),context);
+  events.DOMContentLoaded?.();
+  assert.equal(language,'en');assert.deepEqual(writes,[]);
+  // 2.2.3 delivers an unrelated gateway preference before exposing either screen.
+  field.value='zh';field.onchange();screen.hidden=false;await Promise.resolve();
+  assert.equal(language,'en');assert.deepEqual(writes,[]);
+  field.value='zh';field.onchange();assert.deepEqual(writes,['zh']);
+ }
 });

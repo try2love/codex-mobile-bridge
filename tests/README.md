@@ -30,6 +30,8 @@ cargo test --workspace --locked
 node scripts/check-rust-boundaries.cjs
 # Linux only, with util-linux script(1) and stty
 node scripts/smoke-rust-web.cjs
+# 在 Linux 隔离网络中验证 HTTPS 设备证明、重启、旧登录确认及撤销
+bash scripts/smoke-rust-pairing.sh
 # Linux 本机 Claude 新建、继续、审批提问、停止、跨登录交接，使用隔离配置和回环模型服务
 node scripts/smoke-rust-web.cjs --claude-native
 # 用解包后的 CLI 验证相同路径

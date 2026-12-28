@@ -68,6 +68,57 @@ class AntigravityModelEffortTests(unittest.TestCase):
         for payload in starts:
             self.assertEqual(payload['requested_model'], 'MODEL_M_HIGH')
 
+    def test_service_default_follows_source_on_create_send_and_commands_without_pinning(self):
+        status = {'cascadeModelConfigData': {
+            'clientModelConfigs': [
+                {'modelId': 'other', 'modelOrAlias': {'model': 'MODEL_OTHER'}},
+                {'modelId': 'm-high', 'modelOrAlias': {'model': 'MODEL_M_HIGH'}},
+            ],
+            'defaultOverrideModelConfig': {'modelOrAlias': {'model': 'MODEL_M_HIGH'}},
+        }}
+        with mock.patch.object(self.adapter.cli, 'user_status', return_value=status):
+            for action, body in (
+                ('create', {'text': 'first', 'directoryProject': {'surface': 'ide', 'cwd': str(self.project)}}),
+                ('send', {'text': 'follow up'}),
+                ('send', {'text': '/inspect changes'}),
+                ('compact', {}),
+                ('goal', {'operation': 'set', 'objective': 'finish'}),
+            ):
+                with self.subTest(action=action, body=body):
+                    self.calls.clear()
+                    self.adapter.call(action, self.sid if action != 'create' else None, body)
+                    self.assert_high_on_wire(start=action == 'create',
+                                             commands=action in ('goal', 'compact') or body['text'].startswith('/'))
+                    self.assertEqual({s for _, _, s in self.calls}, {'ide' if action == 'create' else 'app'})
+                    self.assertFalse(self.adapter._settings)
+
+    def test_no_guess_from_catalog_order_or_disabled_default(self):
+        from bridge.clients.errors import ResumePreflightBlocked
+        config = {'clientModelConfigs': [{'modelId': 'first', 'modelOrAlias': {'model': 'MODEL_FIRST'}}]}
+        with mock.patch.object(self.adapter.cli, 'user_status', return_value={'cascadeModelConfigData': config}):
+            self.adapter.call('send', self.sid, {'text': 'legacy'})
+            self.assertNotIn('cascade_config', self.calls[-1][1])
+            config['defaultOverrideModelConfig'] = {'modelOrAlias': {'model': 'MODEL_OTHER'}}
+            config['clientModelConfigs'].append({
+                'modelId': 'other', 'modelOrAlias': {'model': 'MODEL_OTHER'}, 'disabled': True,
+            })
+            self.calls.clear()
+            with self.assertRaisesRegex(ResumePreflightBlocked, '选择模型'):
+                self.adapter.call('send', self.sid, {'text': 'new'})
+            self.assertFalse(self.calls)
+
+    def test_missing_planner_error_does_not_expose_diagnostics(self):
+        step = self.adapter.cli._normalize_ls_tail_step({
+            'type': 'CORTEX_STEP_TYPE_ERROR_MESSAGE',
+            'errorMessage': {'error': {
+                'userErrorMessage': 'Agent execution terminated due to error.',
+                'shortError': 'failed to construct executor: plan model not specified; you must specify a valid model',
+                'fullError': 'sensitive trace',
+            }},
+        }, 2)
+        self.assertIn('选择模型', step['error'])
+        self.assertNotIn('trace', step['error'])
+
     def test_all_session_send_routes_keep_saved_effort_and_native_command_scope(self):
         self.adapter.call('settings', self.sid, {'model': 'm', 'effort': 'high'})
         for action, body, commands in (

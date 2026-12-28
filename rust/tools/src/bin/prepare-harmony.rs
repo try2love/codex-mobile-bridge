@@ -1,4 +1,6 @@
 //! Stage the shared, repository-owned phone scripts for DevEco; no SDK install.
+#[path = "harmony_native_ui/mod.rs"]
+mod native_ui;
 #[allow(dead_code)]
 #[path = "build-offline-shell.rs"]
 mod offline_shell;
@@ -33,6 +35,7 @@ fn repo_root() -> PathBuf {
 
 pub fn prepare(root: &Path, destination: &Path) -> Result<()> {
     fs::create_dir_all(destination)?;
+    native_ui::prepare(root, destination)?;
     for name in SCRIPTS {
         fs::copy(
             root.join("mobile/shared/web").join(name),

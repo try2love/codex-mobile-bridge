@@ -2,6 +2,91 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { nativeRequest } from '../bridge/clients/zcode/renderer.mjs';
 
+function signInFixture(){
+  const f=fixture(),keys=new Map([['oauth:active_provider','zai'],['oauth:zai:user_info',JSON.stringify({user_id:'current'})],
+    ['oauth:zai:access_token','current-access'],['oauth:session_revision','previous'],['zcodejwttoken','current-jwt'],['plugin:token','unchanged']]);
+  const original=new Map(keys),writes=[];
+  const account=()=>{
+    const loginProvider=keys.get('oauth:active_provider'),profile=JSON.parse(keys.get('oauth:'+loginProvider+':user_info')||'{}');
+    return {loginProvider,userId:profile.id||profile.user_id,sessionRevision:keys.get('oauth:session_revision'),families:[loginProvider]};
+  };
+  f.services.credentialService={inspectStore:async()=>({status:'healthy'}),load:async k=>keys.get(k)??null,
+    save:async(k,v)=>{writes.push(k);keys.set(k,v);},delete:async k=>{writes.push(k);keys.delete(k);}};
+  f.services.oauthService={getProviders:async()=>['zai','bigmodel'].map(id=>({id,enabled:true})),
+    getAccountAvailability:async()=>account(),restoreCachedSessionState:async()=>({status:'authenticated',userInfo:{id:account().userId}})};
+  f.agent.collectLocalRuntimeChildProcesses=async()=>[];
+  const identity={revision:'new',provider:'bigmodel',user:'other'};
+  const grant={...identity,jwt:'new-jwt',desktop:{name:'Another',access:'new-access',refresh:'new-refresh'}};
+  return {...f,keys,writes,original,identity,grant};
+}
+for(const provider of ['bigmodel','zai'])test('private '+provider+' switch verifies only after original window reload',async()=>{
+  const f=signInFixture();
+  f.identity.provider=f.grant.provider=provider;
+  if(provider==='zai')f.grant.desktop={access:'new-access',linked:{customerId:'customer',accessToken:'linked'}};
+  const prepare=await f.request('login-prepare',f.identity);
+  assert.deepEqual(prepare,{state:'prepared',hasRuntime:false});assert.deepEqual(f.keys,f.original);
+  assert.deepEqual(await f.request('login-commit',f.grant),{state:'applied'});
+  assert.equal(f.keys.get('plugin:token'),'unchanged');
+  assert.equal(f.keys.get('oauth:'+provider+':access_token'),'new-access');
+  if(provider==='bigmodel'){
+    assert.equal(f.keys.has('oauth:zai:user_info'),false);
+    assert.equal(f.keys.get('oauth:bigmodel:refresh_token'),'new-refresh');
+  }else assert.equal(JSON.parse(f.keys.get('oauth:linked_bigmodel')).userId,'other');
+  assert.deepEqual(await f.request('login-verify',f.identity),{state:'waiting'});
+  globalThis.window={};
+  assert.deepEqual(await f.request('login-verify',f.identity),{state:'verified'});
+  f.services.oauthService.restoreCachedSessionState=async()=>assert.fail('never restore a different login');
+  assert.deepEqual(await f.request('login-verify',{...f.identity,user:'someone'}),{state:'changed'});
+  assert.deepEqual(await f.request('login-commit',f.grant),{state:'changed'});
+});
+test('desktop switch audits existing workspaces without acquiring a chat and rechecks busy state before writing',async()=>{
+  const f=signInFixture();
+  const pluginWorkspace='/home/.zcode/plugin-workspace';
+  f.agent.collectLocalRuntimeChildProcesses=async()=>[
+    {pid:1,workspacePath:pluginWorkspace},{pid:2,workspacePath:'/project'},{pid:3,lane:'mcp-status',workspacePath:'/project'}];
+  f.agent.getWorkspaceRuntimeIdentity=async args=>{
+    assert.deepEqual(args,{workspacePath:'/project',runtimePolicy:'existing-only'});
+    return {processId:2,workspaceKey:'/project',identity:'session-host'};
+  };
+  f.agent.listSessions=async args=>{
+    assert.equal(args.runtimePolicy,'existing-only');
+    return [{sessionId:'sess-test'}];
+  };
+  let busy=false;
+  f.agent.readSession=async args=>{
+    assert.equal(args.runtimePolicy,'existing-only');
+    return {session:{sessionId:'sess-test'},runtime:{pendingRequestIds:[]},
+      projection:{status:'idle',pendingPermissions:busy?['approval']:[],activeToolCalls:[],backgroundJobs:[]}};
+  };
+  const ready=await f.request('login-prepare',{...f.identity,pluginWorkspace});
+  assert.deepEqual(ready,{state:'prepared',hasRuntime:true,audited:true});
+  busy=true;
+  assert.deepEqual(await f.request('login-commit',{...f.grant,pluginWorkspace}),{state:'busy'});
+  assert.deepEqual(f.writes,[]);
+  busy=false;
+  f.agent.listSessions=async()=>[];
+  assert.deepEqual(await f.request('login-prepare',{...f.identity,pluginWorkspace}),{state:'busy'});
+  assert.deepEqual(f.calls,[]);
+});
+test('desktop sign-in rolls back a failed save inside the original app and never exports prior values',async()=>{
+  const f=signInFixture(),store=f.services.credentialService,save=store.save;
+  await f.request('login-prepare',f.identity);
+  store.save=async(k,v)=>{await save(k,v);if(k==='oauth:bigmodel:user_info')throw Error('sensitive');};
+  assert.deepEqual(await f.request('login-commit',f.grant),{state:'restored'});
+  assert.deepEqual(f.keys,f.original);
+});
+test('desktop sign-in stops at changed owners, changed runtimes and remote attempts',async()=>{
+  const f=signInFixture();
+  await f.request('login-prepare',f.identity);
+  f.keys.set('oauth:session_revision','concurrent');
+  assert.equal((await f.request('login-commit',f.grant)).state,'changed');
+  await f.request('login-prepare',f.identity);
+  f.agent.collectLocalRuntimeChildProcesses=async()=>[{pid:11}];
+  assert.equal((await f.request('login-commit',f.grant)).state,'changed');
+  await assert.rejects(nativeRequest({action:'login-commit',body:f.grant},{clientMode:'web-remote-replayable'}),/private/);
+  assert.deepEqual(f.writes,[]);
+});
+
 function fixture() {
   const binding = { clientId: 'original-client', connectionId: 'original-port',
     runtime: { identity: 'original-owner:1', workspaceKey: '/project' } };

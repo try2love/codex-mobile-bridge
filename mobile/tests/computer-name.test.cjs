@@ -24,6 +24,15 @@ test('native header defaults to saved connection name and toggles real device na
 test('per-origin preference survives reload and renamed connection is read afresh',()=>{
  const f=fixture('Renamed', 'device');assert.equal(f.name.textContent,'Real Mac');f.clicks.click();assert.equal(f.name.textContent,'Renamed');
 });
+test('a late verified catalog replaces the alias, including an initially empty name',()=>{
+ for(const alias of ['office',null]){
+  const f=fixture(alias);
+  f.context.window.BridgeChannelLink={address:'https://fixed.example'};
+  f.context.window.BridgeMobileChannels.bound();f.events['bridge-computer']();
+  f.clicks.click?.();assert.equal(f.name.textContent,'https://fixed.example');
+  assert.ok(f.computer.title.includes('https://fixed.example'));assert.deepEqual(f.store,{});
+ }
+});
 test('an empty connection name keeps the gateway device label',()=>{
  const f=fixture(null);assert.equal(f.computer.role,undefined);assert.equal(f.clicks.click,undefined);
 });
@@ -31,7 +40,7 @@ test('Android and iOS inject shared mobile layout with the native connection tok
  const swift=fs.readFileSync(path.join(root,'mobile/ios/BridgePreview/App.swift'),'utf8').replace(/\r\n/g,'\n');
  const loader=fs.readFileSync(path.join(root,'mobile/ios/BridgePreview/WebScripts.swift'),'utf8');
  const android=fs.readFileSync(path.join(root,'mobile/android/src/io/github/try2love/codexbridge/MainActivity.java'),'utf8');
- assert.match(loader,/appearance = try Self\.source\("mobile-ui", bundle: bundle\)/);
+ assert.match(loader,/appearance = try String\(contentsOf: controls, encoding: \.utf8\) \+ "\\n" \+ Self\.source\("mobile-ui", bundle: bundle\)/);
  assert.match(swift,/\(scripts\.route\+"\\n"\+scripts\.appearance\)\.replacingOccurrences\(of: "__BRIDGE_CLIPBOARD_TOKEN__", with: clipboardToken\)/);
  assert.match(android,/MobileWebScripts\.appearance\(getAssets\(\)\)\.replace\("__BRIDGE_CLIPBOARD_TOKEN__",clipboardToken\)/);
  assert.match(android,/replace\("'__BRIDGE_CONNECTION_NAME__'",JSONObject\.quote\(cloudView\?cloudName:computerName\(origin\)\)\)/);

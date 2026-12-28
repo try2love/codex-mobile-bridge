@@ -102,7 +102,9 @@ class HistoryTransferTests(unittest.TestCase):
         return receipt['id']
 
     def ready(self, transfer, owner='phone', *, expected='ready'):
-        deadline = time.monotonic() + 10
+        # Windows fsync can keep a large multi-page manifest busy after the
+        # former timeout, leaving its worker inside the temporary directory.
+        deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
             value = self.transfer.manifest(owner, transfer, '')
             if value['status'] != 'preparing':

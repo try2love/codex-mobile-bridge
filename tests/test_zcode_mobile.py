@@ -28,6 +28,13 @@ class MobileContracts(unittest.TestCase):
             return {'sessions': [{'snapshot': self.snapshot, 'cwd': str(self.root)}]}
         return {'snapshot': self.snapshot} if request['action'] == 'detail' else {'models': [], 'capabilities': {'models': True}} if request['action'] == 'account' else {'status': 'accepted'}
 
+    def test_literal_wait_uses_native_tool_input_not_a_matching_output(self):
+        self.snapshot['rows']['window'] = [{'kind': 'toolCall', 'rowId': 1, 'visibility': 'visible',
+                                            'toolName': 'Bash', 'input': {'command': 'sleep 15'}, 'output': 'sleep 500'}]
+        row, = project_snapshot(self.snapshot, str(self.root))['messages']
+        self.assertEqual(row['sleep'], {'durationMs': 15000})
+        self.assertIn('sleep 500', row['text'])
+
     def test_legacy_registration_stays_detached_until_explicit_transport_is_ready(self):
         settings = self.root/'desktop-sessions/settings.json'
         settings.parent.mkdir()
@@ -84,6 +91,11 @@ class MobileContracts(unittest.TestCase):
         self.assertEqual(detail['turns'][0]['status'], 'futureState')
         self.assertTrue(detail['capabilities']['sendModes']['send'])
         self.assertTrue(detail['capabilities']['compact'])
+        self.snapshot['queue']['items'] = [{'id': 'queued'}]
+        busy = project_snapshot(self.snapshot, str(self.root))['capabilities']
+        self.assertTrue(busy['compactSupported'])
+        self.assertFalse(busy['compact'])
+        self.snapshot['queue']['items'] = []
         self.snapshot['control'] = None
         self.snapshot['pendingInteractions'] = [{'interactionId': 'permission', 'kind': 'permission',
             'payload': {'options': [{'optionId': 'deny', 'label': 'Deny', 'kind': 'deny'}]}}]

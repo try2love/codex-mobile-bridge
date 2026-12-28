@@ -10,14 +10,18 @@ import urllib.request
 from pathlib import Path
 from bridge.features.accounts.models import NoRedirect
 from bridge.app.lifecycle import private_json
-from bridge.clients.errors import BridgeUnavailable, DesktopInternalError, ResumePreflightBlocked
+from bridge.clients.errors import BridgeUnavailable, DesktopInternalError, HistoryPageTooLarge, ResumePreflightBlocked
 from bridge.clients.file_mentions import file_mentions, display_file_mentions
+from bridge.features.sessions.file_changes import incomplete_edit, text_change, valid_path
 from bridge.features.sessions.create import ArchiveNotSent
+from bridge.features.sessions.stream_json import JsonReader, JsonStream, StoredString, has_stored_text, json_body, text_length
+from bridge.features.sessions.sleep import end_tool_sleep, project_tool_sleep
 from bridge.clients.deepseek.setup import MARKER, insertion, require_directory, connector_identity, legacy_account_configured, without_empty_array
 from bridge.clients.deepseek import provenance
 
 PLUGIN_ID = re.compile(r'''["']?id["']?\s*:\s*["']?codex-mobile-desktop(?:["'\s,}]|$)''')
 BRIDGE_REVISION = 11
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 # Revisions 3–10 share the complete native-agent lifecycle schema; presentation
 # and fork capability additions do not invalidate an older idle snapshot.
 LIFECYCLE_REVISIONS = (3, 4, 5, 6, 7, 8, 9, 10, BRIDGE_REVISION)
@@ -227,6 +231,9 @@ class DeepSeek:
     def call(self, action, sid=None, body=None):
         receipt = None
         expected_endpoint = None
+        turn_stream = action == 'detail' and (body or {}).get('historySync') is True
+        if turn_stream:
+            body = {key: item for key, item in body.items() if key != 'historySync'}
         if not getattr(self, 'manual', False):
             installation = self.installation_status()
             if not installation['installed'] and not installation['conflict']:
@@ -272,10 +279,21 @@ class DeepSeek:
                 raise ValueError('Harness 端口无效')
             request = urllib.request.Request(f'http://127.0.0.1:{port}/mobile', data=json.dumps({'action': action, 'sid': sid, 'body': body or {}}).encode(), headers={'Authorization': 'Bearer '+config['token'], 'Content-Type': 'application/json'})
             with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open(request, timeout=30) as response:
-                raw = response.read(32*1024*1024+1)
-            if len(raw) > 32*1024*1024:
-                raise BridgeUnavailable('会话内容过大，请在桌面查看')
-            value = json.loads(raw)
+                paged = action == 'detail' and 'historyLimit' in (body or {})
+                if action == 'detail' and (not paged or body['historyLimit'] == 1):
+                    # Unpaged clients and single-record pages have no smaller
+                    # native window. Stream the same read without changing writes.
+                    try:
+                        value = JsonReader(JsonStream(response)).read()
+                    except (ValueError, EOFError) as exc:
+                        raise BridgeUnavailable(self.connection_error()) from exc
+                else:
+                    raw = response.read(MAX_RESPONSE_BYTES + 1)
+                    if len(raw) > MAX_RESPONSE_BYTES:
+                        if paged:
+                            raise HistoryPageTooLarge('请缩小历史分页后重试')
+                        raise BridgeUnavailable('响应内容过大')
+                    value = json.loads(raw)
         except urllib.error.HTTPError as exc:
             try:
                 payload = json.loads(exc.read(4096))
@@ -300,7 +318,9 @@ class DeepSeek:
             raise ArchiveNotSent(value.get('message') or '原生客户端拒绝归档，操作未发送')
         if action == 'detail':
             records = value.pop('records', [])
-            value['messages'] = messages(records)
+            if turn_stream:
+                value['_turnStream'] = True
+            value['messages'] = messages(records, cwd=(value.get('session') or {}).get('cwd'), turn_stream=turn_stream)
             value['turns'] = turns(records)
             if not isinstance(value.get('capabilities'), dict):
                 # Older connectors still provide readable history. Do not imply
@@ -360,8 +380,51 @@ def turns(records):
     return sorted(result.values(), key=lambda value: value['sequence'])
 
 
-def messages(records):
+def _edit_evidence(kind, data, cwd):
+    if kind == 'tool/call':
+        call_id, name = data.get('callId'), data.get('name')
+        if (not isinstance(call_id, str) or not call_id or incomplete_edit(data)
+                or name not in ('edit', 'write', 'apply_patch', 'str_replace_editor')):
+            return {}
+        call = {'id': call_id}
+        if name in ('write', 'edit'):
+            args = data.get('arguments')
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    args = None
+            if isinstance(args, dict) and valid_path(args.get('file_path')):
+                call.update(path=args['file_path'], cwd=cwd)
+                if name == 'write':
+                    call['create'] = args.get('content')
+        return {'_editCall': call}
+    if kind != 'tool/result':
+        return {}
+    message, meta = data.get('message'), data.get('meta')
+    source = message.get('source') if isinstance(message, dict) else None
+    if not isinstance(source, dict) or source.get('kind') != 'tool' or not isinstance(source.get('callId'), str):
+        return {}
+    result = {'id': source['callId'], 'success': message.get('isError') is False and not incomplete_edit(data, message, meta)}
+    if result['success'] and isinstance(meta, dict):
+        # A stopped multi-file patch can include earlier applied hunks.
+        # Never fill a missing hunk from the proposed patch text.
+        hunks = meta.get('diffs')
+        if isinstance(hunks, list) and hunks:
+            result['changes'] = [text_change(h.get('path'), h['oldText'] or '', h.get('newText'))
+                                 for h in hunks if isinstance(h, dict) and 'oldText' in h and not incomplete_edit(h)
+                                 and ('status' not in h or h['status'] == 'completed')
+                                 and (h['oldText'] is None or isinstance(h['oldText'], str))]
+        elif hunks == [] and meta.get('operation') == 'create' and not meta.get('stopped'):
+            result['created'] = True
+            if valid_path(meta.get('path')):
+                result['path'] = meta['path']
+    return {'_editResult': result}
+
+
+def messages(records, *, cwd=None, turn_stream=False):
     result = []
+    active_waits = {}
     final_assistant = None
     current_turn = None
     states = {turn['turnId']: turn['status'] for turn in turns(records)}
@@ -380,9 +443,19 @@ def messages(records):
         native_turn = data.get('turn')
         if type(native_turn) is int and native_turn >= 0:
             current_turn = str(native_turn)
+        if turn_stream and kind in ('turn/start', 'turn/end') and type(native_turn) is int and native_turn >= 0:
+            evidence = turns([item])
+            if evidence or kind == 'turn/end':
+                boundary = {'_turnBoundary': 'start' if kind == 'turn/start' else 'end',
+                            'turnId': str(native_turn), 'time': event.get('time'),
+                            'turnStatus': evidence[0]['status'] if evidence else 'unknown'}
+                if boundary['turnStatus'] == 'completed':
+                    boundary['forkMessageId'] = str(evidence[0]['sequence'])
+                result.append(boundary)
         first_row = len(result)
         if kind == 'turn/start':
             final_assistant = None
+            active_waits.clear()
         if kind == 'turn/end':
             if (final_assistant is not None and isinstance(data.get('reason'), dict)
                     and data['reason'].get('kind') == 'completed'
@@ -431,13 +504,22 @@ def messages(records):
                     visible = True
         elif kind in ('tool/call', 'tool/result', 'todo/write'):
             tool = data.get('name') or data.get('toolName')
-            text = json.dumps(data, ensure_ascii=False, indent=2)
+            text = json_body(data)
             result.append({'id': str(event.get('seq')), 'role': 'activity', 'kind': kind,
+                           **({} if has_stored_text(data) else _edit_evidence(kind, data, cwd)),
                            'title': tool or kind, 'text': text,
+                           **({'status': data['status']} if kind == 'tool/call' and isinstance(data.get('status'), str) else {}),
                            **({'activityType': 'tool-output'} if kind == 'tool/result' and not (isinstance(tool, str) and tool) else {'activityType': 'plan'} if kind == 'todo/write' else {}),
-                           **({'activityInputLength': len(text), 'activityOutputOffset': len(text)} if kind == 'tool/call' else
+                           **({'activityInputLength': text_length(text), 'activityOutputOffset': text_length(text)} if kind == 'tool/call' else
                               {'activityInputLength': 0, 'activityOutputOffset': 0} if kind == 'tool/result' else {}),
                            **({'toolName': tool[:160]} if isinstance(tool, str) and tool else {})})
+            call_id = data.get('toolCallId') or data.get('callId')
+            if kind == 'tool/call':
+                project_tool_sleep(result[-1], tool, data.get('input') or data.get('arguments') or data.get('args'), data)
+                if result[-1].get('sleep', {}).get('running') and isinstance(call_id, str) and call_id:
+                    active_waits[call_id] = result[-1]
+            elif kind == 'tool/result' and isinstance(call_id, str):
+                end_tool_sleep(active_waits.pop(call_id, None))
         # Presentation metadata follows native boundaries, including a user
         # supplement inside a turn. It does not change write/approval routing.
         for row in result[first_row:]:
@@ -449,5 +531,6 @@ def messages(records):
                 if row['role'] == 'assistant' and current_turn in states:
                     row['phase'] = 'commentary'
     for message in result:
-        display_file_mentions(message)
+        if not isinstance(message.get("text"), StoredString):
+            display_file_mentions(message)
     return result

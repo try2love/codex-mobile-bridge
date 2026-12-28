@@ -1,5 +1,7 @@
 """Offline SSH must not serialize unrelated local operations."""
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
+import os
+from pathlib import Path
 from types import SimpleNamespace
 import threading
 import subprocess
@@ -8,15 +10,122 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from bridge.app.service import Bridge, LiveSession
+from bridge.app.service import Bridge, DirectCodexRetiredError, LiveSession
+from bridge.clients.codex.ipc import IPCError
 from bridge.features.network import retry as retry_module
 from bridge.clients.codex.remote import RemoteStore, RemoteUnavailable, ssh_read, ssh_connection, retry_ssh
 from bridge.features.accounts.operation_gate import OperationGate
 from bridge.features.network.retry import ConnectionRetry
 from bridge.features.network.stdio import run_with_input
+from bridge.features.sessions.store import SessionStore
 
 
 class SshIsolationTests(unittest.TestCase):
+    def test_ssh_desktop_created_cli_history_cannot_join_or_resume(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge.store, bridge.host = RemoteStore('fixture'), 'remote-ssh-discovered:fixture'
+        bridge.hosts = SimpleNamespace(decorate=lambda rows,*a:[dict(r,host=bridge.host,recency=0) for r in rows])
+        bridge.lock,bridge.origins,bridge.listed,bridge.live = threading.RLock(),{},set(),{}
+        bridge.session_pins,bridge.organization_commands,bridge.cli_sessions = Mock(),Mock(),Mock()
+        bridge.cli_sessions.available.return_value = True
+        bridge.session_pins.identifiers.return_value = ()
+        bridge._ssh_enabled = Mock(return_value=True)
+        mixed = dict(origin='cli',thread_source='cli',source='vscode',originator='Codex Desktop')
+        bridge.store.list = Mock(return_value=[dict(mixed,id='live'),dict(mixed,id='released'),
+                                              dict(mixed,id='tui',originator='codex-tui')])
+        rows = bridge.list(host_label='SSH')
+        self.assertEqual(len(rows), 3)
+        self.assertFalse(any(r['access'].get('canJoinLoadedCli') or r['access']['canReconnect'] for r in rows))
+        self.assertTrue(all(r['access']['readOnly'] and r['access']['source']=='cli' for r in rows))
+        bridge.cli_sessions.attach.assert_not_called()
+
+        bridge.store.get = Mock(return_value=mixed)
+        with self.assertRaises(DirectCodexRetiredError):
+            bridge.activate('live')
+        bridge.cli_sessions.attach.assert_not_called()
+
+    def test_remote_list_reentry_only_joins_the_enabled_desktop(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge.store, bridge.host = RemoteStore('fixture'), 'remote:fixture'
+        bridge.lock, bridge.reconnect_pending = threading.Lock(), {}
+        bridge._ssh_enabled = Mock(return_value=False)
+        session = LiveSession('fixture')
+        bridge.session = Mock(return_value=session)
+        session.origin_verified = True
+        bridge.ipc = Mock()
+        bridge.ipc.endpoint_changed.return_value = False
+        bridge._attach = Mock()
+        with self.assertRaisesRegex(IPCError, '接入不可用'):
+            bridge.reconnect_session('fixture', ssh_desktop=True)
+        bridge.session.assert_not_called()
+        bridge._ssh_enabled.return_value = True
+        for source in ('cli', 'ide', 'other'):
+            session.origin = source
+            with self.assertRaisesRegex(IPCError, '来源已变化'):
+                bridge.reconnect_session('fixture', ssh_desktop=True)
+        bridge._attach.assert_not_called()
+        session.origin = 'desktop'
+        with patch('bridge.app.service.open_in_desktop') as launch, self.assertRaisesRegex(IPCError, '远程桌面尚未连接'):
+            bridge.reconnect_session('fixture', ssh_desktop=True)
+        launch.assert_not_called()
+        def attach(current):
+            self.assertIs(current, session)
+            session.connected = True
+        bridge._attach.side_effect = attach
+        self.assertIs(bridge.reconnect_session('fixture', ssh_desktop=True), session)
+        bridge.session.assert_called_with('fixture', background=True, attach=False)
+        self.assertFalse(bridge.reconnect_pending)
+
+    def test_remote_history_skips_unchanged_window_and_keeps_pre_read_revision(self):
+        store = SimpleNamespace(history_revision=Mock(side_effect=['v1', 'v2']),
+                                history=Mock(return_value=['item']))
+        self.assertEqual(SessionStore.history_if_changed(store, 'id', 'v1', 4, 12), ('v1', None))
+        store.history.assert_not_called()
+        self.assertEqual(SessionStore.history_if_changed(store, 'id', 'v1', 4, 12), ('v2', ['item']))
+        store.history.assert_called_once_with('id', turn_limit=4, item_limit=12)
+
+    def test_remote_open_and_timeline_share_one_origin_lookup(self):
+        entered, release = threading.Event(), threading.Event()
+        bridge = Bridge.__new__(Bridge)
+        bridge.store, bridge.host = RemoteStore('fixture'), 'ssh-fixture'
+        bridge._access = Mock(return_value={})
+        session = LiveSession('fixture')
+        def get(identifier):
+            entered.set()
+            release.wait(2)
+            return {'id': identifier, 'origin': 'desktop', 'cwd': '/project'}
+        with patch.object(bridge.store, 'get', side_effect=get) as read, ThreadPoolExecutor(2) as pool:
+            first = pool.submit(bridge._load_session_origin, session)
+            self.assertTrue(entered.wait(1))
+            second = pool.submit(bridge._load_session_origin, session)
+            release.set()
+            first.result()
+            second.result()
+            read.assert_called_once()
+        self.assertTrue(session.origin_verified)
+
+    @unittest.skipUnless(os.name == 'posix', 'OpenSSH control sockets require POSIX')
+    def test_short_private_control_only_for_passive_reads(self):
+        one, two = RemoteStore('fixture'), RemoteStore('fixture')
+        self.addCleanup(one.retire_reads)
+        self.addCleanup(two.retire_reads)
+        with patch('bridge.clients.codex.remote.run_with_input',
+                   return_value=SimpleNamespace(returncode=0, stdout='[]')) as execute:
+            one.call('list', {})
+            command = execute.call_args.args[0]
+            self.assertIn('ControlPersist=15s', command)
+            self.assertIn('ForwardAgent=no', command)
+            self.assertIn('StrictHostKeyChecking=yes', command)
+            self.assertIn('ControlPath=' + one.read_control(), command)
+            self.assertNotEqual(one.read_control(), two.read_control())
+            path = Path(one.read_control()).parent
+            self.assertEqual(path.stat().st_mode & 0o077, 0)
+            one.get('thread')
+            self.assertNotIn('ControlMaster=auto', execute.call_args.args[0])
+            one.retire_reads()
+            self.assertFalse(path.exists())
+            self.assertNotEqual(Path(one.read_control()).parent, path)
+
     def test_large_input_times_out_when_child_never_reads_stdin(self):
         start = time.monotonic()
         with self.assertRaises(subprocess.TimeoutExpired):
@@ -53,7 +162,8 @@ class SshIsolationTests(unittest.TestCase):
             release.wait(5)
             raise RemoteUnavailable('offline')
 
-        remote.session = offline
+        local.store = SimpleNamespace(get=lambda identifier: {'origin': 'desktop'})
+        remote.store = SimpleNamespace(get=offline)
         result = Future()
         def activate_remote():
             try:
@@ -80,6 +190,7 @@ class SshIsolationTests(unittest.TestCase):
 
     def test_offline_store_polling_does_not_repeat_transport(self):
         store = RemoteStore('fixture-offline')
+        self.addCleanup(store.retire_reads)
         with patch('bridge.clients.codex.remote.subprocess.run', return_value=SimpleNamespace(returncode=255)) as read:
             for _ in range(5):
                 with self.assertRaises(RemoteUnavailable):
@@ -108,42 +219,20 @@ class SshIsolationTests(unittest.TestCase):
         finally:
             release.set()
 
-    def test_project_listing_returns_local_rows_while_ssh_scan_is_pending(self):
-        entered, release = threading.Event(), threading.Event()
-        remote = RemoteStore('fixture-project-list')
+    def test_python_project_inventory_rejects_direct_cli_without_ssh_or_local_fallback(self):
         bridge = Bridge.__new__(Bridge)
         bridge.host = 'local'
-        bridge.hosts = SimpleNamespace(hosts=lambda: {'ssh': {'alias': remote.alias}}, projects=lambda: [])
-        bridge.directory_projects = SimpleNamespace(list=lambda hosts: [])
-        bridge.store = SimpleNamespace(list=lambda **kw: [{'origin': 'cli', 'cwd': '/fixture/local'}])
-        bridge.for_host = lambda host: SimpleNamespace(store=remote)
-        def read(*args, **kwargs):
-            entered.set(); release.wait(3)
-            return []
-        try:
-            with patch.object(remote, 'call', side_effect=read):
-                start = time.monotonic()
-                rows = bridge.projects()
-                self.assertLess(time.monotonic() - start, .5)
-                self.assertEqual([row['host'] for row in rows], ['local'])
-                self.assertTrue(entered.wait(1))
-        finally:
-            release.set()
-
-    def test_selected_remote_project_inventory_waits_only_for_that_host(self):
-        bridge = Bridge.__new__(Bridge)
-        bridge.host = 'local'
-        bridge.hosts = SimpleNamespace(hosts=lambda: {'ssh': {}, 'other': {}}, projects=lambda: [])
+        bridge.hosts = SimpleNamespace(projects=lambda: [{'host':'local', 'cwd':'/fixture/desktop'},
+                                                       {'host':'ssh', 'cwd':'/fixture/remote'}])
         bridge.directory_projects = SimpleNamespace(list=lambda hosts: [])
         bridge.store = SimpleNamespace(list=Mock(side_effect=AssertionError('local scan')))
-        remote = SimpleNamespace(list=Mock(return_value=[{'origin': 'cli', 'cwd': '/fixture/remote'}]))
-        bridge.for_host = Mock(return_value=SimpleNamespace(store=remote))
-        rows = bridge.projects(host='ssh')
-        self.assertEqual([(row['host'], row['cwd']) for row in rows], [('ssh', '/fixture/remote')])
-        bridge.for_host.assert_called_once_with('ssh')
-        remote.list.assert_called_once_with(limit=500)
-        with self.assertRaisesRegex(ValueError, '项目环境不存在'):
-            bridge.projects(host='unknown')
+        bridge.for_host = Mock(side_effect=AssertionError('remote scan'))
+        self.assertEqual([row['cwd'] for row in bridge.projects()], ['/fixture/desktop'])
+        for host in ('ssh', 'unknown'):
+            with self.assertRaises(DirectCodexRetiredError):
+                bridge.projects(host=host)
+        bridge.for_host.assert_not_called()
+        bridge.store.list.assert_not_called()
 
     def test_manual_retry_bypasses_backoff_and_coalesces(self):
         alias = 'fixture-manual'

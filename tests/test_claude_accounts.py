@@ -69,6 +69,20 @@ class ClaudeAccountSnapshots(unittest.TestCase):
                    'inferenceModels': [{'name': 'actual-upstream-model'}]})
         return config_id
 
+    def test_switch_checks_saved_contents_before_backup_and_again_on_restore(self):
+        self.gateway()
+        saved = self.save()
+        self.accounts.validate_saved(saved)
+        path = self.accounts.directory/'profiles'/saved/'gateway.json'
+        data = json.loads(path.read_text())
+        data['config']['inferenceGatewayBaseUrl'] = 'https://other.invalid/v1'
+        self.write(path, data)
+        with patch.object(self.accounts, '_backup') as backup:
+            for check in (self.accounts.validate_saved, self.accounts.restore):
+                with self.assertRaisesRegex(ValueError, '快照'):
+                    check(saved)
+            backup.assert_not_called()
+
     def test_current_desktop_api_catalog_uses_native_gateway_key_and_preserves_upstream_efforts(self):
         config_id = self.gateway('DESKTOP-GATEWAY-SECRET')
         config_path = self.threep/'configLibrary'/(config_id+'.json')
@@ -316,6 +330,9 @@ class ClaudeAccountSnapshots(unittest.TestCase):
         self.assertEqual(editor['api'], {'baseUrl': 'https://gateway.test/v1', 'authScheme': 'x-api-key',
                                        'models': ['claude-compatible-model'], 'hasKey': True})
         self.assertNotIn('private-api-key', json.dumps([result, editor]))
+        for change in ({'baseUrl': 'https://other.invalid'}, {'authScheme': 'bearer'}):
+            with self.assertRaisesRegex(ValueError, '重新填写 API Key'):
+                self.accounts.save_api(self.api_options(id=identifier, apiKey='', **change))
         self.accounts.save_api(self.api_options(id=identifier, name='Updated', apiKey=''))
         token = self.accounts.restore(identifier)
         native = self.accounts._gateway()['config']
@@ -330,6 +347,7 @@ class ClaudeAccountSnapshots(unittest.TestCase):
         gateway = self.accounts._gateway()
         config = gateway['config']
         config['inferenceGatewayBaseUrl'] = 'https://gateway.test/v1'
+        config['inferenceGatewayAuthScheme'] = 'x-api-key'
         config['inferenceModels'] = [{'name': 'claude-compatible-model', 'contextWindow': 200000}]
         config['nativeSetting'] = {'untouched': True}
         self.write(self.threep/'configLibrary'/(gateway['id']+'.json'), config)
@@ -344,6 +362,7 @@ class ClaudeAccountSnapshots(unittest.TestCase):
         gateway = self.accounts._gateway()
         config = gateway['config']
         config['inferenceGatewayBaseUrl'] = 'https://gateway.test/v1'
+        config['inferenceGatewayAuthScheme'] = 'x-api-key'
         first = {'name': 'model-one', 'contextWindow': 200000, 'capabilities': {'vision': True}}
         second = {'name': 'model-two', 'contextWindow': 1000000, 'defaultEffort': 'high'}
         config['inferenceModels'] = [first, second]

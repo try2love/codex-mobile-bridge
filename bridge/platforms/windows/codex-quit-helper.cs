@@ -120,7 +120,8 @@ class CodexQuit {
             try {found=find();}catch(ElementNotAvailableException) {}
             check();if(found!=null)return found;Thread.Sleep(100);
         } while(timer.ElapsedMilliseconds<milliseconds);
-        throw new Exception("Codex 应用程序退出菜单尚未就绪，请在电脑端检查后重试");
+        throw new Exception(tray?"ZCode 退出菜单尚未就绪，请在电脑端检查后重试":
+            "尚未发送退出命令，请在电脑端将 Codex 窗口切到前台后重试");
     }
     static string Compact(string text) {
         var result=new StringBuilder();foreach(char value in text??"")if(!Char.IsWhiteSpace(value))result.Append(value);return result.ToString();
@@ -257,14 +258,13 @@ class CodexQuit {
                 throw new Exception("Codex 应用程序菜单已变化，尚未提交退出");
             check();
             operation.OpenMenu(process.Id,openMenu);
-            content=Wait(()=>Unique(AutomationElement.FromHandle(main),condition,process.Id),check,3000);
         }
-        // Chromium can expose the menu container before its lazy children.
-        // Wait only for the same exact Quit selector; never reopen the menu.
+        // Chromium can expose the container before its lazy children. Share
+        // the original two waits' budget; never reopen the menu or steal focus.
         var exit=Wait(()=>{
             content=Unique(AutomationElement.FromHandle(main),condition,process.Id);
             return content==null?null:FindQuit(content,process.Id);
-        },check,3000);
+        },check,6000);
         object pattern;
         if(!exit.TryGetCurrentPattern(InvokePattern.Pattern,out pattern))throw new Exception("Codex 退出菜单不支持正常调用，尚未提交退出");
         check();

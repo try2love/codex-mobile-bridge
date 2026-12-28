@@ -49,6 +49,11 @@ test.beforeEach(async({page,context,baseURL,request})=>{
         window.cloudResponses.devices.devices=window.cloudResponses.devices.devices.filter(item=>item.binding_id!==payload.binding_id);
         return {deleted_binding_id:payload.binding_id};
       }
+      if(payload.action==='rename-device'){
+        const phone=window.cloudResponses.devices.devices.find(device=>device.binding_id===payload.binding_id);
+        phone.device_alias=payload.device_alias;
+        return {binding_id:phone.binding_id,device_alias:phone.device_alias};
+      }
       if(payload.action==='access'){
         const item=window.cloudResponses.devices.devices.find(item=>item.binding_id===payload.binding_id)||window.cloudStatus.bindings.find(item=>item.binding_id===payload.binding_id);
         const result=window.cloudResponses.access||{remote_access_confirmed:true,access_error:'',allowed:payload.allowed};
@@ -561,13 +566,13 @@ test('trusted account phones have an independent switch on each row',async({page
   expect(await page.evaluate(()=>window.settingsSubmissions)).toBe(0);
 });
 
-test('unverified requests stay hidden and scanned phones need no extra approval button',async({page})=>{
+test('unverified requests stay hidden and scanned phones need no extra approval button',async({page},testInfo)=>{
   await page.evaluate(()=>{window.cloudStatus.bindings=[];window.CloudPanel.update(window.cloudStatus);window.cloudResponses.devices={devices:[{binding_id:'unverified',device_name:'Unverified phone',mobile_public_key:'unverified-control',preview_public_key:'unverified-preview',safety_code:'12345678 ABCDEF90 12345678 ABCDEF90 12345678 ABCDEF90 12345678 ABCDEF90',proof_verified:false,scan_verified:false,allowed:false,remote_status:'pending',remote_revision:0,generation:0}]};return window.CloudPanel.directoryChanged();});
   await expect(page.locator('[data-cloud-device="unverified"]')).toHaveCount(0);
   await expect(page.locator('[data-cloud-devices] button')).toHaveCount(0);
   await language(page,'en');
   const image=(await pairingImage({url:'https://fixture.example.test/synthetic-pairing'})).image;
-  await page.evaluate(image=>{Object.assign(window.cloudResponses.devices.devices[0],{proof_verified:true,pairing_image:image,pairing_code:'synthetic-pairing'});return window.CloudPanel.directoryChanged();},image);
+  await page.evaluate(image=>{Object.assign(window.cloudResponses.devices.devices[0],{proof_verified:true,device_name:'iPhone 16 Pro',pairing_image:image,pairing_code:'synthetic-pairing'});return window.CloudPanel.directoryChanged();},image);
   const row=page.locator('[data-cloud-device="unverified"]');
   await expect(row).toContainText('Phone pairing pending');
   const modal=await openDevice(page,'unverified');
@@ -582,6 +587,12 @@ test('unverified requests stay hidden and scanned phones need no extra approval 
   await page.evaluate(()=>{Object.assign(window.cloudResponses.devices.devices[0],{trusted:true,allowed:true,remote_status:'active',remote_revision:1,pairing_in_progress:false});return window.CloudPanel.directoryChanged();});
   await expect(row.locator('[data-cloud-allow]')).toBeVisible();
   await expect(row.locator('[data-cloud-allow]')).toBeChecked();
+  await expect(modal.locator('[data-cloud-device-title]')).toHaveText('配对成功');
+  await expect(modal.locator('[data-cloud-device-model]')).toHaveText('iPhone 16 Pro');
+  await expect(modal.locator('[data-cloud-device-suffix]')).toHaveText('设备标识 ABCDEF90');
+  await expect(modal.getByRole('button')).toHaveCount(1);
+  await expect(modal.getByRole('button',{name:'完成'})).toBeVisible();
+  await modal.screenshot({path:testInfo.outputPath('cloud-device-complete.png')});
   expect(await page.evaluate(()=>window.cloudCalls.filter(call=>call.action==='access'))).toEqual([]);
   await page.evaluate(()=>{Object.assign(window.cloudResponses.devices.devices[0],{trusted:false,allowed:false,remote_status:'pending'});return window.CloudPanel.directoryChanged();});
   await expect(modal).toContainText('无法确认连接结果，请刷新状态或重新配对。');
@@ -593,6 +604,25 @@ test('unverified requests stay hidden and scanned phones need no extra approval 
   expect(await page.evaluate(()=>window.cloudCalls.filter(call=>call.action==='access'))).toEqual([]);
 });
 
+test('cloud device local name retains the model and resets without changing access',async({page},testInfo)=>{
+  await page.evaluate(()=>{
+    Object.assign(window.cloudResponses.devices.devices[0],{device_name:'HUAWEI Mate 80 Pro',trusted:true,allowed:true,remote_status:'active'});
+    return window.CloudPanel.directoryChanged();
+  });
+  const panel=page.locator('[data-cloud-devices]'),modal=await openDevice(page,'pinned-original');
+  const name=modal.getByRole('textbox',{name:'设备备注（仅本机）'});
+  await name.fill('备用手机');await page.evaluate(()=>window.CloudPanel.directoryChanged());
+  await expect(name).toHaveValue('备用手机');
+  await modal.screenshot({path:testInfo.outputPath('cloud-device-alias.png')});
+  await name.press('Enter');await expect(modal).toBeHidden();
+  await expect(panel).toContainText('备用手机');await expect(panel).toContainText('HUAWEI Mate 80 Pro');
+  await openDevice(page,'pinned-original');await modal.getByRole('button',{name:'恢复原名'}).click();
+  await expect(name).toHaveValue('');
+  await modal.getByRole('button',{name:'完成'}).click();await expect(modal).toBeHidden();
+  await expect(panel).not.toContainText('备用手机');await expect(panel).toContainText('HUAWEI Mate 80 Pro');
+  expect(await page.evaluate(()=>window.cloudAllCalls.filter(call=>['access','delete-device'].includes(call.action)))).toEqual([]);
+});
+
 test('cloud device deletion confirms the selected offline phone and preserves the online phone',async({page},testInfo)=>{
   await page.evaluate(()=>{
     const phone={binding_id:'offline-phone',device_name:'iPhone',trusted:true,allowed:true,online:false,remote_status:'active',safety_code:'12345678 9ABCDEF0'};
@@ -600,20 +630,20 @@ test('cloud device deletion confirms the selected offline phone and preserves th
     return window.CloudPanel.directoryChanged();
   });
   const panel=page.locator('[data-cloud-devices]'),modal=await openDevice(page,'offline-phone');
-  const button=modal.getByRole('button',{name:'删除 iPhone · 9ABCDEF0'});
-  await expect(button).toBeVisible();await expect(button).toHaveText('删除');
+  const button=modal.getByRole('button',{name:'解除与 iPhone · 9ABCDEF0 的配对'});
+  await expect(button).toBeVisible();await expect(button).toHaveText('解除配对…');
   expect(await panel.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
   await modal.screenshot({path:testInfo.outputPath('cloud-device-delete.png')});
   await button.click();
-  expect(await page.evaluate(()=>window.cloudConfirmation)).toMatch(/从本电脑删除 iPhone · 9ABCDEF0.*重新配对/);
+  expect(await page.evaluate(()=>window.cloudConfirmation)).toMatch(/解除与 iPhone · 9ABCDEF0 的配对.*重新配对/);
   expect(await page.evaluate(()=>window.cloudAllCalls.filter(call=>call.action==='delete-device'))).toEqual([]);
 
   await language(page,'en');
   await page.evaluate(()=>window.confirm=()=>true);
-  await modal.getByRole('button',{name:'Delete iPhone · 9ABCDEF0'}).click();
+  await modal.getByRole('button',{name:'Unpair iPhone · 9ABCDEF0'}).click();
   await expect(panel.locator('[data-cloud-device="offline-phone"]')).toHaveCount(0);
   await expect(modal).toBeHidden();await expect(panel.locator('[data-cloud-device="online-phone"]')).toContainText('Online');
-  await expect(page.locator('[data-cloud-result]')).toHaveText('Cloud device deleted.');
+  await expect(page.locator('[data-cloud-result]')).toHaveText('Device unpaired.');
   expect(await page.evaluate(()=>window.cloudAllCalls.filter(call=>call.action==='delete-device'))).toEqual([
     {action:'delete-device',origin:'https://relay.example.test',account_id:'account-original',gateway_id:'gateway-original',binding_id:'offline-phone'}
   ]);

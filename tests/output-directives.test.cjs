@@ -101,3 +101,13 @@ test('file citations render filenames only through existing authorized artifact 
  const denied=window.BridgeOutputDirectives.create(item,()=>null);assert.equal(denied.tag,'span');assert.equal(denied.href,undefined);assert.equal(denied.textContent,'report.xls');
  const allowed=window.BridgeOutputDirectives.create(item,()=>({url:'/api/sessions/authorized/files/id',file:{name:'report.xls'}}));assert.equal(allowed.tag,'a');assert.equal(allowed.href,'/api/sessions/authorized/files/id');assert.equal(allowed.textContent,'report.xls');
 });
+
+test('standalone native browser completion is readable without leaking directive syntax',()=>{
+  const md=markdownit({html:false});directives.install(md);
+  const tag='::browser-complete{title="Checked the gateway"}';
+  const output=md.render(tag,{chatAssistant:true});
+  assert.match(output,/Checked the gateway/);assert.doesNotMatch(output,/browser-complete/);
+  for(const literal of [tag+' suffix','    '+tag,'~~~\n'+tag+'\n~~~'])assert.match(md.render(literal,{chatAssistant:true}),/browser-complete/);
+  assert.match(md.render(tag,{}),/browser-complete/);
+  assert.doesNotMatch(md.render('::browser-complete{title="<img src=x>"}',{chatAssistant:true}),/<img/);
+});

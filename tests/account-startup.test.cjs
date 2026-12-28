@@ -112,8 +112,9 @@ test('API chat picker shows upstream Gemini models and requires replacing the un
  assert.equal(ui.responses.length,0);
  const modelChoice=ui.nodes.get('model-options').children.find(row=>row.children[0].value==='gemini-fixture').children[0];
  modelChoice.checked=true;modelChoice.onchange();assert.equal(select.value,'gemini-fixture');
- const effortChoice=ui.nodes.get('effort-options').children.find(row=>row.children[0].value==='xhigh').children[0];
- effortChoice.checked=true;effortChoice.onchange();
+ const effort=ui.nodes.get('custom-effort');
+ assert.equal(ui.nodes.get('effort-options').children.length,0);assert.equal(effort.hidden,false);assert.equal(effort.value,'');
+ effort.value='xhigh';effort.oninput();
  assert.equal(ui.nodes.get('model-save').disabled,false);assert.equal(ui.nodes.get('fast-mode-control').hidden,true);
  await ui.nodes.get('model-form').onsubmit({preventDefault(){}});
  assert.equal(ui.responses[0].model,'gemini-fixture');assert.equal(ui.responses[0].effort,'xhigh');
@@ -128,6 +129,41 @@ test('API model discovery failure shows its error with manual input instead of s
  assert.equal(ui.responses.length,0);
 });
 
+test('Codex Fast follows the model catalog, retaining native and future efforts across refresh',async()=>{
+ const model='gpt-6.3-astra',efforts=['medium','persistent','future-7'];
+ const catalog={models:[{id:model,name:'Astra',efforts,defaultEffort:'medium',fastTier:'fast'}],modelSource:'codex',fastMode:{allowed:true}};
+ const ui=await fixture(r=>r(official),'chatgpt',catalog),get=id=>ui.nodes.get(id);
+ ui.run("currentId='thread';state={model:'gpt-6.3-astra',provider:'openai',connected:true,effort:'persistent',serviceTier:'default'}");
+ await get('model-button').onclick();
+ assert.deepEqual(get('effort-select').children.map(option=>option.value),efforts);
+ assert.equal(get('effort-select').value,'persistent');
+ const fast=get('fast-mode-enabled');fast.checked=true;fast.onchange();
+ await get('model-refresh').onclick();assert.equal(fast.checked,true);
+ await get('model-form').onsubmit({preventDefault(){}});
+ assert.deepEqual(ui.responses.pop(),{model,effort:'persistent',fastMode:true});
+ ui.run("state.serviceTier='fast'");
+ await get('model-button').onclick();
+ const future=get('effort-options').children[2].children[0];future.checked=true;future.onchange();
+ fast.checked=false;fast.onchange();
+ await get('model-form').onsubmit({preventDefault(){}});
+ assert.deepEqual(ui.responses.pop(),{model,effort:'future-7',fastMode:false});
+});
+test('a refresh that drops an edited effort requires an explicit choice before applying Fast',async()=>{
+ const row={id:'chosen',name:'Model',efforts:['low','future-7'],fastTier:'fast'};
+ const catalog={models:[row],modelSource:'codex',fastMode:{allowed:true}};
+ const ui=await fixture(r=>r(official),'chatgpt',catalog),get=id=>ui.nodes.get(id);
+ ui.run("currentId='thread';state={model:'chosen',provider:'openai',connected:true,effort:'low',serviceTier:'default'}");
+ await get('model-button').onclick();
+ const choice=get('effort-options').children[1].children[0];choice.checked=true;choice.onchange();
+ const fast=get('fast-mode-enabled');fast.checked=true;fast.onchange();
+ row.efforts=['low'];await get('model-refresh').onclick();
+ assert.equal(get('model-save').disabled,true);assert.match(get('model-error').textContent,/思考强度已不可用/);
+ await get('model-form').onsubmit({preventDefault(){}});assert.equal(ui.responses.length,0);
+ const low=get('effort-options').children[0].children[0];low.checked=true;low.onchange();
+ assert.equal(get('model-save').disabled,false);assert.equal(get('model-error').textContent,'');
+ await get('model-form').onsubmit({preventDefault(){}});
+ assert.deepEqual(ui.responses.pop(),{model:'chosen',effort:'low',fastMode:true});
+});
 test('a native aggregate route exposes Fast and submits the full routed model ID',async()=>{
  const route='route/gpt-fixture',other='route/other-fixture',catalog={models:[{id:route,name:'GPT fixture',efforts:['high'],fastTier:'priority'},{id:other,name:'Other fixture',efforts:['low']}],modelSource:'codex',fastMode:{allowed:true,provider:'custom'}};
  const ui=await fixture(r=>r(official),'api',catalog);
@@ -184,6 +220,38 @@ test('skill catalog preloads one page, renders full descriptions, and repeated o
   assert.equal(all(ui.nodes.get('skill-list')).some(node=>node.textContent==='Skill 4000'),false);
   await ui.nodes.get('skills-button').onclick();
   assert.equal(ui.requests.filter(url=>url.includes('/catalog?kind=skills')).length,1);
+});
+test('Codex keeps skills out of suggestions but resolves typed names across pages in the current account',async()=>{
+  const rows=Array.from({length:211},(_,i)=>({id:'key-'+i,name:'skill-'+i,displayName:'Skill '+i,description:'Fixture '+i}));
+  const ui=await fixture(r=>r(official),'api',{models:[],skills:rows,modelSource:'codex',fastMode:{allowed:false}});
+  ui.run("uuid=()=>'fixture';currentId='11111111-1111-4111-8111-111111111111';currentHost='local';state={connected:true,draftAccountIdentity:'a'};desktopSessions.provider='codex';$('chat').hidden=false;$('skills-button').hidden=false;");
+  await ui.run('loadSkills()');
+  const hits=()=>ui.requests.filter(url=>url.includes('kind=skills')).length;
+  assert.equal(ui.run("composerCommands.actions().some(row=>row.category==='skill')"),false);
+  assert.equal(ui.run("composerCommands.actions().filter(row=>row.id==='skills').length"),1);
+  const find=id=>ui.run("composerCommands.actions('"+id+"').find(row=>row.id==='"+id+"')?.skillId");
+  assert.equal(find('skill-50'),'key-50');assert.equal(find('skill-209'),undefined);
+  assert.equal(hits(),1);
+  const search=text=>ui.run("lookupCommandSkill('"+text+"')");
+  await search('skill-209');
+  assert.equal(find('skill-209'),'key-209');assert.equal(hits(),2);
+  assert.equal(ui.run("composerCommands.actions().some(row=>row.category==='skill')"),false);
+  assert.equal(ui.run("skillQuery.q"),'');assert.equal(ui.run("skillPages.length"),200);
+  assert.equal(ui.run("composerCommands.actions('skill-209').find(s=>s.id==='skill-209').select()"),true);
+  assert.equal(ui.run("selectedSkills.has('key-209')"),true);
+  await search('skill-50');
+  assert.equal(ui.run("selectCodexSkill(skillPages[50],true)"),true);
+  assert.equal(ui.run("selectedSkills.has('key-50')"),true);
+  const previous=ui.nodes.get('skill-list').children[25].children[0];
+  const release=ui.delayNextSkill(),stale=search('skill-210');
+  ui.run("state.draftAccountIdentity='other'");
+  release();await stale;
+  assert.equal(find('skill-210'),undefined);assert.equal(find('skill-209'),undefined);
+  await ui.run('loadSkills()');
+  previous.checked=true;previous.onchange();
+  assert.equal(ui.run("selectedSkills.has('key-25')"),false);
+  ui.run("state.access={source:'history',readOnly:true}");
+  assert.equal(find('skill-50'),undefined);
 });
 test('skill search debounces to a new SQLite-backed page and refresh is explicit',async()=>{
   const rows=Array.from({length:3},(_,i)=>({id:'skill-'+i,name:'skill-'+i,displayName:'Skill '+i,description:'Fixture '+i}));
@@ -305,8 +373,8 @@ test('official model with unknown capabilities keeps explicit model and optional
  const ui=await fixture(r=>r(official),'chatgpt',catalog);
  ui.run("currentId='11111111-1111-4111-8111-111111111111';state={connected:true,model:'official-missing',effort:'minimal'}");
  await ui.nodes.get('model-button').onclick();
- assert.equal(ui.nodes.get('effort-select').disabled,false);
- assert.equal(ui.nodes.get('effort-select').value,'minimal');
+ assert.equal(ui.nodes.get('custom-effort').hidden,false);
+ assert.equal(ui.nodes.get('custom-effort').value,'minimal');
  assert.equal(ui.nodes.get('model-save').disabled,false);
  assert.equal(ui.nodes.get('model-error').textContent,'');
  ui.nodes.get('model-select').value='official-ready';ui.nodes.get('model-select').onchange();
@@ -461,7 +529,7 @@ test('opening a chat reads its timeline before starting model or skill catalogs'
   workModes.open=()=>{};attachments.open=()=>{};
   listRows=[{id:'11111111-1111-4111-8111-111111111111',host:'local',access:{source:'desktop',canChangeModel:true,canSelectSkills:true}}];
   globalThis.ChatTimeline=class{
-   constructor(){this.abort=new AbortController();}
+   constructor({active}){this.active=active;this.abort=new AbortController();}
    start(){window.timelineStarted=true;return new Promise(resolve=>window.rendered=resolve);}
   };
   openChat('11111111-1111-4111-8111-111111111111','local');
@@ -520,8 +588,8 @@ test('model submission rejects a changed account even before its detail repaint'
 test('model catalog refresh preserves the exact manual draft instead of restoring the running model',async()=>{
  const catalog={models:[{id:'running-model',efforts:['low']}],cache:{identity:'account'}};const ui=await fixture(r=>r(official),'chatgpt',catalog);
  ui.run("currentId='thread';state={connected:true,model:'running-model',effort:'low',modelCatalogIdentity:'account'}");await ui.nodes.get('model-button').onclick();
- ui.nodes.get('model-select').value='__custom__';ui.nodes.get('custom-model').value='exact/manual-draft';ui.nodes.get('custom-model').oninput();ui.nodes.get('effort-select').value='high';ui.nodes.get('effort-select').onchange();
- await ui.nodes.get('model-refresh').onclick();assert.equal(ui.nodes.get('custom-model').value,'exact/manual-draft');assert.equal(ui.nodes.get('model-select').value,'__custom__');assert.equal(ui.nodes.get('effort-select').value,'high');
+ ui.nodes.get('model-select').value='__custom__';ui.nodes.get('custom-model').value='exact/manual-draft';ui.nodes.get('custom-model').oninput();ui.nodes.get('custom-effort').value='high';ui.nodes.get('custom-effort').oninput();
+ await ui.nodes.get('model-refresh').onclick();assert.equal(ui.nodes.get('custom-model').value,'exact/manual-draft');assert.equal(ui.nodes.get('model-select').value,'__custom__');assert.equal(ui.nodes.get('custom-effort').value,'high');
  await ui.nodes.get('model-form').onsubmit({preventDefault(){}});assert.equal(ui.responses.at(-1).model,'exact/manual-draft');assert.equal(ui.responses.at(-1).effort,'high');
 });
 

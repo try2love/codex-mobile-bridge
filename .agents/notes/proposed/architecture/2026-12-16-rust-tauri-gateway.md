@@ -8,6 +8,8 @@ Status: proposed
 
 ## Proposal
 
+[Preview 4 合并](../../implemented/process/2026-12-28-upstream-preview4-rust-tauri.md)以发布提交 `bdb512f9` 为基线。局域网配对、设备证明与旧 Rust 登录审批由 Linux CLI 网关处理。原版桌面维护页的登录启动操作经 Tauri 本机命令执行，带资料目录的请求必须匹配当前目录。
+
 Windows 的受管 CLI 服务支持首次选择 Bridge 接入及跨地址、模型和登录方式切换。原版确认框声明连接会断开，只有核验原进程正常退出后才提交文件事务。见[共享服务正常退出](../../implemented/feature/2026-12-28-windows-codex-account-drain.md)。
 
 Windows 原版账号列表用[停止态接入切换](../../implemented/feature/2026-12-28-windows-codex-native-selection.md)应用 Rust 私有 API 或恢复同目录的原生配置。默认入口还可[选择旧 API 和官方登录](../../implemented/feature/2026-12-28-windows-codex-saved-selection.md)。已选择 Bridge 接入的共享服务支持[同路由 API 切换](../../implemented/feature/2026-12-28-windows-codex-live-api.md)。运行中的桌面应用和真实在线授权仍须单独验收。

@@ -92,6 +92,28 @@ class DeviceProofs(unittest.TestCase):
     def access_writes(self):
         return [call for call in self.connector.accounts.request.call_args_list if call.args[2:3] == ('POST',)]
 
+    def test_only_new_verified_proofs_announce_a_scoped_request_without_scan_material(self):
+        connector = self.connector
+        def notices():
+            return connector.control({'action': 'status'}).get('pairing_requests', [])
+        self.assertEqual(notices(), [])
+        with self.assertRaises(PermissionError):
+            connector.record_proof(self.binding, public_key(new_key()), self.proof)
+        self.assertEqual(notices(), [])
+        proof = connector.record_proof(self.binding, self.mobile, self.proof)
+        notice, = notices()
+        self.assertEqual(notice, {'binding_id': self.binding, 'expires_at_ms': int(proof['expires_at'] * 1000),
+                                  'requested_at_ms': int((proof['expires_at'] - 600) * 1000)})
+        connector.record_proof(self.binding, self.mobile, self.proof)
+        self.assertEqual(notices(), [notice])
+        with patch('bridge.features.network.cloud_connector.time.time', return_value=proof['expires_at']):
+            self.assertEqual(notices(), [])
+        with patch.object(connector.accounts, 'status', return_value={**self.config, 'connection_generation': 2}):
+            self.assertEqual(notices(), [])
+        self.assertEqual(self.access_writes(), [])
+        self.scan_through_channel(proof['scan_token'])
+        self.assertEqual(notices(), [])
+
     def test_scan_automatically_grants_access_without_a_desktop_action_or_directory_read(self):
         proof = self.connector.record_proof(self.binding, self.mobile, self.proof)
         result, = self.scan_through_channel(proof['scan_token'])

@@ -10,11 +10,12 @@ import hmac
 import json
 import re
 import secrets
+import threading
 import time
 from pathlib import Path
 
 from bridge.clients.claude.staged_reply import StagedReply
-from bridge.clients.errors import BridgeUnavailable
+from bridge.clients.errors import BridgeUnavailable, HistoryPageTooLarge
 
 MAX_PACKET = 32 * 1024 * 1024
 # Claude Desktop's readFileAtCwd caps UTF-8 files at 10 MiB. Include the
@@ -23,7 +24,7 @@ MAX_PACKET = 32 * 1024 * 1024
 MAX_REQUEST = 10 * 1024 * 1024
 # Bump when the injected renderer must reload a changed API contract. A new
 # owner generation alone only reconnects the existing JavaScript closure.
-CONNECTOR_REVISION = 16
+CONNECTOR_REVISION = 19
 MUTATIONS = {'sendMessage', 'interrupt', 'stop', 'respondToToolPermission', 'start', 'archive', 'unarchive', 'mobileArchive',
              'delete', 'updateSession', 'setPermissionMode', 'setModel', 'setEffort', 'setThinkingSummariesWanted', 'mobileFork', 'mobileRename'}
 
@@ -51,6 +52,7 @@ class FileDesktop:
         self.generation = secrets.token_hex(16)
         self.seq = 0
         self.lock = asyncio.Lock()
+        self._writer = threading.Lock()
         self.cached = {}
         self.stamp = None
         self.message = ''
@@ -104,7 +106,6 @@ class FileDesktop:
                             request.get('type') != 'idle' or request.get('seq') != self.seq or
                             value.get('seq') != self.seq):
                         continue
-                    self.stopped = True
                     try:
                         await self._write_locked({'generation': self.generation,
                             'seq': self.seq, 'type': 'handoff-ack', 'handoffId': offer})
@@ -118,7 +119,17 @@ class FileDesktop:
 
     async def _write_locked(self, value):
         """Keep the mailbox lock until a submitted filesystem write settles."""
-        task = asyncio.create_task(asyncio.to_thread(self.write, value))
+        # close() can run on another thread without acquiring the asyncio lock.
+        # Serialize the complete temp-file replacement with its final stop packet.
+        def publish():
+            with self._writer:
+                if self.stopped:
+                    raise OSError('Claude 文件桥接已停止')
+                if value['type'] == 'handoff-ack':
+                    self.stopped = True
+                self.write(value)
+
+        task = asyncio.create_task(asyncio.to_thread(publish))
         try:
             return await asyncio.shield(task)
         except asyncio.CancelledError:
@@ -246,6 +257,9 @@ class FileDesktop:
                 if reply.get('seq') == seq and reply.get('done') is True:
                     if 'error' in reply:
                         acknowledged = method not in MUTATIONS or self._known_start_rejection(reply)
+                        if (method == 'mobileDetail' and reply.get('historyPageTooLarge') is True
+                                and len(args) > 1 and isinstance(args[1], dict) and 'historyLimit' in args[1]):
+                            raise HistoryPageTooLarge(str(reply['error']))
                         raise BridgeUnavailable(str(reply['error']))
                     acknowledged = True
                     return reply.get('result')
@@ -268,9 +282,10 @@ class FileDesktop:
                 self.lock.release()
 
     def close(self):
-        if not self.stopped:
-            self.write({'generation': self.generation, 'seq': self.seq + 1, 'type': 'stop'})
-        self.stopped = True
+        with self._writer:
+            if not self.stopped:
+                self.write({'generation': self.generation, 'seq': self.seq + 1, 'type': 'stop'})
+                self.stopped = True
         if self.monitor and not self.monitor.done():
             loop = self.monitor.get_loop()
             try:

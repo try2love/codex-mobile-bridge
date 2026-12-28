@@ -46,6 +46,18 @@ pub fn build(web: &Path, destination: &Path) -> Result<()> {
     let paths = builder.all_public_paths()?;
 
     fs::create_dir_all(destination)?;
+    let clients = web.join("features/clients");
+    let controls = fs::read_to_string(clients.join("project-order.js"))?;
+    let css = fs::read_to_string(clients.join("project-order.css"))?;
+    let rules = serde_json::to_string(&css.lines().collect::<Vec<_>>())?;
+    // The native hosts inject these controls for older gateways. Keep this
+    // script outside the public offline route manifest.
+    fs::write(
+        destination.join("native-list.js"),
+        format!(
+            "(()=>{{if(window!==window.top||window.BridgeListControls)return;\n{controls}\nwindow.BridgeListControls={{arrangeChatProjects,desktopProjectKey,rules:{rules}}};}})();\n"
+        ),
+    )?;
     let mut manifest = BTreeMap::new();
     let empty_seen = BTreeSet::new();
     for path in paths
@@ -178,6 +190,10 @@ mod tests {
         fs::write(web.join("private.css"), "secret")?;
         assets.insert("/private.css".into(), Value::String("private.css".into()));
         fs::write(web.join("vendor/demo/LICENSE.txt"), "MIT")?;
+        let clients = web.join("features/clients");
+        fs::create_dir_all(&clients)?;
+        fs::write(clients.join("project-order.js"), "/* fixture */")?;
+        fs::write(clients.join("project-order.css"), ".project-move {}")?;
         fs::write(web.join("assets.json"), serde_json::to_vec(&assets)?)?;
 
         let out = temp.path().join("out");

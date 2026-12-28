@@ -16,6 +16,119 @@ async function fixture(timers={setTimeout,clearTimeout}){
  return {window:context.window,document:context.document,navigator:context.navigator,cache,scope,row,files,page,read:context.window.BridgeChatSync.read};
 }
 
+test('an already displayed mobile page survives a network transition and a late native port',async()=>{
+ const f=await fixture(),saved=[];let ready=false;
+ f.window.CodexBridgeNativeOffline={request:async event=>{
+  if(!ready)throw Error('not attached yet');
+  if(event.type==='merge')saved.push(event);
+  return {recordPages:1,clearRevision:'0',tombstones:{}};
+ }};
+ const target={scope:f.scope,url:'/fixture/sync',request:async()=>f.page,authorized:()=>true};
+ assert.equal((await f.read(target,'recent',{},'manual',()=>true)).rows[0].text,f.row.text);
+ f.cache.requireValidation();
+ await Promise.allSettled(f.cache.pending.values());
+ ready=true;await f.cache.nativeChanged();
+ await Promise.allSettled(f.cache.pending.values());
+ assert.equal(saved.length,1);
+ assert.equal(saved[0].turns[0].messages[0].text,f.row.text);
+});
+
+test('only an already accepted reply can finish after disconnect, never after a native clear',async()=>{
+ const f=await fixture(),saved=[];
+ let revision='0';
+ f.window.CodexBridgeNativeOffline={request:async event=>{
+  if(event.type==='merge')saved.push(event);
+  return {clearRevision:revision,tombstones:{}};
+ }};
+ await f.cache.nativeChanged();
+ for(const cleared of [false,true]){
+  let release;
+  f.cache.pending.set(f.scope,new Promise(resolve=>{release=resolve;}));
+  const target={scope:f.scope,url:'/fixture/sync',request:async()=>f.page,authorized:()=>true};
+  await f.read(target,'recent',{},'manual',()=>true);
+  f.cache.requireValidation();
+  if(cleared)revision='1';
+  release();await f.cache.pending.get(f.scope);
+  assert.equal(saved.length,1);
+ }
+});
+
+test('native history writes stay within the mobile message byte limit and retain every row',async()=>{
+ const f=await fixture(),saved=[];
+ f.window.CodexBridgeNativeOffline={request:async event=>{
+  if(event.type==='merge')saved.push(event);
+  return {recordPages:1,clearRevision:'0',tombstones:{}};
+ }};
+ await f.cache.nativeChanged();
+ const rows=Array.from({length:100},(_,i)=>({...f.row,key:'r'+i,order:i,text:'字'.repeat(8500)}));
+ const page={...f.page,rows,index:rows.map(({text,...row})=>row)};
+ await f.cache.write(f.scope,'older',{},page);
+ assert.ok(saved.length>1);
+ assert.ok(saved.every(event=>Buffer.byteLength(JSON.stringify(event))<2000000));
+ assert.deepEqual(saved.flatMap(event=>event.turns.flatMap(turn=>turn.messages.map(m=>m.key))),rows.map(row=>row.key));
+});
+
+test('the native catalog stores only titles and identities without fetching unread conversations',async()=>{
+ const f=await fixture(),events=[];
+ f.window.CodexBridgeNativeOffline={request:async event=>{
+  events.push(event);return {sessionCatalog:1,clearRevision:'0',tombstones:{}};
+ }};
+ await f.cache.nativeChanged();
+ const rows=[{id:'chat',host:'wsl:linux',title:'First',preview:'private text'},{id:'chat',host:'local',title:'Second'}];
+ await f.cache.catalog('codex',rows);
+ await f.cache.catalog('codex',rows);
+ const commands=events.filter(e=>e.type==='catalog');
+ assert.equal(commands.length,1);
+ assert.equal(commands[0].sessions.length,2);
+ assert.equal(commands[0].sessions[0].id,JSON.stringify(['codex','wsl:linux','chat']));
+ assert.ok(!JSON.stringify(commands).includes('private text'));
+ assert.ok(!events.some(e=>e.type==='read'));
+});
+
+test('a not-modified response repairs a failed native merge without refetching the body',async()=>{
+ const f=await fixture(),saved=[];let reject=true,requests=0;
+ f.window.CodexBridgeNativeOffline={request:async event=>{
+  if(event.type==='merge'){
+   if(reject)throw Error('interrupted');
+   saved.push(event);
+  }
+  return {recordPages:1,clearRevision:'0',tombstones:{}};
+ }};
+ await f.cache.nativeChanged();
+ const target={scope:f.scope,url:'/fixture/sync',request:async url=>{
+  if(!requests++)return f.page;
+  assert.match(url,/ifVersion=page/);
+  return {notModified:true,version:'page'};
+ }};
+ await f.read(target,'recent',{},'manual',()=>true);await f.cache.pending.get(f.scope);
+ reject=false;
+ const page=await f.read(target,'recent',{},'live',()=>true);await f.cache.pending.get(f.scope);
+ await f.cache.nativeChanged();await Promise.allSettled(f.cache.pending.values());
+ assert.equal(page.rows[0].text,f.row.text);
+ assert.equal(saved.length,1);
+ assert.equal(saved[0].turns[0].messages[0].text,f.row.text);
+ assert.equal(requests,2);
+});
+
+test('a native channel becoming ready repairs the failed first archive binding',async()=>{
+ const f=await fixture();let ready=false,reads=0;
+ f.window.CodexBridgeNativeOffline={request:async event=>{
+  if(!ready)throw Error('Native archive unavailable');
+  if(event.type==='read'){reads++;return {page:{recordPage:1,rows:[f.row],turns:[]}};}
+  return {recordPages:1,clearRevision:'0',tombstones:{}};
+ }};
+ f.window.OfflineChatReader={projectPage:page=>page};
+ await f.cache.bind({sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)},listCacheIdentity:'new-document'});
+ const scope=f.cache.scope('claude','local','chat');
+ assert.equal(await f.cache.nativeReady,null);
+ ready=true;
+ await f.cache.nativeChanged();
+ assert.equal((await f.cache.localPreview(scope))?.rows[0].text,f.row.text);
+ assert.equal(reads,1);
+ const known=f.cache.onlineKnown(scope,'recent');
+ assert.equal(known.clearRevision,'0','fresh writes must share the repaired native binding');
+});
+
 test('a pending cache persistence job does not block the next online validation',async()=>{
  const f=await fixture();let release;
  f.cache.pending.set(f.scope,new Promise(resolve=>{release=resolve;}));
@@ -72,6 +185,23 @@ test('a native online reply reuses a saved full body before fetching it again',a
  assert.equal((await f.read(target,'body',params,'manual',()=>true)).text,body.text);
  assert.equal(requests,0);
 });
+test('an authorized saved body survives slow storage but never a version change or revalidation',async()=>{
+ const f=await fixture(),params={key:f.row.key,version:f.row.version,offset:0};
+ const body={...params,text:'full saved reply',next:null,files:[]};
+ await f.cache.write(f.scope,'body',params,body);
+ f.window.CodexBridgeNativeOffline={request:async()=>({clearRevision:0})};
+ let requests=0;
+ const target={scope:f.scope,url:'/fixture/sync',authorized:()=>true,request:async url=>{
+  requests++;return {...body,version:new URL(url,'https://fixture').searchParams.get('version'),text:'wire'};
+ }};
+ f.cache.disk.readRefs=()=>new Promise(()=>{});
+ const read=version=>f.read(target,'body',{...params,version},'manual',()=>true);
+ assert.equal((await read(params.version)).text,body.text);assert.equal(requests,0);
+ assert.equal((await read('new')).text,'wire');assert.equal(requests,1);
+ f.cache.requireValidation();
+ assert.equal((await read('new')).text,'wire');assert.equal(requests,2);
+});
+
 test('cached body previews remain local and are invalidated by native account and cache changes',async()=>{
  const f=await fixture(),params={key:f.row.key,version:f.row.version,offset:0};
  const body={...params,text:'完整缓存正文',next:null,files:f.files};
@@ -121,6 +251,17 @@ test('operation identity survives saved history and lazy body metadata without s
  await f.cache.write(f.scope,'body',params,{key:row.key,version:row.version,offset:0,text:'output',next:null,activityType:'file-read',commandActions:[{type:'read'}]});
  const body=await f.cache.read(f.scope,'body',params),recent=(await f.cache.read(f.scope,'recent',{})).rows[0];
  assert.equal(body.activityType,'file-read');assert.equal(recent.activityType,'file-read');assert.deepEqual(Array.from(recent.commandActions,action=>action.type),['read']);
+});
+
+test('sleep timing survives cached page validation and disappears when the step ends',async()=>{
+ const f=await fixture(),sleep={durationMs:61000,startedAt:1780000000000,running:true};
+ const row={...f.row,role:'activity',kind:'processPage',turnStatus:'inProgress',sleep};
+ await f.cache.write(f.scope,'recent',{}, {...f.page,version:'waiting',rows:[row],index:[row]});
+ const first=await f.cache.read(f.scope,'recent',{});
+ assert.deepEqual({...first.rows[0].sleep},sleep);
+ const finished={...row,version:'finished'};delete finished.sleep;
+ await f.cache.write(f.scope,'recent',{}, {...f.page,version:'awake',rows:[finished],index:[finished]});
+ assert.equal((await f.cache.read(f.scope,'recent',{})).rows[0].sleep,undefined);
 });
 
 test('a changed body version cannot persist new chunks with the old cached row preview',async()=>{
@@ -271,6 +412,30 @@ for(const stalled of [false,true])test('browser conditional page '+(stalled?'fal
  assert.equal(page?.rows[0]?.text,f.row.text);assert.equal(requests,stalled?2:1);
 });
 
+test('native process steps and body updates retain the position of their own conversation group',async()=>{
+ const f=await fixture(),saved=[];
+ f.window.CodexBridgeNativeOffline={request:async event=>{
+  if(event.type==='merge')saved.push(...event.turns.flatMap(t=>t.messages));
+  return {recordPages:1,clearRevision:'0',tombstones:{}};
+ }};
+ await f.cache.nativeChanged();
+ const row=(key,order,extra={})=>({key,order,role:'activity',version:'v',turnId:'t',text:key,...extra});
+ const write=(mode,params,rows,turns=[])=>f.cache.write(f.scope,mode,params,{version:'v',rows,index:rows,turns});
+ const headers=[row('q',-101,{role:'user'}),row('process-one',-100,{kind:'processPage'}),
+  row('notice',-98,{role:'error'}),row('process-two',-97,{kind:'processPage'}),row('a',-96,{role:'assistant',phase:'final_answer'})];
+ await write('recent',{},headers,[{id:'t',status:'completed',startedAt:1000,completedAt:2579000}]);
+ const result=await write('process',{key:'epoch.process-one'},[row('step-0',0),row('step-1',1)]);
+ await write('process',{key:'process-two'},[row('step-2',0,{truncated:true})]);
+ await f.cache.write(f.scope,'body',{key:'step-2',offset:0},{key:'step-2',version:'v',offset:0,text:'body',next:null});
+ assert.deepEqual(Array.from(result.rows,r=>r.order),[0,1]);
+ const [first,second,third,body]=saved.slice(-4);
+ assert(first.order>-100&&second.order>first.order&&second.order<-98);
+ assert(third.order>-97&&third.order<-96);
+ assert.equal(body.order,third.order);
+ assert.equal(saved[4].row.turnStatus,'completed');
+ assert.equal(saved[4].row.turnCompletedAt,2579000);
+});
+
 test('resident process hints exclude messages and other process groups',async()=>{
  const f=await fixture();
  f.cache.onlinePage(f.scope,'recent',{},f.page,f.cache.onlineKnown(f.scope,'recent'));
@@ -302,18 +467,95 @@ test('process lookup includes page manifests whose persistence is still pending'
  assert.equal(known.probe,true);assert.equal(known.get('indexOnly'),'1');
 });
 
-test('turn patch reads bypass message-body cache and retain the exact file index',async()=>{
+test('turn patch reads follow desktop history scans without changing the file or touching the body cache',async()=>{
  const f=await fixture(),requests=[];
  const target={scope:f.scope,url:'/api/sessions/chat/sync?host=fixture',request:async url=>{
-   requests.push(new URL(url,'http://fixture'));return {text:'+turn patch',fileIndex:2,version:'v'};
+   const query=new URL(url,'http://fixture').searchParams;
+   requests.push(query);
+   if(requests.length===1)return {pending:true,scan:'older'};
+   if(requests.length===2)return {pending:true,scanReset:true};
+   if(requests.length===3)return {pending:true,scan:'retry'};
+   return {key:'native-summary',fileIndex:2,version:'v',offset:16000,text:'+turn patch',available:true,next:null};
  }};
  f.cache.read=()=>{throw Error('patch must not read ordinary body cache');};
  f.cache.write=()=>{throw Error('patch must not overwrite ordinary body cache');};
- const result=await f.read(target,'body',{key:'native-summary',version:'v',offset:0,fileIndex:2},'manual',()=>true);
- assert.equal(result.text,'+turn patch');assert.equal(requests[0].searchParams.get('fileIndex'),'2');
+ const result=await f.read(target,'body',{key:'native-summary',version:'v',offset:16000,fileIndex:2},'manual',()=>true);
+ assert.equal(result.text,'+turn patch');
+ assert.deepEqual(requests.map(q=>q.get('scan')),[null,'older',null,'retry']);
+ for(const q of requests){
+  q.delete('scan');
+  assert.deepEqual(Object.fromEntries(q),{host:'fixture',mode:'body',key:'native-summary',version:'v',offset:'16000',fileIndex:'2'});
+ }
  f.window.OfflineChatReader={enabled:true};
  await assert.rejects(()=>f.read(target,'body',{fileIndex:2},'manual',()=>true),/离线/);
- assert.equal(requests.length,1);
+ assert.equal(requests.length,4);
+});
+
+test('only viewed file chunks with a current summary reach a capable phone, outside the ordinary body cache',async()=>{
+ const f=await fixture(),saved=[];
+ let revision='0',supported=true,hidden=false;
+ f.window.CodexBridgeNativeOffline={request:async event=>{
+  if(event.type==='merge')saved.push(event);
+  return {recordPages:1,filePatches:supported?1:undefined,clearRevision:revision,
+    tombstones:hidden?{[event.sessionId]:['turn']}:{}};
+ }};
+ await f.cache.nativeChanged();
+ const row={key:'summary',version:'v',role:'fileChanges',turnId:'turn',order:1,text:'',
+   fileSummary:{files:[{path:'a'},{path:'b'}]}};
+ const page={...f.page,rows:[row],index:[row]};
+ const params={key:row.key,version:row.version,fileIndex:1,offset:0};
+ const wire={...params,available:true,text:'+B 🚀',next:4,other:'private'};
+ const target={scope:f.scope,url:'/sync',request:async()=>page};
+ await f.read(target,'recent',{},'manual',()=>true);
+ target.request=async()=>wire;
+ const read=async()=>{
+  const value=await f.read(target,'body',params,'manual',()=>true);
+  await Promise.all(f.cache.pending.values());return value;
+ };
+ assert.equal((await read()).text,wire.text);
+ const patches=()=>saved.filter(x=>x.patch);
+ assert.equal(patches().length,1);
+ assert.deepEqual({...patches()[0].patch},{...params,turnId:'turn',text:wire.text,available:true,next:4});
+ assert.equal(patches()[0].turns.length,0);
+ target.request=async()=>({...wire,context:{gaps:[2,0],complete:true,extra:'private'}});
+ await read();
+ assert.deepEqual({...patches().at(-1).patch.context},{gaps:[2,0],complete:true});
+ target.request=async()=>({...wire,text:'kept\n',next:1,fileContext:1});
+ await read();
+ assert.equal(patches().length,2);
+ await f.read(target,'body',{...params,fileContext:1},'manual',()=>true);
+ await Promise.all(f.cache.pending.values());
+ assert.deepEqual({...patches().at(-1).patch},{...params,offset:1e9,turnId:'turn',text:'kept\n',fileContext:1,available:true,next:1});
+ assert.equal(patches().length,3);
+ assert.equal(await f.cache.read(f.scope,'body',{key:'summary',version:'v',offset:0}),null);
+ for(const invalid of [{fileIndex:0},{key:'answer'},{version:'old'},{offset:4},{next:0},{available:false}]){
+   target.request=async()=>({...wire,...invalid});await read();
+ }
+ target.request=async()=>wire;supported=false;await read();supported=true;
+ target.request=async()=>{revision='1';return wire;};await read();
+ hidden=true;await read();
+ assert.equal(patches().length,3);
+});
+
+test('patch scans stop on cancellation, lost authorization, offline transition or repeated scan cursor',async()=>{
+ for(const reason of ['aborted','unauthorized','inactive','offline','repeated','late']){
+  const f=await fixture(),signal={aborted:false};
+  let calls=0,authorized=true,active=true;
+  const target={url:'/sync',authorized:()=>authorized,request:async()=>{
+   calls++;
+   if(reason==='aborted')signal.aborted=true;
+   if(reason==='unauthorized')authorized=false;
+   if(reason==='inactive')active=false;
+   if(reason==='offline')f.window.OfflineChatReader={enabled:true};
+   if(reason==='late'){authorized=false;return {text:'+stale'};}
+   return {pending:true,scan:'same'};
+  }};
+  const read=()=>f.read(target,'body',{key:'file',version:'v',offset:0,fileIndex:0},'manual',()=>active,signal);
+  if(reason==='repeated')await assert.rejects(read,/读取失败/);
+  else if(reason==='offline')await assert.rejects(read,/离线/);
+  else assert.equal(await read(),null);
+  assert.equal(calls,reason==='repeated'?2:1);
+ }
 });
 
 test('browser first screen prefers an authorized resident page over stalled persistence',async()=>{
@@ -353,4 +595,494 @@ test('native background blocks local preview while foreground offline can still 
  assert.equal(previews,1);assert.equal(requests,0);assert.equal(pending.mayPreview(),true);
  f.window.BridgeChatForeground=false;assert.equal(pending.mayPreview(),false,'an in-flight preview cannot enter a background App');
  f.window.BridgeChatForeground=true;f.document.hidden=true;assert.equal(pending.mayPreview(),false);pending.close();
+});
+
+function bodyFixture(f){
+ const requests=[],key='a'.repeat(24)+'-0';
+ const stamp=text=>require('node:crypto').createHash('sha256').update(text).digest('hex').slice(0,24);
+ const target={scope:f.scope,url:'/fixture/sync',authorized:()=>true,request:async url=>{
+  const query=new URL(url,'https://fixture.invalid').searchParams;
+  requests.push(query);
+  if(query.get('mode')==='recent')return recent(query);
+  return detail(query);
+ }};
+ let recent,detail;
+ const show=async(text,delta={},source='live')=>{
+  const version=stamp(text),row={key,version,role:'assistant',turnId:'turn',turnStatus:'inProgress',
+   bodyChars:[...text].length,bodyHash:version,text:Array.from(text).slice(0,6000).join(''),truncated:true,...delta};
+  recent=()=>({bodySync:1,rows:[{...row}],index:[{key,version,turnId:'turn',role:row.role}],version,files:[]});
+  detail=q=>{
+   const offset=+q.get('offset'),width=+(q.get('blocks')||1)*16000;
+   const chars=Array.from(text).slice(offset,offset+width);
+   const parts=[],kept=[];
+   for(let i=0;i<chars.length;i+=16000){
+    const chunk=chars.slice(i,i+16000);
+    const hint=q.getAll('reuse').map(item=>item.split(':')).find(([index])=>+index===i/16000);
+    const size=hint&&stamp(chunk.slice(0,+hint[1]).join(''))===hint[2]?+hint[1]:0;
+    kept.push(size);parts.push(chunk.slice(size).join(''));
+   }
+   return {key,version,offset,next:offset+width<row.bodyChars?offset+width:null,text:parts.join(''),kept,files:[]};
+  };
+  return (await f.read(target,'recent',{},source,()=>true)).rows[0];
+ };
+ const read=(row,offset=0,source='manual')=>f.read(target,'body',{key,version:row.version,offset},source,()=>true);
+ return {requests,key,target,show,read,stamp,settle:()=>Promise.all(f.cache.pending.values())};
+}
+
+test('a verified live suffix crosses a Unicode block boundary without a second request',async()=>{
+ const f=await fixture(),b=bodyFixture(f);
+ let text='a😀'.repeat(15999)+'尾',row=await b.show(text);
+ assert.equal((await b.read(row)).text,text);
+ assert.equal(b.requests[1].get('blocks'),'2');
+ assert.equal(b.requests[1].get('reuse'),'0:6000:'+b.stamp(row.text));
+ for(const append of ['好🪐','a','\n','第二行']){
+  const prior=row;text+=append;
+  row=await b.show(text,{textOffset:6000,text:'',bodyBase:prior.version,bodyTail:append});
+  const q=b.requests.at(-1);
+  assert.equal(q.get('prefix'),[b.key,6000,b.stamp(prior.text),prior.bodyChars,prior.bodyHash,1].join(':'));
+  assert.equal(row.text,prior.text);
+  const part=await b.read(row);
+  assert.equal(part.next,null);assert.equal(part.text,text);
+ }
+ assert.equal(b.requests.length,6);
+ await b.settle();
+ f.cache.resident.clear();
+ const saved=await f.cache.read(f.scope,'body',{key:b.key,version:row.version,offset:32000});
+ assert.equal(saved.text,Array.from(text).slice(32000).join(''));
+});
+
+test('a growing reply larger than the page cache does not resend old windows when persistence stalls',async()=>{
+ const f=await fixture(),b=bodyFixture(f);
+ let text='头😀'.repeat(319999)+'尾',row=await b.show(text);
+ async function finish(){
+  let offset=0,body='';
+  while(offset!==null){
+   const part=await b.read(row,offset);
+   body+=part.text;offset=part.next;
+  }
+  assert.equal(body,text);
+ }
+ await finish();await b.settle();
+ const calls=b.requests.length;
+ const read=f.cache.disk.readRefs.bind(f.cache.disk);
+ let release;
+ const blocked=new Promise(resolve=>{release=resolve;});
+ f.cache.disk.readRefs=async(...args)=>{await blocked;return read(...args);};
+ try{
+  for(const append of ['🤗👍','!', '下一行']){
+   const prior=row;text+=append;
+   row=await b.show(text,{textOffset:6000,text:'',bodyBase:prior.version,bodyTail:append});
+   assert.ok(b.requests.at(-1).get('prefix')?.endsWith(':1'));
+   await finish();
+  }
+  assert.equal(b.requests.length,calls+3,'only the three live page requests');
+  assert.ok(f.cache.memory(f.scope).pages.size<=30);
+  assert.equal(f.cache.residentBody(f.scope,b.key,0)?.version,row.version);
+  f.cache.requireValidation();
+  assert.equal(f.cache.residentBody(f.scope,b.key,0),undefined);
+ }finally{
+  release();f.cache.disk.readRefs=read;await b.settle();
+ }
+});
+
+test('running blocks belong to one foreground session and leave with its authorization',async()=>{
+ for(const action of ['switch','clear','logout','tombstone']){
+  const f=await fixture(),b=bodyFixture(f),row=await b.show('a'.repeat(32001));
+  await b.read(row);await b.settle();
+  assert.equal(f.cache.residentBody(f.scope,b.key,0).version,row.version);
+  const other=f.cache.scope('codex','local','chat');
+  f.cache.onlineKnown(other,'recent',{},'prefetch');
+  assert.equal(f.cache.residentBody(f.scope,b.key,0).version,row.version);
+  assert.equal(f.cache.residentBody(other,b.key,0),undefined);
+  if(action==='switch')f.cache.onlineKnown(other,'recent',{},'manual');
+  if(action==='clear')f.cache.cleared({[f.scope]:['turn']});
+  if(action==='logout')await f.cache.suspend('signed-out');
+  if(action==='tombstone'){
+   const session=f.cache.scopes.get(f.scope).sessionId;
+   f.cache.nativeState={tombstones:{[session]:['turn']}};
+   const known=f.cache.onlineKnown(f.scope,'body',{},'live');
+   assert.equal(await f.cache.bodyWindow(f.scope,row,0,1,known),false);
+   continue;
+  }
+  assert.equal(f.cache.residentBody(f.scope,b.key,0),undefined);
+ }
+});
+
+test('an edit in the middle uses block checks, and an evicted block alone is fetched again',async()=>{
+ const f=await fixture(),b=bodyFixture(f);
+ const first='😀'.repeat(16000),last='旧尾部',original=first+'a'.repeat(16000)+last;
+ const old=await b.show(original);await b.read(old);await b.settle();
+ const changed=first+'b'.repeat(16000)+last,row=await b.show(changed,{textOffset:6000,text:''});
+ assert.equal((await b.read(row)).text,changed);
+ assert.equal(b.requests.at(-1).getAll('reuse').length,3);
+ await b.settle();
+ const missing=(await f.cache.disk.list('chunk',f.scope)).find(item=>item.value.offset===16000);
+ await f.cache.disk.change(f.scope,[{remove:missing.id}],0);
+ f.cache.memory(f.scope).pages.clear();
+ const calls=b.requests.length;
+ for(const [offset,text] of [[0,first],[16000,'b'.repeat(16000)],[32000,last]])
+  assert.equal((await b.read(row,offset)).text,text);
+ assert.equal(b.requests.length,calls+1);
+ assert.equal(b.requests.at(-1).get('offset'),'16000');
+ assert.equal(b.requests.at(-1).get('blocks'),'1');
+});
+
+test('a late window after a clear, lost authorization or a connection change never commits',async()=>{
+ for(const action of ['clear','auth','epoch']){
+  const f=await fixture(),b=bodyFixture(f),row=await b.show('z'.repeat(40000));await b.settle();
+  const fetch=b.target.request;
+  b.target.request=async url=>{
+   const page=await fetch(url);
+   if(action==='clear')f.cache.cleared({[f.scope]:['turn']});
+   if(action==='auth')b.target.authorized=()=>false;
+   if(action==='epoch')f.cache.requireValidation();
+   return page;
+  };
+  assert.equal(await b.read(row),null);
+  await b.settle();
+  assert.equal((await f.cache.disk.list('chunk',f.scope)).length,0);
+ }
+});
+
+test('invalid acknowledgements never splice unoffered bytes into a reply, legacy reads remain available',async()=>{
+ const f=await fixture(),b=bodyFixture(f),row=await b.show('🪐'.repeat(32001)),fetch=b.target.request;
+ b.target.request=async url=>({...await fetch(url),kept:[5999,1,0]});
+ await assert.rejects(b.read(row),/读取完整正文失败/);
+ await b.settle();assert.equal((await f.cache.disk.list('chunk',f.scope)).length,0);
+ b.target.request=async url=>{
+  if(url.includes('blocks='))throw Object.assign(Error('unsupported'),{status:400});
+  return fetch(url);
+ };
+ const part=await b.read(row);
+ assert.equal(part.next,16000);assert.equal(part.text,'🪐'.repeat(16000));
+ assert.equal(b.requests.at(-1).has('blocks'),false);
+});
+
+test('phone archive writes keep independent scalar offsets and prefetch never expands its budget',async()=>{
+ const f=await fixture(),b=bodyFixture(f),saved=[];
+ f.window.CodexBridgeNativeOffline={request:async event=>{
+  if(event.type==='merge')saved.push(event);
+  return {recordPages:1,allowPrefetch:true,clearRevision:'0',tombstones:{}};
+ }};
+ await f.cache.nativeChanged();
+ const row=await b.show('x😀'.repeat(24001));await b.settle();
+ assert.equal((await b.read(row,0,'prefetch')).next,16000);
+ assert.equal(b.requests.at(-1).get('blocks'),'1');
+ assert.equal((await b.read(row,16000)).next,null);
+ await b.settle();
+ const pieces=saved.filter(event=>event.turns[0]?.messages[0].bodyParts).flatMap(event=>Object.values(event.turns[0].messages[0].bodyParts));
+ assert.deepEqual(pieces.map(p=>[p.offset,p.next,[...p.text].length]),[[0,16000,16000],[16000,32000,16000],[32000,48000,16000],[48000,null,2]]);
+ f.cache.resident.clear();await b.show('x😀'.repeat(24001),{},'manual');
+ assert.ok(b.requests.at(-1).getAll('known').includes(b.key+':'+row.version));
+});
+
+test('only native acknowledgements for this revision can omit unchanged full archive blocks',async()=>{
+ for(const accepted of [true,false]){
+  const f=await fixture(),b=bodyFixture(f),saved=[];
+  f.window.CodexBridgeNativeOffline={request:async event=>{
+   const state={recordPages:1,allowPrefetch:true,clearRevision:'0',tombstones:{}};
+   if(event.type==='merge'){
+    const message=event.turns[0]?.messages[0];
+    saved.push(message);
+    if(accepted&&message?.reuseBody)state.retained={[message.key]:message.reuseBody.before};
+   }
+   return state;
+  }};
+  await f.cache.nativeChanged();
+  const text='a'.repeat(64003),old=await b.show(text);await b.read(old);await b.read(old,64000);
+  await b.settle();saved.length=0;
+  const row=await b.show(text+'!',{textOffset:6000,text:'',bodyBase:old.version,bodyTail:'!'});
+  await b.read(row);await b.read(row,64000);await b.settle();
+  assert.equal(saved[0].reuseBody.version,old.version);
+  assert.equal(saved[0].reuseBody.before,64000);
+  assert.deepEqual(saved.flatMap(item=>Object.keys(item.bodyParts||{}).map(Number)),accepted?[64000]:[0,16000,32000,48000,64000]);
+  assert.equal(saved.at(-1).bodyParts[64000].text,'aaa!');
+  assert.equal((await f.cache.disk.list('chunk',f.scope)).filter(item=>item.value.version===row.version).length,5);
+ }
+});
+
+test('an in-memory page frame reuses its index and turns without carrying over approval or file authority',async()=>{
+ const f=await fixture(),stamp='b'.repeat(24),token='d'.repeat(24);
+ const recent=[{...f.page,index:[{key:f.row.key,version:f.row.version,role:'assistant',turnId:'turn'}],
+  bodySync:1,frame:stamp,meta:{requests:[{id:'old'}]},turns:[{id:'turn',status:'inProgress'}]},
+  {bodySync:1,frame:token,baseFrame:stamp,version:'v2',rows:[{...f.row,version:'edit',text:'changed'}],
+   meta:{requests:[]},files:[]},f.page];
+ const queries=[],target={scope:f.scope,url:'/fixture/sync',authorized:()=>true,request:async url=>{
+  queries.push(new URL(url,'https://fixture.invalid').searchParams);return recent.shift();
+ }};
+ const read=()=>f.read(target,'recent',{},'live',()=>true);
+ await read();const reply=await read();
+ assert.equal(queries[1].get('frame'),stamp);assert.equal(reply.index[0].version,'edit');
+ assert.equal(reply.turns[0].status,'inProgress');assert.equal(reply.rows[0].text,'changed');
+ assert.deepEqual(reply.files,[]);assert.deepEqual(reply.meta.requests,[]);
+ f.cache.requireValidation();await read();
+ assert.equal(queries[2].has('frame'),false);
+});
+
+test('a new WebView reuses a native-only reply after a current authorized index, with no archived grants',async()=>{
+ const f=await fixture(),b=bodyFixture(f);
+ const scope=f.cache.scope('codex','local','another'),text='🪐好'.repeat(9000),version=b.stamp(text);
+ const row={key:b.key,version,role:'assistant',turnId:'turn',text:'🪐好'.repeat(800),truncated:true,bodyChars:18000,bodyHash:version};
+ const page={recordPage:1,rows:[row],index:[row],turns:[]},seen=[];
+ f.window.OfflineChatReader={projectPage:page=>page};
+ f.window.CodexBridgeNativeOffline={request:async event=>{
+  if(event.page)return {page};
+  if(event.body){
+   const {offset}=event.body;
+   return {body:{...event.body,text:Array.from(text).slice(offset,offset+16000).join(''),next:offset===0?16000:null,noReferences:true,
+    files:[{id:'old'}]}};
+  }
+  return {recordPages:1,clearRevision:'0',tombstones:{},hasCachedSession:true};
+ }};
+ await f.cache.nativeChanged();
+ const target={scope,url:'/fixture/sync',authorized:()=>true,request:async url=>{
+  const params=new URL(url,'https://fixture.invalid').searchParams;seen.push(params);
+  return {bodySync:1,index:[{key:b.key,version,role:'assistant',turnId:'turn'}],rows:[],version,meta:{requests:[]},files:[]};
+ }};
+ const start=f.window.BridgeChatSync.begin(target,()=>true),reply=await start.promise;
+ start.close();assert.equal(seen[0].get('known'),b.key+':'+version);
+ assert.equal(reply.page.rows[0].text,row.text);
+ const body=await f.read(target,'body',{key:b.key,version,offset:0},'manual',()=>true);
+ assert.equal(body.text,text);assert.equal(body.files.length,0);assert.equal(seen.length,1);
+});
+
+test('slow connections use small windows and a denied reply is never tried as a legacy request',async()=>{
+ const f=await fixture(),b=bodyFixture(f);
+ f.navigator.connection={effectiveType:'2g'};
+ const row=await b.show('x'.repeat(75000));
+ const first=await b.read(row);assert.equal(first.next,32000);
+ assert.equal(b.requests.at(-1).get('blocks'),'2');
+ let calls=0;b.target.request=async()=>{calls++;throw Object.assign(Error('denied'),{status:403});};
+ await assert.rejects(b.read(row,32000),/denied/);
+ assert.equal(calls,1);
+});
+
+async function coldBrowserReply(delay){
+ const f=await fixture(),b=bodyFixture(f),text='a'.repeat(127999)+'尾';
+ const row=await b.show(text,{},'manual');
+ await b.read(row);await b.read(row,64000);await b.settle();
+ f.cache.memory(f.scope).pages.clear();
+ const disk=f.cache.disk,store={get(id){
+  const result=disk.volatile.get(id),request={result};
+  const wait=delay(result?.kind==='chunk'?result.value.offset/16000:-1);
+  if(wait!==null)setTimeout(()=>request.onsuccess(),wait);
+  return request;
+ }};
+ const open=disk.open;
+ disk.open=async()=>({transaction:()=>({objectStore:()=>store})});
+ return {f,b,text,row,restore:()=>{disk.open=open;}};
+}
+
+test('a browser restores a reply while disk blocks progress past a whole-window timeout',async()=>{
+ const {b,text,row,restore}=await coldBrowserReply(i=>i<4?(i+1)*120:280);
+ try{
+  const before=b.requests.length,first=await b.read(row),last=await b.read(row,first.next);
+  assert.equal(first.text+last.text,text);
+  assert.equal(b.requests.length,before,'a delayed continuation also stays on disk');
+ }finally{restore();}
+});
+
+test('no partial disk reply is offered before its deletion marker arrives',async()=>{
+ const {f,row,restore}=await coldBrowserReply(i=>i<0?50:0);
+ try{
+  const disk=f.cache.disk;
+  const id=JSON.stringify([f.scope,'local','removed']);
+  disk.volatile.set(id,{value:['turn']});
+  const known=f.cache.onlineKnown(f.scope,'body',{},'live'),seen=[];
+  assert.equal(await f.cache.bodyWindow(f.scope,row,0,4,known,parts=>seen.push(parts)),false);
+  assert.deepEqual(seen,[]);
+ }finally{restore();}
+});
+
+test('a stalled browser block preserves its neighbours and cannot revive a cleared turn',async()=>{
+ for(const clear of [false,true]){
+  const {f,b,text,row,restore}=await coldBrowserReply(i=>i===1?null:0);
+  try{
+   const before=b.requests.length,read=b.read(row);
+   if(clear){
+    await new Promise(resolve=>setTimeout(resolve,50));
+    f.cache.cleared({[f.scope]:['turn']});
+    assert.equal(await read,null);assert.equal(b.requests.length,before);
+   }else{
+    const first=await read;
+    assert.equal(first.next,16000);
+    const request=b.target.request;
+    b.target.request=async url=>{restore();return request(url);};
+    const part=await b.read(row,first.next);
+    assert.equal(first.text+part.text,text.slice(0,32000));
+    assert.deepEqual(b.requests.slice(before).map(q=>[q.get('offset'),q.get('blocks')]),[['16000','1']]);
+    await b.settle();
+   }
+  }finally{restore();}
+ }
+});
+
+async function coldNativeReply(f,b,read){
+ const text='a'.repeat(63999)+'尾';
+ f.window.CodexBridgeNativeOffline={request:async event=>{
+  if(event.body){
+   const {offset}=event.body,index=offset/16000;
+   const part={...event.body,text:text.slice(offset,offset+16000),noReferences:true,next:index===3?null:offset+16000};
+   return {body:await read(index,part)};
+  }
+  return {recordPages:1,clearRevision:'0',tombstones:{},hasCachedSession:true};
+ }};
+ await f.cache.nativeChanged();
+ f.cache.scopes.get(f.scope).nativeHasHistory=true;
+ const row=await b.show(text,{turnStatus:'completed'},'manual');
+ await b.settle();
+ return {text,row};
+}
+
+test('a progressing native archive keeps a slow window local across a cold WebView reopen',async()=>{
+ const f=await fixture(),b=bodyFixture(f);
+ const {text,row}=await coldNativeReply(f,b,(i,part)=>new Promise(resolve=>setTimeout(()=>resolve(part),140*(i+1))));
+ const result=await b.read(row);
+ assert.equal(result.text,text);
+ assert.equal(b.requests.length,1,'the validated recent page was the only network read');
+});
+
+test('an active preview keeps its first window local while a fresh archive check catches up',async()=>{
+ const f=await fixture(),b=bodyFixture(f),reads=[];
+ const {text,row}=await coldNativeReply(f,b,(i,part)=>{reads.push(i);return part;});
+ const state=f.cache.state.bind(f.cache);
+ f.cache.state=async scope=>{
+  await new Promise(resolve=>setTimeout(resolve,540));
+  return state(scope);
+ };
+ const loading=b.read(row);
+ for(let offset=0;offset<text.length;offset+=16000)
+  await f.cache.previewBody(f.scope,{key:row.key,version:row.version,offset});
+ assert.equal((await loading).text,text);
+ assert.equal(b.requests.length,1);
+ assert.deepEqual(reads,[0,1,2,3]);
+});
+
+test('a stalled archive check can only offer preview bytes for fresh server validation',async()=>{
+ const f=await fixture(),b=bodyFixture(f);
+ const {text,row}=await coldNativeReply(f,b,(i,part)=>({...part,noReferences:false,files:[{id:'stale'}]}));
+ for(let offset=0;offset<text.length;offset+=16000)
+  await f.cache.previewBody(f.scope,{key:row.key,version:row.version,offset});
+ f.cache.state=()=>new Promise(()=>{});
+ const result=await b.read(row);
+ assert.equal(result.text,text);
+ assert.equal(result.files.length,0);
+ assert.equal(b.requests.length,2);
+ assert.deepEqual(b.requests[1].getAll('reuse'),Array.from({length:4},(_,i)=>
+  i+':16000:'+b.stamp(text.slice(i*16000,(i+1)*16000))));
+});
+
+test('fallback hints expire on a different session, version, tombstone or clear revision',async()=>{
+ const f=await fixture(),b=bodyFixture(f);
+ const {row}=await coldNativeReply(f,b,(i,part)=>part);
+ await f.cache.previewBody(f.scope,{key:row.key,version:row.version,offset:0});
+ const hints=(scope=f.scope,entry=row)=>f.cache.previewHints(scope,entry,0,4);
+ assert.deepEqual(Object.keys(hints()[0]),['text']);
+ assert.equal(hints(f.scope,{...row,version:'changed'}),null);
+ assert.equal(hints(f.cache.scope('zcode','local','chat')),null);
+ const state=f.cache.nativeState;
+ state.tombstones[f.cache.scopes.get(f.scope).sessionId]=[row.turnId];
+ assert.equal(hints(),null);
+ f.cache.updateNativeState({...state,tombstones:{},clearRevision:'1'});
+ assert.equal(hints(),null);
+});
+
+test('a phone waiting for an archive check sends no preview hints after revalidation starts',async()=>{
+ const f=await fixture(),b=bodyFixture(f);
+ const {row}=await coldNativeReply(f,b,(i,part)=>part);
+ await f.cache.previewBody(f.scope,{key:row.key,version:row.version,offset:0});
+ f.cache.state=()=>new Promise(()=>{});
+ const hints=f.cache.previewHints.bind(f.cache);
+ let held;
+ const pending=new Promise(resolve=>{held=resolve;});
+ f.cache.previewHints=(...args)=>{const result=hints(...args);held(result);return result;};
+ const loading=b.read(row);
+ assert.ok(await pending);
+ f.cache.requireValidation();
+ assert.equal(await loading,null);
+ assert.equal(b.requests.length,1);
+});
+
+test('a blocked native part does not make its readable neighbours cross the network',async()=>{
+ const f=await fixture(),b=bodyFixture(f);
+ const {text,row}=await coldNativeReply(f,b,(i,part)=>i===1?new Promise(()=>{}):part);
+ const loaded=[];
+ let offset=0;
+ do{
+  const result=await b.read(row,offset);loaded.push(result.text);offset=result.next;
+ }while(offset!==null);
+ assert.equal(loaded.join(''),text);
+ assert.deepEqual(b.requests.slice(1).map(q=>[q.get('offset'),q.get('blocks')]),[['16000','1']]);
+});
+
+test('the read-only preview and authorized window share only the same native block lookup',async()=>{
+ const f=await fixture(),b=bodyFixture(f),reads=[];
+ let release;
+ const hold=new Promise(resolve=>{release=resolve;});
+ const {text,row}=await coldNativeReply(f,b,async(i,part)=>{
+  reads.push(i);await hold;return {...part,files:[{id:'stale'}]};
+ });
+ const preview=f.cache.previewBody(f.scope,{key:row.key,version:row.version,offset:0});
+ const read=b.read(row);await new Promise(setImmediate);release();
+ assert.equal((await preview).text,text.slice(0,16000));
+ const result=await read;
+ assert.equal(result.text,text);assert.equal(result.files.length,0);
+ assert.equal(reads.filter(i=>!i).length,1);
+});
+
+test('a completed native preview cannot authorize links or actions on an online response',async()=>{
+ const f=await fixture(),b=bodyFixture(f),reads=[];
+ const {text,row}=await coldNativeReply(f,b,(i,part)=>{
+  reads.push(i);
+  return i?part:{...part,noReferences:false,files:[{id:'old'}],requests:[{id:'old'}]};
+ });
+ const first=await f.cache.previewBody(f.scope,{key:row.key,version:row.version,offset:0});
+ assert.equal(first.files.length,0);
+ const page=await b.read(row);
+ assert.equal(page.requests,undefined);assert.equal(page.files.length,0);
+ assert.equal(page.text,text.slice(0,16000));
+ assert.equal(b.requests.length,2);
+ assert.equal(b.requests[1].get('blocks'),'1');
+ assert.ok(b.requests[1].get('reuse').startsWith('0:16000:'));
+ assert.equal(reads.filter(i=>!i).length,1);
+});
+
+test('late native blocks are discarded on clearing or revalidation and cannot seed a different session',async()=>{
+ for(const action of ['clear','validate','switch']){
+  const f=await fixture(),b=bodyFixture(f);
+  let release,started;
+  const hold=new Promise(resolve=>{release=resolve;}),ready=new Promise(resolve=>{started=resolve;});
+  const {row}=await coldNativeReply(f,b,async(i,part)=>{started();await hold;return part;});
+  const params={key:row.key,version:row.version,offset:0};
+  const local=f.cache.previewBody(f.scope,params);
+  await ready;
+  const other=f.cache.scope('zcode','local','chat');
+  if(action==='switch')f.cache.onlineKnown(other,'recent');
+  if(action==='clear')f.cache.cleared({[f.scope]:['turn']});
+  if(action==='validate')f.cache.requireValidation();
+  release();
+  const result=await local;
+  if(action!=='switch')assert.equal(result,null);
+  assert.equal(f.cache.memory(other).nativeReply,undefined);
+  assert.equal(f.cache.memory(f.scope).nativeReply,undefined);
+ }
+});
+
+test('a cold native page cannot send old version hints after its login needs revalidation',async()=>{
+ const f=await fixture(),scope=f.cache.scope('deepseek','local','other');
+ const row={...f.row,key:'a'.repeat(24)+'-0',version:'b'.repeat(24)};
+ let release,started,requests=0;
+ const hold=new Promise(resolve=>{release=resolve;}),ready=new Promise(resolve=>{started=resolve;});
+ f.window.OfflineChatReader={projectPage:x=>x};
+ f.window.CodexBridgeNativeOffline={request:async event=>{
+  if(event.page){started();await hold;return {page:{recordPage:1,rows:[row]}};}
+  return {recordPages:1,clearRevision:'0',tombstones:{}};
+ }};
+ await f.cache.nativeChanged();
+ const target={scope,url:'/fixture/sync',authorized:()=>true,request:async()=>{requests++;return f.page;}};
+ const start=f.window.BridgeChatSync.begin(target,()=>true);
+ await ready;f.cache.requireValidation();release();
+ const result=await start.promise;
+ start.close();assert.equal(result.error,undefined);
+ assert.equal(requests,0);assert.equal(result.page,null);
 });

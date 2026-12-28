@@ -68,8 +68,19 @@ async function runChatReadingStateChecks(){
       retained('unchanged refresh');
       rows=[...rows,row('newer',4)];apply(rows);await frame();retained('appending a reply');
       rows=[row('older',-1),...rows];apply(rows);await frame();retained('prepending history');
+      // Reordering a shared scroller moves the row in its content, while its
+      // position in the reading window must stay fixed.
+      const shared=original.__chatProcessGroup?.__body;
+      const anchored=innerPositions.has(shared)&&shared.contains(getNode('tool'));
+      const offset=()=>original.getBoundingClientRect().top-shared.getBoundingClientRect().top;
+      const before=anchored&&offset();
       rows=rows.map(message=>message.id==='tool'?{...message,order:.5}:message).sort((a,b)=>a.order-b.order);
-      apply(rows);await frame();await frame();retained('reordering rows');
+      apply(rows);await frame();await frame();
+      if(anchored){
+        check(shared.contains(original)&&Math.abs(offset()-before)<2,provider+' reordering retains the visible step and its offset');
+        innerPositions.set(shared,shared.scrollTop);
+      }
+      retained('reordering rows');
       if(view){rows=rows.filter(message=>message.id!=='before');apply(rows);await frame();retained('removing a different row');}
       rows=rows.map(message=>message.id==='thought'?{...message,text:message.text+'\nNew thought line',version:'v2'}:message);
       apply(rows);await frame();await frame();retained('growing an expanded summary');

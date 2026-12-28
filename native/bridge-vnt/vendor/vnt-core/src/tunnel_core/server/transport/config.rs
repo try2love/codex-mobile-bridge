@@ -213,7 +213,7 @@ impl ConnectRegConfig {
                     continue;
                 }
             };
-            let addrs = match crate::utils::dns_query::dns_query_all(
+            let mut addrs = match crate::utils::dns_query::dns_query_all(
                 host,
                 &vec![],
                 &self.default_interface,
@@ -226,6 +226,7 @@ impl ConnectRegConfig {
                     continue;
                 }
             };
+            order_candidates(&mut addrs);
             connect_configs.extend(addrs.into_iter().map(|ip| ConnectConfig {
                 protocol_type,
                 server_addr: SocketAddr::new(ip, port),
@@ -245,6 +246,17 @@ impl ConnectRegConfig {
         Ok(connect_configs)
     }
 }
+// Try both families before retrying the same one. Preserve resolver order
+// within each family, and never reorder separate advertised server domains.
+fn order_candidates(addresses: &mut [std::net::IpAddr]) {
+    if let Some(index) = addresses.iter().position(|ip| ip.is_ipv4()) {
+        addresses[..=index].rotate_right(1);
+        if let Some(next) = addresses[1..].iter().position(|ip| ip.is_ipv6()) {
+            addresses[1..=next + 1].rotate_right(1);
+        }
+    }
+}
+
 /// 解析动态 DNS TXT 记录中的协议前缀。
 /// wss:// 映射到 Wss，以使用 WebSocket 握手与帧格式。
 fn parse_dynamic_txt(txt: &str) -> (ProtocolType, &str) {
@@ -275,6 +287,21 @@ impl ConnectConfig {
 mod tests {
     use super::*;
     use std::net::Ipv4Addr;
+
+    #[test]
+    fn first_two_candidates_cover_both_families_without_dropping_addresses() {
+        use std::net::IpAddr;
+        let [a, b, c, d] = ["192.0.2.1", "192.0.2.2", "2001:db8::1", "2001:db8::2"]
+            .map(|s| s.parse::<IpAddr>().unwrap());
+        for (mut input, expected) in [
+            (vec![c, a, b, d], vec![a, c, b, d]),
+            (vec![a, b, c, d], vec![a, c, b, d]),
+            (vec![a, b], vec![a, b]), (vec![c, d], vec![c, d]), (vec![], vec![]),
+        ] {
+            order_candidates(&mut input);
+            assert_eq!(input, expected);
+        }
+    }
 
     #[test]
     fn registration_request_reads_latest_shared_ip_and_identity() {

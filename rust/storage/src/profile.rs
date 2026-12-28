@@ -297,6 +297,10 @@ impl Directory {
         &self.0
     }
 
+    pub fn lan_identity(&self) -> Result<Option<Vec<u8>>> {
+        crate::registration_file::read_private_file(&self.0.join("lan-identity.pem"), 32 * 1024)
+    }
+
     pub fn lock(&self) -> Result<File> {
         let lock = File::options()
             .read(true)

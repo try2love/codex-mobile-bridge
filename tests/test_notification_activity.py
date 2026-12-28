@@ -188,29 +188,15 @@ class DiscoveryTests(unittest.TestCase):
         self.assertFalse(session.connected)
         self.assertFalse(session.watched)
 
-    def test_slow_cli_observation_does_not_hold_the_notification_scanner(self):
-        entered, release, returned = threading.Event(), threading.Event(), threading.Event()
+    def test_cli_notification_scan_never_requests_a_native_owner(self):
         self.bridge.origins[support.THREAD] = 'cli'
-        def observe(*args, **kwargs):
-            entered.set()
-            release.wait(3)
-            return None
-        def read():
-            self.bridge.notification_session(support.THREAD)
-            returned.set()
-        with patch.object(self.bridge.cli_sessions, 'observe', side_effect=observe), patch.object(self.bridge.ipc, 'owner') as owner:
-            worker = threading.Thread(target=read)
-            worker.start()
-            try:
-                self.assertTrue(entered.wait(1))
-                self.assertTrue(returned.wait(.2), 'a passive CLI read blocked the notification scan')
-                owner.assert_not_called()
-            finally:
-                release.set()
-                worker.join(2)
-                session = self.bridge.cli_notifications[support.THREAD]
-                with session.condition:
-                    session.condition.wait_for(lambda: not session.notification_connecting, timeout=2)
+        with patch.object(self.bridge, 'cli_sessions') as runtime, patch.object(self.bridge.ipc, 'owner') as owner:
+            session = self.bridge.notification_session(support.THREAD)
+            self.assertEqual(session.runtime, 'cli-retired')
+            self.assertTrue(session.access['readOnly'])
+            self.assertFalse(session.connected)
+            self.assertEqual(runtime.mock_calls, [])
+            owner.assert_not_called()
 
     def test_notification_owner_probes_are_bounded_and_not_duplicated(self):
         release = threading.Event()

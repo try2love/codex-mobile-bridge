@@ -43,8 +43,9 @@ class ChatTimeline {
     this.showProcess=document.documentElement.dataset.showProcess!=='false';
     this.showToolImages=document.documentElement.dataset.showToolImages!=='false';
     this.lastViewportHeight=this.viewport.clientHeight;
-    this.onScroll=()=>{
-      if(this.suppress||!this.viewport.clientHeight)return;
+    const onScroll=()=>{
+      if(this.suppress)return;
+      if(this.viewport.scrollTop!==this.lastTop)this.pendingRun=null;
       const upward=this.viewport.scrollTop<this.lastTop;
       // A viewport resize can clamp scrollTop upward while it remains at bottom.
       const resized=this.viewport.clientHeight!==this.lastViewportHeight;this.lastViewportHeight=this.viewport.clientHeight;
@@ -55,7 +56,6 @@ class ChatTimeline {
       else if(this.sync&&upward&&!this.turnRetained())this.syncNotice();
       if(upward&&this.nearTop()&&!this.retryCount)this.loadOlder(100);
     };
-    this.viewport.addEventListener('scroll',this.onScroll,{passive:true});
     this.onActivityClick=event=>{
       const control=event.target?.closest?.('.chat-turn-completion:not(:disabled)');
       const activity=event.target?.closest?.('summary')?.closest?.('.activity');
@@ -82,7 +82,7 @@ class ChatTimeline {
       this.anchor=this.capture();
     };
     this.compact=this.compactLayout();
-    this.resize=new ResizeObserver(()=>{
+    this.stopObserving=observeChatViewport(this.viewport,this.container,onScroll,()=>{
       const compact=this.compactLayout();
       if(this.viewport.clientWidth&&compact!==this.compact){
         this.compact=compact;const ordered=[...this.rows.values()].map(value=>value.row).sort((a,b)=>a.order-b.order);
@@ -91,15 +91,19 @@ class ChatTimeline {
       }
       this.restore(this.anchor,this.following);
     });
-    this.resize.observe(this.container);
-    // The keyboard and composer can resize the viewport without changing message content.
-    this.resize.observe(this.viewport);
   }
-  dispose(){this.abort.abort();this.readFeedback?.dispose();this.unlisten?.();this.sync?.dispose();window.BridgeMermaidCards?.clearScope(this.mermaidScope);this.resize.disconnect();this.viewport.removeEventListener('scroll',this.onScroll);this.viewport.removeEventListener('click',this.onActivityClick,true);this.viewport.removeEventListener('wheel',this.onWheel);this.viewport.removeEventListener('touchstart',this.onTouchStart);this.viewport.removeEventListener('touchmove',this.onTouchMove);this.newer.hidden=true;}
+  dispose(){this.abort.abort();stopChatTurnClocks(this.container);this.readFeedback?.dispose();this.unlisten?.();this.sync?.dispose();window.BridgeMermaidCards?.clearScope(this.mermaidScope);this.stopObserving();this.viewport.removeEventListener('click',this.onActivityClick,true);this.viewport.removeEventListener('wheel',this.onWheel);this.viewport.removeEventListener('touchstart',this.onTouchStart);this.viewport.removeEventListener('touchmove',this.onTouchMove);this.newer.hidden=true;}
   atBottom(){return chatFollowsLatest(this.viewport);}
   compactLayout(){return (this.viewport.closest?.('.chat')?.clientWidth||this.viewport.clientWidth)<=720;}
   nearTop(){return this.viewport.scrollTop<=160;}
-  capture(accept){return this.viewport.clientHeight?captureChatScrollAnchor(this.viewport,this.container,accept):this.anchor;}
+  capture(accept){
+    if(!this.viewport.clientHeight)return this.anchor;
+    if(this.pendingRun&&this.viewport.scrollTop===this.lastTop){
+      const node=this.findNode(this.pendingRun.key);
+      if(node&&(!accept||accept(node)))return this.pendingRun;
+    }
+    return captureChatScrollAnchor(this.viewport,this.container,accept);
+  }
   findNode(key){return this.nodes.get(key)?.node||[...this.container.children].find(node=>node.dataset.key===key);}
   turnRetained(){return [...this.container.children].findLast(node=>node.__chatRetained);}
   rowVisible(row){
@@ -107,7 +111,7 @@ class ChatTimeline {
     if(row.kind==='imageGeneration'&&row.attachments?.length)return this.showToolImages;
     if(row.role==='user')return row.interaction!=='response'||this.showProcess;
     if(row.role==='error')return true;
-    if(chatActivityKind(row)==='reasoning')return this.showReasoning;
+    if(chatActivityKind(row)==='reasoning')return this.showReasoning&&chatHasReasoning(row);
     if(row.role==='activity'||row.phase==='commentary')return this.showProcess;
     return true;
   }
@@ -139,7 +143,9 @@ class ChatTimeline {
     this.refreshActions();
     this.restore(anchor,bottom);
   }
-  foldOptions(following=this.following){return {viewport:this.viewport,following,responsive:true,compact:this.compact,live:!this.cached&&this.active()&&!globalThis.window?.OfflineChatReader?.enabled,onDisclosure:(id,open)=>this.sync?.disclosure(id,open)};}
+  foldOptions(following=this.following){return {viewport:this.viewport,following,responsive:true,compact:this.compact,
+    live:!this.cached&&this.active()&&!globalThis.window?.OfflineChatReader?.enabled,offline:!!this.syncTarget?.offline,
+    onDisclosure:(id,open,manual)=>this.sync?.disclosure(id,open,manual)};}
   collapseRetained(){
     for(const control of this.container.children)if(control.__chatRetained)control.__chatCollapse();
   }
@@ -177,13 +183,16 @@ class ChatTimeline {
     if(reading && this.nodes.has(reading.key)){anchor=reading;bottom=false;this.following=false;}
     this.suppress=true;
     const node=anchor&&this.findNode(anchor.key);
+    const pending=!bottom&&restoreChatScrollAnchor(this.viewport,node,anchor)==='pending';
     if(bottom)this.jumpBottom();
-    else restoreChatScrollAnchor(this.viewport,node,anchor);
     this.lastTop=this.viewport.scrollTop;this.lastViewportHeight=this.viewport.clientHeight;
-    this.anchor=this.capture();
+    this.pendingRun=pending?anchor:null;
+    this.anchor=this.pendingRun||this.capture();
     requestAnimationFrame(()=>this.suppress=false);
   }
-  read(action,params={}){return this.request(this.url(action)+'&'+new URLSearchParams(params),undefined,this.abort.signal);}
+  read(action,params={}){
+    return this.request(this.url(action)+'&'+new URLSearchParams(params),undefined,this.abort.signal,undefined,false,{mode:action});
+  }
   async refreshMeta(){
     if(this.abort.signal.aborted||!this.active()||this.cached)return false;
     if(this.sync){this.wakeSync();return false;}
@@ -191,7 +200,6 @@ class ChatTimeline {
     const {meta}=await this.read('timeline',{limit:1});
     if(!meta||this.abort.signal.aborted||!this.active()||this.cached||this.sync||
        this.generation!==generation||this.meta!==previous)return false;
-    // A one-row probe cannot describe how much history is already on screen.
     this.meta={...meta,historyComplete:previous?.historyComplete??meta.historyComplete};
     this.pendingRequests=!!meta.requests?.length;
     this.renderMeta({...this.meta,files:[...this.files.values()]});
@@ -223,7 +231,15 @@ class ChatTimeline {
     }catch(e){if(this.abort.signal.aborted)return;if(!window.BridgePageLifecycle?.cancelled(e)){this.readFeedback?.fail();this.status(e.message);}this.updates();}
     finally{this.starting=false;}
   }
-  historyStatus(){this.older.hidden=!this.hasMore||!!this.cached;this.older.disabled=this.busy;this.older.textContent=this.busy?timelineText('正在读取更早内容…'):this.retryCount?timelineText('历史加载失败，点击重试'):timelineText('查看更早内容');}
+  historyStatus(){
+    const offline=this.syncTarget?.offline||window.OfflineChatReader?.enabled;
+    const gap=offline&&!this.busy&&(this.retryCount||!this.hasMore&&(this.offlineGaps||this.meta?.offlineGaps));
+    this.older.hidden=(!this.hasMore&&!gap)||!!this.cached;
+    this.older.disabled=!!(this.busy||gap);
+    this.older.textContent=timelineText(gap
+      ?this.rows.size?'本机仅保存了部分历史记录':'此会话尚未保存到本机'
+      :chatOlderLabel(this.busy,this.retryCount));
+  }
   async loadOlder(count){
     if(this.cached||this.busy||!this.hasMore||this.abort.signal.aborted)return;
     this.busy=true;this.retryCount=0;this.historyStatus();
@@ -252,7 +268,13 @@ class ChatTimeline {
         if(result.error||result.stalled)this.retryCount=count;
         return;
       }
-    }catch(e){if(this.abort.signal.aborted)return;this.retryCount=count;}
+    }catch(e){
+      if(this.abort.signal.aborted)return;
+      if(this.syncTarget?.offline||window.OfflineChatReader?.enabled){
+        this.before=null;this.hasMore=false;this.offlineGaps=true;
+        if(this.sync){this.sync.before=null;this.sync.hasMore=false;}
+      }else this.retryCount=count;
+    }
     finally{this.busy=false;if(!this.abort.signal.aborted)this.historyStatus();}
   }
   apply(page,reset=false,history=false,cached=false){
@@ -261,6 +283,7 @@ class ChatTimeline {
       else page={...page,meta:carryChatSyncContext(page.meta,this.meta)};
     }
     if(!cached&&!history&&!page.meta.loadingHistory)this.receivedFreshPage=true;
+    if(!this.sync&&!cached&&!history&&page.meta.loadingHistory)this.readFeedback?.pending?.();
     if(!this.sync&&this.cached&&!cached){
       // An empty owner-discovery response is not an empty conversation.
       if(!page.rows.length&&page.meta.loadingHistory){
@@ -299,7 +322,7 @@ class ChatTimeline {
           old.node.__chatMessage=row;old.stamp=stamp;continue;
         }
       }
-      const node=this.renderRow(row);node.dataset.key=row.key;
+      const node=this.renderRow(row,undefined,old?.node);node.dataset.key=row.key;
       node.hidden=!this.rowVisible(row);changed=changed||!node.hidden;
       this.nodes.set(row.key,{node,stamp});
     }
@@ -332,25 +355,30 @@ class ChatTimeline {
     if(this.sync&&row.detailCursor)return this.sync.read('body',{key:row.detailCursor,offset,version:row.version});
     return this.read('detail',{key:row.detailCursor||this.epoch+'.'+row.key,offset,version:row.version});
   }
-  async readPatch(row,fileIndex,offset=0){
+  async readPatch(row,fileIndex,offset=0,fileContext){
     if(this.rows.get(row.key)?.row.version!==row.version)throw Error(timelineText('文件变更已更新，请重新打开'));
     if(!this.sync||!row.detailCursor)throw Error(timelineText('请重新连接以读取本轮补丁'));
-    const page=await this.sync.read('body',{key:row.detailCursor,version:row.version,fileIndex,offset});
-    if(!page||this.abort.signal.aborted||this.rows.get(row.key)?.row.version!==row.version||page.fileIndex!==fileIndex||page.offset!==offset)throw Error(timelineText('文件变更已更新，请重新打开'));
+    const page=await this.sync.read('body',{key:row.detailCursor,version:row.version,fileIndex,offset,...(fileContext?{fileContext}:{})});
+    if(!page||this.abort.signal.aborted||this.rows.get(row.key)?.row.version!==row.version||
+       page.key!==row.key||page.version!==row.version||page.fileIndex!==fileIndex||page.offset!==offset||page.fileContext!==fileContext)throw Error(timelineText('文件变更已更新，请重新打开'));
     return page;
   }
-  renderRow(row,open){
+  renderRow(row,open,previous){
     const presentation=createChatMessagePresentation(row,{open,agentName:'CODEX',onProcess:(...args)=>this.sync.processAction(...args),onAgent:this.onAgent,onFile:(path,value,index)=>this.onFile?.(path,value,index,this),toolImages:this.rowHasProcessImages(row)});
-    const {node,content,body,activity,toolImages}=presentation;
+    const {node,content,activity,toolImages}=presentation;
     if(presentation.complete)return node;
+    const automatic=row.role==='assistant'&&!activity;
+    const readText=()=>this.fullText(row);
+    const display=automatic&&window.BridgeChatReading?.reply(presentation,previous,this,readText,this.files.size);
+    const body=display?.body||presentation.body;
     body.__mermaidScope=this.mermaidScope;body.__mermaidIdentity=row.key;
     body.__visualizeAssistant=row.role==='assistant';
     body.__visualizeContext={key:JSON.stringify([this.cacheKey,this.url('visualizations'),row.key]),url:id=>this.url('visualizations/'+id),signal:this.abort.signal,canCompose:()=>!this.cached&&!this.abort.signal.aborted&&this.active()};
     const more=document.createElement('button');more.className='plain detail-more';more.type='button';
-    const automatic=row.role==='assistant'&&!activity;
     let bodyFailed=false;
     const cached=this.details.get(row.key);
     if(cached&&cached.version!==row.version)this.details.delete(row.key);
+    const changed=display&&cached&&cached.version===row.version&&display.advance(cached);
     const paintAttachments=()=>{
       node.querySelector('.timeline-attachments')?.remove();
     renderChatAttachments(node,this.rowAttachments(row),{offlineTurnId:row.turnId,showToolImages:this.showToolImages||row.role==='user',deferOriginals:!!this.cached&&!!this.syncTarget&&!this.syncTarget.offline,fileUrl:item=>{
@@ -364,11 +392,14 @@ class ChatTimeline {
       return {preview:source,original:item.uploadId?source+'&variant=original':source};
     }});
     };
-    const paint=()=>{
-      const reading=captureChatActivityState(node);
-      const detail=this.details.get(row.key),text=detail&&(!automatic||detail.next===null||detail.text.length>=(row.text||'').length)?detail.text:row.text;
+    const paint=(keepBody=false)=>{
+      const reading=body.childElementCount?captureChatActivityState(node):null;
+      const detail=this.details.get(row.key),text=display?display.text:detail?.text??row.text;
       if(activity)renderChatActivityBody(body,text,{...row,...detail},()=>this.fullText(row),this.container);
-      else{body.replaceChildren();body.__chatAttachments=this.rowAttachments(row);this.renderText(body,text,[...this.files.values()],()=>this.fullText(row));}
+      else if(!keepBody){
+        body.replaceChildren();body.__chatAttachments=this.rowAttachments(row);
+        this.renderText(body,text,[...this.files.values()],display?display.reader(this.files.size):readText);
+      }
       if(activity)body.hidden=!text;
       more.hidden=automatic?!bodyFailed:detail?detail.next===null:!row.truncated||this.syncTarget?.offline&&row.offlinePartial===true;
       more.textContent=detail?timelineText('继续加载正文'):timelineText('展开完整内容');
@@ -384,10 +415,13 @@ class ChatTimeline {
         if(automatic){
           await window.BridgeChatReading.complete({row,initial:prior,read:offset=>this.readDetails(row,offset),
             current:()=>!this.abort.signal.aborted&&this.active()&&node.isConnected&&this.rows.get(row.key)?.row.version===row.version,
-            onPart:(detail,part)=>{
+            onPart:(detail,part,repaint)=>{
+              this.details.set(row.key,detail);
+              if(!repaint)return;
+              if(!display.advance(detail)&&!part.files?.length&&!part.attachments)return;
               const anchor=this.capture(),bottom=this.following;
               for(const file of part.files||[])this.files.set(file.id,file);
-              this.details.set(row.key,detail);paint();this.restore(anchor,bottom);
+              paint();this.restore(anchor,bottom);
             }});
           return;
         }
@@ -405,12 +439,21 @@ class ChatTimeline {
       }catch(e){if(!this.abort.signal.aborted&&node.isConnected){bodyFailed=true;more.hidden=false;more.textContent=timelineText('读取失败，点击重试');}}
       finally{more.disabled=false;}
     };
-    more.onclick=load;content.append(body,more);paint();
+    more.onclick=load;content.append(body,more);
+    // Keep summaries available for every step. A closed command does not
+    // need the input/output cards until its first disclosure.
+    if(activity&&!toolImages&&!row.attachments?.length&&!open&&!this.details.has(row.key)){
+      content.__loadActivityBody=()=>{delete content.__loadActivityBody;paint();};
+    }else paint(display?.reused&&!changed);
     if(automatic&&row.truncated){node.__loadReply=()=>{void load();};queueMicrotask(()=>{if(node.isConnected)node.__loadReply();});}
     if(row.offlinePartial)content.append(renderChatPartialOfflineNote());
     if(!activity&&['user','assistant'].includes(row.role))renderChatMessageActions(node,row,{readText:()=>this.fullText(row)});
 
-    if(activity){content.open=!!open;content.ontoggle=()=>{if(content.open&&!this.details.has(row.key)&&(!this.sync||row.truncated))load();};animateChatDisclosure(content);}
+    if(activity){content.open=!!open;content.ontoggle=()=>{
+      if(!content.open)return;
+      content.__loadActivityBody?.();
+      if(!this.details.has(row.key)&&(!this.sync||row.truncated))load();
+    };animateChatDisclosure(content);}
     return node;
   }
   fileUrl(file){
@@ -489,6 +532,6 @@ class ChatTimeline {
           if(!through){this.updateAfter=snapshot;return;}
         }while(!this.abort.signal.aborted);
       }catch(e){if(!this.abort.signal.aborted){this.readFeedback?.fail();this.status(timelineText('重新连接中'));return false;}}
-    },{active:()=>this.active()&&!this.abort.signal.aborted});
+    },{catchUp:true,active:()=>this.active()&&!this.abort.signal.aborted});
   }
 }

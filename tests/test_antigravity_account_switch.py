@@ -1,3 +1,4 @@
+import io
 import os
 import sys
 import tempfile
@@ -61,10 +62,10 @@ class NativeIdleTests(unittest.TestCase):
         cli._opener = Mock()
         with patch('bridge.clients.antigravity.cli_session.endpoint', return_value=target), \
                 patch('bridge.clients.antigravity.cli_session.verify_endpoint'):
-            cli._opener.open.return_value = nullcontext(SimpleNamespace(read=lambda _: b''))
+            cli._opener.open.return_value = io.BytesIO(b'')
             with self.assertRaises(BridgeUnavailable):
                 cli.assert_idle('app', target['identity'])
-            cli._opener.open.return_value = nullcontext(SimpleNamespace(read=lambda _: b'{}'))
+            cli._opener.open.return_value = io.BytesIO(b'{}')
             cli.assert_idle('app', target['identity'])
 
     def test_pending_hook_and_queue_are_preserved_when_switch_is_blocked(self):
@@ -159,6 +160,8 @@ class SwitchTests(unittest.TestCase):
                                   client_lock=threading.RLock(), _changing=lambda *a: nullcontext(),
                                   _descriptor=Mock(return_value={'installations': {}}),
                                   client_cache={'old': True}, gateway_running=True, config=configuration.copy())
+        manager._account_store = DesktopSessions._account_store.__get__(manager)
+        manager._require_login_idle = Mock()
         value = DesktopSessions.client_accounts(manager, 'antigravity', {'operation': 'switch', 'id': 'saved'})
         self.assertEqual(value['provider'], 'antigravity')
         self.store.restore.assert_called_once_with('saved')
@@ -292,6 +295,61 @@ class ProcessScopeTests(unittest.TestCase):
         self.platform.terminate.assert_not_called()
         self.platform.start.assert_not_called()
 
+    def test_quit_wait_requires_fresh_inventory_after_process_disappears_during_probe(self):
+        import subprocess
+        from bridge.platforms import antigravity
+        plan = self.prepare()
+        error = subprocess.CalledProcessError(1, 'powershell.exe')
+        with patch.object(native.sys, 'platform', 'win32'), \
+                patch.object(subprocess, 'CREATE_NO_WINDOW', 0, create=True), \
+                patch.object(subprocess, 'run', side_effect=error), \
+                patch.object(native.time, 'sleep'):
+            with self.assertRaises(ValueError) as unavailable:
+                antigravity.login_processes()
+            native.login_processes.reset_mock()
+            native.login_processes.side_effect = [self.pids, unavailable.exception, [42], []]
+            native.stop(plan)
+            self.assertEqual(native.login_processes.call_count, 4)
+        self.platform.quit_process.assert_called_once_with(41)
+        self.platform.terminate.assert_not_called()
+        self.platform.start.assert_not_called()
+
+    def test_linux_missing_exe_during_exit_is_not_proof_of_exit(self):
+        import signal
+        from bridge.platforms import antigravity
+        plan = self.prepare()
+        proc = self.exe.parent/'proc'
+        server = proc/'42'
+        server.mkdir(parents=True)
+        (server/'stat').write_text('42 (language_server) S 41 0')
+        with patch.object(native.sys, 'platform', 'linux'), \
+                patch.object(antigravity, 'Path', side_effect=lambda p: proc if p == '/proc' else Path(p)), \
+                patch.object(os, 'getuid', return_value=server.stat().st_uid, create=True), \
+                patch.object(os, 'readlink', side_effect=FileNotFoundError), \
+                patch('bridge.platforms.linux.force_exit.Native'), \
+                patch.object(signal, 'pidfd_send_signal', create=True) as send, patch.object(native.time, 'sleep'):
+            with self.assertRaises(ValueError) as unavailable:
+                antigravity.login_processes()
+            native.login_processes.side_effect = [self.pids, self.pids, unavailable.exception, [42, 99]]
+            with self.assertRaisesRegex(ValueError, '已变化'):
+                native.stop(plan)
+            send.assert_called_once()
+
+    def test_incomplete_inventory_blocks_before_quit_and_after_exit_timeout(self):
+        plan = self.prepare()
+        incomplete = native.IncompleteLoginInventory('unverified')
+        with patch.object(native.sys, 'platform', 'win32'):
+            native.login_processes.side_effect = incomplete
+            with self.assertRaisesRegex(ValueError, 'unverified'):
+                native.stop(plan)
+            self.platform.quit_process.assert_not_called()
+            native.login_processes.side_effect = [self.pids, incomplete, incomplete]
+            with patch.object(native.time, 'monotonic', side_effect=[0, 1, 13]), \
+                    patch.object(native.time, 'sleep'), self.assertRaisesRegex(ValueError, 'unverified'):
+                native.stop(plan)
+            self.platform.quit_process.assert_called_once_with(41)
+            self.platform.start.assert_not_called()
+
     def test_linux_binds_the_generation_and_only_signals_the_gui(self):
         import signal
         plan = self.prepare()
@@ -326,11 +384,18 @@ class LinuxAndWindowsSwitchCompatibilityTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == 'linux', 'Linux /proc AppImage lifecycle fixture')
     def test_linux_appimage_wayland_extract_lifecycle_and_sidecars(self):
+        for payload in ('antigravity', 'antigravity-app'):
+            with self.subTest(payload=payload):
+                self.check_appimage_lifecycle(payload)
+
+    def check_appimage_lifecycle(self, payload):
         import signal
         from bridge.platforms import antigravity as agy_mod
         from bridge.platforms.linux import desktop as linux_desktop
 
-        appimage = self.root/'Antigravity.AppImage'
+        area = self.root/('fixture-'+payload)
+        area.mkdir()
+        appimage = area/'Antigravity.AppImage'
         appimage.write_bytes(b'\x7fELF\x02\x01\x01\x00AI\x02fixture')
         appimage.chmod(0o755)
         app_meta = {'application': str(appimage), 'executable': str(appimage),
@@ -339,10 +404,10 @@ class LinuxAndWindowsSwitchCompatibilityTests(unittest.TestCase):
 
         for deleted in (True, False):
             with self.subTest(deleted=deleted):
-                proc = self.root/('proc-del' if deleted else 'proc-live')
-                extracted = self.root/('appimage_extracted_del' if deleted else 'appimage_extracted_live')
+                proc = area/('proc-del' if deleted else 'proc-live')
+                extracted = area/('appimage_extracted_del' if deleted else 'appimage_extracted_live')
                 (extracted/'resources/bin').mkdir(parents=True)
-                gui_bin = extracted/'antigravity'
+                gui_bin = extracted/payload
                 ls_bin = extracted/'resources/bin/language_server'
                 gui_bin.write_bytes(b'\x7fELFgui')
                 gui_bin.chmod(0o755)
@@ -354,13 +419,13 @@ class LinuxAndWindowsSwitchCompatibilityTests(unittest.TestCase):
                 specs = {
                     200: (1, 'Antigravity.App', str(appimage), f'{appimage} --ozone-platform=wayland',
                           b'APPIMAGE_EXTRACT_AND_RUN=1\x00WAYLAND_DISPLAY=wayland-0\x00DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus\x00'),
-                    201: (200, 'antigravity', f'{extract_dir}/antigravity{suffix}', f'{extract_dir}/antigravity --no-sandbox --ozone-platform=wayland', b'DISPLAY=:0\x00'),
-                    202: (201, 'antigravity', PermissionError('not dumpable'), f'{extract_dir}/antigravity --type=zygote --no-sandbox', b''),
-                    203: (202, 'antigravity', PermissionError('not dumpable'), f'{extract_dir}/antigravity --type=renderer --ozone-platform=wayland', b''),
-                    204: (201, 'antigravity', f'{extract_dir}/antigravity{suffix}', f'{extract_dir}/antigravity --type=gpu-process --ozone-platform=wayland', b''),
-                    205: (201, 'antigravity', f'{extract_dir}/antigravity{suffix}', f'{extract_dir}/antigravity --type=utility --utility-sub-type=network.mojom.NetworkService', b''),
+                    201: (200, payload, f'{gui_bin}{suffix}', f'{gui_bin} --no-sandbox --ozone-platform=wayland', b'DISPLAY=:0\x00'),
+                    202: (201, payload, PermissionError('not dumpable'), f'{gui_bin} --type=zygote --no-sandbox', b''),
+                    203: (202, payload, PermissionError('not dumpable'), f'{gui_bin} --type=renderer --ozone-platform=wayland', b''),
+                    204: (201, payload, f'{gui_bin}{suffix}', f'{gui_bin} --type=gpu-process --ozone-platform=wayland', b''),
+                    205: (201, payload, f'{gui_bin}{suffix}', f'{gui_bin} --type=utility --utility-sub-type=network.mojom.NetworkService', b''),
                     206: (201, 'language_server', f'{extract_dir}/resources/bin/language_server{suffix}', f'{extract_dir}/resources/bin/language_server --app_data_dir antigravity', f'APPIMAGE={appimage}\x00APPDIR={extract_dir}\x00'.encode()),
-                    207: (206, 'antigravity', f'{extract_dir}/antigravity{suffix}', f'{extract_dir}/antigravity\0--import=file:///home/user/.gemini/sidecar/register.js\0main.mjs\0', b'ELECTRON_RUN_AS_NODE=1\x00'),
+                    207: (206, payload, f'{gui_bin}{suffix}', f'{gui_bin}\0--import=file:///home/user/.gemini/sidecar/register.js\0main.mjs\0', b'ELECTRON_RUN_AS_NODE=1\x00'),
                 }
                 alive = set(specs)
                 for pid, (ppid, comm, target, cmdline, env_bytes) in specs.items():
@@ -444,9 +509,9 @@ class LinuxAndWindowsSwitchCompatibilityTests(unittest.TestCase):
 
                     p209 = proc/'209'
                     p209.mkdir()
-                    (p209/'stat').write_text('209 (antigravity) S 201 ' + ' '.join(['0'] * 17) + ' 2090 0')
-                    (p209/'comm').write_text('antigravity\n')
-                    (p209/'cmdline').write_bytes(f'{extract_dir}/antigravity /tmp/some-project\0'.encode())
+                    (p209/'stat').write_text(f'209 ({payload}) S 201 ' + ' '.join(['0'] * 17) + ' 2090 0')
+                    (p209/'comm').write_text(payload+'\n')
+                    (p209/'cmdline').write_bytes(f'{gui_bin} /tmp/some-project\0'.encode())
                     (p209/'environ').write_bytes(b'')
                     rogue_window = {**plan, 'writers': plan['writers'] | {209},
                                     'processes': {**plan['processes'], 209: {'pid': 209, 'parent': 201, 'image': plan['processes'][201]['image'], 'birth': '2090'}}}
@@ -569,21 +634,23 @@ class LinuxAndWindowsSwitchCompatibilityTests(unittest.TestCase):
             109: (108, 'chrome-sandbox', PermissionError('not dumpable'), '/opt/google/chrome/chrome-sandbox\0'),
             999: (1, 'chrome', '/usr/bin/true', '/opt/google/chrome/chrome\0'),
         }
-        for pid, (ppid, comm, target, cmdline) in rows.items():
+        for pid, (ppid, comm, _, cmdline) in rows.items():
             pdir = proc/str(pid)
             pdir.mkdir(parents=True)
             (pdir/'stat').write_text(f'{pid} ({comm}) S {ppid} ' + ' '.join(['0'] * 17) + f' {pid}0 0')
             (pdir/'comm').write_text(comm + '\n')
             (pdir/'cmdline').write_bytes(cmdline.encode())
-            if isinstance(target, str):
-                (pdir/'exe').symlink_to(target if target != '/usr/bin/true' else str(self.root/'true-bin'))
 
         real_readlink = agy_mod.os.readlink
         def fake_readlink(link_path):
-            pid = Path(link_path).parent.name
-            if pid.isdigit() and isinstance(rows.get(int(pid), (None, None, None))[2], Exception):
-                raise rows[int(pid)][2]
-            return real_readlink(link_path)
+            # Model /proc links without requiring Windows symlink privileges or NT path prefixes.
+            link = Path(link_path)
+            if link.parent.parent != proc or link.name != 'exe':
+                return real_readlink(link_path)
+            target = rows[int(link.parent.name)][2]
+            if isinstance(target, Exception):
+                raise target
+            return str(self.root/'true-bin') if target == '/usr/bin/true' else target
 
         map_proc = lambda value: proc if str(value) == '/proc' else Path(value)
         with patch.object(agy_mod.sys, 'platform', 'linux'), \

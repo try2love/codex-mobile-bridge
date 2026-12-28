@@ -1,5 +1,10 @@
 {
   "version": "2026.9.3",
+  "macosSource": {
+    "commit": "96d39adbc812dc7363834bda908970c1a2560a72",
+    "sha256": "7459141c5769755f20de6f7edf32d3223f643a225a7f080772cb18baa2a08d27",
+    "buildTime": "2026-09-24-15:31:10UTC"
+  },
   "assets": {
     "cloudflared-darwin-amd64.tgz": "d1155d0837487f261183b15c1eab6c4ebcad9dc49b94675f1524c3564cea3977",
     "cloudflared-darwin-arm64.tgz": "587c2cfb1c230fe36c7fa7727da78be459dae028cabe8c001291999350f07095",

@@ -8,7 +8,7 @@ Claude Desktop 发现机制不暴露终端 Claude Code 聊天。复用 Desktop �
 
 ## 决策
 
-从明确的 CLAUDE_CONFIG_DIR、选定 Cockpit CLI 实例或默认 Claude 配置读取保存聊天。网关 ID 将原生 UUID 绑定到配置及设置指纹。被动列表/详情不启动会话。原生设置来源仍是 user、project 和 local；凭据留在原生配置/环境中。
+从明确的 CLAUDE_CONFIG_DIR、已选择的独立 CLI 实例或默认 Claude 配置读取保存聊天。网关 ID 将原生 UUID 绑定到配置及设置指纹。被动列表/详情不启动会话。原生设置来源仍是 user、project 和 local；凭据留在原生配置/环境中。
 
 显式恢复校验保存的 cwd 和已知先前权限模式，刷新认证证据，并在启动同一原生 UUID 前立即检查原生会话注册表。initialize 控制请求不启动模型轮次。只有由此启动并持有的进程接收发送、模型、权限、批准和中断控制。首个 system/init 帧必须匹配 UUID 和 cwd，否则终止该进程。原生 initialize 本身没有 UUID 字段，不能作为独立身份证据。
 
@@ -17,6 +17,8 @@ Claude Desktop 发现机制不暴露终端 Claude Code 聊天。复用 Desktop �
 本地与 SSH CLI 的最近历史共用 `merge_live_page`：按原生事件类型及 UUID（缺失时使用 message.id）找到保存页与实时事件的最后重叠处，只追加其后的实时尾段。重叠事件在保存页原位置更新，保留较新的正文及工具调用、结果顺序。这样持续连接中已经落盘的旧事件不会重新进入最近页。未找到原生身份交集时保留实时事件，更早页不叠加实时内容；不裁剪原 `owned.events`、审批或上下文计算来源。合并只用于 `messages`：`turns` 继续从原保存页与完整实时事件投影，以保留通知的完成 result UUID 锚点，旧页仍只使用该历史页。
 
 展示状态立即判断 CLI 可用性，在后台刷新缓存认证结果。Desktop 初始化及就绪检查只使用 Desktop 连接和会话证据，因此 CLI 认证和保存历史扫描不会拖慢它们。显式 CLI 新建和恢复仍做即时认证检查；展示缓存不授权写入。
+
+客户端清单保留本次检查的 `localCliAvailable`，再将本机、SSH 和 WSL 的可用性合并为 `cliAvailable`。仅凭汇总值会把远端入口误报为本机 Claude Code。本机接入关闭或状态缺失时，本机字段为未知，显示时须与明确不可用区分，不能为补齐清单再探测。认证就绪仍由 `cliAuthReady` 单独表示。
 
 CLI 或 SSH 可用不代表用户只选择了 CLI。启用时，若已安装的 Desktop 支持原生接入、已有 connection.json，且用户没有取消自动接入，则恢复尚未连通的既有签名文件通道。此路径不启动、重启或前台初始化 Desktop；真正没有桌面连接资料的 CLI-only 接入保持不启动 App，已连通状态也不重复重连。
 
@@ -62,6 +64,6 @@ Web 和手机 App 管理中，CLI 可用性不隐藏 Desktop 启动控件。仅�
 
 隔离原生 Windows 2.1.168 运行使用已安装 npm `.cmd` 包装器、UTF-8 流式 JSON、假密钥及仅回环的不可用 API。产品层新建、原生保存首条消息证据和立即关闭后恢复均成功，保留选定配置/cwd。产品权限模式切换、模型选择及中断返回成功。该版本接受 `--permission-prompt-tool stdio`，拒绝较新的 `--permission-prompts host`；`set_permission_mode` 在控制响应而非独立状态事件中确认模式。最初不可用端点运行未测试第二次发送或工具批准。后续[原生 Windows 夹具](../../../../tests/acceptance/windows_claude_cli_full.py)通过回环 Anthropic SSE 服务完成第一、第二次回复，以及关闭后恢复再回复。工具批准在响应前检查：拒绝未创建文件并产生精确拒绝工具结果；批准只创建请求标记并产生精确成功工具结果及最终回复。重复批准被拒绝，没有第二次文件变化。七次模型请求均使用隔离端点、合成密钥和选定模型。产品详情及原生 JSONL 保留最终回复；配置、产品和注册表 cwd 均匹配隔离项目。夹具关闭写入者和监听器，并从宿主独立复核。未使用付费凭据或手机真机。
 
-Windows npm 包装器有独立的原生 `claude.exe` 子 PID。只终止包装器会让该精确注册子进程继续运行超过五秒。本地 CLI 归属在初始化时检查存活包装器与子进程的父子关系及进程创建身份；关闭时，在同一 Windows 句柄上再次核对创建 FILETIME，然后终止子进程。隔离原生运行确认 close 返回时子进程已退出，随后五秒仍不存在。CLI/SSH 流式 JSON 及保存的 Claude 历史、注册表、Cockpit 配置 JSON 均显式使用 UTF-8；原生 Windows CP936 环境验证中文历史完整保留。
+Windows npm 包装器有独立的原生 `claude.exe` 子 PID。只终止包装器会让该精确注册子进程继续运行超过五秒。本地 CLI 归属在初始化时检查存活包装器与子进程的父子关系及进程创建身份；关闭时，在同一 Windows 句柄上再次核对创建 FILETIME，然后终止子进程。隔离原生运行确认 close 返回时子进程已退出，随后五秒仍不存在。CLI/SSH 流式 JSON 及保存的 Claude 历史、注册表、独立实例配置 JSON 均显式使用 UTF-8；原生 Windows CP936 环境验证中文历史完整保留。
 
 [发送期间的即时反馈](../bug-fix/2026-10-29-desktop-send-feedback.md)在共享页面显示暂存内容与回执提示，保留本篇显式激活、原生归属及未知写入不重放的边界。

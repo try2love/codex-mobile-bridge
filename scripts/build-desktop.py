@@ -18,6 +18,11 @@ for module in runtime_packages.values():
         import_module(module)
     except ImportError:
         raise SystemExit('Missing desktop runtime dependency: '+module+'. Install requirements-desktop.txt with this Python before building.') from None
+if sys.platform == 'darwin':
+    from scripts.macos_compat import minimum_version, verify_python
+    from PyInstaller.depend.bindepend import get_python_library_path
+    verify_python(get_python_library_path())
+    os.environ['MACOSX_DEPLOYMENT_TARGET'] = minimum_version()
 subprocess.run(['cargo', 'run', '--locked', '--quiet', '-p', 'bridge-tools', '--bin', 'build-client-helpers'], cwd=root, check=True)
 subprocess.run(['cargo', 'run', '--locked', '--quiet', '-p', 'bridge-tools', '--bin', 'build-vnt'], cwd=root, check=True)
 subprocess.run(['cargo', 'run', '--locked', '--quiet', '-p', 'bridge-tools', '--bin', 'bundle-cloudflared'], cwd=root, check=True)

@@ -13,6 +13,35 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class DeliveryIsolation(unittest.TestCase):
+    def test_idle_event_wakes_immediately_and_bursts_stay_coalesced(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as directory:
+            manager = Notifications(Mock(notification_event=threading.Event()), directory)
+            self.addCleanup(manager.close)
+            clock = [0.]
+            scans = []
+
+            def scan(*, deliver):
+                scans.append(clock[0])
+                if len(scans) == 4:
+                    manager.closed.set()
+
+            def wake(timeout):
+                # First signal after idle, then a burst, then idle fallback.
+                delay = {1: 2., 2: .1}.get(len(scans), timeout)
+                clock[0] += min(delay, timeout)
+                return delay < timeout
+
+            def pause(seconds):
+                self.assertGreaterEqual(seconds, 0)
+                clock[0] += seconds
+
+            with patch.object(manager, 'scan', side_effect=scan), \
+                 patch.object(manager.wakeup, 'wait', side_effect=wake), \
+                 patch.object(manager.closed, 'wait', side_effect=pause), \
+                 patch('bridge.features.notifications.channels.time.monotonic', side_effect=lambda: clock[0]):
+                manager._run()
+            self.assertEqual(scans, [0, 2, 3, 7])
+
     def test_slow_external_channel_does_not_block_first_or_next_mobile_event(self):
         with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as directory:
             session = LiveSession('chat')

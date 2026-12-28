@@ -39,6 +39,6 @@ Rust/Tauri 生产入口的当前运行时路径为：`bridge-desktop` 是 Tauri 
 
 ## Verification
 
-从工作树执行 `bridge-tools` 的 `python-residual`。2026-12-28 的扫描含 749 个 Python 文件和 145 处匹配，覆盖纳入 Git 的文件及未忽略的新文件。核对正式打包、旧桌面控制器、远端执行和测试调用者后，整体退役条件仍未达到。Rust 宿主边界另由 18 个包的依赖检查、原版页面验证和实际子进程检查证明。
+[Preview 4 同步](2026-12-28-upstream-preview4-rust-tauri.md)后执行 `cargo run --locked -p bridge-tools --bin python-residual`。扫描含 791 个 Python 文件和 149 处调用匹配，覆盖 Git 跟踪文件和未忽略的新文件。匹配包括测试、旧发行工作流、桌面控制器和远端操作。18 个 Rust 包另通过依赖检查。原版页面、CLI 登录与安装验收分别记录，整体退役仍受旧版业务和升级路径约束。
 
 原 Python/Rust 运行时残留审计的隔离测试为 122 项通过、1 项平台跳过，`cargo test -p bridge-codex runtime::tests` 7 项通过。下列桌面同进程 Gateway 的测试结果是当时架构的历史验证：`cargo test --offline -p bridge-desktop` 为 12 项通过，边界检查当时确认 desktop 直接链接 `bridge-gateway`。当前 Tauri 桌面不链接 Gateway，Linux CLI 保持 Gateway 依赖；`node scripts/check-rust-boundaries.cjs` 当前 crate 数量与依赖边界应以最新代码检查为准。旧验证均为隔离合成测试，未连接真实用户 Codex 会话、SSH/WSL 目标或旧 Electron 安装。

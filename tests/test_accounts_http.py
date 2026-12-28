@@ -68,6 +68,22 @@ class AccountsHttpTests(unittest.TestCase):
         self.assertEqual(self.request('GET', '/api/accounts?resetForecast=1', headers=headers)[0], 200)
         manager.reset_forecast.request.assert_called_once_with(refresh=False)
 
+    def test_gemini_reset_is_gateway_scoped_and_rejects_untrusted_fields(self):
+        manager = self.manager()
+        manager.gemini_reset = Mock(return_value={'enabled': False})
+        path = '/api/accounts/gemini-reset'
+        self.assertEqual(self.request('GET', path)[0], 401)
+        headers = self.login()
+        self.assertEqual(self.request('POST', path, {'enabled': True}, {'Cookie': headers['Cookie']})[0], 403)
+        self.assertEqual(self.request('POST', path, {'check': 'open'}, headers)[0], 400)
+        self.assertEqual(self.request('GET', path+'?enabled=1', headers=headers)[0], 400)
+        self.assertEqual(self.request('GET', path+'?entry=wsl:x', headers=headers)[0], 400)
+        manager.gemini_reset.assert_not_called()
+        self.assertEqual(self.request('GET', path+'?check=open', headers=headers)[0], 200)
+        manager.gemini_reset.assert_called_once_with({'check': 'open'})
+        self.assertEqual(self.request('POST', path, {'reminder': True}, headers)[0], 200)
+        manager.gemini_reset.assert_called_with({'reminder': True})
+
     def test_switch_requires_auth_csrf_and_exact_payload(self):
         manager = self.manager()
         value = {'id': 'fixture', 'requestId': 'fixture', 'confirmed': True, 'tasksConfirmed': True}
@@ -85,6 +101,21 @@ class AccountsHttpTests(unittest.TestCase):
         self.assertEqual(self.request('POST','/api/accounts/switch',
             {**value, 'sharedDaemonConfirmed': 'true'},headers)[0],400)
         manager.switch.assert_not_called()
+
+    def test_ssh_switch_requires_login_csrf_and_returns_public_accounts(self):
+        manager = self.manager()
+        manager.set_ssh_enabled = Mock()
+        path = '/api/accounts/ssh-enabled'
+        value = {'host': 'one', 'identity': 'identity', 'enabled': False}
+        self.assertEqual(self.request('POST', path, value)[0], 401)
+        headers = self.login()
+        self.assertEqual(self.request('POST', path, value, {'Cookie': headers['Cookie']})[0], 403)
+        self.assertEqual(self.request('POST', path, value, headers)[0], 200)
+        manager.set_ssh_enabled.assert_called_once_with(value)
+        manager.public.assert_called_once()
+        self.server.auth.config['mode'] = 'none'
+        self.assertIn(self.request('POST', path, value, headers)[0], (400, 403))
+        manager.set_ssh_enabled.assert_called_once()
 
     def test_ssh_retry_requires_auth_csrf_and_registered_host(self):
         self.manager()

@@ -36,7 +36,7 @@ const external = {
   'bridge-zcode': ['base64', 'futures-util', 'reqwest', 'rusqlite', 'serde', 'serde_json', 'sha2', 'tokio', 'tokio-tungstenite', 'url', 'uuid', 'zeroize'],
   'bridge-providers': ['anyhow', 'base64', 'hex', 'hmac', 'reqwest', 'rusqlite', 'serde', 'serde_json', 'sha2', 'tempfile', 'time', 'tokio', 'url', 'uuid', 'zeroize'],
   'bridge-desktop': ['anyhow', 'aws-lc-rs', 'base64', 'hex', 'open', 'reqwest', 'serde', 'serde_json', 'sha2', 'tauri', 'tauri-build', 'tauri-plugin-dialog', 'tempfile', 'tokio', 'uuid', 'windows-sys', 'zeroize'],
-  'bridge-tools': ['anyhow', 'base64', 'flate2', 'hex', 'serde', 'serde_json', 'sha2', 'tempfile', 'tokio', 'toml', 'url', 'uuid'],
+  'bridge-tools': ['anyhow', 'base64', 'flate2', 'hex', 'quick-xml', 'regex', 'serde', 'serde_json', 'sha2', 'tempfile', 'tokio', 'toml', 'url', 'uuid'],
 };
 assert.deepEqual(metadata.packages.map(pkg => pkg.name).sort(), Object.keys(allowed).sort(), 'Unclassified workspace package');
 const graph = new Map();

@@ -67,7 +67,20 @@ try{
   const before=pluginReads;await request('catalog',{section:'models'});assert.equal(pluginReads,before);
   const modelBefore=modelReads;const plugins=await(await request('catalog',{section:'plugins'})).json();assert.equal(modelReads,modelBefore);assert.equal(plugins.models,undefined);
   assert.equal((await request('send',{id:'invalid',text:'no',plugins:['installed:@deepseek-ai/dsh-skill-office']})).status,400);assert.equal(calls.length,0);
-  assert.equal((await(await request('send',{id:'r',text:'follow-up',plugins:['review']})).json()).status,'queued');assert.equal(calls[0].mode,'queue');assert.ok(calls[0].content[0].text.includes('review'));
+  ctx.sessionSkillCatalog.list=async()=>({skills:[{name:'review'},{name:'test-api'},{name:'disabled',enabled:false},
+    {name:'hidden',invocation:{userInvocable:false}},{name:'invalid/path'}]});
+  const priorPlugins=pluginReads;
+  const skills=await(await request('catalog',{section:'skills'})).json();
+  assert.equal(skills.nativeSkillCommands,true);
+  assert.equal(models.nativeSkillCommands,true);
+  assert.deepEqual(skills.skills.filter(s=>s.selectable).map(s=>s.id),['review','test-api']);
+  for(const plugins of [['invalid/path'],['disabled'],['hidden'],['unknown'],['review',null],'review']){
+    assert.equal((await request('send',{id:'invalid',text:'no',plugins})).status,400);
+  }
+  assert.equal(calls.length,0);
+  assert.equal((await(await request('send',{id:'r',text:'follow-up',plugins:['review','test-api','review']})).json()).status,'queued');
+  assert.equal(calls[0].mode,'queue');assert.equal(calls[0].content[0].text,'/review /test-api\n\nfollow-up');
+  assert.equal(modelReads,modelBefore);assert.equal(pluginReads,priorPlugins);
   const selected=await(await request('settings',{model:'deepseek/chat',effort:''})).json();assert.equal(selected.effort,'high');assert.equal(calls.at(-1).provider,'deepseek');assert.equal(calls.at(-1).model,'chat');assert.equal(calls.at(-1).reasoningEffort,undefined);
   assert.equal((await request('settings',{model:'deepseek/chat',effort:'unsupported'})).status,400);
   assert.equal(models.capabilities.manualModels,true);assert.equal(models.capabilities.manualEffort,true);

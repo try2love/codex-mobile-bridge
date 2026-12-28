@@ -281,16 +281,25 @@ def merge_webhook_config(prior, value):
     return result
 
 
-def save_settings(data_dir, value):
+def save_settings(data_dir, value, *, create_channel=None):
     with SETTINGS_LOCK:
         path = Path(data_dir)/'notifications.json'
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with session_file_lock(path):
-            return _save_settings_unlocked(data_dir, value)
+            return _save_settings_unlocked(data_dir, value, create_channel)
 
 
-def _save_settings_unlocked(data_dir, value):
+def _save_settings_unlocked(data_dir, value, create_channel):
     prior = settings(data_dir)
+    if create_channel is not None:
+        # Compare under the same file lock as the write, including disabled channels.
+        fields = {'ntfy': ('enabled', 'server', 'topic', 'token'),
+                  'bark': ('barkEnabled', 'barkServer', 'barkKey'),
+                  'pushplus': ('pushplusEnabled', 'pushplusToken')}
+        if not isinstance(create_channel, str) or create_channel not in fields:
+            raise ValueError('通知配置格式不正确')
+        if any(prior[key] != DEFAULTS[key] for key in fields[create_channel]):
+            raise ValueError('该通道已添加，请关闭弹窗后从列表编辑。')
     result = {**prior, **{k: value[k] for k in DEFAULTS if k in value}}
     result['server'] = at_field('ntfy-server', valid_url, str(result['server']), allow_path=True)
     result['barkServer'] = at_field('bark-server', valid_url, str(result['barkServer']), allow_path=True)
@@ -674,6 +683,16 @@ class Notifications:
         result.update(channels(config))
         return result
 
+    def quota_notice(self, provider, kind, identity, title, body):
+        # Account reminders have no conversation. Keep the account identifier
+        # and chat content out of the payload and deduplicate across restarts.
+        if (self.closed.is_set() or kind not in ('lowQuota', 'quotaReset')
+                or not settings(self.data_dir).get('mobileEnabled')
+                or self.desktop_sessions is None or not self.desktop_sessions.enabled(provider)):
+            return
+        host = 'desktop:antigravity' if provider == 'antigravity' else 'local'
+        self.mobile.append([identity], {'id': '', 'host': host}, title, body, False, quota_kind=kind)
+
     def mobile_snapshot(self, after=0, *, wait=0, stream=None, revision=None):
         started = time.monotonic()
         deadline = started + wait
@@ -700,7 +719,8 @@ class Notifications:
 
     def _mobile_snapshot(self, after):
         """One passive snapshot for all phones; reads never attach a desktop chat."""
-        enabled = settings(self.data_dir).get('mobileEnabled', False)
+        config = settings(self.data_dir)
+        enabled = config.get('mobileEnabled', False)
         policies, legacy = self.policies(), self.watches()
         cached = getattr(self.desktop_sessions, 'client_cache', None)
         states = {row['id']: row for row in cached[1].get('clients', [])} if isinstance(cached, tuple) and len(cached) == 2 else {}
@@ -712,13 +732,15 @@ class Notifications:
         def allowed(event):
             if not enabled or self.mobile.client(event) not in active:
                 return False
+            if event['kind'] in ('lowQuota', 'quotaReset'):
+                return True
             key = (event['host'], event['threadId'])
             if key not in effective:
                 effective[key] = self._effective({'id': event['threadId'], 'host': event['host']}, policies, legacy)
             policy = effective[key]
             return policy['notifyOnCompletion' if event['kind'] == 'completion' else 'notifyOnRequest']
-        snapshot = self.mobile.read(after, allowed)
-        return {**snapshot, 'enabled': enabled, 'clients': [
+        snapshot = self.mobile.read(after, allowed, include_title=config['includeTitle'] is True)
+        return {**snapshot, 'enabled': enabled, 'includeTitle': config['includeTitle'] is True, 'clients': [
             {**row, 'unread': snapshot['unread'].get(row['id'], 0)} for row in clients]}
 
     def start(self):
@@ -1172,7 +1194,8 @@ class Notifications:
         success = False
         try:
             if channel == 'mobile':
-                self.mobile.append(pending, row, heading, body, completed)
+                self.mobile.append(pending, row, heading, body, completed,
+                                   session_title=title if config['includeTitle'] is True else '')
             else:
                 click = self.click_url(config, row['id'], row['host'])
                 if channel == 'webhook' or channel.startswith('webhook:'):
@@ -1476,14 +1499,18 @@ class Notifications:
 
     def _run(self):
         while not self.closed.is_set():
+            self.wakeup.clear()
             try:
                 self.scan(deliver=False)
             except Exception:
                 self._report_worker_error(error='通知配置读取失败，请在电脑启动器重新保存配置。')
-            self.wakeup.wait(3)
-            self.wakeup.clear()
-            # Coalesce a burst of stream patches rather than scan per token.
-            self.closed.wait(1)
+            # Preserve the four-second idle fallback. Only coalesce patches
+            # inside the first second after a scan, never delay an idle wake.
+            finished = time.monotonic()
+            if not self.closed.is_set() and self.wakeup.wait(4):
+                remaining = finished + 1 - time.monotonic()
+                if remaining > 0:
+                    self.closed.wait(remaining)
 
     def _delivery_run(self):
         while not self.closed.is_set():
@@ -1500,6 +1527,8 @@ class Notifications:
         provider = self.desktop_provider(event['host'])
         if provider and (self.desktop_sessions is None or not self.desktop_sessions.enabled(desktop_client(event['host']))):
             return False
+        if event['kind'] in ('lowQuota', 'quotaReset'):
+            return self.desktop_sessions is not None and self.desktop_sessions.enabled(provider or 'codex')
         policy = self._effective({'id': event['threadId'], 'host': event['host']})
         if event['kind'] == 'state':
             return policy['notifyOnRequest'] or policy['notifyOnCompletion']
@@ -1507,8 +1536,10 @@ class Notifications:
 
     def _push_run(self):
         while not self.closed.is_set():
+            # Observe before draining so an append during a send cannot be lost.
+            version = self.mobile.version()
             try:
                 self.mobile_push.drain(settings(self.data_dir).get('mobileEnabled', False), self._push_allowed)
             except Exception:
                 self._report_worker_error('nativePush', error='系统推送暂不可用，请检查平台配置')
-            self.closed.wait(3)
+            self.mobile.wait(version, 3)

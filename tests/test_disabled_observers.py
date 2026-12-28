@@ -129,7 +129,7 @@ class DisabledObserversTests(unittest.TestCase):
             catalog._schedule_model_refresh('/project', 'provider', 'identity', 0)
             self.assertEqual(timer.call_count, 2)
 
-    def test_disabled_codex_discovery_preserves_enabled_independent_entries(self):
+    def test_disabled_codex_discovery_does_not_probe_retired_independent_entries(self):
         bridge = Bridge.__new__(Bridge)
         bridge.host = 'local'
         bridge.observation_enabled = lambda: False
@@ -138,7 +138,8 @@ class DisabledObserversTests(unittest.TestCase):
         child = Mock()
         child.notification_candidates.return_value = [{'host': 'codex:independent', 'id': 'test'}]
         bridge.entries = SimpleNamespace(hosts=lambda: ['codex:independent'], get=lambda _: child)
-        self.assertEqual(bridge.notification_candidates(), child.notification_candidates.return_value)
+        self.assertEqual(bridge.notification_candidates(), [])
+        child.notification_candidates.assert_not_called()
         bridge.hosts.hosts.assert_not_called()
         bridge.ipc.connect.assert_not_called()
 

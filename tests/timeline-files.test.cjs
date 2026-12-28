@@ -50,6 +50,16 @@ test('summary file controls preserve literal text and only dispatch the supplied
  assert.equal(control.tagName,'button');assert.equal(control.type,'button');assert.equal(control.textContent,path);assert.equal(control.children.length,2);assert.equal(control.children[1].textContent,'.py');
  control.onclick();assert.deepEqual(calls,[path]);
 });
+test('turn review refuses a response for a different row, version, file or chunk',async()=>{
+ const row={key:'edit',detailCursor:'edit',version:'v1'},Type=vm.runInContext('ChatTimeline',context);
+ const page={key:row.key,version:row.version,fileIndex:0,offset:0,text:'+ok',available:true,next:null};
+ const ui=Object.assign(Object.create(Type.prototype),{rows:new Map([[row.key,{row}]]),abort:{signal:{}},sync:{read:async()=>page}});
+ assert.equal(await ui.readPatch(row,0),page);
+ for(const other of [{key:'elsewhere'},{version:'v2'},{fileIndex:1},{offset:16000}]){
+  ui.sync.read=async()=>({...page,...other});
+  await assert.rejects(()=>ui.readPatch(row,0),/文件变更已更新/);
+ }
+});
 test('turn diff callback stays bound to the selected chat and never reads a workspace file',()=>{
  const source=fs.readFileSync('web/shell/app.js','utf8');
  const callback=/onFile:(\(path,row,index,reader\)=>\{[\s\S]*?\}),onAgent:/.exec(source)[1];

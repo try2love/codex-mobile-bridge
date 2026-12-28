@@ -129,6 +129,16 @@ class ServiceBoundary(unittest.TestCase):
             self.assertEqual(host.active_gateway(profile, signature, Mock()), identity)
             validate = signature.require.call_args.kwargs["relocated_holder"]
             validate(identity)
+            for flags in (" --defer-legacy-credentials", " --connection-secrets-stdin --defer-legacy-credentials",
+                          " --defer-legacy-credentials --connection-secrets-stdin"):
+                commands.return_value = {321: role + flags}
+                self.assertEqual(host.active_gateway(profile, signature, Mock()), identity)
+                validate(identity)
+            for flags in (" --unexpected", " --defer-legacy-credentials --defer-legacy-credentials",
+                          " --data-dir /another/profile", " --defer-legacy-credentials=1"):
+                commands.return_value = {321: role + flags}
+                with self.assertRaises(PermissionError):
+                    host.active_gateway(profile, signature, Mock())
             commands.return_value = {321: role + "-another-profile"}
             with self.assertRaises(PermissionError):
                 validate(identity)

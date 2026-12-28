@@ -7,6 +7,26 @@ from bridge.features.sessions.timeline import Timeline, DETAIL_CHARS, PAGE_BYTES
 
 
 class ConversationProjectionTests(unittest.TestCase):
+    def test_empty_reasoning_does_not_displace_history_or_hide_limit_error(self):
+        items = [{'id': 'u', 'type': 'userMessage', 'content': [{'type': 'text', 'text': 'question'}]}]
+        items.extend({'id': str(n), 'type': 'reasoning', 'summary': [' ', None], 'content': []} for n in range(105))
+        state = {'threadRuntimeStatus': {'type': 'systemError'}, 'turns': [
+            {'turnId': 't', 'status': 'failed', 'items': items, 'error': {'message': 'session_turn_limit_exceeded'}}]}
+        for bodies in (True, False):
+            timeline = Timeline()
+            value = normalize_state(state, item_limit=2, process_bodies=bodies)
+            timeline.update({**value, 'sequence': 1})
+            self.assertEqual([row['role'] for row in timeline.rows], ['user', 'error'])
+            self.assertIn('session_turn_limit_exceeded', timeline.rows[-1]['text'])
+            self.assertEqual(len(items), 106)
+            items[-1]['summary'] = [{'type': 'summary_text', 'text': 'Late summary'}]
+            value = normalize_state(state, item_limit=2, process_bodies=bodies)
+            timeline.update({**value, 'sequence': 2})
+            self.assertEqual([row['kind'] for row in timeline.rows if row.get('kind') == 'reasoning'], ['reasoning'])
+            group = next(iter(timeline.process_groups))
+            self.assertEqual(timeline.process(timeline.cursor(group), sync=True)['rows'][0]['text'], 'Late summary')
+            items[-1]['summary'] = []
+
     def test_whitespace_only_assistant_items_are_not_projected_as_empty_replies(self):
         value = normalize_state({'turns': [{'turnId': 'turn', 'status': 'completed', 'items': [
             {'id': 'user', 'type': 'userMessage', 'content': [{'type': 'text', 'text': 'question'}]},
@@ -19,13 +39,13 @@ class ConversationProjectionTests(unittest.TestCase):
                 {'type': 'image', 'path': '/tmp/reply.png', 'name': 'reply.png'}]},
         ]}]})
         messages = value['turns'][0]['messages']
-        self.assertEqual([message['id'] for message in messages], ['user', 'reasoning', 'commentary', 'answer', 'image'])
+        self.assertEqual([message['id'] for message in messages], ['user', 'commentary', 'answer', 'image'])
         self.assertEqual([message['text'] for message in messages if message['role'] == 'assistant'],
                          ['Working', 'Answer', ' '])
         timeline = Timeline()
         timeline.update({**value, 'sequence': 1})
         rows = timeline.page()['rows']
-        self.assertEqual([row['text'] for row in rows], ['question', '', 'Working', 'Answer', ' '])
+        self.assertEqual([row['text'] for row in rows], ['question', 'Working', 'Answer', ' '])
 
         state = {'turns': [{'turnId': 'turn', 'status': 'inProgress', 'items': [
             {'id': 'user', 'type': 'userMessage', 'content': [{'type': 'text', 'text': 'question'}]},

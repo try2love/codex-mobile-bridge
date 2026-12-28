@@ -41,6 +41,27 @@ class CodexQuitConfirmationTests(unittest.TestCase):
     def confirm(self, token):
         return self.manager.toggle_client({**self.base, 'quitConfirmation': token, 'acknowledgeUnavailable': True})
 
+    def test_active_owner_uses_the_same_platform_image_identity_as_discovery(self):
+        guard = QuitConfirmation(self.accounts.home, self.manager.config_path)
+        binary = self.fixture.root/'ChatGPT.exe'
+        binary.touch()
+        descriptor = {**self.manager._descriptor('codex'), 'executable': str(binary)}
+        image = str(binary.resolve()).lower()
+        record = {'ready': True, 'home': str(guard.home.resolve()), 'app': {'image': image}}
+        desktop_runtime.private_directory(guard.receipt_path.parent)
+        active = guard.receipt_path.with_name('active.json')
+        desktop_runtime._write(active, json.dumps(record))
+        with patch.object(desktop_runtime, 'process_identity', return_value={'image': image}), \
+                patch.object(desktop_runtime, 'verify_record') as verify, \
+                patch('bridge.clients.codex.quit_confirmation.os.path.normcase', side_effect=lambda p: str(p).lower()):
+            self.assertEqual(guard.snapshot(descriptor)['active.json'], record)
+            verify.assert_called_once_with(record)
+            record['app']['image'] = str((binary.parent/'other'/binary.name).resolve()).lower()
+            desktop_runtime._write(active, json.dumps(record))
+            with self.assertRaisesRegex(ValueError, CHANGED):
+                guard.snapshot(descriptor)
+            self.assertEqual(verify.call_count, 1)
+
     def test_unknown_requires_this_failed_audit_then_consumes_one_confirmation(self):
         before = deepcopy(self.manager.config)
         prompt = self.prepare()
@@ -152,6 +173,34 @@ class CodexQuitConfirmationTests(unittest.TestCase):
         self.assertFalse(self.manager.codex_quit.receipt_path.exists())
         self.fixture.stop.assert_not_called()
 
+    def test_proven_no_dispatch_allows_only_a_fresh_audit_and_confirmation(self):
+        from bridge.platforms import QuitNotDispatched
+        prompt = self.prepare()
+        self.fixture.stop.side_effect = QuitNotDispatched('menu not ready')
+        with self.assertRaisesRegex(QuitNotDispatched, 'menu not ready'):
+            self.confirm(prompt['token'])
+        self.fixture.stop.assert_called_once()
+        self.assertTrue(self.manager.enabled('codex'))
+        with self.assertRaisesRegex(ValueError, EXPIRED):
+            self.confirm(prompt['token'])
+        self.assertNotEqual(self.prepare()['token'], prompt['token'])
+        self.fixture.stop.assert_called_once()
+
+    def test_proven_no_dispatch_does_not_withdraw_a_different_receipt(self):
+        from bridge.platforms import QuitNotDispatched
+        prompt = self.prepare()
+        path = self.manager.codex_quit.receipt_path
+        def replace(*args, **kwargs):
+            desktop_runtime._write(path, json.dumps({'version': 999}))
+            raise QuitNotDispatched('menu not ready')
+        self.fixture.stop.side_effect = replace
+        with self.assertRaises(ValueError):
+            self.confirm(prompt['token'])
+        self.assertEqual(desktop_runtime._read(path), {'version': 999})
+        with self.assertRaisesRegex(ValueError, PENDING):
+            self.prepare()
+        self.fixture.stop.assert_called_once()
+
     def test_native_failure_never_issues_new_prompt_or_replays_same_generation(self):
         prompt = self.prepare()
         self.fixture.stop.side_effect = TaskStateUnavailable('native result unknown')
@@ -211,6 +260,27 @@ class CodexQuitConfirmationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), 'pending')
         self.fixture.stop.assert_not_called()
+
+    def test_many_renderer_identities_remain_readable_without_lifting_the_receipt_limit(self):
+        self.prepare()
+        guard = self.manager.codex_quit
+        snapshot = deepcopy(guard.pending['snapshot'])
+        for pid in range(1000, 1040):
+            snapshot['processes'][str(pid)] = {'pid': pid, 'birth': 1, 'image': 'x' * 160}
+        guard.submit(snapshot)
+        self.assertGreater(guard.receipt_path.stat().st_size, 4096)
+        with self.assertRaisesRegex(ValueError, PENDING):
+            guard.check_submitted(snapshot)
+        self.generation += 1
+        guard.check_submitted(guard.snapshot(self.manager._descriptor('codex')))
+        before = guard.receipt_path.read_bytes()
+        snapshot['processes']['1000']['image'] = 'x' * 65536
+        with self.assertRaisesRegex(ValueError, CHANGED):
+            guard.submit(snapshot)
+        self.assertEqual(guard.receipt_path.read_bytes(), before)
+        desktop_runtime._write(guard.receipt_path, json.dumps({'x': 'y' * 65536}))
+        with self.assertRaises(ValueError):
+            guard.check_submitted(snapshot)
 
     def test_surviving_original_runtime_blocks_even_after_the_app_exits(self):
         self.prepare(); guard = self.manager.codex_quit

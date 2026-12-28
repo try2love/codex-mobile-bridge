@@ -1,4 +1,3 @@
-import json
 import subprocess
 import sys
 import tempfile
@@ -16,8 +15,6 @@ from bridge.clients.codex.release import ReleaseNotSent
 from bridge.clients.codex.app_server import AppServerUnavailable
 from bridge.clients.errors import BridgeUnavailable
 from bridge.features.sessions.cli_release import CliConnections, ReleasedSessions
-from tests import test_wsl_entries as wsl_fixtures
-from bridge.clients.codex.ipc import IPCError
 
 
 class CliReleaseTests(unittest.TestCase):
@@ -266,46 +263,6 @@ class CliReleaseTests(unittest.TestCase):
         self.assertEqual(reopened.submit(body), result)
         with self.assertRaises(ValueError):
             manager.submit({'id': str(uuid.uuid4()), 'connections': ['b'], 'mode': 'stop'})
-
-
-class WslReleaseTests(unittest.TestCase):
-    setUp = wsl_fixtures.WslSessionTests.setUp
-    make_entry = wsl_fixtures.WslSessionTests.make_entry
-
-    def test_first_explicit_resume_persists_state_in_a_new_entry_directory(self):
-        directory = Path(self.temp.name) / 'codex-entries' / self.row['id'][4:]
-        with patch.object(self.temp, 'name', str(directory)):
-            entry = self.make_entry()
-        self.addCleanup(entry.close)
-        self.assertFalse(directory.exists())
-        entry.activate(self.identifier)
-        self.assertFalse(entry.released_cli.contains(self.identifier))
-        self.assertEqual(json.loads((directory / 'released-cli-sessions.json').read_text()), [])
-        self.assertTrue(entry.session(self.identifier, attach=False).connected)
-
-    def test_release_blocks_automatic_reacquire_but_explicit_resume_is_allowed(self):
-        self.entry.activate(self.identifier)
-        runtime = self.entry.server
-        original = runtime.request
-        def request(method, params):
-            if method == 'thread/backgroundTerminals/list':
-                return {'data': []}
-            if method == 'thread/unsubscribe':
-                runtime.calls.append((method, params))
-                return {'status': 'unsubscribed'}
-            return original(method, params)
-        runtime.request = request
-        row = self.entry.cli_connections()[0]
-        result = row['_release'](False)
-        self.assertEqual(result['status'], 'detached')
-        self.assertFalse(runtime.closed)
-        self.assertFalse(self.entry.cli_connections())
-        with self.assertRaisesRegex(IPCError, '释放'):
-            self.entry._target(self.identifier)
-        self.entry.activate(self.identifier)
-        self.assertFalse(self.entry.released_cli.contains(self.identifier))
-        with self.assertRaisesRegex(IPCError, '变化'):
-            row['_release'](True)
 
 
 if __name__ == '__main__':

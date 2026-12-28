@@ -34,7 +34,7 @@
     },
   };
   const actions = [
-    'snapshot', 'start', 'stop', 'logs', 'save', 'open', 'pairing', 'language', 'setLanguage',
+    'snapshot', 'start', 'stop', 'logs', 'save', 'startupSettings', 'open', 'pairing', 'language', 'setLanguage',
     'appearance', 'desktopSessions', 'networkSettings', 'networkAdaptation', 'notificationWatches',
     'checkUpdate', 'skipUpdate', 'installUpdate', 'updateVersions', 'downloadUpdate', 'updateCache',
     'transferSettings', 'devices', 'cloud', 'cloudStatus', 'installCloudflared', 'checkCloudflared',
@@ -46,7 +46,7 @@
     'claudeSessionCreationModels', 'claudeSessionApprovals', 'claudeSessionRespond', 'claudeRemoteSession',
   ];
   for (const action of actions) {
-    bridge[action] = value => core.invoke('desktop_action', {action, value: value ?? null})
+    bridge[action] = (value, expectedDataDir) => core.invoke('desktop_action', {action, value: value ?? null, expectedDataDir})
       .then(result => action === 'snapshot' ? observe(result) : result)
       .catch(reason => { throw new Error(String(reason)); });
   }
@@ -75,10 +75,10 @@
           : auth.reason || link.reason || null,
     };
   }
-  bridge.desktopSessions = value => {
+  bridge.desktopSessions = (value, expectedDataDir) => {
     const action = value && typeof value.action === 'string' ? value.action : '';
     if (!action.startsWith('zcode-official-')) {
-      return core.invoke('desktop_action', {action: 'desktopSessions', value: value ?? null})
+      return core.invoke('desktop_action', {action: 'desktopSessions', value: value ?? null, expectedDataDir})
         .catch(reason => { throw new Error(String(reason)); });
     }
     switch (action) {

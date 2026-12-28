@@ -12,7 +12,8 @@
     window.prompt('codexbridge-download:__BRIDGE_CLIPBOARD_TOKEN__', anchor.href);
   });
   const persist = () => window.prompt('codexbridge-session:__BRIDGE_CLIPBOARD_TOKEN__', '');
-  document.addEventListener('bridge-authenticated', persist);
+  document.addEventListener('bridge-direct-binding', persist);
+  document.addEventListener('bridge-authenticated', () => { if(!window.BridgeDirect?.bound)persist(); });
   document.addEventListener('bridge-logged-out', () => window.prompt('codexbridge-logout:__BRIDGE_CLIPBOARD_TOKEN__', ''));
   document.addEventListener('bridge-auth-lost', () => window.prompt('codexbridge-auth-lost:__BRIDGE_CLIPBOARD_TOKEN__', ''));
   document.addEventListener('bridge-chat-visible', event => {

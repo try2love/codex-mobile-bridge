@@ -10,7 +10,10 @@ import uuid
 from pathlib import Path
 
 from bridge.clients.errors import BridgeUnavailable, ResumePreflightBlocked
+from bridge.features.sessions.file_changes import incomplete_edit, structured_change
 from bridge.features.sessions.identity import same_cwd
+from bridge.features.sessions.stream_json import has_stored_text, join_text, json_body, keep_text, text_length
+from bridge.features.sessions.sleep import project_tool_sleep
 from bridge.features.workspace.workspace import MAX_TRANSFER, Workspace
 from .attachments import attachments, read_image
 from .installation import installation, listener_identity
@@ -96,7 +99,7 @@ def project_snapshot(snapshot, workspace, reply_models=None):
             continue
         message = {'id': 'zcode:%s:%s' % (snapshot['sessionId'], row['rowId']),
                    'role': {'userInput': 'user', 'assistantText': 'assistant', 'reasoning': 'reasoning',
-                            'toolCall': 'activity'}[row['kind']], 'text': row.get('text', '')}
+                            'toolCall': 'activity'}[row['kind']], 'text': keep_text(row.get('text', ''))}
         turn_id = row.get('productTurnId') or row.get('turnId')
         if isinstance(turn_id, str) and turn_id:
             message['turnId'] = turn_id
@@ -114,13 +117,23 @@ def project_snapshot(snapshot, workspace, reply_models=None):
             if reply_models:
                 message.update(reply_models.get(row.get('entityId'), {}))
         if row['kind'] == 'toolCall':
-            fields = [value if isinstance(value, str) else json.dumps(value, ensure_ascii=False) if value else ''
+            if isinstance(row.get('status'), str):
+                message['status'] = row['status']
+            output = _dict(row.get('output'))
+            display = _dict(output.get('display'))
+            if (row.get('status') == 'success' and display.get('kind') == 'file_diff'
+                    and not incomplete_edit(row, output, display)):
+                change = structured_change(display.get('filePath'), display.get('structuredPatch'))
+                if change and (change['added'], change['removed']) == (display.get('additions'), display.get('deletions')):
+                    message['_turnFileChanges'] = [change]
+            fields = [keep_text(value) if isinstance(value, str) else json_body(value) if has_stored_text(value) else json.dumps(value, ensure_ascii=False) if value else ''
                       for value in (row.get('inputText') or row.get('input'), row.get('output'), row.get('error'))]
-            message.update(title=row.get('toolName', '执行过程'), text='\n'.join(value for value in fields if value),
-                           activityInputLength=len(fields[0]),
-                           activityOutputOffset=len(fields[0]) + (1 if fields[0] and any(fields[1:]) else 0))
+            message.update(title=row.get('toolName', '执行过程'), text=join_text([value for value in fields if value]),
+                           activityInputLength=text_length(fields[0]),
+                           activityOutputOffset=text_length(fields[0]) + (1 if fields[0] and any(fields[1:]) else 0))
             if isinstance(row.get('toolName'), str) and row['toolName']:
                 message['toolName'] = row['toolName'][:160]
+                project_tool_sleep(message, row['toolName'], row.get('input') or row.get('inputText'), row)
         if row.get('attachments'):
             message['attachments'] = attachments(snapshot['sessionId'], row['attachments'], row.get('sourceCommandId'))
         if row.get('entityId'):
@@ -134,6 +147,7 @@ def project_snapshot(snapshot, workspace, reply_models=None):
     control = _dict(snapshot.get('control'))
     config = _dict(snapshot.get('config'))
     queue_items = _dict(snapshot.get('queue')).get('items')
+    compact_allowed = _dict(_dict(snapshot.get('availability')).get('compact')).get('allowed')
     works = control.get('activeWorks')
     latest_header = next((row for row in reversed(snapshot['rows']['window']) if row['kind'] == 'turnHeader'), None)
     latest_turn = turns[-1]['status'] if turns else None
@@ -199,8 +213,9 @@ def project_snapshot(snapshot, workspace, reply_models=None):
                              'attachments': True, 'uploadFiles': True, 'resume': True, 'models': True, 'effort': True,
                              'projectReferences': project_available,
                              'queue': send_modes['queue'], 'steer': send_modes['steer'], 'skills': True, 'permissions': config.get('mode') in ACCESS,
-                             'tasks': True, 'rename': True, 'fork': True, 'editMessage': True, 'compact': runtime_known and not active and not queue_items and
-                             _dict(_dict(snapshot.get('availability')).get('compact')).get('allowed') is True,
+                             'tasks': True, 'rename': True, 'fork': True, 'editMessage': True,
+                             'compactSupported': runtime_known and isinstance(compact_allowed, bool),
+                             'compact': runtime_known and not active and compact_allowed is True,
                              'plan': True, 'goal': True, 'goalEdit': False, 'create': True}}
     if not project_available:
         value['notice'] = '原项目目录已不可用；文字会话仍可继续，项目文件和 Git 暂不可用。'
@@ -415,6 +430,12 @@ class ZCodePrototype(ZCodeDesktop):
             raise BridgeUnavailable('ZCode 原 App 未确认连接。')
         self._adopt_process(owner)
         self.application_create = result.get('canCreate') is True
+
+    def desktop_reloaded(self, owner, *, can_create):
+        # The OS process survives a renderer reload, its conversation leases do not.
+        self.release_window()
+        self._adopt_process(None)
+        self._confirm_application(owner, {'ready': True, 'canCreate': can_create})
 
     def start_private_application(self, owner):
         # Only the verified gateway-owned original may enter this state. Inventory
@@ -834,7 +855,7 @@ class ZCodePrototype(ZCodeDesktop):
                     if _dict(info.get('semantics')).get('uiVisibility') != 'visible':
                         continue
                     message = {'id': info['messageId'], 'role': info['role'],
-                               'text': '\n'.join(part.get('text', '') for part in item.get('parts', []) if part.get('type') == 'text')}
+                               'text': join_text([keep_text(part.get('text', '')) for part in item.get('parts', []) if part.get('type') == 'text'])}
                     if info['role'] == 'user':
                         metadata = info.get('metadata') or {}
                         intent = metadata.get('conversationInputIntent') or metadata.get('inputIntent') or {}
@@ -855,7 +876,9 @@ class ZCodePrototype(ZCodeDesktop):
             models = native_reply_models(self.home, sid, workspace, (row.get('entityId') for row in
                 snapshot['rows']['window'] if row['kind'] == 'assistantText' and row.get('visibility') == 'visible'))
             value = project_snapshot(snapshot, workspace, models)
-            value['capabilities'].update(result.get('capabilities', {}))
+            advertised = result.get('capabilities', {})
+            value['capabilities']['compact'] &= advertised.get('compact', True) is True
+            value['capabilities'].update({k: v for k, v in advertised.items() if k not in ('compact', 'compactSupported')})
             if not _project_available(workspace):
                 value['capabilities']['projectReferences'] = False
             if not value['session']['runtimeKnown']:

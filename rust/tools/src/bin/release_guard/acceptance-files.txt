@@ -1,5 +1,6 @@
 scripts/prepare-upgrade-acceptance.py
 scripts/smoke-published-upgrade.cjs
+scripts/smoke-phone.cjs
 scripts/publish-preview-hotfix.cjs
 tests/preview-hotfix.test.cjs
 .github/workflows/preview4-desktop-assembly.yml

@@ -26,6 +26,7 @@ pub const SOURCE_PATHS: &[&str] = &[
     "rust/tools/src/browser_fixtures/mod.rs",
     "rust/tools/src/browser_fixtures/http_common.rs",
     "rust/tools/src/web_assets.rs",
+    "rust/web-assets/renderers.rs",
     "rust/tools/src/bin/mobile_zip/mod.rs",
     "rust/tools/src/bin/build-offline-shell.rs",
     "rust/tools/src/bin/build_dependencies.rs",
@@ -41,6 +42,7 @@ pub const SOURCE_PATHS: &[&str] = &[
 ];
 
 pub const REQUIRED_SOURCES: &[&str] = &[
+    "rust/web-assets/renderers.rs",
     "mobile/ios/BridgePreview.xcodeproj/project.pbxproj",
     "Cargo.toml",
     "Cargo.lock",
