@@ -108,16 +108,18 @@ class Adapters(unittest.TestCase):
                 def send(ref):
                     self.manager.call(provider, 'send', row['id'], {
                         'id': str(uuid.uuid4()), 'text': 'review', 'references': [ref]})
-                ref = {'scope': 'host', 'path': str(file), 'absolutePath': str(file)}
+                self.assertEqual(info['path'], file.as_posix())
+                self.assertEqual(info['absolutePath'], file.as_posix())
+                ref = {'scope': 'host', 'path': info['path'], 'absolutePath': info['absolutePath']}
                 send(ref)
-                self.assertEqual(sent[0][0]['path'], str(file))
+                self.assertEqual(sent[0][0]['path'], file.as_posix())
                 if provider == 'antigravity':
                     scopes, _ = Antigravity._build_scope_items({'resolvedReferences': sent[0]})
                     self.assertEqual(scopes, [{'item': {'file': {'absolute_uri': file.as_uri()}}}])
                 with self.assertRaises(ValueError):
                     send({'path': file.name, 'absolutePath': str(file)})
                 with self.assertRaises(ValueError):
-                    send(dict(ref, absolutePath=str(directory)))
+                    send(dict(ref, absolutePath=directory.as_posix()))
                 file.unlink()
                 with self.assertRaises((ValueError, FileNotFoundError)):
                     send(ref)
@@ -136,7 +138,7 @@ class Adapters(unittest.TestCase):
         adapter.call.return_value = {'sessions': [row]}
         picker = self.manager.workspace_bridge('claude', 'cowork', host_files=True)
         page = picker.workspace('cowork', 'list', {'path': '', 'scope': 'host'})
-        self.assertEqual(page['path'], str(directory))
+        self.assertEqual(page['path'], directory.as_posix())
         self.assertEqual(page['entries'][0]['projectPath'], file.name)
         target = self.manager.workspace_bridge('claude', 'cowork', for_send=True)
         items = target.workspace('cowork', 'references', {'references': [

@@ -78,7 +78,7 @@ class ProcessTests(unittest.TestCase):
     def test_native_profile_does_not_silently_switch_from_a_project_api_or_provider(self):
         profile = {'directory': self.home, 'binary': self.binary}
         (self.home/'.claude.json').write_text('{"oauthAccount":{"accountUuid":"fixture"}}')
-        with patch.dict(os.environ, {}, clear=True):
+        with patch.dict(os.environ, {'HOME': str(self.home), 'USERPROFILE': str(self.home)}, clear=True):
             self.assertTrue(claude.local_owner(profile))
             with patch.dict(os.environ, CLAUDE_CODE_USE_VERTEX='1'):
                 self.assertFalse(claude.local_owner(profile))

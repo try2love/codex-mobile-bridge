@@ -19,11 +19,9 @@ class AuthTests(unittest.TestCase):
     def setUp(self):
         (ROOT / '.tmp').mkdir(exist_ok=True)
         self.temp = tempfile.TemporaryDirectory(dir=ROOT / '.tmp')
+        self.addCleanup(self.temp.cleanup)
         self.directory = Path(self.temp.name)
         self.config = {'mode': 'none', 'sessionHours': 0}
-
-    def tearDown(self):
-        self.temp.cleanup()
 
     def auth(self):
         return Auth(self.config, self.directory)

@@ -62,7 +62,7 @@ class QuickTunnelNetworkTests(unittest.TestCase):
         def wait(delay):
             waits.append(delay)
             if delay:
-                states.append(json.loads((tunnel.data_dir/'cloudflare-status.json').read_text()))
+                states.append(json.loads((tunnel.data_dir/'cloudflare-status.json').read_text(encoding='utf-8')))
             return len(waits) > 2
         def fail():
             tunnel.url = None
@@ -92,7 +92,7 @@ class QuickTunnelNetworkTests(unittest.TestCase):
         waits = []
         def wait(delay):
             waits.append(delay)
-            self.assertGreater(json.loads(path.read_text())['pid'], 0)
+            self.assertGreater(json.loads(path.read_text(encoding='utf-8'))['pid'], 0)
             return len(waits) > 1
         tunnel.rate_limited = True
         with patch('time.time', return_value=1000), patch.object(tunnel.closed, 'wait', side_effect=wait), \
@@ -100,7 +100,7 @@ class QuickTunnelNetworkTests(unittest.TestCase):
             tunnel._supervise()
         self.assertEqual(waits, [50, 240])
         spawn.assert_called_once()
-        self.assertEqual(json.loads(path.read_text())['retryAt'], 1240)
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['retryAt'], 1240)
         self.assertIsNone(tunnel.url)
 
     def test_ignore_stale_invalid_or_unbounded_schedule(self):

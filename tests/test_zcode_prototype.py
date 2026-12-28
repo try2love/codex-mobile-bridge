@@ -102,12 +102,12 @@ class ZCodePrototypeTests(unittest.TestCase):
         host.write_bytes(b'host')
         local.write_bytes(b'project')
         def attachment(path):
-            return {'scope': 'host', 'path': str(path), 'absolutePath': str(path), 'asAttachment': True}
+            return {'scope': 'host', 'path': path.as_posix(), 'absolutePath': path.as_posix(), 'asAttachment': True}
         def send(*refs):
             return manager.call('zcode', 'send', 'sess_test',
                                 {'id': str(uuid.uuid4()), 'text': 'review', 'references': list(refs)})
         for item in ({k: v for k, v in attachment(host).items() if k != 'asAttachment'},
-                     dict(attachment(host), asAttachment=1), dict(attachment(host), absolutePath=str(local)),
+                     dict(attachment(host), asAttachment=1), dict(attachment(host), absolutePath=local.as_posix()),
                      attachment(self.root), dict(attachment(host), scope='project')):
             with self.assertRaises((ValueError, PermissionError)):
                 send(item)
@@ -117,11 +117,12 @@ class ZCodePrototypeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             project_files(self.project, [], references=[{'path': str(host), 'kind': 'file', 'size': 4}])
         with self.assertRaises(ValueError):
-            project_files(self.project, [], references=[{'path': str(host), 'asAttachment': True, 'size': 5}])
+            project_files(self.project, [], references=[{'path': host.as_posix(), 'asAttachment': True, 'size': 5}])
         self.assertEqual(send(attachment(host), {'path': local.name, 'absolutePath': str(local)})['status'], 'accepted')
         self.assertEqual([(x['name'], x['data']) for x in sent[0]['files']],
                          [(host.name, 'aG9zdA=='), (local.name, 'cHJvamVjdA==')])
         self.assertNotIn(str(self.root), json.dumps(sent[0]))
+        self.assertNotIn(self.root.as_posix(), json.dumps(sent[0]))
         with self.assertRaises(ValueError):
             send(attachment(host), attachment(host))
         host.unlink()
