@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from bridge.clients.deepseek.adapter import DeepSeek, MARKER, BRIDGE_REVISION
-from bridge.clients.errors import BridgeUnavailable
+from bridge.clients.errors import BridgeUnavailable, DesktopInternalError
 from bridge.clients.deepseek.setup import insertion, legacy_account_configured
 from bridge.clients.deepseek import provenance
 
@@ -481,6 +481,34 @@ class DeepSeekMigrationTests(unittest.TestCase):
             row = next(row for row in manager.clients(refresh=True)['clients'] if row['id'] == 'deepseek')
             self.assertEqual(row['setupStatus'], 'restart-required')
             self.assertFalse(row['configured'])
+
+    def test_compatible_host_with_broken_catalog_waits_for_process_and_endpoint_to_exit(self):
+        original = self.installed_artifact('revision11-host.mjs', revision=11)
+        manager = self.migration_manager()
+        manager.scan()
+        manager.config.setdefault('enabled', {})['deepseek'] = True
+        source = self.old.directory/'mobile-host.mjs'
+        saved = {p: p.read_bytes() for p in (self.profile, self.old.directory/'connection.json',
+                                              self.old.directory/'installation.json')}
+        stopped = {'running': False, 'unknown': False, 'pids': [], 'mainPids': [], 'runtimePids': []}
+        with patch.object(DeepSeek, 'call', side_effect=DesktopInternalError('internal')) as status, \
+                patch('threading.Timer') as timer, patch.object(manager, '_stop_client') as stop, \
+                patch('bridge.clients.lifecycle.launch_deepseek') as launch:
+            manager.connect_deepseek()
+            launch.assert_not_called()
+            stop.assert_not_called()
+            check = timer.call_args.args[1]
+            check()
+            self.assertEqual(source.read_bytes(), original)
+            with patch('bridge.clients.lifecycle.inspect_client', return_value=stopped):
+                check()  # An authenticated HTTP 500 still proves a responder exists.
+                self.assertEqual(source.read_bytes(), original)
+                status.side_effect = BridgeUnavailable('closed')
+                check()
+        self.assertEqual(source.read_bytes(), provenance.packaged_source()[0])
+        self.assertEqual(saved, {p: p.read_bytes() for p in saved})
+        launch.assert_not_called()
+        stop.assert_not_called()
 
     def test_enabled_legacy_host_updates_only_after_observed_exit_without_relaunch(self):
         original = self.legacy()

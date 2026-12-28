@@ -24,7 +24,7 @@ from bridge.features.sessions.offline_delivery import (
     DeliveryBlocked, admit as admit_delivery, fingerprint as delivery_fingerprint, proof as delivery_proof, require_intent)
 from bridge.clients.claude.accounts import ClaudeLoginDatabaseUnavailable
 from bridge.clients.deepseek.adapter import DeepSeek, BRIDGE_REVISION, LIFECYCLE_REVISIONS, UPDATE_REASON
-from bridge.clients.errors import (BridgeUnavailable, HistoryPageTooLarge,
+from bridge.clients.errors import (BridgeUnavailable, DesktopInternalError, HistoryPageTooLarge,
                                    TaskStateUnavailable, ResumePreflightBlocked)
 from bridge.clients.codex.catalog import ModelStore, MODEL_REFRESH_SECONDS
 from bridge.clients.discovery import DISCOVERY_REVISION
@@ -3516,6 +3516,9 @@ class DesktopSessions:
                 if not busy:
                     try:
                         busy = adapter.call('status').get('connected')
+                    except DesktopInternalError:
+                        # Even a broken catalog proves that the old host is alive.
+                        busy = True
                     except BridgeUnavailable:
                         pass
                 with self.client_lock:
@@ -3568,6 +3571,8 @@ class DesktopSessions:
             self.config['deepseekAdapterDirectory'] = str(adapter.directory)
         try:
             status = adapter.call('status')
+        except DesktopInternalError:
+            status = {'updateRequired': bool(adapter.pending_upgrade())}
         except BridgeUnavailable:
             status = {}
         needs_update = bool(installed.get('updateRequired') or previous.get('requiredBridgeRevision') and
