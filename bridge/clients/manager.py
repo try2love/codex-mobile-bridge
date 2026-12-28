@@ -3351,13 +3351,19 @@ class DesktopSessions:
             connected = adapter.status().get('connected') is True
             if connected:
                 previous = state['connected_pid'] if state['connected_pid'] is not None else state['recorded_pid']
-                if previous is not None and pid is not None and previous != pid:
+                # Only the first sight of a new process can be a stale
+                # heartbeat from the old one. Once state['pid'] names the new
+                # process, any connected status it reports afterwards came
+                # after mark_disconnected() moved resume_after, so it is a
+                # genuine new connector and must not be dropped again.
+                if (previous is not None and pid is not None and previous != pid
+                        and state['pid'] != pid):
                     # A new Claude main process already exists while the dead
                     # renderer's last heartbeat still looks fresh. Drop it now
                     # instead of showing "connected" for the rest of the window.
                     adapter.mark_disconnected()
                     self._client_status_changed()
-                    state.update(connected_pid=None, lost=True, attempts=0, last_attempt=0.0)
+                    state.update(pid=pid, connected_pid=None, lost=True, attempts=0, last_attempt=0.0)
                     self._claude_recovery_note(state, 'stale', f'invalidated stale heartbeat pid={previous} current={pid}')
                     connected = False
                 else:

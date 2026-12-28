@@ -69,6 +69,24 @@ class ClaudeRecovery(unittest.TestCase):
         self.claude.mark_disconnected.assert_not_called()
         self.assertEqual(self.claude.connect.call_count, 1)
 
+    def test_async_connector_that_finishes_after_attempt_is_accepted_not_invalidated_again(self):
+        self.claude.status.return_value = {'connected': True}
+        self.write_marker(11)
+        self.tick(0, [22])
+        self.claude.mark_disconnected.reset_mock()
+        self.claude.status.return_value = {'connected': False}
+        self.tick(5, [22])
+        self.assertEqual(self.claude.connect.call_count, 1)
+        self.assertEqual(json.loads(self.marker.read_text())['pid'], 11)
+        # The connector signs in later, after connect() already returned.
+        self.claude.status.return_value = {'connected': True}
+        self.tick(7, [22])
+        self.claude.mark_disconnected.assert_not_called()
+        self.assertEqual(json.loads(self.marker.read_text())['pid'], 22)
+        self.tick(8, [22])
+        self.claude.mark_disconnected.assert_not_called()
+        self.assertEqual(self.claude.connect.call_count, 1)
+
     def test_guards_skip_attempts_when_another_app_is_frontmost_or_helper_is_not_ready(self):
         self.write_marker(11)
         self.tick(0, [22])
