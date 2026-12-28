@@ -2034,7 +2034,7 @@ composerToolbar.bindPredictions?.({
       preferenceScope:[listIdentity,draftGateway,currentHost,'codex'],supportsEffort:!view.provider||view.provider==='openai',
       reason:!view.connected?'当前仅能浏览历史，连接后可使用接入提供的建议':'当前接入尚未提供建议，已保存的设置将在支持时生效',
       path:sessionUrl(currentId,'prediction',currentHost),canSend:hasSession&&currentAccess().canSend,
-      busy:sending||attachments.rows.length||codexQuotes?.quotes.length};
+      busy:sending,draft:attachments.rows.length||codexQuotes?.quotes.length||selectedSkills.size};
   },
   catalog:()=>cachedCodexModels()||loadCatalogKind('models'),
   effortName:modelEffortName,

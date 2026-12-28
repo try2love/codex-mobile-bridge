@@ -755,7 +755,7 @@ class ZCodePrototype(ZCodeDesktop):
             return result
         if not isinstance(sid, str) or not sid.startswith('sess_'):
             raise ValueError('ZCode 会话标识无效')
-        if action not in ('attach', 'detach', 'resume', 'history', 'detail', 'receipt', 'send', 'stop', 'respond', 'catalog', 'settings', 'access', 'work-mode', 'goal', 'compact', 'tasks', 'stop-task', 'fork', 'edit-message'):
+        if action not in ('attach', 'detach', 'resume', 'history', 'detail', 'prediction', 'receipt', 'send', 'stop', 'respond', 'catalog', 'settings', 'access', 'work-mode', 'goal', 'compact', 'tasks', 'stop-task', 'fork', 'edit-message'):
             raise ValueError('尚未验证的 ZCode 操作')
         body = dict(body or {})
         if action == 'access':

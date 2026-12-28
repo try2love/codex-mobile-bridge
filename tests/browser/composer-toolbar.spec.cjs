@@ -244,6 +244,19 @@ test('custom suggestion settings follow model capabilities, placement and accoun
   });
   const placed=page.locator('#composer .toolbar-top [data-composer-tool="prediction"]');
   await expect(placed).toBeVisible();await expect(placed).toHaveAttribute('aria-label','生成输入建议');
+  const draft=page.locator('#message');
+  for(const text of [' ', '已有草稿']){
+    await draft.fill(text);
+    await expect(placed).toBeHidden();
+    await page.evaluate(()=>composerToolbar.prediction.activate());
+    await expect(draft).toHaveValue(text);
+  }
+  expect(await page.evaluate(()=>__predictionCalls)).toEqual([]);
+  await draft.fill('');
+  await draft.dispatchEvent('compositionstart');
+  await expect(placed).toBeHidden();
+  await draft.dispatchEvent('compositionend');
+  await expect(placed).toBeVisible();
   await placed.click();
   expect(await page.evaluate(()=>__predictionCalls.map(c=>c.body.options))).toEqual([{
     mode:'custom',account:'synthetic',model:'other-model',effort:'adaptive-v2',prompt:'用最简短的中文建议下一步。\n只写一句。',
@@ -251,6 +264,7 @@ test('custom suggestion settings follow model capabilities, placement and accoun
   await page.evaluate(()=>{state.composerPrediction.status='ready';composerToolbar.requestSync();});
   await expect(placed).toHaveAttribute('aria-label','采用建议');
   await placed.click();await expect(page.locator('#message')).toHaveValue('帮我运行测试');
+  await expect(placed).toBeHidden();
   expect(await page.evaluate(()=>__predictionCalls.map(c=>c.body.generate))).toEqual([true,false]);
   expect(await page.evaluate(()=>__predictionCalls[1].body.options)).toBeUndefined();
 });

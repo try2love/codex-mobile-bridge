@@ -10,7 +10,7 @@ Status: implemented
 
 默认复用[桌面已生成的建议](2026-12-27-codex-message-prediction.md)。没有建议时，只有用户点按“生成输入建议”才授权当前轮次的一次采样。入口提示额度消耗。采用建议只填入草稿，发送仍由用户决定。
 
-各接入共用输入框的前台判断、草稿保护、输入法处理和内存缓存。接入方负责证明建议属于当前会话。本机 Codex 桌面适配器和网关协商 `composerPrediction` 后才复用桌面候选。各接入的独立生成范围见[输入建议设置](2026-12-28-composer-suggestion-settings.md)。
+各接入共用输入框的前台判断、[空草稿检查](2026-12-28-suggestion-draft-boundary.md)、输入法处理和内存缓存。接入方负责证明建议属于当前会话。本机 Codex 桌面适配器和网关协商 `composerPrediction` 后才复用桌面候选。各接入的独立生成范围见[输入建议设置](2026-12-28-composer-suggestion-settings.md)。
 
 ### 同步和失效
 

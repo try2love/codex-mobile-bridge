@@ -1007,28 +1007,121 @@ test('independent suggestions use a single explicit request and never replace a 
   expect(await page.evaluate(()=>agentFixture.generated)).toEqual([]);
   await tools.click();
   const generate=page.locator('.toolbar-menu[open] .toolbar-prediction');
+  await expect(generate).toHaveCount(0);
+  await page.evaluate(()=>agentFixture.view.toolbar.prediction.activate());
+  expect(await page.evaluate(()=>agentFixture.generated)).toEqual([]);
+  expect(await page.evaluate(()=>agentFixture.view.input.value)).toBe('保留本地草稿');
+  await page.evaluate(()=>{
+    const input=agentFixture.view.input;
+    input.value='';input.dispatchEvent(new Event('input',{bubbles:true}));
+  });
   await expect(generate).toContainText('生成输入建议');
   await generate.click();
-  const review=page.locator('.suggestion-review[open]');
-  await expect(review).toContainText('继续测试');
-  expect(await page.evaluate(()=>agentFixture.view.input.value)).toBe('保留本地草稿');
-  await review.getByRole('button',{name:'关闭'}).click();
-  await expect(review).toHaveCount(0);
+  const input=page.locator('[data-agent-fixture] textarea').first();
+  await expect(input).toHaveAttribute('placeholder','继续测试');
   await tools.click();
+  await expect(generate).toContainText('采用建议');
   await generate.click();
-  await review.getByRole('button',{name:'追加到草稿'}).click();
-  expect(await page.evaluate(()=>agentFixture.view.input.value)).toBe('保留本地草稿\n继续测试');
+  await expect(input).toHaveValue('继续测试');
+  await tools.click();
+  await expect(generate).toHaveCount(0);
   expect(await page.evaluate(()=>agentFixture.generated.map(r=>r.body))).toEqual([{
     sessionId:'fixture-chat',sourceTurnId:'t',predictionId:'abc',generate:true,
     options:{mode:'custom',model:'deepseek-account/custom',effort:'auto-x',prompt:'一句话',account:'fixture-owner'},
   }]);
 });
 
-for(const provider of ['claude','antigravity','zcode']){
+for(const [provider,reason] of [['claude','Claude 暂无原生建议'],['antigravity','同一 Google 账号'],['zcode','当前 ZCode 未提供原生预测']]){
   test(provider+' history offers suggestion settings without sending a message',async({page})=>{
     await openAgent(page,provider,{completed:true});
-    await page.evaluate(()=>agentFixture.view.toolbar.controls.prediction.click());
-    await expect(page.locator('.suggestion-settings[open]')).toContainText('当前接入暂不支持单独生成建议');
+    await page.evaluate(()=>{
+      const {view}=agentFixture;
+      view.input.value='';view.input.dispatchEvent(new Event('input',{bubbles:true}));
+      view.toolbar.requestSync();
+    });
+    await page.locator('[data-agent-fixture] .toolbar-more:visible').click();
+    await page.locator('.toolbar-menu[open] .toolbar-prediction').click();
+    await expect(page.locator('.suggestion-settings[open]')).toContainText(reason);
+    expect(await page.evaluate(()=>agentFixture.calls.filter(call=>call.body))).toEqual([]);
+  });
+}
+
+async function suggestOnAgent(page,provider,source,nativeOnly=false){
+  await openAgent(page,provider,{completed:true});
+  await page.evaluate(({source,nativeOnly})=>{
+    const f=agentFixture,{view}=f;
+    const next=f.detail();
+    next.draftAccountIdentity='fixture-account';
+    next.session.composerPrediction={id:'recent',sourceTurnId:'turn',status:source==='native'?'ready':'available',source,nativeOnly,options:1};
+    const request=view.request.bind(view);
+    f.samples=[];
+    view.request=async(url,body,...args)=>{
+      if(!url.includes('/prediction'))return request(url,body,...args);
+      f.samples.push(body);return {text:'继续审阅'};
+    };
+    view.applyDetail(next);clearTimeout(view.timer);
+    view.input.value='';view.input.dispatchEvent(new Event('input',{bubbles:true}));
+    view.toolbar.requestSync();
+  },{source,nativeOnly});
+  return {tools:page.locator('[data-agent-fixture] .toolbar-more:visible'),action:page.locator('.toolbar-menu[open] .toolbar-prediction'),
+    input:page.locator('[data-agent-fixture] textarea').first()};
+}
+
+test('Claude reuses the native suggestion once without a manual generation or CLI',async({page})=>{
+  const {tools,input}=await suggestOnAgent(page,'claude','native');
+  await expect(input).toHaveAttribute('placeholder','继续审阅');
+  await input.fill('我先看看');
+  await tools.click();
+  await expect(page.locator('.toolbar-menu[open] .toolbar-prediction')).toHaveCount(0);
+  await page.locator('.toolbar-menu[open] .toolbar-suggestion-settings').click();
+  const dialog=page.locator('.suggestion-settings[open]');
+  await expect(dialog.getByLabel('自动显示已有建议')).toBeChecked();
+  await dialog.getByRole('button',{name:'取消'}).click();
+  await input.fill('');
+  await expect(input).toHaveAttribute('placeholder','继续审阅');
+  expect(await page.evaluate(()=>agentFixture.samples)).toEqual([{sessionId:'fixture-chat',sourceTurnId:'turn',predictionId:'recent',generate:false}]);
+});
+
+test('Claude cross-account suggestion confirms once, cancellation and new drafts never submit',async({page})=>{
+  const {tools,input,action}=await suggestOnAgent(page,'claude','claude-code-confirm');
+  const dialog=page.locator('.suggestion-review[open]');
+  await tools.click();await action.click();
+  await expect(dialog).toContainText('最多 8 条');
+  await dialog.getByRole('button',{name:'取消'}).click();
+  await tools.click();await action.click();
+  await expect(dialog).toBeVisible();
+  await page.evaluate(()=>{
+    const {input}=agentFixture.view;
+    input.value='我的草稿';input.dispatchEvent(new Event('input',{bubbles:true}));
+  });
+  await expect(dialog).toHaveCount(0);
+  await expect(input).toHaveValue('我的草稿');
+  expect(await page.evaluate(()=>agentFixture.samples)).toEqual([]);
+  await input.fill('');await tools.click();await action.click();
+  await dialog.getByRole('button',{name:'本次生成'}).click();
+  await expect(input).toHaveAttribute('placeholder','继续审阅');
+  expect(await page.evaluate(()=>agentFixture.samples)).toEqual([{
+    sessionId:'fixture-chat',sourceTurnId:'turn',predictionId:'recent',generate:true,
+    options:{mode:'native',account:'fixture-account',confirmClaudeCode:true},
+  }]);
+});
+
+for(const [provider,source] of [['zcode',''],['antigravity','agy'],['claude','claude-code']]){
+  test(provider+' manual suggestion identifies its source and waits for a tap',async({page})=>{
+    const {tools,action,input}=await suggestOnAgent(page,provider,source,provider==='zcode');
+    await tools.click();
+    await page.locator('.toolbar-menu[open] .toolbar-suggestion-settings').click();
+    const dialog=page.locator('.suggestion-settings[open]');
+    await expect(dialog).toContainText(({zcode:'ZCode 原生输入建议',antigravity:'Antigravity CLI',claude:'本机 Claude Code'})[provider]);
+    if(provider==='zcode')await expect(dialog.getByRole('button',{name:'自定义'})).toHaveCount(0);
+    await dialog.getByRole('button',{name:provider==='zcode'?'完成':'取消'}).click();
+    expect(await page.evaluate(()=>agentFixture.samples)).toEqual([]);
+    await tools.click();await action.click();
+    await expect(input).toHaveAttribute('placeholder','继续审阅');
+    expect(await page.evaluate(()=>agentFixture.samples)).toEqual([{
+      sessionId:'fixture-chat',sourceTurnId:'turn',predictionId:'recent',generate:true,
+      options:{mode:'native',account:'fixture-account'},
+    }]);
     expect(await page.evaluate(()=>agentFixture.calls.filter(call=>call.body))).toEqual([]);
   });
 }

@@ -704,3 +704,33 @@ test('explicit model survives unavailable discovery with exact provider path and
  assert.deepEqual(creates[0].envelope.payload.firstInput.modelSelection,{providerId:'custom:my-api',modelId:'org/model',options:{reasoningLevel:'high'}});
  assert.deepEqual(creates[0].envelope.payload.config,{provider:'custom:my-api',model:'org/model',thought:'high',mode:'build'});
 });
+
+test('native input prediction uses the existing idle revision and sends no command or draft', async()=>{
+  const f=fixture(), requests=[];
+  await f.request('attach');
+  const hello=f.agent.helloConversationV4;
+  f.agent.conversationInputPredictionV4=async args=>{
+    requests.push(args);return {decision:'show',candidates:[{text:' 继续测试'}]};
+  };
+  assert.notEqual((await f.request('detail')).capabilities.inputPrediction,true);
+  f.agent.helloConversationV4=async()=>({...await hello(),capabilities:{inputPrediction:true}});
+  const detail=await f.request('detail');
+  assert.equal(detail.capabilities.inputPrediction,true);
+  const body={revision:7,account:detail.account.identity};
+  const calls=f.calls.length;
+  assert.deepEqual(await f.request('prediction',body),{text:' 继续测试'});
+  assert.deepEqual(requests,[{workspacePath:'/project',sessionId:'sess-test',revision:7}]);
+  assert.equal(f.calls.length,calls);
+  await assert.rejects(f.request('prediction',{...body,revision:6}));
+  await assert.rejects(f.request('prediction',{...body,account:'changed'}));
+  f.snapshot.pendingInteractions=[{interactionId:'approval'}];
+  await assert.rejects(f.request('prediction',body));
+  assert.equal(requests.length,1);
+  f.snapshot.pendingInteractions=[];
+  f.agent.conversationInputPredictionV4=async()=>({decision:'suppress_below_threshold',candidates:[{text:'hide me'}]});
+  assert.deepEqual(await f.request('prediction',body),{});
+  f.agent.conversationInputPredictionV4=async()=>{
+    f.snapshot.revision++;return {decision:'show',candidates:[{text:'stale'}]};
+  };
+  await assert.rejects(f.request('prediction',body));
+});

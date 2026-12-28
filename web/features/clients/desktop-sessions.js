@@ -1521,9 +1521,14 @@ class DesktopSessionsView {
       identity:[this.listCacheIdentity,this.provider,this.sid],path:this.path('prediction',null),
       preferenceScope:[this.listCacheIdentity,this.draftGateway,this.listCacheHost||'local',this.provider],
       modelRoute:['deepseek','zcode'].includes(family),
-      supportsEffort:family==='deepseek'&&view.capabilities?.effort!==false,
+      reuseNative:family==='claude',
+      supportsEffort:(family==='deepseek'||family==='antigravity'||view.composerPrediction?.source?.startsWith('claude-code'))&&view.capabilities?.effort!==false,
       reason:!this.freshDetail?'当前仅能浏览历史，连接后可使用接入提供的建议':
+        family==='claude'?'Claude 暂无原生建议。手动生成需要已登录的本机 Claude Code 或当前接入已保存的 API。':
+        family==='antigravity'?'手动生成需要就绪的会话和已登录同一 Google 账号的 Antigravity CLI。':
+        family==='zcode'?'当前 ZCode 未提供原生预测。请检查版本和账号，或使用已保存的 API 接入。':
         '当前接入暂不支持单独生成建议',
+      draft:this.attachments.rows.length||this.quotes?.quotes.length||hasSession&&this.selectedSkills().size,
       busy:this.busy||this.hasPendingWrite('send')};
   }
   async suggestionModels(){

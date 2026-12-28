@@ -849,9 +849,17 @@ class DesktopSessions:
                     if (row and row['kind'] == 'api' and
                             profile['origin'].startswith(row['originBase']+':')):
                         key = json.loads(Path(row['secretPath']).read_text(encoding='utf-8')).get('key')
+                        if suggestions is not None:
+                            suggestions['route'] = 'claude-api'
                         return draft_identity('claude', 'local-cli', row['id'], row.get('baseUrl'),
                                               row.get('authScheme'), key) if key and row.get('baseUrl') else ''
                 from bridge.clients.claude.remote_worker import draft_account_identity
+                if suggestions is not None:
+                    from bridge.clients.claude.suggestions import local_owner
+                    owner = local_owner(profile, local.get('cwd'))
+                    if owner:
+                        suggestions['route'] = 'claude-code'
+                        return draft_identity('claude', 'local-cli', owner)
                 owner = draft_account_identity(profile['directory'], local.get('cwd'))
                 if owner:
                     return draft_identity('claude', 'local-cli', owner)
@@ -874,6 +882,8 @@ class DesktopSessions:
                     row = next((item for item in store._index()['accounts']
                                 if item['kind'] == kind and item.get('fingerprint') == fingerprint), None)
                     owner = ('saved', row['id'], fingerprint) if row else ('current', fingerprint)
+                    if suggestions is not None:
+                        suggestions['official'] = True
                 else:
                     owner = None
             return draft_identity('claude', 'desktop', *owner) if owner else ''
@@ -2365,7 +2375,7 @@ class DesktopSessions:
             result = self.call(provider, 'send', sid, body, _delivery_scope=(scope, observation, intent))
             return {**result, 'id': rid}
 
-    def call(self, provider, action, sid=None, body=None, *, _delivery_scope=None):
+    def call(self, provider, action, sid=None, body=None, *, _delivery_scope=None, _read_suggestion=False):
         if provider not in self.adapters or action not in READS | WRITES:
             raise ValueError('不支持的桌面操作')
         if provider == 'deepseek' and self.deepseek_restore_error:
@@ -2416,6 +2426,7 @@ class DesktopSessions:
         if action in READS and not (action == 'access' and 'mode' in body):
             result = self._read(provider, action, sid, body)
             surface_scope = result.pop('_surfaceAccountScope', None) if action == 'detail' and isinstance(result, dict) else None
+            candidate = result.pop('_nativeSuggestion', None) if action == 'detail' and isinstance(result, dict) else None
             if action == 'list':
                 rows = result.get('sessions', [])
                 metadata = self.display_metadata.read_all() if rows else {}
@@ -2478,14 +2489,17 @@ class DesktopSessions:
                     _DETAIL_SCOPE_LOCAL.antigravity_surface_scope = prev_scope
                 suggestions = {}
                 try:
-                    result['draftAccountIdentity'] = self._draft_account_identity(provider, sid, result,
-                                                                                    suggestions=suggestions)
+                    result['draftAccountIdentity'] = self._draft_account_identity(
+                        provider, sid, result, suggestions=suggestions)
                 except (OSError, ValueError, KeyError, TypeError, AttributeError, BridgeUnavailable):
                     result['draftAccountIdentity'] = ''
-                if not body.get('historyBefore') and (provider != 'claude' or suggestions.get('savedApi')):
-                    suggestion = desktop_suggestions.hint(self, provider, sid, result, binding)
+                if not body.get('historyBefore'):
+                    suggestion = desktop_suggestions.hint(self, provider, sid, result, binding,
+                                                          routes=suggestions, candidate=candidate)
                     if suggestion:
                         result['session']['composerPrediction'] = suggestion
+                        if _read_suggestion and suggestion['status'] == 'ready':
+                            result['_nativeSuggestion'] = candidate
                 hint = result.pop('draftContinuation', None)
                 session = result['session']
                 if (provider == 'claude' and result['draftAccountIdentity'] and hint and

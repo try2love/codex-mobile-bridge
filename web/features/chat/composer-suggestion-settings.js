@@ -16,14 +16,26 @@ class ComposerSuggestionSettings {
     const note = node('p', 'muted', t('优先显示已有建议。只有手动生成才使用下列设置，可能消耗模型额度。'));
     const context = node('p', 'suggestion-source', [scope.name,
       t(scope.account ? '当前账号' : '此应用的默认设置')].filter(Boolean).join(' · '));
-    const status = node('p', 'muted', scope.reason ? t(scope.reason) : '');
-    status.hidden = !scope.reason;
+    if (scope.nativeOnly) {
+      cancel.remove();
+      save.textContent = t('完成');
+      dialog.append(head, context, node('p', 'muted',
+        t('使用 ZCode 原生输入建议。模型、思考强度和提示词由 ZCode 决定，自定义设置仍会保留。')));
+      return;
+    }
+    const source = {
+      'claude-code': '手动生成使用本机 Claude Code。',
+      'claude-code-confirm': '手动生成可使用本机 Claude Code，每次都会先征求你的同意。',
+      agy: '手动生成使用同一 Google 账号的 Antigravity CLI。',
+    }[scope.source];
+    const status = node('p', 'muted', t(scope.reason || source || ''));
+    status.hidden = !scope.reason && !source;
     const automatic = node('label', 'display-option');
     this.automatic = node('input');
     this.automatic.type = 'checkbox';
     this.automatic.checked = autoDisplay !== false;
     automatic.append(node('span', '', t('自动显示已有建议')), this.automatic);
-    automatic.hidden = !!scope.independent;
+    automatic.hidden = !scope.reuseNative;
     const group = node('div', 'suggestion-modes');
     group.setAttribute('role', 'group');
     group.setAttribute('aria-label', t('手动生成'));
@@ -64,7 +76,7 @@ class ComposerSuggestionSettings {
   open() {
     document.body.append(this.dialog);
     this.dialog.showModal();
-    this.selectMode(!!this.saved);
+    if (!this.scope.nativeOnly) this.selectMode(!!this.saved);
   }
   close() {
     this.dialog.close();
@@ -127,10 +139,11 @@ class ComposerSuggestionSettings {
       !this.rows?.length ? ComposerUI.t('未读到模型目录，可跟随会话模型或稍后重试') : '';
   }
   commit() {
+    if (this.scope.nativeOnly) return this.close();
     if (!this.current() || this.save.disabled) return;
     try {
       const {settingsKey, defaultsKey} = this.scope;
-      if (!this.scope.independent && defaultsKey) {
+      if (this.scope.reuseNative && defaultsKey) {
         if (this.automatic.checked) localStorage.removeItem(defaultsKey + ':display');
         else localStorage.setItem(defaultsKey + ':display', 'off');
       }
@@ -141,7 +154,7 @@ class ComposerSuggestionSettings {
         mode: 'custom', model: this.model.value, effort: this.effort.value, prompt: this.prompt.value.trim(),
       }));
       window.BridgeLocalChatSettings?.save(settingsKey,
-        !this.scope.independent && defaultsKey ? defaultsKey + ':display' : null);
+        this.scope.reuseNative && defaultsKey ? defaultsKey + ':display' : null);
       this.close();
     } catch {
       this.feedback.textContent = ComposerUI.t('无法在本机保存建议设置');

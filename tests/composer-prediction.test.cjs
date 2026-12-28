@@ -175,11 +175,15 @@ test('a direct result reuses the generation response through typing and the next
   const request = f.prediction.generate();
   f.input.value = '已有草稿';
   f.emit('input');
+  assert.equal(f.prediction.scope(false, true), null);
+  let previews = 0;
+  f.prediction.preview = () => { previews++; };
   resolve({text: '快速返回'});
   await request;
   assert.equal(f.input.value, '已有草稿');
   f.input.value = '';
   f.emit('input');
+  assert.equal(previews, 0);
   assert.equal(f.input.placeholder, '快速返回');
   f.update('ready');
   assert.equal(f.pendingTimers(), 0);

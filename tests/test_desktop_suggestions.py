@@ -1,12 +1,18 @@
 """Drafts may observe an eligible turn. A phone cannot submit history, a route, or credentials."""
 import io
+import tempfile
+from pathlib import Path
 import json
 import threading
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from bridge.clients import desktop_suggestions as drafts
+from bridge.clients import desktop_suggestions as drafts, suggestion_process
+from bridge.clients.antigravity import suggestions as google
+from bridge.clients.claude import suggestions as claude
+from bridge.clients.claude.cli_session import _Owned
+from bridge.clients.manager import DesktopSessions
 from bridge.clients.codex import cli_predictions
 from bridge.features.sessions.suggestions import SuggestionCache, recent_dialogue
 
@@ -28,12 +34,14 @@ class DraftTests(unittest.TestCase):
         self.manager._draft_account_identity.return_value = 'a'
         self.manager._model_identity.return_value = 'catalog'
         self.manager._adapter_call.return_value = {'text': '{"suggestion":"next"}'}
-        self.manager.call.side_effect = lambda *_: self.read()
+        self.manager.call.side_effect = lambda *_, **kw: self.read()
         self.request = {'generate': True, 'options': {'mode': 'native', 'account': 'a'}}
         self.reset()
 
     def read(self):
-        self.session['composerPrediction'] = drafts.hint(self.manager, self.provider, 's', self.detail, 1)
+        self.session['composerPrediction'] = drafts.hint(self.manager, self.provider, 's', self.detail, 1,
+                                                           routes=getattr(self, 'routes', {'savedApi': True}),
+                                                           candidate=self.detail.get('_nativeSuggestion'))
         return self.detail
 
     def reset(self):
@@ -93,6 +101,121 @@ class DraftTests(unittest.TestCase):
 
         self.assertEqual(cache.sample('a', {}, outer), 'ok')
         self.assertEqual(cache.sample('a', {}, self.fail), 'ok')
+
+    def test_native_claude_read_keeps_text_out_of_snapshots_and_never_runs_a_command(self):
+        with tempfile.TemporaryDirectory(dir='.tmp') as root:
+            manager = DesktopSessions(Path(root)/'gateway')
+            try:
+                candidate = '请继续检查'
+                def native(provider, action, *args):
+                    self.assertEqual((provider, action), ('claude', 'detail'))
+                    return {'session': dict(self.session, backend='code', cwd=root), 'messages': [dict(self.detail['messages'][-1])],
+                            'capabilities': {'send': True}, '_nativeSuggestion': candidate}
+
+                with patch.object(manager, '_adapter_call', side_effect=native), patch.object(
+                        manager, '_model_identity', return_value='catalog'), patch.object(
+                        manager, '_draft_account_identity', return_value='a'), patch.object(
+                        manager, 'require_enabled'), patch.object(suggestion_process, 'complete') as process:
+                    detail = manager.call('claude', 'detail', 's', {'historyMode': 'conversation'})
+                    hint = detail['session']['composerPrediction']
+                    self.assertEqual((hint['source'], hint['status']), ('native', 'ready'))
+                    self.assertNotIn(candidate, json.dumps(detail, ensure_ascii=False))
+                    self.assertNotIn('_nativeSuggestion', detail)
+                    request = {'generate': False, 'predictionId': hint['id'], 'sourceTurnId': hint['sourceTurnId']}
+                    self.assertEqual(manager.call('claude', 'prediction', 's', request), {'text': candidate})
+                    for extra in ({'generate': True}, {'options': {}}, {'messages': []}):
+                        with self.assertRaises(ValueError):
+                            manager.call('claude', 'prediction', 's', {**request, **extra})
+                    candidate = '第二条'
+                    with self.assertRaises(ValueError):
+                        manager.call('claude', 'prediction', 's', request)
+                    process.assert_not_called()
+            finally:
+                manager.close()
+
+    def test_claude_code_event_requires_the_matching_successful_turn(self):
+        turn = {'type': 'result', 'session_id': 'native'}
+        event = {'type': 'prompt_suggestion', 'session_id': 'native', 'suggestion': 'follow up'}
+        for frames, expected in (([turn, event], 'follow up'), ([event], None),
+                                 ([turn, dict(event, session_id='other')], None),
+                                 ([dict(turn, is_error=True), event], None), ([turn, event, turn], None)):
+            owned = SimpleNamespace(process=SimpleNamespace(stdout=map(json.dumps, frames)), active=False,
+                                    pending={}, events=[], condition=threading.Condition(), native='native', suggestion=None)
+            _Owned._read(owned)
+            self.assertEqual(owned.suggestion, expected)
+
+    def test_claude_desktop_fallback_needs_confirmation_for_this_account_and_this_turn(self):
+        self.provider = 'claude'
+        self.session['model'] = 'claude-session'
+        self.routes = {'official': True}
+        adapter = self.manager.adapters['claude']
+        adapter.cli = Mock()
+        with patch.object(claude, 'local_owner', return_value='owner') as owner, patch.object(
+                claude, 'sample', return_value='{"suggestion":"continue"}') as sample:
+            self.reset()
+            self.assertEqual(self.session['composerPrediction']['source'], 'claude-code-confirm')
+            for confirmed in [False, None, 'yes', 1]:
+                with self.assertRaisesRegex(ValueError, '先确认'):
+                    self.predict(options={**self.request['options'], 'confirmClaudeCode': confirmed})
+            sample.assert_not_called()
+            options = {**self.request['options'], 'confirmClaudeCode': True}
+            self.assertEqual(self.predict(options=options), {'text': 'continue'})
+            self.assertEqual(self.predict(options=options), {'text': 'continue'})
+            sample.assert_called_once()
+            self.assertEqual(sample.call_args.args[1:3], ('claude-session', 'high'))
+            self.assertNotIn('private', sample.call_args.args[4])
+            owner.return_value = 'other'
+            with self.assertRaisesRegex(ValueError, '已变化'):
+                self.predict(options=options)
+            owner.return_value = ''
+            self.assertIsNone(self.read()['session']['composerPrediction'])
+            sample.assert_called_once()
+        self.manager._adapter_call.assert_not_called()
+
+    def test_antigravity_shares_manual_options_and_never_sends_to_the_running_session(self):
+        self.provider = 'antigravity'
+        self.manager.binding_epochs[self.provider] = 1
+        adapter = self.manager.adapters[self.provider] = Mock()
+        self.session.update(surfaceDirKey='app', connectionState='ready', model='', effort='')
+        with patch.object(google, 'executables', return_value=['agy']), patch.object(
+                google, 'sample', return_value='{"suggestion":"inspect"}') as sample:
+            self.reset()
+            self.assertEqual(self.session['composerPrediction']['source'], 'agy')
+            self.assertEqual(self.predict(), {'text': 'inspect'})
+            self.assertEqual(sample.call_args.args[2:4], ('', ''))
+            adapter.cli.canonicalize_model_selection.return_value = ('MODEL_A', 'm', 'dynamic', 'Demo')
+            custom = {'mode': 'custom', 'model': 'm', 'effort': 'dynamic', 'prompt': 'one line', 'account': 'a'}
+            self.assertEqual(self.predict(options=custom), {'text': 'inspect'})
+            self.assertEqual(self.predict(options=custom), {'text': 'inspect'})
+            self.assertEqual(sample.call_count, 2)
+            self.assertEqual(sample.call_args.args[2:4], ('m', 'dynamic'))
+            self.assertIn('one line', sample.call_args.args[4])
+            self.assertNotIn('secret', sample.call_args.args[5])
+            self.session['connectionState'] = 'detached'
+            self.assertIsNone(self.read()['session']['composerPrediction'])
+        self.manager._adapter_call.assert_not_called()
+
+    def test_zcode_native_prediction_sends_only_the_attached_revision_and_account(self):
+        self.provider = 'zcode'
+        self.session['model'] = 'account:test/Flash'
+        self.detail.update(native={'revision': 7}, capabilities={'inputPrediction': True})
+        self.manager._adapter_call.return_value = {'text': ' 继续测试'}
+        self.reset()
+        self.assertTrue(self.session['composerPrediction']['nativeOnly'])
+        self.assertEqual(self.predict(), {'text': '继续测试'})
+        self.assertEqual(self.predict(), {'text': '继续测试'})
+        self.manager._adapter_call.assert_called_once_with('zcode', 'prediction', 's', {'revision': 7, 'account': 'a'})
+        self.manager._account_store.assert_not_called()
+        with self.assertRaises(ValueError):
+            self.predict(options={'mode': 'custom', 'account': 'a', 'prompt': 'override'})
+        self.detail['native']['revision'] += 1
+        with self.assertRaises(ValueError):
+            self.predict()
+        self.reset()
+        self.manager._adapter_call.return_value = {'text': '/exit'}
+        self.assertEqual(self.predict(), {})
+        self.detail['capabilities'].clear()
+        self.assertIsNone(self.read()['session']['composerPrediction'])
 
     def test_api_credentials_cannot_be_overridden_and_tools_are_absent(self):
         for provider, model in [('claude', 'm'), ('zcode', 'cmb-api:1/m')]:

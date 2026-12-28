@@ -242,7 +242,14 @@
         ? {usedTokens:used,contextWindow:limit} : null;
     }
     if (method === 'getAll' && Array.isArray(result)) return result.map(publicSession);
-    if (method === 'getSession') return publicSession(result);
+    if (method === 'getSession') {
+      const row = publicSession(result);
+      // The native app can already have a prediction. Never attach it to getAll
+      // or opt the user into the extra request that enables this feature.
+      if (typeof result?.promptSuggestion === 'string' && result.promptSuggestion.length <= 1000)
+        row.promptSuggestion = result.promptSuggestion;
+      return row;
+    }
     if (method === 'getTranscript' && Array.isArray(result)) return result
       .filter(transcriptRecord)
       .map(row => {

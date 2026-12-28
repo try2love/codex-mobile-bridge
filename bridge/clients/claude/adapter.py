@@ -949,7 +949,8 @@ class Claude:
         if action == 'detail' and 'mobileDetail' in methods:
             options = {'historyLimit': history_limit, 'historyBefore': native_before} if paged else None
             detail = await _history_detail(self.desktop, kind, native, options)
-        row = model.session(kind, detail['session'] if detail is not None else await self.desktop.call(kind, 'getSession', native))
+        source = detail['session'] if detail is not None else await self.desktop.call(kind, 'getSession', native)
+        row = model.session(kind, source)
         if row['id'] != sid:
             raise BridgeUnavailable('桌面返回的会话标识不一致')
         if action == 'detail':
@@ -986,6 +987,8 @@ class Claude:
                     if message['role'] == 'assistant' and message.get('eventId') in anchors:
                         message['forkMessageId'] = message['eventId']
             return {'connected': True, 'session': row, 'messages': messages, 'turns': model.turns(raw), 'notice': model.transcript_notice(raw),
+                    **({'_nativeSuggestion': source['promptSuggestion']}
+                       if not native_before and source.get('promptSuggestion') and row['runtimeKnown'] else {}),
                     'history': {'before': before, 'hasMore': bool(history.get('hasMore'))},
                     'capabilities': capabilities, 'maxRequestBytes': MAX_REQUEST}
         if action == 'fork':
