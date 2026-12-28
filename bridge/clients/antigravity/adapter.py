@@ -14,6 +14,7 @@ import time
 from bridge.clients.errors import BridgeUnavailable, ResumePreflightBlocked
 from bridge.clients.file_mentions import file_mentions
 from bridge.features.sessions.create import ArchiveNotSent
+from bridge.features.sessions.timing import instant_ms, turn_clock
 from bridge.features.workspace.uploads import MAX_FILE, MAX_FILES, MAX_TOTAL, image_type
 from bridge.platforms.antigravity import profile_lease
 from .cli_session import AntigravityCli
@@ -387,6 +388,36 @@ class Antigravity:
             return self.cli.waiting_state_by_cid(surface=surface)
         except (OSError, ValueError, BridgeUnavailable):
             return {}, set()
+
+    def _turn_clock(self, row, page, *, live):
+        turn = page['turns'][-1] if page.get('turns') else {}
+        sequence = row.get('lastUserInputStepIndex')
+        started = instant_ms(row.get('lastUserInputAt'))
+        count = row.get('stepCount')
+        if (type(sequence) is not int or sequence != turn.get('sequence') or not started
+                or type(count) is not int or not 0 <= sequence < count or page.get('_lastStepIndex') != count - 1):
+            return
+        final = next((msg for msg in reversed(turn['messages']) if msg.get('role') == 'assistant'), None)
+        end = None
+        created = instant_ms(final.get('timestamp')) if final else None
+        if (live and turn.get('status') == 'completed' and turn.get('completionKnown') and final
+                and final.get('id') == f'step-{count - 1}-assistant' and created
+                and callable(getattr(self.cli, 'last_completion', None))):
+            try:
+                end = self.cli.last_completion(row['nativeId'], count, created // 1000,
+                                               started, surface=row['surfaceDirKey'])
+            except (BridgeUnavailable, ValueError, OSError):
+                pass
+        clock = turn_clock(started=started, completed=end)
+        if not clock:
+            return
+        turn['startedAt'] = clock['turnStartedAt']
+        if 'turnCompletedAt' in clock:
+            turn['completedAt'] = clock['turnCompletedAt']
+        for group in (page['messages'], turn['messages']):
+            for msg in group:
+                if msg.get('turnId') == turn['turnId']:
+                    msg.update(clock)
 
     def _reply_models(self, page, surface):
         # The session selection applies to future sends. Each historical step
@@ -1254,6 +1285,8 @@ class Antigravity:
                             'measurement': 'session',
                         }
                 session.update(self.cli.current_model_quota(surface, session.get('model'), session.get('modelDisplayName')))
+            if not history_before:
+                self._turn_clock(row, page, live=not background and not session['readOnly'])
             self._reply_models(page, surface)
             queued = [] if history_before else (self.hooks.get_queued_items(key) if self.hooks else [])
             session['queuedCount'] = len(queued)

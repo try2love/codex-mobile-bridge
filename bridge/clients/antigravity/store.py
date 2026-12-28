@@ -1,7 +1,7 @@
 """Read-only SQLite summary index and JSONL transcript reader for Antigravity."""
 import base64
 from collections import OrderedDict
-from datetime import datetime, timezone
+from datetime import timezone
 import json
 import os
 from pathlib import Path
@@ -14,6 +14,7 @@ import time
 
 from bridge.features.workspace.paths import file_uri_path
 from bridge.features.sessions.stream_json import json_records, read_record
+from bridge.features.sessions.timing import native_datetime
 from bridge.features.workspace.uploads import MAX_FILE, image_type
 from .model import (
     SURFACE_LABELS, advance_turn_completion_known, advance_turn_status, compute_turn_fork_points, extract_user_text, gateway_id,
@@ -26,7 +27,6 @@ SURFACE_DIRS = (
     ('cli', '.gemini/antigravity-cli'),
 )
 
-_FRACTION_RE = re.compile(r'\.(\d+)')
 _MAX_COMPACT_CACHE = 4
 _MAX_COMPACT_CACHE_BYTES = 16 * 1024 * 1024
 _MAX_FULL_INDEX_CACHE = 8
@@ -240,12 +240,8 @@ def parse_timestamp(value):
         return float(value)
     if not isinstance(value, str) or not value.strip():
         return 0.0
-    text = value.strip()
-    if text.endswith('Z'):
-        text = text[:-1] + '+00:00'
-    text = _FRACTION_RE.sub(lambda m: '.' + (m.group(1)[:6]).ljust(6, '0'), text, count=1)
     try:
-        dt = datetime.fromisoformat(text)
+        dt = native_datetime(value.strip())
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         return dt.timestamp()

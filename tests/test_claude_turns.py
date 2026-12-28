@@ -17,6 +17,24 @@ def result(identifier='native-result', **extra):
 
 
 class ClaudeTurns(unittest.TestCase):
+    def test_turn_duration_is_bound_to_its_primary_answer(self):
+        prompt = {'type': 'user', 'uuid': 'question', 'message': {'content': 'ask'}}
+        answer = {'type': 'assistant', 'uuid': 'answer', 'sessionId': 'session',
+                  'message': {'content': 'answer', 'role': 'assistant'}}
+        clock = {'type': 'system', 'subtype': 'turn_duration', 'parentUuid': 'answer',
+                 'sessionId': 'session', 'durationMs': 125000, 'timestamp': '2026-01-01T00:02:05Z'}
+        rows = claude_model.transcript([prompt, answer, clock])
+        turns = DesktopSessions._history_turns(rows, {'status': 'idle'})
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(turns[0]['status'], 'completed')
+        self.assertEqual(turns[0]['completedAt'] - turns[0]['startedAt'], 125000)
+        for invalid in (dict(clock, parentUuid='other'), dict(clock, sessionId='other'),
+                        dict(clock, durationMs=True), dict(clock, durationMs=-1),
+                        dict(clock, timestamp='invalid'), dict(clock, isSidechain=True)):
+            self.assertNotIn('turnStartedAt', claude_model.transcript([prompt, answer, invalid])[-1])
+        for events in ([prompt, answer, prompt, clock], [prompt, dict(answer, isSidechain=True), clock]):
+            self.assertFalse(any('turnCompletedAt' in msg for msg in claude_model.transcript(events)))
+
     def test_only_native_root_results_establish_terminal_turns(self):
         transcript = [
             {'type': 'user', 'uuid': 'prompt', 'message': {'role': 'user', 'content': 'task'}},

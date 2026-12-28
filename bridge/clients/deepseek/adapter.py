@@ -539,7 +539,7 @@ def messages(records, *, cwd=None, turn_stream=False):
                 if result[-1].get('sleep', {}).get('running') and isinstance(call_id, str) and call_id:
                     active_waits[call_id] = result[-1]
             elif kind == 'tool/result' and isinstance(call_id, str):
-                end_tool_sleep(active_waits.pop(call_id, None))
+                end_tool_sleep(active_waits.pop(call_id, None), data.get('completedAtMs'))
         # Presentation metadata follows native boundaries, including a user
         # supplement inside a turn. It does not change write/approval routing.
         for row in result[first_row:]:

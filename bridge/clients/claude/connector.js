@@ -230,7 +230,9 @@
   }
   function transcriptRecord(row){
     return row&&(['user','assistant','result'].includes(row.type||row.message?.role)||
-      row.type==='system'&&row.subtype==='compact_boundary');
+      row.type==='system'&&(row.subtype==='compact_boundary'||row.subtype==='turn_duration'&&
+        typeof row.parentUuid==='string'&&!!row.parentUuid&&Number.isSafeInteger(row.durationMs)&&row.durationMs>=0&&
+        !row.isVirtual&&!row.isSynthetic&&!row.isMeta&&!row.isSidechain&&row.parent_tool_use_id==null&&!row.isCompactSummary&&!row.isSyntheticResult));
   }
   function sanitize(method, result) {
     if(method==='getSupportedCommands'&&Array.isArray(result))return publicCommands(result);
@@ -253,6 +255,11 @@
     if (method === 'getTranscript' && Array.isArray(result)) return result
       .filter(transcriptRecord)
       .map(row => {
+        if(row.type==='system'&&row.subtype==='turn_duration')return {
+          type:'system',subtype:row.subtype,durationMs:row.durationMs,parentUuid:row.parentUuid,
+          ...(typeof row.uuid==='string'?{uuid:row.uuid}:{}),
+          ...(typeof row.sessionId==='string'?{sessionId:row.sessionId}:{}),
+          ...(typeof row.timestamp==='string'||typeof row.timestamp==='number'?{timestamp:row.timestamp}:{})};
         if(row.type==='system')return {type:'system',subtype:'compact_boundary',
           ...(typeof row.uuid==='string'?{uuid:row.uuid}:{}),
           ...(typeof row.timestamp==='string'||typeof row.timestamp==='number'?{timestamp:row.timestamp}:{})};
@@ -274,8 +281,8 @@
         let content = typeof source.content === 'string' ? source.content :
           (Array.isArray(source.content) ? source.content : []).filter(b =>
             ['text','input_text','output_text','tool_use','tool_result','image','input_image','thinking_summary'].includes(b.type))
-          .map(b => b.type === 'tool_use' ? {type:b.type,name:b.name,input:b.input,id:b.id,...editFlags(b)} :
-            b.type === 'tool_result' ? {type:b.type,content:b.content,tool_use_id:b.tool_use_id,...editFlags(b),
+          .map(b => b.type === 'tool_use' ? {type:b.type,name:b.name,input:b.input,id:b.id,...editFlags(b),...toolClock(b)} :
+            b.type === 'tool_result' ? {type:b.type,content:b.content,tool_use_id:b.tool_use_id,...editFlags(b),...toolClock(b),
               ...(typeof b.is_error==='boolean'?{is_error:b.is_error}:{})} :
             ['image','input_image'].includes(b.type) ? {type:b.type,imageRef:{event:row.uuid||source.id,part:source.content.indexOf(b)}} : b.type === 'thinking_summary' ? {type:b.type,text:b.text || b.summary} : {type:b.type,text:b.text});
         const editCall = Array.isArray(content) && content.some(b => b.type==='tool_use' &&
@@ -318,6 +325,15 @@
     return result ?? null;
   }
   // Preserve negative evidence without relaying the original error payload.
+  function toolClock(block) {
+    const result = {};
+    for (const key of ['startedAtMs','completedAtMs']) {
+      if (Number.isSafeInteger(block[key]) && block[key] > 0) result[key] = block[key];
+    }
+    if (result.startedAtMs && block.completedAtMs == null && ['running','inProgress','RUNNING'].includes(block.status))
+      result.status = block.status;
+    return result;
+  }
   function editFlags(...parts) {
     if (parts.some(p => p?.truncated || p?.cut_for_size)) return {truncated:true};
     if (parts.some(p => p?.error || p?.success === false || p?.isError ||

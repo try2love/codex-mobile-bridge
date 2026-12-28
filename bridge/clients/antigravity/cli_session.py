@@ -660,6 +660,7 @@ class AntigravityCli:
         self._active_tasks_cache = {}
         self._tail_errors_cache = {}
         self._edit_cache = {}
+        self._completion_cache = {}
         self._context_window_cache = {}
         self._waiting_cache = {}
         self._variant_cache = {}
@@ -801,6 +802,7 @@ class AntigravityCli:
                 self._active_tasks_cache.clear()
                 self._tail_errors_cache.clear()
                 self._edit_cache.clear()
+                self._completion_cache.clear()
                 self._context_window_cache.clear()
                 self._waiting_cache.clear()
                 self._variant_cache.clear()
@@ -820,6 +822,8 @@ class AntigravityCli:
                     self._tail_errors_cache.pop(key, None)
                 for key in [k for k in self._edit_cache if k[0] == surface]:
                     self._edit_cache.pop(key, None)
+                for key in [k for k in self._completion_cache if k[0] == surface]:
+                    self._completion_cache.pop(key, None)
                 self._variant_cache.pop(surface, None)
                 self._base_cache.pop(surface, None)
                 self._native_model_cache.pop(surface, None)
@@ -1202,6 +1206,28 @@ class AntigravityCli:
                                   surface=surface, expected_identity=expected_identity)
         steps = result.get('steps')
         return steps if isinstance(steps, list) and len(steps) == count - offset else []
+
+    def last_completion(self, conversation_id, count, created, started, *, surface):
+        # The compact log records when generation began. Fetch only the final
+        # step, once per native head, and retain its timestamp, not its body.
+        from bridge.features.sessions.timing import instant_ms
+        owner = self.source_identity(surface)
+        key = (surface, conversation_id, json.dumps(owner, sort_keys=True), count, created, started)
+        with self._cache_lock:
+            generation = self._cache_generation
+            cached = self._completion_cache.get(key)
+            if cached and (cached[1] or time.monotonic() < cached[0]):
+                return cached[1]
+        raw = self.review_steps(conversation_id, count - 1, count, surface=surface, expected_identity=owner)
+        completed = review.completed_response(raw[0], count - 1, created) if raw else None
+        end = instant_ms(completed)
+        with self._cache_lock:
+            if generation != self._cache_generation:
+                return None
+            if len(self._completion_cache) >= 64 and key not in self._completion_cache:
+                self._completion_cache.pop(next(iter(self._completion_cache)))
+            self._completion_cache[key] = (time.monotonic() + 10, end)
+        return end
 
     def recorded_edits(self, conversation_id, candidates, count, *, surface):
         candidates = tuple(item for item in candidates if 0 < count - item[0] <= review.REVIEW_STEPS)

@@ -198,6 +198,42 @@ class AntigravityContextWindowAndTurnTests(unittest.TestCase):
                 'measurement': 'session',
             })
 
+    def test_completion_matches_native_boundary_and_caches_only_the_clock(self):
+        adapter = Antigravity(self.directory, home=self.home)
+        row = {'nativeId': CID, 'surfaceDirKey': 'app', 'lastUserInputAt': 1767225600500,
+               'lastUserInputStepIndex': 4, 'stepCount': 7}
+        steps = [
+            {'step_index': 4, 'type': 'USER_INPUT', 'content': 'Ask', 'created_at': '2026-01-01T00:00:00Z'},
+            {'step_index': 5, 'type': 'GENERIC', 'status': 'RUNNING'},
+            {'step_index': 6, 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'content': 'Ok',
+             'created_at': '2026-01-01T00:02:10Z'},
+        ]
+        def page():
+            messages, turns, _ = normalize_steps(steps)
+            # The store may return separate message copies from cache.
+            return {'messages': [dict(item) for item in messages], 'turns': turns, '_lastStepIndex': 6}
+        raw = {'type': 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', 'status': 'CORTEX_STEP_STATUS_DONE',
+               'metadata': {'sourceTrajectoryStepInfo': {'stepIndex': 6}, 'createdAt': '2026-01-01T00:02:10.5Z',
+                            'completedAt': '2026-01-01T00:02:15.500123456Z'}}
+        with mock.patch.object(adapter.cli, 'source_identity', return_value='owner') as owner, \
+                mock.patch.object(adapter.cli, 'review_steps', return_value=[raw]) as get:
+            for _ in range(2):
+                result = page()
+                adapter._turn_clock(row, result, live=True)
+                timeline = DesktopSessions._project_history([result['messages']], result, False, True)
+                self.assertEqual(timeline.rows[-1]['turnCompletedAt'] - timeline.rows[0]['turnStartedAt'], 135000)
+            get.assert_called_once_with(CID, 6, 7, surface='app', expected_identity='owner')
+            for stale in (dict(row, lastUserInputStepIndex=3), dict(row, stepCount=8)):
+                result = page()
+                adapter._turn_clock(stale, result, live=True)
+                self.assertNotIn('completedAt', result['turns'][0])
+            owner.return_value = 'different'
+            get.return_value = [dict(raw, status='CORTEX_STEP_STATUS_RUNNING')]
+            result = page()
+            adapter._turn_clock(row, result, live=True)
+            self.assertNotIn('completedAt', result['turns'][0])
+            self.assertEqual(get.call_count, 2)
+
     def test_normalize_steps_emits_system_messages_without_inferred_turn_clocks(self):
         steps = [
             {'step_index': 0, 'type': 'USER_INPUT', 'content': 'Ask', 'created_at': '2026-11-19T10:00:00Z'},

@@ -97,6 +97,39 @@ class SleepActivity(unittest.TestCase):
         self.assertEqual(normalize_item(dict(item, command='sleep 10'))['sleep'],
                          {'durationMs': 10000, 'elapsedMs': 30000})
 
+    def test_native_timer_uses_the_running_task_then_its_own_wakeup(self):
+        sender = '11111111-2222-4333-8444-555555555555/task-8'
+        steps = [
+            {'step_index': 6, 'type': 'USER_INPUT', 'content': 'wait', 'status': 'DONE'},
+            {'step_index': 7, 'type': 'PLANNER_RESPONSE', 'status': 'DONE',
+             'tool_calls': [{'name': 'schedule', 'args': {'DurationSeconds': '120', 'Prompt': 'private'}}]},
+            {'step_index': 8, 'type': 'GENERIC', 'source': 'MODEL', 'status': 'RUNNING',
+             'created_at': '2026-01-01T00:00:00Z',
+             'content': 'Started At: ...\nTool is running as a background task with task id: ' + sender},
+            {'step_index': 9, 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'content': 'waiting'},
+            {'step_index': 10, 'type': 'SYSTEM_MESSAGE', 'source': 'SYSTEM', 'status': 'DONE',
+             'created_at': '2026-01-01T00:02:00Z',
+             'content': '<SYSTEM_MESSAGE>\n[Message] timestamp=2026-01-01T00:02:00Z sender=' + sender +
+                        ' priority=MESSAGE_PRIORITY_HIGH content=awake\n</SYSTEM_MESSAGE>'},
+            {'step_index': 11, 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'content': 'answer'},
+        ]
+        def timer(page, live=True):
+            return normalize_steps(page, session_active=live)[0][1]['sleep']
+        plan = {'durationMs': 120000}
+        self.assertEqual(timer(steps[:2]), plan)
+        running = {**plan, 'startedAt': 1767225600000, 'running': True}
+        self.assertEqual(timer(steps[:4]), running)
+        self.assertEqual(timer(steps[:4], False), plan)
+        for event in (dict(steps[4], source='MODEL'),
+                      dict(steps[4], content=steps[4]['content'].replace('task-8', 'task-9'))):
+            self.assertEqual(timer([*steps[:4], event]), running)
+        self.assertEqual(timer(steps[:5]), {**plan, 'elapsedMs': 120000})
+        self.assertEqual(timer(steps, False), {**plan, 'elapsedMs': 120000})
+        for args in ({'DurationSeconds': '12s'}, {'DurationSeconds': '1' * 10000}, {'DurationSeconds': True},
+                     {'DurationSeconds': '0'}, {'DurationSeconds': '5', 'CronExpression': '0 0 * * *'}):
+            rows = normalize_steps([steps[0], dict(steps[1], tool_calls=[{'name': 'schedule', 'args': args}])])[0]
+            self.assertNotIn('sleep', rows[1])
+
     def test_an_empty_native_result_ends_only_the_identified_concurrent_wait(self):
         calls = [{'id': key, 'name': 'run_command', 'args': {'CommandLine': 'sleep 2'},
                   'startedAtMs': START, 'status': 'RUNNING'} for key in ('first', 'second')]
@@ -109,6 +142,27 @@ class SleepActivity(unittest.TestCase):
                     'input': {'command': 'sleep 2'}, 'toolCallId': 'a', 'startedAtMs': START, 'status': 'running'}}},
                         {'event': {'type': 'tool/result', 'seq': 2, 'data': {'toolCallId': 'a'}}}])
         self.assertEqual(dsh[0]['sleep'], {'durationMs': 2000})
+
+    def test_matching_native_tool_clocks_work_across_desktop_adapters(self):
+        call = {'type': 'tool_use', 'id': 'timer', 'name': 'Bash', 'input': {'command': 'sleep 2'},
+                'status': 'running', 'startedAtMs': START}
+        done = {'type': 'tool_result', 'tool_use_id': 'timer', 'completedAtMs': START + 2005}
+        event = {'type': 'assistant', 'message': {'content': [call]}}
+        for rows in [transcript([event, {'type': 'user', 'message': {'content': [done]}}]),
+                     messages([{'event': {'type': 'tool/call', 'seq': 1, 'data': dict(call, toolCallId='timer')}},
+                               {'event': {'type': 'tool/result', 'seq': 2, 'data': dict(done, toolCallId='timer')}}])]:
+            self.assertEqual(rows[0]['sleep'], {'durationMs': 2000, 'elapsedMs': 2005})
+        self.assertEqual(transcript([event])[0]['sleep'],
+                         {'durationMs': 2000, 'startedAt': START, 'running': True})
+        from bridge.clients.zcode.adapter import project_snapshot
+        row = {**call, 'kind': 'toolCall', 'rowId': 1, 'toolName': 'Bash', 'visibility': 'visible'}
+        snapshot = {'sessionId': 'sess_test', 'revision': 1, 'seq': 1, 'logEpoch': 'epoch',
+                    'control': {'activeWorks': []}, 'pendingInteractions': [], 'queue': {'items': []},
+                    'rows': {'totalCount': 1, 'window': [row]}}
+        self.assertTrue(project_snapshot(snapshot, '')['messages'][0]['sleep']['running'])
+        row.update(status='success', completedAtMs=START + 2005)
+        self.assertEqual(project_snapshot(snapshot, '')['messages'][0]['sleep'],
+                         {'durationMs': 2000, 'elapsedMs': 2005})
 
     def test_collapsed_metadata_changes_versions_without_changing_identity_or_leaking_input(self):
         timeline = Timeline()

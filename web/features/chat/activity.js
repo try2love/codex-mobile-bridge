@@ -40,13 +40,13 @@ function dismissibleChatNotice(notice,scope){
   notice.classList.add('chat-notice-dismissible');
   new MutationObserver(refresh).observe(notice,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['hidden']});
 }
-function chatTurnCompletionLabel(turn,{live=false,now=Date.now()}={}){
+function chatTurnCompletionLabel(turn,{live=false,now=Date.now(),requireDuration=false}={}){
   const t=source=>typeof BridgeI18n==='undefined'?source:BridgeI18n.t(source);
   if(chatTurnStopped(turn.status))return t(turn.status==='failed'?'运行失败':'已停止');
   if(!['completed','inProgress'].includes(turn.status))return '';
   const done=turn.status==='completed';
   const start=chatMessageDate(turn.start),end=chatMessageDate(done?turn.end:live?now:turn.observedAt??turn.answerAt);
-  if(!start||!end||!Number.isFinite(start.getTime())||!Number.isFinite(end.getTime())||end<start)return done?t('已完成'):'';
+  if(!start||!end||!Number.isFinite(start.getTime())||!Number.isFinite(end.getTime())||end<start)return done&&!requireDuration?t('已完成'):'';
   const seconds=Math.floor((end-start)/1000),hours=Math.floor(seconds/3600),minutes=Math.floor(seconds/60)%60;
   const doneLabel=hours?'已完成，用时 {hours} 小时 {minutes} 分钟 {seconds} 秒':minutes?'已完成，用时 {minutes} 分钟 {seconds} 秒':'已完成，用时 {seconds} 秒';
   const liveLabel=hours?'用时 {hours} 小时 {minutes} 分钟 {seconds} 秒':minutes?'用时 {minutes} 分钟 {seconds} 秒':'用时 {seconds} 秒';
@@ -242,7 +242,8 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
   for(const turn of turns.values()){
     const process=turn.rows.filter(({row,index})=>chatTurnProcessRow(row)&&
       (turn.answerIndex===undefined||index<turn.answerIndex));
-    if(turn.status==='completed'&&!process.length)continue;
+    const directAnswer=turn.status==='completed'&&!process.length;
+    if(directAnswer&&!turn.answerKey)continue;
     const running=turn.status==='inProgress',stopped=chatTurnStopped(turn.status);
     // A running turn normally has no final answer yet. Its locator is anchored
     // below the input and must survive a temporary cached/reconnecting view.
@@ -252,7 +253,7 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
       !window.BridgeHotOffline?.cloudPreview&&(live||offline||chatClockOffline());
     turn.observedAt=ticking?Date.now():existing.get(key)?.__chatTurn?.observedAt;
     const inputAt=ticking?chatInputClock(turn,turn.observedAt):undefined;
-    const duration=chatTurnCompletionLabel(turn,{live:ticking});
+    const duration=chatTurnCompletionLabel(turn,{live:ticking,requireDuration:directAnswer});
     const runningLabel=typeof BridgeI18n==='undefined'?'正在思考与执行…':BridgeI18n.t('正在思考与执行…');
     const label=running?duration||runningLabel:duration;
     if(!label)continue;
@@ -405,7 +406,7 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
     if(responsive&&(previousOpen!==control.__chatOpen||pages.some(key=>!control.__chatPages?.has(key))))onDisclosure?.(turn.id,control.__chatOpen,false);
     else if(!responsive&&finished&&foldable&&!control.__chatProcessOpen)onDisclosure?.(turn.id,false);
     control.__chatPages=new Set(pages);
-    if(responsive&&!compact&&turn.answerKey&&!running)before.set(turn.answerKey,control);
+    if(directAnswer||responsive&&!compact&&turn.answerKey&&!running)before.set(turn.answerKey,control);
     else if(process.length)before.set(process[0].key,control);else after.set(turn.last,control);
   }
   for(const node of nodes){
