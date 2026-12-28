@@ -416,6 +416,28 @@
 .custom-composer .composer-submit > .composer-submit-primary {
   min-width: 44px;
 }
+.custom-composer .composer-submit-primary[aria-busy='true'] > :is(span, svg) {
+  visibility: hidden;
+}
+.custom-composer .composer-submit-primary[aria-busy='true']::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .custom-composer .composer-submit-primary[aria-busy='true']::before {
+    animation: composer-send-spin .8s linear infinite;
+  }
+}
+@keyframes composer-send-spin {
+  to { transform: rotate(360deg); }
+}
 .custom-composer .composer-submit[data-display='icon'] > .composer-submit-primary {
   width: 44px;
   padding-inline: 0;

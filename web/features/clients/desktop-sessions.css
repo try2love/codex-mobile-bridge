@@ -33,7 +33,6 @@
 .ds-document-footer textarea{flex:1;min-width:0;min-height:44px;max-height:22dvh;resize:vertical;border:1px solid var(--line);border-radius:12px;background:var(--raised);color:inherit;padding:10px;font:inherit;font-size:16px;line-height:1.4}
 .picker .ds-document-footer button{flex:none;width:auto;min-height:44px;border-radius:12px;white-space:nowrap}
 
-.ds-send-feedback{margin:8px 0;font-size:12px}.ds-send-feedback p{max-height:4.5em;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin:5px 0 0}
 .ds-live-progress{margin:6px 16px 0;border:1px solid var(--line);border-radius:10px;background:var(--surface);font-size:12px;color:var(--text)}
 .ds-live-progress[hidden]{display:none}
 .ds-live-progress-head{display:flex;align-items:center;gap:8px;padding:7px 11px;list-style:none;min-width:0}
