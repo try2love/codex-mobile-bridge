@@ -62,6 +62,18 @@ class ClaudeContract(unittest.IsolatedAsyncioTestCase):
 
     def sid(self, kind='code'): return claude_model.gateway_id(kind, self.rows[kind]['sessionId'])
 
+    async def test_live_watch_reads_only_the_native_session_not_the_transcript(self):
+        await self.adapter.listing()
+        self.calls.clear()
+        for kind in ('code', 'cowork'):
+            self.rows[kind].update(isRunning=True, pendingToolPermissions=[{'requestId': 'approval', 'input': 'private'}])
+            state = await self.adapter.dispatch('watch-activity', self.sid(kind), {})
+            self.assertEqual(state, {'status': 'active', 'requests': True})
+            self.rows[kind].update(isRunning=False, pendingToolPermissions=[])
+            self.assertEqual(await self.adapter.dispatch('watch-activity', self.sid(kind), {}),
+                             {'status': 'idle', 'requests': False})
+        self.assertEqual([method for _, method, _ in self.calls], ['getSession'] * 4)
+
     async def test_desktop_skill_uses_session_command_and_rechecks_before_send(self):
         commands = [{'name': 'pkg:review', 'description': 'Review', 'content': 'PRIVATE'},
                     {'name': 'color'}, {'name': 'compact'}, {'name': 'remote-control'},

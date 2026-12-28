@@ -956,6 +956,8 @@ class ClaudeCli:
             if owned and (owned.origin != row['origin'] or owned.process.poll() is not None):
                 owned = None
             public = self._public(row)
+            if action == 'watch-activity':
+                return {'status': public['status'], 'requests': bool(public.get('requests'))}
             live = owned is not None
             if action in ('archive-state', 'archive'):
                 profile = self.profile_resolver()

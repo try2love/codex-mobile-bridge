@@ -259,6 +259,29 @@ class AntigravityRevertTests(unittest.TestCase):
             self.assertEqual(len(native), 2)
             self.assertFalse(self.calls)
 
+    def test_live_detail_settles_after_cached_trajectory_without_reading_history_again(self):
+        live = {CID}
+        probe, _, _ = self.manager.sync_watch_source('antigravity', self.sid)
+        with mock.patch.object(self.adapter, '_waiting_state', side_effect=lambda *args, **kw: ({}, set(live))), \
+                mock.patch.object(self.adapter.cli, 'current_model_quota', return_value={}), \
+                mock.patch.object(self.adapter.cli, 'context_window_metadata', return_value={}), \
+                mock.patch.object(self.adapter, 'account_scope', return_value='test'), \
+                mock.patch('bridge.clients.manager.time.monotonic', return_value=100) as clock:
+            initial = self.manager.history_sync('antigravity', self.sid, 'recent', {})
+            self.assertEqual(initial['session']['status'], 'active')
+            before = probe()
+            live.clear()
+            with mock.patch.object(self.adapter.store, 'read_transcript_page') as read:
+                clock.return_value += 3
+                after = probe()
+                read.assert_not_called()
+                self.assertNotEqual(before, after)
+            result = self.manager.history_sync('antigravity', self.sid, 'recent', {})
+            self.assertEqual(result['session']['status'], 'idle')
+            self.assertEqual(result['turns'][-1]['status'], 'completed')
+            clock.return_value += 15
+            self.assertEqual(probe(), after)
+
     def test_native_watch_ignores_writes_to_other_conversations_and_catches_rewind(self):
         db = sqlite3.connect(self.root / 'conversation_summaries.db')
         self.addCleanup(db.close)

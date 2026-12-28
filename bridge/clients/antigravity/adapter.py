@@ -440,20 +440,35 @@ class Antigravity:
                     if effort:
                         message['effort'] = effort
 
+    def _activity(self, row, live, waiting_state=None):
+        key, cid = row['id'], row['nativeId']
+        if waiting_state is None:
+            waiting_state = self._waiting_state(row['surfaceDirKey'], live=live)
+        waiting_by_cid, active_cids = waiting_state
+        hook_requests = self.hooks.pending_approvals_for(key) if self.hooks else []
+        requests = hook_requests + list(waiting_by_cid.get(cid) or [])
+        hooked = bool(self.hooks and self.hooks.has_recent_heartbeat(key))
+        active = row.get('status') == 'active' or hooked or cid in active_cids or bool(requests)
+        return active, requests, hooked
+
+    def watch_activity(self, sid):
+        # A one-message detail still aligns to a full turn. Recheck only
+        # the summary, hook and trajectory controls after the disk goes quiet.
+        row = self.store.resolve_session(sid)
+        if not row:
+            raise ValueError('找不到 Antigravity 聊天')
+        active, requests, _ = self._activity(row, self._available(row['surfaceDirKey']))
+        return {'status': 'active' if active else 'idle', 'requests': requests}
+
     def _session(self, row, *, live=None, waiting_state=None, queued_count=None):
         key = row['id']
         cid = row['nativeId']
         surface = row['surfaceDirKey']
         if live is None:
             live = self._available(surface)
-        waiting_by_cid, active_cids = waiting_state if waiting_state is not None else self._waiting_state(surface, live=live)
-        hook_requests = self.hooks.pending_approvals_for(key) if self.hooks else []
-        native_requests = list(waiting_by_cid.get(cid) or [])
-        requests = hook_requests + native_requests
+        active, requests, hooked = self._activity(row, live, waiting_state)
         if queued_count is None:
             queued_count = len(self.hooks.get_queued_items(key)) if self.hooks else 0
-        hooked = bool(self.hooks and self.hooks.has_recent_heartbeat(key))
-        active = row.get('status') == 'active' or hooked or (cid in active_cids) or bool(requests)
         work_mode = self._settings.get(key, {}).get('workMode')
         collaboration_mode = work_mode if (live and work_mode in ('default', 'plan')) else 'default'
         saved_settings = self._settings.get(key, {})

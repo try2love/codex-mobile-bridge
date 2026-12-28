@@ -885,10 +885,12 @@ class Claude:
         if not saved:
             raise ValueError('找不到 Claude 会话')
         kind, native = saved['backend'], saved['nativeId']
-        if action == 'record-location':
+        if action in ('record-location', 'watch-activity'):
             fresh = model.session(kind, await self.desktop.call(kind, 'getSession', native))
             if fresh['id'] != sid:
                 raise BridgeUnavailable('Claude 会话身份已变化，请刷新后重试')
+            if action == 'watch-activity':
+                return {'status': fresh['status'], 'requests': bool(fresh.get('requests'))}
             return {'path': await asyncio.to_thread(metadata_record_path, self.discovery.get('dataHome'), kind, native)}
         if action == 'image':
             if 'mobileImage' not in self.desktop.capabilities.get(kind, []):
@@ -1120,6 +1122,10 @@ class Claude:
         if _rejected(result):
             raise BridgeUnavailable('桌面未接受操作，请检查原会话')
         return {'status': 'accepted'}
+
+    def watch_activity(self, sid):
+        # A legacy mobileDetail can include the entire transcript even with a limit.
+        return self.call('watch-activity', sid, timeout=10)
 
     def record_path(self, sid):
         if sid in self.index:

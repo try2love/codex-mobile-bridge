@@ -1827,15 +1827,45 @@ class DesktopSessions:
         if path.suffix in ('.db', '.sqlite'):
             paths.append(path.with_name(path.name + '-wal'))
 
+        # A native writer may flush the final message *before* it clears
+        # its busy flag. Check just the head after a quiet live interval.
+        # Subscribers share this probe. No timer reads an idle transcript.
+        observed = None
+        due = delay = serial = 0
+
         def probe():
+            nonlocal observed, due, delay, serial
             self.require_enabled(provider)
             stamps = tuple(history_sync.watch_file(item) for item in paths)
             if cursor:
                 stamps += (cursor(),)
-            if any(stamps):
-                with self.read_lock:
-                    return self.binding_epochs[provider], stamps
-            return None
+            if not any(stamps):
+                return None
+            with self.read_lock:
+                binding = self.binding_epochs[provider]
+                identity = (provider, sid, binding, id(adapter))
+                view = getattr(self, 'history_views', {}).get(identity)
+                # Another conversation may evict the body projection. Keep
+                # monitoring this visible turn until a new head or binding.
+                prior = observed[2] if observed and observed[0] == binding else None
+                live = view.get('liveHead', prior) if view else prior
+            now = time.monotonic()
+            marker = binding, stamps, live
+            if marker != observed:
+                observed = marker
+                delay = 2.5
+                due = now + delay
+            elif live and now >= due:
+                if callable(getattr(type(adapter), 'watch_activity', None)):
+                    state = adapter.watch_activity(sid)
+                else:
+                    state = self.call(provider, 'detail', sid, {'historyLimit': 1}).get('session') or {}
+                delay = min(10, delay * 2)
+                due = time.monotonic() + delay
+                if (state.get('status') in ('active', 'idle') and
+                        (state['status'], bool(state.get('requests'))) != live):
+                    serial += 1
+            return binding, stamps, serial
 
         return probe, lambda old, delay: time.sleep(delay), .2
 
@@ -2164,8 +2194,12 @@ class DesktopSessions:
                 # Do not republish a concurrent reader's invalidated projection.
                 if current is cached:
                     if not reuse_slice:
+                        live = (current or {}).get('liveHead')
+                        if mode == 'recent':
+                            live = ((session.get('status'), bool(session.get('requests')))
+                                    if session.get('status') == 'active' or session.get('requests') else None)
                         self.history_views[identity] = {**view, 'expires': time.monotonic() + 45,
-                                                        'cwd': session.get('cwd'), 'idle': idle}
+                                                        'cwd': session.get('cwd'), 'idle': idle, 'liveHead': live}
                     self.history_views.move_to_end(identity)
                     while len(self.history_views) > 4:
                         self.history_views.popitem(last=False)
