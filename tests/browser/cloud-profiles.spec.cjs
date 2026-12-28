@@ -31,6 +31,7 @@ const styles = [
 const scripts = [
   'web/shared/i18n.js',
   'web/shared/dialog-dismiss.js',
+  'desktop/features/clients/settings.js',
   'desktop/shell/layout.js',
   'desktop/features/overview/overview.js',
   'desktop/features/connections/cloud.js',

@@ -931,6 +931,7 @@ test('the custom server form keeps a readable GitHub link and its login draft ac
   await origin.fill('https://relay.example.test:9443');await login.fill('example@example.test');
   for(const [theme,surface] of [['light','rgb(255, 255, 255)'],['dark','rgb(34, 39, 49)']]){
     await page.emulateMedia({colorScheme:theme});
+    await page.evaluate(value=>document.documentElement.dataset.theme=value,theme);
     await expect(modal).toHaveCSS('background-color',surface);
     expect((await server.boundingBox()).height).toBeGreaterThanOrEqual(40);
     const ratios=await modal.evaluate(node=>{
