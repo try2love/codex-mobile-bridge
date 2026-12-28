@@ -172,7 +172,8 @@ window.BridgeUpdates=(()=>{
       reopen=true;
     };
     try{
-      if(!window.BridgeDirect&&!window.BridgeSharedRelay&&!window.BridgeChannelLink?.alternate&&!preferStream&&typeof WebSocket==='function'){
+      if(!window.BridgeDirect&&!window.BridgeCloudWorkbench&&!window.BridgeSharedRelay&&
+          !window.BridgeChannelLink?.alternate&&!preferStream&&typeof WebSocket==='function'){
         // The ordinary gateway gives the browser an upgrade; proxies that
         // cannot upgrade can deliver the same invalidations as a stream.
         let received=false;
