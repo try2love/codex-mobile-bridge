@@ -279,7 +279,8 @@ test('prediction generation requires one explicit action and waits for a live up
   await menu.click();
   const action = page.locator('.toolbar-menu[open] .toolbar-prediction');
   await expect(action).toBeVisible();
-  await expect(action).toContainText('可能消耗模型额度');
+  await expect(action).toHaveText('生成输入建议');
+  await expect(action.locator('small')).toBeHidden();
   await action.click();
   await page.evaluate(() => {
     state.composerPrediction.status = 'pending';
@@ -297,7 +298,7 @@ test('prediction generation requires one explicit action and waits for a live up
   await input.focus();
   await expect(input).toHaveAttribute('placeholder', '帮我运行测试');
   await menu.click();
-  await expect(action).toContainText('采用建议');
+  await expect(action).toHaveText('采用建议');
   await action.click();
   await expect(input).toHaveValue('帮我运行测试');
   expect(await page.evaluate(() => __predictionCalls.map(c => c.body.generate))).toEqual([true, false]);

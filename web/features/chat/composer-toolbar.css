@@ -626,10 +626,6 @@
   margin: 8px 0;
   text-align: left;
 }
-.toolbar-prediction small {
-  color: var(--muted);
-  font-size: 12px;
-}
 .toolbar-suggestion-settings {
   display: flex;
   align-items: center;

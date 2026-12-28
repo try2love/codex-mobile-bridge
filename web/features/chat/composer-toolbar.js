@@ -818,7 +818,7 @@ class ComposerToolbar {
       const { button, copy, reason } = item;
       const disabled = !this.enabled(id);
       if (button.disabled !== disabled) button.disabled = disabled;
-      const explanation = id === 'prediction' ? this.prediction.detail : button.disabled
+      const explanation = button.disabled && id !== 'prediction'
         ? (this.available(id) && this.controls[id].title) ||
           ComposerUI.t('当前接入不支持此功能')
         : '';
@@ -1443,12 +1443,12 @@ class ComposerPrediction {
     if (button.disabled !== disabled) button.disabled = disabled;
     const label = scope.manageUpdate ? '接入组件待更新' : scope.status === 'unavailable' ? '输入建议' : review ? '查看建议' : ready ? '采用建议' : retry ? '重新读取建议' : generate ? '生成输入建议'
       : scope.status === 'empty' ? '暂无输入建议' : scope.status === 'ready' ? '正在读取建议…' : '正在生成输入建议…';
-    this.detail = scope.reason ? ComposerUI.t(scope.reason) : ready ? ComposerUI.t('也可按空格填入草稿')
+    const detail = scope.reason ? ComposerUI.t(scope.reason) : ready ? ComposerUI.t('也可按空格填入草稿')
       : generate && scope.source === 'claude-code-confirm' ? ComposerUI.t('确认后使用本机 Claude Code')
       : generate ? ComposerUI.t(scope.optionsVersion === undefined
         ? '旧版接入使用默认提示词，可能消耗模型额度' : '仅本次，可能消耗模型额度') : '';
     this.toolbar.shortLabels.prediction = generate ? '生成建议' : label;
     ComposerUI.attribute(button, 'aria-label', ComposerUI.t(label));
-    ComposerUI.attribute(button, 'title', [ComposerUI.t(label), this.detail].filter(Boolean).join(' · '));
+    ComposerUI.attribute(button, 'title', [ComposerUI.t(label), detail].filter(Boolean).join(' · '));
   }
 }
