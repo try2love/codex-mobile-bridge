@@ -38,20 +38,24 @@ class Source:
             while not self.stop.is_set():
                 try:
                     probe, wait, interval = self.factory()
-                    previous = probe()
-                    self.publish()
-                    failures = 0
-                    while not self.stop.is_set():
-                        if wait is None:
-                            self.stop.wait(interval)
-                        else:
-                            wait(previous, interval)
-                        if self.stop.is_set():
-                            break
-                        value = probe()
-                        if value != previous:
-                            previous = value
-                            self.publish()
+                    try:
+                        previous = probe()
+                        self.publish()
+                        failures = 0
+                        while not self.stop.is_set():
+                            if wait is None:
+                                self.stop.wait(interval)
+                            else:
+                                wait(previous, interval)
+                            if self.stop.is_set():
+                                break
+                            value = probe()
+                            if value != previous:
+                                previous = value
+                                self.publish()
+                    finally:
+                        if hasattr(wait, 'close'):
+                            wait.close()
                 except Exception:
                     if not self.state[1]:
                         self.publish(failed=True)

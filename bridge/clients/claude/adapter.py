@@ -109,6 +109,7 @@ class Claude:
         self.native_descriptor = descriptor
         self.cli = ClaudeCli(self.directory.parent/'uploads', control_directory=self.directory/'cli-owned',
                              **({'profile_resolver': lambda: None} if desktop_only else {}))
+        self.session_events = self.cli.session_events
         if desktop_only:
             hosts = self.hosts = None
             wsl_entries = None
@@ -1131,6 +1132,15 @@ class Claude:
     def watch_activity(self, sid):
         # A legacy mobileDetail can include the entire transcript even with a limit.
         return self.call('watch-activity', sid, timeout=10)
+
+    def native_watch(self, sid):
+        # A managed SSH/WSL reader already receives the same CLI frames.
+        # Never start an owner or look up a remote path to create a watch.
+        with self.remote_cli.lock:
+            if sid not in self.remote_cli.owned:
+                return None
+        from bridge.features.sessions.changes import SessionWait
+        return SessionWait((), self.remote_cli.session_events, sid)
 
     def record_path(self, sid):
         if sid in self.index:

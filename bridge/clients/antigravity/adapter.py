@@ -13,6 +13,7 @@ import time
 
 from bridge.clients.errors import BridgeUnavailable, ResumePreflightBlocked
 from bridge.clients.file_mentions import file_mentions
+from bridge.features.sessions.changes import SessionEvents
 from bridge.features.sessions.create import ArchiveNotSent
 from bridge.features.sessions.timing import instant_ms, turn_clock
 from bridge.features.workspace.uploads import MAX_FILE, MAX_FILES, MAX_TOTAL, image_type
@@ -56,6 +57,7 @@ class Antigravity:
         self.store = AntigravityStore(self.directory/'scratch', home=self.home)
         self.cli = AntigravityCli(self.home, model_catalog=model_catalog)
         self.hooks = None
+        self.session_events = SessionEvents()
         self._lease = None
         self._lock = threading.RLock()
         self._request_local = threading.local()
@@ -195,7 +197,8 @@ class Antigravity:
             if self._lease is None:
                 self._lease = profile_lease(plugin_directory(self.home, writable=True)/'gateway.lock')
             try:
-                self.hooks = HookIPCServer(self.directory, session_resolver=self._hook_session)
+                self.hooks = HookIPCServer(self.directory, session_resolver=self._hook_session,
+                                           session_events=self.session_events)
                 return ensure_plugin(self.directory, self.home, automatic=automatic)
             except Exception:
                 if self.hooks:
@@ -394,6 +397,14 @@ class Antigravity:
         sequence = row.get('lastUserInputStepIndex')
         started = instant_ms(row.get('lastUserInputAt'))
         count = row.get('stepCount')
+        # Some native summaries record last_user_input_time without an index.
+        # Match that boundary to a visible user step at the log's second precision.
+        if 'lastUserInputStepIndex' not in row and started:
+            sequence = turn.get('sequence')
+            user = next((msg for msg in turn.get('messages', ()) if msg.get('role') == 'user'
+                         and msg.get('id') == f'step-{sequence}-user'), None)
+            if not user or (instant_ms(user.get('timestamp')) or 0) // 1000 != started // 1000:
+                return
         if (type(sequence) is not int or sequence != turn.get('sequence') or not started
                 or type(count) is not int or not 0 <= sequence < count or page.get('_lastStepIndex') != count - 1):
             return
@@ -546,16 +557,22 @@ class Antigravity:
         db = Path(row['surfaceRoot']) / 'conversation_summaries.db'
         wal = db.with_name(db.name + '-wal')
         previous = cursor = None
+        seen = 0
 
-        def probe():
-            nonlocal previous, cursor
+        def probe(revision):
+            nonlocal previous, cursor, seen
             marker = watch_file(db), watch_file(wal)
+            before = cursor
             if previous != marker:
                 cursor = self.store.summary_cursor(db, row['nativeId'])
-                previous = marker
+                # A concurrent native transaction can make this read unavailable.
+                previous = marker if cursor is not None else None
+            if seen != revision or (before and cursor and before[2:] != cursor[2:]):
+                self.cli.activity_changed(row['surfaceDirKey'])
+            seen = revision
             return cursor
 
-        return probe
+        return probe, (db, wal)
 
     def record_snapshot(self, sid):
         """Bind cached history to the native cursor even when JSONL hasn't changed."""

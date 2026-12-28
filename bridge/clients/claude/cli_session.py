@@ -22,6 +22,7 @@ from bridge.clients.errors import BridgeUnavailable, ResumePreflightBlocked
 from bridge.clients.uploads import DesktopUploads
 from bridge.features.accounts.models import supports_effort, valid_effort
 from bridge.features.sessions.stream_json import json_records
+from bridge.features.sessions.changes import SessionEvents
 from bridge.features.sessions.display_metadata import confirm_native_title
 
 
@@ -475,7 +476,8 @@ def _saved(path, origin):
 
 
 class _Owned:
-    def __init__(self, process, origin, native, cwd, *, spawn=None, control_directory=None):
+    def __init__(self, process, origin, native, cwd, *, spawn=None, control_directory=None, notify=None):
+        self.notify = notify
         self.process, self.origin, self.native, self.cwd = process, origin, native, cwd
         self.connection_token = str(uuid.uuid4())
         self.condition = threading.Condition()
@@ -571,12 +573,18 @@ class _Owned:
                     elif kind == 'assistant':
                         self.events.append(event)
                     self.condition.notify_all()
+                if self.notify and (kind in ('assistant', 'result', 'control_request', 'control_cancel_request',
+                                             'prompt_suggestion') or
+                                    kind == 'system' and event.get('subtype') in ('status', 'compact_boundary')):
+                    self.notify()
                 if mismatched and (sys.platform != 'win32' or self.native_process is not None):
                     self.close()
         finally:
             with self.condition:
                 self.finished = True
                 self.condition.notify_all()
+            if self.notify:
+                self.notify()
 
     def write(self, frame):
         with self.condition:
@@ -670,6 +678,7 @@ class ClaudeCli:
         self.upload_root = Path(upload_root) if upload_root is not None else None
         self.control_directory = Path(control_directory) if control_directory is not None else None
         self.owned = {}
+        self.session_events = SessionEvents()
         self.index = {}
         self.auth_cache = None
         self.auth_refreshing = False
@@ -901,7 +910,8 @@ class ClaudeCli:
         process = subprocess.Popen(command, cwd=str(project), env=env, stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                                    encoding='utf-8', errors='replace', bufsize=1)
-        owned = _Owned(process, origin, native, str(project), spawn=spawn, control_directory=self.control_directory)
+        owned = _Owned(process, origin, native, str(project), spawn=spawn, control_directory=self.control_directory,
+                       notify=lambda: self.session_events.publish(sid))
         try:
             owned.catalog = owned.control({'subtype': 'initialize', 'hooks': None}, timeout=30)
             owned.bind_native_process()
@@ -1069,7 +1079,8 @@ class ClaudeCli:
                 process = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE,
                                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                                            encoding='utf-8', errors='replace', bufsize=1)
-                owned = _Owned(process, profile['origin'], native, cwd, spawn=spawn, control_directory=self.control_directory)
+                owned = _Owned(process, profile['origin'], native, cwd, spawn=spawn, control_directory=self.control_directory,
+                               notify=lambda: self.session_events.publish(sid))
                 try:
                     owned.catalog = owned.control({'subtype': 'initialize', 'hooks': None}, timeout=30)
                     owned.bind_native_process()

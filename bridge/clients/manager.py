@@ -40,6 +40,7 @@ from bridge.features.sessions.stream_json import has_stored_text
 from bridge.features.sessions.tool_images import public_turns
 from bridge.features.sessions.file_changes import PRIVATE_FIELDS, recorded_changes
 from bridge.features.sessions import sync as history_sync
+from bridge.features.sessions.changes import SessionWait
 from bridge.features.sessions.display_metadata import DisplayMetadata, RenameCommands
 from bridge.features.sessions.organization_commands import OrganizationCommands
 from bridge.features.sessions.organization import OrganizationNotSent
@@ -1821,6 +1822,24 @@ class DesktopSessions:
         adapter = self.adapters.get(provider)
         if adapter is None:
             return None
+        epoch = self.binding_epochs[provider]
+
+        def current():
+            if self.binding_epochs[provider] != epoch or self.adapters.get(provider) is not adapter:
+                raise ValueError('原生会话接入已变化')
+
+        if callable(getattr(type(adapter), 'native_watch', None)):
+            try:
+                native = adapter.native_watch(sid)
+            except (OSError, ValueError, KeyError):
+                native = None
+            if native is not None:
+                def native_probe():
+                    self.require_enabled(provider)
+                    current()
+                    return epoch, native.revision
+
+                return native_probe, native, native.interval
         try:
             raw = adapter.record_path(sid)
             path = Path(raw) if raw else None
@@ -1831,17 +1850,20 @@ class DesktopSessions:
             # read at a conservative interval.
             return None
         paths = [path]
-        cursor = None
-        if path.name == 'transcript.jsonl':
-            paths.append(path.with_name('transcript_full.jsonl'))
-            if callable(getattr(type(adapter), 'watch_cursor', None)):
-                try:
-                    cursor = adapter.watch_cursor(sid)
-                except (OSError, ValueError, KeyError, BridgeUnavailable):
-                    return None
-        if path.suffix in ('.db', '.sqlite'):
+        cursor, cursor_paths = None, ()
+        if callable(getattr(type(adapter), 'watch_cursor', None)):
+            try:
+                cursor, cursor_paths = adapter.watch_cursor(sid)
+            except (OSError, ValueError, KeyError, BridgeUnavailable):
+                return None
+            if path.name in ('transcript.jsonl', 'transcript_full.jsonl'):
+                paths = [path.with_name(name) for name in ('transcript.jsonl', 'transcript_full.jsonl')]
+            elif path in cursor_paths:
+                paths = []  # A shared database write must match this conversation.
+        elif path.suffix in ('.db', '.sqlite'):
             paths.append(path.with_name(path.name + '-wal'))
 
+        wait = SessionWait([*paths, *cursor_paths], getattr(adapter, 'session_events', None), sid)
         # A native writer may flush the final message *before* it clears
         # its busy flag. Check just the head after a quiet live interval.
         # Subscribers share this probe. No timer reads an idle transcript.
@@ -1851,13 +1873,16 @@ class DesktopSessions:
         def probe():
             nonlocal observed, due, delay, serial
             self.require_enabled(provider)
+            current()
+            revision = wait.revision
             stamps = tuple(history_sync.watch_file(item) for item in paths)
             if cursor:
-                stamps += (cursor(),)
-            if not any(stamps):
+                stamps += (cursor(revision),)
+            if not any(stamps) and not revision:
                 return None
             with self.read_lock:
-                binding = self.binding_epochs[provider]
+                current()
+                binding = epoch
                 identity = (provider, sid, binding, id(adapter))
                 view = getattr(self, 'history_views', {}).get(identity)
                 # Another conversation may evict the body projection. Keep
@@ -1865,7 +1890,7 @@ class DesktopSessions:
                 prior = observed[2] if observed and observed[0] == binding else None
                 live = view.get('liveHead', prior) if view else prior
             now = time.monotonic()
-            marker = binding, stamps, live
+            marker = binding, stamps, live, revision
             if marker != observed:
                 observed = marker
                 delay = 2.5
@@ -1880,9 +1905,9 @@ class DesktopSessions:
                 if (state.get('status') in ('active', 'idle') and
                         (state['status'], bool(state.get('requests'))) != live):
                     serial += 1
-            return binding, stamps, serial
+            return binding, stamps, serial, revision
 
-        return probe, lambda old, delay: time.sleep(delay), .2
+        return probe, wait, wait.interval
 
     @staticmethod
     def _history_source_window(provider, page):

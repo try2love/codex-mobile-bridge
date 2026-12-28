@@ -106,6 +106,21 @@ def saved_target(home, sid):
         return _target(db, sid, allow_index_only=True)
 
 
+def saved_cursor(home, sid):
+    # Only indexed tail metadata. A write to a different conversation in the
+    # same SQLite/WAL pair must not trigger another renderer snapshot.
+    with _history(home) as db:
+        row = _target(db, sid, allow_index_only=True)
+        if row.get('indexOnly'):
+            return row['updatedAt'], row['archived']
+        session = db.execute('SELECT time_updated FROM cli.session WHERE id=?', (sid,)).fetchone()
+        message = db.execute('SELECT id,time_updated FROM cli.message WHERE session_id=? '
+                             'ORDER BY sequence DESC,time_created DESC,id DESC LIMIT 1', (sid,)).fetchone()
+        part = message and db.execute('SELECT id,time_updated FROM cli.part WHERE session_id=? AND message_id=? '
+                                      'ORDER BY sequence DESC LIMIT 1', (sid, message[0])).fetchone()
+        return row['updatedAt'], row['archived'], tuple(session), tuple(message or ()), tuple(part or ())
+
+
 def resume_workspace(home, sid):
     try:
         row = saved_target(home, sid)

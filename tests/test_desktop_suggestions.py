@@ -139,7 +139,7 @@ class DraftTests(unittest.TestCase):
         for frames, expected in (([turn, event], 'follow up'), ([event], None),
                                  ([turn, dict(event, session_id='other')], None),
                                  ([dict(turn, is_error=True), event], None), ([turn, event, turn], None)):
-            owned = SimpleNamespace(process=SimpleNamespace(stdout=map(json.dumps, frames)), active=False,
+            owned = SimpleNamespace(process=SimpleNamespace(stdout=map(json.dumps, frames)), active=False, notify=None,
                                     pending={}, events=[], condition=threading.Condition(), native='native', suggestion=None)
             _Owned._read(owned)
             self.assertEqual(owned.suggestion, expected)

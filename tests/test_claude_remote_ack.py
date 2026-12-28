@@ -57,7 +57,8 @@ class RemoteDurableAckTests(unittest.TestCase):
         for kind in (RemoteClaudeCli, WslClaudeCli):
             with self.subTest(kind=kind.transport_kind):
                 cli, owner, process, host_id, _, _ = self.adapter(kind)
-                def new_owner(proc, origin, native, cwd):
+                def new_owner(proc, origin, native, cwd, *, notify):
+                    owner.notify = notify
                     owner.origin, owner.native, owner.cwd = origin, native, cwd
                     return owner
                 with patch('bridge.clients.claude.remote.subprocess.Popen', return_value=process), \
@@ -65,6 +66,12 @@ class RemoteDurableAckTests(unittest.TestCase):
                     result = cli.create(host_id, 'fixture', owner.origin, owner.cwd, 'first request')
                 self.assertEqual(result['status'], 'ready')
                 owner.write.assert_called_once()
+                sid, = cli.owned
+                changed = Mock()
+                unsubscribe = cli.session_events.subscribe(sid, changed)
+                owner.notify()
+                unsubscribe()
+                changed.assert_called_once_with()
                 self.assertFalse(hasattr(owner, 'user_acks'))
 
     def test_send_accepts_saved_uuid_without_echo_for_ssh_and_wsl(self):
@@ -91,7 +98,7 @@ class RemoteDurableAckTests(unittest.TestCase):
 
     def test_create_unconfirmed_write_keeps_original_owner_and_does_not_retry(self):
         cli, owner, process, host_id, _, _ = self.adapter(RemoteClaudeCli, save=False, finished=True)
-        def new_owner(proc, origin, native, cwd):
+        def new_owner(proc, origin, native, cwd, *, notify):
             owner.origin, owner.native, owner.cwd = origin, native, cwd
             return owner
         with patch('bridge.clients.claude.remote.subprocess.Popen', return_value=process), \

@@ -272,6 +272,27 @@ class ZCodeDesktop:
     def release_window(self):
         self.window_binding = None
 
+    def watch_cursor(self, sid):
+        from bridge.clients.zcode.history import saved_cursor
+        from bridge.features.sessions.sync import watch_file
+        files = (self.home/'tasks-index.sqlite', self.home.parent/'cli/db/db.sqlite')
+        paths = [p for db in files for p in (db, db.with_name(db.name+'-wal'))]
+        previous = cursor = None
+
+        def probe(_revision):
+            nonlocal previous, cursor
+            marker = tuple(map(watch_file, paths))
+            if previous != marker:
+                try:
+                    cursor = saved_cursor(self.home, sid)
+                except (ValueError, OSError):
+                    # Older schemas lack per-record modification times.
+                    cursor = marker
+                previous = marker
+            return cursor
+
+        return probe, paths
+
     def record_path(self, sid):
         from bridge.clients.zcode.history import saved_target
         row = saved_target(self.home, sid)

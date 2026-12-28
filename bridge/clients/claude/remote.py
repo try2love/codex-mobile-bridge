@@ -24,6 +24,7 @@ from bridge.clients.claude.cli_session import (_Owned, _message_content, _skill_
 from bridge.clients.codex.remote import ssh_command
 from bridge.clients.errors import BridgeUnavailable
 from bridge.features.sessions.stream_json import JsonReader, JsonStream
+from bridge.features.sessions.changes import SessionEvents
 from bridge.features.network.retry import ConnectionUnavailable, TransportUnavailable, ssh_connection
 from bridge.features.network.stdio import run_with_input
 from bridge.clients.uploads import DesktopUploads
@@ -119,6 +120,7 @@ class RemoteClaudeCli:
         return _remote(alias, request, **options)
 
     def __init__(self, hosts=None):
+        self.session_events = SessionEvents()
         self.hosts = hosts
         self.lock = threading.RLock()
         self.index = {}
@@ -407,7 +409,7 @@ class RemoteClaudeCli:
         except OSError:
             process.terminate()
             raise BridgeUnavailable('SSH Claude Code 新建结果不明，请检查会话列表') from None
-        owned = _Owned(process, origin, native, cwd)
+        owned = _Owned(process, origin, native, cwd, notify=lambda: self.session_events.publish(sid))
         with owned.condition:
             owned.condition.wait_for(lambda: owned.preflight is not None or owned.finished, timeout=20)
             blocked = owned.preflight and owned.preflight.get('status') == 'blocked'
@@ -604,7 +606,8 @@ class RemoteClaudeCli:
                 except OSError:
                     process.terminate()
                     raise BridgeUnavailable('SSH Claude Code 恢复结果不明，请检查原会话') from None
-                owned = _Owned(process, row['origin'], row['nativeId'], row['cwd'])
+                owned = _Owned(process, row['origin'], row['nativeId'], row['cwd'],
+                               notify=lambda: self.session_events.publish(sid))
                 with owned.condition:
                     owned.condition.wait_for(lambda: owned.preflight is not None or owned.finished, timeout=20)
                     blocked = owned.preflight and owned.preflight.get('status') == 'blocked'
