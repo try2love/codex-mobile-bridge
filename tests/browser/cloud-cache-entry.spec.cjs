@@ -117,3 +117,54 @@ for(const platform of ['iOS','HarmonyOS'])test(platform+' gets a verified snapsh
   expect(await page.evaluate(()=>[OfflineChatReader.enabled,csrf])).toEqual([false,'live']);
  }finally{release();}
 });
+
+for(const local of [true,false])test('inline reply images use the authenticated phone view '+(local?'direct':'relay'),async({page,baseURL})=>{
+  // Match the app-owned WebView, which accepts local image object URLs.
+  await page.route('**/?case=success',async route=>{
+    const response=await route.fetch(),headers=response.headers();
+    headers['content-security-policy']=headers['content-security-policy'].replace("img-src 'self' data:","img-src 'self' data: blob:");
+    await route.fulfill({response,headers});
+  });
+  await page.goto('/?case=success');
+  await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);
+  await page.evaluate(()=>BridgeFeatures.load('chat'));
+  const grant='8'.repeat(32), prefix=local?'/d/'+grant:'';
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8XcAAAAASUVORK5CYII=','base64');
+  const requests=[];
+  await page.route('**/api/sessions/11111111-1111-4111-8111-111111111111/files/*',async route=>{
+    const req=route.request();
+    const verified=req.headers()['x-cmb-cloud-view']===grant;
+    requests.push({path:new URL(req.url()).pathname,verified,kind:req.resourceType()});
+    return route.fulfill({status:verified?200:403,contentType:'image/png',body:verified?png:Buffer.alloc(0)});
+  });
+  await page.route('**/__mobile_host.js',route=>route.fulfill({contentType:'text/javascript',body:readFileSync(path.join(root,'mobile/shared/cloud/src/host.js'))}));
+  await page.evaluate(({local,grant,prefix})=>{
+    history.replaceState(null,'',local?prefix+'/':'/#cmb-cloud='+grant);
+  },{local,grant,prefix});
+  await page.addScriptTag({url:baseURL+'/__mobile_host.js'});
+  await page.evaluate(prefix=>{
+    const box=document.createElement('div');
+    box.id='reply-image-test';box.style.cssText='position:fixed;inset:0;z-index:20;overflow:auto;background:white';
+    document.body.prepend(box);
+    const files=['settings','fast'].map((id,index)=>({id:String(index).repeat(64),image:true,reference:'/project/'+id+'.png',name:id+'.png'}));
+    renderMarkdown(box,'![设置按钮](/project/settings.png)\n\n![Fast 标识](/project/fast.png)\n\n![外部](https://outside.invalid/a.png)',files,
+      file=>prefix+'/api/sessions/11111111-1111-4111-8111-111111111111/files/'+file.id);
+    const far=document.createElement('div');
+    far.style.marginTop='300vh';far.id='deferred-test';box.append(far);
+    renderMarkdown(far,'![稍后](/project/settings.png)',files,
+      ()=>prefix+'/api/sessions/11111111-1111-4111-8111-111111111111/files/'+'a'.repeat(64));
+  },prefix);
+  const images=page.locator('#reply-image-test > .markdown-body img');
+  await expect(images).toHaveCount(2);
+  await expect.poll(()=>images.evaluateAll(items=>items.map(n=>n.naturalWidth>0)),{timeout:3500}).toEqual([true,true]);
+  expect(requests).toHaveLength(2);
+  expect(requests.every(r=>r.verified&&r.kind==='fetch')).toBeTruthy();
+  expect(await images.first().getAttribute('data-image-preview')).toBe(prefix+'/api/sessions/11111111-1111-4111-8111-111111111111/files/'+'0'.repeat(64));
+  await images.first().click();
+  await expect.poll(()=>page.locator('#image-preview-dialog img').evaluate(img=>img.naturalWidth)).toBe(1);
+  expect(requests).toHaveLength(2);
+  await page.keyboard.press('Escape');
+  await page.locator('#deferred-test').scrollIntoViewIfNeeded();
+  await expect.poll(()=>requests.length).toBe(3);
+  await expect(page.locator('#reply-image-test a')).toHaveAttribute('href','https://outside.invalid/a.png');
+});

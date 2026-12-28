@@ -45,10 +45,11 @@
     removeItem(key){if(!(key in snapshot()))return;storageCall({key,value:null});delete saved[key];}
   };
   const images=new WeakMap(), activeImages=new Set();
-  let imageWatch;
+  let imageWatch,nearby;
   function releaseImage(image){
     const state=images.get(image);if(!state)return;
-    images.delete(image);activeImages.delete(image);state.abort.abort();
+    images.delete(image);activeImages.delete(image);nearby?.unobserve(image);
+    if(--state.resource.users===0)state.resource.abort.abort();
     if(state.url)URL.revokeObjectURL(state.url);
   }
   function watchImages(){
@@ -60,17 +61,26 @@
   // Image elements cannot attach the view header. Keep the capability out of
   // image URLs and load only this loopback's API images through the same fetch.
   const gateway=url=>url.origin===location.origin&&(local?window.BridgeRelayPath(url.pathname):url.pathname).startsWith('/api/');
-  window.BridgeCloudImageSource=(image,source)=>{
+  window.BridgeCloudImageSource=(image,source,original)=>{
     releaseImage(image);
     let url;try{url=new URL(source,location.href);}catch{image.src=source;return;}
     if(!gateway(url)){image.src=source;return;}
     watchImages();
-    const state={abort:new AbortController(),before:image.getAttribute('src'),url:null};
+    // A viewer may borrow this exact authenticated request while its source is
+    // still mounted. Each element owns its own URL and can close independently.
+    const other=images.get(original);
+    const resource=other?.resource.href===url.href&&original.isConnected&&
+      original.getAttribute('src')===(other.url??other.before)
+      ? other.resource : {href:url.href,abort:new AbortController(),users:0};
+    resource.users++;
+    const state={resource,before:image.getAttribute('src'),url:null};
     images.set(image,state);activeImages.add(image);
-    const current=()=>images.get(image)===state&&!state.abort.signal.aborted;
-    Promise.resolve().then(()=>window.fetch(url.href,{signal:state.abort.signal,redirect:'error',credentials:'omit'}))
-      .then(response=>{if(!response.ok)throw new Error('Cloud image unavailable');return response.blob();})
-      .then(blob=>{
+    const current=()=>images.get(image)===state&&!resource.abort.signal.aborted;
+    state.load=()=>{
+      state.load=null;
+      resource.request??=Promise.resolve().then(()=>window.fetch(url.href,{signal:resource.abort.signal,redirect:'error',credentials:'omit'}))
+        .then(response=>{if(!response.ok)throw new Error('Cloud image unavailable');return response.blob();});
+      resource.request.then(blob=>{
         if(!current())return;
         if(!image.isConnected||image.getAttribute('src')!==state.before){releaseImage(image);return;}
         state.url=URL.createObjectURL(blob);image.src=state.url;
@@ -79,6 +89,15 @@
         const connected=image.isConnected&&image.getAttribute('src')===state.before;releaseImage(image);
         if(connected)image.dispatchEvent(new Event('error'));
       });
+    };
+    if(image.loading==='lazy'&&typeof IntersectionObserver==='function'){
+      nearby??=new IntersectionObserver(entries=>{
+        for(const {target,isIntersecting} of entries)if(isIntersecting){
+          nearby.unobserve(target);images.get(target)?.load?.();
+        }
+      },{rootMargin:'320px'});
+      nearby.observe(image);
+    }else state.load();
   };
   window.BridgeCloudImageSource.release=releaseImage;
   const request=window.fetch.bind(window);

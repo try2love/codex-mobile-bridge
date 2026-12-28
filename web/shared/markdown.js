@@ -169,12 +169,14 @@
           if (destination?.file?.image) {
             const image = document.createElement('img');
             image.className = 'artifact-image';
-            image.src = destination.url;
+            image.decoding = 'async';
             image.alt = label;
             image.loading = 'lazy';
             image.dataset.imagePreview = destination.url; image.dataset.imageName = label;
             image.tabIndex = 0; image.setAttribute('role', 'button');
             parent.append(image);
+            if (window.BridgeCloudImageSource) window.BridgeCloudImageSource(image, destination.url);
+            else image.src = destination.url;
           } else if (destination) {
             // Remote images remain links instead of making background requests.
             const anchor = link(destination.url, token.attrGet('title'));

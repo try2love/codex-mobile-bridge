@@ -166,7 +166,7 @@
     current.onload = () => { if (image === current && current.isConnected && dialog.open) { status.textContent = ''; measure(); } };
     current.onerror = () => { if (image === current && current.isConnected) { current.hidden = true; status.textContent = t('图片加载失败，请关闭后重试。'); } };
     content.replaceChildren(current); if (!dialog.open) dialog.showModal(); observer.observe(content);
-    if(window.BridgeCloudImageSource)window.BridgeCloudImageSource(current,value.url);else current.src = value.url;
+    if(window.BridgeCloudImageSource)window.BridgeCloudImageSource(current,value.url,target);else current.src = value.url;
   }
   window.BridgeImageViewer = {
     configureComposer(value) { composer=value; },
