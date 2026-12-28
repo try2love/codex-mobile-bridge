@@ -30,6 +30,17 @@ class ClaudeConnectionProbe(unittest.TestCase):
             'generation': self.desktop.generation, 'timestamp': time.time(), 'connected': True,
             'connectorRevision': CONNECTOR_REVISION, 'surfaces': {'code': ['mobileList', 'getAll']}, **value}))
 
+    def test_mark_disconnected_drops_calls_and_mutations_of_the_dead_renderer(self):
+        from concurrent.futures import Future
+        pending, read = Future(), Future()
+        self.adapter.pending_calls.update((pending, read))
+        self.desktop.unconfirmed_mutations.add(99)
+        self.adapter.mark_disconnected()
+        self.assertTrue(pending.cancelled()); self.assertTrue(read.cancelled())
+        self.assertFalse(self.adapter.pending_calls)
+        self.assertFalse(self.desktop.unconfirmed_mutations)
+        self.adapter._assert_reconnect_idle()
+
     def test_mark_disconnected_invalidates_a_fresh_heartbeat_until_a_newer_one_arrives(self):
         self.assertTrue(self.adapter.status()['connected'])
         self.adapter.mark_disconnected()

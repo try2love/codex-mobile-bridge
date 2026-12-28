@@ -694,11 +694,19 @@ class Claude:
         The previous renderer's last heartbeat can stay under the 20-second
         freshness window after a restart. Refusing every timestamp older than
         now closes that window at once; a new renderer's later heartbeat is
-        still accepted.
+        still accepted. Calls and mutations that belonged to the dead renderer
+        can never be confirmed, so they are dropped here; otherwise
+        _assert_reconnect_idle would block every later initialization.
         """
         with self.setup_lock:
+            for call in list(self.pending_calls):
+                if not call.done():
+                    call.cancel()
+            self.pending_calls.clear()
             if self.desktop is not None:
                 self.desktop.resume_after = time.time()
+                if getattr(self.desktop, 'unconfirmed_mutations', None):
+                    self.desktop.unconfirmed_mutations.clear()
             self.connection_probe_failed = False
             self._setup_state('needs-retry', reason)
 

@@ -3304,6 +3304,13 @@ class DesktopSessions:
                     discovery.get('autoConnect') is True and
                     (adapter.directory/'connection.json').is_file())
 
+    def _claude_recovery_note(self, state, key, message):
+        notes = state.setdefault('notes', {})
+        if notes.get(key) == message:
+            return
+        notes[key] = message
+        logging.getLogger(__name__).info('Claude recovery %s', message)
+
     def _claude_recovery_tick(self, now=None, *, inspect=None, native=None, frontmost=None):
         """One recovery check. Injectable helpers keep the state machine testable."""
         now = time.monotonic() if now is None else now
@@ -3351,9 +3358,12 @@ class DesktopSessions:
                     adapter.mark_disconnected()
                     self._client_status_changed()
                     state.update(connected_pid=None, lost=True, attempts=0, last_attempt=0.0)
+                    self._claude_recovery_note(state, 'stale', f'invalidated stale heartbeat pid={previous} current={pid}')
                     connected = False
                 else:
                     if pid is not None:
+                        if state['connected_pid'] != pid:
+                            self._claude_recovery_note(state, 'connected', f'connected pid={pid}')
                         state['connected_pid'] = pid
                         state['pid'] = pid
                         if state['recorded_pid'] != pid:
@@ -3365,31 +3375,40 @@ class DesktopSessions:
                 state.update(connected_pid=None, lost=True, attempts=0, last_attempt=0.0)
                 adapter.mark_disconnected()
                 self._client_status_changed()
+                self._claude_recovery_note(state, 'stale', f'heartbeat lost pid={state["pid"]}')
             if pid is None:
                 state['pid'] = None
                 return
             if state['pid'] != pid:
+                self._claude_recovery_note(state, 'pid', f'pid change {state["pid"]} -> {pid}')
                 state.update(pid=pid, attempts=0, last_attempt=0.0)
                 if state['recorded_pid'] is not None and state['recorded_pid'] != pid:
                     state['lost'] = True
             if not state['lost'] or now - state['started'] < CLAUDE_RECOVERY_GRACE:
                 return
             if state['attempts'] >= CLAUDE_RECOVERY_RETRIES:
+                self._claude_recovery_note(state, 'guard', f'attempts exhausted pid={pid}')
                 return
             if state['last_attempt'] and now - state['last_attempt'] < CLAUDE_RECOVERY_RETRY_DELAY:
                 return
             # Never pull another app out of the user's hands, and never start a
             # long wait while the desktop is locked or sleeping.
-            if frontmost() != CLAUDE_BUNDLE_ID:
+            active = frontmost()
+            if active != CLAUDE_BUNDLE_ID:
+                self._claude_recovery_note(state, 'guard', f'waiting frontmost={active} pid={pid}')
                 return
             permission = native('check')
             if permission.get('setupState') != 'ready':
+                self._claude_recovery_note(state, 'guard', f'waiting helper={permission.get("setupState")} pid={pid}')
                 return
             state['attempts'] += 1
             state['last_attempt'] = now
+            self._claude_recovery_note(state, 'guard', f'attempt {state["attempts"]}/{CLAUDE_RECOVERY_RETRIES} pid={pid}')
+            started = time.monotonic()
             try:
                 adapter.connect()
             except (ValueError, OSError, subprocess.SubprocessError):
+                self._claude_recovery_note(state, 'result', f'attempt {state["attempts"]} failed in {time.monotonic() - started:.1f}s')
                 logging.getLogger(__name__).warning('Claude automatic recovery could not start', exc_info=True)
             else:
                 if adapter.status().get('connected') is True:
@@ -3398,6 +3417,9 @@ class DesktopSessions:
                     state.update(pid=pid, connected_pid=pid, recorded_pid=pid, lost=False,
                                  attempts=0, last_attempt=0.0)
                     self._record_claude_recovery(pid)
+                    self._claude_recovery_note(state, 'result', f'connected pid={pid} in {time.monotonic() - started:.1f}s')
+                else:
+                    self._claude_recovery_note(state, 'result', f'attempt {state["attempts"]} not connected in {time.monotonic() - started:.1f}s')
             self._client_status_changed()
 
     def _prepare_codex_runtime(self, descriptor, *, allow_cold_start=True):
