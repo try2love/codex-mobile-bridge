@@ -192,6 +192,75 @@ async function configurablePrediction(page) {
   });
 }
 
+test('running turns hide suggestions everywhere and keep disabled tool tiles single-line',async({page})=>{
+  const input=await focusWithPrediction(page);
+  const menu=page.locator('#composer .toolbar-more'),panel=page.locator('.toolbar-menu[open]');
+  await menu.click();
+  await expect(panel.locator('.toolbar-prediction')).toBeVisible();
+  await page.evaluate(()=>{
+    state.status='active';
+    composerToolbar.workMode.disabled=true;
+    composerToolbar.workMode.hidden=false;
+    composerToolbar.workMode.title='补充内容沿用当前任务模式';
+    composerToolbar.requestSync();
+  });
+  await expect(input).not.toHaveAttribute('placeholder','帮我运行测试');
+  await expect(panel.locator('.toolbar-prediction')).toHaveCount(0);
+  await expect(panel.locator('.toolbar-suggestion-settings')).toBeHidden();
+  await expect(panel.locator('.toolbar-menu-tool small')).toHaveCount(0);
+  for(const name of ['plan','goal']){
+    const tile=panel.locator('[data-menu-tool="'+name+'"]');
+    await expect(tile).toBeDisabled();
+    await expect(tile).toHaveAttribute('aria-description',/./);
+    await expect(tile).not.toContainText('补充内容沿用当前任务模式');
+  }
+  await test.info().attach('running-tools',{contentType:'image/png',body:await panel.screenshot()});
+  await page.keyboard.press('Escape');
+  await page.evaluate(()=>{
+    const layout=structuredClone(composerToolbar.layout);
+    layout.more=layout.more.filter(id=>id!=='prediction');layout.bottomRight.push('prediction');
+    composerToolbar.preferences.update({layout,display:{...composerToolbar.display,prediction:'icon'}});
+  });
+  const placed=page.locator('#composer [data-composer-tool="prediction"]');
+  await expect(placed).toBeHidden();
+  await page.evaluate(()=>{
+    state.status='idle';state.requests=[{method:'approval'}];
+    composerToolbar.requestSync();
+  });
+  await expect(placed).toBeHidden();
+  await page.evaluate(()=>{
+    state.requests=[];state.composerPrediction={id:'b'.repeat(24),sourceTurnId:'turn-2',status:'available'};
+    composerToolbar.requestSync();
+  });
+  await expect(placed).toBeVisible();
+  await expect(placed).toHaveAttribute('aria-label','生成输入建议');
+  expect(await page.evaluate(()=>__predictionCalls.map(c=>c.body.generate))).toEqual([false]);
+});
+
+test('starting a turn invalidates a late manual suggestion without changing the draft',async({page})=>{
+  const input=await focusWithPrediction(page,'available',false);
+  await page.evaluate(()=>{
+    api=async(url,body)=>new Promise(resolve=>{
+      __predictionCalls.push(body);
+      window.finishPrediction=()=>resolve({text:'上一轮建议'});
+    });
+    void composerToolbar.prediction.activate();
+  });
+  await expect.poll(()=>page.evaluate(()=>typeof finishPrediction)).toBe('function');
+  await page.evaluate(()=>{
+    state.status='active';composerToolbar.requestSync();
+    finishPrediction();
+  });
+  await input.fill('下一条消息');
+  await page.evaluate(()=>{state.status='idle';composerToolbar.requestSync();});
+  await expect(input).toHaveValue('下一条消息');
+  await input.fill('');
+  await page.locator('#composer .toolbar-more').click();
+  await expect(page.locator('.toolbar-menu[open] .toolbar-prediction')).toHaveText('生成输入建议');
+  await expect(input).not.toHaveAttribute('placeholder','上一轮建议');
+  expect(await page.evaluate(()=>__predictionCalls.length)).toBe(1);
+});
+
 test('native suggestion settings are lazy and only explicit generation sends the verified owner',async({page})=>{
   await configurablePrediction(page);
   const menu=page.locator('#composer .toolbar-more');

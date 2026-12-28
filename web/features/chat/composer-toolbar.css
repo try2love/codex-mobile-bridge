@@ -737,10 +737,6 @@
   font-size: 12px;
   margin: 6px 0;
 }
-.toolbar-menu-tool small {
-  font-size: 10px;
-  color: var(--muted);
-}
 
 .custom-composer .toolbar-group.can-scroll-right {
   mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent);

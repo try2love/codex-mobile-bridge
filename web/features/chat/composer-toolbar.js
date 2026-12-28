@@ -62,8 +62,9 @@ class ComposerToolbar {
         ? 'bridge-suggestion:' + JSON.stringify([...target.preferenceScope, view.provider, account]) : defaultsKey;
       const turn = hint?.sourceTurnId;
       const key = JSON.stringify([...target.identity, account, turn]);
-      const blocked = target.busy || view.connecting || view.status === 'active' || view.requests?.length ||
-        view.goal?.status === 'active' || view.loadingHistory || view.activating;
+      const running = target.busy || view.status === 'active' || view.requests?.length || view.goal?.status === 'active';
+      if (!settings && running) return null;
+      const blocked = running || view.connecting || view.loadingHistory || view.activating;
       const available = !blocked && !view.preview && hint?.id && turn && view.status === 'idle' &&
         (target.independent ? target.fresh : view.connected && target.canSend);
       if (!settings && (target.draft || !hint && !target.hasHistory || !chatSyncForeground())) return null;
@@ -73,7 +74,7 @@ class ComposerToolbar {
         updateNeeded ? '接入组件待更新，请在应用管理中查看' :
         !target.hasSession || available ? '' : target.reason || '当前接入暂不支持单独生成建议';
       return {key, path: target.path, turn, token: hint?.id || key, status: available ? hint.status : 'unavailable',
-        account, settingsKey, defaultsKey, name: target.name, reason, independent: target.independent,
+        account, settingsKey, defaultsKey, name: target.name, reason, running, independent: target.independent,
         manageUpdate: updateNeeded ? target.manageUpdate : null,
         source: hint?.source, reuseNative: !target.independent || target.reuseNative,
         modelRoute: target.modelRoute, nativeOnly: hint?.nativeOnly === true,
@@ -805,27 +806,24 @@ class ComposerToolbar {
         button.type = 'button';
         button.dataset.menuTool = id;
         const copy = ComposerUI.node('span');
-        const reason = ComposerUI.node('small');
         const icon = ComposerUI.icon(id, iconState);
-        button.append(icon, copy, reason);
-        item = { button, copy, reason, icon, iconKey };
+        button.append(icon, copy);
+        item = { button, copy, icon, iconKey };
         this.menuTools.set(id, item);
       } else if (item.iconKey !== iconKey) {
         const icon = ComposerUI.icon(id, iconState);
         item.icon.replaceWith(icon);
         Object.assign(item, { icon, iconKey });
       }
-      const { button, copy, reason } = item;
+      const { button, copy } = item;
       const disabled = !this.enabled(id);
       if (button.disabled !== disabled) button.disabled = disabled;
-      const explanation = button.disabled && id !== 'prediction'
-        ? (this.available(id) && this.controls[id].title) ||
-          ComposerUI.t('当前接入不支持此功能')
-        : '';
-      if (reason.textContent !== explanation) {
-        reason.textContent = explanation;
+      if (disabled) {
+        const reason = (this.available(id) && this.controls[id].title) || ComposerUI.t('当前接入不支持此功能');
+        ComposerUI.attribute(button, 'aria-description', reason);
+      } else {
+        button.removeAttribute('aria-description');
       }
-      ComposerUI.hidden(reason, !explanation);
       const label =
         id === 'permissions' || id === 'prediction'
           ? this.controls[id].getAttribute('aria-label')
@@ -1419,11 +1417,11 @@ class ComposerPrediction {
     if (scope) this.restore(scope);
     const settings = this.toolbar.suggestionSettings;
     if (menu && settings) {
-      ComposerUI.hidden(settings, !this.context(true)?.settingsKey);
+      const profile = this.context(true);
+      ComposerUI.hidden(settings, !profile?.settingsKey || profile.running);
       if (!settings.hidden) {
         const title = ComposerUI.t('建议设置');
         if (this.toolbar.suggestionLabel.textContent !== title) this.toolbar.suggestionLabel.textContent = title;
-        const profile = this.context(true);
         const mode = ComposerUI.t(this.preferences(profile) ? '自定义' : profile.independent && !profile.nativeOnly ? '跟随会话' : '跟随原生配置');
         if (this.toolbar.suggestionMode.textContent !== mode) this.toolbar.suggestionMode.textContent = mode;
       }
