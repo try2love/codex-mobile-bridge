@@ -195,6 +195,17 @@ class DraftTests(unittest.TestCase):
             self.assertIsNone(self.read()['session']['composerPrediction'])
         self.manager._adapter_call.assert_not_called()
 
+    def test_old_zcode_private_holder_never_receives_a_prediction(self):
+        self.provider = 'zcode'
+        self.session['model'] = 'account:test/Flash'
+        self.detail.update(native={'revision': 7}, capabilities={'inputPrediction': True})
+        self.reset()
+        self.manager.adapters['zcode'] = SimpleNamespace(pipe_revision=0)
+        self.assertEqual(self.read()['session']['composerPrediction'], {'status': 'update-required'})
+        with self.assertRaises(ValueError):
+            self.predict()
+        self.manager._adapter_call.assert_not_called()
+
     def test_zcode_native_prediction_sends_only_the_attached_revision_and_account(self):
         self.provider = 'zcode'
         self.session['model'] = 'account:test/Flash'

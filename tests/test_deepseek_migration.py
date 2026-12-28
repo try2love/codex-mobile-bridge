@@ -510,6 +510,82 @@ class DeepSeekMigrationTests(unittest.TestCase):
         launch.assert_not_called()
         stop.assert_not_called()
 
+    def test_running_gateway_host_requires_complete_idle_and_verifies_new_endpoint(self):
+        import sqlite3
+        from bridge.clients.deepseek import upgrade
+        original = self.legacy()
+        manager = self.migration_manager()
+        manager.scan()
+        manager.config.setdefault('enabled', {})['deepseek'] = True
+        adapter = manager.adapters['deepseek']
+        adapter.use_existing(self.old.directory)
+        identity = adapter.pending_upgrade()
+        slot = manager.component_updates['deepseek']
+        row = manager._descriptor('deepseek')
+        endpoint = adapter.directory/'endpoint.json'
+        endpoint.write_text(json.dumps({'pid':12,'port':32323,'generation':'first'}))
+        file = adapter.directory/'mobile-host.mjs'
+        saved = {p:p.read_bytes() for p in (self.profile, adapter.directory/'connection.json',
+                                              adapter.directory/'installation.json')}
+        with sqlite3.connect(adapter.receipts_path) as db:
+            db.execute('CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, fingerprint TEXT, result TEXT)')
+        idle = {'status':'idle', 'runtimeKnown':True, 'requests':[]}
+        status = {'connected':True, 'bridgeRevision':3}
+        listing = {'sessions': [idle], 'complete':True, 'bridgeRevision':3}
+        running = {'running':True, 'unknown':False, 'mainPids':[11], 'runtimePids':[12], 'pids':[11,12]}
+        stopped = {'running':False, 'unknown':False, 'mainPids':[], 'runtimePids':[], 'pids':[]}
+        snapshot = {'state':running, 'identities':{11:'main',12:'host'}, 'executable':'test', 'home':str(self.home),
+                    'unrecognized':[]}
+        def call(action):
+            return status if action == 'status' else listing
+        def drive():
+            upgrade.activate(manager, adapter, row, identity)
+        with patch.object(upgrade.recovery, '_snapshot', return_value=snapshot), \
+             patch.object(adapter,'call',side_effect=call), patch.object(upgrade,'inspect_client',return_value=stopped), \
+             patch.object(upgrade,'launch_deepseek',return_value={'launched':True,'running':True}) as launch, \
+             patch('bridge.clients.lifecycle.stop_client') as stop, patch('bridge.clients.lifecycle.stop_deepseek') as stop_win:
+            for evidence in ({**idle,'status':'running'}, {**idle,'requests':[{}]}, {**idle,'runtimeKnown':False}):
+                listing['sessions'] = [idle, evidence]
+                with self.assertRaises(ValueError):
+                    drive()
+                self.assertEqual(file.read_bytes(), original)
+            listing.update(sessions=[idle], complete=False)
+            with self.assertRaises(ValueError):
+                drive()
+            listing.update(complete=True, bridgeRevision=4)
+            with self.assertRaises(ValueError):
+                drive()
+            listing['bridgeRevision'] = 3
+            drive()
+            token = slot.view()['target']
+            slot.idle_since -= 16
+            endpoint.write_text(json.dumps({'pid':12,'port':32323,'generation':'second'}))
+            drive()
+            self.assertNotEqual(slot.view()['target'], token)
+            self.assertEqual(file.read_bytes(), original)
+            self.assertFalse(stop.called or stop_win.called or launch.called)
+            slot.idle_since -= 16
+            # The final, in-gate audit sees a new approval just before quit.
+            pending = {**listing, 'sessions':[{**idle, 'requests':[{}]}]}
+            with patch.object(adapter, 'call', side_effect=[status, listing, status, pending]):
+                with self.assertRaises(ValueError):
+                    drive()
+            self.assertEqual(slot.view()['state'], 'waiting')
+            self.assertIsNone(slot.idle_since)
+            self.assertFalse(stop.called or stop_win.called or launch.called)
+            drive()
+            slot.idle_since -= 16
+            drive()
+            self.assertEqual(stop.call_count + stop_win.call_count, 1)
+            launch.assert_called_once()
+            self.assertEqual(slot.view()['state'], 'applying')
+            self.assertEqual(file.read_bytes(), provenance.packaged_source()[0])
+            self.assertEqual(saved, {p:p.read_bytes() for p in saved})
+            self.assertFalse(upgrade.verify(manager, adapter))
+            status.update(bridgeRevision=BRIDGE_REVISION)
+            self.assertTrue(upgrade.verify(manager, adapter))
+            self.assertIsNone(slot.view())
+
     def test_enabled_legacy_host_updates_only_after_observed_exit_without_relaunch(self):
         original = self.legacy()
         manager = self.migration_manager()

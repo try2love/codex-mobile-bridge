@@ -21,6 +21,9 @@ from bridge.resources import project_root
 
 
 VERSION = 1
+# Independent of the on-disk schema. Bump only when a running writer needs
+# replacement. UI-only gateway releases can keep a compatible writer alive.
+HOST_REVISION = 1
 
 
 def directory(home):
@@ -445,10 +448,11 @@ def preparation(home):
     return value
 
 
-def record_preparation(home, request_id, *, complete=False):
+def record_preparation(home, request_id, *, complete=False, upgrade_from=None):
     root = private_directory(directory(home))
     _write(root / 'preparation.json', json.dumps({'version': VERSION, 'home': str(Path(home).resolve()),
-        'requestId': request_id, 'state': 'complete' if complete else 'pending'}))
+        'requestId': request_id, 'state': 'complete' if complete else 'pending',
+        **({'upgradeFrom': upgrade_from} if upgrade_from else {})}))
 
 
 def configure(home, application, cli):
@@ -604,6 +608,58 @@ def _next_launch(home, value, cancelled):
     if launcher.read_text() != script:
         _write(launcher, script, 0o700)
     return {**value, 'command': command}
+
+
+def _verified_running_adapter(value, record):
+    # Older launchers could advance the running bundle without rewriting
+    # settings.json. Verify the actual retained image, not a directory name.
+    image = record['adapter']['image']
+    if Path(image).name != Path(value['gatewayExecutable']).name:
+        raise ValueError('原生接入进程与已登记网关不匹配')
+    require_adapter_image({**value, 'command': [image]}, record['adapter'])
+
+
+def update_target(home, value, ipc):
+    """Bind a staged update to a verified running writer and its owning installation."""
+    if (not value or not value.get('gatewayExecutable') or not owns_registration(value)
+            or getattr(ipc, 'hosted', False) is not True):
+        return None
+    revision = getattr(ipc, 'component_revision', None)
+    if type(revision) is not int or not 0 <= revision < HOST_REVISION:
+        return None
+    # The first configurable hosts predate the revision field. Their
+    # negotiated capabilities already satisfy this generation's contract.
+    if (HOST_REVISION == 1 and revision == 0 and getattr(ipc, 'composer_predictions', False) is True
+            and getattr(ipc, 'prediction_options', False) is True):
+        return None
+    hosted = hosted_endpoint(home)
+    if not hosted or hosted['generation'] != ipc.hosted_generation:
+        raise ValueError('原生接入进程已变化，稍后自动重试')
+    record = hosted['record']
+    _verified_running_adapter(value, record)
+    target, = _runtime_command(home)
+    if (os.path.normcase(target) == os.path.normcase(record['adapter']['image'])
+            or (preparation(home) or {}).get('state') != 'complete'):
+        return None
+    return (hosted['generation'], record['app'], target)
+
+
+def upgraded(ipc, previous):
+    revision = getattr(ipc, 'component_revision', None)
+    return (getattr(ipc, 'hosted', False) is True and ipc.hosted_generation
+            and ipc.hosted_generation != previous and type(revision) is int
+            and revision >= HOST_REVISION and ipc.composer_predictions is True)
+
+
+def check_update_target(home, value, target):
+    generation, app, command = target
+    hosted = hosted_endpoint(home)
+    if (not hosted or hosted['generation'] != generation or hosted['record']['app'] != app
+            or settings(home) != value or not owns_registration(value)
+            or (preparation(home) or {}).get('state') != 'complete'
+            or _runtime_command(home) != [command]):
+        raise ValueError('原生接入组件已变化，尚未重启 Codex')
+    _verified_running_adapter(value, hosted['record'])
 
 
 def launched_generation(home, value, *, dispatch=None):

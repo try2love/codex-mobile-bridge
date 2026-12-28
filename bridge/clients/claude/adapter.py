@@ -677,6 +677,12 @@ class Claude:
             result.update(setupState='needs-retry', reason='Claude 连接已中断，请点击连接重试')
         elif not self.discovery:
             result.update(setupState='not-scanned', reason='请扫描本机客户端')
+        if (not connected and self.desktop and not self.setup_cancel.is_set()
+                and result.get('setupState') in ('needs-initialization', 'needs-retry')):
+            revision = getattr(self.desktop, 'live_revision', None)
+            if type(revision) is int and revision < CONNECTOR_REVISION:
+                result.update(setupState='needs-initialization', componentUpdate={'state': 'initialization'},
+                              reason='接入组件待更新，请初始化连接')
         result.update(self.cli.status())
         result['localCliAvailable'] = result['cliAvailable']
         result['cliAvailable'] = result['cliAvailable'] or self.remote_cli.available()

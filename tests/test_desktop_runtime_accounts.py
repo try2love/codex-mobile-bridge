@@ -298,6 +298,131 @@ class DesktopRuntimeAccountsTests(unittest.TestCase):
             self.mocks[key].assert_not_called()
         self.app.start.assert_not_called()
 
+    def enable_update(self):
+        from bridge.clients.component_update import ComponentUpdate
+        self.update = self.manager.component_update = ComponentUpdate()
+        self.target = ('old', self.identity, 'next')
+        self.bridge.suspend_observation = Mock()
+        self.bridge.ipc = Mock(hosted=True, hosted_generation='new', component_revision=desktop_runtime.HOST_REVISION,
+                               composer_predictions=True)
+        desktop_runtime.record_preparation(self.home, 'completed', complete=True)
+        self.mocks['settings'].return_value = {'application': str(self.app.executable)}
+        self.mocks['inspect'].side_effect = None
+        self.mocks['inspect'].return_value = self.running
+        self.mocks['stop'].side_effect = lambda *a, **k: setattr(self.mocks['inspect'], 'return_value', self.stopped)
+        for name, result in [('repair_ordinary_launch', {'state':'ready'}), ('update_target', self.target),
+                             ('check_update_target', None)]:
+            mocked = patch.object(desktop_runtime, name, return_value=result)
+            self.mocks[name] = mocked.start()
+            self.addCleanup(mocked.stop)
+
+    def test_update_waits_two_clear_audits_and_preserves_binding(self):
+        self.enable_update()
+        self.bridge.assert_desktop_idle.side_effect = [None, ValueError('busy'), TaskStateUnavailable('unknown'),
+                                                      TaskAuditIncomplete('incomplete'), None, None]
+        for _ in range(5):
+            self.manager.prepare_desktop_runtime(self.app)
+            self.mocks['stop'].assert_not_called()
+            self.mocks['configure'].assert_not_called()
+            self.assertEqual(self.update.view()['state'], 'waiting')
+            if self.update.idle_since:
+                self.update.idle_since -= 20
+        self.manager.prepare_desktop_runtime(self.app)
+        self.mocks['stop'].assert_called_once()
+        self.app.start.assert_called_once()
+        self.manager.invalidate.assert_not_called()
+        self.bridge.suspend_observation.assert_called_once()
+        self.assertIsNone(self.update.view())
+        self.assertEqual(desktop_runtime.preparation(self.home)['state'], 'complete')
+
+    def test_pending_write_or_approval_and_busy_gate_break_the_idle_window(self):
+        self.enable_update()
+        self.manager.prepare_desktop_runtime(self.app)
+        self.update.idle_since -= 20
+        self.bridge.message_actions = {'operation': {'status': 'pending'}}
+        self.manager.prepare_desktop_runtime(self.app)
+        self.assertIsNone(self.update.idle_since)
+        self.bridge.message_actions = {}
+        from bridge.app.service import LiveSession
+        session = self.bridge.live['t'] = LiveSession('t')
+        session.connected, session.state = True, {'requests':[{'method':'approval'}]}
+        self.manager.prepare_desktop_runtime(self.app)
+        self.assertIsNone(self.update.idle_since)
+        self.bridge.live.clear()
+        self.bridge.submissions['t:id'] = {'status':'queued'}
+        self.manager.prepare_desktop_runtime(self.app)
+        self.assertIsNone(self.update.idle_since)
+        with patch.object(self.manager.gate, 'acquire', return_value=False):
+            self.manager.prepare_desktop_runtime(self.app)
+        self.mocks['stop'].assert_not_called()
+
+    def test_goal_intent_background_jobs_and_lost_registration_reset_idle(self):
+        self.enable_update()
+        self.manager.prepare_desktop_runtime(self.app)
+        self.update.idle_since -= 20
+        self.bridge.goal_commands = {'goal': {'state':'sent', 'status':'active'}}
+        self.manager.prepare_desktop_runtime(self.app)
+        self.assertIsNone(self.update.idle_since)
+        self.bridge.goal_commands['goal']['state'] = 'confirmed'
+        self.manager.prepare_desktop_runtime(self.app)
+        self.assertIsNotNone(self.update.idle_since)
+        self.mocks['repair_ordinary_launch'].return_value = {'state':'waiting'}
+        self.manager.prepare_desktop_runtime(self.app)
+        self.assertIsNone(self.update.idle_since)
+        check = self.bridge.assert_desktop_idle.call_args.kwargs['validate_state']
+        for state in ({'threadGoal':{'status':'active'}}, {'goal':{'status':'active'}}, {'backgroundTerminals':[{}]}):
+            with self.assertRaises(ValueError):
+                check(state, 'owner')
+        check({'threadGoal':{'status':'complete'}}, 'owner')
+        self.mocks['stop'].assert_not_called()
+
+    def test_force_is_single_use_and_rechecks_owner_even_when_a_sleep_blocks_idle(self):
+        self.enable_update()
+        self.bridge.assert_desktop_idle.side_effect = ValueError('busy')
+        self.manager.prepare_desktop_runtime(self.app)
+        token = self.update.view()['target']
+        with patch('bridge.clients.lifecycle.force_stop_client', side_effect=self.mocks['stop'].side_effect) as force:
+            with self.assertRaises(ValueError):
+                self.manager.prepare_desktop_runtime(self.app, force_update='wrong')
+            self.mocks['check_update_target'].side_effect = ValueError('changed')
+            with self.assertRaises(ValueError):
+                self.manager.prepare_desktop_runtime(self.app, force_update=token)
+            force.assert_not_called()
+            self.mocks['check_update_target'].side_effect = None
+            self.manager.prepare_desktop_runtime(self.app, force_update=token)
+            force.assert_called_once()
+            self.mocks['stop'].assert_not_called()
+            self.app.start.assert_called_once()
+            self.assertIsNone(self.update.view())
+
+    def test_startup_racing_a_public_socket_refreshes_only_the_follower(self):
+        self.enable_update()
+        self.bridge.ipc.hosted = False
+        self.bridge.ipc.endpoint_changed.return_value = True
+        self.bridge.ipc.connect.side_effect = lambda: setattr(self.bridge.ipc, 'hosted', True)
+        self.manager.prepare_desktop_runtime(self.app)
+        self.update.idle_since -= 20
+        self.manager.prepare_desktop_runtime(self.app)
+        self.assertIsNone(self.update.view())
+        self.mocks['stop'].assert_called_once()
+        self.app.start.assert_called_once()
+        self.bridge.ipc.connect.assert_called_once()
+
+    def test_handshake_without_prediction_is_not_success_and_never_loops(self):
+        self.enable_update()
+        self.bridge.ipc.composer_predictions = False
+        self.manager.prepare_desktop_runtime(self.app)
+        self.update.idle_since -= 20
+        self.manager.prepare_desktop_runtime(self.app)
+        self.assertEqual(self.update.view()['state'], 'failed')
+        self.assertEqual(desktop_runtime.preparation(self.home)['upgradeFrom'], 'old')
+        self.mocks['connect'].return_value.client = self.bridge.ipc
+        for _ in range(2):
+            self.manager.prepare_desktop_runtime(self.app)
+        self.app.start.assert_called_once()
+        self.mocks['stop'].assert_called_once()
+        self.assertEqual(desktop_runtime.preparation(self.home)['state'], 'pending')
+
     def test_unavailable_active_writer_never_triggers_automatic_restart(self):
         from bridge.clients.codex.app_server import AppServerUnavailable
         self.mocks['settings'].return_value = {'application': str(self.app.executable)}

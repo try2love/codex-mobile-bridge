@@ -87,6 +87,40 @@ class RuntimeBundleTests(unittest.TestCase):
         (self.source / '_internal/library').write_bytes(b'dependency-one')
         self.assertEqual(self.configure(), first)
 
+    def test_active_registered_and_staged_bundles_are_independent(self):
+        from types import SimpleNamespace
+        first = self.configure()
+        self.executable.write_bytes(b'new registration')
+        registered = self.configure()
+        self.executable.write_bytes(b'new gateway')
+        runtime.record_preparation(self.home, 'completed', complete=True)
+        ipc = SimpleNamespace(hosted=True, hosted_generation='a', component_revision=0)
+        app = {'pid': 8}
+        endpoint = {'generation': 'a', 'record': {'app': app, 'adapter': {'image': str(first)}}}
+        config = runtime.settings(self.home)
+        with patch.object(runtime, 'hosted_endpoint', return_value=endpoint):
+            target = runtime.update_target(self.home, config, ipc)
+            self.assertEqual(target[:2], ('a', app))
+            self.assertNotIn(Path(target[2]), (first, registered))
+            runtime.check_update_target(self.home, config, target)
+            self.assertEqual(config, runtime.settings(self.home))
+            for revision in (None, True, '0', runtime.HOST_REVISION, runtime.HOST_REVISION + 1):
+                ipc.component_revision = revision
+                self.assertIsNone(runtime.update_target(self.home, config, ipc))
+            ipc.component_revision = 0
+            ipc.composer_predictions = ipc.prediction_options = True
+            self.assertIsNone(runtime.update_target(self.home, config, ipc))
+            ipc.composer_predictions = ipc.prediction_options = False
+            with patch.object(runtime, 'owns_registration', return_value=False):
+                self.assertIsNone(runtime.update_target(self.home, config, ipc))
+            endpoint['generation'] = 'b'
+            with self.assertRaises(ValueError):
+                runtime.check_update_target(self.home, config, target)
+            endpoint['generation'] = 'a'
+            first.write_bytes(b'not the verified adapter')
+            with self.assertRaises(ValueError):
+                runtime.update_target(self.home, config, ipc)
+
     def test_completed_upgrade_stages_both_launch_paths_and_keeps_running_owner(self):
         from bridge.platforms.macos import codex_launch
         first = self.configure()

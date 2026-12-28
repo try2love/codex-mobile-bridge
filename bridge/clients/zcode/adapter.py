@@ -415,6 +415,7 @@ class ZCodePrototype(ZCodeDesktop):
             raise ValueError('请先启用 ZCode 本机兼容连接')
         self.process = config.get('process')
         self.application_owner = None
+        self.pipe_revision = None
         self.application_create = False
         self.application_start = None
         self.debug_sessions = set()
@@ -464,13 +465,17 @@ class ZCodePrototype(ZCodeDesktop):
         if not isinstance(result, dict) or result.get('ready') is not True or self._live_process() != owner:
             raise BridgeUnavailable('ZCode 原 App 未确认连接。')
         self._adopt_process(owner)
+        # Only a successful handshake with the private holder can establish
+        # revision zero. A missing or inaccessible process is never evidence.
+        self.pipe_revision = result.get('pipeRevision', 0) if self.pipe else None
         self.application_create = result.get('canCreate') is True
 
     def desktop_reloaded(self, owner, *, can_create):
         # The OS process survives a renderer reload, its conversation leases do not.
+        revision = self.pipe_revision if self.application_owner == owner else None
         self.release_window()
         self._adopt_process(None)
-        self._confirm_application(owner, {'ready': True, 'canCreate': can_create})
+        self._confirm_application(owner, {'ready': True, 'canCreate': can_create, 'pipeRevision':revision})
 
     def start_private_application(self, owner):
         # Only the verified gateway-owned original may enter this state. Inventory
@@ -558,6 +563,7 @@ class ZCodePrototype(ZCodeDesktop):
 
     def _adopt_process(self, owner):
         if self.process != owner:
+            self.pipe_revision = None
             self.application_create = False
             self.debug_sessions.clear()
             self.bindings.clear()

@@ -183,6 +183,23 @@ class AccountsHttpTests(unittest.TestCase):
         self.assertEqual(self.request('POST',path,value,headers)[0],403)
         manager.toggle_client.assert_not_called()
 
+    def test_component_update_requires_login_and_csrf_and_cannot_toggle_clients(self):
+        manager = SimpleNamespace(update_component=Mock(return_value={'clients': []}), toggle_client=Mock())
+        self.server.desktop_sessions = manager
+        path = '/api/clients'
+        value = {'action': 'update-client-component', 'provider': 'codex', 'target': 'observed',
+                 'forceConfirmed': True}
+        self.assertEqual(self.request('POST', path, value)[0], 401)
+        headers = self.login()
+        self.assertEqual(self.request('POST', path, value, {'Cookie': headers['Cookie']})[0], 403)
+        manager.update_component.assert_not_called()
+        self.assertEqual(self.request('POST', path, value, headers)[0], 200)
+        manager.update_component.assert_called_once_with(value)
+        self.server.auth.config['mode'] = 'none'
+        self.assertEqual(self.request('POST', path, value, headers)[0], 403)
+        manager.update_component.assert_called_once_with(value)
+        manager.toggle_client.assert_not_called()
+
     def test_runtime_initialization_forwards_explicit_unavailable_acknowledgement(self):
         manager = self.manager(); manager.control = Mock(return_value={'switch': {'phase': 'preparing'}})
         path = '/api/accounts/desktop-runtime'

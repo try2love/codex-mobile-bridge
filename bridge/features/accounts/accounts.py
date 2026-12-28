@@ -253,6 +253,7 @@ class Accounts:
         self.monitor = AccountMonitor(self)
         self.login_cancel = threading.Event()
         self.thread = None
+        self.component_update = None  # Attached by the local client manager.
         self.desktop_preparation = {'state': 'idle'}
         self.unattached_desktop = None
         self.launch_registration = None
@@ -1378,7 +1379,34 @@ class Accounts:
             self.thread.start()
             return self.public()
 
-    def prepare_desktop_runtime(self, app, *, cancelled=lambda: False, allow_cold_start=True):
+    @staticmethod
+    def _check_component_state(state, owner):
+        if ((state.get('threadGoal') or state.get('goal') or {}).get('status') == 'active'
+                or state.get('backgroundTerminals')):
+            raise ValueError('Codex 仍有目标或后台任务在运行')
+
+    def _check_component_writes(self, *, force=False):
+        # The gate excludes new submissions. Check persistent intents directly
+        # without projecting the entire transcript just to test for live work.
+        for source in [self.bridge, *self.bridge.remote_bridges.values()]:
+            for name, field in (('goal_commands', 'state'), ('message_actions', 'status'), ('submissions', 'status')):
+                if any(row.get(field) in ('queued', 'unknown', 'pending', 'sent')
+                       for row in list(getattr(source, name, {}).values())):
+                    raise ValueError('有待核对的聊天操作，请处理后再更新接入组件')
+            if force:
+                continue
+            with source.lock:
+                live = list(source.live.values())
+            for session in live:
+                if not session.condition.acquire(False):
+                    raise ValueError('Codex 正在同步会话')
+                try:
+                    if session.connected and session.has_work():
+                        raise ValueError('Codex 仍有任务或待确认操作')
+                finally:
+                    session.condition.release()
+
+    def prepare_desktop_runtime(self, app, *, cancelled=lambda: False, allow_cold_start=True, force_update=None):
         """Startup preparation; return True only when a passive retry is safe.
 
         Waiting does not change account state or hold a gate between attempts.
@@ -1390,6 +1418,8 @@ class Accounts:
             return False
         from bridge.clients.codex.desktop_runtime import takeover_disabled
         if takeover_disabled(self.home):
+            if self.component_update:
+                self.component_update.clear()
             self.launch_registration = None
             self.desktop_preparation = {'state':'disabled'}
             return False
@@ -1405,6 +1435,10 @@ class Accounts:
             registration = {'state': 'failed', 'error': str(exc)}
         self.launch_registration = registration
         if not self.gate.acquire(timeout=0):
+            if self.component_update:
+                self.component_update.blocked()
+            if force_update is not None:
+                raise ValueError('Codex 正在处理其他操作，请稍后重试')
             self.desktop_preparation = {'state': 'waiting', 'reason': '等待当前操作结束后自动准备原生侧聊'}
             return True
         try:
@@ -1412,15 +1446,20 @@ class Accounts:
                 return False
             self.assert_editable()
             return self._initialize_desktop_runtime(app, automatic=True, cancelled=cancelled,
-                                                    allow_cold_start=allow_cold_start, registration=registration)
+                                                    allow_cold_start=allow_cold_start, registration=registration,
+                                                    force_update=force_update)
         except ValueError as exc:
+            if self.component_update:
+                self.component_update.blocked()
+            if force_update is not None:
+                raise
             self.desktop_preparation = {'state': 'waiting', 'reason': str(exc)}
             return True
         finally:
             self.gate.release()
 
     def _initialize_desktop_runtime(self, app, acknowledged=False, *, runtime=None, automatic=False, cancelled=lambda: False,
-                                    allow_cold_start=True, registration=None):
+                                    allow_cold_start=True, registration=None, force_update=None):
         from bridge.clients.codex.desktop_runtime import configure, connect, initialization_lock, process_identity, DesktopRuntimeBusy
         from bridge.clients.codex.desktop_runtime import preparation, record_preparation, settings
         from bridge.clients.codex.app_server import AppServerUnavailable
@@ -1485,6 +1524,10 @@ class Accounts:
                     raise ValueError('Codex 桌面进程身份已变化，请重新初始化连接')
             return state, identities, missing_launcher
 
+        from bridge.clients.codex import desktop_runtime
+        from bridge.clients.component_update import CHANGED
+        update = self.component_update if automatic else None
+        target = None
         try:
             with self.gate, self.bridge.account.lock, initialization_lock(self.home):
                 assert_no_pending_quit(self.home)
@@ -1492,6 +1535,8 @@ class Accounts:
                 if automatic:
                     from bridge.clients.codex.desktop_runtime import takeover_disabled, owns_registration
                     if takeover_disabled(self.home):
+                        if update:
+                            update.clear()
                         self.desktop_preparation = {'state':'disabled'}
                         return False
                     self.desktop_preparation = {'state': 'checking'}
@@ -1503,6 +1548,12 @@ class Accounts:
                     except (OSError, ValueError, AppServerUnavailable):
                         client = None
                     if configured and not owns_registration(configured):
+                        if update:
+                            update.clear()
+                        if force_update is not None:
+                            if client is not None:
+                                client.close()
+                            raise ValueError(CHANGED)
                         # A second gateway can use an existing attachment, but a
                         # failed probe does not grant it ownership of the App.
                         if client is not None:
@@ -1511,19 +1562,40 @@ class Accounts:
                         else:
                             self.desktop_preparation = {'state': 'waiting', 'reason': '等待已登记的网关恢复 Codex 连接'}
                         return client is None
-                    if client is not None:
-                        client.close()
-                        prior = preparation(self.home)
-                        if prior and prior['state'] == 'pending':
-                            record_preparation(self.home, prior['requestId'], complete=True)
-                        launch = {'ordinaryLaunch': True} if (registration or {}).get('state') == 'ready' else ordinary_launch()
-                        self.desktop_preparation = {'state': 'ready', **launch}
-                        return False
                     prior = preparation(self.home)
+                    if client is not None:
+                        try:
+                            ipc = getattr(client, 'client', None)
+                            if prior and prior['state'] == 'pending':
+                                previous = prior.get('upgradeFrom')
+                                if previous and not desktop_runtime.upgraded(ipc, previous):
+                                    raise ValueError('上次接入组件更新尚未生效，请检查原生连接；不会自动重复重启')
+                                record_preparation(self.home, prior['requestId'], complete=True)
+                            staged = (registration or {}).get('state') == 'ready'
+                            if update and not staged:
+                                update.blocked()
+                            if update and staged:
+                                target = desktop_runtime.update_target(self.home, configured, ipc)
+                                if target:
+                                    update.offer(target)
+                                else:
+                                    update.clear()
+                        finally:
+                            client.close()
+                        if not target or not update.should_check(force_update):
+                            if force_update is not None:
+                                raise ValueError(CHANGED)
+                            launch = {'ordinaryLaunch': True} if staged else ordinary_launch()
+                            self.desktop_preparation = {'state': 'ready', **launch}
+                            return False
+                    elif force_update is not None:
+                        raise ValueError(CHANGED)
+                    elif update:
+                        update.blocked()
                     if prior and prior['state'] == 'pending':
                         self.desktop_preparation = {'state': 'failed', 'reason': '上次原生连接准备结果待核对，请在账号管理中重新准备；不会自动重复重启'}
                         return False
-                    if configured and prior and prior['state'] == 'complete':
+                    if not target and configured and prior and prior['state'] == 'complete':
                         # A failed handshake can indicate an older or starting
                         # adapter. Never restart its App to pick up an upgrade.
                         from bridge.clients.codex.desktop_runtime import wait_stopped
@@ -1553,20 +1625,28 @@ class Accounts:
                         self.desktop_preparation = {'state': 'ready', **launch}
                         self.phase('complete', error=None)
                         return False
+                if target and list(identities.values()) != [target[1]]:
+                    raise ValueError(CHANGED)
                 if automatic and not state['running'] and not allow_cold_start:
                     self.desktop_preparation = {'state': 'waiting', 'reason': '等待 Codex 启动后自动恢复原生连接'}
                     return True
                 if preparation_error and state['running']:
                     raise preparation_error
                 try:
-                    self.bridge.assert_desktop_idle(allow_stopped_app=not state['running'], desktop_only=True,
-                        desktop_executable=app.executable,
-                        **({'timeout': 3} if automatic else {}))
+                    if target:
+                        self._check_component_writes(force=force_update is not None)
+                    if force_update is None:
+                        self.bridge.assert_desktop_idle(allow_stopped_app=not state['running'], desktop_only=True,
+                            desktop_executable=app.executable,
+                            **({'validate_state': self._check_component_state} if target else {}),
+                            **({'timeout': 3} if automatic else {}))
                 except (TaskStateUnavailable, TaskAuditIncomplete) as exc:
                     audit = {'taskStateUnavailable': True}
                     if getattr(exc, 'ssh_host', None):
                         audit['auditHostId'] = exc.ssh_host
                     if automatic:
+                        if target:
+                            update.blocked()
                         if missing_launcher and prior and prior['state'] == 'complete' and 'auditHostId' not in audit:
                             self.unattached_desktop = next(iter(identities.values()))
                             audit['launcherMissing'] = True
@@ -1579,8 +1659,12 @@ class Accounts:
                     # write or a known busy owner found by the fresh audit.
                     self.idle(pending_only=True)
                 except ValueError as exc:
-                    if not automatic:
+                    if not automatic or force_update is not None:
                         raise
+                    if target:
+                        update.blocked()
+                        self.desktop_preparation = {'state': 'ready', 'ordinaryLaunch': True}
+                        return True
                     self.desktop_preparation = {'state': 'waiting', 'reason': str(exc)}
                     return True
                 current, current_identities, _ = observed()
@@ -1592,19 +1676,34 @@ class Accounts:
                 prior_cli_paths = legacy_cli_paths(self.home, app.executable) if not automatic else ()
                 if automatic:
                     if self.bridge.closed.is_set() or cancelled():
+                        if update:
+                            update.blocked()
                         return False
+                    if target:
+                        desktop_runtime.check_update_target(self.home, configured, target)
+                        self._check_component_writes(force=force_update is not None)
+                        if self.bridge.closed.is_set() or cancelled() or not update.begin(target, force_update):
+                            self.desktop_preparation = {'state': 'ready', 'ordinaryLaunch': True}
+                            return True
                     self.state = {'phase': 'preparing', 'operation': 'desktopRuntime', 'automatic': True,
                                   'requestId': str(uuid.uuid4()), 'error': None}
                     self.phase('preparing')
                     self.desktop_preparation = {'state': 'preparing'}
                 # This receipt must precede stop/configure/start and live beside
                 # the shared lock, not in a gateway-specific account directory.
-                record_preparation(self.home, self.state['requestId'])
+                record_preparation(self.home, self.state['requestId'], **({'upgrade_from': target[0]} if target else {}))
                 if state['running']:
                     self.phase('stopping')
-                    stop_client(descriptor, state=current)
+                    if force_update is not None:
+                        from bridge.clients.lifecycle import force_stop_client
+                        force_stop_client(descriptor, state=current)
+                    else:
+                        stop_client(descriptor, state=current)
                     self.wait_stopped()
-                self.invalidate()
+                if target:
+                    self.bridge.suspend_observation()
+                else:
+                    self.invalidate()
                 if observed()[0]['running']:
                     raise ValueError('Codex 桌面已被重新启动，请重新初始化连接')
                 if automatic and (self.bridge.closed.is_set() or cancelled()):
@@ -1620,20 +1719,35 @@ class Accounts:
                 app.start()
                 self.phase('verifying')
                 self.wait_ready(app, native_runtime=not preparation_error)
+                if target:
+                    # During startup the public IPC socket can win the race
+                    # against the authenticated hosted endpoint. Refresh only
+                    # the follower, never quit or relaunch the native App again.
+                    if not desktop_runtime.upgraded(self.bridge.ipc, target[0]) and self.bridge.ipc.endpoint_changed() is True:
+                        self.bridge.suspend_observation()
+                        self.bridge.ipc.connect()
+                    if not desktop_runtime.upgraded(self.bridge.ipc, target[0]):
+                        raise ValueError('新版接入组件尚未完成握手，请检查 Codex 连接')
+                    update.clear()
                 record_preparation(self.home, self.state['requestId'], complete=True)
                 self.phase('complete', error=None)
                 self.desktop_preparation = ({'state': 'failed', 'reason': str(preparation_error)}
                                             if preparation_error else {'state': 'ready', **ordinary_launch()})
                 return False
         except Exception as exc:
+            if update:
+                update.failed()
             # Keep a successfully saved configuration available for an explicit
             # retry. Never force-stop or automatically start the App a second time.
-            if automatic and isinstance(exc, DesktopRuntimeBusy) and self.desktop_preparation.get('state') != 'preparing':
+            if (automatic and force_update is None and isinstance(exc, DesktopRuntimeBusy)
+                    and self.desktop_preparation.get('state') != 'preparing'):
                 self.desktop_preparation = {'state': 'waiting', 'reason': str(exc)}
                 return True
             if not automatic or self.desktop_preparation.get('state') == 'preparing':
                 self.phase('failed', error=str(exc))
             self.desktop_preparation = {'state': 'failed', 'reason': str(exc)}
+            if force_update is not None:
+                raise ValueError(str(exc)) from exc
             return False
 
     def repair_native_cli_environment(self, prior_paths):
