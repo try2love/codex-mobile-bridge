@@ -19,6 +19,8 @@ class DesktopConnectionsPanel {
     this.deepseekHome=root.querySelector('[data-deepseek-home]');
     this.deepseekHome.placeholder=this.configurationExample('deepseek');
     this.deepseekHome.oninput=()=>{this.deepseekHomeEdited=true;};
+    this.applicationsButton=document.getElementById('client-applications');
+    if(this.applicationsButton)this.applicationsButton.onclick=()=>this.editApplications();
     const add=document.getElementById('add-client');if(add)add.onclick=()=>this.addClient();
     const refresh=document.getElementById('refresh-clients');if(refresh)refresh.onclick=()=>this.scan(true);
     document.addEventListener('visibilitychange',()=>{this.syncPolling();if(!document.hidden)this.readVisibleClients();});
@@ -114,6 +116,8 @@ class DesktopConnectionsPanel {
     this.clients=clients;this.instanceError=value.instanceError||'';
     if(value.deepseekPlugin)this.connectionValue={...this.connectionValue,deepseekPlugin:value.deepseekPlugin};
     this.inventoryAvailable=value.inventoryAvailable??this.inventoryAvailable;
+    const hidePaths=value.applicationPathsSupported!==true;
+    if(this.applicationsButton&&!this.clientsPending&&!this.clientsError&&this.applicationsButton.hidden!==hidePaths)this.applicationsButton.hidden=hidePaths;
     this.wslDistributions=value.wslDistributions??this.wslDistributions;
     this.gatewayRunning=value.gatewayRunning??this.gatewayRunning;this.windowsSession=value.windowsSession??this.windowsSession;
   }
@@ -263,6 +267,8 @@ class DesktopConnectionsPanel {
       node.classList.toggle('error',!!this.scanError||!!this.instanceError||!!this.clientsError);
       if(node.dataset.scanning!==String(!!this.scanning))node.dataset.scanning=String(!!this.scanning);
     }
+    const pathsBlocked=blocked||!!this.clientProfileLoading||this.hasUncertain();
+    if(this.applicationsButton&&this.applicationsButton.disabled!==pathsBlocked)this.applicationsButton.disabled=pathsBlocked;
     const button=document.getElementById('refresh-clients');
     if(button){
       const label=button.querySelector('[data-client-scan-label]')||button,key=this.scanning?'正在扫描…':'重新扫描',text=BridgeI18n.t(key);
@@ -345,6 +351,71 @@ class DesktopConnectionsPanel {
     try{accepted=await ClientLifecycle.confirmConnectionMode(client,mode);}finally{this.choosingClient=null;this.renderClients();this.renderScan();}
     if(accepted){await this.toggleClient(id,true,{connectionMode:mode});if(id==='zcode')await this.zcodeOfficial?.refresh();}
   }
+  async editApplications(){
+    if(this.clientProfileLoading||this.openClientProfile?.open||this.applicationsButton.disabled)return;
+    this.clientProfileLoading=true;this.renderScan();
+    const request=(operation,fields)=>this.api.desktopSessions({action:'client-profiles',operation,...fields});
+    try{
+      const {applications}=await request('applications'),page=document.getElementById('clients-page');
+      if(page?.hidden||page?.classList.contains('configuration-open')||this.applicationsButton.hidden)return;
+      if(!applications?.length)throw Error('暂无可选程序');
+      const view=this.clientProfileDialog(),{dialog,title}=view,{node,button,field,formActions}=DesktopUI,t=BridgeI18n.t;
+      title.textContent=t('程序路径');
+      const form=node('form','client-add-form'),fields=node('div','ui-stack');
+      const client=field('application-client','客户端',{},node('select'));
+      const path=field('application-path','应用程序路径',{spellcheck:false,autocomplete:'off'});
+      for(const item of applications)client.input.append(node('option','',item.name));
+      const modes=node('div','ui-segment client-add-environment'),automatic=node('button','','自动识别'),manual=node('button','','手动指定');
+      modes.setAttribute('role','group');modes.setAttribute('aria-label',t('程序路径'));
+      automatic.type=manual.type='button';modes.append(automatic,manual);
+      const choose=button('选择应用程序','is-surface'),line=node('div','ui-field-row client-add-path');
+      line.append(path.input,choose);path.block.replaceChildren(path.caption,line);
+      fields.append(client.block,modes,path.block);form.append(fields);dialog.append(form);
+      const {error,cancel,save}=formActions(form,'保存','取消');
+      let current,draft,custom,busy=false;
+      const update=()=>{
+        for(const control of [client.input,automatic,manual,path.input,choose,cancel])control.disabled=busy;
+        save.disabled=busy||(custom?!draft.trim()||draft.trim()===current.application:!current.application);
+        path.input.title=path.input.value;
+      };
+      const mode=selected=>{
+        custom=selected;automatic.setAttribute('aria-pressed',String(!custom));manual.setAttribute('aria-pressed',String(custom));
+        path.input.readOnly=!custom;choose.hidden=!custom;
+        path.input.placeholder=t(custom?'选择应用程序，或输入完整路径':current.application?'保存后重新识别':'尚未发现程序');
+        path.input.value=custom?draft:current.application?'':current.detected;
+        error.textContent=custom&&current.missing&&draft===current.application?t('原路径已不可用，请重新选择或恢复自动识别。'):'';
+        update();
+      };
+      const select=()=>{
+        current=applications[client.input.selectedIndex];draft=current.application||current.detected||'';
+        mode(!!current.application);
+      };
+      select();client.input.onchange=select;
+      automatic.onclick=()=>mode(false);manual.onclick=()=>{mode(true);path.input.focus();path.input.select();};
+      path.input.oninput=()=>{draft=path.input.value;error.textContent='';update();};
+      cancel.onclick=()=>dialog.close();
+      dialog.addEventListener('cancel',event=>{if(busy)event.preventDefault();});
+      const run=async task=>{
+        if(busy||!view.isOpen())return;
+        busy=true;error.textContent='';update();
+        try{await task();}catch(e){if(view.isOpen())error.textContent=t(e.message);}
+        finally{busy=false;if(view.isOpen())update();}
+      };
+      choose.onclick=()=>run(async()=>{
+        const file=await this.api.choose('file');if(file&&view.isOpen()){draft=file;mode(true);}
+      });
+      form.onsubmit=event=>{
+        event.preventDefault();if(save.disabled)return;
+        run(async()=>{
+          await request('set-application',{family:current.family,surface:current.surface,
+            application:custom?draft.trim():null,previous:current.application});
+          dialog.close();await this.refreshClients(true);this.feedback(t('配置已保存'));
+        });
+      };
+      view.show(client.input);
+    }catch(e){this.feedback(BridgeI18n.t(e.message),true);}
+    finally{this.clientProfileLoading=false;this.renderScan();}
+  }
   async addClient(){
     if(this.clientProfileLoading||this.openClientProfile?.open)return;
     this.clientProfileLoading=true;
@@ -390,7 +461,7 @@ class DesktopConnectionsPanel {
       }
       view.show(cancel);
     }catch(error){this.feedback(error.message,true);}
-    finally{this.clientProfileLoading=false;}
+    finally{this.clientProfileLoading=false;this.renderScan();}
   }
   clientProfileDialog(){
     const {node}=DesktopUI;

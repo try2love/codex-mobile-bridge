@@ -74,8 +74,9 @@ class Desktop:
             saved = read_client_settings(settings_path(self.data_dir/'desktop-sessions')) or {}
             inputs = {**p, **{key: value for key, value in saved.items()
                                if key.endswith(('Home', 'Application', 'Applications'))}}
-            if saved.get('discoveryPreferences', {}).get('desktopExecutable'):
-                inputs['desktopExecutable'] = saved['discoveryPreferences']['desktopExecutable']
+            for key in ('desktopExecutable', 'desktopExecutableSource', 'desktopInstallation', 'claudeInstallation'):
+                if saved.get('discoveryPreferences', {}).get(key):
+                    inputs[key] = saved['discoveryPreferences'][key]
             discovered = saved['discovered'] if inventory_current(saved, inputs) else discover_clients(inputs)
             runtime = p.get('codexBin')
             self.local_bridge = Bridge(Path(p['codexHome']).expanduser(), self.data_dir,

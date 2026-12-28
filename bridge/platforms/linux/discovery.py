@@ -61,6 +61,20 @@ def candidate(path, provider, *, automatic=True):
     return None
 
 
+def desktop_application(path, provider):
+    """Only accept the actual desktop image, never a shell or .desktop launcher."""
+    from bridge.platforms.linux import appimage
+    with path.open('rb') as stream:
+        if stream.read(4) != b'\x7fELF':
+            return False
+    if appimage.is_type2(path):
+        return any((appimage.metadata(path, name+'.desktop') or {}).get('name', '').casefold() in
+                   {alias.casefold() for alias in BINARIES[provider]} for name in BINARIES[provider])
+    return path.name in BINARIES[provider] and any(
+        member.is_file() and member.resolve(strict=True).is_relative_to(path.parent)
+        for member in (path.parent/'resources/app.asar', path.parent/'resources/app/package.json'))
+
+
 def desktop_entries(home, env):
     """Read the XDG menu once for this discovery pass. Never execute or persist Exec."""
     directories = [Path(env.get('XDG_DATA_HOME') or home/'.local/share')]

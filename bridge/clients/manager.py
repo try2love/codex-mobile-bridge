@@ -340,6 +340,7 @@ class DesktopSessions:
         self._codex_guard = lambda: self.require_enabled('codex')
         if self.bridge is not None:
             self.bridge.accounts.require_client_enabled = self._codex_guard
+            self.bridge.accounts.select_desktop_application = self._select_codex_application
             self.bridge.accounts.component_update = self.component_updates['codex']
             self.bridge.observation_enabled = lambda: self.enabled('codex')
         if instance is None:
@@ -402,6 +403,10 @@ class DesktopSessions:
 
     def instance_rows(self):
         return self.instances.rows() if self.instances is not None else []
+
+    def _select_codex_application(self, value):
+        from bridge.clients.application_paths import select
+        select(self, 'codex', '', value)
 
     def instance_control(self, value):
         if self.instances is None:
@@ -2957,16 +2962,19 @@ class DesktopSessions:
     def _discovery_preferences(self):
         from bridge.app.desktop import Desktop
         preferences = {**Desktop(self.directory.parent).preferences(),
-                       **{key: value for key, value in self.config.items() if key.endswith('Home')}}
-        if self.config.get('zcodeApplication'):
-            preferences['zcodeApplication'] = self.config['zcodeApplication']
-        for key in ('antigravityApplication', 'antigravityApplications'):
-            if self.config.get(key):
-                preferences[key] = self.config[key]
+                       **{key: value for key, value in self.config.items()
+                          if key.endswith(('Home', 'Application', 'Applications'))}}
+        selected = preferences.get('claudeApplication')
+        previous = self.config.get('discovered', {}).get('claude', {})
+        if selected and previous.get('executable') == selected and previous.get('applicationUserModelId'):
+            preferences['claudeInstallation'] = {key: previous[key] for key in
+                ('executable', 'packageFamilyName', 'applicationUserModelId') if previous.get(key)}
         if self.bridge:
             index = self.bridge.accounts.index
             if index.get('desktopExecutableSource') != 'scan':
                 preferences['desktopExecutable'] = index.get('desktopExecutable')
+                if index.get('desktopExecutableSource') == 'manual':
+                    preferences['desktopExecutableSource'] = 'manual'
                 previous = self.config.get('discovered', {}).get('codex', {})
                 if previous.get('executable') == index.get('desktopExecutable') and previous.get('packageFamilyName'):
                     preferences['desktopInstallation'] = {key: previous[key] for key in
@@ -3060,6 +3068,10 @@ class DesktopSessions:
                             if executable and executable != selected:
                                 accounts.index['desktopExecutable'] = executable
                                 accounts.save()
+            claude = discovered.get('claude', {})
+            if (claude.get('applicationUserModelId') and self.config.get('claudeApplication')
+                    and self.config['claudeApplication'] == claude.get('replacesExecutable')):
+                self.config['claudeApplication'] = claude['executable']
             self.config['discovered'] = discovered
             self.config['discoveryRevision'] = DISCOVERY_REVISION
             self.config['discoveryPreferences'] = inventory_preferences(preferences)
@@ -4246,6 +4258,8 @@ class DesktopSessions:
                     claude.update(enabled=True, selectable=True, configured=True)
                 rows.extend(self.instance_rows())
             result = {'clients': rows, 'computer': socket.gethostname(), 'gatewayRunning': self.gateway_running,
+                      'applicationPathsSupported': self.instances is not None and not self.settings_unavailable
+                          and sys.platform in ('win32', 'darwin', 'linux'),
                       'wslSupported': entries is not None and sys.platform == 'win32',
                       'inventoryAvailable': self.config.get('discoveryRevision') == DISCOVERY_REVISION and bool(discovered) and
                           (sys.platform != 'win32' or self.instance is not None or self.wsl_inventory_scanned)}
@@ -5462,6 +5476,7 @@ class DesktopSessions:
             self.runtime_preparation_thread.join(timeout=5)
         if self.bridge is not None and getattr(self.bridge.accounts, 'require_client_enabled', None) is self._codex_guard:
             del self.bridge.accounts.require_client_enabled
+            del self.bridge.accounts.select_desktop_application
         if hasattr(self, 'terminals'):
             self.terminals.close()
         for lock in self.locks.values():

@@ -1146,6 +1146,18 @@ const en={
 "已使用默认接入":"The default connection is already in use",
 "已添加":"Already added",
 "应用程序路径":"Application path",
+"程序路径":"Application paths",
+"手动指定":"Choose manually",
+"暂无可选程序":"No applications available",
+"保存后重新识别":"Scan after saving",
+"尚未发现程序":"No application found",
+"原路径已不可用，请重新选择或恢复自动识别。":"The saved path is unavailable. Choose another application or switch to auto detect.",
+"请填写本机程序的完整路径":"Enter the full path to a local application.",
+"程序路径已变更，请重新打开后再试":"The application path has changed. Reopen this dialog and try again.",
+"原程序仍在运行，请在正常退出后再更换程序路径":"Quit the current application normally before changing its path.",
+"当前平台不支持选择程序路径":"This platform does not support selecting application paths.",
+"程序路径设置无效":"Invalid application path settings.",
+"Codex 账号管理暂不可用":"Codex account management is unavailable.",
 "选择应用程序":"Choose application",
 "选择文件夹":"Choose folder",
 "选择应用程序，或输入完整路径":"Choose an application or enter its full path",
@@ -5442,6 +5454,8 @@ const zh=Object.fromEntries(Object.entries(en).filter(([,value])=>value!=='').ma
 function translateEnglish(source){
   if(typeof source==='string')source=source.replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'');
   if(Object.hasOwn(en,source))return en[source];
+  const invalidApplication=/^无法核验所选程序，请选择已安装的 (.+)$/.exec(source);
+  if(invalidApplication)return 'Could not verify this application. Select the installed '+invalidApplication[1]+'.';
   const wslFailure=/^WSL 启动失败，系统错误：(Wsl\/[\w/]+)$/.exec(source);
   if(wslFailure)return 'WSL failed to start. System error: '+wslFailure[1];
   const sshIndex=/^读取 SSH 主机“([\s\S]+)”的会话索引(失败|超时)，请检查该主机的 SSH 连接后重试$/.exec(source);

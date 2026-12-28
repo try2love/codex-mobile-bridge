@@ -10,7 +10,7 @@ from bridge.platforms.windows.discovery_ext import windows_installations
 from bridge.platforms.antigravity import installation as antigravity_installation
 
 # Revisit negative and history-only rows once when installation rules change.
-DISCOVERY_REVISION = 3
+DISCOVERY_REVISION = 4
 
 NAMES = {'codex': 'Codex', 'claude': 'Claude Desktop', 'deepseek': 'DeepSeek Harness', 'zcode': 'ZCode'}
 BUNDLE_IDS = {'codex': 'com.openai.codex', 'claude': 'com.anthropic.claudefordesktop',
@@ -23,7 +23,7 @@ APP_NAMES = {'codex': ('Codex', 'ChatGPT'), 'claude': ('Claude', 'Claude Desktop
 def inventory_preferences(preferences):
     """Installation inputs only; never persist credentials with the inventory."""
     return deepcopy({key: value for key, value in preferences.items()
-                     if value and (key.endswith(('Home', 'Application', 'Applications', 'Executable')) or key == 'desktopInstallation')})
+                     if value and (key.endswith(('Home', 'Application', 'Applications', 'Executable')) or key in ('desktopInstallation', 'claudeInstallation', 'desktopExecutableSource'))})
 
 
 def inventory_current(config, preferences):
@@ -172,16 +172,27 @@ def discover_clients(preferences=None, *, platform=None, home=None, env=None, ap
         except (OSError, RuntimeError):
             # An unresolved preference cannot establish a replacement's identity.
             explicit = None
+        # Legacy Codex executable hints are still useful for discovery, but
+        # cannot authorize a different program for an explicit manual selection.
+        pinned = override and (provider != 'codex' or preferences.get('desktopExecutableSource') == 'manual')
         candidates = [explicit] if explicit else []
         metadata = {}
         if platform == 'darwin':
-            candidates += list(native.candidates(APP_NAMES[provider], roots))
+            if not pinned:
+                candidates.extend(native.candidates(APP_NAMES[provider], roots))
         elif platform == 'win32':
             for row in native.registered_candidates(provider, windows_inventory or {}):
                 path = Path(row['executable'])
-                candidates.append(path)
+                if not pinned:
+                    candidates.append(path)
+                elif explicit and row.get('packageFamilyName'):
+                    # The registered path can be a Store junction to the selected image.
+                    try:
+                        path = path.resolve(strict=True)
+                    except (OSError, RuntimeError):
+                        continue
                 metadata.setdefault(path, {}).update({key: value for key, value in row.items() if key != 'executable'})
-            selected = preferences.get('desktopInstallation', {}) if provider == 'codex' else {}
+            selected = preferences.get('desktopInstallation' if provider == 'codex' else provider+'Installation', {})
             if explicit and selected.get('executable') == str(explicit) and selected.get('packageFamilyName'):
                 matches = [path for path, info in metadata.items()
                            if info.get('packageFamilyName') == selected['packageFamilyName']
@@ -190,8 +201,9 @@ def discover_clients(preferences=None, *, platform=None, home=None, env=None, ap
                             info['applicationUserModelId'] == selected['applicationUserModelId'])]
                 if len(matches) == 1:
                     candidates.insert(0, matches[0])
-            candidates += list(native.candidates(provider, APP_NAMES[provider], home, env))
-        elif platform == 'linux':
+            if not pinned:
+                candidates.extend(native.candidates(provider, APP_NAMES[provider], home, env))
+        elif platform == 'linux' and not pinned:
             candidates += list(native.candidates(provider, APP_NAMES[provider], home, env, metadata=metadata, entries=entries))
         found = next(({**row, **metadata.get(path, {}), 'discoveryPath': str(path)} for path in dict.fromkeys(candidates)
                       if (row := _candidate(path, provider, platform, automatic=path != explicit))), {})
@@ -222,7 +234,9 @@ def discover_clients(preferences=None, *, platform=None, home=None, env=None, ap
     agy_installations = {}
     agy_metadata = {}
     saved = preferences.get('antigravityApplications') or {}
-    agy_candidates = [Path(path) for path in saved.values()] if isinstance(saved, dict) else []
+    pinned = {surface: Path(path) for surface, path in saved.items()
+              if isinstance(path, str) and path} if isinstance(saved, dict) else {}
+    agy_candidates = list(pinned.values())
     if preferences.get('antigravityApplication'):
         agy_candidates.append(Path(preferences['antigravityApplication']))
     if platform == 'darwin':
@@ -237,6 +251,9 @@ def discover_clients(preferences=None, *, platform=None, home=None, env=None, ap
     for path in dict.fromkeys(agy_candidates):
         found = native.candidate(path, 'antigravity') if platform == 'linux' else antigravity_installation(path, platform=platform)
         if found:
+            # Each surface has its own pin. Never substitute another program when one disappears.
+            if pinned.get(found['surface'], path) != path or (path in pinned.values() and found['surface'] not in pinned):
+                continue
             agy_installations.setdefault(found['surface'], {**found, **agy_metadata.get(path, {}), 'discoveryPath': str(path)})
     history = any((s/'conversation_summaries.db').is_file() or (s/'brain').is_dir() for s in agy_surfaces)
     if history or agy_installations:

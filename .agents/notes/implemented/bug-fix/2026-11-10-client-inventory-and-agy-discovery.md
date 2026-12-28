@@ -67,3 +67,5 @@ Windows 10 普通用户桌面上，便携版 Antigravity 已运行，扫描仍�
 PR #270 的复审回归先复现同 PID 的 hub UI 与日志 LS 端口同时存在时无法唯一发现，修正后 `test_antigravity_discovery.py` 17 项通过。新增夹具分别覆盖 macOS/Windows token 回退且只选择日志 LS、只有 UI 端口时拒绝，以及原有 PID/世代/监听/token 限制；全部为合成进程和文件，不替代真实 IDE hub 联调。
 
 [AGY 原生接入](../feature/2026-11-10-antigravity-native-integration.md)部分重叠，保留来源、写入、Hook 与历史合同并互链；本篇补充官方安装形态、共享添加和清单生命周期。[停用观测与缓存](2026-11-06-disabled-client-observation-and-cache.md)部分重叠，保留停用门与实时安全检查，本篇补充跨启动安装缓存。[独立客户端实例](../architecture/2026-11-05-independent-client-instances.md)的多资料隔离合同不变；AGY 只使用默认接入，因此不新增独立 resolver 或第二套 home。
+
+[手动指定程序路径](../feature/2026-12-29-desktop-application-paths.md)沿用安装发现记录，选中的程序失效时可恢复自动识别。

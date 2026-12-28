@@ -1139,6 +1139,13 @@ class Accounts:
             return self.switch(value)
         if action == 'recover':
             return self.recover(value)
+        selector = getattr(self, 'select_desktop_application', None)
+        if selector and action in ('scanDesktop', 'configure'):
+            # The session manager acquires the client gate before the account lock.
+            if action == 'configure' and not isinstance(value.get('desktopExecutable'), str):
+                raise ValueError('请填写桌面程序的完整路径')
+            selector(value['desktopExecutable'] if action == 'configure' else None)
+            return self.desktop_status()
         with self.lock:
             self.assert_editable()
             if action == 'scanDesktop':
