@@ -1019,7 +1019,12 @@ class Claude:
         if action == 'send':
             # Cowork maps @host paths through its existing selected-folder mounts.
             # Code uses the CLI's quoted @file grammar for whitespace paths.
-            text = file_mentions(body.get('text', ''), body.get('resolvedReferences', []), quote=kind != 'cowork')
+            references = body.get('resolvedReferences', [])
+            if kind == 'cowork' and references:
+                mounts = [Path(folder) for folder in row['folders'] if Path(folder).is_absolute()]
+                if not all(any(Path(item['path']).is_relative_to(folder) for folder in mounts) for item in references):
+                    raise ResumePreflightBlocked('请先在 Cowork 中为此会话选择文件所在的文件夹')
+            text = file_mentions(body.get('text', ''), references, quote=kind != 'cowork')
             if body.get('plugins'):
                 commands = await self.desktop.call(kind, 'getSupportedCommands', {'sessionId': native})
                 text = _skill_message({'commands': commands}, body['plugins'], text)

@@ -20,11 +20,33 @@ window.BridgeFileActions = (() => {
     box.style.left=Math.max(left+8,Math.min(rect.left,left+width-bounds.width-8))+'px';
     box.style.top=Math.max(top+8,rect.top-bounds.height-8)+'px';
   }
+  async function addReference(workbench,session,info,picker){
+    const current=()=>picker.open&&session===workbench.current&&!workbench.composer.disabled&&!workbench.composer.readOnly;
+    if(!current())return false;
+    const attachment=session.capabilities?.referenceDelivery==='attachment';
+    if(attachment&&info.kind==='directory')throw Error('当前接入只能添加单个文件，请打开文件夹后选择文件');
+    if(attachment&&info.projectPath===null){
+      const box=dialog(t('以附件形式添加？'));
+      box.classList.add('reference-confirm');
+      const row=node('div',undefined,'copy-dialog-actions'),cancel=node('button',t('取消'),'plain'),accept=node('button',t('加入草稿'),'primary');
+      cancel.type=accept.type='button';cancel.onclick=()=>box.close();accept.onclick=()=>box.close('add');
+      row.append(cancel,accept);
+      box.append(node('p',info.absolutePath,'reference-path'),node('p',t('此文件位于项目外。发送消息时会附上文件的完整内容。')),row);
+      const confirmed=await new Promise(resolve=>{
+        box.addEventListener('close',()=>resolve(box.returnValue==='add'),{once:true});
+        box.showModal();
+      });
+      if(!confirmed||!current()||session.capabilities?.referenceDelivery!=='attachment')return false;
+      info={...info,asAttachment:true};
+    }
+    return workbench.referenceFile(session,info);
+  }
   function pickReference(workbench){
     const session=workbench.current,input=workbench.composer;
     if(!session||!input||input.disabled||input.readOnly)return;
     const box=dialog(t('引用宿主机文件')),toolbar=node('div',undefined,'wb-toolbar'),up=node('button',t('上一级'),'plain'),folder=node('button',t('引用此文件夹'),'plain'),location=node('p','','wb-path'),form=node('form',undefined,'wb-search'),search=node('input'),submit=node('button',t('搜索'),'plain'),status=node('p','','muted'),list=node('div',undefined,'wb-file-list'),more=node('button',t('加载更多'),'plain');
     box.classList.add('host-file-picker');
+    folder.hidden=session.capabilities?.referenceDelivery==='attachment';
     const pathForm=node('form',undefined,'wb-search'),pathInput=node('input'),openPath=node('button',t('打开'),'plain');
     pathInput.type='text';pathInput.setAttribute('aria-label',t('文件或文件夹的完整路径'));pathInput.placeholder=t('文件或文件夹的完整路径');openPath.type='submit';pathForm.append(pathInput,openPath);
     up.type=folder.type=more.type='button';search.type='search';search.placeholder=t('搜索当前目录');search.setAttribute('aria-label',t('搜索当前目录'));submit.type='submit';form.append(search,submit);toolbar.append(up,folder);box.append(location,pathForm,toolbar,form,status,list);list.append(more);
@@ -34,7 +56,7 @@ window.BridgeFileActions = (() => {
     async function select(entry){
       if(busy||!current())return;busy=true;controls();
       try{const info=await workbench.request(workbench.url(session,'info',entry.path,'host'));
-        if(current()&&workbench.referenceFile(session,info)){box.close();workbench.notify(t('已加入草稿，尚未发送'));}
+        if(await addReference(workbench,session,info,box)){box.close();workbench.notify(t('已加入草稿，尚未发送'));}
       }catch(error){if(current())status.textContent=t(error.message);}
       finally{busy=false;controls();}
     }
@@ -63,7 +85,7 @@ window.BridgeFileActions = (() => {
         const info=await workbench.request(workbench.url(session,'info',pathInput.value.trim(),'host'));
         if(!current())return;
         if(info.kind==='directory'){busy=false;search.value='';await navigate(info.path);}
-        else if(workbench.referenceFile(session,info)){box.close();workbench.notify(t('已加入草稿，尚未发送'));}
+        else if(await addReference(workbench,session,info,box)){box.close();workbench.notify(t('已加入草稿，尚未发送'));}
       }catch(error){if(current())status.textContent=t(error.message);}
       finally{busy=false;controls();}
     };
@@ -80,13 +102,13 @@ window.BridgeFileActions = (() => {
       if(typeof info.absolutePath!=='string')throw Error(t('复制失败，请重试'));
       return info.absolutePath;
     },copy,workbench.notify);box.append(copy);
-    if(workbench.composer){
+    if(workbench.composer&&!(entry.kind==='directory'&&session.capabilities?.referenceDelivery==='attachment')){
       const quote=node('button',t('引用到消息'),'plain');quote.type='button';quote.disabled=workbench.composer.disabled||workbench.composer.readOnly;
       quote.onclick=async()=>{
         quote.disabled=true;
         try{const info=await workbench.request(workbench.url(session,'info',entry.path));
           if(session!==workbench.current||!box.open)return;
-          if(workbench.referenceFile(session,info)){box.close();workbench.notify(t('已加入草稿，尚未发送'));}
+          if(await addReference(workbench,session,info,box)){box.close();workbench.notify(t('已加入草稿，尚未发送'));}
         }catch(error){if(box.open&&session===workbench.current)workbench.notify(t(error.message));}
         finally{quote.disabled=workbench.composer.disabled||workbench.composer.readOnly;}
       };box.append(quote);

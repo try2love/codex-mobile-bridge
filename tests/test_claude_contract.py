@@ -230,6 +230,13 @@ class ClaudeContract(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(args[2]); self.assertIsNone(args[4] if kind == 'code' else args[3])
             self.assertEqual(body['text'], '检查文件')
 
+    async def test_cowork_rechecks_the_original_host_mount_before_dispatch(self):
+        body = {'text': 'review', 'id': str(uuid.uuid4()), 'resolvedReferences': [
+            {'path': '/host/project-copy/file.md', 'name': 'file.md', 'kind': 'file'}]}
+        with self.assertRaisesRegex(ValueError, 'Cowork'):
+            await self.adapter.dispatch('send', self.sid('cowork'), body)
+        self.assertFalse(any(method == 'sendMessage' for _, method, _ in self.calls))
+
     async def test_invalid_effort_cannot_partially_change_model(self):
         async def call(kind, method, *args, **kwargs):
             if method == 'mobileCatalog':

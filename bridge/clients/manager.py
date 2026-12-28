@@ -618,6 +618,17 @@ class DesktopSessions:
                         self.binding_changes[provider] -= 1
 
     @staticmethod
+    def _cowork_root(session):
+        return next((path for path in session.get('folders') or ()
+                     if isinstance(path, str) and Path(path).is_absolute()), None)
+
+    @classmethod
+    def _can_reference_host(cls, provider, session):
+        if provider not in ('antigravity', 'deepseek', 'claude') or session.get('host') not in (None, 'local'):
+            return False
+        return session.get('backend') != 'cowork' or bool(cls._cowork_root(session))
+
+    @staticmethod
     def _composer_capabilities(value):
         caps = value.get('capabilities', (value.get('session') or {}).get('capabilities', {}))
         if isinstance(caps, dict) and type(caps.get('attachments')) is bool:
@@ -657,6 +668,10 @@ class DesktopSessions:
                 if action == 'detail' and isinstance(value, dict):
                     caps = self._composer_capabilities(value)
                     if type(caps.get('attachments')) is bool:
+                        session = value.get('session') or {}
+                        if (caps.get('projectReferences') is True and caps.get('send') is True
+                                and self._can_reference_host(provider, session)):
+                            caps.setdefault('hostReferences', True)
                         value['capabilities'] = caps
                     from bridge.features.sessions.model import desktop_file_attachments, user_display_text
                     for message in value.get('messages', []):
@@ -2607,7 +2622,18 @@ class DesktopSessions:
             reference_files = []
             if action == 'send' and 'references' in body:
                 try:
-                    reference_files = self.workspace_bridge(provider, sid).workspace(sid, 'references', {'references': body['references']})
+                    workspace = self.workspace_bridge(provider, sid, for_send=True)
+                    references = body['references']
+                    if provider == 'zcode':
+                        from bridge.clients.zcode.attachments import confirmed_references
+                        references = confirmed_references(references)
+                    reference_files = workspace.workspace(sid, 'references', {'references': references})
+                    if provider == 'zcode':
+                        for requested, item in zip(references, reference_files):
+                            if item.get('kind') != 'file':
+                                raise ValueError('当前接入只能添加单个文件，请打开文件夹后选择文件')
+                            if requested.get('scope') == 'host':
+                                item['asAttachment'] = True
                     if len(reference_files) + len(body.get('resolvedImages', [])) + len(body.get('resolvedFiles', [])) > 10:
                         raise ValueError('每条消息最多添加 10 个不同附件')
                 except (ValueError, FileNotFoundError) as exc:
@@ -4951,7 +4977,7 @@ class DesktopSessions:
                 self.client_cache = None
             return self._accounts_public(provider, result)
 
-    def workspace_bridge(self, provider, sid, *, host_files=False, path='', terminal=False):
+    def workspace_bridge(self, provider, sid, *, host_files=False, path='', terminal=False, for_send=False):
         # Obtain the root from the desktop, never from a browser-supplied path.
         self.require_enabled(provider)
         if not isinstance(sid, str) or not sid or len(sid) > 512:
@@ -4960,7 +4986,7 @@ class DesktopSessions:
             epoch = self.binding_epochs[provider]
             if self.binding_changes[provider]:
                 raise BridgeUnavailable('客户端状态已变化，请重试')
-            cached = self.workspace_roots.get((provider, sid))
+            cached = None if for_send else self.workspace_roots.get((provider, sid))
             cached = cached if cached and cached[2] == epoch and time.monotonic() - cached[0] < 10 else None
         if cached:
             row = cached[1]
@@ -4991,12 +5017,15 @@ class DesktopSessions:
                          (provider == 'claude' and row.get('backend') == 'cowork')):
             raise ValueError('此接入暂不支持手机终端')
         history_path = None
+        if (host_files or for_send) and provider == 'claude' and row.get('backend') == 'cowork':
+            # The VM cwd is never a host directory. Only the original App
+            # knows which local folders are mounted into this conversation.
+            root = self._cowork_root(row)
+            if for_send and not root:
+                raise ValueError('请先在 Cowork 中为此会话选择文件所在的文件夹')
         if host_files:
             if row.get('host') not in (None, 'local'):
                 raise ValueError('此接入暂不支持宿主机文件浏览')
-            # Cowork's VM cwd is not a directory on the gateway computer.
-            if provider == 'claude' and row.get('backend') == 'cowork':
-                root = None
             if not root and not Path(path).is_absolute():
                 with self.locks[provider]:
                     self.require_enabled(provider)
@@ -5006,8 +5035,10 @@ class DesktopSessions:
                         reader = getattr(self.adapters[provider], 'record_path', None)
                         row['_recordPath'] = reader(sid) if reader else None
                     history_path = row['_recordPath']
-        elif not terminal:
-            Workspace(root)  # Project file operations keep their original root boundary.
+        elif not terminal and not (for_send and not root and self._can_reference_host(provider, row)):
+            # Explicit host references need no cwd. resolve_references still
+            # requires a real project for every relative or legacy reference.
+            Workspace(root)
         return DesktopWorkspace(self, provider, sid, root, history_path=history_path, epoch=epoch)
 
     def antigravity_management(self, value):

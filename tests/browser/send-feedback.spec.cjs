@@ -236,7 +236,7 @@ for(const [provider,backend] of [['claude','code'],['claude','cowork'],['deepsee
   const root=document.createElement('div');root.className='app';root.id='send-feedback-root';root.style.cssText='position:fixed;inset:0;background:var(--page);z-index:10';document.body.append(root);
   const select=document.createElement('select');['codex','claude','deepseek','antigravity','zcode'].forEach(id=>select.add(new Option(id,id)));
   const fixture=window.sendFeedbackFixture={writes:[],notices:[],finish:null};
-  const detail={session:{id:'feedback-test',title:'发送交互验证',backend,status:'idle',capabilities:{send:true,attachments:true,projectReferences:true}},messages:[{id:'reply',role:'assistant',text:'可以发送一条测试消息。'}],connected:true};
+  const detail={session:{id:'feedback-test',title:'发送交互验证',backend,status:'idle',cwd:provider==='zcode'?'/fixture':'',capabilities:{send:true,attachments:true,projectReferences:true,stop:true,hostReferences:provider==='antigravity',referenceDelivery:provider==='zcode'?'attachment':undefined}},messages:[{id:'reply',role:'assistant',text:'可以发送一条测试消息。'}],connected:true};
   const view=fixture.view=new DesktopSessionsView({root,select,notify:text=>fixture.notices.push(text),onSelect(){},csrf:()=>'',onUnauthorized(){},request:async(url,body)=>{
    if(body){fixture.writes.push(body);return new Promise(resolve=>fixture.finish=resolve);}
    if(url.includes('/detail'))return detail;if(url.includes('/workspace'))return {entries:[],total:0,project:'/fixture'};
@@ -296,8 +296,38 @@ for(const [provider,backend] of [['claude','code'],['claude','cowork'],['deepsee
  const context=page.locator('#send-feedback-root .activity');await expect(context.locator('pre')).toBeHidden();
  await expect(context.locator('summary')).toBeVisible();await context.locator('summary').click();await expect(context.locator('pre')).toBeVisible();
  await page.screenshot({path:testInfo.outputPath(`${provider}-${backend}-context-expanded.png`)});
+ if(provider==='antigravity'||provider==='zcode'){
+  await page.evaluate(()=>{
+   const v=sendFeedbackFixture.view;
+   if(v.provider==='antigravity'&&v.state.cwd)throw Error('fixture must have no project');
+   v.workbench.request=async url=>{
+    if(new URL(url,location.href).searchParams.get('scope')!=='host')throw Error('expected explicit host scope');
+    const file={name:'report.md',path:'/host/report.md',absolutePath:'/host/report.md',projectPath:null,size:42,kind:'file'};
+    return url.includes('/info?')?file:{path:'/host',entries:[file],parentPath:'/',nextOffset:null};
+   };
+  });
+  await composer.locator('.attach-button').click();
+  await page.getByRole('button',{name:'引用宿主机文件',exact:true}).click();
+  const item=page.locator('.host-file-picker .wb-file').filter({hasText:'report.md'});
+  await item.click();
+  if(provider==='zcode'){
+    const prompt=page.locator('.reference-confirm');
+    await expect(prompt).toContainText('/host/report.md');
+    await expect(prompt).toContainText('文件的完整内容');
+    await page.screenshot({path:testInfo.outputPath('outside-file.png')});
+    await prompt.getByRole('button',{name:'取消'}).click();
+    expect(await page.evaluate(()=>sendFeedbackFixture.view.attachments.references())).toEqual([]);
+    await expect(page.locator('.host-file-picker').getByRole('button',{name:'引用此文件夹'})).toHaveCount(0);
+    await item.click();
+    await prompt.getByRole('button',{name:'加入草稿'}).click();
+    await expect(composer.locator('.attachment-chip')).toContainText('发送文件内容');
+  }
+  await expect(input).toHaveValue('下一条草稿');
+  expect(await page.evaluate(()=>sendFeedbackFixture.view.attachments.references())).toEqual([
+   {scope:'host',path:'/host/report.md',absolutePath:'/host/report.md',...(provider==='zcode'?{asAttachment:true}:{})}]);
+ }
  await page.evaluate(()=>{const v=sendFeedbackFixture.view;v.workbench.request=async()=>({name:'photo.png',path:'images/photo.png',absolutePath:'/fixture/images/photo.png',size:4,kind:'file'});BridgeFileActions.menu(v.workbench,v.workbench.current,{name:'photo.png',path:'images/photo.png',kind:'file'});});
- await page.getByRole('button',{name:'引用到消息',exact:true}).click();await expect(input).toBeVisible();await expect(input).toHaveValue('下一条草稿');await expect(page.locator('#send-feedback-root .attachment-chip')).toContainText('photo.png');
+ await page.getByRole('button',{name:'引用到消息',exact:true}).click();await expect(input).toBeVisible();await expect(input).toHaveValue('下一条草稿');await expect(page.locator('#send-feedback-root .attachment-chip').filter({hasText:'photo.png'})).toBeVisible();
  expect(await page.evaluate(()=>sendFeedbackFixture.writes.length)).toBe(2);
  await page.screenshot({path:testInfo.outputPath(`${provider}-${backend}-project-reference.png`)});
  if(provider==='claude'&&backend==='code'){

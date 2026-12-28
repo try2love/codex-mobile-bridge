@@ -14,7 +14,7 @@ from bridge.features.sessions.file_changes import incomplete_edit, structured_ch
 from bridge.features.sessions.identity import same_cwd
 from bridge.features.sessions.stream_json import has_stored_text, join_text, json_body, keep_text, text_length
 from bridge.features.sessions.sleep import project_tool_sleep
-from bridge.features.workspace.workspace import MAX_TRANSFER, Workspace
+from bridge.features.workspace.workspace import MAX_TRANSFER, Workspace, host_operation
 from .attachments import attachments, read_image
 from .installation import installation, listener_identity
 from .transport import operation_timeout
@@ -26,10 +26,10 @@ SAVED_SYNC_CURSOR = 'zcode-saved-sync.'
 LOOPBACK_PLATFORMS = ('darwin', 'win32')
 
 
-def project_files(root, paths):
-    if not isinstance(paths, list) or len(paths) > 10:
+def project_files(root, paths, *, references=()):
+    if not isinstance(paths, list) or len(paths) + len(references) > 10:
         raise ValueError('每条消息最多 10 个项目文件')
-    if not paths:
+    if not paths and not references:
         return []
     try:
         workspace = Workspace(root)
@@ -38,11 +38,25 @@ def project_files(root, paths):
     result, total = [], 0
     if str(workspace.root) != str(root):
         raise ValueError('项目目录已变化，请重新接入')
-    if len(set(paths)) != len(paths):
-        raise ValueError('不能重复引用同一文件')
+    # projectFiles stays relative. Only the gateway can supply a resolved
+    # reference, checked through the same host file API as the picker.
     for path in paths:
-        # Reuse handle-based no-symlink reads and the existing 20 MiB file boundary.
-        item = workspace.read(path, download=True)
+        Workspace.parts(path)
+    entries = [{'path': str(workspace.root / path)} for path in paths] + list(references)
+    if len({Path(entry['path']) for entry in entries}) != len(entries):
+        raise ValueError('不能重复引用同一文件')
+    for entry in entries:
+        path = Path(entry['path'])
+        if entry.get('asAttachment') is True and path.is_absolute() and type(entry.get('size')) is int:
+            item = host_operation(str(root), 'download', {'scope': 'host', 'path': entry['path']})
+            if item['absolutePath'] != entry['path'] or item['size'] != entry['size']:
+                raise ResumePreflightBlocked('文件位置已变化，请重新选择引用文件')
+        else:
+            try:
+                relative = path.relative_to(workspace.root).as_posix()
+            except ValueError:
+                raise ResumePreflightBlocked('文件位置已变化，请重新选择引用文件') from None
+            item = workspace.read(relative, download=True)
         total += item['size']
         if total > MAX_TRANSFER:
             raise ValueError('原型单次附件总量不能超过 20 MB')
@@ -211,7 +225,7 @@ def project_snapshot(snapshot, workspace, reply_models=None):
             'capabilities': {'send': any(send_modes.values()), 'sendModes': send_modes,
                              'stop': bool(control.get('canStop')) and len(foreground) == 1,
                              'attachments': True, 'uploadFiles': True, 'resume': True, 'models': True, 'effort': True,
-                             'projectReferences': project_available,
+                             'projectReferences': project_available, 'referenceDelivery': 'attachment',
                              'queue': send_modes['queue'], 'steer': send_modes['steer'], 'skills': True, 'permissions': config.get('mode') in ACCESS,
                              'tasks': True, 'rename': True, 'fork': True, 'editMessage': True,
                              'compactSupported': runtime_known and isinstance(compact_allowed, bool),
@@ -792,8 +806,7 @@ class ZCodePrototype(ZCodeDesktop):
                 raise ValueError('发送方式无效')
             project_paths = body.pop('projectFiles', [])
             references = body.pop('resolvedReferences', [])
-            paths = [str(Path(item['path']).relative_to(workspace)) for item in references]
-            body['files'] = project_files(workspace, project_paths + paths)
+            body['files'] = project_files(workspace, project_paths, references=references)
             for item in body.pop('resolvedImages', []):
                 header, data = item['url'].split(',', 1)
                 body['files'].append({'name': item['name'], 'mime': header[5:].split(';')[0], 'data': data})
