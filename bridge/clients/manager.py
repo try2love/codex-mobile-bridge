@@ -357,6 +357,8 @@ class DesktopSessions:
             from bridge.clients.deepseek.manual import ManualDeepSeek, PluginUpgradeRequired
             try:
                 adapter = ManualDeepSeek(binding['file'], binding['instanceId'])
+                if 'credentialSha256' in binding and adapter.credential != binding['credentialSha256']:
+                    raise ValueError('DSH 插件凭据已改变')
                 self.deepseek_restore_error = None
                 return adapter
             except (OSError, ValueError, TypeError, KeyError) as exc:
@@ -1151,7 +1153,7 @@ class DesktopSessions:
         if provider == 'deepseek' and self.config.get('deepseekManualBinding'):
             if self.deepseek_restore_error:
                 raise BridgeUnavailable(self.deepseek_restore_error)
-            adapter._connection()
+            binding, _ = adapter._connection()
             endpoint = self._deepseek_endpoint(adapter)
             paths = [Path(adapter.binding['profileDirectory'])/'cordis.patch.yml',
                      adapter.home/'.credentials.yaml', adapter.home/'settings.yaml']
@@ -1161,7 +1163,7 @@ class DesktopSessions:
                     stamps.append(hashlib.sha256(path.read_bytes()).hexdigest())
                 except OSError:
                     stamps.append(None)
-            return ModelStore.key('desktop-model-directory-v2', provider, adapter.binding, endpoint, stamps)
+            return ModelStore.key('desktop-model-directory-v2', provider, binding, endpoint, stamps)
         store = self._account_store(provider)
         paths = []
         if provider == 'claude':
@@ -2825,7 +2827,9 @@ class DesktopSessions:
             providers = tuple(self.adapters)
         for provider in providers:
             try:
-                if provider == 'deepseek' and self.deepseek_restore_error:
+                # A plugin manager can finish reloading after our first read. The
+                # lazy factory still verifies the saved instance before any I/O.
+                if provider == 'deepseek' and self.deepseek_restore_error and not self.config.get('deepseekManualBinding'):
                     raise BridgeUnavailable(self.deepseek_restore_error)
                 value = self._client_status(provider)
             except (ValueError, OSError):
@@ -5186,9 +5190,13 @@ class DesktopSessions:
                 return self.connect_claude(restart=action == 'restart-claude')
             return self.clients(refresh=True)
         if action == 'clients':
-            if self.gateway_running:
-                return self.clients_status(refresh=value.get('refresh') is True)
-            return self.clients(refresh=value.get('refresh') is True)
+            read = self.clients_status if self.gateway_running else self.clients
+            result = read(refresh=value.get('refresh') is True)
+            binding = self.config.get('deepseekManualBinding')
+            if binding:
+                from bridge.clients.deepseek.manual import plugin_update
+                return {**result, 'deepseekPlugin': plugin_update(binding)}
+            return result
         if action == 'zcode-official':
             if (set(value) != {'action', 'enabled'} or type(value['enabled']) is not bool or
                     sys.platform not in ('darwin', 'win32', 'linux') or 'zcode' not in self.adapters):
@@ -5205,17 +5213,21 @@ class DesktopSessions:
         if action == 'status':
             if self.instance is not None:
                 return {'backends': self.status(), 'instance': self.instance.id}
+            from bridge.clients.deepseek.manual import plugin_update
             deepseek = self.adapters.get('deepseek')
             home = deepseek.home if deepseek else Path(self.config.get('deepseekHome') or
                 os.environ.get('DSH_HOME', '').strip() or Path.home()/'.dsh').expanduser().resolve()
+            saved = self.config.get('deepseekManualBinding')
             return {'backends': self.status(), 'deepseekHome': str(home),
-                    'deepseekBinding': self.config.get('deepseekManualBinding'),
+                    'deepseekBinding': {k: saved.get(k) for k in ('file', 'instanceId')} if isinstance(saved, dict) else None,
+                    'deepseekPlugin': plugin_update(saved),
                     'claudeWorkspace': str(self.directory/'claude')}
+        # Export reads bundled assets only. A rebind would invalidate active reads and pending resumes.
+        if action == 'export-deepseek-plugin':
+            from bridge.clients.deepseek.manual import export_package
+            return export_package(value.get('destination', ''))
         provider = 'claude' if action == 'prepare-claude' else 'deepseek'
         with self._changing(provider):
-            if action == 'export-deepseek-plugin':
-                from bridge.clients.deepseek.manual import export_package
-                return export_package(value.get('destination', ''))
             if action in ('bind-deepseek-plugin', 'unbind-deepseek-plugin'):
                 if self.enabled('deepseek'):
                     raise ValueError('请先仅停用 DSH 手机接入，再切换或解除绑定')
@@ -5230,7 +5242,8 @@ class DesktopSessions:
                         db.execute('CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, fingerprint TEXT, result TEXT)')
                     adapter.receipts_path.chmod(0o600)
                     self.config['deepseekManualBinding'] = {'file': str(adapter.directory/'binding.json'),
-                                                           'instanceId': adapter.binding['instanceId']}
+                                                           'instanceId': adapter.binding['instanceId'],
+                                                           'credentialSha256': adapter.credential}
                 else:
                     self.config.pop('deepseekManualBinding', None)
                     adapter = DeepSeek(self.directory/'deepseek', self.config.get('deepseekHome'))

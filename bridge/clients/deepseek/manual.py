@@ -1,4 +1,5 @@
 """Explicit, local-only binding to the independently installed Harness plugin."""
+import gzip
 import hashlib
 import json
 import os
@@ -22,13 +23,13 @@ SUPPORTED_REVISIONS = (9, 11, 12, BRIDGE_REVISION)
 class PluginUpgradeRequired(ValueError):
     pass
 
+
 def _compatible(plugin):
     return (isinstance(plugin, dict) and plugin.get('name') == PACKAGE
             and isinstance(plugin.get('version'), str)
             and re.fullmatch(r'\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?', plugin['version']) is not None
             and type(plugin.get('protocol')) is int and plugin['protocol'] == PROTOCOL
             and type(plugin.get('revision')) is int and plugin['revision'] in SUPPORTED_REVISIONS)
-
 
 
 def package_files():
@@ -53,11 +54,17 @@ def export_package(destination):
     if path.exists() or tar_path.exists():
         raise FileExistsError('插件包已存在，请选择其他目录')
     # Never replace a user's existing package or add private connection files.
-    with zipfile.ZipFile(path, 'x', compression=zipfile.ZIP_DEFLATED) as archive:
-        for name, content in files.items():
-            archive.writestr(PACKAGE+'/'+name, content)
-    with tar_path.open('xb') as output, tarfile.open(fileobj=output, mode='w:gz') as archive:
-        for name, content in files.items():
+    # Match the independent repository's reproducible package, including timestamps.
+    with zipfile.ZipFile(path, 'x') as archive:
+        for name, content in sorted(files.items()):
+            info = zipfile.ZipInfo(PACKAGE+'/'+name, (1980, 1, 1, 0, 0, 0))
+            info.create_system = 3
+            info.external_attr = 0o100644 << 16
+            info.compress_type = zipfile.ZIP_DEFLATED
+            archive.writestr(info, content)
+    with tar_path.open('xb') as output, gzip.GzipFile(filename='', fileobj=output, mode='wb', mtime=0, compresslevel=9) as raw, \
+            tarfile.open(fileobj=raw, mode='w') as archive:
+        for name, content in sorted(files.items()):
             entry = tarfile.TarInfo('package/'+name)
             entry.size = len(content); entry.mode = 0o644
             archive.addfile(entry, io.BytesIO(content))
@@ -75,6 +82,67 @@ def _private(path):
     return json.loads(path.read_text('utf-8'))
 
 
+def _read_binding(binding_file, instance_id):
+    path = Path(binding_file).expanduser().absolute()
+    if path.name != 'binding.json':
+        raise ValueError('请选择插件生成的 binding.json')
+    binding = _private(path)
+    directory = path.parent.resolve()
+    required = ('directory', 'home', 'profileDirectory', 'profile', 'instanceId', 'packageDirectory')
+    if (not isinstance(binding, dict) or type(binding.get('protocol')) is not int or binding['protocol'] != 1
+            or any(not isinstance(binding.get(key), str) or not binding[key] for key in required)):
+        raise ValueError('DSH 绑定格式不兼容')
+    if instance_id is not None and binding['instanceId'] != instance_id:
+        raise ValueError('DSH 插件实例已改变，请重新绑定')
+    if not Path(binding['packageDirectory']).is_absolute() or binding['directory'] != str(directory) or directory.parent != Path(binding['profileDirectory']).resolve():
+        raise ValueError('DSH 绑定目录不匹配')
+    if Path(binding['profileDirectory']).resolve() != (Path(binding['home'])/'profiles'/binding['profile']).resolve():
+        raise ValueError('DSH 档案目录不匹配')
+    return binding, directory
+
+
+def _declaration(package):
+    path = package/'package.json'
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size > 65536:
+        raise ValueError('DSH 插件清单无效')
+    manifest = json.loads(path.read_bytes())
+    if not isinstance(manifest, dict) or not isinstance(manifest.get('dshBridge', {}), dict):
+        raise ValueError('DSH 插件清单无效')
+    return {**manifest.get('dshBridge', {}), 'name': manifest.get('name'), 'version': manifest.get('version')}
+
+
+def plugin_update(saved):
+    """Compare local releases even when an older plugin cannot answer status."""
+    try:
+        available = _declaration(SOURCE/'plugin')['version']
+    except (ValueError, OSError):
+        return {'state': 'unverified'}
+    info = {'available': available, 'state': 'unbound' if not saved else 'unverified'}
+    if not saved:
+        return info
+    try:
+        binding, _ = _read_binding(saved['file'], saved['instanceId'])
+        installed = _declaration(Path(binding['packageDirectory']))
+        version = installed.get('version')
+        if (installed['name'] != PACKAGE or not isinstance(version, str) or len(version) > 80
+                or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?', version)):
+            return info
+        info['installed'] = version
+        if not _compatible(installed):
+            info['state'] = 'incompatible'
+        elif binding.get('plugin') != installed:
+            info['state'] = 'reload'
+        else:
+            from bridge.features.updates.release_catalog import version_key
+            info['state'] = 'compatible'
+            if version_key(version.split('+')[0]) < version_key(available):
+                info['state'] = 'update'
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+        pass  # A missing or replaced binding must not hide the offline export.
+    return info
+
+
 class ManualDeepSeek(DeepSeek):
     manual = True
 
@@ -82,76 +150,90 @@ class ManualDeepSeek(DeepSeek):
         return '已绑定的 Harness 档案“'+self.binding['profile']+'”尚未连接，请在原客户端重新加载接入插件；无需重复安装桌面接入。'
 
     def __init__(self, binding_file, instance_id=None):
-        path = Path(binding_file).expanduser().absolute()
-        if path.name != 'binding.json':
-            raise ValueError('请选择插件生成的 binding.json')
-        binding = _private(path)
-        directory = path.parent.resolve()
-        required = ('directory', 'home', 'profileDirectory', 'profile', 'instanceId', 'packageDirectory')
-        if binding.get('protocol') != 1 or any(not isinstance(binding.get(key), str) or not binding[key] for key in required):
-            raise ValueError('DSH 绑定格式不兼容')
-        if instance_id is not None and binding['instanceId'] != instance_id:
-            raise ValueError('DSH 插件实例已改变，请重新绑定')
-        if binding['directory'] != str(directory) or directory.parent != Path(binding['profileDirectory']).resolve():
-            raise ValueError('DSH 绑定目录不匹配')
-        if Path(binding['profileDirectory']).resolve() != (Path(binding['home'])/'profiles'/binding['profile']).resolve():
-            raise ValueError('DSH 档案目录不匹配')
-        self.plugin = binding.get('plugin')
-        self._package(binding)
+        binding, directory = _read_binding(binding_file, instance_id)
         super().__init__(directory, binding['home'])
         self.binding = binding
         self.receipts_path = directory/'requests.sqlite'
         self._connection()
 
+    @property
+    def plugin(self):
+        return self.binding.get('plugin')
+
     def _package(self, binding):
+        if not isinstance(binding.get('packageDirectory'), str) or not Path(binding['packageDirectory']).is_absolute():
+            raise ValueError('DSH 插件目录不匹配')
         package = Path(binding['packageDirectory'])
-        if binding.get('plugin') is None:
-            # A metadata-free bundle can only be tied to this trusted export.
-            # Unknown old packages need an explicit plugin-manager upgrade.
-            expected = package_files()
-            for name in ('host.mjs', 'index.mjs', 'package.json', 'cordis.patch.yml'):
-                content = (package/name).read_bytes()
-                if content != expected[name]:
-                    raise PluginUpgradeRequired('DSH 旧通用插件缺少可核验的协议声明，请在原客户端升级插件；原绑定和凭据保留')
-            return
-        manifest = json.loads((package/'package.json').read_text('utf-8'))
-        declared = {'name': manifest.get('name'), 'version': manifest.get('version'), **manifest.get('dshBridge', {})}
-        if not _compatible(binding['plugin']) or declared != binding['plugin']:
-            raise ValueError('DSH 插件协议或版本不兼容，请安装受支持的通用插件')
+        plugin = binding.get('plugin')
+        if plugin is not None:
+            declared = _declaration(package)
+            if not _compatible(plugin) or not _compatible(declared):
+                raise PluginUpgradeRequired('DSH 插件协议不兼容，请检查网关与插件版本；原绑定和凭据保留')
+            if declared != plugin:
+                raise PluginUpgradeRequired('已安装的插件尚未生效，请等任务结束后在原客户端重新加载插件')
+            if binding['packageDirectory'] == self.binding['packageDirectory']:
+                return
+        # A manager may install the same release under a new versioned path.
+        # Trust a move automatically only for the exact bundled runtime.
+        expected = package_files()
+        for name in ('host.mjs', 'index.mjs', 'package.json', 'cordis.patch.yml'):
+            path = package/name
+            info = path.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_size != len(expected[name])
+                    or path.read_bytes() != expected[name]):
+                if plugin is not None:
+                    raise ValueError('DSH 插件目录已变化，无法核对来源，请重新绑定')
+                raise PluginUpgradeRequired('DSH 旧通用插件缺少可核验的协议声明，请在原客户端升级插件；原绑定和凭据保留')
 
     def _connection(self):
         binding = _private(self.directory/'binding.json')
         config = _private(self.directory/'connection.json')
-        identity = lambda value: {key: item for key, item in value.items() if key != 'plugin'}
-        if identity(binding) != identity(self.binding) or config.get('instanceId') != self.binding['instanceId'] or config.get('endpoint') != str(self.directory/'endpoint.json'):
+        def identity(value):
+            return {key: item for key, item in value.items() if key not in ('plugin', 'packageDirectory')}
+        if (not isinstance(binding, dict) or not isinstance(config, dict)
+                or identity(binding) != identity(self.binding) or config.get('instanceId') != self.binding['instanceId']
+                or config.get('endpoint') != str(self.directory/'endpoint.json')):
             raise ValueError('DSH 插件实例已改变，请重新绑定')
-        self._package(binding)
-        self.plugin = binding.get('plugin')
         token = config.get('token')
         if not isinstance(token, str) or len(token) != 64:
             raise ValueError('DSH 插件凭据无效')
         fingerprint = hashlib.sha256(token.encode()).hexdigest()
         if hasattr(self, 'credential') and self.credential != fingerprint:
             raise ValueError('DSH 插件凭据已改变，请重新绑定')
+        self._package(binding)
         self.credential = fingerprint
-
-    def _status(self):
-        value = super().call('status')
-        if self.plugin is not None:
-            if value.get('plugin') != self.plugin or value.get('bridgeRevision') != self.plugin['revision']:
-                raise BridgeUnavailable('DSH 插件运行版本与安装版本不匹配，请在原客户端重新加载插件')
-        elif value.get('bridgeRevision') not in (11, 12, BRIDGE_REVISION):
-            raise BridgeUnavailable('DSH 插件版本不兼容，请更新后重新绑定')
-        value.update(bindingMode='manual', profile=self.binding['profile'], nativeQuit=False, updateRequired=False)
-        return value
+        return binding, config
 
     def call(self, action, sid=None, body=None):
-        self._connection()
         if action == 'quit':
             raise ValueError('请在第三方客户端中退出应用；网关仅管理接入')
-        # Authenticate the running schema before any command, including after hot reload.
-        status = self._status()
-        return status if action == 'status' else super().call(action, sid, body)
+        binding, config = self._connection()
+        try:
+            endpoint = _private(self.directory/'endpoint.json')
+        except OSError as exc:
+            raise BridgeUnavailable(self.connection_error()) from exc
+        if not isinstance(endpoint, dict):
+            raise BridgeUnavailable(self.connection_error())
+        connection = (config, endpoint)
+        plugin = binding.get('plugin')
+        revision = plugin['revision'] if plugin else None
+        request = {}
+        if (revision in (9, 11) and type(plugin.get('preferredRevision')) is int
+                and plugin['preferredRevision'] == BRIDGE_REVISION):
+            revision = BRIDGE_REVISION
+            request = {'revision': revision, 'identityOnly': action != 'status'}
+        # One authenticated generation for both calls. Never retry or downgrade a write.
+        value = super().call('status', body=request, expected_connection=connection)
+        if (value.get('connected') is not True or type(value.get('bridgeRevision')) is not int
+                or plugin is not None and (not _compatible(value.get('plugin')) or
+                                           value['plugin'] != plugin or value['bridgeRevision'] != revision)
+                or plugin is None and value['bridgeRevision'] not in (11, 12, BRIDGE_REVISION)):
+            raise BridgeUnavailable('DSH 插件运行版本与安装版本不匹配，请在原客户端重新加载插件')
+        self.binding = binding
+        if action == 'status':
+            value.update(bindingMode='manual', profile=binding['profile'], nativeQuit=False, updateRequired=False)
+            return value
+        return super().call(action, sid, body, expected_connection=connection)
 
     def discover_existing(self):
         self._connection()

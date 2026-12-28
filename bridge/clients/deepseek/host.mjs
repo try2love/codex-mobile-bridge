@@ -66,6 +66,9 @@ export async function readHistoryImage(ctx,sid,source,signal=new AbortController
     return {mediaType:stored.ref.mediaType,data:Buffer.from(stored.data).toString('base64')};
   }finally{observation[Symbol.dispose]();}
 }
+// The installed desktop connector speaks the current revision directly.
+// Manual packages must also answer an unextended status from older gateways.
+export const manualProtocol=Object.freeze({protocol:1,revision:9,preferredRevision:13});
 export async function apply(ctx,config){
   const {token,endpoint}=JSON.parse(await readFile(config.configPath,'utf8'));
   // The gateway accepts at most 100 MiB of decoded images plus small JSON fields.
@@ -292,6 +295,7 @@ export async function apply(ctx,config){
   async function dispatch(action,sid,body){
     if(action==='lifecycle')return lifecycle();
     if(action==='quit'){
+      if(config.plugin)throw Error('请在第三方客户端中退出应用');
       if(quitting)throw Error('Harness 正在退出，请稍后重试');
       if(body.expectedPid!==process.pid||body.expectedGeneration!==generation)throw Error('Harness 进程已变化，请重新检查后再退出');
       if(typeof ctx.get?.('appExit')!=='function')throw Error('当前 Harness 未提供正常退出接口，请在电脑端退出');
@@ -299,7 +303,20 @@ export async function apply(ctx,config){
       quitting=true;
       return {status:'accepted',pid:process.pid,generation};
     }
-    if(action==='status')return {connected:true,bridgeRevision:13,sessionEvents:true,...config.plugin?{plugin:config.plugin}:{},projectDirectories:true,createModels:true,recordLocation:typeof ctx.get?.('sessionPersistence')?.stat==='function',nativeQuit:typeof ctx.get?.('appExit')==='function',configured:(await account()).status==='configured'};
+    if(action==='status'){
+      const {plugin}=config;
+      const revision=plugin&&body.revision!==undefined?body.revision:
+        plugin?manualProtocol.revision:manualProtocol.preferredRevision;
+      if(revision!==manualProtocol.revision&&revision!==11&&revision!==manualProtocol.preferredRevision)
+        throw Error('DSH 插件协议不兼容，请核对网关和插件版本');
+      const identity={connected:true,bridgeRevision:revision,...plugin?{plugin}:{}};
+      // Authenticate commands without reloading the model catalog on every watch.
+      if(plugin&&revision===manualProtocol.preferredRevision&&body.identityOnly===true)return identity;
+      return {...identity,projectDirectories:true,createModels:true,sessionEvents:true,
+        recordLocation:typeof ctx.get?.('sessionPersistence')?.stat==='function',
+        nativeQuit:!plugin&&typeof ctx.get?.('appExit')==='function',
+        configured:(await account()).status==='configured'};
+    }
     if(action==='account')return account(sid);
     if(action==='list')return {connected:true,sessions:(await list()).filter(r=>r.origin!=='subagent').map(r=>({...normalize(r),archived:(ctx.workspaceRegistry.archivedSessionIds||[]).includes(r.sessionId)})).sort((a,b)=>Number(a.archived)-Number(b.archived))};
     if(action==='projects'){const seen=new Map();for(const row of await list())if(row.cwd)seen.set(row.cwd,{key:row.cwd,cwd:row.cwd,name:row.cwd.replaceAll('\\','/').split('/').pop()});for(const w of ctx.workspaceRegistry.list())seen.set(w.path,{key:w.path,cwd:w.path,name:w.title||w.name||w.path,workspaceId:w.id});return {projects:[...seen.values()]};}

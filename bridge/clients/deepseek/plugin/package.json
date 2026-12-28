@@ -1,6 +1,6 @@
 {
   "name": "dsh-codex-mobile-bridge",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Connect an existing DeepSeek Harness profile to Codex Mobile Bridge",
   "type": "module",
   "main": "index.mjs",
@@ -24,7 +24,8 @@
   },
   "dshBridge": {
     "protocol": 1,
-    "revision": 13
+    "revision": 9,
+    "preferredRevision": 13
   },
   "author": "try2love",
   "homepage": "https://github.com/try2love/dsh-codex-mobile-bridge",

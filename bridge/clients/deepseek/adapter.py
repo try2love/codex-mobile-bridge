@@ -278,7 +278,7 @@ class DeepSeek:
         path = value.get('path')
         return path if isinstance(path, str) and Path(path).is_absolute() else None
 
-    def call(self, action, sid=None, body=None):
+    def call(self, action, sid=None, body=None, *, expected_connection=None):
         receipt = None
         expected_endpoint = None
         turn_stream = action == 'detail' and (body or {}).get('historySync') is True
@@ -322,7 +322,8 @@ class DeepSeek:
         try:
             config = json.loads((self.directory/'connection.json').read_text())
             endpoint = json.loads((self.directory/'endpoint.json').read_text())
-            if expected_endpoint is not None and (endpoint != expected_endpoint or config != credentials):
+            if (expected_connection is not None and (config, endpoint) != expected_connection or
+                    expected_endpoint is not None and (endpoint != expected_endpoint or config != credentials)):
                 raise ResumePreflightBlocked('Harness 运行实例或凭据已变化，本次操作未发送，请重新检查')
             port = endpoint['port']
             if not isinstance(port, int) or not 1 <= port <= 65535:

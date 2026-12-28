@@ -52,8 +52,29 @@ class DesktopConnectionsPanel {
     window.GatewayLayout?.settings?.mountAccounts(this.accountPanels[provider]);
     return this.accountPanels[provider];
   }
+  renderManualPlugin(info){
+    const section=this.root.querySelector('[data-deepseek-manual]');
+    const t=BridgeI18n.t,status=section?.querySelector?.('[data-deepseek-plugin-status]');
+    if(!status)return;
+    const button=section.querySelector('[data-desktop-action="export-deepseek-plugin"]');
+    const help=section.querySelector('[data-deepseek-manual-help]');
+    const state=info?.state;
+    const labels={update:'插件可更新',compatible:'协议兼容',incompatible:'插件协议不兼容',reload:'等待重新加载',unverified:'无法核验插件版本'};
+    const parts=[info?.installed&&t('已安装插件')+' '+info.installed,
+      info?.available&&t('网关内置')+' '+info.available,labels[state]&&t(labels[state])];
+    status.textContent=parts.filter(Boolean).join(' · ');status.hidden=!status.textContent;
+    const update=state==='update';
+    button.dataset.i18n=update?'导出更新包':'导出插件包';
+    button.textContent=t(button.dataset.i18n);
+    help.dataset.i18n=state==='reload'?'等任务和审批结束后，在原客户端重新加载插件即可。':
+      state==='incompatible'?'请核对网关和插件版本。保留原档案，暂勿卸载或降级。':
+      state==='unverified'?'请确认原客户端使用的档案和插件目录，保留现有绑定。':
+      state&&state!=='unbound'?'请在任务和审批结束后，用原客户端的插件管理更新并重新加载。保留原档案和凭据，无需解除绑定。':'在第三方客户端中安装导出的插件并加载，再选择当前档案下的 codex-mobile-bridge/binding.json。';
+    help.textContent=t(help.dataset.i18n);
+  }
   renderDetails(){
     const value=this.connectionValue,clients=this.managementClients();
+    this.renderManualPlugin(value?.deepseekPlugin);
     const binding=this.root.querySelector('[data-deepseek-binding]');if(binding)binding.textContent=value?.deepseekBinding?.file||'';
     for(const provider of ['deepseek','claude']){
       const client=clients.find(client=>client.id===provider),backend=value?.backends?.[provider],node=this.root.querySelector('[data-desktop-status='+provider+']');
@@ -91,6 +112,7 @@ class DesktopConnectionsPanel {
     if(!this.clientsPending&&!this.clientsError)ClientLifecycle.reconcile(this.operationFailures,this.managementClients(clients));
     if(scope===this.summaryScope()&&clients===value.clients&&!this.clientsPending&&!this.clientsError)this.homeScopePending=false;
     this.clients=clients;this.instanceError=value.instanceError||'';
+    if(value.deepseekPlugin)this.connectionValue={...this.connectionValue,deepseekPlugin:value.deepseekPlugin};
     this.inventoryAvailable=value.inventoryAvailable??this.inventoryAvailable;
     this.wslDistributions=value.wslDistributions??this.wslDistributions;
     this.gatewayRunning=value.gatewayRunning??this.gatewayRunning;this.windowsSession=value.windowsSession??this.windowsSession;
@@ -129,8 +151,11 @@ class DesktopConnectionsPanel {
     else if(family==='codex'||family==='claude'){
       if(client.installed)routes.push(family==='codex'?'Codex App':'Claude Desktop');
       if(family==='codex'?client.cliAvailable:client.localCliAvailable)routes.push(family==='codex'?'Codex CLI':'Claude Code CLI');
-    }else if(family==='deepseek')routes.push(client.bindingMode==='manual'?t('手动绑定'):'DeepSeek Harness');
-    else if(family==='antigravity'&&client.setupStatus==='history-only')routes.push(t('本机历史'));
+    }else if(family==='deepseek'){
+      const manual=client.bindingMode==='manual';
+      routes.push(manual?t('手动绑定'):'DeepSeek Harness');
+      if(manual&&this.connectionValue?.deepseekPlugin?.state==='update')routes.push(t('插件可更新'));
+    }else if(family==='antigravity'&&client.setupStatus==='history-only')routes.push(t('本机历史'));
     else if(family==='zcode')routes.push(t(ClientLifecycle.connectionModeLabel(client)||'待确认'));
     else if(client.installed)routes.push(client.name);
     return {scope,routes:routes.length?routes:[t('待确认')]};
@@ -1142,7 +1167,9 @@ class DesktopConnectionsPanel {
     }
   }
   async manualDeepseek(action,file){
-    this.busy=true;this.clientsRevision++;this.statusRevision++;this.renderClients();this.renderScan();
+    const exportOnly=action==='export-deepseek-plugin';
+    if(!exportOnly){this.clientsRevision++;this.statusRevision++;}
+    this.busy=true;this.renderClients();this.renderScan();
     try{
       const payload={action};
       if(action==='scan-deepseek-plugins'){
@@ -1159,7 +1186,11 @@ class DesktopConnectionsPanel {
       if(action==='scan-deepseek-plugins'){this.renderPluginCandidates(value.candidates||[]);return;}
       this.feedback(value.path?BridgeI18n.t('插件包已保存：')+value.path+(value.tarPath?' · '+value.tarPath:''):BridgeI18n.t(value.bound?'已绑定，请开启 DSH 接入':'已解除手动绑定'));
     }catch(error){this.feedback(error.message,true);}
-    finally{this.busy=false;await this.refreshClients(true);await this.refresh();this.renderClients();this.renderScan();}
+    finally{
+      this.busy=false;
+      if(!exportOnly){await this.refreshClients(true);await this.refresh();}
+      this.renderClients();this.renderScan();
+    }
   }
 }
 

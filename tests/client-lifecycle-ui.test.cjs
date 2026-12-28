@@ -59,6 +59,29 @@ test('manual DSH binding only offers disabling access and cancellation',async()=
  assert.equal(ui.document.activeElement,buttons[1]);buttons[0].onclick();assert.equal(await pending,false);
 });
 
+test('manual plugin update stays local and distinguishes compatibility from a pending reload',async()=>{
+ for(const language of ['zh','en']){
+  const ui=fixture(language);vm.runInContext(fs.readFileSync('desktop/features/clients/desktop-sessions.js','utf8'),ui.context);
+  const Panel=vm.runInContext('DesktopConnectionsPanel',ui.context),controller=Object.create(Panel.prototype),calls=[];
+  const status=ui.document.createElement('p'),help=ui.document.createElement('p'),button=ui.document.createElement('button');
+  const section={querySelector:selector=>selector.includes('status')?status:selector.includes('help')?help:button};
+  Object.assign(controller,{root:{querySelector:()=>section},renderClients(){},renderScan(){},feedback(){},
+   api:{choose:async()=>'/fixture',desktopSessions:async body=>{calls.push(body.action);return {path:'fixture.zip'};}}});
+  controller.renderManualPlugin({installed:'0.2.0',available:'0.2.2',state:'update'});
+  assert.match(status.textContent,/0\.2\.0.*0\.2\.2/);
+  assert.equal(button.textContent,language==='zh'?'导出更新包':'Export update');
+  assert.match(help.textContent,language==='zh'?/任务和审批/:/tasks and approvals/);
+  await controller.manualDeepseek('export-deepseek-plugin');
+  assert.deepEqual(calls,['export-deepseek-plugin']);
+  controller.renderManualPlugin({installed:'0.2.2',available:'0.2.2',state:'reload'});
+  assert.match(status.textContent,language==='zh'?/等待重新加载/:/Reload pending/);
+  assert.doesNotMatch(status.textContent,/协议兼容|Compatible protocol/);
+  controller.renderManualPlugin(undefined);
+  assert.equal(status.hidden,true);
+  assert.equal(button.textContent,language==='zh'?'导出插件包':'Export plugin package');
+ }
+});
+
 test('manual plugin controls use selected local paths and cancellation submits nothing',async()=>{
  const ui=fixture();vm.runInContext(fs.readFileSync('desktop/features/clients/desktop-sessions.js','utf8'),ui.context);
  const Panel=vm.runInContext('DesktopConnectionsPanel',ui.context),controller=Object.create(Panel.prototype),calls=[],messages=[];
