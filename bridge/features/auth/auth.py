@@ -315,12 +315,13 @@ class Auth:
                     # address; drop it instead of letting a sniffed cookie continue.
                     self.sessions.pop(key, None)
                     self.persist()
-                    return None
-                # A scoped route handoff authenticates the same phone on an
-                # advertised HTTPS/proxy origin. Keep the LAN login address as
-                # the session's pinned identity instead of replacing it with the
-                # proxy or public address, which would revoke the original LAN
-                # login and every route bound to this parent session.
+                # Derived route tokens are deterministic from the sniffable LAN
+                # cookie, so they do not prove the same phone moved networks.
+                # Refuse this request without revoking the original LAN login.
+                return None
+            if session and session.get('lanBound') and handoff and client:
+                # A handoff from the pinned address keeps the LAN login fields
+                # instead of replacing them with the proxy or forwarded address.
                 client = {**client, **{field: session[field] for field in ('ip', 'peer', 'source') if field in session}}
             if session and self.valid(session):
                 if client:

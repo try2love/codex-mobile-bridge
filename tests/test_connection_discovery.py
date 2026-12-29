@@ -114,8 +114,16 @@ class DiscoveryTests(unittest.TestCase):
         handed = self.discovery.resolve_cookie(derived, public)
         self.assertIsInstance(handed, RouteToken)
         forwarded = {'ip': '198.51.100.9', 'peer': '127.0.0.1', 'source': 'forwarded'}
-        self.assertEqual(self.auth.get(handed, forwarded, 'BridgeMobile/0.1-iOS')['csrf'], session['csrf'])
+        # A derived token is deterministic from the sniffable LAN cookie, so a
+        # different address cannot use it to bypass the LAN IP pin; the parent
+        # session and its bindings stay alive instead of being revoked.
+        self.assertIsNone(self.auth.get(handed, forwarded, 'BridgeMobile/0.1-iOS'))
         self.assertEqual(len(self.auth.sessions), 1)
+        self.assertIsNotNone(self.discovery.resolve_cookie(derived, public))
+        # From the pinned LAN address the handoff is accepted and keeps the
+        # original login fields rather than overwriting them with proxy details.
+        same = {'ip': '192.168.1.7', 'peer': '127.0.0.1', 'source': 'forwarded'}
+        self.assertEqual(self.auth.get(handed, same, 'BridgeMobile/0.1-iOS')['csrf'], session['csrf'])
         live = self.auth.sessions[self.auth.key(root)]
         self.assertEqual((live['ip'], live['peer'], live['source']), ('192.168.1.7', '192.168.1.7', 'direct'))
         self.assertEqual(self.auth.get(root, dict(direct), 'BridgeMobile/0.1-iOS')['csrf'], session['csrf'])
