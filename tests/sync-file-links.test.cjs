@@ -983,12 +983,11 @@ test('a stalled browser block preserves its neighbours and cannot revive a clear
  }
 });
 
-async function coldNativeReply(f,b,read){
- const text='a'.repeat(63999)+'尾';
+async function coldNativeReply(f,b,read,text='a'.repeat(63999)+'尾'){
  f.window.CodexBridgeNativeOffline={request:async event=>{
   if(event.body){
    const {offset}=event.body,index=offset/16000;
-   const part={...event.body,text:text.slice(offset,offset+16000),noReferences:true,next:index===3?null:offset+16000};
+   const part={...event.body,text:text.slice(offset,offset+16000),noReferences:true,next:offset+16000>=text.length?null:offset+16000};
    return {body:await read(index,part)};
   }
   return {recordPages:1,clearRevision:'0',tombstones:{},hasCachedSession:true};
@@ -1006,6 +1005,55 @@ test('a progressing native archive keeps a slow window local across a cold WebVi
  const result=await b.read(row);
  assert.equal(result.text,text);
  assert.equal(b.requests.length,1,'the validated recent page was the only network read');
+});
+
+test('a cold native continuation can wait one extra interval for a queued second window',async()=>{
+ const f=await fixture(),b=bodyFixture(f),reads=[];
+ const {text,row}=await coldNativeReply(f,b,async(i,part)=>{
+  reads.push(i);
+  if(i>=4)await new Promise(resolve=>setTimeout(resolve,500));
+  return part;
+ },'a'.repeat(131110)+'尾');
+ const first=await b.read(row);
+ assert.equal(first.next,64000);
+ const last=await b.read(row,first.next);
+ assert.equal(first.text+last.text,text);
+ assert.equal(last.next,null);
+ assert.deepEqual(reads,[0,1,2,3,4,5,6,7,8]);
+ assert.equal(b.requests.length,1,'the validated recent page was the only network read');
+});
+
+test('a stalled native continuation still falls back, and an inactive one never reuses late data',async()=>{
+ await Promise.all(['stalled','clear','revoke','switch','edit'].map(async action=>{
+  const f=await fixture(),b=bodyFixture(f);
+  let release,started,active=true;
+  const hold=new Promise(resolve=>{release=resolve;}),ready=new Promise(resolve=>{started=resolve;});
+  const {row,text}=await coldNativeReply(f,b,async(i,part)=>{
+   if(i>=4){started();await hold;}
+   return part;
+  },'a'.repeat(131110)+'尾');
+  const first=await b.read(row);
+  const load=f.read(b.target,'body',{key:row.key,version:row.version,offset:first.next},'manual',()=>active);
+  await ready;
+  if(action==='stalled'){
+   const last=await load;release();
+   assert.equal(first.text+last.text,text);
+   assert.deepEqual(b.requests.slice(1).map(q=>[q.get('offset'),q.get('blocks')]),[['64000','5']]);
+   return;
+  }
+  await new Promise(resolve=>setTimeout(resolve,450));
+  if(action==='clear')f.cache.cleared({[f.scope]:['turn']});
+  if(action==='revoke')f.cache.requireValidation();
+  if(action==='edit')f.cache.memory(f.scope).rows.get(row.key).version='changed';
+  if(action==='switch'){
+   active=false;
+   f.cache.onlineKnown(f.cache.scope('zcode','local','other'),'recent');
+  }
+  release();
+  assert.equal(b.requests.length,1);
+  assert.equal(await load,null);
+  assert.equal(f.cache.residentBody(f.scope,row.key,64000),undefined);
+ }));
 });
 
 test('an active preview keeps its first window local while a fresh archive check catches up',async()=>{

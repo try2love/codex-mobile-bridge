@@ -11,7 +11,7 @@ function chatSyncScope(provider,host,id,legacyScope){
 // longer inactivity budget. A missing block ends the local run.
 const chatArchiveWait=350;
 const chatLocalNext=new WeakMap();
-async function chatSyncWithin(lookup,budget=50,preview){
+async function chatSyncWithin(lookup,budget=50,preview,canContinue){
   let timer,progress,extended=false;
   const timeout=new Promise(resolve=>{
     progress=parts=>{
@@ -23,7 +23,11 @@ async function chatSyncWithin(lookup,budget=50,preview){
         // checking the deletion revision. Give that same lookup one more
         // interval, then offer only the remaining bytes for hash validation.
         const held=!parts&&preview?.();
-        if(held&&!extended){extended=true;progress();return;}
+        // A serialized native reader can be busy with the previous preview.
+        // Allow one more interval only while this window has returned nothing.
+        if(!extended&&(held||canContinue?.()&&!parts?.some(Boolean))){
+          extended=true;progress(parts);return;
+        }
         resolve(parts?.slice()||held||null);
       },budget);
     };
@@ -113,7 +117,8 @@ async function chatReadWindow(cache,target,params,source,known,fetchPage,allowed
   const archive=source!=='prefetch'&&cache.nativeState?.recordPages===1&&cache.scopes.get(scope)?.nativeHasHistory;
   const continuing=source!=='prefetch'&&chatLocalNext.get(row)===offset;
   const saved=await chatSyncWithin(report=>cache.bodyWindow(scope,row,offset,count,known,source==='prefetch'?null:report),
-    archive||continuing?chatArchiveWait:200,archive?()=>cache.previewHints?.(scope,row,offset,count):null);
+    archive||continuing?chatArchiveWait:200,archive?()=>cache.previewHints?.(scope,row,offset,count):null,
+    archive&&continuing?()=>scope===cache.runningScope&&chatSyncForeground()&&valid():null);
   if(!valid())return null;
   if(saved===false||!saved&&source==='prefetch')return null;
   const pieces=saved||Array.from({length:count},(_,i)=>cache.residentBody(scope,key,offset+i*chatBodyChars)),parts=[];
