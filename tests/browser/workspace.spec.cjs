@@ -117,12 +117,12 @@ test('a background Git refresh keeps the list, locks stale actions and drops den
     panel.workbench.request=url=>new Promise(done=>{complete=done;hasTag=new URL(url,location.href).searchParams.get('view')===tag;});
     const loading=panel.load();
     const held=action.disabled&&row.isConnected&&body.getAttribute('aria-busy')==='true';
-    complete({unchanged:true,viewVersion:tag});await loading;
+    complete({unchanged:true,viewVersion:tag,version:'a'.repeat(64)});await loading;
     const unchanged=body.querySelector('.wb-git-file')===row&&!action.disabled;
     panel.workbench.request=async()=>{throw Error('offline');};
     await panel.load();
     const preserved=body.contains(row)&&action.disabled&&!!body.querySelector('[role=alert]');
-    panel.workbench.request=async()=>({unchanged:true,viewVersion:tag});
+    panel.workbench.request=async()=>({unchanged:true,viewVersion:tag,version:'a'.repeat(64)});
     await panel.load();
     const recovered=body.contains(row)&&!action.disabled&&!body.querySelector('[role=alert]');
     panel.workbench.request=async()=>{throw Object.assign(Error('denied'),{status:403});};
@@ -186,6 +186,32 @@ test('workspace patches follow per-file validation and lose reuse on a legacy re
   expect(result.seen).toEqual(['a','b','b','a','a']);
   expect(result.checks).toEqual([0,2,2]);
   expect(result.visible).toContain('c'.repeat(24));
+});
+
+test('a content-only edit refreshes the open patch and write version without redrawing rows',async({page})=>{
+  const result=await page.evaluate(async()=>{
+    const p=pagedGit,tag='a'.repeat(24),reads=[];
+    p.workbench.request=async url=>{
+      const q=new URL(url,location.href).searchParams;
+      if(q.get('operation')==='git-diff'){
+        reads.push('patch');
+        return {kind:'diff',path:'a',section:'unstaged',text:'+'+reads.length+'\n',diffVersion:String(reads.length).repeat(24)};
+      }
+      if(q.get('view')===tag){
+        reads.push(q.get('keepDiff'));
+        return {unchanged:true,viewVersion:tag,version:'2'.repeat(64),keptDiffs:[]};
+      }
+      return {available:true,branch:'main',scope:'.',version:'1'.repeat(64),viewVersion:tag,
+        project:'test',entries:[{path:'a',index:'.',worktree:'M'}]};
+    };
+    await p.load();
+    const row=p.list.querySelector('.wb-git-file');
+    await p.show(p.state.entries[0],'unstaged',row);
+    await p.load();
+    return {same:p.list.querySelector('.selected')===row,reads,version:p.state.version};
+  });
+  expect(result).toEqual({same:true,reads:['patch','1'.repeat(24),'patch'],version:'2'.repeat(64)});
+  await expect(page.locator('#paged-git-fixture .wb-git-diff')).toContainText('3');
 });
 
 test('history reuses one scoped commit and its file diffs with either gateway generation',async({page})=>{

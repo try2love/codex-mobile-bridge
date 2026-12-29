@@ -321,10 +321,18 @@ class GitWorkspaceTests(unittest.TestCase):
             previous = first.pop('viewVersion')
             self.assertEqual(first, operate(str(self.root), action, {}))
             extra = {'known_diffs': [tag]} if action == 'git-status' else {}
-            expected = {'keptDiffs': [tag]} if extra else {}
+            expected = {'keptDiffs': [tag], 'version': first['version']} if extra else {}
             self.assertEqual(operate(str(self.root), action, {'view': previous, **extra}),
                              {'viewVersion': previous, 'unchanged': True, **expected})
         status = operate(str(self.root), 'git-status', {'view': '1'})
+        (self.root / 'hello.txt').write_text('another revision\n')
+        same_rows = operate(str(self.root), 'git-status', {'view': status['viewVersion'], 'known_diffs': [tag]})
+        self.assertTrue(same_rows['unchanged'])
+        self.assertNotIn('entries', same_rows)
+        self.assertNotEqual(same_rows['version'], status['version'])
+        self.assertEqual(same_rows['keptDiffs'], [])
+        (self.root / 'hello.txt').write_text('pending\n')
+        tag = operate(str(self.root), 'git-diff', {'path': 'hello.txt', 'section': 'unstaged', 'versioned': True})['diffVersion']
         (self.root / 'new.txt').write_text('another file\n')
         changed = operate(str(self.root), 'git-status', {'view': status['viewVersion'], 'known_diffs': [tag]})
         self.assertNotEqual(status['viewVersion'], changed['viewVersion'])

@@ -139,7 +139,7 @@ def _view_response(result, previous, identity, *, allow_match=True):
     # serializing a display payload, never the underlying read or a write.
     stamp = hashlib.sha256(json.dumps(identity, separators=(',', ':')).encode()).hexdigest()[:24]
     if allow_match and stamp == previous:
-        result = {key: result[key] for key in ('keptDiffs',) if key in result}
+        result = {key: result[key] for key in ('version', 'keptDiffs') if key in result}
         result['unchanged'] = True
     result['viewVersion'] = stamp
     return result
@@ -975,10 +975,8 @@ class GitWorkspace:
         after = b'' if set(entry['newId']) == {'0'} else self.blob(entry['newId'])
         return self.text_diff(before, after, result)
 
-    def branches(self):
-        return self._branches(self.require_repository())
-
-    def _branches(self, state):
+    def branches(self, *, state=None):
+        if state is None: state = self.require_repository()
         code, raw, truncated = self.run(['for-each-ref', '--sort=refname', '--format=%(refname:short)%00%(objectname)%00%(upstream:short)', 'refs/heads/'])
         if code or truncated: raise ValueError('无法读取分支列表')
         entries = []
@@ -1169,11 +1167,13 @@ def operate(root, action, params, history_path=None):
                 include_branches = options.pop('include_branches', False)
                 result = git.status(**options)
                 if include_branches and result['available']:
-                    result.update(git._branches(result))
+                    result.update(git.branches(state=result))
             elif action == 'git-history': result = git.history(**options)
             else: result = git.branches()
             if view is None or result.get('available') is False: return result
-            snapshot = {key: value for key, value in result.items() if key != 'keptDiffs'}
+            # A second edit can leave the visible rows identical. Always
+            # return the newly checked write version and applicable patches.
+            snapshot = {key: value for key, value in result.items() if key not in ('version', 'keptDiffs')}
             return _view_response(result, view, (str(workspace.root), action, snapshot))
         if action == 'git-diff': return GitWorkspace(workspace).diff(**params)
         if action == 'git-commit': return GitWorkspace(workspace).commit_detail(**params)

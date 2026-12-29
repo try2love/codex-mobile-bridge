@@ -29,6 +29,7 @@ class GitPanel {
       :this.statusUrl({version:pageVersion})+(branches?'&includeBranches=true':'');
     const result=await this.read(url+'&view='+(previous?.version||'1'),signal);
     if(result.unchanged&&(!previous?.version||result.viewVersion!==previous.version))throw Error(BridgeI18n.t('请求失败'));
+    if(result.unchanged&&!history&&!/^[a-f0-9]{64}$/.test(result.version))throw Error(BridgeI18n.t('请求失败'));
     if(!signal.aborted&&branches&&result.available&&!result.branches){
       const legacy=await this.read(this.workbench.url(this.session,'git-branches'),signal);
       return {...result,branches:legacy.branches};
@@ -112,6 +113,14 @@ class GitPanel {
         for(const version of result.keptDiffs||[])this.trackDiff(version);
       }
       if(result.unchanged){
+        if(this.mode!=='history'){
+          this.state={...this.state,version:result.version,keptDiffs:result.keptDiffs};
+          if(this.mode==='changes'&&this.floating&&!this.diffVersions.has(this.patchVersion)){
+            const row=this.list.querySelector('.wb-git-file.selected');
+            const entry=row&&this.state.entries.find(item=>item.path===row.dataset.path);
+            if(entry)this.show(entry,row.dataset.section,row);
+          }
+        }
         body.querySelector('.wb-refresh-error')?.remove();
         this.ready=true;this.lockActions(false);
         return;
