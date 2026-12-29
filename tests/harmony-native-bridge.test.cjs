@@ -154,6 +154,31 @@ test('Harmony upgrades a saved LAN address and sends credentials only through th
  assert.equal(f.requests.length,1);
 });
 
+test('Harmony scopes shared-host cookies to the exact saved origin before a native read',async()=>{
+ const f=httpFixture(),Transport=f.context.DirectTransport,base='https://192.168.1.10:8788';
+ const first='codex_mobile_session_'+'a'.repeat(24),second='codex_mobile_session_'+'b'.repeat(24);
+ const left=first+'='+'x'.repeat(43),right=second+'='+'y'.repeat(43),routes=[],names=[];
+ Transport.savedName=async origin=>{names.push(origin);return origin===base?second:'';};
+ Transport.run=async cmd=>{routes.push(cmd.cookie);return {base:'http://127.0.0.1:31234/d/'+'b'.repeat(32)};};
+ for(const value of [left+'; '+right,right+'; '+left])await f.http.json(base,'/api/auth',value);
+ assert.deepEqual(routes,[right,right]);
+ assert.deepEqual(f.requests.map(row=>row.headers.Cookie),routes);
+ assert.deepEqual(names,[base,base]);
+ for(const value of [right+'; '+right,left+'; '+left,left+'; codex_mobile_session='+'z'.repeat(43)])
+  await assert.rejects(f.http.json(base,'/api/auth',value));
+ await assert.rejects(f.http.json('https://192.168.1.10:8080','/api/auth',left+'; '+right));
+ assert.equal(routes.length,2);assert.equal(f.requests.length,2);
+ Transport.savedName=async()=>first;
+ await f.http.json(base,'/api/auth',right+'; '+left);
+ assert.equal(routes.at(-1),left);assert.equal(f.requests.at(-1).headers.Cookie,left);
+});
+test('Harmony single and legacy credentials do not need a second local identity lookup',async()=>{
+ const f=httpFixture(),base='https://192.168.1.10:8788',legacy='codex_mobile_session='+'z'.repeat(43);
+ f.context.DirectTransport.savedName=async()=>{throw new Error('unnecessary lookup');};
+ for(const raw of [legacy,'theme=dark; '+legacy])await f.http.json(base,'/api/auth',raw);
+ assert.deepEqual(f.requests.map(row=>row.headers.Cookie),[legacy,legacy]);
+});
+
 test('Harmony only reads a foreground phrase with an installed offline voice',async()=>{
  const {context,bridge,guard,base,scripts}=fixture();
  const calls=[];

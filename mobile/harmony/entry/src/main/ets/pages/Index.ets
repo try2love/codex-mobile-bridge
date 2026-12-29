@@ -694,6 +694,7 @@ struct Index {
     context.eventHub.on('bridge-push', this.pushReceived);
     this.systemPush.changed = () => { this.pushEnabled = this.systemPush.enabled(); this.pushStatus = this.systemPush.status; };
     DirectTransport.run = input => this.cloud.run(input);
+    DirectTransport.savedName = async origin => (await DeviceBinding.load(origin))?.name || '';
     this.channel.init(context); this.downloads.init(context); this.connectUpdateReceiver(this.notifications);
     const archive = this.database.init(context).then(() => this.archive.init());
     this.offline.enableTransfers(this.transfer, this.network, context);
