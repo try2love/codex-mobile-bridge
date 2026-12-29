@@ -304,6 +304,45 @@ test('a selected chat can reuse delivered rows without waiting for archive write
  }
 });
 
+test('disconnect during a browser prefetch transaction cannot renew preview access',async()=>{
+ const {cache,scope,page,row}=await fixture();
+ await cache.bind({sessionSync:{version:1,...cache.owner},listCacheIdentity:'fixture',updateTopics:['session']});
+ const validation=await cache.known(scope,'recent',{},'prefetch');
+ assert.ok(!validation.skip);
+ let entered,resume;
+ const started=new Promise(done=>{entered=done;}),gate=new Promise(done=>{resume=done;});
+ const change=cache.disk.change.bind(cache.disk);
+ cache.disk.change=async(...args)=>{entered();await gate;return change(...args);};
+ const saved=cache.write(scope,'recent',{},page,{source:'prefetch',validation});
+ assert.equal(await Promise.race([started,saved]),undefined);cache.requireValidation();resume();
+ assert.equal((await saved).discarded,true);
+ assert.equal(cache.permitted(scope),false);
+ assert.equal(await cache.localPreview(scope),null);
+ const fresh=await cache.known(scope,'recent');
+ assert.equal(fresh.get('known'),row.key+':'+row.version);
+ const next=await cache.write(scope,'recent',{},page,{validation:fresh});
+ assert.equal(next.rows[0].text,row.text);
+ assert.equal((await cache.localPreview(scope)).rows[0].text,row.text);
+});
+
+test('a displayed phone page may finish archiving after disconnect without renewing access',async()=>{
+ const {cache,scope,page,window}=await fixture();
+ let entered,resume,merges=0;
+ const started=new Promise(done=>{entered=done;}),gate=new Promise(done=>{resume=done;});
+ window.CodexBridgeNativeOffline={request:async event=>{
+  if(event.type==='merge'){merges++;entered();await gate;}
+  return {recordPages:1,clearRevision:'0',tombstones:{}};
+ }};
+ await cache.nativeChanged();
+ const validation=cache.onlineKnown(scope,'recent');
+ const saved=cache.write(scope,'recent',{},page,{source:'live',validation,displayed:true});
+ assert.equal(await Promise.race([started,saved]),undefined);cache.requireValidation();resume();
+ await saved;
+ assert.equal(merges,1);
+ assert.equal(cache.permitted(scope),false);
+ assert.equal(await cache.read(scope,'recent'),null);
+});
+
 test('pending prefetch validators do not displace unchanged rows held only on disk',async()=>{
  const f=await fixture(),{cache,scope}=f;
  await cache.bind({sessionSync:{version:1,...cache.owner},listCacheIdentity:'fixture',updateTopics:['session']});

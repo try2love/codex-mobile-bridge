@@ -879,7 +879,11 @@
     }
     async commit(scope,mode,params,wire,{validation,source='manual',title,displayed=false,bodyParts}){
       const discard={discarded:true,index:[],rows:[],items:[],files:[],turns:[],meta:{}};
-      const current=()=>this.active(scope)&&(!validation||validation.generation===this.generation&&(displayed||validation.epoch===this.epoch));
+      // A phone can finish archiving a page it has already shown. Finishing
+      // that write cannot grant preview access after a disconnect.
+      const gen=this.generation,accessEpoch=validation?validation.epoch:this.epoch;
+      const current=()=>this.active(scope)&&gen===this.generation&&(!validation||validation.generation===gen)&&
+        (displayed||accessEpoch===this.epoch);
       if(!current())return discard;
       const retryKey=JSON.stringify([scope,pageKey(mode,params)]);
       const defer=()=>{
@@ -897,10 +901,11 @@
         validation={...validation,clearRevision:binding.clearRevision};
       }
       if(!current())return discard;
-      const gen=this.generation,key=pageKey(mode,params),state=await this.state(scope);
+      const key=pageKey(mode,params),state=await this.state(scope);
       if(!current())return discard;
       if(displayed&&!state)return defer();
       const [revision,removed]=await this.disk.get(scope,'local',['revision','removed']),rev=revision||0;
+      if(!current())return discard;
       if(validation&&(validation.network?validation.revision!==this.memory(scope).revision:validation.revision!==rev))return discard;
       if(validation&&isPhone()&&(validation.clearRevision===undefined||validation.clearRevision!==state?.clearRevision))return discard;
       if(isPhone()&&!state)return wire.notModified||wire.unchanged?.length?null:wire;
@@ -1044,7 +1049,7 @@
         record(scope,'local','hot',[...new Set([...rows.map(row=>row.key),...(previous||[])])].slice(0,100)),
         record(scope,'catalog','session',{name:this.name,sessionId,legacyScope:this.scopes.get(scope)?.legacyScope}));
       if(source==='manual'&&bans.size)ops.push(record(scope,'local','removed',[...bans].filter(t=>!turns.has(t))));
-      if(gen!==this.generation||!this.active(scope))return discard;
+      if(!current())return discard;
       let saved=true;
       try{
         if(!await this.disk.change(scope,ops,rev))return discard;
@@ -1057,7 +1062,8 @@
       if(native()&&current()){
         // An empty authenticated response also confirms access to this one session.
         const batches=[...nativeBatches(turns.values())],syncedAt=Date.now();
-        const retained=this.memory(scope).retained=new Map();
+        const retained=new Map();
+        if(accessEpoch===this.epoch)this.memory(scope).retained=retained;
         if(!batches.length)batches.push([]);
         try{
           for(const [i,part] of batches.entries()){
@@ -1073,7 +1079,7 @@
           this.deferred.delete(retryKey);
         }catch{defer();}
       }
-      if(gen!==this.generation||!this.active(scope))return discard;
+      if(!current()||accessEpoch!==this.epoch)return discard;
       if(mode==='recent')delete this.scopes.get(scope).held;
       if(saved)this.confirm(scope);
       return {...wire,rows,...(mode==='process'?{items:rows}:{}),index:liveIndex,deleted:[...deleted]};
