@@ -20,6 +20,7 @@ MAX_TRANSFER = 20 * 1024 * 1024
 UPLOAD_CHUNK = 1024 * 1024
 MAX_PREVIEW = 512 * 1024
 GIT_PAGE_SIZE = 200
+DIRECTORY_VIEW_LIMIT = 1000
 IMAGES = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp'}
 
 
@@ -133,6 +134,17 @@ def _has_git_component(parts):
     return any(part.rstrip(' .').casefold() == '.git' for part in parts)
 
 
+def _view_response(result, previous, identity, *, allow_match=True):
+    # Validate on the target host, after access checks. A match only skips
+    # serializing a display payload, never the underlying read or a write.
+    stamp = hashlib.sha256(json.dumps(identity, separators=(',', ':')).encode()).hexdigest()[:24]
+    if allow_match and stamp == previous:
+        result = {key: result[key] for key in ('keptDiffs',) if key in result}
+        result['unchanged'] = True
+    result['viewVersion'] = stamp
+    return result
+
+
 class Workspace:
     def __init__(self, root):
         if not root or not Path(root).is_absolute():
@@ -184,7 +196,7 @@ class Workspace:
             raise PermissionError('暂不支持通过符号链接访问文件')
         return os.open(path, flags | getattr(os, 'O_BINARY', 0), mode)
 
-    def listing(self, path='', hidden=False, search='', offset=0, sort='name-asc'):
+    def listing(self, path='', hidden=False, search='', offset=0, sort='name-asc', view=None, project_key=None):
         parts = self.parts(path)
         if (not isinstance(search, str) or len(search) > 200 or type(offset) is not int or offset < 0
                 or sort not in ('name-asc', 'name-desc', 'modified-asc', 'modified-desc', 'size-asc', 'size-desc')):
@@ -209,8 +221,13 @@ class Workspace:
         rows.sort(key=lambda item: (item['name'].casefold() if field == 'name' else item[field] or 0,
                                    item['name'].casefold(), item['name']), reverse=sort.endswith('-desc'))
         rows.sort(key=lambda item: item['kind'] != 'directory')
-        return {'project': self.root.name, 'path': path, 'entries': rows[offset:offset + 200],
-                'total': len(rows), 'nextOffset': offset + 200 if len(rows) > offset + 200 else None, 'sort': sort}
+        result = {'project': self.root.name, 'path': path, 'entries': rows[offset:offset + 200],
+                  'total': len(rows), 'nextOffset': offset + 200 if len(rows) > offset + 200 else None, 'sort': sort}
+        if view is None: return result
+        # One validator covers every page that can be restored together.
+        # Navigation beyond that window remains ordinary 200-row pagination.
+        return _view_response(result, view, (str(self.root), project_key, path, hidden, search, sort,
+                                             len(rows), rows[:DIRECTORY_VIEW_LIMIT]), allow_match=not offset)
 
     def info(self, path):
         parts = self.parts(path)
@@ -1080,11 +1097,13 @@ def host_operation(root, action, params, history_path=None):
     relative = path.relative_to(anchor).as_posix() if path != anchor else ''
     Workspace.parts(relative)  # Do not normalize away traversal or follow links.
     params['path'] = relative
+    if action == 'list' and 'view' in params:
+        params['project_key'] = str(project) if project else ''
     if action == 'info' and not relative:
         result = {'name': path.anchor, 'path': '', 'size': None, 'kind': 'directory'}
     else:
         result = operate(str(anchor), action, params)
-    if not isinstance(result, dict):
+    if not isinstance(result, dict) or result.get('unchanged'):
         return result  # Keep the existing streaming context manager intact.
     absolute = display_absolute_path(str(path)).replace(os.sep, '/')
     result.update(path=absolute, absolutePath=absolute)
@@ -1140,12 +1159,19 @@ def operate(root, action, params, history_path=None):
             return host_operation(root, action, params, history_path)
         workspace = Workspace(root)
         if action == 'review-snapshot': return workspace.review_snapshot(**params)
-        if action == 'git-status': return GitWorkspace(workspace).status(**params)
+        if action in ('git-status', 'git-history', 'git-branches'):
+            options = dict(params)
+            view = options.pop('view', None)
+            git = GitWorkspace(workspace)
+            if action == 'git-status': result = git.status(**options)
+            elif action == 'git-history': result = git.history(**options)
+            else: result = git.branches()
+            if view is None or result.get('available') is False: return result
+            snapshot = {key: value for key, value in result.items() if key != 'keptDiffs'}
+            return _view_response(result, view, (str(workspace.root), action, snapshot))
         if action == 'git-diff': return GitWorkspace(workspace).diff(**params)
-        if action == 'git-history': return GitWorkspace(workspace).history(**params)
         if action == 'git-commit': return GitWorkspace(workspace).commit_detail(**params)
         if action == 'git-history-diff': return GitWorkspace(workspace).historical_diff(**params)
-        if action == 'git-branches': return GitWorkspace(workspace).branches()
         if action == 'git-action': return GitWorkspace(workspace).mutate(**params)
         if action == 'list': return workspace.listing(**params)
         if action == 'info': return workspace.info(params['path'])

@@ -304,6 +304,27 @@ class GitWorkspaceTests(unittest.TestCase):
         with self.assertRaises(ValueError): work.commit_detail('--all')
         self.assertEqual(len(work.branches()['branches']), 2)
 
+    def test_conditional_views_validate_fresh_status_and_do_not_mask_stale_mutations(self):
+        self.baseline()
+        (self.root / 'hello.txt').write_text('pending\n')
+        patch_info = operate(str(self.root), 'git-diff', {'path': 'hello.txt', 'section': 'unstaged', 'versioned': True})
+        tag = patch_info['diffVersion']
+        for action in ('git-status', 'git-history', 'git-branches'):
+            first = operate(str(self.root), action, {'view': '1'})
+            previous = first.pop('viewVersion')
+            self.assertEqual(first, operate(str(self.root), action, {}))
+            extra = {'known_diffs': [tag]} if action == 'git-status' else {}
+            expected = {'keptDiffs': [tag]} if extra else {}
+            self.assertEqual(operate(str(self.root), action, {'view': previous, **extra}),
+                             {'viewVersion': previous, 'unchanged': True, **expected})
+        status = operate(str(self.root), 'git-status', {'view': '1'})
+        (self.root / 'new.txt').write_text('another file\n')
+        changed = operate(str(self.root), 'git-status', {'view': status['viewVersion'], 'known_diffs': [tag]})
+        self.assertNotEqual(status['viewVersion'], changed['viewVersion'])
+        self.assertEqual(changed['keptDiffs'], [tag])
+        with self.assertRaisesRegex(ValueError, '仓库已发生变化'):
+            operate(str(self.root), 'git-action', {'version': status['version'], 'action': 'stage-all'})
+
     def test_commit_can_include_first_scoped_diff_from_the_same_tree(self):
         child = self.root / 'sub'; child.mkdir()
         (child / 'one.txt').write_text('inside\n')

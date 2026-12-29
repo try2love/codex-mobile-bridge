@@ -172,6 +172,49 @@ test('history reuses one scoped commit and its file diffs with either gateway ge
   }
 });
 
+test('file return restores loaded pages, search and reading position, refresh retains rows until verified',async({page})=>{
+  await page.addStyleTag({url:'/workbench.css'});
+  const results=await page.evaluate(async()=>{
+    const wb=Object.create(FileWorkbench.prototype),body=document.createElement('div');
+    body.className='wb-browser';body.style.cssText='position:fixed;inset:0;height:550px;background:var(--page);z-index:100000';
+    document.body.append(body);
+    const tab={id:'files',body},session={id:'thread',key:'fixture',host:'ssh',directory:'',search:'demo',sort:'size-desc',hidden:true,files:[tab]};
+    const calls=[],tag='b'.repeat(24);
+    Object.assign(wb,{current:session,sessions:new Map([[session.key,session]]),refreshThumbnails(){},
+      async request(url){
+        const q=new URL(url,location.href).searchParams;
+        const path=q.get('path')||'/demo',offset=Number(q.get('offset'));
+        calls.push([path,offset]);
+        const count=path==='/demo'?201:1, limit=Math.min(count-offset,200);
+        return {project:'/demo',parentPath:path==='/demo'?'/':'/demo',path,total:count,
+          viewVersion:tag,entries:Array.from({length:limit},(_,i)=>({kind:'directory',name:'demo '+(offset+i),path:path+'/'+(offset+i)})),
+          nextOffset:count>offset+limit?offset+limit:null};
+      }});
+    await wb.directory(session,tab,'');
+    await wb.directory(session,tab,'/demo',true);
+    tab.list.scrollTop=600;
+    await wb.enterDirectory(session,tab,'/demo/2');
+    await wb.directoryUp(session,tab);
+    const returned=[calls.length,tab.list.children.length,tab.list.scrollTop,body.querySelector('input[type=search]').value,body.querySelector('select').value];
+    const row=tab.list.lastElementChild;
+    let resolve,view;
+    wb.request=url=>new Promise(done=>{view=new URL(url,location.href).searchParams.get('view');resolve=done;});
+    const read=wb.directory(session,tab,'/demo');
+    const retained=tab.list.lastElementChild===row&&tab.list.getAttribute('aria-busy')==='true';
+    tab.list.scrollTop=720;
+    resolve({unchanged:true,viewVersion:tag});await read;
+    const same=tab.list.lastElementChild===row&&tab.list.scrollTop===720;
+    wb.request=async()=>{throw Object.assign(Error('denied'),{status:403});};
+    await wb.directory(session,tab,'/demo');
+    const denied=[tab.list.children.length,tab.loaded,tab.upload.disabled,wb.reads.bytes];
+    return {returned,retained,same,denied,view};
+  });
+  expect(results.returned).toEqual([3,201,600,'demo','size-desc']);
+  expect(results.retained&&results.same).toBe(true);
+  expect(results.denied).toEqual([0,false,true,0]);
+  expect(results.view).toBe('b'.repeat(24));
+});
+
 test('upload follows the viewed host directory even without a project or at a filesystem root',async({page})=>{
   await page.evaluate(async()=>{
     const wb=window.fileWorkbench=Object.create(FileWorkbench.prototype),body=document.createElement('div');body.id='file-host-fixture';body.style.cssText='position:fixed;inset:0;background:var(--page);z-index:99999;overflow:auto';document.body.append(body);

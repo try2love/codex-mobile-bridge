@@ -40,6 +40,28 @@ class HostFileNavigationTests(unittest.TestCase):
             self.assertEqual(meta['status'], 206)
             self.assertEqual(stream.read(), b'host')
 
+    def test_conditional_directory_revalidates_later_pages_filters_and_access(self):
+        for index in range(210):
+            (self.project / f'file-{index:03d}').write_text('row')
+        path = self.project.as_posix()
+        legacy = self.read('list')
+        self.assertNotIn('viewVersion', legacy)
+        first = self.read('list', view='1')
+        tag = first.pop('viewVersion')
+        self.assertEqual(first, legacy)
+        self.assertEqual(self.read('list', path, view=tag), {'viewVersion': tag, 'unchanged': True})
+        second = self.read('list', path, view=tag, offset=200)
+        self.assertEqual(second['viewVersion'], tag)
+        self.assertEqual(len(second['entries']), 10)
+        for options in ({'sort': 'name-desc'}, {'search': 'file'}, {'hidden': True}):
+            self.assertNotEqual(self.read('list', path, view=tag, **options)['viewVersion'], tag)
+        moved = operate(str(self.other), 'list', {'scope': 'host', 'path': path, 'view': tag})
+        self.assertNotEqual(moved['viewVersion'], tag)
+        (self.project / 'file-209').write_text('different size')
+        self.assertNotEqual(self.read('list', path, view=tag)['viewVersion'], tag)
+        with self.assertRaises(PermissionError):
+            self.read('list', path + '/../other', view=tag)
+
     def test_no_project_starts_at_verified_record_directory(self):
         result = operate(None, 'list', {'scope': 'host', 'path': ''}, history_path=str(self.history/'chat.jsonl'))
         self.assertEqual(result['path'], self.history.as_posix())

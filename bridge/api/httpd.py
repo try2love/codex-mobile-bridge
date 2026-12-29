@@ -1814,17 +1814,19 @@ class Handler(BaseHTTPRequestHandler):
                         'encoded': base64.b64encode(content).decode(), 'limit': policy_limit}))
                 if operation == 'upload': return self.output(405, {'error': '请使用上传操作'})
                 if operation == 'git-action': return self.output(405, {'error': 'Git 操作需要 POST 请求'})
+                view = query.get('view', [''])[0]
+                display = {'view': view} if view == '1' or re.fullmatch(r'[0-9a-f]{24}', view) else {}
                 if operation == 'git-history':
-                    return self.output(200, bridge.workspace(thread_id, operation, {'limit': int(query.get('limit', ['40'])[0]), 'ref': query.get('ref', ['all'])[0]}))
+                    return self.output(200, bridge.workspace(thread_id, operation, {**display, 'limit': int(query.get('limit', ['40'])[0]), 'ref': query.get('ref', ['all'])[0]}))
                 if operation == 'git-commit':
                     options = {'revision': query.get('revision', [''])[0]}
                     if query.get('firstDiff') == ['true']: options['first_diff'] = True
                     return self.output(200, bridge.workspace(thread_id, operation, options))
                 if operation == 'git-history-diff':
                     return self.output(200, bridge.workspace(thread_id, operation, {'revision': query.get('revision', [''])[0], 'path': relative}))
-                if operation == 'git-branches': return self.output(200, bridge.workspace(thread_id, operation, {}))
+                if operation == 'git-branches': return self.output(200, bridge.workspace(thread_id, operation, display))
                 if operation == 'git-status':
-                    options = hints
+                    options = {**hints, **display}
                     for key in ('limit', 'offset'):
                         if key in query: options[key] = int(query[key][0])
                     for source, target in (('section', 'section'), ('untrackedPath', 'untracked_path'), ('version', 'version')):
@@ -1836,7 +1838,7 @@ class Handler(BaseHTTPRequestHandler):
                     if query.get('versioned') == ['true']: options['versioned'] = True
                     return self.output(200, bridge.workspace(thread_id, operation, options))
                 if operation is None:
-                    return self.output(200, bridge.workspace(thread_id, 'list', {**scope, 'path': relative, 'hidden': query.get('hidden') == ['true'],
+                    return self.output(200, bridge.workspace(thread_id, 'list', {**scope, **display, 'path': relative, 'hidden': query.get('hidden') == ['true'],
                         'search': query.get('search', [''])[0], 'offset': int(query.get('offset', ['0'])[0]), 'sort': query.get('sort', ['name-asc'])[0]}))
                 if operation == 'download':
                     policy = transfer_settings(self.server.transfer_directory)
