@@ -517,3 +517,39 @@ test('an unfinished matching body preserves a reading position only until scroll
  runs.push(...[0,7000].map(top=>({getBoundingClientRect:()=>({top:top-viewport.scrollTop,bottom:top+7000-viewport.scrollTop})})));
  view.restore(anchor);assert.equal(viewport.scrollTop,7005);assert.equal(view.capture().run,1);
 });
+
+function livePage(n,meta={},status='inProgress'){
+ const row={key:'reply',turnId:'t',role:'assistant',turnStatus:status,version:String(n)};
+ return {version:'v'+n,sourceVersion:'s'+n,rows:[{...row,text:'part '+n}],index:[row],turns:[{id:'t',status}],
+   meta:{sequence:n,requests:[],...meta}};
+}
+
+test('assistant output paints once per frame together with tools and reads the current scroll position',async()=>{
+ const {sync,renders,host,flush}=processScreen();
+ await sync.mergeRecent(livePage(1),'manual');
+ for(let n=2;n<=25;n++)await sync.mergeRecent(livePage(n),'live');
+ sync.paintProcess();
+ assert.equal(renders.length,1);
+ let following;host.following=false;
+ const paint=host.renderSync.bind(host);
+ host.renderSync=page=>{following=host.following;paint(page);};
+ flush();assert.equal(following,false);
+ assert.equal(renders.length,2);assert.equal(renders.at(-1).rows[0].text,'part 25');
+ assert.equal(renders.at(-1).value.meta.sequence,25);assert.ok(!renders.at(-1).process);
+ await sync.mergeRecent(livePage(26),'live');sync.dispose();flush();assert.equal(renders.length,2);
+});
+
+test('approvals, permission changes, completion and writes overtake streaming text during a drag',async()=>{
+ for(const type of ['approval','access','completed','write']){
+  const {sync,renders,window,viewport,fire,flush}=processScreen();
+  await sync.mergeRecent(livePage(1),'manual');
+  fire(viewport,'pointerdown',{button:0,offsetX:320});
+  await sync.mergeRecent(livePage(2),'live');flush();assert.equal(renders.length,1);
+  if(type==='write')sync.writeRevision=1;
+  const meta=type==='approval'?{requests:[{id:'approval'}]}:type==='access'?{access:{canSend:false}}:{};
+  await sync.mergeRecent(livePage(3,meta,type==='completed'?'completed':'inProgress'),'live');
+  assert.equal(renders.length,2,type);assert.equal(renders.at(-1).rows[0].text,'part 3');
+  fire(window,'pointerup');flush();assert.equal(renders.length,2,type);
+  sync.dispose();
+ }
+});
