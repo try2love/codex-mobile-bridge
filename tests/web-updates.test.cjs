@@ -708,3 +708,26 @@ test('a foreground desktop detail without a follow token reads its initial revis
     await tick();assert.equal(count,1);f.updates.suspend();assert.equal(f.timers.size,0);
   }
 });
+
+test('a retryable HTTP 5xx on the new stream still catches up once without polling healthy reads',async()=>{
+  for(const status of [502,503,504,401,403,429]){
+    const f=recoveryFixture();
+    let rejected=0,attempts=0;
+    f.updates.bind('fixture',()=>{rejected++;},['session','clients'],1);
+    await f.open();
+    f.context.fetch=async()=>{
+      attempts++;
+      return new Response('{}',{status,headers:{'Content-Type':'application/json'}});
+    };
+    f.window.dispatchEvent(new Event('bridge-channel-changed'));await tick();
+    const expected=status>=500?['clients','recent']:[];
+    assert.deepEqual(f.reads,expected,'new stream status '+status);
+    assert.equal(rejected,status===401?1:0);
+    if(status>=500){
+      const delay=[...f.timers.values()].find(t=>t.ms>=1000&&t.ms<1500).ms;
+      await runTimer(f,delay);await f.open();
+      assert.equal(attempts,2);assert.deepEqual(f.reads,expected,'retries cannot repeat the recovery read');
+    }
+    f.updates.suspend();assert.equal(f.timers.size,0);
+  }
+});

@@ -361,7 +361,7 @@ window.BridgeUpdates=(stream=>{
       }
     }catch(error){
       if(connection===stream&&context===current&&(!stream.abort.signal.aborted||stream.abort.signal.reason==='timeout')){
-        if(!terminal&&!error.status&&!error.code)catchUp();
+        if(!terminal&&!error.code&&(!error.status||error.status>=500))catchUp();
         for(const item of listeners)if(activeKeys.includes(item.key)&&item.active())item.failed?.(error);
       }
     }finally{
