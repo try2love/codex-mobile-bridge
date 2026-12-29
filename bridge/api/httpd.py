@@ -858,7 +858,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if self._authorized_token and path.startswith(('/api/sessions/', '/api/desktop-sessions/')):
                 operation = path.rsplit('/', 1)[-1]
-                if ((write and operation in ('send', 'respond', 'stop', 'continue-task', 'delivery', 'side-chat', 'cancel'))
+                if ((write and operation in ('send', 'respond', 'stop', 'stop-task', 'continue-task', 'delivery',
+                                              'side-chat', 'create-side-chat', 'cancel'))
                         or (not write and operation == 'sync' and query.get('mode') != ['watch'])):
                     self._release_priority = self.server.transfer_priority.begin(self.server.auth.key(self._authorized_token))
             if path == '/api/display-preferences':

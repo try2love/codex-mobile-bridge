@@ -266,3 +266,16 @@ test('file blocks wait for overlapping chat actions but not for a hung request, 
   assert.equal(gate.beforeTransfer(),undefined);
   f.close();assert.equal(f.timers.size,0);
 });
+
+test('native task stops and side-chat sends have the same bounded priority as chat actions',async()=>{
+  const f=fixture();await f.open();
+  const gate=f.window.BridgePageLifecycle;
+  for(const route of ['zcode/stop-task','antigravity/stop-task','antigravity/create-side-chat']){
+    const sent=f.window.apiForTest('/api/desktop-sessions/'+route+'?host=local',{});
+    const waiting=gate.beforeTransfer();
+    assert.ok(waiting,route);
+    f.respond(f.requests.at(-1),{});await sent;await waiting;
+    assert.equal(gate.beforeTransfer(),undefined);
+  }
+  f.close();assert.equal(f.timers.size,0);
+});

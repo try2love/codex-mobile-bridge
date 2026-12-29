@@ -85,3 +85,42 @@ class CloudMultiplex(unittest.IsolatedAsyncioTestCase):
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+    async def test_history_content_yields_without_claiming_the_file_slot(self):
+        received = []
+        done = asyncio.Event()
+
+        async def forward(stream, request, body):
+            await stream.send({'kind': 'response_start', 'status': 206})
+            await stream.send_body(b'a' * 32759)
+            await stream.send_body(b'b' * 32759)
+            await stream.send({'kind': 'response_end'})
+
+        async def record(data):
+            if data[0]:
+                received.append(data[9:])
+                if len(received) == 3:
+                    done.set()
+            elif json.loads(data[1:])['kind'] == 'response_start':
+                await approval.send_body(b'approved')
+
+        owner = SimpleNamespace(large_streams=1, forward_http=forward)
+        channel = SimpleNamespace(owner=owner, binding='fixture', mobile=None,
+                                  cipher=SimpleNamespace(encrypt=bytes), record=record)
+        session = Session(channel)
+        session.large = True
+        history, approval = Stream(session, 1), Stream(session, 2)
+        await history.queue.put({'kind': 'request_end'})
+        await history.run({'kind': 'request', 'id': str(uuid.uuid4()), 'method': 'GET',
+                           'path': '/api/history-transfer/content?id=' + 'a' * 32 + '&item=' + 'b' * 64 +
+                                   '&offset=0&length=65518',
+                           'content_type': 'application/json', 'headers': {}, 'length': 0})
+        self.assertTrue(session.large)
+        self.assertEqual(owner.large_streams, 1)
+        writer = asyncio.create_task(session.writer.run())
+        try:
+            await asyncio.wait_for(done.wait(), 2)
+            self.assertEqual(received, [b'approved', b'a' * 32759, b'b' * 32759])
+        finally:
+            writer.cancel()
+            await asyncio.gather(writer, return_exceptions=True)

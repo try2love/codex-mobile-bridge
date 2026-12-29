@@ -111,7 +111,7 @@ async function api(path,body,signal,authCurrent,onlineOnly=false,chatRead,{optio
   const navigation=body===undefined||path==='/api/activity'?globalThis.window?.BridgePageLifecycle?.read(signal,selected):null;
   if(navigation)signal=navigation.signal;
   const wait=operation=>navigation?.wait?navigation.wait(operation):operation;
-  const action=body!==undefined&&typeof path==='string'&&/\/(?:send|respond|stop|continue-task|delivery|side-chat|goal\/cancel)$/.test(path.split('?')[0]);
+  const action=body!==undefined&&typeof path==='string'&&/\/(?:send|respond|stop|stop-task|continue-task|delivery|side-chat|create-side-chat|goal\/cancel)$/.test(path.split('?')[0]);
   const release=selected||action?globalThis.window?.BridgePageLifecycle?.prioritize?.():null;
   try{
     navigation?.check();

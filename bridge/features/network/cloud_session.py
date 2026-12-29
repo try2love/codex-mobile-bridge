@@ -68,6 +68,7 @@ class Stream:
         self.queue = asyncio.Queue(8)
         self.task = None
         self.large = False
+        self.history_content = False
         self.response_complete = False
 
     async def send(self, value):
@@ -75,7 +76,8 @@ class Stream:
             dict(value, stream_id=self.identity)))
 
     async def send_body(self, body):
-        await self.session.writer.put(self.identity, b'\1' + struct.pack('!Q', self.identity) + body, bulk=self.large)
+        await self.session.writer.put(self.identity, b'\1' + struct.pack('!Q', self.identity) + body,
+                                      bulk=self.large or self.history_content)
 
     async def receive(self, timeout=60):
         return await asyncio.wait_for(self.queue.get(), timeout)
@@ -93,6 +95,9 @@ class Stream:
         from bridge.features.network.cloud_connector import validate_request
         try:
             validate_request(request)
+            # History arrives in small bounded ranges. Yield its data without
+            # consuming the exclusive large-file slot for a parallel download.
+            self.history_content = request['path'].partition('?')[0] == '/api/history-transfer/content'
             size = request['length']
             if size > LARGE or any(part in request['path'] for part in ('/files/', '/upload', '/download')):
                 await self.promote_large()
