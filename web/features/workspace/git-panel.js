@@ -36,7 +36,7 @@ class GitPanel {
     pager.setAttribute('aria-label',BridgeI18n.t('Git 变更分页'));
     pager.append(previous,this.node('span','wb-status',(result.offset+1)+'–'+(result.offset+result.entries.length)+' / '+result.total),next);this.tab.body.append(pager);
   }
-  async load() {
+  async load(confirmedState) {
     const pageVersion=this.pageVersion;this.pageVersion=null;
     this.dispose(); const controller = this.tab.controller = new AbortController();
     const head = this.node('div', 'wb-git-head'), title = this.node('div', 'wb-git-heading');
@@ -52,7 +52,7 @@ class GitPanel {
     this.tab.body.replaceChildren(head, modes, status);
     try {
       if (this.mode === 'history') { await this.history(controller); return; }
-      const result = await this.read(this.statusUrl({version:pageVersion}), controller.signal);
+      const result = confirmedState || await this.read(this.statusUrl({version:pageVersion}), controller.signal);
       if (controller.signal.aborted) return;
       if (!result.available) { status.textContent = result.message; return; }
       this.state = result;this.offset=result.offset||0;
@@ -176,17 +176,38 @@ class GitPanel {
       content.append(fragment); header.append(this.node('span', 'wb-diff-summary', '+' + added + ' / −' + removed));
   }
 
+  actionPage(result) {
+    // The server reports the first, unfiltered page. Older gateways can omit
+    // it or return an unpaged state. A directory or later page needs a GET.
+    const page=result?.state;
+    if(result?.outcome!=='success'||this.mode!=='changes'||this.offset||this.untrackedPath||
+       !page?.available||page.offset!==0||page.section!=='all'||page.untrackedPath!==''||
+       page.scope!==this.state.scope||page.repository!==this.state.repository||page.project!==this.state.project||
+       !/^[a-f0-9]{64}$/.test(page.version)||!Array.isArray(page.entries)||!page.counts||
+       !Number.isSafeInteger(page.total)||page.entries.length!==Math.min(page.total,this.pageSize)||
+       page.nextOffset!==(page.total>this.pageSize?this.pageSize:null))return;
+    return page;
+  }
   async execute(params, version = this.state.version) {
-    if (this.busy) return;
+    const controller=this.tab.controller;
+    const current=()=>this.session.files?.includes(this.tab)&&controller===this.tab.controller&&!controller?.signal.aborted;
+    if (this.busy||!current()) return;
     this.busy = true; this.actionError = '';
+    let confirmed;
     for (const button of this.tab.body.querySelectorAll('button')) button.disabled = true;
     try {
       const result = await this.workbench.request(this.workbench.url(this.session, 'git-action'), {...params, version, limit:this.pageSize});
+      if(!current())return result;
+      confirmed=this.actionPage(result);
       this.workbench.notify(result.message);
       if (result.outcome !== 'success') this.actionError = result.message;
       return result;
     } catch (error) { this.actionError = error.message; throw error; }
-    finally { this.busy = false; if (this.session.files?.includes(this.tab)) await this.load(); }
+    finally {
+      this.busy = false;
+      this.workbench.reads?.invalidate(this.session,'list');
+      if(current())await this.load(confirmed);
+    }
   }
   dialog(title, description, label, action, fields = []) {
     const dialog = this.node('dialog', 'picker wb-git-dialog'), form = this.node('form');

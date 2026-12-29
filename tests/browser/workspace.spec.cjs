@@ -47,6 +47,41 @@ test('large Git lists expand directories and paginate without staging synthetic 
   expect(await root.evaluate(n=>n.scrollWidth<=n.clientWidth+1)).toBe(true);
 });
 
+test('a confirmed Git page replaces the list without a second read, uncertain writes are never repeated',async({page})=>{
+  const result=await page.evaluate(async()=>{
+    const panel=pagedGit, calls=[], oldRequest=panel.workbench.request;
+    const page={available:true,branch:'main',project:'fixture',scope:'.',version:'a'.repeat(64),commit:'abc',
+      section:'all',untrackedPath:'',offset:0,total:1,nextOffset:null,counts:{staged:1,total:1},
+      entries:[{path:'a.txt',index:'M',worktree:'.'}]};
+    let response;
+    panel.workbench.request=async(url,body)=>{
+      calls.push(body?'write':'read');
+      if(!body)return oldRequest(url);
+      if(response instanceof Error)throw response;
+      return response;
+    };
+    await panel.load();
+    const run=async value=>{
+      response=value;calls.length=0;
+      await panel.execute({action:'stage-all'}).catch(()=>{});
+      return [calls.join(','),panel.state.version];
+    };
+    const success=await run({outcome:'success',state:page});
+    const legacy=await run({outcome:'success'});
+    const mismatch=await run({outcome:'success',state:{...page,project:'other'}});
+    const conflict=await run({outcome:'conflict',state:page,message:'conflict'});
+    const unknown=await run(Error('uncertain'));
+    panel.offset=200;
+    const later=await run({outcome:'success',state:page});
+    panel.untrackedPath='bulk/';
+    const filtered=await run({outcome:'success',state:page});
+    return {success,legacy,mismatch,conflict,unknown,later,filtered};
+  });
+  expect(result.success).toEqual(['write','a'.repeat(64)]);
+  for(const key of ['legacy','mismatch','conflict','unknown','later','filtered'])
+    expect(result[key]).toEqual(['write,read','canonical']);
+});
+
 test('commit review covers all staged pages and rejects a stale preview',async({page})=>{
   await page.evaluate(async()=>{gitFixtureKind='staged';await pagedGit.load();});
   const root=page.locator('#paged-git-fixture');
