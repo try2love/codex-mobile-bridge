@@ -21,11 +21,11 @@ from bridge.clients.deepseek.setup import MARKER, insertion, require_directory, 
 from bridge.clients.deepseek import provenance
 
 PLUGIN_ID = re.compile(r'''["']?id["']?\s*:\s*["']?codex-mobile-desktop(?:["'\s,}]|$)''')
-BRIDGE_REVISION = 12
+BRIDGE_REVISION = 13
 MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 # Revisions 3–10 share the complete native-agent lifecycle schema; presentation
 # and fork capability additions do not invalidate an older idle snapshot.
-LIFECYCLE_REVISIONS = (3, 4, 5, 6, 7, 8, 9, 10, 11, BRIDGE_REVISION)
+LIFECYCLE_REVISIONS = (3, 4, 5, 6, 7, 8, 9, 10, 11, 12, BRIDGE_REVISION)
 UPDATE_REASON = 'Harness 接入需要更新，请结束任务后点击“重启并接入”'
 
 
@@ -35,6 +35,31 @@ def _write_patch(patch, text):
     temp.write_text(text, encoding='utf-8')
     temp.chmod(patch.stat().st_mode & 0o777)
     temp.replace(patch)
+
+
+class _SessionWatch:
+    """One authenticated, owner-bound wait shared by every viewer of this chat."""
+    interval = 3
+
+    def __init__(self, adapter, sid):
+        self.adapter = adapter
+        self.sid = sid
+        self.revision = 0
+        self.cursor = self._read(0)
+
+    def _read(self, wait_ms):
+        result = self.adapter.call('watch-session', self.sid, {
+            'cursor': getattr(self, 'cursor', None), 'waitMs': wait_ms})
+        cursor = result.get('cursor')
+        if not isinstance(cursor, str) or not cursor or len(cursor) > 64:
+            raise BridgeUnavailable('Harness 会话订阅已断开')
+        return cursor
+
+    def __call__(self, previous, timeout):
+        cursor = self._read(int(timeout * 1000))
+        if cursor != self.cursor:
+            self.cursor = cursor
+            self.revision += 1
 
 
 class DeepSeek:
@@ -241,6 +266,11 @@ class DeepSeek:
         provenance.receipt_path(self.home, self.directory).unlink(missing_ok=True)
         return {'installed': False, 'restartRequired': True}
 
+    def native_watch(self, sid):
+        status = self.call('status')
+        if status.get('sessionEvents') is True and not status.get('updateRequired'):
+            return _SessionWatch(self, sid)
+
     def record_path(self, sid):
         if self.call('status').get('recordLocation') is not True:
             return None
@@ -248,7 +278,7 @@ class DeepSeek:
         path = value.get('path')
         return path if isinstance(path, str) and Path(path).is_absolute() else None
 
-    def call(self, action, sid=None, body=None):
+    def call(self, action, sid=None, body=None, *, expected_connection=None):
         receipt = None
         expected_endpoint = None
         turn_stream = action == 'detail' and (body or {}).get('historySync') is True
@@ -264,7 +294,7 @@ class DeepSeek:
             entry = json.loads(self._line()[2:])
             directory, credentials, content = connector_identity(entry, self.home)
             receipt = provenance.verify(self.home, directory, entry, credentials, content)
-            if action not in ('status', 'list', 'detail', 'catalog', 'lifecycle', 'record-location', 'history-image'):
+            if action not in ('status', 'list', 'detail', 'catalog', 'lifecycle', 'record-location', 'history-image', 'watch-session'):
                 try:
                     expected_endpoint = json.loads((self.directory/'endpoint.json').read_text('utf-8'))
                 except (OSError, ValueError) as exc:
@@ -292,7 +322,8 @@ class DeepSeek:
         try:
             config = json.loads((self.directory/'connection.json').read_text())
             endpoint = json.loads((self.directory/'endpoint.json').read_text())
-            if expected_endpoint is not None and (endpoint != expected_endpoint or config != credentials):
+            if (expected_connection is not None and (config, endpoint) != expected_connection or
+                    expected_endpoint is not None and (endpoint != expected_endpoint or config != credentials)):
                 raise ResumePreflightBlocked('Harness 运行实例或凭据已变化，本次操作未发送，请重新检查')
             port = endpoint['port']
             if not isinstance(port, int) or not 1 <= port <= 65535:

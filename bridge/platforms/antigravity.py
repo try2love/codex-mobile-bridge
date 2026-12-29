@@ -872,7 +872,11 @@ def is_scoped_electron_helper(pid, *, parent, gui_pid, server_pid, command=None,
                 return False
         if not tokens:
             return False
-        if expected_image and os.path.normcase(tokens[0]) != os.path.normcase(str(expected_image)):
+        if expected_image and sys.platform == 'win32':
+            from bridge.platforms.windows.desktop import matches_installation_file
+            if not matches_installation_file(tokens[0], expected_image):
+                return False
+        elif expected_image and os.path.normcase(tokens[0]) != os.path.normcase(str(expected_image)):
             return False
         if _argv_chromium_child_type(tokens) is not None:
             return True

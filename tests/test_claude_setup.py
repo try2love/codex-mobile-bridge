@@ -716,10 +716,16 @@ class ClaudeNativeConnection(unittest.TestCase):
                      'connected': True, 'surfaces': {'code': ['getAll']}}
             if revision is not None: value['connectorRevision'] = revision
             (self.adapter.directory/'response.json').write_text(desktop.pack(value))
-        for revision in (None, CONNECTOR_REVISION - 1, CONNECTOR_REVISION + 1):
+        self.adapter.discovery['setupState'] = 'needs-initialization'
+        for revision in (None, True, -1, CONNECTOR_REVISION - 1, CONNECTOR_REVISION + 1):
             heartbeat(revision)
             self.assertFalse(self.adapter.desktop.connected)
             self.assertEqual(self.adapter.desktop.capabilities, {})
+            update = self.adapter.status().get('componentUpdate')
+            self.assertEqual(update, {'state':'initialization'} if revision == CONNECTOR_REVISION - 1 else None)
+        heartbeat(CONNECTOR_REVISION - 1)
+        with patch('bridge.clients.claude.mailbox.time.time', return_value=time.time() + 21):
+            self.assertNotIn('componentUpdate', self.adapter.status())
         prepare = self.adapter.prepare
         def replaced(reset=False, foreground=False):
             value = prepare(reset=reset, foreground=foreground)

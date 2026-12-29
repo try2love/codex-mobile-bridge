@@ -66,11 +66,60 @@ export async function readHistoryImage(ctx,sid,source,signal=new AbortController
     return {mediaType:stored.ref.mediaType,data:Buffer.from(stored.data).toString('base64')};
   }finally{observation[Symbol.dispose]();}
 }
+// The installed desktop connector speaks the current revision directly.
+// Manual packages must also answer an unextended status from older gateways.
+export const manualProtocol=Object.freeze({protocol:1,revision:9,preferredRevision:13});
 export async function apply(ctx,config){
   const {token,endpoint}=JSON.parse(await readFile(config.configPath,'utf8'));
   // The gateway accepts at most 100 MiB of decoded images plus small JSON fields.
   const maxRequestBytes=Math.ceil(100*1024*1024*4/3)+1024*1024;
   const questions=new Map();
+  // Only authenticated observers retain a cursor. No prompt, tool arguments
+  // or model output crosses this channel. Gaps are reconciled by normal reads.
+  const observed=new Map();
+  function activity(sid){
+    // The native service can be disposed during a pending wait. A callback
+    // must never escape into the agent loop or a timer with that error.
+    try{return ctx.agents?.get?.(sid)?.status;}catch{return undefined;}
+  }
+  function changed(sid){
+    const state=observed.get(sid);
+    if(!state)return;
+    state.cursor=randomUUID();
+    state.status=activity(sid);
+    for(const wake of state.pending)wake();
+  }
+  ctx.on('agent/status',event=>changed(event?.agent?.id),{global:true});
+  ctx.on('session/event',(session,event)=>{
+    if(['turn/start','turn/end','user/message','assistant/message','tool/call','tool/result','compaction/end'].includes(event?.type))changed(session?.id);
+  },{global:true});
+  function watchSession(sid,{cursor,waitMs=0},response){
+    if(typeof sid!=='string'||!sid||sid.length>1024||!Number.isInteger(waitMs)||waitMs<0||waitMs>10000)throw Error('会话订阅参数无效');
+    let state=observed.get(sid);
+    if(!state){
+      if(observed.size>=256){
+        const free=[...observed].find(([,item])=>!item.pending.size);
+        if(!free)throw Error('会话订阅繁忙，请稍后重试');
+        observed.delete(free[0]);
+      }
+      state={cursor:randomUUID(),pending:new Set(),status:activity(sid)};
+    }
+    observed.delete(sid);observed.set(sid,state);
+    if(!waitMs||cursor!==state.cursor)return {cursor:state.cursor};
+    if(state.pending.size>=32)throw Error('会话订阅繁忙，请稍后重试');
+    return new Promise(resolve=>{
+      const finish=()=>{
+        clearTimeout(timer);state.pending.delete(finish);response.off('close',finish);
+        resolve({cursor:state.cursor});
+      };
+      const timer=setTimeout(()=>{
+        // Reconcile a missed lifecycle event without fetching a transcript.
+        if(state.status!==activity(sid))changed(sid);
+        else finish();
+      },waitMs);
+      state.pending.add(finish);response.once('close',finish);
+    });
+  }
   let quitting=false,activeMutations=0;
   const signal=()=>new AbortController().signal;
   const list=async()=> (await ctx.sessionController.list({},signal())).items;
@@ -135,10 +184,19 @@ export async function apply(ctx,config){
   };
   const bounded=async promise=>{let timer;try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('插件目录读取超时，请重试')),6000);})]);}finally{clearTimeout(timer);}};
   const localized=value=>typeof value==='string'?value:value?.['zh-CN']||value?.zh||value?.en||'';
+  // This service moved out of SessionController. An optional lookup lets
+  // older Cordis profiles load without requiring a service they never had.
+  const modelCatalog=()=>{
+    let controller=ctx.get?.('modelController');
+    if(!controller&&typeof ctx.sessionController.modelCatalog!=='function')controller=ctx.modelController;
+    if(typeof controller?.catalog==='function')return bounded(controller.catalog());
+    if(typeof ctx.sessionController.modelCatalog==='function')return bounded(ctx.sessionController.modelCatalog());
+    throw Error('当前 Harness 未提供模型目录，请检查原生接入');
+  };
   const catalog=async(sid,section='all')=>{
     const row=normalize(await find(sid)),result={currentModel:row.model,currentEffort:row.effort,capabilities:row.capabilities};
     if(section!=='plugins'&&section!=='skills'){
-      const raw=await bounded(ctx.sessionController.modelCatalog());
+      const raw=await modelCatalog();
       result.models=raw.groups.flatMap(g=>g.models.map(m=>({id:g.id+'/'+m.id,name:m.name,efforts:(m.reasoning?.efforts||[]).map(e=>e.id),defaultEffort:m.reasoning?.defaultEffort})));
       if(!result.currentModel&&raw.default?.provider&&raw.default?.model){result.currentModel=raw.default.provider+'/'+raw.default.model;result.currentEffort=raw.default.reasoningEffort||'';}
       result.capabilities.effort=result.capabilities.effort&&result.models.some(m=>m.efforts.length>0);
@@ -183,7 +241,7 @@ export async function apply(ctx,config){
         }
       }
     }
-    const raw=await bounded(ctx.sessionController.modelCatalog()),sources=raw.groups.filter(g=>configured.has(g.id)&&g.models.length>0).map(g=>({id:g.id,kind:g.id==='deepseek-account'?'account':'api',label:g.name||g.id,...configured.get(g.id)}));
+    const raw=await modelCatalog(),sources=raw.groups.filter(g=>configured.has(g.id)&&g.models.length>0).map(g=>({id:g.id,kind:g.id==='deepseek-account'?'account':'api',label:g.name||g.id,...configured.get(g.id)}));
     const groups=raw.groups.filter(g=>configured.has(g.id)).map(g=>({id:g.id,name:g.name||g.id,models:g.models.map(m=>({id:g.id+'/'+m.id,name:m.name,efforts:(m.reasoning?.efforts||[]).map(e=>e.id),defaultEffort:m.reasoning?.defaultEffort}))}));
     const session=sid?normalize(await find(sid)):null,provider=session?.model.split('/')[0]||raw.default?.provider;
     const current=sources.find(s=>s.id===provider)||null;
@@ -201,11 +259,12 @@ export async function apply(ctx,config){
       const mobile=new Promise((resolve,reject)=>{resolveMobile=resolve;rejectMobile=reject;});
       const approval=event==='approval/request';
       questions.set(id,{sid:req.agent.id,approval,public:{id,tool:approval?req.toolName:'提问',needsInput:!approval,input:approval?{reason:req.reason||''}:{questions:req.questions}},resolve:resolveMobile});
+      changed(req.agent.id);
       const abort=()=>rejectMobile(Error('请求已取消'));original?.addEventListener('abort',abort,{once:true});
       // A missing desktop answerer is not a user's denial.
       const desktop=Promise.resolve().then(next).then(value=>value==='unavailable'?mobile:value);
       try{return await Promise.race([desktop,mobile]);}
-      finally{questions.delete(id);controller.abort();original?.removeEventListener('abort',abort);req.signal=original;}
+      finally{questions.delete(id);changed(req.agent.id);controller.abort();original?.removeEventListener('abort',abort);req.signal=original;}
     },{prepend:true,global:true});
   }
   function lifecycle(){
@@ -236,6 +295,7 @@ export async function apply(ctx,config){
   async function dispatch(action,sid,body){
     if(action==='lifecycle')return lifecycle();
     if(action==='quit'){
+      if(config.plugin)throw Error('请在第三方客户端中退出应用');
       if(quitting)throw Error('Harness 正在退出，请稍后重试');
       if(body.expectedPid!==process.pid||body.expectedGeneration!==generation)throw Error('Harness 进程已变化，请重新检查后再退出');
       if(typeof ctx.get?.('appExit')!=='function')throw Error('当前 Harness 未提供正常退出接口，请在电脑端退出');
@@ -243,7 +303,20 @@ export async function apply(ctx,config){
       quitting=true;
       return {status:'accepted',pid:process.pid,generation};
     }
-    if(action==='status')return {connected:true,bridgeRevision:12,...config.plugin?{plugin:config.plugin}:{},projectDirectories:true,createModels:true,recordLocation:typeof ctx.get?.('sessionPersistence')?.stat==='function',nativeQuit:typeof ctx.get?.('appExit')==='function',configured:(await account()).status==='configured'};
+    if(action==='status'){
+      const {plugin}=config;
+      const revision=plugin&&body.revision!==undefined?body.revision:
+        plugin?manualProtocol.revision:manualProtocol.preferredRevision;
+      if(revision!==manualProtocol.revision&&revision!==11&&revision!==manualProtocol.preferredRevision)
+        throw Error('DSH 插件协议不兼容，请核对网关和插件版本');
+      const identity={connected:true,bridgeRevision:revision,...plugin?{plugin}:{}};
+      // Authenticate commands without reloading the model catalog on every watch.
+      if(plugin&&revision===manualProtocol.preferredRevision&&body.identityOnly===true)return identity;
+      return {...identity,projectDirectories:true,createModels:true,sessionEvents:true,
+        recordLocation:typeof ctx.get?.('sessionPersistence')?.stat==='function',
+        nativeQuit:!plugin&&typeof ctx.get?.('appExit')==='function',
+        configured:(await account()).status==='configured'};
+    }
     if(action==='account')return account(sid);
     if(action==='list')return {connected:true,sessions:(await list()).filter(r=>r.origin!=='subagent').map(r=>({...normalize(r),archived:(ctx.workspaceRegistry.archivedSessionIds||[]).includes(r.sessionId)})).sort((a,b)=>Number(a.archived)-Number(b.archived))};
     if(action==='projects'){const seen=new Map();for(const row of await list())if(row.cwd)seen.set(row.cwd,{key:row.cwd,cwd:row.cwd,name:row.cwd.replaceAll('\\','/').split('/').pop()});for(const w of ctx.workspaceRegistry.list())seen.set(w.path,{key:w.path,cwd:w.path,name:w.title||w.name||w.path,workspaceId:w.id});return {projects:[...seen.values()]};}
@@ -447,7 +520,9 @@ export async function apply(ctx,config){
     if(mutating&&quitting)throw Error('Harness 正在退出，请稍后重试');
     let result;
     if(mutating)activeMutations++;
-    try{result=await dispatch(action,sid,body);}finally{if(mutating)activeMutations--;}
+    try{
+      result=action==='watch-session'?await watchSession(sid,body,res):await dispatch(action,sid,body);
+    }finally{if(mutating)activeMutations--;}
     res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});
     // Flush acceptance before native teardown disposes this connector's server.
     res.end(JSON.stringify(result),action==='quit'?finishQuit:undefined);

@@ -429,6 +429,20 @@ class ClientNavigation {
     catch(error){failed=true;this.operationFailures.set(id,{...ClientLifecycle.failure(initialization?'initialize':enabled?'enable':forceDesktop?'force':quitDesktop?'quit':'disable',error),connectionMode:intent.connectionMode});this.provider=previous;this.applyClients({clients:before});throw error;}
     finally{this.pending.delete(id);this.pendingQuitDesktop=false;this.pendingForceDesktop=false;++this.revision;this.paint();if(failed)await this.refresh();}
   }
+  async updateComponent(client){
+    if(this.gatewayRunning===false||this.pending.size||this.choosing||this.hasUncertain())return;
+    this.choosing=client.id;
+    try{
+      const payload=await ClientLifecycle.chooseComponentUpdate(client);
+      if(!payload||this.managementClients().find(row=>row.id===client.id)?.componentUpdate?.target!==payload.target)return;
+      this.pending.add(client.id);this.revision++;this.paint();
+      const result=await ClientLifecycle.request(signal=>this.request('/api/clients',payload,signal),{timeout:90000});
+      this.applyClients(result);
+    }finally{
+      const sent=this.pending.delete(client.id);this.choosing=null;this.revision++;this.paint();
+      if(sent)await this.refresh();
+    }
+  }
   async connectWsl(id){
     const client=this.managementClients().find(row=>row.id===id);
     if(window.BridgeSharedRelay||!client||this.pending.size||this.choosing||this.hasUncertain()||this.gatewayRunning===false||!this.connection(client).canConnectWsl)return;
@@ -532,7 +546,7 @@ class ClientNavigation {
       let parent=list;if(client.parentId){if(!groups.has(client.parentId)){const group=document.createElement('section'),title=document.createElement('h3'),name=client.parentId==='codex'?'Codex':'Claude';group.className='client-management-group';group.setAttribute('aria-label',name);title.textContent=name;group.append(title);list.append(group);groups.set(client.parentId,group);}parent=groups.get(client.parentId);}
       const row=document.createElement('div');row.className='client-management-row';row.dataset.clientId=client.id;
       const text=document.createElement('span'),name=document.createElement('strong'),status=document.createElement('small'),reason=document.createElement('small'),control=document.createElement('span'),label=document.createElement('span'),toggle=document.createElement('button');
-      const state=this.connection(client),failure=this.operationFailures?.get(client.id),message=failure?ClientLifecycle.failureMessage(failure):state.reason;name.textContent=client.parentId==='codex'&&client.id==='codex'?'APP / CLI':client.name;status.textContent=BridgeI18n.t(state.label)+(state.modeLabel?' / '+BridgeI18n.t(state.modeLabel):'');status.setAttribute('role','status');status.setAttribute('aria-busy',String(state.waiting));status.classList.toggle('client-connection-waiting',state.waiting);reason.textContent=BridgeI18n.t(message);reason.hidden=!message||reason.textContent===status.textContent;text.append(name,status);
+      const state=this.connection(client),failure=this.operationFailures?.get(client.id),message=failure?ClientLifecycle.failureMessage(failure):ClientLifecycle.componentStatus(client)||state.reason;name.textContent=client.parentId==='codex'&&client.id==='codex'?'APP / CLI':client.name;status.textContent=BridgeI18n.t(state.label)+(state.modeLabel?' / '+BridgeI18n.t(state.modeLabel):'');status.setAttribute('role','status');status.setAttribute('aria-busy',String(state.waiting));status.classList.toggle('client-connection-waiting',state.waiting);reason.textContent=BridgeI18n.t(message);reason.hidden=!message||reason.textContent===status.textContent;text.append(name,status);
       if(client.description)name.title=BridgeI18n.t(client.description);
       reason.className='client-management-reason';
       status.classList.toggle('client-ready',state.ready&&!failure);
@@ -547,11 +561,17 @@ class ClientNavigation {
       if(!window.BridgeSharedRelay&&!failure&&(state.canConnectWsl||this.connectingWsl===client.id)&&this.gatewayRunning!==false){const connect=document.createElement('button');connect.type='button';connect.textContent=BridgeI18n.t(this.connectingWsl===client.id?'正在连接，请稍候…':'启动并连接 WSL');connect.disabled=this.pending.size>0||!!this.choosing||this.hasUncertain();connect.onclick=()=>this.connectWsl(client.id).catch(error=>this.notify(error.message));actions.append(connect);}
       if(ClientLifecycle.connectionModes(client).length>1){const methods=document.createElement('div');methods.className='client-management-methods';row.append(methods);ClientLifecycle.mountConnectionModes(methods).update(client,{disabled:this.pending.size>0||!!this.choosing||this.hasUncertain(),select:mode=>this.selectConnectionMode(client.id,mode).catch(error=>this.notify(error.message))});}
       row.append(actions,control);
+      const update=ClientLifecycle.componentStatus(client);
+      if(!failure&&update&&client.componentUpdate.state==='waiting'&&this.gatewayRunning!==false){
+        const button=document.createElement('button');button.type='button';button.textContent=BridgeI18n.t('更新接入组件');
+        button.disabled=this.pending.size>0||!!this.choosing||this.hasUncertain();
+        button.onclick=()=>this.updateComponent(client).catch(error=>this.notify(error.message));actions.append(button);
+      }
       if(!client.enabled&&client.running&&client.canQuitDesktop!==false&&this.gatewayRunning!==false){const quit=document.createElement('button');quit.type='button';quit.textContent=BridgeI18n.t('关闭电脑 App…');quit.disabled=this.pending.size>0||!!this.choosing||this.hasUncertain();quit.onclick=()=>this.toggle(client.id,false).catch(error=>this.notify(error.message));actions.append(quit);}
       if(failure){const retry=document.createElement('button');retry.type='button';retry.textContent=BridgeI18n.t(failure.uncertain?'刷新状态':ClientLifecycle.retryLabel(failure.action));retry.disabled=this.pending.size>0||!!this.choosing||!!this.loading||(!failure.uncertain&&this.hasUncertain());retry.onclick=()=>Promise.resolve(failure.uncertain?this.refresh():this.retryOperation(client.id)).catch(error=>this.notify(error.message));actions.append(retry);}
       if(!failure&&state.retryable&&this.gatewayRunning!==false){const retry=document.createElement('button');retry.type='button';retry.textContent=BridgeI18n.t('重试连接');retry.disabled=this.pending.size>0||!!this.choosing||this.hasUncertain();retry.onclick=()=>this.toggle(client.id,true).catch(error=>this.notify(error.message));actions.append(retry);}
       if(!failure&&state.canReconnect&&this.gatewayRunning!==false){const reconnect=document.createElement('button');reconnect.type='button';reconnect.textContent=BridgeI18n.t('重新连接');reconnect.disabled=this.pending.size>0||!!this.choosing||this.hasUncertain();reconnect.onclick=()=>this.reconnect(client.id).catch(error=>this.notify(error.message));actions.append(reconnect);}
-      if(!failure&&state.canInitialize&&this.gatewayRunning!==false){const initialize=document.createElement('button');initialize.type='button';initialize.textContent=BridgeI18n.t(state.initializeLabel);initialize.disabled=this.pending.size>0||!!this.choosing||this.hasUncertain();initialize.onclick=()=>this.initialize(client.id).catch(error=>this.notify(error.message));actions.append(initialize);}
+      if(!failure&&(!update||['failed','initialization'].includes(client.componentUpdate.state))&&state.canInitialize&&this.gatewayRunning!==false){const initialize=document.createElement('button');initialize.type='button';initialize.textContent=BridgeI18n.t(state.initializeLabel);initialize.disabled=this.pending.size>0||!!this.choosing||this.hasUncertain();initialize.onclick=()=>this.initialize(client.id).catch(error=>this.notify(error.message));actions.append(initialize);}
       if(!failure&&state.canStartDesktop&&this.gatewayRunning!==false){const start=document.createElement('button');start.type='button';start.textContent=BridgeI18n.t('启动 Desktop');start.disabled=this.pending.size>0||!!this.choosing||this.hasUncertain();start.onclick=()=>this.initialize(client.id).catch(error=>this.notify(error.message));actions.append(start);}
     }
     for(const item of ClientLifecycle.wslDiscovery(this.wslDistributions,{starting:this.startingWsl,running:this.gatewayRunning,

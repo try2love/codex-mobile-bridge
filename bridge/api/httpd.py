@@ -975,6 +975,10 @@ class Handler(BaseHTTPRequestHandler):
                     value = self.read_json()
                     if value == {'action': 'scan-wsl'}:
                         return self.output(200, manager.scan_wsl())
+                    if isinstance(value, dict) and value.get('action') == 'update-client-component':
+                        if self.server.auth.config.get('mode') == 'none':
+                            raise PermissionError('请在电脑端管理接入组件')
+                        return self.output(200, manager.update_component(value))
                     allowed = {'provider', 'enabled', 'quitDesktop', 'initializeDesktop', 'connectionMode', 'forceDesktop', 'forceConfirmed', 'acknowledgeUnavailable',
                                'prepareQuitConfirmation', 'quitConfirmation', 'cancelQuitConfirmation'}
                     if isinstance(value, dict) and value.get('provider') == 'codex' and value.get('initializeDesktop') is True:

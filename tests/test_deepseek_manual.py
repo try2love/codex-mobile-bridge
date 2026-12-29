@@ -37,16 +37,22 @@ class ManualPluginTests(unittest.TestCase):
                                       'instanceId': self.binding['instanceId']})
         owner = self
         self.calls = []
+        self.requests = []
         self.running_plugin = None
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args): pass
             def do_POST(self):
                 request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 owner.calls.append(request['action'])
+                owner.requests.append(request)
                 if self.headers.get('Authorization') != 'Bearer '+'a'*64:
                     self.send_response(403); self.end_headers(); return
                 data = json.dumps({'connected': True, 'configured': True, 'bridgeRevision': (owner.running_plugin or {}).get('revision', 11),
                                    'plugin': owner.running_plugin, 'sessions': [], 'status': 'accepted', 'current': {'label': 'Fixture'}}).encode()
+                if request['action'] == 'status' and getattr(owner, 'negotiates', False):
+                    reply = json.loads(data)
+                    reply['bridgeRevision'] = request['body'].get('revision', reply['bridgeRevision'])
+                    data = json.dumps(reply).encode()
                 self.send_response(200); self.send_header('Content-Length', str(len(data)))
                 self.end_headers(); self.wfile.write(data)
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
@@ -106,6 +112,10 @@ class ManualPluginTests(unittest.TestCase):
             manifest = json.load(archive.extractfile('package/package.json'))
             self.assertEqual(manifest['engines']['dsh'], '*')
         with self.assertRaises(FileExistsError): export_package(str(self.root))
+        other = self.root/'again'
+        other.mkdir()
+        second = export_package(str(other))
+        self.assertEqual((result['sha256'], result['tarSha256']), (second['sha256'], second['tarSha256']))
 
     def modern(self, version='0.2.0', revision=11):
         plugin = {'name': 'dsh-codex-mobile-bridge', 'version': version, 'protocol': 1, 'revision': revision}
@@ -116,6 +126,48 @@ class ManualPluginTests(unittest.TestCase):
         self.save('binding.json', self.binding)
         self.running_plugin = plugin.copy()
         return plugin
+
+    def test_local_update_check_does_not_contact_or_change_the_plugin(self):
+        from bridge.clients.deepseek.manual import plugin_update
+        self.modern('0.2.0', 9)
+        manager = self.manager()
+        self.bind(manager)
+        saved = manager.config['deepseekManualBinding']
+        files = (manager.config_path, self.directory/'connection.json', self.directory/'binding.json')
+        before = [path.read_bytes() for path in files]
+        self.calls.clear()
+        with patch.object(manager, 'status', return_value={}):
+            info = manager.control({'action': 'status'})['deepseekPlugin']
+        self.assertEqual(info, {'installed': '0.2.0', 'available': '0.2.2', 'state': 'update'})
+        with patch.object(manager, 'clients_status', return_value={'clients': []}):
+            self.assertEqual(manager.control({'action': 'clients'})['deepseekPlugin'], info)
+        self.assertEqual([path.read_bytes() for path in files], before)
+        self.assertEqual(plugin_update(None), {'available': '0.2.2', 'state': 'unbound'})
+        for release, expected in [('0.2.2-rc.1', 'update'), ('0.2.2+build.1', 'compatible'),
+                                  ('0.2.10', 'compatible'), ('1.0.0', 'compatible')]:
+            self.modern(release)
+            self.assertEqual(plugin_update(saved)['state'], expected)
+        self.modern('0.3.0', 14)
+        self.assertEqual(plugin_update(saved)['state'], 'incompatible')
+        self.modern('0.2.1', 11)
+        (self.package/'package.json').write_bytes(package_files()['package.json'])
+        self.assertEqual(plugin_update(saved), {'installed': '0.2.2', 'available': '0.2.2', 'state': 'reload'})
+        self.assertEqual(plugin_update(dict(saved, instanceId='changed'))['state'], 'unverified')
+        self.assertEqual(self.calls, [])
+
+    def test_export_does_not_invalidate_an_active_binding_or_pending_resume(self):
+        manager = self.manager()
+        self.modern()
+        self.bind(manager)
+        manager.config['enabled']['deepseek'] = True
+        manager.pending_resumes['deepseek']['sid'] = 'pending'
+        epochs = (manager.binding_epochs.copy(), manager.read_epochs.copy())
+        self.calls.clear()
+        package = manager.control({'action': 'export-deepseek-plugin', 'destination': str(self.root)})
+        self.assertTrue(Path(package['tarPath']).is_file())
+        self.assertEqual(epochs, (manager.binding_epochs, manager.read_epochs))
+        self.assertEqual(manager.pending_resumes['deepseek'], {'sid': 'pending'})
+        self.assertEqual(self.calls, [])
 
     def test_compatible_patch_and_handshake_not_source_equality(self):
         self.modern('0.2.3')
@@ -129,13 +181,81 @@ class ManualPluginTests(unittest.TestCase):
         with self.assertRaisesRegex(Exception, '运行版本'): adapter.call('send')
         self.assertEqual(self.calls.count('send'), before)
 
+    def install_current(self, name='release-022'):
+        self.package = self.root/name
+        self.package.mkdir()
+        for file, content in package_files().items():
+            (self.package/file).write_bytes(content)
+        manifest = json.loads((self.package/'package.json').read_bytes())
+        self.running_plugin = {'name': manifest['name'], 'version': manifest['version'], **manifest['dshBridge']}
+        self.binding.update(packageDirectory=str(self.package), plugin=self.running_plugin)
+        self.save('binding.json', self.binding)
+        self.negotiates = True
+
+    def test_verified_directory_move_preserves_identity_and_checks_each_generation(self):
+        self.modern('0.2.0', 9)
+        manager = self.manager()
+        self.bind(manager)
+        adapter = manager.adapters['deepseek']
+        paths = [manager.config_path, self.directory/'connection.json']
+        before = [path.read_bytes() for path in paths]
+        self.assertEqual(self.requests[-1]['body'], {})
+        self.install_current()
+        self.assertEqual(adapter.call('status')['bridgeRevision'], 13)
+        self.assertEqual(self.requests[-1]['body'], {'revision': 13, 'identityOnly': False})
+        self.assertEqual(adapter.call('list')['sessions'], [])
+        self.assertEqual(self.requests[-2]['body'], {'revision': 13, 'identityOnly': True})
+        self.assertEqual([path.read_bytes() for path in paths], before)
+        self.assertEqual(adapter.binding, self.binding)
+        self.negotiates = False
+        with self.assertRaisesRegex(ValueError, '运行版本'):
+            adapter.call('send')
+        self.assertNotIn('send', self.calls)
+        self.install_current('replacement')
+        (self.package/'host.mjs').write_text('// other source')
+        count = len(self.calls)
+        with self.assertRaisesRegex(ValueError, '核对来源'):
+            adapter.call('send')
+        self.assertEqual(len(self.calls), count)
+
+    def test_changed_endpoint_between_handshake_and_command_never_receives_the_write(self):
+        from bridge.clients.deepseek.adapter import DeepSeek
+        self.install_current()
+        adapter = ManualDeepSeek(self.directory/'binding.json')
+        original = DeepSeek.call
+        def reloaded(client, action, *args, **kwargs):
+            value = original(client, action, *args, **kwargs)
+            if action == 'status':
+                self.save('endpoint.json', {'port': self.server.server_port, 'pid': os.getpid(), 'generation': 'new'})
+            return value
+        with patch.object(DeepSeek, 'call', reloaded):
+            with self.assertRaisesRegex(ValueError, '本次操作未发送'):
+                adapter.call('send', 'sid', {'text': 'do not send'})
+        self.assertEqual(self.calls, ['status'])
+
+    def test_original_binding_recovers_after_gateway_starts_during_package_reload(self):
+        self.modern('0.2.1')
+        manager = self.manager()
+        self.bind(manager)
+        manager.config['enabled']['deepseek'] = True
+        manager._save_client_settings(manager.config)
+        (self.package/'package.json').write_bytes(package_files()['package.json'])
+        restored = DesktopSessions(self.root/'gateway', gateway_running=True)
+        self.addCleanup(restored.close)
+        self.assertFalse(restored.status()['deepseek']['connected'])
+        self.assertIn('重新加载', restored.deepseek_restore_error)
+        self.install_current()
+        self.assertTrue(restored.status()['deepseek']['connected'])
+        self.assertIsNone(restored.deepseek_restore_error)
+        self.assertEqual(restored.adapters['deepseek'].binding['instanceId'], self.binding['instanceId'])
+
     def test_new_release_with_same_wire_contract_remains_compatible(self):
         for version in ('0.3.0', '1.0.0', '1.1.0-rc.1+fixture'):
             self.modern(version)
             self.assertTrue(ManualDeepSeek(self.directory/'binding.json').call('status')['connected'])
 
     def test_unknown_protocol_and_malformed_release_rejected_before_traffic(self):
-        for version, revision in [('invalid', 11), ('0.2.0', 10), ('0.2.0', 13)]:
+        for version, revision in [('invalid', 11), ('0.2.0', 10), ('0.2.0', 14)]:
             self.modern(version, revision)
             with self.assertRaisesRegex(ValueError, '不兼容'): ManualDeepSeek(self.directory/'binding.json')
         self.assertEqual(self.calls, [])
@@ -231,6 +351,27 @@ class ManualPluginTests(unittest.TestCase):
         manager.notification_rows()
         self.assertIn('list', self.calls)
         self.assertFalse(any(action in self.calls for action in ('create','send','quit')))
+
+    def test_new_bindings_pin_the_credential_across_restart_and_legacy_bindings_still_restore(self):
+        self.modern('0.2.1')
+        manager = self.manager()
+        self.bind(manager)
+        saved = manager.config['deepseekManualBinding']
+        self.assertNotIn('credentialSha256', manager.control({'action':'status'})['deepseekBinding'])
+        saved.pop('credentialSha256')
+        manager._save_client_settings(manager.config)
+        legacy = DesktopSessions(self.root/'gateway', gateway_running=True)
+        self.addCleanup(legacy.close)
+        self.assertTrue(legacy.adapters['deepseek'].call('status')['connected'])
+        self.bind(manager)
+        config = json.loads((self.directory/'connection.json').read_bytes())
+        self.save('connection.json', dict(config, token='b'*64))
+        self.calls.clear()
+        restored = DesktopSessions(self.root/'gateway', gateway_running=True)
+        self.addCleanup(restored.close)
+        with self.assertRaisesRegex(ValueError, '无法验证'):
+            restored.adapters['deepseek']
+        self.assertEqual(self.calls, [])
 
     def test_restore_fails_closed_after_identity_change(self):
         manager = self.manager(); self.bind(manager)

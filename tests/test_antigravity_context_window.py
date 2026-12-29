@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -233,6 +234,66 @@ class AntigravityContextWindowAndTurnTests(unittest.TestCase):
             adapter._turn_clock(row, result, live=True)
             self.assertNotIn('completedAt', result['turns'][0])
             self.assertEqual(get.call_count, 2)
+
+    def test_parallel_completion_read_survives_activity_event_and_reuses_native_step(self):
+        cli = AntigravityCli(home=self.home)
+        entered, release = threading.Event(), threading.Event()
+        def read_step(*args, **kwargs):
+            entered.set()
+            release.wait(3)
+            return [{'type': 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', 'status': 'CORTEX_STEP_STATUS_DONE',
+                     'metadata': {'createdAt': '2026-01-01T00:02:08Z', 'completedAt': '2026-01-01T00:02:15Z'}}]
+        ends = []
+        def read():
+            ends.append(cli.last_completion(CID, 6, 1767225728, 1767225600542, surface='app'))
+        with mock.patch.object(cli, 'source_identity', return_value='owner'), \
+                mock.patch.object(cli, 'review_steps', side_effect=read_step) as get:
+            first, second = threading.Thread(target=read), threading.Thread(target=read)
+            first.start()
+            self.assertTrue(entered.wait(2))
+            cli.activity_changed('app')
+            pending = next(iter(cli._completion_pending.values()))
+            waiting = threading.Event()
+            original_wait = pending.wait
+            def join(timeout):
+                waiting.set()
+                return original_wait(timeout)
+            with mock.patch.object(pending, 'wait', side_effect=join):
+                second.start()
+                try:
+                    self.assertTrue(waiting.wait(2))
+                finally:
+                    release.set()
+                    first.join(3)
+                    second.join(3)
+            self.assertEqual(ends, [1767225735000, 1767225735000])
+            get.assert_called_once()
+            self.assertFalse(cli._completion_pending)
+
+    def test_legacy_summary_matches_visible_last_input_only_at_the_native_tail(self):
+        adapter = Antigravity(self.directory, home=self.home)
+        row = {'nativeId': CID, 'surfaceDirKey': 'app', 'lastUserInputAt': 1767225600542, 'stepCount': 6}
+        steps = [
+            {'step_index': 0, 'type': 'USER_INPUT', 'content': 'Wait', 'created_at': '2026-01-01T00:00:00Z'},
+            {'step_index': 3, 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'content': 'Waiting'},
+            {'step_index': 4, 'type': 'SYSTEM_MESSAGE', 'content': 'Wake up'},
+            {'step_index': 5, 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'content': 'Ok',
+             'created_at': '2026-01-01T00:02:08Z'},
+        ]
+        def page():
+            messages, turns, _ = normalize_steps(steps)
+            return {'messages': messages, 'turns': turns, '_lastStepIndex': 5}
+        with mock.patch.object(adapter.cli, 'last_completion', return_value=1767225735027) as get:
+            for invalid in (dict(row, lastUserInputAt=row['lastUserInputAt'] + 1000), dict(row, lastUserInputStepIndex=1)):
+                adapter._turn_clock(invalid, page(), live=True)
+            partial = page()
+            partial['turns'][0]['messages'].pop(0)
+            adapter._turn_clock(row, partial, live=True)
+            get.assert_not_called()
+            result = page()
+            adapter._turn_clock(row, result, live=True)
+            get.assert_called_once_with(CID, 6, 1767225728, 1767225600542, surface='app')
+            self.assertEqual(result['messages'][-1]['turnCompletedAt'], 1767225735027)
 
     def test_normalize_steps_emits_system_messages_without_inferred_turn_clocks(self):
         steps = [

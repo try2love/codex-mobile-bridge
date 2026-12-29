@@ -1,8 +1,8 @@
 'use strict';
 // Desktop providers use the same conversation, composer and workspace presentation as Codex.
 class DesktopSessionsView {
-  constructor({root,select,request,notify,onSelect,csrf,onUnauthorized,pinPreferences=null,onSessionMenu=null,onOpenSessionMenu=null}) {
-    Object.assign(this,{root,select,request,notify,onSelect,csrf,onUnauthorized,pinPreferences,onSessionMenu,onOpenSessionMenu});this.provider='codex';this.generation=0;this.detailRevision=0;this.modelSelectionRevision=0;this.drafts=new Map();this.provisionalDrafts=new Map();this.accountDrafts=new Map();this.skillSelections=new Map();this.composerDrafts=typeof ComposerDrafts==='function'?new ComposerDrafts():null;this.draftGateway='';this.draftScope=null;this.draftTouched=false;this.restoringDraft=false;this.pending=new Map();this.rows=[];this.messageNodes=new Map();this.providerViews=new Map();this.detailCache=new Map();this.activity=new SessionActivity({key:'bridge-desktop-session-activity'});try{this.collapsedGroups=new Set(JSON.parse(localStorage.getItem('bridge-desktop-session-groups')||'[]'));}catch{this.collapsedGroups=new Set();}
+  constructor({root,select,request,notify,onSelect,csrf,onUnauthorized,manageUpdate,pinPreferences=null,onSessionMenu=null,onOpenSessionMenu=null}) {
+    Object.assign(this,{root,select,request,notify,onSelect,csrf,onUnauthorized,manageUpdate,pinPreferences,onSessionMenu,onOpenSessionMenu});this.provider='codex';this.generation=0;this.detailRevision=0;this.modelSelectionRevision=0;this.drafts=new Map();this.provisionalDrafts=new Map();this.accountDrafts=new Map();this.skillSelections=new Map();this.composerDrafts=typeof ComposerDrafts==='function'?new ComposerDrafts():null;this.draftGateway='';this.draftScope=null;this.draftTouched=false;this.restoringDraft=false;this.pending=new Map();this.rows=[];this.messageNodes=new Map();this.providerViews=new Map();this.detailCache=new Map();this.activity=new SessionActivity({key:'bridge-desktop-session-activity'});try{this.collapsedGroups=new Set(JSON.parse(localStorage.getItem('bridge-desktop-session-groups')||'[]'));}catch{this.collapsedGroups=new Set();}
     this.readTasks=new Map();this.readEpoch=0;this.providerReadEpochs=new Map();this.listPrefetchAt=new Map();this.detailCacheSizes=new Map();this.detailCacheBytes=0;this.modelDialog=null;this.pendingWrites=new Set();this.busy=false;this.stopping=false;this.queued=[];this.queuedStamp='';this.statusKey='';this.mermaidScope=window.BridgeMermaidCards?.createScope();
     this.listCacheIdentity='';this.listCacheHost='';this.modelCatalogs=new Map();this.quotaHistory=QuotaDisplay.cache();this.nativeCommands=new Map();this.nativeCommandsLoading=new Map();
     this.liveVisits=new Map();
@@ -1508,9 +1508,10 @@ class DesktopSessionsView {
     if(!settings&&!hasSession)return null;
     const view=hasSession?this.state:{},account=hasSession?this.contextAccount:'';
     const family=ClientIdentity.family(this.provider);
-    const name=this.clientStates?.find(row=>row.id===this.provider)?.name||
-      ({deepseek:'DeepSeek Harness',claude:'Claude',antigravity:'Antigravity',zcode:'ZCode'})[family]||this.provider;
+    const client=this.clientStates?.find(row=>row.id===this.provider);
+    const name=client?.name||({deepseek:'DeepSeek Harness',claude:'Claude',antigravity:'Antigravity',zcode:'ZCode'})[family]||this.provider;
     return {view,account,hasSession,name,independent:true,fresh:this.freshDetail,
+      updatePending:this.freshDetail&&!!client?.componentUpdate,manageUpdate:this.manageUpdate,
       hasHistory:!!this.historyMessages?.length||!!this.lastMessages?.length,
       identity:[this.listCacheIdentity,this.provider,this.sid],path:this.path('prediction',null),
       preferenceScope:[this.listCacheIdentity,this.draftGateway,this.listCacheHost||'local',this.provider],

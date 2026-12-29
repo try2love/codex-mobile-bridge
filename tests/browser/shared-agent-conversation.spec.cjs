@@ -1110,6 +1110,26 @@ async function suggestOnAgent(page,provider,source,nativeOnly=false){
     input:page.locator('[data-agent-fixture] textarea').first()};
 }
 
+for(const family of ['claude','deepseek','antigravity','zcode']){
+  test(family+' hides suggestion tools until a running turn stops',async({page})=>{
+    const {tools,action}=await suggestOnAgent(page,family,'manual');
+    await tools.click();
+    await expect(action).toBeVisible();
+    await page.evaluate(()=>{
+      const {view}=agentFixture;
+      view.state.status='active';view.toolbar.requestSync();
+    });
+    await expect(action).toHaveCount(0);
+    await expect(page.locator('.toolbar-menu[open] .toolbar-suggestion-settings')).toBeHidden();
+    await page.evaluate(()=>{
+      const {view}=agentFixture;
+      view.state.status='idle';view.toolbar.requestSync();
+    });
+    await expect(action).toBeVisible();
+    expect(await page.evaluate(()=>agentFixture.samples)).toEqual([]);
+  });
+}
+
 test('Claude reuses the native suggestion once without a manual generation or CLI',async({page})=>{
   const {tools,input}=await suggestOnAgent(page,'claude','native');
   await expect(input).toHaveAttribute('placeholder','继续审阅');

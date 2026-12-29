@@ -23,8 +23,9 @@ from concurrent.futures import Future
 from bridge.features.sessions.offline_delivery import (
     DeliveryBlocked, admit as admit_delivery, fingerprint as delivery_fingerprint, proof as delivery_proof, require_intent)
 from bridge.clients.claude.accounts import ClaudeLoginDatabaseUnavailable
+from bridge.clients.component_update import ComponentUpdate
 from bridge.clients.deepseek.adapter import DeepSeek, BRIDGE_REVISION, LIFECYCLE_REVISIONS, UPDATE_REASON
-from bridge.clients.errors import (BridgeUnavailable, HistoryPageTooLarge,
+from bridge.clients.errors import (BridgeUnavailable, DesktopInternalError, HistoryPageTooLarge,
                                    TaskStateUnavailable, ResumePreflightBlocked)
 from bridge.clients.codex.catalog import ModelStore, MODEL_REFRESH_SECONDS
 from bridge.clients.discovery import DISCOVERY_REVISION
@@ -40,6 +41,7 @@ from bridge.features.sessions.stream_json import has_stored_text
 from bridge.features.sessions.tool_images import public_turns
 from bridge.features.sessions.file_changes import PRIVATE_FIELDS, recorded_changes
 from bridge.features.sessions import sync as history_sync
+from bridge.features.sessions.changes import SessionWait
 from bridge.features.sessions.display_metadata import DisplayMetadata, RenameCommands
 from bridge.features.sessions.organization_commands import OrganizationCommands
 from bridge.features.sessions.organization import OrganizationNotSent
@@ -247,6 +249,7 @@ class DesktopSessions:
         self.runtime_preparation_thread = None
         self.runtime_preparation_cancel = threading.Event()
         self.deepseek_upgrade_timer = None
+        self.zcode_upgrade_timer = None
         self.client_lock = threading.RLock()
         self.client_cache = None
         self.client_snapshot = None
@@ -288,6 +291,9 @@ class DesktopSessions:
             logging.getLogger(__name__).warning('%s (%s)', CLIENT_SETTINGS_UNREADABLE.format(path=self.config_path.name),
                                                 self.config_path)
         self.config = saved if saved is not None else {'enabled': {'codex': False}}
+        policy = self.config.get('componentAutoRestart', {})
+        self.component_updates = {key: ComponentUpdate(isinstance(policy, dict) and policy.get(key, True))
+                                  for key in ('codex', 'deepseek', 'zcode')}
         self.claude_wsl = None
         self.wsl_inventory_scanned = False
         self.wsl_inventory_errors = []
@@ -334,6 +340,8 @@ class DesktopSessions:
         self._codex_guard = lambda: self.require_enabled('codex')
         if self.bridge is not None:
             self.bridge.accounts.require_client_enabled = self._codex_guard
+            self.bridge.accounts.select_desktop_application = self._select_codex_application
+            self.bridge.accounts.component_update = self.component_updates['codex']
             self.bridge.observation_enabled = lambda: self.enabled('codex')
         if instance is None:
             from bridge.clients.instances import ClientInstances
@@ -356,6 +364,8 @@ class DesktopSessions:
             from bridge.clients.deepseek.manual import ManualDeepSeek, PluginUpgradeRequired
             try:
                 adapter = ManualDeepSeek(binding['file'], binding['instanceId'])
+                if 'credentialSha256' in binding and adapter.credential != binding['credentialSha256']:
+                    raise ValueError('DSH 插件凭据已改变')
                 self.deepseek_restore_error = None
                 return adapter
             except (OSError, ValueError, TypeError, KeyError) as exc:
@@ -393,6 +403,10 @@ class DesktopSessions:
 
     def instance_rows(self):
         return self.instances.rows() if self.instances is not None else []
+
+    def _select_codex_application(self, value):
+        from bridge.clients.application_paths import select
+        select(self, 'codex', '', value)
 
     def instance_control(self, value):
         if self.instances is None:
@@ -1150,7 +1164,7 @@ class DesktopSessions:
         if provider == 'deepseek' and self.config.get('deepseekManualBinding'):
             if self.deepseek_restore_error:
                 raise BridgeUnavailable(self.deepseek_restore_error)
-            adapter._connection()
+            binding, _ = adapter._connection()
             endpoint = self._deepseek_endpoint(adapter)
             paths = [Path(adapter.binding['profileDirectory'])/'cordis.patch.yml',
                      adapter.home/'.credentials.yaml', adapter.home/'settings.yaml']
@@ -1160,7 +1174,7 @@ class DesktopSessions:
                     stamps.append(hashlib.sha256(path.read_bytes()).hexdigest())
                 except OSError:
                     stamps.append(None)
-            return ModelStore.key('desktop-model-directory-v2', provider, adapter.binding, endpoint, stamps)
+            return ModelStore.key('desktop-model-directory-v2', provider, binding, endpoint, stamps)
         store = self._account_store(provider)
         paths = []
         if provider == 'claude':
@@ -1821,6 +1835,24 @@ class DesktopSessions:
         adapter = self.adapters.get(provider)
         if adapter is None:
             return None
+        epoch = self.binding_epochs[provider]
+
+        def current():
+            if self.binding_epochs[provider] != epoch or self.adapters.get(provider) is not adapter:
+                raise ValueError('原生会话接入已变化')
+
+        if callable(getattr(type(adapter), 'native_watch', None)):
+            try:
+                native = adapter.native_watch(sid)
+            except (OSError, ValueError, KeyError):
+                native = None
+            if native is not None:
+                def native_probe():
+                    self.require_enabled(provider)
+                    current()
+                    return epoch, native.revision
+
+                return native_probe, native, native.interval
         try:
             raw = adapter.record_path(sid)
             path = Path(raw) if raw else None
@@ -1831,17 +1863,20 @@ class DesktopSessions:
             # read at a conservative interval.
             return None
         paths = [path]
-        cursor = None
-        if path.name == 'transcript.jsonl':
-            paths.append(path.with_name('transcript_full.jsonl'))
-            if callable(getattr(type(adapter), 'watch_cursor', None)):
-                try:
-                    cursor = adapter.watch_cursor(sid)
-                except (OSError, ValueError, KeyError, BridgeUnavailable):
-                    return None
-        if path.suffix in ('.db', '.sqlite'):
+        cursor, cursor_paths = None, ()
+        if callable(getattr(type(adapter), 'watch_cursor', None)):
+            try:
+                cursor, cursor_paths = adapter.watch_cursor(sid)
+            except (OSError, ValueError, KeyError, BridgeUnavailable):
+                return None
+            if path.name in ('transcript.jsonl', 'transcript_full.jsonl'):
+                paths = [path.with_name(name) for name in ('transcript.jsonl', 'transcript_full.jsonl')]
+            elif path in cursor_paths:
+                paths = []  # A shared database write must match this conversation.
+        elif path.suffix in ('.db', '.sqlite'):
             paths.append(path.with_name(path.name + '-wal'))
 
+        wait = SessionWait([*paths, *cursor_paths], getattr(adapter, 'session_events', None), sid)
         # A native writer may flush the final message *before* it clears
         # its busy flag. Check just the head after a quiet live interval.
         # Subscribers share this probe. No timer reads an idle transcript.
@@ -1851,13 +1886,16 @@ class DesktopSessions:
         def probe():
             nonlocal observed, due, delay, serial
             self.require_enabled(provider)
+            current()
+            revision = wait.revision
             stamps = tuple(history_sync.watch_file(item) for item in paths)
             if cursor:
-                stamps += (cursor(),)
-            if not any(stamps):
+                stamps += (cursor(revision),)
+            if not any(stamps) and not revision:
                 return None
             with self.read_lock:
-                binding = self.binding_epochs[provider]
+                current()
+                binding = epoch
                 identity = (provider, sid, binding, id(adapter))
                 view = getattr(self, 'history_views', {}).get(identity)
                 # Another conversation may evict the body projection. Keep
@@ -1865,7 +1903,7 @@ class DesktopSessions:
                 prior = observed[2] if observed and observed[0] == binding else None
                 live = view.get('liveHead', prior) if view else prior
             now = time.monotonic()
-            marker = binding, stamps, live
+            marker = binding, stamps, live, revision
             if marker != observed:
                 observed = marker
                 delay = 2.5
@@ -1880,9 +1918,9 @@ class DesktopSessions:
                 if (state.get('status') in ('active', 'idle') and
                         (state['status'], bool(state.get('requests'))) != live):
                     serial += 1
-            return binding, stamps, serial
+            return binding, stamps, serial, revision
 
-        return probe, lambda old, delay: time.sleep(delay), .2
+        return probe, wait, wait.interval
 
     @staticmethod
     def _history_source_window(provider, page):
@@ -2800,7 +2838,9 @@ class DesktopSessions:
             providers = tuple(self.adapters)
         for provider in providers:
             try:
-                if provider == 'deepseek' and self.deepseek_restore_error:
+                # A plugin manager can finish reloading after our first read. The
+                # lazy factory still verifies the saved instance before any I/O.
+                if provider == 'deepseek' and self.deepseek_restore_error and not self.config.get('deepseekManualBinding'):
                     raise BridgeUnavailable(self.deepseek_restore_error)
                 value = self._client_status(provider)
             except (ValueError, OSError):
@@ -2922,16 +2962,19 @@ class DesktopSessions:
     def _discovery_preferences(self):
         from bridge.app.desktop import Desktop
         preferences = {**Desktop(self.directory.parent).preferences(),
-                       **{key: value for key, value in self.config.items() if key.endswith('Home')}}
-        if self.config.get('zcodeApplication'):
-            preferences['zcodeApplication'] = self.config['zcodeApplication']
-        for key in ('antigravityApplication', 'antigravityApplications'):
-            if self.config.get(key):
-                preferences[key] = self.config[key]
+                       **{key: value for key, value in self.config.items()
+                          if key.endswith(('Home', 'Application', 'Applications'))}}
+        selected = preferences.get('claudeApplication')
+        previous = self.config.get('discovered', {}).get('claude', {})
+        if selected and previous.get('executable') == selected and previous.get('applicationUserModelId'):
+            preferences['claudeInstallation'] = {key: previous[key] for key in
+                ('executable', 'packageFamilyName', 'applicationUserModelId') if previous.get(key)}
         if self.bridge:
             index = self.bridge.accounts.index
             if index.get('desktopExecutableSource') != 'scan':
                 preferences['desktopExecutable'] = index.get('desktopExecutable')
+                if index.get('desktopExecutableSource') == 'manual':
+                    preferences['desktopExecutableSource'] = 'manual'
                 previous = self.config.get('discovered', {}).get('codex', {})
                 if previous.get('executable') == index.get('desktopExecutable') and previous.get('packageFamilyName'):
                     preferences['desktopInstallation'] = {key: previous[key] for key in
@@ -3025,6 +3068,10 @@ class DesktopSessions:
                             if executable and executable != selected:
                                 accounts.index['desktopExecutable'] = executable
                                 accounts.save()
+            claude = discovered.get('claude', {})
+            if (claude.get('applicationUserModelId') and self.config.get('claudeApplication')
+                    and self.config['claudeApplication'] == claude.get('replacesExecutable')):
+                self.config['claudeApplication'] = claude['executable']
             self.config['discovered'] = discovered
             self.config['discoveryRevision'] = DISCOVERY_REVISION
             self.config['discoveryPreferences'] = inventory_preferences(preferences)
@@ -3352,7 +3399,7 @@ class DesktopSessions:
             endpoint = self._deepseek_endpoint(adapter)
             if len(hosts) != 1 or not endpoint or endpoint.get('pid') != hosts[0]:
                 raise ValueError(unknown)
-            if status.get('bridgeRevision') not in LIFECYCLE_REVISIONS:
+            if status.get('bridgeRevision') not in LIFECYCLE_REVISIONS or status.get('updateReason'):
                 raise ValueError('当前 Harness 接入版本无法核对任务状态，请在电脑端退出 Harness 后再连接')
         try:
             listing = (adapter.call('list', timeout=8) if native_confirmation else
@@ -3370,7 +3417,7 @@ class DesktopSessions:
                row.get('status') in ('active', 'running', 'waiting', 'busy')) for row in sessions):
             raise ValueError('有任务运行或等待确认，请先结束任务再关闭或重启客户端')
         if (listing.get('complete') is not True or
-                provider == 'deepseek' and listing.get('bridgeRevision') not in LIFECYCLE_REVISIONS or
+                provider == 'deepseek' and listing.get('bridgeRevision') != status.get('bridgeRevision') or
                 any(not isinstance(row, dict) or row.get('status') not in ('idle', 'stopped', 'completed') or
                     row.get('runtimeKnown') is not True for row in sessions)):
             raise TaskStateUnavailable(unknown)
@@ -3481,7 +3528,9 @@ class DesktopSessions:
             raise
 
     def _defer_deepseek_upgrade(self, adapter, row):
-        """Observe a known old installation until the user quits. Never relaunch it."""
+        """Upgrade on natural exit, or after two complete idle audits of the same owner."""
+        from bridge.clients.deepseek.upgrade import activate, verify
+        update = self.component_updates['deepseek']
         expected = adapter.pending_upgrade()
         if not expected or not self.gateway_running or self.config.get('deepseekManualBinding'):
             return
@@ -3501,35 +3550,55 @@ class DesktopSessions:
             return (state.get('running') is False and state.get('unknown') is False
                     and not any(state.get(key) for key in ('pids', 'mainPids', 'runtimePids')))
 
+        def watching():
+            return self.deepseek_upgrade_timer is timer and current()
+
         def check_stopped():
-            if not current() or not stopped():
+            if not watching() or not stopped():
                 raise ValueError('Harness 状态已变化，已保留现有接入')
 
         def check():
             try:
                 with self.client_lock:
-                    if self.deepseek_upgrade_timer is not timer or not current():
+                    if not watching():
                         return
-                # Process inventory and the signed status probe may be slow.
-                # Do not hold up unrelated clients while waiting for either.
-                busy = not stopped()
-                if not busy:
+                    if (update.view() or {}).get('state') == 'applying':
+                        if not verify(self, adapter):
+                            schedule()
+                        return
+                # Inventory and the first signed lifecycle read can be slow.
+                # Do not block unrelated clients or invalidate their read caches.
+                if not stopped():
                     try:
-                        busy = adapter.call('status').get('connected')
-                    except BridgeUnavailable:
-                        pass
+                        activate(self, adapter, row, expected, current=watching)
+                    except (OSError, ValueError, subprocess.SubprocessError, sqlite3.Error):
+                        update.blocked()
+                    with self.client_lock:
+                        if watching():
+                            schedule()
+                    return
+                try:
+                    busy = adapter.call('status').get('connected')
+                except DesktopInternalError:
+                    # Even a broken catalog proves that the old host is alive.
+                    busy = True
+                except BridgeUnavailable:
+                    busy = False
                 with self.client_lock:
-                    if self.deepseek_upgrade_timer is not timer or not current():
+                    if not watching():
                         return
                     if busy:
+                        update.blocked()
                         schedule()
                         return
                     with self._changing('deepseek', rebind=False):
                         adapter.update_existing(expected=expected, check_stopped=check_stopped)
+                        update.clear()
                         message = 'Harness 接入已更新，下次启动时生效'
                         self._deepseek_connection('idle', message, setupStatus='discovered', reason=message,
-                            clear=('requiredBridgeRevision', 'restartEndpoint', 'restartConnected'))
-            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                            clear=('requiredBridgeRevision', 'restartEndpoint', 'restartConnected', 'submittedUpdateEndpoint'))
+            except (OSError, ValueError, subprocess.SubprocessError, sqlite3.Error) as exc:
+                update.blocked()
                 logging.getLogger(__name__).warning('Harness connector upgrade deferred (%s)', type(exc).__name__)
 
         timer = None
@@ -3568,6 +3637,8 @@ class DesktopSessions:
             self.config['deepseekAdapterDirectory'] = str(adapter.directory)
         try:
             status = adapter.call('status')
+        except DesktopInternalError:
+            status = {'updateRequired': bool(adapter.pending_upgrade())}
         except BridgeUnavailable:
             status = {}
         needs_update = bool(installed.get('updateRequired') or previous.get('requiredBridgeRevision') and
@@ -3973,6 +4044,9 @@ class DesktopSessions:
                 rows.append({'id': provider, 'name': name, 'installed': discovered.get(provider, {}).get('installed', connected),
                              'setupStatus': ('recovered' if provider == 'deepseek' and setup_status == 'recovered' else 'ready') if ready and not pending_restart else setup_status, 'configured': configured, 'connected': connected,
                              'enabled': self.enabled(provider), 'reason': reason,
+                             **({'componentUpdate': {'state': 'initialization'}} if provider == 'claude'
+                                and self.gateway_running and self.native_enabled(provider)
+                                and status.get('componentUpdate') == {'state': 'initialization'} else {}),
                              **({'cliAvailable': status.get('cliAvailable') is True,
                                  'localCliAvailable': status.get('localCliAvailable'),
                                  'cliAuthReady': status.get('cliAuthReady') is True,
@@ -4130,6 +4204,11 @@ class DesktopSessions:
                     self._deepseek_progress(row, native_states.get('deepseek'))
                 elif row['id'] == 'claude':
                     self._claude_progress(row, native_states.get('claude'))
+                if (self.gateway_running and row['enabled'] and row['id'] in self.component_updates
+                        and not (row['id'] == 'deepseek' and self.config.get('deepseekManualBinding'))):
+                    update = self.component_updates[row['id']].view()
+                    if update:
+                        row['componentUpdate'] = update
                 # Selection is a startup preference; readiness still requires live evidence.
                 row['selectable'] = bool(row['configured'] or row['installed'] and row['setupStatus'] != 'unsupported'
                                          or row.get('cliAvailable'))
@@ -4141,7 +4220,8 @@ class DesktopSessions:
                                                        len(native_state.get('mainPids', [])) == 1 and native_state.get('unknown') is False)
                     row['initializationMode'] = 'background' if sys.platform == 'win32' else 'foreground'
                     row['reconnectSupported'] = self._claude_reconnect_supported()
-                    row['canReconnect'] = bool(row['reconnectSupported'] and self.gateway_running and row['enabled'] and
+                    row['canReconnect'] = bool(row['reconnectSupported'] and self.gateway_running and row['enabled']
+                                               and not row.get('componentUpdate') and
                                                len(native_state.get('mainPids', [])) == 1 and not native_state.get('unknown', True) and
                                                row['setupStatus'] != 'connecting')
                     row['canConfirmQuit'] = bool(sys.platform in ('darwin', 'win32') and row['mainRunning'])
@@ -4178,6 +4258,8 @@ class DesktopSessions:
                     claude.update(enabled=True, selectable=True, configured=True)
                 rows.extend(self.instance_rows())
             result = {'clients': rows, 'computer': socket.gethostname(), 'gatewayRunning': self.gateway_running,
+                      'applicationPathsSupported': self.instances is not None and not self.settings_unavailable
+                          and sys.platform in ('win32', 'darwin', 'linux'),
                       'wslSupported': entries is not None and sys.platform == 'win32',
                       'inventoryAvailable': self.config.get('discoveryRevision') == DISCOVERY_REVISION and bool(discovered) and
                           (sys.platform != 'win32' or self.instance is not None or self.wsl_inventory_scanned)}
@@ -4315,6 +4397,59 @@ class DesktopSessions:
             row.update(connectionState=phase, reason=reason, retryable=phase in ('error', 'timeout'))
         elif row['setupStatus'] in ('needs-first-launch', 'restart-required'):
             row['retryable'] = True
+
+    def update_component(self, value):
+        """Separate from enable/disable: old gateways must reject the whole intent."""
+        from bridge.clients.component_update import CHANGED
+        self._require_client_settings()
+        provider, token = value.get('provider'), value.get('target')
+        fields = {'action', 'provider', 'target'}
+        policy = set(value) == fields | {'automatic'} and type(value['automatic']) is bool
+        force = set(value) == fields | {'forceConfirmed'} and value['forceConfirmed'] is True
+        if (value.get('action') != 'update-client-component' or not (policy or force)
+                or not isinstance(provider, str) or not isinstance(token, str) or not token
+                or not self.gateway_running or self.closed.is_set()):
+            raise ValueError(CHANGED)
+        if self.instance is None and provider.startswith('deepseek:'):
+            child = self.resolve_instance('deepseek', provider)
+            child.update_component({**value, 'provider': 'deepseek'})
+            return self.clients(refresh=True)
+        with self.client_lock:
+            if (provider not in self.component_updates or not self.native_enabled(provider)
+                    or self.instance is not None and self.instance.family != provider
+                    or provider == 'deepseek' and self.config.get('deepseekManualBinding')):
+                raise ValueError(CHANGED)
+            update = self.component_updates[provider]
+            if policy:
+                def save():
+                    previous = self.config.get('componentAutoRestart', {})
+                    values = {**(previous if isinstance(previous, dict) else {}), provider: value['automatic']}
+                    self._save_client_settings({**self.config, 'componentAutoRestart': values})
+                    self.config['componentAutoRestart'] = values
+                update.policy(token, value['automatic'], save)
+            else:
+                update.should_check(token)
+                self._require_login_idle(provider)
+                descriptor = self._descriptor(provider)
+                if not descriptor.get('installed') or descriptor.get('pendingInstallation'):
+                    raise ValueError(CHANGED)
+                if provider == 'codex':
+                    from bridge.clients.desktop_app import DesktopApp
+                    app = DesktopApp(descriptor['executable'], descriptor['dataDirectory'])
+                    self.bridge.accounts.prepare_desktop_runtime(app, cancelled=self.closed.is_set,
+                        allow_cold_start=False, force_update=token)
+                elif provider == 'zcode':
+                    from bridge.clients.zcode.upgrade import activate
+                    activate(self, self.adapters[provider], descriptor, force=token)
+                else:
+                    from bridge.clients.deepseek.upgrade import activate
+                    adapter = self.adapters['deepseek']
+                    activate(self, adapter, descriptor, adapter.pending_upgrade(), force=token)
+                if (update.view() or {}).get('target') == token or (
+                        provider == 'codex' and self.bridge.accounts.desktop_preparation.get('state') != 'ready'):
+                    raise ValueError(CHANGED)
+            self.client_cache = None
+        return self.clients(refresh=True)
 
     def toggle_client(self, value, *, startup=False):
         self._require_client_settings()
@@ -4493,6 +4628,8 @@ class DesktopSessions:
                 if provider == 'zcode' and selected_mode(self.config) == 'official-remote':
                     self.adapters[provider].disconnect()
                 self.config.setdefault('enabled', {})[provider] = False
+                if provider in self.component_updates:
+                    self.component_updates[provider].clear()
                 if provider == 'codex' and self.bridge is not None:
                     self.bridge.suspend_observation()
                 self._save_client_settings(self.config)
@@ -4594,10 +4731,15 @@ class DesktopSessions:
                                       force=value.get('forceDesktop') is True,
                                       **({'acknowledge_unavailable': True} if acknowledge_unavailable else {}))
             # Persist only after the native lifecycle operation succeeds.
+            if provider in self.component_updates and (not enabled or not startup):
+                self.component_updates[provider].clear()
             self.config.setdefault('enabled', {})[provider] = enabled
             if provider == 'codex' and not enabled and self.bridge is not None:
                 self.bridge.suspend_observation()
             self._save_client_settings(self.config)
+            if enabled and provider == 'zcode' and not descriptor.get('officialRemote') and descriptor.get('pipeSupported'):
+                from bridge.clients.zcode.upgrade import observe
+                observe(self)
             if (enabled and not startup and provider == 'codex' and accounts and descriptor['installed']
                     and sys.platform in ('darwin', 'win32', 'linux') and getattr(self.bridge, 'host', 'local') == 'local'):
                 self._prepare_codex_runtime(descriptor, allow_cold_start=False)
@@ -5074,6 +5216,8 @@ class DesktopSessions:
                 return activate(self, value['ticket'])
         if action == 'client-profiles':
             return self.instance_control(value)
+        if action == 'update-client-component':
+            return self.update_component(value)
         entry = value.get('entry')
         if entry is not None:
             family = value.get('provider') or str(entry).split(':')[0]
@@ -5156,9 +5300,13 @@ class DesktopSessions:
                 return self.connect_claude(restart=action == 'restart-claude')
             return self.clients(refresh=True)
         if action == 'clients':
-            if self.gateway_running:
-                return self.clients_status(refresh=value.get('refresh') is True)
-            return self.clients(refresh=value.get('refresh') is True)
+            read = self.clients_status if self.gateway_running else self.clients
+            result = read(refresh=value.get('refresh') is True)
+            binding = self.config.get('deepseekManualBinding')
+            if binding:
+                from bridge.clients.deepseek.manual import plugin_update
+                return {**result, 'deepseekPlugin': plugin_update(binding)}
+            return result
         if action == 'zcode-official':
             if (set(value) != {'action', 'enabled'} or type(value['enabled']) is not bool or
                     sys.platform not in ('darwin', 'win32', 'linux') or 'zcode' not in self.adapters):
@@ -5175,17 +5323,21 @@ class DesktopSessions:
         if action == 'status':
             if self.instance is not None:
                 return {'backends': self.status(), 'instance': self.instance.id}
+            from bridge.clients.deepseek.manual import plugin_update
             deepseek = self.adapters.get('deepseek')
             home = deepseek.home if deepseek else Path(self.config.get('deepseekHome') or
                 os.environ.get('DSH_HOME', '').strip() or Path.home()/'.dsh').expanduser().resolve()
+            saved = self.config.get('deepseekManualBinding')
             return {'backends': self.status(), 'deepseekHome': str(home),
-                    'deepseekBinding': self.config.get('deepseekManualBinding'),
+                    'deepseekBinding': {k: saved.get(k) for k in ('file', 'instanceId')} if isinstance(saved, dict) else None,
+                    'deepseekPlugin': plugin_update(saved),
                     'claudeWorkspace': str(self.directory/'claude')}
+        # Export reads bundled assets only. A rebind would invalidate active reads and pending resumes.
+        if action == 'export-deepseek-plugin':
+            from bridge.clients.deepseek.manual import export_package
+            return export_package(value.get('destination', ''))
         provider = 'claude' if action == 'prepare-claude' else 'deepseek'
         with self._changing(provider):
-            if action == 'export-deepseek-plugin':
-                from bridge.clients.deepseek.manual import export_package
-                return export_package(value.get('destination', ''))
             if action in ('bind-deepseek-plugin', 'unbind-deepseek-plugin'):
                 if self.enabled('deepseek'):
                     raise ValueError('请先仅停用 DSH 手机接入，再切换或解除绑定')
@@ -5200,7 +5352,8 @@ class DesktopSessions:
                         db.execute('CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, fingerprint TEXT, result TEXT)')
                     adapter.receipts_path.chmod(0o600)
                     self.config['deepseekManualBinding'] = {'file': str(adapter.directory/'binding.json'),
-                                                           'instanceId': adapter.binding['instanceId']}
+                                                           'instanceId': adapter.binding['instanceId'],
+                                                           'credentialSha256': adapter.credential}
                 else:
                     self.config.pop('deepseekManualBinding', None)
                     adapter = DeepSeek(self.directory/'deepseek', self.config.get('deepseekHome'))
@@ -5304,6 +5457,8 @@ class DesktopSessions:
         self.closed.set()
         if self.deepseek_upgrade_timer:
             self.deepseek_upgrade_timer.cancel()
+        if self.zcode_upgrade_timer:
+            self.zcode_upgrade_timer.cancel()
         # Finish a status write that already passed the closed check before releasing the directory.
         with self.client_status_event_lock:
             pass
@@ -5321,6 +5476,7 @@ class DesktopSessions:
             self.runtime_preparation_thread.join(timeout=5)
         if self.bridge is not None and getattr(self.bridge.accounts, 'require_client_enabled', None) is self._codex_guard:
             del self.bridge.accounts.require_client_enabled
+            del self.bridge.accounts.select_desktop_application
         if hasattr(self, 'terminals'):
             self.terminals.close()
         for lock in self.locks.values():

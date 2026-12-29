@@ -52,7 +52,7 @@ async function openClients(page, browserName) {
     const calls = {providers:[],inventory:0, profile:[], choose:[], toggle:[], scan:[], accounts:[], cli:[], theme:[], language:[]};
     const wallet = {id:'wallet',kind:'api',name:'Fixture wallet',usage:{balance:{wallets:[{currency:'USD',remaining:'8.25000000'}]}}};
     let publish, theme = 'system';
-    const inventory = () => ({clients:structuredClone(clients),gatewayRunning:snapshot.runtime.running,inventoryAvailable:true,
+    const inventory = () => ({clients:structuredClone(clients),applicationPathsSupported:!!fixture.applications,gatewayRunning:snapshot.runtime.running,inventoryAvailable:true,
       ...(fixture.windowsSession?{windowsSession:fixture.windowsSession}:{})});
     const deferred = kind => new Promise(resolve => { fixture['release'+kind] = resolve; });
     window.fixture = {snapshot,clients,account,calls,capabilities,csp:[],opened:[],
@@ -114,6 +114,11 @@ async function openClients(page, browserName) {
           return {...inventory(),errors:fixture.inventoryIssues||[]};
         }
         if(request.action==='zcode-official-state')return {configured:true,connected:false,link:''};
+        if(request.action==='update-client-component'){
+          calls.update=structuredClone(request);
+          clients[0].componentUpdate.automatic=request.automatic;
+          return inventory();
+        }
         if(request.action==='toggle-client'){
           calls.toggle.push(request);
           if(fixture.holdToggle)await deferred('Toggle');
@@ -124,6 +129,11 @@ async function openClients(page, browserName) {
         }
         if(request.action==='client-profiles'){
           calls.profile.push(request);
+          if(request.operation==='applications')return {applications:structuredClone(fixture.applications)};
+          if(request.operation==='set-application'){
+            if(fixture.running)throw Error('原程序仍在运行，请在正常退出后再更换程序路径');
+            return {saved:true};
+          }
           if(request.operation==='list'){
             if(fixture.holdList)await deferred('List');
             return catalog();
@@ -183,6 +193,83 @@ async function bounds(locator) {
   expect(rect).not.toBeNull();
   return {...rect,right:rect.x+rect.width,bottom:rect.y+rect.height};
 }
+
+test('application paths stay local, respect previous versions and retain the draft after a conflict',async({page,browserName},info)=>{
+  const done=await openClients(page,browserName),open=page.locator('#client-applications'),dialog=modal(page);
+  await expect(open).toBeHidden();
+  await page.evaluate(()=>{
+    fixture.applications=[
+      {family:'codex',surface:'',name:'Codex',application:'',detected:'C:\\Programs\\Codex\\ChatGPT.exe'},
+      {family:'claude',surface:'',name:'Claude Desktop',application:'F:\\Old\\Claude.exe',detected:'',missing:true},
+      {family:'antigravity',surface:'ide',name:'Antigravity IDE',application:'',detected:''},
+    ];
+    fixture.pushClients();
+  });
+  await expect(open).toBeVisible();
+  expect(await open.evaluate(async button=>{
+    let changes=0;
+    const observer=new MutationObserver(records=>{changes+=records.length;});
+    observer.observe(button,{attributes:true});
+    await desktopConnections.readVisibleClients(true);
+    observer.disconnect();
+    return changes;
+  })).toBe(0);
+  await info.attach('application-toolbar',{contentType:'image/png',body:await page.locator('#clients-page .ui-small-title-row').first().screenshot()});
+  await open.click();
+  const client=dialog.getByRole('combobox'),field=dialog.getByLabel('应用程序路径'),save=dialog.getByRole('button',{name:'保存'});
+  await expect(field).toHaveValue('C:\\Programs\\Codex\\ChatGPT.exe');
+  await expect(save).toBeDisabled();
+  await dialog.getByRole('button',{name:'手动指定'}).click();
+  await dialog.getByRole('button',{name:'选择应用程序'}).click();
+  await expect(field).toHaveValue('/fixture/Antigravity.app');
+  await expect.poll(()=>page.evaluate(()=>fixture.calls.choose)).toEqual(['file']);
+  await client.selectOption({label:'Claude Desktop'});
+  await expect(dialog.getByRole('alert')).toContainText('原路径已不可用');
+  await field.fill('F:\\客户端\\Claude\\Claude.exe');
+  await info.attach('application-dialog',{contentType:'image/png',body:await dialog.screenshot()});
+  await page.evaluate(()=>fixture.running=true);
+  await save.click();await expect(dialog.getByRole('alert')).toContainText('原程序仍在运行');
+  await expect(field).toHaveValue('F:\\客户端\\Claude\\Claude.exe');
+  await page.evaluate(()=>fixture.running=false);
+  await save.click();await expect(dialog).toHaveCount(0);
+  const message={action:'client-profiles',operation:'set-application',family:'claude',surface:'',
+    application:'F:\\客户端\\Claude\\Claude.exe',previous:'F:\\Old\\Claude.exe'};
+  expect(await page.evaluate(()=>fixture.calls.profile.at(-1))).toEqual(message);
+  await open.click();await client.selectOption({label:'Claude Desktop'});
+  await dialog.getByRole('button',{name:'自动识别'}).click();await save.click();
+  await expect(dialog).toHaveCount(0);
+  expect(await page.evaluate(()=>fixture.calls.profile.at(-1))).toEqual({...message,application:null});
+  await page.setViewportSize({width:390,height:844});
+  await open.click();await client.selectOption({label:'Antigravity IDE'});
+  await dialog.getByRole('button',{name:'手动指定'}).click();
+  await field.fill('D:\\Antigravity\\Antigravity IDE.exe');
+  expect(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+  await info.attach('application-compact',{contentType:'image/png',body:await page.screenshot()});
+  await save.click();await expect(dialog).toHaveCount(0);
+  expect(await page.evaluate(()=>fixture.calls.profile.at(-1))).toEqual({...message,family:'antigravity',
+    surface:'ide',application:'D:\\Antigravity\\Antigravity IDE.exe',previous:''});
+  expect(await page.evaluate(()=>fixture.calls.toggle)).toEqual([]);
+  await done();
+});
+
+test('a pending connector offers an idle policy independently of the desktop switch',async({page,browserName},info)=>{
+  const done=await openClients(page,browserName);
+  await page.evaluate(()=>{
+    fixture.clients[0].componentUpdate={state:'waiting',automatic:true,target:'old',canForce:true};
+    fixture.pushClients();
+  });
+  const client=row(page,'codex');
+  await expect(client).toContainText('空闲后自动重启');
+  expect(await client.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+  await info.attach('pending-connector',{contentType:'image/png',body:await client.screenshot()});
+  await client.getByRole('button',{name:'更新接入组件',exact:true}).click();
+  await page.getByRole('button',{name:'改为下次启动时更新'}).click();
+  await expect(client).toContainText('下次启动时生效');
+  expect(await page.evaluate(()=>fixture.calls.update)).toEqual(
+    {action:'update-client-component',provider:'codex',target:'old',automatic:false});
+  expect(await page.evaluate(()=>fixture.calls.toggle)).toEqual([]);
+  await done();
+});
 
 test('client card keeps identity, quota, actions and controls in distinct and responsive slots', async ({page,browserName}, info) => {
   const done=await openClients(page,browserName), codex=row(page,'codex'), deepseek=row(page,'deepseek'), claude=row(page,'claude'), wsl=row(page,wslId), zcode=row(page,'zcode');

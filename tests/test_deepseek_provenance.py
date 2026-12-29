@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from bridge.clients.deepseek.adapter import DeepSeek
+from bridge.clients.deepseek.adapter import BRIDGE_REVISION, DeepSeek
 from bridge.clients.deepseek import provenance
 from bridge.clients.deepseek.recovery import DeepSeekRecovery
 from bridge.clients.errors import ResumePreflightBlocked
@@ -53,7 +53,7 @@ class ProvenanceTests(unittest.TestCase):
         with patch.object(provenance, 'packaged_source', return_value=(artifact, {'protocol': 1, 'revision': 11})):
             self.adapter._record_installation(artifact, previous=previous)
 
-    def response(self, revision=12, after_status=None):
+    def response(self, revision=BRIDGE_REVISION, after_status=None):
         owner = self
         class Opener:
             def open(self, request, timeout):

@@ -49,6 +49,24 @@ class ZCodeSavedHistoryTests(unittest.TestCase):
                        '{"type":"text","text":"private runtime context","synthetic":true}')""")
             db.commit()
 
+    def test_session_cursor_ignores_other_tasks_and_tracks_replaced_final_part(self):
+        from bridge.clients.zcode.adapter import ZCodeDesktop
+
+        with closing(sqlite3.connect(self.transcript)) as db:
+            for table in ('message', 'part', 'session'):
+                db.execute('ALTER TABLE '+table+' ADD COLUMN time_updated INTEGER DEFAULT 1')
+            db.commit()
+            probe, files = ZCodeDesktop(self.home, {'dataDirectory': str(self.home)}).watch_cursor('sess_ok')
+            self.assertIn(self.index, files)
+            self.assertIn(self.transcript.with_name('db.sqlite-wal'), files)
+            initial = probe(0)
+            db.execute("UPDATE part SET time_updated = 2 WHERE session_id='sess_remote'")
+            db.commit()
+            self.assertEqual(initial, probe(0))
+            db.execute("UPDATE part SET time_updated = 3 WHERE session_id='sess_ok'")
+            db.commit()
+            self.assertNotEqual(initial, probe(0))
+
     def test_long_saved_history_pages_keep_equal_timestamp_boundaries_and_skip_hidden_rows(self):
         expected = ['0', '2']
         with closing(sqlite3.connect(self.transcript)) as db:

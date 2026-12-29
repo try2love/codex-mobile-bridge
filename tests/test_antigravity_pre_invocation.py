@@ -44,6 +44,19 @@ class AntigravityPreInvocationHookTests(unittest.TestCase):
         self.assertTrue(inspect_plugin(state_dir, home)['upToDate'])
         self.assertFalse(ensure_plugin(state_dir, home, automatic=True)['changed'])
 
+    def test_automatic_hook_update_checks_the_installed_commands(self):
+        from unittest.mock import patch
+        home = Path(self.temp.name) / 'home'
+        state = Path(self.temp.name) / 'state'
+        root = Path(ensure_plugin(state, home)['pluginDir'])
+        hooks = root / 'hooks.json'
+        old = json.loads(hooks.read_bytes())
+        old['codex-mobile-bridge'].pop('PreInvocation')
+        hooks.write_text(json.dumps(old))
+        with patch('bridge.clients.antigravity.setup._atomic_write_json'), self.assertRaises(ValueError):
+            ensure_plugin(state, home, automatic=True)
+        self.assertFalse(inspect_plugin(state, home)['upToDate'])
+
     def test_automatic_refresh_keeps_another_gateways_or_custom_hooks(self):
         home = Path(self.temp.name) / 'home'
         state = Path(self.temp.name) / 'state'

@@ -572,7 +572,9 @@ class _Follower:
             self.composer_predictions = params.get('composerPrediction') == 1
             self.prediction_options = bool(self.composer_predictions and params.get('composerPredictionOptions') == 1
                                            and self.sessions.predictions.configurable)
-            return {'clientId': self.client_id, **({'composerPrediction': 1} if self.composer_predictions else {}),
+            return {'clientId': self.client_id,
+                    **({'componentRevision': runtime.HOST_REVISION} if params.get('componentRevision') == 1 else {}),
+                    **({'composerPrediction': 1} if self.composer_predictions else {}),
                     **({'composerPredictionOptions': 1} if self.prediction_options else {})}
         if message.get('sourceClientId') != self.client_id:
             raise AppServerRequestNotSent('原生桌面接入归属不匹配')

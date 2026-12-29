@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 import time
 
-from .desktop import process_inventory
+from .desktop import matches_installation_file, process_inventory
 from .executable import product_version
 from .force_exit import _Native, _windows_argv
 from .loopback import _same_user
@@ -56,14 +56,14 @@ def identity(pid):
 def main_processes(executable, candidates, commands):
     # Windows uses the selected Electron image as Node for the workspace server
     # and its plugins. Only the packaged entry and its actual owner chain qualify.
-    script = os.path.normcase(str(Path(executable).parent/'resources/glm/zcode.cjs'))
+    script = Path(executable).parent/'resources/glm/zcode.cjs'
     workers = {}
     for pid in candidates:
         command = commands.get(pid, '')
         if 'zcode.cjs' not in command.casefold():
             continue
         argv = _windows_argv(command)
-        if len(argv) < 3 or os.path.normcase(argv[1]) != script:
+        if len(argv) < 3 or not matches_installation_file(argv[1], script):
             continue
         if tuple(argv[2:]) == ('app-server', '--stdio', '--surface', 'desktop'):
             workers[pid] = 'server'

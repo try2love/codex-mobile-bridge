@@ -3,7 +3,7 @@ import {mkdir,readFile,writeFile,rename,lstat,realpath} from 'node:fs/promises';
 import {join,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomBytes,randomUUID} from 'node:crypto';
-import {apply as attach,inject as services} from './host.mjs';
+import {apply as attach,inject as services,manualProtocol} from './host.mjs';
 const packageDirectory=dirname(fileURLToPath(import.meta.url));
 const manifest=JSON.parse(await readFile(join(packageDirectory,'package.json'),'utf8'));
 const plugin={name:manifest.name,version:manifest.version,...manifest.dshBridge};
@@ -20,6 +20,8 @@ async function save(path,value){
   await rename(temp,path);
 }
 export async function apply(ctx){
+  if(Object.entries(manualProtocol).some(([key,value])=>plugin[key]!==value))
+    throw Error('Bridge 插件清单与运行时不匹配，请重新加载完整插件包');
   const profile=ctx.profileContext;
   if(!profile?.name||!profile?.dir||!profile?.home)throw Error('此 Harness 核心缺少 profileContext，无法绑定');
   const profileDirectory=await realpath(profile.dir),home=await realpath(profile.home);

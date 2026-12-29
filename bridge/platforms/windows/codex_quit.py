@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from bridge.platforms import QuitNotDispatched
-from .desktop import process_inventory
+from .desktop import matches_installation_file, process_inventory
 
 
 BUDGET = 25
@@ -88,7 +88,7 @@ def _snapshot(executable, deadline):
                 raise ValueError(CHANGED)
             arguments = _windows_argv(command)
             if (not arguments or not Path(arguments[0]).is_absolute()
-                    or os.path.normcase(str(Path(arguments[0]).resolve())) != os.path.normcase(str(executable))):
+                    or not matches_installation_file(arguments[0], executable)):
                 raise ValueError(CHANGED)
             kinds = []
             for index, argument in enumerate(arguments[1:], 1):

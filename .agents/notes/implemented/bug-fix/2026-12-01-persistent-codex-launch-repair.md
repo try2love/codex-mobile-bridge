@@ -2,6 +2,8 @@
 
 Status: implemented
 
+运行中的旧组件与下次启动登记分开核验。详见[接入组件更新](../architecture/2026-12-28-client-component-updates.md)。
+
 后续[启动环境自修复与实际加载核验](2026-12-09-codex-gui-environment-registration.md)补充 LaunchAgent 在当前 GUI 域的即时加载、每 30 秒的无网关环境恢复，以及当前 App 是否实际加载接入的身份与端点核验；本篇保留独立登记修复、状态分离和更新保护的决策及现场证据。
 
 ## 问题

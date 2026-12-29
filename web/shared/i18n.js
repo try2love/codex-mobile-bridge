@@ -2,6 +2,26 @@
 // UI messages only. Never translate chat content, commands, model IDs or user input.
 const BridgeI18n=(()=>{
 const en={
+  "接入组件待更新，请在应用管理中查看": "Connector update pending. Check App Management.",
+  "接入组件待更新": "Connector update pending",
+  "接入组件未完成更新，请检查电脑上的应用": "Connector update incomplete. Check the desktop app.",
+  "正在更新接入组件…": "Updating connector…",
+  "接入组件待更新，空闲后自动重启": "Update pending. The app will restart when idle.",
+  "接入组件待更新，下次启动时生效": "Update pending. It will apply on next launch.",
+  "更新接入组件": "Update connector",
+  "任务和待确认操作全部结束后，网关会自动重启此应用。无需重新绑定手机。": "The gateway will restart this app after all tasks and pending requests finish. Your phone will stay paired.",
+  "下次启动此应用时会使用新版接入组件。无需重新绑定手机。": "The new connector will load next time you open this app. Your phone will stay paired.",
+  "改为下次启动时更新": "Update on next launch instead",
+  "空闲时自动重启更新": "Restart and update when idle",
+  "强制重启并更新…": "Force restart and update…",
+  "强制重启并更新？": "Force restart and update?",
+  "将立即结束此应用并重新启动。运行中的任务和待审批操作会被中断，未保存的内容可能丢失。": "This will immediately quit and reopen the app, interrupting active tasks and pending approvals. Unsaved work may be lost.",
+  "强制重启并更新": "Force restart and update",
+  "接入组件或应用状态已变化，请刷新后重试": "The connector or app changed. Refresh and try again.",
+  "请在电脑端管理接入组件": "Manage this connector on your computer.",
+  "新版接入组件尚未完成握手，请检查 Codex 连接": "The new connector has not connected yet. Check Codex.",
+  "有待核对的聊天操作，请处理后再更新接入组件": "Resolve pending chat operations before updating the connector.",
+  "接入组件待更新，请初始化连接": "Connector update pending. Initialize the connection.",
   "原生指令已变化，请重新选择": "The native command changed. Select it again.",
   "无法核对技能，请重试或从加号中选择技能": "Could not check skills. Retry or choose a skill from the + menu.",
   "持续执行，直到完成指定目标": "Run until the specified goal is complete",
@@ -1126,6 +1146,18 @@ const en={
 "已使用默认接入":"The default connection is already in use",
 "已添加":"Already added",
 "应用程序路径":"Application path",
+"程序路径":"Application paths",
+"手动指定":"Choose manually",
+"暂无可选程序":"No applications available",
+"保存后重新识别":"Scan after saving",
+"尚未发现程序":"No application found",
+"原路径已不可用，请重新选择或恢复自动识别。":"The saved path is unavailable. Choose another application or switch to auto detect.",
+"请填写本机程序的完整路径":"Enter the full path to a local application.",
+"程序路径已变更，请重新打开后再试":"The application path has changed. Reopen this dialog and try again.",
+"原程序仍在运行，请在正常退出后再更换程序路径":"Quit the current application normally before changing its path.",
+"当前平台不支持选择程序路径":"This platform does not support selecting application paths.",
+"程序路径设置无效":"Invalid application path settings.",
+"Codex 账号管理暂不可用":"Codex account management is unavailable.",
 "选择应用程序":"Choose application",
 "选择文件夹":"Choose folder",
 "选择应用程序，或输入完整路径":"Choose an application or enter its full path",
@@ -1317,7 +1349,19 @@ const en={
 "未发现接入插件，请先在此 Harness 核心中安装并加载插件。":"No connector found. Install and load the plugin in this Harness core first.",
 "绑定档案：":"Bind profile: ",
 "第三方客户端：手动安装与绑定":"Third-party clients: manual installation and binding",
-"导出插件包，在第三方 DSH 客户端中本地安装并重新加载；然后选择当前档案下 codex-mobile-bridge/binding.json。切换前请先仅停用 DSH 手机接入。":"Export the plugin, install it locally in your third-party DSH client, and reload. Then select codex-mobile-bridge/binding.json in the active profile. Disable DSH mobile access before changing the binding.",
+"在第三方客户端中安装导出的插件并加载，再选择当前档案下的 codex-mobile-bridge/binding.json。":"Install and load the exported plugin in your third-party client, then select codex-mobile-bridge/binding.json in its active profile.",
+"请在任务和审批结束后，用原客户端的插件管理更新并重新加载。保留原档案和凭据，无需解除绑定。":"Once tasks and approvals finish, update and reload the plugin in the original client. Keep the same profile and credentials to stay bound.",
+"插件可更新":"Plugin update available",
+"协议兼容":"Compatible protocol",
+"插件协议不兼容":"Incompatible plugin protocol",
+"等待重新加载":"Reload pending",
+"无法核验插件版本":"Cannot verify plugin version",
+"已安装插件":"Installed plugin",
+"网关内置":"Bundled",
+"导出更新包":"Export update",
+"等任务和审批结束后，在原客户端重新加载插件即可。":"Reload the plugin in the original client after tasks and approvals finish.",
+"请核对网关和插件版本。保留原档案，暂勿卸载或降级。":"Check the gateway and plugin versions. Keep the original profile and avoid uninstalling or downgrading.",
+"请确认原客户端使用的档案和插件目录，保留现有绑定。":"Check the original profile and plugin directory. Keep the existing binding.",
 "导出插件包":"Export plugin package",
 "选择绑定文件":"Select binding file",
 "解除手动绑定":"Remove manual binding",
@@ -5410,6 +5454,8 @@ const zh=Object.fromEntries(Object.entries(en).filter(([,value])=>value!=='').ma
 function translateEnglish(source){
   if(typeof source==='string')source=source.replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'');
   if(Object.hasOwn(en,source))return en[source];
+  const invalidApplication=/^无法核验所选程序，请选择已安装的 (.+)$/.exec(source);
+  if(invalidApplication)return 'Could not verify this application. Select the installed '+invalidApplication[1]+'.';
   const wslFailure=/^WSL 启动失败，系统错误：(Wsl\/[\w/]+)$/.exec(source);
   if(wslFailure)return 'WSL failed to start. System error: '+wslFailure[1];
   const sshIndex=/^读取 SSH 主机“([\s\S]+)”的会话索引(失败|超时)，请检查该主机的 SSH 连接后重试$/.exec(source);

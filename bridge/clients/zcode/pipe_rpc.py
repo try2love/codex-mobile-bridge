@@ -17,6 +17,8 @@ from bridge.clients.zcode.transport import bind_workspace_registry, expression, 
 
 # The shared adapter accepts files up to 20 MiB, including their base64 encoding.
 MAX_FRAME = 64 * 1024 * 1024
+# The holder survives gateway upgrades. Revision 1 accepts native predictions.
+PIPE_REVISION = 1
 KEYS = frozenset(
     (
         "action",
@@ -46,6 +48,7 @@ ACTIONS = frozenset(
         "list",
         "create",
         "detail",
+        "prediction",
         "history",
         "receipt",
         "tasks",
@@ -316,9 +319,12 @@ class PipeTransport:
             if not self._lock.acquire(timeout=remaining(deadline)):
                 raise TimeoutError("ZCode pipe is busy")
             try:
-                return self._with_window(
+                value = self._with_window(
                     {**request, "expiresAt": min(expiry, int((now + limit) * 1000))}, deadline
                 )
+                if request["action"] == "application" and isinstance(value, dict) and value.get("ready") is True:
+                    return {**value, "pipeRevision": PIPE_REVISION}
+                return value
             finally:
                 self._lock.release()
         except TimeoutError:

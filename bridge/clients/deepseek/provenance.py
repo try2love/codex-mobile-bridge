@@ -13,7 +13,7 @@ import stat
 import tempfile
 
 PROTOCOL = 1
-SUPPORTED_REVISIONS = (9, 10, 11, 12)
+SUPPORTED_REVISIONS = (9, 10, 11, 12, 13)
 
 
 class ProvenanceError(ValueError):
@@ -50,7 +50,9 @@ def source_digest(content):
 def packaged_source():
     source = Path(__file__).with_name('host.mjs').read_bytes()
     metadata = json.loads(Path(__file__).with_name('plugin').joinpath('package.json').read_text('utf-8'))
-    return source, metadata['dshBridge']
+    wire = metadata['dshBridge']
+    # Only the manual entry point defaults to the legacy handshake.
+    return source, {'protocol': wire['protocol'], 'revision': wire.get('preferredRevision', wire['revision'])}
 
 
 def receipt_path(home, directory):

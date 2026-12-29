@@ -354,8 +354,8 @@ export async function nativeRequest(request, environment) {
     }
     const tree = await services.projectService.readTree({ includeDeleted: true, includeDeletedTasks: true });
     const tasks = [...tree.tasks, ...tree.deletedTasks];
-    // Refuse remote ownership and incomplete/large inventories. This check runs only
-    // immediately before an explicit account transaction, never on a polling timer.
+    // Refuse remote or incomplete inventories. A lifecycle check (including a
+    // pending holder upgrade) may read existing runtimes, never create them.
     if (tasks.length > 100 || tasks.some(task => task.hostId && task.hostId !== 'local'))
       return { complete: false, sessions: [] };
     const runtimes = await agent.collectLocalRuntimeChildProcesses();
