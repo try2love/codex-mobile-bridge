@@ -867,7 +867,7 @@ const en={
 "采用建议":"Use suggestion",
 "正在读取建议…":"Loading a suggestion…",
 "重新读取建议":"Reload suggestion",
-"也可按空格填入草稿":"Or press Space to add it to your draft",
+"也可按空格或 Tab 填入草稿":"Or press Space or Tab to add it to your draft",
 "单栏默认":"Single-row defaults",
 "双栏默认":"Dual-row defaults",
 "恢复单栏默认布局和显示方式？":"Restore the single-row default layout and display styles?",

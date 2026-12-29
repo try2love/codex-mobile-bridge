@@ -3,19 +3,19 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-function fixture(request = async () => ({text: '继续测试'})) {
+function fixture(request = async () => ({text: '继续测试'}), localStorage) {
   const document = new EventTarget(), window = new EventTarget();
   const timers = new Map();
   const source = fs.readFileSync('web/features/chat/composer-toolbar.js', 'utf8');
   const Prediction = vm.runInNewContext(source + '\nComposerPrediction', {
-    document, window, AbortController, Event,
+    document, window, localStorage, AbortController, Event,
     setTimeout(fn) { timers.set(fn, fn); return fn; },
     clearTimeout(fn) { timers.delete(fn); },
   });
   let key = 'a', status = 'ready', token = 'first';
   const input = Object.assign(new EventTarget(), {value: '', setSelectionRange(end) { this.end = end; }});
   const toolbar = {input, syncPlaceholder() { input.placeholder = prediction.text || '继续聊天'; }};
-  const prediction = new Prediction(toolbar, () => key && {key, status, token}, request);
+  const prediction = new Prediction(toolbar, () => key && {key, status, token, persist: !!localStorage}, request);
   prediction.sync();
   return {
     input, prediction, document, window,
@@ -30,6 +30,67 @@ function fixture(request = async () => ({text: '继续测试'})) {
     },
   };
 }
+
+test('Tab respects IME, modifiers, the menu, pending results and existing input', async () => {
+  const f = fixture();
+  const tab = props => f.emit('keydown', {key: 'Tab', ...props});
+  assert.equal(tab(), false);
+  await f.run();
+  for (const flag of ['shiftKey', 'altKey', 'metaKey', 'ctrlKey', 'repeat', 'isComposing']) {
+    assert.equal(tab({[flag]: true}), false);
+  }
+  assert.equal(tab({keyCode: 229}), false);
+  f.prediction.toolbar.menu = {open: true};
+  assert.equal(tab(), false);
+  f.prediction.toolbar.menu.open = false;
+  f.input.value = '草稿';
+  assert.equal(tab(), false);
+  assert.equal(f.input.value, '草稿');
+  f.input.value = '';
+  assert.equal(tab(), true);
+  assert.equal(f.input.value, '继续测试');
+  assert.equal(f.input.end, 4);
+  assert.equal(tab(), false);
+});
+
+test('saved predictions require the same live reference and discard dismissed text on disk', async () => {
+  const storage = {
+    getItem() { return this.data; },
+    setItem(key, data) { this.data = data; },
+    removeItem() { delete this.data; },
+  };
+  const first = fixture(undefined, storage);
+  await first.run();
+  first.prediction.dispose();
+  const next = fixture(undefined, storage);
+  assert.equal(next.prediction.text, '继续测试');
+  assert.equal(next.pendingTimers(), 0);
+  next.update('available', 'different');
+  assert.equal(next.prediction.text, '');
+  next.switchTo('other');
+  next.update('available', 'first');
+  assert.equal(next.prediction.text, '');
+  next.update('ready');
+  next.switchTo('a');
+  assert.equal(next.prediction.text, '继续测试');
+  next.emit('keydown', {key: 'Escape'});
+  assert.ok(!storage.data.includes('继续测试'));
+  const dismissed = fixture(undefined, storage);
+  assert.equal(dismissed.prediction.text, '');
+  assert.equal(dismissed.pendingTimers(), 0);
+  dismissed.document.dispatchEvent(new Event('bridge-logged-out'));
+  assert.equal(storage.data, undefined);
+});
+
+test('suggestions still work with unavailable browser storage', async () => {
+  const denied = () => { throw Error('denied'); };
+  const f = fixture(undefined, {getItem: denied, setItem: denied, removeItem: denied});
+  await f.run();
+  assert.equal(f.emit('keydown', {key: 'Tab'}), true);
+  assert.equal(f.input.value, '继续测试');
+  f.document.dispatchEvent(new Event('bridge-auth-lost'));
+  assert.equal(f.prediction.cache.size, 0);
+});
 
 test('soft keyboard Space fills a draft once without submitting', async () => {
   const f = fixture();

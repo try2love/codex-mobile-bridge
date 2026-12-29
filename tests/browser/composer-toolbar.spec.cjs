@@ -157,6 +157,94 @@ async function focusWithPrediction(page, status = 'ready', stub = true) {
   return input;
 }
 
+for (const manual of [false, true]) {
+  test(`${manual ? 'manual' : 'native'} prediction survives reload and Tab only fills the empty draft`, async ({page}) => {
+    const open = async () => {
+      await page.evaluate(() => { listIdentity = 'viewer'; draftGateway = 'gateway'; });
+      return focusWithPrediction(page, manual ? 'available' : 'ready');
+    };
+    const reload = async () => {
+      await page.reload();
+      await setupToolbar(page);
+      return open();
+    };
+    const chatCalls = () => page.evaluate(() => __predictionCalls.filter(call => call.url !== '/api/accounts'));
+    const before = await open();
+    if (manual) {
+      await page.evaluate(async () => {
+        api = async () => ({text: '帮我运行测试'});
+        await composerToolbar.prediction.generate();
+      });
+      await expect(before).toHaveAttribute('placeholder', '帮我运行测试');
+    }
+    const input = await reload();
+    await expect(input).toHaveAttribute('placeholder', '帮我运行测试');
+    expect(await chatCalls()).toEqual([]);
+    await input.press('Shift+Tab');
+    await expect(input).not.toBeFocused();
+    await expect(input).toHaveValue('');
+    await input.focus();
+    await input.press('Tab');
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue('帮我运行测试');
+    expect(await chatCalls()).toEqual([]);
+    await input.press('Tab');
+    await expect(input).not.toBeFocused();
+    await page.reload();
+    await setupToolbar(page);
+    await page.evaluate(() => { listIdentity = 'viewer'; draftGateway = 'gateway'; });
+    await focusWithPrediction(page, 'available');
+    await page.evaluate(() => {
+      state.composerPrediction.status = 'ready';
+      composerToolbar.prediction.sync();
+    });
+    expect(await page.evaluate(() => composerToolbar.prediction.scope())).toBeNull();
+    await expect(page.locator('#message')).not.toHaveAttribute('placeholder', '帮我运行测试');
+    expect(await chatCalls()).toEqual([]);
+  });
+}
+
+test('manual prediction requires the verified gateway, account, chat, turn and live reference', async ({page}) => {
+  await page.evaluate(() => { listIdentity = 'viewer'; draftGateway = 'gateway'; });
+  await focusWithPrediction(page, 'available');
+  await page.evaluate(async () => {
+    api = async () => ({text: '当前会话的建议'});
+    await composerToolbar.prediction.generate();
+  });
+  await page.reload();
+  await setupToolbar(page);
+  await page.evaluate(() => { listIdentity = 'viewer'; draftGateway = 'other'; });
+  const input = await focusWithPrediction(page, 'available');
+  const status = await page.evaluate(() => {
+    const prediction = composerToolbar.prediction;
+    const current = () => { prediction.sync(); return prediction.text; };
+    const results = [current()];
+    draftGateway = 'gateway';
+    state.draftAccountIdentity = 'second';
+    results.push(current());
+    state.draftAccountIdentity = 'synthetic';
+    const id = currentId;
+    state.id = currentId = '00000000-0000-4000-a000-000000000283';
+    results.push(current());
+    state.id = currentId = id;
+    state.composerPrediction.sourceTurnId = 'turn-2';
+    results.push(current());
+    state.composerPrediction.sourceTurnId = 'turn-1';
+    state.composerPrediction.id = 'b'.repeat(24);
+    results.push(current());
+    return results;
+  });
+  expect(status).toEqual(['', '', '', '', '']);
+  await input.press('Tab');
+  await expect(input).not.toBeFocused();
+  await expect(input).toHaveValue('');
+  await page.evaluate(() => {
+    state.composerPrediction.id = 'a'.repeat(24);
+    composerToolbar.prediction.sync();
+  });
+  await expect(input).toHaveAttribute('placeholder', '当前会话的建议');
+});
+
 test('Shift+Space inserts a literal space when a Codex prediction is visible', async ({ page }) => {
   const input = await focusWithPrediction(page);
   await input.press('Shift+Space');
@@ -593,6 +681,9 @@ test.beforeEach(async ({ page, context, baseURL }) => {
     new URL(route.request().url()).origin === baseURL ? route.continue() : route.abort(),
   );
   await page.goto('/?case=success');
+  await setupToolbar(page);
+});
+async function setupToolbar(page) {
   await page.waitForFunction(() => document.getElementById('bootstrap-status')?.hidden);
   await page.evaluate(() => {
     document.getElementById('login').hidden = true;
@@ -610,7 +701,7 @@ test.beforeEach(async ({ page, context, baseURL }) => {
     input.value = '保留草稿与光标';
     input.setSelectionRange(2, 4);
   });
-});
+}
 async function edit(page, select = true) {
   await page.locator('#composer .toolbar-more').click();
   await page.locator('.toolbar-menu[open] .toolbar-edit-button').click();

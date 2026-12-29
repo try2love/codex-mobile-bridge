@@ -10,7 +10,7 @@ Status: implemented
 
 各接入共用[空草稿检查](2026-12-28-suggestion-draft-boundary.md)，输入后隐藏建议，保留原生来源与键盘约束。
 
-原生自动预测只对已连接的本机 Codex 桌面会话开放。观察原版的 `thread/sample` 调用，按会话和最后完成的轮次复用 `composer_predictions` 中的建议。灰字作为占位符，空格接受后走原有草稿路径。组合键、输入法选词、粘贴和已有草稿保留原来的输入行为。额外采样遵循[输入建议的单次授权](2026-12-27-composer-suggestion-consent.md)，模型和提示词的选择见[输入建议设置](2026-12-28-composer-suggestion-settings.md)。
+原生自动预测只对已连接的本机 Codex 桌面会话开放。观察原版的 `thread/sample` 调用，按会话和最后完成的轮次复用 `composer_predictions` 中的建议。灰字作为占位符，按空格或 Tab 接受后走原有草稿路径。没有可采用的建议时，Tab 正常切换焦点。组合键、输入法选词、粘贴和已有草稿保留原来的输入行为。额外采样遵循[输入建议的单次授权](2026-12-27-composer-suggestion-consent.md)，模型和提示词的选择见[输入建议设置](2026-12-28-composer-suggestion-settings.md)。
 
 旧版共享中继的服务端和电脑连接器都按动作校验请求。缓存查询和手动采样共用会话级 POST `prediction`，两个端点都要更新。GET 仍被拒绝。局域网和普通反向代理不经过这层校验。
 
