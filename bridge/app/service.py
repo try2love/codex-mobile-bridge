@@ -4216,6 +4216,11 @@ class Bridge:
                 result = self._join_loaded_ssh_cli(thread_id)
             elif ssh_desktop:
                 result = self.activate(thread_id, _ssh_desktop=True)
+            elif not rebuild and existing is not None and existing.origin == 'desktop' and self.host == 'local':
+                opening = SimpleNamespace(guard=None)
+                result = self.activate(thread_id, _joined_probe=probe, _defer_open=opening)
+                if opening.guard is not None:
+                    result = self._wait_for_opened_desktop(result, opening.guard)
             elif probe is not None:
                 result = self.activate(thread_id, _joined_probe=probe)
             else:
@@ -4367,7 +4372,7 @@ class Bridge:
 
     @operation
     def activate(self, thread_id, *, allow_ide_resume=True, _transport_rebuilt=False, _cli_recovery=None, _expected_cli=None,
-                 _defer_cli_account=False, _ssh_desktop=False, _joined_probe=None):
+                 _defer_cli_account=False, _ssh_desktop=False, _joined_probe=None, _defer_open=None):
         """Explicit phone operation only; reads and notification watches never navigate."""
         from bridge.clients.codex.daemon_network import CliProviderMismatch
         session_phase('activation')
@@ -4400,6 +4405,8 @@ class Bridge:
         if self.host.startswith('codex:') and self.store.get(thread_id).get('origin') == 'desktop':
             raise ValueError('此独立入口只接入原 VS Code / CLI 会话')
         with session.activation_lock:
+            if session.activating:
+                raise IPCError('桌面仍在加载此聊天；操作未发送，请稍后重试。')
             self.released_cli.set(thread_id, False)
             follow_account = _cli_recovery is None and _expected_cli is None
             environment_checked = not follow_account or session.runtime == 'cli'
@@ -4526,12 +4533,18 @@ class Bridge:
                 if session.last_activation is not None and time.monotonic() - session.last_activation < 20:
                     raise IPCError(session.error or '桌面仍在加载此聊天；操作未发送，请稍后重试。')
                 session.last_activation = time.monotonic()
+                opened = (session.connection_epoch, session.last_activation, getattr(self.ipc, 'socket', None))
                 session_phase('open')
                 try:
                     open_in_desktop(session.id, self.host)
                 except (OSError, CreationError, subprocess.SubprocessError) as exc:
                     raise IPCError('无法在电脑 Codex 中加载此聊天；操作未发送，请检查 Codex 是否已安装并运行。') from exc
                 session_phase('snapshot')
+                if _defer_open is not None and not _transport_rebuilt and opened[2] is not None:
+                    # Only a plain reconnect may release the host operation gate.
+                    # The navigation above ran once, with its usual authorization.
+                    _defer_open.guard = opened
+                    return session
                 deadline = time.monotonic() + 20
                 while not session.connected and not self.closed.is_set() and time.monotonic() < deadline:
                     self._attach(session, timeout=.75)
@@ -4545,24 +4558,74 @@ class Bridge:
             except IPCError as exc:
                 if replace_transport and not _transport_rebuilt:
                     self._check_desktop_launcher(session)
-                with session.condition:
-                    session.rebuild_recommended = not session.desktop_stream_error and session.origin == 'desktop' and self.host == 'local'
-                    if session.desktop_stream_error:
-                        session.error = session.desktop_stream_error
-                        session.desktop_restart_recommended = False
-                    elif session.rebuild_recommended and _transport_rebuilt:
-                        session.desktop_restart_recommended = True
-                        session.error = '已重建网关连接，但原桌面会话仍未恢复。可在应用管理中核对任务后重启 Codex；操作未发送。'
-                    else:
-                        session.error = ('桌面执行连接尚未恢复，建议点击“重建连接”。操作未发送。'
-                                         if session.rebuild_recommended else str(exc))
-                    session.cli_recovery = getattr(exc, 'details', None)
-                    error = session.error
-                raise IPCError(error) from exc
+                self._activation_failed(session, exc, _transport_rebuilt)
             finally:
+                if _defer_open is None or _defer_open.guard is None:
+                    with session.condition:
+                        session.activating = False
+                        session.changed()
+
+    def _wait_for_opened_desktop(self, session, opened):
+        # Keep the same chat reserved, but release the host while waiting for
+        # the native event. Passive follows are reads; never repeat navigation.
+        epoch, stamp, endpoint = opened
+
+        def changed():
+            return (self.closed.is_set() or session.connection_epoch != epoch or
+                    session.last_activation != stamp or self.ipc.socket is not endpoint)
+
+        try:
+            deadline, pause = time.monotonic() + 20, .25
+            while not session.connected and not changed() and self.observation_enabled():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or self.released_cli.contains(session.id):
+                    break
+                with self.lock:
+                    if self.live.get(session.id) is not session:
+                        break
+                self._attach(session, timeout=min(.75, remaining))
                 with session.condition:
-                    session.activating = False
-                    session.changed()
+                    session.condition.wait_for(lambda: session.connected or changed(),
+                                               timeout=min(pause, max(0, deadline - time.monotonic())))
+                pause = min(1.25, pause * 2)
+            session_phase('gate')
+            return self._confirm_opened_desktop(session, opened)
+        finally:
+            with session.condition:
+                session.activating = False
+                session.changed()
+
+    @operation
+    def _confirm_opened_desktop(self, session, opened):
+        session_phase('activation')
+        with self.lock:
+            current = self.live.get(session.id)
+        if (current is not session or self.closed.is_set() or not self.observation_enabled() or
+                self.released_cli.contains(session.id) or self.ipc.endpoint_changed()):
+            raise IPCError('会话连接已变化，请重新连接。')
+        with session.condition:
+            if (session.origin != 'desktop' or session.runtime != 'desktop' or
+                    opened != (session.connection_epoch, session.last_activation, self.ipc.socket)):
+                raise IPCError('会话连接已变化，请重新连接。')
+            if session.connected:
+                return session
+            self._activation_failed(session, IPCError('桌面仍在加载此聊天；操作未发送，请稍后重试。'), False)
+
+    def _activation_failed(self, session, exc, _transport_rebuilt):
+        with session.condition:
+            session.rebuild_recommended = not session.desktop_stream_error and session.origin == 'desktop' and self.host == 'local'
+            if session.desktop_stream_error:
+                session.error = session.desktop_stream_error
+                session.desktop_restart_recommended = False
+            elif session.rebuild_recommended and _transport_rebuilt:
+                session.desktop_restart_recommended = True
+                session.error = '已重建网关连接，但原桌面会话仍未恢复。可在应用管理中核对任务后重启 Codex；操作未发送。'
+            else:
+                session.error = ('桌面执行连接尚未恢复，建议点击“重建连接”。操作未发送。'
+                                 if session.rebuild_recommended else str(exc))
+            session.cli_recovery = getattr(exc, 'details', None)
+            error = session.error
+        raise IPCError(error) from exc
 
     def _prediction_hint(self, session, params):
         if (self.host != 'local' or session.origin != 'desktop' or not session.owner

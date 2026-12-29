@@ -111,3 +111,73 @@ class ReconnectAdmissionTests(cli.CliBridgeFixture):
                 self.bridge.ipc.owner.assert_called_once()
         finally:
             release.set()
+
+    def reconnect_during_navigation(self, change):
+        session = self.bridge.live[self.thread_id] = LiveSession(self.thread_id)
+        session.origin = session.runtime = 'desktop'
+        session.origin_verified = True
+        waiting, release = threading.Event(), threading.Event()
+        self.bridge.ipc.endpoint_changed = Mock(return_value=False)
+        self.bridge.ipc.follow = Mock()  # Teardown releases the synthetic desktop follower.
+        self.bridge.accounts.desktop_initialization_required = Mock(return_value=False)
+        self.bridge._refresh_async = self.bridge._refresh_saved_async = Mock()
+
+        def read(target, **_options):
+            if not navigate.called:
+                return
+            waiting.set()
+            release.wait(4)
+            with target.condition:
+                target.connected = True
+                target.owner = 'desktop-fixture'
+                target.state = self.native_state
+                target.changed()
+
+        with patch.object(self.bridge.ipc, 'socket', object()), patch.object(self.bridge, '_attach', side_effect=read), \
+                patch('bridge.app.service.open_in_desktop') as navigate, ThreadPoolExecutor(2) as pool:
+            pending = pool.submit(self.bridge.reconnect_session, session.id)
+            try:
+                self.assertTrue(waiting.wait(2))
+                self.assertTrue(session.activating)
+                change(session, pool)
+            finally:
+                release.set()
+            failure = pending.exception(timeout=2)
+            if not failure:
+                self.assertIs(pending.result(), session)
+            navigate.assert_called_once()
+        self.assertFalse(session.activating)
+        self.assertFalse(self.bridge.reconnect_pending)
+        self.cli.attach.assert_not_called()
+        return failure
+
+    def test_cold_desktop_does_not_block_stop_or_repeat_navigation(self):
+        sibling = self.active_sibling()
+
+        def stop(session, pool):
+            self.assertEqual(pool.submit(self.bridge.interrupt, sibling).result(timeout=1), {'ok': True})
+            with self.assertRaises(IPCError):
+                pool.submit(self.bridge.activate, session.id).result(timeout=1)
+
+        self.assertIsNone(self.reconnect_during_navigation(stop))
+        self.cli.call.assert_called_once()
+        self.assertEqual(self.cli.call.call_args[0][0], sibling)
+
+    def test_late_positive_cannot_cross_desktop_transport_change(self):
+        def invalidate(session, _pool):
+            with session.condition:
+                session.connection_epoch += 1
+
+        self.assertIn('会话连接已变化', str(self.reconnect_during_navigation(invalidate)))
+
+    def test_navigation_rechecks_account_guard_before_confirming_a_snapshot(self):
+        def switch(_session, _pool):
+            self.bridge.accounts.check_ready = Mock(side_effect=ValueError('switching'))
+
+        self.assertIsInstance(self.reconnect_during_navigation(switch), ValueError)
+
+    def test_late_snapshot_cannot_confirm_a_retired_endpoint(self):
+        def retire(_session, _pool):
+            self.bridge.ipc.endpoint_changed.return_value = True
+
+        self.assertIn('会话连接已变化', str(self.reconnect_during_navigation(retire)))
