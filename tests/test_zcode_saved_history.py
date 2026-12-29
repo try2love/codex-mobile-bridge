@@ -120,6 +120,61 @@ class ZCodeSavedHistoryTests(unittest.TestCase):
                         saved = saved_detail(self.home, 'sess_ok', {})
                         self.assertEqual(saved['messages'][-1]['text'], case)
 
+    def test_large_record_watch_does_not_materialize_or_truncate_history(self):
+        from bridge.clients.zcode.adapter import ZCodeDesktop
+        from bridge.clients.zcode.history import _history, _tail_cursor, _WATCH_BYTES
+        from bridge.features.sessions.stream_json import text_length
+
+        text = '界' * (_WATCH_BYTES // 2) + 'last'
+        with closing(sqlite3.connect(self.transcript)) as db:
+            db.execute('PRAGMA journal_mode=WAL').fetchone()
+            for table in ('message', 'part', 'session'):
+                db.execute('ALTER TABLE '+table+' ADD COLUMN time_updated INTEGER DEFAULT 1')
+            db.execute('UPDATE part SET data=? WHERE id=?',
+                       (json.dumps({'type': 'text', 'text': text}, ensure_ascii=False), 'sess_ok2'))
+            db.commit()
+            with _history(self.home) as watcher:
+                # A full SQLite materialization would raise SQLITE_TOOBIG.
+                if hasattr(watcher, 'setlimit'):
+                    watcher.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, _WATCH_BYTES // 2)
+                self.assertIsNone(_tail_cursor(watcher, 'sess_ok'))
+                if hasattr(watcher, 'setlimit'):
+                    self.assertEqual(watcher.getlimit(sqlite3.SQLITE_LIMIT_LENGTH), _WATCH_BYTES // 2)
+            probe, _ = ZCodeDesktop(self.home, {'dataDirectory': str(self.home)}).watch_cursor('sess_ok')
+            before = probe(0)
+            db.execute("UPDATE part SET data=replace(data,'last','done') WHERE id='sess_ok2'")
+            db.commit()
+            self.assertNotEqual(probe(0), before)
+            page = saved_detail(self.home, 'sess_ok', {'historySync': True, 'historyLimit': 1})
+            self.assertTrue(page['history']['hasMore'])
+            body = page['messages'][-1]['text']
+            self.assertEqual(text_length(body), len(text))
+            self.assertEqual(body.slice(len(text) - 4, len(text)), 'done')
+
+    def test_legacy_sqlite_watch_uses_a_bounded_read_or_database_wake(self):
+        from types import SimpleNamespace
+        from bridge.clients.zcode.history import _history, _tail_cursor, _WATCH_BYTES
+
+        with closing(sqlite3.connect(self.transcript)) as db:
+            for table in ('message', 'part', 'session'):
+                db.execute('ALTER TABLE '+table+' ADD COLUMN time_updated INTEGER DEFAULT 1')
+            db.commit()
+            with patch.object(sqlite3, 'sqlite_version_info', (3, 42, 0)), _history(self.home) as watcher:
+                expected = _tail_cursor(watcher, 'sess_ok')
+                self.assertTrue(expected)
+                self.assertEqual(_tail_cursor(SimpleNamespace(execute=watcher.execute), 'sess_ok'), expected)
+            db.execute('UPDATE part SET data=zeroblob(?) WHERE id=?', (_WATCH_BYTES * 2, 'sess_ok2'))
+            db.commit()
+            with patch.object(sqlite3, 'sqlite_version_info', (3, 42, 0)), _history(self.home) as watcher:
+                # Python 3.9/3.10 cannot set a per-connection length limit.
+                legacy = SimpleNamespace(execute=watcher.execute)
+                self.assertIsNone(_tail_cursor(legacy, 'sess_ok'))
+                if hasattr(watcher, 'getlimit'):
+                    original = watcher.getlimit(sqlite3.SQLITE_LIMIT_LENGTH)
+                self.assertIsNone(_tail_cursor(watcher, 'sess_ok'))
+                if hasattr(watcher, 'getlimit'):
+                    self.assertEqual(watcher.getlimit(sqlite3.SQLITE_LIMIT_LENGTH), original)
+
     def test_long_saved_history_pages_keep_equal_timestamp_boundaries_and_skip_hidden_rows(self):
         expected = ['0', '2']
         with closing(sqlite3.connect(self.transcript)) as db:
