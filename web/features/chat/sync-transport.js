@@ -530,4 +530,4 @@ async function prefetchChatSync(target){
   }
   return page;
 }
-window.BridgeChatSync={visible:chatSyncVisible,foreground:chatSyncForeground,scope:chatSyncScope,read:readChatSync,change:applyChatUpdate,begin:beginSelectedChatSync,prefetch:prefetchChatSync};
+window.BridgeChatSync={visible:chatSyncVisible,foreground:chatSyncForeground,scope:chatSyncScope,read:readChatSync,change:applyChatUpdate,watch:beginChatUpdates,begin:beginSelectedChatSync,prefetch:prefetchChatSync};

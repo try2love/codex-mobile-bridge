@@ -542,6 +542,9 @@ class ChatTimelineSync {
     }
   }
   cancelWatch(){this.earlyUpdates?.cancel();this.earlyUpdates=null;this.unlisten?.();this.unlisten=null;this.loop=false;}
+  prepareRecovery(){
+    if(!this.loop&&!this.earlyUpdates)this.earlyUpdates=window.BridgeChatSync.watch?.(this.target,()=>this.watching());
+  }
   matchesCursor(cursor){
     return cursor&&this.enabled&&!this.needsRefresh&&!this.deferred&&!this.host.cached&&
       cursor===this.value?.updateCursor&&!(this.value.session||this.value.meta)?.loadingHistory;
@@ -554,7 +557,11 @@ class ChatTimelineSync {
     }
     // The first subscription cursor covers any changes since a freshly
     // merged page, including a turn that advanced during offline recovery.
-    if(this.loop&&this.matchesCursor(restoredCursor))return;
+    if(this.loop&&this.matchesCursor(restoredCursor)){
+      // The confirmed page only covers recent rows. Recheck already open history separately.
+      if(this.ranges?.size&&this.watching())void this.reconcile();
+      return;
+    }
     this.needsRefresh=true;
     if(!this.loop)this.updates();else void this.readChange();
   }

@@ -574,7 +574,7 @@ class DesktopSessionsView {
     const sync=timeline.sync=new ChatTimelineSync({target,initial,host:timeline});
     timeline.syncRead=(...args)=>sync.read(...args);
     timeline.mergeSyncRecent=(...args)=>{sync.before=timeline.before;sync.hasMore=timeline.hasMore;return sync.mergeRecent(...args);};
-    timeline.syncUpdates=()=>sync.updates();timeline.wakeSync=()=>sync.resume();timeline.cancelWatch=()=>sync.cancelWatch();
+    timeline.syncUpdates=()=>sync.updates();timeline.wakeSync=cursor=>sync.resume(cursor);timeline.cancelWatch=()=>sync.cancelWatch();
     Object.defineProperties(timeline,{syncLoop:{get:()=>sync.loop},syncEnabled:{get:()=>sync.enabled},receivedFreshPage:{get:()=>!!sync.value&&!timeline.cached}});
     this.syncTimeline=timeline;
     try{await sync.start();}catch(error){

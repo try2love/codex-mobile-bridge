@@ -81,6 +81,8 @@ test('online desktop sync keeps writable state without showing offline reader st
  globalThis.ChatTimelineSync=class {constructor({host}){this.host=host;}updates(){}async start(){this.host.renderSync({rows:[],files:[],cached:false,value:{session:{id:'a',title:'Online',status:'idle',capabilities:{send:true}},connected:true,messages:[]}});}};`);
  await ui.view.startHistorySync({},null,()=>true,ui.view.generation,ui.view.detailRevision);
  assert.equal(ui.run('window.offlineNotices.length'),0);
+ let restored;ui.view.syncTimeline.sync.resume=cursor=>{restored=cursor;};
+ ui.view.syncTimeline.wakeSync('resumed');assert.equal(restored,'resumed');
  assert.equal(ui.view.canMutate(),true);
  assert.equal(ui.view.syncTimeline.compact,false);ui.view.conversation.clientWidth=390;assert.equal(ui.view.syncTimeline.compact,true);
  ui.run('window.OfflineChatReader.enabled=true');

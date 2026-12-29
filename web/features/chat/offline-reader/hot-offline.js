@@ -199,6 +199,9 @@
             view===timeline(route())&&view.syncTarget?.authorized?.()!==false;
           let merged=false,cursor;
           try{
+            // Install the authorized listener alongside the read. Buffer its
+            // first notification until the fresh page has been merged.
+            if(auth.initialUpdates===1)view.sync?.prepareRecovery?.();
             const fresh=await view.syncRead('recent',{},'manual');
             if(!fresh||!sameView())return false;
             // The archive and the gateway issue different history cursors.
