@@ -976,7 +976,9 @@ class GitWorkspace:
         return self.text_diff(before, after, result)
 
     def branches(self):
-        state = self.require_repository()
+        return self._branches(self.require_repository())
+
+    def _branches(self, state):
         code, raw, truncated = self.run(['for-each-ref', '--sort=refname', '--format=%(refname:short)%00%(objectname)%00%(upstream:short)', 'refs/heads/'])
         if code or truncated: raise ValueError('无法读取分支列表')
         entries = []
@@ -1163,7 +1165,11 @@ def operate(root, action, params, history_path=None):
             options = dict(params)
             view = options.pop('view', None)
             git = GitWorkspace(workspace)
-            if action == 'git-status': result = git.status(**options)
+            if action == 'git-status':
+                include_branches = options.pop('include_branches', False)
+                result = git.status(**options)
+                if include_branches and result['available']:
+                    result.update(git._branches(result))
             elif action == 'git-history': result = git.history(**options)
             else: result = git.branches()
             if view is None or result.get('available') is False: return result

@@ -1101,6 +1101,11 @@ class WslSessionTests(unittest.TestCase):
             return json.loads(output.getvalue())
         self.entry.read = remote
         self.assertEqual(self.entry.workspace(self.identifier, 'info', {'path': 'fixture.txt'})['size'], 7)
+        listing = self.entry.workspace(self.identifier, 'list', {'view': '1'})
+        same = self.entry.workspace(self.identifier, 'list', {'view': listing['viewVersion']})
+        self.assertEqual(same, {'viewVersion': listing['viewVersion'], 'unchanged': True})
+        (root/'fixture.txt').write_bytes(b'changed fixture')
+        self.assertIn('entries', self.entry.workspace(self.identifier, 'list', {'view': listing['viewVersion']}))
         with self.assertRaises(ValueError):
             self.entry.workspace(self.identifier, 'info', {'path': '../outside.txt'})
 

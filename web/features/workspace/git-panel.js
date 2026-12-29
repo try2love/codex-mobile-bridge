@@ -10,7 +10,31 @@ class GitPanel {
   read(url,signal) {
     return this.workbench.reads?.read(this.session,url,signal) ?? this.workbench.request(url,undefined,signal);
   }
-  dispose() { this.diffFont?.dispose(); this.diffFont=null; this.floating?.destroy(); this.floating = null; this.tab.controller?.abort(); this.diffController?.abort(); this.historyDiffController?.abort(); }
+  dispose() { this.tab.controller?.abort();this.clearDetail(); }
+  clearDetail() {
+    this.diffController?.abort();this.historyDiffController?.abort();
+    this.diffFont?.dispose();this.diffFont=null;this.floating?.destroy();this.floating=null;
+    this.patchVersion=null;
+  }
+  lockActions(locked) {
+    const selector='.wb-git-actions button,.wb-branch-card button,.wb-git-row-action';
+    for(const button of this.tab.body.querySelectorAll(selector)){
+      if(locked&&!button.disabled){button.dataset.refreshLock='';button.disabled=true;}
+      if(!locked&&button.dataset.refreshLock!==undefined){delete button.dataset.refreshLock;button.disabled=false;}
+    }
+  }
+  async readPage(previous,pageVersion,signal) {
+    const history=this.mode==='history',branches=this.mode==='branches';
+    const url=history?this.workbench.url(this.session,'git-history')+'&limit='+this.historyLimit+'&ref='+(this.historyRef||'all')
+      :this.statusUrl({version:pageVersion})+(branches?'&includeBranches=true':'');
+    const result=await this.read(url+'&view='+(previous?.version||'1'),signal);
+    if(result.unchanged&&(!previous?.version||result.viewVersion!==previous.version))throw Error(BridgeI18n.t('请求失败'));
+    if(!signal.aborted&&branches&&result.available&&!result.branches){
+      const legacy=await this.read(this.workbench.url(this.session,'git-branches'),signal);
+      return {...result,branches:legacy.branches};
+    }
+    return result;
+  }
   counts(state = this.state) {
     if (state.counts) return state.counts;
     const rows = state.entries;
@@ -46,27 +70,66 @@ class GitPanel {
     pager.setAttribute('aria-label',BridgeI18n.t('Git 变更分页'));
     pager.append(previous,this.node('span','wb-status',(result.offset+1)+'–'+(result.offset+result.entries.length)+' / '+result.total),next);this.tab.body.append(pager);
   }
-  async load(confirmedState) {
+  async load(confirmedState,afterWrite=false) {
+    if(this.busy)return;
     const pageVersion=this.pageVersion;this.pageVersion=null;
-    this.dispose(); const controller = this.tab.controller = new AbortController();
+    const key=JSON.stringify([this.mode,this.offset,this.untrackedPath,this.historyRef||'all']);
+    const previous=this.rendered?.key===key?this.rendered:null,body=this.tab.body;
+    this.tab.controller?.abort();
+    const controller=this.tab.controller=new AbortController();
+    this.ready=false;
+    body.setAttribute('aria-busy','true');
     const head = this.node('div', 'wb-git-head'), title = this.node('div', 'wb-git-heading');
     title.append(this.node('strong', '', 'Git'), this.node('span', '', BridgeI18n.t(this.mode === 'history' ? '提交历史' : '当前项目的变更')));
-    const refresh = this.button(BridgeI18n.t('刷新'), () => {this.offset=0;this.pageVersion=null;this.load();}, BridgeI18n.t('刷新 Git 状态'));
+    const refresh = this.button(BridgeI18n.t('刷新'), () => {this.pageVersion=null;this.load();}, BridgeI18n.t('刷新 Git 状态'));
     head.append(title, refresh);
     const modes = this.node('div', 'wb-git-modes');
     for (const [key, label] of [['changes', BridgeI18n.t('变更')], ['history', BridgeI18n.t('历史')], ['branches', BridgeI18n.t('分支')]]) {
       const button = this.button(label, () => { this.mode = key; this.offset=0;this.untrackedPath='';this.pageVersion=null;this.load(); }); button.setAttribute('aria-pressed', String(this.mode === key)); modes.append(button);
     }
-    const status = this.node('p', 'wb-status', BridgeI18n.t('正在读取 Git 状态…')); status.setAttribute('role', 'status');
-    status.hidden = this.mode === 'history';
-    this.tab.body.replaceChildren(head, modes, status);
+    const status=this.node('p','wb-status',BridgeI18n.t(this.mode==='history'?'正在读取历史…':'正在读取 Git 状态…'));
+    status.setAttribute('role','status');
+    const mount=(retain=false)=>{
+      this.rendered=null;
+      if(retain){
+        // Keep the active reader mounted so focus, wrapping, scroll and a
+        // text selection survive changes to other files or branch labels.
+        for(const node of [...body.children])if(node!==this.floating.element)node.remove();
+        body.prepend(head,modes,status);
+      }else{
+        this.clearDetail();
+        body.replaceChildren(head,modes,status);
+      }
+    };
+    if(previous)this.lockActions(true);else mount();
+    body.querySelector('.wb-git-head button').disabled=true;
+    let scroll;
     try {
-      if (this.mode === 'history') { await this.history(controller); return; }
-      const result = confirmedState || await this.read(this.statusUrl({version:pageVersion}), controller.signal);
+      const result=confirmedState||await this.readPage(afterWrite?null:previous,pageVersion,controller.signal);
       if (controller.signal.aborted) return;
-      this.diffVersions.clear();
-      for(const version of result.keptDiffs||[])this.trackDiff(version);
-      if (!result.available) { status.textContent = result.message; return; }
+      if(this.mode!=='history'){
+        this.diffVersions.clear();
+        for(const version of result.keptDiffs||[])this.trackDiff(version);
+      }
+      if(result.unchanged){
+        body.querySelector('.wb-refresh-error')?.remove();
+        this.ready=true;this.lockActions(false);
+        return;
+      }
+      if(previous){
+        scroll=body.querySelector('.wb-git-list,.wb-branch-list')?.scrollTop;
+        const keep=this.floating&&previous.scope===result.scope&&(
+          this.mode==='changes'&&result.available&&this.diffVersions.has(this.patchVersion)||
+          this.mode==='history'&&result.commits.some(item=>item.id===this.selectedCommit));
+        mount(keep);
+      }
+      if(this.mode!=='history'&&!result.available){
+        this.workbench.reads?.invalidate(this.session);
+        status.textContent=result.message;return;
+      }
+      this.ready=true;
+      this.rendered={key,version:result.viewVersion,scope:result.scope};
+      if(this.mode==='history'){status.hidden=true;this.history(result);return;}
       this.state = result;this.offset=result.offset||0;
       const counts=this.counts(result);
       const branch = result.branch === '(detached)' ? BridgeI18n.t('分离 HEAD · ') + result.commit.slice(0, 8) : result.branch;
@@ -79,7 +142,7 @@ class GitPanel {
       if (result.upstream) notes.push(result.upstream + (result.ahead === null ? '' : BridgeI18n.t(' · 领先 ') + result.ahead + BridgeI18n.t(' / 落后 ') + result.behind) + BridgeI18n.t('（本地记录）'));
       status.textContent = notes.join(' · '); status.hidden = !notes.length;
       if (this.actionError) this.tab.body.append(this.node('p', 'wb-status error', this.actionError));
-      if (this.mode === 'branches') { await this.branches(controller); return; }
+      if (this.mode === 'branches') { this.branches(result); return; }
       if(this.untrackedPath)this.tab.body.append(this.button(BridgeI18n.t('返回项目变更'),()=>this.openUntracked('')),this.workbench.raw(this.node('p','wb-status',this.untrackedPath)));
       if(result.nextOffset!=null||this.offset||this.untrackedPath||result.entries.some(e=>e.directory))this.tab.body.append(this.node('p','wb-status',BridgeI18n.t('全部暂存、取消暂存和提交作用于整个项目')));
       const actions = this.node('div', 'wb-git-actions');
@@ -119,9 +182,30 @@ class GitPanel {
       if (!result.entries.length) {
         layout.replaceChildren(this.node('div', 'wb-git-clean', BridgeI18n.t(counts.total?'当前筛选没有变更':'当前项目没有未提交的改动')));
         this.selected = null;
-      } else if (restored) this.show(...restored);
+      }else if(restored&&this.floating){
+        restored[2].classList.add('selected');restored[2].setAttribute('aria-pressed','true');
+      }else if(restored)this.show(...restored);
+      if(!restored&&this.floating)this.clearDetail();
       this.pagination(result);
-    } catch (error) { if (!controller.signal.aborted) { status.hidden = false; status.textContent=BridgeI18n.t(error.message); status.classList.add('error'); } }
+    } catch (error) {
+      if(controller.signal.aborted)return;
+      this.ready=false;
+      if(previous&&this.rendered===previous&&!afterWrite&&(!error.status||error.status>=500)){
+        // A failed background read may leave a readable view, never writable controls.
+        body.querySelector('.wb-refresh-error')?.remove();
+        const warning=this.node('p','wb-status wb-refresh-error error',error.message);
+        warning.setAttribute('role','alert');body.querySelector('.wb-git-modes').after(warning);
+      }else{
+        mount();status.textContent=BridgeI18n.t(error.message);status.classList.add('error');
+      }
+    } finally {
+      if(!controller.signal.aborted){
+        body.setAttribute('aria-busy','false');
+        body.querySelector('.wb-git-head button').disabled=false;
+        const list=body.querySelector('.wb-git-list,.wb-branch-list');
+        if(list&&scroll)list.scrollTop=scroll;
+      }
+    }
   }
   openDetail(title) {
     this.diffFont?.dispose();this.diffFont=null;
@@ -138,6 +222,7 @@ class GitPanel {
   }
   async show(entry, section, row) {
     this.diffController?.abort(); const controller = this.diffController = new AbortController();
+    this.patchVersion=null;
     this.selected = section + ':' + entry.path;
     for (const button of this.list.querySelectorAll('.wb-git-file')) { button.classList.toggle('selected', button === row); button.setAttribute('aria-pressed', String(button === row)); }
     this.openDetail(entry.path);
@@ -159,6 +244,7 @@ class GitPanel {
         this.trackDiff(result.diffVersion);
         pool?.remember(this.session,'diff',url,result);
       }
+      this.patchVersion=result.diffVersion;
       this.renderDiff(result, content, header);
     } catch (error) { if (!controller.signal.aborted) content.replaceChildren(this.node('p', 'wb-status error', error.message), this.button(BridgeI18n.t('重试'), () => this.show(entry, section, row))); }
   }
@@ -213,7 +299,7 @@ class GitPanel {
   async execute(params, version = this.state.version) {
     const controller=this.tab.controller;
     const current=()=>this.session.files?.includes(this.tab)&&controller===this.tab.controller&&!controller?.signal.aborted;
-    if (this.busy||!current()) return;
+    if (this.busy||!this.ready||!current()) return;
     this.busy = true; this.actionError = '';
     let confirmed;
     for (const button of this.tab.body.querySelectorAll('button')) button.disabled = true;
@@ -228,7 +314,7 @@ class GitPanel {
     finally {
       this.busy = false;
       this.workbench.reads?.invalidate(this.session,'list');
-      if(current())await this.load(confirmed);
+      if(current())await this.load(confirmed,true);
     }
   }
   dialog(title, description, label, action, fields = []) {
@@ -294,19 +380,18 @@ class GitPanel {
     const dot = document.createElementNS(ns, 'circle'); dot.setAttribute('cx', x(lane)); dot.setAttribute('cy', '30'); dot.setAttribute('r', commit.parents.length > 1 ? '5' : '4'); dot.setAttribute('class', 'wb-graph-dot lane-' + lane % 5); svg.append(dot);
     return svg;
   }
-  async history(controller) {
+  history(result) {
     const toolbar = this.node('div', 'wb-history-toolbar'), scope = this.node('select'); scope.setAttribute("data-i18n-aria-label",'历史范围');scope.setAttribute('aria-label', BridgeI18n.t('历史范围'));
     for (const [value, label] of [['all',BridgeI18n.t('所有分支与标签')],['current',BridgeI18n.t('当前分支')]]) { const option = this.node('option', '', label); option.value = value; scope.append(option); }
     scope.value = this.historyRef || 'all'; scope.onchange = () => { this.historyRef = scope.value; this.historyLimit = 40; this.load(); };
     toolbar.append(scope, this.node('span', 'muted', BridgeI18n.t('本地提交记录')));
     const layout = this.historyLayout = this.node('div', 'wb-git-layout wb-history-layout'), list = this.node('div', 'wb-git-list wb-history-list');
     this.layoutHost = layout; layout.classList.add('wb-float-host'); layout.append(list);
-    list.append(this.node('p', 'wb-status', BridgeI18n.t('正在读取历史…'))); this.tab.body.append(toolbar, layout);
-    const result = await this.read(this.workbench.url(this.session, 'git-history') + '&limit=' + this.historyLimit + '&ref=' + scope.value, controller.signal);
-    if (controller.signal.aborted) return;
-    list.replaceChildren(); const lanes = [];
+    this.tab.body.append(toolbar,layout);
+    const lanes=[];
     for (const commit of result.commits) {
       const row = this.button('', () => this.showCommit(commit), commit.subject || commit.id.slice(0, 8)); row.className = 'wb-history-row'; row.dataset.commit = commit.id;
+      if(this.floating&&this.selectedCommit===commit.id){row.classList.add('selected');row.setAttribute('aria-pressed','true');}
       const text = this.node('span', 'wb-history-text'); text.append(this.workbench.raw(this.node('strong', '', commit.subject || BridgeI18n.t('(无提交标题)'))), this.node('small', '', commit.id.slice(0, 8) + ' · ' + commit.author + ' · ' + commit.date.slice(0, 10)));
       if (commit.refs) text.append(this.workbench.raw(this.node('span', 'wb-history-refs', commit.refs)));
       row.append(this.graph(commit, lanes), text); list.append(row);
@@ -314,7 +399,7 @@ class GitPanel {
     if (!result.commits.length) list.append(this.node('p', 'wb-status', BridgeI18n.t('尚无提交记录')));
     if (result.hasMore && this.historyLimit < 1000) list.append(this.button(BridgeI18n.t('加载更早的提交'), () => { this.historyLimit += 40; this.load(); }));
     else if (result.hasMore) list.append(this.node('p', 'wb-status', BridgeI18n.t('已显示最近 1,000 条提交')));
-    if (this.selectedCommit) { const selected = result.commits.find(c => c.id === this.selectedCommit); if (selected) this.showCommit(selected); }
+    if (this.selectedCommit&&!this.floating) { const selected = result.commits.find(c => c.id === this.selectedCommit); if (selected) this.showCommit(selected); }
   }
   async historyRead(url,signal) {
     const pool=this.workbench.reads;
@@ -364,17 +449,14 @@ class GitPanel {
       if (!controller.signal.aborted) this.renderDiff(result, content, header);
     } catch (error) { if (!controller.signal.aborted) content.replaceChildren(this.node('p', 'wb-status error', error.message)); }
   }
-  async branches(controller) {
+  branches(result) {
     const toolbar = this.node('div', 'wb-git-actions'), create = this.button(BridgeI18n.t('创建分支'), () => {
       const name = this.node('input'); name.required = true; name.setAttribute("data-i18n-placeholder",'例如 feature/new-work');name.placeholder = BridgeI18n.t('例如 feature/new-work'); name.setAttribute("data-i18n-aria-label",'新分支名称');name.setAttribute('aria-label', BridgeI18n.t('新分支名称'));
       const version = this.state.version;
       this.dialog(BridgeI18n.t('创建并切换分支'), BridgeI18n.t('新分支从当前提交开始。'), BridgeI18n.t('创建并切换'), () => this.execute({action:'create-branch', branch:name.value.trim()}, version), [name]);
     });
     create.disabled = this.state.scope !== '.' || !!this.state.operation; toolbar.append(create); this.tab.body.append(toolbar);
-    const list = this.node('div', 'wb-branch-list'); list.append(this.node('p', 'wb-status', BridgeI18n.t('正在读取分支…'))); this.tab.body.append(list);
-    const result = await this.read(this.workbench.url(this.session, 'git-branches'), controller.signal);
-    if (controller.signal.aborted) return;
-    list.replaceChildren();
+    const list=this.node('div','wb-branch-list');this.tab.body.append(list);
     for (const branch of result.branches) {
       const card = this.node('div', 'wb-branch-card'), name = this.node('div');
       name.append(this.workbench.raw(this.node('strong', '', branch.name)), this.node('small', '', (branch.current ? BridgeI18n.t('当前分支 · ') : '') + branch.id.slice(0, 8) + (branch.upstream ? ' · ' + branch.upstream : '')));

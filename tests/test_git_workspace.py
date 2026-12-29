@@ -223,8 +223,15 @@ class GitWorkspaceTests(unittest.TestCase):
             with contextlib.redirect_stdout(output): exec(compile(source, '<remote-git>', 'exec'), {})
             return json.loads(output.getvalue())
         with patch('bridge.app.service.ssh_read', side_effect=execute):
-            self.assertEqual(Bridge.workspace(bridge, support.THREAD, 'git-status', {})['branch'], 'main')
-            self.assertIn('+remote change', Bridge.workspace(bridge, support.THREAD, 'git-diff', {'path': 'hello.txt', 'section': 'unstaged'})['text'])
+            read = lambda action, **options: Bridge.workspace(bridge, support.THREAD, action, options)
+            status = read('git-status', view='1')
+            self.assertEqual(status['branch'], 'main')
+            diff = read('git-diff', path='hello.txt', section='unstaged', versioned=True)
+            self.assertIn('+remote change', diff['text'])
+            same = read('git-status', view=status['viewVersion'], known_diffs=[diff['diffVersion']])
+            self.assertTrue(same['unchanged'])
+            self.assertEqual(same['keptDiffs'], [diff['diffVersion']])
+            self.assertIn('+first', read('git-commit', revision=status['commit'], first_diff=True)['firstDiff']['text'])
 
     def mutate(self, action, **params):
         return GitWorkspace(self.work).mutate(action, self.status()['version'], **params)
@@ -324,6 +331,17 @@ class GitWorkspaceTests(unittest.TestCase):
         self.assertEqual(changed['keptDiffs'], [tag])
         with self.assertRaisesRegex(ValueError, '仓库已发生变化'):
             operate(str(self.root), 'git-action', {'version': status['version'], 'action': 'stage-all'})
+
+    def test_combined_branch_read_uses_one_status_and_detects_ref_only_changes(self):
+        self.baseline()
+        options = {'limit': 200, 'view': '1', 'include_branches': True}
+        with patch.object(GitWorkspace, 'require_repository', side_effect=AssertionError('second status')):
+            combined = operate(str(self.root), 'git-status', options)
+        self.assertEqual(combined['branches'], operate(str(self.root), 'git-branches', {})['branches'])
+        self.git('branch', 'second')
+        refreshed = operate(str(self.root), 'git-status', {**options, 'view': combined['viewVersion']})
+        self.assertEqual(len(refreshed['branches']), 2)
+        self.assertNotEqual(refreshed['viewVersion'], combined['viewVersion'])
 
     def test_commit_can_include_first_scoped_diff_from_the_same_tree(self):
         child = self.root / 'sub'; child.mkdir()
@@ -452,6 +470,34 @@ class GitHttpTests(unittest.TestCase):
         for query, extra in (('', {}), ('&firstDiff=true&oldId=fake&newId=fake', {'first_diff': True})):
             self.assertEqual(self.request('GET', self.path + 'git-commit?revision=' + revision + query, headers=auth)[0], 200)
             self.assertEqual(self.calls[-1][1:], ('git-commit', {'revision': revision, **extra}))
+
+    def test_workspace_validators_follow_all_desktop_and_explicit_entry_routes(self):
+        auth = self.login()
+        routes = []
+        def workspace(provider, sid, **options):
+            routes.append((provider, sid))
+            return SimpleNamespace(identifier=support.THREAD, workspace=self.server.bridge.workspace)
+        manager = SimpleNamespace(workspace_bridge=workspace, uploads=None)
+        def select(provider, key, *, require_enabled):
+            self.assertTrue(require_enabled)
+            self.assertEqual(key, provider + ':' + 'b' * 32)
+            return manager
+        manager.resolve_instance = select
+        self.server.desktop_sessions = manager
+        for provider in ('claude', 'deepseek', 'zcode', 'antigravity'):
+            for explicit in ((False, True) if provider in ('claude', 'deepseek') else (False,)):
+                query = '?sessionId=synthetic&view=1'
+                if explicit: query += '&entry=' + provider + ':' + 'b' * 32
+                path = '/api/desktop-sessions/' + provider + '/workspace/'
+                with self.subTest(provider=provider, explicit=explicit):
+                    self.assertEqual(self.request('GET', path + 'git-status' + query + '&includeBranches=true', headers=auth)[0], 200)
+                    self.assertEqual(routes[-1], (provider, 'synthetic'))
+                    self.assertEqual(self.calls[-1][1:], ('git-status', {'view': '1', 'include_branches': True}))
+                    self.assertEqual(self.request('GET', path[:-1] + query + '&scope=host', headers=auth)[0], 200)
+                    self.assertEqual(self.calls[-1][1], 'list')
+                    self.assertEqual(self.calls[-1][2]['view'], '1')
+        manager.resolve_instance = lambda *args, **kwargs: self.fail('invalid entry reached manager')
+        self.assertEqual(self.request('GET', '/api/desktop-sessions/claude/workspace?sessionId=s&entry=bad&view=1', headers=auth)[0], 400)
 
     def test_diff_hints_are_bounded_and_not_accepted_as_write_fields(self):
         auth = self.login()

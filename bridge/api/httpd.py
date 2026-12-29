@@ -1827,6 +1827,7 @@ class Handler(BaseHTTPRequestHandler):
                 if operation == 'git-branches': return self.output(200, bridge.workspace(thread_id, operation, display))
                 if operation == 'git-status':
                     options = {**hints, **display}
+                    if query.get('includeBranches') == ['true']: options['include_branches'] = True
                     for key in ('limit', 'offset'):
                         if key in query: options[key] = int(query[key][0])
                     for source, target in (('section', 'section'), ('untrackedPath', 'untracked_path'), ('version', 'version')):

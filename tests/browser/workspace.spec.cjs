@@ -106,6 +106,53 @@ test('commit review covers all staged pages and rejects a stale preview',async({
   expect(await page.evaluate(()=>gitCalls.filter(c=>c.body).length)).toBe(1);
 });
 
+test('a background Git refresh keeps the list, locks stale actions and drops denied data',async({page})=>{
+  const result=await page.evaluate(async()=>{
+    const panel=pagedGit,body=panel.tab.body,tag='1'.repeat(24),old=panel.workbench.request;
+    gitFixtureKind='staged';
+    panel.workbench.request=async url=>({...await old(url),viewVersion:tag});
+    await panel.load();
+    const row=body.querySelector('.wb-git-file'),action=body.querySelector('.wb-git-row-action');
+    let complete,hasTag;
+    panel.workbench.request=url=>new Promise(done=>{complete=done;hasTag=new URL(url,location.href).searchParams.get('view')===tag;});
+    const loading=panel.load();
+    const held=action.disabled&&row.isConnected&&body.getAttribute('aria-busy')==='true';
+    complete({unchanged:true,viewVersion:tag});await loading;
+    const unchanged=body.querySelector('.wb-git-file')===row&&!action.disabled;
+    panel.workbench.request=async()=>{throw Error('offline');};
+    await panel.load();
+    const preserved=body.contains(row)&&action.disabled&&!!body.querySelector('[role=alert]');
+    panel.workbench.request=async()=>({unchanged:true,viewVersion:tag});
+    await panel.load();
+    const recovered=body.contains(row)&&!action.disabled&&!body.querySelector('[role=alert]');
+    panel.workbench.request=async()=>{throw Object.assign(Error('denied'),{status:403});};
+    await panel.load();
+    return {hasTag,held,unchanged,preserved,recovered,denied:!body.contains(row)&&body.innerText.includes('denied')};
+  });
+  expect(result).toEqual({hasTag:true,held:true,unchanged:true,preserved:true,recovered:true,denied:true});
+});
+
+test('the branch view uses one status with branches or falls back on a legacy gateway',async({page})=>{
+  const result=await page.evaluate(async()=>{
+    const panel=pagedGit,requests=[],old=panel.workbench.request;
+    const branches=[{id:'a'.repeat(40),name:'main',current:true}],counts=[];
+    panel.mode='branches';
+    for(const modern of [false,true]){
+      panel.workbench.request=async url=>{
+        const q=new URL(url,location.href).searchParams;
+        requests.push(q.get('operation'));
+        if(q.get('operation')==='git-branches')return {branches};
+        const result=await old(url);
+        if(modern&&q.get('includeBranches')==='true')result.branches=branches;
+        return result;
+      };
+      await panel.load();counts.push(panel.tab.body.querySelectorAll('.wb-branch-card').length);
+    }
+    return {requests,counts};
+  });
+  expect(result).toEqual({requests:['git-status','git-branches','git-status'],counts:[1,1]});
+});
+
 test('workspace patches follow per-file validation and lose reuse on a legacy response',async({page})=>{
   const result=await page.evaluate(async()=>{
     const p=pagedGit,seen=[],checks=[],versions={a:'a'.repeat(24),b:'b'.repeat(24)};
@@ -126,13 +173,16 @@ test('workspace patches follow per-file validation and lose reuse on a legacy re
     };
     const show=async path=>p.show(p.state.entries.find(e=>e.path===path),'unstaged',p.list.querySelector('[data-path="'+path+'"]'));
     await p.load();await show('a');await show('b');await show('a');
-    p.tab.body.querySelector('.wb-float-close').click();
-    versions.b='c'.repeat(24);await p.load();await show('a');await show('b');
+    const reader=p.tab.body.querySelector('.wb-git-diff');
+    versions.b='c'.repeat(24);await p.load();
+    const retained=p.tab.body.querySelector('.wb-git-diff')===reader&&p.list.querySelector('.selected')?.dataset.path==='a';
+    await show('a');await show('b');
     const visible=p.tab.body.querySelector('.wb-git-diff').textContent;
     p.tab.body.querySelector('.wb-float-close').click();
     old=true;await p.load();await show('a');await show('a');
-    return {seen,checks,visible};
+    return {seen,checks,visible,retained};
   });
+  expect(result.retained).toBe(true);
   expect(result.seen).toEqual(['a','b','b','a','a']);
   expect(result.checks).toEqual([0,2,2]);
   expect(result.visible).toContain('c'.repeat(24));
