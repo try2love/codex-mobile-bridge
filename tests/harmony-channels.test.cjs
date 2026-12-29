@@ -160,3 +160,30 @@ test('a failed route keeps the original device login HTTPS-only after address mi
  lease.rollback();
  assert.equal(f.cookies.get(f.lan),login);assert.equal(f.cookies.has(old),false);
 });
+
+test('Harmony does not force fresh proofs on every foreground catalog tick when activity is healthy',async()=>{
+ const f=fixture();await f.channels.init({});
+ const guard=new (load('DocumentGuard',f.c))();guard.navigate(f.address);
+ const Session=load('ChannelSession',f.c);
+ let now=0,networks=0;
+ const window=new EventTarget(),document=new EventTarget();
+ document.documentElement={classList:{toggle(){}}};window.fetch=async()=>{throw Error('Unexpected fetch');};
+ const page=vm.createContext({window,document,URL,Event,location:new URL(f.address),performance:{now:()=>now},
+    setTimeout:()=>0,clearTimeout:()=>{}});
+ vm.runInContext(fs.readFileSync('mobile/shared/web/channel-link.js','utf8'),page);
+ const controller={getUrl:()=>f.address,runJavaScript:async script=>{
+   if(script.includes('check("network")'))networks++;
+   return String(vm.runInContext(script,page));
+ }};
+ const session=new Session(controller,guard,f.channels,{localNetwork:false},()=>{},()=>{});session.reset(f.address);
+ window.prompt=(_,action)=>session.command(action);
+ await session.enroll();await new Promise(setImmediate);
+ for(let i=1;i<=20;i++){
+   now+=30000;window.BridgeChannelLink.activity();
+   assert.equal(f.timers.size,1);const [timer,tick]=[...f.timers][0];f.timers.delete(timer);tick();
+   await new Promise(setImmediate);
+ }
+ const counts={auth:f.calls.filter(c=>c.path==='/api/auth').length,proof:f.calls.filter(c=>c.path.startsWith('/api/connection/prove')).length,networks};
+ session.stop();assert.equal(f.timers.size,0);
+ assert.deepEqual(counts,{auth:7,proof:8,networks:1}); // Includes the first root check.
+});

@@ -254,3 +254,13 @@ test('a response from the former route settles the write once without healing th
   assert.equal(await (await response).text(),'done');assert.equal(posts,1);assert.ok(f.link.down);
   assert.equal(f.calls.some(call=>call.startsWith('traffic:')),false);
 });
+
+test('a moderate LAN sample cannot claim a relative gain without a fresh public baseline',()=>{
+  const f=qualityFixture();
+  assert.equal(f.link.sample(lan,135),false);
+  f.proof(200);
+  assert.equal(f.link.sample(lan,135),true);
+  f.advance(180001);
+  assert.equal(f.link.sample(lan,135),false);
+  assert.equal(qualityFixture().link.sample(lan,80),true);
+});

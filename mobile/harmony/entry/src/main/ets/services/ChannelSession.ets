@@ -61,15 +61,28 @@ export class ChannelSession {
     if (!this.guard.foreground || !this.channels.record(this.active) || CloudScope.get(this.active)) { return; }
     this.evaluate('window.BridgeChannelLink?.check(' + JSON.stringify(reason) + ')');
   }
-  async enroll(): Promise<void> {
+  // Keep the shared 30 s health check independent of route catalog refresh.
+  private scheduleCheck(ticks: number): void {
+    this.timer = setTimeout(() => {
+      if (!this.guard.foreground || !this.active || CloudScope.get(this.active)) { return; }
+      this.check('tick');
+      if (ticks > 1) { this.scheduleCheck(ticks - 1); }
+      else { this.enroll(true); }
+    }, 30000);
+  }
+  async enroll(periodic: boolean = false): Promise<void> {
     if (this.enrolling || !this.guard.foreground || !this.active || CloudScope.get(this.active)) { return; }
     const epoch = this.enrollmentEpoch;
+    const known = periodic && !!this.channels.record(this.active);
     this.enrolling = true;
     const address = this.active, ticket = this.ticket, generation = this.guard.generation, revision = this.channels.revision;
     const current = (): boolean => this.live(ticket, generation, revision, address);
     try {
       const d = await this.channels.enroll(address, current);
-      if (d && current()) { this.changed(address); this.evaluate('window.BridgeMobileChannels?.bound();window.dispatchEvent(new Event("bridge-channel-sample"))'); this.check('network'); }
+      if (d && current()) {
+        this.changed(address); this.evaluate('window.BridgeMobileChannels?.bound();window.dispatchEvent(new Event("bridge-channel-sample"))');
+        if (!known) { this.check('network'); }
+      }
     } catch {} finally {
       if (epoch === this.enrollmentEpoch) {
         this.enrolling = false;
@@ -77,7 +90,7 @@ export class ChannelSession {
         const replay = this.loginPending; this.loginPending = false;
         if (this.guard.foreground) {
           if (replay) { this.enroll(); }
-          else { this.timer = setTimeout(() => { this.check('tick'); this.enroll(); }, 30000); }
+          else { this.scheduleCheck(this.channels.record(this.active) ? 3 : 1); }
         }
       }
     }

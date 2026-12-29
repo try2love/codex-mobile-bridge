@@ -65,7 +65,7 @@
       // and explicit user selection bypass this optional quality gate.
       return !!current?.slow&&candidate.cost<=current.cost*0.75;
     }
-    return lan(url)&&candidate.cost<=Math.max(80,(current?.cost??240)*0.8);
+    return lan(url)&&candidate.cost<=Math.max(80,(current?.cost??0)*0.8);
   }
   function autoRoute(reason,menu=menuState()){
     if(!menu||window.BridgeChatForeground===false||document.hidden)return;
