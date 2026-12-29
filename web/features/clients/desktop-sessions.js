@@ -5,8 +5,40 @@ function modelUnavailableId(text){
   const selected=raw.match(/There(?:'|’)s an issue with the selected model \(([^)]+)\)/i);
   if(selected)return selected[1].trim();
   if(/model[^\n]*(not found|does not exist|not exist|no access)|not_found_error/i.test(raw))
-    return (raw.match(/model[\s:]+([A-Za-z0-9._\/\[\]-]+)/i)||[])[1]||'';
+    return (raw.match(/model[\s:]+["'`‘’“”]?([A-Za-z0-9._\/\[\]-]+)/i)||[])[1]||'';
   return '';
+}
+function modelKey(value){return String(value||'').trim().replace(/\[1m\]$/i,'').toLowerCase();}
+function modelSuccessIdentity(message,fallback){
+  const text=value=>typeof value==='string'?value.trim():'';
+  const model=text(message?.model)||text(fallback?.model);
+  const effort=text(message?.effort)||(text(message?.model)?'':text(fallback?.effort));
+  return {model,effort};
+}
+// 成功回复必须对得上失败的模型（或原生思考强度变体），才算该模型恢复可用。
+function modelSuccessMatches(message,failedId,fallback,rows){
+  const target=modelKey(failedId);
+  if(!target)return false;
+  const {model,effort}=modelSuccessIdentity(message,fallback);
+  if(!model)return false;
+  const name=modelKey(model);
+  if(name===target)return true;
+  for(const row of rows||[]){
+    if(!row||typeof row.id!=='string')continue;
+    const names=[row.id,row.name,row.plannerName].filter(value=>typeof value==='string'&&value.trim()).map(modelKey);
+    const variants=row.variants&&typeof row.variants==='object'?Object.entries(row.variants):[];
+    if(modelKey(row.id)===target){
+      if(names.includes(name))return true;
+      if(variants.some(([,item])=>item&&modelKey(item.id)===name))return true;
+      continue;
+    }
+    for(const [variantEffort,item] of variants){
+      if(!item||typeof item.id!=='string'||modelKey(item.id)!==target)continue;
+      if(!names.includes(name)||!effort)continue;
+      if(modelKey(effort)===modelKey(variantEffort)||modelKey(effort)===modelKey(item.label)||modelKey(effort)===modelKey(item.nativeModel))return true;
+    }
+  }
+  return false;
 }
 function modelMessageTime(message){
   const value=message?.timestamp;
@@ -690,6 +722,13 @@ class DesktopSessionsView {
     }
     this.setStatus('连接失败');this.renderNotice();
   }
+  modelCatalogRows(){
+    try{
+      const namespace=[this.listCacheIdentity,this.listCacheHost||'local',this.provider];
+      const catalog=window.BridgeModelCatalogCache?.read?.(this.modelCatalogs,namespace,this.state?.modelCatalogIdentity||'');
+      return Array.isArray(catalog?.models)?catalog.models:[];
+    }catch(_){return[];}
+  }
   reconcileModelAvailability(messages){
     if(!Array.isArray(messages))return;
     const scope=this.modelAvailabilityScope(),marked=[];
@@ -698,12 +737,15 @@ class DesktopSessionsView {
       const modelId=modelUnavailableId(message.text);
       if(modelId){marked.push(modelId);window.BridgeModelAvailability?.mark?.(modelId,{scope,at:modelMessageTime(message)||Date.now(),event:modelFailureEvent(message)});}
     }
+    const rows=this.modelCatalogRows(),fallback={model:this.state?.model,effort:this.state?.effort};
     const candidates=new Set([...marked,this.state?.model]);
+    const currentRow=rows.find(row=>row&&row.id===this.state?.model);
+    if(currentRow?.variants&&typeof currentRow.variants==='object')for(const item of Object.values(currentRow.variants))if(typeof item?.id==='string')candidates.add(item.id);
     const successes=messages.filter(message=>message?.role==='assistant'&&typeof message.text==='string'&&message.text.trim());
     for(const modelId of candidates){
       if(!modelId)continue;
       const failedAt=window.BridgeModelAvailability?.at?.(modelId,{scope})||0;
-      if(failedAt&&successes.some(message=>modelMessageTime(message)>failedAt))window.BridgeModelAvailability?.clear?.(modelId,{scope});
+      if(failedAt&&successes.some(message=>modelMessageTime(message)>failedAt&&modelSuccessMatches(message,modelId,fallback,rows)))window.BridgeModelAvailability?.clear?.(modelId,{scope});
     }
   }
   applyDetail(value,cached=false){
@@ -1665,7 +1707,7 @@ class DesktopSessionsView {
       currentEffort=this.state.effort||catalog.currentEffort||'';const draft=preserve||edited;selectedModel=draft?selectedModel:offered.some(row=>row.id===current)?current:capabilities.manualModels===true?'__custom__':'';if(!draft)manualModel.value=nativeModel;selectedEffort=draft?selectedEffort:'';populateSelect(rows);needsReload=false;render();const stamp=catalog.cache?.updatedAt;updated.textContent=Number.isFinite(stamp)&&stamp>0?BridgeI18n.t('更新于：')+new Date(stamp*1000).toLocaleString(BridgeI18n.locale()):'';notice.replaceChildren();if(fromCache)window.BridgeOfflineReads?.saveModels(this.offlineRoute(),this.contextAccount,catalog);else this.recordQuota(catalog);if(catalog.usageSummary||this.quotaSnapshot?.key===this.quotaScope()){QuotaDisplay.summary(notice,this.quotaValue(),{slots:QuotaDisplay.columns(rows.map(row=>row.quotaWindows)),models:rows});}else{notice.className='muted';notice.textContent=(catalog.notice||(ClientIdentity.family(provider)==='deepseek'&&capabilities.manualModels!==true?'更新 DSH 接入插件后可使用手动输入模型和思考强度':!rows.length?'暂未提供可用模型':current&&!selectedModel?'当前聊天模型不在可用列表中，请选择模型后应用。':'')).split('\n').map(line=>BridgeI18n.t(line)).join('\n');}if(draft&&selectedModel&&selectedModel!=='__custom__'&&!rows.some(row=>row.id===selectedModel))notice.append(this.node('p','error',BridgeI18n.t('所选模型已不在目录中，请重新选择后应用。')));if(selectedModel&&selectedModel!=='__custom__'&&(modelUnavailable(selectedModel)||selectedEffort&&selectedEffort!=='__custom__'&&modelUnavailable(selectedModel,selectedEffort)))notice.append(this.node('p','error',BridgeI18n.t('当前模型可能不可用，请切换模型后应用。')));};
     if(cached?.models?.length)showCatalog(cached,false,true);
     const load=async(preserve,forceRefresh=preserve)=>{if(saving||!active())return;const ticket=++request,prevUpdated=updated.textContent;loadingCatalog=true;refresh.disabled=true;error.textContent='';render();if(!rows.length)notice.textContent=BridgeI18n.t('正在读取模型…');else if(forceRefresh)updated.textContent=BridgeI18n.t('正在刷新模型与额度…');try{let catalog=await this.readModelCatalog(sid,provider,forceRefresh);if(ticket!==request||!active()){if(!active())dialog.close();return;}if(identity&&catalog.cache?.identity!==identity){needsReload=true;throw Error(BridgeI18n.t('账号已切换，请重新打开模型设置'));}catalog={...catalog,...window.BridgeModelCatalogCache.write(this.modelCatalogs,namespace,catalog)};showCatalog(catalog,preserve);}catch(failure){if(ticket===request){if(active()){if(updated.textContent===BridgeI18n.t('正在刷新模型与额度…'))updated.textContent=prevUpdated;if(needsReload)error.textContent=BridgeI18n.t(failure.message);else{this.quotaReadError={key:this.quotaScope(),message:BridgeI18n.t(failure.message)};this.renderQuotaTool();if(this.quotaSnapshot?.key===this.quotaScope()){QuotaDisplay.summary(notice,{...this.quotaValue(),status:'stale'},{models:rows});notice.append(this.node('p','error',BridgeI18n.t(failure.message)));}else notice.textContent=BridgeI18n.t(failure.message);}}else dialog.close();}}finally{if(ticket===request&&active()){loadingCatalog=false;refresh.disabled=false;render();}}};
-    form.onsubmit=async event=>{event.preventDefault();if(!active()||saving||save.disabled)return;request++;saving=true;const body={model:selectedModel==='__custom__'?manualModel.value.trim():selectedModel};if(identity)body.modelCatalogIdentity=identity;if(selectedModel==='__custom__')body.manualModel=true;if(!effortField.hidden&&selectedEffort){body.effort=selectedEffort==='__custom__'?manualEffort.value.trim():selectedEffort;if(selectedEffort==='__custom__')body.manualEffort=true;}refresh.disabled=true;cancel.disabled=true;close.disabled=true;render();error.textContent='';try{const result=await this.mutate('settings',body,sid);if(result&&active())dialog.close();else if(active()&&!result){needsReload=true;error.textContent=this.error.textContent||BridgeI18n.t('结果待核对，请检查桌面原会话');}}finally{saving=false;if(active()){refresh.disabled=false;cancel.disabled=false;close.disabled=false;render();}}};
+    form.onsubmit=async event=>{event.preventDefault();if(!active()||saving)return;render();if(save.disabled)return;request++;saving=true;const body={model:selectedModel==='__custom__'?manualModel.value.trim():selectedModel};if(identity)body.modelCatalogIdentity=identity;if(selectedModel==='__custom__')body.manualModel=true;if(!effortField.hidden&&selectedEffort){body.effort=selectedEffort==='__custom__'?manualEffort.value.trim():selectedEffort;if(selectedEffort==='__custom__')body.manualEffort=true;}refresh.disabled=true;cancel.disabled=true;close.disabled=true;render();error.textContent='';try{const result=await this.mutate('settings',body,sid);if(result&&active())dialog.close();else if(active()&&!result){needsReload=true;error.textContent=this.error.textContent||BridgeI18n.t('结果待核对，请检查桌面原会话');}}finally{saving=false;if(active()){refresh.disabled=false;cancel.disabled=false;close.disabled=false;render();}}};
     if(!cached?.models?.length&&capabilities.manualModels===true){selectedModel='__custom__';manualModel.value=current;}
     const staleAntigravity=ClientIdentity.family(provider)==='antigravity'&&(!cached?.models?.length||!Number.isFinite(cached?.cache?.updatedAt)||cached.cache.updatedAt<=0||(Date.now()/1000-cached.cache.updatedAt)>=60);
     await load(false,staleAntigravity);

@@ -771,3 +771,91 @@ test('sync rows reconcile availability and legacy history rendering does not res
   host.renderSync({rows:[error,reply],files:[],before:null,hasMore:false,value:{session:{id:'a1',title:'AGY',status:'idle',model:'gemini-4-neon',effort:'medium'},capabilities:{send:true},modelCatalogIdentity:'agy-account-1',connected:true},cached:false,history:false,process:false});
   assert.equal(isMarked(),false);
 });
+
+test('missing-model error parser accepts quoted model ids',async()=>{
+  const ui=fixture();
+  for(const text of [
+    "The model 'gemini-4-neon' does not exist",
+    'The model "gemini-4-neon" does not exist',
+    'The model `gemini-4-neon` does not exist',
+    'model: gemini-4-neon not found',
+  ])assert.equal(ui.run(`modelUnavailableId(${JSON.stringify(text)})`),'gemini-4-neon');
+  ui.view.listCacheIdentity='gw';ui.view.listCacheHost='local';
+  ui.setHandler(async url=>{
+    if(url.includes('/catalog'))return sampleCatalog();
+    if(url.includes('/detail'))return {session:{id:'a1',title:'AGY',status:'idle',model:'gemini-4-neon',effort:'medium'},capabilities:{send:true,models:true,effort:true,manualModels:true},modelCatalogIdentity:'agy-account-1',messages:[{id:'err',role:'error',timestamp:Date.now()-60000,text:"The model 'gemini-4-neon' does not exist"}]};
+    return {sessions:[{id:'a1',title:'AGY'}]};
+  });
+  await ui.view.choose('antigravity');await ui.view.open('a1');
+  assert.equal(ui.run("window.BridgeModelAvailability.is('gemini-4-neon',{scope:JSON.stringify(['gw','local','antigravity','agy-account-1'])})"),true);
+});
+
+test('only a successful reply from the failed model clears its mark',async()=>{
+  let now=1_800_000_000_000;
+  const ui=fixture({nowMs:()=>now});
+  ui.view.listCacheIdentity='gw';ui.view.listCacheHost='local';
+  const scope=JSON.stringify(['gw','local','antigravity','agy-account-1']);
+  const isMarked=id=>ui.run(`window.BridgeModelAvailability.is(${JSON.stringify(id)},{scope:${JSON.stringify(scope)}})`);
+  const error={id:'err',role:'error',timestamp:now-60000,text:"There's an issue with the selected model (gemini-4-neon)."};
+  let messages=[error];
+  ui.setHandler(async url=>{
+    if(url.includes('/catalog'))return sampleCatalog(Math.floor(now/1000));
+    if(url.includes('/detail'))return {session:{id:'a1',title:'AGY',status:'idle',model:'gemini-4-neon',effort:'medium'},capabilities:{send:true,models:true,effort:true,manualModels:true},modelCatalogIdentity:'agy-account-1',messages};
+    return {sessions:[{id:'a1',title:'AGY'}]};
+  });
+  await ui.view.choose('antigravity');await ui.view.open('a1');
+  assert.equal(isMarked('gemini-4-neon'),true);
+  messages=[error,{id:'reply-b',role:'assistant',timestamp:now-30000,text:'B reply',model:'gemini-4-hydrogen'}];
+  await ui.view.open('a1');
+  assert.equal(isMarked('gemini-4-neon'),true);
+  messages=[error,{id:'reply-b2',role:'assistant',timestamp:now-25000,text:'B reply',model:'Gemini 4 Hydrogen'}];
+  await ui.view.open('a1');
+  assert.equal(isMarked('gemini-4-neon'),true);
+  messages=[error,{id:'reply-a',role:'assistant',timestamp:now-20000,text:'A reply',model:'Gemini 4 Neon'}];
+  ui.view.modelCatalogs.set(ui.run("window.BridgeModelCatalogCache.key(['gw','local','antigravity'],'agy-account-1')"),sampleCatalog(Math.floor(now/1000)));
+  await ui.view.open('a1');
+  assert.equal(isMarked('gemini-4-neon'),false);
+});
+
+test('variant-level marks clear only for a reply with the same effort variant',async()=>{
+  let now=1_800_000_000_000;
+  const ui=fixture({nowMs:()=>now});
+  ui.view.listCacheIdentity='gw';ui.view.listCacheHost='local';
+  const scope=JSON.stringify(['gw','local','antigravity','agy-account-1']);
+  const isMarked=id=>ui.run(`window.BridgeModelAvailability.is(${JSON.stringify(id)},{scope:${JSON.stringify(scope)}})`);
+  ui.view.modelCatalogs.set(ui.run("window.BridgeModelCatalogCache.key(['gw','local','antigravity'],'agy-account-1')"),variantCatalog(Math.floor(now/1000)));
+  const error={id:'err',role:'error',timestamp:now-60000,text:"There's an issue with the selected model (gemini-4-neon-high)."};
+  let messages=[error];
+  ui.setHandler(async url=>{
+    if(url.includes('/catalog'))return variantCatalog(Math.floor(now/1000));
+    if(url.includes('/detail'))return {session:{id:'a1',title:'AGY',status:'idle',model:'gemini-4-neon',effort:'high'},capabilities:{send:true,models:true,effort:true,manualModels:true},modelCatalogIdentity:'agy-account-1',messages};
+    return {sessions:[{id:'a1',title:'AGY'}]};
+  });
+  await ui.view.choose('antigravity');await ui.view.open('a1');
+  assert.equal(isMarked('gemini-4-neon-high'),true);
+  messages=[error,{id:'reply-low',role:'assistant',timestamp:now-30000,text:'Low reply',model:'Gemini 4 Neon',effort:'low'}];
+  await ui.view.open('a1');
+  assert.equal(isMarked('gemini-4-neon-high'),true);
+  messages=[error,{id:'reply-high',role:'assistant',timestamp:now-20000,text:'High reply',model:'Gemini 4 Neon',effort:'high'}];
+  await ui.view.open('a1');
+  assert.equal(isMarked('gemini-4-neon-high'),false);
+});
+
+test('model dialog submission rechecks availability recorded after it opened',async()=>{
+  const ui=fixture();ui.view.listCacheIdentity='gw';ui.view.listCacheHost='local';
+  const scope=JSON.stringify(['gw','local','antigravity','agy-account-1']);
+  ui.setHandler(async(url,body)=>{
+    if(url.includes('/settings'))return {status:'accepted',model:body.model,effort:body.effort};
+    if(url.includes('/catalog'))return sampleCatalog();
+    if(url.includes('/detail'))return {session:{id:'s1',title:'AGY',status:'idle',model:'gemini-4-neon',effort:'medium'},capabilities:{send:true,models:true,effort:true,manualModels:true,manualEffort:false},modelCatalogIdentity:'agy-account-1',messages:[]};
+    return {sessions:[{id:'s1',title:'AGY'}]};
+  });
+  await ui.view.choose('antigravity');await ui.view.open('s1');await ui.view.models();
+  const dialog=ui.view.modelDialog;
+  assert.equal(dialog.querySelector('button.primary').disabled,false);
+  ui.run(`window.BridgeModelAvailability.mark('gemini-4-neon',{scope:${JSON.stringify(scope)}})`);
+  await dialog.querySelector('form').onsubmit({preventDefault(){}});
+  assert.equal(ui.calls.filter(call=>call.body&&call.url.includes('/settings')).length,0);
+  assert.equal(dialog.querySelector('button.primary').disabled,true);
+  assert.equal(dialog.open,true);
+});
