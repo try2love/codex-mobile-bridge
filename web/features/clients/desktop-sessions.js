@@ -721,6 +721,9 @@ class DesktopSessionsView {
     this.renderQuotaTool();
     for(const [control,values] of [[this.modelButton,[caps.models]],[this.skillsButton,[caps.skills]],[this.permissionsButton,[caps.permissions]],[this.attachButton,[caps.attachments,caps.projectReferences,caps.skills]],[this.workMode,[caps.plan,caps.goal]]]){const capabilityState=values.some(value=>value===true)?'supported':values.every(value=>value===false)?'unsupported':'unknown';control.dataset.capabilityState=capabilityState;if(capabilityState!=='supported')control.title=BridgeI18n.t(capabilityState==='unsupported'?'当前接入不支持此功能':'正在确认可用功能…');else if(control===this.skillsButton||control===this.permissionsButton)control.title='';}
     this.toolbar?.sync();this.commands?.refresh();
+    const errorActions=JSON.stringify(this.errorActionState());
+    if(this.errorActionStamp!==undefined&&this.errorActionStamp!==errorActions&&this.messages&&this.lastMessages?.some(message=>message.role==='error'))this.renderMessages(this.lastMessages);
+    this.errorActionStamp=errorActions;
   }
   renderQueuedStrip(){
     const items=ClientIdentity.family(this.provider)==='antigravity'&&this.sid&&!globalThis.window?.OfflineChatReader?.enabled&&Array.isArray(this.queued)?this.queued:[];
@@ -901,6 +904,10 @@ class DesktopSessionsView {
     const activity=node.tagName==='DETAILS'?node:node.querySelector('details.activity');
     if(activity)activity.addEventListener('toggle',()=>{if(activity.open&&offset===0)more.click();});
   }
+  errorActionState(){
+    const canAct=!!(this.freshDetail&&this.canMutate()&&!this.busy);
+    return [canAct,canAct&&this.state?.capabilities?.send===true,canAct&&this.state?.capabilities?.models!==false];
+  }
   renderErrorMessage(message){
     const info=chatModelErrorInfo(message.text);
     const node=this.node('div','message timeline-row error chat-error-message'),card=this.node('div','chat-error-card');
@@ -908,13 +915,13 @@ class DesktopSessionsView {
     const detail=this.node('p','chat-error-detail',info.message);
     detail.dir='auto';
     const actions=this.node('div','chat-error-actions');
-    const canAct=this.freshDetail&&this.canMutate()&&!this.busy;
-    if(canAct&&this.state?.capabilities?.send===true){
+    const [canAct,canRetry,canSwitch]=this.errorActionState();
+    if(canRetry){
       const retry=this.button('重试',()=>this.retryErrorMessage(message));
       retry.className='plain chat-error-retry';
       actions.append(retry);
     }
-    if(canAct&&this.state?.capabilities?.models!==false){
+    if(canSwitch){
       const switchModel=this.button('切换模型',()=>this.models());
       switchModel.className='plain chat-error-switch';
       actions.append(switchModel);
@@ -993,7 +1000,7 @@ class DesktopSessionsView {
     this.rememberReading();this.lastMessages=messages;this.compact=(this.conversation.clientWidth||this.messages.clientWidth)<=720;const nodes=[],next=new Map();
     for(const [index,message] of messages.entries()){
       const hasMutableAction=!!(message.role==='assistant'&&message.forkMessageId&&this.state?.capabilities?.fork===true||message.role==='user'&&message.editMessageId&&this.state?.capabilities?.editMessage===true||message.role==='user'&&Number.isInteger(message.revertStepIndex)&&this.state?.capabilities?.revert===true);
-      const key=String(message.id??index),stamp=JSON.stringify([message,BridgeI18n.language(),this.sessionFiles,this.state?.capabilities?.fork,this.state?.capabilities?.editMessage,this.state?.capabilities?.revert,this.freshDetail,hasMutableAction&&this.canMutate(),hasMutableAction&&!!this.busy,this.syncTimeline?.cached,document.documentElement.dataset.showToolImages]);const prior=this.messageNodes.get(key);let node=prior?.stamp===stamp?prior.node:null;
+      const key=String(message.id??index),stamp=JSON.stringify([message,BridgeI18n.language(),this.sessionFiles,this.state?.capabilities?.fork,this.state?.capabilities?.editMessage,this.state?.capabilities?.revert,this.freshDetail,hasMutableAction&&this.canMutate(),hasMutableAction&&!!this.busy,message.role==='error'&&this.errorActionState(),this.syncTimeline?.cached,document.documentElement.dataset.showToolImages]);const prior=this.messageNodes.get(key);let node=prior?.stamp===stamp?prior.node:null;
       if(!node)node=this.renderMessage(message);
       if(!prior||prior.node!==node)this.bindSyncMessageDetails(node,message);
       if(!prior||prior.node!==node)renderChatAttachments(node,message.attachments,{offlineTurnId:message.turnId,showToolImages:document.documentElement.dataset.showToolImages!=='false'||message.role==='user',deferOriginals:!!this.syncTimeline?.cached&&!this.syncTimeline.syncTarget.offline,fileUrl:item=>{const file=(this.sessionFiles||[]).find(file=>file.reference===item.path||file.references?.includes(item.path));return file?this.workbench.url(this.workbench.current,'download',file.path):null;},url:item=>{if(message.role==='activity'&&document.documentElement.dataset.showToolImages==='false')return null;if(this.syncTimeline?.syncTarget.offline)return item.offlineImage?{preview:item.offlineImage,original:item.offlineImage}:null;if(!/^[0-9a-f]{64}$/.test(item.desktopId||''))return null;const source=this.path('images/'+item.desktopId,this.sid,this.provider);return {preview:source,original:source};}});

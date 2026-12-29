@@ -81,6 +81,23 @@ def respond_answers(pending_input, raw_answers, *, error_cls=ValueError):
     return updated
 
 
+def _result_status(event):
+    """Classify one root SDK result event; None means it is not terminal evidence."""
+    if event.get('type') != 'result' or event.get('parent_tool_use_id') is not None:
+        return None
+    if any(event.get(key) is True for key in ('isSidechain', 'isSyntheticResult', 'isSynthetic', 'isMeta', 'isCompactSummary')):
+        return None
+    identifier = event.get('uuid')
+    if not isinstance(identifier, str) or not identifier.strip():
+        return None
+    subtype = event.get('subtype')
+    if event.get('is_error') is True or isinstance(subtype, str) and subtype.startswith('error_'):
+        return 'failed'
+    if subtype == 'success' and event.get('is_error') is False and event.get('num_turns') != 0:
+        return 'completed'
+    return None
+
+
 def turns(value):
     """Use native terminal result IDs, never infer success from an idle session.
 
@@ -90,26 +107,16 @@ def turns(value):
     """
     result = {}
     for event in rows(value):
-        if event.get('type') != 'result' or event.get('parent_tool_use_id') is not None:
-            continue
-        if any(event.get(key) is True for key in ('isSidechain', 'isSyntheticResult', 'isSynthetic', 'isMeta', 'isCompactSummary')):
-            continue
-        identifier = event.get('uuid')
-        if not isinstance(identifier, str) or not identifier.strip():
-            continue
-        subtype = event.get('subtype')
-        if event.get('is_error') is True or isinstance(subtype, str) and subtype.startswith('error_'):
-            status = 'failed'
-        elif subtype == 'success' and event.get('is_error') is False and event.get('num_turns') != 0:
-            status = 'completed'
-        else:
-            continue
-        result[identifier] = {'turnId': identifier, 'status': status}
+        status = _result_status(event)
+        if status is not None:
+            identifier = event['uuid']
+            result[identifier] = {'turnId': identifier, 'status': status}
     return list(result.values())
 
 
 def transcript(value):
     result = []
+    pending_errors = []
     command_chain = {}
     tasks = {}
     task_creations = {}
@@ -134,10 +141,22 @@ def transcript(value):
             error_code = event.get('error') or message.get('error') or ''
             error_text = error_text.strip() or str(error_code or '模型调用失败')
             event_id = event.get('uuid') or message.get('id') or str(index)
-            result.append({'id': str(event_id) + ':error', 'eventId': str(event_id), 'role': 'error', 'kind': 'error',
-                           'text': error_text, 'errorType': str(error_code),
-                           'turnStatus': 'failed', 'turnCompletionKnown': True,
-                           **({'timestamp': event['timestamp']} if event.get('timestamp') is not None else {})})
+            row = {'id': str(event_id) + ':error', 'eventId': str(event_id), 'role': 'error', 'kind': 'error',
+                   'text': error_text, 'errorType': str(error_code),
+                   'turnStatus': 'failed', 'turnCompletionKnown': True,
+                   **({'timestamp': event['timestamp']} if event.get('timestamp') is not None else {})}
+            result.append(row)
+            pending_errors.append(row)
+            continue
+        if kind == 'result':
+            status = _result_status(event)
+            if status == 'completed':
+                # A later successful root result proves this turn recovered;
+                # the API-error row stays visible but no longer ends the turn.
+                for row in pending_errors:
+                    row['turnStatus'] = 'completed'
+                    row['turnCompletionKnown'] = True
+            pending_errors = []
             continue
         if kind == 'system' and event.get('subtype') == 'compact_boundary':
             event_id = event.get('uuid') or message.get('id') or gateway_id('compact', json.dumps(event, sort_keys=True))
@@ -148,6 +167,8 @@ def transcript(value):
         role = message.get('role', kind)
         if role not in ('user', 'assistant'):
             continue
+        if role == 'user' and not event.get('sourceToolAssistantUUID'):
+            pending_errors = []
         content = command if command is not None else message.get('content', [])
         blocks = [{'type': 'text', 'text': content}] if isinstance(content, str) else content
         if not isinstance(blocks, list):

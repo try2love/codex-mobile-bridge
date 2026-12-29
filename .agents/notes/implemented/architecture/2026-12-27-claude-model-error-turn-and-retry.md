@@ -14,13 +14,19 @@ Claude Desktop 文件连接器在 `sanitize('getTranscript')` 保留 API 错误�
 
 `DesktopSessions._history_turns` 不再对任意 `role='error'` 行无条件写入失败终态，而是先采纳消息自带的 `turnStatus` / `turnCompletionKnown`。因此 Antigravity 明确报告 `turnStatus='inProgress'`、`turnCompletionKnown=false` 的错误行不会被覆盖。会话级 `error` 兜底只用于没有消息级权威终态、会话未断开（`connected` 不是 false）、状态不是 active、且最后回合没有助手正文的情况；断线错误不能证明回合已经结束。
 
+API 错误行的失败终态只是兜底：同一回合里后续出现成功的根 `result` 时，模型解析把该回合此前挂起的错误行改为 `turnStatus='completed'`、`turnCompletionKnown=true`，错误卡片仍保留显示，但历史同步不再把已经恢复的回合发布为失败。后续根结果失败或缺失时维持失败兜底；新的用户提示会清空上一回合的挂起错误行。
+
+连接器清洗契约改变后 `CONNECTOR_REVISION` 从 16 升到 17，旧注入闭包不能直接跟随新 owner generation，必须重新注入才能继续连接，避免旧闭包继续丢掉 `isApiErrorMessage`。
+
+错误卡片的重试/切换模型按钮取决于 `freshDetail`、`canMutate()`、`busy` 和 `capabilities.send/models`。这些状态进入 `renderMessages()` 的节点缓存 stamp，且 `updateComposer()` 发现错误卡片动作资格变化时会重建消息节点，发送回执后按钮不会继续缺失。
+
 历史同步的指纹和 `syncControl` 包含 `session.error`，`sync.watch` 也把 `error` 纳入版本摘要，错误状态变化会触发客户端刷新。
 
 前端错误卡片的重试直接发送，不修改实时输入框、草稿、附件、引用或 Skill 选择。重试先从当前 `lastMessages` 按稳定 `key`/`id` 找到错误行，再只在该行所属 `turnId` 内向前查找原始用户消息；找不到目标或该回合没有用户消息时不发送。若原消息被截断，先通过 `syncMessageText()` 读取经过版本校验的完整正文，失败则不发送截断文本。发送使用独立 `mutate('send', {text, mode: 'send'}, ...)`，只把重试内容作为临时发送预览，不调用 `saveDraft()` 或清空实时草稿。
 
 ## 验证
 
-`tests/claude-connector.test.cjs` 验证文件连接器保留 `isApiErrorMessage`/`error` 且不泄露同一原生行中的私有字段。`tests/test_claude_turns.py` 验证连接器清洗后的错误事件形状能解析成错误行并带失败终态、会话错误在无助手正文时标记失败，以及带 `turnStatus='inProgress'` 的错误行不被覆盖。`tests/test_shared_agent_semantics.py` 的既有断线错误用例继续通过：会话断开时错误行和 `session.error` 都不证明回合完成。`tests/desktop-sessions-ui.test.cjs` 验证重试读取完整正文、保留实时草稿和引用、按稳定 id 找到被复用的错误节点，以及不会越过失败回合重发更早或更晚的用户消息。
+`tests/claude-connector.test.cjs` 验证文件连接器保留 `isApiErrorMessage`/`error` 且不泄露同一原生行中的私有字段。`tests/test_claude_turns.py` 验证连接器清洗后的错误事件形状能解析成错误行并带失败终态、会话错误在无助手正文时标记失败，以及带 `turnStatus='inProgress'` 的错误行不被覆盖。`tests/test_shared_agent_semantics.py` 的既有断线错误用例继续通过：会话断开时错误行和 `session.error` 都不证明回合完成。`tests/desktop-sessions-ui.test.cjs` 验证重试读取完整正文、保留实时草稿和引用、按稳定 id 找到被复用的错误节点、不会越过失败回合重发更早或更晚的用户消息，以及 `busy` 清除后错误卡片按钮恢复显示。`tests/test_claude_turns.py` 覆盖后续成功根结果把 API 错误兜底改为 completed、失败结果保持 failed。
 
 测试使用模拟 Desktop 事件和前端夹具，没有连接真实 Claude Desktop 触发模型不可用错误；未在真机验证错误卡片的视觉样式与触控布局，也未覆盖重试消息附带原消息附件的情况（重试目前只重发正文）。
 

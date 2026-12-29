@@ -81,6 +81,32 @@ class ClaudeErrorTurns(unittest.TestCase):
         self.assertEqual(turns[-1]['status'], 'inProgress')
         self.assertFalse(turns[-1]['completionKnown'])
 
+    def test_later_successful_root_result_supersedes_api_error_fallback(self):
+        transcript = [
+            {'type': 'user', 'uuid': 'prompt', 'message': {'role': 'user', 'content': 'task'}},
+            {'type': 'assistant', 'uuid': 'api-error', 'isApiErrorMessage': True, 'error': 'overloaded_error',
+             'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': 'Overloaded'}]}},
+            {'type': 'assistant', 'uuid': 'answer', 'message': {'role': 'assistant', 'content': 'recovered',
+             'stop_reason': 'end_turn'}},
+            result('done'),
+        ]
+        messages = claude_model.transcript(transcript)
+        error = next(message for message in messages if message['role'] == 'error')
+        self.assertEqual((error['turnStatus'], error['turnCompletionKnown']), ('completed', True))
+        turns = DesktopSessions._history_turns(messages, {'status': 'idle', 'turnStatus': 'completed', 'error': True})
+        self.assertEqual(turns[-1]['status'], 'completed')
+        self.assertTrue(turns[-1]['completionKnown'])
+
+    def test_api_error_without_later_success_keeps_failed_turn(self):
+        transcript = [
+            {'type': 'user', 'uuid': 'prompt', 'message': {'role': 'user', 'content': 'task'}},
+            {'type': 'assistant', 'uuid': 'api-error', 'isApiErrorMessage': True,
+             'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': 'failed'}]}},
+            result('failure', subtype='error_during_execution', is_error=True),
+        ]
+        messages = claude_model.transcript(transcript)
+        self.assertEqual(next(message for message in messages if message['role'] == 'error')['turnStatus'], 'failed')
+
     def test_session_error_marks_failed_turn_without_assistant_text(self):
         messages = [{'id': 'u', 'role': 'user', 'text': 'hi'}]
         turns = DesktopSessions._history_turns(messages, {'status': 'idle', 'error': True})

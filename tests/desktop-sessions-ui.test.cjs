@@ -748,6 +748,20 @@ test('retry resolves a reused error node by stable id and stays within its faile
  assert.equal(isolated.calls.filter(call=>call.body&&call.url.endsWith('/send')).length,0);
 });
 
+test('error card recovery actions return when mutation eligibility changes',async()=>{
+ const ui=await quoteChat(),view=ui.view;
+ view.applyDetail({session:{id:'a',title:'Chat',status:'idle'},draftAccountIdentity:'account-a',capabilities:{send:true,models:true},messages:[
+  {id:'u1',key:'u1',version:'v1',role:'user',text:'first prompt',turnId:'t1'},
+  {id:'e1',key:'e1',version:'v1',role:'error',text:'model unavailable',turnId:'t1'},
+ ]});
+ assert.ok(view.messageList.querySelector('.chat-error-retry'));
+ view.busy=true;view.updateComposer();
+ assert.equal(view.messageList.querySelector('.chat-error-retry'),null);
+ view.busy=false;view.updateComposer();
+ assert.ok(view.messageList.querySelector('.chat-error-retry'));
+ assert.ok(view.messageList.querySelector('.chat-error-switch'));
+});
+
 test('model picker paints only the matching account catalog before a delayed read',async()=>{
  const ui=await opened(),a='a'.repeat(64),b='b'.repeat(64),catalog=identity=>({models:[{id:identity===a?'model-a':'model-b',efforts:['high']}],cache:{identity,updatedAt:1000},capabilities:{models:true,effort:true}});
  ui.view.state.modelCatalogIdentity=a;ui.setHandler(async()=>catalog(a));await ui.view.models();assert.match(ui.document.querySelector('dialog').textContent,/更新于：/);
