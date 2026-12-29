@@ -34,6 +34,7 @@ from bridge.clients.codex.cli_session import CliSessions
 from bridge.clients.codex import cli_predictions
 from bridge.features.sessions import integrity
 from bridge.features.sessions.suggestions import SuggestionCache
+from bridge.features.sessions.request_timing import session_phase
 from bridge.features.sessions.identity import same_cwd
 from bridge.clients.desktop_app import DesktopApp
 from bridge.clients.codex.transport import ipc_endpoint
@@ -4170,6 +4171,16 @@ class Bridge:
             return any(session.desktop_restart_recommended and not session.connected
                        for session in self.live.values())
 
+    def _wait_for_owner_probe(self, session):
+        # Called under session.condition, which wait_for releases while asleep.
+        # One cold IDE probe may need socket + initialize + owner + snapshot.
+        session_phase('owner_wait')
+        if not session.condition.wait_for(
+                lambda: not session.owner_probe_inflight or session.connected or self.closed.is_set(),
+                timeout=20 if session.origin in ('cli', 'ide') else 8):
+            raise IPCError('桌面连接检查未完成，请稍后重试。')
+        session_phase('activation')
+
     def reconnect_session(self, thread_id, *, rebuild=False, ssh_desktop=False, ssh_loaded_cli=False):
         # Join duplicate phone reconnects before they queue behind the host gate.
         # Only connection reads are shared; writes keep their existing receipts.
@@ -4185,12 +4196,28 @@ class Bridge:
             else:
                 leader = False
         if not leader:
+            session_phase('join')
             return pending.result()
+        probe = None
         try:
+            # A passive opener already owns this read. Do not hold the host
+            # operation gate while waiting for it: other chats still need stop
+            # and approval. Only activate() may grant control, after revalidation.
+            if (not warm and not rebuild and not ssh_desktop and not ssh_loaded_cli
+                    and existing is not None and existing.owner_probe_inflight
+                    and not self.released_cli.contains(thread_id)):
+                with existing.condition:
+                    if existing.owner_probe_inflight and not existing.connected:
+                        probe = existing, existing.connection_epoch
+                        self._wait_for_owner_probe(existing)
+            if not (ssh_loaded_cli or ssh_desktop or rebuild):
+                session_phase('gate')
             if ssh_loaded_cli:
                 result = self._join_loaded_ssh_cli(thread_id)
             elif ssh_desktop:
                 result = self.activate(thread_id, _ssh_desktop=True)
+            elif probe is not None:
+                result = self.activate(thread_id, _joined_probe=probe)
             else:
                 result = self.rebuild_connection(thread_id) if rebuild else self.activate(thread_id)
             pending.set_result(result)
@@ -4340,9 +4367,17 @@ class Bridge:
 
     @operation
     def activate(self, thread_id, *, allow_ide_resume=True, _transport_rebuilt=False, _cli_recovery=None, _expected_cli=None,
-                 _defer_cli_account=False, _ssh_desktop=False):
+                 _defer_cli_account=False, _ssh_desktop=False, _joined_probe=None):
         """Explicit phone operation only; reads and notification watches never navigate."""
         from bridge.clients.codex.daemon_network import CliProviderMismatch
+        session_phase('activation')
+        if _joined_probe is not None:
+            observed, epoch = _joined_probe
+            with self.lock:
+                current = self.live.get(thread_id)
+            if (current is not observed or observed.connection_epoch != epoch or self.closed.is_set()
+                    or self.released_cli.contains(thread_id) or not self.observation_enabled()):
+                raise IPCError('会话连接已变化，请重新连接。')
         if _ssh_desktop:
             if not isinstance(self.store, RemoteStore) or not self._ssh_enabled():
                 raise IPCError('远程桌面接入不可用')
@@ -4352,9 +4387,12 @@ class Bridge:
             if (plan and plan['before']['id'] == thread_id and record.get('phase') == 'complete'
                     and record.get('providerPhase') == 'authorized'):
                 return self._activate_cli_recovery(thread_id, plan)
-        session = (self.session(thread_id, background=True, attach=False) if _ssh_desktop or _transport_rebuilt else
+        session = (self.session(thread_id, background=True, attach=False)
+                   if _ssh_desktop or _transport_rebuilt or _joined_probe is not None else
                    self.session(thread_id, background=True))
         with session.condition:
+            if _joined_probe is not None and _joined_probe != (session, session.connection_epoch):
+                raise IPCError('会话连接已变化，请重新连接。')
             if _ssh_desktop and (session.origin != 'desktop' or session.runtime != 'desktop'):
                 raise IPCError('会话来源已变化，请刷新列表')
             if session.desktop_stream_error and not session.connected:
@@ -4412,17 +4450,13 @@ class Bridge:
                 # retired router. Its negative result says nothing about the new one.
                 with session.condition:
                     probe_inflight = session.owner_probe_inflight
-                if probe_inflight:
-                    with session.condition:
-                        # One cold probe can use socket 5s + initialize 6s +
-                        # owner 7s + snapshot 1.5s. Bound this wait if queued too.
-                        ready = session.condition.wait_for(
-                            lambda: not session.owner_probe_inflight or session.connected or self.closed.is_set(),
-                            timeout=20 if session.origin in ('cli', 'ide') else 8)
-                    if not ready:
-                        raise IPCError('桌面连接检查未完成，请稍后重试。')
-                if not probe_inflight or (_transport_rebuilt and session.origin == 'desktop' and not session.connected):
+                    if probe_inflight:
+                        self._wait_for_owner_probe(session)
+                    joined = _joined_probe == (session, session.connection_epoch)
+                if not (probe_inflight or joined) or (_transport_rebuilt and session.origin == 'desktop' and not session.connected):
+                    session_phase('owner')
                     self._attach(session)
+                    session_phase('activation')
                 if session.connected:
                     return session
                 if session.origin == 'desktop' and not self.local and hasattr(self.ipc, 'activate'):
@@ -4432,6 +4466,7 @@ class Bridge:
                             session.revision = None
                             session.discovering = True
                         try:
+                            session_phase('remote_snapshot')
                             if self.ipc.activate(session.id):
                                 # Hosted follow is asynchronous. A subscription
                                 # alone never confirms the remote writer.
@@ -4465,6 +4500,7 @@ class Bridge:
                             try:
                                 if not environment_checked:
                                     self._recover_cli_environment(session.id, follow_account=follow_account)
+                                session_phase('cli')
                                 if _cli_recovery:
                                     plan, before_resume = _cli_recovery
                                     state = self.cli_sessions.attach(session.id, explicit=True,
@@ -4490,10 +4526,12 @@ class Bridge:
                 if session.last_activation is not None and time.monotonic() - session.last_activation < 20:
                     raise IPCError(session.error or '桌面仍在加载此聊天；操作未发送，请稍后重试。')
                 session.last_activation = time.monotonic()
+                session_phase('open')
                 try:
                     open_in_desktop(session.id, self.host)
                 except (OSError, CreationError, subprocess.SubprocessError) as exc:
                     raise IPCError('无法在电脑 Codex 中加载此聊天；操作未发送，请检查 Codex 是否已安装并运行。') from exc
+                session_phase('snapshot')
                 deadline = time.monotonic() + 20
                 while not session.connected and not self.closed.is_set() and time.monotonic() < deadline:
                     self._attach(session, timeout=.75)
