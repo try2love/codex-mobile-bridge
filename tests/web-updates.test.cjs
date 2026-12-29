@@ -731,3 +731,26 @@ test('a retryable HTTP 5xx on the new stream still catches up once without polli
     f.updates.suspend();assert.equal(f.timers.size,0);
   }
 });
+
+test('authenticated gateways without advertised topics never receive subscription bodies across rebinds',async()=>{
+  let reads=0;const subscriptions=[];
+  const f=fixture({async fetch(_url,options){
+    subscriptions.push([options.headers['X-CSRF-Token'],JSON.parse(options.body).specs.length]);
+    return new Response(new ReadableStream({start(){}}),{headers:{'Content-Type':'text/event-stream'}});
+  }});
+  f.updates.listen({kind:'clients'},()=>reads++);
+  f.updates.listen({kind:'session'},()=>reads++);
+  f.updates.bind('old',assert.fail,undefined,undefined);await f.open();
+  assert.deepEqual(subscriptions,[]);
+  assert.equal(reads,2);
+  assert.equal(f.updates.canFollow(),false);
+  await runTimer(f,3000);assert.equal(reads,4);
+  f.updates.bind('modern',assert.fail,['clients','session'],1);await f.open();
+  assert.deepEqual(subscriptions,[['modern',2]]);
+  assert.equal(f.updates.canFollow(),true);
+  assert.equal([...f.timers.values()].some(entry=>entry.ms===3000),false);
+  f.updates.bind('old-again',assert.fail,undefined,undefined);await f.open();
+  assert.deepEqual(subscriptions,[['modern',2]]);
+  assert.equal(reads,6);
+  f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});

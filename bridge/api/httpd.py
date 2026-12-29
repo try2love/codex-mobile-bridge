@@ -416,6 +416,10 @@ class Handler(BaseHTTPRequestHandler):
             candidate = gzip.compress(body, compresslevel=5, mtime=0)
             if len(candidate) < len(body):
                 body, compressed = candidate, True
+        # A version mismatch or unavailable feature can return before reading
+        # a POST. Never parse its remaining bytes as the next pooled request.
+        if self._body_pending:
+            self.close_connection = True
         self._transport_status = status
         self.send_response(status)
         self.headers_common(preview_shell=preview_shell, style_nonce=style_nonce, mermaid_shell=mermaid_shell, visualize_shell=visualize_shell)
@@ -658,6 +662,13 @@ class Handler(BaseHTTPRequestHandler):
         if files:
             body['resolvedFiles'] = files
 
+    def _read_body(self, size, incomplete):
+        data = self.rfile.read(size)
+        if len(data) != size:
+            raise ValueError(incomplete)
+        self._body_pending = False
+        return data
+
     def read_json(self):
         if self.headers.get("Transfer-Encoding"):
             raise ValueError("不支持分块请求体")
@@ -669,7 +680,7 @@ class Handler(BaseHTTPRequestHandler):
         size = int(sizes[0])
         if not 0 < size <= 512000:
             raise ValueError("请求过大或为空")
-        value = json.loads(self.rfile.read(size))
+        value = json.loads(self._read_body(size, '请求长度无效'))
         if not isinstance(value, dict):
             raise ValueError("请求内容必须为对象")
         return value
@@ -701,6 +712,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(405)
 
     def handle_method(self, write):
+        self._body_pending = write and ('Transfer-Encoding' in self.headers or
+                                        self.headers.get_all('Content-Length', []) not in ([], ['0']))
         self._authorized_token = self._device_key = None
         self._proof_checked = False
         # Correlate transport boundaries without recording identities, URLs,
@@ -1048,9 +1061,7 @@ class Handler(BaseHTTPRequestHandler):
                 sizes = self.headers.get_all('Content-Length', [])
                 if self.headers.get('Transfer-Encoding') or len(sizes) != 1 or not sizes[0].isdigit() or not 0 < int(sizes[0]) <= maximum:
                     raise ValueError('附件大小无效')
-                data = self.rfile.read(int(sizes[0]))
-                if len(data) != int(sizes[0]):
-                    raise ValueError('附件上传中断，请重试')
+                data = self._read_body(int(sizes[0]), '附件上传中断，请重试')
                 if operation == 'thumb':
                     result = uploads.store.set_thumb(scope, identifier, data, int(query.get('width', ['0'])[0]), int(query.get('height', ['0'])[0]))
                 else:
@@ -1751,8 +1762,7 @@ class Handler(BaseHTTPRequestHandler):
                     body_limit = UPLOAD_CHUNK if chunked else min(MAX_TRANSFER, policy_limit)
                     if self.headers.get('Transfer-Encoding') or len(sizes) != 1 or not sizes[0].isdigit() or not 0 <= int(sizes[0]) <= body_limit:
                         raise ValueError('上传分块或文件超过大小限制')
-                    content = self.rfile.read(int(sizes[0]))
-                    if len(content) != int(sizes[0]): raise ValueError('上传中断，请重试')
+                    content = self._read_body(int(sizes[0]), '上传中断，请重试')
                     if not self.session_transfer_allowed(): return
                     # Consume at most one bounded block before rejecting a changed
                     # total policy, so cloud forwarders can receive the real error.
@@ -1815,9 +1825,7 @@ class Handler(BaseHTTPRequestHandler):
                 sizes = self.headers.get_all('Content-Length', [])
                 if self.headers.get('Transfer-Encoding') or len(sizes) != 1 or not sizes[0].isdigit() or not 0 < int(sizes[0]) <= 1024 * 1024:
                     raise ValueError('缩略图需为 1 字节至 1 MB')
-                data = self.rfile.read(int(sizes[0]))
-                if len(data) != int(sizes[0]):
-                    raise ValueError('缩略图上传中断，请重试')
+                data = self._read_body(int(sizes[0]), '缩略图上传中断，请重试')
                 try:
                     width, height = int(query.get('width', ['0'])[0]), int(query.get('height', ['0'])[0])
                 except ValueError:
@@ -1870,10 +1878,7 @@ class Handler(BaseHTTPRequestHandler):
                 sizes = self.headers.get_all('Content-Length', [])
                 if self.headers.get('Transfer-Encoding') or len(sizes) != 1 or not sizes[0].isdigit() or not 0 < int(sizes[0]) <= MAX_FILE:
                     raise ValueError('每个附件需为 1 字节至 20 MB')
-                size = int(sizes[0])
-                data = self.rfile.read(size)
-                if len(data) != size:
-                    raise ValueError('附件上传中断，请重试')
+                data = self._read_body(int(sizes[0]), '附件上传中断，请重试')
                 return self.output(200, bridge.side_attachment(thread_id, side, 'put', query.get('id', [''])[0], query.get('name', [''])[0], data) if side is not None else bridge.upload(thread_id, query.get('id', [''])[0], query.get('name', [''])[0], data))
             if action == 'notifications':
                 if getattr(bridge, 'capabilities', {}).get('notifications') is False:

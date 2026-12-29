@@ -434,7 +434,11 @@ window.BridgeUpdates=(stream=>{
   return {listen,sync,beforeRead,canObserveWorkspace,canFollow:()=>context?.topics.has('session')&&!context.legacySession&&!unsupported,
     bind(csrf,rejected,topics,initial){
       stop();networkEpoch=window.CodexBridgeNativeOffline?.networkEpoch||networkEpoch;
-      context={csrf,rejected,initial:initial===1,topics:new Set(Array.isArray(topics)?topics:legacyTopics),rejectedSpecs:new Set()};
+      // Old two-argument callers predate negotiation. A current auth response
+      // without topics is different: older gateways return 404 without reading
+      // a subscription body, which can break the next request on that socket.
+      const advertised=arguments.length<3?legacyTopics:Array.isArray(topics)?topics:[];
+      context={csrf,rejected,initial:initial===1,topics:new Set(advertised),rejectedSpecs:new Set()};
       failures=0;preferStream=false;unsupported=false;
       for(const listener of listeners){listener.resume=listener.dirty=false;listener.head=undefined;listener.failures=0;}
       sync();
