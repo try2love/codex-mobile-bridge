@@ -75,11 +75,16 @@ def _prepared_static(data, content_type, use_gzip):
 from bridge.features.sessions.cli_release import CliConnections
 from bridge.app.lifecycle import private_json
 from bridge.features.sessions.recent import RecentWindows
+from bridge.features.sessions.request_timing import SessionTiming, session_phase
 from bridge.features.sessions.sync import pack_body, pack_recent, parse_query as sync_query, wait_for_watch, SyncCursorChanged
 from bridge.features.sessions.offline_delivery import DeliveryBlocked, request as delivery_request
 from bridge.features.sessions.history_transfer import HistoryTransfer, HistorySources, CHUNK_BYTES as HISTORY_CHUNK_BYTES
 
 THREAD_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})(?:/(events|send|continue-task|delivery|stop|history|respond|reconnect|cli-network|queue|catalog|settings|permissions|poll|timeline|conversation|process|changes|sync|detail|notifications|uploads|message-action|message-management|rename|pin|archive|delete|organization|prediction|compact))?$")
+# Only these literal operations can appear in slow-request diagnostics.
+SESSION_ACTION = re.compile(
+    r'/api/(?:sessions/[0-9a-f-]{36}|desktop-sessions/(deepseek|claude|zcode|antigravity))/'
+    r'(send|stop|stop-task|respond|reconnect|resume|message-management|continue-task|delivery|sync|timeline|conversation|detail|catalog|list)')
 UPLOAD_PREVIEW_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})/uploads/([0-9a-f-]{36})/preview$")
 UPLOAD_THUMB_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})/uploads/([0-9a-f-]{36})/thumb$")
 DESKTOP_IMAGE_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})/desktop-images/([0-9a-f]{64})$")
@@ -401,6 +406,7 @@ class Handler(BaseHTTPRequestHandler):
             logging.getLogger(__name__).warning('无法写入会话传输统计', exc_info=True)
 
     def output(self, status, data, content_type="application/json; charset=utf-8", cookie=None, content_disposition=None, preview_shell=False, style_nonce=None, mermaid_shell=False, visualize_shell=False):
+        session_phase('output')
         if 200 <= status < 300 and not self.session_transfer_allowed():
             return
         # Keep the browser cookie in step with the renewed server-side deadline,
@@ -423,6 +429,7 @@ class Handler(BaseHTTPRequestHandler):
         if self._body_pending:
             self.close_connection = True
         self._transport_status = status
+        session_phase('write')
         self.send_response(status)
         self.headers_common(preview_shell=preview_shell, style_nonce=style_nonce, mermaid_shell=mermaid_shell, visualize_shell=visualize_shell)
         self.send_header("Content-Type", content_type)
@@ -439,6 +446,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
         self._transport_written = True
+        session_phase('accounting')
         if 200 <= status < 300:
             self.record_session_bytes(len(body), data)
 
@@ -717,6 +725,7 @@ class Handler(BaseHTTPRequestHandler):
         self._body_pending = write and ('Transfer-Encoding' in self.headers or
                                         self.headers.get_all('Content-Length', []) not in ([], ['0']))
         self._release_priority = None
+        self._session_timing = self._failure_kind = None
         self._authorized_token = self._device_key = None
         self._proof_checked = False
         # Correlate transport boundaries without recording identities, URLs,
@@ -739,12 +748,22 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             if self._release_priority:
                 self._release_priority()
-            if traced:
-                elapsed = (time.monotonic() - started) * 1000
-                level = logging.WARNING if not self._transport_written or self._transport_status >= 400 or elapsed >= 2000 else (
-                    logging.INFO if operation else logging.DEBUG)
-                LOG.log(level, 'HTTP transport id=%s ray=%s route=%s stage=response status=%d written=%s elapsed_ms=%.1f',
-                        self._transport_trace['id'], ray, operation or 'static', self._transport_status, self._transport_written, elapsed)
+            timing = self._session_timing
+            if traced or timing:
+                now = time.monotonic()
+                elapsed = (now - started) * 1000
+                if timing:
+                    timing.finish(started, now)
+                warning = not self._transport_written or self._transport_status >= 400 or elapsed >= 2000
+                # No routine records or new transport headers for frequent reads.
+                if traced or self._failure_kind or self._transport_status >= 500 or not self._transport_written or elapsed >= 2000:
+                    level = logging.WARNING if warning else logging.INFO if operation else logging.DEBUG
+                    details = timing.fields() if timing and warning else ''
+                    if self._failure_kind:
+                        details += ' failure=' + self._failure_kind
+                    LOG.log(level, 'HTTP transport id=%s ray=%s route=%s stage=response status=%d written=%s elapsed_ms=%.1f%s',
+                            self._transport_trace['id'] if traced else '-', ray, timing.route if timing else operation or 'static',
+                            self._transport_status, self._transport_written, elapsed, details)
 
     def lan_certificate(self):
         self.close_connection = True
@@ -856,9 +875,14 @@ class Handler(BaseHTTPRequestHandler):
             auth = self.authorized(write)
             if not auth:
                 return
+            action = SESSION_ACTION.fullmatch(path)
+            if action and not (action[2] == 'sync' and query.get('mode') == ['watch']):
+                self._session_timing = SessionTiming((action[1] + '.' if action[1] else '') + action[2])
+            elif path == '/api/sessions' and not write:
+                self._session_timing = SessionTiming('list')
             if self._authorized_token and path.startswith(('/api/sessions/', '/api/desktop-sessions/')):
                 operation = path.rsplit('/', 1)[-1]
-                if ((write and operation in ('send', 'respond', 'stop', 'stop-task', 'continue-task', 'delivery',
+                if ((write and operation in ('send', 'respond', 'stop', 'stop-task', 'continue-task', 'delivery', 'reconnect', 'resume',
                                               'side-chat', 'create-side-chat', 'cancel'))
                         or (not write and operation == 'sync' and query.get('mode') != ['watch'])):
                     self._release_priority = self.server.transfer_priority.begin(self.server.auth.key(self._authorized_token))
@@ -2093,6 +2117,8 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             self.output(409, {'error': str(exc), 'code': 'archive_rejected', 'reason': exc.reason})
         except (IPCError, GoalError, CatalogError, RemoteUnavailable, CreationError, StoreUnavailable, AccountError) as exc:
+            self._failure_kind = {IPCError: 'ipc', GoalError: 'goal', CatalogError: 'catalog', RemoteUnavailable: 'remote',
+                                  CreationError: 'creation', StoreUnavailable: 'store', AccountError: 'account'}.get(type(exc), 'other')
             self.close_connection = True
             self.output(409, {"error": str(exc), "code": "desktop_unavailable"})
         except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, socket.timeout):
