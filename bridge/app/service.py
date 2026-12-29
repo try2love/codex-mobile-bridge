@@ -5383,14 +5383,14 @@ class Bridge:
         view["goalSubmission"] = {"id": key, "objective": entry["text"], "status": status}
 
     @operation(entry_only=True)
-    def workspace(self, thread_id, action, params):
+    def workspace(self, thread_id, action, params, *, reader=None):
         uuid.UUID(thread_id)
         # Read project metadata only: file browsing never activates a Codex owner.
         metadata = self.store.get(thread_id)
         root = metadata.get('cwd')
         history_path = metadata.get('rollout_path')
         if self.local:
-            return workspace_operation(root, action, params, history_path=history_path)
+            return workspace_operation(root, action, params, history_path=history_path, reader=reader)
         if not isinstance(self.store, RemoteStore):
             raise RemoteUnavailable('此主机暂不支持文件浏览')
         source = source_text('features/workspace/workspace.py')

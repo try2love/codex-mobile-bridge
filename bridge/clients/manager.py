@@ -5545,7 +5545,7 @@ class DesktopWorkspace:
             raise ValueError('会话标识不一致')
         return {'cwd': self.root}
 
-    def workspace(self, sid, action, params):
+    def workspace(self, sid, action, params, *, reader=None):
         from bridge.features.workspace.workspace import operate
         # HTTP may resolve this object before waiting for an upload body. Check
         # again under the same gate used by disabling access before any write.
@@ -5553,7 +5553,7 @@ class DesktopWorkspace:
             self.manager.require_enabled(self.provider)
             if self.epoch is not None and (self.manager.binding_epochs[self.provider] != self.epoch or self.manager.binding_changes[self.provider]):
                 raise BridgeUnavailable('客户端状态已变化，请重试')
-            return operate(self.root, action, params, history_path=self.history_path)
+            return operate(self.root, action, params, history_path=self.history_path, reader=reader)
 
     def terminal(self, sid, owner, action, params):
         from bridge.app.service import Bridge

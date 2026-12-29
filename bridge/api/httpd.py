@@ -22,6 +22,7 @@ from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from bridge.features.workspace.uploads import MAX_FILE
+from bridge.features.workspace.index import WorkspaceIndex, WorkspaceRead
 from bridge.features.workspace.workspace import MAX_TRANSFER, UPLOAD_CHUNK, Workspace
 from bridge.features.workspace.preferences import transfer_settings
 from bridge.features.workspace.files import workspace_relative_path, media_type
@@ -136,6 +137,7 @@ class GatewayServer(ThreadingHTTPServer):
         self.updates = UpdateBroker() if self.updates_owner else borrowed_updates
         self.updates_closed = threading.Event()
         self.recent_windows = RecentWindows()
+        self.workspace_index = shared.workspace_index if shared else WorkspaceIndex()
         self.request_slot = threading.local()
         self.access_policy = shared.access_policy if shared is not None else {'localAccess': config.get('localAccess', True)}
         if shared is None:
@@ -321,6 +323,27 @@ class Handler(BaseHTTPRequestHandler):
 
     def notification_page(self, read, host, thread_id):
         return session_events.notification_page(self.server, read, host, thread_id)
+
+    def workspace_view(self, bridge, thread_id, action, params, query):
+        # Only concrete local readers take this option. Never put an index
+        # or an observer in the arguments encoded for SSH / WSL.
+        if ('view' not in params or not getattr(bridge, 'local', False) or
+                self.server.auth.config.get('mode') == 'none' or query.get('observe') != ['1']):
+            return bridge.workspace(thread_id, action, params)
+        provider = getattr(bridge, 'provider', 'codex')
+        manager = getattr(bridge, 'manager', self.server.desktop_sessions)
+        host = bridge.host
+        entry = query.get('entry', [''])[0] if provider != 'codex' else host
+        epoch = getattr(manager, 'binding_epochs', {}).get(provider)
+        owner = self.server.auth.key(self.token())
+        scope = (owner, provider, entry, thread_id, epoch, id(bridge if provider == 'codex' else manager))
+        reader = WorkspaceRead(self.server.workspace_index, scope)
+        result = bridge.workspace(thread_id, action, params, reader=reader)
+        if (not self.login_session() or not self.server.auth.permitted(self.client()['ip'])
+                or epoch != getattr(manager, 'binding_epochs', {}).get(provider)
+                or getattr(manager, 'binding_changes', {}).get(provider)):
+            raise PermissionError('客户端状态已变化，请重试')
+        return result
 
     def desktop_context(self, provider, query, *, require_enabled=True):
         """Resolve explicit entries once; unknown entries never use defaults."""
@@ -1833,14 +1856,14 @@ class Handler(BaseHTTPRequestHandler):
                     for source, target in (('section', 'section'), ('untrackedPath', 'untracked_path'), ('version', 'version')):
                         if source in query: options[target] = query[source][0]
                     if 'collapseUntracked' in query: options['collapse_untracked'] = query['collapseUntracked'] == ['true']
-                    return self.output(200, bridge.workspace(thread_id, operation, options))
+                    return self.output(200, self.workspace_view(bridge, thread_id, operation, options, query))
                 if operation == 'git-diff':
                     options = {'path': relative, 'section': query.get('section', ['unstaged'])[0]}
                     if query.get('versioned') == ['true']: options['versioned'] = True
                     return self.output(200, bridge.workspace(thread_id, operation, options))
                 if operation is None:
-                    return self.output(200, bridge.workspace(thread_id, 'list', {**scope, **display, 'path': relative, 'hidden': query.get('hidden') == ['true'],
-                        'search': query.get('search', [''])[0], 'offset': int(query.get('offset', ['0'])[0]), 'sort': query.get('sort', ['name-asc'])[0]}))
+                    return self.output(200, self.workspace_view(bridge, thread_id, 'list', {**scope, **display, 'path': relative, 'hidden': query.get('hidden') == ['true'],
+                        'search': query.get('search', [''])[0], 'offset': int(query.get('offset', ['0'])[0]), 'sort': query.get('sort', ['name-asc'])[0]}, query))
                 if operation == 'download':
                     policy = transfer_settings(self.server.transfer_directory)
                     if query.get('info') == ['1']:
