@@ -2023,18 +2023,18 @@ class DesktopSessions:
                 raise BridgeUnavailable('客户端状态已变化，请重试')
             if getattr(self, 'closed', None) is not None and self.closed.is_set():
                 raise BridgeUnavailable('客户端连接已关闭')
-            cut_head = tuple(getattr(timeline, 'cut_head_ids', ()) or ())
-            cuts = getattr(self, 'history_cuts', None)
-            if cuts is None:
-                cuts = {}
-                self.history_cuts = cuts
-            if cut_head and timeline.meta.get('historyWindowMore'):
-                cuts[identity] = {'revision': revision, 'ids': cut_head}
-                while len(cuts) > 16:
-                    cuts.pop(next(iter(cuts)))
-            else:
-                cuts.pop(identity, None)
             if mode != 'watch':
+                cut_head = tuple(getattr(timeline, 'cut_head_ids', ()) or ())
+                cuts = getattr(self, 'history_cuts', None)
+                if cuts is None:
+                    cuts = {}
+                    self.history_cuts = cuts
+                if cut_head and timeline.meta.get('historyWindowMore'):
+                    cuts[identity] = {'revision': revision, 'ids': cut_head}
+                    while len(cuts) > 16:
+                        cuts.pop(next(iter(cuts)))
+                else:
+                    cuts.pop(identity, None)
                 view = cached if cached and timeline is cached['timeline'] else {
                     'timeline': timeline, 'revision': revision, 'tail': tail, 'recent_partial': recent_partial,
                     'cut_head_ids': cut_head,

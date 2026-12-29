@@ -203,6 +203,24 @@ class DesktopProjectionReuseTests(unittest.TestCase):
         self.assertEqual([row['key'] for row in again['rows']], cut_keys)
         self.assertIn(group, [p['key'] for turn in again['turns'] for p in turn['processes']])
 
+    def test_watch_only_projection_does_not_publish_a_cut_head(self):
+        # 最近页已经读到用户输入，没有截断回合。watch 只看最新一页，投影出的
+        # history 回合不能写进截断表；否则下一次 recent 会把回答挪到 history 回合。
+        self.entries = [{'id': 'question', 'role': 'user', 'text': 'original'}]
+        self.entries.extend({'id': f'tool-{i}', 'role': 'activity', 'kind': 'commandExecution',
+                             'text': 'command ' + str(i)} for i in range(70))
+        self.entries.append({'id': 'answer', 'role': 'assistant', 'text': 'answer'})
+        manager = self.manager()
+        first = self.read(manager, 'recent')
+        keys = [row['key'] for row in first['rows']]
+        self.assertEqual([turn['id'] for turn in first['turns']], ['user:question'])
+        self.assertEqual(getattr(manager, 'history_cuts', {}), {})
+        self.read(manager, 'watch')
+        self.assertEqual(getattr(manager, 'history_cuts', {}), {})
+        again = self.read(manager, 'recent')
+        self.assertEqual([row['key'] for row in again['rows']], keys)
+        self.assertEqual([turn['id'] for turn in again['turns']], ['user:question'])
+
     def test_empty_byte_capped_recent_scan_resumes_until_an_anchor_exists(self):
         # 超大会话末尾全是不可投影的记录时，字节封顶不能返回 before 为空的空页；
         # 应继续扫描或留作可续扫任务，直到读到更早的有效消息。

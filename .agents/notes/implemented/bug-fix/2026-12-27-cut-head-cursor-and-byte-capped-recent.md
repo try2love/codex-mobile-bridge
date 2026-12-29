@@ -12,6 +12,8 @@ Status: implemented
 
 截断回合的成员身份记录在管理器按会话身份与源版本保存的截断表中。后续投影遇到这些消息时保持原来的 `history` 回合边界，把更早页读到的用户输入放在它前面的独立回合，使已发布的行键、过程键与游标继续成立。没有更早历史时清除这条记录，条目数保持有界。
 
+只有 `recent` 或 `process` 等发布投影会写截断表；`watch` 只看最新一页，它投影出的 `history` 回合不登记也不清除截断记录，避免下一次 `recent` 把已归入用户回合的回答挪走。
+
 最近页扫描达到字节预算时，只有候选投影里存在可定位的会话行才收页。候选为空时继续向更早翻页；本轮预算用完就返回可续扫任务，由下一次扫描接着读取，直到出现有效行或真正读完历史。空的封顶结果不会被标记为 `recent_partial`。
 
 ## 备选方案
@@ -20,7 +22,7 @@ Status: implemented
 
 ## 验证
 
-`tests/test_desktop_sync_projection_reuse.py` 新增两个用例：截断回合在加载更早页后行键、过程键与旧游标仍可用；空字节封顶扫描先返回续扫任务，最终读到更早的用户与助手消息。该文件 10 项通过；`test_claude_cli_history`、`test_claude_remote`、`test_timeline`、`test_shared_agent_semantics` 共 103 项通过；`test_session_sync` 33 项和 `test_sync_file_links` 2 项在非沙箱环境下通过。
+`tests/test_desktop_sync_projection_reuse.py` 新增三个用例：截断回合在加载更早页后行键、过程键与旧游标仍可用；空字节封顶扫描先返回续扫任务，最终读到更早的用户与助手消息；`recent → watch → recent` 后行键与回合归属不变，`watch` 不登记截断表。该文件 11 项通过；`test_claude_cli_history`、`test_claude_remote`、`test_timeline`、`test_shared_agent_semantics` 共 103 项通过；`test_session_sync` 33 项和 `test_sync_file_links` 2 项在非沙箱环境下通过。
 
 ## 影响
 
