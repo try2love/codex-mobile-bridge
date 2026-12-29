@@ -48,7 +48,7 @@ for line in sys.stdin:
     with (Path(os.environ['CODEX_HOME']) / 'fixture-methods').open('a') as log: log.write(method + '\n')
     if 'id' not in message:
         continue
-    result = {'initialize': {'userAgent': 'fixture'}, 'config/read': {'config': {}},
+    result = {'initialize': {'userAgent': 'fixture/0.180.0'}, 'config/read': {'config': {}},
               'account/read': {'account': {'type': 'chatgpt'}}, 'getAuthStatus': {'authMethod': 'chatgpt', 'authToken': None, 'requiresOpenaiAuth': True},
               'model/list': {'data': [{'model': 'fixture-model', 'displayName': 'Fixture'}]},
               'skills/list': {'data': [{'skills': [{'name': 'fixture-skill', 'path': '/fixture/SKILL.md'}]}]},

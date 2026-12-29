@@ -77,13 +77,13 @@ async fn isolated_claude_creation_and_resume() -> Result<()> {
     }
     let status = timeout(Duration::from_secs(110), command.status()).await??;
     ensure!(status.success(), "isolated Claude test failed");
-    ensure!(timeout(Duration::from_secs(3), server).await??? == 4);
+    ensure!(timeout(Duration::from_secs(3), server).await??? == 5);
     Ok(())
 }
 
 async fn serve_messages(listener: TcpListener) -> Result<usize> {
     let mut calls = 0;
-    while calls < 4 {
+    while calls < 5 {
         let (stream, _) = listener.accept().await?;
         let mut input = BufReader::new(stream.take(2 * 1024 * 1024));
         let mut headers = String::new();
@@ -135,7 +135,19 @@ async fn serve_messages(listener: TcpListener) -> Result<usize> {
                 "native Claude did not apply the selected answer"
             );
         }
-        let (block, delta, stop) = if calls == 3 {
+        let (block, delta, stop) = if calls == 5 {
+            let prompt = request["messages"]
+                .as_array()
+                .and_then(|items| items.last())
+                .context("missing summary request")?
+                .to_string();
+            ensure!(prompt.contains("summary") && !prompt.contains("/compact"));
+            (
+                json!({"type":"text","text":""}),
+                json!({"type":"text_delta","text":"<summary>Local fixture summary</summary>"}),
+                "end_turn",
+            )
+        } else if calls == 3 {
             let input = json!({"questions":[{"question":"Pick one", "header":"Fixture", "multiSelect":false,
                 "options":[{"label":"Fixture blue","description":"First"},{"label":"Fixture red","description":"Second"}]}]});
             (
@@ -301,6 +313,8 @@ async fn exercise(root: &Path) -> Result<()> {
             .as_array()
             .is_some_and(|rows| !rows.is_empty())
     );
+    exercise_rename(&console, &id, &created["ownerGeneration"], "新建的会话").await?;
+    exercise_settings(&console, &id, &created["ownerGeneration"], &models).await?;
     console.shutdown_handle().shutdown().await?;
     drop(console);
     let next = open()?;
@@ -322,6 +336,7 @@ async fn exercise(root: &Path) -> Result<()> {
     ensure!(
         resumed["status"] == "ready" && resumed["ownerGeneration"] != created["ownerGeneration"]
     );
+    exercise_rename(&next, &id, &resumed["ownerGeneration"], "恢复后的会话").await?;
     let send = json!({"id":id,"operationId":Uuid::new_v4(),"text":"second fixture message",
         "ownerGeneration":resumed["ownerGeneration"]});
     let accepted = next.action("claudeSessionSend", send.clone()).await?;
@@ -329,7 +344,151 @@ async fn exercise(root: &Path) -> Result<()> {
     ensure!(next.action("claudeSessionSend", send).await?["replayed"] == true);
     history_after_reply(&next, &id, 2).await?;
     exercise_question(&next, &id, &resumed["ownerGeneration"]).await?;
+    exercise_compact(&next, &id, &resumed["ownerGeneration"]).await?;
     next.shutdown_handle().shutdown().await?;
+    Ok(())
+}
+
+async fn exercise_compact(console: &Console, id: &str, generation: &Value) -> Result<()> {
+    let status = || {
+        console.action(
+            "claudeSessionStatus",
+            json!({"id":id,"ownerGeneration":generation}),
+        )
+    };
+    let before = status().await?;
+    ensure!(before["canCompact"] == true && before["lastCompaction"].is_null());
+    let visible = console.action("claudeHistory", json!({"id":id})).await?;
+    ensure!(visible["session"]["contextUsage"]["usedTokens"] == 12);
+    let action = "claudeSessionCompact";
+    let request = json!({"id":id,"operationId":Uuid::new_v4(),"ownerGeneration":generation,"sessionGuard":before["sessionGuard"]});
+    let mut stale = request.clone();
+    stale["operationId"] = json!(Uuid::new_v4());
+    stale["sessionGuard"] = json!("0".repeat(64));
+    ensure!(console.action(action, stale).await?["status"] == "rejected");
+    let mut forged = request.clone();
+    forged["text"] = json!("/compact");
+    ensure!(console.action(action, forged.clone()).await.is_err());
+    forged.as_object_mut().unwrap().remove("sessionGuard");
+    ensure!(console.action("claudeSessionSend", forged).await.is_err());
+    let (first, second) = tokio::try_join!(
+        console.action(action, request.clone()),
+        console.action(action, request.clone())
+    )?;
+    ensure!(
+        first["status"] == "accepted"
+            && second["status"] == "accepted"
+            && first["replayed"] != second["replayed"]
+    );
+    timeout(Duration::from_secs(20), async {
+        loop {
+            let current = status().await?;
+            if current["state"] == "idle" {
+                ensure!(
+                    current["lastCompaction"]["operationId"] == request["operationId"],
+                    "missing manual boundary: {current}"
+                );
+                ensure!(current["lastCompaction"]["preTokens"].is_u64());
+                let saved = console.action("claudeHistory", json!({"id":id})).await?;
+                if saved["session"]["contextUsage"].is_null()
+                    && saved["sessionGuard"] != before["sessionGuard"]
+                {
+                    return Ok::<_, anyhow::Error>(());
+                }
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await??;
+    ensure!(console.action(action, request).await?["replayed"] == true);
+    Ok(())
+}
+
+async fn exercise_rename(
+    console: &Console,
+    id: &str,
+    generation: &Value,
+    title: &str,
+) -> Result<()> {
+    let saved = console.action("claudeHistory", json!({"id":id})).await?;
+    let rename = json!({"id":id,"operationId":Uuid::new_v4(),"title":title,
+        "sessionGuard":saved["sessionGuard"],"ownerGeneration":generation});
+    let mut wrong = rename.clone();
+    wrong["ownerGeneration"] = json!(Uuid::new_v4());
+    ensure!(console.action("claudeSessionRename", wrong).await.is_err());
+    let mut stale = rename.clone();
+    stale["operationId"] = json!(Uuid::new_v4());
+    stale["sessionGuard"] = json!("f".repeat(64));
+    ensure!(console.action("claudeSessionRename", stale).await?["status"] == "rejected");
+    let result = console
+        .action("claudeSessionRename", rename.clone())
+        .await?;
+    ensure!(
+        result["status"] == "confirmed" && result["replayed"] == false,
+        "rename {title}: {}",
+        result["status"]
+    );
+    let replay = console
+        .action("claudeSessionRename", rename.clone())
+        .await?;
+    ensure!(replay["status"] == "confirmed" && replay["replayed"] == true);
+    let mut changed = rename;
+    changed["title"] = json!("another title");
+    ensure!(
+        console
+            .action("claudeSessionRename", changed)
+            .await
+            .is_err()
+    );
+    let after = console.action("claudeHistory", json!({"id":id})).await?;
+    ensure!(after["session"]["title"] == title && saved["messages"] == after["messages"]);
+    Ok(())
+}
+
+async fn exercise_settings(
+    console: &Console,
+    id: &str,
+    generation: &Value,
+    models: &Value,
+) -> Result<()> {
+    ensure!(models["currentModel"] == MODEL);
+    let choice = models["models"]
+        .as_array()
+        .context("no models")?
+        .iter()
+        .find(|row| {
+            row["id"].as_str().is_some_and(|id| id.contains("haiku"))
+                && row["efforts"]
+                    .as_array()
+                    .is_some_and(|levels| levels.contains(&json!("high")))
+        })
+        .context("native Haiku option missing")?;
+    let mut request = json!({"id":id,"ownerGeneration":generation,"operationId":Uuid::new_v4(),
+        "selection":{"model":choice["id"],"effort":"high","modelCatalogIdentity":models["cache"]["identity"]}});
+    let apply = |request| console.action("claudeSessionSettings", request);
+    let (first, second) = tokio::try_join!(apply(request.clone()), apply(request.clone()))?;
+    ensure!(
+        first["status"] == "accepted"
+            && second["status"] == "accepted"
+            && first["replayed"] != second["replayed"],
+        "model switch failed or repeated"
+    );
+    let read = || {
+        console.action(
+            "claudeSessionModels",
+            json!({"id":id,"operationId":Uuid::new_v4(),"ownerGeneration":generation}),
+        )
+    };
+    let current = read().await?;
+    ensure!(current["currentModel"] == choice["id"] && current["currentEffort"] == "high");
+    request["selection"]["effort"] = json!("auto");
+    ensure!(apply(request.clone()).await.is_err());
+    request["operationId"] = json!(Uuid::new_v4());
+    ensure!(apply(request.clone()).await?["status"] == "rejected");
+    request["operationId"] = json!(Uuid::new_v4());
+    request["selection"]["modelCatalogIdentity"] = current["cache"]["identity"].clone();
+    ensure!(apply(request).await?["status"] == "accepted");
+    ensure!(read().await?["currentModel"] == choice["id"]);
     Ok(())
 }
 

@@ -11,6 +11,7 @@ pub struct Observation {
     pub requests: Vec<Interaction>,
     pub can_send: bool,
     pub user_turn: Option<[u8; 32]>,
+    pub(super) head: Option<(u64, u64, i64)>,
     run: [u8; 32],
     trajectory: String,
 }
@@ -190,6 +191,7 @@ impl Observation {
         ));
         Ok(Self {
             active,
+            head: super::clock::native_head(root),
             // Tool progress changes stepCount within a single user turn.
             user_turn: (root["stepCount"].is_u64()
                 && (root["lastUserInputStepIndex"].is_u64()

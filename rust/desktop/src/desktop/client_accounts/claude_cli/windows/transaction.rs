@@ -73,13 +73,11 @@ impl<'a> Guard<'a> {
         } else {
             method
         };
-        let control = tempfile::tempdir()?;
         tokio::runtime::Handle::current()
-            .block_on(self.store.verify_account_auth(
-                &self.review.owner.executable,
-                method,
-                control.path(),
-            ))
+            .block_on(
+                self.store
+                    .verify_account_auth(&self.review.owner.executable, method),
+            )
             .context("Claude Code 未确认所选接入")
     }
 

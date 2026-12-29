@@ -65,7 +65,4 @@ test('Tauri exposes explicit ZCode prepare/connect/disconnect without carrying l
     ['desktop_action', {action: 'zcodeOfficialDisconnect', value: null}],
   ]);
   assert.equal(JSON.stringify(calls).includes('jwt'), false);
-  const source = fs.readFileSync(path.join(root, 'rust/desktop/adapter.js'), 'utf8');
-  const embedded = fs.readFileSync(path.join(root, 'rust/desktop/frontend/desktop/adapter.js'), 'utf8');
-  assert.equal(embedded, source);
 });

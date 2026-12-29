@@ -36,7 +36,7 @@ bash scripts/smoke-rust-pairing.sh
 node scripts/smoke-rust-web.cjs --claude-native
 # 用解包后的 CLI 验证相同路径
 node scripts/smoke-rust-web.cjs --packaged --claude-native
-  # 在隔离网络验收官方 Harness，PATH 使用 Node.js 24 和 dsh 0.3.0-rc.4
+  # 在隔离网络验收官方 Harness，PATH 使用 Node.js 24 和 dsh 0.4.0-rc.1
   unshare -Urn bash -ec '
     ip link set lo up
     ip link add testlan type dummy

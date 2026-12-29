@@ -103,6 +103,7 @@ pub(super) async fn resolve(
                 if inline {
                     files.inline_image(file, bytes);
                 }
+                Ok(())
             })
             .map_err(anyhow::Error::msg)?;
         Ok(files)

@@ -18,9 +18,9 @@ Windows 原版账号页保留[原生接入选择](../feature/2026-12-28-windows-
 
 ## Preview 5
 
-发布线在 Preview 4 后经 40 个提交到达 `b02a879f`。迁移分支保留原版桌面、网页和移动资源，继续将旧 Direct CLI 写入口排除在分发之外。输入建议沿用[空草稿边界](../feature/2026-12-28-suggestion-draft-boundary.md)和[单次授权](../feature/2026-12-27-composer-suggestion-consent.md)。仅有历史读取权限的 Rust 适配器不能借用旧宿主发起采样，不能把普通发送当成建议请求。
+发布线在 Preview 4 后经 41 个提交到达 `0af6ea8d`。迁移分支保留原版桌面、网页和移动资源，继续将旧 Direct CLI 写入口排除在分发之外。输入建议沿用[空草稿边界](../feature/2026-12-28-suggestion-draft-boundary.md)和[单次授权](../feature/2026-12-27-composer-suggestion-consent.md)。仅有历史读取权限的 Rust 适配器不能借用旧宿主发起采样，不能把普通发送当成建议请求。
 
-新版 Harness 报告修订 12。安装来源按[插件身份](../architecture/2026-12-09-dsh-installation-provenance.md)核验，避免把旧清单和新脚本拼接成可写包。历史包升级沿用[发布包验收](../testing/2026-11-18-published-package-upgrade.md)的同平台原始资产和摘要，验收工具识别 12 个历史版本。移动验收由 [Rust iOS 驱动](../testing/2026-12-24-rust-ios-test-drivers.md)组装生产 Swift 片段，并在回环接口上核验新版收件箱请求。
+新版 Harness 报告修订 13。安装来源按[插件身份](../architecture/2026-12-09-dsh-installation-provenance.md)核验，避免把旧清单和新脚本拼接成可写包。历史包升级沿用[发布包验收](../testing/2026-11-18-published-package-upgrade.md)的同平台原始资产和摘要，验收工具识别 12 个历史版本。移动验收由 [Rust iOS 驱动](../testing/2026-12-24-rust-ios-test-drivers.md)组装生产 Swift 片段，并在回环接口上核验新版收件箱请求。
 
 后续提交 `0af6ea8d` 核对 Codex 初始化确认框里的优先恢复、任务保护和资料保留说明。差异核验只增加 `tests/browser/codex-initialization.browser.js` 这一个精确路径。Rust 工具保留对未登记夹具、产品代码和重命名来源的拒绝，避免沿用已移除的 Python 入口。
 

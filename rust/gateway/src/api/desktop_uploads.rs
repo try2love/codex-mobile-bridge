@@ -5,6 +5,7 @@ use crate::uploads::{MAX_FILE_BYTES, MAX_THUMB_BYTES, UploadStore};
 
 #[derive(Clone, Copy)]
 enum Provider {
+    Claude,
     Antigravity,
     DeepSeek,
 }
@@ -12,6 +13,7 @@ enum Provider {
 pub(super) fn routes() -> Router<Shared> {
     let mut router = Router::new();
     for (name, provider) in [
+        ("claude", Provider::Claude),
         ("antigravity", Provider::Antigravity),
         ("deepseek", Provider::DeepSeek),
     ] {
@@ -41,6 +43,9 @@ impl Provider {
         operation: impl FnOnce(UploadStore, Uuid) -> Result<T, String> + Send + 'static,
     ) -> Result<T, Response> {
         match self {
+            Self::Claude => {
+                claude_control::scoped_upload(service, headers, session, operation).await
+            }
             Self::Antigravity => {
                 antigravity::attachments::scoped(service, headers, session, operation).await
             }

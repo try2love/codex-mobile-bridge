@@ -685,7 +685,9 @@ class RemoteAdapterContract(unittest.TestCase):
             if request['subtype'] == 'list_models':
                 return {'models': models}
             if request['subtype'] == 'set_model':
-                applied['model'] = request['model']
+                self.assertEqual(request['model'], 'sonnet')
+                applied['model'] = 'remote-sonnet'
+                return {'model': applied['model']}
             if request['subtype'] == 'apply_flag_settings':
                 applied['effort'] = request['settings']['effortLevel']
             return {}

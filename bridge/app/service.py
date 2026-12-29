@@ -72,7 +72,7 @@ from bridge.features.accounts.cli_access import CliAccess
 from bridge.features.accounts.models import valid_effort, valid_model_id
 from bridge.features.sessions.goal import GoalRPC, GoalError, GoalUnavailable, GoalUnsupported, goal_activation, goal_identity, normalize_goal_result, normalize_ui_locale, goal_command_fingerprint, goal_state_confirms_command, native_goal_absent, normalize_goal, plan_goal_command, read_native_goal
 from bridge.features.workspace.uploads import Uploads, image_type
-from bridge.clients.codex.remote import upload_file
+from bridge.clients.codex.remote import creation_source, upload_file
 
 DESKTOP_SNAPSHOT_TIMEOUT = 1.5
 
@@ -905,7 +905,7 @@ class Bridge:
         if host == self.host and self.local: return project_directory_listing(path, hidden, name, identity)
         info = self.hosts.hosts().get(host)
         if info is None: raise ValueError('请选择已登记的运行主机')
-        source = source_text('features/sessions/create.py')
+        source = creation_source()
         source += '\nprint(json.dumps(project_directory_listing(**' + payload({'value':path,'hidden':hidden,'name':name,'identity':identity}) + ')))\n'
         return ssh_read(info['alias'], source)
 
@@ -930,7 +930,7 @@ class Bridge:
             info = self.hosts.hosts().get(project['host'])
             if not info or info['alias'] != project.get('hostIdentity'):
                 raise ValueError('原 SSH 主机配置已变化，请重新选择项目')
-            source = source_text('features/sessions/create.py')
+            source = creation_source()
             source += '\nimport shutil\nhome=Path(os.environ.get("CODEX_HOME", str(Path.home()/".codex")))\n'
             source += 'runtime=shutil.which("codex") or str(Path.home()/".local/bin/codex")\n'
             source += 'print(json.dumps(project_trust(runtime, home, **' + payload({
@@ -956,7 +956,7 @@ class Bridge:
             info = self.hosts.hosts().get(host)
             if not info or info['alias'] != project.get('hostIdentity'):
                 raise ValueError('原 SSH 主机配置已变化，请重新选择项目')
-            source = source_text('features/sessions/create.py')
+            source = creation_source()
             source += '\nprint(json.dumps(project_directory(**' + payload({
                 'value': cwd, 'expected': project['directoryIdentity']}) + ')))\n'
             ssh_read(info['alias'], source)
@@ -1252,7 +1252,7 @@ class Bridge:
                             child = fork_copy(self.catalog_reader.executable, self.codex_home, **args)
                         else:
                             host = self.hosts.hosts()[self.host]
-                            source = source_text('features/sessions/create.py')
+                            source = creation_source()
                             source += '\nimport shutil\nhome=Path(os.environ.get("CODEX_HOME", str(Path.home()/".codex")))\n'
                             source += 'runtime=shutil.which("codex") or str(Path.home()/".local/bin/codex")\n'
                             source += 'try:\n print(json.dumps({"id":fork_copy(runtime, home, **' + payload(args) + ')}))\n'
@@ -2347,6 +2347,7 @@ class Bridge:
             finally:
                 with session.condition:
                     session.history_refreshing = False
+                    session.condition.notify_all()
         threading.Thread(target=refresh, daemon=True).start()
 
     def _refresh_async(self, session, force=False):
@@ -4024,7 +4025,7 @@ class Bridge:
                     raise ValueError('聊天有排队或待核对操作，请先在原客户端处理')
             def call():
                 if isinstance(self.store, RemoteStore):
-                    source = source_text('features/sessions/create.py')
+                    source = creation_source()
                     source += '\nimport shutil\nhome=Path(os.environ.get("CODEX_HOME", str(Path.home()/".codex")))\n'
                     source += 'runtime=shutil.which("codex") or str(Path.home()/".local/bin/codex")\n'
                     source += 'archive_thread(runtime, home, **' + payload({'thread_id': thread_id, 'archived': archived, 'identifiers': identifiers}) + ')\nprint(json.dumps({"ok":True}))\n'
@@ -4096,7 +4097,7 @@ class Bridge:
         session = self.session(thread_id, attach=False, background=True)
         with session.action_lock:
             if isinstance(self.store, RemoteStore):
-                source = source_text('features/sessions/create.py')
+                source = creation_source()
                 source += '\nimport shutil\nhome=Path(os.environ.get("CODEX_HOME", str(Path.home()/".codex")))\n'
                 source += 'runtime=shutil.which("codex") or str(Path.home()/".local/bin/codex")\n'
                 source += 'rename_thread(runtime, home, **' + payload({'thread_id': thread_id, 'title': title}) + ')\nprint(json.dumps({"ok":True}))\n'
@@ -4123,7 +4124,7 @@ class Bridge:
         session = self.session(thread_id, attach=False, background=True)
         def execute(change):
             if isinstance(self.store, RemoteStore):
-                source = source_text('features/sessions/create.py') + '\n' + source_text('features/sessions/organization.py')
+                source = creation_source() + '\n' + source_text('features/sessions/organization.py')
                 source += '\nimport shutil\nhome=Path(os.environ.get("CODEX_HOME", str(Path.home()/".codex")))\n'
                 source += 'runtime=shutil.which("codex") or str(Path.home()/".local/bin/codex")\n'
                 arguments = payload({'identifier': thread_id, 'change': change, 'expected_cwd': metadata.get('cwd')})
@@ -5090,7 +5091,6 @@ class Bridge:
             "item/fileChange/requestApproval": "thread-follower-file-approval-decision",
             "item/permissions/requestApproval": "thread-follower-permissions-request-approval-response",
             "item/tool/requestUserInput": "thread-follower-submit-user-input",
-            "tool/requestUserInput": "thread-follower-submit-user-input",
             "mcpServer/elicitation/request": "thread-follower-submit-mcp-server-elicitation-response",
         }
         if method not in mapping:
@@ -5108,7 +5108,7 @@ class Bridge:
             if response.get("decision") not in ("accept", "decline"):
                 raise ValueError("请选择批准或拒绝")
             payload["response"] = {"permissions": params.get("permissions", {}) if response["decision"] == "accept" else {}, "scope": "turn"}
-        elif method in ("item/tool/requestUserInput", "tool/requestUserInput"):
+        elif method == "item/tool/requestUserInput":
             answers = response.get("answers")
             if not isinstance(answers, dict):
                 raise ValueError("请填写问题答案")

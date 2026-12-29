@@ -378,7 +378,7 @@ def seed_codex(cli, home, project, env):
                             check_socket=True, client_name='codex-tui')
     try:
         require(client.connect().get('codexHome') == str(home), 'Native Codex daemon selected another home')
-        thread = client.request('thread/start', {'cwd': str(project), 'threadSource': 'cli'})['thread']
+        thread = client.request('thread/start', {'cwd': str(project), 'threadSource': 'cli', 'historyMode': 'paginated'})['thread']
         thread_id = thread['id']
         require(thread.get('cwd') == str(project), 'Native Codex seed project changed')
         client.request('turn/start', {'threadId': thread_id, 'input': [

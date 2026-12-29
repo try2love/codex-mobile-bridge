@@ -55,7 +55,7 @@ fn account_images(executable: &Path) -> Result<(FileIdentity, Option<PathBuf>)> 
 struct AuthStatus {
     logged_in: bool,
     auth_method: String,
-    config_directory: Option<PathBuf>,
+    config_directory: PathBuf,
 }
 
 async fn auth_status(executable: &Path, profile: &Path) -> Result<(i32, AuthStatus)> {
@@ -130,7 +130,6 @@ impl ClaudeCliStore {
         &self,
         executable: &Path,
         expected: Option<&str>,
-        empty: &Path,
     ) -> Result<()> {
         ensure!(self.account_executable()?.0 == executable);
         let profile = &self.profile_dir;
@@ -143,17 +142,8 @@ impl ClaudeCliStore {
                 && status.auth_method != "none"
                 && expected.is_none_or(|method| method == status.auth_method)
         );
-        if let Some(path) = status.config_directory {
-            ensure!(
-                path.is_absolute() && directory_identity(&path)? == directory_identity(profile)?
-            );
-        } else {
-            // Older CLI builds omit configDirectory. An empty profile must be logged out.
-            ensure!(empty.is_absolute() && empty.read_dir()?.next().is_none());
-            let (exit, control) =
-                timeout(Duration::from_secs(10), auth_status(executable, empty)).await??;
-            ensure!(exit == 1 && !control.logged_in && control.auth_method == "none");
-        }
+        let path = status.config_directory;
+        ensure!(path.is_absolute() && directory_identity(&path)? == directory_identity(profile)?);
         Ok(())
     }
 }

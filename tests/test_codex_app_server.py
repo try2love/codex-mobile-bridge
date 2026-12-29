@@ -16,6 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class FixtureProcess:
+    agent = 'test/0.180.0'
+
     def __init__(self, argv, **kwargs):
         self.argv = argv
         request_read, request_write = os.pipe()
@@ -80,7 +82,7 @@ class FixtureProcess:
                     continue
                 if method == 'initialize':
                     result = {'codexHome': '/fixture/.codex', 'platformFamily': 'unix',
-                              'platformOs': 'macos', 'userAgent': 'test'}
+                              'platformOs': 'macos', 'userAgent': self.agent}
                 elif method == 'thread/loaded/list':
                     cursor = message['params']['cursor']
                     result = {'data': ['thread-a'] if cursor is None else ['thread-b'],
@@ -129,6 +131,12 @@ class AppServerTests(unittest.TestCase):
     def tearDown(self):
         self.client.close()
         self.temp.cleanup()
+
+    def test_old_server_is_closed_before_any_session_request(self):
+        from unittest.mock import patch
+        with patch.object(FixtureProcess, 'agent', 'test/0.179.9'), self.assertRaises(AppServerUnsupported):
+            self.client.loaded_threads()
+        self.assertEqual([m['method'] for m in self.processes[0].seen], ['initialize'])
 
     def test_attaches_existing_socket_and_lists_loaded_threads(self):
         self.assertEqual(self.client.loaded_threads(), ['thread-a', 'thread-b'])

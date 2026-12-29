@@ -30,8 +30,10 @@ class DeepSeekTurnTests(unittest.TestCase):
             adapter.ensure_installed()
             class Opener:
                 def open(self, request, timeout):
+                    if json.loads(request.data)['action'] == 'status':
+                        return io.BytesIO(b'{"connected":true,"bridgeRevision":13}')
                     return io.BytesIO(json.dumps({'session': {'id': 'one', 'status': 'idle'},
-                                                 'records': records}).encode())
+                                                 'capabilities': {}, 'records': records}).encode())
             with patch('bridge.clients.deepseek.adapter.urllib.request.build_opener', return_value=Opener()):
                 return adapter.call('detail', 'one')
 

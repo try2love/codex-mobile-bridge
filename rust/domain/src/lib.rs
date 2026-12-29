@@ -1,5 +1,9 @@
 mod access;
 pub mod claude;
+pub mod cli_release;
+pub mod codex_modes;
+pub mod subagents;
+pub mod suggestion;
 
 pub use access::{AccessPolicyError, IpAccessPolicy, normalize_ip};
 
@@ -842,6 +846,10 @@ pub struct Owner {
     pub generation: u64,
 }
 
+pub fn valid_codex_turn_id(turn_id: &str) -> bool {
+    !turn_id.trim().is_empty() && turn_id.len() <= 256 && !turn_id.chars().any(char::is_control)
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Operation {
@@ -863,11 +871,19 @@ pub enum Operation {
     },
     Send {
         text: String,
+        #[serde(default, rename = "workMode", skip_serializing_if = "Option::is_none")]
+        work_mode: Option<codex_modes::CollaborationMode>,
         skills: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         references: Vec<WorkspaceReference>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<UploadedAttachment>,
+    },
+    ContinueTask {
+        turn: String,
+    },
+    Goal {
+        change: codex_modes::GoalChange,
     },
     AnswerAsyncQuestion {
         request_id: String,

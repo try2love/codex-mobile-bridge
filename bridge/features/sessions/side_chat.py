@@ -520,7 +520,7 @@ class SideChat:
                     if set(response) != {'decision'} or response['decision'] not in ('accept', 'decline'):
                         raise ValueError('请选择本次允许或拒绝')
                     result = {'permissions': params.get('permissions', {}) if response['decision'] == 'accept' else {}, 'scope': 'turn'}
-                elif method in ('item/tool/requestUserInput', 'tool/requestUserInput'):
+                elif method == 'item/tool/requestUserInput':
                     answers = response.get('answers')
                     keys = {q['id'] for q in params.get('questions', [])}
                     if set(response) != {'answers'} or not isinstance(answers, dict) or not keys or set(answers) != keys or any(not isinstance(v, list) or len(v) != 1 or not isinstance(v[0], str) or not v[0].strip() or len(v[0]) > 20000 for v in answers.values()):

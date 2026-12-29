@@ -188,14 +188,14 @@ impl UploadStore {
         thread: Uuid,
         ids: &[String],
     ) -> Result<Vec<UploadedAttachment>, String> {
-        self.resolve_with(thread, ids, |_, _| {})
+        self.resolve_with(thread, ids, |_, _| Ok(()))
     }
 
     pub(crate) fn resolve_with(
         &self,
         thread: Uuid,
         ids: &[String],
-        mut consume: impl FnMut(&UploadedAttachment, &[u8]),
+        mut consume: impl FnMut(&UploadedAttachment, &[u8]) -> Result<(), String>,
     ) -> Result<Vec<UploadedAttachment>, String> {
         if ids.len() > MAX_FILES {
             return Err("每条消息最多添加 10 个不同附件".into());
@@ -236,7 +236,7 @@ impl UploadStore {
                 sha256: record.sha256,
                 image_mime: record.image,
             };
-            consume(&attachment, &bytes);
+            consume(&attachment, &bytes)?;
             attachments.push(attachment);
         }
         Ok(attachments)
@@ -521,7 +521,7 @@ fn validate_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn stored_suffix(name: &str, mime: Option<&str>) -> String {
+pub(crate) fn stored_suffix(name: &str, mime: Option<&str>) -> String {
     let known = match mime {
         Some("image/png") => Some(".png"),
         Some("image/jpeg") => Some(".jpg"),

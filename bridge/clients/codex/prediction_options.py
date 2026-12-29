@@ -12,17 +12,7 @@ from bridge.features.accounts import subscription
 from bridge.features.accounts.draft_identity import codex_account_identity
 from bridge.features.accounts.models import supports_effort, valid_effort, valid_model_id
 
-from .daemon_network import daemon_version
-
-
 UNAVAILABLE = '暂时无法读取当前账号的原生建议配置，请稍后重试或改用自定义'
-
-
-def configurable_sample(info):
-    """The first desktop app-server supporting a sample model override was 0.173.0-alpha.4."""
-    match = re.fullmatch(r'(\d{1,5})\.(\d{1,5})\.(\d{1,5})(?:-alpha\.(\d{1,5})(?:\.\d+)*)?(?:\+[\w.-]+)?',
-                         daemon_version(info) or '')
-    return bool(match and (*map(int, match.groups()[:3]), int(match[4] or 100000)) >= (0, 173, 0, 4))
 
 
 def parent_model(state):

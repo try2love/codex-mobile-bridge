@@ -17,16 +17,18 @@ from bridge.features.sessions.file_changes import incomplete_edit, text_change, 
 from bridge.features.sessions.create import ArchiveNotSent
 from bridge.features.sessions.stream_json import JsonReader, JsonStream, StoredString, has_stored_text, json_body, text_length
 from bridge.features.sessions.sleep import end_tool_sleep, project_tool_sleep
-from bridge.clients.deepseek.setup import MARKER, insertion, require_directory, verified_installation, connector_identity, legacy_account_configured, without_empty_array
+from bridge.clients.deepseek.setup import MARKER, insertion, require_directory, verified_installation, connector_identity, without_empty_array
 from bridge.clients.deepseek import provenance
 
 PLUGIN_ID = re.compile(r'''["']?id["']?\s*:\s*["']?codex-mobile-desktop(?:["'\s,}]|$)''')
-BRIDGE_REVISION = 12
+BRIDGE_REVISION = provenance.BRIDGE_REVISION
 MAX_RESPONSE_BYTES = 32 * 1024 * 1024
-# Revisions 3–10 share the complete native-agent lifecycle schema; presentation
-# and fork capability additions do not invalidate an older idle snapshot.
-LIFECYCLE_REVISIONS = (3, 4, 5, 6, 7, 8, 9, 10, 11, BRIDGE_REVISION)
 UPDATE_REASON = 'Harness 接入需要更新，请结束任务后点击“重启并接入”'
+
+
+def current_protocol(response):
+    revision = response.get('bridgeRevision')
+    return type(revision) is int and revision == BRIDGE_REVISION and not response.get('updateRequired')
 
 
 def _write_patch(patch, text):
@@ -96,7 +98,7 @@ class DeepSeek:
         self.receipts_path = self.directory.parent/'requests.sqlite'
         return {'installed': True, 'changed': False, 'restartRequired': self.legacy_protocol,
                 'updateRequired': self.legacy_protocol, 'reused': True,
-                'sourceDirectory': str(self.directory), 'protocolReady': True, 'legacyProtocol': self.legacy_protocol}
+                'sourceDirectory': str(self.directory), 'protocolReady': not self.legacy_protocol, 'legacyProtocol': self.legacy_protocol}
 
     def checkpoint_installation(self):
         self.use_existing()
@@ -116,7 +118,7 @@ class DeepSeek:
         """Only a recognized, strictly older installed revision may auto-update."""
         receipt = self.installation
         if (receipt and receipt.get('installationId') and receipt['protocol'] == provenance.PROTOCOL
-                and receipt['revision'] in LIFECYCLE_REVISIONS and receipt['revision'] < BRIDGE_REVISION):
+                and 3 <= receipt['revision'] < BRIDGE_REVISION):
             return (self.directory, receipt['installationId'], receipt['identity'], receipt['source']['sha256'])
 
     def update_existing(self, *, expected=None, check_stopped=None):
@@ -264,7 +266,7 @@ class DeepSeek:
             entry = json.loads(self._line()[2:])
             directory, credentials, content = connector_identity(entry, self.home)
             receipt = provenance.verify(self.home, directory, entry, credentials, content)
-            if action not in ('status', 'list', 'detail', 'catalog', 'lifecycle', 'record-location', 'history-image'):
+            if action != 'status':
                 try:
                     expected_endpoint = json.loads((self.directory/'endpoint.json').read_text('utf-8'))
                 except (OSError, ValueError) as exc:
@@ -272,10 +274,7 @@ class DeepSeek:
                 status = self.call('status')
                 if status.get('connected') is not True:
                     raise BridgeUnavailable(self.connection_error())
-                native_quit = (action == 'quit' and receipt['protocol'] == provenance.PROTOCOL and
-                               type(status.get('bridgeRevision')) is int and status.get('nativeQuit') is True and
-                               status.get('bridgeRevision') in LIFECYCLE_REVISIONS and not status.get('updateReason'))
-                if status.get('updateRequired') and not native_quit:
+                if status.get('updateRequired'):
                     raise ResumePreflightBlocked(status.get('updateReason') or UPDATE_REASON)
                 current = connector_identity(entry, self.home)
                 if current != (directory, credentials, content) or provenance.verify(self.home, directory, entry, current[1], current[2]) != receipt:
@@ -343,26 +342,15 @@ class DeepSeek:
             value['messages'] = messages(records, cwd=(value.get('session') or {}).get('cwd'), turn_stream=turn_stream)
             value['turns'] = turns(records)
             if not isinstance(value.get('capabilities'), dict):
-                # Older connectors still provide readable history. Do not imply
-                # their old message protocol supports the new composer controls.
-                value['capabilities'] = {name: False for name in (
-                    'models', 'effort', 'permissions', 'attachments', 'skills', 'queue', 'steer', 'send')}
-                value['notice'] = UPDATE_REASON
-        if action == 'status' and self.legacy_protocol and value.get('connected') and 'configured' not in value:
-            configured = False
-            if legacy_account_configured(self.home):
-                rows = self.call('list').get('sessions', [])
-                sid = next((row.get('id') for row in rows if row.get('id')), None)
-                if sid:
-                    catalog = self.call('catalog', sid, {'section': 'models'})
-                    configured = any(str(model.get('id', '')).startswith('deepseek-account/') for model in catalog.get('models', []))
-            value.update(configured=configured, configurationEvidence='stored-account-and-catalog' if configured else 'unknown',
-                         protocolReady=True, legacyProtocol=True, reused=self.reused)
+                raise BridgeUnavailable(UPDATE_REASON)
         if action == 'status':
             revision = value.get('bridgeRevision')
-            value['updateRequired'] = self.legacy_protocol or type(revision) is not int or revision not in provenance.SUPPORTED_REVISIONS
+            value['updateRequired'] = self.legacy_protocol or not current_protocol(value)
             if receipt and (revision != receipt['revision'] or receipt.get('pendingEndpoint') == endpoint):
                 value.update(updateRequired=True, updateReason='Harness 磁盘接入已更新，原进程尚未重新加载；请结束任务后重新接入')
+            if value['updateRequired']:
+                return {'connected': value.get('connected') is True, 'bridgeRevision': revision,
+                        'updateRequired': True, 'updateReason': value.get('updateReason') or UPDATE_REASON}
         return value
 
     def project_environments(self):

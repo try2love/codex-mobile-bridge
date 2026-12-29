@@ -188,7 +188,7 @@ class DesktopConnectionsPanel {
   async showClaudeSetup(automatic=false){
     const client=this.clients?.find(row=>row.id==='claude');
     if(this.claudeSetupOpen||this.busy||this.scanning||this.choosingClient||this.hasUncertain()||!client?.installed||!(client.nativeEnabled??client.enabled)||client.setupStatus==='unsupported')return;
-    const workspace=this.connectionValue?.claudeWorkspace;if(!workspace)return;
+    const workspace=this.connectionValue?.claudeWorkspace;if(!workspace&&!client.localDesktop)return;
     const key='claude:setup-guide:'+workspace;
     if(automatic&&(client.connected||this.claudeSetupOffered||localStorage.getItem(key)==='seen'))return;
     this.claudeSetupOpen=true;this.claudeSetupOffered=true;this.choosingClient='claude';this.renderClients();this.renderScan();
@@ -212,8 +212,9 @@ class DesktopConnectionsPanel {
         trust.textContent=BridgeI18n.t(value.connected?'目录信任：当前连接已验证':'目录信任：在 Claude 的 Code 页面选择下方目录，并亲自确认信任；完成后点击“初始化连接”。');
         for(const button of [authorize,copy,check,start])button.disabled=busy;
         authorize.disabled=busy||value.accessibility?.setupState==='ready';
-        start.disabled=busy||!value.gatewayRunning||value.connected||(value.platform==='darwin'&&value.accessibility?.setupState!=='ready');
-        reason.textContent=BridgeI18n.t(!value.gatewayRunning?'可先完成授权准备；启动网关后再初始化连接。':value.accessibility?.reason||'');
+        const needsGateway=!value.gatewayRunning&&!value.localDesktop;
+        start.disabled=busy||needsGateway||value.connected||(value.localDesktop&&!value.developerMode)||(value.platform==='darwin'&&value.accessibility?.setupState!=='ready');
+        reason.textContent=BridgeI18n.t(needsGateway?'可先完成授权准备；启动网关后再初始化连接。':value.accessibility?.reason||'');
       };
       const refresh=async requestPermission=>{
         if(busy||closed)return;busy=true;render();
@@ -222,7 +223,13 @@ class DesktopConnectionsPanel {
         finally{busy=false;if(!closed)render();}
       };
       authorize.onclick=()=>refresh(true);check.onclick=()=>refresh(false);
-      copy.onclick=async()=>{try{await this.api.desktopSessions({action:'copy-claude-workspace'});if(!closed)reason.textContent=BridgeI18n.t('连接目录已复制');}catch(error){if(!closed)this.feedback(error.message,true);}};
+      copy.onclick=async()=>{
+        try{
+          if(value.localDesktop)await navigator.clipboard.writeText(value.workspace);
+          else await this.api.desktopSessions({action:'copy-claude-workspace'});
+          if(!closed)reason.textContent=BridgeI18n.t('连接目录已复制');
+        }catch(error){if(!closed)this.feedback(error.message,true);}
+      };
       start.onclick=()=>{initialize=true;dialog.close();};close.onclick=()=>dialog.close();
       dialog.addEventListener('close',()=>{closed=true;localStorage.setItem(key,'seen');dialog.remove();release();if(initialize)this.action('connect-claude');},{once:true});
       for(const button of [authorize,copy,check,start,close])button.type='button';
@@ -507,7 +514,7 @@ class DesktopConnectionsPanel {
       tone='is-amber';
     }else if(failure){
       label=failure.uncertain?'待确认':'操作失败';reason=ClientLifecycle.failureMessage(failure);tone=failure.uncertain?'is-amber':'is-error';
-    }else if(this.gatewayRunning===false&&client.enabled){
+    }else if(this.gatewayRunning===false&&client.enabled&&!client.localDesktop){
       label='随网关启动';
     }else if(!client.enabled&&!state.waiting&&client.setupStatus!=='unsupported'){
       label='未启用';
@@ -533,8 +540,8 @@ class DesktopConnectionsPanel {
       const restart=client.setupStatus==='restart-required',command=restart?'restart-deepseek':'connect-deepseek';
       action(command,restart?'重启并接入':'打开并接入','is-primary',blocked||uncertain,()=>this.action(command));
     }
-    if((client.enabled||state.waiting)&&!failure&&this.gatewayRunning!==false&&client.id==='claude'&&client.installed&&!client.connected&&client.setupStatus!=='unsupported'){
-      const restart=client.setupStatus==='restart-required',waiting=state.waiting,setup=client.setupStatus==='needs-trust';
+    if((client.enabled||state.waiting)&&!failure&&(this.gatewayRunning!==false||client.localDesktop)&&client.id==='claude'&&client.installed&&!client.connected&&client.setupStatus!=='unsupported'){
+      const restart=client.setupStatus==='restart-required',waiting=state.waiting,setup=client.localDesktop||client.setupStatus==='needs-trust';
       const text=waiting?'取消连接':restart?'重启并接入':setup?'Claude 接入准备':client.setupStatus==='needs-permission'?'授权并连接':['needs-developer-mode','needs-trust','needs-unlock','needs-desktop','needs-retry'].includes(client.setupStatus)?'重试初始化':'初始化连接';
       const command=waiting?'cancel-claude':restart?'restart-claude':setup?'setup-claude':'connect-claude';
       action(command,text,waiting?'is-soft':'is-primary',blocked||uncertain,()=>this.action(command));

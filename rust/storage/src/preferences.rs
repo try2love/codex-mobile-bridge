@@ -16,6 +16,22 @@ const DESKTOP_FILE: &str = "desktop-appearance.json";
 const LANGUAGE_FILE: &str = "language.json";
 const APPLICATIONS_FILE: &str = "client-applications.json";
 const FILE_TRANSFER: &str = "file-transfer.json";
+const RESET_SETTINGS: &str = "account-reset-settings.json";
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ResetWatch {
+    pub enabled: bool,
+    pub reminder: bool,
+    pub since: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ResetSettings {
+    pub codex: ResetWatch,
+    pub gemini: ResetWatch,
+}
 
 #[derive(Clone, Copy, Serialize)]
 pub struct FileTransferSettings {
@@ -111,6 +127,27 @@ pub struct ClientApplications {
 }
 
 impl Directory {
+    pub fn reset_settings(&self) -> Result<ResetSettings> {
+        let Some(bytes) = read_preferences(&self.root().join(RESET_SETTINGS))? else {
+            return Ok(ResetSettings::default());
+        };
+        let settings: ResetSettings = serde_json::from_slice(&bytes)?;
+        for watch in [settings.codex, settings.gemini] {
+            ensure!(
+                watch.since >= 0.0 && (!watch.reminder || watch.since > 0.0),
+                "重置动态提醒基线无效"
+            );
+        }
+        Ok(settings)
+    }
+
+    pub fn save_reset_settings(&self, settings: ResetSettings) -> Result<()> {
+        replace(
+            &self.root().join(RESET_SETTINGS),
+            &serde_json::to_vec(&settings)?,
+        )
+    }
+
     pub fn file_transfer_settings(&self) -> Result<FileTransferSettings> {
         let Some(bytes) = read_preferences(&self.root().join(FILE_TRANSFER))? else {
             return Ok(FileTransferSettings {

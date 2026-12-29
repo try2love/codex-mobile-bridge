@@ -31,6 +31,22 @@ pub struct ClaudeModelCapabilities {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(
+    tag = "measurement",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ClaudeContextUsage {
+    LastPrompt {
+        used_tokens: u32,
+        context_window: Option<u32>,
+        model: String,
+        compacted: bool,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClaudeSession {
     pub id: String,
@@ -42,6 +58,7 @@ pub struct ClaudeSession {
     pub title: String,
     pub cwd: String,
     pub model: String,
+    pub context_usage: Option<ClaudeContextUsage>,
     pub permission_mode: String,
     #[serde(default)]
     pub permission_known: bool,
@@ -92,7 +109,19 @@ pub struct ClaudeMessage {
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timestamp: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_started_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_completed_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_completion_known: Option<bool>,
 }
+
+pub const MAX_INSTANT_MS: u64 = 8_640_000_000_000_000;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -154,6 +183,10 @@ pub struct ClaudeSyncRow {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub completed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_started_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_completed_at: Option<u64>,
     pub command: Option<String>,
 }
 

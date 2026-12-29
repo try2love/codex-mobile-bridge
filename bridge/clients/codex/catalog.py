@@ -19,7 +19,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from bridge.features.accounts.models import model_catalog, reasoning_efforts
-from bridge.clients.codex.configuration import magpie_managed
+from bridge.clients.codex.configuration import current_app_server, magpie_managed
 
 logger = logging.getLogger(__name__)
 SKILL_CACHE = 'skill-cache.json'
@@ -729,8 +729,10 @@ class Catalog:
         started = time.monotonic()
         logger.info('catalog fetch start kind=%s executable=%s cwd=%s provider=%s', kind, executable, cwd, provider)
         try:
-            request('initialize', {'clientInfo': {'name': 'codex_mobile_catalog', 'title': 'Mobile catalog', 'version': '0.2'},
-                                   'capabilities': {'experimentalApi': True}})
+            info = request('initialize', {'clientInfo': {'name': 'codex_mobile_catalog', 'title': 'Mobile catalog', 'version': '0.2'},
+                                          'capabilities': {'experimentalApi': True}})
+            if not current_app_server(info):
+                raise CatalogError('请更新 Codex，当前 app-server 握手不受支持')
             process.stdin.write('{"method":"initialized"}\n')
             process.stdin.flush()
             if kind == 'linux-permissions':

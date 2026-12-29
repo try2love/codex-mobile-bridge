@@ -5,7 +5,6 @@ use bridge_app::normalization::validate_claude_creation_model;
 use bridge_claude::{
     ClaudeCliRuntime, ClaudeCliStore, ClaudeLaunchModel, ClaudeRuntimeStatus,
     control::{Command, Reply},
-    sanitize_model_catalog,
 };
 use std::{collections::HashSet, env};
 use uuid::Uuid;
@@ -180,26 +179,105 @@ impl Owner {
         let owner = runtime.owner_generation();
         ensure!(command.generation() == Some(owner) && runtime.session_id() == session);
         let reply = match command {
-            Command::Status { .. } => Reply::State {
-                state: runtime.status(),
+            Command::Status { .. } => runtime.control_state(&snapshot)?,
+            Command::Skills { .. } => Reply::Skills {
+                skills: runtime.session_skills(&snapshot).await?,
             },
-            Command::Models { operation_id, .. } => {
-                let result = runtime.list_models(owner, operation_id).await?;
-                Reply::Models {
-                    catalog: sanitize_model_catalog(&result)?,
+            Command::Compact {
+                operation_id,
+                session_guard,
+                ..
+            } => {
+                if session_guard != snapshot.guard()
+                    || !runtime.compact_session(&snapshot, operation_id).await?
+                {
+                    return Ok(Reply::Rejected {});
                 }
+                Reply::Accepted {}
+            }
+            Command::Rename {
+                operation_id,
+                session_guard,
+                title,
+                ..
+            } => {
+                if session_guard != snapshot.guard()
+                    || !runtime
+                        .rename_session(&store, &snapshot, operation_id, &title)
+                        .await?
+                {
+                    return Ok(Reply::Rejected {});
+                }
+                Reply::Accepted {}
+            }
+            Command::Models { operation_id, .. } => {
+                let source = runtime.session_models(operation_id).await?;
+                let current = store.control_snapshot(id)?;
+                ensure!(current.scope == scope && current.guard() == snapshot.guard());
+                Reply::Models {
+                    model_catalog_identity: source.identity(
+                        session,
+                        &profile_identity,
+                        current.guard(),
+                    )?,
+                    catalog: source.catalog,
+                    current_model: source.applied.model,
+                    current_effort: source.applied.effort,
+                }
+            }
+            Command::Settings {
+                operation_id,
+                selection,
+                ..
+            } => {
+                if runtime.status() != ClaudeRuntimeStatus::Idle {
+                    return Ok(Reply::Rejected {});
+                }
+                let Ok(source) = runtime.session_models(Uuid::new_v4()).await else {
+                    return Ok(Reply::Rejected {});
+                };
+                let current = store.control_snapshot(id)?;
+                let identity = source.identity(session, &profile_identity, current.guard())?;
+                if current.scope != scope
+                    || current.guard() != snapshot.guard()
+                    || self.profile.store(target)?.1 != origin
+                    || validate_claude_creation_model(
+                        &selection,
+                        identity,
+                        Some(source.catalog.clone()),
+                    )
+                    .is_err()
+                {
+                    return Ok(Reply::Rejected {});
+                }
+                // From the first native write, any unconfirmed result retires the
+                // channel and leaves the desktop receipt unknown.
+                runtime
+                    .change_model(operation_id, &source, &selection)
+                    .await?;
+                ensure!(store.control_snapshot(id)?.scope == scope);
+                Reply::Accepted {}
             }
             Command::Approvals { .. } => Reply::Approvals {
                 requests: runtime.approvals(owner).await?,
             },
             Command::Send {
-                operation_id, text, ..
+                operation_id,
+                text,
+                plugins,
+                ..
             } => {
                 if runtime.status() != ClaudeRuntimeStatus::Idle {
                     return Ok(Reply::Rejected {});
                 }
-                runtime.send_text(owner, operation_id, &text).await?;
-                Reply::Accepted {}
+                if runtime
+                    .send_message(owner, operation_id, text, plugins)
+                    .await?
+                {
+                    Reply::Accepted {}
+                } else {
+                    Reply::Rejected {}
+                }
             }
             Command::Stop { operation_id, .. } => {
                 if !matches!(

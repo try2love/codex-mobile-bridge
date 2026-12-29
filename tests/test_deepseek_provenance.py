@@ -53,7 +53,7 @@ class ProvenanceTests(unittest.TestCase):
         with patch.object(provenance, 'packaged_source', return_value=(artifact, {'protocol': 1, 'revision': 11})):
             self.adapter._record_installation(artifact, previous=previous)
 
-    def response(self, revision=12, after_status=None):
+    def response(self, revision=13, after_status=None):
         owner = self
         class Opener:
             def open(self, request, timeout):
@@ -83,15 +83,17 @@ class ProvenanceTests(unittest.TestCase):
         self.assertEqual(self.peer.checkpoint_installation(), recorded)
         self.assertEqual(after, self.snapshot())
 
-    def test_source_changes_in_next_gateway_do_not_invalidate_trusted_install_or_id(self):
+    def test_trusted_old_install_preserves_identity_but_cannot_read_or_send(self):
         self.trusted_previous_install()
         before = self.snapshot()
         identity = json.loads(self.receipt.read_bytes())['installationId']
-        self.assertFalse(self.peer.discover_existing()['updateRequired'])
+        self.assertTrue(self.peer.discover_existing()['updateRequired'])
         with self.response(revision=11):
-            self.assertFalse(self.peer.call('status')['updateRequired'])
-            self.peer.call('send', 'isolated', {'text': 'fixture only'})
-        self.assertEqual(self.calls, ['status', 'status', 'send'])
+            self.assertTrue(self.peer.call('status')['updateRequired'])
+            for action in ('list', 'lifecycle', 'detail', 'send', 'quit'):
+                with self.assertRaises(ResumePreflightBlocked):
+                    self.peer.call(action, 'isolated')
+        self.assertEqual(self.calls, ['status']*6)
         self.assertEqual(before, self.snapshot())
         self.assertEqual(json.loads(self.receipt.read_bytes())['installationId'], identity)
         self.assertEqual(self.peer.receipts_path, self.request_ledger)

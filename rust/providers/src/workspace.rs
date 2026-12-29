@@ -451,6 +451,30 @@ pub fn download_snapshot_with_limit(
     })
 }
 
+/// Native Claude Code and Harness use the same trailing @file grammar.
+pub fn append_mentions(text: &mut String, files: Vec<WorkspaceReference>) -> Result<(), String> {
+    let mut mentions = Vec::with_capacity(files.len());
+    for file in files {
+        let mut path = file.path;
+        if path.contains('"') || path.chars().any(char::is_control) {
+            return Err("原生文件引用不支持此路径".into());
+        }
+        if file.kind == "directory" {
+            path.push('/');
+        }
+        mentions.push(if path.contains(char::is_whitespace) {
+            format!("@\"{path}\"")
+        } else {
+            format!("@{path}")
+        });
+    }
+    if !text.is_empty() && !mentions.is_empty() {
+        text.push_str("\n\n");
+    }
+    text.push_str(&mentions.join("\n"));
+    Ok(())
+}
+
 pub fn resolve_references(
     root: &Path,
     references: Vec<ReferenceInput>,

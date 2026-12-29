@@ -9,7 +9,7 @@ from bridge.clients.claude.adapter import Claude
 import bridge.clients.claude.model as claude_model
 from bridge.clients.errors import BridgeUnavailable
 from bridge.clients.manager import DesktopSessions
-from bridge.clients.claude.mailbox import FileDesktop, MAX_REQUEST
+from bridge.clients.claude.mailbox import CONNECTOR_REVISION, FileDesktop, MAX_REQUEST
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -45,14 +45,16 @@ class ClaudeContract(unittest.IsolatedAsyncioTestCase):
         self.rows = {'code': {'sessionId': 'code-native', 'cwd': '/project', 'model': 'api/code', 'effort': 'high', 'permissionMode': 'default', 'isRunning': True},
                      'cowork': {'sessionId': 'cowork-native', 'cwd': '/vm/work', 'userSelectedFolders': ['/host/project'], 'model': 'api/cowork'}}
         self.calls = []
-        self.adapter.desktop = Mock(connected=True, capabilities={kind: ['getAll', 'sendMessage', 'setModel', 'setEffort', 'setPermissionMode', 'getSupportedCommands', 'start'] for kind in self.rows})
+        self.adapter.desktop = Mock(connected=True, capabilities={kind: ['getAll', 'mobileList', 'mobileDetail', 'mobileHistory' if kind == 'code' else 'mobileTranscriptWindow', 'sendMessage', 'setModel', 'setEffort', 'setPermissionMode', 'getSupportedCommands', 'start'] for kind in self.rows})
         self.adapter.desktop.call = AsyncMock(side_effect=self.call)
 
     async def call(self, kind, method, *args, **kwargs):
         self.calls.append((kind, method, args))
-        if method == 'getAll': return [dict(self.rows[kind])]
+        if method == 'mobileList': return {surface: [dict(row)] for surface, row in self.rows.items()}
         if method == 'getSession': return dict(self.rows[kind])
-        if method == 'getTranscript': return [{'type': 'assistant', 'message': {'role': 'assistant', 'model': 'actual-model', 'content': 'answer'}}]
+        if method == 'mobileDetail':
+            return {'session': dict(self.rows[kind]), 'contextUsageStatus': 'unsupported', 'transcript': [
+                {'type': 'assistant', 'message': {'role': 'assistant', 'model': 'actual-model', 'content': 'answer'}}]}
         if method == 'mobileCatalog': return {'models': [{'id': self.rows[kind]['model'], 'name': 'Model', 'efforts': ['low', 'high'], 'defaultEffort': 'high'}], 'capabilities': {'models': True, 'effort': True}, 'skills': []}
         if method == 'setEffort': self.rows[kind]['effort'] = args[1]
         if method == 'setModel': self.rows[kind]['model'] = args[1]
@@ -314,11 +316,10 @@ class ClaudeContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(value['messages'][0]['model'], 'actual-model')
 
     async def test_batched_list_and_detail_need_only_two_mailbox_round_trips(self):
-        self.adapter.desktop.capabilities['code'] += ['mobileList', 'mobileDetail']
         async def call(kind, method, *args, **kwargs):
             self.calls.append((kind, method, args))
             if method == 'mobileList': return {surface: [row] for surface, row in self.rows.items()}
-            if method == 'mobileDetail': return {'session': self.rows[kind], 'transcript': []}
+            if method == 'mobileDetail': return {'session': self.rows[kind], 'transcript': [], 'contextUsageStatus': 'unsupported'}
             raise AssertionError('unnecessary unbatched read: '+method)
         self.adapter.desktop.call.side_effect = call
         listing = await self.adapter.dispatch('list', None, {})
@@ -380,7 +381,7 @@ class DesktopActionContract(unittest.IsolatedAsyncioTestCase):
         path = Path(self.temp.name)/'request.json'
         original = path.read_bytes()
         request = {'type': 'request', 'args': ['文字' * 32]}
-        exact_size = len(desktop.pack(request).encode('utf-8'))
+        exact_size = len(desktop.pack({**request, 'connectorRevision': CONNECTOR_REVISION}).encode('utf-8'))
         with patch('bridge.clients.claude.mailbox.MAX_REQUEST', exact_size - 1):
             with self.assertRaisesRegex(ValueError, '10 MiB'): desktop.write(request)
         self.assertEqual(path.read_bytes(), original)

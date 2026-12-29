@@ -43,7 +43,12 @@
     'claudeSessionCreate', 'zcodeOfficialParseLink', 'zcodeOfficialSaveLink', 'zcodeOfficialReadLink', 'zcodeOfficialAuthStatus', 'zcodeOfficialLoginStatus', 'zcodeOfficialLoginStart', 'zcodeOfficialLoginCancel', 'zcodeOfficialPrepare', 'zcodeOfficialConnect', 'zcodeOfficialBrowse', 'zcodeOfficialHistory', 'zcodeOfficialDisconnect', 'zcodeOfficialForget',
     'exportDeployment', 'copyDeployment', 'checkEntry', 'choose', 'copy',
     'codexRemoteStop', 'codexRemoteSend', 'codexCliCreation', 'codexRemoteCreation', 'codexWslCreation',
-    'claudeSessionCreationModels', 'claudeSessionApprovals', 'claudeSessionRespond', 'claudeRemoteSession',
+    'codexSessionModes', 'codexSessionGoal', 'codexSessionContinueTask',
+    'codexSessionConnections', 'codexSessionRelease',
+    'claudeSessionConnections', 'claudeSessionRelease',
+    'claudeSessionSkills', 'claudeSessionArchive', 'claudeSessionFork',
+    'codexSubagents',
+    'claudeSessionCreationModels', 'claudeSessionSettings', 'claudeSessionRename', 'claudeSessionCompact', 'claudeSessionStatus', 'claudeSessionApprovals', 'claudeSessionRespond', 'claudeRemoteSession',
   ];
   for (const action of actions) {
     bridge[action] = (value, expectedDataDir) => core.invoke('desktop_action', {action, value: value ?? null, expectedDataDir})

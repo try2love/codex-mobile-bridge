@@ -8,8 +8,6 @@ import stat
 import struct
 import time
 
-from bridge.features.sessions.stream_json import read_history_frames, write_history_frames
-
 MAX_FRAME = 64 * 1024 * 1024
 
 
@@ -32,7 +30,7 @@ def unpack(data):
     return value
 
 
-def read_packet(read, *, history=False):
+def read_packet(read):
     def exact(size):
         data = bytearray()
         while len(data) < size:
@@ -40,31 +38,23 @@ def read_packet(read, *, history=False):
             if not part:raise EOFError('本机服务连接已关闭')
             data.extend(part)
         return data
-    def receive():
-        size = struct.unpack('!I', exact(4))[0]
-        if not 0 < size <= MAX_FRAME:
-            raise ValueError('本机回执过大')
-        return bytes(exact(size))
-
-    result = read_history_frames(receive) if history else json.loads(receive())
+    size = struct.unpack('!I', exact(4))[0]
+    if not 0 < size <= MAX_FRAME:
+        raise ValueError('本机回执过大')
+    result = json.loads(exact(size))
     if not isinstance(result, dict):
         raise ValueError('本机回执格式无效')
     return result
 
 
-def write_packet(write, value, *, history=False):
-    def send(data):
-        offset = 0
-        while offset < len(data):
-            count = write(data[offset:])
-            if not count:
-                raise EOFError('本机服务连接已关闭')
-            offset += count
-
-    if history:
-        write_history_frames(value, lambda data: send(struct.pack('!I', len(data)) + data), MAX_FRAME)
-    else:
-        send(packet(value))
+def write_packet(write, value):
+    data = packet(value)
+    offset = 0
+    while offset < len(data):
+        count = write(data[offset:])
+        if not count:
+            raise EOFError('本机服务连接已关闭')
+        offset += count
 
 
 class LocalService:
@@ -75,7 +65,7 @@ class LocalService:
         self.peer_verifier = peer_verifier
         self.record = self.profile/'.local-services'/name/'ipc.json' if os.name == 'nt' else self.profile/(name+'-ipc.json')
 
-    def _exchange(self, request, timeout=130, *, history=False):
+    def _exchange(self, request, timeout=130):
         if os.name == 'nt':
             from bridge.platforms.windows import local_service as native
             dispatched = False
@@ -97,7 +87,7 @@ class LocalService:
                         dispatched = True
                         return pipe.send(data, timeout=deadline-time.monotonic())
                     write_packet(send, {'token': record['token'], 'request': request})
-                    result = read_packet(lambda size: pipe.recv(size, timeout=deadline-time.monotonic()), history=history)
+                    result = read_packet(lambda size: pipe.recv(size, timeout=deadline-time.monotonic()))
             except (OSError, ValueError, EOFError, KeyError, TypeError) as exc:
                 if not dispatched:
                     raise LocalRequestNotSent(str(exc)) from exc

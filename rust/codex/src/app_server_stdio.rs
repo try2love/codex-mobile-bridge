@@ -100,6 +100,11 @@ impl StdioAppServer {
                 "Codex runtime belongs to a different data directory".into(),
             ));
         }
+        if crate::app_server::current_server_version(&info).is_none() {
+            return Err(StdioRequestError::NotSent(
+                "请升级到当前版本的 Codex app-server".into(),
+            ));
+        }
         server
             .notify("initialized", json!({}))
             .await
@@ -107,6 +112,18 @@ impl StdioAppServer {
                 StdioRequestError::Unknown(message) => StdioRequestError::NotSent(message),
                 other => other,
             })?;
+        let diagnostics = server.request("server/diagnostics", json!({})).await;
+        let verified = server.child.id().is_some_and(|pid| {
+            diagnostics
+                .as_ref()
+                .is_ok_and(|reply| crate::app_server::matches_server_process(reply, pid))
+        });
+        if !verified {
+            let _ = server.close().await;
+            return Err(StdioRequestError::NotSent(
+                "无法确认 Codex 原生连接属于当前 stdio 子进程".into(),
+            ));
+        }
         server.server_info = info;
         Ok(server)
     }
@@ -421,13 +438,16 @@ mod tests {
                     response["error"] = json!({"code":-32000,"message":"server error"});
                 } else {
                     response["result"] = match method {
+                        "server/diagnostics" => {
+                            json!({"process":{"id":std::process::id()},"gauges":[]})
+                        }
                         "thread/start" => {
                             json!({"thread":{"id":"00000000-0000-4000-8000-000000000201"}})
                         }
                         "thread/read" => {
                             json!({"thread":{"id":"00000000-0000-4000-8000-000000000201"}})
                         }
-                        _ => json!({"codexHome":home,"userAgent":"fake"}),
+                        _ => json!({"codexHome":home,"userAgent":"fixture/0.180.0"}),
                     };
                 }
                 writeln!(protocol, "{response}")?;

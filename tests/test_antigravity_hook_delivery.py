@@ -7,6 +7,7 @@ from unittest import mock
 
 from bridge.clients.antigravity import hook_ipc
 from bridge.clients.antigravity.hook_ipc import HookIPCServer, _write_frame
+from antigravity_hook_fixture import native_hook
 
 
 class HookDeliveryTests(unittest.TestCase):
@@ -20,7 +21,8 @@ class HookDeliveryTests(unittest.TestCase):
     def failed_reply(self, failure):
         client, server = socket.socketpair()
         self.addCleanup(client.close)
-        _write_frame(client, {'token': self.server.token, 'event': 'post_invocation', 'payload': {}})
+        _write_frame(client, {'token': self.server.token, 'event': 'post_invocation',
+                              'payload': native_hook('post_invocation')})
         client.shutdown(socket.SHUT_WR)
         with mock.patch('bridge.clients.antigravity.hook_ipc._write_frame', side_effect=failure):
             self.server._handle_client(server)
@@ -57,7 +59,7 @@ class HookDeliveryTests(unittest.TestCase):
         self.failed_reply(partial)
         self.assertEqual([x['id'] for x in self.server.get_queued_items('chat')], [queued['id']])
         self.assertEqual(json.loads(self.server.queues_file.read_text())['chat'][0]['id'], queued['id'])
-        self.assertEqual(self.server.dispatch_hook_event('post_invocation', {}), {})
+        self.assertEqual(self.server.dispatch_hook_event('post_invocation', native_hook('post_invocation')), {})
 
     def test_save_json_cleans_tmp_and_handle_client_bounds_timeout_and_resolver_errors(self):
         target = self.server.permissions_file
@@ -69,7 +71,8 @@ class HookDeliveryTests(unittest.TestCase):
         client, server = socket.socketpair()
         self.addCleanup(client.close)
         self.addCleanup(server.close)
-        _write_frame(client, {'token': self.server.token, 'event': 'pre_tool_use', 'payload': {}})
+        _write_frame(client, {'token': self.server.token, 'event': 'pre_tool_use',
+                              'payload': native_hook('pre_tool_use')})
         client.shutdown(socket.SHUT_WR)
         timeouts = []
 

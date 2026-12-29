@@ -141,6 +141,26 @@ impl LocalRuntime {
                 "Codex 原生服务属于其他数据目录，已拒绝连接".into(),
             ));
         }
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            let diagnostics = client
+                .request(
+                    client.generation(),
+                    "server/diagnostics",
+                    serde_json::json!({}),
+                    connect_timeout,
+                    None,
+                )
+                .await;
+            if !diagnostics.as_ref().is_ok_and(|reply| {
+                crate::app_server::matches_server_process(reply, before_owner.pid)
+            }) {
+                client.close().await;
+                return Err(AppServerError::Unsupported(
+                    "无法确认 Codex 原生连接属于已核验的控制端点进程".into(),
+                ));
+            }
+        }
         #[cfg(windows)]
         {
             let after = async {
@@ -395,12 +415,7 @@ fn runtime_owner_identity(
     let codex_home = canonical_windows_path(&runtime.home)?;
     let selected_executable = CanonicalPath::new(socket_owner.image.clone(), PathFlavor::Windows)
         .map_err(|error| AppServerError::Unsupported(error.to_string()))?;
-    let selected_version = client
-        .server_info()
-        .get("userAgent")
-        .and_then(serde_json::Value::as_str)
-        .and_then(|agent| agent.rsplit_once('/').map(|(_, version)| version.trim()))
-        .filter(|version| !version.is_empty() && version.len() <= 128)
+    let selected_version = crate::app_server::current_server_version(client.server_info())
         .ok_or_else(|| AppServerError::Unsupported("Codex 原生服务未提供可验证的版本身份".into()))?
         .to_owned();
     let socket_path = canonical_control_socket_path(&runtime.socket_path)?;
@@ -495,11 +510,7 @@ fn runtime_owner_identity_linux(
     }
     let selected_executable = CanonicalPath::new(socket_owner.image, PathFlavor::Posix)
         .map_err(|error| AppServerError::Unsupported(error.to_string()))?;
-    let selected_version = server_info
-        .get("userAgent")
-        .and_then(serde_json::Value::as_str)
-        .and_then(|agent| agent.rsplit_once('/').map(|(_, version)| version.trim()))
-        .filter(|version| !version.is_empty() && version.len() <= 128)
+    let selected_version = crate::app_server::current_server_version(server_info)
         .ok_or_else(|| AppServerError::Unsupported("Codex 原生服务未提供可验证的版本身份".into()))?
         .to_owned();
     let socket_path = canonical_control_socket_path(&runtime.socket_path)?;

@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, ensure};
+use bridge_domain::subagents::{MAX_TURNS, SavedMessage, SavedTurn, Status};
 use bridge_domain::{
     Activity, ActivityFile, CommandAction, History, HistoryContext, HistoryOutcome, HistoryPage,
     HistoryRole, HistoryRow, LocalImageReference, Message, Session, Text, Turn,
@@ -44,13 +45,89 @@ pub fn checked_path(root: &Path, path: PathBuf) -> Result<PathBuf> {
 }
 
 pub fn load(root: &Path, session: Session, path: PathBuf, limit: u16) -> Result<History> {
+    let (recent, has_more) = recorded_turns(root, session.id, path, limit)?;
+    let turns = recent
+        .into_iter()
+        .map(|turn| Turn {
+            id: turn.id,
+            items: turn.items.into_iter().map(|(message, _)| message).collect(),
+        })
+        .collect();
+    Ok(History {
+        session,
+        turns,
+        has_more,
+    })
+}
+
+struct RecordedTurn {
+    id: String,
+    status: Option<Status>,
+    first_input_time: Option<String>,
+    items: Vec<(Message, Option<String>)>,
+}
+
+pub(super) fn subagent_turns(
+    root: &Path,
+    id: uuid::Uuid,
+    path: PathBuf,
+) -> Result<(Vec<SavedTurn>, bool)> {
+    let (recent, has_more) = recorded_turns(root, id, path, MAX_TURNS as u16)?;
+    let turns = recent
+        .into_iter()
+        .map(|turn| SavedTurn {
+            id: turn.id,
+            status: turn.status,
+            messages: turn
+                .items
+                .into_iter()
+                .filter_map(|(message, timestamp)| {
+                    let (id, kind, role, text) = match message {
+                        Message::UserMessage { id, content, .. } => {
+                            let text = content
+                                .into_iter()
+                                .map(|Text::Text { text }| text)
+                                .collect::<String>();
+                            (id, "userMessage".into(), HistoryRole::User, text)
+                        }
+                        Message::AgentMessage { id, text } => {
+                            (id, "agentMessage".into(), HistoryRole::Assistant, text)
+                        }
+                        Message::ReasoningMessage { id, text } => {
+                            (id, "reasoning".into(), HistoryRole::Activity, text)
+                        }
+                        Message::ActivityMessage { id, activity } => {
+                            let text = activity_text(&activity);
+                            (id, activity.kind, HistoryRole::Activity, text)
+                        }
+                    };
+                    (!text.is_empty()).then_some(SavedMessage {
+                        id,
+                        kind,
+                        role,
+                        text,
+                        timestamp,
+                    })
+                })
+                .collect(),
+        })
+        .collect();
+    Ok((turns, !has_more))
+}
+
+fn recorded_turns(
+    root: &Path,
+    thread: uuid::Uuid,
+    path: PathBuf,
+    limit: u16,
+) -> Result<(VecDeque<RecordedTurn>, bool)> {
     let mut file = File::open(checked_path(root, path)?)?;
     let length = file.metadata()?.len();
     let mut header = String::new();
     BufReader::new((&mut file).take(1024 * 1024)).read_line(&mut header)?;
     let meta: Value = serde_json::from_str(&header)?;
     ensure!(
-        meta["type"] == "session_meta" && meta["payload"]["id"] == session.id.to_string(),
+        meta["type"] == "session_meta" && meta["payload"]["id"] == thread.to_string(),
         "rollout identity mismatch"
     );
     let offset = length.saturating_sub(WINDOW);
@@ -77,19 +154,20 @@ pub fn load(root: &Path, session: Session, path: PathBuf, limit: u16) -> Result<
         let Ok(record) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
-        check_thread(&record["payload"], session.id)?;
+        check_thread(&record["payload"], thread)?;
         let projected = calls.observe(&record);
         let payload = projected.as_ref().unwrap_or(&record["payload"]);
-        if (record["type"] == "event_msg" && payload["type"] == "task_started")
-            || record["type"] == "turn_context"
-        {
+        let started = record["type"] == "event_msg" && payload["type"] == "task_started";
+        if started || record["type"] == "turn_context" {
             if let Some(turn) = payload["turn_id"].as_str()
                 && turns
                     .back()
-                    .is_none_or(|previous: &Turn| previous.id != turn)
+                    .is_none_or(|previous: &RecordedTurn| previous.id != turn)
             {
-                turns.push_back(Turn {
+                turns.push_back(RecordedTurn {
                     id: turn.into(),
+                    status: started.then_some(Status::InProgress),
+                    first_input_time: if started { timestamp(&record) } else { None },
                     items: Vec::new(),
                 });
                 if turns.len() > limit {
@@ -99,12 +177,23 @@ pub fn load(root: &Path, session: Session, path: PathBuf, limit: u16) -> Result<
             }
             continue;
         }
-        if projected.is_none() && !direct_item(&record) {
-            continue;
-        }
         let Some(turn) = turns.back_mut() else {
             continue;
         };
+        if record["type"] == "event_msg"
+            && payload
+                .get("turn_id")
+                .is_none_or(|id| id == turn.id.as_str())
+        {
+            match payload["type"].as_str() {
+                Some("task_complete") => turn.status = Some(Status::Completed),
+                Some("turn_aborted") => turn.status = Some(Status::Interrupted),
+                _ => {}
+            }
+        }
+        if projected.is_none() && !direct_item(&record) {
+            continue;
+        }
         if payload["type"] == "reasoning" {
             let Some(text) = reasoning_summary(payload) else {
                 continue;
@@ -113,7 +202,8 @@ pub fn load(root: &Path, session: Session, path: PathBuf, limit: u16) -> Result<
                 .as_str()
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("reasoning-{cursor}"));
-            turn.items.push(Message::ReasoningMessage { id, text });
+            turn.items
+                .push((Message::ReasoningMessage { id, text }, timestamp(&record)));
             continue;
         }
         if let Some(activity) = project_activity(payload) {
@@ -121,7 +211,10 @@ pub fn load(root: &Path, session: Session, path: PathBuf, limit: u16) -> Result<
                 .as_str()
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("activity-{cursor}"));
-            turn.items.push(Message::ActivityMessage { id, activity });
+            turn.items.push((
+                Message::ActivityMessage { id, activity },
+                timestamp(&record),
+            ));
             continue;
         }
         if payload["type"] != "message" {
@@ -136,25 +229,26 @@ pub fn load(root: &Path, session: Session, path: PathBuf, limit: u16) -> Result<
             .as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| format!("rollout-{cursor}"));
-        match payload["role"].as_str() {
-            Some("user") => turn.items.push(Message::UserMessage {
+        let message = match payload["role"].as_str() {
+            Some("user") => Message::UserMessage {
                 id,
                 content: vec![Text::Text { text }],
                 local_images,
-            }),
-            Some("assistant") => turn.items.push(Message::AgentMessage { id, text }),
-            _ => {}
+            },
+            Some("assistant") => Message::AgentMessage { id, text },
+            _ => continue,
+        };
+        let mut time = timestamp(&record);
+        if matches!(message, Message::UserMessage { .. }) {
+            time = time.or(turn.first_input_time.take());
         }
+        turn.items.push((message, time));
     }
     ensure!(
         length <= WINDOW || !turns.is_empty(),
         "no complete turn in bounded history window"
     );
-    Ok(History {
-        session,
-        turns: turns.into(),
-        has_more,
-    })
+    Ok((turns, has_more))
 }
 
 fn timestamp(record: &Value) -> Option<String> {

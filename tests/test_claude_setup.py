@@ -898,7 +898,7 @@ class ClaudeNativeConnection(unittest.TestCase):
     def test_transformed_console_script_preserves_file_protocol_behavior(self):
         source = (ROOT/'bridge/clients/claude/connector.js').read_text(encoding='utf-8')
         config = {'cwd': 'D:/fixture', 'request': 'request.json', 'response': 'response.json',
-                  'token': 'test', 'generation': 'run', 'reconnect': True, 'connectorRevision': 5}
+                  'token': 'test', 'generation': 'run', 'reconnect': True, 'connectorRevision': CONNECTOR_REVISION}
         for multiline in (False, True):
             with self.subTest(multiline=multiline):
                 target = self.root/f'connector-{multiline}.js'

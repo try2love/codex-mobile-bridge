@@ -7,7 +7,16 @@ async fn claude_control_is_opt_in_local_authenticated_and_csrf_protected() {
     let mut fixture = api_fixture(None);
     let session = format!("claude:fixture:{}", Uuid::new_v4());
     let body = json!({"sessionId":session,"id":Uuid::new_v4(),"expectedState":"a".repeat(64)});
-    for action in ["resume", "send", "respond", "stop"] {
+    let catalog = format!("{BASE}/catalog?sessionId={session}&section=models");
+    assert_eq!(
+        api_request(&fixture, Method::GET, &catalog, Value::Null)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    for action in [
+        "resume", "send", "respond", "stop", "settings", "rename", "compact",
+    ] {
         let path = format!("{BASE}/{action}");
         let (status, _) = api_request(&fixture, Method::POST, &path, body.clone()).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
@@ -17,19 +26,118 @@ async fn claude_control_is_opt_in_local_authenticated_and_csrf_protected() {
         let (status, ..) = raw_request(&fixture, Method::POST, &path, &headers, true).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
     }
+    let upload = format!(
+        "{BASE}/uploads?sessionId={session}&id={}&name=draft.txt",
+        Uuid::new_v4()
+    );
+    let headers = [("origin", "http://127.0.0.1:18765")];
+    for (logged_in, expected) in [
+        (false, StatusCode::UNAUTHORIZED),
+        (true, StatusCode::FORBIDDEN),
+    ] {
+        let (status, ..) = raw_request(&fixture, Method::POST, &upload, &headers, logged_in).await;
+        assert_eq!(status, expected);
+    }
     let gateway = Arc::get_mut(&mut fixture.service).unwrap();
     gateway.local_management = false;
     gateway.claude_controls.enable_for_test();
+    assert_eq!(
+        api_request(&fixture, Method::GET, &catalog, Value::Null)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
     let path = format!("{BASE}/resume");
     let (status, _) = api_request(&fixture, Method::POST, &path, body.clone()).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     Arc::get_mut(&mut fixture.service).unwrap().local_management = true;
+    let (status, _) = api_request(&fixture, Method::POST, &upload, json!("draft")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    for fields in [
+        json!({"attachments":[{"path":"/other"}]}),
+        json!({"attachments":vec![Uuid::new_v4(); 10], "references":[{"path":"src", "absolutePath":"/src"}]}),
+        json!({"images":[{"type":"image","source":"direct"}]}),
+    ] {
+        let mut send = body.clone();
+        send["text"] = json!("hello");
+        send["mode"] = json!("send");
+        send.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let (status, _) = api_request(&fixture, Method::POST, &format!("{BASE}/send"), send).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let mut command = body.clone();
+    command["text"] = json!("/compact");
+    command["mode"] = json!("send");
+    for action in ["compact", "send"] {
+        assert_eq!(
+            api_request(
+                &fixture,
+                Method::POST,
+                &format!("{BASE}/{action}"),
+                command.clone()
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(
+        api_request(&fixture, Method::GET, &catalog, Value::Null)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    let mut settings = body.clone();
+    settings["model"] = json!("default");
+    settings["modelCatalogIdentity"] = json!("a".repeat(64));
+    settings["permissionMode"] = json!("bypassPermissions");
+    assert_eq!(
+        api_request(
+            &fixture,
+            Method::POST,
+            &format!("{BASE}/settings"),
+            settings
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let mut rename = body.clone();
+    rename["title"] = json!("title");
+    rename["cwd"] = json!("/other");
+    assert_eq!(
+        api_request(&fixture, Method::POST, &format!("{BASE}/rename"), rename)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
     let mut remote = body.clone();
     remote["sessionId"] = json!(format!(
         "claude:remote-{}:{}",
         "c".repeat(64),
         Uuid::new_v4()
     ));
+    assert_eq!(
+        api_request(
+            &fixture,
+            Method::POST,
+            &format!("{BASE}/compact"),
+            remote.clone()
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, _) = api_request(
+        &fixture,
+        Method::POST,
+        &format!("{BASE}/rename"),
+        remote.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, _) = api_request(&fixture, Method::POST, &path, remote).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let mut forged = body.clone();
@@ -39,6 +147,58 @@ async fn claude_control_is_opt_in_local_authenticated_and_csrf_protected() {
     let (status, _) =
         api_request(&fixture, Method::POST, &format!("{path}?entry=other"), body).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn claude_prediction_requires_an_authenticated_local_owner_and_never_samples() {
+    let mut fixture = api_fixture(None);
+    let path = format!("{BASE}/prediction");
+    let mut body = json!({"sessionId":format!("claude:fixture:{}", Uuid::new_v4()),
+        "sourceTurnId":"a".repeat(32), "predictionId":"b".repeat(24), "generate":false});
+    let headers = [("origin", "http://127.0.0.1:18765")];
+    assert_eq!(
+        raw_request(&fixture, Method::POST, &path, &headers, false)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        raw_request(&fixture, Method::POST, &path, &headers, true)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        api_request(&fixture, Method::POST, &path, body.clone())
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let gateway = Arc::get_mut(&mut fixture.service).unwrap();
+    gateway.claude_controls.enable_for_test();
+    gateway.local_management = false;
+    assert_eq!(
+        api_request(&fixture, Method::POST, &path, body.clone())
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    Arc::get_mut(&mut fixture.service).unwrap().local_management = true;
+    let post = |body| api_request(&fixture, Method::POST, &path, body);
+    assert_eq!(post(body.clone()).await.0, StatusCode::CONFLICT);
+    let mut extra = body.clone();
+    extra["text"] = json!("untrusted");
+    assert!(post(extra).await.0.is_client_error());
+    body["generate"] = json!(true);
+    assert_eq!(post(body.clone()).await.0, StatusCode::FORBIDDEN);
+    body["generate"] = json!(false);
+    body["sessionId"] = json!(format!(
+        "claude:remote-{}:{}",
+        "c".repeat(64),
+        Uuid::new_v4()
+    ));
+    assert_eq!(post(body).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(fixture.fake.state.lock().unwrap().launches, 0);
 }
 
 #[tokio::test]

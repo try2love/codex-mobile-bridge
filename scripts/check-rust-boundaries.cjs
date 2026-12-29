@@ -32,7 +32,7 @@ const external = {
   'bridge-relay': ['anyhow', 'axum', 'base64', 'flate2', 'futures-util', 'hex', 'rand', 'rusqlite', 'serde', 'serde_json', 'sha2', 'subtle', 'tokio', 'tokio-stream', 'tokio-util'],
   'bridge-model-catalog': ['reqwest', 'serde_json'],
   'bridge-app': ['anyhow', 'async-trait', 'uuid'],
-  'bridge-claude': ['anyhow', 'base64', 'serde', 'serde_json', 'sha2', 'tokio', 'uuid'],
+  'bridge-claude': ['anyhow', 'base64', 'semver', 'serde', 'serde_json', 'sha2', 'time', 'tokio', 'uuid'],
   'bridge-zcode': ['base64', 'futures-util', 'reqwest', 'rusqlite', 'serde', 'serde_json', 'sha2', 'tokio', 'tokio-tungstenite', 'url', 'uuid', 'zeroize'],
   'bridge-providers': ['anyhow', 'base64', 'hex', 'hmac', 'reqwest', 'rusqlite', 'serde', 'serde_json', 'sha2', 'tempfile', 'time', 'tokio', 'url', 'uuid', 'zeroize'],
   'bridge-desktop': ['anyhow', 'aws-lc-rs', 'base64', 'hex', 'open', 'reqwest', 'serde', 'serde_json', 'sha2', 'tauri', 'tauri-build', 'tauri-plugin-dialog', 'tempfile', 'tokio', 'uuid', 'windows-sys', 'zeroize'],
@@ -70,10 +70,16 @@ assert.ok(desktopPackage.features['installed-windows-package'], 'The desktop mus
 const desktopEntrypoint = fs.readFileSync(path.join(root, 'rust', 'desktop', 'src', 'desktop.rs'), 'utf8');
 assert.match(desktopEntrypoint, /tauri::async_runtime::set\(runtime\.handle\(\)\.clone\(\)\)/, 'The desktop must own its asynchronous runtime instead of leaving child cleanup to a process-exit destructor');
 assert.match(desktopEntrypoint, /tauri::RunEvent::ExitRequested \{ code, api, \.\. \}/, 'The desktop must coordinate shutdown before accepting a Tauri exit request');
-assert.match(desktopEntrypoint, /api\.prevent_exit\(\)/, 'Tauri process exit must remain pending while the Bridge-owned children shut down');
-assert.match(desktopEntrypoint, /runtime\.block_on\(shutdown\.shutdown\(\)\)/, 'Bridge-owned subprocesses must close before the desktop runtime is dropped');
-assert.ok(desktopEntrypoint.indexOf('runtime.block_on(shutdown.shutdown())') < desktopEntrypoint.indexOf('drop(runtime)'), 'The managed Tauri runtime must wait for owned-subprocess cleanup before it is dropped');
-assert.ok(desktopEntrypoint.indexOf('drop(runtime)') < desktopEntrypoint.indexOf('exit_app.exit(exit_code)'), 'Tauri can accept exit only after its background runtime is fully stopped');
+// Session commands also drop handles named runtime. Only the ExitRequested arm owns Tokio.
+const exitHandler = desktopEntrypoint.match(/tauri::RunEvent::ExitRequested \{ code, api, \.\. \} => \{[\s\S]*?^        \}/m)?.[0];
+assert.ok(exitHandler, 'The desktop exit handler must be present');
+const prevented = exitHandler.indexOf('api.prevent_exit()');
+const cleaned = exitHandler.indexOf('runtime.block_on(shutdown.shutdown())');
+const dropped = exitHandler.indexOf('drop(runtime)');
+const exited = exitHandler.indexOf('exit_app.exit(exit_code)');
+assert.ok(prevented >= 0 && prevented < cleaned, 'Tauri process exit must remain pending while the Bridge-owned children shut down');
+assert.ok(cleaned < dropped, 'The managed Tauri runtime must wait for owned-subprocess cleanup before it is dropped');
+assert.ok(dropped < exited, 'Tauri can accept exit only after its background runtime is fully stopped');
 const cliTree = execFileSync('cargo', ['tree', '--locked', '-p', 'bridge-cli', '--edges', 'normal,build', '--prefix', 'none'], {cwd: root, encoding: 'utf8'});
 assert.doesNotMatch(cliTree, /^(?:bridge-desktop|tauri(?:-\S+)?|wry|gtk|webkit2gtk|tray-icon|gio) /m, 'The CLI must build without a desktop runtime');
 const relayTree = execFileSync('cargo', ['tree', '--locked', '-p', 'bridge-relay', '--edges', 'normal,build', '--prefix', 'none'], {cwd: root, encoding: 'utf8'});
@@ -127,9 +133,8 @@ const retiredDesktopFrontendMarkers = [
 ];
 const frontendResourceExtensions = /\.(?:html|js|json|css)$/;
 function desktopFrontendFiles() {
-  const generated = path.join(root, 'rust', 'desktop', 'frontend');
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-  const files = fs.existsSync(generated) ? sourceFiles(generated, frontendResourceExtensions) : [];
+  const files = [path.join(root, 'rust', 'desktop', 'adapter.js')];
   for (const configured of manifest.build?.files || []) {
     const relative = configured.replace(/\/\*+$/, '');
     if (relative === 'desktop') {

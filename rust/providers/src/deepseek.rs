@@ -2,6 +2,7 @@
 //! desktop account panel and the CLI gateway share the same identity checks.
 mod connection;
 mod control;
+mod creation;
 mod identity;
 mod notifications;
 mod transcript;
@@ -17,8 +18,11 @@ use std::{collections::HashSet, path::PathBuf};
 use uuid::Uuid;
 
 pub use connection::Verified;
-pub use control::{Answer, ControlState, Message, Operation, Prepared, Selection};
-pub use identity::{CHANGED, Pinned, discover, private_json, verify_legacy_package};
+pub use control::{
+    Answer, ControlState, ExpectedGoal, GoalChange, Message, Mode, Operation, Prepared, Selection,
+};
+pub use creation::Creation;
+pub use identity::{CHANGED, Pinned, discover, private_json};
 pub use notifications::{Notice, NotificationScanner};
 
 const INVALID: &str = "Harness 历史响应无效";
@@ -56,13 +60,42 @@ struct Session {
     goal: Value,
     #[serde(default)]
     permission_mode: Value,
+    #[serde(default)]
+    permission_label: Value,
+    #[serde(default)]
+    collaboration_mode: Value,
+    #[serde(default)]
+    suggestion_seq: Value,
+    #[serde(default)]
+    context_usage: Value,
 }
 
 impl Session {
+    fn pressure(&self) -> Option<Value> {
+        let usage = &self.context_usage;
+        let used = usage["usedTokens"]
+            .as_u64()
+            .filter(|n| *n <= MAX_SEQUENCE)?;
+        let limit = usage["contextWindow"]
+            .as_u64()
+            .filter(|n| (1..=MAX_SEQUENCE).contains(n))?;
+        let pressure = usage["pressureTokens"]
+            .as_u64()
+            .filter(|n| *n <= MAX_SEQUENCE);
+        Some(
+            json!({"usedTokens":used,"contextWindow":limit,"pressureTokens":pressure,
+            "estimated":usage["estimated"].as_bool()?}),
+        )
+    }
+
     // The native controller can reuse the same id in another profile. Scope
     // client caches, deep links and selected projects to the plugin instance.
+    fn public_uuid(&self, instance: Uuid) -> Uuid {
+        Uuid::new_v5(&instance, self.id.as_bytes())
+    }
+
     fn public_id(&self, instance: Uuid) -> String {
-        Uuid::new_v5(&instance, self.id.as_bytes()).to_string()
+        self.public_uuid(instance).to_string()
     }
 
     fn summary(&self, instance: Uuid) -> Value {
@@ -74,11 +107,13 @@ impl Session {
             "backend":"deepseek","mode":"desktop","title":self.title,"cwd":self.cwd,
             "updatedAt":updated,"archived":self.archived,"projectId":self.project_id,
             "projectName":self.project_name,"model":self.model,"effort":self.effort,
+            "contextUsage":self.pressure(),
             "connected":false,"readOnly":true,"runtimeKnown":false,"requests":[],
             "connectionState":"history-only","status":"unknown",
             "capabilities":{"resume":false,"send":false,"interrupt":false,"approve":false,
               "rename":false,"archive":false,"unarchive":false,"create":false,"models":false,
-              "effort":false,"permissions":false,"attachments":false,"skills":false,"queue":false,"steer":false}})
+              "effort":false,"permissions":false,"attachments":false,"skills":false,"queue":false,"steer":false,
+              "plan":false,"goal":false}})
     }
 }
 

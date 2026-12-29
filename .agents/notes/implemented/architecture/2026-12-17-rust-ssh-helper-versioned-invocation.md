@@ -10,7 +10,7 @@ Rust helper 的 stdio 协议与 Linux x64 隔离烟测已经可用，但 transpo
 
 `bridge-transport::Remote` 将 helper 的 SemVer 版本与 64 位 SHA-256 作为独立身份字段。版本只接受三段数字及可选的 ASCII prerelease，拒绝空白、前导零和 shell 控制字符；摘要只接受十六进制并规范为小写。远端程序固定从目标用户 `$HOME/.cache/codex-mobile-bridge/<version>-<digest>/bridge-remote` 启动，先要求目标为普通非符号链接文件，再逐次重算 SHA-256 后执行，并将该目录作为 `BRIDGE_HELPER_CACHE`。版本与摘要变化时使用不同目录，旧缓存不被覆盖。
 
-每次调用固定启用 `BatchMode=yes`、`StrictHostKeyChecking=yes`、`UpdateHostKeys=no`，并关闭 agent forwarding、本地/远程端口转发、SSH connection multiplexing 与 local command；同时禁用 PTY 并设置连接超时。未知或变更的 host key 必须由 OpenSSH 拒绝，本实现不接受新密钥、不降级校验，也不复用任意网页提供的 SSH 目标。当前 stdio 协议为 [v9](2026-12-21-tauri-managed-ssh-helper.md)。`Hello` 必须返回清单所选平台、架构和预期助手版本。
+每次调用固定启用 `BatchMode=yes`、`StrictHostKeyChecking=yes`、`UpdateHostKeys=no`，并关闭 agent forwarding、本地/远程端口转发、SSH connection multiplexing 与 local command；同时禁用 PTY 并设置连接超时。未知或变更的 host key 必须由 OpenSSH 拒绝，本实现不接受新密钥、不降级校验，也不复用任意网页提供的 SSH 目标。当前 stdio 协议为 [v13](2026-12-21-tauri-managed-ssh-helper.md)。`Hello` 必须返回清单所选平台、架构和预期助手版本。
 
 HostId 到别名的解析由 `bridge-codex` 登记适配器负责。调用者必须从当前 Codex 目录重新解析唯一主机。安装只接受[桌面原生对话框](2026-12-21-tauri-managed-ssh-helper.md)或[Linux 前台控制台](2026-12-23-rust-linux-cli-ssh-readonly-helper.md)复核后的目标。`install_ssh_helper` 在启动 SSH 前核对助手的文件身份、大小和摘要。远端按用户核验目录所有者和权限。新版本在 `0700` 临时目录校验完成后无覆盖发布，同一版本目录必须完整匹配才可复用。
 

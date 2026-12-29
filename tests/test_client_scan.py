@@ -71,7 +71,7 @@ class FakeDeepSeek:
             if not self.connected:
                 raise BridgeUnavailable('not connected')
             return {'connected': True, 'configured': self.configured, 'bridgeRevision': self.revision}
-        return {'complete': True, 'bridgeRevision': 3, 'sessions': []}
+        return {'complete': True, 'bridgeRevision': 13, 'sessions': []}
 
 
 class ClientScanTests(unittest.TestCase):
@@ -243,7 +243,7 @@ class ClientScanTests(unittest.TestCase):
 
     def test_verified_account_does_not_implicitly_enable_a_new_client(self):
         self.deepseek.connected = self.deepseek.configured = True
-        self.deepseek.revision = 3
+        self.deepseek.revision = 13
         self.manager.config['autoEnableDiscovered'] = True
         row = self.scan()['deepseek']
         self.assertTrue(row['configured'])

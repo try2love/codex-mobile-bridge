@@ -16,6 +16,8 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlencode
 
+from bridge.clients.codex.configuration import current_app_server
+
 
 class CreationError(RuntimeError):
     pass
@@ -106,8 +108,10 @@ def _runtime_operation(executable, codex_home, cwd, operation, *, failure_messag
             return result['result']
 
     try:
-        request('initialize', {'clientInfo': {'name': 'codex_mobile_bridge', 'version': '0.2'},
-                               'capabilities': {'experimentalApi': True}})
+        info = request('initialize', {'clientInfo': {'name': 'codex_mobile_bridge', 'version': '0.2'},
+                                      'capabilities': {'experimentalApi': True}})
+        if not current_app_server(info):
+            raise CreationUnavailable('Codex 原生协议不匹配，请更新运行时')
         process.stdin.write('{"method":"initialized"}\n')
         process.stdin.flush()
         result = operation(request)
@@ -327,7 +331,11 @@ def save_new_thread(request, thread, title):
     else:
         # Native placement flushes the empty rollout before another client resumes
         # it. Preserve its initial section; never apply this to an existing chat.
-        request('thread/section/move', {'threadId': thread['id'], 'sectionId': thread.get('sectionId')})
+        section = thread.get('section')
+        if 'section' not in thread or (section is not None and (not isinstance(section, dict)
+                or not isinstance(section.get('id'), str) or not section['id'].strip())):
+            raise CreationError('聊天已创建，但原始分区未确认，请核对原会话')
+        request('thread/section/move', {'threadId': thread['id'], 'sectionId': section and section['id']})
 
 
 def create_empty(executable, codex_home, cwd, title, project=None, model=None, effort=None):
@@ -335,7 +343,7 @@ def create_empty(executable, codex_home, cwd, title, project=None, model=None, e
     supported = project is not None and _native_project_support(executable, project.get('required', False))
     def create(request):
         project_id = _native_project(request, cwd, project) if supported else None
-        params = {'cwd': cwd, 'ephemeral': False, **overrides}
+        params = {'cwd': cwd, 'ephemeral': False, 'historyMode': 'paginated', **overrides}
         if project_id is not None:
             params['projectId'] = project_id
         result = request('thread/start', params)
@@ -345,10 +353,20 @@ def create_empty(executable, codex_home, cwd, title, project=None, model=None, e
             raise CreationError('聊天已创建，但模型或思考强度尚未确认，请检查原会话；不会重复创建')
         if project_id is not None and result['thread'].get('projectId') != project_id:
             raise CreationError('聊天已创建但原生项目归属未确认，请检查电脑 App，不要重复创建')
-        save_new_thread(request, result['thread'], title)
-        saved = request('thread/read', {'threadId': thread_id, 'includeTurns': True})
-        if project_id is not None and saved['thread'].get('projectId') != project_id:
-            raise CreationError('聊天已创建但项目归属未持久化确认，请检查电脑 App，不要重复创建')
+        thread = result['thread']
+        if thread.get('historyMode') != 'paginated' or thread.get('turns') != []:
+            raise CreationError('聊天已创建，但未确认分页历史，请检查原会话')
+        save_new_thread(request, thread, title)
+        saved = request('thread/read', {'threadId': thread_id, 'includeTurns': False})['thread']
+        if (saved.get('id') != thread_id or saved.get('historyMode') != 'paginated' or saved.get('turns') != []
+                or saved.get('name') not in ((title,) if title else (None, ''))
+                or saved.get('modelProvider') != thread.get('modelProvider') or saved.get('cwd') != thread.get('cwd')
+                or saved.get('projectId') != project_id):
+            raise CreationError('聊天已创建但原生信息未持久化确认，请检查电脑 App，不要重复创建')
+        page = request('thread/turns/list', {'threadId': thread_id, 'sortDirection': 'desc',
+                                             'limit': 1, 'itemsView': 'notLoaded'})
+        if page.get('data') != [] or page.get('nextCursor') is not None:
+            raise CreationError('聊天已创建但空历史尚未确认，请检查原会话，不要重复创建')
         return thread_id
     return _runtime_operation(executable, codex_home, cwd, create)
 

@@ -7,24 +7,8 @@ use std::{fs, io::Write, path::Path};
 use tempfile::NamedTempFile;
 
 pub const PACKAGE: &str = "dsh-codex-mobile-bridge";
-pub const LEGACY_SOURCES: [(&str, &[u8]); 4] = [
-    (
-        "host.mjs",
-        include_bytes!("../../../bridge/clients/deepseek/host.mjs"),
-    ),
-    (
-        "index.mjs",
-        include_bytes!("../../../bridge/clients/deepseek/plugin/index.mjs"),
-    ),
-    (
-        "package.json",
-        include_bytes!("../../../bridge/clients/deepseek/plugin/package.json"),
-    ),
-    (
-        "cordis.patch.yml",
-        include_bytes!("../../../bridge/clients/deepseek/plugin/cordis.patch.yml"),
-    ),
-];
+pub const REVISION: u32 = 13;
+pub const CORE_VERSION: &str = env!("DSH_CORE_VERSION");
 const ZIP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/plugin.zip"));
 const TGZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/plugin.tgz"));
 

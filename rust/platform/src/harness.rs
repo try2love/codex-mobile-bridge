@@ -1,5 +1,55 @@
 use std::path::{Path, PathBuf};
 
+#[cfg(any(target_os = "linux", windows))]
+const CORE_VERSION: &str = "0.4.0-rc.1";
+
+#[cfg(any(target_os = "linux", windows))]
+const WEB_ARGS: &[&str] = &[
+    "--profile",
+    "web",
+    "--no-open",
+    "--host",
+    "127.0.0.1",
+    "--port",
+    "0",
+];
+
+#[cfg(any(target_os = "linux", windows))]
+fn verify_version(
+    output: std::process::ChildStdout,
+    mut exited: impl FnMut() -> std::io::Result<bool>,
+) -> anyhow::Result<()> {
+    use std::{
+        io::Read,
+        time::{Duration, Instant},
+    };
+    const INVALID: &str = "请升级到当前支持的 DeepSeek Harness 核心";
+    let deadline = Instant::now() + Duration::from_secs(8);
+    // Only the user's explicit launch runs this probe. The caller retains
+    // its process group or Job until the probe has finished or timed out.
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("harness-version".into())
+        .spawn(move || {
+            let mut line = String::new();
+            let valid = output.take(128).read_to_string(&mut line).is_ok()
+                && line.trim_end_matches(['\r', '\n']) == CORE_VERSION;
+            let _ = send.send(valid);
+        })?;
+    anyhow::ensure!(
+        matches!(
+            receive.recv_timeout(deadline.saturating_duration_since(Instant::now())),
+            Ok(true)
+        ),
+        INVALID
+    );
+    while !exited()? {
+        anyhow::ensure!(Instant::now() < deadline, INVALID);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) mod linux;
 #[cfg(windows)]

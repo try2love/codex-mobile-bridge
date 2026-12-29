@@ -25,6 +25,8 @@
 
 在「客户端与接入」选择 DeepSeek Harness，展开「官方 Web」。扫描已安装的 `dsh.exe` 或 npm 的 `@deepseek-ai/dsh/lib/bin.js`，填写工作目录和独立的数据目录并保存。点击「启动 Harness」后，在系统窗口核对程序、运行时和两个目录。点击「打开 Harness」查看本机官方页面。关闭该页面后可以重新打开。确认任务已结束再停止 Harness 或退出 Bridge。外部启动的实例请在原应用中管理。见[Windows 官方 Web 生命周期](../.agents/notes/implemented/feature/2026-12-28-tauri-harness-web.md)。
 
+在「客户端与接入」启用已安装的 Claude，打开「Claude 接入准备」。在 Claude 中开启开发者模式，按需复制连接目录并在 Claude Code 中确认信任。回到准备窗口点击「重新检查」和「初始化连接」。收到签名回执后显示连接状态。停用会关闭本机连接。会话控制的可用范围见 [Windows Claude Desktop](../.agents/notes/implemented/feature/2026-12-29-windows-claude-desktop-control.md)。
+
 在工作树根目录用 npm 入口执行（Windows 默认桌面开发入口已经是 Rust/Tauri）：
 
 ```powershell

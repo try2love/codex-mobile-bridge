@@ -14,6 +14,7 @@ pub(super) enum Source {
     Codex {
         id: Uuid,
         remote: Option<RemoteLibrary>,
+        login: String,
     },
     Claude {
         id: String,
@@ -107,7 +108,7 @@ impl Source {
 
     pub fn binding(&self, owner: &str) -> String {
         match self {
-            Self::Codex { id, remote } => digest((
+            Self::Codex { id, remote, .. } => digest((
                 owner,
                 "codex",
                 id,
@@ -158,7 +159,9 @@ impl Source {
 
     pub fn checkpoint(&self, service: &Gateway) -> Option<Value> {
         match self {
-            Self::Codex { id, remote: None } => service.mobile_events.chat_checkpoint(*id),
+            Self::Codex {
+                id, remote: None, ..
+            } => service.mobile_events.chat_checkpoint(*id),
             Self::Claude {
                 id, remote: None, ..
             } => service
@@ -178,7 +181,7 @@ impl Source {
         limit: u16,
     ) -> Result<Batch, Response> {
         match self {
-            Self::Codex { id, remote } => {
+            Self::Codex { id, remote, .. } => {
                 let page = tokio::time::timeout(
                     Duration::from_secs(35),
                     library(service, remote).history_page(*id, before, limit),
@@ -255,9 +258,15 @@ impl Source {
                     meta: page.session,
                 })
             }
-            Self::Antigravity { id, generation, .. } => {
+            Self::Antigravity {
+                id,
+                generation,
+                login,
+                ..
+            } => {
                 let page = super::super::antigravity::page(
                     service,
+                    login,
                     *generation,
                     id.clone(),
                     before,
@@ -370,6 +379,12 @@ impl Source {
                         if message.completed {
                             value["turnStatus"] = json!("completed");
                             value["phase"] = json!("final_answer");
+                            if let (Some(start), Some(end)) =
+                                (message.turn_started_at, message.turn_completed_at)
+                            {
+                                value["turnStartedAt"] = json!(start);
+                                value["turnCompletedAt"] = json!(end);
+                            }
                         }
                         if let Some(timestamp) = message.timestamp {
                             value["timestamp"] = json!(timestamp);
@@ -394,8 +409,12 @@ impl Source {
 
     pub async fn decorate(&self, service: &Gateway, epoch: &str, meta: &mut Value) {
         match self {
-            Self::Codex { id, remote: None } => {
-                decorate_live(service, *id, meta).await;
+            Self::Codex {
+                id,
+                remote: None,
+                login,
+            } => {
+                decorate_live(service, *id, meta, Some(login)).await;
                 #[cfg(test)]
                 if let Some(observe) = service.history_scans.test_observer {
                     let turn = observe(&service.profile.codex_home, *id);
@@ -531,61 +550,62 @@ impl Source {
                 result[name] = value.clone();
             }
         }
-        let (text, next) = if let (Self::Codex { id, remote }, Some(native)) = (self, &row.native) {
-            let cap = if remote.is_some() {
-                6000
-            } else {
-                Codex::SYNC_BODY_CHARS
-            };
-            let detail = tokio::time::timeout(Duration::from_secs(35), async {
-                let cursor = native.cursor.clone();
-                let version = native.version.clone();
-                match remote {
-                    Some(remote) => {
-                        remote
-                            .library
-                            .history_detail(*id, cursor, version, offset)
-                            .await
+        let (text, next) =
+            if let (Self::Codex { id, remote, .. }, Some(native)) = (self, &row.native) {
+                let cap = if remote.is_some() {
+                    6000
+                } else {
+                    Codex::SYNC_BODY_CHARS
+                };
+                let detail = tokio::time::timeout(Duration::from_secs(35), async {
+                    let cursor = native.cursor.clone();
+                    let version = native.version.clone();
+                    match remote {
+                        Some(remote) => {
+                            remote
+                                .library
+                                .history_detail(*id, cursor, version, offset)
+                                .await
+                        }
+                        None => service.codex.sync_body(*id, cursor, version, offset).await,
                     }
-                    None => service.codex.sync_body(*id, cursor, version, offset).await,
+                })
+                .await
+                .map_err(|_| unavailable())?
+                .map_err(|_| changed())?;
+                if detail.key != native.key
+                    || detail.version != native.version
+                    || detail.offset != offset
+                    || detail.text.chars().count() > cap
+                    || detail
+                        .next
+                        .is_some_and(|n| n <= offset || n != offset + detail.text.chars().count())
+                {
+                    return Err(changed());
                 }
-            })
-            .await
-            .map_err(|_| unavailable())?
-            .map_err(|_| changed())?;
-            if detail.key != native.key
-                || detail.version != native.version
-                || detail.offset != offset
-                || detail.text.chars().count() > cap
-                || detail
-                    .next
-                    .is_some_and(|n| n <= offset || n != offset + detail.text.chars().count())
-            {
-                return Err(changed());
-            }
-            if let Some(length) = detail.activity_input_length {
-                result["activityInputLength"] = json!(length);
-            }
-            if let Some(start) = detail.activity_output_offset {
-                result["activityOutputOffset"] = json!(start);
-            }
-            if remote.is_none() {
-                codex_images::detail(service, *id, &native.cursor, &detail, &mut result);
-            }
-            (detail.text, detail.next)
-        } else {
-            let text = row.data["text"].as_str().unwrap_or_default();
-            let mut chars = text.chars().skip(offset);
-            let chunk = chars
-                .by_ref()
-                .take(Codex::SYNC_BODY_CHARS)
-                .collect::<String>();
-            if offset > 0 && chunk.is_empty() && text.chars().count() < offset {
-                return Err(invalid());
-            }
-            let next = chars.next().map(|_| offset + Codex::SYNC_BODY_CHARS);
-            (chunk, next)
-        };
+                if let Some(length) = detail.activity_input_length {
+                    result["activityInputLength"] = json!(length);
+                }
+                if let Some(start) = detail.activity_output_offset {
+                    result["activityOutputOffset"] = json!(start);
+                }
+                if remote.is_none() {
+                    codex_images::detail(service, *id, &native.cursor, &detail, &mut result);
+                }
+                (detail.text, detail.next)
+            } else {
+                let text = row.data["text"].as_str().unwrap_or_default();
+                let mut chars = text.chars().skip(offset);
+                let chunk = chars
+                    .by_ref()
+                    .take(Codex::SYNC_BODY_CHARS)
+                    .collect::<String>();
+                if offset > 0 && chunk.is_empty() && text.chars().count() < offset {
+                    return Err(invalid());
+                }
+                let next = chars.next().map(|_| offset + Codex::SYNC_BODY_CHARS);
+                (chunk, next)
+            };
         if condition == Some(row.version()) {
             result["notModified"] = json!(true);
             result["reusedBytes"] = json!(text.len());

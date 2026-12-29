@@ -19,7 +19,7 @@ class ClaudeFork(unittest.IsolatedAsyncioTestCase):
         self.native = {'sessionId': 'parent', 'turnRunning': False}
         self.row = session('code', self.native)
         self.adapter.index = {self.row['id']: self.row}
-        self.adapter.desktop = SimpleNamespace(connected=True, capabilities={'code': ['mobileFork', 'mobileDetail']}, call=AsyncMock())
+        self.adapter.desktop = SimpleNamespace(connected=True, capabilities={'code': ['mobileFork', 'mobileDetail', 'mobileHistory']}, call=AsyncMock())
 
     async def test_adapter_preserves_canonical_identity_and_native_child(self):
         rid = str(uuid.uuid4())
@@ -33,7 +33,9 @@ class ClaudeFork(unittest.IsolatedAsyncioTestCase):
         raw = [{'type': 'assistant', 'uuid': 'main-row', 'message': {'content': 'Main'}},
                {'type': 'assistant', 'uuid': 'child-row', 'isSidechain': True, 'message': {'content': 'Child'}},
                {'type': 'assistant', 'message': {'id': 'sdk-only', 'content': 'No canonical row'}}]
-        self.adapter.desktop.call.return_value = {'session': self.native, 'transcript': raw}
+        self.adapter.desktop.call.return_value = {
+            'session': self.native, 'transcript': raw, 'contextUsage': None, 'contextUsageStatus': 'unsupported',
+        }
         with patch.object(self.adapter, 'prepare'), patch.object(self.adapter, 'connect'), patch.object(self.adapter, 'reconnect'):
             result = await self.adapter.dispatch('detail', self.row['id'], {})
         self.assertEqual([m.get('forkMessageId') for m in result['messages']], ['main-row', None, None])

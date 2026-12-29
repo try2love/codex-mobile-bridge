@@ -23,7 +23,6 @@ struct Model<'a> {
     id: &'a str,
     label: &'a str,
     native: &'a str,
-    quota: &'a Value,
 }
 
 impl<'a> Model<'a> {
@@ -39,7 +38,6 @@ impl<'a> Model<'a> {
             id,
             label: text(&row["label"]).unwrap_or(id),
             native: text(&row["modelOrAlias"]["model"])?,
-            quota: &row["quotaInfo"],
         })
     }
 
@@ -64,45 +62,6 @@ impl<'a> Model<'a> {
                 .join("-"),
         };
         (!base.is_empty()).then_some((base, name, effort))
-    }
-
-    fn fraction(&self) -> Option<f64> {
-        let quota = self.quota.as_object()?;
-        match quota.get("remainingFraction") {
-            Some(number) => number.as_f64().filter(|n| (0.0..=1.0).contains(n)),
-            None => Some(0.0),
-        }
-    }
-}
-
-fn quota(row: &mut Value, models: &[&Model<'_>]) {
-    let Some((fraction, model)) = models
-        .iter()
-        .filter_map(|m| Some((m.fraction()?, m)))
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-    else {
-        return;
-    };
-    let (label, status) = if fraction == 0. {
-        ("已用尽".into(), "exhausted")
-    } else if fraction >= 0.999 {
-        ("剩余 100%".into(), "good")
-    } else {
-        let status = if fraction <= 0.005 {
-            "exhausted"
-        } else if fraction < 0.2 {
-            "warning"
-        } else {
-            "good"
-        };
-        (format!("剩余 {:.1}%", fraction * 100.), status)
-    };
-    row["quotaTag"] = json!(label);
-    row["quotaStatus"] = json!(status);
-    if fraction < 0.999
-        && let Some(reset) = text(&model.quota["resetTime"])
-    {
-        row["resetNote"] = json!(format!("重置时间 {reset}"));
     }
 }
 
@@ -173,10 +132,8 @@ fn rows(data: &Value) -> Result<Vec<Value>> {
                 row["variants"][effort] =
                     json!({"id":member.id,"nativeModel":member.native,"label":member.label});
             }
-            quota(&mut row, &group.values().copied().collect::<Vec<_>>());
         } else {
             row = json!({"id":model.id,"name":model.label,"efforts":[],"supportsEffort":false,"nativeModel":model.native});
-            quota(&mut row, &[model]);
         }
         let name = row["name"].as_str().unwrap();
         let planner = name
@@ -248,12 +205,8 @@ pub(super) fn project(status: &Value, surface: &str, directory: &str) -> Result<
     } else {
         ""
     };
-    let summary = super::quota::legacy(status, &models);
-    let mut catalog = json!({"models":models,"notice":notice,"cache":{"identity":identity,"updatedAt":updated,"surface":surface,"state":"fresh"},
+    let catalog = json!({"models":models,"notice":notice,"cache":{"identity":identity,"updatedAt":updated,"surface":surface,"state":"fresh"},
         "capabilities":{"models":true,"manualModels":false,"manualEffort":false,"effort":effort}});
-    if let Some(summary) = summary {
-        catalog["usageSummary"] = summary;
-    }
     Ok(catalog)
 }
 
@@ -279,7 +232,8 @@ mod tests {
         assert_eq!(rows.as_array().unwrap().len(), 2);
         assert_eq!(rows[0]["nativeModel"], "MODEL_H");
         assert_eq!(rows[0]["efforts"], json!(["low", "high"]));
-        assert_eq!(rows[0]["quotaStatus"], "exhausted");
+        assert!(rows[0].get("quotaStatus").is_none());
+        assert!(value.get("usageSummary").is_none());
         assert_eq!(rows[1]["plannerName"], "Light");
         let account = value["cache"]["identity"].as_str().unwrap();
         let base = rows[0]["id"].as_str().unwrap();

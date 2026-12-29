@@ -8,6 +8,10 @@ Rust Tauri 需要把本机 Claude CLI 的恢复、发送、停止与 owner 归�
 
 ## Decision
 
+[Windows Claude Desktop](./2026-12-29-windows-claude-desktop-control.md)和本机 CLI 共用提问校验与持久回执。前者通过独立的会话标识与签名连接派发，无法使用 CLI 的进程代次。
+
+`claudeSessionStatus` 用会话编号和代次读取当前历史版本、改名与压缩能力、最近一次手动压缩的确认结果。`claudeSessionCompact` 要求该代次、当前历史版本和独立操作号。执行者只接受[当前内置命令和原生完成事件](2026-11-01-native-context-and-background-controls.md)。被动历史读取始终只提供保存的内容与测量值。
+
 本机 Claude Code CLI 的 Tauri 链路要求用户先打开新鲜详情并显式 Resume，再发送单条纯文本或精确 Stop。`bridge-claude` 负责 profile/session 身份核验、Claude stream-JSON 子进程协议和进程代次；`bridge-desktop` 只提供类型化 Tauri 命令与 provider-scoped 状态事件。命令由[原版桌面适配器](../simplification/2026-12-22-rust-tauri-restore-original-desktop-ui.md)转发。列表和历史读取保持被动，任何发送都不隐式恢复。
 
 详情响应在顶层提供可选 `profileIdentity` 与不透明 `sessionGuard`；只有凭据文件或显式认证环境可核验时才生成 profile identity，否则 Resume capability 为 false。identity 摘要覆盖规范化 profile 路径、设置/凭据内容摘要和认证环境摘要，不返回凭据或路径。session guard 绑定原生 UUID、历史文件戳、cwd、model、权限模式与归档状态。显式恢复需要有效的 capability 和两个 guard，调用方原样提交 `claudeSessionResume({id,profileIdentity,sessionGuard,operationId})`；`operationId` 每次显式操作生成新 UUID，不自动重放未知结果。不把 `origin` 推断成身份，也不自行生成 guard。binary、profile、cwd 和原生 UUID 均由 Rust 从当前环境与保存记录解析。恢复前再次核对配置来源、有效认证身份、归档完整性、权限模式、cwd 身份及已有会话是否关闭。
@@ -59,5 +63,5 @@ SQLite 旧表的 `kind` 有固定约束。打开时在同一事务中扩充 `res
 ## Related decisions
 
 - [受管 SSH 与 WSL 的显式继续](2026-12-28-tauri-claude-remote-control.md)由目标助手核验当地登录、进程登记和原始项目，复用相同原生控制协议。
-- [Tauri 本机 Claude CLI 模型目录](2026-12-20-rust-tauri-claude-model-catalog.md)补充 live owner 下的只读 `list_models`，不扩展本篇排除的模型写入、账号切换或外部 session 控制。
+- [Tauri 本机 Claude CLI 模型目录](2026-12-20-rust-tauri-claude-model-catalog.md)约束当前执行者的目录读取、模型切换、思考强度和权限漂移处理。
 - [Tauri 本机 Claude CLI 新建会话](2026-12-21-rust-tauri-claude-session-create.md)独立扩展了本篇明确排除的新建路径；它复用同一 profile、进程所有权、回执与桌面退出边界，不改变既有 resume/send/stop 契约。

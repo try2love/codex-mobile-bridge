@@ -180,6 +180,7 @@ pub(super) async fn list(
 
 pub(super) async fn page(
     service: &Gateway,
+    login: &str,
     generation: Uuid,
     id: String,
     before: Option<String>,
@@ -196,6 +197,7 @@ pub(super) async fn page(
         .await
         .map_err(unavailable)?;
     page.session["access"] = access();
+    control::apply_completion(service, generation, login, &id, &mut page).await;
     service
         .antigravity_images
         .remember(generation, &id, std::mem::take(&mut page.images));
@@ -361,6 +363,7 @@ pub(super) async fn detail(
     };
     let mut page = match page(
         &service,
+        &owner,
         entry.generation,
         query.session_id.clone(),
         query.history_before,

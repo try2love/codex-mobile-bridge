@@ -10,11 +10,11 @@ await writeFile(configPath,JSON.stringify({token:'fixture-secret',endpoint}));
 const handlers=new Map(),calls=[],disposers=[];let pluginReads=0,modelReads=0,promptAccepted=true;
 const defaultSelection={provider:'deepseek',model:'chat',reasoningEffort:'high'};
 const row={sessionId:'session-one',cwd:folder,running:true,updatedAt:1,projections:{asOfSeq:3,values:{title:'Fixture',todos:[{content:'check',status:'in_progress'}],modelSelection:{next:{provider:'deepseek',model:'chat',reasoningEffort:'high'}}}}};
-const ctx={sessionController:{list:async()=>({items:[row]}),projections:async()=>({asOfSeq:3}),page:async()=>({records:[{event:{seq:1,type:'request/header',data:{token:'PRIVATE'}}},{event:{seq:2,type:'user/message',data:{content:[{type:'text',text:'hello'}]}}}],hasMore:false}),
-  modelCatalog:async()=>{modelReads++;return {default:defaultSelection,groups:[{id:'deepseek',name:'DeepSeek API',models:[{id:'chat',name:'Chat',reasoning:{efforts:[{id:'high'}],defaultEffort:'high'}}]},{id:'deepseek-account',name:'DeepSeek Account',models:[{id:'chat',name:'Chat'}]}]};},
+const ctx={profileContext:{runtimeVersion:'0.4.0-rc.1'},sessionController:{list:async()=>({items:[row]}),projections:async()=>({kind:'sequenced',asOfSeq:3}),events:async()=>({cursor:3,records:[{event:{seq:1,type:'request/header',data:{token:'PRIVATE'}}},{event:{seq:2,type:'user/message',data:{content:[{type:'text',text:'hello'}]}}}],hasMore:false}),
   prompt:async value=>{calls.push(value);return {accepted:promptAccepted};},cancel:async value=>calls.push(value),selectModel:async value=>{calls.push(value);return {selected:{...value,reasoningEffort:'high'}};},create:async value=>{calls.push(value);return value;}},
+  modelController:{catalog:async()=>{modelReads++;return {default:defaultSelection,groups:[{id:'deepseek',name:'DeepSeek API',models:[{id:'chat',name:'Chat',reasoning:{efforts:[{id:'high'}],defaultEffort:'high'}}]},{id:'deepseek-account',name:'DeepSeek Account',models:[{id:'chat',name:'Chat'}]}]};}},
   pluginInventory:{list:async()=>{pluginReads++;return {entries:[{moduleName:'@deepseek-ai/dsh-skill-office',enabled:true,fiberPhase:'active',meta:{title:{'zh-CN':'Office 文档'}}}],agentPresets:[{id:'default',rows:[{moduleName:'@deepseek-ai/dsh-skill-office',enabled:true,fiberPhase:'active'},{moduleName:'@deepseek-ai/dsh-tool-browser',enabled:false,fiberPhase:null}]}]};}},
-  sessionSkillCatalog:{list:async()=>({skills:[{name:'review',description:'Review'}]})},permissionPresets:{catalog:()=>({options:[{value:'default',name:'Default'},{value:'full-access',name:'Full access'}]}),set:(session,mode)=>{calls.push({permissionSession:session,mode});}},workspaceRegistry:{list:()=>[]},agents:{list:()=>[],get:()=>({session:{id:'native-session'}})},on:(name,fn)=>handlers.set(name,fn),effect:setup=>{const dispose=setup();disposers.push(dispose);return dispose;}};
+  sessionSkillCatalog:{list:async()=>({skills:[{name:'review',description:'Review'}]})},permissionPresets:{catalog:()=>({options:[{value:'default',name:'Default'},{value:'full-access',name:'Full access'}]})},workspaceRegistry:{list:()=>[]},agents:{list:()=>[],get:()=>({session:{id:'native-session'}})},on:(name,fn)=>handlers.set(name,fn),effect:setup=>{const dispose=setup();disposers.push(dispose);return dispose;}};
 await apply(ctx,{configPath});const {port}=JSON.parse(await readFile(endpoint,'utf8'));
 const request=async(action,body={},token='fixture-secret',sid='session-one')=>{const response=await fetch(`http://127.0.0.1:${port}/mobile`,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({action,sid,body})});return response;};
 try{
@@ -28,7 +28,10 @@ try{
   assert.equal(session.permissionMode,'full-access');assert.equal(session.permissionLabel,'Full access');
   assert.deepEqual(session.contextUsage,{usedTokens:120,contextWindow:1000,pressureTokens:100,estimated:true});
   delete row.projections.values.contextPressure;delete row.projections.values.permissions;
-  const initialStatus=await(await request('status')).json();assert.equal(initialStatus.configured,false);assert.equal(initialStatus.bridgeRevision,12);
+  const readsBeforeIdentity=modelReads;
+  assert.deepEqual(await(await request('identity')).json(),{connected:true,bridgeRevision:13});
+  assert.equal(modelReads,readsBeforeIdentity);
+  const initialStatus=await(await request('status')).json();assert.equal(initialStatus.configured,false);assert.equal(initialStatus.bridgeRevision,13);
   const services={settings:{describe:options=>{assert.deepEqual(options,{redactSecrets:true});return [{ns:'provider',value:{apiKeyEnv:'FIXTURE_KEY',private:'DO-NOT-EXPOSE'}}];}},credentials:{describe:async ref=>{assert.equal(ref,'FIXTURE_KEY');return {configured:true};},resolve:()=>{throw Error('Must not resolve credentials');}},llm:{listConfigurableProviders:()=>[{provider:'deepseek',settingsNs:'provider',settingsPath:[]}]}};
   ctx.get=name=>services[name];
   assert.equal((await(await request('status')).json()).configured,true);
@@ -46,18 +49,18 @@ try{
   ctx.sessionController.list=async()=>({items:[row,{...row,sessionId:'forked',parentSessionId:row.sessionId},{...row,sessionId:'subagent',parentSessionId:row.sessionId,origin:'subagent'}]});
   assert.deepEqual((await(await request('list')).json()).sessions.map(s=>s.id),['session-one','forked']);
   ctx.sessionController.list=originalList;
-  const originalPage=ctx.sessionController.page,branchCalls=[];
+  const originalPage=ctx.sessionController.events,branchCalls=[];
   ctx.sessionController.fork=async value=>{branchCalls.push(value);return {sessionId:'native-child'};};
   assert.equal((await(await request('detail')).json()).capabilities.fork,true);
   assert.equal((await request('fork',{messageId:'3:0'})).status,400);
-  ctx.sessionController.page=async()=>({records:[{event:{seq:3,type:'turn/end',data:{reason:{kind:'aborted'}}}}],hasMore:false});
+  ctx.sessionController.events=async()=>({cursor:3,records:[{event:{seq:3,type:'turn/end',data:{reason:{kind:'aborted'}}}}],hasMore:false});
   assert.equal((await request('fork',{messageId:'3'})).status,400);assert.equal(branchCalls.length,0);
-  ctx.sessionController.page=async args=>{assert.equal(args.throughSeq,3);return {records:[{event:{seq:3,type:'turn/end',data:{reason:{kind:'completed'}}}}],hasMore:false};};
+  ctx.sessionController.events=async args=>{assert.equal(args.throughSeq,3);return {cursor:3,records:[{event:{seq:3,type:'turn/end',data:{reason:{kind:'completed'}}}}],hasMore:false};};
   assert.deepEqual(await(await request('fork',{messageId:'3'})).json(),{status:'ready',result:{id:'native-child'}});
   assert.deepEqual(branchCalls,[{sessionId:'session-one',atSeq:3,allowMigration:false}]);
-  ctx.sessionController.page=originalPage;delete ctx.sessionController.fork;
+  ctx.sessionController.events=originalPage;delete ctx.sessionController.fork;
   const models=await(await request('catalog')).json();assert.equal(models.models[0].id,'deepseek/chat');
-  assert.equal(models.capabilities.models,true);assert.equal(models.capabilities.attachments,true);assert.equal(detail.capabilities.permissions,true);assert.equal(detail.session.backend,'deepseek');
+  assert.equal(models.capabilities.models,true);assert.equal(models.capabilities.attachments,true);assert.equal(detail.capabilities.permissions,false);assert.equal(detail.session.backend,'deepseek');
   const originalProjection=row.projections.values.modelSelection;delete row.projections.values.modelSelection;
   const fresh=await(await request('catalog',{section:'models'})).json();assert.equal(fresh.currentModel,'deepseek/chat');assert.equal(fresh.currentEffort,'high');
   services.agentDefaultModel={currentSelection:()=>defaultSelection};
@@ -88,11 +91,37 @@ try{
   ctx.sessionController.selectModel=async value=>{assert.equal(value.model,'not-in-bridge-cache');assert.equal(value.reasoningEffort,'high');throw Error('session/model-unavailable');};
   const rejected=await request('settings',{model:'deepseek/not-in-bridge-cache',effort:'high',manualEffort:true});assert.equal(rejected.status,400);assert.match(JSON.stringify(await rejected.json()),/model-unavailable/);
   ctx.sessionController.selectModel=nativeSelect;
-  const nativeCatalog=ctx.sessionController.modelCatalog;ctx.sessionController.modelCatalog=async()=>{throw Error('catalog unavailable');};
-  const manual=await(await request('settings',{model:'deepseek/manual',effort:'high',manualModel:true,manualEffort:true})).json();assert.equal(manual.status,'accepted');assert.equal(manual.model,'deepseek/manual');ctx.sessionController.modelCatalog=nativeCatalog;
-  const beforeAccess=calls.length;const permissions=await(await request('access')).json();assert.equal(permissions.options.length,2);assert.equal(calls.length,beforeAccess);
-  assert.equal((await request('access',{mode:'invalid'})).status,400);assert.equal(calls.length,beforeAccess);
-  assert.equal((await request('access',{mode:'full-access'})).status,200);assert.deepEqual(calls.at(-1),{permissionSession:{id:'native-session'},mode:'full-access'});
+  const nativeCatalog=ctx.modelController.catalog;ctx.modelController.catalog=async()=>{throw Error('catalog unavailable');};
+  const manual=await(await request('settings',{model:'deepseek/manual',effort:'high',manualModel:true,manualEffort:true})).json();assert.equal(manual.status,'accepted');assert.equal(manual.model,'deepseek/manual');ctx.modelController.catalog=nativeCatalog;
+  const beforeAccess=calls.length;
+  const permissionAgent={id:row.sessionId,status:'idle',session:{id:row.sessionId}};
+  ctx.agents.get=()=>permissionAgent;
+  row.projections.values.permissions={currentValue:'default'};
+  const presets=ctx.permissionPresets;
+  let presetApproval='never';
+  presets.resolve=value=>value==='default'?{sandbox:'workspace-write',approval:'ask'}:{sandbox:'danger-full-access',approval:presetApproval};
+  presets.current=session=>{assert.equal(session,permissionAgent.session);return row.projections.values.permissions.currentValue;};
+  presets.setPreset=value=>{
+    calls.push(value);
+    return row.projections.values.permissions={currentValue:value.preset};
+  };
+  assert.equal((await request('access')).status,400);
+  row.running=false;
+  const permissions=await(await request('access')).json();
+  assert.equal(permissions.options.length,2);
+  assert.equal(permissions.options[1].requiresConfirmation,true);
+  const switchAccess={mode:'full-access',accessRevision:permissions.accessRevision};
+  assert.equal((await request('access',switchAccess)).status,400);
+  switchAccess.confirmed=true;
+  assert.equal((await request('access',{...switchAccess,mode:'invalid'})).status,400);
+  presetApproval='ask';
+  assert.equal((await request('access',switchAccess)).status,400);
+  presetApproval='never';
+  assert.equal(calls.length,beforeAccess);
+  assert.equal((await request('access',switchAccess)).status,200);
+  assert.deepEqual(calls.at(-1),{sessionId:row.sessionId,preset:'full-access'});
+  assert.equal((await request('access',switchAccess)).status,400);
+  row.running=true;
   // The gateway's validated upload may exceed the previous 5 MiB host JSON limit.
   const pixels=Buffer.alloc(4*1024*1024,1).toString('base64');
   assert.equal((await(await request('send',{id:'image',text:'',mode:'steer',resolvedImages:[{url:'data:image/png;base64,'+pixels,name:'example.png'}]})).json()).status,'accepted');

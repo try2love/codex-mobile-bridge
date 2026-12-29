@@ -182,7 +182,7 @@ class ComposerPredictions:
                     and row.identity == self._identity(row.thread)
                     and row.turn == prediction_turn(s.states.get(row.thread) or {})
                     and not (row.text or row.native or s.requests.get(row.thread) or row.thread in s.editing)
-                    and not any(p[0] == 'app' and p[2] in ('thread/revert', 'thread/rollback',
+                    and not any(p[0] == 'app' and p[2] in ('thread/revert',
                         'thread/compact/start', 'turn/start', 'thread/sample')
                         and (p[3].get('params') or {}).get('threadId') == row.thread
                         for p in s.router.pending.values()))

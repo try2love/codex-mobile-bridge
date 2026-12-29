@@ -24,7 +24,7 @@ MAX_PACKET = 32 * 1024 * 1024
 MAX_REQUEST = 10 * 1024 * 1024
 # Bump when the injected renderer must reload a changed API contract. A new
 # owner generation alone only reconnects the existing JavaScript closure.
-CONNECTOR_REVISION = 19
+CONNECTOR_REVISION = 20
 MUTATIONS = {'sendMessage', 'interrupt', 'stop', 'respondToToolPermission', 'start', 'archive', 'unarchive', 'mobileArchive',
              'delete', 'updateSession', 'setPermissionMode', 'setModel', 'setEffort', 'setThinkingSummariesWanted', 'mobileFork', 'mobileRename'}
 
@@ -154,9 +154,14 @@ class FileDesktop:
             if not isinstance(signature, str) or not hmac.compare_digest(signature, expected):
                 return {}
             value = json.loads(payload)
-            return value if value.get('generation') == self.generation else {}
+            return value if self._current_packet(value) else {}
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return {}
+
+    def _current_packet(self, value):
+        return (isinstance(value, dict) and value.get('generation') == self.generation
+                and type(value.get('connectorRevision')) is int
+                and value['connectorRevision'] == CONNECTOR_REVISION)
 
     def pack(self, value):
         payload = json.dumps(value, ensure_ascii=False, separators=(',', ':'))
@@ -164,7 +169,7 @@ class FileDesktop:
         return json.dumps({'payload': payload, 'signature': signature}, ensure_ascii=False)
 
     def write(self, value):
-        packet = self.pack(value)
+        packet = self.pack({**value, 'connectorRevision': CONNECTOR_REVISION})
         if len(packet.encode('utf-8')) > MAX_REQUEST:
             raise ValueError('Claude 单次消息与图片编码后不能超过 10 MiB，请减少附件')
         target = self.directory / 'request.json'
@@ -185,7 +190,7 @@ class FileDesktop:
         path = self.directory / 'response.json'
         if self.staged_reply and (self.cached.get('receipt') or time.time() - self.cached.get('timestamp', 0) >= 20):
             try:
-                self.staged_reply.collect(path, self.generation, MAX_PACKET, self.pack)
+                self.staged_reply.collect(path, self.generation, CONNECTOR_REVISION, MAX_PACKET, self.pack)
             except ImportError:
                 self.message = 'Claude 无会话接入需要安装源码版桌面依赖'
                 self.staged_reply = None
@@ -204,7 +209,8 @@ class FileDesktop:
             if not isinstance(signature, str) or not hmac.compare_digest(signature, expected):
                 return {}
             value = json.loads(payload)
-            if not isinstance(value, dict) or value.get('generation') != self.generation:
+            if not self._current_packet(value):
+                self.cached, self.stamp = {}, None
                 return {}
             if value.get('done') is True and ('error' not in value or self._known_start_rejection(value)):
                 self.unconfirmed_mutations.discard(value.get('seq'))
@@ -220,7 +226,7 @@ class FileDesktop:
         timestamp = value.get('timestamp', 0)
         return (not self.stopped and isinstance(timestamp, (int, float)) and timestamp >= self.resume_after
                 and 0 <= time.time() - timestamp < 20
-                and value.get('connected') is True and value.get('connectorRevision') == CONNECTOR_REVISION)
+                and value.get('connected') is True)
 
     @property
     def capabilities(self):

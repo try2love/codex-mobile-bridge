@@ -46,38 +46,6 @@ fn bind(preview: &Value) -> Value {
         "instanceId":preview["instanceId"],"file":preview["file"]})
 }
 
-#[test]
-fn legacy_plugin_accepts_only_the_original_development_manifests() -> Result<()> {
-    let package = tempfile::tempdir()?;
-    for (name, bytes) in bridge_dsh_package::LEGACY_SOURCES {
-        fs::write(package.path().join(name), bytes)?;
-    }
-    let manifest = package.path().join("package.json");
-    let current = fs::read_to_string(&manifest)?.replace("\r\n", "\n");
-    let mut original = current.strip_suffix("\n}\n").unwrap().to_owned();
-    original.push_str(concat!(
-        ",\n  \"scripts\": {\n",
-        "    \"test\": \"node --test tests/*.test.mjs\",\n",
-        "    \"pack:local\": \"python3 scripts/package.py\"\n",
-        "  }\n}\n"
-    ));
-    for bytes in [&original, &original.replace('\n', "\r\n")] {
-        fs::write(&manifest, bytes)?;
-        assert_eq!(identity::verify_legacy_package(package.path())?, 12);
-        fs::write(
-            &manifest,
-            bytes.replace(r#""revision": 12"#, r#""revision": 11"#),
-        )?;
-        assert!(identity::verify_legacy_package(package.path()).is_err());
-        fs::write(&manifest, bytes.replace("pack:local", "preinstall"))?;
-        assert!(identity::verify_legacy_package(package.path()).is_err());
-    }
-    fs::write(&manifest, original)?;
-    fs::write(package.path().join("index.mjs"), b"// modified")?;
-    assert!(identity::verify_legacy_package(package.path()).is_err());
-    Ok(())
-}
-
 #[tokio::test]
 async fn exported_plugin_is_bound_to_one_profile_and_remains_read_only_after_restart() -> Result<()>
 {
@@ -105,13 +73,12 @@ async fn exported_plugin_is_bound_to_one_profile_and_remains_read_only_after_res
     );
     let manifest = root.join("package/package.json");
     let bytes = fs::read(&manifest)?;
-    let mut metadata: Value = serde_json::from_slice(&bytes)?;
+    let metadata: Value = serde_json::from_slice(&bytes)?;
     assert!(metadata.get("scripts").is_none());
-    identity::verify_legacy_package(&root.join("package"))?;
-    metadata["scripts"] = json!({"install":"unexpected"});
-    fs::write(&manifest, serde_json::to_vec(&metadata)?)?;
-    assert!(identity::verify_legacy_package(&root.join("package")).is_err());
-    fs::write(&manifest, bytes)?;
+    assert_eq!(
+        metadata["dshBridge"],
+        json!({"protocol":1,"revision":bridge_dsh_package::REVISION})
+    );
     let host = launch(root).await?;
     let home = root.join("home");
     let file = home
@@ -125,6 +92,25 @@ async fn exported_plugin_is_bound_to_one_profile_and_remains_read_only_after_res
     let scan = json!({"action":"scan-deepseek-plugins","home":home});
     let preview = json!({"action":"preview-deepseek-plugin","file":file});
     let original = fs::read(&file)?;
+    for revision in [None, Some(9), Some(11), Some(12), Some(14)] {
+        let mut incompatible: Value = serde_json::from_slice(&original)?;
+        let mut manifest_copy = metadata.clone();
+        if let Some(revision) = revision {
+            incompatible["plugin"]["revision"] = json!(revision);
+            manifest_copy["dshBridge"]["revision"] = json!(revision);
+        } else {
+            incompatible.as_object_mut().unwrap().remove("plugin");
+        }
+        fs::write(&manifest, serde_json::to_vec(&manifest_copy)?)?;
+        fs::write(&file, serde_json::to_vec(&incompatible)?)?;
+        assert!(console.dsh.select("dsh-binding", &file).await.is_err());
+    }
+    let mut old_core = metadata.clone();
+    old_core["engines"]["dsh"] = json!("0.3.0-rc.4");
+    fs::write(&file, &original)?;
+    fs::write(&manifest, serde_json::to_vec(&old_core)?)?;
+    assert!(console.dsh.select("dsh-binding", &file).await.is_err());
+    fs::write(&manifest, &bytes)?;
     let mut unrelated: Value = serde_json::from_slice(&original)?;
     unrelated["home"] = json!(root.join("other-home"));
     fs::write(&file, serde_json::to_vec(&unrelated)?)?;
@@ -143,7 +129,7 @@ async fn exported_plugin_is_bound_to_one_profile_and_remains_read_only_after_res
         json!([{"file":file,"profile":"selected"}])
     );
     let review = execute(&console, preview.clone()).await?;
-    assert_eq!(review["plugin"]["revision"], 12);
+    assert_eq!(review["plugin"]["revision"], 13);
     let wrong = bind(&review);
     stop(host).await?;
     let host = launch(root).await?;

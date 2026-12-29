@@ -38,14 +38,19 @@ enum Request {
 }
 
 #[derive(PartialEq, Eq)]
-struct Snapshot {
+pub(super) struct Snapshot {
     images: Vec<(PathBuf, FileIdentity)>,
     selected: Option<PathBuf>,
     target: ClaudeDesktopTarget,
 }
 
 impl Snapshot {
-    fn read(profiles: &ClientProfiles) -> Result<Self> {
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn main_process(&self) -> &bridge_platform::ProcessSnapshot {
+        self.target.main_process()
+    }
+
+    pub(super) fn read(profiles: &ClientProfiles) -> Result<Self> {
         let installation = native::installed_images(profiles, ClientFamily::Claude)?;
         let mut images = Vec::new();
         let mut target = None;
@@ -99,6 +104,11 @@ impl Console {
     pub(super) async fn quit_claude(&self, value: Value) -> Result<Value> {
         let command = serde_json::from_value(value).context("Claude 退出请求无效")?;
         let _write = self.acquire_write_gate().await;
+        #[cfg(target_arch = "x86_64")]
+        ensure!(
+            !self.claude_desktop.connected(),
+            "请先停用 Claude 桌面连接，再核对任务后退出"
+        );
         let mut review = self.claude_quit.review.lock().await;
         let owners = self.claude_live_sessions.clone();
         let tasks_idle = move || {

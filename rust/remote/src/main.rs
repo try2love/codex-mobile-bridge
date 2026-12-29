@@ -41,12 +41,8 @@ impl RemoteWriter for HelperWriter {
             Duration::from_secs(10),
         )
         .await?;
-        anyhow::ensure!(
-            !pending.resume_required(),
-            "WSL Codex stop requires an already loaded thread"
-        );
         let live = pending
-            .resume(Duration::from_secs(10))
+            .attach_loaded()
             .await
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
         let owner = live.owner().await?;
@@ -84,12 +80,8 @@ impl RemoteWriter for HelperWriter {
             Duration::from_secs(10),
         )
         .await?;
-        anyhow::ensure!(
-            !pending.resume_required(),
-            "WSL Codex send requires an already loaded thread"
-        );
         let live = pending
-            .resume(Duration::from_secs(10))
+            .attach_loaded()
             .await
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
         let owner = live.owner().await?;
@@ -104,6 +96,7 @@ impl RemoteWriter for HelperWriter {
                 request,
                 Operation::Send {
                     text: text.clone(),
+                    work_mode: None,
                     skills: Vec::new(),
                     references: Vec::new(),
                     attachments: Vec::new(),

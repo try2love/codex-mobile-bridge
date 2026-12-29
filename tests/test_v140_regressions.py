@@ -42,7 +42,8 @@ class CatalogIntegrationTests(unittest.TestCase):
     def test_split_runtime_request_reads_fast_capability_without_skills(self):
         auth = {'account': {'type': 'chatgpt'}, 'requiresOpenaiAuth': True}
         config = {'config': {'service_tier': 'priority'}}
-        replies = [{}, config, auth, {'data': [{'model': 'native', 'serviceTiers': [{'id': 'priority'}]}]},
+        replies = [{'userAgent': 'fixture/0.180.0'}, config, auth,
+                   {'data': [{'model': 'native', 'serviceTiers': [{'id': 'priority'}]}]},
                    config, auth, {'requirements': {}}]
         process = Mock(stdin=io.StringIO(), stdout=io.StringIO(''.join(
             json.dumps({'id': i, 'result': value}) + '\n' for i, value in enumerate(replies, 1))))

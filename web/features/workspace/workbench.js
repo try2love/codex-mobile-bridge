@@ -485,7 +485,8 @@ class Workbench {
       const capability=id==='terminal'?'terminal':id==='sideChat'?'sideChat':null;
       const unavailable=this.current.provider&&(id==='sideChat'&&this.current.capabilities?.sideChat!==true||id==='agents'&&this.current.capabilities?.tasks!==true)
         ||this.current.access?.gateway==='rust'&&['files','git'].includes(id)&&this.current.access.workspaceScope!=='project'
-        ||this.current.access?.canUseSideChat===false&&['sideChat','agents'].includes(id)
+        ||id==='sideChat'&&this.current.access?.canUseSideChat===false
+        ||id==='agents'&&(this.current.access?.canReadSubagents??this.current.access?.canUseSideChat)===false
         ||capability&&this.current.capabilities?.[capability]===false;
       if(unavailable){b.disabled=true;b.title=BridgeI18n.t('当前客户端尚未提供此能力');}choices.append(b);
     }

@@ -51,6 +51,8 @@ pub use harness::web::{HarnessProgram, HarnessWebProcess};
 #[cfg(windows)]
 pub use login_startup::{login_startup_enabled, set_login_startup};
 pub use process_generation::process_generation_matches;
+#[cfg(feature = "test-process-generation")]
+pub use process_generation::test_process_generation;
 pub use process_snapshot::{ProcessSnapshot, snapshot_processes_for_executable};
 #[cfg(windows)]
 pub use process_snapshot::{codex_processes_stopped, other_codex_processes_stopped};

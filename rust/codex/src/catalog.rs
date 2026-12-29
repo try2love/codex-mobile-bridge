@@ -53,6 +53,10 @@ pub(crate) struct CatalogConfig {
 }
 
 impl CatalogConfig {
+    pub(crate) fn effective(&self, field: &str) -> Option<&Value> {
+        effective_value(&self.config, &self.profile, field)
+    }
+
     pub(crate) fn environment_names(&self) -> Vec<String> {
         environment_names(&self.config, &self.profile, &self.provider)
     }

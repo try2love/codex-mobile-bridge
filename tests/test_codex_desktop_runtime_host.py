@@ -150,7 +150,7 @@ class AdapterLifecycleTests(unittest.TestCase):
         def receive():
             self.assertFalse(runtime._read(self.active)['ready'])
             transport.receive.side_effect = closed
-            return {'id': 1, 'result': {'codexHome': str(self.home)}}
+            return {'id': 1, 'result': {'codexHome': str(self.home), 'userAgent': 'Codex Desktop/0.180.0'}}
         transport.receive.side_effect = receive
         def read_line(_):
             self.assertTrue(initialized.wait(2))

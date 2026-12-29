@@ -31,7 +31,11 @@ class NativeCodexProjects(unittest.TestCase):
         if method == 'project/create':
             return {'project': {'id': 'native-project'}}
         if method in ('thread/start', 'thread/read'):
-            return {'thread': {'id': self.thread_id, 'projectId': self.confirmed}}
+            return {'thread': {'id': self.thread_id, 'projectId': self.confirmed if len(self.calls) > 1 and
+                               self.calls[0][0] == 'project/list' else None, 'name':'A chat', 'turns':[],
+                               'cwd':self.cwd,'modelProvider':'fixture','historyMode':'paginated'}}
+        if method == 'thread/turns/list':
+            return {'data': []}
         if method == 'thread/name/set':
             return {}
         self.fail('Unexpected runtime operation: ' + method)
@@ -73,7 +77,7 @@ class NativeCodexProjects(unittest.TestCase):
         for project in (None, {'name': 'Saved', 'required': False}):
             self.calls.clear()
             self.create(project, supported=False)
-            self.assertEqual(self.calls[0], ('thread/start', {'cwd': self.cwd, 'ephemeral': False}))
+            self.assertEqual(self.calls[0], ('thread/start', {'cwd': self.cwd, 'ephemeral': False, 'historyMode': 'paginated'}))
 
     def test_old_runtime_rejects_new_directory_before_runtime_start(self):
         from bridge.features.sessions.create import _native_project_support

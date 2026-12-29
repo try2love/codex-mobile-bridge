@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-Rust Gateway 增加已认证的 `GET /api/accounts` 只读端点，仅接受默认或 `entry=desktop` 的本机 Codex 请求；`resetForecast`、WSL/SSH/其他 entry 明确返回不支持。该 HTTP 契约仅由 Linux `bridge-cli` Gateway 承载，不是 Tauri 桌面 API。端点从当前 Gateway 的 `bridge-codex` identity snapshot 读取 `status/kind/name/email/planType/profile/provider/model` 等已脱敏字段，返回稳定的 `{readOnlySnapshot:true, accounts:[atMostOneReadOnlyRow], current, canSwitch:false, canManageDesktop:false}` 兼容 envelope。单行 ID 使用非机密 identity scope 的版本化摘要，外部 profile 保持 `kind/profile/provider/model`；它不读取或返回 API key、token、base URL、完整配置、保存账号列表、额度、提醒或路径，也不写配置、不启动 daemon、不切换 provider/账号。
+Rust Gateway 增加已认证的 `GET /api/accounts` 只读端点，仅接受默认或 `entry=desktop` 的本机 Codex 请求；WSL/SSH/其他 entry 明确返回不支持。该 HTTP 契约仅由 Linux `bridge-cli` Gateway 承载，不是 Tauri 桌面 API。端点从当前 Gateway 的 `bridge-codex` identity snapshot 读取 `status/kind/name/email/planType/profile/provider/model` 等已脱敏字段，返回稳定的 `{readOnlySnapshot:true, accounts:[atMostOneReadOnlyRow], current, canSwitch:false, canManageDesktop:false}` 兼容 envelope。单行 ID 使用非机密 identity scope 的版本化摘要，外部 profile 保持 `kind/profile/provider/model`；它不读取或返回 API key、token、base URL、完整配置、保存账号列表、个人额度或路径，也不写配置、不启动 daemon、不切换 provider/账号。工作台用 `resetForecast=1` 和 `resetForecast=refresh` 按需读取[重置动态](2026-12-29-rust-account-reset-outlook.md)。提醒字段只接受公共事件设置。
 
 普通 GET 仍由网关登录、IP allowlist 和同源 guard 保护；Codex 入口关闭或活动身份无法从已运行的原生 app-server 读取时返回服务不可用。早期 Tauri 主窗口 `accounts` action 与 HTTP route 共用身份白名单的接线不再代表当前桌面实现；当前 Tauri 只读身份由本机 `codexIdentity` 命令独立读取，见[桌面命令宿主决定](../architecture/2026-12-20-rust-desktop-command-host.md)和[Windows Rust 只读账号预览](../process/2026-12-20-windows-rust-readonly-account-preview.md)。
 
@@ -18,7 +18,7 @@ Rust Gateway 增加已认证的 `GET /api/accounts` 只读端点，仅接受默�
 
 ## Testing
 
-- Gateway 合成回归验证 `entry=ssh` 和 `resetForecast` 均拒绝，不触发身份读取或写操作。
+- Gateway 合成回归验证 `entry=ssh` 和非法 `resetForecast` 均拒绝，不触发身份读取或写操作。
 - `cargo test --offline --locked -p bridge-gateway accounts_route_is_read_only_and_rejects_unsupported_scope_or_quota`：1 项通过。
 - 完整 workspace 测试、Windows MSVC 检查和边界检查在本轮其他 Rust 切片验证中通过；真实 Codex owner、保存账号、切换和额度仍未验收。
 

@@ -1,4 +1,5 @@
 mod completions;
+mod subagents;
 pub use completions::CompletionScanner;
 
 use anyhow::{Context, Result, ensure};
@@ -483,6 +484,14 @@ impl bridge_app::DiscoveryDiagnosticsReader for Codex {
 
 #[async_trait]
 impl Library for Codex {
+    async fn subagents(
+        &self,
+        thread: Uuid,
+        agent: Option<Uuid>,
+    ) -> Result<bridge_domain::subagents::Subagents> {
+        self.read(move |index| index.subagents(thread, agent)).await
+    }
+
     async fn list(&self, search: Search) -> Result<Page> {
         self.read(move |index| index.list(search)).await
     }
@@ -691,6 +700,7 @@ struct Index {
     database: PathBuf,
     db: Connection,
     projection: String,
+    columns: std::collections::HashSet<String>,
 }
 
 fn source(value: &str) -> Result<Source> {
@@ -774,6 +784,7 @@ impl Index {
             database,
             db,
             projection,
+            columns,
         })
     }
 

@@ -36,11 +36,11 @@ async fn turn(
     loop {
         let read = rpc(
             server,
-            "thread/read",
-            json!({"threadId":thread,"includeTurns":true}),
+            "thread/turns/list",
+            json!({"threadId":thread,"sortDirection":"desc","itemsView":"notLoaded","limit":1}),
         )
         .await?;
-        let state = read["thread"]["turns"]
+        let state = read["data"]
             .as_array()
             .context("missing turns")?
             .iter()
@@ -102,7 +102,7 @@ async fn existing_thread(
     let result = rpc(
         &mut server,
         "thread/start",
-        json!({"cwd":root,"modelProvider":"openai"}),
+        json!({"cwd":root,"modelProvider":"openai","historyMode":"paginated"}),
     )
     .await?;
     let id = result["thread"]["id"]
@@ -173,7 +173,7 @@ pub(super) async fn exercise(console: &Console, home: &Path, root: &Path) -> Res
     let config = rpc(&mut server, "config/read", json!({"includeLayers":false})).await?;
     ensure!(config["config"]["forced_login_method"] == "api");
     for provider in ["openai", "bridge_api"] {
-        let mut params = json!({"cwd":root,"model":"gpt-5.4","approvalPolicy":"never"});
+        let mut params = json!({"cwd":root,"model":"gpt-5.4","approvalPolicy":"never","historyMode":"paginated"});
         if provider == "openai" {
             params["modelProvider"] = json!(provider);
         }
@@ -188,7 +188,7 @@ pub(super) async fn exercise(console: &Console, home: &Path, root: &Path) -> Res
         &mut server,
         "thread/resume",
         json!({
-            "threadId":existing,"model":"gpt-5.4",
+            "threadId":existing,"model":"gpt-5.4","excludeTurns":true,
             "modelProvider":"openai","approvalPolicy":"never"
         }),
     )

@@ -57,7 +57,7 @@ class StagedReply:
                     if org != self.folder and re.fullmatch(r'[0-9a-fA-F-]{36}', org.name) and _directory(org):
                         yield org
 
-    def collect(self, destination, generation, limit, pack):
+    def collect(self, destination, generation, revision, limit, pack):
         if time.monotonic() < self.next_scan or not self.lock.acquire(blocking=False):
             return
         try:
@@ -92,11 +92,12 @@ class StagedReply:
                         complete = False
                         continue
                     if (isinstance(value, dict) and value.get('generation') == generation and
+                            type(value.get('connectorRevision')) is int and value['connectorRevision'] == revision and
                             re.fullmatch(r'[0-9a-f]{32}', str(value.get('receipt', '')))):
                         # The ordinary reader and the renderer both verify this signed
                         # packet. Atomic replacement also acknowledges its receipt.
                         _replace(destination, data)
-                        ack = pack({'generation': generation, 'receipt': value['receipt']})
+                        ack = pack({'generation': generation, 'connectorRevision': revision, 'receipt': value['receipt']})
                         _replace(destination.with_name('staged-ack.json'), ack.encode())
                         self.folder = folder
                         if os.path.samestat(info, path.lstat()):

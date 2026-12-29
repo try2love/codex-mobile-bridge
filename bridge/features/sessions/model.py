@@ -762,7 +762,6 @@ def normalize_request(request):
         "item/fileChange/requestApproval": ("reason", "grantRoot", "changes"),
         "item/permissions/requestApproval": ("reason", "permissions"),
         "item/tool/requestUserInput": ("questions",),
-        "tool/requestUserInput": ("questions",),
         "item/plan/requestImplementation": ("turnId", "planContent"),
         "mcpServer/elicitation/request": ("serverName", "message", "mode", "requestedSchema"),
     }

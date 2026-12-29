@@ -71,6 +71,15 @@ fn main_pid(members: &[Member]) -> Check<u32> {
 }
 
 impl ClaudeDesktopTarget {
+    pub fn main_process(&self) -> &ProcessSnapshot {
+        &self
+            .members
+            .iter()
+            .find(|member| member.process.pid == self.pid)
+            .expect("validated Claude main process")
+            .process
+    }
+
     pub fn inspect(image: &Path) -> Check<Option<Self>> {
         let processes = processes_with_parents(image).map_err(|_| CHANGED)?;
         if processes.is_empty() {

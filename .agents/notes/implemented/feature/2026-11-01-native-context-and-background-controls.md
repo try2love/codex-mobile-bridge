@@ -22,7 +22,19 @@ Codex App 经原 owner 的 thread-follower-compact-thread 调用，CLI 与 WSL �
 
 Claude App、CLI、SSH 与 WSL 复用原生命令检查。CLI、SSH 与 WSL 要求已注册的 builtin compact；Claude App 会投影 SDK 命令并丢弃 builtin，因而仅对 App 兼容已核实的 compact 原生描述及参数提示。显式 builtin=false、仅有名称、自定义描述与项目来源后缀均拒绝；未来原生描述变更会关闭此兼容路径，不能退回仅按名称分派。App 通过原会话 sendMessage，CLI 经既有 stream-json 输入；它们都是原生 slash 分派，不用自然语言模拟压缩。命令目录只在显式操作或既有 CLI 初始化时读取，不在被动刷新中启动查询。原生接收只表示已提交，只有 compact_boundary 等原生结束证据才能确认实际压缩完成。
 
-这些接口为 revision 9 的可选能力增量，保持现有协议版本；旧插件不报告能力时隐藏入口。旧源码 LF/CRLF 指纹保留在受控兼容清单，不将未知来源视为可升级插件。
+### Rust 网关的 DeepSeek Harness
+
+原版工作台在[本次登录显式继续](2026-10-28-dsh-generic-plugin-binding.md)后才开放操作。手动压缩要求原生执行者空闲、目标允许发送、没有待确认请求，且修订 13 同时声明支持和当前可用。插件只执行无参数的内置命令。历史不足时内核可以直接结束，因此提交回执只说明插件接受，详情中的新用量来自原生压力投影。见 [Harness 压缩语义](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/compaction/command-compact/README.md)。
+
+任务面板按会话和任务类别派生公开编号。插件过滤其他会话的作业，网关拒绝重复编号。读取先核对登录绑定和执行者，再从同一端点取任务并复核会话版本。两次观察各占用一次有界读取名额。停止前重新读取当前任务，唯有仍运行且可取消的目标才能派发。插件用原会话作为作业调用者，或用父会话作为子任务中断权限。面板重读实际状态，保留其他作业。见 [Harness 后台作业](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/jobs.zh.md)。
+
+### Rust 宿主的 Claude Code
+
+[当前协议](../simplification/2026-12-28-current-ai-protocols.md)约束握手和插件登记。Claude Code 初始化必须只列出一个名为 `compact` 的命令，且 `builtin` 和 `hostLineRunsOwn` 均为真。[桌面本机](2026-12-20-rust-tauri-claude-cli-session-control.md)、[受管 SSH 与 WSL](2026-12-28-tauri-claude-remote-control.md)及 [Linux 工作台](2026-12-28-rust-linux-claude-session-control.md)只向既有空闲进程写固定字符串 `/compact`。新建和普通发送拒绝用此命令跳过权限检查。压缩占用一次独立操作编号，清除上一轮的输入建议。控制门禁在提交后释放，执行者继续接收停止请求。
+
+CLI 读完标准输入后返回的 `accepted` 仅确认提交。同一进程必须回显本次输入 UUID，发出同会话 `system/compact_boundary` 和 `compact_metadata.trigger=manual`，并成功结束本轮。输入回显可以晚于边界。仅当三项都成立时，当前进程才投影 `lastCompaction` 中的操作号和原生 Token 数。历史不足时成功结果也会到达，见 [Claude Code 压缩命令](https://code.claude.com/docs/en/agent-sdk/skills#compact-history-with-compact)。
+
+历史用量来自[最近一次实际输入](2026-10-14-claude-context-usage.md)。跨过压缩边界后重新等待测量。主进程退出后只保留提交回执和原生历史。SQLite 在同一事务内扩展操作类型并复制旧记录。同一压缩请求返回原提交状态。上一笔压缩写入不明时，换编号也无法再次提交。
 
 ## 既有记录核对
 
@@ -32,6 +44,9 @@ Claude App、CLI、SSH 与 WSL 复用原生命令检查。CLI、SSH 与 WSL 要�
 
 ## 备选方案
 
+- 在同一读取名额中完成两次观察能省去再次排队，但 Windows 逐段复核绑定目录和插件文件时，两轮合计可能耗尽一次读取的五秒时限。分轮排队保留每轮限时，代价是要在两轮之间再次比对端点、登录和接入代次。
+
+- 等模型完成才释放整个写入门禁能一次返回最终结果，但会阻塞停止请求。仅看成功结果则会把历史不足误报成压缩完成。选择按操作号核对手动边界，将完成证据留在原执行者的状态中。
 - 专用任务弹窗便于针对某个客户端开发，但会复制 Codex 已有工作台、可见性刷新和错误反馈。采用可选能力扩展 AgentsPanel。
 - 直接调用压缩引擎省去命令层，但绕过 DSH 原生命令记录与失败语义。采用已注册 commands.execute。
 - 扫描所有子会话能够补齐更多历史状态，但每次刷新会增加磁盘读取且容易跨过父子权限边界。只读直接目录和当前已驻留状态。
@@ -39,6 +54,8 @@ Claude App、CLI、SSH 与 WSL 复用原生命令检查。CLI、SSH 与 WSL 要�
 - 重启所有 CLI 后台进程能立即更新代理环境，但会中断既有任务；仅用隔离实例验证新代理，活动 daemon 保持运行。
 
 ## 验证
+
+Windows x64 的 Tauri 本机命令、WSL Debian 和固定主机密钥的回环 OpenSSH 都通过 Claude Code 2.1.358 隔离测试。每条通道收到一次真实的原生摘要请求，模型由回环夹具应答。Linux CLI 发行包在 Chromium、WebKit 的 1280 和 390 像素视口从原版用量弹窗提交，核对重复提交、旧页面、另一登录、待回答时禁用、压缩完成、用量清空与下次测量。在线模型服务、真实异机和手机硬件待验收。
 
 浏览器回归覆盖用量弹窗原位更新、键盘焦点、断线恢复、压缩能力撤回和账号切换。真实 HTTP 合成网关回归拦住首屏响应，核对同一会话热重开时缓存读数可见且压缩入口隐藏。服务端回归分别覆盖记录追加、修订未变、原生读数优先，以及原生通知与线程刷新的交错。
 

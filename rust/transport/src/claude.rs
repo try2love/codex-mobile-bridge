@@ -53,6 +53,19 @@ pub(crate) fn validate_request(query: &ClaudeRead, target: &str) -> Result<()> {
     Ok(())
 }
 
+fn valid_clock(start: Option<u64>, end: Option<u64>, completed_reply: bool) -> bool {
+    match (start, end) {
+        (None, None) => true,
+        (Some(start), Some(end)) => {
+            completed_reply
+                && start > 0
+                && start <= end
+                && end <= bridge_domain::claude::MAX_INSTANT_MS
+        }
+        _ => false,
+    }
+}
+
 pub fn validate_claude_snapshot(
     snapshot: &ClaudeSnapshot,
     target: &str,
@@ -89,7 +102,10 @@ pub fn validate_claude_snapshot(
         (
             ClaudeRead::History { id, .. },
             ClaudePage::History {
-                session, history, ..
+                session,
+                history,
+                messages,
+                ..
             },
         ) => {
             check(session)?;
@@ -97,6 +113,19 @@ pub fn validate_claude_snapshot(
                 session.id == *id && history.before.is_some() == history.has_more,
                 "wrong Claude history page"
             );
+            for message in messages {
+                let timed = message.turn_started_at.is_some();
+                ensure!(
+                    valid_clock(
+                        message.turn_started_at,
+                        message.turn_completed_at,
+                        message.role == "assistant"
+                    ) && message.turn_completion_known == timed.then_some(true)
+                        && message.phase.as_deref() == timed.then_some("final_answer")
+                        && message.turn_status.as_deref() == timed.then_some("completed"),
+                    "invalid Claude history clock"
+                );
+            }
         }
         (ClaudeRead::Sync { id, .. }, ClaudePage::Sync(page)) => {
             check(&page.session)?;
@@ -108,9 +137,10 @@ pub fn validate_claude_snapshot(
                 "wrong Claude synchronization page"
             );
             ensure!(
-                page.rows
-                    .iter()
-                    .all(|row| row.command.is_some() == (row.role == ClaudeSyncRole::Activity)),
+                page.rows.iter().all(|row| row.command.is_some()
+                    == (row.role == ClaudeSyncRole::Activity)
+                    && (!row.completed || row.role == ClaudeSyncRole::Assistant)
+                    && valid_clock(row.turn_started_at, row.turn_completed_at, row.completed)),
                 "invalid Claude synchronization row"
             );
         }

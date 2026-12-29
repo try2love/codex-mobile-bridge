@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 pub(crate) trait LocalStore: Send + Sync + Sized + 'static {
     type Error: Send + 'static;
+    const READ_TIMEOUT: Duration = Duration::from_secs(5);
     fn home(user_home: &Path) -> PathBuf;
     fn open(home: &Path, identity: &str) -> Result<Self>;
     fn configured(home: &Path) -> bool;
@@ -129,7 +130,7 @@ impl<S: LocalStore> History<S> {
             check()?;
             Ok(value)
         });
-        tokio::time::timeout(Duration::from_secs(5), job)
+        tokio::time::timeout(S::READ_TIMEOUT, job)
             .await
             .map_err(|_| S::unavailable())?
             .map_err(|_| S::unavailable())?

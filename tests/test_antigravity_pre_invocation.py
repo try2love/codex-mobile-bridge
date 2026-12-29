@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest import mock
 
 from bridge.clients.antigravity import hook_ipc
+from antigravity_hook_fixture import native_hook
 from bridge.clients.antigravity.setup import build_hooks_manifest, ensure_plugin, inspect_plugin
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,11 +18,11 @@ class AntigravityPreInvocationHookTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(dir=ROOT / '.tmp')
         self.addCleanup(self.temp.cleanup)
         with mock.patch.object(hook_ipc.HookIPCServer, '_start_server'):
-            self.server = hook_ipc.HookIPCServer(Path(self.temp.name) / 'state')
+            self.server = hook_ipc.HookIPCServer(Path(self.temp.name) / 'state', session_resolver=lambda _: CID)
         self.addCleanup(self.server.close)
 
     def dispatch(self, event, **payload):
-        return self.server.dispatch_hook_event(event, {'conversationId': CID, **payload})
+        return self.server.dispatch_hook_event(event, native_hook(event, **payload))
 
     def test_hooks_manifest_registers_pre_invocation_and_flags_older_manifest_stale(self):
         home = Path(self.temp.name) / 'home'
@@ -153,9 +154,13 @@ class AntigravityPreInvocationHookTests(unittest.TestCase):
         for idx, (baseline, payload) in enumerate(variants):
             with self.subTest(baseline=baseline, payload=payload), \
                     mock.patch.object(hook_ipc.HookIPCServer, '_start_server'):
-                server = hook_ipc.HookIPCServer(Path(self.temp.name) / f'case-{idx}')
+                server = hook_ipc.HookIPCServer(Path(self.temp.name) / f'case-{idx}', session_resolver=lambda _: CID)
                 self.addCleanup(server.close)
-                dispatch = lambda event, **fields: server.dispatch_hook_event(event, {'conversationId': CID, **fields})
+                def dispatch(event, **fields):
+                    body = native_hook(event, **fields)
+                    if event == 'pre_invocation' and 'initialNumSteps' not in fields:
+                        del body['initialNumSteps']
+                    return server.dispatch_hook_event(event, body)
                 if baseline is not None:
                     dispatch('pre_invocation', invocationNum=1, initialNumSteps=baseline)
                 queued = server.enqueue_follow_up(CID, 'keep queued')

@@ -26,7 +26,7 @@ Windows 面板复用检测、保存、启动、打开和停止。按用户确认
 
 ## Testing
 
-Windows x64 在隔离工作目录和空白资料上运行 `cargo test -p bridge-desktop harness::web -- --include-ignored --test-threads=1`。本机 npm 版 DSH 0.3.0-rc.4 和 Node.js 24.24.0 在两次启动中分别验证了匿名访问 401、WebView2 登录后实际渲染、重复打开、跨控制台拒绝、确认停止、临时浏览数据删除及控制台关闭后的端口释放。测试直接从确认后的启动分支执行，原版按钮、取消确认及草稿保护另见 `tests/harness-ui.test.cjs`。首次冷启动曾超出 60 秒，Windows 作业回收生效。冷启动等待上限现为 120 秒。
+Windows x64 在隔离工作目录和空白资料上运行 `cargo test -p bridge-desktop harness::web -- --include-ignored --test-threads=1`。本机 npm 版 DSH 0.4.0-rc.1 和 Node.js 24.24.0 在两次启动中分别验证了匿名访问 401、WebView2 登录后实际渲染、重复打开、跨控制台拒绝、确认停止、临时浏览数据删除及控制台关闭后的端口释放。测试直接从确认后的启动分支执行，原版按钮、取消确认及草稿保护另见 `tests/harness-ui.test.cjs`。首次冷启动曾超出 60 秒，Windows 作业回收生效。冷启动等待上限现为 120 秒。
 
 ## Consequences
 

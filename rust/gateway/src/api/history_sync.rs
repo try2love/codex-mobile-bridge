@@ -71,6 +71,7 @@ struct Pending {
 }
 
 pub(crate) struct Scans {
+    pub(super) recent_scan_bytes: usize,
     #[cfg(test)]
     pub(super) test_observer: Option<fn(&std::path::Path, Uuid) -> Option<String>>,
     permits: Semaphore,
@@ -81,6 +82,7 @@ pub(crate) struct Scans {
 impl Default for Scans {
     fn default() -> Self {
         Self {
+            recent_scan_bytes: MAX_WINDOW_BYTES / 4,
             #[cfg(test)]
             test_observer: None,
             permits: Semaphore::new(4),
@@ -145,7 +147,11 @@ pub(super) async fn codex(
     };
     read(
         &service,
-        Source::Codex { id, remote },
+        Source::Codex {
+            id,
+            remote,
+            login: owner.clone(),
+        },
         query,
         owner,
         headers,
@@ -336,7 +342,7 @@ async fn read(
                     use crate::updates::Invalidation;
                     while let Ok(event) = invalidations.recv().await {
                         match (&source, event) {
-                            (Source::Codex { id, remote: None }, Invalidation::Session(thread)) if *id == thread => break,
+                            (Source::Codex { id, remote: None, .. }, Invalidation::Session(thread)) if *id == thread => break,
                             (Source::Claude { id, remote: None, .. }, Invalidation::Claude { id: native, login })
                                 if service.local_management && login == owner && service.claude.session_uuid(id) == Some(native) => break,
                             _ => continue,
@@ -401,7 +407,11 @@ async fn synchronize(
             return Err(error(StatusCode::PAYLOAD_TOO_LARGE, "历史同步窗口超过限制"));
         }
         let more = scan.before.is_some();
-        let view = View::new(&scan.rows, source.is_desktop());
+        let mut view = View::new(&scan.rows, source.is_desktop());
+        let budget = service.history_scans.recent_scan_bytes;
+        if more && scan.bytes >= budget && matches!(query.mode, Mode::Recent { turns: None }) {
+            view.bound_recent(budget);
+        }
         if more && view.needs_older(&query) {
             // Do not accumulate unrelated newer pages while looking for a distant anchor.
             if let Some(keep) = view.retain_prefix(&query)

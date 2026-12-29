@@ -1,5 +1,3 @@
-import os
-import time
 import unittest
 from unittest import mock
 
@@ -7,31 +5,14 @@ from bridge.clients.antigravity.cli_session import AntigravityCli
 
 
 class QuotaTests(unittest.TestCase):
-    def test_proto_default_zero_requires_quota_message_presence(self):
-        self.assertIsNone(AntigravityCli._quota_info({}))
-        self.assertEqual(AntigravityCli._quota_info({'quotaInfo': {}})['quotaStatus'], 'exhausted')
-        self.assertEqual(AntigravityCli._quota_info({'quotaInfo': {'remainingFraction': 0}})['quotaTag'], '已用尽')
-
-    @unittest.skipUnless(hasattr(time, 'tzset'), 'requires POSIX timezone selection')
-    def test_reset_time_retains_the_timezone_meaning(self):
-        original = os.environ.get('TZ')
-        try:
-            os.environ['TZ'] = 'Asia/Shanghai'
-            time.tzset()
-            self.assertEqual(AntigravityCli._format_reset_note('2026-11-14T12:30:00Z'), '将于 11/14 20:30 CST 重置')
-        finally:
-            if original is None:
-                os.environ.pop('TZ', None)
-            else:
-                os.environ['TZ'] = original
-            time.tzset()
-
-    def test_missing_plan_does_not_invent_credits_but_present_zero_plan_does(self):
-        cli = AntigravityCli()
-        with mock.patch.object(cli, 'user_status', return_value={}) as read:
-            self.assertNotIn('usageSummary', cli.catalog_models())
-            read.return_value = {'planStatus': {}}
-            self.assertEqual(cli.catalog_models()['usageSummary']['credits'], '可用 Prompt 点数: 0 · Flow 点数: 0')
+    def test_missing_group_rpc_drops_legacy_measurements_and_cached_windows(self):
+        from bridge.clients.antigravity.quota import overlay
+        legacy = {'models': [{'id': 'm', 'quotaTag': '剩余 100%', 'quotaStatus': 'good',
+                              'resetNote': 'legacy', 'quotaWindows': [{'remainingPercent': 99}]}],
+                  'usageSummary': {'items': [{}], 'credits': 'stale', 'checkedAt': 5}}
+        value = overlay(legacy, {'groups': [], 'status': 'unavailable'})
+        self.assertEqual(value, {'models': [{'id': 'm'}]})
+        self.assertIn('quotaWindows', legacy['models'][0])
 
 
 class SharedQuotaTests(unittest.TestCase):
@@ -136,7 +117,7 @@ class SharedQuotaTests(unittest.TestCase):
             self.assertIn(('GetUserStatus', None), rpc_calls)
             self.assertIn(('RetrieveUserQuotaSummary', {'forceRefresh': True}), rpc_calls)
 
-        # Unavailable RPC with legacy planStatus in cached user_status still marks quotaAvailable=True
+    def test_legacy_plan_does_not_enable_quota_details(self):
         cli2 = AntigravityCli()
         with mock.patch.object(cli2, 'source_identity', return_value='process-2'), \
                 mock.patch.object(cli2, 'call_ls_rpc', side_effect=lambda m, p=None, **kw: (
@@ -145,4 +126,4 @@ class SharedQuotaTests(unittest.TestCase):
                 )):
             legacy = cli2.current_model_quota('app', '', '')
             self.assertEqual(legacy['quotaWindows'], [])
-            self.assertTrue(legacy['quotaAvailable'])
+            self.assertFalse(legacy['quotaAvailable'])

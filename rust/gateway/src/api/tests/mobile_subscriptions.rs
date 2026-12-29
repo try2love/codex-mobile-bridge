@@ -142,8 +142,7 @@ async fn native_stream_and_long_poll_follow_commits_policy_and_revocation() {
     assert_eq!(first["cursor"], 0);
     let thread = Uuid::new_v4();
     seed_codex_history(&fixture, thread);
-    let completion =
-        json!({"method":"turn/completed", "params":{"threadId":thread, "turn":{"id":"one"}}});
+    let completion = json!({"method":"turn/completed", "params":{"threadId":thread, "turn":{"id":"one","items":[],"status":"completed"}}});
     crate::notifications::on_codex_event(fixture.service.clone(), thread, &completion);
     assert_eq!(next_signal(&mut stream).await.unwrap(), CHANGED);
     let (_, second) = api_request(&fixture, Method::GET, inbox, Value::Null).await;

@@ -14,7 +14,7 @@ Linux `bridge-cli` Gateway 现在提供已认证的 `GET /api/mobile/events` 和
 
 已读请求接受 provider、streamId、through，以及可选的 host/threadId。带会话范围时只推进该会话的 sessionSeen，并要求 host 映射到请求 provider。无范围时只推进指定 provider 或 `all` 的 seen 游标，清理已经被全局游标覆盖的 sessionSeen。streamId 变化、through 超过当前 cursor、provider 不在允许集合或会话范围不匹配时 fail closed。
 
-Rust Codex live watch 增加只读事件回调。`item/commandExecution/requestApproval`、`item/fileChange/requestApproval`、权限请求和用户问题写入 `request` 事件，`turn/completed` 写入 `completion` 事件。事件 ID 由 thread、method 和原生请求或 turn 标识摘要生成，同一通知不会重复写入。标题和正文使用通用隐私安全文本，原生请求参数、命令、文件内容和 token 不进入移动事件。
+Rust Codex live watch 与第三方通道共用[原生事件核验](2026-12-19-rust-codex-typed-timeline-deltas.md)。审批和问题必须携带当前请求类型的字段、线程、回合、条目和有效 JSON-RPC 请求编号。命令输入等需回原客户端处理的请求仍可提示用户。只有 `turn/completed` 的 `turn.status` 明确为 `completed` 才写入完成事件。接收缺失状态或扁平回合编号会把旧帧和失败回合计入未读。事件 ID 由线程、方法和原生请求或回合标识摘要生成，同一通知只写入一次。标题和正文使用通用隐私安全文本，原生请求参数、命令、文件内容和 token 留在进程内。
 
 `appUpdates=1` 复用固定 GitHub 发布目录和 provider 的 Android/iOS/HarmonyOS 版本筛选，不改变事件 cursor 或已读状态。Windows Tauri 继续不启动 Gateway，不监听 HTTP，也不创建移动事件服务。
 

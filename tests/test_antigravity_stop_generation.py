@@ -8,6 +8,7 @@ from unittest import mock
 from bridge.clients.antigravity.adapter import Antigravity
 from bridge.clients.antigravity.hook_ipc import HookIPCServer
 from bridge.clients.errors import BridgeUnavailable
+from antigravity_hook_fixture import native_hook
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,7 +23,7 @@ class AntigravityStopGenerationTests(unittest.TestCase):
         self.adapter = Antigravity(temporary.name, home=temporary.name)
         self.addCleanup(self.adapter.close)
         with mock.patch.object(HookIPCServer, '_start_server'):
-            self.adapter.hooks = HookIPCServer(Path(temporary.name) / 'hooks')
+            self.adapter.hooks = HookIPCServer(Path(temporary.name) / 'hooks', session_resolver=lambda _: SID)
         self.adapter.hooks.set_permission_mode(SID, 'auto-allow')
         self.session = {'model': None, 'effort': ''}
         self.commands = {name: {'name': name, 'info': {'name': name}} for name in ('inspect', 'goal', 'compact')}
@@ -90,7 +91,7 @@ class AntigravityStopGenerationTests(unittest.TestCase):
                     self.assertNotIn(SID, self.adapter.hooks._stop_requests)
                     self.assertEqual(sum(method == 'SendUserCascadeMessage' for method, _, _ in self.calls), 1)
                     self.assertIn(queued['id'], [row['id'] for row in self.adapter.hooks.get_queued_items(SID)])
-                    self.assertEqual(self.adapter.hooks.dispatch_hook_event('pre_tool_use', {'conversationId': SID}), {'decision': 'allow'})
+                    self.assertEqual(self.adapter.hooks.dispatch_hook_event('pre_tool_use', native_hook('pre_tool_use')), {'decision': 'allow'})
 
     def test_stop_generation_is_scoped_to_native_session_and_surface(self):
         cli = self.adapter.cli

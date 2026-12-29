@@ -25,7 +25,6 @@ from .app_server import (AppServerError, AppServerRequestNotSent, AppServerUnava
                          AppServerUnknownResult, response_result)
 from .cli_session import AppServerSessions
 from .composer_predictions import ComposerPredictions
-from .prediction_options import configurable_sample
 from .desktop_stdio import DesktopStdio, MAX_LINE, METADATA_METHODS, _forward_native_output, emit_native
 from .ipc_json import FrameReader, JsonLine, iter_wire_json
 from .ipc import DesktopIPC, IPCError, validate_stream_state
@@ -35,7 +34,7 @@ from . import desktop_runtime as runtime
 
 CONTROL_METHODS = frozenset(('thread/loaded/list', 'thread/turns/list', 'thread/items/list',
     'turn/start', 'turn/steer', 'turn/interrupt', 'thread/settings/update', 'thread/compact/start',
-    'thread/revert', 'thread/rollback', 'thread/sample'))
+    'thread/revert', 'thread/sample'))
 
 
 HISTORY_TURN_LIMIT = 40
@@ -47,37 +46,42 @@ class _NativeClient:
         self.process = object()  # Identity of this connection, never an executor.
 
     def request(self, method, params=None, timeout=30, replay_safe=False):
-        if method == 'thread/read' and (params or {}).get('includeTurns'):
-            return self.read_history(params, timeout)
+        if method == 'thread/read' and (params or {}).get('includeTurns') is not False:
+            raise AppServerUnsupported('原生聊天只支持元数据和分页读取')
         value = response_result(method, params, self.router.request_packet(method, params or {}, timeout))
         if method == 'thread/read':
             thread = value.get('thread') or {}
             if (thread.get('id') != params.get('threadId') or not thread.get('cwd') or
-                    not thread.get('modelProvider') or
+                    not thread.get('modelProvider') or thread.get('turns') != [] or
                     (thread.get('status') or {}).get('type') not in ('idle', 'active', 'systemError')):
                 raise AppServerUnavailable('原生聊天身份或运行状态已变化')
+        elif method == 'thread/turns/list':
+            headers = value.get('data')
+            if (not isinstance(headers, list) or len(headers) > params['limit'] or
+                    not headers and value.get('nextCursor') is not None or
+                    any(not isinstance(header, dict) or header.get('itemsView') != 'notLoaded'
+                        or header.get('items') != [] or not isinstance(header.get('id'), str)
+                        or not header['id'].strip() or header.get('status') not in
+                        ('completed', 'interrupted', 'failed', 'inProgress') for header in headers) or
+                    len({header['id'] for header in headers}) != len(headers)):
+                raise AppServerUnavailable('原生聊天回合分页格式已变化')
         return value
 
-    def read_history(self, params, timeout):
-        value = self.request('thread/read', {**params, 'includeTurns': False}, timeout)
-        thread = value.get('thread') or {}
-        if thread.get('historyMode') != 'paginated':
-            return self.read_complete_history(params, timeout)
+    def read_history(self, thread_id, timeout=30):
+        value = self.request('thread/read', {'threadId': thread_id, 'includeTurns': False}, timeout)
+        thread = value['thread']
         if thread.get('path') is None and thread.get('ephemeral') is False:
             # A newly created durable thread has no stored turns before input.
             return value
 
         # Retain only previously observed turns confirmed by native headers.
-        page = self.request('thread/turns/list', {'threadId': params['threadId'],
+        page = self.request('thread/turns/list', {'threadId': thread_id,
             'cursor': None, 'limit': HISTORY_TURN_LIMIT, 'sortDirection': 'desc', 'itemsView': 'notLoaded'}, timeout)
-        turns = page.get('data')
-        if not isinstance(turns, list) or len(turns) > HISTORY_TURN_LIMIT:
-            raise AppServerUnavailable('原生聊天历史分页格式已变化')
-        headers = turns
+        headers = turns = page['data']
         more = bool(page.get('nextCursor'))
         if turns:
             turn = turns[0]
-            page = self.request('thread/items/list', {'threadId': params['threadId'],
+            page = self.request('thread/items/list', {'threadId': thread_id,
                 'turnId': turn['id'], 'cursor': None, 'limit': 100, 'sortDirection': 'desc'}, timeout)
             if not isinstance(page.get('data'), list) or len(page['data']) > 100:
                 raise AppServerUnavailable('原生聊天历史分页格式已变化')
@@ -90,9 +94,6 @@ class _NativeClient:
             turns = [{**turn, 'items': items, '_itemsComplete': not page.get('nextCursor')}]
         return {**value, 'thread': {**thread, 'turns': turns, '_historyHeaders': headers,
             'turnsPagination': {'hasLoadedOldest': not more}}}
-
-    def read_complete_history(self, params, timeout):
-        return response_result('thread/read', params, self.router.request_packet('thread/read', params, timeout))
 
     def is_loaded(self, thread_id):
         cursor, seen = None, set()
@@ -245,7 +246,7 @@ class HostedSessions(AppServerSessions):
         return state
 
     def _check_joined_identity(self, thread_id):
-        super()._check_joined_identity(thread_id)
+        thread = super()._check_joined_identity(thread_id)
         with self.lock:
             try:
                 host = getattr(self, 'thread_hosts', {}).get(thread_id, 'local')
@@ -257,6 +258,8 @@ class HostedSessions(AppServerSessions):
                 validate_stream_state(13, self.states[thread_id])
             except (ValueError, KeyError, TypeError) as exc:
                 raise AppServerRequestNotSent('原生聊天控制格式已变化，操作未发送，请更新 Bridge') from exc
+
+        return thread
 
     def call(self, thread_id, desktop_method, params, timeout=30):
         if desktop_method == 'thread-follower-prediction':
@@ -272,27 +275,25 @@ class HostedSessions(AppServerSessions):
                                                       if key != 'activePermissionProfile'}}
         if desktop_method != 'thread-follower-edit-last-user-turn':
             return super().call(thread_id, desktop_method, params, timeout)
-        self._check_joined_identity(thread_id)
-        thread = self.client.request('thread/read', {'threadId': thread_id, 'includeTurns': False})['thread']
-        if thread['status']['type'] != 'idle' or self.requests.get(thread_id):
-            raise AppServerRequestNotSent('请先停止当前任务，再编辑消息')
-        paginated = thread.get('historyMode') == 'paginated'
-        if paginated:
-            turns = self.client.request('thread/turns/list', {'threadId': thread_id,
-                'cursor': None, 'limit': 1, 'sortDirection': 'desc', 'itemsView': 'notLoaded'})['data']
-        else:
-            turns = self.client.request('thread/read', {'threadId': thread_id, 'includeTurns': True})['thread']['turns'][-1:]
-        if (len(turns) != 1 or turns[0].get('id') != params.get('turnId') or
-                turns[0].get('status') == 'inProgress' or not isinstance(params.get('message'), str)):
+        thread = self._check_joined_identity(thread_id)
+        if (thread.get('historyMode') != 'paginated' or thread.get('canAcceptDirectInput') is not True
+                or thread['status']['type'] != 'idle' or self.requests.get(thread_id)):
+            raise AppServerRequestNotSent('无法确认当前聊天支持编辑，请在桌面检查任务状态')
+        latest = {'threadId': thread_id, 'limit': 1, 'sortDirection': 'desc', 'itemsView': 'notLoaded'}
+        page = self.client.request('thread/turns/list', latest)
+        turns = page['data']
+        revision = page.get('itemsRevision')
+        if (not isinstance(revision, str) or not revision or len(turns) != 1
+                or turns[0]['id'] != params.get('turnId') or turns[0]['status'] == 'inProgress'
+                or not isinstance(params.get('message'), str)):
             raise AppServerRequestNotSent('最近一条消息已变化，请刷新后重新编辑')
-        if paginated:
-            rows = self.client.request('thread/items/list', {'threadId': thread_id, 'turnId': params['turnId'],
-                'cursor': None, 'limit': 100, 'sortDirection': 'asc'})['data']
-            if any(row.get('turnId') != params['turnId'] for row in rows):
-                raise AppServerRequestNotSent('原生消息归属已变化')
-            items = [row['item'] for row in rows]
-        else:
-            items = turns[0].get('items') or []
+        rows = self.client.request('thread/items/list', {'threadId': thread_id, 'turnId': params['turnId'],
+            'cursor': None, 'limit': 100, 'sortDirection': 'asc'})
+        if (not isinstance(rows.get('data'), list) or len(rows['data']) > 100 or rows.get('nextCursor') is not None
+                or any(not isinstance(row, dict) or row.get('turnId') != params['turnId']
+                       or not isinstance(row.get('item'), dict) for row in rows['data'])):
+            raise AppServerRequestNotSent('原生消息归属或完整性无法核验')
+        items = [row['item'] for row in rows['data']]
         users = [item for item in items if item.get('type') == 'userMessage']
         if len(users) != 1 or not isinstance(users[0].get('content'), list):
             raise AppServerRequestNotSent('无法确认原始输入，请在桌面编辑此消息')
@@ -305,18 +306,25 @@ class HostedSessions(AppServerSessions):
             bounds = _desktop_wrapper_bounds(text.get('text', ''))
             prefix = text['text'][:bounds[2]] if bounds else ''
             text.update(text=prefix + params['message'], text_elements=[])
+        current = self._check_joined_identity(thread_id)
+        checked = self.client.request('thread/turns/list', latest)
         with self.lock:
+            if (current.get('historyMode') != 'paginated' or current.get('canAcceptDirectInput') is not True
+                    or current['status']['type'] != 'idle' or self.requests.get(thread_id) or thread_id in self.editing
+                    or checked.get('itemsRevision') != revision or checked['data'] != turns):
+                raise AppServerRequestNotSent('原生聊天状态已变化，编辑未提交')
             self.editing.add(thread_id)
             if hasattr(self, 'predictions'):
                 self.predictions.forget(thread_id)
         reverted = False
         try:
-            result = self.client.request('thread/revert' if paginated else 'thread/rollback',
-                {'threadId': thread_id, **({'beforeTurnId': params['turnId']} if paginated else {'numTurns': 1})}, timeout=timeout)
+            result = self.client.request('thread/revert',
+                {'threadId': thread_id, 'beforeTurnId': params['turnId']}, timeout=timeout)
             reverted = True
             updated = result.get('thread') or {}
             if (updated.get('id') != thread_id or updated.get('cwd') != thread['cwd'] or
-                    updated.get('modelProvider') != thread['modelProvider']):
+                    updated.get('modelProvider') != thread['modelProvider'] or updated.get('historyMode') != 'paginated' or
+                    updated.get('canAcceptDirectInput') is not True or (updated.get('status') or {}).get('type') != 'idle'):
                 raise AppServerUnavailable('编辑后的原生聊天身份无法核验')
             result = self.client.request('turn/start', {'threadId': thread_id, 'input': inputs,
                 'turnTrigger': 'edit_user_message'}, timeout=timeout)
@@ -343,7 +351,7 @@ class HostedSessions(AppServerSessions):
                 changed = self.predictions.remember(thread)
             if changed:
                 self.predictions.notify(thread_id)
-        if thread_id and request.get('method') in ('thread/revert', 'thread/rollback'):
+        if thread_id and request.get('method') == 'thread/revert':
             with self.lock:
                 self.predictions.forget(thread_id)
             self._queue_refresh(thread_id)
@@ -368,7 +376,7 @@ class HostedSessions(AppServerSessions):
                     self.predictions.notify(tid)
             if message.get('method') == 'turn/started':
                 self.predictions.forget(thread_id, keep_identity=True)
-            if (message.get('method') in ('thread/reverted', 'thread/rolledBack', 'thread/closed')
+            if (message.get('method') in ('thread/reverted', 'thread/closed')
                     or message.get('method') == 'thread/status/changed'
                     and (message.get('params', {}).get('status') or {}).get('type') == 'notLoaded'):
                 self.predictions.forget(thread_id)
@@ -376,12 +384,12 @@ class HostedSessions(AppServerSessions):
                 return
             if (message.get('method') == 'thread/status/changed' and
                     (message.get('params', {}).get('status') or {}).get('type') == 'notLoaded' and
-                    (thread_id in self.editing or any(p[0] == 'app' and p[2] in ('thread/revert', 'thread/rollback')
+                    (thread_id in self.editing or any(p[0] == 'app' and p[2] == 'thread/revert'
                         and p[3].get('params', {}).get('threadId') == thread_id for p in self.router.pending.values()))):
                 # Revert replaces the loaded history in the same native runtime.
                 # Its transient unload precedes the verified replacement reply.
                 return
-            if message.get('method') in ('thread/reverted', 'thread/rolledBack'):
+            if message.get('method') == 'thread/reverted':
                 self._queue_refresh(thread_id)
             if 'id' in message:
                 self._server_request(message, publish=False)
@@ -751,7 +759,7 @@ def serve(config, app, host, arguments, initialize, env=None, dispatcher=None, *
             raise ValueError('原生运行时在初始化期间已替换')
         record['runtime'] = current
         runtime.verify_record(record)
-        sessions.predictions.configurable = configurable_sample(info)
+        sessions.predictions.configurable = True
         record['ready'] = True
         runtime._write(active, json.dumps(record))
 

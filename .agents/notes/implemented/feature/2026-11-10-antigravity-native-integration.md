@@ -28,7 +28,7 @@ Antigravity App、IDE、CLI 将历史保存在不同目录。把端口日志、�
 - 共享列表识别 APP、CLI、IDE；共享输入区沿用 [已有展示契约](2026-11-04-shared-account-editor-and-zcode-readiness.md) 保留模型、Skill、审批、上下文、附件和工作模式的位置。`composerCapabilities` 仅保留槽位，真实 `capabilities` 决定可操作性；未提供的 Skill、计划和目标模式保持禁用，不进入发送参数。离线仍保留草稿和同一控件结构，并明确提示原生服务未连接。
 - 消息时间从原生带时区 ISO 转为共享渲染器要求的 epoch 毫秒；缺失的时间不补造。历史列表仍保留原有秒值格式，由列表的统一转换处理。
 - 历史页优先对齐完整回合，但对齐不能越过既有 260 步窗口。单回合特别长时，较早的提示和步骤通过原游标继续读取，不把整个回合重新塞回首屏。601 步单回合反例在旧实现返回 601 条且没有旧页；修复后逐页无重复、无遗漏，旧页不携带当前运行态。保持完整回合有利于阅读，但不能牺牲长会话的可操作性；此处复用现有分页与共享旧页合并，不改变实时控制协议。
-- Hook 只在用户启用接入后启动，使用用户资料级单 owner 锁。来源通过会话目录中的 transcript 路径核验。steer 仅在 `PostInvocation` 消费；queue 仅在已确认 `fullyIdle=true` 的正常 `model_stop` 消费。已消费但回执不明的注入不重放；未知/异常停止保留队列。
+- Hook 只在用户启用接入后启动，使用用户资料级单 owner 锁。来源通过会话目录中的 transcript 路径核验。steer 仅在 `PostInvocation` 消费；queue 仅在[当前 AI 协议](../simplification/2026-12-28-current-ai-protocols.md)规定的首次正常空闲 Stop 消费。已消费但回执不明的注入不重放；未知/异常停止保留队列。
 - 上传的图片及文件保留网关验证后的本机路径，通过共享 `file_mentions` 交给原服务。历史图片继续使用经过会话/项目边界检查的共享预览。这里不宣称原生视觉输入已经实机验证。
 - 沿用共享聊天、时间戳、资源、通知、下载和手机跳转；不引入原 PR 的 Light 主题、排队控制条或独立聊天布局。官方图标直接取自 [Antigravity press](https://antigravity.google/press) 的品牌 PNG，文件哈希为 `e0cd08ccd10cd8d08ccf0ba449823ee88495825c0841619618100d3ab089f51e`。
 - 在不改变只读与来源隔离契约的前提下补齐原生运行态增强：通过只读 `GetAllCascadeTrajectories` 与按来源隔离的 `agy-wait:{surface}:{cid}:{tid}:{step_index}` / `HandleCascadeUserInteraction` 原生回应 `askQuestion`、`runCommand`、`filePermission`、`elicitation`、`deploy` 等等待交互及子智能体交互，并在 `send` 前拦截未处理等待步骤；模型目录过滤 `disabled`/`Unavailable`/`-disabled` 条目，仅在真实 `quotaInfo` / `planStatus` 存在时透出配额标签、`usageSummary` 与详细步骤 `contextUsage`（`cacheWriteTokens` / `outputTokens`），缺省时保留原纯文本提示；`transcript_full.jsonl` 水合与 `read_image` 执行分支对齐、全文件扫掠、`transcript_full.jsonl` 回退与允许根目录内的符号链接拦截；子任务仍只读展示，不采纳尚未完整核验实时任务关系和后台范围的 `stop-task` 扩展；`HookIPCServer` 写回失败不恢复队列快照。
@@ -72,6 +72,8 @@ Linux CLI 网关的原版账号按钮使用 accounts 和 account 两个只读请
 ## Linux CLI 的 Hook、排队与工具审批
 
 控制台按 A 后确认安装或停用。插件只调用安装时的可执行文件和私有资料目录。CLI 核验目录归属、文件权限、既有清单、实例与进程身份，复用[本机控制文件](../architecture/2026-12-19-rust-desktop-exit-and-socketless-cli-service.md)。同名插件归属冲突时拒绝覆盖。回调必须以会话日志或产物目录证明 App、IDE、CLI 来源。只有最近显式继续这条会话的有效登录可以使用 Hook。
+
+原生命令与回调的 `hookEventName` 必须匹配。解析器只投影会话及根会话标识、来源路径、执行状态和有界工具预览。旧字段、混合命名和缺少计数的调用回调无法取走插话或触发自动允许。每次确认仍绑定原来的会话和任务。
 
 原版输入区在当前用户回合收到有效心跳后提供排队与插话，心跳有效期五分钟。每个原生账号和会话至多保存 16 条、合计 32 KiB 的文本。切换方式和派发还要匹配连接及用户回合。插话由 PostInvocation 取出，正常结束且已确认空闲的 Stop 才能续发。编辑先保存草稿，再移除原项。SQLite 在同一事务内选取并删除待发项，写回途中断开可能丢失消息，恢复快照则可能重复发送或覆盖撤回操作。
 

@@ -3,6 +3,7 @@
 mod accounts;
 mod annotation;
 mod catalog;
+mod clock;
 mod commands;
 mod hook;
 mod interactions;
@@ -14,6 +15,7 @@ mod tests;
 mod transcript;
 
 pub use accounts::AccountSources;
+pub use clock::CompletionProbe;
 pub use commands::{Commands, MessageFiles, PreparedMessage, WorkMode, needs_commands};
 pub use hook::{HookEvent, HookKind};
 pub use interactions::{Interaction, Observation};
@@ -51,6 +53,7 @@ pub struct Page {
     pub revision: String,
     pub before: Option<String>,
     pub images: Vec<(String, ImageSource)>,
+    pub completion: Option<CompletionProbe>,
 }
 
 struct Session {
@@ -212,12 +215,23 @@ impl Store {
             let mut db = database(&root)?;
             let tx = db.transaction()?;
             let has_archive:bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('conversations_fts') WHERE name='archived')",[],|row|row.get(0))?;
-            let mut query = tx.prepare(
+            let has_input: bool = tx.query_row(
+                "SELECT count(*)=2 FROM pragma_table_info('conversation_summaries')
+                 WHERE name IN ('last_user_input_time','last_user_input_step_index')",
+                [],
+                |row| row.get(0),
+            )?;
+            let input_columns = if has_input {
+                "substr(CAST(last_user_input_time AS TEXT),1,64),last_user_input_step_index"
+            } else {
+                "NULL,NULL"
+            };
+            let mut query = tx.prepare(&format!(
                 "SELECT conversation_id,substr(coalesce(title,''),1,512),substr(coalesce(preview,''),1,4096),
                  CAST(coalesce(last_modified_time,'') AS TEXT),substr(coalesce(workspace_uris,''),1,16384),
-                 coalesce(source,''),coalesce(step_count,0)
+                 coalesce(source,''),coalesce(step_count,0),{input_columns}
                  FROM conversation_summaries WHERE nesting_depth=0 AND coalesce(parent_conversation_id,'')=''
-                 ORDER BY last_modified_time DESC,conversation_id LIMIT 300")?;
+                 ORDER BY last_modified_time DESC,conversation_id LIMIT 300"))?;
             let mut rows = query.query([])?;
             while let Some(row) = rows.next()? {
                 let cid: String = row.get(0)?;
@@ -255,11 +269,20 @@ impl Store {
                     key
                 };
                 let updated = timestamp(&row.get::<_, String>(3)?).unwrap_or_default();
-                let summary = json!({"id":id,"provider":"antigravity","host":"local","backend":backend,"surfaceDirKey":key,
+                let step_count: i64 = row.get(6)?;
+                let mut summary = json!({"id":id,"provider":"antigravity","host":"local","backend":backend,"surfaceDirKey":key,
                     "title":title,"updatedAt":updated,"cwd":cwd,"projectId":if cwd.is_empty(){format!("{key}:unassigned")}else{cwd.clone()},
                     "projectName":Path::new(&cwd).file_name().and_then(|s|s.to_str()).unwrap_or("Antigravity"),
-                    "stepCount":row.get::<_,i64>(6)?,"archived":archived,"status":"idle","runtimeKnown":false,
+                    "stepCount":step_count,"archived":archived,"status":"idle","runtimeKnown":false,
                     "connected":false,"readOnly":true,"capabilities":{"tasks":true,"send":false,"interrupt":false,"approve":false,"rename":false,"archive":false,"unarchive":false}});
+                if let Ok(index) = row.get::<_, i64>(8)
+                    && (0..step_count).contains(&index)
+                    && let Some(start) = row.get::<_, String>(7).ok().as_deref().and_then(timestamp)
+                    && start > 0
+                {
+                    summary["lastUserInputAt"] = json!(start);
+                    summary["lastUserInputStepIndex"] = json!(index);
+                }
                 ensure!(
                     !result.iter().any(|s: &Session| s.summary["id"] == id),
                     "Antigravity 会话归属不唯一"

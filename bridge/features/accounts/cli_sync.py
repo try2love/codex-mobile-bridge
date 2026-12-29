@@ -296,7 +296,7 @@ class LocalCliSync:
     @staticmethod
     def check_idle_daemon(client, home, *, target_platform=None):
         from bridge.features.sessions.create import check_archive_runtime
-        from bridge.clients.codex.app_server import AppServerError, AppServerUnsupported
+        from bridge.clients.codex.app_server import AppServerError
         from bridge.clients.codex.release import GOAL_STATUSES
         info = client.connect()
         if target_platform == 'linux':
@@ -323,10 +323,7 @@ class LocalCliSync:
                     tasks = request('thread/backgroundTerminals/list', {'threadId': identifier, 'limit': 1})
                     if not isinstance(tasks.get('data'), list) or tasks['data'] or tasks.get('nextCursor'):
                         raise ValueError('有后台任务或状态未知')
-                    try:
-                        goal = request('thread/goal/get', {'threadId': identifier})['goal']
-                    except AppServerUnsupported:
-                        goal = None
+                    goal = request('thread/goal/get', {'threadId': identifier})['goal']
                     if goal is not None and (not isinstance(goal, dict) or goal.get('status') not in GOAL_STATUSES):
                         raise ValueError('目标状态未知')
                     if goal and goal.get('status') == 'active':

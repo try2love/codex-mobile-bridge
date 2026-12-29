@@ -115,14 +115,15 @@ class CreationChoices(unittest.TestCase):
         calls = []; identifier = str(uuid.uuid4())
         def rpc(method, params):
             calls.append((method, params))
-            if method == 'thread/start':
-                return {'thread': {'id': identifier}, 'model': 'fixture-model', 'reasoningEffort': 'low'}
-            if method == 'thread/read':return {'thread': {'id': identifier}}
+            if method in ('thread/start', 'thread/read'):
+                return {'thread': {'id': identifier, 'name':'Name', 'turns':[], 'historyMode':'paginated',
+                                   'cwd':'.','modelProvider':'fixture'}, 'model': 'fixture-model', 'reasoningEffort': 'low'}
+            if method == 'thread/turns/list': return {'data': []}
             return {}
         with patch('bridge.features.sessions.create._runtime_operation', side_effect=lambda a,b,c,run:run(rpc)):
             result = create_empty('fixture', Path('.'), '.', 'Name', model='fixture-model', effort='low')
         self.assertEqual(result, identifier)
-        self.assertEqual(calls[0], ('thread/start', {'cwd':'.','ephemeral':False,'model':'fixture-model','config':{'model_reasoning_effort':'low'}}))
+        self.assertEqual(calls[0], ('thread/start', {'cwd':'.','ephemeral':False,'historyMode':'paginated','model':'fixture-model','config':{'model_reasoning_effort':'low'}}))
         self.assertNotIn('turn/start', [method for method,_ in calls])
         with patch('bridge.features.sessions.create._runtime_operation', side_effect=lambda a,b,c,run:run(rpc)):
             with self.assertRaisesRegex(CreationError, '尚未确认'):

@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+test-process-generation = []
+
 [dependencies]
 anyhow.workspace = true
 if-addrs = "0.16"

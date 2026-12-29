@@ -2,10 +2,13 @@
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::Path,
     process::Command,
     time::{Duration, Instant},
 };
+
+#[path = "../../windows_helper.rs"]
+mod windows_helper;
 
 fn run(cmd: &mut Command) -> Result<()> {
     ensure!(
@@ -73,38 +76,16 @@ fn build(
             check(&out, Some(Duration::from_secs(10)))?;
         }
     } else if os == "windows" {
-        let framework =
-            PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:/Windows".into()))
-                .join("Microsoft.NET/Framework64/v4.0.30319");
         for (src, name) in [
             ("claude-helper.cs", "claude-bridge-helper.exe"),
             ("codex-quit-helper.cs", "codex-quit-helper.exe"),
             ("codex-launcher.cs", "codex-launcher.exe"),
         ] {
             let out = target.join(name);
-            let mut cmd = Command::new(framework.join("csc.exe"));
-            cmd.args([
-                "/nologo",
-                "/target:exe",
-                "/platform:x64",
-                "/optimize+",
-                "/debug-",
-            ])
-            .arg(format!("/out:{}", out.display()));
-            for dll in [
-                "UIAutomationClient.dll",
-                "UIAutomationTypes.dll",
-                "WindowsBase.dll",
-            ] {
-                cmd.arg(format!(
-                    "/reference:{}",
-                    framework.join("WPF").join(dll).display()
-                ));
-            }
-            invoke(
-                cmd.arg("/reference:System.Web.Extensions.dll")
-                    .arg(source.join("windows").join(src)),
-            )?;
+            invoke(&mut windows_helper::compiler(
+                &source.join("windows").join(src),
+                &out,
+            ))?;
             check(&out, None)?;
         }
     }

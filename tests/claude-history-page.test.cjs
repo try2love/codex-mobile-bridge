@@ -14,7 +14,7 @@ test('Code pages use native tail and UUID anchor while Cowork stays on its own t
   };
   const cowork={getAll:async()=>[],getSession:async id=>({sessionId:id}),getTranscript:async id=>{calls.push(['cowork',id]);return [{type:'user',uuid:'cowork',message:{role:'user',content:'cowork'}}];}};
   const window={'claude.web':{LocalSessions:code,LocalAgentModeSessions:cowork}};
-  const source=fs.readFileSync('bridge/clients/claude/connector.js','utf8').replace('__BRIDGE_CONFIG__',JSON.stringify({transport:'cdp',token:'fixture',generation:'fixture'}));
+  const source=fs.readFileSync('bridge/clients/claude/connector.js','utf8').replace('__BRIDGE_CONFIG__',JSON.stringify({transport:'cdp',connectorRevision:20,token:'fixture',generation:'fixture'}));
   await vm.runInNewContext(source,{window,crypto:webcrypto,TextEncoder,Uint8Array,console,setTimeout,clearTimeout});
   let seq=0;
   const invoke=(surface,method,args)=>window.__claudeMobileBridge.invoke({token:'fixture',generation:'fixture',seq:++seq,expires:Date.now()/1000+10,surface,method,args});
@@ -73,15 +73,31 @@ test('Code pages use native tail and UUID anchor while Cowork stays on its own t
   }
 });
 
+test('Code with only a full transcript cannot advertise or serve detail or progress',async()=>{
+  let reads=0;
+  const code={getAll:async()=>[],getSession:async id=>({sessionId:id}),getTranscript:async()=>{reads++;return []}};
+  const window={'claude.web':{LocalSessions:code}};
+  const config={transport:'cdp',connectorRevision:20,token:'fixture',generation:'fixture'};
+  const source=fs.readFileSync('bridge/clients/claude/connector.js','utf8').replace('__BRIDGE_CONFIG__',JSON.stringify(config));
+  await vm.runInNewContext(source,{window,crypto:webcrypto,TextEncoder,Uint8Array,console,setTimeout,clearTimeout});
+  const bridge=window.__claudeMobileBridge;
+  let seq=0;
+  for(const method of ['mobileDetail','mobileProgress','mobileTranscriptWindow']){
+    assert.ok(!bridge.status().surfaces.code.includes(method));
+    assert.ok((await bridge.invoke({...config,surface:'code',method,args:['sid'],seq:++seq,expires:Date.now()/1000+10})).error);
+  }
+  assert.equal(reads,0);
+});
+
 test('an oversize desktop record is read once and pieces stay on that connection and session', async()=>{
   let reads=0;
   const content='z'.repeat(65535)+'🙂\n末尾'+'甲'.repeat(270000);
-  const code={getAll:async()=>[],getSession:async id=>({sessionId:id}),getTranscript:async()=>{
-    reads++;return [{type:'assistant',uuid:'one',message:{content},secret:'private-field'}];
+  const code={getAll:async()=>[],getSession:async id=>({sessionId:id}),getTranscriptPage:async()=>{},getTranscriptTail:async()=>{
+    reads++;return {messages:[{type:'assistant',uuid:'one',message:{content},secret:'private-field'}],hasMore:false};
   }};
-  const window={'claude.web':{LocalSessions:code,LocalAgentModeSessions:{...code}}};
+  const window={'claude.web':{LocalSessions:code,LocalAgentModeSessions:{...code,getTranscript:async()=>[]}}};
   const source=fs.readFileSync('bridge/clients/claude/connector.js','utf8')
-    .replace('__BRIDGE_CONFIG__',JSON.stringify({transport:'cdp',token:'fixture',generation:'fixture'}))
+    .replace('__BRIDGE_CONFIG__',JSON.stringify({transport:'cdp',connectorRevision:20,token:'fixture',generation:'fixture'}))
     .replace('31*1024*1024','128*1024').replace('3*1024*1024','64*1024');
   await vm.runInNewContext(source,{window,crypto:webcrypto,TextEncoder,Uint8Array,console,setTimeout,clearTimeout});
   let seq=0;

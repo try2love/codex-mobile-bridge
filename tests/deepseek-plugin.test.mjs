@@ -14,10 +14,11 @@ test('standalone bundle preserves instance identity and refuses duplicate writer
     await copyFile(join(source,'plugin/cordis.patch.yml'),join(bundle,'cordis.patch.yml'));
     await copyFile(join(source,'host.mjs'),join(bundle,'host.mjs'));
     const {apply}=await import(pathToFileURL(join(bundle,'index.mjs')));
-    const ctx={profileContext:{name:'web',dir:profile,home},
-      sessionController:{list:async()=>({items:[]}),modelCatalog:async()=>({groups:[]})},
+    const ctx={profileContext:{runtimeVersion:'0.4.0-rc.1',name:'web',dir:profile,home},
+      sessionController:{list:async()=>({items:[]})},modelController:{catalog:async()=>({groups:[]})},
       sessionSkillCatalog:{},permissionPresets:{},agents:{list:()=>[]},workspaceRegistry:{},
       on:()=>{},effect:setup=>disposers.push(setup()),get:()=>undefined};
+    await assert.rejects(apply({...ctx,profileContext:{...ctx.profileContext,runtimeVersion:'0.3.0-rc.4'}}),/0[.]4[.]0-rc[.]1/);
     await apply(ctx);
     const directory=join(profile,'codex-mobile-bridge');
     const json=async name=>JSON.parse(await readFile(join(directory,name),'utf8'));
@@ -26,7 +27,7 @@ test('standalone bundle preserves instance identity and refuses duplicate writer
     assert.equal(binding.packageDirectory,bundle);assert.equal(connection.token.length,64);
     if(process.platform!=='win32')assert.equal((await stat(join(directory,'connection.json'))).mode&0o777,0o600);
     const response=await fetch(`http://127.0.0.1:${endpoint.port}/mobile`,{method:'POST',headers:{Authorization:'Bearer '+connection.token},body:JSON.stringify({action:'status'})});
-    const status=await response.json();assert.equal(status.bridgeRevision,12);assert.deepEqual(status.plugin,binding.plugin);assert.equal(status.plugin.version,'0.2.1');
+    const status=await response.json();assert.equal(status.bridgeRevision,13);assert.deepEqual(status.plugin,binding.plugin);assert.equal(status.plugin.version,'0.2.1');
     await assert.rejects(apply(ctx),/已有 Bridge 接入/);
     assert.deepEqual(await json('endpoint.json'),endpoint);
     await disposers.pop()();

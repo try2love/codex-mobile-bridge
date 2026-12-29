@@ -2,6 +2,10 @@ mod antigravity;
 mod api_accounts;
 mod claude_approvals;
 mod claude_creation;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod claude_desktop;
+mod claude_maintenance;
+mod claude_models;
 #[cfg(windows)]
 mod claude_quit;
 mod claude_remote;
@@ -41,7 +45,7 @@ use bridge_providers::{
         self, MAX_RESPONSE_BYTES, build_test_request, save_settings, save_webhook_endpoint,
         settings, validate_delivery_response, visible_webhook, webhook_config,
     },
-    sanitize_model_catalog, workspace,
+    workspace,
 };
 #[cfg(windows)]
 use bridge_storage::ZcodeLoginWriteGuard;
@@ -151,6 +155,7 @@ struct Console {
     history_cursor_key: [u8; 32],
     history_reads: Arc<Semaphore>,
     status_reads: Arc<Semaphore>,
+    release_instance: Uuid,
     live_sessions: Arc<RwLock<HashMap<Uuid, Arc<LiveCodexThread>>>>,
     claude_live_sessions: Arc<RwLock<HashMap<String, ClaudeLiveOwner>>>,
     claude_remote: claude_remote::Sessions,
@@ -159,6 +164,8 @@ struct Console {
     claude_catalog_read: Mutex<()>,
     #[cfg(windows)]
     claude_quit: claude_quit::Quit,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    claude_desktop: claude_desktop::Panel,
     #[cfg(windows)]
     harness_web: crate::harness::web::Panel,
     dsh: dsh::Panel,
@@ -182,6 +189,8 @@ struct Console {
 
 #[derive(Clone)]
 struct ConsoleShutdown {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    claude_desktop: claude_desktop::Panel,
     #[cfg(windows)]
     harness_web: crate::harness::web::Panel,
     live_sessions: Arc<RwLock<HashMap<Uuid, Arc<LiveCodexThread>>>>,
@@ -312,10 +321,19 @@ struct CodexSessionSendRequest {
     thread: Uuid,
     id: Uuid,
     text: String,
+    work_mode: Option<bridge_domain::codex_modes::CollaborationMode>,
     #[serde(default)]
     skills: Vec<String>,
     #[serde(default)]
     references: Vec<workspace::ReferenceInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CodexSessionGoalRequest {
+    thread: Uuid,
+    id: Uuid,
+    change: bridge_domain::codex_modes::GoalChange,
 }
 
 #[derive(Deserialize)]
@@ -332,6 +350,14 @@ struct CodexSessionStopRequest {
     thread: Uuid,
     id: Uuid,
     turn: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CodexSessionContinueRequest {
+    thread: Uuid,
+    id: Uuid,
+    turn_id: String,
 }
 
 #[derive(Deserialize)]
@@ -491,6 +517,8 @@ struct ClaudeSessionSendRequest {
     owner_generation: Uuid,
     operation_id: Uuid,
     text: String,
+    #[serde(default)]
+    plugins: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -622,6 +650,7 @@ impl Console {
             history_cursor_key,
             history_reads: Arc::new(Semaphore::new(4)),
             status_reads: Arc::new(Semaphore::new(4)),
+            release_instance: Uuid::new_v4(),
             live_sessions: Arc::new(RwLock::new(HashMap::new())),
             claude_live_sessions: Arc::new(RwLock::new(HashMap::new())),
             claude_remote: claude_remote::Sessions::default(),
@@ -630,6 +659,8 @@ impl Console {
             claude_catalog_read: Mutex::new(()),
             #[cfg(windows)]
             claude_quit: claude_quit::Quit::default(),
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            claude_desktop: Default::default(),
             #[cfg(windows)]
             harness_web: Default::default(),
             dsh: dsh::Panel::default(),
@@ -654,6 +685,8 @@ impl Console {
 
     fn shutdown_handle(&self) -> ConsoleShutdown {
         ConsoleShutdown {
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            claude_desktop: self.claude_desktop.clone(),
             #[cfg(windows)]
             harness_web: self.harness_web.clone(),
             live_sessions: Arc::clone(&self.live_sessions),
@@ -1407,6 +1440,66 @@ impl Console {
         Ok(serde_json::to_value(page)?)
     }
 
+    async fn codex_subagents(&self, value: Value) -> Result<Value> {
+        use bridge_app::Library;
+
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Request {
+            thread: Uuid,
+            id: Option<Uuid>,
+            host_id: Option<String>,
+            entry: Option<String>,
+        }
+
+        let request: Request = serde_json::from_value(value.clone()).context("子智能体请求无效")?;
+        let Request {
+            thread,
+            id,
+            host_id,
+            entry,
+        } = request;
+        ensure!(
+            !thread.is_nil() && !id.is_some_and(|id| id.is_nil() || id == thread),
+            "子智能体标识无效"
+        );
+        if let Some(host) = host_id {
+            ensure!(entry.is_none(), "远端请求不能选择本机实例");
+            let view = if host.starts_with("wsl:") {
+                let target = self.registered_wsl_target(host.clone()).await?;
+                let view = self.remote.wsl_subagents(&target, thread, id).await?;
+                ensure!(
+                    target == self.registered_wsl_target(host.clone()).await?,
+                    "WSL 目标已变化"
+                );
+                view
+            } else {
+                let home = self.selected_codex_home()?;
+                let view = self.remote.ssh_subagents(&home, &host, thread, id).await?;
+                ensure!(home == self.selected_codex_home()?, "SSH 登记目录已变化");
+                view
+            };
+            let mut result = serde_json::to_value(view)?;
+            result["hostId"] = json!(host);
+            return Ok(result);
+        }
+        let _permit = self
+            .history_reads
+            .clone()
+            .try_acquire_owned()
+            .context("本机会话读取队列已满")?;
+        let source = self.codex_read_source(&value).await?;
+        let view = Codex::new(source.0.clone())
+            .subagents(thread, id)
+            .await
+            .context("子智能体记录不可用")?;
+        ensure!(
+            self.codex_read_source(&value).await? == source,
+            "子智能体读取期间配置目录已变化"
+        );
+        Ok(serde_json::to_value(view)?)
+    }
+
     async fn codex_history(&self, value: Value) -> Result<Value> {
         let fields = value.as_object().context("会话历史请求无效")?;
         ensure!(
@@ -1595,6 +1688,89 @@ impl Console {
         } else {
             Ok(self.default_home.clone())
         }
+    }
+
+    fn codex_connections(&self) -> Result<bridge_codex::live::release::Connections> {
+        let home = self.selected_codex_home()?;
+        let directory = self.directory.clone();
+        let selected = home.clone();
+        let default_home = self.default_home.clone();
+        let app = self.live_event_app.clone();
+        let lifecycle = self.lifecycle.clone();
+        #[cfg(windows)]
+        let accounts = self.native_accounts.clone();
+        Ok(bridge_codex::live::release::Connections {
+            home,
+            login: None,
+            instance: self.release_instance,
+            sessions: self.live_sessions.clone(),
+            ledger: self.receipts.clone(),
+            gate: self.write_gate.clone(),
+            authorized: Box::new(move || {
+                if lifecycle.is_closing() {
+                    return false;
+                }
+                #[cfg(windows)]
+                if accounts.check_codex_selection().is_err() {
+                    return false;
+                }
+                if directory.configured() {
+                    directory.read().is_ok_and(|profile| {
+                        profile.codex_home == selected && profile.codex_enabled
+                    })
+                } else {
+                    default_home == selected
+                }
+            }),
+            invalidate: Box::new(move |thread| Self::emit_live_event(&app, thread)),
+        })
+    }
+
+    async fn claude_connections(
+        &self,
+        request: Option<bridge_providers::ClaudeReleaseRequest>,
+    ) -> Result<Value> {
+        use bridge_app::cli_release::ReleaseLedger;
+
+        let lifecycle = self.lifecycle.clone();
+        #[cfg(windows)]
+        let accounts = self.native_accounts.clone();
+        let mut manager = bridge_providers::ClaudeConnections::new(
+            ClaudeCliStore::from_environment(),
+            None,
+            self.release_instance,
+            self.write_gate.clone(),
+            move || {
+                #[cfg(windows)]
+                if !matches!(accounts.pending(), Ok(None)) {
+                    return false;
+                }
+                !lifecycle.is_closing()
+            },
+        );
+        let owners: Vec<_> = self
+            .claude_live_sessions
+            .read()
+            .await
+            .values()
+            .cloned()
+            .collect();
+        for owner in owners {
+            let runtime = owner.runtime.lock().await;
+            manager.add(&runtime);
+        }
+        let ledger = self.receipts.clone();
+        tokio::task::spawn_blocking(move || {
+            let scope = manager.scope()?;
+            let Some(request) = request else {
+                return manager.snapshot(&ledger.history(scope)?);
+            };
+            let batch = ledger.reserve_release(scope, &request.0, &manager.targets())?;
+            Ok(manager.submit(batch, move |item, status| {
+                ledger.transition(scope, item, status)
+            }))
+        })
+        .await?
     }
 
     async fn codex_remote_sessions(&self, value: Value) -> Result<Value> {
@@ -1963,7 +2139,7 @@ impl Console {
         let existing = self.live_sessions.read().await.get(&input.thread).cloned();
         if let Some(live) = existing {
             if let Ok(owner) = live.owner().await
-                && let Ok(Some(status)) = live.status().await
+                && let Ok(Some(status)) = live.live_status().await
             {
                 return project_live_session(input.thread, &owner, status, false);
             }
@@ -1989,12 +2165,12 @@ impl Console {
         )
         .await
         .context("无法安全核验 Codex 会话身份")?;
-        let resume_required = pending.resume_required();
+        let was_loaded = pending.was_loaded();
         let receipts = self.receipts.clone();
         let can_resume = tokio::task::spawn_blocking(move || receipts.reserve_resume(input.thread))
             .await
             .context("会话恢复回执任务失败")??;
-        if !can_resume && resume_required {
+        if !can_resume {
             bail!("上次恢复结果尚未确认；请先检查 Codex 会话，不会自动重复恢复");
         }
         let live = match pending.resume(Duration::from_secs(15)).await {
@@ -2023,14 +2199,14 @@ impl Console {
         let live = Arc::new(live);
         let owner = live.owner().await?;
         let status = live
-            .status()
+            .live_status()
             .await?
             .context("Codex 会话已卸载，请重新恢复")?;
         let event_app = self.live_event_app.clone();
         live.start_notification_watch(move |thread| Self::emit_live_event(&event_app, thread))
             .await;
         self.live_sessions.write().await.insert(input.thread, live);
-        project_live_session(input.thread, &owner, status, resume_required)
+        project_live_session(input.thread, &owner, status, !was_loaded)
     }
 
     async fn codex_creator(&self, source: Source) -> Result<OwnerSession> {
@@ -2206,7 +2382,7 @@ impl Console {
                 complete: false,
             } => (thread_id, None),
             bridge_storage::CreationReservation::Reserved => {
-                let mut params = json!({"cwd":cwd,"ephemeral":false});
+                let mut params = json!({"cwd":cwd,"ephemeral":false,"historyMode":"paginated"});
                 if cli.is_some() {
                     params["threadSource"] = json!("cli");
                 }
@@ -2324,6 +2500,7 @@ impl Console {
             input.id,
             Operation::Send {
                 text: input.text,
+                work_mode: input.work_mode,
                 skills: input.skills,
                 references,
                 attachments: Vec::new(),
@@ -2335,6 +2512,73 @@ impl Console {
             "requestId":input.id,
             "status":delivery
         }))
+    }
+
+    async fn codex_session_continue(&self, value: Value) -> Result<Value> {
+        let input: CodexSessionContinueRequest =
+            serde_json::from_value(value).context("继续任务请求无效")?;
+        ensure!(
+            !input.thread.is_nil() && !input.id.is_nil(),
+            "会话或请求标识无效"
+        );
+        let _write = self.acquire_write_gate().await;
+        #[cfg(windows)]
+        self.native_accounts.check_codex_selection()?;
+        let live = self.live_session(input.thread).await?;
+        let owner = live.owner().await?;
+        ensure!(owner.thread.thread_id == input.thread, "会话归属已变化");
+        let delivery = submit(
+            live.as_ref(),
+            self.receipts.as_ref(),
+            &owner,
+            input.id,
+            Operation::ContinueTask {
+                turn: input.turn_id,
+            },
+        )
+        .await?;
+        Ok(json!({"thread":input.thread,"requestId":input.id,"status":delivery}))
+    }
+
+    async fn codex_session_modes(&self, value: Value) -> Result<Value> {
+        let input: CodexSessionThreadRequest =
+            serde_json::from_value(value).context("会话模式请求无效")?;
+        ensure!(!input.thread.is_nil(), "会话标识无效");
+        let live = self.live_session(input.thread).await?;
+        ensure!(live.thread_id() == input.thread, "会话归属已变化");
+        let mut modes = serde_json::to_value(live.work_modes().await?)?;
+        if modes["goal"].is_null()
+            && let Ok(Some(turn)) = live.continuation_target().await
+            && self.receipts.can_continue_task(input.thread, &turn)?
+        {
+            modes["resumeTurnId"] = json!(turn);
+            modes["capabilities"]["resumeTask"] = json!(true);
+        }
+        Ok(modes)
+    }
+
+    async fn codex_session_goal(&self, value: Value) -> Result<Value> {
+        let input: CodexSessionGoalRequest =
+            serde_json::from_value(value).context("目标操作请求无效")?;
+        ensure!(
+            !input.thread.is_nil() && !input.id.is_nil(),
+            "会话或请求标识无效"
+        );
+        let _write = self.acquire_write_gate().await;
+        let live = self.live_session(input.thread).await?;
+        let owner = live.owner().await?;
+        ensure!(owner.thread.thread_id == input.thread, "会话归属已变化");
+        let delivery = submit(
+            live.as_ref(),
+            self.receipts.as_ref(),
+            &owner,
+            input.id,
+            Operation::Goal {
+                change: input.change,
+            },
+        )
+        .await?;
+        Ok(json!({"thread":input.thread,"requestId":input.id,"status":delivery}))
     }
 
     async fn codex_session_rename(&self, value: Value) -> Result<Value> {
@@ -2540,9 +2784,7 @@ impl Console {
         ensure!(!input.thread.is_nil(), "会话标识无效");
         ensure!(!input.id.is_nil(), "请求标识无效");
         ensure!(
-            !input.turn.trim().is_empty()
-                && input.turn.len() <= 256
-                && !input.turn.chars().any(char::is_control),
+            bridge_domain::valid_codex_turn_id(&input.turn),
             "任务标识无效"
         );
         let _write = self.acquire_write_gate().await;
@@ -2716,6 +2958,13 @@ impl Console {
     }
 
     async fn claude_sessions(&self, value: Value) -> Result<Value> {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if value == json!({"desktop":true}) {
+            return self
+                .claude_desktop
+                .read(bridge_providers::claude_desktop::Read::List)
+                .await;
+        }
         if !value.is_null() {
             let input: ClaudeRemoteListRequest = serde_json::from_value(value)
                 .context("Claude 会话列表不接受客户端参数，请选择已登记的远端目标")?;
@@ -2736,12 +2985,7 @@ impl Console {
             serde_json::from_value(value).context("Claude 新建会话请求无效")?;
         ensure!(!input.operation_id.is_nil(), "Claude 创建请求标识无效");
         claude_creation::validate_cwd(&input.cwd)?;
-        ensure!(
-            !input.text.trim().is_empty()
-                && input.text.chars().count() <= 20_000
-                && !input.text.chars().any(|character| character == '\0'),
-            "Claude 首条消息必须是 1 至 20000 个字符的纯文本"
-        );
+        bridge_providers::claude_control::validate_text(&input.text)?;
         let _write = self.acquire_write_gate().await;
         let _resume = self.claude_resume_lock.lock().await;
         #[cfg(windows)]
@@ -2947,6 +3191,21 @@ impl Console {
         );
         let limit = input.limit.unwrap_or(20);
         ensure!((1..=100).contains(&limit), "Claude 历史分页大小无效");
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if input
+            .id
+            .starts_with(bridge_providers::claude_desktop::PREFIX)
+        {
+            ensure!(input.target.is_none(), "Claude Desktop 仅支持本机读取");
+            return self
+                .claude_desktop
+                .read(bridge_providers::claude_desktop::Read::Detail {
+                    id: input.id,
+                    before: input.before,
+                    limit,
+                })
+                .await;
+        }
         if let Some(target) = input.target {
             return self
                 .remote_claude_history(
@@ -3004,14 +3263,19 @@ impl Console {
             .claude_live_owner(&input.id, input.owner_generation)
             .await?;
         let session_uuid = owner.session_uuid;
-        let raw = owner
+        let source = owner
             .runtime
             .lock()
             .await
-            .list_models(input.owner_generation, input.operation_id)
+            .session_models(input.operation_id)
             .await?;
-        let catalog = sanitize_model_catalog(&raw)?;
-        let mut response = serde_json::to_value(catalog)?;
+        self.claude_live_owner(&input.id, input.owner_generation)
+            .await?;
+        let mut response = serde_json::to_value(&source.catalog)?;
+        response["currentModel"] = json!(source.applied.model);
+        response["currentEffort"] = json!(source.applied.effort);
+        response["cache"] =
+            json!({"identity":claude_models::identity(&owner, &source)?,"state":"live"});
         response["sessionUuid"] = json!(session_uuid.to_string());
         response["ownerGeneration"] = json!(input.owner_generation.to_string());
         response["operationId"] = json!(input.operation_id.to_string());
@@ -3045,16 +3309,20 @@ impl Console {
             .get(&input.id)
             .cloned();
         if let Some(owner) = existing {
-            ensure!(
-                owner.profile_identity == input.profile_identity
-                    && owner.session_guard == input.session_guard,
-                "Claude live owner 与当前历史身份不匹配"
-            );
             let status = owner.runtime.lock().await.status();
+            ensure!(
+                status != ClaudeRuntimeStatus::Closing,
+                "Claude 正在释放，请稍后重试"
+            );
             if !matches!(
                 status,
                 ClaudeRuntimeStatus::Exited | ClaudeRuntimeStatus::Failed
             ) {
+                ensure!(
+                    owner.profile_identity == input.profile_identity
+                        && owner.session_guard == input.session_guard,
+                    "Claude live owner 与当前历史身份不匹配"
+                );
                 return Ok(claude_owner_response(
                     owner.session_uuid,
                     owner.runtime.lock().await.owner_generation(),
@@ -3190,23 +3458,19 @@ impl Console {
             "Claude 会话标识无效"
         );
         ensure!(!input.operation_id.is_nil(), "Claude 操作标识无效");
-        ensure!(
-            !input.text.trim().is_empty()
-                && input.text.chars().count() <= 20_000
-                && !input.text.chars().any(|character| character == '\0'),
-            "Claude 消息必须是 1 至 20000 个字符的纯文本"
-        );
+        bridge_providers::claude_control::validate_message(&input.text, &input.plugins)?;
         let _write = self.acquire_write_gate().await;
         let owner = self
             .claude_live_owner(&input.id, input.owner_generation)
             .await?;
+        let intent = serde_json::to_string(&(&input.text, &input.plugins))?;
         let fingerprint = claude_operation_fingerprint(
             owner.session_uuid,
             Some(input.owner_generation),
             "send",
             Some(&owner.profile_identity),
             Some(&owner.session_guard),
-            Some(&input.text),
+            Some(&intent),
         )?;
         let reservation = reserve_claude_receipt(
             self.receipts.clone(),
@@ -3243,7 +3507,21 @@ impl Console {
             }
             ClaudeOperationReceipt::Reserved => {}
         }
-        if owner.runtime.lock().await.status() != ClaudeRuntimeStatus::Idle {
+        let runtime = owner.runtime.lock().await;
+        let outcome = if runtime.status() == ClaudeRuntimeStatus::Idle {
+            runtime
+                .send_message(
+                    input.owner_generation,
+                    input.operation_id,
+                    input.text,
+                    input.plugins,
+                )
+                .await
+        } else {
+            Ok(false)
+        };
+        drop(runtime);
+        if matches!(outcome, Ok(false)) {
             finish_claude_receipt(
                 self.receipts.clone(),
                 owner.session_uuid,
@@ -3260,14 +3538,7 @@ impl Console {
                 false,
             ));
         }
-        if owner
-            .runtime
-            .lock()
-            .await
-            .send_text(input.owner_generation, input.operation_id, &input.text)
-            .await
-            .is_err()
-        {
+        if outcome.is_err() {
             return Ok(claude_operation_response(
                 owner.session_uuid,
                 input.operation_id,
@@ -3404,9 +3675,30 @@ impl Console {
         mut events: tokio::sync::broadcast::Receiver<ClaudeRuntimeEvent>,
     ) {
         let app = self.live_event_app.clone();
+        let sessions = Arc::downgrade(&self.claude_live_sessions);
         tokio::spawn(async move {
             loop {
                 match events.recv().await {
+                    Ok(event) if event.status == ClaudeRuntimeStatus::Exited => {
+                        if let Some(sessions) = sessions.upgrade() {
+                            let id = format!("claude:local:{}", event.session_id);
+                            let current = sessions.read().await.get(&id).cloned();
+                            if let Some(owner) = current
+                                && owner.runtime.lock().await.owner_generation()
+                                    == event.owner_generation
+                            {
+                                let mut live = sessions.write().await;
+                                if live
+                                    .get(&id)
+                                    .is_some_and(|row| Arc::ptr_eq(&row.runtime, &owner.runtime))
+                                {
+                                    live.remove(&id);
+                                }
+                            }
+                        }
+                        Self::emit_claude_live_event(&app, event);
+                        break;
+                    }
                     Ok(event) => Self::emit_claude_live_event(&app, event),
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -3505,7 +3797,7 @@ impl Console {
         let directory = self.directory.clone();
         let legacy = self.legacy_data_dir.clone();
         let home = self.default_home.parent().map(Path::to_owned);
-        tokio::task::spawn_blocking(move || {
+        let inventory = tokio::task::spawn_blocking(move || {
             let mut inventory = crate::client_inventory::snapshot(&directory, legacy.as_deref());
             if let Some(home) = home {
                 crate::client_inventory::include_antigravity(&mut inventory, &home);
@@ -3513,7 +3805,10 @@ impl Console {
             inventory
         })
         .await
-        .context("客户端扫描失败")
+        .context("客户端扫描失败")?;
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let inventory = self.claude_desktop.project(inventory);
+        Ok(inventory)
     }
 
     fn local_profiles(&self) -> ClientProfiles {
@@ -4052,6 +4347,7 @@ impl Console {
             "codexAccountSwitchPreflight" => self.codex_account_switch_preflight(value).await,
             "codexSessions" => self.codex_sessions(value).await,
             "codexHistory" => self.codex_history(value).await,
+            "codexSubagents" => self.codex_subagents(value).await,
             "codexSessionStatus" => self.codex_session_status(value).await,
             "codexDiagnostics" => self.codex_diagnostics(value).await,
             "codexRevisions" => self.codex_revisions(value).await,
@@ -4089,6 +4385,17 @@ impl Console {
             "codexSessionCreate" => self.codex_session_create(value).await,
             "codexSessionResume" => self.codex_session_resume(value).await,
             "codexSessionSend" => self.codex_session_send(value).await,
+            "codexSessionContinueTask" => self.codex_session_continue(value).await,
+            "codexSessionConnections" => {
+                ensure!(value.is_null(), "读取 CLI 连接不接受参数");
+                self.codex_connections()?.snapshot().await
+            }
+            "codexSessionRelease" => {
+                let request = serde_json::from_value(value).context("CLI 释放请求无效")?;
+                tokio::spawn(self.codex_connections()?.submit(request)).await?
+            }
+            "codexSessionModes" => self.codex_session_modes(value).await,
+            "codexSessionGoal" => self.codex_session_goal(value).await,
             "codexSessionRename" => self.codex_session_rename(value).await,
             "codexSessionCompact" => self.codex_session_compact(value).await,
             "codexSessionArchive" => self.codex_session_archive(value).await,
@@ -4112,11 +4419,33 @@ impl Console {
             "workspaceInfo" => self.workspace_info(value).await,
             "workspacePreview" => self.workspace_preview(value).await,
             "claudeSessions" => self.claude_sessions(value).await,
+            "claudeSessionConnections" => {
+                ensure!(value.is_null(), "读取 Claude Code 连接不接受参数");
+                self.claude_connections(None).await
+            }
+            "claudeSessionRelease" => {
+                let request = serde_json::from_value(value).context("Claude Code 释放请求无效")?;
+                self.claude_connections(Some(request)).await
+            }
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            action
+                if action.starts_with("claudeSession")
+                    && value["id"].as_str().is_some_and(|id| {
+                        id.starts_with(bridge_providers::claude_desktop::PREFIX)
+                    }) =>
+            {
+                self.claude_desktop_control(action, value).await
+            }
             "claudeRemoteSession" => self.claude_remote_session(value).await,
             "claudeSessionCreationModels" => self.claude_creation_models(value).await,
             "claudeSessionCreate" => self.claude_session_create(value).await,
             "claudeHistory" => self.claude_history(value).await,
             "claudeSessionModels" => self.claude_session_models(value).await,
+            "claudeSessionSettings" => self.claude_session_settings(value).await,
+            "claudeSessionRename" => self.claude_session_rename(value).await,
+            "claudeSessionCompact" => self.claude_session_maintenance(value, None).await,
+            "claudeSessionStatus" => self.claude_session_read(value, false).await,
+            "claudeSessionSkills" => self.claude_session_read(value, true).await,
             "claudeSessionResume" => self.claude_session_resume(value).await,
             "claudeSessionSend" => self.claude_session_send(value).await,
             "claudeSessionStop" => self.claude_session_stop(value).await,
@@ -4201,11 +4530,16 @@ impl Console {
             }
             "desktopSessions" if value["action"] == "accounts" => self.client_accounts(value).await,
             "desktopSessions" if value["action"] == "account" => self.client_models(value).await,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            "desktopSessions" if claude_desktop::handles(&value) => {
+                self.claude_desktop_action(value).await
+            }
             "desktopSessions" if value["action"] == "toggle-client" => {
                 codex_entry_toggle(&value)?;
                 bail!("桌面版不提供 Gateway 客户端接入控制")
             }
-            "desktopSessions" if value["action"] == "status" => Ok(json!({
+            "desktopSessions" if value["action"] == "status" => {
+                let status = json!({
                 "gatewayRunning":false,
                 "deepseekBinding":dsh::binding_status(directory)?,
                 "deepseekHome":"",
@@ -4214,7 +4548,11 @@ impl Console {
                     "claude":{"connected":false},
                     "deepseek":{"connected":false}
                 }
-            })),
+                });
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                let status = self.claude_desktop.status(status, directory);
+                Ok(status)
+            }
             "desktopSessions" if value["action"] == "client-profiles" => {
                 self.client_profiles(value).await
             }
@@ -4486,7 +4824,7 @@ fn project_history_activity(activity: &Activity) -> Value {
 fn project_live_session(
     thread: Uuid,
     owner: &bridge_domain::CodexOwnerIdentity,
-    status: String,
+    status: bridge_codex::live::LiveThreadStatus,
     resumed: bool,
 ) -> Result<Value> {
     ensure!(owner.thread.thread_id == thread, "Codex 会话归属已变化");
@@ -4494,7 +4832,8 @@ fn project_live_session(
         "thread":thread,
         "connected":true,
         "resumed":resumed,
-        "status":status,
+        "status":status.status,
+        "canSend":status.can_send,
         "source":owner.thread.source,
         "provider":owner.thread.provider,
         "cwd":owner.thread.cwd.as_str(),
@@ -5276,6 +5615,8 @@ async fn zcode_login_complete(
 impl ConsoleShutdown {
     async fn shutdown(&self) -> Result<()> {
         self.lifecycle.close().await;
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        self.claude_desktop.shutdown().await;
         #[cfg(windows)]
         let harness = self.harness_web.shutdown().await;
         if let Ok(mut app) = self.live_event_app.write() {
@@ -5315,10 +5656,36 @@ impl ConsoleShutdown {
     }
 }
 
+pub(crate) fn desktop_context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
+
+#[cfg(all(test, feature = "custom-protocol"))]
+#[test]
+fn desktop_context_embeds_the_current_adapter_and_original_shell() {
+    let context = desktop_context();
+    let assets = context.assets();
+    let adapter = assets.get(&"desktop/adapter.js".into()).unwrap();
+    assert_eq!(adapter.as_ref(), include_bytes!("../adapter.js"));
+    let page = assets.get(&"desktop/index.html".into()).unwrap();
+    let html = std::str::from_utf8(&page).unwrap();
+    assert!(html.contains(r#"<script src="adapter.js"></script>"#));
+    assert!(
+        assets
+            .get(&"web/features/accounts/account.css".into())
+            .is_some()
+    );
+}
+
 pub fn run() -> Result<()> {
-    let context = tauri::generate_context!();
+    let context = desktop_context();
     // Read the identity embedded by Tauri, before opening a display or profile.
     if std::env::args_os().skip(1).eq(["--version"]) {
+        ensure!(
+            context.assets().get(&"desktop/index.html".into()).is_some()
+                && context.assets().get(&"desktop/adapter.js".into()).is_some(),
+            "桌面程序缺少内嵌的原版页面或命令适配器"
+        );
         let identifier = &context.config().identifier;
         let version = &context.package_info().version;
         ensure!(
@@ -6463,7 +6830,15 @@ mod tests {
                 assert_eq!(client["enabled"], false);
                 assert_eq!(client["connected"], false);
                 assert_eq!(client["running"], false);
-                assert_eq!(client["selectable"], false);
+                let local_claude = cfg!(all(windows, target_arch = "x86_64"))
+                    && client["id"] == "claude"
+                    && client["installed"] == true;
+                assert_eq!(client["selectable"], local_claude);
+                if local_claude {
+                    assert_eq!(client["localDesktop"], true);
+                    assert_eq!(client["setupStatus"], "needs-initialization");
+                    assert_eq!(client["canQuitDesktop"], false);
+                }
                 assert!(client["id"].is_string());
                 assert!(client["setupStatus"].is_string());
             }
@@ -6480,6 +6855,7 @@ mod tests {
             .expect_err("Rust desktop must never set up a Gateway client");
         assert!(setup.to_string().contains("不支持 Gateway 客户端设置"));
         assert!(!console.directory.root().join("gateway.log").exists());
+        assert!(!console.directory.root().join("claude-desktop").exists());
         Ok(())
     }
 
@@ -7176,6 +7552,46 @@ mod tests {
             .await
             .expect_err("send must not implicitly resume a thread");
         assert!(send_error.to_string().contains("请先明确恢复"));
+        let error = console
+            .action(
+                "codexSessionContinueTask",
+                json!({"thread":thread,"id":request,"turnId":"original","input":[]}),
+            )
+            .await
+            .expect_err("continuation should reject caller-supplied native parameters");
+        assert!(error.to_string().contains("继续任务请求无效"));
+        for (action, value) in [
+            (
+                "codexSessionContinueTask",
+                json!({"thread":thread,"id":request,"turnId":"original"}),
+            ),
+            ("codexSessionModes", json!({"thread":thread})),
+            (
+                "codexSessionSend",
+                json!({"thread":thread,"id":request,"text":"plan","workMode":"plan"}),
+            ),
+            (
+                "codexSessionGoal",
+                json!({"thread":thread,"id":request,"change":{"action":"create","objective":"review"}}),
+            ),
+        ] {
+            let error = console.action(action, value).await.unwrap_err();
+            assert!(error.to_string().contains("请先明确恢复"), "{error}");
+        }
+        for change in [
+            json!({"action":"create","objective":"review","origin":"automatic"}),
+            json!({"action":"pause"}),
+            json!({"action":"set","status":"active"}),
+        ] {
+            let error = console
+                .action(
+                    "codexSessionGoal",
+                    json!({"thread":thread,"id":request,"change":change}),
+                )
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("目标操作请求无效"));
+        }
         let stop_error = console
             .action(
                 "codexSessionStop",
@@ -7240,6 +7656,7 @@ mod tests {
             .map_err(anyhow::Error::msg)?;
         let operation = Operation::Send {
             text: request.text,
+            work_mode: request.work_mode,
             skills: request.skills,
             references: references.clone(),
             attachments: Vec::new(),
@@ -7424,6 +7841,12 @@ mod tests {
             .await
             .expect_err("Claude model catalog must reject untrusted fields");
         assert!(error.to_string().contains("Claude 模型目录请求无效"));
+        let error = console.action("claudeSessionSettings", json!({
+            "id":format!("claude:local:{}", Uuid::new_v4()),
+            "ownerGeneration":Uuid::new_v4(), "operationId":Uuid::new_v4(),
+            "selection":{"model":"default", "modelCatalogIdentity":"a".repeat(64), "permissionMode":"plan"}
+        })).await.expect_err("settings must not accept permission overrides");
+        assert!(error.to_string().contains("Claude 模型设置请求无效"));
         Ok(())
     }
 
@@ -7700,6 +8123,47 @@ mod tests {
             json!({"query":"","offset":0,"archived":"true"}),
         ] {
             assert!(console.action("codexSessions", value).await.is_err());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn codex_subagents_only_read_the_selected_index() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let home = root.path().join("codex");
+        let thread = Uuid::new_v4();
+        create_codex_history_fixture(&home, thread)?;
+        let child = Uuid::new_v4();
+        let file = home.join("sessions/child.jsonl");
+        std::fs::write(
+            &file,
+            json!({"type":"session_meta","payload":{"id":child}}).to_string(),
+        )?;
+        Connection::open(home.join("state_1.sqlite"))?.execute(
+            "INSERT INTO threads VALUES(?1,'/unused',0,?2,1,'Child',?3,'openai')",
+            rusqlite::params![
+                child.to_string(),
+                file.to_str(),
+                json!({"subagent":{"thread_spawn":{"parent_thread_id":thread}}}).to_string()
+            ],
+        )?;
+        let console = Console::new(Directory::open(root.path().join("profile"))?, home)?;
+        let list = console
+            .action("codexSubagents", json!({"thread":thread}))
+            .await?;
+        assert_eq!(list["agents"][0]["id"], child.to_string());
+        let detail = console
+            .action("codexSubagents", json!({"thread":thread,"id":child}))
+            .await?;
+        assert_eq!(detail["saved"], true);
+        assert_eq!(detail["turns"], json!([]));
+        for request in [
+            json!({"thread":child}),
+            json!({"thread":thread,"path":"elsewhere"}),
+            json!({"thread":thread,"hostId":"unregistered"}),
+            json!({"thread":thread,"hostId":"remote:one","entry":"desktop"}),
+        ] {
+            assert!(console.action("codexSubagents", request).await.is_err());
         }
         Ok(())
     }

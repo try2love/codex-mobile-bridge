@@ -416,10 +416,16 @@ impl Console {
                 return Ok(reply);
             }
             (Command::Status { .. }, Reply::State { .. })
+            | (Command::Skills { .. }, Reply::Skills { .. })
             | (Command::Models { .. }, Reply::Models { .. })
             | (Command::Approvals { .. }, Reply::Approvals { .. })
             | (
-                Command::Send { .. } | Command::Stop { .. } | Command::Respond { .. },
+                Command::Send { .. }
+                | Command::Compact { .. }
+                | Command::Settings { .. }
+                | Command::Stop { .. }
+                | Command::Respond { .. }
+                | Command::Rename { .. },
                 Reply::Accepted {} | Reply::Rejected {},
             ) => (),
             _ => bail!("远端 Claude 响应与操作不符"),

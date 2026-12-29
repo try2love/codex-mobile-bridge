@@ -7,7 +7,6 @@ import json
 import logging
 import re
 import math
-from datetime import datetime
 from pathlib import Path
 import sqlite3
 import threading
@@ -20,7 +19,7 @@ from bridge.clients.errors import BridgeUnavailable, ResumePreflightBlocked
 from bridge.features.accounts.models import valid_effort
 from bridge.features.sessions.stream_json import JsonReader, JsonStream
 from bridge.platforms.antigravity import endpoint, invalidate_endpoint_cache, verify_endpoint
-from .model import SLASH_NAME, SURFACE_LABELS, format_tool_call, _parse_iso_seconds
+from .model import SLASH_NAME, SURFACE_LABELS, format_tool_call
 from .store import SURFACE_DIRS, local_file_path
 from . import permissions, review, side_chats
 from .quota import quota_groups, model_windows, overlay as overlay_quota
@@ -1484,25 +1483,6 @@ class AntigravityCli:
 
     def current_model_quota(self, surface, model_id, model_name=''):
         snapshot = self._internal_quota_snapshot(surface)
-        has_groups = bool(snapshot.get('groups'))
-        has_legacy = False
-        if not has_groups:
-            with self._cache_lock:
-                cached_user = self._user_status_cache.get(surface)
-            user = cached_user[2] if cached_user and isinstance(cached_user[2], dict) else None
-            if user is not None:
-                if isinstance(user.get('planStatus'), dict):
-                    has_legacy = True
-                else:
-                    model_data = user.get('cascadeModelConfigData')
-                    configs = model_data.get('clientModelConfigs') if isinstance(model_data, dict) else None
-                    if isinstance(configs, list):
-                        for row in configs:
-                            if self._is_enabled_model_row(row):
-                                q = self._quota_info(row)
-                                if q and q.get('quotaTag'):
-                                    has_legacy = True
-                                    break
         lookup_id, lookup_name = model_id, model_name
         explicit = _explicit_native_model(model_id)
         if explicit and (not model_name or model_name == explicit):
@@ -1513,7 +1493,7 @@ class AntigravityCli:
             'quotaWindows': model_windows(snapshot['groups'], lookup_id, lookup_name),
             'quotaStatus': snapshot['status'],
             'quotaUpdatedAt': snapshot.get('checkedAt'),
-            'quotaAvailable': bool(has_groups or has_legacy),
+            'quotaAvailable': bool(snapshot['groups']),
         }
 
     def overlay_live_quota(self, surface, catalog):
@@ -1545,48 +1525,12 @@ class AntigravityCli:
                                            'hasRunningSubagents', 'backgroundTaskCount')):
                 raise ValueError('Antigravity 有运行任务、后台任务或待确认操作，请处理后重试')
 
-    @staticmethod
-    def _format_reset_note(reset_time):
-        text = str(reset_time or '').strip()
-        if not text:
-            return ''
-        stamp = _parse_iso_seconds(text)
-        if stamp is not None:
-            return f'将于 {datetime.fromtimestamp(stamp).astimezone():%m/%d %H:%M %Z} 重置'
-        return f'重置时间 {text}'
-
-    @staticmethod
-    def _quota_info(row):
-        q = row.get('quotaInfo')
-        if not isinstance(q, dict):
-            return None
-        frac = q.get('remainingFraction', 0)  # Present protobuf message; omitted scalar means zero.
-        reset_note = AntigravityCli._format_reset_note(q.get('resetTime'))
-        if not isinstance(frac, (int, float)):
-            return ({'quotaTag': '', 'quotaStatus': '', 'resetNote': reset_note} if reset_note else None)
-        if frac <= 0.0:
-            return {'quotaTag': '已用尽', 'quotaStatus': 'exhausted', 'resetNote': reset_note}
-        if frac <= 0.005:
-            return {'quotaTag': f'剩余 {frac * 100.0:.1f}%', 'quotaStatus': 'exhausted', 'resetNote': reset_note}
-        if frac >= 0.999:
-            return {'quotaTag': '剩余 100%', 'quotaStatus': 'good', 'resetNote': ''}
-        return {
-            'quotaTag': f'剩余 {frac * 100.0:.1f}%',
-            'quotaStatus': 'warning' if frac < 0.2 else 'good',
-            'resetNote': reset_note,
-        }
-
-
     def _build_catalog_from_status(self, status, *, surface='app'):
         model_data = status.get('cascadeModelConfigData') if isinstance(status.get('cascadeModelConfigData'), dict) else {}
         configs = model_data.get('clientModelConfigs') if isinstance(model_data.get('clientModelConfigs'), list) else []
         default_override = model_data.get('defaultOverrideModelConfig') if isinstance(model_data.get('defaultOverrideModelConfig'), dict) else {}
         default_alias = default_override.get('modelOrAlias') if isinstance(default_override.get('modelOrAlias'), dict) else {}
         default_override_enum = str(default_alias.get('model') or '').strip()
-
-        user_tier = status.get('userTier') if isinstance(status.get('userTier'), dict) else {}
-        tier_name = str(user_tier.get('name') or '').strip()
-        plan_status = status.get('planStatus') if isinstance(status.get('planStatus'), dict) else {}
 
         replacements = model_data.get('deprecatedModelReplacements')
         replacements = replacements if isinstance(replacements, dict) else {}
@@ -1631,9 +1575,6 @@ class AntigravityCli:
         for row, mid, raw_label, base_id, base_name, effort in parsed_rows:
             alias = row['modelOrAlias']
             native_model = alias['model']
-            quota = self._quota_info(row)
-            q_raw = row.get('quotaInfo') if isinstance(row.get('quotaInfo'), dict) else {}
-            frac = q_raw.get('remainingFraction', 0) if q_raw else None
             if effort and base_id not in ungrouped_ids:
                 key = ('grouped', base_id)
                 bucket = groups.get(key)
@@ -1643,13 +1584,10 @@ class AntigravityCli:
                         'id': base_id,
                         'name': base_name,
                         'variants': {},
-                        'quotas': [],
                     }
                     groups[key] = bucket
                     ordered_keys.append(key)
                 bucket['variants'][effort] = {'id': mid, 'nativeModel': native_model, 'label': raw_label}
-                if quota:
-                    bucket['quotas'].append((frac if isinstance(frac, (int, float)) else 2.0, quota))
             else:
                 key = ('flat', mid)
                 groups[key] = {
@@ -1657,12 +1595,10 @@ class AntigravityCli:
                     'id': mid,
                     'name': raw_label,
                     'nativeModel': native_model,
-                    'quotas': [(frac if isinstance(frac, (int, float)) else 2.0, quota)] if quota else [],
                 }
                 ordered_keys.append(key)
 
         models = []
-        usage_items = []
         variant_cache = {}
         base_cache = {}
         native_cache = {}
@@ -1724,16 +1660,6 @@ class AntigravityCli:
                 entry['orchestrator'] = True
                 entry['plannerName'] = planner_label or entry['name']
 
-            if bucket['quotas']:
-                _, quota = min(bucket['quotas'], key=lambda pair: pair[0])
-                entry.update({k: v for k, v in quota.items() if v})
-                if quota['quotaTag']:
-                    usage_items.append({
-                        'name': entry['name'],
-                        'val': quota['quotaTag'],
-                        'note': quota['resetNote'],
-                        'status': quota['quotaStatus'],
-                    })
             models.append(entry)
 
         with self._cache_lock:
@@ -1741,17 +1667,8 @@ class AntigravityCli:
             self._base_cache[surface] = base_cache
             self._native_model_cache[surface] = native_cache
 
-        p_credits = plan_status.get('availablePromptCredits', 0)
-        f_credits = plan_status.get('availableFlowCredits', 0)
-        credits_line = ''
-        if isinstance(status.get('planStatus'), dict):
-            credits_line = f'可用 Prompt 点数: {p_credits or 0} · Flow 点数: {f_credits or 0}'
         notice = '' if models else '原客户端暂未提供可用模型列表'
-        result = {'models': models, 'userStatus': status, 'notice': notice}
-        if usage_items or credits_line:
-            result['usageSummary'] = {'tier': tier_name, 'items': usage_items, 'credits': credits_line}
-        return result
-
+        return {'models': models, 'userStatus': status, 'notice': notice}
 
     @staticmethod
     def _resolve_from_catalog(model, effort, catalog, *, require_effort=False):

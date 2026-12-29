@@ -18,8 +18,8 @@ from bridge.app.service import LiveSession
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _save_notification_in_process(data_dir, operation, started=None, other_done=None):
-    if started is not None:
+def _save_notification_in_process(data_dir, operation, started, other_done, ready=None):
+    if ready is None:
         import bridge.features.notifications.channels as notification_channels
         original_settings = notification_channels.settings
 
@@ -30,12 +30,16 @@ def _save_notification_in_process(data_dir, operation, started=None, other_done=
             return current
 
         notification_channels.settings = read_then_pause
+    else:
+        ready.set()
+        if not started.wait(30):
+            raise TimeoutError('First writer did not reach the settings read')
     if operation == 'legacy':
         save_settings(data_dir, {'webhookEnabled': True, 'webhookUrl': 'https://receiver.example/legacy'})
     else:
         save_webhook_endpoint(data_dir, {'action': 'upsert', 'webhookName': operation,
             'webhookEnabled': True, 'webhookUrl': 'https://receiver.example/' + operation})
-    if other_done is not None and started is None:
+    if ready is not None:
         other_done.set()
 
 
@@ -354,15 +358,17 @@ class NotificationTests(unittest.TestCase):
 
     def _assert_separate_process_updates(self, first_operation, second_operation):
         context = multiprocessing.get_context('fork' if 'fork' in multiprocessing.get_all_start_methods() else 'spawn')
-        started, second_done = context.Event(), context.Event()
+        started, second_done, ready = context.Event(), context.Event(), context.Event()
         first = context.Process(target=_save_notification_in_process,
             args=(self.directory, first_operation, started, second_done))
         second = context.Process(target=_save_notification_in_process,
-            args=(self.directory, second_operation, None, second_done))
-        first.start()
+            args=(self.directory, second_operation, started, second_done, ready))
+        # Windows spawn can take longer than the first writer's entire race window.
+        second.start()
         try:
-            self.assertTrue(started.wait(5))
-            second.start()
+            self.assertTrue(ready.wait(30))
+            first.start()
+            self.assertTrue(started.wait(30))
             first.join(10)
             second.join(10)
             self.assertEqual((first.exitcode, second.exitcode), (0, 0))

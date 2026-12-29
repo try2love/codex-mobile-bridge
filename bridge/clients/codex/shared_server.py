@@ -13,6 +13,7 @@ import socket
 import threading
 from concurrent.futures import Future, TimeoutError
 
+from bridge.clients.codex.configuration import current_app_server
 from bridge.clients.codex.ipc import IPCError
 from bridge.clients.codex.ipc_json import FrameReader
 from bridge.clients.websocket import WebSocketMessage
@@ -63,6 +64,8 @@ class SharedServer:
             self.reader.start()
             self.server_info = self._request('initialize', {'clientInfo': {'name': 'codex_mobile_bridge_wsl', 'version': '0.2'},
                                         'capabilities': {'experimentalApi': True}}, 10)
+            if not current_app_server(self.server_info) or not self.server_info.get('codexHome'):
+                raise IPCError('请更新 WSL 中的 Codex，当前 app-server 握手不受支持')
             self.write({'method': 'initialized'})
             if hasattr(self.stream, 'settimeout'):
                 self.stream.settimeout(None)

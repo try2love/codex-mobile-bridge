@@ -81,7 +81,9 @@ impl HarnessProgram {
             );
             let manifest: serde_json::Value = serde_json::from_slice(&fs::read(package)?)?;
             ensure!(
-                manifest["name"] == "@deepseek-ai/dsh" && manifest["bin"]["dsh"] == "lib/bin.js",
+                manifest["name"] == "@deepseek-ai/dsh"
+                    && manifest["bin"]["dsh"] == "lib/bin.js"
+                    && manifest["version"] == super::CORE_VERSION,
                 MISSING
             );
             let node = Image::find("node")?;
@@ -149,6 +151,13 @@ impl HarnessProgram {
     }
 
     pub fn launch(&self) -> Result<(HarnessWebProcess, ChildStdout)> {
+        let (probe, output) = self.spawn(&["--version"])?;
+        super::verify_version(output, || probe.exited())?;
+        ensure!(probe.0.finish()? == Some(0), CHANGED);
+        self.spawn(super::WEB_ARGS)
+    }
+
+    fn spawn(&self, args: &[&str]) -> Result<(HarnessWebProcess, ChildStdout)> {
         let cwd = Path::new(&self.workspace.canonical_path);
         let home = Path::new(&self.home.canonical_path);
         ensure!(Self::inspect(cwd, home)? == *self, CHANGED);
@@ -157,15 +166,7 @@ impl HarnessProgram {
             command.arg(self.entry());
         }
         command
-            .args([
-                "--profile",
-                "web",
-                "--no-open",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                "0",
-            ])
+            .args(args)
             .current_dir(cwd)
             .env("DSH_HOME", home)
             .env("NO_COLOR", "1")

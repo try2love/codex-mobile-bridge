@@ -138,7 +138,7 @@ impl HelperWriter {
             } => (thread, None),
             CreationReservation::Reserved => {
                 let selection = choice.selection().context("missing model selection")?;
-                let mut params = json!({"threadSource":"cli","cwd":cwd,"ephemeral":false});
+                let mut params = json!({"threadSource":"cli","cwd":cwd,"ephemeral":false,"historyMode":"paginated"});
                 let prepared = async {
                     let current = self.catalog(owner, project).await?;
                     current.apply(selection, &mut params)?;

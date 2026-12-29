@@ -33,7 +33,7 @@ helper stdio typed protocol 从 v6 升至 v7；新 Send/Delivery DTO 绑定 thre
 
 ## Consequences
 
-helper/transport 支持既有 idle WSL thread 的纯文本发送，并以目标/文本绑定 receipt 避免重复写入。[CLI 创建](2026-12-20-rust-tauri-codex-session-create.md)在 v8 引入创建请求。当前[助手协议](../architecture/2026-12-21-tauri-managed-ssh-helper.md)为 v9，沿用发送与停止的回执隔离。Windows 包需携带匹配的助手。当前 UI 没有可见发送入口，真实 WSL、真实发送及安装包现场验证未完成；被动 distro 检查到 helper launch 仍有竞态，未知结果必须核对同一 request。
+helper/transport 支持既有 idle WSL thread 的纯文本发送，并以目标/文本绑定 receipt 避免重复写入。[CLI 创建](2026-12-20-rust-tauri-codex-session-create.md)在 v8 引入创建请求。当前[助手协议](../architecture/2026-12-21-tauri-managed-ssh-helper.md)为 v13，沿用发送与停止的回执隔离。Windows 包需携带匹配的助手。当前 UI 没有可见发送入口，真实 WSL、真实发送及安装包现场验证未完成；被动 distro 检查到 helper launch 仍有竞态，未知结果必须核对同一 request。
 
 ## Verification
 

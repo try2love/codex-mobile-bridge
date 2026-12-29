@@ -1,8 +1,13 @@
+mod continuation;
+pub mod modes;
+pub mod prediction;
+pub mod release;
+
 use crate::{
     Codex, LocalRuntime,
     app_server::{AppServerClient, AppServerError, Incoming},
     catalog::resolve_skills_for_send_with,
-    timeline::{TimelineDelta, TimelineReducer},
+    timeline::{self, TimelineDelta, TimelineReducer},
 };
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
@@ -11,6 +16,7 @@ use bridge_domain::{
     CanonicalPath, CodexOwnerIdentity, Delivery, ModelCatalog, Operation, PathFlavor,
     RuntimeOwnerIdentity, Source, ThreadProvenance, UploadedAttachment,
 };
+use bridge_domain::{codex_modes::CollaborationMode, valid_codex_turn_id};
 use serde_json::{Value, json};
 use sha2::Digest;
 use std::{
@@ -49,25 +55,17 @@ const APPROVAL_METHODS: &[&str] = &[
     "item/fileChange/requestApproval",
     "item/permissions/requestApproval",
     "item/tool/requestUserInput",
-    "tool/requestUserInput",
 ];
 const LIVE_REFRESH_METHODS: &[&str] = &[
     "thread/closed",
+    "thread/reverted",
     "thread/settings/updated",
     "thread/goal/updated",
     "thread/goal/cleared",
     "thread/status/changed",
     "thread/tokenUsage/updated",
     "error",
-    "turn/started",
-    "turn/completed",
     "turn/plan/updated",
-    "item/started",
-    "item/completed",
-    "item/agentMessage/delta",
-    "item/commandExecution/outputDelta",
-    "item/reasoning/textDelta",
-    "item/reasoning/summaryTextDelta",
 ];
 
 type LiveEventCallback = Arc<dyn Fn(Uuid, &Value) + Send + Sync>;
@@ -138,11 +136,11 @@ async fn read_loaded_active_turn_id_with(
     let response = client
         .request(
             "thread/read",
-            json!({"threadId":thread_id.to_string(),"includeTurns":true}),
+            json!({"threadId":thread_id.to_string(),"includeTurns":false}),
             request_timeout,
         )
         .await
-        .context("read turns for an already-loaded Codex thread")?;
+        .context("read metadata for an already-loaded Codex thread")?;
     let thread = response
         .get("thread")
         .filter(|thread| thread.is_object())
@@ -160,12 +158,19 @@ async fn read_loaded_active_turn_id_with(
         matches!(status, "active" | "idle"),
         "thread/read returned an unsupported runtime status"
     );
-    let active_turn = active_turn_id(thread)?;
     ensure!(
-        active_turn.is_none() || status == "active",
-        "thread/read returned an active turn for an idle thread"
+        thread["turns"].as_array().is_some_and(Vec::is_empty),
+        "unexpected turn data in thread metadata"
     );
-    Ok(active_turn)
+    if status == "idle" {
+        return Ok(None);
+    }
+    let turns = crate::turns::latest(client, thread_id, request_timeout).await?;
+    ensure!(
+        turns[0]["status"] == "inProgress",
+        "active turn changed during observation"
+    );
+    Ok(turns[0]["id"].as_str().map(str::to_owned))
 }
 
 pub async fn observe_idle_runtime(
@@ -259,18 +264,8 @@ async fn inspect_loaded_thread(
         matches!(status, "idle" | "notLoaded"),
         "a loaded Codex thread is active or has unknown status"
     );
-    ensure!(
-        thread.get("requests").is_some() || thread.get("pendingRequests").is_some(),
-        "thread/read returned no pending-request inventory"
-    );
-    for field in ["requests", "pendingRequests"] {
-        if let Some(requests) = thread.get(field) {
-            ensure!(
-                requests.as_array().is_some_and(Vec::is_empty),
-                "a loaded Codex thread has pending requests or unknown approval state"
-            );
-        }
-    }
+    // The current ThreadStatus carries waiting flags only while active.
+    // thread/read with includeTurns:false deliberately returns no turn data.
     if let Some(active_flags) = thread
         .get("status")
         .and_then(|status| status.get("activeFlags"))
@@ -280,22 +275,15 @@ async fn inspect_loaded_thread(
             "a loaded Codex thread has active work or unknown active flags"
         );
     }
-    if let Some(turns) = thread.get("turns") {
-        let turns = turns
-            .as_array()
-            .context("thread/read returned an invalid turns list")?;
-        ensure!(
-            turns.iter().all(|turn| {
-                matches!(
-                    turn.as_object()
-                        .and_then(|turn| turn.get("status"))
-                        .and_then(Value::as_str),
-                    Some("completed" | "interrupted" | "failed")
-                )
-            }),
-            "a loaded Codex thread has an active or malformed turn"
-        );
-    }
+    ensure!(
+        thread["turns"].as_array().is_some_and(Vec::is_empty),
+        "unexpected turn data in thread metadata"
+    );
+    let latest = crate::turns::latest(client, thread_id, request_timeout).await?;
+    ensure!(
+        latest[0]["status"] != "inProgress",
+        "a loaded Codex thread has an active turn"
+    );
 
     let background = client
         .request(
@@ -314,20 +302,22 @@ async fn inspect_loaded_thread(
         "a loaded Codex thread has background terminals or incomplete task inventory"
     );
 
-    let goal = match client
+    check_inactive_goal(client, thread_id, request_timeout).await
+}
+
+async fn check_inactive_goal(
+    client: &impl AppServerRequests,
+    thread_id: Uuid,
+    request_timeout: Duration,
+) -> Result<()> {
+    let goal = client
         .request(
             "thread/goal/get",
             json!({"threadId":thread_id.to_string()}),
             request_timeout,
         )
         .await
-    {
-        Ok(response) => response,
-        Err(AppServerError::Server {
-            code: Some(-32601), ..
-        }) => return Ok(()),
-        Err(error) => return Err(error).context("read Codex goal state"),
-    };
+        .context("read Codex goal state")?;
     let goal = goal
         .get("goal")
         .context("thread/goal/get returned no goal field")?;
@@ -418,18 +408,22 @@ pub struct PendingCodexThread {
     client: AppServerClient,
     incoming: broadcast::Receiver<Incoming>,
     owner: CodexOwnerIdentity,
-    resume_required: bool,
+    was_loaded: bool,
+    prediction: prediction::Monitor,
 }
 
 pub struct LiveCodexThread {
+    subscription: StdMutex<release::Subscription>,
     runtime: LocalRuntime,
     client: AppServerClient,
     incoming: Mutex<Option<broadcast::Receiver<Incoming>>>,
     owner: CodexOwnerIdentity,
     operation: Mutex<()>,
+    prediction: prediction::Monitor,
     approvals: StdMutex<ApprovalState>,
     async_answer_claims: StdMutex<HashSet<String>>,
     settings_updates: watch::Sender<SettingsUpdateSnapshot>,
+    mode_support: tokio::sync::OnceCell<bool>,
     timeline: Arc<StdMutex<TimelineReducer>>,
     timeline_updates: broadcast::Sender<TimelineDelta>,
 }
@@ -438,6 +432,7 @@ pub struct LiveCodexThread {
 struct SettingsUpdateSnapshot {
     revision: u64,
     thread_settings: Option<Value>,
+    mode: Option<CollaborationMode>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -507,6 +502,7 @@ struct PendingApproval {
     params: Value,
     item_id: Option<String>,
     turn_id: Option<String>,
+    context_pending: bool,
     supported: bool,
 }
 
@@ -567,6 +563,7 @@ impl PendingCodexThread {
             connection.client.close().await;
             return Err(error.into());
         }
+        let prediction = prediction::Monitor::attach(&connection.client, &provenance);
         let loaded =
             match preflight_thread_with(&connection.client, &provenance, request_timeout).await {
                 Ok(loaded) => loaded,
@@ -580,21 +577,46 @@ impl PendingCodexThread {
             client: connection.client,
             incoming,
             owner,
-            resume_required: !loaded,
+            was_loaded: loaded,
+            prediction,
         })
     }
 
-    pub fn resume_required(&self) -> bool {
-        self.resume_required
+    pub fn was_loaded(&self) -> bool {
+        self.was_loaded
     }
 
     pub async fn resume(
         self,
         request_timeout: Duration,
     ) -> std::result::Result<LiveCodexThread, ResumeFailure> {
-        if self.resume_required {
-            resume_thread_with(&self.client, &self.owner.thread, request_timeout).await?;
+        // A loaded thread can belong to another connection. Only the explicit
+        // resume response subscribes this connection to settings and requests.
+        self.runtime
+            .verify_owner(&self.client, &self.owner.runtime)
+            .await
+            .map_err(|error| ResumeFailure::NotSent(error.to_string()))?;
+        let mode = resume_thread_with(&self.client, &self.owner.thread, request_timeout).await?;
+        self.prediction.initial_mode(mode);
+        let settings = SettingsUpdateSnapshot {
+            mode: Some(mode),
+            ..Default::default()
+        };
+        self.finish(settings).await
+    }
+
+    /// Short-lived remote helpers can act on a loaded thread, never resume it.
+    pub async fn attach_loaded(self) -> std::result::Result<LiveCodexThread, ResumeFailure> {
+        if !self.was_loaded {
+            return Err(ResumeFailure::NotSent("Codex 会话尚未加载".into()));
         }
+        self.finish(SettingsUpdateSnapshot::default()).await
+    }
+
+    async fn finish(
+        self,
+        settings: SettingsUpdateSnapshot,
+    ) -> std::result::Result<LiveCodexThread, ResumeFailure> {
         if let Err(error) = self
             .runtime
             .verify_owner(&self.client, &self.owner.runtime)
@@ -602,17 +624,20 @@ impl PendingCodexThread {
         {
             return Err(ResumeFailure::Unknown(error.to_string()));
         }
-        let (settings_updates, _) = watch::channel(SettingsUpdateSnapshot::default());
+        let (settings_updates, _) = watch::channel(settings);
         let (timeline_updates, _) = broadcast::channel(128);
         Ok(LiveCodexThread {
+            subscription: StdMutex::new(release::Subscription::new()),
             runtime: self.runtime,
             client: self.client,
             incoming: Mutex::new(Some(self.incoming)),
             owner: self.owner,
+            prediction: self.prediction,
             operation: Mutex::new(()),
             approvals: StdMutex::new(ApprovalState::default()),
             async_answer_claims: StdMutex::new(HashSet::new()),
             settings_updates,
+            mode_support: tokio::sync::OnceCell::new(),
             timeline: Arc::new(StdMutex::new(TimelineReducer::default())),
             timeline_updates,
         })
@@ -625,18 +650,39 @@ pub struct ThreadActivity {
     pub turn_status: Option<String>,
 }
 
-fn thread_activity(thread: &Value) -> Option<ThreadActivity> {
-    let status = thread.pointer("/status/type")?.as_str()?;
-    if !matches!(status, "active" | "idle" | "systemError") {
-        return None;
+pub struct LiveThreadStatus {
+    pub status: String,
+    pub can_send: bool,
+}
+
+fn loaded_status(thread: &Value) -> Result<Option<&str>> {
+    match thread["status"]["type"].as_str() {
+        Some("notLoaded") => Ok(None),
+        Some(status @ ("idle" | "active" | "systemError")) => Ok(Some(status)),
+        _ => bail!("Codex 未返回有效的线程状态"),
     }
+}
+
+// The current app-server can keep a thread loaded while refusing direct
+// input. Its origin, idle status and a previous read cannot grant permission.
+fn accepts_direct_input(thread: &Value) -> bool {
+    thread["canAcceptDirectInput"] == true
+        && thread["status"]
+            .get("activeFlags")
+            .is_none_or(|flags| flags.as_array().is_some_and(Vec::is_empty))
+}
+
+fn can_start_turn(thread: &Value) -> bool {
+    thread["status"]["type"] == "idle" && accepts_direct_input(thread)
+}
+
+fn thread_activity(thread: &Value) -> Option<ThreadActivity> {
+    let status = loaded_status(thread).ok()??;
     let last = thread["turns"].as_array()?.last();
     let (turn_id, turn_status) = match last {
         None if status != "active" => (None, None),
         Some(turn) => {
-            let id = turn["id"]
-                .as_str()
-                .filter(|id| valid_approval_turn_id(id))?;
+            let id = turn["id"].as_str().filter(|id| valid_codex_turn_id(id))?;
             let outcome = turn["status"].as_str()?;
             if !matches!(
                 outcome,
@@ -685,23 +731,25 @@ impl LiveCodexThread {
             return Ok(None);
         }
         let _operation = self.operation.lock().await;
-        Ok(thread_activity(&self.read_thread(true).await?))
+        Ok(thread_activity(&self.read_with_latest().await?))
     }
 
     pub async fn status(&self) -> Result<Option<String>> {
+        Ok(self.live_status().await?.map(|state| state.status))
+    }
+
+    pub async fn live_status(&self) -> Result<Option<LiveThreadStatus>> {
         let _operation = self.operation.lock().await;
-        let thread = self.read_thread(false).await?;
-        let status = thread
-            .get("status")
-            .and_then(|value| value.get("type"))
-            .and_then(Value::as_str)
-            .context("thread/read returned no runtime status")?;
-        Ok((status != "notLoaded").then(|| status.to_owned()))
+        let thread = self.read_thread().await?;
+        Ok(loaded_status(&thread)?.map(|status| LiveThreadStatus {
+            status: status.to_owned(),
+            can_send: can_start_turn(&thread) && self.pending_approvals().is_empty(),
+        }))
     }
 
     pub async fn active_turn(&self) -> Result<Option<String>> {
         let _operation = self.operation.lock().await;
-        let thread = self.read_thread(true).await?;
+        let thread = self.read_with_latest().await?;
         active_turn_id(&thread)
     }
 
@@ -763,7 +811,7 @@ impl LiveCodexThread {
                     "无法核验 Codex 原生运行时身份；设置未发送".into(),
                 )
             })?;
-        let thread = self.read_thread(false).await.map_err(|_| {
+        let thread = self.read_thread().await.map_err(|_| {
             ModelSettingsFailure::Unavailable("无法核验当前 Codex 原生会话；设置未发送".into())
         })?;
         if thread
@@ -801,7 +849,7 @@ impl LiveCodexThread {
             .map_err(|_| {
                 ModelSettingsFailure::Unavailable("Codex 原生运行时身份已变化；设置未发送".into())
             })?;
-        let thread = self.read_thread(false).await.map_err(|_| {
+        let thread = self.read_thread().await.map_err(|_| {
             ModelSettingsFailure::Unavailable("Codex 原生会话身份已变化；设置未发送".into())
         })?;
         if thread
@@ -884,7 +932,7 @@ impl LiveCodexThread {
 
     pub async fn organization_snapshot(&self) -> Result<Value> {
         let _operation = self.operation.lock().await;
-        let thread = self.read_thread(false).await?;
+        let thread = self.read_thread().await?;
         organization_snapshot_with(&self.client, &self.owner.thread, thread)
             .await
             .context("读取 Codex 原生侧边栏")
@@ -937,7 +985,7 @@ impl LiveCodexThread {
 
     pub async fn pending_async_questions(&self) -> Result<Vec<Value>> {
         let _operation = self.operation.lock().await;
-        let thread = self.read_thread(true).await?;
+        let thread = self.read_with_questions().await?;
         Ok(crate::async_question_requests(&thread))
     }
 
@@ -1003,7 +1051,8 @@ impl LiveCodexThread {
         let on_event: LiveEventCallback = Arc::new(on_event);
         let invalidate_after_hydration = on_invalidation.clone();
         let invalidate_after_resync = on_invalidation.clone();
-        self.recover_approval_snapshot().await;
+        // Only live ServerRequest events confer approval authority. The receiver
+        // has been collecting them since before the explicit resume.
         spawn_notification_watch_with_event(
             incoming,
             generation,
@@ -1040,7 +1089,7 @@ impl LiveCodexThread {
                         params
                             .and_then(|params| params.get("turnId"))
                             .and_then(Value::as_str)
-                            .filter(|id| valid_approval_turn_id(id))
+                            .filter(|id| valid_codex_turn_id(id))
                             .map(str::to_owned),
                     )
                 {
@@ -1057,6 +1106,8 @@ impl LiveCodexThread {
                     });
                 }
                 changed
+                    || method == Some("turn/moderationMetadata")
+                        && value["params"]["threadId"] == thread_id.to_string()
             },
             move || {
                 timeline_for_clear
@@ -1071,8 +1122,9 @@ impl LiveCodexThread {
                 let live = live.clone();
                 let invalidate = invalidate_after_resync.clone();
                 async move {
-                    if let Some(live) = live.upgrade() {
-                        live.recover_approval_snapshot().await;
+                    if let Some(live) = live.upgrade()
+                        && live.read_thread().await.is_ok()
+                    {
                         invalidate(thread_id);
                     }
                 }
@@ -1088,96 +1140,63 @@ impl LiveCodexThread {
         apply_approval_event_to(&mut approvals, self.thread_id(), value)
     }
 
-    fn apply_approval_snapshot(&self, thread: &Value) {
-        let Some(requests) = thread
-            .get("requests")
-            .or_else(|| thread.get("pendingRequests"))
-            .and_then(Value::as_array)
-        else {
-            return;
-        };
-        let mut approvals = self
-            .approvals
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        apply_approval_snapshot_to(&mut approvals, self.thread_id(), requests);
-    }
-
-    async fn recover_approval_snapshot(&self) {
-        let Ok(thread) = self.read_thread(false).await else {
-            return;
-        };
-        self.apply_approval_snapshot(&thread);
-        if !self.pending_approvals_need_item_context() {
-            return;
-        }
-        let Ok(thread) = self.read_thread(true).await else {
-            return;
-        };
-        self.apply_approval_snapshot(&thread);
-        self.hydrate_pending_approval_contexts(&thread);
-    }
-
-    fn pending_approvals_need_item_context(&self) -> bool {
-        self.approvals
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .pending
-            .iter()
-            .any(|approval| {
-                approval.item_id.is_some()
-                    && needs_approval_item_context(&approval.method, &approval.params)
-            })
-    }
-
-    fn hydrate_pending_approval_contexts(&self, thread: &Value) -> bool {
-        let mut approvals = self
-            .approvals
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let mut changed = false;
-        for approval in &mut approvals.pending {
-            let Some(item_id) = approval.item_id.as_deref() else {
-                continue;
-            };
-            if !needs_approval_item_context(&approval.method, &approval.params) {
-                continue;
-            }
-            let Some(turn_id) = approval.turn_id.as_deref() else {
-                continue;
-            };
-            let Some(context) = approval_context_from_thread(thread, turn_id, item_id) else {
-                continue;
-            };
-            changed |= apply_approval_context(approval, &context);
-        }
-        changed
-    }
-
     async fn hydrate_approval_context(
         &self,
         request_id: &Value,
         item_id: &str,
         turn_id: &str,
     ) -> bool {
-        let Ok(thread) = self.read_thread(true).await else {
-            return false;
-        };
-        let Some(context) = approval_context_from_thread(&thread, turn_id, item_id) else {
-            return false;
-        };
         let Some(key) = approval_id_key(request_id) else {
+            return false;
+        };
+        let matches = |approval: &PendingApproval| {
+            approval.context_pending
+                && approval_id_key(&approval.id).as_deref() == Some(&key)
+                && approval.item_id.as_deref() == Some(item_id)
+                && approval.turn_id.as_deref() == Some(turn_id)
+        };
+        if !self
+            .approvals
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .pending
+            .iter()
+            .any(matches)
+        {
+            return false;
+        }
+        let Ok(thread) = self.read_with_latest().await else {
+            return false;
+        };
+        if thread["turns"][0]["id"] != turn_id || thread["turns"][0]["status"] != "inProgress" {
+            return false;
+        }
+        let Ok(page) = self
+            .client
+            .request(
+                self.owner.proxy_generation,
+                "thread/items/read",
+                json!({"threadId":self.thread_id(), "turnId":turn_id, "itemIds":[item_id],
+                   "deferImages":true, "deferOutput":{"commandExecution":true,"mcpToolCall":true}}),
+                Duration::from_secs(5),
+                None,
+            )
+            .await
+        else {
+            return false;
+        };
+        let Some(context) = approval_context_from_page(&page, turn_id, item_id) else {
             return false;
         };
         let mut approvals = self
             .approvals
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let Some(approval) = approvals.pending.iter_mut().find(|approval| {
-            approval_id_key(&approval.id).as_deref() == Some(&key)
-                && approval.item_id.as_deref() == Some(item_id)
-                && approval.turn_id.as_deref() == Some(turn_id)
-        }) else {
+        let Some(approval) = approvals
+            .pending
+            .iter_mut()
+            .find(|approval| matches(approval))
+        else {
             return false;
         };
         apply_approval_context(approval, &context)
@@ -1191,7 +1210,7 @@ impl LiveCodexThread {
         clear_pending_approvals(&mut approvals);
     }
 
-    async fn read_thread(&self, include_turns: bool) -> Result<Value> {
+    async fn read_thread(&self) -> Result<Value> {
         self.runtime
             .verify_owner(&self.client, &self.owner.runtime)
             .await
@@ -1205,7 +1224,7 @@ impl LiveCodexThread {
             .request(
                 self.owner.proxy_generation,
                 "thread/read",
-                json!({"threadId":self.owner.thread.thread_id.to_string(),"includeTurns":include_turns}),
+                json!({"threadId":self.owner.thread.thread_id.to_string(),"includeTurns":false}),
                 Duration::from_secs(5),
                 None,
             )
@@ -1217,12 +1236,37 @@ impl LiveCodexThread {
             .cloned()
             .context("thread/read returned no thread object")?;
         validate_thread_identity(&self.owner.thread, &thread)?;
+        ensure!(
+            thread["turns"].as_array().is_some_and(Vec::is_empty),
+            "原生线程元数据不应包含回合"
+        );
         Ok(thread)
     }
-}
 
-fn valid_approval_turn_id(turn_id: &str) -> bool {
-    !turn_id.trim().is_empty() && turn_id.len() <= 256 && !turn_id.chars().any(char::is_control)
+    async fn read_with_latest(&self) -> Result<Value> {
+        let mut thread = self.read_thread().await?;
+        thread["turns"] =
+            crate::turns::latest(&self.client, self.thread_id(), Duration::from_secs(5)).await?;
+        ensure!(
+            thread_activity(&thread).is_some(),
+            "原生线程和最新回合状态不一致"
+        );
+        Ok(thread)
+    }
+
+    async fn read_with_questions(&self) -> Result<Value> {
+        self.read_thread().await?;
+        let turns = tokio::time::timeout(
+            Duration::from_secs(10),
+            crate::turns::question_turns(&self.client, self.thread_id()),
+        )
+        .await
+        .context("读取原生问题超时")??;
+        let mut thread = self.read_thread().await?;
+        thread["turns"] = turns;
+        ensure!(thread_activity(&thread).is_some(), "原生问题所属回合已变化");
+        Ok(thread)
+    }
 }
 
 fn valid_approval_item_id(item_id: &str) -> bool {
@@ -1236,11 +1280,12 @@ fn apply_approval_event_to(approvals: &mut ApprovalState, thread_id: Uuid, value
     let Some(params) = value.get("params").filter(|params| params.is_object()) else {
         return false;
     };
-    if params
-        .get("threadId")
-        .and_then(Value::as_str)
-        .and_then(|id| Uuid::parse_str(id).ok())
-        != Some(thread_id)
+    if (value.get("id").is_some() && !APPROVAL_METHODS.contains(&method))
+        || params
+            .get("threadId")
+            .and_then(Value::as_str)
+            .and_then(|id| Uuid::parse_str(id).ok())
+            != Some(thread_id)
     {
         return false;
     }
@@ -1248,8 +1293,7 @@ fn apply_approval_event_to(approvals: &mut ApprovalState, thread_id: Uuid, value
         "item/commandExecution/requestApproval"
         | "item/fileChange/requestApproval"
         | "item/permissions/requestApproval"
-        | "item/tool/requestUserInput"
-        | "tool/requestUserInput" => {
+        | "item/tool/requestUserInput" => {
             let Some(id) = value.get("id").filter(|id| valid_approval_id(id)) else {
                 return false;
             };
@@ -1270,27 +1314,34 @@ fn apply_approval_event_to(approvals: &mut ApprovalState, thread_id: Uuid, value
             let raw_turn_id = params.get("turnId");
             let turn_id = raw_turn_id
                 .and_then(Value::as_str)
-                .filter(|id| valid_approval_turn_id(id))
+                .filter(|id| valid_codex_turn_id(id))
                 .map(str::to_owned);
             let item_id = params
                 .get("itemId")
                 .and_then(Value::as_str)
                 .filter(|id| valid_approval_item_id(id))
                 .map(str::to_owned);
-            if raw_turn_id.is_some() && turn_id.is_none()
-                || (turn_id.is_none()
-                    && !(method == "item/permissions/requestApproval" && supported))
+            // The dialog cannot authorize terminal input, managed checkpoints
+            // or extra grants, even though these are current native requests.
+            let unsupported_command = method == "item/commandExecution/requestApproval"
+                && (params["kind"] != "command" || !params["additionalPermissions"].is_null());
+            if turn_id.is_none()
+                || item_id.is_none()
+                || !current_request(method, params)
+                || unsupported_command
             {
                 supported = false;
-                projected["message"] = json!("缺少有效任务标识，无法安全处理此审批");
+                projected = json!({"message":"请求与当前原生协议不匹配，请在 Codex 中处理"});
             }
+            let context_pending = supported && needs_approval_item_context(method, params);
             approvals.pending.push_back(PendingApproval {
                 id: id.clone(),
                 method: method.to_owned(),
                 params: projected,
                 item_id,
                 turn_id,
-                supported,
+                context_pending,
+                supported: supported && !context_pending,
             });
             true
         }
@@ -1301,21 +1352,15 @@ fn apply_approval_event_to(approvals: &mut ApprovalState, thread_id: Uuid, value
             remove_approval(approvals, id)
         }
         "turn/completed" => {
-            let Some(turn_id) = params
-                .get("turn")
-                .and_then(|turn| turn.get("id"))
-                .and_then(Value::as_str)
+            let Some(turn_id) =
+                timeline::completed_turn(value, thread_id).and_then(|turn| turn["id"].as_str())
             else {
                 return false;
             };
             let before = approvals.pending.len();
             let mut removed = Vec::new();
             approvals.pending.retain(|approval| {
-                if approval.turn_id.as_deref() == Some(turn_id)
-                    || (approval.turn_id.is_none()
-                        && (!approval.supported
-                            || approval.method == "item/permissions/requestApproval"))
-                {
+                if approval.turn_id.as_deref() == Some(turn_id) || approval.turn_id.is_none() {
                     removed.push(approval_id_key(&approval.id));
                     false
                 } else {
@@ -1327,7 +1372,7 @@ fn apply_approval_event_to(approvals: &mut ApprovalState, thread_id: Uuid, value
             }
             before != approvals.pending.len()
         }
-        "thread/closed" => clear_pending_approvals(approvals),
+        "thread/closed" | "thread/reverted" => clear_pending_approvals(approvals),
         "thread/status/changed"
             if params
                 .get("status")
@@ -1341,47 +1386,75 @@ fn apply_approval_event_to(approvals: &mut ApprovalState, thread_id: Uuid, value
     }
 }
 
-fn apply_approval_snapshot_to(approvals: &mut ApprovalState, thread_id: Uuid, requests: &[Value]) {
-    for request in requests {
-        if request.get("id").is_some()
-            && request.get("method").is_some()
-            && let Some(params) = request.get("params").and_then(Value::as_object)
-        {
-            let mut params = params.clone();
-            if params
-                .get("threadId")
-                .is_some_and(|value| value.as_str() != Some(&thread_id.to_string()))
-            {
-                continue;
-            }
-            params
-                .entry("threadId")
-                .or_insert_with(|| json!(thread_id.to_string()));
-            let mut event = request.clone();
-            event["params"] = Value::Object(params);
-            let _ = apply_approval_event_to(approvals, thread_id, &event);
+/// Keep mobile and external notifications on the same event identities as
+/// the live thread. A failed or interrupted turn only settles local state.
+pub fn notification_id(thread: Uuid, value: &Value) -> Option<&Value> {
+    let method = value["method"].as_str()?;
+    if method == "turn/completed" {
+        let turn = timeline::completed_turn(value, thread)?;
+        return (turn["status"] == "completed").then_some(&turn["id"]);
+    }
+    let params = &value["params"];
+    if thread.is_nil()
+        || !APPROVAL_METHODS.contains(&method)
+        || Uuid::parse_str(params["threadId"].as_str()?).ok()? != thread
+        || !valid_codex_turn_id(params["turnId"].as_str()?)
+        || !valid_approval_item_id(params["itemId"].as_str()?)
+        || !current_request(method, params)
+    {
+        return None;
+    }
+    value.get("id").filter(|id| valid_approval_id(id))
+}
+
+fn current_request(method: &str, params: &Value) -> bool {
+    if method == "item/tool/requestUserInput" {
+        return params["isBlocking"].is_boolean() && params["questions"].is_array();
+    }
+    if !params["startedAtMs"].is_i64() {
+        return false;
+    }
+    match method {
+        "item/commandExecution/requestApproval" => {
+            matches!(
+                params["kind"].as_str(),
+                Some("command" | "humanCommand" | "writeStdin")
+            )
         }
+        "item/fileChange/requestApproval" => params.get("changes").is_none(),
+        "item/permissions/requestApproval" => {
+            params["cwd"].as_str().is_some_and(|s| !s.trim().is_empty())
+                && params["permissions"].is_object()
+        }
+        _ => false,
     }
 }
 
 fn apply_approval_context(approval: &mut PendingApproval, context: &Value) -> bool {
-    let Some(context) = context.as_object() else {
+    if !approval.context_pending {
         return false;
+    }
+    let field = match approval.method.as_str() {
+        "item/commandExecution/requestApproval" if command_is_displayable(&context["command"]) => {
+            "command"
+        }
+        "item/fileChange/requestApproval" if changes_are_displayable(&context["changes"]) => {
+            "changes"
+        }
+        _ => return false,
     };
-    let mut params = approval.params.clone();
-    for (field, value) in context {
-        params[field] = value.clone();
-    }
-    let (mut projected, mut supported) = project_approval_params(&approval.method, &params);
-    if approval.turn_id.is_none() {
-        supported = false;
-        projected["message"] = json!("缺少有效任务标识，无法安全处理此审批");
-    }
-    if projected == approval.params && supported == approval.supported {
+    let value = &context[field];
+    if !serde_json::to_vec(value).is_ok_and(|bytes| bytes.len() <= MAX_APPROVAL_FIELD_BYTES) {
         return false;
     }
-    approval.params = projected;
-    approval.supported = supported;
+    let mut params = approval.params.clone();
+    params[field] = value.clone();
+    if !serde_json::to_vec(&params).is_ok_and(|bytes| bytes.len() <= MAX_APPROVAL_PARAMS_BYTES) {
+        return false;
+    }
+    approval.params = params;
+    approval.context_pending = false;
+    approval.supported = true;
     true
 }
 
@@ -1390,7 +1463,7 @@ fn valid_approval_id(value: &Value) -> bool {
         Value::String(id) => {
             !id.is_empty() && id.len() <= MAX_APPROVAL_ID_BYTES && !id.chars().any(char::is_control)
         }
-        Value::Number(id) => id.to_string().len() <= MAX_APPROVAL_ID_BYTES,
+        Value::Number(id) => id.is_i64(),
         _ => false,
     }
 }
@@ -1410,11 +1483,9 @@ fn project_approval_params(method: &str, params: &Value) -> (Value, bool) {
             "availableDecisions",
             "networkApprovalContext",
         ],
-        "item/fileChange/requestApproval" => {
-            &["reason", "grantRoot", "changes", "availableDecisions"]
-        }
+        "item/fileChange/requestApproval" => &["reason", "grantRoot"],
         "item/permissions/requestApproval" => &["reason", "permissions"],
-        "item/tool/requestUserInput" | "tool/requestUserInput" => &["questions"],
+        "item/tool/requestUserInput" => &["questions"],
         _ => {
             return (
                 json!({"message":"此类请求请在 Codex 桌面 App 中处理"}),
@@ -1427,26 +1498,30 @@ fn project_approval_params(method: &str, params: &Value) -> (Value, bool) {
         .is_ok_and(|serialized| serialized.contains("openai/userVerification"));
     match method {
         "item/commandExecution/requestApproval" => {
-            supported &= params.get("command").is_some_and(command_is_displayable);
+            supported &= params["command"].is_null() || command_is_displayable(&params["command"]);
             supported &= ["cwd", "reason"]
                 .iter()
-                .all(|field| params.get(*field).is_none_or(Value::is_string));
-            supported &= params
-                .get("networkApprovalContext")
-                .is_none_or(Value::is_object);
+                .all(|field| params[*field].is_null() || params[*field].is_string());
+            supported &= params["networkApprovalContext"].is_null()
+                || params["networkApprovalContext"].is_object();
         }
         "item/fileChange/requestApproval" => {
-            supported &= file_approval_is_displayable(params);
             supported &= ["reason", "grantRoot"]
                 .iter()
-                .all(|field| params.get(*field).is_none_or(Value::is_string));
-            supported &= params.get("changes").is_none_or(changes_are_displayable);
+                .all(|field| params[*field].is_null() || params[*field].is_string());
+            supported &= params.get("changes").is_none();
         }
         "item/permissions/requestApproval" => {
-            supported &= params.get("permissions").is_some_and(Value::is_object);
-            supported &= params.get("reason").is_none_or(Value::is_string);
+            supported &= params["permissions"].as_object().is_some_and(|profile| {
+                profile.values().any(Value::is_object)
+                    && profile.iter().all(|(name, value)| {
+                        matches!(name.as_str(), "fileSystem" | "network")
+                            && (value.is_object() || value.is_null())
+                    })
+            });
+            supported &= params["reason"].is_null() || params["reason"].is_string();
         }
-        "item/tool/requestUserInput" | "tool/requestUserInput" => {
+        "item/tool/requestUserInput" => {
             supported &= params
                 .get("questions")
                 .is_some_and(|questions| project_user_input_questions(questions).is_some());
@@ -1454,7 +1529,7 @@ fn project_approval_params(method: &str, params: &Value) -> (Value, bool) {
         _ => {}
     }
     for field in fields {
-        let Some(value) = params.get(*field) else {
+        let Some(value) = params.get(*field).filter(|value| !value.is_null()) else {
             continue;
         };
         if serde_json::to_vec(value).is_ok_and(|value| value.len() <= MAX_APPROVAL_FIELD_BYTES) {
@@ -1475,7 +1550,7 @@ fn project_approval_params(method: &str, params: &Value) -> (Value, bool) {
                     .filter(|decision| matches!(*decision, "accept" | "decline" | "cancel"))
                     .map(str::to_owned)
                     .collect::<Vec<_>>();
-                if decisions.is_empty() && !value.as_array().is_some_and(Vec::is_empty) {
+                if decisions.is_empty() {
                     supported = false;
                 }
                 projected.insert(field.to_string(), json!(decisions));
@@ -1500,10 +1575,7 @@ fn project_approval_params(method: &str, params: &Value) -> (Value, bool) {
 }
 
 fn is_user_input_method(method: &str) -> bool {
-    matches!(
-        method,
-        "item/tool/requestUserInput" | "tool/requestUserInput"
-    )
+    method == "item/tool/requestUserInput"
 }
 
 fn bounded_user_input_text(value: &Value) -> bool {
@@ -1535,53 +1607,42 @@ fn project_user_input_questions(value: &Value) -> Option<Value> {
         let mut item = serde_json::Map::new();
         item.insert("id".into(), json!(id));
         for field in ["header", "question"] {
-            if let Some(value) = question.get(field) {
-                if !bounded_user_input_text(value) {
-                    return None;
-                }
-                item.insert(field.into(), value.clone());
-            }
+            let text = question
+                .get(field)
+                .filter(|text| bounded_user_input_text(text))?;
+            item.insert(field.into(), text.clone());
         }
-        for field in ["multiSelect", "allowCustom", "canSkip"] {
-            if let Some(value) = question.get(field) {
-                if !value.is_boolean() {
-                    return None;
-                }
-                item.insert(field.into(), value.clone());
-            }
+        if question.get("isSecret").is_some_and(|flag| flag != false)
+            || question
+                .get("isOther")
+                .is_some_and(|flag| !flag.is_boolean())
+            || ["multiSelect", "allowCustom", "canSkip"]
+                .iter()
+                .any(|key| question.contains_key(*key))
+        {
+            return None;
         }
-        if let Some(options) = question.get("options") {
+        if let Some(options) = question.get("options").filter(|options| !options.is_null()) {
             let options = options.as_array()?;
             if options.len() > MAX_USER_INPUT_OPTIONS {
                 return None;
             }
             let mut projected_options = Vec::with_capacity(options.len());
             for option in options {
-                let mut projected_option = serde_json::Map::new();
-                match option {
-                    Value::String(label)
-                        if bounded_user_input_text(option) && !label.trim().is_empty() =>
-                    {
-                        projected_option.insert("label".into(), json!(label));
-                    }
-                    Value::Object(option) => {
-                        let label = option
-                            .get("label")
-                            .filter(|label| bounded_user_input_text(label))
-                            .and_then(Value::as_str)
-                            .filter(|label| !label.trim().is_empty())?;
-                        projected_option.insert("label".into(), json!(label));
-                        if let Some(description) = option.get("description") {
-                            if !bounded_user_input_text(description) {
-                                return None;
-                            }
-                            projected_option.insert("description".into(), description.clone());
-                        }
-                    }
-                    _ => return None,
+                let label = &option["label"];
+                let description = &option["description"];
+                if !bounded_user_input_text(label)
+                    || label.as_str()?.trim().is_empty()
+                    || !bounded_user_input_text(description)
+                {
+                    return None;
                 }
-                projected_options.push(Value::Object(projected_option));
+                projected_options.push(json!({"label":label, "description":description}));
             }
+            item.insert(
+                "allowCustom".into(),
+                json!(options.is_empty() || question.get("isOther") == Some(&Value::Bool(true))),
+            );
             item.insert("options".into(), Value::Array(projected_options));
         }
         projected.push(Value::Object(item));
@@ -1676,128 +1737,40 @@ fn approval_response(
     }
 }
 
-enum IdMatch<'a> {
-    Missing,
-    Unique(&'a Value),
-    Ambiguous,
-}
-
-fn unique_id_match<'a>(items: impl Iterator<Item = &'a Value>, id: &str) -> IdMatch<'a> {
-    let mut matches = items.filter(|item| item.get("id").and_then(Value::as_str) == Some(id));
-    match (matches.next(), matches.next()) {
-        (None, _) => IdMatch::Missing,
-        (Some(item), None) => IdMatch::Unique(item),
-        (Some(_), Some(_)) => IdMatch::Ambiguous,
-    }
-}
-
-fn approval_context_from_thread(thread: &Value, turn_id: &str, item_id: &str) -> Option<Value> {
-    let turns = thread.get("turns")?.as_array()?;
-    let mut matching_turns = turns
-        .iter()
-        .filter(|turn| turn.get("id").and_then(Value::as_str) == Some(turn_id));
-    let turn = matching_turns.next()?;
-    if matching_turns.next().is_some() {
+fn approval_context_from_page(page: &Value, turn_id: &str, item_id: &str) -> Option<Value> {
+    let [entry] = page["data"].as_array()?.as_slice() else {
+        return None;
+    };
+    let item = &entry["item"];
+    if entry["turnId"] != turn_id || item["id"] != item_id {
         return None;
     }
-    let items = turn.get("items")?;
-    let item = match items {
-        Value::Array(items) => match unique_id_match(items.iter(), item_id) {
-            IdMatch::Unique(item) => item,
-            IdMatch::Missing | IdMatch::Ambiguous => return None,
-        },
-        Value::Object(items) => {
-            let entity_match = items
-                .get("entitiesByKey")
-                .and_then(Value::as_object)
-                .map(|items| unique_id_match(items.values(), item_id));
-            match entity_match {
-                Some(IdMatch::Unique(item)) => item,
-                Some(IdMatch::Ambiguous) => return None,
-                Some(IdMatch::Missing) | None => {
-                    let items = items.get("items")?.as_array()?;
-                    match unique_id_match(items.iter(), item_id) {
-                        IdMatch::Unique(item) => item,
-                        IdMatch::Missing | IdMatch::Ambiguous => return None,
-                    }
-                }
-            }
+    match item["type"].as_str()? {
+        "commandExecution" if command_is_displayable(&item["command"]) => {
+            Some(json!({"command":item["command"]}))
         }
-        _ => return None,
-    };
-    match item.get("type").and_then(Value::as_str) {
-        Some("commandExecution") => item
-            .get("command")
-            .filter(|command| command_is_displayable(command))
-            .map(|command| json!({"command":command})),
-        Some("fileChange" | "FileChange") => item
-            .get("changes")
-            .and_then(project_file_changes)
-            .map(|changes| json!({"changes":changes})),
+        "fileChange" => {
+            let mut projected = Vec::new();
+            for change in item["changes"].as_array()? {
+                if !matches!(
+                    change["kind"]["type"].as_str(),
+                    Some("add" | "delete" | "update")
+                ) {
+                    return None;
+                }
+                projected.push(json!({"path":change["path"],"diff":change["diff"]}));
+            }
+            let changes = Value::Array(projected);
+            changes_are_displayable(&changes).then(|| json!({"changes":changes}))
+        }
         _ => None,
     }
 }
 
-fn project_file_changes(changes: &Value) -> Option<Value> {
-    let rows: Vec<(Option<&str>, &Value)> = match changes {
-        Value::Array(rows) => rows.iter().map(|change| (None, change)).collect(),
-        Value::Object(rows) => rows
-            .iter()
-            .map(|(path, change)| (Some(path.as_str()), change))
-            .collect(),
-        _ => return None,
-    };
-    let mut projected = Vec::with_capacity(rows.len());
-    for (path_key, change) in rows {
-        let change = change.as_object()?;
-        let path = change
-            .get("path")
-            .and_then(Value::as_str)
-            .or(path_key)
-            .filter(|path| !path.trim().is_empty())?;
-        let diff = change
-            .get("diff")
-            .or_else(|| change.get("unified_diff"))
-            .and_then(Value::as_str)
-            .filter(|diff| !diff.trim().is_empty())
-            .map(str::to_owned)
-            .or_else(|| {
-                let operation = change.get("type").and_then(Value::as_str)?;
-                let content = change.get("content").and_then(Value::as_str)?;
-                let prefix = match operation {
-                    "add" => '+',
-                    "delete" => '-',
-                    _ => return None,
-                };
-                (!content.is_empty()).then(|| {
-                    content
-                        .lines()
-                        .map(|line| format!("{prefix}{line}"))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                })
-            })?;
-        projected.push(json!({"path":path,"diff":diff}));
-    }
-    (!projected.is_empty()).then_some(json!(projected))
-}
-
 fn command_is_displayable(command: &Value) -> bool {
-    match command {
-        Value::String(command) => !command.trim().is_empty(),
-        Value::Array(arguments) => {
-            arguments
-                .first()
-                .and_then(Value::as_str)
-                .is_some_and(|program| !program.trim().is_empty())
-                && arguments.iter().all(Value::is_string)
-        }
-        _ => false,
-    }
-}
-
-fn file_approval_is_displayable(params: &Value) -> bool {
-    params.get("changes").is_some_and(changes_are_displayable)
+    command
+        .as_str()
+        .is_some_and(|command| !command.trim().is_empty())
 }
 
 fn changes_are_displayable(changes: &Value) -> bool {
@@ -1818,15 +1791,8 @@ fn changes_are_displayable(changes: &Value) -> bool {
 }
 
 fn needs_approval_item_context(method: &str, params: &Value) -> bool {
-    match method {
-        "item/commandExecution/requestApproval" => params
-            .get("command")
-            .is_none_or(|command| !command_is_displayable(command)),
-        "item/fileChange/requestApproval" => params
-            .get("changes")
-            .is_none_or(|changes| !changes_are_displayable(changes)),
-        _ => false,
-    }
+    method == "item/fileChange/requestApproval"
+        || (method == "item/commandExecution/requestApproval" && params["command"].is_null())
 }
 
 fn mark_approval_consumed(approvals: &mut ApprovalState, key: String) {
@@ -1913,13 +1879,14 @@ fn clear_pending_approvals(approvals: &mut ApprovalState) -> bool {
 }
 
 fn is_live_refresh_notification(value: &Value, thread_id: Uuid) -> bool {
-    if value.get("id").is_some()
-        || !value
-            .get("method")
-            .and_then(Value::as_str)
-            .is_some_and(|method| LIVE_REFRESH_METHODS.contains(&method))
-    {
+    if value.get("id").is_some() || thread_id.is_nil() {
         return false;
+    }
+    if !value["method"]
+        .as_str()
+        .is_some_and(|method| LIVE_REFRESH_METHODS.contains(&method))
+    {
+        return timeline::current(value, thread_id).is_some();
     }
     value
         .get("params")
@@ -2042,13 +2009,34 @@ mod notification_tests {
             "params":{
                 "threadId":thread_id,
                 "turnId":turn_id,
-                "command":["echo","safe"],
+                "command":"echo safe",
+                "itemId":"cmd-test",
+                "startedAtMs":100,
+                "kind":"command",
                 "cwd":"/tmp",
                 "reason":"test",
                 "availableDecisions":["accept","decline"],
                 "privateNativeField":"not projected"
             }
         })
+    }
+
+    #[test]
+    fn notifications_require_current_requests_without_expanding_dialog_authority() {
+        let thread = Uuid::new_v4();
+        let mut request = approval_event(json!(7), thread, "turn-a");
+        request["params"]["kind"] = json!("writeStdin");
+        assert_eq!(notification_id(thread, &request), Some(&json!(7)));
+        let mut approvals = ApprovalState::default();
+        assert!(apply_approval_event_to(&mut approvals, thread, &request));
+        assert!(!approvals.pending[0].supported);
+        for field in ["turnId", "itemId", "startedAtMs", "kind"] {
+            let mut old = request.clone();
+            old["params"].as_object_mut().unwrap().remove(field);
+            assert!(notification_id(thread, &old).is_none());
+        }
+        request["id"] = json!(1.5);
+        assert!(notification_id(thread, &request).is_none());
     }
 
     #[test]
@@ -2098,13 +2086,17 @@ mod notification_tests {
     #[test]
     fn permission_approval_response_uses_only_requested_permissions_and_turn_scope() {
         let thread_id = Uuid::new_v4();
-        let permissions = json!({"network":{"enabled":true},"files":{"read":true}});
+        let permissions = json!({"network":{"enabled":true},"fileSystem":null});
         let event = |id| {
             json!({
                 "id":id,
                 "method":"item/permissions/requestApproval",
                 "params":{
                     "threadId":thread_id,
+                    "turnId":"turn-permissions",
+                    "itemId":"permission-1",
+                    "cwd":"/tmp",
+                    "startedAtMs":100,
                     "reason":"需要本轮访问",
                     "permissions":permissions,
                     "privateNativeField":"not projected"
@@ -2155,7 +2147,7 @@ mod notification_tests {
             thread_id,
             &json!({
                 "method":"turn/completed",
-                "params":{"threadId":thread_id,"turn":{"id":"turn-permissions"}}
+                "params":{"threadId":thread_id,"turn":{"id":"turn-permissions","items":[],"status":"completed"}}
             })
         ));
         assert!(approvals.pending.is_empty());
@@ -2217,11 +2209,14 @@ mod notification_tests {
             "params":{
                 "threadId":thread_id,
                 "turnId":"turn-questions",
+                "itemId":"question-1",
+                "isBlocking":true,
                 "questions":[{
                     "id":"layout",
                     "header":"Layout",
                     "question":"Which layouts?",
-                    "multiSelect":true,
+                    "isOther":true,
+                    "isSecret":false,
                     "options":[
                         {"label":"narrow","description":"phone","private":"removed"},
                         {"label":"wide","description":"desktop"}
@@ -2236,7 +2231,7 @@ mod notification_tests {
         let approval = &approvals.pending[0];
         assert!(approval.supported);
         assert_eq!(approval.params["questions"][0]["id"], "layout");
-        assert_eq!(approval.params["questions"][0]["multiSelect"], true);
+        assert_eq!(approval.params["questions"][0]["allowCustom"], true);
         assert!(approval.params["privateNativeField"].is_null());
         assert!(approval.params["questions"][0]["privateNativeField"].is_null());
         assert!(approval.params["questions"][0]["options"][0]["private"].is_null());
@@ -2296,23 +2291,12 @@ mod notification_tests {
                 "questions":[{"id":"reply","header":"Reply","allowCustom":true}]
             }
         });
-        assert!(apply_approval_event_to(
+        assert!(!apply_approval_event_to(
             &mut approvals,
             thread_id,
             &legacy_alias
         ));
-        let legacy_answers = ApprovalResponse::Answers(std::collections::BTreeMap::from([(
-            "reply".to_owned(),
-            vec!["free-form reply".to_owned()],
-        )]));
-        let (claimed, response) =
-            claim_approval_with_response(&mut approvals, &json!("legacy-input"), &legacy_answers)
-                .unwrap();
-        assert_eq!(claimed.id, json!("legacy-input"));
-        assert_eq!(
-            response,
-            json!({"answers":{"reply":{"answers":["free-form reply"]}}})
-        );
+        assert!(approvals.pending.is_empty());
     }
 
     #[test]
@@ -2321,7 +2305,9 @@ mod notification_tests {
             json!([]),
             json!([{"id":"duplicate"},{"id":"duplicate"}]),
             json!([{"id":"q","options":[{"label":42}]}]),
-            json!([{"id":"q","multiSelect":"yes"}]),
+            json!([{"id":"q","header":"h","question":"q","multiSelect":true}]),
+            json!([{"id":"q","header":"h","question":"q","options":["old"]}]),
+            json!([{"id":"q","header":"h","question":"q","isSecret":true}]),
         ] {
             assert!(project_user_input_questions(&questions).is_none());
         }
@@ -2334,41 +2320,23 @@ mod notification_tests {
 
     #[test]
     fn malformed_approval_context_is_visible_but_never_approvable() {
-        let (_, missing_command) = project_approval_params(
-            "item/commandExecution/requestApproval",
-            &json!({"cwd":"/tmp"}),
-        );
-        let (_, empty_command) = project_approval_params(
-            "item/commandExecution/requestApproval",
-            &json!({"command":"  "}),
-        );
-        let (_, malformed_command) = project_approval_params(
-            "item/commandExecution/requestApproval",
-            &json!({"command":["echo",42]}),
-        );
-        let (_, empty_file_context) = project_approval_params(
-            "item/fileChange/requestApproval",
-            &json!({"itemId":"patch"}),
-        );
-        let (_, malformed_file_context) = project_approval_params(
-            "item/fileChange/requestApproval",
-            &json!({"changes":"not-a-change-list"}),
-        );
-        let (_, missing_file_diff) = project_approval_params(
-            "item/fileChange/requestApproval",
-            &json!({"changes":[{"path":"src/main.rs"}]}),
-        );
-        let (_, valid_file_context) = project_approval_params(
-            "item/fileChange/requestApproval",
-            &json!({"changes":[{"path":"src/main.rs","diff":"-old\n+new"}]}),
-        );
-        assert!(!missing_command);
-        assert!(!empty_command);
-        assert!(!malformed_command);
-        assert!(!empty_file_context);
-        assert!(!malformed_file_context);
-        assert!(!missing_file_diff);
-        assert!(valid_file_context);
+        for command in [json!("  "), json!(["echo", "safe"]), json!(["echo", 42])] {
+            let (_, supported) = project_approval_params(
+                "item/commandExecution/requestApproval",
+                &json!({"command":command}),
+            );
+            assert!(!supported);
+        }
+        for changes in [
+            json!("bad"),
+            json!([{"path":"src/main.rs","diff":"+change"}]),
+        ] {
+            let (_, supported) = project_approval_params(
+                "item/fileChange/requestApproval",
+                &json!({"changes":changes}),
+            );
+            assert!(!supported);
+        }
 
         let thread_id = Uuid::new_v4();
         let mut approvals = ApprovalState::default();
@@ -2382,88 +2350,132 @@ mod notification_tests {
             thread_id,
             &json!({
                 "method":"turn/completed",
-                "params":{"threadId":thread_id,"turn":{"id":"turn-a"}}
+                "params":{"threadId":thread_id,"turn":{"id":"turn-a","items":[],"status":"interrupted"}}
             })
         ));
         assert!(approvals.pending.is_empty());
     }
 
     #[test]
-    fn approval_item_context_is_hydrated_from_the_verified_thread_read() {
-        let thread = json!({
-            "turns":[{"id":"turn-main","items":[
-                {"id":"command-item","type":"commandExecution","command":["cargo","test"]},
-                {"id":"file-item","type":"FileChange","changes":{
-                    "src/main.rs":{"kind":{"type":"update"},"diff":"@@ -1 +1 @@\n-old\n+new"},
-                    "README.md":{"type":"add","content":"hello\n"}
-                }}
-            ]}]
-        });
-        let command = approval_context_from_thread(&thread, "turn-main", "command-item").unwrap();
-        assert_eq!(command["command"], json!(["cargo", "test"]));
-        let changes =
-            approval_context_from_thread(&thread, "turn-main", "file-item").unwrap()["changes"]
-                .as_array()
+    fn context_lookup_cannot_make_an_invalid_request_actionable() {
+        let thread = Uuid::new_v4();
+        let command = json!({"command":"echo safe"});
+        for bad in [
+            json!({"startedAtMs":null}),
+            json!({"itemId":null}),
+            json!({"turnId":null}),
+            json!({"kind":"writeStdin"}),
+            json!({"kind":"humanCommand"}),
+            json!({"_meta":{"openai/userVerification":true}}),
+            json!({"additionalPermissions":{"network":{"enabled":true}}}),
+            json!({"availableDecisions":["acceptForSession"]}),
+            json!({"availableDecisions":[]}),
+        ] {
+            let mut approvals = ApprovalState::default();
+            let mut request = approval_event(json!(1), thread, "current");
+            request["params"]["command"] = Value::Null;
+            request["params"]
+                .as_object_mut()
                 .unwrap()
-                .clone();
-        assert_eq!(changes.len(), 2);
-        let source_change = changes
-            .iter()
-            .find(|change| change["path"] == "src/main.rs")
-            .unwrap();
-        assert_eq!(source_change["diff"], "@@ -1 +1 @@\n-old\n+new");
-        let readme_change = changes
-            .iter()
-            .find(|change| change["path"] == "README.md")
-            .unwrap();
-        assert!(readme_change["diff"].as_str().unwrap().contains("+hello"));
-        assert!(approval_context_from_thread(&thread, "turn-main", "missing-item").is_none());
-        assert!(approval_context_from_thread(&thread, "turn-missing", "command-item").is_none());
+                .extend(bad.as_object().unwrap().clone());
+            assert!(apply_approval_event_to(&mut approvals, thread, &request));
+            assert!(!apply_approval_context(&mut approvals.pending[0], &command));
+            assert!(claim_approval(&mut approvals, &json!(1), "accept").is_err());
+        }
     }
 
     #[test]
-    fn approval_item_context_never_crosses_turn_boundaries() {
-        let thread = json!({
-            "turns":[
-                {"id":"turn-old","items":[
-                    {"id":"duplicate-item","type":"commandExecution","command":["old-command"]}
-                ]},
-                {"id":"turn-request","items":[
-                    {"id":"duplicate-item","type":"commandExecution","command":["approved-command"]}
-                ]}
+    fn item_context_only_completes_the_requested_operation_once() {
+        let thread = Uuid::new_v4();
+        let mut approvals = ApprovalState::default();
+        let mut request = approval_event(json!(1), thread, "current");
+        request["params"]["command"] = Value::Null;
+        request["params"]["networkApprovalContext"] = Value::Null;
+        request["params"]["reason"] = Value::Null;
+        assert!(apply_approval_event_to(&mut approvals, thread, &request));
+        let command = json!({"command":"echo safe"});
+        let changes = json!({"changes":[{"path":"file","diff":"+text"}]});
+        assert!(!approvals.pending[0].supported);
+        assert!(!apply_approval_context(&mut approvals.pending[0], &changes));
+        assert!(apply_approval_context(&mut approvals.pending[0], &command));
+        assert!(!apply_approval_context(
+            &mut approvals.pending[0],
+            &json!({"command":"changed"})
+        ));
+        assert_eq!(
+            claim_approval(&mut approvals, &json!(1), "accept")
+                .unwrap()
+                .params["command"],
+            "echo safe"
+        );
+        let patch = json!({"id":2,"method":"item/fileChange/requestApproval","params":{
+            "threadId":thread,"turnId":"current","itemId":"patch","startedAtMs":100,"grantRoot":null
+        }});
+        assert!(apply_approval_event_to(&mut approvals, thread, &patch));
+        assert!(!approvals.pending[0].supported);
+        assert!(!apply_approval_context(&mut approvals.pending[0], &command));
+        assert!(apply_approval_context(&mut approvals.pending[0], &changes));
+        assert_eq!(
+            claim_approval(&mut approvals, &json!(2), "decline")
+                .unwrap()
+                .params,
+            changes
+        );
+    }
+
+    #[test]
+    fn approval_context_requires_a_single_item_in_the_exact_turn() {
+        let entry = json!({"turnId":"turn-main", "item":{
+            "id":"cmd", "type":"commandExecution", "command":"cargo test", "aggregatedOutput":"private"
+        }});
+        let page = json!({"data":[entry]});
+        assert_eq!(
+            approval_context_from_page(&page, "turn-main", "cmd"),
+            Some(json!({"command":"cargo test"}))
+        );
+        assert!(approval_context_from_page(&page, "turn-old", "cmd").is_none());
+        assert!(approval_context_from_page(&page, "turn-main", "other").is_none());
+        for data in [
+            json!([]),
+            json!([entry, entry]),
+            json!([entry, {"turnId":"other","item":entry["item"]}]),
+        ] {
+            assert!(
+                approval_context_from_page(&json!({"data":data}), "turn-main", "cmd").is_none()
+            );
+        }
+        let old = json!({"data":[{"turnId":"turn-main","item":{
+            "id":"cmd","type":"commandExecution","command":["cargo","test"]
+        }}]});
+        assert!(approval_context_from_page(&old, "turn-main", "cmd").is_none());
+    }
+
+    #[test]
+    fn file_approval_requires_complete_current_changes() {
+        let mut page = json!({"data":[{"turnId":"turn-main","item":{
+            "id":"patch","type":"fileChange","changes":[
+                {"path":"src/main.rs","kind":{"type":"update"},"diff":"@@ -1 +1 @@\n-old\n+new"},
+                {"path":"README.md","kind":{"type":"add"},"diff":"+hello"}
             ]
-        });
-
-        let context =
-            approval_context_from_thread(&thread, "turn-request", "duplicate-item").unwrap();
-        assert_eq!(context["command"], json!(["approved-command"]));
+        }}]});
+        let context = approval_context_from_page(&page, "turn-main", "patch").unwrap();
+        assert_eq!(
+            context["changes"],
+            json!([
+                {"path":"src/main.rs","diff":"@@ -1 +1 @@\n-old\n+new"},
+                {"path":"README.md","diff":"+hello"}
+            ])
+        );
+        for bad in [json!({"type":"unknown"}), json!("add"), Value::Null] {
+            page["data"][0]["item"]["changes"][1]["kind"] = bad;
+            assert!(approval_context_from_page(&page, "turn-main", "patch").is_none());
+        }
+        page["data"][0]["item"]["changes"] = json!({"file":{"type":"add","content":"hello"}});
+        assert!(approval_context_from_page(&page, "turn-main", "patch").is_none());
     }
 
     #[test]
-    fn ambiguous_turn_or_item_identity_fails_closed() {
-        let duplicate_turns = json!({
-            "turns":[
-                {"id":"turn-request","items":[
-                    {"id":"item","type":"commandExecution","command":["first"]}
-                ]},
-                {"id":"turn-request","items":[
-                    {"id":"item","type":"commandExecution","command":["second"]}
-                ]}
-            ]
-        });
-        let duplicate_items = json!({
-            "turns":[{"id":"turn-request","items":[
-                {"id":"item","type":"commandExecution","command":["first"]},
-                {"id":"item","type":"commandExecution","command":["second"]}
-            ]}]
-        });
-
-        assert!(approval_context_from_thread(&duplicate_turns, "turn-request", "item").is_none());
-        assert!(approval_context_from_thread(&duplicate_items, "turn-request", "item").is_none());
-    }
-
-    #[test]
-    fn startup_snapshot_recovers_only_explicitly_reported_pending_requests() {
+    fn an_approval_without_a_live_thread_identity_cannot_be_claimed() {
         let thread_id = Uuid::new_v4();
         let mut approvals = ApprovalState::default();
         let mut request = approval_event(json!(101), thread_id, "turn-snapshot");
@@ -2471,26 +2483,12 @@ mod notification_tests {
             .as_object_mut()
             .unwrap()
             .remove("threadId");
-        request["params"]["itemId"] = json!("command-item");
-        let thread = json!({
-            "id":thread_id,
-            "requests":[request.clone(),{"id":102,"method":"item/permissions/requestApproval","params":{"threadId":thread_id,"turnId":"turn-snapshot"}}]
-        });
-        apply_approval_snapshot_to(
+        assert!(!apply_approval_event_to(
             &mut approvals,
             thread_id,
-            thread["requests"].as_array().unwrap(),
-        );
-        assert_eq!(approvals.pending.len(), 2);
-        assert_eq!(approvals.pending[0].id, json!(101));
-        assert!(approvals.pending[0].supported);
-        assert_eq!(approvals.pending[1].id, json!(102));
-        assert!(!approvals.pending[1].supported);
-        assert!(claim_approval(&mut approvals, &json!(101), "accept").is_ok());
-        assert_eq!(
-            claim_approval(&mut approvals, &json!(102), "accept"),
-            Err(ApprovalResponseError::UnsupportedDecision)
-        );
+            &request
+        ));
+        assert!(approvals.pending.is_empty());
     }
 
     #[test]
@@ -2522,10 +2520,24 @@ mod notification_tests {
             thread_id,
             &approval_event(json!(9), thread_id, "turn-a"),
         ));
+        let mut completed = json!({"method":"turn/completed","params":{"threadId":thread_id,
+            "turn":{"id":"turn-a","items":[],"status":"failed"}}});
+        completed["params"]["turnId"] = json!("turn-a");
+        assert!(!apply_approval_event_to(
+            &mut approvals,
+            thread_id,
+            &completed
+        ));
+        assert_eq!(approvals.pending.len(), 2);
+        completed["params"]
+            .as_object_mut()
+            .unwrap()
+            .remove("turnId");
+        assert!(notification_id(thread_id, &completed).is_none());
         assert!(apply_approval_event_to(
             &mut approvals,
             thread_id,
-            &json!({"method":"turn/completed","params":{"threadId":thread_id,"turn":{"id":"turn-a"}}})
+            &completed
         ));
         assert_eq!(approvals.pending.len(), 1);
         assert_eq!(approvals.pending[0].id, json!(8));
@@ -2572,7 +2584,13 @@ mod notification_tests {
     fn refresh_notifications_require_matching_generation_thread_and_allowlisted_method() {
         let thread_id = Uuid::new_v4();
         let message = |generation, value| Incoming::Message { generation, value };
-        let event = json!({"method":"turn/completed","params":{"threadId":thread_id}});
+        let event = json!({"method":"turn/completed","params":{"threadId":thread_id,
+            "turn":{"id":"turn-a","items":[],"status":"completed"}}});
+        assert!(!is_live_refresh_notification(
+            &json!({"method":"turn/completed",
+            "params":{"threadId":thread_id,"turnId":"turn-a"}}),
+            thread_id
+        ));
 
         assert!(is_owner_refresh_notification(
             &message(7, event.clone()),
@@ -2638,7 +2656,8 @@ mod notification_tests {
         sender
             .send(Incoming::Message {
                 generation: 7,
-                value: json!({"method":"turn/started","params":{"threadId":thread_id}}),
+                value: json!({"method":"turn/started","params":{"threadId":thread_id,
+                    "turn":{"id":"turn-a","items":[],"status":"inProgress"}}}),
             })
             .unwrap();
         assert_eq!(
@@ -2691,7 +2710,8 @@ mod notification_tests {
             sender
                 .send(Incoming::Message {
                     generation: 7,
-                    value: json!({"method":"turn/started","params":{"threadId":thread_id}}),
+                    value: json!({"method":"turn/started","params":{"threadId":thread_id,
+                        "turn":{"id":"turn-a","items":[],"status":"inProgress"}}}),
                 })
                 .unwrap();
         }
@@ -2757,13 +2777,19 @@ impl LiveSession for LiveCodexThread {
             Operation::Delete { scope } => self.dispatch_delete(expected, scope).await,
             Operation::Send {
                 text,
+                work_mode,
                 skills,
                 references,
                 attachments,
             } => {
-                self.dispatch_send(expected, id, text, skills, references, attachments)
+                let prompt = attachment_prompt(&text, &references, &attachments);
+                self.dispatch_send(expected, id, prompt, work_mode, skills, attachments)
                     .await
             }
+            Operation::ContinueTask { turn } => {
+                self.dispatch_continuation(expected, id, &turn).await
+            }
+            Operation::Goal { change } => self.dispatch_goal(expected, change).await,
             Operation::AnswerAsyncQuestion {
                 request_id,
                 question_ids,
@@ -2801,10 +2827,7 @@ impl LiveCodexThread {
             .verify_owner(&self.client, &self.owner.runtime)
             .await
             .map_err(|error| DispatchFailure::NotSent(error.into()))?;
-        let thread = self
-            .read_thread(false)
-            .await
-            .map_err(DispatchFailure::NotSent)?;
+        let thread = self.read_thread().await.map_err(DispatchFailure::NotSent)?;
         let status = thread
             .get("status")
             .and_then(|status| status.get("type"))
@@ -2814,14 +2837,10 @@ impl LiveCodexThread {
                 "Codex thread is not idle; deletion was not submitted"
             )));
         }
-        for field in ["requests", "pendingRequests"] {
-            if let Some(requests) = thread.get(field)
-                && !requests.as_array().is_some_and(Vec::is_empty)
-            {
-                return Err(DispatchFailure::NotSent(anyhow::anyhow!(
-                    "Codex thread has pending requests; deletion was not submitted"
-                )));
-            }
+        if !self.pending_approvals().is_empty() {
+            return Err(DispatchFailure::NotSent(anyhow::anyhow!(
+                "Codex thread has pending requests; deletion was not submitted"
+            )));
         }
         if let Some(active_flags) = thread
             .get("status")
@@ -2892,10 +2911,7 @@ impl LiveCodexThread {
             .verify_owner(&self.client, &self.owner.runtime)
             .await
             .map_err(|error| DispatchFailure::NotSent(error.into()))?;
-        let before = self
-            .read_thread(false)
-            .await
-            .map_err(DispatchFailure::NotSent)?;
+        let before = self.read_thread().await.map_err(DispatchFailure::NotSent)?;
         let snapshot = organization_snapshot_with(&self.client, &self.owner.thread, before.clone())
             .await
             .map_err(DispatchFailure::NotSent)?;
@@ -2915,10 +2931,7 @@ impl LiveCodexThread {
         if current == target_id.as_deref() {
             return Ok(Delivery::Accepted);
         }
-        let fresh = self
-            .read_thread(false)
-            .await
-            .map_err(DispatchFailure::NotSent)?;
+        let fresh = self.read_thread().await.map_err(DispatchFailure::NotSent)?;
         let fresh_snapshot = organization_snapshot_with(&self.client, &self.owner.thread, fresh)
             .await
             .map_err(DispatchFailure::NotSent)?;
@@ -2976,7 +2989,7 @@ impl LiveCodexThread {
                         "分类结果待核对；Codex 运行时身份无法确认"
                     )));
                 }
-                let after = self.read_thread(false).await.map_err(|error| {
+                let after = self.read_thread().await.map_err(|error| {
                     DispatchFailure::Unknown(anyhow::anyhow!(
                         "分类结果待核对；原生会话读取失败：{error}"
                     ))
@@ -3022,7 +3035,7 @@ impl LiveCodexThread {
             .await
             .map_err(|error| DispatchFailure::NotSent(error.into()))?;
         let thread = self
-            .read_thread(true)
+            .read_with_latest()
             .await
             .map_err(DispatchFailure::NotSent)?;
         let status = thread
@@ -3073,7 +3086,7 @@ impl LiveCodexThread {
             stopped_turn = true;
             let deadline = Instant::now() + Duration::from_secs(30);
             loop {
-                let state = self.read_thread(true).await.map_err(|error| {
+                let state = self.read_with_latest().await.map_err(|error| {
                     DispatchFailure::Unknown(anyhow::anyhow!(
                         "Codex 停止结果待核对；未发送归档请求：{error}"
                     ))
@@ -3105,7 +3118,7 @@ impl LiveCodexThread {
             )));
         }
         let thread = if stopped_turn {
-            self.read_thread(true).await.map_err(|error| {
+            self.read_with_latest().await.map_err(|error| {
                 DispatchFailure::Unknown(anyhow::anyhow!(
                     "Codex 停止结果待核对；未发送归档请求：{error}"
                 ))
@@ -3123,20 +3136,16 @@ impl LiveCodexThread {
                 "Codex 停止结果待核对；未发送归档请求"
             )));
         }
-        for field in ["requests", "pendingRequests"] {
-            if let Some(requests) = thread.get(field)
-                && !requests.as_array().is_some_and(Vec::is_empty)
-            {
-                return Err(if stopped_turn {
-                    DispatchFailure::Unknown(anyhow::anyhow!(
-                        "Codex 已停止但有待确认请求；未发送归档请求"
-                    ))
-                } else {
-                    DispatchFailure::NotSent(anyhow::anyhow!(
-                        "Codex thread has pending requests; archive was not submitted"
-                    ))
-                });
-            }
+        if !self.pending_approvals().is_empty() {
+            return Err(if stopped_turn {
+                DispatchFailure::Unknown(anyhow::anyhow!(
+                    "Codex 已停止但有待确认请求；未发送归档请求"
+                ))
+            } else {
+                DispatchFailure::NotSent(anyhow::anyhow!(
+                    "Codex thread has pending requests; archive was not submitted"
+                ))
+            });
         }
         if let Some(active_flags) = thread
             .get("status")
@@ -3246,10 +3255,7 @@ impl LiveCodexThread {
             .verify_owner(&self.client, &self.owner.runtime)
             .await
             .map_err(|error| DispatchFailure::NotSent(error.into()))?;
-        let thread = self
-            .read_thread(false)
-            .await
-            .map_err(DispatchFailure::NotSent)?;
+        let thread = self.read_thread().await.map_err(DispatchFailure::NotSent)?;
         let status = thread
             .get("status")
             .and_then(|status| status.get("type"))
@@ -3259,14 +3265,10 @@ impl LiveCodexThread {
                 "Codex thread is not idle; context compaction was not submitted"
             )));
         }
-        for field in ["requests", "pendingRequests"] {
-            if let Some(requests) = thread.get(field)
-                && !requests.as_array().is_some_and(Vec::is_empty)
-            {
-                return Err(DispatchFailure::NotSent(anyhow::anyhow!(
-                    "Codex thread has pending requests; context compaction was not submitted"
-                )));
-            }
+        if !self.pending_approvals().is_empty() {
+            return Err(DispatchFailure::NotSent(anyhow::anyhow!(
+                "Codex thread has pending requests; context compaction was not submitted"
+            )));
         }
         if let Some(active_flags) = thread
             .get("status")
@@ -3346,10 +3348,7 @@ impl LiveCodexThread {
         {
             return Err(DispatchFailure::NotSent(error.into()));
         }
-        let thread = self
-            .read_thread(false)
-            .await
-            .map_err(DispatchFailure::NotSent)?;
+        let thread = self.read_thread().await.map_err(DispatchFailure::NotSent)?;
         if thread
             .get("status")
             .and_then(|status| status.get("type"))
@@ -3375,10 +3374,7 @@ impl LiveCodexThread {
         {
             return Err(DispatchFailure::NotSent(error.into()));
         }
-        let refreshed_thread = self
-            .read_thread(false)
-            .await
-            .map_err(DispatchFailure::NotSent)?;
+        let refreshed_thread = self.read_thread().await.map_err(DispatchFailure::NotSent)?;
         if refreshed_thread
             .get("status")
             .and_then(|status| status.get("type"))
@@ -3425,12 +3421,11 @@ impl LiveCodexThread {
         &self,
         expected: &CodexOwnerIdentity,
         id: Uuid,
-        text: String,
+        prompt: String,
+        work_mode: Option<CollaborationMode>,
         skill_ids: Vec<String>,
-        references: Vec<bridge_domain::WorkspaceReference>,
         attachments: Vec<UploadedAttachment>,
     ) -> std::result::Result<Delivery, DispatchFailure> {
-        let prompt = attachment_prompt(&text, &references, &attachments);
         if (prompt.trim().is_empty() && attachments.is_empty())
             || prompt.chars().count() > 100_000
             || id.is_nil()
@@ -3455,17 +3450,13 @@ impl LiveCodexThread {
         {
             return Err(DispatchFailure::NotSent(error.into()));
         }
-        let result = match self.read_thread(false).await {
+        let result = match self.read_thread().await {
             Ok(result) => result,
             Err(error) => return Err(DispatchFailure::NotSent(error)),
         };
-        let status = result
-            .get("status")
-            .and_then(|value| value.get("type"))
-            .and_then(Value::as_str);
-        if status != Some("idle") {
+        if !can_start_turn(&result) || !self.pending_approvals().is_empty() {
             return Err(DispatchFailure::NotSent(anyhow::anyhow!(
-                "Codex thread is not idle; message was not submitted"
+                "Codex 当前不接受直接输入，消息未提交"
             )));
         }
         let skills = match resolve_skills_for_send_with(
@@ -3478,18 +3469,17 @@ impl LiveCodexThread {
             Ok(skills) => skills,
             Err(error) => return Err(DispatchFailure::NotSent(error)),
         };
-        let refreshed_thread = match self.read_thread(false).await {
+        let selected = self
+            .select_mode(work_mode)
+            .await
+            .map_err(DispatchFailure::NotSent)?;
+        let refreshed_thread = match self.read_thread().await {
             Ok(thread) => thread,
             Err(error) => return Err(DispatchFailure::NotSent(error)),
         };
-        if refreshed_thread
-            .get("status")
-            .and_then(|value| value.get("type"))
-            .and_then(Value::as_str)
-            != Some("idle")
-        {
+        if !can_start_turn(&refreshed_thread) || !self.pending_approvals().is_empty() {
             return Err(DispatchFailure::NotSent(anyhow::anyhow!(
-                "Codex thread became active before Skill send; message was not submitted"
+                "Codex 输入权限或任务状态已变化，消息未提交"
             )));
         }
         if expected != &self.owner || !self.client.is_connected() {
@@ -3504,17 +3494,17 @@ impl LiveCodexThread {
         {
             return Err(DispatchFailure::NotSent(error.into()));
         }
+        let mut params = turn_start_params(self.thread_id(), id, &prompt, &skills, &attachments);
+        if let Some(mode) = selected {
+            params["collaborationMode"] = self
+                .turn_mode(mode, &refreshed_thread)
+                .map_err(DispatchFailure::NotSent)?;
+        }
         self.client
             .request(
                 self.owner.proxy_generation,
                 "turn/start",
-                turn_start_params(
-                    self.owner.thread.thread_id,
-                    id,
-                    &prompt,
-                    &skills,
-                    &attachments,
-                ),
+                params,
                 Duration::from_secs(30),
                 None,
             )
@@ -3555,7 +3545,7 @@ impl LiveCodexThread {
             return Err(DispatchFailure::NotSent(error.into()));
         }
         let thread = self
-            .read_thread(true)
+            .read_with_questions()
             .await
             .map_err(DispatchFailure::NotSent)?;
         let request = crate::async_question_requests(&thread)
@@ -3653,12 +3643,20 @@ impl LiveCodexThread {
             )));
         }
         let _operation = self.operation.lock().await;
+        self.stop_turn_locked(expected, turn_id).await
+    }
+
+    async fn stop_turn_locked(
+        &self,
+        expected: &CodexOwnerIdentity,
+        turn_id: String,
+    ) -> std::result::Result<Delivery, DispatchFailure> {
         if expected != &self.owner || !self.client.is_connected() {
             return Err(DispatchFailure::NotSent(anyhow::anyhow!(
                 "Codex session owner changed"
             )));
         }
-        let thread = match self.read_thread(true).await {
+        let thread = match self.read_with_latest().await {
             Ok(thread) => thread,
             Err(error) => return Err(DispatchFailure::NotSent(error)),
         };
@@ -4009,6 +4007,7 @@ fn publish_settings_update(
     updates.send_replace(SettingsUpdateSnapshot {
         revision: current.revision.saturating_add(1),
         thread_settings: Some(projected),
+        mode: serde_json::from_value(thread_settings["collaborationMode"]["mode"].clone()).ok(),
     });
     true
 }
@@ -4257,14 +4256,9 @@ fn async_question_submission(
     text: &str,
     thread: &Value,
 ) -> Result<(String, Value)> {
-    let status = thread
-        .get("status")
-        .and_then(|status| status.get("type"))
-        .and_then(Value::as_str)
-        .context("Codex thread has no status")?;
     if let Some(turn_id) = active_turn_id(thread)? {
         ensure!(
-            status == "active",
+            thread["status"]["type"] == "active" && thread["canAcceptDirectInput"] == true,
             "Codex thread status changed before steering"
         );
         return Ok((
@@ -4278,8 +4272,8 @@ fn async_question_submission(
         ));
     }
     ensure!(
-        status == "idle",
-        "Codex thread is not idle; message was not submitted"
+        can_start_turn(thread),
+        "Codex 当前不接受直接输入，回答未提交"
     );
     Ok((
         "turn/start".into(),
@@ -4314,19 +4308,14 @@ async fn preflight_thread_with(
         .filter(|value| value.is_object())
         .context("thread/read returned no thread object")?;
     validate_thread_identity(provenance, thread)?;
-    let status = thread
-        .get("status")
-        .and_then(|value| value.get("type"))
-        .and_then(Value::as_str)
-        .context("thread/read returned no runtime status")?;
-    Ok(status != "notLoaded")
+    Ok(loaded_status(thread)?.is_some())
 }
 
 async fn resume_thread_with(
     client: &impl AppServerRequests,
     provenance: &ThreadProvenance,
     request_timeout: Duration,
-) -> std::result::Result<(), ResumeFailure> {
+) -> std::result::Result<CollaborationMode, ResumeFailure> {
     let result = client
         .request(
             "thread/resume",
@@ -4340,10 +4329,8 @@ async fn resume_thread_with(
             "thread/resume returned no thread object".into(),
         ));
     };
-    if let Err(error) = validate_resumed_thread_identity(provenance, &result, thread) {
-        return Err(ResumeFailure::Unknown(error.to_string()));
-    }
-    Ok(())
+    validate_resumed_thread(provenance, &result, thread)
+        .map_err(|error| ResumeFailure::Unknown(error.to_string()))
 }
 
 fn resume_failure(error: AppServerError) -> ResumeFailure {
@@ -4385,12 +4372,7 @@ async fn read_loaded_thread_with(
         .cloned()
         .context("thread/read returned no thread object")?;
     validate_thread_id(thread_id, &raw_thread)?;
-    if raw_thread
-        .get("status")
-        .and_then(|status| status.get("type"))
-        .and_then(Value::as_str)
-        == Some("notLoaded")
-    {
+    if loaded_status(&raw_thread)?.is_none() {
         return Ok(None);
     }
     let provenance = codex
@@ -4508,13 +4490,17 @@ fn validate_thread_identity(provenance: &ThreadProvenance, thread: &Value) -> Re
     validate_thread_cwd(provenance, thread)
 }
 
-fn validate_resumed_thread_identity(
+fn validate_resumed_thread(
     provenance: &ThreadProvenance,
     response: &Value,
     thread: &Value,
-) -> Result<()> {
-    validate_thread_id(provenance.thread_id, thread)?;
-    validate_thread_cwd(provenance, thread)?;
+) -> Result<CollaborationMode> {
+    validate_thread_identity(provenance, thread)?;
+    validate_thread_cwd(provenance, response).context("thread/resume working directory changed")?;
+    ensure!(
+        thread["turns"].as_array().is_some_and(Vec::is_empty),
+        "thread/resume returned unexpected history"
+    );
     let provider = response
         .get("modelProvider")
         .and_then(Value::as_str)
@@ -4523,15 +4509,19 @@ fn validate_resumed_thread_identity(
         provider == provenance.provider,
         "thread/resume provider differs from the Codex index"
     );
-    let status = thread
-        .get("status")
-        .and_then(|value| value.get("type"))
-        .and_then(Value::as_str);
     ensure!(
-        status != Some("notLoaded"),
+        loaded_status(thread)?.is_some(),
         "thread/resume did not load the thread"
     );
-    Ok(())
+    let collaboration = &response["collaborationMode"];
+    ensure!(
+        collaboration["settings"]["model"]
+            .as_str()
+            .is_some_and(crate::catalog::valid_model_id),
+        "thread/resume returned no effective model settings"
+    );
+    serde_json::from_value(collaboration["mode"].clone())
+        .context("thread/resume returned no supported collaboration mode")
 }
 
 fn validate_thread_cwd(provenance: &ThreadProvenance, thread: &Value) -> Result<()> {
@@ -4548,6 +4538,10 @@ fn validate_thread_cwd(provenance: &ThreadProvenance, thread: &Value) -> Result<
 }
 
 fn validate_thread_id(expected: Uuid, thread: &Value) -> Result<()> {
+    ensure!(
+        thread.get("requests").is_none() && thread.get("pendingRequests").is_none(),
+        "unsupported Codex thread approval inventory"
+    );
     let id = thread
         .get("id")
         .and_then(Value::as_str)
@@ -4668,9 +4662,7 @@ mod tests {
     fn idle_thread_reply(thread: Uuid) -> Value {
         json!({"thread":{
             "id":thread.to_string(),
-            "status":{"type":"idle","activeFlags":[]},
-            "requests":[],
-            "pendingRequests":[],
+            "status":{"type":"idle"},
             "turns":[]
         }})
     }
@@ -4678,6 +4670,7 @@ mod tests {
     fn idle_inspection_replies(thread: Uuid) -> Vec<Value> {
         vec![
             idle_thread_reply(thread),
+            json!({"data":[{"id":"latest","status":"completed","itemsView":"notLoaded","items":[]}],"nextCursor":"older"}),
             json!({"data":[],"nextCursor":null}),
             json!({"goal":null}),
         ]
@@ -5107,6 +5100,95 @@ mod tests {
         Ok(())
     }
 
+    fn question_pages() -> Vec<Value> {
+        let header = |id: &str, status: &str, next: Option<&str>| {
+            json!({
+                "itemsRevision":"snapshot", "nextCursor":next,
+                "data":[{"id":id,"status":status,"itemsView":"notLoaded","items":[]}]
+            })
+        };
+        let current = header("current", "inProgress", Some("older"));
+        let question_id = json!(["request_user_input_async", "question", 0]).to_string();
+        let reply = json!([{"questionItemId":question_id,"answer":"yes"}]);
+        vec![
+            current.clone(),
+            header("old", "completed", None),
+            json!({"nextCursor":"more","data":[
+                {"turnId":"old", "item":{"type":"agentMessage","id":"question","text":"private","questions":[
+                    {"title":"Already answered"},{"title":"Still open","options":["yes","no"]}
+                ]}},
+                {"turnId":"old", "item":{"type":"commandExecution","id":"command","command":"private"}}
+            ]}),
+            json!({"nextCursor":null,"data":[
+                {"turnId":"current", "item":{"id":"answer","type":"userMessage","content":[
+                    {"type":"text","text":format!("<send_user_message_question_reply>{reply}</send_user_message_question_reply>")}
+                ]}}
+            ]}),
+            current,
+        ]
+    }
+
+    #[tokio::test]
+    async fn async_questions_join_native_pages_and_recheck_the_revision() -> Result<()> {
+        let thread = Uuid::new_v4();
+        let client = FakeClient::new(question_pages());
+        let turns = crate::turns::question_turns(&client, thread).await?;
+        assert_eq!(turns[0]["id"], "old");
+        assert_eq!(turns[1]["id"], "current");
+        assert!(!turns.to_string().contains("private"));
+        let requests = crate::async_question_requests(&json!({"turns":turns}));
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0]["id"], "async:old:question");
+        let questions = requests[0]["params"]["questions"].as_array().unwrap();
+        assert_eq!(questions.len(), 1);
+        assert_eq!(questions[0]["question"], "Still open");
+        let calls = client.requests();
+        assert_eq!(calls.len(), 5);
+        assert!(
+            calls
+                .iter()
+                .all(|(_, params)| params["threadId"] == thread.to_string())
+        );
+        assert_eq!(calls[0].1["itemsView"], "notLoaded");
+        assert_eq!(calls[1].1["cursor"], "older");
+        assert_eq!(calls[2].0, "thread/items/list");
+        assert_eq!(calls[2].1["deferImages"], true);
+        assert_eq!(calls[3].1["cursor"], "more");
+        assert_eq!(calls[4].1, crate::turns::latest_params(thread));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn incomplete_or_mixed_question_pages_never_authorize_an_answer() {
+        for (index, path, replacement) in [
+            (0, "/itemsRevision", Value::Null),
+            (1, "/itemsRevision", json!("new")),
+            (1, "/data/0/id", json!("current")),
+            (1, "/data/0/status", json!("inProgress")),
+            (1, "/nextCursor", json!("older")),
+            (2, "/data/0/turnId", json!("foreign")),
+            (3, "/nextCursor", json!("more")),
+            (
+                3,
+                "/data/0/item",
+                json!({"type":"agentMessage","id":"question","questions":[]}),
+            ),
+            (4, "/itemsRevision", json!("new")),
+            (4, "/data/0/status", json!("completed")),
+            (4, "/data/0/id", json!("other")),
+        ] {
+            let mut pages = question_pages();
+            *pages[index].pointer_mut(path).unwrap() = replacement;
+            let client = FakeClient::new(pages);
+            assert!(
+                crate::turns::question_turns(&client, Uuid::new_v4())
+                    .await
+                    .is_err(),
+                "page {index} {path}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn idle_observation_accepts_empty_and_stable_idle_inventories() -> Result<()> {
         let empty = FakeClient::new([page(Vec::new(), None), page(Vec::new(), None)]);
@@ -5165,20 +5247,53 @@ mod tests {
             json!({"id":thread.to_string(),"status":{"type":"inProgress"},"requests":[],"turns":[]}),
             json!({"id":thread.to_string(),"status":{"type":"idle"},"requests":[{"id":7}],"turns":[]}),
             json!({"id":thread.to_string(),"status":{"type":"idle"},"pendingRequests":"unknown","turns":[]}),
-            json!({"id":thread.to_string(),"status":{"type":"idle"},"turns":[]}),
+            json!({"id":thread.to_string(),"status":{"type":"idle"},"pendingRequests":[],"turns":[]}),
+            json!({"id":thread.to_string(),"status":{"type":"active","activeFlags":["waitingOnApproval"]},"turns":[]}),
+            json!({"id":thread.to_string(),"status":{"type":"idle"}}),
             json!({"id":thread.to_string(),"status":{"type":"idle","activeFlags":["waitingOnApproval"]},"turns":[]}),
             json!({"id":thread.to_string(),"status":{"type":"idle"},"turns":[{"status":"inProgress"}]}),
             json!({"id":thread.to_string(),"status":{"type":"idle"},"turns":[{"id":"missing-status"}]}),
         ];
         for candidate in candidates {
-            let client = FakeClient::new([json!({"thread":candidate})]);
+            let mut replies = idle_inspection_replies(thread);
+            replies[0] = json!({"thread":candidate});
+            let client = FakeClient::new(replies);
             assert!(
                 inspect_loaded_thread(&client, thread, Duration::from_secs(1))
                     .await
                     .is_err()
             );
+            assert_eq!(client.requests().len(), 1);
         }
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn idle_requires_a_terminal_turn_header_without_fetching_items() {
+        let thread = Uuid::new_v4();
+        for page in [
+            json!({"data":[{"id":"a","status":"inProgress"}]}),
+            json!({"data":[{"id":"a","status":"unknown"}]}),
+            json!({"data":[{"status":"completed"}]}),
+            json!({"data":[],"nextCursor":"more"}),
+            json!({}),
+        ] {
+            let mut replies = idle_inspection_replies(thread);
+            replies[1] = page;
+            let client = FakeClient::new(replies);
+            assert!(
+                inspect_loaded_thread(&client, thread, Duration::from_secs(1))
+                    .await
+                    .is_err()
+            );
+            let requests = client.requests();
+            assert_eq!(requests.len(), 2);
+            assert_eq!(requests[1].0, "thread/turns/list");
+            assert_eq!(
+                requests[1].1,
+                json!({"threadId":thread,"sortDirection":"desc","limit":1,"itemsView":"notLoaded"})
+            );
+        }
     }
 
     #[tokio::test]
@@ -5189,7 +5304,8 @@ mod tests {
             json!({"data":[],"nextCursor":"more"}),
             json!({"data":[],"nextCursor":[]}),
         ] {
-            let client = FakeClient::new([idle_thread_reply(thread), background]);
+            let client =
+                FakeClient::new([idle_thread_reply(thread), json!({"data":[]}), background]);
             assert!(
                 inspect_loaded_thread(&client, thread, Duration::from_secs(1))
                     .await
@@ -5200,8 +5316,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn idle_observation_rejects_active_or_malformed_goals_and_only_ignores_missing_method()
-    -> Result<()> {
+    async fn idle_observation_requires_current_goal_support_and_an_inactive_goal() -> Result<()> {
         let thread = Uuid::new_v4();
         for goal in [
             json!({"goal":{"status":"active"}}),
@@ -5211,6 +5326,7 @@ mod tests {
         ] {
             let client = FakeClient::new([
                 idle_thread_reply(thread),
+                json!({"data":[]}),
                 json!({"data":[],"nextCursor":null}),
                 goal,
             ]);
@@ -5224,6 +5340,7 @@ mod tests {
         let method_missing = FakeClient::failing_after(
             [
                 idle_thread_reply(thread),
+                json!({"data":[]}),
                 json!({"data":[],"nextCursor":null}),
             ],
             AppServerError::Server {
@@ -5234,12 +5351,13 @@ mod tests {
         assert!(
             inspect_loaded_thread(&method_missing, thread, Duration::from_secs(1))
                 .await
-                .is_ok()
+                .is_err()
         );
 
         let other_failure = FakeClient::failing_after(
             [
                 idle_thread_reply(thread),
+                json!({"data":[]}),
                 json!({"data":[],"nextCursor":null}),
             ],
             AppServerError::Server {
@@ -5275,51 +5393,46 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn active_turn_read_uses_only_an_already_loaded_thread_and_requests_turns() -> Result<()>
-    {
+    async fn active_turn_read_requires_a_loaded_thread_and_latest_native_header() -> Result<()> {
         let thread = Uuid::new_v4();
         let client = FakeClient::new([
-            page(vec![json!(thread.to_string())], None),
-            json!({"thread":{
-                "id":thread.to_string(),
-                "status":{"type":"active"},
-                "turns":[
-                    {"id":"turn-old","status":"completed"},
-                    {"id":"turn-current","status":"inProgress"},
-                    {"id":"turn-queued","status":"queued"}
-                ]
-            }}),
+            page(vec![json!(thread)], None),
+            json!({"thread":{"id":thread,"status":{"type":"active"},"turns":[]}}),
+            json!({"data":[{"id":"turn-current","status":"inProgress","itemsView":"notLoaded","items":[]}],"nextCursor":"previous"}),
         ]);
-
         assert_eq!(
             read_loaded_active_turn_id_with(&client, thread, Duration::from_secs(1)).await?,
             Some("turn-current".into())
         );
         let requests = client.requests();
-        assert_eq!(requests.len(), 2);
+        assert_eq!(requests.len(), 3);
         assert_eq!(requests[0].0, "thread/loaded/list");
-        assert_eq!(requests[1].0, "thread/read");
-        assert_eq!(requests[1].1["threadId"], thread.to_string());
-        assert_eq!(requests[1].1["includeTurns"], true);
+        assert_eq!(
+            requests[1],
+            (
+                "thread/read".into(),
+                json!({"threadId":thread,"includeTurns":false})
+            )
+        );
+        assert_eq!(
+            requests[2],
+            (
+                "thread/turns/list".into(),
+                crate::turns::latest_params(thread)
+            )
+        );
         Ok(())
     }
 
     #[tokio::test]
     async fn inactive_or_unloaded_threads_have_no_active_turn() -> Result<()> {
         let thread = Uuid::new_v4();
-        let idle = FakeClient::new([
-            page(vec![json!(thread.to_string())], None),
-            json!({"thread":{
-                "id":thread.to_string(),
-                "status":{"type":"idle"},
-                "turns":[{"id":"turn-old","status":"completed"}]
-            }}),
-        ]);
+        let idle = FakeClient::new([page(vec![json!(thread)], None), idle_thread_reply(thread)]);
         assert_eq!(
             read_loaded_active_turn_id_with(&idle, thread, Duration::from_secs(1)).await?,
             None
         );
-
+        assert_eq!(idle.requests().len(), 2);
         let not_loaded = FakeClient::new([page(Vec::new(), None)]);
         assert_eq!(
             read_loaded_active_turn_id_with(&not_loaded, thread, Duration::from_secs(1)).await?,
@@ -5330,27 +5443,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn active_turn_read_rejects_missing_or_malformed_turn_ids() -> Result<()> {
+    async fn active_turn_read_rejects_missing_malformed_or_changed_turns() {
         let thread = Uuid::new_v4();
         for turns in [
-            json!([{"status":"inProgress"}]),
-            json!([{"id":"turn\ncurrent","status":"inProgress"}]),
+            json!([]),
+            json!([{"status":"inProgress","itemsView":"notLoaded","items":[]}]),
+            json!([{"id":"turn\ncurrent","status":"inProgress","itemsView":"notLoaded","items":[]}]),
+            json!([{"id":"a","status":"completed","itemsView":"notLoaded","items":[]}]),
+            json!([{"id":"a","status":"inProgress","itemsView":"full","items":[]}]),
+            json!([{"id":"a","status":"inProgress","itemsView":"notLoaded","items":[{}]}]),
         ] {
             let client = FakeClient::new([
-                page(vec![json!(thread.to_string())], None),
-                json!({"thread":{
-                    "id":thread.to_string(),
-                    "status":{"type":"active"},
-                    "turns":turns
-                }}),
+                page(vec![json!(thread)], None),
+                json!({"thread":{"id":thread,"status":{"type":"active"},"turns":[]}}),
+                json!({"data":turns}),
             ]);
             assert!(
                 read_loaded_active_turn_id_with(&client, thread, Duration::from_secs(1))
                     .await
                     .is_err()
             );
+            assert_eq!(client.requests().len(), 3);
         }
-        Ok(())
     }
 
     #[tokio::test]
@@ -5470,12 +5584,14 @@ mod tests {
             provider: "openai".into(),
             cwd: canonical_directory(directory.path().to_str().unwrap())?,
         };
-        let response = json!({"modelProvider":"openai","thread":{
+        let response = json!({"modelProvider":"openai","cwd":directory.path(),
+            "collaborationMode":{"mode":"plan","settings":{"model":"gpt-5.4"}},"thread":{
             "id":thread_id.to_string(),"cwd":directory.path().to_string_lossy(),
-            "status":{"type":"idle"}}});
+            "modelProvider":"openai","turns":[],"status":{"type":"idle"}}});
         let client = FakeClient::new([response]);
 
-        resume_thread_with(&client, &provenance, Duration::from_secs(1)).await?;
+        let mode = resume_thread_with(&client, &provenance, Duration::from_secs(1)).await?;
+        assert_eq!(mode, CollaborationMode::Plan);
 
         let requests = client.requests();
         assert_eq!(requests.len(), 1);
@@ -5488,7 +5604,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resume_identity_mismatch_is_quarantined_as_unknown() -> Result<()> {
+    async fn incomplete_or_mismatched_resume_is_quarantined_as_unknown() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let thread_id = Uuid::new_v4();
         let provenance = ThreadProvenance {
@@ -5497,16 +5613,31 @@ mod tests {
             provider: "openai".into(),
             cwd: canonical_directory(directory.path().to_str().unwrap())?,
         };
-        let response = json!({"modelProvider":"other-provider","thread":{
-            "id":thread_id.to_string(),"cwd":directory.path().to_string_lossy(),
-            "status":{"type":"idle"}}});
-        let client = FakeClient::new([response]);
-
-        assert!(matches!(
-            resume_thread_with(&client, &provenance, Duration::from_secs(1)).await,
-            Err(ResumeFailure::Unknown(_))
-        ));
-        assert_eq!(client.requests().len(), 1);
+        let other = tempfile::tempdir()?;
+        let response = json!({"modelProvider":"openai","cwd":directory.path(),
+            "collaborationMode":{"mode":"default","settings":{"model":"gpt-5.4"}},
+            "thread":{"id":thread_id,"cwd":directory.path(),
+                "modelProvider":"openai","turns":[],"status":{"type":"idle"}}});
+        for (field, invalid) in [
+            ("/modelProvider", json!("other-provider")),
+            ("/cwd", json!(other.path())),
+            ("/thread/turns", json!([{"id":"unexpected"}])),
+            ("/collaborationMode", Value::Null),
+            ("/collaborationMode/mode", json!("unknown")),
+            ("/collaborationMode/settings/model", json!("")),
+        ] {
+            let mut reply = response.clone();
+            *reply.pointer_mut(field).unwrap() = invalid;
+            let client = FakeClient::new([reply]);
+            assert!(
+                matches!(
+                    resume_thread_with(&client, &provenance, Duration::from_secs(1)).await,
+                    Err(ResumeFailure::Unknown(_))
+                ),
+                "{field}"
+            );
+            assert_eq!(client.requests().len(), 1);
+        }
         Ok(())
     }
 
@@ -5690,11 +5821,35 @@ mod tests {
     }
 
     #[test]
+    fn direct_input_requires_current_affirmative_permission() {
+        let mut thread = json!({"status":{"type":"idle"},"turns":[]});
+        assert!(!can_start_turn(&thread));
+        thread["canAcceptDirectInput"] = json!(true);
+        assert!(can_start_turn(&thread));
+        for denied in [json!(false), json!(null), json!("true"), json!(1)] {
+            thread["canAcceptDirectInput"] = denied;
+            assert!(!can_start_turn(&thread));
+            assert!(
+                async_question_submission(Uuid::new_v4(), Uuid::new_v4(), "reply", &thread)
+                    .is_err()
+            );
+        }
+        thread["canAcceptDirectInput"] = json!(true);
+        thread["status"]["activeFlags"] = json!(["waitingOnApproval"]);
+        assert!(!can_start_turn(&thread));
+        for status in [json!(null), json!({"type":"unknown"})] {
+            thread["status"] = status;
+            assert!(loaded_status(&thread).is_err());
+        }
+    }
+
+    #[test]
     fn async_question_answer_steers_the_current_turn_or_starts_when_idle() -> Result<()> {
         let thread_id = Uuid::new_v4();
         let submission_id = Uuid::new_v4();
         let reply = "<send_user_message_question_reply>marker</send_user_message_question_reply>";
         let active = json!({
+            "canAcceptDirectInput":true,
             "status":{"type":"active"},
             "turns":[
                 {"id":"turn-old","status":"completed"},
@@ -5709,6 +5864,7 @@ mod tests {
         assert_eq!(params["input"][0]["text"], reply);
 
         let idle = json!({
+            "canAcceptDirectInput":true,
             "status":{"type":"idle"},
             "turns":[{"id":"turn-old","status":"completed"}]
         });
@@ -5719,6 +5875,7 @@ mod tests {
         assert_eq!(params["input"][0]["text"], reply);
 
         let inconsistent = json!({
+            "canAcceptDirectInput":true,
             "status":{"type":"idle"},
             "turns":[{"id":"turn-current","status":"inProgress"}]
         });

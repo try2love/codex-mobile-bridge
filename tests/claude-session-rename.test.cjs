@@ -4,8 +4,8 @@ const template=fs.readFileSync('bridge/clients/claude/connector.js','utf8');
 const waitFor=async predicate=>{const end=Date.now()+3000;while(!predicate()){if(Date.now()>end)throw Error('timeout');await new Promise(resolve=>setTimeout(resolve,5));}};
 
 for(const transport of ['cdp','file'])test(`${transport}: Code and Cowork rename verifies native identity without activation`,async()=>{
-  const config={transport,cwd:'/synthetic',request:'request.json',response:'response.json',token:'fixture',generation:'fixture',reconnect:true,connectorRevision:13};
-  const pack=value=>{const payload=JSON.stringify({generation:config.generation,...value});return JSON.stringify({payload,signature:createHmac('sha256',config.token).update(payload).digest('hex')});};
+  const config={transport,cwd:'/synthetic',request:'request.json',response:'response.json',token:'fixture',generation:'fixture',reconnect:true,connectorRevision:20};
+  const pack=value=>{const payload=JSON.stringify({connectorRevision:config.connectorRevision,generation:config.generation,...value});return JSON.stringify({payload,signature:createHmac('sha256',config.token).update(payload).digest('hex')});};
   let request=pack({seq:0,type:'idle'}),response,seq=0,wrongIdentity=false,ignoreWrite=false;
   const calls=[],rows={code:{sessionId:'code-id',cwd:'/synthetic',title:'Codex Bridge Connector'},cowork:{sessionId:'cowork-id',cwd:'/vm',userSelectedFolders:['/synthetic'],title:'Before'}};
   const surface=kind=>({

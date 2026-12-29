@@ -8,6 +8,10 @@ publish.workspace = true
 bridge-domain.workspace = true
 bridge-app.workspace = true
 anyhow.workspace = true
+base64 = "0.22"
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+semver = "1"
 async-trait.workspace = true
 serde_json.workspace = true
 serde.workspace = true
@@ -23,7 +27,6 @@ bridge-model-catalog.workspace = true
 bridge-platform.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-semver = "1"
 toml_edit = "0.25"
 tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 

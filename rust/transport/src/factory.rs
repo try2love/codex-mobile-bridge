@@ -128,6 +128,7 @@ fn is_remote_application_error(error: &anyhow::Error) -> bool {
         "remote list unavailable"
             | "Claude history unavailable"
             | "remote history unavailable"
+            | "remote subagents unavailable"
             | "remote history pagination unavailable"
             | "remote history details unavailable"
             | "remote model catalog unavailable"
@@ -139,6 +140,14 @@ fn is_remote_application_error(error: &anyhow::Error) -> bool {
 
 #[async_trait::async_trait]
 impl Library for BackoffRemoteLibrary {
+    async fn subagents(
+        &self,
+        thread: Uuid,
+        agent: Option<Uuid>,
+    ) -> Result<bridge_domain::subagents::Subagents> {
+        self.run(self.remote.subagents(thread, agent)).await
+    }
+
     async fn list(&self, search: Search) -> Result<Page> {
         self.run(self.remote.list(search)).await
     }

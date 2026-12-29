@@ -26,6 +26,80 @@ fn seed(home: &Path, folder: &str, project: &Path) -> Result<PathBuf> {
 }
 
 #[test]
+fn native_clock_requires_the_current_input_and_matching_final_step() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = seed(tmp.path(), "antigravity", tmp.path())?;
+    let store = Store::new(tmp.path());
+    let id = gateway_id("app", CID);
+    assert!(store.page(&id, None, 1)?.completion.is_none());
+    let db = Connection::open(root.join(DATABASE))?;
+    db.execute_batch("ALTER TABLE conversation_summaries ADD COLUMN last_user_input_time;
+        ALTER TABLE conversation_summaries ADD COLUMN last_user_input_step_index;
+        UPDATE conversation_summaries SET last_user_input_step_index=0,last_user_input_time='2026-12-24T08:30:01Z'")?;
+    let mut page = store.page(&id, None, 1)?;
+    let probe = page.completion.unwrap();
+    let start = timestamp("2026-12-24T08:30:01Z").unwrap();
+    assert_eq!(page.messages[0]["turnStartedAt"], start);
+    assert!(page.messages[0].get("turnCompletedAt").is_none());
+    let reply = json!({"steps":[{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE",
+        "metadata":{"createdAt":"2026-12-24T08:30:02.123456789Z","completedAt":"2026-12-24T08:30:08Z",
+            "sourceTrajectoryStepInfo":{"stepIndex":1}}}]});
+    assert_eq!(probe.completed_at(&reply), Some(start + 7000));
+    let prior = store.page(&id, page.before.as_deref(), 1)?;
+    assert!(prior.completion.is_none());
+    assert_eq!(prior.messages[0]["turnStartedAt"], start);
+    probe.apply(&mut page.messages, start + 7000);
+    assert_eq!(page.messages[0]["turnCompletedAt"], start + 7000);
+    for (path, replacement) in [
+        (
+            "/steps/0/metadata/sourceTrajectoryStepInfo/stepIndex",
+            json!(2),
+        ),
+        ("/steps/0/status", json!("CORTEX_STEP_STATUS_ERROR")),
+        ("/steps/0/type", json!("CORTEX_STEP_TYPE_USER_INPUT")),
+        ("/steps/0/metadata/createdAt", json!("2026-12-24T08:30:03Z")),
+        (
+            "/steps/0/metadata/completedAt",
+            json!("2026-12-24T08:30:00Z"),
+        ),
+    ] {
+        let mut stale = reply.clone();
+        *stale.pointer_mut(path).unwrap() = replacement;
+        assert_eq!(probe.completed_at(&stale), None);
+    }
+    for index in [-1, 2, i64::MAX] {
+        db.execute(
+            "UPDATE conversation_summaries SET last_user_input_step_index=?1",
+            [index],
+        )?;
+        let page = store.page(&id, None, 1)?;
+        assert!(page.session.get("lastUserInputStepIndex").is_none());
+        assert!(page.completion.is_none());
+    }
+    db.execute_batch("UPDATE conversation_summaries SET last_user_input_step_index=1")?;
+    assert!(store.page(&id, None, 1)?.completion.is_none());
+    db.execute_batch(
+        "UPDATE conversation_summaries SET last_user_input_step_index=0,step_count=3",
+    )?;
+    assert!(store.page(&id, None, 1)?.completion.is_none());
+    db.execute_batch("UPDATE conversation_summaries SET step_count=2")?;
+    let path = root.join(transcript::path(CID));
+    let original = fs::read_to_string(&path)?;
+    for index in [0, 1] {
+        let mut lines = original
+            .lines()
+            .map(serde_json::from_str::<Value>)
+            .collect::<Result<Vec<_>, _>>()?;
+        lines[index].as_object_mut().unwrap().remove("step_index");
+        fs::write(&path, format!("{}\n{}\n", lines[0], lines[1]))?;
+        let legacy = store.page(&id, None, 2)?;
+        assert_eq!(legacy.messages.len(), 2);
+        assert!(legacy.completion.is_none());
+    }
+    Ok(())
+}
+
+#[test]
 fn directory_owns_uuid_even_when_app_backend_is_cli() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let project = tmp.path().join("project 目录");

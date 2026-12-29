@@ -3,14 +3,23 @@ mod account;
 mod approvals;
 mod archive;
 mod completions;
+mod context;
 pub mod control;
+pub mod desktop;
 mod runtime;
+mod skills;
+mod suggestion;
 mod sync;
+mod timing;
 
 pub use approvals::{ClaudeApproval, ClaudeApprovalResponse};
 pub use bridge_domain::claude::{ClaudeSyncPage as SyncPage, ClaudeSyncRow as SyncRow};
 pub use completions::ClaudeCompletionScanner;
-pub use runtime::{ClaudeCliRuntime, ClaudeLaunchModel, ClaudeRuntimeEvent, ClaudeRuntimeStatus};
+pub use runtime::{
+    ClaudeAppliedSettings, ClaudeCliRuntime, ClaudeConnections, ClaudeImage, ClaudeLaunchModel,
+    ClaudeReleaseRequest, ClaudeRuntimeEvent, ClaudeRuntimeStatus, ClaudeSessionModels,
+};
+pub use suggestion::ClaudeSuggestion;
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -35,32 +44,21 @@ pub fn sanitize_model_catalog(raw: &Value) -> Result<ClaudeModelCatalog> {
         .context("Claude CLI 未返回模型列表")?;
     let mut models = std::collections::BTreeMap::new();
     for row in rows {
-        let Some(row) = row.as_object() else { continue };
-        let value = row
-            .get("value")
-            .or_else(|| row.get("id"))
-            .and_then(Value::as_str)
-            .filter(|value| valid_model_text(value, 256));
-        let Some(value) = value else { continue };
-        let resolved = row
-            .get("resolvedModel")
-            .and_then(Value::as_str)
-            .filter(|value| valid_model_text(value, 256));
+        let field = |key: &str| {
+            row[key]
+                .as_str()
+                .filter(|value| valid_model_text(value, 256))
+                .context("Claude CLI 模型目录缺少当前协议字段")
+        };
+        let value = field("value")?;
+        let resolved = field("resolvedModel")?;
         let id = if value == "default" {
             "default".to_owned()
         } else {
-            resolved.unwrap_or(value).to_owned()
+            resolved.to_owned()
         };
-        let mut name = row
-            .get("displayName")
-            .or_else(|| row.get("name"))
-            .and_then(Value::as_str)
-            .filter(|value| valid_model_text(value, 256))
-            .unwrap_or(value)
-            .to_owned();
-        if let Some(resolved) = resolved
-            && !name.contains(resolved)
-        {
+        let mut name = field("displayName")?.to_owned();
+        if !name.contains(resolved) {
             name.push_str(" · ");
             name.push_str(resolved);
         }
@@ -119,7 +117,6 @@ mod model_catalog_tests {
             "models": [
                 {"value":"default","displayName":"Default","resolvedModel":"claude-sonnet-4-5","supportedEffortLevels":["low","high","private"],"supportsEffort":true},
                 {"value":"haiku","displayName":"Haiku","resolvedModel":"claude-haiku-4-5","supportsEffort":false},
-                {"value":"bad\nvalue","displayName":"ignored"},
             ],
             "accessToken":"secret",
         }))
@@ -138,6 +135,13 @@ mod model_catalog_tests {
                 .any(|model| model.id == "claude-haiku-4-5")
         );
         assert!(!serde_json::to_string(&catalog).unwrap().contains("secret"));
+        for legacy in [
+            json!({"id":"haiku","name":"Haiku","resolvedModel":"claude-haiku"}),
+            json!({"value":"default","displayName":"Default"}),
+            json!({"value":"bad\nvalue","displayName":"Haiku","resolvedModel":"haiku"}),
+        ] {
+            assert!(sanitize_model_catalog(&json!({"models":[legacy]})).is_err());
+        }
     }
 }
 
@@ -188,11 +192,18 @@ pub struct ClaudeResumeTarget {
 /// until the caller has checked the selected revision and the native registry.
 pub struct ClaudeControlSnapshot {
     target: ClaudeResumeTarget,
+    custom_title: bool,
+    history: fs::File,
     pub scope: [u8; 32],
     project: [u8; 32],
 }
 
 impl ClaudeControlSnapshot {
+    /// A first prompt can look like a title, but does not confirm a native rename.
+    pub fn custom_title(&self) -> Option<&str> {
+        self.custom_title.then_some(&self.target.session.title)
+    }
+
     pub fn executable(&self) -> &Path {
         &self.target.executable
     }
@@ -334,8 +345,13 @@ struct SavedFile {
 struct HistoryWindow {
     session: ClaudeSession,
     session_guard: String,
-    events: Vec<Value>,
+    events: Vec<HistoryEvent>,
     history: ClaudeHistory,
+}
+
+struct HistoryEvent {
+    data: Value,
+    clock: Option<timing::TurnClock>,
 }
 
 #[derive(Debug)]
@@ -512,11 +528,8 @@ impl ClaudeCliStore {
         limit: usize,
         whole_turns: bool,
     ) -> Result<HistoryWindow> {
-        use bridge_platform::verified_path::file_identity_from_handle;
-        use std::io::Seek;
-
-        let read = |file: &SavedFile, input: &mut fs::File| -> Result<HistoryWindow> {
-            let session = self.read_summary_from(file, input)?;
+        self.read_consistent(file, &mut input, before.is_none(), |file, input| {
+            let (session, _) = self.read_summary_from(file, input)?;
             let (events, before, has_more) =
                 self.read_page(file, input, before, limit, whole_turns)?;
             Ok(HistoryWindow {
@@ -525,9 +538,21 @@ impl ClaudeCliStore {
                 events,
                 history: ClaudeHistory { before, has_more },
             })
-        };
-        match read(file, &mut input) {
-            Err(error) if !file.archived && before.is_none() && error.is::<HistoryChanged>() => {}
+        })
+    }
+
+    fn read_consistent<T>(
+        &self,
+        file: &SavedFile,
+        input: &mut fs::File,
+        latest: bool,
+        read: impl Fn(&SavedFile, &mut fs::File) -> Result<T>,
+    ) -> Result<T> {
+        use bridge_platform::verified_path::file_identity_from_handle;
+        use std::io::Seek;
+
+        match read(file, input) {
+            Err(error) if !file.archived && latest && error.is::<HistoryChanged>() => {}
             result => return result,
         }
 
@@ -540,12 +565,12 @@ impl ClaudeCliStore {
         );
         let reopened = self.open_saved(&current)?;
         ensure!(
-            file_identity_from_handle(&input, &input.metadata()?)?
+            file_identity_from_handle(input, &input.metadata()?)?
                 == file_identity_from_handle(&reopened, &reopened.metadata()?)?,
             HistoryChanged
         );
         input.rewind()?;
-        read(&current, &mut input)
+        read(&current, input)
     }
 
     /// Only projects with a current local history can be offered by a Gateway.
@@ -665,6 +690,16 @@ impl ClaudeCliStore {
         target: &ClaudeCreateTarget,
         selection: Option<ClaudeLaunchModel>,
     ) -> Result<ClaudeCliRuntime> {
+        self.launch_verified_creation_with_files(target, selection, None)
+            .await
+    }
+
+    pub async fn launch_verified_creation_with_files(
+        &self,
+        target: &ClaudeCreateTarget,
+        selection: Option<ClaudeLaunchModel>,
+        files: Option<&Path>,
+    ) -> Result<ClaudeCliRuntime> {
         tokio::task::spawn_blocking({
             let store = self.clone();
             let target = target.clone();
@@ -672,7 +707,8 @@ impl ClaudeCliStore {
         })
         .await??;
         let scope = selection.as_ref().map(|model| model.scope);
-        let mut runtime = ClaudeCliRuntime::launch_with_model(target.clone(), selection).await?;
+        let mut runtime =
+            ClaudeCliRuntime::create_with_files(target.clone(), selection, files).await?;
         let checked = tokio::task::spawn_blocking({
             let store = self.clone();
             let target = target.clone();
@@ -932,12 +968,19 @@ impl ClaudeCliStore {
     fn read_summary(&self, file: &SavedFile) -> Result<ClaudeSession> {
         let input = self.open_saved(file)?;
         self.read_summary_from(file, &input)
+            .map(|(session, _)| session)
     }
 
-    fn read_summary_from(&self, file: &SavedFile, input: &fs::File) -> Result<ClaudeSession> {
+    fn read_summary_from(
+        &self,
+        file: &SavedFile,
+        input: &fs::File,
+    ) -> Result<(ClaudeSession, bool)> {
         let mut input = BufReader::new(input);
         let mut line = Vec::new();
         let mut title = None;
+        let mut custom_title = false;
+        let mut context = context::Reading::default();
         let mut cwd = None;
         let mut model = None;
         let mut permission = None;
@@ -973,8 +1016,10 @@ impl ClaudeCliStore {
                     .filter(|value| !value.trim().is_empty())
             {
                 title = Some(value.trim().to_owned());
+                custom_title = true;
             }
             let primary = object.get("isSidechain").and_then(Value::as_bool) != Some(true);
+            context.observe(&event, &native);
             if primary
                 && matches!(kind, "user" | "assistant")
                 && let Some(value) = object
@@ -1040,25 +1085,29 @@ impl ClaudeCliStore {
         let permission = permission.or(user_permission);
         let permission_known = permission.as_deref().is_some_and(known_permission_mode);
         let permission_mode = permission.unwrap_or_else(|| "default".into());
-        Ok(ClaudeSession {
-            id: gateway_id(&self.origin, file.native_id),
-            native_id: file.native_id,
-            provider: "claude".into(),
-            backend: "cli".into(),
-            mode: "cli".into(),
-            host: "local".into(),
-            title,
-            cwd,
-            model: model.unwrap_or_default(),
-            permission_mode,
-            permission_known,
-            updated_at: file.stamp.modified_ns as f64 / 1_000_000_000.0,
-            archived: file.archived,
-            archive_incomplete: false,
-            origin: self.origin.clone(),
-            capabilities: ClaudeCapabilities::default(),
-            access: ClaudeAccess::saved_cli(),
-        })
+        Ok((
+            ClaudeSession {
+                id: gateway_id(&self.origin, file.native_id),
+                native_id: file.native_id,
+                provider: "claude".into(),
+                backend: "cli".into(),
+                mode: "cli".into(),
+                host: "local".into(),
+                title,
+                cwd,
+                model: model.unwrap_or_default(),
+                context_usage: context.usage,
+                permission_mode,
+                permission_known,
+                updated_at: file.stamp.modified_ns as f64 / 1_000_000_000.0,
+                archived: file.archived,
+                archive_incomplete: false,
+                origin: self.origin.clone(),
+                capabilities: ClaudeCapabilities::default(),
+                access: ClaudeAccess::saved_cli(),
+            },
+            custom_title,
+        ))
     }
 
     fn profile_identity(&self) -> Result<String> {
@@ -1132,7 +1181,7 @@ impl ClaudeCliStore {
             valid_guard(expected_session_guard),
             "Claude session guard is invalid"
         );
-        let target = self.read_resume_target(id)?;
+        let (target, _, _) = self.read_resume_target(id)?;
         ensure!(
             target.profile_identity == expected_profile_identity,
             "Claude profile 或账号配置已变化，请重新读取历史"
@@ -1146,7 +1195,7 @@ impl ClaudeCliStore {
     }
 
     pub fn control_snapshot(&self, id: &str) -> Result<ClaudeControlSnapshot> {
-        let target = self.read_resume_target(id)?;
+        let (target, custom_title, history) = self.read_resume_target(id)?;
         let project = model_scope(
             &target.profile_identity,
             &target.executable_identity,
@@ -1161,14 +1210,29 @@ impl ClaudeCliStore {
         )?;
         Ok(ClaudeControlSnapshot {
             target,
+            custom_title,
+            history,
             scope,
             project,
         })
     }
 
-    fn read_resume_target(&self, id: &str) -> Result<ClaudeResumeTarget> {
+    fn control_summary(
+        &self,
+        file: &SavedFile,
+        input: &mut fs::File,
+    ) -> Result<(ClaudeSession, bool, String)> {
+        self.read_consistent(file, input, true, |current, input| {
+            let (session, custom_title) = self.read_summary_from(current, input)?;
+            let guard = self.session_guard(current, &session)?;
+            Ok((session, custom_title, guard))
+        })
+    }
+
+    fn read_resume_target(&self, id: &str) -> Result<(ClaudeResumeTarget, bool, fs::File)> {
         let file = self.resolve(id)?;
-        let session = self.read_summary(&file)?;
+        let mut input = self.open_saved(&file)?;
+        let (session, custom_title, session_guard) = self.control_summary(&file, &mut input)?;
         ensure!(
             !file.archived && !session.archived,
             "已归档 Claude 会话不能恢复"
@@ -1180,22 +1244,25 @@ impl ClaudeCliStore {
             "Claude 权限模式无效"
         );
         let profile_identity = self.profile_identity()?;
-        let session_guard = self.session_guard(&file, &session)?;
         let cwd = PathBuf::from(&session.cwd)
             .canonicalize()
             .context("Claude 原工作目录不可用")?;
         ensure!(cwd.is_dir(), "Claude 原工作目录不可用");
         let executable = find_cli_executable()?;
         let executable_identity = executable_identity(&executable)?;
-        Ok(ClaudeResumeTarget {
-            session,
-            profile_dir: self.profile_dir.canonicalize()?,
-            executable,
-            executable_identity,
-            cwd,
-            profile_identity,
-            session_guard,
-        })
+        Ok((
+            ClaudeResumeTarget {
+                session,
+                profile_dir: self.profile_dir.canonicalize()?,
+                executable,
+                executable_identity,
+                cwd,
+                profile_identity,
+                session_guard,
+            },
+            custom_title,
+            input,
+        ))
     }
 
     fn verify_session_registry(&self, native_id: Uuid, child: Option<(u32, &str)>) -> Result<()> {
@@ -1297,7 +1364,7 @@ impl ClaudeCliStore {
         before: Option<&str>,
         limit: usize,
         whole_turns: bool,
-    ) -> Result<(Vec<Value>, Option<String>, bool)> {
+    ) -> Result<(Vec<HistoryEvent>, Option<String>, bool)> {
         let identity = gateway_id(&self.origin, file.native_id);
         let mut input = BufReader::new(input);
         let length =
@@ -1345,6 +1412,8 @@ impl ClaudeCliStore {
         let mut visible = 0usize;
         let mut events = Vec::new();
         let mut boundary = end;
+        let mut pending_duration = None;
+        let native = file.native_id.to_string();
         while pos > 0 {
             while pos > 0 && bytes[pos - 1] == b'\n' {
                 pos -= 1;
@@ -1360,6 +1429,9 @@ impl ClaudeCliStore {
             pos = line_start;
             let line_offset = start + line_start;
             boundary = line_offset;
+            // In reverse order, only the very next raw record can own a duration.
+            // Even an unrecognized or malformed line breaks that association.
+            let duration = pending_duration.take();
             let Ok(mut event) = serde_json::from_slice::<Value>(line) else {
                 continue;
             };
@@ -1373,6 +1445,13 @@ impl ClaudeCliStore {
             if !matches!(kind, "user" | "assistant" | "result" | "system") {
                 continue;
             }
+            if kind == "system" && event["subtype"] == "turn_duration" {
+                pending_duration = Some(event);
+                continue;
+            }
+            let clock = duration
+                .as_ref()
+                .and_then(|record| timing::clock(&event, record, &native));
             let synthetic = object
                 .get("isSynthetic")
                 .and_then(Value::as_bool)
@@ -1393,7 +1472,7 @@ impl ClaudeCliStore {
             if visible_text {
                 visible += 1;
             }
-            if (visible_text || whole_turns)
+            if (visible_text || (whole_turns && matches!(kind, "user" | "assistant")))
                 && object.get("uuid").and_then(Value::as_str).is_none()
                 && event
                     .pointer("/message/id")
@@ -1402,7 +1481,7 @@ impl ClaudeCliStore {
             {
                 event["uuid"] = Value::String(format!("file:{line_offset}"));
             }
-            events.push(event);
+            events.push(HistoryEvent { data: event, clock });
             if visible >= limit && (!whole_turns || question) {
                 break;
             }
@@ -1469,6 +1548,7 @@ impl ClaudeCliStore {
             title: "Claude Code 归档待核对".into(),
             cwd: String::new(),
             model: String::new(),
+            context_usage: None,
             permission_mode: String::new(),
             permission_known: false,
             updated_at: 0.0,
@@ -1756,9 +1836,9 @@ fn event_text(event: &Value) -> Option<String> {
     sync::block_text(event.pointer("/message/content")?)
 }
 
-fn transcript(events: &[Value]) -> Vec<ClaudeMessage> {
+fn transcript(events: &[HistoryEvent]) -> Vec<ClaudeMessage> {
     let mut result = Vec::new();
-    for (index, event) in events.iter().enumerate() {
+    for (index, HistoryEvent { data: event, clock }) in events.iter().enumerate() {
         let kind = event
             .get("type")
             .and_then(Value::as_str)
@@ -1794,6 +1874,11 @@ fn transcript(events: &[Value]) -> Vec<ClaudeMessage> {
             event_id,
             role: role.into(),
             text,
+            turn_started_at: clock.map(|value| value.start),
+            turn_completed_at: clock.map(|value| value.end),
+            turn_status: clock.map(|_| "completed".into()),
+            phase: clock.map(|_| "final_answer".into()),
+            turn_completion_known: clock.map(|_| true),
             timestamp: event
                 .get("timestamp")
                 .and_then(Value::as_str)
@@ -1803,10 +1888,11 @@ fn transcript(events: &[Value]) -> Vec<ClaudeMessage> {
     result
 }
 
-fn turns(events: &[Value]) -> Vec<ClaudeTurn> {
+fn turns(events: &[HistoryEvent]) -> Vec<ClaudeTurn> {
     events
         .iter()
-        .filter(|event| event.get("type").and_then(Value::as_str) == Some("result"))
+        .map(|row| &row.data)
+        .filter(|event| event["type"] == "result" && timing::primary(event))
         .filter_map(|event| {
             let id = event.get("uuid").and_then(Value::as_str)?;
             let subtype = event
@@ -2089,11 +2175,12 @@ mod tests {
     }
 
     #[test]
-    fn latest_window_rechecks_appends_but_never_follows_a_replacement() -> Result<()> {
+    fn latest_window_and_control_recheck_appends_but_never_follow_a_replacement() -> Result<()> {
         let (_root, store, native) = fixture();
         let id = gateway_id(&store.origin, native);
         let file = store.resolve(&id)?;
         let opened = store.open_saved(&file)?;
+        let mut control = store.open_saved(&file)?;
         let old = store.saved_history(&id, None, 2)?;
         let append = |path: &Path| -> Result<()> {
             let mut output = fs::OpenOptions::new().append(true).open(path)?;
@@ -2104,6 +2191,9 @@ mod tests {
         let latest = store.read_window(&file, opened, None, 2, false)?;
         assert_eq!(latest.session.permission_mode, "plan");
         assert_ne!(latest.session_guard, old.session_guard);
+        let (session, _, guard) = store.control_summary(&file, &mut control)?;
+        assert_eq!(session.permission_mode, "plan");
+        assert_eq!(guard, latest.session_guard);
         assert_eq!(
             latest.session_guard,
             store.sync_history(&id, None, 2)?.session_guard
@@ -2117,12 +2207,55 @@ mod tests {
 
         let file = store.resolve(&id)?;
         let opened = store.open_saved(&file)?;
+        let mut control = store.open_saved(&file)?;
         let moved = file.path.with_extension("backup");
         fs::rename(&file.path, &moved)?;
         fs::copy(&moved, &file.path)?;
         append(&file.path)?;
+        assert!(matches!(store.control_summary(&file, &mut control),
+            Err(error) if error.is::<HistoryChanged>()));
         assert!(matches!(store.read_window(&file, opened, None, 2, true),
             Err(error) if error.is::<HistoryChanged>()));
+        Ok(())
+    }
+
+    #[test]
+    fn saved_timing_is_bound_to_the_adjacent_primary_answer_before_paging() -> Result<()> {
+        let (root, store, native) = fixture();
+        let id = gateway_id(&store.origin, native);
+        let path = root.path().join(format!("projects/demo/{native}.jsonl"));
+        let prompt = serde_json::json!({"type":"user", "uuid":"q", "sessionId":native,"cwd":"C:/repo",
+            "message":{"role":"user", "content":"question"}});
+        let answer = serde_json::json!({"type":"assistant", "uuid":"a", "sessionId":native,
+            "message":{"role":"assistant", "content":"reply"}});
+        let duration = serde_json::json!({"type":"system", "subtype":"turn_duration", "sessionId":native,
+            "parentUuid":"a", "durationMs":125000, "timestamp":"2026-01-01T08:02:05.123456789+08:00"});
+        fs::write(&path, format!("{prompt}\n{answer}\n{duration}\n"))?;
+        let detail = store.saved_history(&id, None, 1)?;
+        let reply = &detail.messages[0];
+        assert_eq!(reply.turn_completed_at, Some(1_767_225_725_123));
+        assert_eq!(reply.turn_started_at, Some(1_767_225_600_123));
+        assert_eq!(reply.turn_status.as_deref(), Some("completed"));
+        let earlier = store.saved_history(&id, detail.history.before.as_deref(), 1)?;
+        assert_eq!(earlier.messages[0].text, "question");
+        assert!(earlier.messages[0].turn_started_at.is_none());
+        let latest = store.sync_history(&id, None, 1)?;
+        assert_eq!(latest.rows[1].turn_completed_at, reply.turn_completed_at);
+        assert!(latest.rows[1].completed);
+        for middle in [
+            prompt.to_string(),
+            "{broken".to_owned(),
+            r#"{"type":"progress"}"#.to_owned(),
+        ] {
+            fs::write(&path, format!("{prompt}\n{answer}\n{middle}\n{duration}\n"))?;
+            let detail = store.saved_history(&id, None, 4)?;
+            assert!(
+                detail
+                    .messages
+                    .iter()
+                    .all(|item| item.turn_completed_at.is_none())
+            );
+        }
         Ok(())
     }
 

@@ -316,10 +316,16 @@ class RemoteStore:
         return self.call('discovery_diagnostics', {'thread_id': thread_id})
 
 
+def creation_source():
+    source = source_text('features/sessions/create.py').replace(
+        'from bridge.clients.codex.configuration import current_app_server', '')
+    return source_text('clients/codex/configuration.py') + '\n' + source
+
+
 def _catalog_source():
     source = source_text('clients/codex/catalog.py').replace(
         'from bridge.features.accounts.models import model_catalog, reasoning_efforts', '').replace(
-        'from bridge.clients.codex.configuration import magpie_managed', '')
+        'from bridge.clients.codex.configuration import current_app_server, magpie_managed', '')
     # SSH helpers rediscover their explicit runtime on every request. Local
     # App ownership and Windows installation inventory are not available there.
     start = source.index("        if os.name == 'nt':\n", source.index('    def find_runtime():\n'))

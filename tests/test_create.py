@@ -230,7 +230,7 @@ class CreationTests(unittest.TestCase):
 
     def test_unnamed_new_thread_retains_its_native_section(self):
         request = Mock(return_value={})
-        save_new_thread(request, {'id': self.tid, 'sectionId': 'native-initial-section'}, '')
+        save_new_thread(request, {'id': self.tid, 'section': {'id': 'native-initial-section'}}, '')
         request.assert_called_once_with('thread/section/move', {'threadId': self.tid, 'sectionId': 'native-initial-section'})
 
     def test_blank_chat_name_reaches_native_creation_without_a_placeholder(self):
@@ -258,7 +258,16 @@ calls=[]
 for line in sys.stdin:
  r=json.loads(line);calls.append(r)
  if 'id' not in r:continue
- result={'thread':{'id':''' + repr(self.tid) + '''}} if r['method']=='thread/start' else {}
+ if r['method']=='initialize':result={'userAgent':'fixture/0.180.0'}
+ elif r['method']=='thread/start':
+  thread={'id':''' + repr(self.tid) + ''','historyMode':r['params']['historyMode'],'turns':[],
+          'section':None,'name':None,'cwd':r['params']['cwd'],'modelProvider':'fixture'}
+  result={'thread':thread}
+ elif r['method']=='thread/name/set' and 'thread' in globals():
+  thread['name']=r['params']['name'];result={}
+ elif r['method']=='thread/read':result={'thread':thread}
+ elif r['method']=='thread/turns/list':result={'data':[],'nextCursor':None}
+ else:result={}
  print(json.dumps({'id':r['id'],'result':result}),flush=True)
 Path(''' + repr(str(log)) + ''').write_text(json.dumps(calls))
 ''',encoding='utf-8')
@@ -271,13 +280,14 @@ Path(''' + repr(str(log)) + ''').write_text(json.dumps(calls))
         with patch('bridge.features.sessions.create.subprocess.Popen',side_effect=spawn):
             self.assertEqual(create_empty('runtime',self.root,str(self.root),'test'),self.tid)
         calls=json.loads(log.read_text())
-        self.assertEqual([c['method'] for c in calls],['initialize','initialized','thread/start','thread/name/set','thread/read'])
-        self.assertEqual(calls[-1]['params'],{'threadId':self.tid,'includeTurns':True})
-        self.assertEqual(calls[2]['params'],{'cwd':str(self.root),'ephemeral':False})
+        self.assertEqual([c['method'] for c in calls],['initialize','initialized','thread/start','thread/name/set','thread/read','thread/turns/list'])
+        self.assertEqual(calls[-2]['params'],{'threadId':self.tid,'includeTurns':False})
+        self.assertEqual(calls[-1]['params'],{'threadId':self.tid,'limit':1,'sortDirection':'desc','itemsView':'notLoaded'})
+        self.assertEqual(calls[2]['params'],{'cwd':str(self.root),'ephemeral':False,'historyMode':'paginated'})
         with patch('bridge.features.sessions.create.subprocess.Popen',side_effect=spawn):
             self.assertEqual(create_empty('runtime',self.root,str(self.root),''),self.tid)
         calls=json.loads(log.read_text())
-        self.assertEqual([c['method'] for c in calls],['initialize','initialized','thread/start','thread/section/move','thread/read'])
+        self.assertEqual([c['method'] for c in calls],['initialize','initialized','thread/start','thread/section/move','thread/read','thread/turns/list'])
         self.assertEqual(calls[3]['params'],{'threadId':self.tid,'sectionId':None})
         with patch('bridge.features.sessions.create.subprocess.Popen',side_effect=spawn):
             rename_thread('runtime', self.root, self.tid, 'Renamed')

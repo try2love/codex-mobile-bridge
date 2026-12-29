@@ -44,6 +44,23 @@ class ClaudeHandoff(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(.01)
         self.fail('request type not observed: '+kind)
 
+    async def test_different_revision_cannot_confirm_a_write_or_release_the_mailbox(self):
+        call = asyncio.create_task(self.desktop.call('code', 'sendMessage', 'session', 'text', timeout=2))
+        request = await self.wait_request('request')
+        self.assertEqual(request['connectorRevision'], CONNECTOR_REVISION)
+        self.reply(seq=request['seq'], done=True, result=True, connectorRevision=CONNECTOR_REVISION-1)
+        with self.assertRaises(BridgeUnavailable):
+            await call
+        self.assertIn(request['seq'], self.desktop.unconfirmed_mutations)
+        self.assertEqual(self.request(), request)
+        self.reply(seq=request['seq'], done=True, result=True)
+        self.assertTrue(self.desktop.connected)
+        await self.wait_request('idle')
+        self.reply(seq=request['seq'], connected=False, handoffId='invalid', connectorRevision=None)
+        await asyncio.sleep(.3)
+        self.assertEqual(self.request()['type'], 'idle')
+        self.assertFalse(self.desktop.stopped)
+
     async def test_confirmed_result_is_acknowledged_before_an_idle_handoff(self):
         call = asyncio.create_task(self.desktop.call('code', 'getAll', timeout=1))
         request = await self.wait_request('request')

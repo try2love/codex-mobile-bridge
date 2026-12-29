@@ -32,12 +32,11 @@ class ManualPluginTests(unittest.TestCase):
         self.binding = {'protocol': 1, 'home': str(self.root/'home'), 'profile': 'fixture',
                         'profileDirectory': str(self.directory.parent), 'directory': str(self.directory),
                         'instanceId': str(uuid.uuid4()), 'packageDirectory': str(self.package)}
-        self.save('binding.json', self.binding)
+        self.modern()
         self.save('connection.json', {'token': 'a'*64, 'endpoint': str(self.directory/'endpoint.json'),
                                       'instanceId': self.binding['instanceId']})
         owner = self
         self.calls = []
-        self.running_plugin = None
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args): pass
             def do_POST(self):
@@ -45,7 +44,7 @@ class ManualPluginTests(unittest.TestCase):
                 owner.calls.append(request['action'])
                 if self.headers.get('Authorization') != 'Bearer '+'a'*64:
                     self.send_response(403); self.end_headers(); return
-                data = json.dumps({'connected': True, 'configured': True, 'bridgeRevision': (owner.running_plugin or {}).get('revision', 12),
+                data = json.dumps({'connected': True, 'configured': True, 'bridgeRevision': (owner.running_plugin or {}).get('revision', 13),
                                    'plugin': owner.running_plugin, 'sessions': [], 'status': 'accepted', 'current': {'label': 'Fixture'}}).encode()
                 self.send_response(200); self.send_header('Content-Length', str(len(data)))
                 self.end_headers(); self.wfile.write(data)
@@ -104,11 +103,11 @@ class ManualPluginTests(unittest.TestCase):
         with tarfile.open(result['tarPath']) as archive:
             self.assertEqual(set(archive.getnames()), {'package/'+name for name in package_files()})
             manifest = json.load(archive.extractfile('package/package.json'))
-            self.assertEqual(manifest['engines']['dsh'], '*')
+            self.assertEqual(manifest['engines']['dsh'], '0.4.0-rc.1')
             self.assertNotIn('scripts', manifest)
         with self.assertRaises(FileExistsError): export_package(str(self.root))
 
-    def modern(self, version='0.2.0', revision=11):
+    def modern(self, version='0.2.1', revision=13):
         plugin = {'name': 'dsh-codex-mobile-bridge', 'version': version, 'protocol': 1, 'revision': revision}
         manifest = json.loads((self.package/'package.json').read_text())
         manifest.update(version=version, dshBridge={'protocol': 1, 'revision': revision})
@@ -125,7 +124,7 @@ class ManualPluginTests(unittest.TestCase):
         self.assertFalse(adapter.call('status')['updateRequired'])
         self.modern('0.2.4')
         self.assertTrue(adapter.call('status')['connected'])
-        self.running_plugin['revision'] = 12
+        self.running_plugin['revision'] = 11
         before = self.calls.count('send')
         with self.assertRaisesRegex(Exception, '运行版本'): adapter.call('send')
         self.assertEqual(self.calls.count('send'), before)
@@ -136,7 +135,7 @@ class ManualPluginTests(unittest.TestCase):
             self.assertTrue(ManualDeepSeek(self.directory/'binding.json').call('status')['connected'])
 
     def test_unknown_protocol_and_malformed_release_rejected_before_traffic(self):
-        for version, revision in [('invalid', 11), ('0.2.0', 10), ('0.2.0', 13)]:
+        for version, revision in [('invalid', 13), ('0.2.1', 12), ('0.2.1', 13.0), ('0.2.1', 14)]:
             self.modern(version, revision)
             with self.assertRaisesRegex(ValueError, '不兼容'): ManualDeepSeek(self.directory/'binding.json')
         self.assertEqual(self.calls, [])
@@ -161,7 +160,8 @@ class ManualPluginTests(unittest.TestCase):
         before = len(self.calls)
         with self.assertRaisesRegex(ValueError, '凭据已改变'): adapter.call('send')
         self.assertEqual(len(self.calls), before)
-        (self.package/'host.mjs').write_text('different plugin')
+        self.binding.pop('plugin')
+        self.save('binding.json', self.binding)
         preserved = {path: path.read_bytes() for path in self.directory.iterdir() if path.is_file()}
         with self.assertRaisesRegex(ValueError, '升级插件.*原绑定和凭据保留'):
             ManualDeepSeek(self.directory/'binding.json')

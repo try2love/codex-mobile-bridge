@@ -314,7 +314,8 @@ with record.open('w', encoding='utf-8') as log:
             continue
         method = message['method']
         result = {'config': {'model_provider': 'fixture-provider', 'model_catalog_json': 'fixture.json'}} if method == 'config/read' else (
-            {'data': [{'model': 'fixture-model'}]} if method == 'model/list' else {})
+            {'data': [{'model': 'fixture-model'}]} if method == 'model/list' else
+            {'userAgent': 'fixture/0.180.0'} if method == 'initialize' else {})
         print(json.dumps({'id': message['id'], 'result': result}), flush=True)
 ''', encoding='utf-8')
         project = self.home/'project'
@@ -349,7 +350,8 @@ with record.open('w', encoding='utf-8') as log:
         release = self.home/'release-writer'
         server = self.home/'fixture-app-server.py'
         child = (f'from pathlib import Path\nimport time\n'
-                 f'while not Path({str(release)!r}).exists():\n    time.sleep(0.02)\n')
+                 f'deadline = time.monotonic() + 20\n'
+                 f'while not Path({str(release)!r}).exists() and time.monotonic() < deadline:\n    time.sleep(0.02)\n')
         server.write_text('''import json, subprocess, sys
 subprocess.Popen([sys.executable, '-c', ''' + repr(child) + '''],
                  stdout=sys.stdout, stderr=subprocess.DEVNULL)
@@ -358,7 +360,8 @@ config = {'model_provider': 'bridge_api', 'model_providers': {'bridge_api': {
 for line in sys.stdin:
     message = json.loads(line)
     if 'id' in message:
-        result = {'config': config} if message['method'] == 'config/read' else {}
+        result = {'config': config} if message['method'] == 'config/read' else (
+            {'userAgent': 'fixture/0.180.0'} if message['method'] == 'initialize' else {})
         print(json.dumps({'id': message['id'], 'result': result}), flush=True)
 ''', encoding='utf-8')
         original_popen = subprocess.Popen

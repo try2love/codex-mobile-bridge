@@ -5,8 +5,8 @@ const template=fs.readFileSync('bridge/clients/claude/connector.js','utf8');
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const waitFor=async predicate=>{const end=Date.now()+1000;while(!predicate()){if(Date.now()>end)throw Error('timeout');await delay(5);}};
 function runtime(t,{save,existing=false,trusted=true}={}){
- const cfg={cwd:'/fixture',request:'request.json',response:'response.json',token:'staging-fixture',generation:'first',reconnect:true,connectorRevision:16};
- const packet=value=>{const payload=JSON.stringify({generation:cfg.generation,...value});return {contents:JSON.stringify({payload,signature:createHmac('sha256',cfg.token).update(payload).digest('hex')})};};
+ const cfg={cwd:'/fixture',request:'request.json',response:'response.json',token:'staging-fixture',generation:'first',reconnect:true,connectorRevision:20};
+ const packet=value=>{const payload=JSON.stringify({connectorRevision:cfg.connectorRevision,generation:cfg.generation,...value});return {contents:JSON.stringify({payload,signature:createHmac('sha256',cfg.token).update(payload).digest('hex')})};};
  const stats={saves:0,starts:0,sends:0,writes:0,reads:0},saved=[];let ack=null;
  const api={getAll:async()=>existing?[{sessionId:'known',cwd:cfg.cwd}]:[],checkTrust:async()=>({trusted}),
   readFileAtCwd:async(cwd,name)=>{stats.reads++;if(name==='staged-ack.json'){if(!ack)throw Error('no ack');return packet(ack);}return packet({type:'idle',seq:0});},

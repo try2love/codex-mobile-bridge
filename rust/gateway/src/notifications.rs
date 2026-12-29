@@ -1,3 +1,4 @@
+use crate::accounts::outlook;
 use crate::api::{Shared, error};
 use axum::{
     Json,
@@ -587,7 +588,7 @@ pub(crate) struct SessionNotificationQuery {
     pub(crate) host: Option<String>,
 }
 
-fn unix_seconds() -> f64 {
+pub(crate) fn unix_seconds() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -603,37 +604,12 @@ pub(crate) struct LiveNotification<'a> {
 
 pub(crate) fn live_notification(thread: Uuid, value: &Value) -> Option<LiveNotification<'_>> {
     let method = value.get("method")?.as_str()?;
-    let params = value.get("params")?;
-    if thread.is_nil() || Uuid::parse_str(params.get("threadId")?.as_str()?).ok()? != thread {
-        return None;
-    }
-    let (tag, id) = match method {
-        "turn/completed" if value.get("id").is_none() => {
-            if let Some(status) = params.pointer("/turn/status")
-                && status != "completed"
-            {
-                return None;
-            }
-            let nested = params.get("turn").and_then(|turn| turn.get("id"));
-            let flat = params.get("turnId");
-            if nested.is_some() && flat.is_some() && nested != flat {
-                return None;
-            }
-            ("completion", nested.or(flat)?)
-        }
-        "item/commandExecution/requestApproval"
-        | "item/fileChange/requestApproval"
-        | "item/permissions/requestApproval"
-        | "item/tool/requestUserInput"
-        | "tool/requestUserInput" => ("request", value.get("id")?),
-        _ => return None,
+    let id = bridge_codex::live::notification_id(thread, value)?;
+    let tag = if method == "turn/completed" {
+        "completion"
+    } else {
+        "request"
     };
-    match id {
-        Value::String(text)
-            if !text.is_empty() && text.len() <= 256 && !text.chars().any(char::is_control) => {}
-        Value::Number(_) if tag == "request" => {}
-        _ => return None,
-    }
     Some(LiveNotification {
         method,
         tag,
@@ -702,57 +678,102 @@ fn publish_event(
         .map(str::to_owned)
         .unwrap_or_else(|| event.id.to_string());
     tokio::spawn(async move {
-        let _guard = service.notification_lock.lock().await;
-        let path = data_dir(&service).join("notification-delivery.json");
-        let Ok(mut ledger) = read_json(&path, json!({})) else {
-            return;
-        };
-        let Some(records) = ledger.as_object_mut() else {
-            return;
-        };
-        let mut queued = false;
-        for (channel, target) in targets {
-            let key = delivery_key(host, &thread_text, &event_id, Some(tag), &target);
-            if records.contains_key(&key) {
-                continue;
-            }
-            let mut record = json!({
-                "delivered":false,
-                "attempts":0,
-                "next":0,
-                "time":unix_seconds(),
-                "host":host,
-                "thread":thread_text,
-                "event":event_id,
-                "kind":tag,
-                "channel":channel,
-                "target":target,
-                "title":"聊天"
-            });
-            if let Some(identity) = &source {
-                record["source"] = json!(identity);
-            }
-            records.insert(key, record);
-            queued = true;
-        }
-        if records.len() > 5000 {
-            let mut rows = records
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect::<Vec<_>>();
-            rows.sort_by(|left, right| {
-                left.1["time"]
-                    .as_f64()
-                    .unwrap_or_default()
-                    .total_cmp(&right.1["time"].as_f64().unwrap_or_default())
-            });
-            let trimmed = rows.into_iter().rev().take(4000).collect::<Vec<_>>();
-            *records = trimmed.into_iter().collect();
-        }
-        if write_json(&path, &ledger).is_ok() && queued {
-            service.notification_wakeup.notify_one();
-        }
+        enqueue(
+            &service,
+            host,
+            &thread_text,
+            &event_id,
+            tag,
+            source.as_deref(),
+            targets,
+        )
+        .await;
     });
+}
+
+pub(crate) async fn queue_reset(service: &Shared, event: outlook::Notice) {
+    if service.shutdown.is_cancelled() {
+        return;
+    }
+    let Ok(targets) = settings(data_dir(service)).and_then(|config| channels(&config)) else {
+        return;
+    };
+    if !targets.is_empty() {
+        enqueue(
+            service,
+            outlook::HOST,
+            "global",
+            &event.id,
+            event.kind,
+            None,
+            targets,
+        )
+        .await;
+    }
+}
+
+async fn enqueue(
+    service: &Shared,
+    host: &str,
+    thread_text: &str,
+    event_id: &str,
+    tag: &str,
+    source: Option<&str>,
+    targets: std::collections::BTreeMap<String, String>,
+) {
+    let _guard = service.notification_lock.lock().await;
+    let path = data_dir(service).join("notification-delivery.json");
+    let Ok(mut ledger) = read_json(&path, json!({})) else {
+        return;
+    };
+    let Some(records) = ledger.as_object_mut() else {
+        return;
+    };
+    let mut queued = false;
+    for (channel, target) in targets {
+        let key = delivery_key(host, thread_text, event_id, Some(tag), &target);
+        if records
+            .get(&key)
+            .is_some_and(|old| host != outlook::HOST || old["cancelled"] != true)
+        {
+            continue;
+        }
+        let mut record = json!({
+            "delivered":false,
+            "attempts":0,
+            "next":0,
+            "time":unix_seconds(),
+            "host":host,
+            "thread":thread_text,
+            "event":event_id,
+            "kind":tag,
+            "channel":channel,
+            "target":target,
+            "title":if host == outlook::HOST { "" } else { "聊天" }
+        });
+        if let Some(identity) = source {
+            record["source"] = json!(identity);
+        }
+        records.insert(key, record);
+        queued = true;
+    }
+    if records.len() > 5000 {
+        let mut rows = records
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect::<Vec<_>>();
+        rows.sort_by(|left, right| {
+            left.1["time"]
+                .as_f64()
+                .unwrap_or_default()
+                .total_cmp(&right.1["time"].as_f64().unwrap_or_default())
+        });
+        let trimmed = rows.into_iter().rev().take(4000).collect::<Vec<_>>();
+        *records = trimmed.into_iter().collect();
+    }
+    if queued && write_json(&path, &ledger).is_ok() {
+        service.notification_wakeup.notify_one();
+    }
 }
 
 pub(crate) async fn poll_deepseek(service: &Shared, scanner: &mut NotificationScanner) {
@@ -902,6 +923,7 @@ pub(crate) async fn deliver_one(service: &Shared) -> bool {
     let host = record["host"].as_str().unwrap_or_default();
     let thread = record["thread"].as_str().unwrap_or_default();
     let valid = match host {
+        outlook::HOST => thread == "global",
         "local" => Uuid::parse_str(thread).is_ok_and(|id| !id.is_nil() && id.to_string() == thread),
         CLAUDE_HOST => {
             record["kind"] == "completion" && claude_session_exists(service, thread).await
@@ -928,26 +950,12 @@ pub(crate) async fn deliver_one(service: &Shared) -> bool {
         }
         _ => false,
     };
-    if !valid || !source_enabled(service, host) {
+    if !valid || (host != outlook::HOST && !source_enabled(service, host)) {
         return cancel_delivery(service, &key).await;
     }
     let event_id = record["event"].as_str().unwrap_or_default();
-    let kind = match record["kind"].as_str() {
-        Some("completion") => NotificationEventKind::Completion,
-        Some("request") => NotificationEventKind::Request,
-        _ => return finish_delivery(service, &key, false, "通知类型无效").await,
-    };
     let channel = record["channel"].as_str().unwrap_or_default();
     let target = record["target"].as_str().unwrap_or_default();
-    let policy = match effective_policy(service, thread, host) {
-        Ok(value) => value,
-        Err(_) => return finish_delivery(service, &key, false, "通知策略暂不可用").await,
-    };
-    let policy_field = if kind == NotificationEventKind::Completion {
-        "notifyOnCompletion"
-    } else {
-        "notifyOnRequest"
-    };
     let config = match settings(data_dir(service)) {
         Ok(config) => config,
         Err(_) => return finish_delivery(service, &key, false, "通知配置暂不可用").await,
@@ -955,19 +963,64 @@ pub(crate) async fn deliver_one(service: &Shared) -> bool {
     let active = channels(&config)
         .ok()
         .and_then(|targets| targets.get(channel).cloned());
-    if !policy[policy_field].as_bool().unwrap_or(false) || active.as_deref() != Some(target) {
+    if active.as_deref() != Some(target) {
         return cancel_delivery(service, &key).await;
     }
     let title = record["title"].as_str().unwrap_or("聊天");
-    let (heading, body, client_name) =
-        format_task_notification(&config, host, title, channel, kind, 1, None);
-    let click = "";
+    let (heading, body, client_name, event, webhook_id, click) = if host == outlook::HOST {
+        // The ledger supplies no post text or URLs. Recheck the current feed and consent.
+        let notice = outlook::pending(service, None)
+            .await
+            .into_iter()
+            .find(|item| record["kind"] == item.kind && item.id == event_id);
+        let Some(notice) = notice else {
+            return cancel_delivery(service, &key).await;
+        };
+        (
+            notice.title.to_owned(),
+            notice.body,
+            "",
+            format!("account.{}", notice.kind),
+            delivery_key(host, thread, event_id, Some(notice.kind), ""),
+            config["clickBase"].as_str().unwrap_or_default(),
+        )
+    } else {
+        let kind = match record["kind"].as_str() {
+            Some("completion") => NotificationEventKind::Completion,
+            Some("request") => NotificationEventKind::Request,
+            _ => return finish_delivery(service, &key, false, "通知类型无效").await,
+        };
+        let policy = match effective_policy(service, thread, host) {
+            Ok(value) => value,
+            Err(_) => return finish_delivery(service, &key, false, "通知策略暂不可用").await,
+        };
+        let policy_field = if kind == NotificationEventKind::Completion {
+            "notifyOnCompletion"
+        } else {
+            "notifyOnRequest"
+        };
+        if !policy[policy_field].as_bool().unwrap_or(false) {
+            return cancel_delivery(service, &key).await;
+        }
+        let (heading, body, client_name) =
+            format_task_notification(&config, host, title, channel, kind, 1, None);
+        (
+            heading,
+            body,
+            client_name,
+            kind.webhook_event().to_owned(),
+            event_id.to_owned(),
+            "",
+        )
+    };
     let request = match channel {
         "ntfy" => build_ntfy_request(&config, &heading, &body, click),
         "bark" => build_bark_request(&config, &heading, &body, click),
         "pushplus" => build_pushplus_request(&config, &heading, &body, click),
-        name if name.starts_with("webhook:") => {
-            let Ok(endpoint) = webhook_config(&config, &name[8..]) else {
+        name if name == "webhook" || name.starts_with("webhook:") => {
+            let Ok(endpoint) =
+                bridge_providers::notifications::webhook_channel_config(&config, name)
+            else {
                 return finish_delivery(service, &key, false, "Webhook 不存在").await;
             };
             build_webhook_request(
@@ -975,8 +1028,8 @@ pub(crate) async fn deliver_one(service: &Shared) -> bool {
                 &WebhookContext {
                     title: &heading,
                     body: &body,
-                    event: kind.webhook_event(),
-                    event_id,
+                    event: &event,
+                    event_id: &webhook_id,
                     session_name: title,
                     client: client_name,
                     host,
@@ -986,21 +1039,6 @@ pub(crate) async fn deliver_one(service: &Shared) -> bool {
                 },
             )
         }
-        "webhook" => build_webhook_request(
-            &config,
-            &WebhookContext {
-                title: &heading,
-                body: &body,
-                event: kind.webhook_event(),
-                event_id,
-                session_name: title,
-                client: client_name,
-                host,
-                count: 1,
-                now_millis: (now * 1000.0) as i64,
-                click,
-            },
-        ),
         _ => return finish_delivery(service, &key, false, "通知通道无效").await,
     };
     let Ok(request) = request else {

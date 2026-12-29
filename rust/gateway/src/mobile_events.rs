@@ -774,8 +774,7 @@ mod tests {
         state.as_object_mut().unwrap().remove("pending");
         write_json(&feed.path, &state).unwrap();
         let thread = Uuid::new_v4();
-        let value =
-            json!({"method":"turn/completed","params":{"threadId":thread, "turn":{"id":"last"}}});
+        let value = json!({"method":"turn/completed","params":{"threadId":thread, "turn":{"id":"last","status":"completed","items":[]}}});
         feed.append_event(
             "local",
             &thread.to_string(),
@@ -819,20 +818,31 @@ mod tests {
         };
         for _ in 0..2 {
             apply(
-                json!({"method":"item/commandExecution/requestApproval","params":{"threadId":thread},"id":7}),
+                json!({"method":"item/commandExecution/requestApproval","params":{"threadId":thread,
+                    "turnId":"turn-1","itemId":"item-1","startedAtMs":1,"kind":"command"},"id":7}),
+            );
+            apply(json!({"method":"turn/completed","params":{"threadId":thread,"turnId":"flat"}}));
+            apply(
+                json!({"method":"turn/completed","params":{"threadId":thread,"turn":{"id":"turn-1","status":"completed","items":[]}}}),
             );
             apply(
-                json!({"method":"turn/completed","params":{"threadId":thread,"turnId":"turn-1"}}),
-            );
-            apply(
-                json!({"method":"turn/completed","params":{"threadId":thread,"turn":{"id":"turn-1"}}}),
-            );
-            apply(
-                json!({"method":"turn/completed","params":{"threadId":thread,"turn":{"id":"turn-2"}}}),
+                json!({"method":"turn/completed","params":{"threadId":thread,"turn":{"id":"turn-2","status":"completed","items":[]}}}),
             );
         }
         apply(json!({"method":"turn/started","params":{"threadId":thread,"turnId":"turn-3"}}));
         apply(json!({"method":"turn/completed","params":{"threadId":thread}}));
+        apply(
+            json!({"method":"turn/completed","params":{"threadId":thread,"turn":{"id":"no-state","items":[]}}}),
+        );
+        apply(
+            json!({"method":"item/commandExecution/requestApproval","id":10,"params":{"threadId":thread}}),
+        );
+        for status in ["failed", "interrupted", "inProgress", "success"] {
+            apply(
+                json!({"method":"turn/completed","params":{"threadId":thread,
+                "turn":{"id":status,"status":status,"items":[]}}}),
+            );
+        }
         apply(
             json!({"method":"turn/completed","params":{"threadId":thread,"turnId":"a","turn":{"id":"b"}}}),
         );

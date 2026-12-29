@@ -171,8 +171,8 @@ class ClientLifecycleTests(unittest.TestCase):
         profile.parent.mkdir(parents=True); profile.write_text('')
         self.dsh.ensure_installed.return_value = {'installed': True}
         self.dsh.directory = self.root/'desktop-sessions/deepseek'
-        self.dsh.call.side_effect = lambda action, *args: ({'connected': True, 'configured': True, 'bridgeRevision': 3}
-            if action == 'status' else {'connected': True, 'complete': True, 'bridgeRevision': 3, 'sessions': []})
+        self.dsh.call.side_effect = lambda action, *args: ({'connected': True, 'configured': True, 'bridgeRevision': 13}
+            if action == 'status' else {'connected': True, 'complete': True, 'bridgeRevision': 13, 'sessions': []})
         self.accounts = SimpleNamespace(gate=threading.RLock(), lock=threading.RLock(),
             assert_editable=Mock(), idle=Mock(), prepare_desktop_runtime=Mock(return_value=False), index={}, runtime=None,
             info=SimpleNamespace(current=lambda: {'status': 'ready', 'kind': 'chatgpt'}), home=self.root)
@@ -1563,7 +1563,7 @@ class ClientLifecycleTests(unittest.TestCase):
     def test_deepseek_stopped_upgrade_launches_without_requiring_another_restart(self):
         self.running = False; self.dsh.reused = True
         self.dsh.ensure_installed.return_value = {'installed': True, 'updateRequired': True}
-        self.manager.config['setup'] = {'deepseek': {'setupStatus': 'restart-required', 'requiredBridgeRevision': 3}}
+        self.manager.config['setup'] = {'deepseek': {'setupStatus': 'restart-required', 'requiredBridgeRevision': 13}}
         self.manager.connect_deepseek()
         self.dsh.update_existing.assert_called_once()
         self.launch_dsh.assert_called_once()
@@ -1664,7 +1664,7 @@ class ClientLifecycleTests(unittest.TestCase):
         self.assertFalse(self.manager.enabled('claude'))
 
     def test_live_auth_loss_invalidates_remembered_configuration(self):
-        self.dsh.call.side_effect = lambda *args: {'connected': True, 'configured': False, 'bridgeRevision': 3}
+        self.dsh.call.side_effect = lambda *args: {'connected': True, 'configured': False, 'bridgeRevision': 13}
         result = next(r for r in self.manager.clients(refresh=True)['clients'] if r['id'] == 'deepseek')
         self.assertFalse(result['configured'])
         self.assertNotIn('deepseek', self.manager.config['verified'])
@@ -1722,7 +1722,7 @@ class ClientLifecycleTests(unittest.TestCase):
 
     def test_upgrade_changes_source_only_after_verified_native_exit(self):
         self.dsh.reused = True
-        self.manager.config['setup'] = {'deepseek': {'setupStatus': 'restart-required', 'requiredBridgeRevision': 3}}
+        self.manager.config['setup'] = {'deepseek': {'setupStatus': 'restart-required', 'requiredBridgeRevision': 13}}
         order = []
         self.stop.side_effect = lambda *args, **kwargs: (order.append('stop'), setattr(self, 'running', False))
         self.dsh.update_existing.side_effect = lambda: order.append('update')
@@ -1777,7 +1777,7 @@ class ClientLifecycleTests(unittest.TestCase):
             self.assertIn('重试', row['reason'])
             self.manager._start_deepseek()
             self.assertEqual(self.dsh_row()['connectionState'], 'connecting')
-        self.dsh.call.side_effect = lambda *_: {'connected': True, 'configured': True, 'bridgeRevision': 3}
+        self.dsh.call.side_effect = lambda *_: {'connected': True, 'configured': True, 'bridgeRevision': 13}
         row = self.dsh_row()
         self.assertEqual(row['connectionState'], 'connected')
         self.assertFalse(row['retryable'])
@@ -1813,7 +1813,7 @@ class ClientLifecycleTests(unittest.TestCase):
                 self.manager._start_deepseek()
                 self.assertEqual(self.dsh_row()['connectionState'], 'connecting')
                 self.assertEqual(self.manager.config['setup']['deepseek']['connectionDeadline'], 1241)
-            self.dsh.call.side_effect = lambda *_: {'connected': True, 'configured': False, 'bridgeRevision': 3}
+            self.dsh.call.side_effect = lambda *_: {'connected': True, 'configured': False, 'bridgeRevision': 13}
             row = self.dsh_row()
             self.assertEqual(row['connectionState'], 'connected')
             self.assertEqual(row['setupStatus'], 'unconfigured'); self.assertFalse(row['retryable'])
@@ -1834,13 +1834,13 @@ class ClientLifecycleTests(unittest.TestCase):
         self.manager._start_deepseek()
         with patch('bridge.clients.manager.time.monotonic', return_value=100):
             self.assertFalse(self.dsh_row()['connected'])
-        self.dsh.call.side_effect = lambda *_: {'connected': True, 'configured': True, 'bridgeRevision': 3}
+        self.dsh.call.side_effect = lambda *_: {'connected': True, 'configured': True, 'bridgeRevision': 13}
         with patch('bridge.clients.manager.time.monotonic', return_value=101.1):
             self.assertTrue(self.dsh_row(refresh=False)['connected'])
 
     def test_dsh_current_connector_clears_stale_restart_even_without_account(self):
-        self.manager.config['setup'] = {'deepseek': {'setupStatus': 'restart-required', 'requiredBridgeRevision': 3}}
-        self.dsh.call.side_effect = lambda *_: {'connected': True, 'configured': False, 'bridgeRevision': 3}
+        self.manager.config['setup'] = {'deepseek': {'setupStatus': 'restart-required', 'requiredBridgeRevision': 13}}
+        self.dsh.call.side_effect = lambda *_: {'connected': True, 'configured': False, 'bridgeRevision': 13}
         row = self.dsh_row()
         self.assertEqual(row['setupStatus'], 'unconfigured')
         self.assertEqual(row['connectionState'], 'connected')
@@ -1848,7 +1848,7 @@ class ClientLifecycleTests(unittest.TestCase):
         self.assertNotIn('requiredBridgeRevision', self.manager.config['setup']['deepseek'])
 
     def test_dsh_real_connector_update_is_not_hidden_by_live_transport(self):
-        self.manager.config['setup'] = {'deepseek': {'setupStatus': 'restart-required', 'requiredBridgeRevision': 3}}
+        self.manager.config['setup'] = {'deepseek': {'setupStatus': 'restart-required', 'requiredBridgeRevision': 13}}
         self.dsh.call.side_effect = lambda *_: {'connected': True, 'configured': True, 'bridgeRevision': 2, 'updateRequired': True}
         row = self.dsh_row()
         self.assertEqual(row['setupStatus'], 'restart-required')
@@ -1856,7 +1856,7 @@ class ClientLifecycleTests(unittest.TestCase):
         self.assertIn('requiredBridgeRevision', self.manager.config['setup']['deepseek'])
 
     def test_dsh_only_boolean_live_confirmation_means_connected(self):
-        self.dsh.call.side_effect = lambda *_: {'connected': 'pending', 'configured': True, 'bridgeRevision': 3}
+        self.dsh.call.side_effect = lambda *_: {'connected': 'pending', 'configured': True, 'bridgeRevision': 13}
         self.assertFalse(self.dsh_row()['connected'])
 
 

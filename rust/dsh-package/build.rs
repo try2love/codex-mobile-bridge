@@ -48,6 +48,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if name == "package.json" {
             let manifest: Value = serde_json::from_slice(&data)?;
             assert_eq!(manifest["name"], "dsh-codex-mobile-bridge");
+            assert_eq!(manifest["engines"]["dsh"], "0.4.0-rc.1");
+            println!(
+                "cargo:rustc-env=DSH_CORE_VERSION={}",
+                manifest["engines"]["dsh"].as_str().unwrap()
+            );
+            assert_eq!(
+                manifest["dshBridge"],
+                serde_json::json!({"protocol":1,"revision":13})
+            );
             assert!(
                 manifest.get("scripts").is_none(),
                 "development scripts cannot ship in the plugin"

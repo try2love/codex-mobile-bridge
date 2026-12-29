@@ -6,6 +6,7 @@ from unittest import mock
 
 import test_antigravity_adapter as fixtures
 from test_antigravity_adapter import _create_surface_db, CID
+from antigravity_hook_fixture import native_hook
 from bridge.clients.antigravity.adapter import Antigravity
 from bridge.clients.antigravity.hook_ipc import HookIPCServer
 from bridge.clients.antigravity.model import gateway_id
@@ -40,7 +41,7 @@ class AntigravityReviewRegressions(unittest.TestCase):
         adapter = self.adapter()
         self.addCleanup(adapter.close)
         sid = gateway_id('app', CID)
-        payload = {'conversationId': CID, 'transcriptPath': str(self.home.parent / 'foreign/.gemini/antigravity/brain' / CID / 'transcript.jsonl')}
+        payload = native_hook('pre_tool_use', CID, transcriptPath=str(self.home.parent / 'foreign/.gemini/antigravity/brain' / CID / 'transcript.jsonl'))
         with mock.patch.object(HookIPCServer, '_start_server'):
             hooks = HookIPCServer(self.directory / 'hooks', session_resolver=adapter._hook_session)
             self.addCleanup(hooks.close)

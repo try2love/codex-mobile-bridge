@@ -12,14 +12,14 @@ test('native metadata actions preserve cwd and never resume a cold session',asyn
   await writeFile(configPath,JSON.stringify({token:'fixture',endpoint}));
   const row={sessionId:'synthetic-session',cwd,running:false,projections:{values:{title:'Before'}}};
   const calls=[],disposers=[],agents=new Map(),sessions=new Map();let ignoreRename=false,ignoreAttach=false;
-  const workspace=(id,path)=>({id,path,title:id,sessionIds:[],
+  const workspace=(id,path)=>({id,defaultEnvironmentId:id+"-env",directory:path,title:id,sessionIds:[],
     async attachSession(id){calls.push(['attach',this.id,id]);if(!ignoreAttach&&!this.sessionIds.includes(id))this.sessionIds.push(id);},
     async detachSession(id){calls.push(['detach',this.id,id]);this.sessionIds=this.sessionIds.filter(value=>value!==id);}});
   const workspaces=[workspace('same',cwd),workspace('different',other)];
   const titles={config:{maxTitleBytes:32},rename(session,title){calls.push(['rename',session.id,title]);if(!ignoreRename)row.projections.values.title=title;return {title};}};
   const forbidden=()=>{throw Error('Metadata must not activate a session');};
-  const ctx={agents,get sessions(){throw Error('cannot get property sessions without inject');},sessionController:{list:async()=>({items:[row]}),rename:forbidden,create:forbidden,prompt:forbidden},
-    workspaceRegistry:{list:()=>workspaces,get:id=>workspaces.find(w=>w.id===id)},
+  const ctx={profileContext:{runtimeVersion:'0.4.0-rc.1'},agents,get sessions(){throw Error('cannot get property sessions without inject');},sessionController:{list:async()=>({items:[row]}),rename:forbidden,create:forbidden,prompt:forbidden},
+    workspaceRegistry:{environments:{mainDirectory:id=>workspaces.find(w=>w.defaultEnvironmentId===id).directory},list:()=>workspaces,get:id=>workspaces.find(w=>w.id===id)},
     permissionPresets:{catalog:()=>({options:[],defaultPreset:'default'})},
     get:name=>name==='sessionTitle'?titles:name==='sessions'?sessions:undefined,on(){},effect:setup=>disposers.push(setup())};
   await apply(ctx,{configPath});
@@ -75,7 +75,7 @@ test('native context maintenance and tasks do not activate agents or expose anot
  const jobs=[{id:'own',owner:'parent',label:'Own job',status:'running'},{id:'foreign',owner:'another',status:'running'},{id:'global',status:'running'}];
  const services={commands:{list:()=>[{definitionId:'@deepseek-ai/dsh-command-compact'}],execute:async(a,line)=>{calls.push(['command',a.id,line]);return {result:{kind:'success',text:'No compactable history yet.'}};}},
    jobs:{list:()=>jobs,kill:(id,sid)=>calls.push(['kill',id,sid])},subagents:{interrupt:(id,authority)=>calls.push(['interrupt',id,authority])}};
- const ctx={agents:new Map([['parent',agent],['child',child]]),sessionController:{list:async()=>({items:[row]}),resolveAgent(){throw Error('unexpected activation');}},workspaceRegistry:{},permissionPresets:{catalog:()=>({options:[]})},get:name=>services[name],on(){},effect:setup=>disposers.push(setup())};
+ const ctx={profileContext:{runtimeVersion:'0.4.0-rc.1'},agents:new Map([['parent',agent],['child',child]]),sessionController:{list:async()=>({items:[row]}),resolveAgent(){throw Error('unexpected activation');}},workspaceRegistry:{},permissionPresets:{catalog:()=>({options:[]})},get:name=>services[name],on(){},effect:setup=>disposers.push(setup())};
  await apply(ctx,{configPath});const {port}=JSON.parse(await readFile(endpoint,'utf8'));
  const request=async(action,body={})=>{const r=await fetch(`http://127.0.0.1:${port}/mobile`,{method:'POST',headers:{Authorization:'Bearer fixture'},body:JSON.stringify({action,sid:'parent',body})});return {code:r.status,...await r.json()};};
  try{

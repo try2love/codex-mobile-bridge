@@ -17,21 +17,23 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class WindowsOrdinaryLaunchTests(unittest.TestCase):
-    def test_only_turn_reads_negotiate_multipart_receipts(self):
+    def test_windows_metadata_rejects_legacy_history_reads_before_dispatch(self):
         client = windows.MetadataClient(self.home, {'generation': 'active'})
         client.service = Mock()
         client.service._exchange.return_value = {'result': {'done': True}}
         with patch.object(windows, '_verify'):
-            for params in ({}, {'includeTurns': False}, {'includeTurns': True}):
-                self.assertEqual(client.request('thread/read', params), {'done': True})
-                args, kwargs = client.service._exchange.call_args
-                requested = params.get('includeTurns') is True
-                self.assertEqual(args[0].get('historyFrames'), 1 if requested else None)
-                self.assertEqual(kwargs['history'], requested)
+            for params in ({}, {'includeTurns': True}, {'includeTurns': 0}):
+                with self.assertRaises(windows.AppServerRequestNotSent):
+                    client.request('thread/read', params)
+            client.service._exchange.assert_not_called()
+            params = {'threadId': 'selected', 'includeTurns': False}
+            self.assertEqual(client.request('thread/read', params), {'done': True})
+            client.service._exchange.assert_called_once_with(
+                {'command': 'call', 'generation': 'active', 'method': 'thread/read', 'params': params}, timeout=90)
             client.service._exchange.side_effect = EOFError()
             with self.assertRaises(windows.AppServerUnknownResult):
-                client.request('thread/read', {'includeTurns': True})
-            self.assertEqual(client.service._exchange.call_count, 4)
+                client.request('thread/read', params)
+            self.assertEqual(client.service._exchange.call_count, 2)
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(dir=ROOT/'.tmp')

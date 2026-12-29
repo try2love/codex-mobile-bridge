@@ -736,6 +736,41 @@ async fn claude_project_requires_a_unique_primary_transcript_and_local_authority
 }
 
 #[tokio::test]
+async fn claude_late_duration_updates_the_same_read_only_reply() {
+    let fixture = api_fixture(None);
+    let project = fixture.service.claude.profile_dir().join("projects/test");
+    std::fs::create_dir_all(&project).unwrap();
+    let native = Uuid::new_v4();
+    let file = project.join(format!("{native}.jsonl"));
+    let question = json!({"type":"user","uuid":"q","sessionId":native,"cwd":"C:/repo","message":{"role":"user","content":"hello"}});
+    let answer = json!({"type":"assistant","uuid":"a","sessionId":native,
+        "message":{"role":"assistant","content":"reply","stop_reason":"end_turn"}});
+    let duration = json!({"type":"system","subtype":"turn_duration","sessionId":native,
+        "parentUuid":"a","timestamp":1767225725000_u64,"durationMs":125000});
+    let path = format!("/api/desktop-sessions/claude/sync?sessionId=claude:fixture:{native}");
+    std::fs::write(&file, format!("{question}\n{answer}\n")).unwrap();
+    let (status, first) = api_request(&fixture, Method::GET, &path, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert!(first["turns"][0].get("completedAt").is_none());
+    use std::io::Write;
+    let mut out = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .unwrap();
+    writeln!(out, "{duration}").unwrap();
+    drop(out);
+    let (status, timed) = api_request(&fixture, Method::GET, &path, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{timed}");
+    assert_eq!(timed["readOnly"], true);
+    assert_eq!(timed["turns"][0]["status"], "completed");
+    assert_eq!(timed["turns"][0]["startedAt"], 1767225600000_u64);
+    assert_eq!(timed["turns"][0]["completedAt"], 1767225725000_u64);
+    assert_eq!(timed["rows"][1]["key"], first["rows"][1]["key"]);
+    assert_eq!(timed["rows"][1]["version"], first["rows"][1]["version"]);
+    assert_ne!(timed["version"], first["version"]);
+}
+
+#[tokio::test]
 async fn claude_sync_preserves_profile_isolation_and_unicode_body_offsets() {
     let fixture = api_fixture(None);
     let project = fixture.service.claude.profile_dir().join("projects/test");

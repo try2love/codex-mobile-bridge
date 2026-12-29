@@ -125,18 +125,13 @@ impl LiveApi {
         ensure!(runtime.managed_daemon()? == *expected, INVALID);
         let connection = runtime.connect_existing(TIMEOUT).await.context(INVALID)?;
         let owner = connection.owner.as_ref().context(INVALID)?;
-        let version = owner
-            .selected_version
-            .split_whitespace()
-            .next()
-            .context(INVALID)?;
-        let version = semver::Version::parse(version).context(INVALID)?;
         ensure!(
             owner.daemon.pid == expected.pid
                 && owner.daemon.creation_token == expected.creation_token
                 && owner.daemon.image.as_str() == expected.image
                 && owner.daemon.user_identity == expected.user_identity
-                && version >= semver::Version::new(0, 167, 0),
+                && crate::app_server::current_server_version(connection.client.server_info())
+                    == Some(owner.selected_version.as_str()),
             INVALID
         );
         let proxy_pid = connection.client.proxy_pid().await.context(INVALID)?;

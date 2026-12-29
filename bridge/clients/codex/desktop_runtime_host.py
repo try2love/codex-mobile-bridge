@@ -10,6 +10,7 @@ import uuid
 from concurrent.futures import Future
 from pathlib import Path
 
+from bridge.clients.codex.configuration import current_app_server
 from bridge.clients.codex.desktop_runtime import (
     VERSION, _read, _write, directory, process_identity, server_arguments,
     exclusive_lock, private_directory, socket_path, require_inactive, verified_socket)
@@ -253,7 +254,7 @@ def _serve(config, app, arguments, endpoint, initialize, generation, *, input_st
             try:
                 while not stop.is_set():
                     packet = transport.receive()
-                    if packet.get('id') == initialize.get('id') and 'result' in packet:
+                    if packet.get('id') == initialize.get('id') and current_app_server(packet.get('result')):
                         if Path(packet['result']['codexHome']).resolve() != Path(config['home']):
                             raise ValueError('Native Desktop initialized a different home')
                         for kind in ('app', 'adapter', 'runtime'):

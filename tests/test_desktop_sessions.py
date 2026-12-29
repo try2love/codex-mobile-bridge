@@ -51,8 +51,10 @@ class Adapters(unittest.TestCase):
         raw = {'sessionId': 'composer-native', 'cwd': str(self.root), 'turnRunning': False}
         row = session('code', raw)
         adapter.index[row['id']] = row
-        adapter.desktop = Mock(connected=True, capabilities={'code': ['mobileDetail', 'sendMessage']})
-        adapter.desktop.call = AsyncMock(return_value={'session': raw, 'transcript': []})
+        adapter.desktop = Mock(connected=True, capabilities={'code': ['mobileDetail', 'mobileHistory', 'sendMessage']})
+        adapter.desktop.call = AsyncMock(return_value={
+            'session': raw, 'transcript': [], 'contextUsage': None, 'contextUsageStatus': 'unsupported',
+        })
         native = lambda action, sid=None, body=None, **kwargs: asyncio.run(adapter.dispatch(action, sid, body or {}))
         with patch.object(adapter, '_call', side_effect=native), \
              patch.object(self.manager, '_model_identity', return_value='fixture-account'), \

@@ -12,7 +12,7 @@ from bridge.app.lifecycle import private_json
 from bridge.clients.claude.cli_session import _Owned, owned_connections
 from bridge.clients.codex.release import release_thread
 from bridge.clients.codex.release import ReleaseNotSent
-from bridge.clients.codex.app_server import AppServerUnavailable
+from bridge.clients.codex.app_server import AppServerUnavailable, AppServerUnsupported
 from bridge.clients.errors import BridgeUnavailable
 from bridge.features.sessions.cli_release import CliConnections, ReleasedSessions
 
@@ -52,6 +52,16 @@ class CliReleaseTests(unittest.TestCase):
         request = Mock(side_effect=[{'thread': {'id': 's', 'status': {'type': 'active'}}}, {'data': []}, {'goal': None}])
         self.assertEqual(release_thread(request, 's'), {'status': 'waiting'})
         self.assertEqual([c.args[0] for c in request.call_args_list], ['thread/read', 'thread/backgroundTerminals/list', 'thread/goal/get'])
+
+    def test_unverifiable_goal_cannot_pause_or_release_even_with_explicit_stop(self):
+        for response in (AppServerUnsupported('missing'), {}, {'goal': {'status': 'unknown'}}):
+            with self.subTest(response=response):
+                request = Mock(side_effect=[{'thread': {'id': 's', 'status': {'type': 'idle'}}}, {'data': []}, response])
+                with self.assertRaises((AppServerUnsupported, ReleaseNotSent)) as caught:
+                    release_thread(request, 's', stop=True)
+                self.assertTrue(caught.exception.release_result['notSent'])
+                self.assertEqual([call.args[0] for call in request.call_args_list],
+                                 ['thread/read', 'thread/backgroundTerminals/list', 'thread/goal/get'])
 
     def test_read_failure_before_release_is_retryable_without_a_write(self):
         request = Mock(side_effect=AppServerUnavailable('read timeout'))

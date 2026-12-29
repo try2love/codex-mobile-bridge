@@ -180,7 +180,7 @@ class InstanceRuntimeTests(unittest.TestCase):
         child = self.manager.resolve_instance('deepseek', row['id'], require_enabled=False)
         self.manager.instances.registry.configure(row['id'], True)
         child.client_cache = None
-        child.adapters['deepseek'].call = Mock(return_value={'connected': True, 'configured': True, 'bridgeRevision': 11})
+        child.adapters['deepseek'].call = Mock(return_value={'connected': True, 'configured': True, 'bridgeRevision': 13})
         child.clients(refresh=True)
         state = self.manager.instance_rows()[0]
         self.assertTrue(state['enabled'])

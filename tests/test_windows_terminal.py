@@ -292,10 +292,14 @@ class ConPtyTests(unittest.TestCase):
                 self.assertIn('>',session.read()['output'])
                 command='cd "nested folder"\rset BRIDGE_TEST=retained\r'
                 session.write(str(uuid.uuid4()),command)
-                key=str(uuid.uuid4());session.write(key,'echo %BRIDGE_TEST%> result.txt\r');session.write(key,'echo %BRIDGE_TEST%> result.txt\r')
+                key = str(uuid.uuid4())
+                command = 'echo %BRIDGE_TEST%> result.txt && echo complete> write.done\r'
+                session.write(key, command)
+                session.write(key, command)
                 deadline=time.monotonic()+10
-                while not (root/'nested folder/result.txt').exists() and time.monotonic()<deadline:time.sleep(.05)
-                self.assertTrue((root/'nested folder/result.txt').exists(),repr(session.read()))
+                done = root / 'nested folder' / 'write.done'
+                while not done.exists() and time.monotonic() < deadline: time.sleep(.05)
+                self.assertTrue(done.exists(), repr(session.read()))
                 self.assertEqual((root/'nested folder/result.txt').read_text().strip(),'retained')
                 self.assertEqual(os.path.normcase(session.current_cwd()), os.path.normcase(str(root/'nested folder')))
                 from bridge.features.terminals.completion import complete_path
@@ -304,9 +308,10 @@ class ConPtyTests(unittest.TestCase):
                 # Use CMD's explicit cross-drive form; a later input must keep
                 # that cwd instead of launching a fresh command from root.
                 session.write(str(uuid.uuid4()), 'cd /d "' + str(root) + '"\r')
-                session.write(str(uuid.uuid4()), 'cd > cwd-after.txt\r')
+                session.write(str(uuid.uuid4()), 'cd > cwd-after.txt && echo complete> cwd.done\r')
                 deadline = time.monotonic() + 10
-                while not (root/'cwd-after.txt').exists() and time.monotonic() < deadline: time.sleep(.05)
+                while not (root/'cwd.done').exists() and time.monotonic() < deadline: time.sleep(.05)
+                self.assertTrue((root/'cwd.done').exists(), repr(session.read()))
                 self.assertEqual((root/'cwd-after.txt').read_text().strip().casefold(), str(root).casefold())
 
                 self.assertTrue(session.resize(100,30)['resized'])
@@ -326,16 +331,19 @@ class ConPtyTests(unittest.TestCase):
             try:
                 self.wait_for_output(session, lambda output: '>' in output)
                 marker = root / 'startup-cwd.txt'
-                session.write(str(uuid.uuid4()), 'cd > "' + str(marker) + '"\r')
+                session.write(str(uuid.uuid4()), 'cd > "' + str(marker) + '" && echo complete> startup.done\r')
+                done = root / 'startup.done'
                 deadline = time.monotonic() + 10
-                while not marker.exists() and time.monotonic() < deadline: time.sleep(.05)
-                self.assertTrue(marker.exists(), repr(session.read()))
+                while not done.exists() and time.monotonic() < deadline: time.sleep(.05)
+                self.assertTrue(done.exists(), repr(session.read()))
                 self.assertIn(root.name.rsplit(' ', 1)[-1], marker.read_bytes().decode('ascii', 'ignore'))
                 session.write(str(uuid.uuid4()), 'cd nested\r')
-                session.write(str(uuid.uuid4()), 'echo retained> same-drive.txt\r')
+                session.write(str(uuid.uuid4()), 'echo retained> same-drive.txt && echo complete> nested.done\r')
                 same = root / 'nested' / 'same-drive.txt'
+                done = root / 'nested' / 'nested.done'
                 deadline = time.monotonic() + 10
-                while not same.exists() and time.monotonic() < deadline: time.sleep(.05)
+                while not done.exists() and time.monotonic() < deadline: time.sleep(.05)
+                self.assertTrue(done.exists(), repr(session.read()))
                 self.assertEqual(same.read_text().strip(), 'retained')
             finally:
                 session.stop(); self.assertTrue(session.done.wait(10))
@@ -387,9 +395,11 @@ class ConPtyTests(unittest.TestCase):
                 reopened = manager.open_session('owner', 'thread', identifier, root, 80, 24)
                 self.assertTrue(reopened['running'])
                 self.assertIs(manager.session('owner', 'thread', identifier), session)
-                session.write(str(uuid.uuid4()), 'echo %CMB_RECONNECT%> continuity.txt\r')
+                session.write(str(uuid.uuid4()), 'echo %CMB_RECONNECT%> continuity.txt && echo complete> write.done\r')
                 deadline = time.monotonic() + 10
-                while not (root / 'nested' / 'continuity.txt').exists() and time.monotonic() < deadline: time.sleep(.05)
+                done = root / 'nested' / 'write.done'
+                while not done.exists() and time.monotonic() < deadline: time.sleep(.05)
+                self.assertTrue(done.exists(), repr(session.read()))
                 self.assertEqual((root / 'nested' / 'continuity.txt').read_text().strip(), 'retained')
             finally:
                 manager.close()

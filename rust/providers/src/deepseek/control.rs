@@ -1,7 +1,7 @@
 //! Re-derive the native id and permissible operation from a fresh top-level
 //! session. An account panel, a history id or an agent child is not a writer.
 use super::{CHANGED, INVALID, MAX_SEQUENCE, Session, Verified, connection::Reader};
-use crate::workspace::{ReferenceInput, resolve_references};
+use crate::workspace::{ReferenceInput, append_mentions, resolve_references};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bridge_domain::UploadedAttachment;
@@ -15,11 +15,30 @@ use std::{
 };
 use uuid::Uuid;
 
+mod modes;
+mod permissions;
+mod prediction;
+mod skills;
+mod tasks;
+pub use modes::{ExpectedGoal, GoalChange, Mode};
+pub(super) use permissions::PermissionCatalog;
+pub(super) use skills::SkillCatalog;
+pub(super) use tasks::TaskList;
+
 #[derive(Serialize)]
 pub enum Operation {
     Resume,
     Send(Message),
+    Goal(GoalChange),
+    Compact,
+    Rename(String),
+    StopTask(Uuid),
     Settings(Selection),
+    Access {
+        mode: String,
+        revision: String,
+        confirmed: bool,
+    },
     Stop,
     Respond {
         request: Uuid,
@@ -33,20 +52,14 @@ pub(super) struct Command {
     pub body: Value,
 }
 
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Selection {
-    pub model: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub effort: Option<String>,
-    pub manual_model: bool,
-    pub manual_effort: bool,
-    pub model_catalog_identity: String,
-}
+pub use bridge_domain::CreationSelection as Selection;
 
 #[derive(Serialize)]
 pub struct Message {
     text: String,
+    mode: Option<Mode>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    skills: Vec<String>,
     references: Vec<ReferenceInput>,
     uploads: Vec<UploadedAttachment>,
     // Only the digest-checked metadata belongs in the receipt fingerprint.
@@ -55,9 +68,16 @@ pub struct Message {
 }
 
 impl Message {
-    pub fn new(text: String, references: Vec<ReferenceInput>) -> Self {
+    pub fn new(
+        text: String,
+        references: Vec<ReferenceInput>,
+        mode: Option<Mode>,
+        skills: Vec<String>,
+    ) -> Self {
         Self {
             text,
+            mode,
+            skills,
             references,
             uploads: Vec::new(),
             images: Vec::new(),
@@ -88,29 +108,13 @@ impl Message {
             ensure!(directory_identity(project)?.object_id == identity, CHANGED);
             let files = resolve_references(project, self.references).map_err(anyhow::Error::msg)?;
             ensure!(directory_identity(project)?.object_id == identity, CHANGED);
-            let mut mentions = Vec::with_capacity(files.len());
-            for file in files {
-                let mut path = file.path;
-                ensure!(
-                    !path.contains('"') && !path.chars().any(char::is_control),
-                    INVALID
-                );
-                if file.kind == "directory" {
-                    path.push('/');
-                }
-                mentions.push(if path.contains(char::is_whitespace) {
-                    format!("@\"{path}\"")
-                } else {
-                    format!("@{path}")
-                });
-            }
-            if !text.is_empty() {
-                text.push_str("\n\n");
-            }
-            text.push_str(&mentions.join("\n"));
+            append_mentions(&mut text, files).map_err(|_| anyhow::anyhow!(INVALID))?;
         }
         ensure!(!text.trim().is_empty() || !self.images.is_empty(), INVALID);
         let mut body = json!({"id":id,"text":text,"mode":"send"});
+        if !self.skills.is_empty() {
+            body["plugins"] = json!(self.skills);
+        }
         body["resolvedImages"] = Value::Array(self.images);
         Ok(Command {
             action: "send",
@@ -274,6 +278,12 @@ pub struct ControlState {
     pub can_choose_model: bool,
     pub catalog_identity: String,
     pub account_scope: [u8; 32],
+    source: [u8; 32],
+    permission: String,
+    permission_label: Option<String>,
+    mode: Mode,
+    goal: Option<ExpectedGoal>,
+    idle: bool,
     capabilities: Value,
     models: Vec<Value>,
     project: PathBuf,
@@ -281,6 +291,7 @@ pub struct ControlState {
     step: [u8; 32],
     turn: Option<u64>,
     pending: Vec<Pending>,
+    prediction: Option<prediction::Source>,
 }
 
 impl Session {
@@ -318,12 +329,16 @@ impl Session {
 
     pub(super) fn matches_runtime(&self, other: &Self) -> bool {
         self.id == other.id
+            && self.title == other.title
             && self.cwd == other.cwd
             && self.project_id == other.project_id
             && self.model == other.model
             && self.effort == other.effort
             && self.permission_mode == other.permission_mode
+            && self.permission_label == other.permission_label
             && self.goal == other.goal
+            && self.collaboration_mode == other.collaboration_mode
+            && self.capabilities == other.capabilities
             && self.requests == other.requests
             && self.updated_at == other.updated_at
             && self.connection_state == other.connection_state
@@ -332,7 +347,7 @@ impl Session {
     }
 }
 
-fn digest(value: impl Serialize) -> Result<[u8; 32]> {
+pub(super) fn digest(value: impl Serialize) -> Result<[u8; 32]> {
     Ok(Sha256::digest(serde_json::to_vec(&value)?).into())
 }
 
@@ -343,27 +358,20 @@ impl Verified {
     }
 
     async fn observe(&self, reader: &Reader<'_>, id: &str) -> Result<ControlState> {
-        ensure!(
-            self.plugin
-                .as_ref()
-                .is_some_and(|p| matches!(p.revision, 11 | 12)),
-            CHANGED
-        );
         let row = reader.target(self.pinned.instance_id, id).await?;
         let (project, directory) = row.project()?;
+        let mode = serde_json::from_value(row.collaboration_mode.clone())?;
+        let goal = ExpectedGoal::read(&row.goal)?;
         let ready = row.connection_state == "ready";
         let active = row.status == "active";
+        let permission = permissions::selection(&row.permission_mode).context(CHANGED)?;
         ensure!(
             row.runtime_known == true
                 && (active || row.status == "idle")
                 && (ready
                     || (!active
                         && row.connection_state == "detached"
-                        && row.capabilities["resume"] == true))
-                && row
-                    .permission_mode
-                    .as_str()
-                    .is_some_and(|m| !m.trim().is_empty()),
+                        && row.capabilities["resume"] == true)),
             CHANGED
         );
         let requests = row.requests.as_array().context(INVALID)?;
@@ -378,7 +386,7 @@ impl Verified {
                 INVALID
             );
         }
-        let (account, models) = reader.session_account(&row.id).await?;
+        let (account, models) = reader.active_models(Some(&row.id)).await?;
         let provider = account["activeId"].as_str().context(CHANGED)?;
         let model = row.model.as_deref().context(CHANGED)?;
         ensure!(
@@ -387,7 +395,13 @@ impl Verified {
                 .is_some_and(|(p, m)| p == provider && !m.trim().is_empty()),
             CHANGED
         );
-        let detail = reader.detail(&row.id, None, 4).await?;
+        let predictions = ready
+            && !active
+            && requests.is_empty()
+            && row.collaboration_mode == "default"
+            && row.capabilities["standaloneSuggestions"] == true;
+        let limit = if predictions { 8 } else { 4 };
+        let detail = reader.detail(&row.id, None, limit).await?;
         ensure!(
             detail.connected
                 && row.matches_runtime(&detail.session)
@@ -412,7 +426,7 @@ impl Verified {
         // A resume or reload may change the endpoint. A send reservation must
         // still cover the same native history position after a reconnect.
         let step = digest(("deepseek", self.pinned.instance_id, id, &directory, latest))?;
-        let account_scope = digest((
+        let source = digest((
             self.pinned.identity()?,
             &self.plugin,
             &self.endpoint,
@@ -421,33 +435,41 @@ impl Verified {
             &directory,
             &row.project_id,
             &account["modelCatalogIdentity"],
-            &row.permission_mode,
         ))?;
+        let account_scope = digest((source, permission))?;
         let owner = digest((account_scope, model, &row.effort))?;
         let catalog_identity = hex::encode(digest((account_scope, &models))?);
         let version = digest((
             owner,
             &catalog_identity,
             step,
+            &row.title,
             &row.updated_at,
             ready,
             active,
             requests,
+            mode,
             &row.goal,
             &row.capabilities,
         ))?;
         let can_stop = active && turn.is_some_and(|(_, open)| open);
-        let can_send = !active
+        let idle = !active
             && requests.is_empty()
-            && row.capabilities["queue"] == true
-            && (row.goal.is_null()
-                || matches!(
-                    row.goal["status"].as_str(),
-                    Some("paused" | "completed" | "cleared")
-                ))
             && (turn.is_some_and(|(_, open)| !open)
                 || (latest.is_none() && !detail.history.has_more));
+        let can_send = idle
+            && row.capabilities["queue"] == true
+            && goal.as_ref().is_none_or(ExpectedGoal::allows_send);
+        let prediction = if predictions && can_send {
+            prediction::Source::recent(&detail, latest)
+        } else {
+            None
+        };
         Ok(ControlState {
+            mode,
+            goal,
+            idle,
+            prediction,
             public_id: id.to_owned(),
             summary: row.summary(self.pinned.instance_id),
             sid: row.id,
@@ -461,6 +483,9 @@ impl Verified {
             can_choose_model: can_send && row.capabilities["models"] == true,
             catalog_identity,
             account_scope,
+            source,
+            permission: permission.to_owned(),
+            permission_label: permissions::selection(&row.permission_label).map(str::to_owned),
             capabilities: row.capabilities,
             models,
             project,
@@ -473,6 +498,30 @@ impl Verified {
 }
 
 impl ControlState {
+    pub fn can_compact(&self) -> bool {
+        self.ready
+            && self.idle
+            && self.goal.as_ref().is_none_or(ExpectedGoal::allows_send)
+            && self.capabilities["compactSupported"] == true
+            && self.capabilities["compact"] == true
+    }
+
+    pub fn can_rename(&self) -> bool {
+        self.ready && self.idle && self.capabilities["rename"] == true
+    }
+
+    pub fn project_maintenance(&self, meta: &mut Value) {
+        let capabilities = &mut meta["capabilities"];
+        capabilities["compactSupported"] = json!(self.capabilities["compactSupported"] == true);
+        capabilities["compact"] = json!(self.can_compact());
+        capabilities["rename"] = json!(self.can_rename());
+        capabilities["tasks"] = json!(self.supports_tasks());
+    }
+
+    pub fn confirms_title(&self, before: &Self, title: &str) -> bool {
+        self.owner == before.owner && self.ready && self.summary["title"] == title
+    }
+
     pub fn model_capabilities(&self) -> serde_json::Map<String, Value> {
         let mut capabilities = serde_json::Map::new();
         for key in ["models", "effort", "manualModels", "manualEffort"] {
@@ -495,51 +544,61 @@ impl ControlState {
             self.can_choose_model && selection.model_catalog_identity == self.catalog_identity,
             CHANGED
         );
-        let (source, name) = selection.model.split_once('/').context(INVALID)?;
         let current = self.summary["model"].as_str().context(CHANGED)?;
+        let (provider, _) = current.split_once('/').context(CHANGED)?;
+        validate_selection(selection, provider, &self.models, &self.capabilities)
+    }
+}
+
+pub(super) fn validate_selection(
+    selection: &Selection,
+    provider: &str,
+    models: &[Value],
+    capabilities: &Value,
+) -> Result<()> {
+    let (source, name) = selection.model.split_once('/').context(INVALID)?;
+    ensure!(
+        provider == source
+            && (1..=128).contains(&source.encode_utf16().count())
+            && (1..=256).contains(&name.encode_utf16().count())
+            && !selection
+                .model
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace()),
+        INVALID
+    );
+    let offered = models.iter().find(|row| row["id"] == selection.model);
+    if selection.manual_model {
+        ensure!(capabilities["manualModels"] == true, CHANGED);
+    } else {
+        ensure!(offered.is_some(), CHANGED);
+    }
+    if let Some(effort) = &selection.effort {
         ensure!(
-            current
-                .split_once('/')
-                .is_some_and(|(provider, _)| provider == source)
-                && (1..=128).contains(&source.encode_utf16().count())
-                && (1..=256).contains(&name.encode_utf16().count())
-                && !selection
-                    .model
-                    .chars()
-                    .any(|c| c.is_control() || c.is_whitespace()),
+            capabilities["effort"] == true
+                && (1..=64).contains(&effort.len())
+                && effort
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
             INVALID
         );
-        let offered = self.models.iter().find(|row| row["id"] == selection.model);
-        if selection.manual_model {
-            ensure!(self.capabilities["manualModels"] == true, CHANGED);
+        if selection.manual_effort {
+            ensure!(capabilities["manualEffort"] == true, CHANGED);
         } else {
-            ensure!(offered.is_some(), CHANGED);
-        }
-        if let Some(effort) = &selection.effort {
             ensure!(
-                self.capabilities["effort"] == true
-                    && (1..=64).contains(&effort.len())
-                    && effort
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
-                INVALID
+                offered
+                    .and_then(|row| row["efforts"].as_array())
+                    .is_some_and(|options| options.iter().any(|option| option == effort)),
+                CHANGED
             );
-            if selection.manual_effort {
-                ensure!(self.capabilities["manualEffort"] == true, CHANGED);
-            } else {
-                ensure!(
-                    offered
-                        .and_then(|row| row["efforts"].as_array())
-                        .is_some_and(|options| options.iter().any(|option| option == effort)),
-                    CHANGED
-                );
-            }
-        } else {
-            ensure!(!selection.manual_effort, INVALID);
         }
-        Ok(())
+    } else {
+        ensure!(!selection.manual_effort, INVALID);
     }
+    Ok(())
+}
 
+impl ControlState {
     pub fn confirms(&self, before: &Self, selection: &Selection) -> bool {
         self.ready
             && self.account_scope == before.account_scope
@@ -554,6 +613,7 @@ impl ControlState {
     pub fn matches_page(&self, page: &Value) -> bool {
         [
             "id",
+            "title",
             "cwd",
             "updatedAt",
             "projectId",
@@ -587,13 +647,34 @@ impl ControlState {
     pub fn target(&self, binding: Uuid, operation: &Operation) -> Result<[u8; 32]> {
         match operation {
             Operation::Resume => digest(("deepseek:resume", self.version)),
+            Operation::Compact if self.can_compact() => digest(("deepseek:compact", self.step)),
+            Operation::Rename(title) if self.can_rename() => {
+                ensure!(valid_title(title), INVALID);
+                digest(("deepseek:rename", self.step, &self.summary["title"]))
+            }
+            Operation::StopTask(task) if self.supports_tasks() && !task.is_nil() => {
+                digest(("deepseek:stop-task", &self.public_id, task))
+            }
             Operation::Settings(selection) if self.ready => {
                 self.validate_model(selection)?;
                 digest(("deepseek:settings", self.step))
             }
+            Operation::Access { mode, revision, .. } if self.can_select_permission() => {
+                ensure!(mode != &self.permission && revision.len() == 64, CHANGED);
+                digest(("deepseek:access", self.step, self.owner))
+            }
             Operation::Send(message) if self.ready && self.can_send => {
+                self.validate_skill_selection(&message.skills)?;
                 ensure!(self.supports_images || message.uploads.is_empty(), CHANGED);
+                ensure!(
+                    message.mode != Some(Mode::Plan) || self.capabilities["plan"] == true,
+                    CHANGED
+                );
                 digest(("deepseek:send", self.step))
+            }
+            Operation::Goal(change) if self.ready => {
+                self.validate_goal(change)?;
+                digest(("deepseek:goal", self.step, &self.goal))
             }
             Operation::Stop if self.ready && self.can_stop => {
                 digest(("deepseek:stop", &self.public_id, self.turn))
@@ -612,23 +693,52 @@ impl ControlState {
     }
 
     pub async fn prepare<'a>(
-        &self,
+        &'a self,
         plugin: &'a Verified,
         binding: Uuid,
         id: Uuid,
         operation: Operation,
     ) -> Result<Prepared<'a>> {
         self.target(binding, &operation)?;
+        let switch = self.switch_for(&operation)?;
+        let reader = plugin.connect().await?;
         let command = match operation {
             Operation::Resume => Command {
                 action: "resume",
                 body: json!({}),
             },
+            Operation::Compact => Command {
+                action: "compact",
+                body: json!({}),
+            },
+            Operation::Rename(title) => Command {
+                action: "rename",
+                body: json!({"title":title}),
+            },
+            Operation::StopTask(task) => self.stop_task(&reader, task).await?,
             Operation::Settings(selection) => Command {
                 action: "settings",
                 body: serde_json::to_value(selection)?,
             },
+            Operation::Access {
+                mode,
+                revision,
+                confirmed,
+            } => {
+                self.permission_command(&reader, mode, revision, confirmed)
+                    .await?
+            }
+            Operation::Goal(change) => Command {
+                action: "goal",
+                body: serde_json::to_value(change)?,
+            },
             Operation::Send(message) => {
+                if !message.skills.is_empty() {
+                    reader
+                        .skills(&self.sid, false)
+                        .await?
+                        .require(&message.skills)?;
+                }
                 let project = self.project.clone();
                 let directory = self.directory.clone();
                 tokio::task::spawn_blocking(move || message.command(id, &project, &directory))
@@ -650,10 +760,12 @@ impl ControlState {
                 }),
             },
         };
-        let reader = plugin.connect().await?;
         let current = plugin.observe(&reader, &self.public_id).await?;
         ensure!(current.version == self.version, CHANGED);
         Ok(Prepared {
+            before: self,
+            plugin,
+            switch,
             reader,
             sid: current.sid,
             command,
@@ -661,16 +773,49 @@ impl ControlState {
     }
 }
 
+pub(super) fn valid_title(title: &str) -> bool {
+    (1..=120).contains(&title.chars().count())
+        && title.split_whitespace().collect::<Vec<_>>().join(" ") == title
+        && !title.chars().any(|c| {
+            c.is_control()
+                || matches!(c,
+            '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' |
+            '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}')
+        })
+}
+
 // Consume the prepared write exactly once, immediately after the gateway's
 // final authorization check. Reuse the connection that verified this owner.
 pub struct Prepared<'a> {
+    before: &'a ControlState,
+    plugin: &'a Verified,
+    switch: Option<Mode>,
     reader: Reader<'a>,
     sid: String,
     command: Command,
 }
 
 impl Prepared<'_> {
-    pub async fn dispatch(self) -> Result<&'static str> {
+    pub async fn dispatch(self, authorized: impl Fn() -> bool) -> Result<&'static str> {
+        if let Some(mode) = self.switch {
+            self.reader
+                .submit(
+                    &self.sid,
+                    Command {
+                        action: "work-mode",
+                        body: json!({"mode":mode}),
+                    },
+                )
+                .await?;
+            let current = self
+                .plugin
+                .observe(&self.reader, &self.before.public_id)
+                .await?;
+            ensure!(
+                current.confirmed_mode(self.before, mode) && authorized(),
+                CHANGED
+            );
+        }
         self.reader.submit(&self.sid, self.command).await
     }
 }

@@ -11,9 +11,16 @@ use std::{
 use uuid::Uuid;
 
 mod antigravity_queue;
+mod cli_release;
 pub use antigravity_queue::{AntigravityQueue, QueueChange, QueueMode};
 
 pub struct Journal(PathBuf);
+
+struct ArchiveScope<'a> {
+    observed: [u8; 32],
+    target: [u8; 32],
+    members: &'a [Uuid],
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CreationReservation {
@@ -46,24 +53,29 @@ impl Journal {
         // original operation keys and unknown outcomes in the same transaction.
         let legacy_claude: bool = transaction.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='claude_operations'
-             AND instr(sql, ?1) > 0)",
-            ["CHECK(kind IN ('resume','send','stop'))"],
+             AND instr(sql, ?1) = 0)",
+            ["'archive'"],
             |row| row.get(0),
         )?;
         if legacy_claude {
             transaction.execute_batch(
-                "ALTER TABLE claude_operations RENAME TO claude_operations_before_respond",
+                "ALTER TABLE claude_operations RENAME TO claude_operations_previous",
             )?;
         }
         transaction.execute_batch(
             "CREATE TABLE IF NOT EXISTS receipts (
                 host TEXT NOT NULL, thread TEXT NOT NULL, submission TEXT NOT NULL,
                 fingerprint BLOB NOT NULL, outcome TEXT NOT NULL, owner_fingerprint BLOB,
-                operation_kind TEXT,
+                operation_kind TEXT, continuation_target BLOB,
                 PRIMARY KEY(host, thread, submission));
              CREATE TABLE IF NOT EXISTS resume_attempts (
                 host TEXT NOT NULL, thread TEXT NOT NULL, state TEXT NOT NULL,
                 PRIMARY KEY(host, thread));
+             CREATE TABLE IF NOT EXISTS cli_releases (
+                profile BLOB NOT NULL, request TEXT NOT NULL, connection TEXT NOT NULL,
+                instance TEXT NOT NULL, item TEXT NOT NULL,
+                PRIMARY KEY(profile, request, connection));
+             CREATE INDEX IF NOT EXISTS cli_release_connection ON cli_releases(profile, connection);
              CREATE TABLE IF NOT EXISTS creation_receipts (
                 request TEXT PRIMARY KEY NOT NULL,
                 intent_fingerprint BLOB NOT NULL CHECK(length(intent_fingerprint)=32),
@@ -98,16 +110,18 @@ impl Journal {
              CREATE TABLE IF NOT EXISTS claude_operations (
                 session TEXT NOT NULL,
                 operation TEXT NOT NULL,
-                kind TEXT NOT NULL CHECK(kind IN ('resume','send','stop','respond')),
+                kind TEXT NOT NULL CHECK(kind IN ('resume','send','stop','respond','settings','rename','compact','archive')),
                 fingerprint BLOB NOT NULL CHECK(length(fingerprint)=32),
                 outcome TEXT NOT NULL CHECK(outcome IN ('unknown','accepted','rejected')),
+                archive_target BLOB CHECK((kind='archive' AND archive_target IS NOT NULL AND length(archive_target)=32)
+                    OR (kind<>'archive' AND archive_target IS NULL)),
                 PRIMARY KEY(session, operation))",
         )?;
         if legacy_claude {
             transaction.execute_batch(
                 "INSERT INTO claude_operations(session,operation,kind,fingerprint,outcome)
-                 SELECT session,operation,kind,fingerprint,outcome FROM claude_operations_before_respond;
-                 DROP TABLE claude_operations_before_respond;",
+                 SELECT session,operation,kind,fingerprint,outcome FROM claude_operations_previous;
+                 DROP TABLE claude_operations_previous;",
             )?;
         }
         let columns = transaction
@@ -120,6 +134,14 @@ impl Journal {
         if !columns.iter().any(|column| column == "operation_kind") {
             transaction.execute_batch("ALTER TABLE receipts ADD COLUMN operation_kind TEXT")?;
         }
+        if !columns.iter().any(|column| column == "continuation_target") {
+            transaction
+                .execute_batch("ALTER TABLE receipts ADD COLUMN continuation_target BLOB")?;
+        }
+        transaction.execute_batch(
+            "CREATE UNIQUE INDEX IF NOT EXISTS one_continuation_per_turn
+             ON receipts(host,thread,continuation_target) WHERE continuation_target IS NOT NULL",
+        )?;
         transaction.commit()?;
         Ok(Self(path))
     }
@@ -254,23 +276,98 @@ impl Journal {
         fingerprint: [u8; 32],
     ) -> Result<ClaudeOperationReceipt> {
         ensure!(
+            matches!(
+                kind,
+                "resume" | "send" | "stop" | "respond" | "settings" | "rename" | "compact"
+            ),
+            "invalid Claude operation kind"
+        );
+        self.reserve_claude(session, operation, kind, fingerprint, None)
+    }
+
+    pub fn reserve_claude_archive(
+        &self,
+        session: Uuid,
+        operation: Uuid,
+        fingerprint: [u8; 32],
+        observed: [u8; 32],
+        target: [u8; 32],
+        members: &[Uuid],
+    ) -> Result<ClaudeOperationReceipt> {
+        ensure!(
+            members.contains(&session) && members.len() <= 4096,
+            "Claude 归档范围无效"
+        );
+        self.reserve_claude(
+            session,
+            operation,
+            "archive",
+            fingerprint,
+            Some(ArchiveScope {
+                observed,
+                target,
+                members,
+            }),
+        )
+    }
+
+    fn reserve_claude(
+        &self,
+        session: Uuid,
+        operation: Uuid,
+        kind: &str,
+        fingerprint: [u8; 32],
+        archive: Option<ArchiveScope<'_>>,
+    ) -> Result<ClaudeOperationReceipt> {
+        ensure!(
             !session.is_nil() && !operation.is_nil(),
             "invalid Claude operation identity"
         );
-        ensure!(
-            matches!(kind, "resume" | "send" | "stop" | "respond"),
-            "invalid Claude operation kind"
-        );
         let mut connection = open_connection(&self.0)?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(scope) = &archive {
+            transaction.execute(
+                "UPDATE claude_operations SET outcome='accepted' WHERE session=?1 AND kind='archive'
+                 AND outcome='unknown' AND archive_target=?2",
+                params![session.to_string(), &scope.observed[..]],
+            )?;
+            let mut pending = transaction.prepare(
+                "SELECT EXISTS(SELECT 1 FROM claude_operations WHERE session=?1
+                 AND outcome='unknown' AND NOT (session=?2 AND operation=?3))
+                 OR EXISTS(SELECT 1 FROM creation_receipts WHERE runtime_fingerprint=?4 AND state='pending')",
+            )?;
+            for member in scope.members {
+                let runtime = Sha256::digest(member.as_bytes());
+                let unresolved: bool = pending.query_row(
+                    params![
+                        member.to_string(),
+                        session.to_string(),
+                        operation.to_string(),
+                        &runtime[..]
+                    ],
+                    |row| row.get(0),
+                )?;
+                ensure!(!unresolved, "Claude 会话或子会话还有待核对的操作");
+            }
+        }
+        if matches!(kind, "rename" | "compact") {
+            let pending: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM claude_operations
+                 WHERE session=?1 AND operation<>?2 AND kind=?3 AND outcome='unknown')",
+                params![session.to_string(), operation.to_string(), kind],
+                |row| row.get(0),
+            )?;
+            ensure!(!pending, "原会话还有待核对的 Claude {kind} 请求");
+        }
         let inserted = transaction.execute(
-            "INSERT INTO claude_operations(session,operation,kind,fingerprint,outcome)
-             VALUES (?1,?2,?3,?4,'unknown') ON CONFLICT DO NOTHING",
+            "INSERT INTO claude_operations(session,operation,kind,fingerprint,outcome,archive_target)
+             VALUES (?1,?2,?3,?4,'unknown',?5) ON CONFLICT DO NOTHING",
             params![
                 session.to_string(),
                 operation.to_string(),
                 kind,
-                &fingerprint[..]
+                &fingerprint[..],
+                archive.as_ref().map(|scope| &scope.target[..])
             ],
         )?;
         if inserted == 1 {
@@ -501,6 +598,11 @@ impl Journal {
         Ok(())
     }
 
+    pub fn can_continue_task(&self, thread: Uuid, turn: &str) -> Result<bool> {
+        let connection = open_connection(&self.0)?;
+        continuation_available(&connection, thread, &Sha256::digest(turn))
+    }
+
     /// A missing local process cannot establish the result of a previous write.
     #[cfg(windows)]
     pub fn has_pending_codex_writes(&self) -> Result<bool> {
@@ -655,6 +757,18 @@ fn request_fingerprint(owner: &CodexOwnerIdentity, operation: &Operation) -> Res
     Ok(Sha256::digest(serialized).into())
 }
 
+// The source turn remains consumed across process and proxy generations. The
+// owner fingerprint is checked separately before returning a prior receipt.
+fn continuation_available(connection: &Connection, thread: Uuid, target: &[u8]) -> Result<bool> {
+    Ok(connection.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM receipts WHERE host='local' AND thread=?1 AND
+         (continuation_target=?2 OR (outcome NOT IN ('accepted','rejected') AND
+          (operation_kind IS NULL OR operation_kind IN ('send','continueTask','goal','answerAsyncQuestion')))))",
+        params![thread.to_string(), target],
+        |row| row.get(0),
+    )?)
+}
+
 fn operation_kind(operation: &Operation) -> &'static str {
     match operation {
         Operation::Rename { .. } => "rename",
@@ -663,6 +777,8 @@ fn operation_kind(operation: &Operation) -> &'static str {
         Operation::Organization { .. } => "organization",
         Operation::Delete { .. } => "delete",
         Operation::Send { .. } => "send",
+        Operation::ContinueTask { .. } => "continueTask",
+        Operation::Goal { .. } => "goal",
         Operation::AnswerAsyncQuestion { .. } => "answerAsyncQuestion",
         Operation::Stop { .. } => "stop",
     }
@@ -678,26 +794,50 @@ impl Receipts for Journal {
         let owner_digest = owner_fingerprint(owner)?;
         let request_digest = request_fingerprint(owner, operation)?;
         let kind = operation_kind(operation);
-        let connection = open_connection(&self.0)?;
-        let inserted = connection.execute(
-            "INSERT INTO receipts (host,thread,submission,fingerprint,outcome,owner_fingerprint,operation_kind)
-             VALUES (?1,?2,?3,?4,'unknown',?5,?6) ON CONFLICT DO NOTHING",
-            params![
-                "local",
-                owner.thread.thread_id.to_string(),
-                id.to_string(),
-                &request_digest[..],
-                &owner_digest[..],
-                kind,
-            ],
-        )?;
-        if inserted == 1 {
-            return Ok(None);
+        let thread = owner.thread.thread_id;
+        let mut connection = open_connection(&self.0)?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let target = match operation {
+            Operation::ContinueTask { turn } => Some(Sha256::digest(turn)),
+            _ => None,
+        };
+        let target = target.as_ref().map(|digest| &digest[..]);
+        let available = match target {
+            Some(target) => continuation_available(&transaction, thread, target)?,
+            None => true,
+        };
+        if available {
+            let inserted = transaction.execute(
+                "INSERT INTO receipts (host,thread,submission,fingerprint,outcome,owner_fingerprint,operation_kind,continuation_target)
+                 VALUES ('local',?1,?2,?3,'unknown',?4,?5,?6) ON CONFLICT DO NOTHING",
+                params![thread.to_string(), id.to_string(), &request_digest[..], &owner_digest[..], kind, target],
+            )?;
+            if inserted == 1 {
+                transaction.commit()?;
+                return Ok(None);
+            }
         }
-        let (previous_request, previous_owner, previous_kind, outcome): (Vec<u8>, Option<Vec<u8>>, Option<String>, String) = connection.query_row(
-            "SELECT fingerprint,owner_fingerprint,operation_kind,outcome FROM receipts WHERE host=?1 AND thread=?2 AND submission=?3",
-            params!["local", owner.thread.thread_id.to_string(), id.to_string()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?;
+        // A conflicting submission ID takes precedence over a turn match.
+        let previous = transaction
+            .query_row(
+                "SELECT fingerprint,owner_fingerprint,operation_kind,outcome FROM receipts
+             WHERE host='local' AND thread=?1 AND (submission=?2 OR continuation_target=?3)
+             ORDER BY submission=?2 DESC LIMIT 1",
+                params![thread.to_string(), id.to_string(), target],
+                |row| {
+                    Ok((
+                        row.get::<_, Vec<u8>>(0)?,
+                        row.get::<_, Option<Vec<u8>>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((previous_request, previous_owner, previous_kind, outcome)) = previous else {
+            anyhow::bail!("a Codex submission is still pending");
+        };
+        transaction.commit()?;
         let Some(previous_owner) = previous_owner else {
             return Ok(Some(Delivery::Unknown));
         };
@@ -903,6 +1043,7 @@ mod tests {
     fn send() -> Operation {
         Operation::Send {
             text: "hello".into(),
+            work_mode: None,
             skills: vec![],
             references: vec![],
             attachments: vec![],
@@ -1019,6 +1160,53 @@ mod tests {
         assert!(journal.reserve_resume(thread)?);
         journal.finish_resume(thread, true)?;
         assert!(journal.reserve_resume(thread)?);
+        Ok(())
+    }
+
+    #[test]
+    fn task_continuation_is_bound_to_the_original_turn_across_restarts() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = crate::Directory::open(temp.path().join("profile"))?;
+        let journal = Journal::open(&dir)?;
+        let mut owner = owner();
+        let thread = owner.thread.thread_id;
+        let operation = Operation::ContinueTask {
+            turn: "original".into(),
+        };
+        let next = Operation::ContinueTask {
+            turn: "next".into(),
+        };
+        let send_id = Uuid::new_v4();
+        let id = Uuid::new_v4();
+        assert_eq!(journal.reserve(&owner, send_id, &send())?, None);
+        assert!(!journal.can_continue_task(thread, "original")?);
+        assert!(journal.reserve(&owner, id, &operation).is_err());
+        journal.finish(&owner, send_id, Delivery::Accepted)?;
+        assert!(journal.can_continue_task(thread, "original")?);
+        assert!(journal.reserve(&owner, send_id, &operation).is_err());
+        assert_eq!(journal.reserve(&owner, id, &operation)?, None);
+        let journal = Journal::open(&dir)?;
+        assert_eq!(
+            journal.reserve(&owner, Uuid::new_v4(), &operation)?,
+            Some(Delivery::Unknown)
+        );
+        assert!(!journal.can_continue_task(thread, "next")?);
+        journal.finish(&owner, id, Delivery::Accepted)?;
+        assert_eq!(
+            journal.reserve(&owner, id, &operation)?,
+            Some(Delivery::Accepted)
+        );
+        assert_eq!(
+            journal.reserve(&owner, Uuid::new_v4(), &operation)?,
+            Some(Delivery::Accepted)
+        );
+        assert!(!journal.can_continue_task(thread, "original")?);
+        assert!(journal.can_continue_task(thread, "next")?);
+        assert!(journal.reserve(&owner, id, &next).is_err());
+        assert!(journal.reserve(&owner, send_id, &operation).is_err());
+        owner.proxy_generation += 1;
+        assert!(journal.reserve(&owner, Uuid::new_v4(), &operation).is_err());
+        assert_eq!(journal.reserve(&owner, Uuid::new_v4(), &next)?, None);
         Ok(())
     }
 
@@ -1202,6 +1390,47 @@ mod tests {
     }
 
     #[test]
+    fn work_modes_and_goal_changes_cannot_reuse_a_receipt_after_restart() -> Result<()> {
+        use bridge_domain::codex_modes::{CollaborationMode, GoalChange};
+        let temp = tempfile::tempdir()?;
+        let dir = crate::Directory::open(temp.path().join("profile"))?;
+        let owner = owner();
+        let journal = Journal::open(&dir)?;
+        let send = |work_mode| Operation::Send {
+            text: "request".into(),
+            work_mode,
+            skills: vec![],
+            references: vec![],
+            attachments: vec![],
+        };
+        let id = Uuid::new_v4();
+        let plan = send(Some(CollaborationMode::Plan));
+        assert_eq!(journal.reserve(&owner, id, &plan)?, None);
+        let create = Operation::Goal {
+            change: GoalChange::Create {
+                objective: "request".into(),
+            },
+        };
+        let goal_id = Uuid::new_v4();
+        assert_eq!(journal.reserve(&owner, goal_id, &create)?, None);
+        drop(journal);
+        let journal = Journal::open(&dir)?;
+        assert_eq!(journal.reserve(&owner, id, &plan)?, Some(Delivery::Unknown));
+        assert!(
+            journal
+                .reserve(&owner, id, &send(Some(CollaborationMode::Default)))
+                .is_err()
+        );
+        assert!(journal.reserve(&owner, id, &create).is_err());
+        assert_eq!(
+            journal.reserve(&owner, goal_id, &create)?,
+            Some(Delivery::Unknown)
+        );
+        assert!(journal.reserve(&owner, goal_id, &send(None)).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn send_receipt_fingerprint_includes_selected_skills() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let dir = crate::Directory::open(temp.path().join("profile"))?;
@@ -1210,6 +1439,7 @@ mod tests {
         let id = Uuid::new_v4();
         let first = Operation::Send {
             text: "same prompt".into(),
+            work_mode: None,
             skills: vec!["skill-a".into()],
             references: vec![],
             attachments: vec![],
@@ -1222,6 +1452,7 @@ mod tests {
                     id,
                     &Operation::Send {
                         text: "same prompt".into(),
+                        work_mode: None,
                         skills: vec!["skill-b".into()],
                         references: vec![],
                         attachments: vec![],
@@ -1241,6 +1472,7 @@ mod tests {
         let id = Uuid::new_v4();
         let operation = Operation::Send {
             text: "inspect".into(),
+            work_mode: None,
             skills: vec![],
             references: vec![bridge_domain::WorkspaceReference {
                 name: "brief.txt".into(),
@@ -1259,6 +1491,7 @@ mod tests {
                     id,
                     &Operation::Send {
                         text: "inspect".into(),
+                        work_mode: None,
                         skills: vec![],
                         references: vec![bridge_domain::WorkspaceReference {
                             name: "other.txt".into(),
@@ -1312,6 +1545,7 @@ mod tests {
                 id,
                 &Operation::Send {
                     text: "different".into(),
+                    work_mode: None,
                     skills: vec![],
                     references: vec![],
                     attachments: vec![],
@@ -1334,18 +1568,33 @@ mod tests {
 
     #[test]
     fn concurrent_duplicate_reservations_have_one_dispatch_winner() -> Result<()> {
+        let id = Uuid::new_v4();
+        assert_single_dispatch(send(), || id)
+    }
+
+    #[test]
+    fn concurrent_continuations_with_different_ids_have_one_dispatch_winner() -> Result<()> {
+        assert_single_dispatch(
+            Operation::ContinueTask {
+                turn: "interrupted".into(),
+            },
+            Uuid::new_v4,
+        )
+    }
+
+    fn assert_single_dispatch(operation: Operation, next_id: impl Fn() -> Uuid) -> Result<()> {
         let temp = tempfile::tempdir()?;
         let dir = crate::Directory::open(temp.path().join("profile"))?;
         let journal = Arc::new(Journal::open(&dir)?);
         let owner = Arc::new(owner());
-        let operation = Arc::new(send());
-        let id = Uuid::new_v4();
+        let operation = Arc::new(operation);
         let worker_count = 12;
         let barrier = Arc::new(Barrier::new(worker_count));
         let dispatches = Arc::new(AtomicUsize::new(0));
         let mut workers = Vec::new();
 
         for _ in 0..worker_count {
+            let id = next_id();
             let journal = journal.clone();
             let owner = owner.clone();
             let operation = operation.clone();
@@ -1497,7 +1746,7 @@ mod tests {
     }
 
     #[test]
-    fn claude_approval_migration_preserves_unknown_and_settled_operations() -> Result<()> {
+    fn claude_control_migration_preserves_unknown_and_settled_operations() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let dir = crate::Directory::open(temp.path().join("profile"))?;
         let session = Uuid::new_v4();
@@ -1539,6 +1788,42 @@ mod tests {
             ClaudeOperationReceipt::Accepted,
         )?;
         let reopened = Journal::open(&dir)?;
+        let rename = Uuid::new_v4();
+        assert_eq!(
+            reopened.reserve_claude_operation(session, rename, "rename", [4; 32])?,
+            ClaudeOperationReceipt::Reserved
+        );
+        let reopened = Journal::open(&dir)?;
+        assert_eq!(
+            reopened.reserve_claude_operation(session, rename, "rename", [4; 32])?,
+            ClaudeOperationReceipt::Unknown
+        );
+        assert!(
+            reopened
+                .reserve_claude_operation(session, Uuid::new_v4(), "rename", [4; 32])
+                .is_err()
+        );
+        reopened.finish_claude_operation(
+            session,
+            rename,
+            "rename",
+            [4; 32],
+            ClaudeOperationReceipt::Accepted,
+        )?;
+        assert_eq!(
+            reopened.reserve_claude_operation(session, rename, "rename", [4; 32])?,
+            ClaudeOperationReceipt::Accepted
+        );
+        let settings = Uuid::new_v4();
+        assert_eq!(
+            reopened.reserve_claude_operation(session, settings, "settings", [3; 32])?,
+            ClaudeOperationReceipt::Reserved
+        );
+        assert_eq!(
+            Journal::open(&dir)?
+                .reserve_claude_operation(session, settings, "settings", [3; 32])?,
+            ClaudeOperationReceipt::Unknown
+        );
         assert_eq!(
             reopened.reserve_claude_operation(session, respond, "respond", [1; 32])?,
             ClaudeOperationReceipt::Accepted
@@ -1547,6 +1832,101 @@ mod tests {
             reopened
                 .reserve_claude_operation(session, respond, "respond", [2; 32])
                 .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn claude_archive_reconciles_only_exact_state_and_checks_unresolved_descendants() -> Result<()>
+    {
+        let temp = tempfile::tempdir()?;
+        let dir = crate::Directory::open(temp.path().join("profile"))?;
+        let root = Uuid::new_v4();
+        let child = Uuid::new_v4();
+        let operation = Uuid::new_v4();
+        let pending = Uuid::new_v4();
+        let reserve = |op, observed| {
+            Journal::open(&dir)?.reserve_claude_archive(
+                root,
+                op,
+                [2; 32],
+                observed,
+                [3; 32],
+                &[root, child],
+            )
+        };
+        let journal = Journal::open(&dir)?;
+        journal.reserve_claude_operation(child, pending, "send", [1; 32])?;
+        assert!(reserve(operation, [0; 32]).is_err());
+        journal.finish_claude_operation(
+            child,
+            pending,
+            "send",
+            [1; 32],
+            ClaudeOperationReceipt::Accepted,
+        )?;
+        assert_eq!(
+            reserve(operation, [0; 32])?,
+            ClaudeOperationReceipt::Reserved
+        );
+        assert_eq!(
+            reserve(operation, [4; 32])?,
+            ClaudeOperationReceipt::Unknown
+        );
+        assert!(reserve(Uuid::new_v4(), [4; 32]).is_err());
+        assert_eq!(
+            reserve(operation, [3; 32])?,
+            ClaudeOperationReceipt::Accepted
+        );
+        assert_eq!(
+            reserve(operation, [0; 32])?,
+            ClaudeOperationReceipt::Accepted
+        );
+        assert!(
+            journal
+                .reserve_claude_archive(root, operation, [5; 32], [3; 32], [0; 32], &[root])
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn claude_compaction_is_bound_to_its_intent_across_reopen() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let session = Uuid::new_v4();
+        let operation = Uuid::new_v4();
+        let dir = crate::Directory::open(temp.path().join("profile"))?;
+        let journal = Journal::open(&dir)?;
+        assert_eq!(
+            journal.reserve_claude_operation(session, operation, "compact", [1; 32])?,
+            ClaudeOperationReceipt::Reserved
+        );
+        drop(journal);
+        let journal = Journal::open(&dir)?;
+        assert_eq!(
+            journal.reserve_claude_operation(session, operation, "compact", [1; 32])?,
+            ClaudeOperationReceipt::Unknown
+        );
+        assert!(
+            journal
+                .reserve_claude_operation(session, Uuid::new_v4(), "compact", [1; 32])
+                .is_err()
+        );
+        assert!(
+            journal
+                .reserve_claude_operation(session, operation, "compact", [2; 32])
+                .is_err()
+        );
+        journal.finish_claude_operation(
+            session,
+            operation,
+            "compact",
+            [1; 32],
+            ClaudeOperationReceipt::Accepted,
+        )?;
+        assert_eq!(
+            journal.reserve_claude_operation(session, operation, "compact", [1; 32])?,
+            ClaudeOperationReceipt::Accepted
         );
         Ok(())
     }

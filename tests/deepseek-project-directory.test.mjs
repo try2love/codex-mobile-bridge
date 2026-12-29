@@ -8,15 +8,16 @@ const folder=await mkdtemp(join('.tmp','dsh-project-directory-'));
 const endpoint=join(folder,'endpoint.json'),configPath=join(folder,'config.json');
 await writeFile(configPath,JSON.stringify({token:'project-fixture',endpoint}));
 const calls=[],disposers=[],workspaces=[];
-const ctx={
-  sessionController:{list:async()=>({items:workspaces.flatMap(workspace=>workspace.sessionIds.map(sessionId=>({sessionId,cwd:workspace.path,running:false})))}),
+const ctx={profileContext:{runtimeVersion:'0.4.0-rc.1'},
+  sessionController:{list:async()=>({items:workspaces.flatMap(workspace=>workspace.sessionIds.map(sessionId=>({sessionId,cwd:workspace.directory,running:false})))}),
     create:async value=>{calls.push(value);const workspace=workspaces.find(row=>row.id===value.workspaceId);assert.ok(workspace,'Native project creation must include workspaceId');workspace.sessionIds.push(value.sessionId);return {sessionId:value.sessionId};},
     rename:async value=>calls.push(value),
     selectModel:async value=>{calls.push({selection:value});return {selected:{provider:value.provider,model:value.model,reasoningEffort:value.reasoningEffort}};},
     prompt:async()=>{throw Error('Project creation must not call a model');}},
   workspaceRegistry:{list:()=>workspaces,
-    resolveByPath:async path=>workspaces.find(row=>row.path===path),
-    create:async path=>{const row={id:'native-workspace',path,title:'Project',sessionIds:[]};workspaces.push(row);return row;}},
+    environments:{mainDirectory:id=>workspaces.find(row=>row.defaultEnvironmentId===id).directory},
+    resolveByPath:async path=>workspaces.find(row=>row.directory===path),
+    create:async path=>{const row={id:'native-workspace',defaultEnvironmentId:'native-env',directory:path,title:'Project',sessionIds:[]};workspaces.push(row);return row;}},
   on:()=>{},effect:setup=>disposers.push(setup()),
 };
 await apply(ctx,{configPath});
@@ -35,7 +36,7 @@ try{
   assert.equal(created.status,200);
   assert.deepEqual(calls,[{sessionId:'session-explicit-project',workspaceId:'native-workspace'},{sessionId:'session-explicit-project',title:'New project'}]);
   assert.equal(workspaces.length,1);
-  assert.equal(workspaces[0].path,cwd);
+  assert.equal(workspaces[0].directory,cwd);
   assert.deepEqual(workspaces[0].sessionIds,['session-explicit-project']);
   assert.equal((await(await request('projects')).json()).projects[0].workspaceId,'native-workspace');
   await request('create',{id:'same-project',projectDirectory});

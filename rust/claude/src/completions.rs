@@ -152,13 +152,8 @@ fn inspect(
 
 fn completion(line: &[u8], session: Uuid) -> Option<Uuid> {
     let event: Value = serde_json::from_slice(line).ok()?;
-    if event["type"] != "assistant"
+    if !super::timing::main_reply(&event)
         || event["sessionId"] != session.to_string()
-        || !matches!(event.get("isSidechain"), None | Some(Value::Bool(false)))
-        || !matches!(
-            event.get("isApiErrorMessage"),
-            None | Some(Value::Bool(false))
-        )
         || event["message"]["role"] != "assistant"
         || event["message"]["stop_reason"] != "end_turn"
     {

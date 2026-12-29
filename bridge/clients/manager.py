@@ -23,7 +23,7 @@ from concurrent.futures import Future
 from bridge.features.sessions.offline_delivery import (
     DeliveryBlocked, admit as admit_delivery, fingerprint as delivery_fingerprint, proof as delivery_proof, require_intent)
 from bridge.clients.claude.accounts import ClaudeLoginDatabaseUnavailable
-from bridge.clients.deepseek.adapter import DeepSeek, BRIDGE_REVISION, LIFECYCLE_REVISIONS, UPDATE_REASON
+from bridge.clients.deepseek.adapter import DeepSeek, BRIDGE_REVISION, current_protocol, UPDATE_REASON
 from bridge.clients.errors import (BridgeUnavailable, HistoryPageTooLarge,
                                    TaskStateUnavailable, ResumePreflightBlocked)
 from bridge.clients.codex.catalog import ModelStore, MODEL_REFRESH_SECONDS
@@ -46,7 +46,7 @@ from bridge.features.sessions.organization import OrganizationNotSent
 from bridge.features.sessions.suggestions import SuggestionCache
 from bridge.clients import desktop_suggestions
 from bridge.features.sessions.create import project_directory, project_directory_listing
-from bridge.clients.codex.remote import ssh_read, payload
+from bridge.clients.codex.remote import creation_source, ssh_read, payload
 from bridge.resources import source_text
 
 READS = {'list', 'detail', 'catalog', 'projects', 'create-models', 'account', 'access', 'organization', 'tasks',
@@ -1635,7 +1635,7 @@ class DesktopSessions:
     def _project_directory(self, environment, path, create=False, expected=None):
         if environment['host'] == 'local':
             return project_directory(path, create, expected)
-        source = source_text('features/sessions/create.py')
+        source = creation_source()
         source += '\nprint(json.dumps(project_directory(**' + payload({
             'value': path, 'create': create, 'expected': expected}) + ')))\n'
         return self._project_read(environment, source)
@@ -1659,7 +1659,7 @@ class DesktopSessions:
             selected = self._project_environment(provider, environment)
             if selected['host'] == 'local':
                 return project_directory_listing(path, hidden, name, identity)
-            source = source_text('features/sessions/create.py')
+            source = creation_source()
             source += '\nprint(json.dumps(project_directory_listing(**' + payload({
                 'value': path, 'hidden': hidden, 'name': name, 'identity': identity}) + ')))\n'
             return self._project_read(selected, source)
@@ -3352,7 +3352,7 @@ class DesktopSessions:
             endpoint = self._deepseek_endpoint(adapter)
             if len(hosts) != 1 or not endpoint or endpoint.get('pid') != hosts[0]:
                 raise ValueError(unknown)
-            if status.get('bridgeRevision') not in LIFECYCLE_REVISIONS:
+            if not current_protocol(status):
                 raise ValueError('当前 Harness 接入版本无法核对任务状态，请在电脑端退出 Harness 后再连接')
         try:
             listing = (adapter.call('list', timeout=8) if native_confirmation else
@@ -3370,7 +3370,7 @@ class DesktopSessions:
                row.get('status') in ('active', 'running', 'waiting', 'busy')) for row in sessions):
             raise ValueError('有任务运行或等待确认，请先结束任务再关闭或重启客户端')
         if (listing.get('complete') is not True or
-                provider == 'deepseek' and listing.get('bridgeRevision') not in LIFECYCLE_REVISIONS or
+                provider == 'deepseek' and not current_protocol(listing) or
                 any(not isinstance(row, dict) or row.get('status') not in ('idle', 'stopped', 'completed') or
                     row.get('runtimeKnown') is not True for row in sessions)):
             raise TaskStateUnavailable(unknown)

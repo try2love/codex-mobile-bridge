@@ -199,6 +199,18 @@ fn source(profiles: &ClientProfiles, entry: Option<&str>) -> Result<Option<Sourc
         .map_err(|_| anyhow::anyhow!("无法核验 Claude Desktop 当前配置，请检查接入后重试"))
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(in crate::desktop) fn desktop_binding(
+    profiles: &ClientProfiles,
+) -> Option<(&'static str, String)> {
+    match source(profiles, None) {
+        Ok(Some(source)) if source.connection.is_some() => Some(("api", source.identity)),
+        Ok(None) => Some(("official", String::new())),
+        // A signed connection can still project history without an account.
+        _ => None,
+    }
+}
+
 fn result(source: &Source, record: Option<ModelCatalogRecord>, failed: bool) -> Result<Value> {
     let mut value = json!({"provider":"claude"});
     let mut group = json!({"surface":"api", "name":source.name});
@@ -276,6 +288,21 @@ impl Console {
             .await??
         };
         let Some(mut current) = current else {
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            if matches!(entry.as_deref(), None | Some("claude")) && self.claude_desktop.connected()
+            {
+                let catalog = self
+                    .claude_desktop
+                    .read(bridge_providers::claude_desktop::Read::OfficialModels)
+                    .await?;
+                ensure!(
+                    spawn_blocking(move || source(&profiles, entry.as_deref()))
+                        .await??
+                        .is_none(),
+                    "账号已切换，请重新打开模型设置"
+                );
+                return Ok(catalog);
+            }
             return Ok(
                 json!({"models":[],"groups":[],"notice":"Claude 官方账号未提供可离线读取的模型目录；连接 Desktop 后已有的缓存仍可查看"}),
             );

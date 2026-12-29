@@ -503,12 +503,13 @@ class ClaudeCliContract(unittest.TestCase):
         owner = Mock(origin=self.profile['origin'], process=process, active=False,
                      model=None, permission='plan', events=[])
         owner.pending = {}
-        owner.catalog = {'models': [{'value': 'fixture-model', 'displayName': 'Fixture'}]}
+        owner.catalog = {'models': [{'value': 'fixture-model', 'resolvedModel': 'fixture-model', 'displayName': 'Fixture'}]}
         owner.condition = threading.Condition()
         owner.error = None
         owner.control.return_value = {'mode': 'default'}
         owner.control.side_effect = lambda request: (
             {'mode': request['mode']} if request['subtype'] == 'set_permission_mode' else
+            {'model': 'fixture-model'} if request['subtype'] == 'set_model' else
             {'applied': {'model': 'fixture-model'}} if request['subtype'] == 'get_settings' else {})
         self.cli.owned[self.native] = owner
         self.assertEqual(self.cli.call('send', self.sid, {'text': 'new fixture message'})['status'], 'accepted')
@@ -532,9 +533,10 @@ class ClaudeCliContract(unittest.TestCase):
         owner.control.assert_called_with({'subtype': 'interrupt'})
 
     def test_catalog_uses_only_native_loaded_user_project_and_plugin_commands(self):
-        catalog = {'commands': [{'name': 'review', 'description': 'User skill'},
+        catalog = {'models': [], 'commands': [{'name': 'review', 'description': 'User skill'},
                     {'name': 'sample:check', 'description': 'Enabled plugin skill'},
                     {'name': 'private', 'userInvocable': False}, {'name': 'legacy', 'user_invocable': False},
+                    {'name': 'legacy-positive', 'user_invocable': True},
                     {'name': 'hidden', 'hidden': True}, {'name': 'disabled', 'enabled': False},
                     {'name': 'compact', 'builtin': True}, {'name': 'invalid name'}]}
         names = {row['id']: row for row in _skill_catalog(catalog)}
@@ -553,6 +555,7 @@ class ClaudeCliContract(unittest.TestCase):
         skills = self.cli.call('catalog', self.sid, {'section': 'skills', 'refresh': True})
         self.assertEqual({row['id'] for row in skills['skills']}, set(names))
         owner.control.assert_not_called()
+        owner.control.return_value = {'applied': {'model': 'fixture-model'}}
         self.assertEqual({row['id'] for row in self.cli.call('catalog', self.sid, {})['skills']}, set(names))
         with self.assertRaisesRegex(ValueError, '不可用'):
             self.cli.call('send', self.sid, {'text': 'try', 'plugins': ['private']})
@@ -788,7 +791,7 @@ class ClaudeCliModelContract(unittest.TestCase):
                 choice = request['model']
                 self.state['model'] = next((row['resolvedModel'] for row in self.native_models
                                             if row['value'] == choice), choice)
-                return {}
+                return {'model': self.state['model']}
             if subtype == 'apply_flag_settings':
                 self.state['flag'] = request['settings']['effortLevel']
                 self.state['effort'] = self.state['flag'] or 'medium'
@@ -861,7 +864,7 @@ class ClaudeCliModelContract(unittest.TestCase):
         self.assertEqual(self.state['model'], 'claude-sonnet-5-5')
         self.assertEqual(self.state['effort'], 'high')
         self.assertEqual(self.owner.model, 'claude-sonnet-5-5')
-        self.assertIn({'subtype': 'set_model', 'model': 'claude-sonnet-5-5'}, self.calls)
+        self.assertIn({'subtype': 'set_model', 'model': 'sonnet'}, self.calls)
         self.assertIn({'subtype': 'apply_flag_settings', 'settings': {'effortLevel': 'high'}}, self.calls)
         _set_cli_settings(self.owner, {'model': 'default', 'effort': 'auto'})
         self.assertEqual(_cli_catalog(self.owner, {'model': 'historical'})['currentModel'], 'claude-opus-5-5')
@@ -883,73 +886,36 @@ class ClaudeCliModelContract(unittest.TestCase):
             _set_cli_settings(self.owner, {'model': 'claude-sonnet-5-5'})
         self.assertIsNone(self.owner.model)
 
-    def test_legacy_initialize_models_keep_confirmed_set_model_without_list_models(self):
-        calls = []
-        applied = {'model': 'claude-sonnet-4-6', 'effort': 'max'}
-        def control(request):
-            calls.append(request)
-            if request['subtype'] == 'get_settings':
-                return {'applied': dict(applied), 'sources': []}
-            if request['subtype'] == 'set_model':
-                applied['model'] = 'claude-haiku-4-5-20251001'
-                return {}
-            if request['subtype'] == 'list_models':
-                raise ClaudeControlRejected('Unsupported control request subtype: list_models')
-            if request['subtype'] == 'apply_flag_settings':
-                applied['effort'] = request['settings']['effortLevel']
-                return {}
-            return {}
-        owner = SimpleNamespace(catalog={'models': [
-            {'value': 'sonnet', 'displayName': 'Sonnet', 'supportsEffort': True,
-             'supportedEffortLevels': ['low', 'medium', 'high', 'max']},
-            {'value': 'haiku', 'displayName': 'Haiku'}]}, model=None, control=control)
-        public = {'model': 'sonnet'}
-        result = _cli_catalog(owner, public)
-        self.assertEqual([row['id'] for row in result['models']], ['sonnet', 'haiku'])
-        self.assertEqual(result['currentModel'], 'claude-sonnet-4-6')
-        self.assertEqual(result['currentEffort'], 'max')
-        self.assertEqual(result['models'][0]['efforts'], ['auto', 'low', 'medium', 'high', 'max'])
-        self.assertEqual(result['capabilities'], {'models': True, 'manualModels': True, 'manualEffort': True, 'effort': True, 'skills': True})
-        self.assertEqual(calls, [{'subtype': 'get_settings'}])
-        with self.assertRaisesRegex(BridgeUnavailable, '不支持刷新模型目录'):
-            _cli_catalog(owner, public, refresh=True)
-        self.assertEqual(calls[-1], {'subtype': 'list_models'})
-        count = len(calls)
-        with self.assertRaisesRegex(BridgeUnavailable, '不支持刷新模型目录'):
-            _cli_catalog(owner, public, refresh=True)
-        self.assertEqual(len(calls), count)
-        with self.assertRaisesRegex(ValueError, '不支持此思考强度'):
-            _set_cli_settings(owner, {'model': 'haiku', 'effort': 'high'})
-        _set_cli_settings(owner, {'model': 'haiku'})
-        self.assertIn({'subtype': 'set_model', 'model': 'haiku'}, calls)
-        self.assertEqual(_cli_selection(owner, public),
-                         {'currentModel': 'claude-haiku-4-5-20251001', 'currentEffort': 'max'})
+    def test_unresolved_or_legacy_model_rows_do_not_authorize_settings(self):
+        for row in ({'value': 'sonnet', 'displayName': 'Sonnet'},
+                    {'id': 'sonnet', 'name': 'Sonnet', 'resolvedModel': 'claude-sonnet'}):
+            self.owner.catalog = {'models': [row]}
+            with self.assertRaisesRegex(BridgeUnavailable, '当前协议'):
+                _cli_catalog(self.owner, {'model': 'sonnet'})
+            with self.assertRaisesRegex(BridgeUnavailable, '当前协议'):
+                _set_cli_settings(self.owner, {'model': 'sonnet'})
+        self.assertEqual(self.calls, [])
 
-    def test_unconfirmed_model_refresh_does_not_mark_protocol_unsupported(self):
-        def control(request):
-            if request['subtype'] == 'list_models':
-                raise BridgeUnavailable('Claude Code 控制请求未确认')
-            return {'applied': {'model': 'fixture-model'}}
-        owner = SimpleNamespace(catalog={'models': [{'value': 'fixture-model'}]}, model=None,
-                                control=control)
-        with self.assertRaisesRegex(BridgeUnavailable, '未确认'):
-            _cli_catalog(owner, {'model': 'fixture-model'}, refresh=True)
-        self.assertFalse(getattr(owner, 'model_list_unsupported', False))
+    def test_invalid_refresh_never_replaces_verified_models(self):
+        before = list(self.owner.catalog['models'])
+        self.native_models = [{'value': 'sonnet'}]
+        with self.assertRaisesRegex(BridgeUnavailable, '当前协议'):
+            _cli_catalog(self.owner, {}, refresh=True)
+        self.assertEqual(self.owner.catalog['models'], before)
 
-    def test_legacy_set_model_without_success_ack_does_not_update_selection(self):
+    def test_missing_model_confirmation_never_changes_effort(self):
         def control(request):
             if request['subtype'] == 'get_settings':
                 return {'applied': {'model': 'claude-sonnet-4-6'}}
-            raise BridgeUnavailable('Claude Code 控制请求未确认')
-        owner = SimpleNamespace(catalog={'models': [{'value': 'haiku'}]}, model=None,
-                                control=Mock(side_effect=control))
+            return {}
+        self.owner.control = Mock(side_effect=control)
         with self.assertRaisesRegex(BridgeUnavailable, '未确认'):
-            _set_cli_settings(owner, {'model': 'haiku'})
-        self.assertIsNone(owner.model)
-        self.assertEqual([call.args[0]['subtype'] for call in owner.control.call_args_list],
+            _set_cli_settings(self.owner, {'model': 'claude-sonnet-5-5', 'effort': 'high'})
+        self.assertIsNone(self.owner.model)
+        self.assertEqual([call.args[0]['subtype'] for call in self.owner.control.call_args_list],
                          ['get_settings', 'set_model'])
 
-    def test_legacy_effort_flag_ack_does_not_claim_ineffective_level(self):
+    def test_effort_flag_ack_does_not_claim_ineffective_level(self):
         state = {'model': 'claude-sonnet-4-6', 'effort': 'max', 'flag': None}
         def control(request):
             subtype = request['subtype']
@@ -957,34 +923,36 @@ class ClaudeCliModelContract(unittest.TestCase):
                 return {'applied': {'model': state['model'], 'effort': state['effort']},
                         'sources': [{'source': 'flagSettings', 'settings': {'effortLevel': state['flag']}}]}
             if subtype == 'set_model':
-                return {}
+                return {'model': state['model']}
             if subtype == 'apply_flag_settings':
                 state['flag'] = request['settings']['effortLevel']
                 return {}
             raise AssertionError(request)
-        owner = SimpleNamespace(catalog={'models': [{'value': 'sonnet', 'supportsEffort': True,
+        owner = SimpleNamespace(catalog={'models': [{'value': 'sonnet', 'displayName': 'Sonnet',
+                  'resolvedModel': 'claude-sonnet-4-6', 'supportsEffort': True,
                   'supportedEffortLevels': ['low', 'medium', 'high', 'max']}]}, model=None, control=control)
         with self.assertRaisesRegex(BridgeUnavailable, '未确认'):
-            _set_cli_settings(owner, {'model': 'sonnet', 'effort': 'high'})
+            _set_cli_settings(owner, {'model': 'claude-sonnet-4-6', 'effort': 'high'})
         self.assertEqual(state['flag'], 'high')
         self.assertEqual(state['effort'], 'max')
         self.assertIsNone(owner.model)
 
-    def test_legacy_alias_and_effort_are_confirmed_by_ack_and_applied_level(self):
+    def test_alias_and_effort_are_confirmed_by_ack_and_applied_level(self):
         state = {'model': 'old-model', 'effort': 'medium'}
         def control(request):
             if request['subtype'] == 'get_settings':
                 return {'applied': dict(state), 'sources': []}
             if request['subtype'] == 'set_model':
                 state['model'] = 'claude-sonnet-4-6'
-                return {}
+                return {'model': state['model']}
             if request['subtype'] == 'apply_flag_settings':
                 state['effort'] = request['settings']['effortLevel']
                 return {}
             raise AssertionError(request)
-        owner = SimpleNamespace(catalog={'models': [{'value': 'sonnet', 'supportsEffort': True,
+        owner = SimpleNamespace(catalog={'models': [{'value': 'sonnet', 'displayName': 'Sonnet',
+                  'resolvedModel': 'claude-sonnet-4-6', 'supportsEffort': True,
                   'supportedEffortLevels': ['low', 'medium', 'high']}]}, model=None, control=control)
-        _set_cli_settings(owner, {'model': 'sonnet', 'effort': 'high'})
+        _set_cli_settings(owner, {'model': 'claude-sonnet-4-6', 'effort': 'high'})
         self.assertEqual(owner.model, 'claude-sonnet-4-6')
         self.assertEqual(_cli_selection(owner, {'model': 'old-model'}),
                          {'currentModel': 'claude-sonnet-4-6', 'currentEffort': 'high'})

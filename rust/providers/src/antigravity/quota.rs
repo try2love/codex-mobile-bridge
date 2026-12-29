@@ -1,43 +1,8 @@
-//! The older catalog reports one quota per model. Quota pools have their own
-//! clock and require explicit native membership before attaching to a model.
+//! Only native quota pools with explicit membership can supply model usage.
 use super::catalog::text;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
-
-fn credits(plan: &Value, key: &str) -> Option<u64> {
-    match plan.get(key) {
-        None => Some(0),
-        Some(value) => value.as_u64().or_else(|| value.as_str()?.parse().ok()),
-    }
-}
-
-pub(super) fn legacy(status: &Value, models: &[Value]) -> Option<Value> {
-    let items: Vec<_> = models
-        .iter()
-        .filter(|m| m["quotaTag"].is_string())
-        .map(|m| {
-            json!({"name":m["name"],"val":m["quotaTag"],"status":m["quotaStatus"],
-            "note":m["resetNote"].as_str().unwrap_or_default()})
-        })
-        .collect();
-    let plan = &status["planStatus"];
-    let line = if let (true, Some(prompt), Some(flow)) = (
-        plan.is_object(),
-        credits(plan, "availablePromptCredits"),
-        credits(plan, "availableFlowCredits"),
-    ) {
-        format!("可用 Prompt 点数: {prompt} · Flow 点数: {flow}")
-    } else {
-        String::new()
-    };
-    if items.is_empty() && line.is_empty() {
-        return None;
-    }
-    Some(
-        json!({"tier":text(&status["userTier"]["name"]).unwrap_or_default(),"items":items,"credits":line}),
-    )
-}
 
 fn window(bucket: &Value) -> Option<Value> {
     if !bucket.is_object() || !matches!(bucket.get("disabled"), None | Some(Value::Bool(false))) {
@@ -179,14 +144,7 @@ mod tests {
         for index in 1..=3 {
             assert!(catalog["models"][index].get("quotaWindows").is_none());
         }
-        assert!(legacy(&json!({}), &[]).is_none());
-        assert!(legacy(&json!({"planStatus":{"availablePromptCredits":false}}), &[]).is_none());
-        assert!(
-            legacy(&json!({"planStatus":{}}), &[]).unwrap()["credits"]
-                .as_str()
-                .unwrap()
-                .contains('0')
-        );
+        assert!(super::groups(&json!({"planStatus":{"availablePromptCredits":3}})).is_err());
         Ok(())
     }
 }

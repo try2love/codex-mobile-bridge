@@ -3,12 +3,31 @@ use super::*;
 use crate::verified_path::read_verified_file;
 use std::{env, fs, os::windows::process::CommandExt, process::Command};
 
+mod claude_release;
+mod continuation;
+
 struct Fixture {
     root: tempfile::TempDir,
     executable: PathBuf,
 }
 
 impl Fixture {
+    fn prepare(root: tempfile::TempDir) -> Result<Self> {
+        let runtime = LocalRuntime::discover(root.path())?;
+        let fixture = Self {
+            root,
+            executable: runtime.executable().to_owned(),
+        };
+        // Let the native CLI initialize the private directory and its ACL in
+        // the empty home. The independent updater otherwise outlives stop.
+        fixture.control("stop")?;
+        fs::write(
+            fixture.root.path().join("app-server-daemon/settings.json"),
+            br#"{"remoteControlEnabled":false,"updater":{"autoUpdateEnabled":false}}"#,
+        )?;
+        Ok(fixture)
+    }
+
     fn control(&self, action: &str) -> Result<()> {
         control_daemon(self.root.path(), &self.executable, action)
     }
@@ -68,7 +87,7 @@ pub(in crate::desktop) fn control_daemon(
     Ok(())
 }
 
-async fn seed_cli_project(console: &Console, root: &Path) -> Result<()> {
+async fn seed_cli_project(console: &Console, root: &Path) -> Result<Uuid> {
     let cwd = root.join("项目 CLI");
     fs::create_dir(&cwd)?;
     let cwd = cwd.canonicalize()?;
@@ -76,7 +95,7 @@ async fn seed_cli_project(console: &Console, root: &Path) -> Result<()> {
     let started = session
         .request(
             "thread/start",
-            json!({"cwd":cwd,"threadSource":"cli","ephemeral":false}),
+            json!({"cwd":cwd,"threadSource":"cli","ephemeral":false,"historyMode":"paginated"}),
         )
         .await
         .map_err(|_| anyhow::anyhow!("cannot seed CLI history"))?;
@@ -89,7 +108,8 @@ async fn seed_cli_project(console: &Console, root: &Path) -> Result<()> {
     };
     let saved = thread.finish(&mut session, true).await;
     session.connection.client.close().await;
-    thread.verify_index(root, Source::Cli, &saved?).await
+    thread.verify_index(root, Source::Cli, &saved?).await?;
+    Ok(thread.id)
 }
 
 async fn check_cli_creation(console: &Console, provider: &str) -> Result<()> {
@@ -289,7 +309,6 @@ async fn isolated_windows_provider_catalogs_through_account_commands() -> Result
             .collect();
         ensure!(!expected.is_empty(), "empty fixture");
         let root = tempfile::Builder::new().prefix("cmb-").tempdir()?;
-        let runtime = LocalRuntime::discover(root.path())?;
         let path = root.path().join(file);
         fs::write(&path, &bytes)?;
         let path = serde_json::to_string(&path)?;
@@ -306,17 +325,7 @@ wire_api = "responses"
 "#
         );
         fs::write(root.path().join("config.toml"), &config)?;
-        let fixture = Fixture {
-            root,
-            executable: runtime.executable().to_owned(),
-        };
-        // Let the native CLI initialize the private directory and its ACL in
-        // the empty home. The independent updater otherwise outlives stop.
-        fixture.control("stop")?;
-        fs::write(
-            fixture.root.path().join("app-server-daemon/settings.json"),
-            br#"{"remoteControlEnabled":false,"updater":{"autoUpdateEnabled":false}}"#,
-        )?;
+        let fixture = Fixture::prepare(root)?;
         let checked = async {
             fixture.control("start")?;
             check_account(fixture.root.path(), provider, &expected).await

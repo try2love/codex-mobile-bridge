@@ -10,3 +10,10 @@
 /scripts/package-rust-helper.sh text eol=lf
 /scripts/package-rust-product.sh text eol=lf
 /tests/fixtures/*packaging.sh text eol=lf
+# The shared Harness sources and notices must match the pinned Git blobs byte for byte.
+/LICENSE text eol=lf
+/NOTICE text eol=lf
+/bridge/clients/LICENSE.coding-mobile text eol=lf
+/bridge/clients/deepseek/host.mjs text eol=lf
+/bridge/clients/deepseek/plugin/index.mjs text eol=lf
+/bridge/clients/deepseek/plugin/cordis.patch.yml text eol=lf

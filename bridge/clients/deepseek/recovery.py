@@ -14,7 +14,7 @@ import urllib.request
 from pathlib import Path
 
 from bridge.clients.lifecycle import _app, _commands, inspect_client
-from bridge.clients.deepseek.adapter import DeepSeek, LIFECYCLE_REVISIONS
+from bridge.clients.deepseek.adapter import DeepSeek, current_protocol
 from bridge.clients.errors import BridgeUnavailable
 from bridge.features.accounts.models import NoRedirect
 
@@ -125,19 +125,17 @@ def _evidence(adapter, snapshot):
                 status = _query(adapter, port, 'status')
                 if status.get('connected') is not True: continue
                 found = True
-                try:
-                    detail = _query(adapter, port, 'lifecycle')
-                except (OSError, ValueError, HTTPException):
-                    # Legacy lists can prove work is active, but cannot prove idle:
-                    # they may omit child agents. Inactive contexts stay unknown.
-                    detail = _query(adapter, port, 'list')
+                if not current_protocol(status):
+                    unknown = True
+                    break
+                detail = _query(adapter, port, 'lifecycle')
                 rows = detail.get('sessions')
                 if not isinstance(rows, list):
                     unknown = True
                     continue
                 busy = busy or any(not isinstance(row, dict) or row.get('requests') or
                     row.get('status') in ('active', 'running', 'waiting', 'busy') for row in rows)
-                complete = (detail.get('bridgeRevision') in LIFECYCLE_REVISIONS and detail.get('complete') is True and
+                complete = (current_protocol(detail) and detail.get('complete') is True and
                     all(isinstance(row, dict) and row.get('runtimeKnown') is True and
                         row.get('status') in ('idle', 'stopped', 'completed') and not row.get('requests') for row in rows))
                 unknown = unknown or not complete

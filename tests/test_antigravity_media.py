@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+from antigravity_hook_fixture import native_hook
 
 from bridge.clients.antigravity.adapter import Antigravity
 from bridge.clients.antigravity.hook_ipc import HookIPCServer
@@ -129,7 +130,7 @@ class AntigravityNativeMediaAndScopeTests(unittest.TestCase):
         with mock.patch.object(HookIPCServer, '_start_server'):
             adapter.hooks = HookIPCServer(self.directory / 'hooks')
         sid = gateway_id('app', CID)
-        adapter.hooks.dispatch_hook_event('session_start', {'conversationId': sid})
+        adapter.hooks.dispatch_hook_event('session_start', native_hook('session_start', sid))
 
         with mock.patch.object(adapter.cli, 'available', return_value=True), \
                 mock.patch.object(adapter.store, 'is_native_busy', return_value=True), \

@@ -169,6 +169,13 @@ impl CreationSession for OwnerSession {
 }
 
 pub fn confirmed_provider<'a>(result: &'a Value, cwd: &Path) -> Result<&'a str> {
+    ensure!(
+        result["thread"]["historyMode"] == "paginated"
+            && result["thread"]["turns"]
+                .as_array()
+                .is_some_and(Vec::is_empty),
+        "thread/start 未确认新线程的分页历史"
+    );
     let provider = result["thread"]["modelProvider"]
         .as_str()
         .filter(|name| {
@@ -227,16 +234,21 @@ impl EmptyThread<'_> {
         ))
     }
 
-    async fn read(&self, session: &mut dyn CreationSession, include_turns: bool) -> Result<Value> {
+    async fn read(&self, session: &mut dyn CreationSession) -> Result<Value> {
         let response = session
             .request(
                 "thread/read",
-                json!({"threadId":self.id,"includeTurns":include_turns}),
+                json!({"threadId":self.id,"includeTurns":false}),
             )
             .await
             .map_err(|_| anyhow::anyhow!("无法读取新建线程"))?;
         let thread = &response["thread"];
         self.check_identity(thread)?;
+        ensure!(
+            thread["historyMode"] == "paginated"
+                && thread["turns"].as_array().is_some_and(Vec::is_empty),
+            "新线程未确认分页历史"
+        );
         Ok(thread.clone())
     }
 
@@ -247,9 +259,16 @@ impl EmptyThread<'_> {
     ) -> Result<String> {
         if materialize {
             let (method, params) = if self.title.is_empty() {
-                let thread = self.read(session, false).await?;
-                let section = &thread["sectionId"];
-                ensure!(section.is_null() || section.is_string(), "原生分区标识无效");
+                let thread = self.read(session).await?;
+                let section = match thread.get("section").context("新线程缺少分区状态")? {
+                    Value::Null => None,
+                    section => Some(
+                        section["id"]
+                            .as_str()
+                            .filter(|id| !id.trim().is_empty())
+                            .context("原生分区标识无效")?,
+                    ),
+                };
                 (
                     "thread/section/move",
                     json!({"threadId":self.id,"sectionId":section}),
@@ -266,14 +285,19 @@ impl EmptyThread<'_> {
                 .await
                 .map_err(|_| anyhow::anyhow!("新线程元数据写入尚未确认"))?;
         }
-        let thread = self.read(session, true).await?;
+        let thread = self.read(session).await?;
         let name = thread.get("name").context("新线程缺少名称状态")?;
         ensure!(
             name == self.title || (name.is_null() && self.title.is_empty()),
             "新线程标题不一致"
         );
+        // Metadata always contains an empty turns array, even after the first message.
+        let page = session
+            .request("thread/turns/list", crate::turns::latest_params(self.id))
+            .await
+            .map_err(|_| anyhow::anyhow!("无法核验新线程的回合记录"))?;
         ensure!(
-            thread["turns"].as_array().is_some_and(Vec::is_empty),
+            page["data"].as_array().is_some_and(Vec::is_empty) && page["nextCursor"].is_null(),
             "未能核验空历史"
         );
         let provider = thread["modelProvider"]

@@ -51,6 +51,106 @@ async fn enable(fixture: &ApiFixture, enabled: bool) {
 }
 
 #[tokio::test]
+async fn deepseek_creation_is_bound_to_a_registered_workspace_and_never_replays_unknowns() {
+    let mut fixture = api_fixture(None);
+    let root = fixture._temp.path();
+    let project = root.join("work");
+    std::fs::create_dir(&project).unwrap();
+    let host = seed_deepseek(root, &project, true).await.unwrap();
+    let projects = format!("{BASE}/projects");
+    let create = format!("{BASE}/create");
+    assert_eq!(
+        api_request(&fixture, Method::GET, &projects, Value::Null)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    enable(&fixture, true).await;
+    let (status, choices) = api_request(&fixture, Method::GET, &projects, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{choices}");
+    assert_eq!(choices["browseDirectories"], false);
+    assert_eq!(choices["projects"].as_array().unwrap().len(), 1);
+    let key = choices["projects"][0]["key"].as_str().unwrap();
+    assert_eq!(key.len(), 64);
+    let models = format!("{BASE}/create-models?environment=desktop&projectKey={key}");
+    let (status, catalog) = api_request(&fixture, Method::GET, &models, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{catalog}");
+    let request = json!({"id":Uuid::new_v4(),"sessionId":null,"environment":"desktop","projectKey":key,
+        "model":"deepseek-account/fixture","effort":"high","title":"Selected workspace",
+        "modelCatalogIdentity":catalog["cache"]["identity"]});
+    let csrf = std::mem::take(&mut fixture.csrf);
+    assert_eq!(
+        post_control(&fixture, "create", request.clone()).await,
+        StatusCode::FORBIDDEN
+    );
+    fixture.csrf = csrf;
+    for (field, value) in [
+        ("cwd", json!(project)),
+        ("firstMessage", json!("send")),
+        ("sessionId", json!("session-one")),
+        ("mode", json!("danger-full-access")),
+    ] {
+        let mut invalid = request.clone();
+        invalid[field] = value;
+        assert!(
+            post_control(&fixture, "create", invalid)
+                .await
+                .is_client_error()
+        );
+    }
+    for (field, value) in [
+        ("model", "other/fixture"),
+        ("modelCatalogIdentity", "stale"),
+        ("effort", "absent"),
+    ] {
+        let mut invalid = request.clone();
+        invalid[field] = json!(value);
+        let (_, blocked) = api_request(&fixture, Method::POST, &create, invalid).await;
+        assert_eq!(blocked["status"], "blocked", "{blocked}");
+    }
+    let log = root.join("operations.jsonl");
+    assert!(!log.exists());
+    let (status, created) = api_request(&fixture, Method::POST, &create, request.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(created["status"], "ready", "{created}");
+    let session = Uuid::parse_str(created["result"]["id"].as_str().unwrap()).unwrap();
+    assert_ne!(session.to_string(), request["id"]);
+    let row = read(&fixture, "detail", session).await;
+    assert_eq!(row["title"], request["title"]);
+    assert_eq!(row["effort"], "high");
+    assert_eq!(row["connectionState"], "detached");
+    let (_, again) = api_request(&fixture, Method::POST, &create, request.clone()).await;
+    assert_eq!(again["result"], created["result"]);
+    assert_eq!(again["replayed"], true);
+    let mut uncertain = request.clone();
+    uncertain["title"] = json!("Lost confirmation");
+    assert_eq!(
+        post_control(&fixture, "create", uncertain.clone()).await,
+        StatusCode::CONFLICT
+    );
+    uncertain["id"] = json!(Uuid::new_v4());
+    for replayed in [false, true] {
+        let (_, result) = api_request(&fixture, Method::POST, &create, uncertain.clone()).await;
+        assert_eq!(result["status"], "unknown");
+        assert_eq!(result["replayed"], replayed);
+    }
+    std::fs::rename(&project, root.join("old-work")).unwrap();
+    std::fs::create_dir(&project).unwrap();
+    assert_eq!(
+        api_request(&fixture, Method::GET, &models, Value::Null)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        post_control(&fixture, "create", request).await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(std::fs::read_to_string(log).unwrap().lines().count(), 2);
+    stop_deepseek(host).await.unwrap();
+}
+
+#[tokio::test]
 async fn deepseek_workspace_waits_for_prefetch_and_rechecks_registration() {
     let fixture = api_fixture(None);
     let root = fixture._temp.path();
@@ -229,6 +329,223 @@ async fn deepseek_notices_require_native_evidence_and_the_registered_profile() {
 }
 
 #[tokio::test]
+async fn deepseek_maintenance_requires_the_bound_session_and_exact_native_target() {
+    let fixture = api_fixture(None);
+    let root = fixture._temp.path();
+    let project = root.join("work");
+    std::fs::create_dir(&project).unwrap();
+    let host = seed_deepseek(root, &project, true).await.unwrap();
+    let binding = root.join("home/profiles/selected/codex-mobile-bridge/binding.json");
+    let id = Uuid::new_v5(&Pinned::read(&binding).unwrap().instance_id, b"session-one");
+    let tasks = format!("{BASE}/tasks?sessionId={id}");
+    enable(&fixture, true).await;
+    let detached = read(&fixture, "sync", id).await;
+    assert_eq!(detached["contextUsage"]["usedTokens"], 1024);
+    assert_eq!(
+        api_request(&fixture, Method::GET, &tasks, Value::Null)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        post_control(&fixture, "compact", write(&detached)).await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        post_control(&fixture, "resume", write(&detached)).await,
+        StatusCode::OK
+    );
+    let ready = read(&fixture, "detail", id).await;
+    for action in ["compact", "stop-task", "rename"] {
+        assert_eq!(
+            raw_request(
+                &fixture,
+                Method::POST,
+                &format!("{BASE}/{action}"),
+                &[],
+                true
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    let mut forbidden = write(&ready);
+    forbidden["text"] = json!("/compact");
+    assert_eq!(
+        post_control(&fixture, "compact", forbidden).await,
+        StatusCode::BAD_REQUEST
+    );
+    let mut rename = write(&ready);
+    rename["title"] = json!("new title");
+    let (status, confirmed) = api_request(
+        &fixture,
+        Method::POST,
+        &format!("{BASE}/rename"),
+        rename.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{confirmed}");
+    assert_eq!(confirmed["status"], "confirmed");
+    assert_eq!(
+        post_control(&fixture, "rename", rename).await,
+        StatusCode::CONFLICT
+    );
+    let renamed = read(&fixture, "sync", id).await;
+    assert_eq!(renamed["title"], "new title");
+    assert_eq!(renamed["capabilities"]["compact"], true);
+    assert_eq!(
+        post_control(&fixture, "compact", write(&ready)).await,
+        StatusCode::CONFLICT
+    );
+    let compact = write(&renamed);
+    assert_eq!(
+        post_control(&fixture, "compact", compact.clone()).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        post_control(&fixture, "compact", compact).await,
+        StatusCode::CONFLICT
+    );
+    let after = read(&fixture, "detail", id).await;
+    assert_eq!(after["contextUsage"]["usedTokens"], 128);
+    let (status, list) = api_request(&fixture, Method::GET, &tasks, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(list["tasks"].as_array().unwrap().len(), 3);
+    assert!(!list.to_string().contains("Other job") && !list.to_string().contains("job:build"));
+    let mut stop = write(&after);
+    stop["taskId"] = json!(Uuid::new_v4());
+    assert_eq!(
+        post_control(&fixture, "stop-task", stop.clone()).await,
+        StatusCode::CONFLICT
+    );
+    for index in [0, 2] {
+        stop["id"] = json!(Uuid::new_v4());
+        stop["taskId"] = list["tasks"][index]["id"].clone();
+        assert_eq!(
+            post_control(&fixture, "stop-task", stop.clone()).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            post_control(&fixture, "stop-task", stop.clone()).await,
+            StatusCode::OK
+        );
+        stop["id"] = json!(Uuid::new_v4());
+        assert_eq!(
+            post_control(&fixture, "stop-task", stop.clone()).await,
+            StatusCode::CONFLICT
+        );
+    }
+    let (_, list) = api_request(&fixture, Method::GET, &tasks, Value::Null).await;
+    assert_eq!(list["tasks"][0]["status"], "killed");
+    assert_eq!(list["tasks"][1]["status"], "running");
+    assert_eq!(list["tasks"][2]["status"], "idle");
+    let log = std::fs::read_to_string(root.join("operations.jsonl")).unwrap();
+    let operations: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        json!(operations),
+        json!(["resume",{"rename":"new title"},"/compact",{"kill":"build"},{"interrupt":"child-review"}])
+    );
+    enable(&fixture, false).await;
+    assert_eq!(
+        api_request(&fixture, Method::GET, &tasks, Value::Null)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    stop_deepseek(host).await.unwrap();
+}
+
+#[tokio::test]
+async fn deepseek_permission_switch_requires_live_catalog_confirmation_and_readback() {
+    let fixture = api_fixture(None);
+    let root = fixture._temp.path();
+    let project = root.join("work");
+    std::fs::create_dir(&project).unwrap();
+    let host = seed_deepseek(root, &project, true).await.unwrap();
+    let file = root.join("home/profiles/selected/codex-mobile-bridge/binding.json");
+    let instance = Pinned::read(&file).unwrap().instance_id;
+    let id = Uuid::new_v5(&instance, b"session-one");
+    let url = format!("{BASE}/access?sessionId={id}");
+    enable(&fixture, true).await;
+    let detached = read(&fixture, "detail", id).await;
+    assert_eq!(detached["capabilities"]["permissions"], false);
+    assert_eq!(
+        api_request(&fixture, Method::GET, &url, Value::Null)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        post_control(&fixture, "resume", write(&detached)).await,
+        StatusCode::OK
+    );
+    let ready = read(&fixture, "sync", id).await;
+    assert_eq!(ready["capabilities"]["permissions"], true);
+    assert_eq!(ready["permissionMode"], "workspace-write");
+    let (status, catalog) = api_request(&fixture, Method::GET, &url, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{catalog}");
+    assert_eq!(catalog["options"][2]["requiresConfirmation"], true);
+    let mut request = write(&ready);
+    request["mode"] = json!("broad");
+    request["accessRevision"] = catalog["accessRevision"].clone();
+    for changes in [
+        json!({}),
+        json!({"confirmed":true,"accessRevision":"0".repeat(64)}),
+        json!({"confirmed":true,"mode":"custom"}),
+    ] {
+        let mut invalid = request.clone();
+        invalid
+            .as_object_mut()
+            .unwrap()
+            .extend(changes.as_object().unwrap().clone());
+        assert_eq!(
+            post_control(&fixture, "access", invalid).await,
+            StatusCode::CONFLICT
+        );
+    }
+    request["confirmed"] = json!(true);
+    assert_eq!(
+        post_control(&fixture, "access", request.clone()).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        post_control(&fixture, "access", request).await,
+        StatusCode::CONFLICT
+    );
+    let current = read(&fixture, "detail", id).await;
+    assert_eq!(current["permissionMode"], "broad");
+    assert_eq!(current["capabilities"]["send"], true);
+    assert_ne!(
+        current["draftAccountIdentity"],
+        ready["draftAccountIdentity"]
+    );
+    let (_, next) = api_request(&fixture, Method::GET, &url, Value::Null).await;
+    assert_ne!(next["accessRevision"], catalog["accessRevision"]);
+    let mut change = write(&current);
+    change["mode"] = json!("unconfirmed");
+    change["accessRevision"] = next["accessRevision"].clone();
+    let (status, result) = api_request(
+        &fixture,
+        Method::POST,
+        &format!("{BASE}/access"),
+        change.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(result["status"], "unknown");
+    change["id"] = json!(Uuid::new_v4());
+    assert_eq!(
+        post_control(&fixture, "access", change).await,
+        StatusCode::CONFLICT
+    );
+    stop_deepseek(host).await.unwrap();
+}
+
+#[tokio::test]
 async fn deepseek_model_requires_a_bound_source_and_native_readback() {
     let fixture = api_fixture(None);
     let root = fixture._temp.path();
@@ -240,12 +557,16 @@ async fn deepseek_model_requires_a_bound_source_and_native_readback() {
     let id = Uuid::new_v5(&instance, b"session-one");
     let catalog = format!("{BASE}/catalog?section=models&sessionId={id}");
     enable(&fixture, true).await;
-    assert_eq!(
-        api_request(&fixture, Method::GET, &catalog, Value::Null)
-            .await
-            .0,
-        StatusCode::FORBIDDEN
-    );
+    // The server must not look up an unbound ID through the native plugin.
+    for session in [id, Uuid::new_v5(&instance, b"missing")] {
+        let url = format!("{BASE}/catalog?section=models&sessionId={session}");
+        assert_eq!(
+            api_request(&fixture, Method::GET, &url, Value::Null)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+    }
     let detached = read(&fixture, "detail", id).await;
     assert_eq!(
         post_control(&fixture, "resume", write(&detached)).await,
@@ -329,6 +650,255 @@ async fn deepseek_model_requires_a_bound_source_and_native_readback() {
 }
 
 #[tokio::test]
+async fn deepseek_prediction_requires_a_live_binding_and_never_posts_a_message() {
+    let mut fixture = api_fixture(None);
+    let root = fixture._temp.path().to_owned();
+    let project = root.join("work");
+    std::fs::create_dir(&project).unwrap();
+    let host = seed_deepseek(&root, &project, true).await.unwrap();
+    let binding = root.join("home/profiles/selected/codex-mobile-bridge/binding.json");
+    let id = Uuid::new_v5(&Pinned::read(&binding).unwrap().instance_id, b"session-one");
+    let samples = root.join("samples.jsonl");
+    let count = || {
+        std::fs::read_to_string(&samples)
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let url = format!("{BASE}/prediction");
+    enable(&fixture, true).await;
+    let detached = read(&fixture, "detail", id).await;
+    assert!(detached.get("composerPrediction").is_none());
+    assert_eq!(
+        post_control(&fixture, "resume", write(&detached)).await,
+        StatusCode::OK
+    );
+    let session = read(&fixture, "sync", id).await;
+    let hint = &session["composerPrediction"];
+    assert_eq!(hint["status"], "available");
+    assert_eq!(hint["options"], 1);
+    let mut request = json!({"sessionId":id,"generate":true,"predictionId":hint["id"],
+        "sourceTurnId":hint["sourceTurnId"],
+        "options":{"mode":"native","account":session["draftAccountIdentity"]}});
+    assert_eq!(
+        raw_request(&fixture, Method::POST, &url, &[], true).await.0,
+        StatusCode::FORBIDDEN
+    );
+    Arc::get_mut(&mut fixture.service).unwrap().local_management = false;
+    assert_eq!(
+        post_control(&fixture, "prediction", request.clone()).await,
+        StatusCode::FORBIDDEN
+    );
+    Arc::get_mut(&mut fixture.service).unwrap().local_management = true;
+    for extra in [
+        json!({"generate":false}),
+        json!({"sourceTurnId":"a".repeat(32)}),
+        json!({"predictionId":"0".repeat(24)}),
+        json!({"input":"injected"}),
+        json!({"options":{"mode":"native","account":"other"}}),
+    ] {
+        let mut bad = request.clone();
+        bad.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        assert!(!post_control(&fixture, "prediction", bad).await.is_success());
+    }
+    assert_eq!(count(), 0);
+    let (a, b) = tokio::join!(
+        post_control(&fixture, "prediction", request.clone()),
+        post_control(&fixture, "prediction", request.clone())
+    );
+    assert!(a.is_success() || b.is_success());
+    let (status, response) = api_request(&fixture, Method::POST, &url, request.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(response, json!({"text":"Check the last change"}));
+    assert_eq!(count(), 1);
+    let mut custom = request.clone();
+    custom["options"]["mode"] = json!("custom");
+    custom["options"]["effort"] = json!("high");
+    for settings in [
+        json!({"model":"other/fixture"}),
+        json!({"model":"deepseek-account/unlisted"}),
+        json!({"effort":"unsupported"}),
+        json!({"prompt":"\u{202e}"}),
+        json!({"tools":["read"]}),
+    ] {
+        let mut bad = custom.clone();
+        bad["options"]
+            .as_object_mut()
+            .unwrap()
+            .extend(settings.as_object().unwrap().clone());
+        assert!(!post_control(&fixture, "prediction", bad).await.is_success());
+    }
+    assert_eq!(count(), 1);
+    custom["options"]["prompt"] = json!("Unsafe");
+    assert_eq!(
+        api_request(&fixture, Method::POST, &url, custom.clone()).await,
+        (StatusCode::OK, json!({}))
+    );
+    assert_eq!(count(), 2);
+    let live = read(&fixture, "detail", id).await;
+    assert_eq!(live["controlRevision"], session["controlRevision"]);
+    assert_eq!(live["composerPrediction"], *hint);
+    assert!(!live.to_string().contains("Check the last change"));
+    request["options"]["mode"] = json!("custom");
+    request["options"]["prompt"] = json!("Change the turn");
+    assert!(
+        !post_control(&fixture, "prediction", request.clone())
+            .await
+            .is_success()
+    );
+    assert_eq!(
+        post_control(&fixture, "prediction", request).await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(count(), 3);
+    assert_eq!(
+        std::fs::read_to_string(root.join("operations.jsonl"))
+            .unwrap()
+            .trim(),
+        "\"resume\""
+    );
+    stop_deepseek(host).await.unwrap();
+}
+
+#[tokio::test]
+async fn deepseek_modes_use_the_bound_agent_and_confirm_goal_revisions() {
+    let fixture = api_fixture(None);
+    let root = fixture._temp.path();
+    let project = root.join("work");
+    std::fs::create_dir(&project).unwrap();
+    let host = seed_deepseek(root, &project, true).await.unwrap();
+    let binding = root.join("home/profiles/selected/codex-mobile-bridge/binding.json");
+    let id = Uuid::new_v5(&Pinned::read(&binding).unwrap().instance_id, b"session-one");
+    enable(&fixture, true).await;
+    let detached = read(&fixture, "detail", id).await;
+    assert_eq!(detached["capabilities"]["goal"], false);
+    assert_eq!(
+        post_control(&fixture, "resume", write(&detached)).await,
+        StatusCode::OK
+    );
+    let ready = read(&fixture, "sync", id).await;
+    assert_eq!(ready["capabilities"]["plan"], true);
+    assert_eq!(ready["capabilities"]["goal"], true);
+    let send = |session: &Value, mode: &str, text: &str| {
+        let mut body = write(session);
+        body["mode"] = json!("send");
+        body["workMode"] = json!(mode);
+        body["text"] = json!(text);
+        body
+    };
+    let plan = send(&ready, "plan", "complete immediately");
+    for invalid in [
+        json!(["review", "review"]),
+        json!(["disabled"]),
+        json!(["missing"]),
+        json!(["installed:@deepseek-ai/dsh-fixture"]),
+    ] {
+        let mut attempt = plan.clone();
+        attempt["plugins"] = invalid;
+        assert_eq!(
+            post_control(&fixture, "send", attempt).await,
+            StatusCode::CONFLICT
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(root.join("operations.jsonl"))
+            .unwrap()
+            .trim(),
+        r#""resume""#
+    );
+    assert_eq!(
+        post_control(&fixture, "send", plan.clone()).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        post_control(&fixture, "send", plan).await,
+        StatusCode::CONFLICT
+    );
+    let planned = read(&fixture, "detail", id).await;
+    assert_eq!(planned["collaborationMode"], "plan");
+    let mut create = send(&planned, "goal", "initial objective");
+    create["plugins"] = json!(["review"]);
+    assert_eq!(
+        post_control(&fixture, "send", create.clone()).await,
+        StatusCode::BAD_REQUEST
+    );
+    create.as_object_mut().unwrap().remove("plugins");
+    create["attachments"] = json!([Uuid::new_v4()]);
+    assert_eq!(
+        post_control(&fixture, "send", create.clone()).await,
+        StatusCode::BAD_REQUEST
+    );
+    create.as_object_mut().unwrap().remove("attachments");
+    assert_eq!(
+        post_control(&fixture, "send", create.clone()).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        post_control(&fixture, "send", create).await,
+        StatusCode::CONFLICT
+    );
+    let mut current = read(&fixture, "sync", id).await;
+    assert_eq!(current["collaborationMode"], "default");
+    assert_eq!(current["goal"]["objective"], "initial objective");
+    assert_eq!(current["capabilities"]["send"], false);
+    assert_eq!(
+        raw_request(&fixture, Method::POST, &format!("{BASE}/goal"), &[], true)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let original = current["goal"].clone();
+    for (op, fields, phase) in [
+        ("pause", json!({"status":"paused"}), "paused"),
+        ("edit", json!({"objective":"updated objective"}), "paused"),
+        ("resume", json!({"status":"active"}), "active"),
+        ("clear", json!({}), ""),
+    ] {
+        let mut action = write(&current);
+        action["operation"] = json!(op);
+        action["uiLocale"] = json!("zh-CN");
+        action["expected"] = current["goal"].clone();
+        action
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        if op == "edit" {
+            let mut stale = action.clone();
+            stale["expected"] = original.clone();
+            assert_eq!(
+                post_control(&fixture, "goal", stale).await,
+                StatusCode::CONFLICT
+            );
+        }
+        assert_eq!(
+            post_control(&fixture, "goal", action.clone()).await,
+            StatusCode::OK,
+            "{op}"
+        );
+        current = read(&fixture, "detail", id).await;
+        if op == "clear" {
+            assert!(current["goal"].is_null());
+        } else {
+            assert_eq!(current["goal"]["status"], phase);
+            assert_ne!(current["goal"]["revision"], action["expected"]["revision"]);
+        }
+    }
+    stop_deepseek(host).await.unwrap();
+    let log = std::fs::read_to_string(root.join("operations.jsonl")).unwrap();
+    let actions: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(actions.len(), 4);
+    assert_eq!(actions[0], "resume");
+    assert_eq!(actions[1], "/plan");
+    assert_eq!(actions[2]["content"][0]["text"], "complete immediately");
+    assert_eq!(actions[3], "/plan off");
+}
+
+#[tokio::test]
 async fn deepseek_control_requires_explicit_resume_and_fresh_native_authority() {
     let mut fixture = api_fixture(None);
     let root = fixture._temp.path().to_owned();
@@ -389,6 +959,22 @@ async fn deepseek_control_requires_explicit_resume_and_fresh_native_authority() 
     );
     let ready = read(&fixture, "detail", id).await;
     assert_eq!(ready["capabilities"]["send"], true, "{ready}");
+    assert_eq!(ready["capabilities"]["skills"], true);
+    let (status, catalog) = api_request(
+        &fixture,
+        Method::GET,
+        &format!("{BASE}/catalog?sessionId={id}"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{catalog}");
+    assert_eq!(catalog["nativeSkillCommands"], true);
+    assert_eq!(catalog["skills"][0]["id"], "review");
+    assert_eq!(catalog["skills"][2]["selectable"], false);
+    assert_eq!(catalog["skills"][3]["selectable"], false);
+    assert_eq!(catalog["skills"][4]["kind"], "plugin");
+    assert_eq!(catalog["skills"][4]["selectable"], false);
+    assert!(!catalog.to_string().contains("private-provider"));
     assert_eq!(ready["capabilities"]["attachments"], true);
     assert_eq!(ready["capabilities"]["projectReferences"], true);
     assert_eq!(
@@ -431,6 +1017,7 @@ async fn deepseek_control_requires_explicit_resume_and_fresh_native_authority() 
         StatusCode::CONFLICT
     );
     send["references"][0]["scope"] = json!("project");
+    send["plugins"] = json!(["review", "test-api"]);
     let (first, second) = tokio::join!(
         post_control(&fixture, "send", send.clone()),
         post_control(&fixture, "send", send.clone())
@@ -514,6 +1101,7 @@ async fn deepseek_control_requires_explicit_resume_and_fresh_native_authority() 
     );
     send["id"] = json!(Uuid::new_v4());
     send["text"] = json!("unknown delivery");
+    send.as_object_mut().unwrap().remove("plugins");
     send.as_object_mut().unwrap().remove("references");
     send.as_object_mut().unwrap().remove("attachments");
     send["expectedState"] = idle["controlRevision"].clone();
@@ -584,7 +1172,7 @@ async fn deepseek_control_requires_explicit_resume_and_fresh_native_authority() 
     assert_eq!(events[1]["sessionId"], "session-one");
     assert_eq!(
         events[1]["content"][0]["text"],
-        format!("ready?\n\n@\"{absolute}\"")
+        format!("/review /test-api\n\nready?\n\n@\"{absolute}\"")
     );
     assert_eq!(
         events[1]["content"][1],

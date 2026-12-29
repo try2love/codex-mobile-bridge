@@ -8,6 +8,8 @@ Status: implemented
 
 ## 决策
 
+Rust 的 [Harness 会话](2026-10-28-dsh-generic-plugin-binding.md)使用同一原版改名菜单。仅已继续且空闲的会话可提交。原生服务须返回同一会话编号和原样标题。网关还要在同一执行者、目录和账号下读回标题，才返回原生确认。输入带有可能被客户端折叠的空白、控制字符或方向标记时，在提交前拒绝。请求编号和意图先落盘，派发后的未知结果保留占位。见 [Harness 原生标题服务](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/session-title.md)。
+
 `DesktopSessions._session_metadata` 只通过原适配器派发原生改名。能力未就绪时明确拒绝，不把本地别名当成已完成。已有未知请求仍可只读确认；换请求 ID 不能绕过未知结果保护，也不能在发现旧修改已经成功后再派发相同标题。
 
 共享 `RenameCommands` 在派发前保存目标、原身份与请求 ID。派发后只读核对标题和身份；原生事件或文件写入尚在收敛时允许最多两秒的短暂读回重试，不重复写入。这个窗口不是弱网发送超时，也不表示失败可以安全重发。身份变化立即拒绝，未确认的写入仍保留未知回执。
@@ -15,6 +17,8 @@ Status: implemented
 原生能力已确认的列表条目显示权威原名，不再被旧 Bridge 别名遮盖。旧别名数据保留；只有一次新的原生改名读回确认后，才清理该会话对应的别名，不批量迁移或回写历史别名。项目与分区的原有 Bridge 分类不变。
 
 ### 各原生通路
+
+Rust 在[桌面控制](2026-12-28-tauri-claude-remote-control.md)和[本机工作台](2026-12-28-rust-linux-claude-session-control.md)通过已接入的 Claude Code 进程提交 `rename_session`。当前 CLI 可以返回空成功回执，必须从原文件确认自定义标题。资料、目录、原进程和历史文件身份均须一致。恢复时允许初始化前出现属于该 UUID 的标题事件。
 
 - Claude Desktop 的 Code/Cowork 沿用已核验的 `updateSession(id, {title, titleSource: 'user'})` 与 `getSession` 读回，不加载聊天、不写模型设置。
 - Claude CLI 只对网关已经持有、原生初始化同时公布 `ui_surface_v1` 和 `rename` 命令的连接开放。复用同一 `_Owned.control`，发送官方 `rename_session` 控制请求，携带 `title`、`source: host` 和预期 `session_id`。本机、SSH、WSL 共用该函数和原生标题事件读取；不发送 `/rename` 用户消息，不新起执行器，也不由 Bridge 追加或重写 JSONL。冷会话先由用户显式连接。

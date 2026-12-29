@@ -240,7 +240,7 @@ def stop_claude(descriptor, *, state):
 def stop_deepseek(descriptor, adapter, *, state):
     """Request DSH's native teardown; closing its window only hides the app."""
     import json
-    from bridge.clients.deepseek.adapter import LIFECYCLE_REVISIONS
+    from bridge.clients.deepseek.adapter import current_protocol
     if descriptor.get('id') != 'deepseek':
         raise ValueError('此退出操作仅用于 Harness 桌面端')
     changed = 'Harness 进程已变化，请重新检查后再退出'
@@ -259,6 +259,8 @@ def stop_deepseek(descriptor, adapter, *, state):
     status = adapter.call('status')
     if status.get('connected') is not True:
         raise ValueError('Harness 桌面未连接，无法确认退出状态')
+    if not current_protocol(status):
+        raise ValueError('当前 Harness 接入版本无法核对任务状态，请在电脑端退出 Harness 后再连接')
     try:
         endpoint = json.loads((adapter.directory/'endpoint.json').read_bytes())
         if (endpoint['pid'] != current['runtimePids'][0] or
@@ -273,7 +275,7 @@ def stop_deepseek(descriptor, adapter, *, state):
         command = installer_quit_command(app, current, _commands(app, current['pids']))
         runtime = adapter.call('lifecycle')
         rows = runtime.get('sessions')
-        if (runtime.get('bridgeRevision') not in LIFECYCLE_REVISIONS or runtime.get('complete') is not True or
+        if (not current_protocol(runtime) or runtime.get('complete') is not True or
                 not isinstance(rows, list) or any(not isinstance(row, dict) or
                     row.get('runtimeKnown') is not True or row.get('status') not in ('idle', 'stopped', 'completed') or
                     row.get('requests') for row in rows)):

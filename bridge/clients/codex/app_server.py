@@ -12,6 +12,7 @@ import threading
 import time
 from concurrent.futures import Future, TimeoutError
 from bridge.clients.websocket import WebSocket
+from bridge.clients.codex.configuration import current_app_server
 from bridge.clients.codex.ipc_json import FrameReader
 from pathlib import Path, PurePosixPath
 
@@ -151,8 +152,8 @@ class CodexAppServer:
                     'clientInfo': {'name': self.client_name, 'version': '1'},
                     'capabilities': {'experimentalApi': True}}, timeout=timeout,
                     replay_safe=True)
-                if not isinstance(info, dict) or not info.get('codexHome'):
-                    raise AppServerUnsupported('Unexpected app-server initialize response')
+                if not current_app_server(info) or not info.get('codexHome'):
+                    raise AppServerUnsupported('请更新 Codex，当前 app-server 握手不受支持')
                 self.server_info = info
                 self._send({'method': 'initialized', 'params': {}})
                 return info

@@ -261,7 +261,7 @@ class HostedStdioTests(unittest.TestCase):
                                    control_methods={'thread/loaded/list', 'turn/start'})
         self.addCleanup(self.router.close)
         self.router.from_app({'id': 1, 'method': 'initialize', 'params': {}})
-        self.router.from_native({'id': self.writes[-1]['id'], 'result': {'codexHome': '/fixture'}})
+        self.router.from_native({'id': self.writes[-1]['id'], 'result': {'codexHome': '/fixture', 'userAgent': 'Codex Desktop/0.180.0'}})
         self.written.clear()
 
     def test_native_control_reply_is_private_and_the_app_keeps_receiving_events(self):
@@ -318,7 +318,7 @@ class HostedSessionTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.thread = {'id': 't', 'cwd': self.temp.name, 'modelProvider': 'original-provider',
-                       'model': 'original-model', 'status': {'type': 'idle'}, 'historyMode': 'paginated',
+                       'model': 'original-model', 'status': {'type': 'idle'}, 'historyMode': 'paginated', 'canAcceptDirectInput': True,
                        'path': '/fixture/rollout.jsonl', 'ephemeral': False, 'turns': []}
         self.turns = [{'id': 'turn', 'status': 'completed', 'items': []}]
         self.items = [{'turnId': 'turn', 'item': {'type': 'agentMessage', 'id': 'answer', 'text': 'history'}}]
@@ -330,11 +330,15 @@ class HostedSessionTests(unittest.TestCase):
             if method is None:
                 return
             params = message.get('params') or {}
-            if method == 'initialize': value = {'codexHome': self.temp.name}
+            if method == 'initialize': value = {'codexHome': self.temp.name, 'userAgent': 'Codex Desktop/0.180.0'}
             elif method == 'thread/loaded/list': value = {'data': ['t'], 'nextCursor': None}
             elif method == 'thread/read': value = {'thread': copy.deepcopy(self.thread)}
-            elif method == 'thread/turns/list': value = {'data': copy.deepcopy(list(reversed(self.turns[-params['limit']:]))),
-                'nextCursor': 'older' if len(self.turns) > params['limit'] else None}
+            elif method == 'thread/turns/list':
+                self.assertEqual(params['itemsView'], 'notLoaded')
+                value = {'data': [{**copy.deepcopy(turn), 'itemsView': 'notLoaded', 'items': []}
+                                  for turn in reversed(self.turns[-params['limit']:])],
+                         'itemsRevision': 'fixture',
+                         'nextCursor': 'older' if len(self.turns) > params['limit'] else None}
             elif method == 'thread/items/list':
                 rows = [copy.deepcopy(row) for row in self.items if params.get('turnId', row['turnId']) == row['turnId']]
                 if params.get('sortDirection') == 'desc': rows.reverse()
@@ -344,7 +348,7 @@ class HostedSessionTests(unittest.TestCase):
             elif method == 'turn/start':
                 if self.drop_start: return
                 value = {'turn': {'id': 'new-turn', 'status': 'inProgress'}}
-            elif method in ('thread/revert', 'thread/rollback'):
+            elif method == 'thread/revert':
                 self.router.from_native({'method': 'thread/status/changed',
                     'params': {'threadId': 't', 'status': {'type': 'notLoaded'}}})
                 self.turns = []
@@ -563,17 +567,16 @@ class HostedSessionTests(unittest.TestCase):
     def test_prediction_declines_during_desktop_revert_and_does_not_refollow(self):
         self.sessions.attach('t')
         self.sessions.on_disconnect = Mock()
-        for method in ('thread/revert', 'thread/rollback'):
-            request = self.prediction_request()
-            with patch.object(self.router, 'write'):
-                self.router.from_app({'id': 20, 'method': method, 'params': {'threadId': 't'}})
-            request_id = next(iter(self.router.pending))
-            self.assertEqual(self.sessions.call('t', 'thread-follower-prediction', request), {})
-            self.router.from_native({'method': 'thread/status/changed',
-                'params': {'threadId': 't', 'status': {'type': 'notLoaded'}}})
-            self.assertEqual(self.sessions.call('t', 'thread-follower-prediction', request), {})
-            self.router.from_native({'id': request_id, 'result': {}})
-            self.assertIn('t', self.sessions.joined)
+        request = self.prediction_request()
+        with patch.object(self.router, 'write'):
+            self.router.from_app({'id': 20, 'method': 'thread/revert', 'params': {'threadId': 't'}})
+        request_id = next(iter(self.router.pending))
+        self.assertEqual(self.sessions.call('t', 'thread-follower-prediction', request), {})
+        self.router.from_native({'method': 'thread/status/changed',
+            'params': {'threadId': 't', 'status': {'type': 'notLoaded'}}})
+        self.assertEqual(self.sessions.call('t', 'thread-follower-prediction', request), {})
+        self.router.from_native({'id': request_id, 'result': {}})
+        self.assertIn('t', self.sessions.joined)
         self.sessions.on_disconnect.assert_not_called()
 
     def test_prediction_release_discards_cache_and_late_app_replies(self):
@@ -824,7 +827,7 @@ class HostedSessionTests(unittest.TestCase):
         self.assertEqual([p['turnId'] for p in queries], ['turn'] + ['next-' + str(i) for i in range(45)])
         self.assertFalse(state['turnsPagination']['hasLoadedOldest'])
 
-    def test_rollback_and_complete_snapshots_discard_removed_cached_turns(self):
+    def test_reverted_headers_discard_removed_cached_turns(self):
         self.sessions.attach('t')
         self.turns.append({'id': 'new-turn', 'status': 'completed', 'items': []})
         self.sessions.refresh('t')
@@ -833,8 +836,45 @@ class HostedSessionTests(unittest.TestCase):
         state = self.sessions.refresh('t')
         self.assertEqual([t['turnId'] for t in state['turns']], ['new-turn'])
         self.assertTrue(state['turnsPagination']['hasLoadedOldest'])
-        self.thread.update(historyMode='full', turns=[])
+        self.turns.clear()
         self.assertEqual(self.sessions.refresh('t')['turns'], [])
+
+    def test_existing_data_is_always_read_in_pages_and_old_edit_protocol_is_refused(self):
+        self.thread['historyMode'] = 'legacy'
+        self.sessions.attach('t')
+        with self.assertRaises(AppServerRequestNotSent):
+            self.sessions.call('t', 'thread-follower-edit-last-user-turn', {'turnId': 'turn', 'message': 'new'})
+        self.assertTrue(any(m.get('method') == 'thread/turns/list' for m in self.writes))
+        self.assertFalse(any(m.get('params', {}).get('includeTurns') for m in self.writes))
+        self.assertFalse(any(m.get('method') in ('thread/rollback', 'thread/revert', 'turn/start') for m in self.writes))
+
+    def test_direct_input_needs_fresh_native_permission(self):
+        self.sessions.attach('t')
+        del self.thread['canAcceptDirectInput']
+        for method in ('thread-follower-start-turn', 'thread-follower-steer-turn', 'thread-follower-edit-last-user-turn'):
+            with self.assertRaises(AppServerRequestNotSent):
+                self.sessions.call('t', method, {})
+        self.assertFalse(any(m.get('method') in ('thread/revert', 'turn/start', 'turn/steer') for m in self.writes))
+
+    def test_partial_or_revised_item_page_blocks_edit_before_revert(self):
+        self.items = [{'turnId': 'turn', 'item': {'type': 'userMessage', 'content': [{'type': 'text', 'text': 'old'}]}}]
+        self.sessions.attach('t')
+        original = self.sessions.client.request
+        for partial in (True, False):
+            headers = []
+            def request(method, *args, **kwargs):
+                result = original(method, *args, **kwargs)
+                if method == 'thread/turns/list':
+                    headers.append(result)
+                    if len(headers) == 2:
+                        result['itemsRevision'] = 'changed'
+                if method == 'thread/items/list' and partial:
+                    result['nextCursor'] = 'more'
+                return result
+            with patch.object(self.sessions.client, 'request', side_effect=request), self.assertRaises(AppServerRequestNotSent):
+                self.sessions.call('t', 'thread-follower-edit-last-user-turn', {'turnId': 'turn', 'message': 'new'})
+            self.assertEqual(len(headers), 1 if partial else 2)
+        self.assertFalse(any(m.get('method') in ('thread/revert', 'turn/start') for m in self.writes))
 
     def test_reconnect_does_not_reuse_previous_connection_history(self):
         self.sessions.attach('t')
@@ -870,7 +910,7 @@ class HostedSessionTests(unittest.TestCase):
         original = self.sessions.client.request
         def request(method, params=None, *args, **kwargs):
             result = original(method, params, *args, **kwargs)
-            if method == 'thread/read' and (params or {}).get('includeTurns'):
+            if method == 'thread/items/list':
                 self.router.from_native({'method': 'item/agentMessage/delta', 'params': {
                     'threadId': 't', 'turnId': 'turn', 'itemId': 'answer', 'delta': ' fresh'}})
             return result
@@ -883,7 +923,7 @@ class HostedSessionTests(unittest.TestCase):
         original = self.sessions.client.request
         def request(method, params=None, *args, **kwargs):
             result = original(method, params, *args, **kwargs)
-            if method == 'thread/read' and (params or {}).get('includeTurns'):
+            if method == 'thread/items/list':
                 self.router.from_native({'method': 'turn/started', 'params': {'threadId': 't',
                     'turn': {'id': 'event-turn', 'status': 'inProgress', 'items': []}}})
             return result

@@ -8,12 +8,15 @@ publish.workspace = true
 bridge-domain.workspace = true
 anyhow.workspace = true
 base64.workspace = true
+semver = "1"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+time = { version = "0.3", features = ["parsing"] }
 tokio.workspace = true
 uuid.workspace = true
 bridge-platform.workspace = true
 
 [dev-dependencies]
+bridge-platform = { workspace = true, features = ["test-process-generation"] }
 tempfile.workspace = true

@@ -15,6 +15,20 @@ pub(crate) struct AuthSnapshot {
 }
 
 pub(crate) fn read_auth_snapshot(home: &Path) -> Result<AuthSnapshot, String> {
+    let (snapshot, _) = read_auth_document(home)?;
+    Ok(snapshot)
+}
+
+pub(crate) fn read_auth_document(home: &Path) -> Result<(AuthSnapshot, Value), String> {
+    let missing = || {
+        (
+            AuthSnapshot {
+                api_key: None,
+                digest: None,
+            },
+            Value::Null,
+        )
+    };
     let home = home
         .canonicalize()
         .map_err(|_| "无法确认当前 Codex 账号凭据".to_owned())?;
@@ -22,10 +36,7 @@ pub(crate) fn read_auth_snapshot(home: &Path) -> Result<AuthSnapshot, String> {
     let metadata = match fs::symlink_metadata(&path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(AuthSnapshot {
-                api_key: None,
-                digest: None,
-            });
+            return Ok(missing());
         }
         Err(_) => return Err("无法确认当前 Codex 账号凭据".into()),
     };
@@ -48,10 +59,7 @@ pub(crate) fn read_auth_snapshot(home: &Path) -> Result<AuthSnapshot, String> {
     let mut file = match options.open(&path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(AuthSnapshot {
-                api_key: None,
-                digest: None,
-            });
+            return Ok(missing());
         }
         Err(_) => return Err("无法确认当前 Codex 账号凭据".into()),
     };
@@ -89,10 +97,13 @@ pub(crate) fn read_auth_snapshot(home: &Path) -> Result<AuthSnapshot, String> {
                 && !value.chars().any(char::is_control)
         })
         .map(str::to_owned);
-    Ok(AuthSnapshot {
-        api_key,
-        digest: Some(digest),
-    })
+    Ok((
+        AuthSnapshot {
+            api_key,
+            digest: Some(digest),
+        },
+        value,
+    ))
 }
 
 fn same_path(actual: &Path, expected: &Path) -> bool {

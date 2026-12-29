@@ -2,6 +2,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from bridge.clients.errors import BridgeUnavailable
 from unittest.mock import AsyncMock, Mock
 
 from bridge.clients.claude.adapter import Claude
@@ -136,14 +137,15 @@ class ClaudeDetailTurns(unittest.IsolatedAsyncioTestCase):
                         session = claude_model.session(surface, raw)
                         adapter.index = {session['id']: session}
                         transcript = [{'type': 'assistant', 'message': {'role': 'assistant', 'content': 'answer'}}, result()]
-                        async def call(kind, method, *args, **kwargs):
-                            self.assertEqual(kind, surface)
-                            if method == 'mobileDetail': return {'session': raw, 'transcript': transcript}
-                            if method == 'getSession': return raw
-                            if method == 'getTranscript': return transcript
-                            raise AssertionError(method)
-                        adapter.desktop = Mock(connected=True, capabilities={surface: ['mobileDetail'] if batched else []})
-                        adapter.desktop.call = AsyncMock(side_effect=call)
+                        history = 'mobileHistory' if surface == 'code' else 'mobileTranscriptWindow'
+                        adapter.desktop = Mock(connected=True, capabilities={surface: ['mobileDetail', history] if batched else ['getSession','getTranscript']})
+                        adapter.desktop.call = AsyncMock(return_value={'session': raw, 'transcript': transcript,
+                                                                        'contextUsageStatus': 'unsupported'})
+                        if not batched:
+                            with self.assertRaisesRegex(BridgeUnavailable, '详情协议'):
+                                await adapter.dispatch('detail', session['id'], {})
+                            adapter.desktop.call.assert_not_called()
+                            continue
                         value = await adapter.dispatch('detail', session['id'], {})
                         self.assertEqual(value['turns'], [{'turnId': 'native-result', 'status': 'completed'}])
                         self.assertEqual([message['text'] for message in value['messages']], ['answer'])

@@ -8,6 +8,8 @@ Windows Rust 预览清单 v5 只记录一个 `version`，打包器将 Cargo work
 
 ## Decision
 
+Tauri 构建脚本按 Cargo 的 `OUT_DIR` 生成原版页面和适配器。编译宏通过合并后的 `TAURI_CONFIG` 读取本次构建的绝对资源目录，版本号和产品标识仍来自调用者的打包配置。不同目标目录的 Cargo 锁彼此独立。若调试检查和发行构建共用源码树中的暂存目录，一方清理时另一方可能正在内嵌样式表。清理限于当前输出目录，打包验收从 Tauri 实际资源表读取页面和脚本。参见[运行时纯度检查](../simplification/2026-12-20-rust-runtime-purity-guard.md)。
+
 Windows 候选打包从根 `package.json` 读取产品 `version` 与 `build.appId`，并仅在执行 `cargo build` 的子进程环境中用 `TAURI_CONFIG` 覆盖 Tauri `version`/`identifier`。脚本保存并恢复父进程原有 `TAURI_CONFIG`（未设置时在构建后移除）。Cargo workspace `version` 保持 crate 版本，并继续与 Linux x64 helper sidecar 的 `version` 核对。
 
 `rust/desktop/build.rs` 同样从根 `package.json` 读取产品版本并导出编译期 `BRIDGE_PRODUCT_VERSION`；桌面 `update.current` 快照使用该产品版本，而不把 `CARGO_PKG_VERSION` 当作桌面发行版版本。Cargo crate 与远端 helper 版本仍保持独立。该产品版本快照在所有桌面构建中使用统一 package metadata 来源，不意味着正式应用内更新已实现。
@@ -34,6 +36,8 @@ Windows 候选打包从根 `package.json` 读取产品 `version` 与 `build.appI
 
 - **收益**：候选 Tauri 产品身份、桌面产品版本快照与 helper 版本分别有明确来源；历史 v5/v1 记录仍可按旧语义核验和回滚。
 - **代价与已知上限**：安装器维护两代 package manifest 和 transaction schema；历史 v5 不包含独立产品身份/版本，无法从旧格式还原这类元数据。候选 ZIP 没有签名，不能接入正式更新器或正式发布。
+
+Windows 上 Tauri 优先尝试把 frontendDist 解析成 URL，普通盘符也能被当作协议名。生成目录使用 canonicalize 返回的扩展长度绝对路径，避免编译成功后启动时找不到内嵌页面。桌面测试从实际资源表核对原版页面和适配器，打包测试再通过 WebView2 控件核对窗口。
 
 ## Verification
 

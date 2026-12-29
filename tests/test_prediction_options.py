@@ -5,7 +5,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from bridge.clients.codex.prediction_options import PredictionOptions, configurable_sample
+from bridge.clients.codex.configuration import current_app_server
+from bridge.clients.codex.prediction_options import PredictionOptions
 
 
 class PredictionOptionTests(unittest.TestCase):
@@ -31,11 +32,11 @@ class PredictionOptionTests(unittest.TestCase):
         return self.settings.resolve({'account': self.account, 'mode': 'native', **settings},
                                      self.state, self.account, self.catalog)
 
-    def test_version_boundary_includes_model_override_and_excludes_unknown_legacy_versions(self):
-        for version in ('0.173.0-alpha.4', '0.173.0', '0.180.0-alpha.5.1', '1.0.0'):
-            self.assertTrue(configurable_sample({'userAgent': 'codex_desktop/'+version+' (Mac)'}))
-        for version in ('0.173.0-alpha.3', '0.168.2', 'unknown'):
-            self.assertFalse(configurable_sample({'userAgent': 'codex_desktop/'+version}))
+    def test_sampling_uses_the_current_app_server_protocol(self):
+        for version in ('0.180.0', '0.180.0-alpha.5.1', '0.180.1+build.3', '1.0.0'):
+            self.assertTrue(current_app_server({'userAgent': 'codex_desktop/'+version+' (Mac)'}))
+        for version in ('0.173.0-alpha.4', '0.179.9', '0.180.0-alpha.4', '0.181.0-alpha.1', 'unknown', '0.175.1 cli/0.180.0'):
+            self.assertFalse(current_app_server({'userAgent': 'codex_desktop/'+version}))
 
     @patch('bridge.clients.codex.prediction_options.subscription.request_json')
     def test_native_uses_verified_private_config_and_reuses_it_only_for_that_login(self, request):

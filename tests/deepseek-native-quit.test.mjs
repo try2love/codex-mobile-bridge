@@ -8,7 +8,7 @@ const folder=await mkdtemp(join('.tmp','dsh-native-quit-'));
 const endpoint=join(folder,'endpoint.json'),configPath=join(folder,'connection.json');
 await writeFile(configPath,JSON.stringify({token:'fixture-secret',endpoint}));
 const services={},exits=[],disposers=[];
-const ctx={sessionController:{modelCatalog:async()=>({groups:[]}),
+const ctx={profileContext:{runtimeVersion:'0.4.0-rc.1'},modelController:{catalog:async()=>({groups:[]})},sessionController:{
   list:async()=>({items:[{sessionId:'session-one',cwd:folder,running:false}]}),
   prompt:async()=>({accepted:true})},agents:{list:()=>[]},
   get:name=>services[name],on:()=>{},effect:setup=>disposers.push(setup())};

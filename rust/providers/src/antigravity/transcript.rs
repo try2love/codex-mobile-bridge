@@ -352,6 +352,13 @@ pub(super) fn task_entries(session: &Session) -> Result<(Vec<Value>, bool)> {
 pub(super) fn page(session: Session, before: Option<&str>, limit: usize) -> Result<Page> {
     ensure!((1..=100).contains(&limit), "历史页大小无效");
     let Transcript { steps, revision } = read(&session)?;
+    // Line numbers preserve old histories, but only native indices identify a turn.
+    let last_step = steps.last().and_then(|(_, step)| step.step_index);
+    let last_input = steps
+        .iter()
+        .rev()
+        .find(|(_, step)| step.kind.as_deref() == Some("USER_INPUT"))
+        .and_then(|(_, step)| step.step_index);
     let mut sources = HashMap::new();
     let mut messages = messages(&session, steps, &mut sources)?;
     if let Some(cursor) = before {
@@ -365,7 +372,8 @@ pub(super) fn page(session: Session, before: Option<&str>, limit: usize) -> Resu
     }
     let start = messages.len().saturating_sub(limit);
     let before = (start > 0).then(|| format!("{revision}.{start}"));
-    let messages = messages.split_off(start);
+    let mut messages = messages.split_off(start);
+    let completion = super::clock::annotate(&session.summary, last_input, last_step, &mut messages);
     let images = messages
         .iter()
         .flat_map(|row| row["attachments"].as_array().unwrap())
@@ -380,5 +388,6 @@ pub(super) fn page(session: Session, before: Option<&str>, limit: usize) -> Resu
         images,
         revision,
         before,
+        completion,
     })
 }

@@ -10,7 +10,7 @@ Rust `GET /api/accounts` 已经能够读取经过 `bridge-codex` 脱敏的活动
 
 Linux `bridge-cli` Gateway 只把当前 `CodexIdentitySnapshot` 映射为至多一个只读 account row。row 只含稳定摘要 ID、显示名称、`kind`、当前 `profile`、`provider`、`model`，原生 ChatGPT 额外含已脱敏 `email` 和 `planType`，并标记 `readOnly:true`。CC Switch/Magpie 保持 `kind:"external"`，不探测或改写其配置。Tauri 桌面不承载该 HTTP route，使用独立的只读本机命令。
 
-ID 使用版本化 SHA-256 摘要，输入是身份类型、profile、provider，以及原生 ChatGPT 的 email（没有 email 时使用已核验显示名）；不包含 model、base URL、请求头、API key、token、账户原始 ID 或额度，因此换模型不会制造新账号行。`signedOut` 只返回当前状态，不伪造 account row 或 `activeId`。envelope 固定 `readOnlySnapshot:true`、`canSwitch:false`、`canManageDesktop:false`，继续拒绝写方法、非 desktop entry、凭据字段和额度/reset 查询。
+ID 使用版本化 SHA-256 摘要，输入是身份类型、profile、provider，以及原生 ChatGPT 的 email（没有 email 时使用已核验显示名）；不包含 model、base URL、请求头、API key、token、账户原始 ID 或额度，因此换模型不会制造新账号行。`signedOut` 只返回当前状态，不伪造 account row 或 `activeId`。envelope 固定 `readOnlySnapshot:true`、`canSwitch:false`、`canManageDesktop:false`，拒绝账号切换、非 desktop 入口与凭据字段。公开预测和铃铛见[重置动态](2026-12-29-rust-account-reset-outlook.md)。
 
 ## Existing decisions reviewed
 
@@ -25,12 +25,12 @@ ID 使用版本化 SHA-256 摘要，输入是身份类型、profile、provider�
 
 ## Consequences
 
-兼容消费者现在可以把当前活动身份视为一个明确的只读行，并在 model 切换后继续使用相同 ID；CC Switch/Magpie profile 名称、provider 和 Unicode model 保持可见。任何账号切换、导入、保存凭据、额度查询或 desktop 管理仍明确不可用，且签出状态不会留下伪造活动账号。摘要 ID 不是远程账户证明，也不代表真实 provider 或 Windows 实机兼容验收。
+兼容消费者现在可以把当前活动身份视为一个明确的只读行，并在 model 切换后继续使用相同 ID；CC Switch/Magpie profile 名称、provider 和 Unicode model 保持可见。任何账号切换、导入、保存凭据或 desktop 管理仍明确不可用，且签出状态不会留下伪造活动账号。摘要 ID 不是远程账户证明，也不代表真实 provider 或 Windows 实机兼容验收。
 
 ## Testing
 
 - `bridge-gateway` 单测覆盖外部 profile 单行投影、ChatGPT 字段白名单与 secret/base URL/quota 排除、model 变更 ID 稳定、signed-out 空行和非法文本失败关闭。
-- Gateway API 测试确认 `entry=ssh`、`resetForecast=refresh` 和 `POST /api/accounts`（包含切换/凭据样例）均拒绝。
+- Gateway API 测试确认 `entry=ssh`、无效的 `resetForecast` 和 `POST /api/accounts`（包含切换/凭据样例）均拒绝。
 - 合成 fixture 不读取真实 Codex 账号、CC Switch/Magpie 配置或用户会话；Windows 已安装版本的真实 provider 验收仍需单独记录。
 
 ## Related files

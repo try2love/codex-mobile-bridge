@@ -6,7 +6,7 @@ use std::{
     path::Path,
     process::Stdio,
     sync::{
-        Arc, Mutex as StdMutex,
+        Arc, Mutex as StdMutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
@@ -27,6 +27,74 @@ const MAX_HANDSHAKE_HEADER: usize = 8192;
 const MAX_PENDING_REQUESTS: usize = 128;
 const WEBSOCKET_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+// Both control-socket and stdio connections negotiate the same app-server
+// contract. The first userAgent token reports the daemon's own build.
+pub(crate) fn current_server_version(info: &Value) -> Option<&str> {
+    let agent = info["userAgent"].as_str()?;
+    let (name, tail) = agent.split_once('/')?;
+    if name.is_empty()
+        || name.starts_with(' ')
+        || agent.chars().any(char::is_control)
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.- ".contains(&b))
+    {
+        return None;
+    }
+    let raw = tail.split(' ').next().filter(|v| v.len() <= 128)?;
+    let version = semver::Version::parse(raw).ok()?;
+    // The current Windows App bundles this build. Its complete experimental
+    // app-server schema is byte-identical to the 0.180.0 CLI schema.
+    let desktop = raw == "0.180.0-alpha.5.1";
+    let stable = version.pre.is_empty() && version >= semver::Version::new(0, 180, 0);
+    (desktop || stable).then_some(raw)
+}
+
+// A proxy and the OS peer probe open different connections. Bind the protocol
+// exchange to the process we actually inspected, never to the proxy itself.
+pub(crate) fn matches_server_process(diagnostics: &Value, pid: u32) -> bool {
+    pid != 0 && diagnostics["process"]["id"].as_u64() == Some(u64::from(pid))
+}
+
+#[test]
+fn diagnostics_must_identify_the_exact_native_process() {
+    let current = json!({"process":{"id":27},"gauges":[]});
+    assert!(matches_server_process(&current, 27));
+    assert!(!matches_server_process(&current, 28));
+    assert!(!matches_server_process(&json!({"pid":27}), 27));
+    for id in [json!(null), json!("27"), json!(-1), json!(4294967323u64)] {
+        assert!(!matches_server_process(&json!({"process":{"id":id}}), 27));
+    }
+    assert!(!matches_server_process(&json!({"process":{"id":0}}), 0));
+}
+
+#[test]
+fn both_transports_require_the_current_daemon_protocol() {
+    for agent in [
+        "codex-tui/0.180.0 (Windows)",
+        "Codex Desktop/0.180.1",
+        "codex_mobile_bridge/0.180.0-alpha.5.1 (Windows)",
+    ] {
+        assert!(current_server_version(&json!({"userAgent":agent})).is_some());
+    }
+    let decorated = json!({"userAgent":"Codex Desktop/0.180.0 (Windows) editor/0.164.0"});
+    assert_eq!(current_server_version(&decorated), Some("0.180.0"));
+    for agent in [
+        "client/0.179.9",
+        "client/0.180.0-alpha.4",
+        "client/0.181.0-alpha.1",
+        " client/0.180.0",
+        "client/ 0.180.0",
+        "client/0.180.0\nother",
+        "client/dev",
+        "old/0.172.0 cli/0.180.0",
+        "/0.180.0",
+    ] {
+        assert!(current_server_version(&json!({"userAgent":agent})).is_none());
+    }
+    assert!(current_server_version(&json!({})).is_none());
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AppServerError {
@@ -111,6 +179,8 @@ impl RequestCancellation {
     }
 }
 
+type NotificationObserver = Box<dyn Fn(&Value) + Send + Sync>;
+
 struct Connection {
     generation: u64,
     next_id: AtomicU64,
@@ -121,6 +191,7 @@ struct Connection {
     closed: AtomicBool,
     shutdown: watch::Sender<bool>,
     incoming: broadcast::Sender<Incoming>,
+    observer: OnceLock<NotificationObserver>,
     max_frame: usize,
     reader_task: Mutex<Option<JoinHandle<()>>>,
 }
@@ -355,6 +426,7 @@ impl AppServerClient {
             closed: AtomicBool::new(false),
             shutdown,
             incoming,
+            observer: OnceLock::new(),
             max_frame,
             reader_task: Mutex::new(None),
         });
@@ -410,6 +482,16 @@ impl AppServerClient {
                 "Unexpected app-server initialize response; safe field names: {fields}"
             )));
         }
+        if current_server_version(&info).is_none() {
+            client
+                .connection
+                .close("unsupported Codex app-server protocol")
+                .await;
+            client.kill_proxy().await;
+            return Err(AppServerError::Unsupported(
+                "请升级到当前版本的 Codex app-server".into(),
+            ));
+        }
         if let Err(error) = client
             .connection
             .send_notification("initialized", json!({}))
@@ -434,6 +516,12 @@ impl AppServerClient {
 
     pub fn server_info(&self) -> &Value {
         &self.server_info
+    }
+
+    // Apply safety signals in wire order, before resolving a later RPC. The
+    // broadcast task can still be waiting for a scheduling slot at that point.
+    pub(crate) fn observe_notifications(&self, observer: NotificationObserver) {
+        let _ = self.connection.observer.set(observer);
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Incoming> {
@@ -774,6 +862,9 @@ where
                     {
                         connection.resolve_response(value).await;
                     } else {
+                        if let Some(observe) = connection.observer.get() {
+                            observe(&value);
+                        }
                         let _ = connection.incoming.send(Incoming::Message {
                             generation: connection.generation,
                             value,

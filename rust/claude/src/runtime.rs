@@ -1,9 +1,12 @@
 use crate::approvals::{Approvals, ClaudeApproval, ClaudeApprovalResponse};
+use crate::skills::{self, Skill};
+use crate::suggestion::{ClaudeSuggestion, SuggestionState};
 use crate::{
     ClaudeCliStore, ClaudeCreateTarget, ClaudeModelCatalog, ClaudeResumeTarget,
     sanitize_model_catalog,
 };
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -21,14 +24,20 @@ use std::{
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, Command},
-    sync::{broadcast, mpsc, oneshot},
+    sync::{broadcast, mpsc, oneshot, watch},
     task::{AbortHandle, JoinHandle},
     time::{Instant, sleep, sleep_until, timeout, timeout_at},
 };
 use uuid::Uuid;
 
+mod compact;
+mod models;
+mod release;
+mod rename;
+pub use models::{ClaudeAppliedSettings, ClaudeSessionModels};
+pub use release::{ClaudeConnections, ClaudeReleaseRequest};
+
 const MAX_JSON_LINE_BYTES: usize = 1024 * 1024;
-const MAX_TEXT_CHARS: usize = 20_000;
 const EVENT_CAPACITY: usize = 32;
 const COMMAND_CAPACITY: usize = 8;
 const MAX_TRACKED_OPERATIONS: usize = 4096;
@@ -63,6 +72,8 @@ pub struct ClaudeRuntimeEvent {
 
 pub struct ClaudeCliRuntime {
     session_id: Uuid,
+    release_key: watch::Receiver<Uuid>,
+    skill_revision: watch::Receiver<Option<Uuid>>,
     permission_mode: String,
     owner_generation: Uuid,
     profile_identity: String,
@@ -72,7 +83,11 @@ pub struct ClaudeCliRuntime {
     state: Arc<Mutex<ClaudeRuntimeStatus>>,
     task: Option<JoinHandle<()>>,
     closed: bool,
+    settings_unconfirmed: AtomicBool,
     creation_catalog: Option<([u8; 32], ClaudeModelCatalog)>,
+    rename_supported: bool,
+    compact_supported: bool,
+    last_compaction: watch::Receiver<Option<crate::control::Compaction>>,
 }
 
 pub struct ClaudeLaunchModel {
@@ -106,7 +121,7 @@ struct SessionIdentity {
 
 #[derive(Clone)]
 struct Registration {
-    registered_pid: Option<u32>,
+    registered_pid: u32,
     store: ClaudeCliStore,
     profile_identity: String,
     executable: PathBuf,
@@ -115,6 +130,17 @@ struct Registration {
 
 impl SessionIdentity {
     fn matches_event(&self, message: &Value) -> bool {
+        // A model switch can silently move an auto session to default. This
+        // owner was authorized for the original permission mode only.
+        if message["type"] == "system"
+            && message["subtype"] == "status"
+            && (message.get("permission_mode").is_some()
+                || message
+                    .get("permissionMode")
+                    .is_some_and(|mode| mode != &self.permission))
+        {
+            return false;
+        }
         if message["type"] == "system" && message["subtype"] == "init" {
             return verify_handshake_identity(
                 message,
@@ -124,11 +150,10 @@ impl SessionIdentity {
             )
             .is_ok();
         }
-        ["session_id", "sessionId"].iter().all(|key| {
-            message.get(key).is_none_or(|value| {
+        message.get("sessionId").is_none()
+            && message.get("session_id").is_none_or(|value| {
                 value.as_str().and_then(|id| Uuid::parse_str(id).ok()) == Some(self.session)
             })
-        })
     }
 
     async fn verify_owner(&self, child: &mut Child) -> Result<()> {
@@ -144,10 +169,9 @@ impl SessionIdentity {
                 crate::executable_identity(&owner.executable)? == owner.executable_identity,
                 "Claude CLI executable changed during the session"
             );
-            owner.store.verify_session_registry(
-                session,
-                owner.registered_pid.map(|pid| (pid, cwd.as_str())),
-            )
+            owner
+                .store
+                .verify_session_registry(session, Some((owner.registered_pid, cwd.as_str())))
         })
         .await??;
         ensure!(child.try_wait()?.is_none(), "Claude CLI process exited");
@@ -155,7 +179,79 @@ impl SessionIdentity {
     }
 }
 
+enum ControlRequest {
+    Rename { session_id: Uuid, title: String },
+    List,
+    Read,
+    Set(String),
+    Effort(Option<String>),
+}
+
+impl ControlRequest {
+    fn changes_settings(&self) -> bool {
+        matches!(self, Self::Set(_) | Self::Effort(_))
+    }
+
+    fn frame(self) -> Value {
+        match self {
+            Self::Rename { session_id, title } => json!({
+                "subtype":"rename_session", "source":"host", "session_id":session_id, "title":title
+            }),
+            Self::List => json!({"subtype":"list_models"}),
+            Self::Read => json!({"subtype":"get_settings"}),
+            Self::Set(value) => json!({"subtype":"set_model","model":value}),
+            Self::Effort(level) => {
+                json!({"subtype":"apply_flag_settings","settings":{"effortLevel":level}})
+            }
+        }
+    }
+}
+
+enum Prompt {
+    Text {
+        text: String,
+        message_uuid: Option<Uuid>,
+        skill: Option<String>,
+        images: Vec<ClaudeImage>,
+    },
+    Compact,
+}
+
+/// Constructed from bytes already verified by the upload store. A browser
+/// cannot supply native content blocks or override a media source.
+pub struct ClaudeImage {
+    mime: String,
+    data: String,
+}
+
+impl ClaudeImage {
+    pub fn from_upload(mime: &str, bytes: &[u8]) -> Result<Self> {
+        ensure!(matches!(
+            mime,
+            "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+        ));
+        ensure!(!bytes.is_empty() && bytes.len() <= 20 * 1024 * 1024);
+        Ok(Self {
+            mime: mime.into(),
+            data: STANDARD.encode(bytes),
+        })
+    }
+
+    fn into_block(self) -> Value {
+        let mut block = json!({"type":"image","source":{"type":"base64","media_type":self.mime}});
+        block["source"]["data"] = Value::String(self.data);
+        block
+    }
+}
+
 enum RuntimeCommand {
+    Skills {
+        response: oneshot::Sender<Option<Vec<Skill>>>,
+    },
+    Suggestion {
+        operation: Uuid,
+        response: oneshot::Sender<Option<ClaudeSuggestion>>,
+    },
     Approvals {
         response: oneshot::Sender<Vec<ClaudeApproval>>,
     },
@@ -164,19 +260,26 @@ enum RuntimeCommand {
         decision: ClaudeApprovalResponse,
         response: oneshot::Sender<bool>,
     },
-    SendText {
+    Send {
         owner_generation: Uuid,
         operation_uuid: Uuid,
-        message_uuid: Option<Uuid>,
-        text: String,
-        response: oneshot::Sender<std::result::Result<(), &'static str>>,
+        prompt: Prompt,
+        response: oneshot::Sender<std::result::Result<bool, &'static str>>,
     },
     Interrupt {
         owner_generation: Uuid,
         operation_uuid: Uuid,
+        release: Option<release::Guard>,
         response: oneshot::Sender<std::result::Result<(), &'static str>>,
     },
-    ListModels {
+    Release {
+        guard: release::Guard,
+        dispatch: tokio::sync::OwnedMutexGuard<()>,
+        interrupted: bool,
+        response: oneshot::Sender<bridge_domain::cli_release::Status>,
+    },
+    Control {
+        request: ControlRequest,
         owner_generation: Uuid,
         operation_uuid: Uuid,
         cancelled: Arc<AtomicBool>,
@@ -193,12 +296,14 @@ enum RuntimeCommand {
 
 struct PendingInterrupt {
     request_id: Uuid,
+    release: bool,
     response: oneshot::Sender<std::result::Result<(), &'static str>>,
     deadline: Instant,
 }
 
 struct PendingControl {
     request_id: Uuid,
+    empty_ack: bool,
     cancelled: Arc<AtomicBool>,
     response: oneshot::Sender<std::result::Result<Value, &'static str>>,
     deadline: Instant,
@@ -222,24 +327,34 @@ impl Drop for AbortRuntimeOnDrop {
 
 impl ClaudeCliRuntime {
     pub async fn launch(target: ClaudeResumeTarget) -> Result<Self> {
+        Self::launch_with_files(target, None).await
+    }
+
+    pub async fn launch_with_files(
+        target: ClaudeResumeTarget,
+        files: Option<&Path>,
+    ) -> Result<Self> {
         let session_id = target.session.native_id;
         let (executable, cwd, profile_dir) = validate_target(&target)?;
         let arguments = cli_arguments(&target);
         let fake_mode = test_helper_mode(&executable, &target);
         let expected_permission = target.session.permission_mode.clone();
-        Self::launch_stream(ClaudeLaunch {
-            session_id,
-            profile_identity: target.profile_identity,
-            session_guard: target.session_guard,
-            executable,
-            executable_identity: target.executable_identity,
-            cwd,
-            profile_dir,
-            arguments,
-            expected_permission: Some(expected_permission),
-            selection: None,
-            fake_mode,
-        })
+        Self::launch_stream(
+            ClaudeLaunch {
+                session_id,
+                profile_identity: target.profile_identity,
+                session_guard: target.session_guard,
+                executable,
+                executable_identity: target.executable_identity,
+                cwd,
+                profile_dir,
+                arguments,
+                expected_permission: Some(expected_permission),
+                selection: None,
+                fake_mode,
+            },
+            files,
+        )
         .await
     }
 
@@ -251,25 +366,36 @@ impl ClaudeCliRuntime {
         target: ClaudeCreateTarget,
         selection: Option<ClaudeLaunchModel>,
     ) -> Result<Self> {
+        Self::create_with_files(target, selection, None).await
+    }
+
+    pub(crate) async fn create_with_files(
+        target: ClaudeCreateTarget,
+        selection: Option<ClaudeLaunchModel>,
+        files: Option<&Path>,
+    ) -> Result<Self> {
         let (executable, cwd, profile_dir) = validate_create_target(&target)?;
         let fake_mode = test_create_helper_mode(&executable);
-        Self::launch_stream(ClaudeLaunch {
-            session_id: target.native_id,
-            profile_identity: target.profile_identity.clone(),
-            session_guard: target.profile_identity,
-            executable,
-            executable_identity: target.executable_identity,
-            cwd,
-            profile_dir,
-            arguments: create_cli_arguments(target.native_id),
-            expected_permission: None,
-            selection,
-            fake_mode,
-        })
+        Self::launch_stream(
+            ClaudeLaunch {
+                session_id: target.native_id,
+                profile_identity: target.profile_identity.clone(),
+                session_guard: target.profile_identity,
+                executable,
+                executable_identity: target.executable_identity,
+                cwd,
+                profile_dir,
+                arguments: create_cli_arguments(target.native_id),
+                expected_permission: None,
+                selection,
+                fake_mode,
+            },
+            files,
+        )
         .await
     }
 
-    async fn launch_stream(launch: ClaudeLaunch) -> Result<Self> {
+    async fn launch_stream(launch: ClaudeLaunch, files: Option<&Path>) -> Result<Self> {
         let ClaudeLaunch {
             session_id,
             profile_identity,
@@ -312,6 +438,15 @@ impl ClaudeCliRuntime {
                 "Claude 新建模型目录已变化"
             );
             selection.apply(&mut command)?;
+        }
+        if let Some(files) = files {
+            ensure!(cfg!(target_os = "linux") && files.is_absolute());
+            bridge_platform::verified_path::directory_identity(files)?;
+            ensure!(
+                std::fs::read_dir(files)?.next().is_none(),
+                "Claude 附件目录必须为空"
+            );
+            command.arg("--add-dir").arg(files);
         }
         command
             .current_dir(&cwd)
@@ -365,21 +500,10 @@ impl ClaudeCliRuntime {
             let frame = json!({"type":"control_request", "request_id":request,
                 "request":{"subtype":"initialize", "hooks":null}});
             write_json_line(&mut input, &frame).await?;
-            let line = read_bounded_json_line(&mut output, &mut Vec::new())
-                .await?
-                .ok_or_else(|| anyhow!("Claude CLI closed during initialization"))?;
-            let message: Value = serde_json::from_slice(&line)
-                .map_err(|_| anyhow!("Claude CLI returned an invalid handshake"))?;
+            let message = read_initialization(&mut output, session_id).await?;
             let expected = expected_permission.as_deref();
-            let (permission, registered_pid) = if message["type"] == "system" {
-                let permission =
-                    verify_handshake_identity(&message, session_id, &cwd_identity, expected)?;
-                (permission, None)
-            } else {
-                let pid = child.id().ok_or_else(|| anyhow!("Claude CLI exited"))?;
-                let permission = initialize_permission(&message, &request, pid, expected)?;
-                (permission, Some(pid))
-            };
+            let registered_pid = child.id().ok_or_else(|| anyhow!("Claude CLI exited"))?;
+            let permission = initialize_permission(&message, &request, registered_pid, expected)?;
             let identity = SessionIdentity {
                 session: session_id,
                 cwd_identity,
@@ -400,23 +524,33 @@ impl ClaudeCliRuntime {
                 identity.verify_owner(&mut child).await?;
             }
             let catalog = scope.ok().zip(sanitize_model_catalog(initialization).ok());
-            Ok::<_, anyhow::Error>((identity, catalog))
+            Ok::<_, anyhow::Error>((
+                identity,
+                catalog,
+                rename::supported(initialization),
+                compact::supported(initialization),
+                skills::catalog(&initialization["commands"], false),
+            ))
         })
         .await;
-        let (identity, creation_catalog) = match handshake
-            .unwrap_or_else(|_| Err(anyhow!("Claude CLI initialization timed out")))
-        {
-            Ok(identity) => identity,
-            Err(error) => {
-                drop(input);
-                close_stream(&mut child).await;
-                return Err(error);
-            }
-        };
+        let (identity, creation_catalog, rename_supported, compact_supported, skills) =
+            match handshake.unwrap_or_else(|_| Err(anyhow!("Claude CLI initialization timed out")))
+            {
+                Ok(identity) => identity,
+                Err(error) => {
+                    drop(input);
+                    close_stream(&mut child).await;
+                    return Err(error);
+                }
+            };
 
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
         let state = Arc::new(Mutex::new(ClaudeRuntimeStatus::Idle));
         let (commands, receiver) = mpsc::channel(COMMAND_CAPACITY);
+        let (compactions, last_compaction) = watch::channel(None);
+        let (selection, release_key) = watch::channel(Uuid::new_v4());
+        let (skill_updates, skill_revision) =
+            watch::channel(skills.as_ref().map(|_| Uuid::new_v4()));
         let event_sender = events.clone();
         let task_state = Arc::clone(&state);
         let permission_mode = identity.permission.clone();
@@ -426,6 +560,10 @@ impl ClaudeCliRuntime {
                 input,
                 output,
                 commands: receiver,
+                selection,
+                skills,
+                skill_updates,
+                compactions,
                 events: event_sender,
                 state: task_state,
                 identity,
@@ -436,6 +574,8 @@ impl ClaudeCliRuntime {
 
         Ok(Self {
             session_id,
+            release_key,
+            skill_revision,
             permission_mode,
             owner_generation,
             profile_identity,
@@ -445,8 +585,22 @@ impl ClaudeCliRuntime {
             state,
             task: Some(task),
             closed: false,
+            settings_unconfirmed: AtomicBool::new(false),
             creation_catalog,
+            rename_supported,
+            compact_supported,
+            last_compaction,
         })
+    }
+
+    fn matches_snapshot(&self, snapshot: &crate::ClaudeControlSnapshot) -> bool {
+        self.session_id == snapshot.target.session.native_id
+            && self.permission_mode == snapshot.target.session.permission_mode
+            && self.profile_identity == snapshot.target.profile_identity
+            && self
+                .creation_catalog
+                .as_ref()
+                .is_some_and(|(project, _)| project == &snapshot.project)
     }
 
     pub fn creation_catalog(&self, scope: &[u8; 32]) -> Option<&ClaudeModelCatalog> {
@@ -490,6 +644,66 @@ impl ClaudeCliRuntime {
         receiver
     }
 
+    pub fn skill_revision(&self) -> Option<Uuid> {
+        *self.skill_revision.borrow()
+    }
+
+    pub async fn session_skills(
+        &self,
+        snapshot: &crate::ClaudeControlSnapshot,
+    ) -> Result<Vec<Skill>> {
+        ensure!(
+            self.matches_snapshot(snapshot),
+            "Claude 会话或项目身份已变化"
+        );
+        let (response, result) = oneshot::channel();
+        self.commands
+            .send(RuntimeCommand::Skills { response })
+            .await
+            .map_err(|_| anyhow!("Claude CLI 已断开"))?;
+        result.await?.context("Claude Skill 目录不可用")
+    }
+
+    pub async fn send_message(
+        &self,
+        owner_generation: Uuid,
+        operation_uuid: Uuid,
+        text: String,
+        plugins: Vec<String>,
+    ) -> Result<bool> {
+        self.send_with_images(owner_generation, operation_uuid, text, plugins, Vec::new())
+            .await
+    }
+
+    pub async fn send_with_images(
+        &self,
+        owner_generation: Uuid,
+        operation_uuid: Uuid,
+        text: String,
+        plugins: Vec<String>,
+        images: Vec<ClaudeImage>,
+    ) -> Result<bool> {
+        ensure!(
+            images.len() <= 10
+                && images.iter().map(|image| image.data.len()).sum::<usize>()
+                    <= (100_usize * 1024 * 1024).div_ceil(3) * 4 + 40
+        );
+        if images.is_empty() || !text.is_empty() || !plugins.is_empty() {
+            skills::validate_message(&text, &plugins)?;
+        }
+        self.send_prompt(
+            owner_generation,
+            operation_uuid,
+            Prompt::Text {
+                text,
+                message_uuid: None,
+                skill: plugins.into_iter().next(),
+                images,
+            },
+        )
+        .await
+    }
+
     pub async fn send_text(
         &self,
         owner_generation: Uuid,
@@ -507,30 +721,46 @@ impl ClaudeCliRuntime {
         message_uuid: Option<Uuid>,
         text: &str,
     ) -> Result<()> {
+        crate::control::validate_text(text)?;
+        ensure!(
+            message_uuid.is_none_or(|message| !message.is_nil() && message != operation_uuid),
+            "Claude message UUID is invalid"
+        );
+        self.send_prompt(
+            owner_generation,
+            operation_uuid,
+            Prompt::Text {
+                text: text.to_owned(),
+                message_uuid,
+                skill: None,
+                images: Vec::new(),
+            },
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn send_prompt(
+        &self,
+        owner_generation: Uuid,
+        operation_uuid: Uuid,
+        prompt: Prompt,
+    ) -> Result<bool> {
         ensure!(
             !self.closed && owner_generation == self.owner_generation,
             "Claude runtime owner generation is no longer current"
         );
         ensure!(!operation_uuid.is_nil(), "Claude operation UUID is invalid");
         ensure!(
-            message_uuid.is_none_or(|message| !message.is_nil() && message != operation_uuid),
-            "Claude message UUID is invalid"
-        );
-        ensure!(
-            !text.trim().is_empty() && !text.chars().any(|character| character == '\0'),
-            "Claude message must contain one non-empty plain-text value"
-        );
-        ensure!(
-            text.chars().count() <= MAX_TEXT_CHARS,
-            "Claude message exceeds the 20000-character limit"
+            !self.settings_unconfirmed.load(Ordering::Acquire),
+            "请先刷新 Claude 模型设置，核对上一次切换结果"
         );
         let (response, result) = oneshot::channel();
         self.commands
-            .send(RuntimeCommand::SendText {
+            .send(RuntimeCommand::Send {
                 owner_generation,
                 operation_uuid,
-                message_uuid,
-                text: text.to_owned(),
+                prompt,
                 response,
             })
             .await
@@ -539,6 +769,20 @@ impl ClaudeCliRuntime {
             .await
             .map_err(|_| anyhow!("Claude runtime send result is unknown"))?
             .map_err(|message| anyhow!(message))
+    }
+
+    pub async fn prompt_suggestion(&self, operation: Uuid) -> Option<ClaudeSuggestion> {
+        if self.status() != ClaudeRuntimeStatus::Idle || self.permission_mode == "plan" {
+            return None;
+        }
+        let (response, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::Suggestion {
+                operation,
+                response,
+            })
+            .ok()?;
+        result.await.ok()?
     }
 
     pub async fn approvals(&self, owner_generation: Uuid) -> Result<Vec<ClaudeApproval>> {
@@ -596,6 +840,7 @@ impl ClaudeCliRuntime {
             .send(RuntimeCommand::Interrupt {
                 owner_generation,
                 operation_uuid,
+                release: None,
                 response,
             })
             .await
@@ -607,6 +852,16 @@ impl ClaudeCliRuntime {
     }
 
     pub async fn list_models(&self, owner_generation: Uuid, operation_uuid: Uuid) -> Result<Value> {
+        self.control(owner_generation, operation_uuid, ControlRequest::List)
+            .await
+    }
+
+    async fn control(
+        &self,
+        owner_generation: Uuid,
+        operation_uuid: Uuid,
+        request: ControlRequest,
+    ) -> Result<Value> {
         ensure!(
             !self.closed && owner_generation == self.owner_generation,
             "Claude runtime owner generation is no longer current"
@@ -616,7 +871,8 @@ impl ClaudeCliRuntime {
         let cancelled = Arc::new(AtomicBool::new(false));
         let _cancel = CancelControlOnDrop(Arc::clone(&cancelled));
         self.commands
-            .send(RuntimeCommand::ListModels {
+            .send(RuntimeCommand::Control {
+                request,
                 owner_generation,
                 operation_uuid,
                 cancelled,
@@ -626,7 +882,7 @@ impl ClaudeCliRuntime {
             .map_err(|_| anyhow!("Claude runtime is no longer available"))?;
         result
             .await
-            .map_err(|_| anyhow!("Claude model catalog result is unknown"))?
+            .map_err(|_| anyhow!("Claude control result is unknown"))?
             .map_err(|message| anyhow!(message))
     }
 
@@ -973,7 +1229,7 @@ impl ClaudeLaunchModel {
                 "Claude 模型不支持此思考强度"
             );
             ensure!(
-                applied["effort"] == *effort || (effort == "auto" && applied["effort"].is_null()),
+                models::confirms_effort(settings, effort),
                 "Claude 未确认所选思考强度"
             );
         }
@@ -1002,6 +1258,35 @@ async fn read_applied_settings<R: AsyncBufRead + Unpin>(
     Ok(message["response"]["response"].take())
 }
 
+async fn read_initialization<R: AsyncBufRead + Unpin>(
+    output: &mut R,
+    session: Uuid,
+) -> Result<Value> {
+    // On resume the current CLI may publish its saved title before replying to
+    // initialize. Never skip another session's event, a request or a reply.
+    let mut saw_title = false;
+    loop {
+        let line = read_bounded_json_line(output, &mut Vec::new())
+            .await?
+            .context("Claude CLI closed during initialization")?;
+        let message: Value = serde_json::from_slice(&line)
+            .map_err(|_| anyhow!("Claude CLI returned an invalid handshake"))?;
+        if message["type"] == "control_response" {
+            return Ok(message);
+        }
+        ensure!(
+            !saw_title
+                && message["type"] == "system"
+                && message["subtype"] == "session_title_changed"
+                && message["session_id"] == session.to_string()
+                && message.get("sessionId").is_none()
+                && message["title"].is_string(),
+            "Unexpected Claude event during initialization"
+        );
+        saw_title = true;
+    }
+}
+
 fn initialize_permission(
     message: &Value,
     request: &str,
@@ -1019,12 +1304,18 @@ fn initialize_permission(
         response["pending_permission_requests"]
             .as_array()
             .is_some_and(Vec::is_empty)
-            && response
-                .get("pending_user_dialog_requests")
-                .is_none_or(|pending| pending.as_array().is_some_and(Vec::is_empty)),
+            && response["pending_user_dialog_requests"]
+                .as_array()
+                .is_some_and(Vec::is_empty),
         "Claude CLI could not confirm an empty request queue"
     );
     let state = &response["response"];
+    let version = semver::Version::parse(handshake_string(state, "claude_code_version")?)?;
+    ensure!(
+        version.pre.is_empty() && version >= semver::Version::new(2, 1, 358),
+        "Claude Code 控制协议版本过旧"
+    );
+    sanitize_model_catalog(state)?;
     ensure!(
         state["pid"].as_u64() == Some(u64::from(pid)),
         "Claude CLI PID mismatch"
@@ -1037,7 +1328,7 @@ fn initialize_permission(
             && work["session_crons"] == 0,
         "Claude CLI could not confirm an idle session"
     );
-    let permission = required_string_alias(state, &["current_permission_mode"])?;
+    let permission = handshake_string(state, "current_permission_mode")?;
     ensure!(
         known_permission_mode(permission) && expected.is_none_or(|mode| mode == permission),
         "Claude permission mode did not match"
@@ -1053,20 +1344,24 @@ fn verify_handshake_identity(
 ) -> Result<String> {
     ensure!(message.get("type").and_then(Value::as_str) == Some("system"));
     ensure!(message.get("subtype").and_then(Value::as_str) == Some("init"));
-    let session = required_string_alias(message, &["session_id", "sessionId"])?;
+    ensure!(
+        message.get("sessionId").is_none() && message.get("permission_mode").is_none(),
+        "旧版 Claude 握手字段"
+    );
+    let session = handshake_string(message, "session_id")?;
     let session_id =
         Uuid::parse_str(session).map_err(|_| anyhow!("Claude session UUID is invalid"))?;
     ensure!(
         session_id == expected_session_id,
         "Claude session UUID did not match"
     );
-    let actual_cwd = required_string_alias(message, &["cwd"])?;
+    let actual_cwd = handshake_string(message, "cwd")?;
     ensure!(
         Path::new(actual_cwd).is_absolute()
             && crate::directory_identity(Path::new(actual_cwd))? == cwd_identity,
         "Claude CLI working directory did not match"
     );
-    let permission = required_string_alias(message, &["permissionMode", "permission_mode"])?;
+    let permission = handshake_string(message, "permissionMode")?;
     ensure!(
         known_permission_mode(permission),
         "Claude permission mode is invalid"
@@ -1080,26 +1375,24 @@ fn verify_handshake_identity(
     Ok(permission.to_owned())
 }
 
-fn required_string_alias<'a>(message: &'a Value, keys: &[&str]) -> Result<&'a str> {
-    let mut found = None;
-    for key in keys {
-        if let Some(value) = message.get(*key) {
-            let value = value
-                .as_str()
-                .ok_or_else(|| anyhow!("Claude CLI handshake field is invalid"))?;
-            if let Some(previous) = found {
-                ensure!(previous == value, "Claude CLI handshake fields disagree");
-            }
-            found = Some(value);
-        }
-    }
-    found.ok_or_else(|| anyhow!("Claude CLI handshake field is missing"))
+fn handshake_string<'a>(message: &'a Value, key: &str) -> Result<&'a str> {
+    message[key]
+        .as_str()
+        .context("Claude CLI handshake field is missing or invalid")
 }
 
 async fn read_bounded_json_line<R>(reader: &mut R, line: &mut Vec<u8>) -> Result<Option<Vec<u8>>>
 where
     R: AsyncBufRead + Unpin,
 {
+    read_line_with_limit(reader, line, MAX_JSON_LINE_BYTES).await
+}
+
+async fn read_line_with_limit<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    line: &mut Vec<u8>,
+    limit: usize,
+) -> Result<Option<Vec<u8>>> {
     // A command can win select! after part of this frame has been consumed.
     let mut content_len = line.len();
     loop {
@@ -1117,7 +1410,7 @@ where
         let take = newline.map_or(buffer.len(), |index| index + 1);
         let body_take = if newline.is_some() { take - 1 } else { take };
         ensure!(
-            content_len.saturating_add(body_take) <= MAX_JSON_LINE_BYTES,
+            content_len.saturating_add(body_take) <= limit,
             "Claude CLI JSONL line exceeds the size limit"
         );
         line.extend_from_slice(&buffer[..take]);
@@ -1182,6 +1475,10 @@ struct RuntimeLoopContext {
     input: ChildStdin,
     output: BufReader<Box<dyn AsyncRead + Send + Unpin>>,
     commands: mpsc::Receiver<RuntimeCommand>,
+    skills: Option<Vec<Skill>>,
+    skill_updates: watch::Sender<Option<Uuid>>,
+    selection: watch::Sender<Uuid>,
+    compactions: watch::Sender<Option<crate::control::Compaction>>,
     events: broadcast::Sender<ClaudeRuntimeEvent>,
     state: Arc<Mutex<ClaudeRuntimeStatus>>,
     identity: SessionIdentity,
@@ -1194,6 +1491,10 @@ async fn runtime_loop(context: RuntimeLoopContext) {
         mut input,
         mut output,
         mut commands,
+        mut skills,
+        skill_updates,
+        selection,
+        compactions,
         events,
         state,
         identity,
@@ -1201,8 +1502,12 @@ async fn runtime_loop(context: RuntimeLoopContext) {
     } = context;
     let session_id = identity.session;
     let mut partial_line = Vec::new();
+    let mut echo_bytes = 0;
     let mut seen_operations = HashSet::new();
     let mut active_operation = None;
+    let mut compacting: Option<compact::Pending> = None;
+    let mut suggestion = SuggestionState::Empty;
+    let planning = identity.permission == "plan";
     let mut approvals = Approvals::default();
     let mut pending_interrupt: Option<PendingInterrupt> = None;
     let mut pending_control: Option<PendingControl> = None;
@@ -1218,6 +1523,27 @@ async fn runtime_loop(context: RuntimeLoopContext) {
                     Some(RuntimeCommand::StallForTest { started }) => {
                         let _ = started.send(());
                         future::pending::<()>().await;
+                    }
+                    Some(RuntimeCommand::Skills { response }) => {
+                        if !response.is_closed() && skills.is_some()
+                            && *lock_status(&state) == ClaudeRuntimeStatus::Idle
+                            && identity.verify_owner(&mut child).await.is_ok()
+                        {
+                            let _ = response.send(skills.clone());
+                        } else {
+                            let _ = response.send(None);
+                        }
+                    }
+                    Some(RuntimeCommand::Suggestion { operation, response }) => {
+                        let candidate = suggestion.get(operation);
+                        if candidate.is_some() && !response.is_closed()
+                            && *lock_status(&state) == ClaudeRuntimeStatus::Idle
+                            && identity.verify_owner(&mut child).await.is_ok()
+                        {
+                            let _ = response.send(candidate.cloned());
+                        } else {
+                            let _ = response.send(None);
+                        }
                     }
                     Some(RuntimeCommand::Approvals { response }) => {
                         if active_operation.is_none() || pending_interrupt.is_some() || approvals.is_empty() {
@@ -1253,11 +1579,10 @@ async fn runtime_loop(context: RuntimeLoopContext) {
                         publish_status(&state, &events, session_id, owner_generation, approvals.active_status());
                         let _ = response.send(true);
                     }
-                    Some(RuntimeCommand::SendText {
+                    Some(RuntimeCommand::Send {
                         owner_generation: supplied_generation,
                         operation_uuid,
-                        message_uuid,
-                        text,
+                        prompt,
                         response,
                     }) => {
                         if supplied_generation != owner_generation {
@@ -1286,22 +1611,43 @@ async fn runtime_loop(context: RuntimeLoopContext) {
                             terminate_child(&mut child).await;
                             break;
                         }
-                        let mut frame = json!({
-                            "type":"user",
-                            "message":{
-                                "role":"user",
-                                "content":[{"type":"text","text":text}]
+                        let frame = match prompt {
+                            Prompt::Compact => {
+                                compacting = Some(compact::Pending::new(operation_uuid));
+                                compactions.send_replace(None);
+                                json!({"type":"user", "uuid":operation_uuid, "message":{"role":"user","content":"/compact"}})
                             }
-                        });
-                        if let Some(message_uuid) = message_uuid {
-                            frame["uuid"] = json!(message_uuid.to_string());
-                        }
-                        match timeout(INPUT_WRITE_TIMEOUT, write_json_line(&mut input, &frame)).await {
+                            Prompt::Text { mut text, message_uuid, skill, images } => {
+                                if let Some(name) = skill {
+                                    let Some(invocation) = skills.as_deref().and_then(|rows| skills::invocation(rows, &name, &text)) else {
+                                        // Nothing was submitted. The caller can settle the receipt as rejected.
+                                        let _ = response.send(Ok(false));
+                                        continue;
+                                    };
+                                    text = invocation;
+                                }
+                                echo_bytes = images.iter().map(|image| image.data.len()).sum();
+                                let mut content = Vec::with_capacity(images.len() + 1);
+                                if !text.is_empty() {
+                                    content.push(json!({"type":"text","text":text}));
+                                }
+                                content.extend(images.into_iter().map(ClaudeImage::into_block));
+                                let mut message = json!({"type":"user", "message":{"role":"user"}});
+                                message["message"]["content"] = Value::Array(content);
+                                if let Some(id) = message_uuid {
+                                    message["uuid"] = json!(id);
+                                }
+                                message
+                            }
+                        };
+                        match timeout(INPUT_WRITE_TIMEOUT, write_frame(&mut input, &frame, MAX_JSON_LINE_BYTES + echo_bytes)).await {
                             Ok(Ok(())) => {
                                 seen_operations.insert(operation_uuid);
                                 active_operation = Some(operation_uuid);
+                                selection.send_replace(Uuid::new_v4());
+                                suggestion = SuggestionState::Empty;
                                 publish_status(&state, &events, session_id, owner_generation, ClaudeRuntimeStatus::Running);
-                                let _ = response.send(Ok(()));
+                                let _ = response.send(Ok(true));
                             }
                             _ => {
                                 publish_status(&state, &events, session_id, owner_generation, ClaudeRuntimeStatus::Failed);
@@ -1314,6 +1660,7 @@ async fn runtime_loop(context: RuntimeLoopContext) {
                     Some(RuntimeCommand::Interrupt {
                         owner_generation: supplied_generation,
                         operation_uuid,
+                        release,
                         response,
                     }) => {
                         if supplied_generation != owner_generation {
@@ -1338,9 +1685,16 @@ async fn runtime_loop(context: RuntimeLoopContext) {
                         }
                         if identity.verify_owner(&mut child).await.is_err() {
                             let _ = response.send(Err("Claude CLI owner changed before interrupt"));
+                            if release.is_some() {
+                                continue;
+                            }
                             publish_status(&state, &events, session_id, owner_generation, ClaudeRuntimeStatus::Failed);
                             terminate_child(&mut child).await;
                             break;
+                        }
+                        if release.as_ref().is_some_and(|guard| !guard.valid(&selection)) {
+                            let _ = response.send(Err("Claude release selection is no longer current"));
+                            continue;
                         }
                         let request_id = loop {
                             let request_id = Uuid::new_v4();
@@ -1358,20 +1712,26 @@ async fn runtime_loop(context: RuntimeLoopContext) {
                                 seen_operations.insert(operation_uuid);
                                 pending_interrupt = Some(PendingInterrupt {
                                     request_id,
+                                    release: release.is_some(),
                                     response,
                                     deadline: Instant::now() + INTERRUPT_TIMEOUT,
                                 });
                                 publish_status(&state, &events, session_id, owner_generation, ClaudeRuntimeStatus::Interrupting);
                             }
                             _ => {
-                                publish_status(&state, &events, session_id, owner_generation, ClaudeRuntimeStatus::Failed);
                                 let _ = response.send(Err("Claude interrupt result is unknown"));
+                                if release.is_some() {
+                                    publish_status(&state, &events, session_id, owner_generation, ClaudeRuntimeStatus::Interrupting);
+                                    continue;
+                                }
+                                publish_status(&state, &events, session_id, owner_generation, ClaudeRuntimeStatus::Failed);
                                 terminate_child(&mut child).await;
                                 break;
                             }
                         }
                     }
-                    Some(RuntimeCommand::ListModels {
+                    Some(RuntimeCommand::Control {
+                        request,
                         owner_generation: supplied_generation,
                         operation_uuid,
                         cancelled,
@@ -1407,7 +1767,7 @@ async fn runtime_loop(context: RuntimeLoopContext) {
                             continue;
                         }
                         if identity.verify_owner(&mut child).await.is_err() {
-                            let _ = response.send(Err("Claude CLI owner changed before model lookup"));
+                            let _ = response.send(Err("Claude CLI owner changed before control request"));
                             continue;
                         }
                         let request_id = loop {
@@ -1416,16 +1776,21 @@ async fn runtime_loop(context: RuntimeLoopContext) {
                                 break request_id;
                             }
                         };
+                        let empty_ack = matches!(request, ControlRequest::Effort(_) | ControlRequest::Rename { .. });
+                        if request.changes_settings() {
+                            suggestion = SuggestionState::Empty;
+                        }
                         let frame = json!({
                             "type":"control_request",
                             "request_id":request_id.to_string(),
-                            "request":{"subtype":"list_models"}
+                            "request":request.frame()
                         });
                         match timeout(INPUT_WRITE_TIMEOUT, write_json_line(&mut input, &frame)).await {
                             Ok(Ok(())) => {
                                 seen_operations.insert(operation_uuid);
                                 pending_control = Some(PendingControl {
                                     request_id,
+                                    empty_ack,
                                     cancelled,
                                     response,
                                     deadline: Instant::now() + CONTROL_REQUEST_TIMEOUT,
@@ -1433,11 +1798,27 @@ async fn runtime_loop(context: RuntimeLoopContext) {
                             }
                             _ => {
                                 publish_status(&state, &events, session_id, owner_generation, ClaudeRuntimeStatus::Failed);
-                                let _ = response.send(Err("Claude model catalog result is unknown"));
+                                let _ = response.send(Err("Claude control result is unknown"));
                                 terminate_child(&mut child).await;
                                 break;
                             }
                         }
+                    }
+                    Some(RuntimeCommand::Release { guard, dispatch, interrupted, response }) => {
+                        if active_operation.is_some() || pending_control.is_some() || pending_interrupt.is_some()
+                            || !approvals.is_empty() || *lock_status(&state) != ClaudeRuntimeStatus::Idle
+                            || identity.verify_owner(&mut child).await.is_err() || !guard.valid(&selection)
+                        {
+                            let _ = response.send(bridge_domain::cli_release::Status::Failed);
+                            continue;
+                        }
+                        publish_status(&state, &events, session_id, owner_generation, ClaudeRuntimeStatus::Closing);
+                        drop(input);
+                        drop(dispatch);
+                        let status = release::wait_for_exit(&mut child, output, &identity, interrupted).await;
+                        let _ = response.send(status);
+                        publish_status(&state, &events, session_id, owner_generation, ClaudeRuntimeStatus::Exited);
+                        break;
                     }
                     Some(RuntimeCommand::Close { response }) => {
                         publish_status(&state, &events, session_id, owner_generation, ClaudeRuntimeStatus::Closing);
@@ -1468,7 +1849,7 @@ async fn runtime_loop(context: RuntimeLoopContext) {
                     }
                 }
             }
-            line = read_bounded_json_line(&mut output, &mut partial_line) => {
+            line = read_line_with_limit(&mut output, &mut partial_line, MAX_JSON_LINE_BYTES + echo_bytes) => {
                 match line {
                     Ok(Some(line)) => {
                         let message: Value = match serde_json::from_slice(&line) {
@@ -1479,19 +1860,51 @@ async fn runtime_loop(context: RuntimeLoopContext) {
                                     let _ = pending.response.send(Err("Claude interrupt result is unknown"));
                                 }
                                 if let Some(pending) = pending_control.take() {
-                                    let _ = pending.response.send(Err("Claude model catalog result is unknown"));
+                                    let _ = pending.response.send(Err("Claude control result is unknown"));
                                 }
                                 terminate_child(&mut child).await;
                                 break;
                             }
                         };
-                        if !identity.matches_event(&message) {
+                        // --replay-user-messages may echo the just-sent image bytes once.
+                        // Control frames and model events retain their original limit.
+                        if !identity.matches_event(&message) || (line.len() > MAX_JSON_LINE_BYTES && message["type"] != "user") {
                             publish_status(&state, &events, session_id, owner_generation, ClaudeRuntimeStatus::Failed);
                             terminate_child(&mut child).await;
                             break;
                         }
+                        if let Some(pending) = compacting.as_mut() {
+                            pending.observe(&message, session_id);
+                        }
                         match message.get("type").and_then(Value::as_str) {
+                            Some("system") if message["subtype"] == "commands_changed" => {
+                                skills = skills::updated(&message, session_id);
+                                skill_updates.send_replace(skills.as_ref().map(|_| Uuid::new_v4()));
+                                let _ = events.send(ClaudeRuntimeEvent {
+                                    session_id, owner_generation, status: *lock_status(&state),
+                                });
+                            }
+                            Some("system") if message["subtype"] == "status" && message.get("permissionMode").is_some() => {
+                                suggestion = SuggestionState::Empty;
+                            }
+                            Some("user") => {
+                                echo_bytes = 0;
+                                suggestion = SuggestionState::Empty;
+                            }
+                            Some("assistant") => {
+                                suggestion = SuggestionState::reply(&message);
+                            }
+                            Some("prompt_suggestion") => {
+                                if !planning && *lock_status(&state) == ClaudeRuntimeStatus::Idle
+                                    && suggestion.receive(&message)
+                                {
+                                    let _ = events.send(ClaudeRuntimeEvent {
+                                        session_id, owner_generation, status: ClaudeRuntimeStatus::Idle,
+                                    });
+                                }
+                            }
                             Some("control_request") => {
+                                suggestion = SuggestionState::Empty;
                                 if *lock_status(&state) == ClaudeRuntimeStatus::Interrupted {
                                     continue;
                                 }
@@ -1510,17 +1923,12 @@ async fn runtime_loop(context: RuntimeLoopContext) {
                                 }
                             }
                             Some("control_response") => {
-                                let response_id = message
-                                    .pointer("/response/request_id")
-                                    .or_else(|| message.get("request_id"))
-                                    .and_then(Value::as_str);
+                                let response_id = message.pointer("/response/request_id").and_then(Value::as_str);
                                 if let (Some(pending), Some(response_id)) = (pending_interrupt.as_ref(), response_id)
                                     && response_id == pending.request_id.to_string()
                                 {
-                                    let succeeded = message
-                                        .pointer("/response/subtype")
-                                        .and_then(Value::as_str)
-                                        == Some("success");
+                                    let succeeded = message["response"]["subtype"] == "success"
+                                        && message["response"]["response"]["still_queued"].as_array().is_some_and(Vec::is_empty);
                                     let pending = pending_interrupt.take().expect("pending interrupt exists");
                                     if succeeded {
                                         approvals.clear();
@@ -1540,22 +1948,31 @@ async fn runtime_loop(context: RuntimeLoopContext) {
                                     && response_id == pending.request_id.to_string()
                                 {
                                     let pending = pending_control.take().expect("pending control exists");
-                                    let succeeded = message
-                                        .pointer("/response/subtype")
-                                        .and_then(Value::as_str)
-                                        == Some("success");
+                                    let idle = *lock_status(&state) == ClaudeRuntimeStatus::Idle;
+                                    let succeeded = idle && message["response"]["subtype"] == "success"
+                                        && (message["response"]["response"].is_object()
+                                            || (pending.empty_ack && message["response"].get("response").is_none()))
+                                        && identity.verify_owner(&mut child).await.is_ok();
                                     if succeeded {
-                                        let value = message
-                                            .pointer("/response/response")
-                                            .cloned()
-                                            .unwrap_or(Value::Null);
+                                        let value = message["response"]["response"].clone();
                                         let _ = pending.response.send(Ok(value));
                                     } else {
-                                        let _ = pending.response.send(Err("Claude CLI rejected the model catalog request"));
+                                        let _ = pending.response.send(Err("Claude CLI did not confirm the control request"));
                                     }
                                 }
                             }
                             Some("result") => {
+                                echo_bytes = 0;
+                                let complete = pending_interrupt.is_none() && approvals.is_empty()
+                                    && *lock_status(&state) == ClaudeRuntimeStatus::Running;
+                                if let Some(pending) = compacting.take() {
+                                    suggestion = SuggestionState::Empty;
+                                    if complete {
+                                        compactions.send_replace(pending.finish(&message, session_id));
+                                    }
+                                } else {
+                                    suggestion.finish(&message, active_operation.filter(|_| complete));
+                                }
                                 approvals.clear();
                                 active_operation = None;
                                 if pending_interrupt.is_none() {
@@ -1593,14 +2010,14 @@ async fn runtime_loop(context: RuntimeLoopContext) {
                 let _ = pending_control.take();
             }
             _ = wait_for_interrupt(interrupt_deadline) => {
-                let interrupt_timed_out = pending_interrupt.is_some();
+                let abort_after_timeout = pending_interrupt.as_ref().is_some_and(|pending| !pending.release);
                 if let Some(pending) = pending_interrupt.take() {
                     let _ = pending.response.send(Err("Claude interrupt confirmation timed out"));
                 }
                 if let Some(pending) = pending_control.take() {
                     let _ = pending.response.send(Err("Claude model catalog confirmation timed out"));
                 }
-                if interrupt_timed_out {
+                if abort_after_timeout {
                     publish_status(&state, &events, session_id, owner_generation, ClaudeRuntimeStatus::Failed);
                     terminate_child(&mut child).await;
                     break;
@@ -1637,10 +2054,14 @@ async fn wait_for_control_cancel(cancelled: Option<Arc<AtomicBool>>) {
 }
 
 async fn write_json_line(input: &mut ChildStdin, message: &Value) -> Result<()> {
+    write_frame(input, message, MAX_JSON_LINE_BYTES).await
+}
+
+async fn write_frame(input: &mut ChildStdin, message: &Value, limit: usize) -> Result<()> {
     let mut frame = serde_json::to_vec(message)
         .map_err(|_| anyhow!("Claude input frame could not be encoded"))?;
     ensure!(
-        frame.len() <= MAX_JSON_LINE_BYTES,
+        frame.len() <= limit,
         "Claude input frame exceeds the size limit"
     );
     frame.push(b'\n');
@@ -1740,17 +2161,30 @@ mod tests {
         } else if mode == "bad-permission" {
             actual_permission = "plan".into();
         }
-        writeln!(
-            stdout,
-            "{}",
-            json!({
-                "type":"system",
-                "subtype":"init",
-                "session_id":actual_session,
-                "cwd":actual_cwd,
-                "permissionMode":actual_permission
-            })
+        let pid = std::process::id();
+        let registry = Path::new(&profile).join("sessions");
+        fs::create_dir_all(&registry)?;
+        let (token, domain) = bridge_platform::test_process_generation();
+        fs::write(
+            registry.join(format!("{pid}.json")),
+            serde_json::to_vec(&json!({
+                "pid":pid, "sessionId":actual_session, "cwd":actual_cwd, "procStart":token, "pidDomain":domain
+            }))?,
         )?;
+        let response = if mode == "old-init" {
+            json!({"type":"system","subtype":"init","session_id":actual_session,
+                "cwd":actual_cwd,"permissionMode":actual_permission})
+        } else {
+            json!({"type":"control_response", "response":{
+                "subtype":"success", "request_id":request["request_id"], "pending_permission_requests":[],
+                "pending_user_dialog_requests":[], "response":{
+                    "pid":pid,"current_permission_mode":actual_permission,"session_state":"idle",
+                    "claude_code_version":"2.1.358","models":[],
+                    "work_in_flight":{"busy":false,"background_tasks":0,"session_crons":0}
+                }
+            }})
+        };
+        writeln!(stdout, "{response}")?;
         stdout.flush()?;
 
         if mode == "approval" {
@@ -1815,6 +2249,14 @@ mod tests {
                         writeln!(stdout, "{}", json!({"type":"result","is_error":false}))?;
                         stdout.flush()?;
                     }
+                    if mode == "suggestion" {
+                        let answer = json!({"type":"assistant","uuid":Uuid::new_v4(),"session_id":actual_session,
+                            "message":{"role":"assistant","content":"answer","stop_reason":"end_turn"}});
+                        let result = json!({"type":"result","session_id":actual_session,"is_error":text != "first"});
+                        let suggestion = json!({"type":"prompt_suggestion","session_id":actual_session,"suggestion":"private draft"});
+                        writeln!(stdout, "{answer}\n{result}\n{suggestion}")?;
+                        stdout.flush()?;
+                    }
                     if mode == "approval-flow" {
                         for id in ["one", "cancelled", "three"] {
                             writeln!(
@@ -1867,6 +2309,16 @@ mod tests {
                         .get("request_id")
                         .and_then(Value::as_str)
                         .ok_or_else(|| std::io::Error::other("interrupt request id missing"))?;
+                    if subtype == Some("set_model") && mode == "changed-permission" {
+                        let changed = json!({"type":"system","subtype":"status", "session_id":actual_session,
+                            "permissionMode":"default"});
+                        let reply = json!({"type":"control_response","response":{"subtype":"success",
+                            "request_id":request_id,"response":{"model":"test-model"}}});
+                        writeln!(stdout, "{changed}\n{reply}")?;
+                        stdout.flush()?;
+                        line.clear();
+                        continue;
+                    }
                     if subtype == Some("list_models")
                         && matches!(mode.as_str(), "models" | "models-cancel")
                     {
@@ -1903,13 +2355,20 @@ mod tests {
                     writeln!(
                         stdout,
                         "{}",
-                        json!({"type":"control_response","response":{"subtype":"success","request_id":request_id}})
+                        json!({"type":"control_response","response":{"subtype":"success","request_id":request_id,
+                            "response":{"still_queued":[]}}})
                     )?;
                     stdout.flush()?;
                 }
                 _ => return Err(std::io::Error::other("unexpected input frame")),
             }
             line.clear();
+        }
+        if mode == "slow-release" {
+            // Outlast the host shutdown path's 2s deadline. A normal release
+            // must wait for the CLI to finish unregistering itself.
+            std::thread::sleep(Duration::from_millis(2300));
+            fs::remove_file(registry.join(format!("{pid}.json")))?;
         }
         Ok(())
     }
@@ -1935,6 +2394,7 @@ mod tests {
                 title: format!("runtime-test:{mode}"),
                 cwd: cwd.to_string_lossy().into_owned(),
                 model: "test-model".into(),
+                context_usage: None,
                 permission_mode: "default".into(),
                 permission_known: true,
                 updated_at: 1.0,
@@ -1981,12 +2441,43 @@ mod tests {
             .unwrap()
     }
 
+    #[tokio::test]
+    async fn only_current_session_title_can_precede_initialization() -> Result<()> {
+        let session = Uuid::new_v4();
+        let title = json!({"type":"system", "subtype":"session_title_changed", "session_id":session, "title":"Title"});
+        let response = json!({"type":"control_response","response":{"request_id":"init"}});
+        let stream = format!("{title}\n{response}\n");
+        assert_eq!(
+            read_initialization(&mut stream.as_bytes(), session).await?,
+            response
+        );
+        assert!(
+            read_initialization(&mut stream.as_bytes(), Uuid::new_v4())
+                .await
+                .is_err()
+        );
+        for other in [
+            title.clone(),
+            json!({"type":"control_request"}),
+            json!({"type":"system","subtype":"init"}),
+        ] {
+            let stream = format!("{title}\n{other}\n{response}\n");
+            assert!(
+                read_initialization(&mut stream.as_bytes(), session)
+                    .await
+                    .is_err()
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn initialize_requires_the_exact_child_permissions_and_idle_state() {
         let frame = json!({"type":"control_response", "response":{
             "subtype":"success", "request_id":"init", "pending_permission_requests":[],
             "pending_user_dialog_requests":[], "response":{
                 "pid":7,"current_permission_mode":"plan","session_state":"idle",
+                "claude_code_version":"2.1.358","models":[],
                 "work_in_flight":{"busy":false,"background_tasks":0,"session_crons":0}
             }
         }});
@@ -1998,6 +2489,9 @@ mod tests {
             ("/response/pending_permission_requests", Value::Null),
             ("/response/pending_permission_requests", json!([{}])),
             ("/response/pending_user_dialog_requests", json!([{}])),
+            ("/response/pending_user_dialog_requests", Value::Null),
+            ("/response/response/claude_code_version", json!("2.1.357")),
+            ("/response/response/models", json!([{"value":"default"}])),
             ("/response/response/pid", json!(8)),
             (
                 "/response/response/current_permission_mode",
@@ -2193,7 +2687,7 @@ mod tests {
 
     #[tokio::test]
     async fn handshake_rejects_session_cwd_and_permission_mismatches() {
-        for mode in ["bad-session", "bad-cwd", "bad-permission"] {
+        for mode in ["old-init", "bad-session", "bad-cwd", "bad-permission"] {
             let root = TempDir::new().unwrap();
             let target = fake_target(&root, mode);
             assert!(
@@ -2201,6 +2695,32 @@ mod tests {
                 "mode {mode}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn model_change_cannot_continue_under_a_different_permission_mode() -> Result<()> {
+        let root = TempDir::new()?;
+        let mut target = fake_target(&root, "changed-permission");
+        target.session.permission_mode = "auto".into();
+        let mut runtime = ClaudeCliRuntime::launch(target).await?;
+        let owner = runtime.owner_generation();
+        let mut events = runtime.subscribe();
+        let change = ControlRequest::Set("test-model".into());
+        assert!(
+            runtime
+                .control(owner, Uuid::new_v4(), change)
+                .await
+                .is_err()
+        );
+        wait_for_status(&mut events, ClaudeRuntimeStatus::Failed).await;
+        assert!(
+            runtime
+                .send_text(owner, Uuid::new_v4(), "fixture")
+                .await
+                .is_err()
+        );
+        let _ = runtime.close().await;
+        Ok(())
     }
 
     #[tokio::test]
@@ -2242,6 +2762,91 @@ mod tests {
         wait_for_status(&mut events, ClaudeRuntimeStatus::Running).await;
         wait_for_status(&mut events, ClaudeRuntimeStatus::Idle).await;
         runtime.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn native_suggestion_only_follows_the_matching_successful_send() -> Result<()> {
+        let root = TempDir::new()?;
+        let mut runtime = ClaudeCliRuntime::launch(fake_target(&root, "suggestion")).await?;
+        let generation = runtime.owner_generation();
+        let mut events = runtime.subscribe();
+        let first = Uuid::new_v4();
+        assert!(runtime.prompt_suggestion(first).await.is_none());
+        runtime.send_text(generation, first, "first").await?;
+        wait_for_status(&mut events, ClaudeRuntimeStatus::Running).await;
+        wait_for_status(&mut events, ClaudeRuntimeStatus::Idle).await;
+        let changed = wait_for_status(&mut events, ClaudeRuntimeStatus::Idle).await;
+        assert!(!serde_json::to_string(&changed)?.contains("private draft"));
+        let draft = runtime.prompt_suggestion(first).await.unwrap();
+        assert_eq!(draft.text, "private draft");
+        assert_eq!(runtime.prompt_suggestion(first).await.unwrap().id, draft.id);
+        let second = Uuid::new_v4();
+        assert!(runtime.prompt_suggestion(second).await.is_none());
+        runtime.send_text(generation, second, "failed").await?;
+        wait_for_status(&mut events, ClaudeRuntimeStatus::Running).await;
+        wait_for_status(&mut events, ClaudeRuntimeStatus::Idle).await;
+        assert!(runtime.prompt_suggestion(first).await.is_none());
+        assert!(runtime.prompt_suggestion(second).await.is_none());
+        runtime.close().await
+    }
+
+    #[tokio::test]
+    async fn a_normal_release_preserves_slow_eof_and_rechecks_access_after_reservation()
+    -> Result<()> {
+        use bridge_domain::cli_release::{Item, Mode, Reservation, Status};
+        let root = TempDir::new()?;
+        let target = fake_target(&root, "slow-release");
+        let store = ClaudeCliStore::new(&target.profile_dir, "local");
+        let runtime = ClaudeCliRuntime::launch(target).await?;
+        let gate = Arc::new(tokio::sync::Mutex::new(()));
+        let mut progress = runtime.subscribe();
+        for revoked in [true, false] {
+            let active = Arc::new(AtomicBool::new(true));
+            let access = active.clone();
+            let mut manager = ClaudeConnections::new(
+                store.clone(),
+                None,
+                Uuid::new_v4(),
+                gate.clone(),
+                move || access.load(Ordering::Acquire),
+            );
+            manager.add(&runtime);
+            let item = Item {
+                request: Uuid::new_v4(),
+                mode: Mode::Wait,
+                target: manager.targets()[0],
+                status: Status::Waiting,
+                observes: None,
+            };
+            let (events, mut results) = mpsc::unbounded_channel();
+            manager.submit(Reservation::New(vec![item]), move |_, status| {
+                if status == Status::Releasing && revoked {
+                    active.store(false, Ordering::Release);
+                }
+                events.send(status)?;
+                Ok(true)
+            });
+            assert_eq!(
+                timeout(CLOSE_TIMEOUT, results.recv()).await?,
+                Some(Status::Releasing)
+            );
+            if revoked {
+                assert_eq!(
+                    timeout(CLOSE_TIMEOUT, results.recv()).await?,
+                    Some(Status::Failed)
+                );
+                assert_eq!(runtime.status(), ClaudeRuntimeStatus::Idle);
+            } else {
+                wait_for_status(&mut progress, ClaudeRuntimeStatus::Closing).await;
+                drop(timeout(Duration::from_secs(1), gate.lock()).await?);
+                assert_eq!(
+                    timeout(Duration::from_secs(10), results.recv()).await?,
+                    Some(Status::Released)
+                );
+                wait_for_status(&mut progress, ClaudeRuntimeStatus::Exited).await;
+            }
+        }
+        Ok(())
     }
 
     #[tokio::test]

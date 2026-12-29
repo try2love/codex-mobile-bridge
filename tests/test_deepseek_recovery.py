@@ -189,8 +189,8 @@ class RecoveryEvidenceTests(unittest.TestCase):
         def query(adapter, port, action):
             if port == 111:
                 raise BadStatusLine('not an HTTP endpoint')
-            if action == 'status': return {'connected': True}
-            return {'bridgeRevision': 9, 'complete': True, 'sessions': []}
+            if action == 'status': return {'connected': True, 'bridgeRevision': 13}
+            return {'bridgeRevision': 13, 'complete': True, 'sessions': []}
         with patch('bridge.clients.deepseek.recovery._ports', return_value=[111, 112]), \
                 patch('bridge.clients.deepseek.recovery._query', side_effect=query):
             self.assertEqual(_evidence(Mock(), snapshot()), {'busy': False, 'unknown': False, 'verifiedIdle': [12]})
@@ -203,8 +203,8 @@ class RecoveryEvidenceTests(unittest.TestCase):
 
     def test_each_host_requires_complete_native_evidence(self):
         def query(adapter, port, action):
-            if action == 'status': return {'connected': True}
-            if port == 112: return {'bridgeRevision': 3, 'complete': True, 'sessions': []}
+            if action == 'status': return {'connected': True, 'bridgeRevision': 13}
+            if port == 112: return {'bridgeRevision': 13, 'complete': True, 'sessions': []}
             raise ValueError('inactive context')
         with patch('bridge.clients.deepseek.recovery._ports', side_effect=lambda pid: [100+pid]), \
                 patch('bridge.clients.deepseek.recovery._query', side_effect=query):
@@ -213,17 +213,15 @@ class RecoveryEvidenceTests(unittest.TestCase):
         self.assertTrue(result['unknown'])
         self.assertEqual(result['verifiedIdle'], [12])
 
-    def test_legacy_list_can_prove_busy_but_not_idle(self):
-        for status in ('idle', 'active'):
+    def test_unsupported_status_stops_before_lifecycle_or_list(self):
+        for revision in (None, 2, 11, 12, 13.0, 14):
             def query(adapter, port, action):
-                if action == 'status': return {'connected': True, 'bridgeRevision': 2}
-                if action == 'lifecycle': raise ValueError('unsupported')
-                return {'sessions': [{'status': status, 'runtimeKnown': True}]}
+                self.assertEqual(action, 'status')
+                return {'connected': True, 'bridgeRevision': revision}
             with patch('bridge.clients.deepseek.recovery._ports', return_value=[112]), \
                     patch('bridge.clients.deepseek.recovery._query', side_effect=query):
                 result = _evidence(Mock(), snapshot())
-            self.assertEqual(result['busy'], status == 'active')
-            self.assertTrue(result['unknown'])
+            self.assertEqual(result, {'busy': False, 'unknown': True, 'verifiedIdle': []})
 
     def test_process_snapshot_rejects_disappearing_identity(self):
         app = Mock(executable=Path('/fixture/app'), home=Path('/fixture/home'))

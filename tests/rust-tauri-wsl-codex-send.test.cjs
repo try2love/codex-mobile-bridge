@@ -37,11 +37,12 @@ test('helper send only targets an already-loaded owner and never replays unknown
   const transport = read('rust/transport/src/target.rs');
   const helper = read('rust/remote/src/main.rs');
   const receipts = read('rust/remote/src/write_receipts.rs');
-  assert.match(protocol, /const VERSION: u16 = 9/);
+  assert.match(protocol, /const VERSION: u16 = 13/);
   assert.match(protocol, /Send\s*\{\s*thread: Uuid,\s*request: Uuid,\s*text: String/);
   assert.match(transport, /text\.len\(\) <= 30 \* 1024/);
   assert.match(transport, /character\.is_control\(\) && !matches!\(character, '\\n' \| '\\t'\)/);
-  assert.match(helper, /!pending\.resume_required\(\)/);
+  assert.equal(helper.match(/\.attach_loaded\(\)/g)?.length, 2);
+  assert.doesNotMatch(helper, /\.resume\(Duration/);
   assert.match(helper, /self\.receipts\.reserve_send\(&owner, request, &text\)/);
   assert.match(helper, /Operation::Send\s*\{/);
   assert.match(receipts, /CREATE TABLE IF NOT EXISTS send_receipts/);

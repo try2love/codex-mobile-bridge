@@ -633,6 +633,7 @@ class DesktopProviderSyncTests(unittest.TestCase):
             packet = json.loads(request.data)
             self.assertNotIn('historySync', packet['body'])
             page = native('deepseek', packet['action'], packet['sid'], packet['body'])
+            page['capabilities'] = {}
             page['records'] = page.pop('messages')
             return io.BytesIO(json.dumps(page).encode())
 

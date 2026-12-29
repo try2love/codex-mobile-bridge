@@ -483,7 +483,9 @@ mod tests {
         let mut event = HookEvent::parse(
             HookKind::PreToolUse,
             &serde_json::to_vec(&json!({
-                "conversationId":Uuid::new_v4(),"initialNumSteps":5,"invocationNum":1
+                "conversationId":Uuid::new_v4(),"rootConversationId":Uuid::new_v4(),
+                "transcriptPath":"/example/transcript.jsonl", "hookEventName":"PreToolUse",
+                "initialNumSteps":5,"invocationNum":1
             }))?,
         )?;
         assert_eq!(activity.record(&event).unwrap()["decision"], "deny");

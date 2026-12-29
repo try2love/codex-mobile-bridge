@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from bridge.clients.errors import BridgeUnavailable
 from bridge.clients.claude.adapter import Claude
 from bridge.clients.claude.model import session
 
@@ -20,20 +21,21 @@ class ClaudeContext(unittest.IsolatedAsyncioTestCase):
         raw = {'sessionId': 'fixture', 'turnRunning': False}
         row = session(kind, raw)
         self.adapter.index = {row['id']: row}
-        self.adapter.desktop.capabilities = {kind: ['mobileDetail', *methods]}
+        self.adapter.desktop.capabilities = {kind: ['mobileDetail', 'mobileHistory' if kind == 'code' else 'mobileTranscriptWindow', *methods]}
         self.adapter.desktop.call.reset_mock()
         self.adapter.desktop.call.return_value = {'session': raw, 'transcript': [], **context}
         with patch.object(self.adapter, 'prepare') as prepare, \
              patch.object(self.adapter, 'connect') as connect, \
              patch.object(self.adapter, 'reconnect') as reconnect:
             result = await self.adapter.dispatch('detail', row['id'], {})
-        self.adapter.desktop.call.assert_awaited_once_with(kind, 'mobileDetail', 'fixture')
+        options = [{'historyLimit': 40, 'historyBefore': None}] if kind == 'code' else []
+        self.adapter.desktop.call.assert_awaited_once_with(kind, 'mobileDetail', 'fixture', *options)
         prepare.assert_not_called(); connect.assert_not_called(); reconnect.assert_not_called()
         return result
 
     async def test_native_context_and_status_survive_detail_translation(self):
         usage = {'usedTokens': 76543, 'contextWindow': 200000}
-        result = await self.detail('code', ['getContextUsage'], contextUsage=usage, contextUsageStatus='available')
+        result = await self.detail('code', ['getContextUsageSummary'], contextUsage=usage, contextUsageStatus='available')
         self.assertEqual(result['session']['contextUsage'], usage)
         self.assertEqual(result['session']['contextUsageStatus'], 'available')
         self.assertTrue(result['capabilities']['contextUsage'])
@@ -47,24 +49,14 @@ class ClaudeContext(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result['session']['contextUsageStatus'], status)
                 self.assertEqual(result['capabilities']['contextUsage'], bool(methods))
 
-    async def test_legacy_renderer_without_status_uses_existing_capabilities(self):
-        for methods in (['getContextUsageSummary'], ['getContextUsage']):
-            with self.subTest(methods=methods):
-                result = await self.detail('code', methods, contextUsage=None)
-                self.assertEqual(result['session']['contextUsageStatus'], 'unavailable')
-                self.assertTrue(result['capabilities']['contextUsage'])
-        result = await self.detail('cowork', [], contextUsage=None)
-        self.assertEqual(result['session']['contextUsageStatus'], 'unsupported')
+    async def test_missing_or_unknown_summary_status_is_rejected(self):
+        for context in [{}, {'contextUsageStatus': 'private fixture'}]:
+            with self.assertRaisesRegex(BridgeUnavailable, '摘要状态'):
+                await self.detail('code', ['getContextUsageSummary'], contextUsage=None, **context)
 
-    async def test_legacy_renderer_counters_remain_available(self):
-        usage = {'usedTokens': 0, 'contextWindow': 200000}
-        result = await self.detail('code', ['getContextUsageSummary'], contextUsage=usage)
-        self.assertEqual(result['session']['contextUsage'], usage)
-        self.assertEqual(result['session']['contextUsageStatus'], 'available')
-
-    async def test_unrecognized_status_is_not_published(self):
-        result = await self.detail('code', ['getContextUsageSummary'], contextUsage=None, contextUsageStatus='private fixture')
-        self.assertEqual(result['session']['contextUsageStatus'], 'unavailable')
+    async def test_legacy_getter_never_advertises_current_context(self):
+        result = await self.detail('code', ['getContextUsage'], contextUsage=None, contextUsageStatus='unsupported')
+        self.assertFalse(result['capabilities']['contextUsage'])
 
     async def test_desktop_last_prompt_is_not_current_context_when_summary_is_missing(self):
         event = {'type': 'assistant', 'message': {'id': 'step', 'model': 'desktop-model',
@@ -73,7 +65,7 @@ class ClaudeContext(unittest.IsolatedAsyncioTestCase):
         raw = {'sessionId': 'fixture', 'turnRunning': False}
         row = session('code', raw)
         self.adapter.index = {row['id']: row}
-        self.adapter.desktop.capabilities = {'code': ['mobileDetail']}
+        self.adapter.desktop.capabilities = {'code': ['mobileDetail', 'mobileHistory']}
         capacity = {'type': 'result', 'modelUsage': {'desktop-model': {'contextWindow': 200000}}}
         self.adapter.desktop.call.return_value = {'session': raw, 'transcript': [event, capacity],
                                                   'contextUsage': None, 'contextUsageStatus': 'unsupported'}
@@ -90,7 +82,7 @@ class ClaudeContext(unittest.IsolatedAsyncioTestCase):
         raw = {'sessionId': 'fixture', 'turnRunning': False}
         row = session('code', raw)
         self.adapter.index = {row['id']: row}
-        self.adapter.desktop.capabilities = {'code': ['mobileDetail', 'getContextUsageSummary']}
+        self.adapter.desktop.capabilities = {'code': ['mobileDetail', 'mobileHistory', 'getContextUsageSummary']}
         self.adapter.desktop.call.return_value = {'session': raw,
             'transcript': [{'type': 'assistant', 'message': {'usage': {'input_tokens': 112973}}}],
             'contextUsage': {'usedTokens': 67500, 'contextWindow': 200000}, 'contextUsageStatus': 'available'}
@@ -99,18 +91,14 @@ class ClaudeContext(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['session']['contextUsage']['usedTokens'], 67500)
         self.assertEqual(result['session']['lastPromptContextUsage']['usedTokens'], 112973)
 
-    async def legacy_detail(self, transcript):
-        # 无 mobileDetail 能力的旧版渲染器会分别调用 getSession 和 getTranscript；
-        # 非分页返回值可能是列表容器字典，也可能是 null。
+    async def current_detail(self, transcript):
         raw = {'sessionId': 'fixture', 'turnRunning': False}
         row = session('code', raw)
         self.adapter.index = {row['id']: row}
-        self.adapter.desktop.capabilities = {'code': []}
-        self.adapter.desktop.call.side_effect = lambda kind, method, *args, **kwargs: (
-            raw if method == 'getSession' else transcript)
-        with patch.object(self.adapter, 'prepare'), patch.object(self.adapter, 'connect'), \
-             patch.object(self.adapter, 'reconnect'):
-            return await self.adapter.dispatch('detail', row['id'], {})
+        self.adapter.desktop.capabilities = {'code': ['mobileDetail', 'mobileHistory']}
+        self.adapter.desktop.call.return_value = {'session': raw, 'transcript': transcript,
+                                                   'contextUsageStatus': 'unsupported'}
+        return await self.adapter.dispatch('detail', row['id'], {})
 
     async def test_container_transcript_keeps_last_prompt_reading(self):
         event = {'type': 'assistant', 'message': {'id': 'step', 'model': 'desktop-model',
@@ -118,14 +106,14 @@ class ClaudeContext(unittest.IsolatedAsyncioTestCase):
                  'content': [{'type': 'text', 'text': 'ok'}]}}
         for key in ('messages', 'transcript'):
             with self.subTest(key=key):
-                result = await self.legacy_detail({key: [event]})
+                result = await self.current_detail({key: [event]})
                 self.assertEqual(result['session']['lastPromptContextUsage']['usedTokens'], 15)
                 self.assertEqual([m['role'] for m in result['messages']], ['assistant'])
 
     async def test_null_transcript_reports_unsupported_structure(self):
         # 应抛出与 model.transcript() 一致的 ValueError，而非未捕获的 TypeError（HTTP 500）。
         with self.assertRaisesRegex(ValueError, '不支持的数据结构'):
-            await self.legacy_detail(None)
+            await self.current_detail(None)
 
 
 if __name__ == '__main__':

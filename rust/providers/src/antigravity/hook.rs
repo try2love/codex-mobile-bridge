@@ -3,6 +3,7 @@
 use super::{Store, gateway_id, present};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use uuid::Uuid;
 
@@ -34,6 +35,19 @@ pub enum HookKind {
     Stop,
 }
 
+impl HookKind {
+    pub fn native_name(self) -> &'static str {
+        match self {
+            Self::SessionStart => "SessionStart",
+            Self::PreInvocation => "PreInvocation",
+            Self::PostInvocation => "PostInvocation",
+            Self::PreToolUse => "PreToolUse",
+            Self::PostToolUse => "PostToolUse",
+            Self::Stop => "Stop",
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct HookEvent {
     pub kind: HookKind,
@@ -48,26 +62,26 @@ pub struct Tool {
     pub input: serde_json::Value,
 }
 
-fn tool_preview(bytes: &[u8]) -> Option<Tool> {
-    use serde_json::{Value, json};
-    let value: Value = serde_json::from_slice(bytes).ok()?;
-    let call = &value["toolCall"];
+fn tool_preview(call: &serde_json::Value) -> Option<Tool> {
+    use serde_json::json;
     let name = call["name"].as_str()?;
     let args = call["args"].as_object()?;
-    let field = |keys: &[&str]| {
-        let mut fields = keys.iter().filter_map(|key| args.get(*key));
-        let text = fields.next()?.as_str()?;
-        (fields.next().is_none() && !text.trim().is_empty() && !text.contains('\0')).then_some(text)
+    let field = |key: &str| {
+        let text = args.get(key)?.as_str()?;
+        (!text.trim().is_empty() && !text.contains('\0')).then_some(text)
     };
     let input = match name {
-        "run_command" => {
-            json!({"command":field(&["CommandLine","command"])?,"cwd":field(&["Cwd","cwd"])})
+        "run_command" if !args.contains_key("command") && !args.contains_key("cwd") => {
+            json!({"command":field("CommandLine")?,"cwd":field("Cwd")})
         }
-        "write_file" | "write_to_file" => {
-            json!({"path":field(&["Path","TargetFile"])?,"content":field(&["Content","CodeContent"])?})
+        "write_file" if !args.contains_key("TargetFile") && !args.contains_key("CodeContent") => {
+            json!({"path":field("Path")?,"content":field("Content")?})
         }
-        "replace_file_content" => {
-            json!({"path":field(&["Path","TargetFile"])?,"target":field(&["TargetContent"])?,"replacement":field(&["ReplacementContent"])?})
+        "write_to_file" if !args.contains_key("Path") && !args.contains_key("Content") => {
+            json!({"path":field("TargetFile")?,"content":field("CodeContent")?})
+        }
+        "replace_file_content" if !args.contains_key("Path") => {
+            json!({"path":field("TargetFile")?,"target":field("TargetContent")?,"replacement":field("ReplacementContent")?})
         }
         _ => return None,
     };
@@ -80,32 +94,67 @@ fn tool_preview(bytes: &[u8]) -> Option<Tool> {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Payload {
-    #[serde(alias = "conversation_id")]
+    hook_event_name: String,
     conversation_id: Uuid,
-    #[serde(alias = "transcript_path")]
+    root_conversation_id: Uuid,
     transcript_path: Option<PathBuf>,
-    #[serde(alias = "artifact_directory_path")]
     artifact_directory_path: Option<PathBuf>,
-    #[serde(alias = "invocation_num")]
     pub invocation_num: Option<u64>,
-    #[serde(alias = "initial_num_steps")]
     pub initial_num_steps: Option<u64>,
     pub fully_idle: Option<bool>,
     pub termination_reason: Option<String>,
+    execution_num: Option<u64>,
+    continuation_active: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NativeHook {
+    #[serde(flatten)]
+    payload: Payload,
+    tool_call: Option<serde_json::Value>,
+    #[serde(flatten)]
+    metadata: BTreeMap<String, serde::de::IgnoredAny>,
+}
+
+impl Payload {
+    fn verify(&self, kind: HookKind) -> Result<()> {
+        ensure!(self.hook_event_name == kind.native_name());
+        ensure!(!self.conversation_id.is_nil() && !self.root_conversation_id.is_nil());
+        ensure!(self.transcript_path.is_some() || self.artifact_directory_path.is_some());
+        ensure!(
+            self.termination_reason
+                .as_ref()
+                .is_none_or(|reason| reason.len() <= 128)
+        );
+        match kind {
+            HookKind::PreInvocation | HookKind::PostInvocation => {
+                ensure!(self.invocation_num.is_some() && self.initial_num_steps.is_some());
+            }
+            HookKind::Stop => {
+                ensure!(self.fully_idle.is_some() && self.termination_reason.is_some());
+                ensure!(self.execution_num.is_some() && self.continuation_active.is_some());
+            }
+            _ => (),
+        }
+        Ok(())
+    }
 }
 
 impl HookEvent {
     pub fn parse(kind: HookKind, bytes: &[u8]) -> Result<Self> {
         ensure!(bytes.len() <= 4 * 1024 * 1024);
-        let payload: Payload = serde_json::from_slice(bytes)?;
-        ensure!(
-            payload
-                .termination_reason
-                .as_ref()
-                .is_none_or(|s| s.len() <= 128)
-        );
+        let NativeHook {
+            payload,
+            tool_call,
+            metadata,
+        } = serde_json::from_slice(bytes)?;
+        // Native hook fields are camelCase. A second spelling of an identity
+        // or counter must not be ignored just because the first one is valid.
+        ensure!(metadata.keys().all(|key| !key.contains('_')));
+        payload.verify(kind)?;
         let tool = if kind == HookKind::PreToolUse {
-            tool_preview(bytes)
+            tool_call.as_ref().and_then(tool_preview)
         } else {
             None
         };
@@ -119,14 +168,9 @@ impl HookEvent {
     pub fn normal_stop(&self) -> bool {
         self.kind == HookKind::Stop
             && self.payload.fully_idle == Some(true)
-            && self
-                .payload
-                .termination_reason
-                .as_deref()
-                .is_some_and(|reason| {
-                    reason.eq_ignore_ascii_case("model_stop")
-                        || reason.eq_ignore_ascii_case("no_tool_call")
-                })
+            && self.payload.termination_reason.as_deref() == Some("NO_TOOL_CALL")
+            && self.payload.execution_num == Some(0)
+            && self.payload.continuation_active == Some(false)
     }
 }
 
@@ -134,8 +178,7 @@ impl Store {
     pub fn hook_session(&self, hook: &HookEvent) -> Result<String> {
         let payload = &hook.payload;
         let cid = payload.conversation_id.to_string();
-        ensure!(!payload.conversation_id.is_nil());
-        ensure!(payload.transcript_path.is_some() || payload.artifact_directory_path.is_some());
+        payload.verify(hook.kind)?;
         let transcript = payload
             .transcript_path
             .as_deref()
@@ -182,14 +225,50 @@ mod tests {
     #[test]
     fn antigravity_hook_rejects_conflicting_counters_and_keeps_only_lifecycle_fields() -> Result<()>
     {
-        let mut input = serde_json::json!({"conversationId":Uuid::new_v4(),"invocationNum":1,
+        let id = Uuid::new_v4();
+        let mut input = serde_json::json!({"conversationId":id,"rootConversationId":id,
+            "transcriptPath":"/example/transcript.jsonl", "hookEventName":"Stop", "invocationNum":1,
             "initialNumSteps":8,"terminationReason":"NO_TOOL_CALL","fullyIdle":true,
+            "executionNum":0,"continuationActive":false,
             "toolCall":{"args":{"secret":"private"}}});
         let event = HookEvent::parse(HookKind::Stop, &serde_json::to_vec(&input)?)?;
         assert!(event.normal_stop());
         assert!(!serde_json::to_string(&event)?.contains("private"));
-        input["initial_num_steps"] = 7.into();
+        for (field, value) in [
+            ("executionNum", 1.into()),
+            ("continuationActive", true.into()),
+            ("terminationReason", "MODEL_STOP".into()),
+            ("fullyIdle", false.into()),
+        ] {
+            let mut stale = input.clone();
+            stale[field] = value;
+            assert!(!HookEvent::parse(HookKind::Stop, &serde_json::to_vec(&stale)?)?.normal_stop());
+        }
+        for field in [
+            "rootConversationId",
+            "continuationActive",
+            "executionNum",
+            "fullyIdle",
+        ] {
+            let mut old = input.clone();
+            old.as_object_mut().unwrap().remove(field);
+            assert!(HookEvent::parse(HookKind::Stop, &serde_json::to_vec(&old)?).is_err());
+        }
         assert!(HookEvent::parse(HookKind::PreInvocation, &serde_json::to_vec(&input)?).is_err());
+        input["hookEventName"] = "PreInvocation".into();
+        HookEvent::parse(HookKind::PreInvocation, &serde_json::to_vec(&input)?)?;
+        for field in [
+            "initial_num_steps",
+            "invocation_num",
+            "conversation_id",
+            "transcript_path",
+        ] {
+            let mut mixed = input.clone();
+            mixed[field] = 7.into();
+            assert!(
+                HookEvent::parse(HookKind::PreInvocation, &serde_json::to_vec(&mixed)?).is_err()
+            );
+        }
         Ok(())
     }
 }

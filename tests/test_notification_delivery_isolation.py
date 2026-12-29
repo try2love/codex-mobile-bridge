@@ -154,12 +154,13 @@ class DeliveryIsolation(unittest.TestCase):
                         'dataDirectoryExplicit': True}}
                     stack.enter_context(patch.object(desktop._account_store('claude'), '_current',
                                                     return_value=('official', 'fixture-account', None)))
-                    adapter.desktop = Mock(connected=True, capabilities={'code': ['getAll', 'mobileList', 'mobileDetail']})
+                    adapter.desktop = Mock(connected=True, capabilities={'code': ['getAll', 'mobileList', 'mobileDetail', 'mobileHistory']})
                     async def native_call(kind, method, *args, **kwargs):
                         if method == 'mobileList':
                             return {'code': [dict(native)]}
                         if method == 'mobileDetail':
-                            return {'session': dict(native), 'transcript': list(records)}
+                            return {'session': dict(native), 'transcript': list(records),
+                                    'contextUsage': None, 'contextUsageStatus': 'unsupported'}
                         raise AssertionError(method)
                     adapter.desktop.call = native_call
                     stack.enter_context(patch.object(adapter.cli, 'listing', return_value={'connected': False, 'sessions': []}))
@@ -178,11 +179,11 @@ class DeliveryIsolation(unittest.TestCase):
                     class Opener:
                         def open(self, request, timeout):
                             action = json.loads(request.data)['action']
-                            value = {'connected': True}
+                            value = {'connected': True, 'bridgeRevision': 13}
                             if action == 'list':
                                 value['sessions'] = [dict(row)]
                             elif action == 'detail':
-                                value.update(session=dict(row), records=list(records), history={'hasMore': True})
+                                value.update(session=dict(row), records=list(records), capabilities={}, history={'hasMore': True})
                             elif action != 'status':
                                 raise AssertionError(action)
                             return io.BytesIO(json.dumps(value).encode())

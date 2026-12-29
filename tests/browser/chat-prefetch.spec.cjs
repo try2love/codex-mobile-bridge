@@ -2,12 +2,10 @@
 const {transferTest,expect}=require('./transfer-gateway.cjs');
 
 for(const provider of ['codex','claude','deepseek','zcode','antigravity'])for(const large of [false,true])
-test(provider+(large?' shows a bounded recent page after prefetch and opens older history without duplicate messages':
-  ' prefetches two turns through production HTTP and shows them before a delayed manual read'),async({page,context})=>{
-  const args=['-B','tests/browser/session-transfer-http-fixture.py','--provider',provider];
-  if(large)args.push('--small-recent-budget');
-  const server=spawn(process.platform==='win32'?'python':'python3',args,{cwd:path.resolve(__dirname,'../..')});
-  const lines=createInterface({input:server.stdout});let release;
+transferTest({provider,smallRecentBudget:large})(provider+(large?' shows a bounded recent page after prefetch and opens older history without duplicate messages':
+  ' prefetches two turns through production HTTP and shows them before a delayed manual read'),async({page,context,transfer})=>{
+  const {origin}=transfer;
+  let release;
   try{
     const gate=new Promise(resolve=>{release=resolve;});let hold=false,held=0;
     const pages=[];

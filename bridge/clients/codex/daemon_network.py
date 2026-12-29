@@ -9,6 +9,7 @@ import urllib.request
 from urllib.parse import urlsplit
 from pathlib import Path
 
+from bridge.clients.codex.configuration import daemon_version
 from bridge.clients.codex.ipc import IPCError
 from bridge.platforms.codex_daemon_env import read_daemon_environment
 
@@ -35,15 +36,6 @@ def configuration_stamp(home):
         except OSError:
             result[name] = None
     return result
-
-
-def daemon_version(info):
-    """A correlation field only. A shared server inherits its first client's name."""
-    agent = info.get('userAgent') if isinstance(info, dict) else None
-    if not isinstance(agent, str):
-        return None
-    match = re.match(r'^[A-Za-z0-9_.-][A-Za-z0-9_. -]*/([A-Za-z0-9_.+-]+)(?:\s|$)', agent)
-    return match.group(1) if match else None
 
 
 def _same_home(info, home):

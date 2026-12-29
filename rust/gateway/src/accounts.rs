@@ -1,3 +1,5 @@
+pub(crate) mod outlook;
+
 use crate::api::{Shared, error};
 use axum::{
     Json,
@@ -8,6 +10,7 @@ use axum::{
 use bridge_codex::accounts::{
     codex_account_model_catalog_projection, readonly_accounts_snapshot, valid_read_only_account_id,
 };
+use bridge_providers::reset_outlook::Check;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -46,12 +49,12 @@ async fn current(service: &Shared, query: AccountsQuery) -> Result<Value, Respon
             "Rust 预览当前仅提供本机 Codex 活动身份",
         ));
     }
-    if query.reset_forecast.is_some() {
-        return Err(error(
-            StatusCode::NOT_IMPLEMENTED,
-            "Rust 预览暂不支持账号额度查询",
-        ));
-    }
+    let check = match query.reset_forecast.as_deref() {
+        None => None,
+        Some("1") => Some(Check::Open),
+        Some("refresh") => Some(Check::Refresh),
+        _ => return Err(error(StatusCode::BAD_REQUEST, "重置动态查询无效")),
+    };
     if !service
         .codex_enabled
         .load(std::sync::atomic::Ordering::Acquire)
@@ -73,6 +76,7 @@ async fn current(service: &Shared, query: AccountsQuery) -> Result<Value, Respon
             )
         })?;
     snapshot["readOnlyReason"] = json!("仅展示活动 Codex 身份，额度支持当前官方 ChatGPT 身份。");
+    service.outlook.lock().await.project(&mut snapshot, check);
     Ok(snapshot)
 }
 
@@ -91,7 +95,7 @@ pub async fn details(
     let Ok(Json(details)) = input else {
         return Err(error(StatusCode::BAD_REQUEST, "账号详情请求无效"));
     };
-    if !valid_read_only_account_id(&details.id) {
+    if query.reset_forecast.is_some() || !valid_read_only_account_id(&details.id) {
         return Err(error(StatusCode::BAD_REQUEST, "账号标识无效"));
     }
     let snapshot = current(&service, query).await?;

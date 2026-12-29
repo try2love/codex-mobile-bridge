@@ -1,4 +1,7 @@
-use std::{fs, path::Path};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
 
 fn collect(root: &Path, relative: &Path, output: &Path) {
     let source = root.join(relative);
@@ -17,9 +20,41 @@ fn collect(root: &Path, relative: &Path, output: &Path) {
     }
 }
 
+#[path = "../tools/windows_helper.rs"]
+mod windows_helper;
+
+fn build_claude_helper(root: &Path) {
+    let source = root.join("bridge/platforms/windows/claude-helper.cs");
+    println!("cargo:rerun-if-changed={}", source.display());
+    println!("cargo:rerun-if-changed=../tools/windows_helper.rs");
+    let output = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("claude-bridge-helper.exe");
+    let build = windows_helper::compiler(&source, &output)
+        .output()
+        .expect("compile Claude helper");
+    assert!(
+        build.status.success(),
+        "Claude helper compilation failed: {}{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let result = std::process::Command::new(output)
+        .arg("--self-check")
+        .output()
+        .expect("check Claude helper");
+    assert!(result.status.success(), "Claude helper self-check failed");
+}
+
 fn main() {
     let root = Path::new("../..");
-    let output = Path::new("frontend");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64")
+    {
+        build_claude_helper(root);
+    }
+    // Separate Cargo target directories do not share a build lock. Keep the
+    // assets alive in this build's OUT_DIR until generate_context! reads them.
+    let frontend = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("frontend");
+    let output = frontend.as_path();
     if output.exists() {
         fs::remove_dir_all(output).expect("clear generated frontend resources");
     }
@@ -62,6 +97,16 @@ fn main() {
         );
     fs::write(output.join("desktop/index.html"), html).unwrap();
     fs::copy("adapter.js", output.join("desktop/adapter.js")).unwrap();
+    let mut config: serde_json::Value = match env::var_os("TAURI_CONFIG") {
+        Some(value) => serde_json::from_str(value.to_str().expect("TAURI_CONFIG must be UTF-8"))
+            .expect("invalid TAURI_CONFIG"),
+        None => serde_json::json!({}),
+    };
+    // Tauri tries Url before Directory. A drive letter is a valid URL scheme,
+    // so use the canonical verbatim Windows path even for short target paths.
+    let assets = output.canonicalize().expect("resolve generated frontend");
+    config["build"]["frontendDist"] = serde_json::json!(assets);
+    println!("cargo:rustc-env=TAURI_CONFIG={config}");
     let manifest = tauri_build::AppManifest::new().commands(&[
         "desktop_action",
         "client_install_snapshot",

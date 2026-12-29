@@ -1,11 +1,11 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const {webcrypto,createHmac}=require('node:crypto');
-const config={cwd:'/gateway-b',request:'request.json',response:'response.json',token:'fixture',generation:'generation-b',inspectionMarker:'current-attempt',reconnect:true,connectorRevision:5};
+const config={cwd:'/gateway-b',request:'request.json',response:'response.json',token:'fixture',generation:'generation-b',inspectionMarker:'current-attempt',reconnect:true,connectorRevision:20};
 const source=fs.readFileSync('bridge/clients/claude/connector.js','utf8').replace('__BRIDGE_CONFIG__',JSON.stringify(config));
 function fixture(old,ownerCwd='/gateway-a'){
  let stopped=0,writes=0,starts=0,errors=[];
- const payload=JSON.stringify({generation:config.generation,type:'idle',seq:0});
+ const payload=JSON.stringify({connectorRevision:config.connectorRevision,generation:config.generation,type:'idle',seq:0});
  const envelope=JSON.stringify({payload,signature:createHmac('sha256',config.token).update(payload).digest('hex')});
  const api={
   async getAll(){return [{sessionId:'legacy-session',cwd:ownerCwd,title:'Codex Bridge Connector'}];},
@@ -31,14 +31,10 @@ for(const [name,status] of [
  assert.match(ui.window.__codingRemoteInjectionError,/当前任务结束后重新加载或退出重开 Claude Desktop/);
  assert.match(ui.errors.at(-1),/BRIDGE_OWNER_LEGACY.*\[current-attempt\]/);
 });
-test('same-workspace legacy with complete execution status may be replaced without exposing its token',async()=>{
+test('a legacy session id and matching workspace do not prove ownership',async()=>{
  const ui=fixture({transport:'file',stopped:false,suspended:false,busy:false,writing:false,sessionId:'legacy-session',lastWrite:Date.now()},config.cwd);
- const running=ui.run();
- for(let i=0;i<50&&!ui.window.__claudeMobileBridge?.owns;i++)await new Promise(resolve=>setTimeout(resolve,10));
- assert.equal(ui.counts().stopped,1);assert.equal(ui.window.__claudeMobileBridge.owns(config.cwd),true);
- assert.equal(ui.window.__claudeMobileBridge.owns('/gateway-a'),false);
- assert.ok(!JSON.stringify(ui.window.__claudeMobileBridge.status()).includes(config.token));
- ui.window.__claudeMobileBridge.stop();await running;
+ await assert.rejects(ui.run(),/旧版 Claude/);
+ assert.deepEqual(ui.counts(),{stopped:0,writes:0,starts:0});
 });
 test('pending request or response write blocks even same-owner replacement',async()=>{
  for(const field of ['busy','writing']){

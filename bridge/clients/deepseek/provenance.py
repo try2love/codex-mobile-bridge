@@ -13,7 +13,7 @@ import stat
 import tempfile
 
 PROTOCOL = 1
-SUPPORTED_REVISIONS = (9, 10, 11, 12)
+BRIDGE_REVISION = 13
 
 
 class ProvenanceError(ValueError):

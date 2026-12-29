@@ -8,8 +8,11 @@ const home = join(await realpath(process.cwd()), 'home');
 const dir = join(home, 'profiles', 'selected');
 await mkdir(dir, { recursive: true });
 let cleanup;
-const sessions = {
-  async modelCatalog() {
+const sessions = {};
+const workspaceRegistry = { archivedSessionIds: ['archived'] };
+const created = new Map();
+const modelController = {
+  async catalog() {
     return {
       default: { provider: 'deepseek-account', model: 'fixture' },
       groups: [{ id: 'deepseek-account', name: 'Selected account',
@@ -22,14 +25,59 @@ const sessions = {
 const fixture = process.argv[2] === 'history'
   ? JSON.parse(await readFile('dsh-history.json', 'utf8')) : null;
 const agents = new Map();
+const permissionPresets = {
+  catalog: () => ({options:[
+    {value:'read-only',name:'只读'},
+    {value:'workspace-write',name:'工作区内修改'},
+    {value:'broad',name:'完全访问',description:'允许修改文件和执行命令'},
+    {value:'unconfirmed',name:'无法确认'},
+  ]}),
+  resolve(value) {
+    if (value === 'broad') return {sandbox:'danger-full-access',approval:'never'};
+    return {sandbox:value==='read-only'?'read-only':'workspace-write',approval:'ask'};
+  },
+};
 const events = new Map();
+const services = new Map();
+const sessionSkillCatalog = {
+  async list({sessionId}) {
+    if (!agents.has(sessionId) || sessionId !== fixture.items[0].sessionId) throw Error('wrong skill session');
+    return {skills:[
+      {name:'review',description:'Review this change',provider:'private-provider'},
+      {name:'test-api',description:'Exercise the API'},
+      {name:'disabled',enabled:false},
+      {name:'internal',invocation:{userInvocable:false}},
+    ]};
+  },
+};
+const llm = {
+  async *stream(request) {
+    const {provider, model, system, messages, reasoningEffort} = request;
+    const input = JSON.parse(messages[0].content[0].text);
+    if (provider !== 'deepseek-account' || model !== 'fixture' || request.tools || request.sessionId ||
+        !system.includes('Return only JSON') || input.length < 1 || input.length > 8 ||
+        input.some(row => !['user', 'assistant'].includes(row.role) || [...row.text].length > 4000) ||
+        input.reduce((count, row) => count + [...row.text].length, 0) > 12000 ||
+        /private-tool|private-config|private-reasoning|private-context/.test(JSON.stringify(input))) {
+      throw Error('unexpected standalone request');
+    }
+    await appendFile('samples.jsonl', JSON.stringify({model, reasoningEffort, count:input.length}) + '\n');
+    if (system.startsWith('Change the turn')) {
+      fixture.records.push({event:{type:'user/message',seq:fixture.records.length,data:{content:'new turn'}}});
+    }
+    const suggestion = system.startsWith('Unsafe') ? '/exit' : 'Check the last change';
+    yield {type:'text-delta',text:JSON.stringify({suggestion})};
+    yield {type:'finish',reason:{kind:'stop'}};
+  },
+};
 const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
 if (fixture) {
   const { records, items } = fixture;
   Object.assign(sessions, {
     list: async () => ({ items }),
-    projections: async () => ({ asOfSeq: records.length - 1 }),
-    async page({ address, throughSeq, beforeSeq, maxMessages }) {
+    projections: async ({sessionId}) => ({ kind:'sequenced', asOfSeq: created.has(sessionId) ? 0 : records.length - 1 }),
+    async events({ address, throughSeq, beforeSeq, maxMessages }) {
+      if (created.has(address.sessionId)) return {cursor:0,records:[],hasMore:false};
       if (address.sessionId !== items[0].sessionId) throw Error('unexpected session');
       const end = beforeSeq ?? throughSeq + 1;
       let start = end, messages = 0;
@@ -39,7 +87,7 @@ if (fixture) {
         if (type === 'turn/end' && messages >= maxMessages) break;
         start--;
       }
-      return { records: records.slice(start, end), hasMore: start > 0 };
+      return { cursor:throughSeq, records: records.slice(start, end), hasMore: start > 0 };
     },
     async resolveAgent() { throw Error('passive reads cannot resume'); },
     async prompt() { throw Error('passive reads cannot send'); },
@@ -47,11 +95,143 @@ if (fixture) {
   if (fixture.control) {
     const row = items[0];
     const sessionId = row.sessionId;
+    services.set('pluginInventory', {
+      async list() {
+        return {entries:[{moduleName:'@deepseek-ai/dsh-fixture',fiberPhase:'active',meta:{title:'Fixture plugin'}}]};
+      },
+    });
     const values = row.projections.values;
     delete values.goal;
     values.modelSelection = { next: { provider: 'deepseek-account', model: 'fixture' } };
     const record = action => appendFile('operations.jsonl', JSON.stringify(action) + '\n');
+    const cwd = await realpath(row.cwd);
+    const workspace = {id:'native-workspace',title:'Fixture workspace',defaultEnvironmentId:'main',
+      sessionIds:[],attachSession(){},detachSession(){}};
+    Object.assign(workspaceRegistry, {
+      get: id => id === workspace.id ? workspace : undefined,
+      list: () => [workspace],
+      environments: {mainDirectory: id => id === 'main' ? cwd : undefined},
+    });
+    sessions.create = async request => {
+      if (request.workspaceId !== workspace.id || Object.keys(request).length !== 1) throw Error('unexpected creation target');
+      const id = 'minted-' + created.size;
+      const item = {sessionId:id,cwd,running:false,updatedAt:row.updatedAt+1,
+        projections:{values:{permissions:{currentValue:'workspace-write'}}}};
+      workspace.sessionIds.push(id);
+      created.set(id,item);
+      items.push(item);
+      await record({create:id});
+      return {sessionId:id};
+    };
+    sessions.rename = async ({sessionId,title}) => {
+      if (title === 'Lost confirmation') throw Error('reply lost after creation');
+      created.get(sessionId).projections.values.title = title;
+      return {title};
+    };
+    const checkAgent = agent => {
+      if (agent !== agents.get(sessionId) || agent?.id !== sessionId) throw Error('wrong live agent');
+    };
+    values.permissions = {currentValue:'workspace-write'};
+    permissionPresets.current = session => {
+      if (session !== agents.get(sessionId)?.session) throw Error('wrong permission session');
+      return values.permissions.currentValue;
+    };
+    permissionPresets.setPreset = ({sessionId:target,preset}) => {
+      if (target !== sessionId || !agents.has(target) || row.running) throw Error('wrong permission owner');
+      if (preset !== 'unconfirmed') {
+        values.permissions = {currentValue:preset};
+        row.updatedAt++;
+      }
+      return {currentValue:preset};
+    };
+    values.contextPressure = {pressureTokens:900, projectedTokens:1024, contextWindow:8192};
+    services.set('sessionTitle', {
+      config: {maxTitleBytes:128},
+      async rename(session, title) {
+        if (session !== agents.get(sessionId)?.session || row.running) throw Error('wrong native session');
+        await record({rename:title});
+        if (title !== 'unconfirmed') values.title = title;
+        row.updatedAt++;
+        return {title};
+      },
+    });
+    const jobs = [
+      {id:'build', owner:sessionId, label:'Build', kind:'bash', status:'running'},
+      {id:'index', owner:sessionId, label:'Index', kind:'bash', status:'running'},
+      {id:'private', owner:'another-session', label:'Other job', kind:'bash', status:'running'},
+    ];
+    services.set('jobs', {
+      list(id) {
+        if (id !== sessionId || !agents.has(id)) throw Error('passive task read');
+        return jobs;
+      },
+      async kill(id, owner, reason) {
+        const job = jobs.find(item => item.id === id && item.owner === owner);
+        if (!job || owner !== sessionId || reason !== 'user' || job.status !== 'running') throw Error('wrong task');
+        await record({kill:id});
+        job.status = 'killed';
+      },
+    });
+    values.subagentCatalog = [{id:'child-review',label:'Review'}];
+    services.set('subagents', {
+      async interrupt(id, authority) {
+        const child = agents.get(id);
+        if (id !== 'child-review' || child?.status !== 'running' || authority.kind !== 'user' ||
+            authority.parentSessionId !== sessionId) throw Error('wrong child');
+        await record({interrupt:id});
+        child.status = 'idle';
+      },
+    });
+    services.set('commands', {
+      list: () => [{definitionId:'@deepseek-ai/dsh-plan-mode', name:'plan'},
+        {definitionId:'@deepseek-ai/dsh-command-compact', name:'compact'}],
+      async execute(agent, line, attachments) {
+        checkAgent(agent);
+        if (line === '/compact' && !attachments.length && !row.running) {
+          await record(line);
+          values.contextPressure = {pressureTokens:128, contextWindow:8192};
+          push('command/run', {commandId:'compact-fixture'});
+          push('command/done', {commandId:'compact-fixture'});
+          return {result:{kind:'success',text:'Compacted'}};
+        }
+        if (!['/plan','/plan off'].includes(line) || attachments.length || row.running) throw Error('invalid plan command');
+        await record(line);
+        values.plan = {active:line === '/plan'};
+        row.updatedAt++;
+        return {result:{kind:'success'}};
+      },
+    });
+    let nextGoal = 0;
+    function updateGoal(agent, ref, phase, objective) {
+      checkAgent(agent);
+      const goal = values.goal;
+      if (!goal || goal.id !== ref.id || goal.revision !== ref.revision) throw Error('obsolete goal');
+      if (!phase) {
+        delete values.goal;
+        return;
+      }
+      if (objective === 'unconfirmed') return;
+      values.goal = {...goal, objective:objective ?? goal.objective, phase, revision:goal.revision + 1,
+        activation:phase === 'active' ? 'armed' : 'disarmed'};
+    }
+    services.set('goals', {
+      get(agent) { checkAgent(agent); return values.goal; },
+      create(agent, {objective}) {
+        checkAgent(agent);
+        if (values.plan?.active || values.goal || row.running) throw Error('invalid goal creation');
+        values.goal = {id:'goal-' + ++nextGoal, objective, phase:'active', activation:'armed', revision:1};
+      },
+      pause: (agent, ref) => updateGoal(agent, ref, 'paused'),
+      edit: (agent, ref, {objective}) => updateGoal(agent, ref, 'paused', objective),
+      resume: (agent, ref) => updateGoal(agent, ref, 'active'),
+      clear: (agent, ref) => updateGoal(agent, ref),
+    });
     sessions.selectModel = async ({sessionId: target, provider, model, reasoningEffort}) => {
+      if (created.has(target)) {
+        const selected = {provider,model,reasoningEffort};
+        created.get(target).projections.values.modelSelection = {next:selected};
+        return {selected};
+      }
       if (target !== sessionId || !agents.has(target) || row.running || provider !== 'deepseek-account') {
         throw Error('unexpected model change');
       }
@@ -69,8 +249,9 @@ if (fixture) {
     };
     sessions.resolveAgent = async id => {
       if (id !== sessionId || agents.has(id)) throw Error('wrong resume');
-      const agent = { id };
+      const agent = { id, status:'idle', session:{id} };
       agents.set(id, agent);
+      agents.set('child-review', {id:'child-review',status:'running'});
       await record('resume');
       return { agent };
     };
@@ -106,13 +287,17 @@ if (fixture) {
   }
 }
 await apply({
-  profileContext: { home, dir, name: 'selected' },
+  profileContext: { home, dir, name: 'selected', runtimeVersion:'0.4.0-rc.1' },
   sessionController: sessions,
+  modelController,
+  sessionSkillCatalog: fixture?.control ? sessionSkillCatalog : undefined,
   agents,
-  permissionPresets: { catalog: () => ({ defaultPreset: 'ask', options: [] }) },
-  workspaceRegistry: { archivedSessionIds: ['archived'] },
+  permissionPresets,
+  workspaceRegistry,
   on(name, handler) { events.set(name, handler); },
   get(name) {
+    if (services.has(name)) return services.get(name);
+    if (fixture?.control && name === 'llm') return llm;
     if (fixture && name === 'sessionQuery') {
       return { observeSession: async () => ({ events: fixture.records.map(r => r.event), [Symbol.dispose]() {} }) };
     }

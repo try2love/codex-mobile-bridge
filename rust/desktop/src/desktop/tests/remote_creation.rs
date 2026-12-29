@@ -150,6 +150,16 @@ async fn packaged_claude_control_is_bound_to_the_selected_host() -> Result<()> {
         let generation = &result["ownerGeneration"];
         let replay = call(resume).await?;
         ensure!(replay["replayed"] == true && replay["ownerGeneration"] == *generation);
+        let catalog = call(json!({"action":"skills", "ownerGeneration":generation})).await?;
+        ensure!(catalog["status"] == "skills" && catalog["skills"].is_array());
+        ensure!(
+            call(json!({"action":"skills", "ownerGeneration":Uuid::new_v4()}))
+                .await
+                .is_err()
+        );
+        let unavailable = json!({"action":"send","ownerGeneration":generation,"operationId":Uuid::new_v4(),
+            "plugins":["not-loaded-in-the-isolated-profile"],"text":""});
+        ensure!(call(unavailable).await?["status"] == "rejected");
         ensure!(
             call(json!({"action":"status","ownerGeneration":Uuid::new_v4()}))
                 .await
@@ -164,6 +174,24 @@ async fn packaged_claude_control_is_bound_to_the_selected_host() -> Result<()> {
                 .as_array()
                 .is_some_and(|rows| !rows.is_empty())
         );
+        let state = call(json!({"action":"status","ownerGeneration":generation})).await?;
+        ensure!(state["canRename"] == true && state["canCompact"] == true);
+        let title = format!("远端会话标题 {}", target["transport"].as_str().unwrap());
+        let rename = json!({"action":"rename","ownerGeneration":generation,"operationId":Uuid::new_v4(),
+            "sessionGuard":state["sessionGuard"], "title":title});
+        let mut expired = rename.clone();
+        expired["operationId"] = json!(Uuid::new_v4());
+        expired["sessionGuard"] = json!("0".repeat(64));
+        ensure!(call(expired).await?["status"] == "rejected");
+        ensure!(call(rename.clone()).await?["status"] == "accepted");
+        ensure!(call(rename).await?["replayed"] == true);
+        let refreshed = console
+            .action("claudeSessions", json!({"target":target}))
+            .await?;
+        ensure!(refreshed["sessions"][0]["id"] == id && refreshed["sessions"][0]["title"] == title);
+        let expired_choice = json!({"action":"settings", "ownerGeneration":generation, "operationId":Uuid::new_v4(),
+            "selection":{"model":"default","modelCatalogIdentity":models["modelCatalogIdentity"]}});
+        ensure!(call(expired_choice).await?["status"] == "rejected");
         let send = json!({"action":"send","ownerGeneration":generation,"operationId":Uuid::new_v4(),"text":"Pick a color"});
         ensure!(call(send.clone()).await?["status"] == "accepted");
         ensure!(call(send.clone()).await?["replayed"] == true);
@@ -181,6 +209,11 @@ async fn packaged_claude_control_is_bound_to_the_selected_host() -> Result<()> {
             anyhow::bail!("expected {expected}, found {}", state().await?["state"])
         };
         wait_for("approvalRequired").await?;
+        let awaiting = state().await?;
+        ensure!(awaiting["canCompact"] == false);
+        let mut compact = json!({"action":"compact","ownerGeneration":generation,"operationId":Uuid::new_v4(),
+            "sessionGuard":awaiting["sessionGuard"]});
+        ensure!(call(compact.clone()).await?["status"] == "rejected");
         let requests = call(json!({"action":"approvals","ownerGeneration":generation})).await?;
         let request = &requests["requests"][0];
         ensure!(request["tool"] == "AskUserQuestion");
@@ -189,6 +222,20 @@ async fn packaged_claude_control_is_bound_to_the_selected_host() -> Result<()> {
         ensure!(call(answer.clone()).await?["status"] == "accepted");
         ensure!(call(answer).await?["replayed"] == true);
         wait_for("idle").await?;
+        compact["operationId"] = json!(Uuid::new_v4());
+        compact["sessionGuard"] = json!("0".repeat(64));
+        ensure!(call(compact.clone()).await?["status"] == "rejected");
+        compact["operationId"] = json!(Uuid::new_v4());
+        compact["sessionGuard"] = state().await?["sessionGuard"].clone();
+        ensure!(call(compact.clone()).await?["status"] == "accepted");
+        ensure!(call(compact.clone()).await?["replayed"] == true);
+        wait_for("idle").await?;
+        let done = state().await?;
+        ensure!(
+            done["lastCompaction"]["operationId"] == compact["operationId"]
+                && done["canCompact"] == true,
+            "missing manual boundary: {done}"
+        );
         let hold = json!({"action":"send","ownerGeneration":generation,"operationId":Uuid::new_v4(),"text":"Wait for interruption"});
         ensure!(call(hold).await?["status"] == "accepted");
         wait_for("running").await?;
@@ -208,7 +255,7 @@ async fn packaged_claude_control_is_bound_to_the_selected_host() -> Result<()> {
             ensure!(state().await.is_err());
         }
         eprintln!(
-            "{} native Claude preview, resume, models, receipts, question and stop passed",
+            "{} native Claude preview, resume, rename, stale catalog, receipts, question, compact boundary and stop passed",
             target["transport"]
         );
     }
@@ -314,16 +361,48 @@ async fn packaged_claude_creation_keeps_the_new_owner_and_receipt() -> Result<()
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
         ensure!(idle);
-        let model = call(
-            id,
-            json!({"action":"models","ownerGeneration":generation,"operationId":Uuid::new_v4()}),
-        )
-        .await?;
+        let models = || {
+            call(
+                id,
+                json!({"action":"models", "ownerGeneration":generation, "operationId":Uuid::new_v4()}),
+            )
+        };
+        let initial = models().await?;
+        ensure!(initial["currentModel"] == create["selection"]["model"]);
+        let choice = initial["catalog"]["models"]
+            .as_array()
+            .context("missing models")?
+            .iter()
+            .find(|row| {
+                row["id"].as_str().is_some_and(|id| id.contains("haiku"))
+                    && row["efforts"]
+                        .as_array()
+                        .is_some_and(|levels| levels.contains(&json!("high")))
+            })
+            .context("missing native Haiku option")?;
+        let mut settings = json!({"action":"settings", "ownerGeneration":generation,"operationId":Uuid::new_v4(),
+            "selection":{"model":choice["id"],"effort":"high","modelCatalogIdentity":initial["modelCatalogIdentity"]}});
+        let mut forged = settings.clone();
+        forged["selection"]["permissionMode"] = json!("default");
+        ensure!(call(id, forged).await.is_err());
+        let (first, duplicate) =
+            tokio::try_join!(call(id, settings.clone()), call(id, settings.clone()))?;
         ensure!(
-            model["catalog"]["models"]
-                .as_array()
-                .is_some_and(|rows| !rows.is_empty())
+            first["status"] == "accepted"
+                && duplicate["status"] == "accepted"
+                && first["replayed"] != duplicate["replayed"]
         );
+        let current = models().await?;
+        ensure!(current["currentModel"] == choice["id"] && current["currentEffort"] == "high");
+        ensure!(current["modelCatalogIdentity"] != initial["modelCatalogIdentity"]);
+        settings["selection"]["effort"] = json!("auto");
+        ensure!(call(id, settings.clone()).await.is_err());
+        settings["operationId"] = json!(Uuid::new_v4());
+        ensure!(call(id, settings.clone()).await?["status"] == "rejected");
+        settings["operationId"] = json!(Uuid::new_v4());
+        settings["selection"]["modelCatalogIdentity"] = current["modelCatalogIdentity"].clone();
+        ensure!(call(id, settings).await?["status"] == "accepted");
+        ensure!(models().await?["currentModel"] == choice["id"]);
         ensure!(
             call(id, json!({"action":"close","ownerGeneration":generation})).await?["status"]
                 == "closed"
@@ -347,7 +426,7 @@ async fn packaged_claude_creation_keeps_the_new_owner_and_receipt() -> Result<()
                 .is_some_and(|rows| rows.len() == index + 2)
         );
         eprintln!(
-            "{} creation, replay, live models and persisted first message passed",
+            "{} creation, model and effort change, replay and persisted first message passed",
             target["transport"]
         );
     }

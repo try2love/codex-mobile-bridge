@@ -1,8 +1,9 @@
 use crate::rpc_codec::{MAX_SAFE_REQUEST_ID, RpcValue, to_json_value};
+use crate::snapshot::{map_turn_state, turn_key};
 use crate::{RelayRpcError, VerifiedAgentRelay, VerifiedRelayOwner};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::path::Path;
 use tokio::sync::{mpsc, oneshot};
@@ -99,6 +100,12 @@ pub struct RemoteHistoryMessage {
     pub timestamp: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_started_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_completed_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -464,6 +471,34 @@ impl VerifiedAgentRelay {
     }
 }
 
+// Only a unique V4 header in the same revision and page can establish timing.
+// A partial page may start after the header, or end before a turn finishes.
+fn history_headers(rows: &[Value]) -> HashMap<&str, Option<&Value>> {
+    let mut headers = HashMap::new();
+    for row in rows {
+        if row["kind"] == "turnHeader"
+            && let Some(key) = row.as_object().and_then(turn_key)
+            && valid_identifier(key)
+        {
+            headers
+                .entry(key)
+                .and_modify(|slot| *slot = None)
+                .or_insert(Some(row));
+        }
+    }
+    headers
+}
+
+fn turn_times(header: &Value, status: &str) -> Option<(u64, u64)> {
+    let start = header["startedAt"].as_u64()?;
+    let end = header["endedAt"].as_u64()?;
+    (matches!(status, "completed" | "failed" | "interrupted")
+        && start > 0
+        && start <= end
+        && end <= 8_640_000_000_000_000)
+        .then_some((start, end))
+}
+
 fn project_history_page(
     options: &RemoteHistoryOptions,
     response: Value,
@@ -485,6 +520,7 @@ fn project_history_page(
         return Err(RemoteHistoryError::HistoryChanged);
     }
     let _sequence_watermark = page.at_seq;
+    let headers = history_headers(&page.rows);
     let mut previous = None;
     let mut first_row_id = None;
     let mut messages = Vec::new();
@@ -522,17 +558,26 @@ fn project_history_page(
             .filter(|length| *length <= MAX_PAGE_TEXT_BYTES)
             .ok_or(RemoteHistoryError::PageTooLarge)?;
         let turn_id = row
-            .get("productTurnId")
-            .or_else(|| row.get("turnId"))
-            .and_then(Value::as_str)
-            .filter(|value| valid_identifier(value))
-            .map(str::to_owned);
+            .as_object()
+            .and_then(turn_key)
+            .filter(|key| valid_identifier(key));
+        let header = turn_id
+            .and_then(|key| *headers.get(key)?)
+            .filter(|row| row.get("visibility").is_none_or(|value| value == "visible"));
+        let status = header.and_then(|row| map_turn_state(row["state"].as_str()));
+        let (turn_started_at, turn_completed_at) = header
+            .zip(status)
+            .and_then(|(row, state)| turn_times(row, state))
+            .unzip();
         messages.push(RemoteHistoryMessage {
             id: format!("{}:{}", session_id, row_id),
             role: role.to_owned(),
             text: text.to_owned(),
             timestamp: row.get("createdAt").and_then(Value::as_i64),
-            turn_id,
+            turn_id: turn_id.map(str::to_owned),
+            turn_status: status.map(str::to_owned),
+            turn_started_at,
+            turn_completed_at,
         });
     }
     Ok(RemoteHistoryPage {
@@ -725,6 +770,55 @@ mod tests {
         let encoded = serde_json::to_string(&page).unwrap();
         assert!(!encoded.contains("private reasoning"));
         assert!(!encoded.contains("tool output"));
+    }
+
+    #[test]
+    fn history_uses_only_a_unique_matching_native_header_for_elapsed_time() {
+        let start = 1_700_000_000_000_u64;
+        let options = RemoteHistoryOptions {
+            session_id: "session".into(),
+            ..Default::default()
+        };
+        let mut data = json!({"atSeq":4,"atRevision":7,"atLogEpoch":"epoch","hasMore":false,"rows":[
+            {"kind":"turnHeader","rowId":1,"productTurnId":"main","turnId":"legacy",
+             "startedAt":start,"endedAt":start+125000,"activeMs":60000,"state":"completedSuccess","text":"hidden metadata"},
+            {"kind":"assistantText","rowId":2,"productTurnId":"main","turnId":"follow-up",
+             "visibility":"visible","text":"answer","createdAt":start+1000},
+            {"kind":"assistantText","rowId":3,"turnId":"legacy","visibility":"visible","text":"partial"}
+        ]});
+        let read = |data: &Value| {
+            project_history_page(&options, data.clone())
+                .unwrap()
+                .messages
+        };
+        let messages = read(&data);
+        assert_eq!(messages[0].turn_status.as_deref(), Some("completed"));
+        assert_eq!(messages[0].turn_started_at, Some(start));
+        assert_eq!(messages[0].turn_completed_at, Some(start + 125000));
+        assert!(messages[1].turn_status.is_none());
+        assert!(messages[1].turn_started_at.is_none());
+        assert!(
+            !serde_json::to_string(&messages)
+                .unwrap()
+                .contains("hidden metadata")
+        );
+        for (field, value) in [
+            ("endedAt", json!(start - 1)),
+            ("endedAt", Value::Null),
+            ("startedAt", json!(0)),
+            ("state", json!("running")),
+            ("state", json!("unknown")),
+            ("visibility", json!("hidden")),
+        ] {
+            let mut invalid = data.clone();
+            invalid["rows"][0][field] = value;
+            let answer = &read(&invalid)[0];
+            assert!(answer.turn_started_at.is_none() && answer.turn_completed_at.is_none());
+        }
+        let mut copy = data["rows"][0].clone();
+        copy["rowId"] = json!(4);
+        data["rows"].as_array_mut().unwrap().push(copy);
+        assert!(read(&data)[0].turn_status.is_none());
     }
 
     #[test]

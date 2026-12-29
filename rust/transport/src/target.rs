@@ -409,6 +409,17 @@ fn windows_path_to_wsl(path: &Path) -> Result<String> {
 
 #[async_trait]
 impl Library for Remote {
+    async fn subagents(
+        &self,
+        thread: Uuid,
+        agent: Option<Uuid>,
+    ) -> Result<bridge_domain::subagents::Subagents> {
+        match self.call(Query::Subagents { thread, agent }).await? {
+            Response::Subagents(view) if view.matches(thread, agent) => Ok(view),
+            _ => bail!("remote subagents unavailable"),
+        }
+    }
+
     async fn list(&self, search: Search) -> Result<Page> {
         match self.call(Query::List(search)).await? {
             Response::List(page) => Ok(page),

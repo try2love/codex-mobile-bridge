@@ -134,12 +134,12 @@ mod linux {
         Ok(start_token.to_owned())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-process-generation"))]
     pub(super) fn current_start_token() -> String {
         process_start_token(std::process::id()).unwrap()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-process-generation"))]
     pub(super) fn current_domain() -> String {
         let machine_id = fs::read_to_string("/etc/machine-id").unwrap();
         let namespace = fs::read_link("/proc/self/ns/pid").unwrap();
@@ -249,7 +249,7 @@ mod macos {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-process-generation"))]
     pub(super) fn current_start_token() -> String {
         process_start_token(std::process::id() as i32).unwrap()
     }
@@ -371,7 +371,7 @@ mod windows {
         (parsed > 0 && parsed.to_string() == token).then_some(parsed)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-process-generation"))]
     pub(super) fn current_start_token() -> String {
         let process = unsafe {
             OpenProcess(
@@ -384,6 +384,16 @@ mod windows {
         let process = ProcessHandle(process);
         creation_token(process.0).unwrap().to_string()
     }
+}
+
+#[cfg(any(test, feature = "test-process-generation"))]
+pub fn test_process_generation() -> (String, Option<String>) {
+    #[cfg(target_os = "linux")]
+    return (linux::current_start_token(), Some(linux::current_domain()));
+    #[cfg(target_os = "macos")]
+    return (macos::current_start_token(), Some("darwin".to_owned()));
+    #[cfg(windows)]
+    return (windows::current_start_token(), None);
 }
 
 #[cfg(test)]
@@ -399,12 +409,7 @@ mod tests {
 
     #[test]
     fn matches_the_current_process_generation() {
-        #[cfg(target_os = "linux")]
-        let (token, domain) = (linux::current_start_token(), Some(linux::current_domain()));
-        #[cfg(target_os = "macos")]
-        let (token, domain) = (macos::current_start_token(), Some("darwin".to_owned()));
-        #[cfg(windows)]
-        let (token, domain) = (windows::current_start_token(), None::<String>);
+        let (token, domain) = super::test_process_generation();
 
         assert!(process_generation_matches(std::process::id(), &token, domain.as_deref()).unwrap());
     }

@@ -9,7 +9,7 @@ const ready='CMB_TRANSFER_READY ';
 
 // An explicit historical checkout still exercises that exact gateway.
 // A Rust startup error must always fail the test.
-function transferTest({provider='codex',legacy=false,watch=false,images=false}={}){
+function transferTest({provider='codex',legacy=false,watch=false,images=false,smallRecentBudget=false}={}){
   const rust=images||!(legacy&&process.env.CMB_LEGACY_GATEWAY_SOURCE);
   return base.extend({
     transfer:[async({page},use)=>{
@@ -19,6 +19,7 @@ function transferTest({provider='codex',legacy=false,watch=false,images=false}={
         env.CMB_BROWSER_FIXTURE=provider==='codex'?'transfer':'transfer-'+provider;
         if(watch)env.CMB_BROWSER_FIXTURE='transfer-watch';
         if(images)env.CMB_BROWSER_FIXTURE='transfer-images';
+        if(smallRecentBudget)env.CMB_TEST_SMALL_RECENT='1';
         command='cargo';
         args=['test','--locked','--quiet','-p','bridge-gateway','--lib','--',
           '--ignored','--exact','api::tests::transfer_browser::serve','--nocapture'];

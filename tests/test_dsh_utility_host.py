@@ -59,7 +59,7 @@ class DshNativeQuitTests(unittest.TestCase):
         (self.directory/'endpoint.json').write_text(json.dumps(self.endpoint))
         self.state = {'running': True, 'pids': [11, 12], 'mainPids': [11],
                       'runtimePids': [12], 'unknown': False}
-        self.status = {'connected': True, 'nativeQuit': True}
+        self.status = {'connected': True, 'nativeQuit': True, 'bridgeRevision': 13}
         self.adapter = Mock(directory=self.directory)
         self.adapter.call.side_effect = lambda action, **kwargs: (self.status if action == 'status' else
             {'status': 'accepted', 'pid': 12, 'generation': 'fixture-generation'})
@@ -85,7 +85,14 @@ class DshNativeQuitTests(unittest.TestCase):
         self.assertEqual(self.inspect.call_count, 4)
         self.app.stop.assert_not_called()
 
-    def test_old_plugin_does_not_fall_back_to_process_termination(self):
+    def test_old_plugin_cannot_invoke_any_exit_channel(self):
+        self.status['bridgeRevision'] = 11
+        with self.assertRaisesRegex(ValueError, '无法核对任务状态'):
+            self.stop()
+        self.adapter.call.assert_called_once_with('status')
+        self.app.stop.assert_not_called()
+
+    def test_missing_installer_command_does_not_fall_back_to_process_termination(self):
         self.status.pop('nativeQuit')
         with patch('bridge.platforms.windows.dsh_quit.installer_quit_command', side_effect=ValueError('无后台退出通道')), \
                 patch('bridge.clients.lifecycle._commands', return_value={}):
@@ -94,10 +101,10 @@ class DshNativeQuitTests(unittest.TestCase):
         self.assertEqual(self.adapter.call.call_count, 1)
         self.app.stop.assert_not_called()
 
-    def test_legacy_plugin_uses_supported_installer_handoff_after_idle_check(self):
+    def test_current_plugin_uses_supported_installer_handoff_after_idle_check(self):
         self.inspect.side_effect = [self.state, self.state, {**self.state, 'pids': [12]}, {**self.state, 'pids': []}]
         self.status.pop('nativeQuit')
-        self.adapter.call.side_effect = [self.status, {'bridgeRevision': 3, 'complete': True,
+        self.adapter.call.side_effect = [self.status, {'bridgeRevision': 13, 'complete': True,
                                                      'sessions': [{'status': 'idle', 'runtimeKnown': True, 'requests': []}]}]
         command = ['fixture.exe', '--dsh-installer-quit']
         with patch('bridge.platforms.windows.dsh_quit.installer_quit_command', return_value=command), \
@@ -108,14 +115,14 @@ class DshNativeQuitTests(unittest.TestCase):
         self.assertEqual([call.args[0] for call in self.adapter.call.call_args_list], ['status', 'lifecycle'])
         self.app.stop.assert_not_called()
 
-    def test_legacy_handoff_rechecks_tasks_and_endpoint_before_sending(self):
+    def test_installer_handoff_rechecks_tasks_and_endpoint_before_sending(self):
         self.status.pop('nativeQuit')
         for busy in (True, False):
             def response(action, **kwargs):
                 if action == 'status': return self.status
                 if not busy:
                     (self.directory/'endpoint.json').write_text(json.dumps({**self.endpoint, 'generation': 'changed'}))
-                return {'bridgeRevision': 3, 'complete': True, 'sessions': [
+                return {'bridgeRevision': 13, 'complete': True, 'sessions': [
                     {'status': 'active' if busy else 'idle', 'runtimeKnown': True, 'requests': []}]}
             self.adapter.call.side_effect = response
             with self.subTest(busy=busy), \

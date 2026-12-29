@@ -14,7 +14,7 @@ from bridge.features.sessions.identity import same_cwd
 from bridge.features.sessions.model import codex_compaction_ready, context_usage, resumable_turn
 from bridge.features.sessions.sleep import record_tool_timing
 from bridge.clients.codex.app_server import (
-    AppServerError, AppServerUnavailable, AppServerUnsupported, CodexAppServer)
+    AppServerError, AppServerRequestNotSent, AppServerUnavailable, AppServerUnsupported, CodexAppServer)
 from bridge.clients.codex.catalog import Catalog
 
 MAX_REASONING_PARTS = 1024
@@ -171,8 +171,7 @@ class AppServerSessions:
             starting_turn_status = {turn.get('turnId'): turn.get('status')
                                     for turn in starting.get('turns', [])}
             starting_revisions = dict(self.turn_revisions.get(thread_id, {}))
-        result = self.client.request('thread/read', {'threadId': thread_id, 'includeTurns': True},
-                                     replay_safe=True)
+        result = self.client.read_history(thread_id)
         thread = result.get('thread') or {}
         with self.lock:
             if self.client.process is not process or self.joined.get(thread_id) is not process:
@@ -242,7 +241,10 @@ class AppServerSessions:
         return copy.deepcopy(state)
 
     def call(self, thread_id, desktop_method, params, timeout=30):
-        self._check_joined_identity(thread_id)
+        thread = self._check_joined_identity(thread_id)
+        if (desktop_method in ('thread-follower-start-turn', 'thread-follower-steer-turn')
+                and thread.get('canAcceptDirectInput') is not True):
+            raise AppServerRequestNotSent('当前原生聊天不接受直接输入')
         if desktop_method == 'thread-follower-compact-thread':
             state = self.refresh(thread_id)
             if not codex_compaction_ready(state):
@@ -275,7 +277,8 @@ class AppServerSessions:
                         'turns': [{'turnId': latest[0].get('id'), 'status': latest[0].get('status'),
                                    'error': latest[0].get('error'), 'items': []}],
                         'requests': list(self.requests.get(thread_id, {}).values())}
-                    if (current.get('id') != thread_id or resumable_turn(cached) != expected or
+                    if (current.get('id') != thread_id or current.get('canAcceptDirectInput') is not True
+                            or resumable_turn(cached) != expected or
                             resumable_turn(fresh) != expected):
                         raise AppServerUnavailable('原生任务已变化或正在等待确认，继续操作未发送')
                 native['turnTrigger'] = 'resume_interrupted_task'
@@ -367,8 +370,7 @@ class AppServerSessions:
                 result = params['response']
             with self.lock:
                 pending = self.requests.get(thread_id, {}).get(request_id)
-                if not pending or (pending['method'] != expected and not (
-                        expected == 'item/tool/requestUserInput' and pending['method'] == 'tool/requestUserInput')):
+                if not pending or pending['method'] != expected:
                     raise AppServerUnavailable('CLI approval is no longer pending')
                 # Claim the native request id before writing. A send timeout or
                 # disconnect has an unknown result and must not permit replay.
@@ -392,7 +394,7 @@ class AppServerSessions:
         if not self.client.is_loaded(thread_id):
             self._invalidate(thread_id)
             raise AppServerUnavailable('CLI thread unloaded before the operation')
-        self._check_identity(thread_id)
+        return self._check_identity(thread_id)
 
     @staticmethod
     def _inputs(inputs, context):
@@ -474,6 +476,7 @@ class AppServerSessions:
                 not self._provider_matches(thread, metadata)):
             self._invalidate(thread_id)
             raise AppServerUnavailable('CLI thread identity changed before the operation')
+        return thread
 
     @staticmethod
     def _merge_streamed_item(previous, incoming):

@@ -13,11 +13,11 @@ const OFFLINE: &str = "Harness 档案尚未连接，请在原客户端重新加�
 const INVALID: &str = "Harness 插件返回的接入资料无效";
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Status {
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Identity {
     connected: bool,
     bridge_revision: u32,
-    plugin: Option<Plugin>,
+    plugin: Plugin,
 }
 
 #[derive(Deserialize)]
@@ -52,6 +52,8 @@ struct Account {
     can_manage: bool,
     sources: Vec<Source>,
     current: Option<Source>,
+    current_model: Option<String>,
+    current_effort: Option<String>,
     groups: Vec<Group>,
 }
 
@@ -115,10 +117,10 @@ impl Account {
     }
 }
 
+#[derive(PartialEq, Eq)]
 pub struct Verified {
     pub pinned: Pinned,
-    pub plugin: Option<Plugin>,
-    revision: u32,
+    pub plugin: Plugin,
     pub(super) endpoint: Endpoint,
 }
 
@@ -138,15 +140,19 @@ impl Reader<'_> {
     ) -> Result<T> {
         let limit = match action {
             "detail" | "image" => 32 * 1024 * 1024,
-            "list" => 8 * 1024 * 1024,
-            "status" | "account" => 1024 * 1024,
-            "resume" | "send" | "stop" | "respond" | "settings" => 4096,
+            "list" | "projects" => 8 * 1024 * 1024,
+            "identity" => 4096,
+            "account" | "tasks" | "catalog" => 1024 * 1024,
+            "prediction" => 64 * 1024,
+            "access" => 128 * 1024,
+            "create" | "resume" | "send" | "stop" | "respond" | "settings" | "work-mode"
+            | "goal" | "compact" | "stop-task" | "rename" => 4096,
             _ => anyhow::bail!(INVALID),
         };
         self.owner.recheck()?;
         let mut request = json!({"action":action,"sid":sid});
         request["body"] = body;
-        let mut response = self
+        let post = self
             .client
             .post(format!(
                 "http://127.0.0.1:{}/mobile",
@@ -154,10 +160,16 @@ impl Reader<'_> {
             ))
             .bearer_auth(self.candidate.token.as_str())
             .header("content-type", "application/json")
-            .body(serde_json::to_vec(&request)?)
-            .send()
-            .await
-            .map_err(|_| anyhow::anyhow!(OFFLINE))?;
+            .body(serde_json::to_vec(&request)?);
+        // The native model list waits up to 5s on first use, bounded by
+        // the plugin at 6s. Identity checks never load that catalog.
+        let post = match action {
+            "account" => post.timeout(Duration::from_secs(7)),
+            "prediction" => post.timeout(Duration::from_secs(25)),
+            "compact" => post.timeout(Duration::from_secs(120)),
+            _ => post,
+        };
+        let mut response = post.send().await.map_err(|_| anyhow::anyhow!(OFFLINE))?;
         ensure!(
             response.status() == StatusCode::OK
                 && response.headers().get("content-encoding").is_none()
@@ -181,6 +193,24 @@ impl Reader<'_> {
 
     pub(super) async fn list(&self) -> Result<super::Listing> {
         self.request("list", None, json!({})).await
+    }
+
+    pub(super) async fn tasks(&self, sid: &str) -> Result<super::control::TaskList> {
+        self.request("tasks", Some(sid), json!({})).await
+    }
+
+    pub(super) async fn permissions(&self, sid: &str) -> Result<super::control::PermissionCatalog> {
+        self.request("access", Some(sid), json!({})).await
+    }
+
+    pub(super) async fn skills(
+        &self,
+        sid: &str,
+        include_plugins: bool,
+    ) -> Result<super::control::SkillCatalog> {
+        let section = if include_plugins { "plugins" } else { "skills" };
+        self.request("catalog", Some(sid), json!({"section":section}))
+            .await
     }
 
     pub(super) async fn detail(
@@ -215,11 +245,27 @@ impl Reader<'_> {
         )
     }
 
-    pub(super) async fn session_account(&self, sid: &str) -> Result<(Value, Vec<Value>)> {
-        let account: Account = self.request("account", Some(sid), json!({})).await?;
+    pub(super) async fn projects(&self) -> Result<super::creation::Projects> {
+        self.request("projects", None, json!({})).await
+    }
+
+    pub(super) async fn create(&self, body: Value) -> Result<String> {
+        let response: Value = self.request("create", None, body).await?;
+        ensure!(response["status"] == "ready", INVALID);
+        Ok(response["result"]["id"]
+            .as_str()
+            .filter(|id| valid(id))
+            .context(INVALID)?
+            .to_owned())
+    }
+
+    pub(super) async fn active_models(&self, sid: Option<&str>) -> Result<(Value, Vec<Value>)> {
+        let account: Account = self.request("account", sid, json!({})).await?;
         let instance = self.owner.pinned.instance_id;
         let generation = self.owner.generation();
-        let panel = account.project(false, instance, generation)?;
+        let mut panel = account.project(false, instance, generation)?;
+        panel["currentModel"] = json!(account.current_model);
+        panel["currentEffort"] = json!(account.current_effort);
         let source = panel["activeId"].as_str().context(CHANGED)?;
         let catalog = account.project(true, instance, generation)?;
         let mut groups = catalog["groups"]
@@ -245,11 +291,30 @@ impl Reader<'_> {
         Ok((panel, models.clone()))
     }
 
+    pub(super) async fn prediction(&self, sid: &str, body: Value) -> Result<Option<String>> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Response {
+            text: String,
+        }
+        let response: Response = self.request("prediction", Some(sid), body).await?;
+        ensure!(response.text.encode_utf16().count() <= 8192, INVALID);
+        let Ok(value) = serde_json::from_str::<Value>(&response.text) else {
+            return Ok(None);
+        };
+        Ok(value["suggestion"]
+            .as_str()
+            .and_then(bridge_domain::suggestion::draft)
+            .map(str::to_owned))
+    }
+
     pub(super) async fn submit(
         &self,
         sid: &str,
         command: super::control::Command,
     ) -> Result<&'static str> {
+        let expected_title = command.body.get("title").cloned();
+        let expected_mode = command.body.get("mode").cloned();
         let response: Value = self
             .request(command.action, Some(sid), command.body)
             .await?;
@@ -258,7 +323,23 @@ impl Reader<'_> {
         match (command.action, response["status"].as_str()) {
             ("resume", Some("ready")) => Ok("ready"),
             ("send", Some("queued")) => Ok("queued"),
-            ("send" | "respond" | "stop" | "settings", Some("accepted")) => Ok("accepted"),
+            ("access", Some("accepted")) if expected_mode.as_ref() == response.get("mode") => {
+                Ok("accepted")
+            }
+            ("rename", Some("confirmed"))
+                if response["scope"] == "native"
+                    && response["result"]["id"] == sid
+                    && expected_title
+                        .as_ref()
+                        .is_some_and(|title| title == &response["result"]["title"]) =>
+            {
+                Ok("confirmed")
+            }
+            (
+                "send" | "respond" | "stop" | "settings" | "work-mode" | "goal" | "compact"
+                | "stop-task",
+                Some("accepted"),
+            ) => Ok("accepted"),
             _ => anyhow::bail!(INVALID),
         }
     }
@@ -272,7 +353,6 @@ impl Verified {
             endpoint: candidate.endpoint()?,
             pinned: candidate.pinned,
             plugin: candidate.plugin,
-            revision: candidate.revision,
         })
     }
 
@@ -281,7 +361,6 @@ impl Verified {
         ensure!(
             candidate.pinned == self.pinned
                 && candidate.plugin == self.plugin
-                && candidate.revision == self.revision
                 && candidate.endpoint()? == self.endpoint,
             CHANGED
         );
@@ -307,14 +386,11 @@ impl Verified {
                 .timeout(Duration::from_secs(4))
                 .build()?,
         };
-        let status: Status = reader.request("status", None, json!({})).await?;
+        let identity: Identity = reader.request("identity", None, json!({})).await?;
         ensure!(
-            status.connected
-                && status.bridge_revision == self.revision
-                && self
-                    .plugin
-                    .as_ref()
-                    .is_none_or(|plugin| status.plugin.as_ref() == Some(plugin)),
+            identity.connected
+                && identity.bridge_revision == bridge_dsh_package::REVISION
+                && identity.plugin == self.plugin,
             CHANGED
         );
         Ok(reader)

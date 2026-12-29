@@ -362,6 +362,15 @@ class AccountsPanel {
     this.resetForm();this.importId=row.id;this.addDetails.open=true;this.name.input.value=row.name;this.kind.value='api';this.kind.disabled=true;this.kind.onchange();
     this.url.input.value=row.baseUrl;this.model.input.value=row.model||'';this.url.input.disabled=true;this.key.input.disabled=true;this.model.input.focus();
   }
+  canRefreshReset(){
+    return this.value?.readOnlySnapshot!==true||this.value?.resetDynamicEnabled===true;
+  }
+  canToggleResetReminder(payload){
+    if(payload?.action!=='reminders'||this.value?.resetDynamicEnabled!==true)return false;
+    const fields=payload.preferences;
+    return typeof fields?.globalReset==='boolean'&&fields.globalReset===fields.globalResetSignal&&
+      Object.keys(fields).length===2&&Object.keys(payload).length===2;
+  }
   async perform(payload){
     const archiveMutation=this.hasApiArchive()&&(payload?.action==='addApi'&&(!payload.id||!!this.archiveRow(payload.id))||(payload?.action==='rename'||payload?.action==='delete')&&!!this.archiveRow(payload.id));
     const archiveDetails=this.hasApiArchive()&&payload?.action==='details'&&payload.section==='models'&&!!this.archiveRow(payload.id);
@@ -370,7 +379,7 @@ class AccountsPanel {
     if(selection||payload?.action==='recover'&&this.canRecoverNative()){
       payload={...payload,requestId:this.value.nativeRequestId,expectedRevision:this.value.apiArchiveRevision};
     }else if(archiveMutation||archiveDetails||archiveScan)payload={...payload,expectedRevision:this.value.apiArchiveRevision};
-    else if(this.value?.readOnlySnapshot===true&&(payload?.action!=='details'||!this.supportsDetails(payload.section,payload.id)))return false;
+    else if(this.value?.readOnlySnapshot===true&&!this.canToggleResetReminder(payload)&&(payload?.action!=='details'||!this.supportsDetails(payload.section,payload.id)))return false;
     if(this.busy)return false;const focused=[...this.modelBoxes.values()].find(box=>box.refresh===document.activeElement);clearTimeout(this.timer);this.generation++;this.loading=false;this.busy=true;this.operationError=false;this.error.textContent='';this.render();const generation=this.generation;
     try{const value=await this.request(payload);if(generation===this.generation){if(!this.desktop&&this.value?.canManageDesktop===false)value.canManageDesktop=false;this.accept(value);return true;}return false;}
     catch(error){if(generation===this.generation){this.operationError=true;this.error.textContent=this.text(String(error.message).replace(/^Error invoking remote method '[^']+': (?:Error: )?/,''));}return false;}
@@ -378,7 +387,7 @@ class AccountsPanel {
   }
   async refresh(forceReset=false){
     if(this.visible()!==this.lastVisible)return this.resume();
-    if(this.value?.readOnlySnapshot===true&&forceReset)return;
+    if(forceReset&&!this.canRefreshReset())return;
     clearTimeout(this.timer);if(this.loading||this.busy)return;this.loading=true;const generation=this.generation,visit=this.visit;
     try{const value=await this.read(forceReset);if(generation===this.generation&&visit===this.visit){this.readFailed=false;if(forceReset)this.finishGlobalResetRefresh(value.globalReset,true);if(!this.operationError)this.error.textContent='';this.accept(value);await this.loadUsage(generation);}}
     catch(error){if(generation===this.generation&&visit===this.visit){this.readFailed=true;if(this.globalResetRefreshIntent){this.globalResetRefreshIntent=null;this.notify(this.text('连接失败，请稍后重试'));}this.error.textContent=this.text(String(error.message).replace(/^Error invoking remote method '[^']+': (?:Error: )?/,''));}}
@@ -653,7 +662,7 @@ class AccountsPanel {
   }
   notify(message){this.globalResetMessage=message;this.globalResetKey=null;this.renderGlobalReset();}
   refreshGlobalReset(){
-    if(this.value?.readOnlySnapshot===true||this.busy||this.loading||this.globalResetRefreshIntent||this.value?.globalReset?.refresh?.checking)return;
+    if(!this.canRefreshReset()||this.busy||this.loading||this.globalResetRefreshIntent||this.value?.globalReset?.refresh?.checking)return;
     this.globalResetMessage='';this.globalResetRefreshIntent={baseline:this.value?.globalReset?.refresh?.id||0,id:null,instanceId:this.value?.globalReset?.refresh?.instanceId};
     this.globalResetKey=null;this.renderGlobalReset();return this.refresh(true);
   }

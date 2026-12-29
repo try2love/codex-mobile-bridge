@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
-from bridge.clients.deepseek.provenance import ProvenanceError, plain_path, verify, SUPPORTED_REVISIONS, PROTOCOL
+from bridge.clients.deepseek.provenance import ProvenanceError, plain_path, verify, BRIDGE_REVISION, PROTOCOL
 
 MARKER = '# codex-mobile-bridge desktop adapter'
 def without_empty_array(text):
@@ -145,7 +145,7 @@ def connector_identity(entry, home):
 def verified_installation(entry, home):
     directory, credentials, content = connector_identity(entry, home)
     receipt = verify(home.resolve(), directory, entry, credentials, content)
-    return directory, receipt['protocol'] != PROTOCOL or receipt['revision'] not in SUPPORTED_REVISIONS, receipt
+    return directory, receipt['protocol'] != PROTOCOL or receipt['revision'] != BRIDGE_REVISION, receipt
 
 
 def require_directory(entry, home):
@@ -213,20 +213,3 @@ def _scalar(value):
     if value.isdigit():
         return int(value)
     return value
-
-
-def legacy_account_configured(home):
-    """Match the shipped platform provider's stored grant check, without output."""
-    try:
-        path = home/'.credentials.yaml'
-        _owned_file(path, private=True)
-        document = _mapping(path.read_text('utf-8'))
-        if document.get('version') != 1 or set(document)-{'version', 'refs', 'records'}:
-            return False
-        grant = document.get('records', {}).get('deepseek-account-platform/default', {})
-        payload = grant.get('payload', {})
-        return (grant.get('kind') == 'grant' and payload.get('version') == 1
-                and isinstance(payload.get('token'), str) and bool(payload['token'])
-                and payload.get('issuer') == 'https://platform.deepseek.com')
-    except (OSError, ValueError, TypeError, AttributeError):
-        return False

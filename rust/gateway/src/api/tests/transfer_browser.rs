@@ -47,9 +47,13 @@ async fn fixture_routes(request: Request, next: Next) -> Response {
                     | "/api/display-preferences"
                     | "/api/mobile/events"
                     | "/api/desktop-sessions/deepseek/list"
+                    | "/api/desktop-sessions/deepseek/projects"
+                    | "/api/desktop-sessions/deepseek/create-models"
                     | "/api/desktop-sessions/deepseek/accounts"
                     | "/api/desktop-sessions/deepseek/account"
                     | "/api/desktop-sessions/deepseek/catalog"
+                    | "/api/desktop-sessions/deepseek/tasks"
+                    | "/api/desktop-sessions/deepseek/access"
                     | "/api/desktop-sessions/deepseek/notifications"
                     | "/api/desktop-sessions/deepseek/detail"
                     | "/api/desktop-sessions/deepseek/sync"
@@ -122,7 +126,14 @@ async fn fixture_routes(request: Request, next: Next) -> Response {
                     | "/api/display-preferences"
                     | "/api/mobile/events/read"
                     | "/api/desktop-sessions/deepseek/resume"
+                    | "/api/desktop-sessions/deepseek/create"
+                    | "/api/desktop-sessions/deepseek/rename"
+                    | "/api/desktop-sessions/deepseek/compact"
+                    | "/api/desktop-sessions/deepseek/stop-task"
                     | "/api/desktop-sessions/deepseek/settings"
+                    | "/api/desktop-sessions/deepseek/access"
+                    | "/api/desktop-sessions/deepseek/prediction"
+                    | "/api/desktop-sessions/deepseek/goal"
                     | "/api/desktop-sessions/deepseek/notifications"
                     | "/api/desktop-sessions/deepseek/uploads"
                     | "/api/desktop-sessions/deepseek/send"
@@ -678,6 +689,9 @@ async fn serve() -> Result<()> {
     gateway.origin.clone_from(&origin);
     gateway.profile.username = "fixture".into();
     gateway.profile.set_password("session-transfer-test-only")?;
+    if std::env::var("CMB_TEST_SMALL_RECENT").as_deref() == Ok("1") {
+        gateway.history_scans.recent_scan_bytes = 12_000;
+    }
     let mut harness = None;
     let source = if matches!(
         mode.as_str(),

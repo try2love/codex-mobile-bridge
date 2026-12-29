@@ -129,7 +129,7 @@ pub(in crate::desktop) fn identity(path: &Path) -> Result<Option<FileIdentity>> 
     Ok(Some(id))
 }
 
-pub(super) fn pin_directory(expected: &LocalDirectoryIdentity) -> Result<File> {
+pub(in crate::desktop) fn pin_directory(expected: &LocalDirectoryIdentity) -> Result<File> {
     let home = Path::new(&expected.canonical_path);
     ensure!(directory_identity(home)? == *expected, CHANGED);
     let directory = File::options()

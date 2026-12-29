@@ -3,7 +3,6 @@
   "productName": "Codex Mobile Bridge",
   "version": "0.1.0",
   "identifier": "org.codexmobilebridge.rust.preview",
-  "build": { "frontendDist": "frontend" },
   "app": {
     "withGlobalTauri": true,
     "windows": [{

@@ -1,3 +1,4 @@
+pub mod cli_release;
 mod codec;
 pub mod compaction;
 pub mod display_metadata;
@@ -48,6 +49,11 @@ use uuid::Uuid;
 pub trait Library: Send + Sync {
     async fn list(&self, search: Search) -> Result<Page>;
     async fn history(&self, thread: Uuid, limit: u16) -> Result<History>;
+    async fn subagents(
+        &self,
+        thread: Uuid,
+        agent: Option<Uuid>,
+    ) -> Result<bridge_domain::subagents::Subagents>;
     async fn history_page(
         &self,
         thread: Uuid,
@@ -202,6 +208,7 @@ pub async fn submit(
         }
         Operation::Send {
             text,
+            work_mode,
             mut skills,
             references,
             attachments,
@@ -243,10 +250,18 @@ pub async fn submit(
             skills.dedup();
             Operation::Send {
                 text,
+                work_mode,
                 skills,
                 references,
                 attachments,
             }
+        }
+        Operation::ContinueTask { turn } => {
+            ensure!(
+                bridge_domain::valid_codex_turn_id(&turn),
+                "invalid continuation target"
+            );
+            Operation::ContinueTask { turn }
         }
         Operation::AnswerAsyncQuestion {
             request_id,
@@ -417,6 +432,7 @@ mod tests {
     fn operation() -> Operation {
         Operation::Send {
             text: "fixture prompt".into(),
+            work_mode: None,
             skills: vec![],
             references: vec![],
             attachments: vec![],
@@ -538,6 +554,7 @@ mod tests {
                 Uuid::new_v4(),
                 Operation::Send {
                     text: "hello".into(),
+                    work_mode: None,
                     skills: vec!["b".into(), "a".into(), "b".into()],
                     references: vec![],
                     attachments: vec![],
@@ -577,6 +594,7 @@ mod tests {
                 Uuid::new_v4(),
                 Operation::Send {
                     text: "inspect".into(),
+                    work_mode: None,
                     skills: vec![],
                     references: vec![reference.clone()],
                     attachments: vec![],

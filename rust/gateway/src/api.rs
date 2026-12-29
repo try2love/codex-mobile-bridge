@@ -25,10 +25,10 @@ use bridge_codex::ModelSettingsFailure;
 use bridge_codex::accounts::readonly_accounts_snapshot;
 use bridge_codex::{ApprovalResponse as CodexApprovalResponse, ApprovalResponseError};
 use bridge_codex::{LocalRuntime, PendingCodexThread, ResumeFailure};
-use bridge_domain::Search;
 use bridge_domain::{
     Delivery, DiscoveryDiagnostics, DiscoveryPhase, DiscoveryReason, Operation, Source,
 };
+use bridge_domain::{Search, valid_codex_turn_id};
 use bridge_storage::TransferUsageRecord;
 use futures_util::stream;
 use http_body_util::{BodyExt, StreamBody};
@@ -51,12 +51,16 @@ pub(crate) mod activity;
 pub(crate) mod antigravity;
 pub(crate) mod claude_control;
 mod claude_ssh;
+mod cli_connections;
 mod client_accounts;
 pub(crate) mod codex_images;
+mod codex_modes;
+pub(crate) mod codex_prediction;
 pub(crate) mod deepseek;
 mod desktop_uploads;
 pub(crate) mod history_sync;
 pub(crate) mod local_history;
+mod prediction;
 #[cfg(target_os = "linux")]
 mod terminal;
 pub(crate) mod zcode;
@@ -1065,6 +1069,22 @@ pub fn router(state: Shared) -> Router {
         .route("/api/pair", post(pair))
         .route("/api/logout", post(logout))
         .route("/api/accounts", get(crate::accounts::list))
+        .route(
+            "/api/accounts/reset-dynamic",
+            post(crate::accounts::outlook::toggle),
+        )
+        .route(
+            "/api/accounts/reminders",
+            post(crate::accounts::outlook::reminders),
+        )
+        .route(
+            "/api/accounts/gemini-reset",
+            get(crate::accounts::outlook::gemini).post(crate::accounts::outlook::configure_gemini),
+        )
+        .route(
+            "/api/cli-connections",
+            get(cli_connections::list).post(cli_connections::release),
+        )
         .route("/api/accounts/details", post(crate::accounts::details))
         .route("/api/clients", get(clients).post(client_action))
         .route("/api/activity", post(activity::read))
@@ -1121,13 +1141,23 @@ pub fn router(state: Shared) -> Router {
         .route("/api/sessions/diagnostics", get(sessions_diagnostics))
         .route("/api/sessions/{id}", get(history))
         .route("/api/sessions/{id}/sync", get(history_sync::codex))
+        .route("/api/sessions/{id}/subagents", get(subagents))
         .route(
             "/api/sessions/{id}/terminal",
             get(terminal_read).post(terminal_write),
         )
         .route("/api/sessions/{id}/reconnect", post(reconnect))
+        .route(
+            "/api/sessions/{id}/prediction",
+            post(codex_prediction::generate),
+        )
         .route("/api/sessions/{id}/settings", post(update_model_settings))
         .route("/api/sessions/{id}/send", post(send))
+        .route("/api/sessions/{id}/continue-task", post(continue_task))
+        .route(
+            "/api/sessions/{id}/goal/{action}",
+            post(codex_modes::control),
+        )
         .route("/api/sessions/{id}/rename", post(rename))
         .route("/api/sessions/{id}/compact", post(compact))
         .route("/api/sessions/{id}/archive", post(archive))
@@ -2177,6 +2207,7 @@ async fn client_action(State(service): State<Shared>, Json(input): Json<ClientAc
         return error(StatusCode::BAD_REQUEST, "此入口不支持退出本机应用");
     }
     if provider == "deepseek" {
+        let mut samples = service.deepseek_controls.samples.write().await;
         let _guard = service.deepseek_controls.dispatch.lock().await;
         if service
             .deepseek
@@ -2191,9 +2222,11 @@ async fn client_action(State(service): State<Shared>, Json(input): Json<ClientAc
         }
         if !enabled {
             service.deepseek_controls.clear();
+            *samples = Default::default();
         }
         service.mobile_events.notify_changed();
         drop(_guard);
+        drop(samples);
         return clients(State(service)).await.into_response();
     }
     if provider == "antigravity" {
@@ -2562,6 +2595,7 @@ async fn inspect_remote_diagnostics(
 
 fn remote_entry(entry: &mut Value, host_id: &str, wsl: bool, can_interrupt: bool) {
     entry["host"] = json!(host_id);
+    entry["access"]["canReadSubagents"] = json!(true);
     if let Some(cwd) = entry["cwd"].as_str() {
         entry["projectKey"] = json!(format!("{host_id}|{cwd}"));
     }
@@ -2584,6 +2618,7 @@ fn resume_available(service: &Gateway, source: Source) -> bool {
 
 fn decorate_local_access(service: &Gateway, source: Source, access: &mut Value) {
     access["canReconnect"] = json!(resume_available(service, source));
+    access["canReadSubagents"] = json!(codex_enabled(service));
     if crate::workspace::available(service, source) {
         access["workspaceScope"] = json!("project");
     }
@@ -2596,7 +2631,7 @@ fn local_attachments_available(service: &Gateway, source: Source) -> bool {
     )) && crate::workspace::available(service, source)
 }
 
-async fn decorate_live(service: &Gateway, thread_id: Uuid, state: &mut Value) {
+async fn decorate_live(service: &Gateway, thread_id: Uuid, state: &mut Value, login: Option<&str>) {
     state["access"]["gateway"] = json!("rust");
     let source = match state["access"]["source"].as_str() {
         Some("cli") => Source::Cli,
@@ -2608,8 +2643,8 @@ async fn decorate_live(service: &Gateway, thread_id: Uuid, state: &mut Value) {
     let Some(live) = live else {
         return;
     };
-    match live.status().await {
-        Ok(Some(status)) => {
+    match live.live_status().await {
+        Ok(Some(bridge_codex::live::LiveThreadStatus { status, can_send })) => {
             let idle = status == "idle";
             let active_turn = if status == "active" {
                 live.active_turn().await.ok().flatten()
@@ -2621,7 +2656,7 @@ async fn decorate_live(service: &Gateway, thread_id: Uuid, state: &mut Value) {
             state["status"] = json!(status);
             state["activeTurnId"] = json!(active_turn);
             state["access"]["readOnly"] = json!(false);
-            state["access"]["canSend"] = json!(idle);
+            state["access"]["canSend"] = json!(can_send);
             state["access"]["canInterrupt"] = json!(active_turn.is_some());
             state["access"]["canConfigure"] =
                 json!(idle && matches!(source, Source::Cli | Source::Ide));
@@ -2651,7 +2686,7 @@ async fn decorate_live(service: &Gateway, thread_id: Uuid, state: &mut Value) {
             state["access"]["canConfigure"] =
                 json!(idle && matches!(source, Source::Cli | Source::Ide));
             state["access"]["canChangeModel"] = json!(idle);
-            state["access"]["canSelectSkills"] = json!(idle);
+            state["access"]["canSelectSkills"] = json!(can_send);
             let files = local_attachments_available(service, source);
             let can_archive = idle
                 && requests.is_empty()
@@ -2660,12 +2695,12 @@ async fn decorate_live(service: &Gateway, thread_id: Uuid, state: &mut Value) {
                     .await
                     .is_ok_and(|owner| owner.thread.thread_id == thread_id);
             state["capabilities"] = json!({
-                "send":idle,
-                "sendModes":{"send":true,"queue":false,"steer":false},
-                "projectReferences":idle && files,
+                "send":can_send,
+                "sendModes":{"send":can_send,"queue":false,"steer":false},
+                "projectReferences":can_send && files,
                 "projectReferenceScope":if files {"project"} else {"unsupported"},
-                "attachments":idle && files,
-                "skills":idle,
+                "attachments":can_send && files,
+                "skills":can_send,
                 "models":idle,
                 "stop":has_active_turn,
                 "compact":can_compact,
@@ -2673,6 +2708,36 @@ async fn decorate_live(service: &Gateway, thread_id: Uuid, state: &mut Value) {
                 "unarchive":can_archive
             });
             state["capabilities"]["terminal"] = json!(crate::workspace::available(service, source));
+            if matches!(status.as_str(), "idle" | "systemError")
+                && requests.is_empty()
+                && matches!(source, Source::Cli | Source::Ide)
+                && codex_enabled(service)
+                && let Ok(Some(turn)) = live.continuation_target().await
+                && service
+                    .receipts
+                    .can_continue_task(thread_id, &turn)
+                    .unwrap_or(false)
+            {
+                state["capabilities"]["resumeTask"] = json!(true);
+                state["access"]["canResumeTask"] = json!(true);
+                state["resumeTurnId"] = json!(turn);
+            }
+            if codex_enabled(service)
+                && matches!(source, Source::Cli | Source::Ide)
+                && let Ok(modes) = live.work_modes().await
+            {
+                codex_modes::decorate(state, modes, can_send && can_compact);
+            }
+            if source == Source::Cli
+                && service.local_management
+                && codex_enabled(service)
+                && let Some(login) = login
+            {
+                service
+                    .codex_predictions
+                    .decorate(login, &live, can_send && can_compact, state)
+                    .await;
+            }
         }
         _ => service.remove_stale_session(&live).await,
     }
@@ -2688,6 +2753,7 @@ async fn reconnect(
     State(service): State<Shared>,
     Path(id): Path<Uuid>,
     Query(options): Query<Options>,
+    headers: HeaderMap,
     Json(input): Json<ReconnectRequest>,
 ) -> Response {
     if !options.local() {
@@ -2707,6 +2773,9 @@ async fn reconnect(
     let existing = service.live_sessions.read().await.get(&id).cloned();
     if let Some(live) = existing {
         if matches!(live.status().await, Ok(Some(_))) {
+            cli_connections::claim_codex(&service, &headers, &live);
+            drop(_resume);
+            codex_prediction::attach(&service, &headers, &live).await;
             return Json(json!({"status":"connected","threadId":id})).into_response();
         }
         service.remove_stale_session(&live).await;
@@ -2743,7 +2812,7 @@ async fn reconnect(
         Ok(Ok(allowed)) => allowed,
         _ => return error(StatusCode::SERVICE_UNAVAILABLE, "无法保存会话恢复回执"),
     };
-    if !can_resume && pending.resume_required() {
+    if !can_resume {
         return (
             StatusCode::CONFLICT,
             Json(json!({"code":"resume_result_unknown","error":"上次恢复结果尚未确认；请先检查 Codex 会话，不会自动重复恢复"})),
@@ -2791,7 +2860,10 @@ async fn reconnect(
         },
     )
     .await;
-    service.live_sessions.write().await.insert(id, live);
+    cli_connections::claim_codex(&service, &headers, &live);
+    service.live_sessions.write().await.insert(id, live.clone());
+    drop(_resume);
+    codex_prediction::attach(&service, &headers, &live).await;
     service.updates.invalidate_session(id);
     Json(json!({"status":"connected","threadId":id})).into_response()
 }
@@ -2824,10 +2896,16 @@ async fn check_upload_target(
             "附件仅支持已核验的本机 Codex CLI/IDE 会话",
         ));
     }
-    if live.status().await.ok().flatten().as_deref() != Some("idle") {
+    if !live
+        .live_status()
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|state| state.can_send)
+    {
         return Err(error(
             StatusCode::CONFLICT,
-            "Codex 任务运行中，无法上传附件",
+            "Codex 当前不接受直接输入，无法上传附件",
         ));
     }
     Ok(())
@@ -2994,6 +3072,13 @@ async fn upload_image_preview(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ContinueTaskRequest {
+    id: Uuid,
+    turn_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SendRequest {
     id: Uuid,
     text: String,
@@ -3092,10 +3177,6 @@ struct ApprovalAnswers {
 struct AsyncQuestionSkip {
     action: String,
     question_id: String,
-}
-
-fn valid_turn_id(turn_id: &str) -> bool {
-    !turn_id.trim().is_empty() && turn_id.len() <= 256 && !turn_id.chars().any(char::is_control)
 }
 
 fn valid_organization_id(value: Option<&str>) -> bool {
@@ -3487,7 +3568,7 @@ async fn stop(
     Query(options): Query<Options>,
     Json(input): Json<StopRequest>,
 ) -> Response {
-    if !valid_turn_id(&input.expected_turn_id) {
+    if !valid_codex_turn_id(&input.expected_turn_id) {
         return error(StatusCode::BAD_REQUEST, "Codex 任务标识无效");
     }
     if !options.local() {
@@ -3759,6 +3840,51 @@ fn visible_async_question_request(mut request: Value, skipped: &HashSet<String>)
     Some(request)
 }
 
+async fn continue_task(
+    State(service): State<Shared>,
+    Path(thread): Path<Uuid>,
+    Query(options): Query<Options>,
+    Json(input): Json<ContinueTaskRequest>,
+) -> Response {
+    if !options.local()
+        || thread.is_nil()
+        || input.id.is_nil()
+        || !valid_codex_turn_id(&input.turn_id)
+    {
+        return error(StatusCode::BAD_REQUEST, "继续任务请求无效");
+    }
+    if !codex_enabled(&service) {
+        return error(StatusCode::FORBIDDEN, "当前 Codex 入口未启用");
+    }
+    let Some(live) = service.live_sessions.read().await.get(&thread).cloned() else {
+        return error(StatusCode::CONFLICT, "请先明确恢复此 Codex 会话");
+    };
+    let Ok(owner) = live.owner().await else {
+        return error(StatusCode::CONFLICT, "Codex 会话归属已变化");
+    };
+    if owner.thread.thread_id != thread {
+        return error(StatusCode::CONFLICT, "Codex 会话归属不匹配");
+    }
+    let result = submit(
+        live.as_ref(),
+        service.receipts.as_ref(),
+        &owner,
+        input.id,
+        Operation::ContinueTask {
+            turn: input.turn_id,
+        },
+    )
+    .await;
+    service.updates.invalidate_session(thread);
+    match result {
+        Ok(Delivery::Rejected) | Err(_) => error(
+            StatusCode::CONFLICT,
+            "原生任务已变化或正在等待确认，请刷新后再继续",
+        ),
+        Ok(status) => Json(json!({"status":status})).into_response(),
+    }
+}
+
 async fn send(
     State(service): State<Shared>,
     Path(id): Path<Uuid>,
@@ -3783,11 +3909,35 @@ async fn send(
     {
         return error(StatusCode::BAD_REQUEST, "消息内容或提交标识无效");
     }
+    let work_mode = match input.work_mode.as_deref() {
+        None => None,
+        Some("default") => Some(bridge_domain::codex_modes::CollaborationMode::Default),
+        Some("plan") if codex_enabled(&service) => {
+            Some(bridge_domain::codex_modes::CollaborationMode::Plan)
+        }
+        Some("goal")
+            if input.mode.as_deref().is_none_or(|mode| mode == "send")
+                && references.is_empty()
+                && attachment_ids.is_empty()
+                && input.skills.as_ref().is_none_or(Vec::is_empty)
+                && input
+                    .ui_locale
+                    .as_ref()
+                    .is_none_or(|locale| locale.len() <= 32)
+                && bridge_domain::codex_modes::valid_objective(&input.text) =>
+        {
+            return codex_modes::create(service, id, input.id, input.text).await;
+        }
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"code":"send_not_submitted",
+            "error":"工作模式或目标内容无效，目标仅支持 1 至 4000 字的纯文本"})),
+            )
+                .into_response();
+        }
+    };
     if input.mode.as_deref().is_some_and(|mode| mode != "send")
-        || input
-            .work_mode
-            .as_deref()
-            .is_some_and(|mode| mode != "default")
         || input.skills.as_ref().is_some_and(|skills| skills.len() > 8)
         || attachment_ids.len() > 10
         || invalid_attachment_ids
@@ -3853,6 +4003,7 @@ async fn send(
         input.id,
         Operation::Send {
             text: input.text,
+            work_mode,
             skills: input.skills.unwrap_or_default(),
             references,
             attachments,
@@ -4021,10 +4172,89 @@ async fn list(State(service): State<Shared>, Query(options): Query<Options>) -> 
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubagentQuery {
+    host: Option<String>,
+    entry: Option<String>,
+    id: Option<Uuid>,
+}
+
+async fn subagents(
+    State(service): State<Shared>,
+    Path(thread): Path<Uuid>,
+    Query(query): Query<SubagentQuery>,
+    headers: HeaderMap,
+) -> Response {
+    if thread.is_nil() || query.id.is_some_and(|id| id.is_nil() || id == thread) {
+        return error(StatusCode::BAD_REQUEST, "子智能体标识无效");
+    }
+    let Some(login) = service.auth.session_owner(&headers) else {
+        return error(StatusCode::UNAUTHORIZED, "请登录");
+    };
+    let options = Options {
+        host: query.host,
+        entry: query.entry,
+        ..Options::default()
+    };
+    let wsl = options
+        .host
+        .as_deref()
+        .is_some_and(|host| host.starts_with("wsl:"));
+    if !wsl && !codex_enabled(&service) {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "Codex 入口未启用");
+    }
+    let remote = match remote_library(&service, &options).await {
+        Ok(remote) => remote,
+        Err(response) => return response,
+    };
+    let library: &dyn bridge_app::Library = match &remote {
+        Some(remote) => remote.library.as_ref(),
+        None if options.local() => service.library.as_ref(),
+        None => return error(StatusCode::BAD_REQUEST, "未知主机"),
+    };
+    let read =
+        tokio::time::timeout(Duration::from_secs(35), library.subagents(thread, query.id)).await;
+    if let Some(remote) = remote {
+        let current = if remote.wsl {
+            service
+                .wsl_targets
+                .get(&remote.host_id)
+                .ok()
+                .flatten()
+                .filter(|target| target.enabled)
+                .map(|target| {
+                    json!([target.distribution, target.user, target.codex_home]).to_string()
+                })
+        } else {
+            service.codex.remote_hosts().await.ok().and_then(|hosts| {
+                hosts
+                    .into_iter()
+                    .find(|host| host.host_id == remote.host_id)
+                    .map(|host| host.alias)
+            })
+        };
+        if current.as_deref() != Some(remote.read_scope.as_str()) {
+            return error(StatusCode::CONFLICT, "子智能体所属主机已变化");
+        }
+    }
+    if !wsl && !codex_enabled(&service) {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "Codex 入口未启用");
+    }
+    if !service.auth.active_owner(&login) {
+        return error(StatusCode::UNAUTHORIZED, "请登录");
+    }
+    match read {
+        Ok(Ok(view)) if view.matches(thread, query.id) => Json(view).into_response(),
+        _ => error(StatusCode::NOT_FOUND, "子智能体记录不可用"),
+    }
+}
+
 async fn history(
     State(service): State<Shared>,
     Path(id): Path<Uuid>,
     Query(options): Query<Options>,
+    headers: HeaderMap,
 ) -> Response {
     let remote = match remote_library(&service, &options).await {
         Ok(remote) => remote,
@@ -4055,7 +4285,13 @@ async fn history(
         Ok(history) => {
             let mut view = timeline::view(&history);
             annotate_image_attachments(&service.uploads, id, &mut view);
-            decorate_live(&service, id, &mut view).await;
+            decorate_live(
+                &service,
+                id,
+                &mut view,
+                service.auth.session_owner(&headers).as_deref(),
+            )
+            .await;
             if let Some(checkpoint) = checkpoint {
                 view["notificationRead"] = checkpoint;
             }
@@ -4175,7 +4411,13 @@ async fn read(
         };
         let mut state = timeline::view(&history);
         annotate_image_attachments(&service.uploads, id, &mut state);
-        decorate_live(&service, id, &mut state).await;
+        decorate_live(
+            &service,
+            id,
+            &mut state,
+            service.auth.session_owner(&headers).as_deref(),
+        )
+        .await;
         return Json(json!({"state":state})).into_response();
     }
     // Newer notifications can arrive while history is being read. Only the
@@ -4199,7 +4441,13 @@ async fn read(
         }
     }
     if let Some(meta) = page.get_mut("meta") {
-        decorate_live(&service, id, meta).await;
+        decorate_live(
+            &service,
+            id,
+            meta,
+            service.auth.session_owner(&headers).as_deref(),
+        )
+        .await;
         if let Some(checkpoint) = checkpoint {
             meta["notificationRead"] = checkpoint;
         }
@@ -4570,7 +4818,13 @@ fn events(service: Shared, headers: HeaderMap, id: Uuid) -> Response {
                         break;
                     };
                     let mut state = timeline::view(&history);
-                    decorate_live(&service, id, &mut state).await;
+                    decorate_live(
+                        &service,
+                        id,
+                        &mut state,
+                        service.auth.session_owner(&headers).as_deref(),
+                    )
+                    .await;
                     let payload = state.to_string();
                     let fingerprint = Sha256::digest(payload.as_bytes());
                     if previous != fingerprint[..] {
@@ -4717,9 +4971,10 @@ async fn write(
     State(service): State<Shared>,
     Path((id, action)): Path<(Uuid, String)>,
     Query(options): Query<Options>,
+    headers: HeaderMap,
 ) -> Response {
     if action == "history" {
-        return history(State(service), Path(id), Query(options)).await;
+        return history(State(service), Path(id), Query(options), headers).await;
     }
     if action == "send" {
         return (
@@ -4787,6 +5042,8 @@ mod tests {
     mod activity;
     mod antigravity_control;
     mod claude_workbench;
+    mod cli_connections;
+    mod codex_prediction;
     mod deepseek_control;
     mod display_browser;
     mod history_sync;
@@ -4794,6 +5051,7 @@ mod tests {
     #[cfg(any(windows, target_os = "linux"))]
     #[path = "../../../../test-support/antigravity.rs"]
     mod native_fixture;
+    mod reset_outlook;
     #[cfg(target_os = "linux")]
     mod terminal;
     mod transfer_browser;
@@ -4958,11 +5216,16 @@ mod tests {
                     state.cwd = params["cwd"].as_str().map(str::to_owned);
                     state.project_id = params["projectId"].as_str().map(str::to_owned);
                     let mut result = json!({
-                        "thread":{"id":state.thread_id,"sectionId":"inbox","projectId":state.project_id,
+                        "thread":{"id":state.thread_id,"historyMode":params["historyMode"],"turns":[],
+                            "section":{"id":"inbox"},"projectId":state.project_id,
                             "cwd":state.cwd,"modelProvider":"magpie"},
                         "model":params["model"], "modelProvider":"magpie", "cwd":state.cwd,
                         "reasoningEffort":params["config"]["model_reasoning_effort"]
                     });
+                    if state.fail_once.as_deref() == Some("old-history") {
+                        result["thread"]["historyMode"] = json!("legacy");
+                        state.fail_once = None;
+                    }
                     if state.fail_once.as_deref() == Some("different-model") {
                         result["model"] = json!("different");
                         state.fail_once = None;
@@ -5001,25 +5264,37 @@ mod tests {
                     state.title = params["name"].as_str().map(str::to_owned);
                     Ok(json!({}))
                 }
-                "thread/section/move" => Ok(json!({})),
+                "thread/section/move" => {
+                    assert_eq!(params["sectionId"], "inbox");
+                    Ok(json!({}))
+                }
                 "thread/read" => {
-                    let mut thread = json!({
+                    assert_eq!(
+                        params,
+                        json!({"threadId":state.thread_id,"includeTurns":false})
+                    );
+                    Ok(json!({"thread":{
                         "id":state.thread_id,
                         "cwd":state.cwd,
                         "modelProvider":"magpie",
+                        "historyMode":"paginated",
+                        "section":{"id":"inbox"},
+                        "projectId":state.project_id,
+                        "name":state.title,
                         "turns":[]
-                    });
-                    if let Some(project_id) = &state.project_id {
-                        thread["projectId"] = json!(project_id);
+                    }}))
+                }
+                "thread/turns/list" => {
+                    assert_eq!(
+                        params,
+                        json!({"threadId":state.thread_id,"sortDirection":"desc","limit":1,"itemsView":"notLoaded"})
+                    );
+                    if state.fail_once.as_deref() == Some("nonempty") {
+                        return Ok(
+                            json!({"data":[{"status":"completed","id":"unexpected","itemsView":"notLoaded","items":[]}]}),
+                        );
                     }
-                    if params["includeTurns"] == false {
-                        thread["sectionId"] = json!("inbox");
-                    } else if let Some(title) = &state.title {
-                        thread["name"] = json!(title);
-                    } else {
-                        thread["name"] = Value::Null;
-                    }
-                    Ok(json!({"thread":thread}))
+                    Ok(json!({"data":[],"nextCursor":null}))
                 }
                 _ => Err(StdioRequestError::Unknown("unexpected fake method".into())),
             }
@@ -5189,6 +5464,22 @@ mod tests {
 
     #[async_trait::async_trait]
     impl bridge_app::Library for FakeRemoteLibrary {
+        async fn subagents(
+            &self,
+            thread: Uuid,
+            agent: Option<Uuid>,
+        ) -> anyhow::Result<bridge_domain::subagents::Subagents> {
+            anyhow::ensure!(agent.is_none(), "unknown child");
+            self.result(
+                "subagents",
+                bridge_domain::subagents::Subagents::Tree {
+                    thread,
+                    agents: vec![],
+                    limited: false,
+                },
+            )
+        }
+
         async fn list(&self, _search: Search) -> anyhow::Result<Page> {
             self.result(
                 "list",
@@ -5584,6 +5875,9 @@ mod tests {
             display_id: auth.gateway_id(),
             auth: Arc::new(auth),
             account_usage: Arc::default(),
+            outlook: Arc::new(Mutex::new(crate::accounts::outlook::Outlook::open(
+                &directory,
+            ))),
             display: Arc::new(Mutex::new(
                 bridge_storage::DisplayPreferences::open(&directory).unwrap(),
             )),
@@ -5621,6 +5915,7 @@ mod tests {
             creation_factory: Arc::new(factory.clone()),
             creation_slots: Arc::new(tokio::sync::Semaphore::new(1)),
             live_sessions: Arc::new(RwLock::new(std::collections::HashMap::new())),
+            codex_predictions: Default::default(),
             delete_locks: Arc::new(Mutex::new(std::collections::HashMap::new())),
             async_question_locks: Arc::new(Mutex::new(std::collections::HashMap::new())),
             resume_lock: Arc::new(Mutex::new(())),
@@ -6007,6 +6302,83 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn subagents_require_the_selected_host_login_and_read_only_route() {
+        let fixture = api_fixture_with_remote(None);
+        seed_managed_ssh_hosts(
+            &fixture,
+            json!([{"hostId":"remote:one","alias":"alice@build.example"}]),
+        );
+        let thread = Uuid::new_v4();
+        seed_codex_history(&fixture, thread);
+        let route = format!("/api/sessions/{thread}/subagents");
+        let unauthenticated = router(fixture.service.clone())
+            .oneshot(
+                Request::builder()
+                    .uri(&route)
+                    .header(header::HOST, "127.0.0.1:18765")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
+        let (status, list) = api_request(&fixture, Method::GET, &route, Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        assert_eq!(list["agents"], json!([]));
+        for query in [
+            "?path=file",
+            "?id=bad",
+            "?host=local&host=remote:one",
+            "?entry=unknown",
+        ] {
+            let (status, _) = api_request(
+                &fixture,
+                Method::GET,
+                &format!("{route}{query}"),
+                Value::Null,
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
+        assert_eq!(
+            api_request(&fixture, Method::POST, &route, json!({}))
+                .await
+                .0,
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+        let ssh = format!("{route}?host=remote%3Aone");
+        let remote = &fixture.remote.as_ref().unwrap().library;
+        assert_eq!(
+            api_request(&fixture, Method::GET, &ssh, Value::Null)
+                .await
+                .0,
+            StatusCode::OK
+        );
+        remote.unavailable.store(true, Ordering::Release);
+        assert_eq!(
+            api_request(&fixture, Method::GET, &ssh, Value::Null)
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            *remote.calls.lock().unwrap(),
+            vec!["subagents", "subagents"]
+        );
+        fixture
+            .service
+            .codex_enabled
+            .store(false, Ordering::Release);
+        assert_eq!(
+            api_request(&fixture, Method::GET, &route, Value::Null)
+                .await
+                .0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert!(fixture.service.live_sessions.read().await.is_empty());
+    }
+
+    #[tokio::test]
     async fn message_management_is_authenticated_and_read_only_without_a_live_owner() {
         let fixture = api_fixture(None);
         let thread = Uuid::from_u128(0x101);
@@ -6224,7 +6596,7 @@ mod tests {
             &json!({
                 "method":"item/commandExecution/requestApproval",
                 "id":"request-1",
-                "params":{"threadId":thread.to_string()}
+                "params":{"threadId":thread,"turnId":"turn-1","itemId":"item-1","startedAtMs":1,"kind":"command"}
             }),
         );
         tokio::time::timeout(Duration::from_secs(2), async {
@@ -6278,7 +6650,7 @@ mod tests {
             &json!({
                 "method":"item/commandExecution/requestApproval",
                 "id":"request-1",
-                "params":{"threadId":thread.to_string()}
+                "params":{"threadId":thread,"turnId":"turn-1","itemId":"item-1","startedAtMs":1,"kind":"command"}
             }),
         );
         tokio::time::sleep(Duration::from_millis(30)).await;
@@ -6620,7 +6992,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn accounts_route_is_read_only_and_rejects_unsupported_scope_or_quota() {
+    async fn accounts_route_is_read_only_and_rejects_unsupported_scope_or_forecast() {
         let fixture = api_fixture(None);
         let (status, value) = api_request(
             &fixture,
@@ -6635,12 +7007,24 @@ mod tests {
         let (status, value) = api_request(
             &fixture,
             Method::GET,
-            "/api/accounts?resetForecast=refresh",
+            "/api/accounts?resetForecast=other",
             Value::Null,
         )
         .await;
-        assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
-        assert!(value["error"].as_str().unwrap().contains("额度"));
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(value["error"].as_str().unwrap().contains("重置动态"));
+        assert_eq!(
+            api_request(
+                &fixture,
+                Method::GET,
+                "/api/accounts?resetForecast=refresh",
+                Value::Null
+            )
+            .await
+            .0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(fixture.fake.state.lock().unwrap().launches, 0);
 
         let (status, value) = api_request(
             &fixture,
@@ -7047,11 +7431,11 @@ mod tests {
 
     #[test]
     fn stop_turn_ids_reject_empty_whitespace_controls_and_oversized_values() {
-        assert!(!valid_turn_id(""));
-        assert!(!valid_turn_id(" \t"));
-        assert!(!valid_turn_id("turn\nother"));
-        assert!(!valid_turn_id(&"x".repeat(257)));
-        assert!(valid_turn_id("turn-current"));
+        assert!(!valid_codex_turn_id(""));
+        assert!(!valid_codex_turn_id(" \t"));
+        assert!(!valid_codex_turn_id("turn\nother"));
+        assert!(!valid_codex_turn_id(&"x".repeat(257)));
+        assert!(valid_codex_turn_id("turn-current"));
     }
 
     #[test]
@@ -7136,7 +7520,9 @@ mod tests {
                 "thread/read",
                 "thread/section/move",
                 "thread/read",
-                "thread/read"
+                "thread/turns/list",
+                "thread/read",
+                "thread/turns/list"
             ]
         );
     }
@@ -8169,8 +8555,8 @@ mod tests {
             .find(|(method, _)| method == "thread/start")
             .unwrap();
         assert_eq!(start.1["projectId"], "native-project-id");
-        assert_eq!(state.methods.last().unwrap().0, "thread/read");
-        assert_eq!(state.methods.last().unwrap().1["includeTurns"], true);
+        assert_eq!(start.1["historyMode"], "paginated");
+        assert_eq!(state.methods.last().unwrap().0, "thread/turns/list");
     }
 
     #[tokio::test]
@@ -8394,8 +8780,14 @@ mod tests {
                 .iter()
                 .map(|(method, _)| method.as_str())
                 .collect::<Vec<_>>(),
-            vec!["thread/start", "thread/name/set", "thread/read"]
+            vec![
+                "thread/start",
+                "thread/name/set",
+                "thread/read",
+                "thread/turns/list"
+            ]
         );
+        assert_eq!(methods[0].1["historyMode"], "paginated");
         assert_eq!(methods[0].1["ephemeral"], false);
         assert!(methods[0].1.get("model").is_none());
         assert!(methods[0].1.get("projectId").is_none());
@@ -8406,7 +8798,7 @@ mod tests {
         assert_eq!(repeated, result);
         let state = fixture.fake.state.lock().unwrap();
         assert_eq!(state.launches, 1);
-        assert_eq!(state.methods.len(), 3);
+        assert_eq!(state.methods.len(), 4);
         assert_eq!(state.opens, 2);
     }
 
@@ -8426,13 +8818,13 @@ mod tests {
                 "thread/start",
                 "thread/read",
                 "thread/section/move",
-                "thread/read"
+                "thread/read",
+                "thread/turns/list"
             ]
         );
         assert!(methods.iter().all(|(method, _)| method != "turn/start"));
-        let final_read = methods.last().expect("final thread/read");
-        assert_eq!(final_read.0, "thread/read");
-        assert_eq!(final_read.1["includeTurns"], true);
+        assert_eq!(methods[3].1["includeTurns"], false);
+        assert_eq!(methods[4].1["itemsView"], "notLoaded");
         let (duplicate, _) = api_request(
             &fixture,
             Method::POST,
@@ -8456,6 +8848,125 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn continuation_requires_auth_csrf_and_a_joined_local_thread() {
+        let fixture = api_fixture(None);
+        let thread = Uuid::new_v4();
+        seed_codex_history(&fixture, thread);
+        let path = format!("/api/sessions/{thread}/continue-task");
+        let headers = [("origin", "http://127.0.0.1:18765")];
+        assert_eq!(
+            raw_request(&fixture, Method::POST, &path, &headers, false)
+                .await
+                .0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            raw_request(&fixture, Method::POST, &path, &headers, true)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        let body = json!({"id":Uuid::new_v4(), "turnId":"interrupted"});
+        for query in ["?host=ssh", "?entry=other"] {
+            let url = format!("{path}{query}");
+            assert_eq!(
+                api_request(&fixture, Method::POST, &url, body.clone())
+                    .await
+                    .0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        for turn in [" ", "a\nb", &"a".repeat(257)] {
+            let invalid = json!({"id":Uuid::new_v4(),"turnId":turn});
+            assert_eq!(
+                api_request(&fixture, Method::POST, &path, invalid).await.0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        let mut injected = body.clone();
+        injected["input"] = json!([]);
+        assert_eq!(
+            api_request(&fixture, Method::POST, &path, injected).await.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            api_request(&fixture, Method::POST, &path, body).await.0,
+            StatusCode::CONFLICT
+        );
+        assert!(fixture.service.live_sessions.read().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn work_modes_require_live_local_sessions_and_goal_changes_require_csrf() {
+        let fixture = api_fixture(None);
+        let thread = Uuid::new_v4();
+        seed_codex_history(&fixture, thread);
+        let path = format!("/api/sessions/{thread}");
+        let send = format!("{path}/send");
+        for mode in ["plan", "goal"] {
+            let body = json!({"id":Uuid::new_v4(), "text":"test", "workMode":mode});
+            assert_eq!(
+                api_request(&fixture, Method::POST, &send, body.clone())
+                    .await
+                    .0,
+                StatusCode::CONFLICT
+            );
+            assert_eq!(
+                api_request(&fixture, Method::POST, &format!("{send}?host=ssh"), body)
+                    .await
+                    .0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        for field in ["skills", "attachments", "mode", "text"] {
+            let mut body = json!({"id":Uuid::new_v4(), "text":"test", "workMode":"goal"});
+            body[field] = match field {
+                "mode" => json!("steer"),
+                "text" => json!("x".repeat(4001)),
+                _ => json!([Uuid::new_v4()]),
+            };
+            let (status, value) = api_request(&fixture, Method::POST, &send, body).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(value["code"], "send_not_submitted");
+        }
+        for action in ["status", "edit", "cancel"] {
+            let url = format!("{path}/goal/{action}");
+            let headers = [("origin", "http://127.0.0.1:18765")];
+            assert_eq!(
+                raw_request(&fixture, Method::POST, &url, &headers, false)
+                    .await
+                    .0,
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                raw_request(&fixture, Method::POST, &url, &headers, true)
+                    .await
+                    .0,
+                StatusCode::FORBIDDEN
+            );
+            let mut body = json!({"id":Uuid::new_v4(),"expected":{"objective":"test","status":"paused","createdAt":1}});
+            match action {
+                "status" => body["status"] = json!("active"),
+                "edit" => body["objective"] = json!("edit"),
+                _ => {}
+            }
+            assert_eq!(
+                api_request(&fixture, Method::POST, &url, body.clone())
+                    .await
+                    .0,
+                StatusCode::CONFLICT
+            );
+            assert_eq!(
+                api_request(&fixture, Method::POST, &format!("{url}?entry=other"), body)
+                    .await
+                    .0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        assert!(fixture.service.live_sessions.read().await.is_empty());
     }
 
     #[tokio::test]
@@ -9023,6 +9534,44 @@ mod tests {
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body["code"], "send_not_submitted");
         assert!(fixture.service.live_sessions.read().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn creation_needs_paginated_history_and_an_empty_latest_page() {
+        for failure in ["old-history", "nonempty", "thread/turns/list"] {
+            let fixture = api_fixture(Some(failure));
+            let body =
+                json!({"id":Uuid::new_v4(),"project":"local|independent","title":"New chat"});
+            for attempt in 0..2 {
+                let (status, _) =
+                    api_request(&fixture, Method::POST, "/api/sessions", body.clone()).await;
+                let recovered = failure == "thread/turns/list" && attempt == 1;
+                assert_eq!(
+                    status,
+                    if recovered {
+                        StatusCode::OK
+                    } else {
+                        StatusCode::CONFLICT
+                    },
+                    "{failure}"
+                );
+            }
+            let state = fixture.fake.state.lock().unwrap();
+            let count = |method: &str| {
+                state
+                    .methods
+                    .iter()
+                    .filter(|(name, _)| name == method)
+                    .count()
+            };
+            assert_eq!(count("thread/start"), 1);
+            assert_eq!(
+                count("thread/name/set"),
+                usize::from(failure != "old-history")
+            );
+            assert_eq!(count("turn/start"), 0);
+            assert_eq!(state.opens, usize::from(failure == "thread/turns/list"));
+        }
     }
 
     #[tokio::test]

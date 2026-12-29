@@ -107,9 +107,9 @@ pub(super) async fn attach(
         return;
     }
     let root = match source {
-        Source::Codex { id, remote: None } => {
-            crate::workspace::local_workspace_root(service, *id, None, Some("project")).await
-        }
+        Source::Codex {
+            id, remote: None, ..
+        } => crate::workspace::local_workspace_root(service, *id, None, Some("project")).await,
         Source::Claude {
             id, remote: None, ..
         } => crate::workspace::claude_workspace_root(service, id).await,

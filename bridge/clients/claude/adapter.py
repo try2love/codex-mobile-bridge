@@ -683,11 +683,15 @@ class Claude:
 
     async def listing(self):
         rows = []; coverage = {'code': False, 'cowork': False}
-        batch = (await self.desktop.call('code', 'mobileList')
-                 if 'mobileList' in self.desktop.capabilities.get('code', []) else None)
+        capabilities = self.desktop.capabilities
+        if 'mobileList' not in capabilities.get('code', []):
+            raise BridgeUnavailable('Claude Desktop 未提供当前会话列表协议')
+        batch = await self.desktop.call('code', 'mobileList')
         for kind in ('code', 'cowork'):
-            if 'getAll' in self.desktop.capabilities.get(kind, []):
-                raw = batch[kind] if batch is not None else await self.desktop.call(kind, 'getAll')
+            if 'getAll' in capabilities.get(kind, []):
+                if not isinstance(batch, dict) or not isinstance(batch.get(kind), list):
+                    raise BridgeUnavailable('Claude Desktop 会话列表格式无效')
+                raw = batch[kind]
                 rows.extend({**model.session(kind, row), 'capabilities': self.session_capabilities(kind)} for row in model.rows(raw))
                 coverage[kind] = True
         self.index = {row['id']: row for row in rows}
@@ -717,7 +721,7 @@ class Claude:
                 'archive': kind == 'code' and 'mobileArchive' in methods,
                 'unarchive': kind == 'code' and 'mobileArchive' in methods,
                 'compact': all(method in methods for method in ('getSupportedCommands', 'getSession', 'sendMessage')),
-                'contextUsage': any(method in methods for method in ('getContextUsageSummary', 'getContextUsage'))}
+                'contextUsage': 'getContextUsageSummary' in methods}
 
     def cli_projects(self, include_remote=True):
         projects = []
@@ -944,24 +948,27 @@ class Claude:
                 raise ValueError('历史游标无效') from None
         methods = self.desktop.capabilities.get(kind, [])
         paged = (kind == 'code' and 'mobileHistory' in methods or
-                 'mobileTranscriptWindow' in methods and ('historyLimit' in body or history_before is not None))
+                 kind == 'cowork' and 'mobileTranscriptWindow' in methods and ('historyLimit' in body or history_before is not None))
         if action == 'detail' and native_before is not None and not paged:
             raise ValueError('当前 Claude 接入不支持历史分页')
-        detail = None
-        if action == 'detail' and 'mobileDetail' in methods:
+        if action == 'detail':
+            if 'mobileDetail' not in methods or kind == 'code' and not paged:
+                raise BridgeUnavailable('Claude Desktop 未提供当前会话详情协议')
             options = {'historyLimit': history_limit, 'historyBefore': native_before} if paged else None
             detail = await _history_detail(self.desktop, kind, native, options)
-        source = detail['session'] if detail is not None else await self.desktop.call(kind, 'getSession', native)
+            source = detail.get('session')
+        else:
+            source = await self.desktop.call(kind, 'getSession', native)
         row = model.session(kind, source)
         if row['id'] != sid:
             raise BridgeUnavailable('桌面返回的会话标识不一致')
         if action == 'detail':
-            raw = detail['transcript'] if detail is not None else await self.desktop.call(kind, 'getTranscript', native)
-            row['contextUsage'] = detail.get('contextUsage') if detail is not None else None
-            usage_status = detail.get('contextUsageStatus') if detail is not None else None
-            row['contextUsageStatus'] = (usage_status if usage_status in ('available', 'unavailable', 'unsupported') else
-                                         'available' if row['contextUsage'] is not None else
-                                         'unavailable' if self.session_capabilities(kind)['contextUsage'] else 'unsupported')
+            raw = detail.get('transcript')
+            usage_status = detail.get('contextUsageStatus')
+            if usage_status not in ('available', 'unavailable', 'unsupported'):
+                raise BridgeUnavailable('Claude Desktop 上下文摘要状态无效')
+            row['contextUsage'] = detail.get('contextUsage') if usage_status == 'available' else None
+            row['contextUsageStatus'] = usage_status
             # Transcript request counters describe the last prompt, not the
             # current context after compaction/replacement. Keep them separate
             # when Desktop cannot provide its current context summary.
@@ -975,7 +982,7 @@ class Claude:
                                        row['status'] == 'idle' and not row['requests'])
             if row['contextUsage'] is not None:
                 capabilities = {**capabilities, 'contextUsage': True}
-            history = detail.get('history', {}) if detail is not None else {}
+            history = detail.get('history', {})
             before = history.get('before')
             if before:
                 payload = json.dumps({'sid': sid, 'kind': kind, 'uuid': before}, separators=(',', ':')).encode()
@@ -1129,7 +1136,6 @@ class Claude:
         return {'status': 'accepted'}
 
     def watch_activity(self, sid):
-        # A legacy mobileDetail can include the entire transcript even with a limit.
         return self.call('watch-activity', sid, timeout=10)
 
     def record_path(self, sid):
@@ -1217,15 +1223,11 @@ class Claude:
         async def probe():
             if self.desktop is not desktop or self.setup_cancel.is_set():
                 raise BridgeUnavailable('Claude Desktop 文件桥接已断开；操作结果可能不确定')
-            capabilities = desktop.capabilities
-            for surface in ('code', 'cowork'):
-                for method in ('mobileList', 'getAll'):
-                    if method in capabilities.get(surface, []):
-                        await desktop.call(surface, method, timeout=3)
-                        if self.desktop is not desktop or self.setup_cancel.is_set():
-                            raise BridgeUnavailable('Claude Desktop 文件桥接已断开；操作结果可能不确定')
-                        return
-            raise BridgeUnavailable('Claude Desktop 文件桥接未连接或不支持此操作')
+            if 'mobileList' not in desktop.capabilities.get('code', []):
+                raise BridgeUnavailable('Claude Desktop 未提供当前会话列表协议')
+            await desktop.call('code', 'mobileList', timeout=3)
+            if self.desktop is not desktop or self.setup_cancel.is_set():
+                raise BridgeUnavailable('Claude Desktop 文件桥接已断开；操作结果可能不确定')
         # Only this fixed read probe may run while native reconnection owns the
         # mailbox. Normal dispatch remains blocked until recovery is verified.
         future = self._submit_call(probe, _reconnect_probe=_reconnect_probe)

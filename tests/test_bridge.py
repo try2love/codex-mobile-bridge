@@ -144,7 +144,6 @@ class IntegrationTests(unittest.TestCase):
         db.execute('INSERT INTO threads VALUES(?,?,?,?,?,?,?,?)', (THREAD, 'Desktop test', '/workspace', 1, 0, 'Codex Desktop', 'vscode', str(rollout)))
         db.commit()
         db.close()
-        db.close()
         self.bridge = fixture_bridge(self.root, self.fixture)
 
     def test_local_bridge_ignores_manual_old_ipc_path(self):
@@ -159,6 +158,11 @@ class IntegrationTests(unittest.TestCase):
     def tearDown(self):
         self.bridge.close()
         self.fixture.close()
+        # A saved-history receipt read can still hold state_5.sqlite on Windows.
+        # close() prevents new reads. Wait for the reader that already started.
+        for session in list(self.bridge.live.values()):
+            with session.condition:
+                self.assertTrue(session.condition.wait_for(lambda: not session.history_refreshing, timeout=5))
         self.temp.cleanup()
 
     def test_fixture_reconnect_keeps_its_explicit_ipc_endpoint(self):

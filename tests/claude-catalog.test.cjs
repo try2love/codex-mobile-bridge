@@ -2,13 +2,14 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 const {webcrypto}=require('node:crypto');
-const config={transport:'cdp',token:'fixture',generation:'fixture'};
+const config={transport:'cdp',connectorRevision:20,token:'fixture',generation:'fixture'};
 let sent;
 const surface=kind=>({
   getAll:async()=>[{sessionId:kind,model:'historical-model'}],
   getSession:async id=>({sessionId:id,title:kind,oauthToken:'DO_NOT_EXPORT'}),
   getTranscript:async()=>[{type:'assistant',message:{role:'assistant',content:'visible',stop_reason:'end_turn',model:'historical-model',oauthToken:'DO_NOT_EXPORT'}}],
   getSupportedCommands:async()=>[{name:'review',description:'Review this project',content:'DO_NOT_EXPORT'},
+    {name:'old',user_invocable:true},{name:'mixed',userInvocable:true,user_invocable:true},
     {name:'internal',userInvocable:false},{name:'built-in',builtin:true},{name:'hidden',hidden:true},{name:'disabled',enabled:false}],
   setModel(){},setEffort(){},setPermissionMode(){},start(){},
   sendMessage(...args){sent=args;assert.equal(args[2],undefined);assert.equal(args[3],undefined);assert.equal(args[4],undefined);assert.equal(args[6],undefined);},
@@ -59,6 +60,8 @@ const source=fs.readFileSync('bridge/clients/claude/connector.js','utf8').replac
   assert.equal(empty.result.source,'desktop-catalog');assert.equal(empty.result.models.length,0);
   assert.equal(empty.result.capabilities.models,true);assert.equal(empty.result.capabilities.manualEffort,true);
   assert.equal(empty.result.maxRequestBytes,10485760);
+  window['claude.settings'].Custom3pSetup.getLoginDesktop3pStatus=async()=>({});
+  assert.equal((await invoke('code','mobileAccount')).result.current,null);
   delete window['claude.settings'];
   const fallback=await invoke('code','mobileCatalog',['code']);
   assert.equal(fallback.result.source,'session-history');assert.equal(fallback.result.capabilities.models,true);

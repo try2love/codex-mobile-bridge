@@ -12,7 +12,7 @@ Rust 预览此前只读 Codex SQLite 索引与 JSONL 历史，无法区分“磁
 
 `read_loaded_thread` 在现有连接上先用 `thread/loaded/list` 有界分页确认线程已加载。仅已加载的线程才执行定向 `thread/read`，并使用 `includeTurns:false`，不读取消息正文。分页限制为 200 项、最多 64 页、游标最多 4096 字节，拒绝重复游标、非法 ID、过大页及超页。读取后将 SQLite 保留的来源/provider/cwd 与原生回包 thread ID/provider/规范 cwd 对照；观察允许 Desktop、CLI 和 IDE 来源，但 attach 仍只允许 CLI/IDE。未加载及读取期间卸载返回无值，不隐式 resume。一次只读操作结束后关闭 Bridge 自己的 proxy，不退出 daemon。
 
-Windows x64 的 `bridge-platform` 只读取现有新版 `daemon.pid` 中的 PID 与 `processStartTime`，再经 AF_UNIX peer PID、同一进程句柄的 FILETIME、可执行映像、当前用户 SID 和套接字父目录身份核验原生 owner；旧 `app-server.pid` 不再作为连接或身份回退。该探测在启动 proxy 前及握手后各运行一次，要求 PID 记录与 owner generation 不变。只有此证明、初始化返回的版本信息和 CLI/IDE 线程来源/provider/cwd 全部有效时，观察结果才携带领域层 `CodexOwnerIdentity`；Desktop 只读观察即使共享同一 socket 也不构造可写 owner。认证观察响应增加 `ownerVerified` 布尔值，不泄露 PID、SID 或完整运行时路径。非 Windows x64 当前不生成该 OS owner 证明。
+Windows x64 的 `bridge-platform` 只读取现有新版 `daemon.pid` 中的 PID 与 `processStartTime`，再经 AF_UNIX peer PID、同一进程句柄的 FILETIME、可执行映像、当前用户 SID 和套接字父目录身份核验原生 owner；旧 `app-server.pid` 不再作为连接或身份回退。该探测在启动 proxy 前及握手后各运行一次，要求 PID 记录与 owner generation 不变。只有此证明、初始化返回的版本信息和 CLI/IDE 线程来源/provider/cwd 全部有效时，观察结果才携带领域层 `CodexOwnerIdentity`；Desktop 只读观察即使共享同一 socket 也不构造可写 owner。认证观察响应增加 `ownerVerified` 布尔值，不泄露 PID、SID 或完整运行时路径。Linux 用原生 socket 对端、同用户、映像和进程代次核验。两端在握手后的同一代理连接调用 `server/diagnostics`，要求 `process.id` 等于握手前后两次探测确认的对端 PID。只读检查和实际代理使用不同连接，进程不一致时关闭代理。证据范围见[原 App 接入](../../proposed/architecture/2026-11-29-codex-unmodified-native-attachment.md)。
 
 经过网关认证的 `GET /api/sessions/{id}/observe` 为 Windows 预览提供只读核验入口；该 API 只返回已加载标记、来源、provider、cwd、状态和 proxy generation，不返回原始消息内容。无现有控制 socket 时直接返回 `runtimeNotRunning`，不执行 CLI 发现、不启动任何进程。
 

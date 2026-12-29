@@ -155,6 +155,24 @@ test('English Claude preparation stays translated and initialization keeps the f
   assert.deepEqual(ui.initializations,['claude']);assert.equal(ui.calls.some(call=>call.action==='connect-claude'),false);
 });
 
+test('local Claude initialization uses the original trust dialog and confirmation with the gateway off',async()=>{
+  const ui=fixture(),client={id:'claude',installed:true,enabled:true,connected:false,localDesktop:true,setupStatus:'needs-initialization'};
+  ui.panel.clients=[client];ui.panel.gatewayRunning=false;ui.panel.connectionValue={claudeWorkspace:'/fixture'};
+  let developerMode=false;
+  ui.setHandler(async()=>({supported:true,platform:'win32',workspace:'/fixture',gatewayRunning:false,localDesktop:true,developerMode}));
+  const row=ui.panel.homeClientView(client);
+  assert.equal(row.actions[0].id,'setup-claude');
+  await row.actions[0].run();
+  const buttons=ui.document.body.children[0].children.at(-1).children;
+  assert.equal(buttons[3].disabled,true);
+  developerMode=true;await buttons[2].onclick();assert.equal(buttons[3].disabled,false);
+  ui.setInitializeChoice(false);buttons[3].onclick();await Promise.resolve();
+  assert.deepEqual(ui.initializations,['claude']);
+  assert.equal(ui.calls.some(call=>call.action==='connect-claude'),false);
+  assert.equal(ui.panel.homeClientView({...client,localDesktop:false}).actions.length,0);
+  assert.equal(ui.panel.homeClientView({...client,connected:true}).status,'已连接');
+});
+
 test('connected and unsupported Claude do not interrupt startup with a setup dialog',async()=>{
   for(const extra of [{connected:true},{installed:false},{setupStatus:'unsupported'}]){
     const ui=fixture();ui.panel.clients=[{id:'claude',installed:true,enabled:true,...extra}];ui.panel.connectionValue={claudeWorkspace:'/fixture'};

@@ -25,7 +25,7 @@ class ClaudeHistoryPage(unittest.IsolatedAsyncioTestCase):
             sid = gateway_id('cowork', 'one')
             adapter.index[sid] = {'backend': 'cowork', 'nativeId': 'one'}
             adapter.desktop = Mock(capabilities={'cowork': ['mobileDetail', 'mobileTranscriptWindow']},
-                                   call=AsyncMock(return_value={'session': {'sessionId': 'one'}, 'transcript': [],
+                                   call=AsyncMock(return_value={'session': {'sessionId': 'one'}, 'contextUsageStatus': 'unsupported', 'transcript': [],
                                                               'history': {'before': 'q', 'hasMore': True}}))
             first = await adapter.dispatch('detail', sid, {'historyLimit': 10})
             adapter.desktop.call.assert_awaited_with('cowork', 'mobileDetail', 'one',
@@ -51,7 +51,7 @@ class ClaudeHistoryPage(unittest.IsolatedAsyncioTestCase):
 
             async def call(kind, method, *args):
                 calls.append((kind, method, args))
-                return {'session': row, 'transcript': [{'type': 'user', 'uuid': 'u1', 'message': {'role': 'user', 'content': 'hello'}}],
+                return {'session': row, 'contextUsageStatus': 'unsupported', 'transcript': [{'type': 'user', 'uuid': 'u1', 'message': {'role': 'user', 'content': 'hello'}}],
                         'history': {'before': 'u1' if len(calls) == 1 else None, 'hasMore': len(calls) == 1}}
 
             adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory']}, call=AsyncMock(side_effect=call))

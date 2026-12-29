@@ -1,5 +1,7 @@
 //! Read-only projection for the shared history cache. Raw events stay in this crate.
-use super::{ClaudeCliStore, MAX_PAGE_BYTES, SyncPage, event_text, read_bounded_line};
+use super::{
+    ClaudeCliStore, HistoryEvent, MAX_PAGE_BYTES, SyncPage, event_text, read_bounded_line, timing,
+};
 use anyhow::{Context, Result, ensure};
 use bridge_domain::claude::{ClaudeSyncRole, ClaudeSyncRow as SyncRow};
 use serde_json::Value;
@@ -36,11 +38,11 @@ pub(super) fn block_text(value: &Value) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-fn project(events: &[Value], native: &str) -> Result<Vec<SyncRow>> {
+fn project(events: &[HistoryEvent], native: &str) -> Result<Vec<SyncRow>> {
     let mut rows = Vec::new();
     let mut turn = None;
     let mut calls: HashMap<&str, Option<&str>> = HashMap::new();
-    for event in events {
+    for HistoryEvent { data: event, clock } in events {
         if !primary(event) {
             continue;
         }
@@ -84,6 +86,8 @@ fn project(events: &[Value], native: &str) -> Result<Vec<SyncRow>> {
                     model: None,
                     effort: None,
                     completed: false,
+                    turn_started_at: None,
+                    turn_completed_at: None,
                     command: Some(command.to_owned()),
                 });
             }
@@ -108,6 +112,8 @@ fn project(events: &[Value], native: &str) -> Result<Vec<SyncRow>> {
             model: None,
             effort: None,
             completed: false,
+            turn_started_at: clock.map(|value| value.start),
+            turn_completed_at: clock.map(|value| value.end),
             command: None,
         };
         if !user {
@@ -117,7 +123,8 @@ fn project(events: &[Value], native: &str) -> Result<Vec<SyncRow>> {
             row.effort = label(&message["effort"])
                 .filter(|value| matches!(*value, "low" | "medium" | "high" | "xhigh" | "max"))
                 .map(str::to_owned);
-            row.completed = message["stop_reason"] == "end_turn";
+            row.completed = clock.is_some()
+                || (message["stop_reason"] == "end_turn" && timing::main_reply(event));
             if row.completed {
                 calls.clear();
             }

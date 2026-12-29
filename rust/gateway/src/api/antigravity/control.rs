@@ -13,7 +13,8 @@ use axum::{
 };
 use bridge_domain::AntigravityModel;
 use bridge_providers::antigravity::{
-    Commands, NativeSession, Observation, PreparedMessage, WorkMode, needs_commands,
+    Commands, CompletionProbe, NativeSession, Observation, PreparedMessage, WorkMode,
+    needs_commands,
 };
 pub(in crate::api) use follow_up::{access_options, queue_action, set_access};
 pub(crate) use follow_up::{hook, hook_result};
@@ -34,8 +35,16 @@ struct Binding {
     session: String,
     account: String,
     native: NativeSession,
+    completion: tokio::sync::Mutex<Option<CachedCompletion>>,
     project: Option<bridge_platform::LocalDirectoryIdentity>,
     created: Instant,
+}
+
+struct CachedCompletion {
+    probe: CompletionProbe,
+    run: [u8; 32],
+    end: Option<i64>,
+    checked: Instant,
 }
 
 #[derive(Default)]
@@ -94,6 +103,35 @@ async fn discover(
 }
 
 impl Binding {
+    async fn last_completion(&self, service: &Gateway, probe: CompletionProbe) -> Option<i64> {
+        let mut cache = self.completion.lock().await;
+        let state = self.fresh(service).await.ok()?;
+        if !probe.matches(&state) {
+            *cache = None;
+            return None;
+        }
+        let run = state.stop_target(&self.account);
+        if let Some(item) = cache.as_ref()
+            && item.probe == probe
+            && item.run == run
+            && (item.end.is_some() || item.checked.elapsed() < Duration::from_secs(10))
+        {
+            return item.end;
+        }
+        let end = self.native.last_completion(&probe, &state).await.ok();
+        let current = self.fresh(service).await.ok()?;
+        if !probe.matches(&current) || current.stop_target(&self.account) != run {
+            return None;
+        }
+        *cache = Some(CachedCompletion {
+            probe,
+            run,
+            end,
+            checked: Instant::now(),
+        });
+        end
+    }
+
     fn current(&self, service: &Gateway) -> bool {
         service.antigravity.active(self.generation)
             && service
@@ -208,6 +246,29 @@ pub(super) async fn command_catalog(
         return conflict();
     }
     Json(commands.project()).into_response()
+}
+
+pub(super) async fn apply_completion(
+    service: &Gateway,
+    generation: Uuid,
+    login: &str,
+    id: &str,
+    page: &mut bridge_providers::antigravity::Page,
+) {
+    if service.local_management
+        && service.auth.active_owner(login)
+        && let Some(probe) = page.completion
+        && let Some(binding) = service.antigravity_controls.find(generation, login, id)
+        && let Ok(Some(end)) = tokio::time::timeout(
+            Duration::from_secs(2),
+            binding.last_completion(service, probe),
+        )
+        .await
+        && binding.current(service)
+        && service.auth.active_owner(login)
+    {
+        probe.apply(&mut page.messages, end);
+    }
 }
 
 pub(in crate::api) async fn decorate(
@@ -373,6 +434,7 @@ pub(in crate::api) async fn resume(
         session: input.session_id,
         account,
         native,
+        completion: Default::default(),
         created: Instant::now(),
     };
     let same = || async {

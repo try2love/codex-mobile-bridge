@@ -1,5 +1,7 @@
 //! API drafts from the original desktop client panel. Saving never selects an execution owner.
 mod claude;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) use claude::desktop_binding;
 mod claude_cli;
 #[cfg(windows)]
 mod deepseek;

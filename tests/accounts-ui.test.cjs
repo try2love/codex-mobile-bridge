@@ -925,6 +925,23 @@ test('reset outlook follows the shared feature switch on web and desktop',()=>{
  }
 });
 
+test('a read-only identity permits only the enabled public reset card and its own reminder pair',async()=>{
+ const ui=fixture(),base={...ui.value(),readOnlySnapshot:true,canSwitch:false,canManageDesktop:false};
+ const reminder={action:'reminders',preferences:{globalReset:true,globalResetSignal:true}};
+ ui.panel.accept({...base,resetDynamicEnabled:false});
+ assert.equal(await ui.panel.perform(reminder),false);
+ let forced=false;
+ const state={...base,resetDynamicEnabled:true,globalReset:{state:'ready',probabilities:{},updatedAt:ui.now()/1000}};
+ ui.setValue(state);ui.panel.accept(state);
+ ui.setRead(async force=>{forced=force;return state;});
+ await ui.panel.refreshGlobalReset();
+ assert.equal(forced,true);
+ assert.equal(await ui.panel.perform({...reminder,preferences:{...reminder.preferences,autoContinue:true}}),false);
+ assert.equal(await ui.panel.perform({action:'switch',id:'other'}),false);
+ assert.equal(await ui.panel.perform(reminder),true);
+ assert.deepEqual(ui.requests,[reminder]);
+});
+
 test('manual reset refresh tracks async completion and cooldown',async()=>{
  const ui=fixture(),base=ui.value(),stamp=ui.now()/1000;
  const value=(refresh)=>({...base,resetDynamicEnabled:true,globalReset:{state:'ready',source:'https://codex-reset.com/',updatedAt:stamp,probabilities:{},refresh}});

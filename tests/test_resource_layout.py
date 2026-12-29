@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path, PurePosixPath
 
 from bridge.api.assets import FONT_ROUTE, PDF_CMAP_ROUTE, PDF_FONT_ROUTE, STATIC
-from bridge.clients.codex.remote import RemoteCatalog
+from bridge.clients.codex.remote import RemoteCatalog, creation_source
 from bridge.clients.claude.remote import worker_source as claude_worker_source
 from bridge.features.auth import tls
 from bridge.features.accounts.wsl_account_payload import worker_source
@@ -182,8 +182,11 @@ class ResourceLayoutTests(unittest.TestCase):
         cases.append({'name': 'wsl-accounts-with-models-and-tls',
                       'source': worker_source()+'\nassert codex_updater(Path("/unused"),"/fixture/codex",[b"codex",b"app-server",b"--managed-daemon"],{},Path.cwd()) is None\n',
                       'symbols': ['AccountStore', 'execute', 'fetch_models', 'model_catalog', 'codex_updater']})
+        creation = 'bridge/features/sessions/create.py'
+        cases.append({'name': creation, 'source': creation_source(),
+                      'symbols': SSH_SOURCES[creation] + ['current_app_server']})
         for relative, symbols in SSH_SOURCES.items():
-            if relative not in combined:
+            if relative not in combined and relative != creation:
                 cases.append({'name': relative, 'source': claude_worker_source() if relative == 'bridge/clients/claude/remote_worker.py' else source_text(relative.removeprefix('bridge/')),
                               'symbols': symbols})
         (ROOT/'.tmp').mkdir(exist_ok=True)

@@ -40,6 +40,7 @@ pub(crate) struct Gateway {
     pub display_id: String,
     pub display: Arc<Mutex<DisplayPreferences>>,
     pub account_usage: Arc<bridge_codex::accounts::AccountUsageCache>,
+    pub outlook: Arc<Mutex<crate::accounts::outlook::Outlook>>,
     pub library: Arc<dyn Library>,
     pub history_scans: crate::api::history_sync::Scans,
     pub codex_images: crate::api::codex_images::Images,
@@ -70,6 +71,7 @@ pub(crate) struct Gateway {
     pub creation_factory: Arc<dyn CreationFactory>,
     pub creation_slots: Arc<tokio::sync::Semaphore>,
     pub live_sessions: Arc<RwLock<std::collections::HashMap<Uuid, Arc<LiveCodexThread>>>>,
+    pub codex_predictions: crate::api::codex_prediction::Predictions,
     pub delete_locks: Arc<Mutex<std::collections::HashMap<Uuid, Arc<Mutex<()>>>>>,
     pub async_question_locks: Arc<Mutex<std::collections::HashMap<Uuid, Arc<Mutex<()>>>>>,
     pub resume_lock: Arc<Mutex<()>>,
@@ -146,6 +148,7 @@ impl Gateway {
         self.codex_enabled
             .store(enabled, std::sync::atomic::Ordering::Release);
         if !enabled {
+            self.codex_predictions.clear();
             self.terminals.stop_all(false).await;
         }
         self.codex_images.clear();
@@ -221,6 +224,9 @@ impl RunningGateway {
         let display_revision = display.snapshot().revision;
         let display = Arc::new(Mutex::new(display));
         let account_usage = Arc::new(bridge_codex::accounts::AccountUsageCache::default());
+        let outlook = Arc::new(Mutex::new(crate::accounts::outlook::Outlook::open(
+            directory,
+        )));
         let local = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, profile.port))
             .await
             .context("无法监听本机地址，请检查端口是否已被占用")?;
@@ -313,6 +319,7 @@ impl RunningGateway {
                     display_id: auth.gateway_id(),
                     display: display.clone(),
                     account_usage: account_usage.clone(),
+                    outlook: outlook.clone(),
                     library: library.clone(),
                     history_scans: Default::default(),
                     codex_images: Default::default(),
@@ -343,6 +350,7 @@ impl RunningGateway {
                     creation_factory: Arc::new(LocalCreationFactory),
                     creation_slots: Arc::new(tokio::sync::Semaphore::new(1)),
                     live_sessions: live_sessions.clone(),
+                    codex_predictions: Default::default(),
                     delete_locks: delete_locks.clone(),
                     async_question_locks: async_question_locks.clone(),
                     resume_lock: resume_lock.clone(),
@@ -362,6 +370,7 @@ impl RunningGateway {
             })
             .collect::<Result<Vec<_>>>()?;
         tokio::spawn(crate::notifications::delivery_worker(entries[0].clone()));
+        tokio::spawn(crate::accounts::outlook::worker(entries[0].clone()));
         tokio::spawn(crate::notifications::completion_worker(entries[0].clone()));
         tokio::spawn(crate::notifications::deepseek_worker(entries[0].clone()));
         log(directory, "gateway ready")?;

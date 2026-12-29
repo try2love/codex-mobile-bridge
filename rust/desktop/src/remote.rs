@@ -7,6 +7,7 @@ use bridge_app::{
 };
 use bridge_codex::{Codex, ManagedSshHost};
 use bridge_domain::Search;
+use bridge_domain::subagents::Subagents;
 use bridge_storage::WslTarget;
 use bridge_transport::{
     CreationQuery, CreationReply, HelperArtifact, HelperInstallOutcome, HelperTarget, Remote,
@@ -326,6 +327,47 @@ impl RemoteAccess {
             }
         }
         Ok(page)
+    }
+
+    pub async fn ssh_subagents(
+        &self,
+        home: &Path,
+        host_id: &str,
+        thread: Uuid,
+        agent: Option<Uuid>,
+    ) -> Result<Subagents> {
+        validate_host_id(host_id)?;
+        let _permit = self.acquire_read_slot()?;
+        let host = resolve_host(home, host_id).await?;
+        let remote = Remote::ssh(&host.alias, self.helper()?)?;
+        let view = tokio::time::timeout(REMOTE_HISTORY_TIMEOUT, remote.subagents(thread, agent))
+            .await
+            .context("SSH 子智能体读取超时")??;
+        ensure!(
+            resolve_host(home, host_id).await? == host,
+            "SSH 主机登记已变化"
+        );
+        Ok(view)
+    }
+
+    pub async fn wsl_subagents(
+        &self,
+        target: &WslTarget,
+        thread: Uuid,
+        agent: Option<Uuid>,
+    ) -> Result<Subagents> {
+        validate_wsl_host_id(&target.id)?;
+        validate_wsl_target(target, &target.id)?;
+        let _permit = self.acquire_read_slot()?;
+        let library = SshRemoteLibraryFactory::from_artifact(self.helper()?.clone()).open_wsl(
+            &target.distribution,
+            &target.user,
+            &target.codex_home,
+        )?;
+        ensure_wsl_distribution_running(&target.distribution).await?;
+        tokio::time::timeout(WSL_HISTORY_TIMEOUT, library.subagents(thread, agent))
+            .await
+            .context("WSL 子智能体读取超时")?
     }
 
     pub async fn history_page(&self, home: PathBuf, value: Value) -> Result<Value> {

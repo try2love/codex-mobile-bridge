@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-const MAX_ID_CHARS: usize = 256;
+const MAX_ID_BYTES: usize = 256;
 const MAX_TEXT_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -59,109 +59,156 @@ impl TimelineReducer {
 fn bounded_id(value: &Value) -> Option<&str> {
     let value = value.as_str()?;
     (!value.trim().is_empty()
-        && value.chars().count() <= MAX_ID_CHARS
+        && value.len() <= MAX_ID_BYTES
         && !value.chars().any(char::is_control))
     .then_some(value)
 }
 
-// Native notifications may carry both flat and nested IDs. Neither overrides a conflict.
-fn consistent_id<const N: usize>(fields: [Option<&Value>; N]) -> Option<String> {
-    let mut fields = fields.into_iter().flatten();
-    let first = bounded_id(fields.next()?)?;
-    fields
-        .all(|field| bounded_id(field) == Some(first))
-        .then(|| first.to_owned())
+// Borrow the validated fields so the watcher can decide whether to refresh
+// without copying each delta or deserializing the turn's full item list.
+pub(super) struct NativeDelta<'a> {
+    kind: TimelineDeltaKind,
+    turn_id: &'a str,
+    item_id: Option<&'a str>,
+    status: Option<&'a str>,
+    text: Option<&'a str>,
 }
 
-fn thread_id(params: &Value, expected: Uuid) -> Option<Uuid> {
-    let primary = params.get("threadId")?;
-    let id = consistent_id([
-        Some(primary),
-        params.pointer("/turn/threadId"),
-        params.pointer("/item/threadId"),
-        params.pointer("/thread/id"),
-    ])?;
-    (Uuid::parse_str(&id).ok()? == expected && !expected.is_nil()).then_some(expected)
+// Some current item kinds carry no status. Keep a missing status distinct
+// from an unknown item or an invalid status on a tool call.
+fn item_status(item: &Value) -> Option<Option<&str>> {
+    let kind = item["type"].as_str()?;
+    let status = item["status"].as_str();
+    let valid = match kind {
+        "commandExecution" | "fileChange" => matches!(
+            status,
+            Some("inProgress" | "completed" | "failed" | "declined")
+        ),
+        "mcpToolCall" | "dynamicToolCall" => {
+            matches!(status, Some("inProgress" | "completed" | "failed"))
+        }
+        "collabAgentToolCall" => matches!(
+            status,
+            Some("inProgress" | "completed" | "failed" | "interrupted")
+        ),
+        "imageGeneration" => {
+            return status.map(|s| matches!(s, "inProgress" | "completed" | "failed").then_some(s));
+        }
+        "userMessage" | "hookPrompt" | "agentMessage" | "functionCallOutput" | "plan"
+        | "reasoning" | "subAgentActivity" | "webSearch" | "imageView" | "sleep"
+        | "enteredReviewMode" | "exitedReviewMode" | "contextCompaction" => {
+            item.get("status").is_none()
+        }
+        _ => false,
+    };
+    valid.then_some(status)
 }
 
-fn item_id(params: &Value) -> Option<String> {
-    consistent_id([params.get("itemId"), params.pointer("/item/id")])
-}
-
-fn turn_id(params: &Value) -> Option<String> {
-    consistent_id([
-        params.get("turnId"),
-        params.pointer("/turn/id"),
-        params.pointer("/item/turnId"),
-    ])
-}
-
-fn status(params: &Value) -> Option<String> {
-    let status = params
-        .get("status")
-        .or_else(|| params.pointer("/turn/status"))
-        .or_else(|| params.pointer("/item/status"))?;
-    let status = bounded_id(status.get("type").unwrap_or(status))?;
-    matches!(
-        status,
-        "inProgress"
-            | "completed"
-            | "failed"
-            | "interrupted"
-            | "cancelled"
-            | "declined"
-            | "pending"
-            | "running"
-            | "stopped"
-            | "success"
-            | "error"
-    )
-    .then(|| status.to_owned())
-}
-
-fn text(params: &Value) -> Option<String> {
-    let value = params
-        .get("delta")
-        .or_else(|| params.get("text"))
-        .or_else(|| params.get("outputDelta"));
-    let value = value?.as_str()?;
-    if value.len() > MAX_TEXT_BYTES || value.contains('\0') {
+pub(super) fn current(value: &Value, expected_thread: Uuid) -> Option<NativeDelta<'_>> {
+    use TimelineDeltaKind::*;
+    if value.get("id").is_some() || expected_thread.is_nil() {
         return None;
     }
-    Some(value.to_owned())
+    let params = value.get("params")?;
+    // Each method below checks every required field and the exact field count.
+    // In particular a flat id must not accompany its nested replacement.
+    let fields = params.as_object()?;
+    if Uuid::parse_str(params["threadId"].as_str()?).ok()? != expected_thread {
+        return None;
+    }
+    let method = value["method"].as_str()?;
+    if matches!(method, "turn/started" | "turn/completed") {
+        let turn = &params["turn"];
+        if fields.len() != 2
+            || !turn["items"].is_array()
+            || turn.get("threadId").is_some()
+            || turn.get("turnId").is_some()
+        {
+            return None;
+        }
+        let status = turn["status"].as_str()?;
+        let kind = match (method, status) {
+            ("turn/started", "inProgress") => TurnStarted,
+            ("turn/completed", "completed" | "failed" | "interrupted") => TurnCompleted,
+            _ => return None,
+        };
+        return Some(NativeDelta {
+            kind,
+            turn_id: bounded_id(&turn["id"])?,
+            item_id: None,
+            status: Some(status),
+            text: None,
+        });
+    }
+    let turn_id = bounded_id(&params["turnId"])?;
+    if matches!(method, "item/started" | "item/completed") {
+        let item = &params["item"];
+        if item.get("turnId").is_some() || item.get("threadId").is_some() {
+            return None;
+        }
+        let kind = match method {
+            "item/started" if fields.len() == 4 && params["startedAtMs"].is_i64() => ItemStarted,
+            "item/completed" if params["completedAtMs"].is_i64() => {
+                let count = fields.get("contentTokenCount");
+                if fields.len() != 4 + usize::from(count.is_some())
+                    || count.is_some_and(|v| !v.is_null() && !v.is_u64())
+                {
+                    return None;
+                }
+                ItemCompleted
+            }
+            _ => return None,
+        };
+        return Some(NativeDelta {
+            kind,
+            turn_id,
+            item_id: Some(bounded_id(&item["id"])?),
+            status: item_status(item)?,
+            text: None,
+        });
+    }
+    let kind = match method {
+        "item/agentMessage/delta" if fields.len() == 4 => AgentMessageDelta,
+        "item/commandExecution/outputDelta" if fields.len() == 4 => CommandOutputDelta,
+        "item/reasoning/textDelta" if fields.len() == 5 && params["contentIndex"].is_i64() => {
+            ReasoningTextDelta
+        }
+        "item/reasoning/summaryTextDelta"
+            if fields.len() == 5 && params["summaryIndex"].is_i64() =>
+        {
+            ReasoningSummaryDelta
+        }
+        _ => return None,
+    };
+    let text = params["delta"].as_str()?;
+    if text.len() > MAX_TEXT_BYTES || text.contains('\0') {
+        return None;
+    }
+    Some(NativeDelta {
+        kind,
+        turn_id,
+        item_id: Some(bounded_id(&params["itemId"])?),
+        text: Some(text),
+        status: None,
+    })
+}
+
+pub(super) fn completed_turn(value: &Value, thread: Uuid) -> Option<&Value> {
+    if current(value, thread)?.kind != TimelineDeltaKind::TurnCompleted {
+        return None;
+    }
+    Some(&value["params"]["turn"])
 }
 
 pub fn parse_delta(value: &Value, expected_thread: Uuid) -> Option<TimelineDelta> {
-    if value.get("id").is_some() {
-        return None;
-    }
-    let method = value.get("method")?.as_str()?;
-    let params = value.get("params")?;
-    let thread_id = thread_id(params, expected_thread)?;
-    let (kind, needs_item, has_text) = match method {
-        "turn/started" => (TimelineDeltaKind::TurnStarted, false, false),
-        "turn/completed" => (TimelineDeltaKind::TurnCompleted, false, false),
-        "item/started" => (TimelineDeltaKind::ItemStarted, true, false),
-        "item/completed" => (TimelineDeltaKind::ItemCompleted, true, false),
-        "item/agentMessage/delta" => (TimelineDeltaKind::AgentMessageDelta, true, true),
-        "item/commandExecution/outputDelta" => (TimelineDeltaKind::CommandOutputDelta, true, true),
-        "item/reasoning/textDelta" => (TimelineDeltaKind::ReasoningTextDelta, true, true),
-        "item/reasoning/summaryTextDelta" => (TimelineDeltaKind::ReasoningSummaryDelta, true, true),
-        _ => return None,
-    };
-    let turn_id = turn_id(params)?;
-    let item_id = item_id(params);
-    if needs_item && item_id.is_none() {
-        return None;
-    }
-    let text = if has_text { Some(text(params)?) } else { None };
+    let delta = current(value, expected_thread)?;
     Some(TimelineDelta {
-        thread_id,
-        turn_id,
-        item_id,
-        kind,
-        text,
-        status: status(params),
+        thread_id: expected_thread,
+        turn_id: delta.turn_id.to_owned(),
+        item_id: delta.item_id.map(str::to_owned),
+        kind: delta.kind,
+        text: delta.text.map(str::to_owned),
+        status: delta.status.map(str::to_owned),
     })
 }
 
@@ -227,22 +274,28 @@ mod tests {
     }
 
     #[test]
-    fn rejects_conflicting_identity_and_limits_utf8_bytes() {
+    fn only_current_delta_fields_can_contribute_text() {
         let thread = Uuid::new_v4();
         let mut event = json!({"method":"item/agentMessage/delta","params":{
-            "threadId":thread,"turnId":"t","itemId":"i","delta":"a",
-            "item":{"id":"i","turnId":"t","threadId":thread,"status":"completed"}
+            "threadId":thread,"turnId":"t","itemId":"i","delta":"a"
         }});
-        assert_eq!(
-            parse_delta(&event, thread).unwrap().status.as_deref(),
-            Some("completed")
-        );
-        for field in ["threadId", "turnId", "id"] {
+        for field in ["text", "outputDelta", "status", "item"] {
             let mut bad = event.clone();
-            bad["params"]["item"][field] = json!("other");
+            bad["params"][field] = json!("a");
+            assert!(parse_delta(&bad, thread).is_none());
+            bad["params"].as_object_mut().unwrap().remove("delta");
             assert!(parse_delta(&bad, thread).is_none());
         }
-        event["params"]["status"] = json!("private arbitrary data");
+        for (method, index) in [
+            ("item/reasoning/textDelta", "contentIndex"),
+            ("item/reasoning/summaryTextDelta", "summaryIndex"),
+        ] {
+            let mut reasoning = event.clone();
+            reasoning["method"] = json!(method);
+            assert!(parse_delta(&reasoning, thread).is_none());
+            reasoning["params"][index] = json!(0);
+            assert!(parse_delta(&reasoning, thread).is_some());
+        }
         event["params"]["delta"] = json!("字".repeat(MAX_TEXT_BYTES / 3));
         assert!(parse_delta(&event, thread).unwrap().status.is_none());
         event["params"]["delta"] = json!("字".repeat(MAX_TEXT_BYTES / 3 + 1));
@@ -250,11 +303,42 @@ mod tests {
     }
 
     #[test]
+    fn lifecycle_uses_nested_ids_and_the_matching_timestamp() {
+        let thread = Uuid::new_v4();
+        let mut item = json!({"method":"item/completed","params":{
+            "threadId":thread,"turnId":"t","completedAtMs":10,"contentTokenCount":3,
+            "item":{"type":"agentMessage","id":"i","text":"private"}
+        }});
+        let delta = parse_delta(&item, thread).unwrap();
+        assert_eq!(delta.item_id.as_deref(), Some("i"));
+        assert!(delta.text.is_none());
+        item["params"]["item"]["turnId"] = json!("other");
+        assert!(parse_delta(&item, thread).is_none());
+        item["params"]["item"]
+            .as_object_mut()
+            .unwrap()
+            .remove("turnId");
+        item["params"]
+            .as_object_mut()
+            .unwrap()
+            .remove("contentTokenCount");
+        item["method"] = json!("item/started");
+        assert!(parse_delta(&item, thread).is_none());
+        item["params"]
+            .as_object_mut()
+            .unwrap()
+            .remove("completedAtMs");
+        item["params"]["startedAtMs"] = json!(3);
+        assert!(parse_delta(&item, thread).is_some());
+    }
+
+    #[test]
     fn reducer_keeps_a_bounded_read_only_snapshot() {
         let thread = Uuid::new_v4();
         let mut reducer = TimelineReducer::default();
         for index in 0..300 {
-            let event = json!({"method":"turn/started","params":{"threadId":thread,"turnId":format!("turn-{index}")}});
+            let event = json!({"method":"turn/started","params":{"threadId":thread,
+                "turn":{"id":format!("turn-{index}"),"items":[],"status":"inProgress"}}});
             assert!(reducer.apply(&event, thread).is_some());
         }
         assert_eq!(reducer.snapshot().len(), 256);

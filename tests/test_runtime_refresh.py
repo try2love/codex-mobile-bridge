@@ -295,6 +295,10 @@ class RuntimeRefreshTests(unittest.TestCase):
 
     def test_windows_empty_version_directory_is_rechecked_when_its_runtime_arrives(self):
         local = self.root/'Local'; root = local/'OpenAI/Codex/bin'
+        def directory_identity():
+            # Enumerating the cache can advance Windows access time.
+            info = root.stat()
+            return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
         old, new = root/'old/codex.exe', root/'new/codex.exe'
         old.parent.mkdir(parents=True); old.touch()
         windows = SimpleNamespace(name='nt', environ={'LOCALAPPDATA': str(local)})
@@ -309,11 +313,11 @@ class RuntimeRefreshTests(unittest.TestCase):
             new.parent.mkdir()
             self.assertEqual(reader.executable, old)
             self.assertEqual(find.call_count, 2)
-            before = root.stat()
+            before = directory_identity()
             new.touch()
             latest = old.stat().st_mtime_ns+1_000_000_000
             os.utime(new, ns=(latest, latest))
-            self.assertEqual(root.stat(), before)
+            self.assertEqual(directory_identity(), before)
             self.assertEqual(reader.executable, new)
             self.assertEqual(reader.executable, new)
             self.assertEqual(find.call_count, 3)
@@ -321,7 +325,7 @@ class RuntimeRefreshTests(unittest.TestCase):
             new.write_bytes(b'replaced runtime')
             # A rewrite resets mtime; keep the new version newer than the old candidate.
             os.utime(new, ns=(latest+1_000_000_000, latest+1_000_000_000))
-            self.assertEqual(root.stat(), before)
+            self.assertEqual(directory_identity(), before)
             self.assertEqual(reader.executable, new)
             self.assertEqual(reader.executable, new)
             self.assertEqual(find.call_count, 4)
@@ -393,7 +397,12 @@ for line in sys.stdin:
     request = json.loads(line)
     calls.append(request['method'])
     if 'id' in request:
-        result = {'thread': {'id': ''' + repr(tid) + '''}} if request['method'] == 'thread/start' else {}
+        result = {}
+        if request['method'] == 'initialize': result = {'userAgent':'fixture/0.180.0'}
+        if request['method'] in ('thread/start', 'thread/read'):
+            result = {'thread': {'id': ''' + repr(tid) + ''', 'historyMode':'paginated', 'turns':[],
+                                 'name':'Windows test','cwd':str(Path.cwd()),'modelProvider':'fixture'}}
+        if request['method'] == 'thread/turns/list': result = {'data':[]}
         print(json.dumps({'id': request['id'], 'result': result}), flush=True)
 Path(''' + repr(str(log)) + ''').write_text(json.dumps(calls), encoding='utf-8')
 ''', encoding='utf-8')

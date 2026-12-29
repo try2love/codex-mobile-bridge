@@ -144,6 +144,23 @@ impl NativeSession {
         Observation::from_native(&result, self.surface, &self.native_id)
     }
 
+    pub async fn last_completion(
+        &self,
+        probe: &super::CompletionProbe,
+        state: &Observation,
+    ) -> Result<i64> {
+        ensure!(self.controllable() && probe.matches(state));
+        let value = self
+            .rpc(
+                "GetCascadeTrajectorySteps",
+                json!({
+                    "cascadeId":self.native_id,"stepOffset":probe.last_step(),
+                }),
+            )
+            .await?;
+        probe.completed_at(&value).context("原生末步已变化")
+    }
+
     pub async fn commands(&self, model: Option<&str>) -> Result<Commands> {
         ensure!(self.controllable());
         let mut payload = json!({"cascadeId":self.native_id,"enablePersonal":true});
@@ -255,9 +272,14 @@ impl Endpoint {
             response.status() == reqwest::StatusCode::OK,
             "原生服务未确认操作"
         );
+        let limit = if method == "GetCascadeTrajectorySteps" {
+            1024 * 1024
+        } else {
+            8 * 1024 * 1024
+        };
         let mut bytes = Zeroizing::new(Vec::new());
         while let Some(chunk) = response.chunk().await? {
-            ensure!(bytes.len() + chunk.len() <= 8 * 1024 * 1024, "原生回复过大");
+            ensure!(bytes.len() + chunk.len() <= limit, "原生回复过大");
             bytes.extend_from_slice(&chunk);
         }
         let result: Value = serde_json::from_slice(&bytes)?;

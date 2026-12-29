@@ -50,26 +50,21 @@ def model_windows(groups, model_id, model_name=''):
 def overlay(catalog, snapshot):
     value = copy.deepcopy(catalog)
     groups = snapshot.get('groups', [])
-    summary = dict(value.get('usageSummary') or {})
-    if not groups and not summary:
-        return value
-    summary.update({key: snapshot[key] for key in ('checkedAt', 'status') if key in snapshot})
+    value.pop('usageSummary', None)
     if groups:
+        summary = {key: snapshot[key] for key in ('checkedAt', 'status') if key in snapshot}
         summary['groups'] = copy.deepcopy(groups)
-    elif snapshot.get('status') == 'unavailable':
-        summary.pop('groups', None)
-        summary.pop('checkedAt', None)
-    # An unavailable new RPC preserves the legacy single-window display.
+        value['usageSummary'] = summary
     for row in value.get('models', []):
         if not isinstance(row, dict):
             continue
+        for key in ('quotaTag', 'quotaStatus', 'resetNote'):
+            row.pop(key, None)
         windows = model_windows(groups, row.get('id'), row.get('name'))
         if windows:
             row['quotaWindows'] = windows
         else:
             row.pop('quotaWindows', None)
-    if summary:
-        value['usageSummary'] = summary
     return value
 
 

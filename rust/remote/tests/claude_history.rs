@@ -118,7 +118,31 @@ async fn one_shot_reader_binds_profile_target_and_cursor_without_writers() -> Re
     };
     ensure!(latest.rows.len() == 1 && latest.rows[0].text == "second");
     let sync_cursor = latest.history.before.context("missing sync cursor")?;
-    fs::write(&log, lines.join("\n") + "\n{}\n")?;
+    let reply = Uuid::new_v4();
+    let answer = json!({"type":"assistant","sessionId":native,"uuid":reply,
+        "message":{"role":"assistant","content":"answer","stop_reason":"end_turn"}});
+    let duration = json!({"type":"system","subtype":"turn_duration","parentUuid":reply,
+        "sessionId":native,"timestamp":"2026-01-01T00:02:05Z","durationMs":125000});
+    fs::write(
+        &log,
+        format!("{}\n{answer}\n{duration}\n", lines.join("\n")),
+    )?;
+    let mut timed = read(&profile, &target, page(None)).await?;
+    let ClaudePage::History { messages, .. } = &mut timed.page else {
+        anyhow::bail!("expected timed history")
+    };
+    ensure!(messages[0].turn_started_at == Some(1_767_225_600_000));
+    ensure!(messages[0].turn_completed_at == Some(1_767_225_725_000));
+    messages[0].turn_completed_at = None;
+    ensure!(validate_claude_snapshot(&timed, &target, &page(None)).is_err());
+    let mut timed = read(&profile, &target, sync(None)).await?;
+    let ClaudePage::Sync(detail) = &mut timed.page else {
+        anyhow::bail!("expected timed sync page")
+    };
+    let response = detail.rows.last_mut().context("missing answer")?;
+    ensure!(response.completed && response.turn_completed_at == Some(1_767_225_725_000));
+    response.turn_started_at = Some(1_767_225_725_001);
+    ensure!(validate_claude_snapshot(&timed, &target, &sync(None)).is_err());
     ensure!(read(&profile, &target, page(Some(cursor))).await.is_err());
     ensure!(matches!(
         read(&profile, &target, sync(Some(sync_cursor))).await?.page,

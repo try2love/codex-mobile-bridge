@@ -8,6 +8,8 @@ Status: implemented
 
 ## Decision
 
+Windows x64 的[Claude 连接](../feature/2026-12-29-windows-claude-desktop-control.md)沿用客户端页启用开关与原版准备窗口。已安装的默认项可选择，启用和显式初始化分别执行，扫描始终被动。下文初期只读清单中的 Claude 行已由这一规则取代。
+
 desktop/ 与 web/ 继续作为唯一可见界面来源，撤回迁移期新增卡片/表单/页面和专属 UI。HTML、CSS 与其余前端资源保持原版；仅保留必要的运行模式适配：renderer.js 禁用 Tauri 不支持的 Gateway 启停、端口修改和工作台跳转，widgets.js 在 Gateway 不存在时给原设备卡提供空状态，desktop-sessions.js 将原版 ZCode 连接动作转交 Rust。原版页面结构、导航、卡片、文案与样式不改，不增加任何迁移提示或替代控件。Tauri 仍由 rust/desktop/adapter.js 提供 API 兼容层。
 
 原版客户端管理页内已有 ZCode 官方远控面板继续使用原布局；Tauri adapter 将其旧 `desktopSessions(zcode-official-*)` actions 映射到 typed Rust 登录、连接、断开和 Forget actions。连接确认后直接调用 Rust Relay，不再走 Gateway 客户端切换；旧凭据迁移和外部手动 callback 明确 fail closed。原版面板还复用已有折叠行展示[当前连接可见的会话与分页文字](../architecture/2026-12-22-rust-tauri-zcode-explicit-connect.md)，读请求随当前连接失效。

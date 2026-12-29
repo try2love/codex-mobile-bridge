@@ -390,7 +390,7 @@ pub(crate) async fn create_chat(
     let thread_id = match thread_id {
         Some(thread_id) => thread_id,
         None => {
-            let mut params = json!({"cwd":cwd,"ephemeral":false});
+            let mut params = json!({"cwd":cwd,"ephemeral":false,"historyMode":"paginated"});
             if let Some(project_id) = &project_id {
                 params["projectId"] = json!(project_id);
             }
@@ -461,13 +461,11 @@ pub(crate) async fn create_chat(
                 let _ = app.close().await;
                 return Err(CreateFailure::Unknown(error.to_string()));
             }
-            if cli || choice.selection().is_some() {
-                match bridge_codex::creation::confirmed_provider(&result, &cwd) {
-                    Ok(provider) => started_provider = Some(provider.to_owned()),
-                    Err(error) => {
-                        let _ = app.close().await;
-                        return Err(CreateFailure::Unknown(error.to_string()));
-                    }
+            match bridge_codex::creation::confirmed_provider(&result, &cwd) {
+                Ok(provider) => started_provider = Some(provider.to_owned()),
+                Err(error) => {
+                    let _ = app.close().await;
+                    return Err(CreateFailure::Unknown(error.to_string()));
                 }
             }
             let Some(thread_id) = result

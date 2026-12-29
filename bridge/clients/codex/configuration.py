@@ -1,5 +1,29 @@
-"""Recognize the active external Magpie configuration without copying credentials."""
+"""Codex configuration and handshake checks shared by local and SSH readers."""
 import re
+
+
+def daemon_version(info):
+    """The shared server reports its own build under the first client's name."""
+    agent = info.get('userAgent') if isinstance(info, dict) else None
+    if not isinstance(agent, str):
+        return None
+    match = re.match(r'^[A-Za-z0-9_.-][A-Za-z0-9_. -]*/([A-Za-z0-9_.+-]+)(?:\s|$)', agent)
+    return match.group(1) if match else None
+
+
+def current_app_server(info):
+    """Use the same schema as the Rust control and stdio clients."""
+    version = daemon_version(info)
+    if not version or len(version) > 128 or not info['userAgent'].isprintable():
+        return False
+    if version == '0.180.0-alpha.5.1':  # Windows Desktop ships the exact 0.180.0 schema.
+        return True
+    match = re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
+                         r'(?:\+[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?', version)
+    if not match:
+        return False
+    parts = tuple(map(int, match.groups()))
+    return max(parts) < 2**64 and parts >= (0, 180, 0)
 
 
 def magpie_managed(config):

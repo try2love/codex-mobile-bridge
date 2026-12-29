@@ -14,7 +14,7 @@ fn access_label(mode: &str) -> Option<&'static str> {
     }
 }
 
-fn map_turn_state(state: Option<&str>) -> Option<&'static str> {
+pub(super) fn map_turn_state(state: Option<&str>) -> Option<&'static str> {
     match state {
         Some("running") => Some("inProgress"),
         Some("completedSuccess") => Some("completed"),
@@ -22,6 +22,17 @@ fn map_turn_state(state: Option<&str>) -> Option<&'static str> {
         Some("failed") => Some("failed"),
         _ => None,
     }
+}
+
+pub(super) fn turn_key(row: &Map<String, Value>) -> Option<&str> {
+    row.get("productTurnId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .or_else(|| {
+            row.get("turnId")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+        })
 }
 
 fn as_obj(value: Option<&Value>) -> Option<&Map<String, Value>> {
@@ -107,12 +118,7 @@ pub fn project_snapshot(
                 "sequence": row.get("rowId").cloned().unwrap_or(Value::Null),
                 "status": status,
             }));
-            let header_key = row
-                .get("productTurnId")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(turn_id);
-            if !header_key.is_empty() {
+            if let Some(header_key) = turn_key(row) {
                 headers.insert(header_key.to_owned(), row);
             }
         }
@@ -161,16 +167,7 @@ pub fn project_snapshot(
             ),
         );
 
-        let turn_id = row
-            .get("productTurnId")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                row.get("turnId")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-            });
-        if let Some(tid) = turn_id {
+        if let Some(tid) = turn_key(row) {
             message.insert("turnId".into(), Value::String(tid.to_owned()));
             if let Some(header) = headers.get(tid) {
                 let turn_status = map_turn_state(header.get("state").and_then(Value::as_str))

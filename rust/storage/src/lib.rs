@@ -46,7 +46,7 @@ pub use json_object::unique_json_object;
 pub use legacy::{legacy_data_dir_from_config_root, migrate_legacy_profile};
 pub use preferences::{
     ClientApplications, DesktopTheme, DisplayChange, DisplayPreferences, DisplaySnapshot,
-    DisplayWriteError, FileTransferSettings,
+    DisplayWriteError, FileTransferSettings, ResetSettings, ResetWatch,
 };
 pub use profile::*;
 pub use project_registry::{ProjectEntry, ProjectRegistry};

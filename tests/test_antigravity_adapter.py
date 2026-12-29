@@ -29,6 +29,7 @@ from bridge.clients.antigravity.model import format_tool_call, gateway_id, norma
 from bridge.platforms import antigravity as native
 from bridge.clients.discovery import discover_clients
 from bridge.clients.manager import DesktopSessions
+from antigravity_hook_fixture import native_hook
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -765,18 +766,22 @@ class AntigravitySafetyTests(unittest.TestCase):
         self.addCleanup(server.close)
         queue = server.enqueue_follow_up('scoped', 'queued')
         server.enqueue_follow_up('scoped', 'steer', mode='steer')
-        self.assertEqual(server.dispatch_hook_event('post_invocation', {}), {})
+        self.assertEqual(server.dispatch_hook_event('post_invocation', native_hook('post_invocation')), {})
         self.assertEqual(len(server.get_queued_items('scoped')), 2)
-        result = server.dispatch_hook_event('post_invocation', {'verified': True})
+        post = native_hook('post_invocation', verified=True)
+        result = server.dispatch_hook_event('post_invocation', post)
         self.assertEqual(result['injectSteps'], [{'userMessage': 'steer'}])
         self.assertEqual(server.get_queued_items('scoped')[0]['id'], queue['id'])
-        self.assertEqual(server.dispatch_hook_event('post_invocation', {'verified': True}), {})
-        self.assertEqual(server.dispatch_hook_event('stop', {'verified': True, 'terminationReason': 'model_stop'}), {})
-        self.assertEqual(len(server.get_queued_items('scoped')), 1)
-        result = server.dispatch_hook_event('stop', {'verified': True, 'terminationReason': 'model_stop', 'fullyIdle': True})
+        self.assertEqual(server.dispatch_hook_event('post_invocation', post), {})
+        stop = native_hook('stop', verified=True)
+        for invalid in ({'fullyIdle': None}, {'terminationReason': 'MODEL_STOP'}, {'continuationActive': True},
+                        {'executionNum': 1}, {'executionNum': False}, {'rootConversationId': None}):
+            self.assertEqual(server.dispatch_hook_event('stop', {**stop, **invalid}), {})
+            self.assertEqual(len(server.get_queued_items('scoped')), 1)
+        result = server.dispatch_hook_event('stop', stop)
         self.assertEqual(result['decision'], 'continue')
         self.assertEqual(server.get_queued_items('scoped'), [])
-        self.assertEqual(server.dispatch_hook_event('stop', {'verified': True, 'terminationReason': 'model_stop', 'fullyIdle': True}), {})
+        self.assertEqual(server.dispatch_hook_event('stop', stop), {})
 
     def test_hook_commands_support_frozen_gateway_and_stay_isolated(self):
         from bridge.clients.antigravity.setup import build_hooks_manifest
@@ -1041,7 +1046,8 @@ class AntigravitySafetyTests(unittest.TestCase):
         endpoint = json.loads(server.endpoint_file.read_text())
         self.assertEqual(endpoint['transport'], 'tcp')
         self.assertEqual(endpoint['host'], '127.0.0.1')
-        result = _send_and_recv(endpoint, {'token': endpoint['token'], 'event': 'session_start', 'payload': {}}, 1)
+        result = _send_and_recv(endpoint, {'token': endpoint['token'], 'event': 'session_start',
+                                           'payload': native_hook('session_start')}, 1)
         self.assertEqual(result, {})
         self.assertTrue(server.has_recent_heartbeat('scoped'))
         tcp = mock.Mock(family=socket.AF_INET)
@@ -1288,7 +1294,8 @@ class AntigravitySafetyTests(unittest.TestCase):
         server = HookIPCServer(self.directory, session_resolver=lambda _: parent_sid)
         self.addCleanup(server.close)
         server.set_permission_mode(parent_sid, 'mobile-ask')
-        t = threading.Thread(target=lambda: server.dispatch_hook_event('pre_tool_use', {'toolCall': {'name': 'run_command', 'args': {'CommandLine': 'echo hi'}}}), daemon=True)
+        tool = native_hook('pre_tool_use', toolCall={'name': 'run_command', 'args': {'CommandLine': 'echo hi'}})
+        t = threading.Thread(target=server.dispatch_hook_event, args=('pre_tool_use', tool), daemon=True)
         t.start()
         deadline = time.monotonic() + 2.0
         while not server.pending_approvals_for(parent_sid) and time.monotonic() < deadline:
@@ -1324,21 +1331,11 @@ class AntigravitySafetyTests(unittest.TestCase):
             catalog = adapter.cli.catalog_models(surface='app')
             self.assertEqual([m['id'] for m in catalog['models']], ['m-good', 'm-low', 'm-empty'])
             self.assertNotIn('usage', catalog)
-            by_id = {m['id']: m for m in catalog['models']}
-            self.assertEqual(by_id['m-good']['quotaTag'], '剩余 100%')
-            self.assertEqual(by_id['m-good']['quotaStatus'], 'good')
-            self.assertNotIn('resetNote', by_id['m-good'])
-            self.assertEqual(by_id['m-low']['quotaTag'], '剩余 15.0%')
-            self.assertEqual(by_id['m-low']['quotaStatus'], 'warning')
-            self.assertEqual(by_id['m-low']['resetNote'], adapter.cli._format_reset_note('2026-11-14T12:30:00Z'))
-            self.assertEqual(by_id['m-empty']['quotaTag'], '已用尽')
-            self.assertEqual(by_id['m-empty']['quotaStatus'], 'exhausted')
-            summary = catalog['usageSummary']
-            self.assertEqual(summary['tier'], 'Google AI Pro')
-            self.assertEqual(len(summary['items']), 3)
-            self.assertEqual(summary['credits'], '可用 Prompt 点数: 120 · Flow 点数: 45')
+            for row in catalog['models']:
+                self.assertTrue({'quotaTag', 'quotaStatus', 'resetNote', 'quotaWindows'}.isdisjoint(row))
+            self.assertNotIn('usageSummary', catalog)
             account = adapter.call('account', body={'surface': 'app'})
-            self.assertEqual(account['usageSummary'], summary)
+            self.assertNotIn('usageSummary', account)
             for blocked in ('m-dis-flag', 'm-unavail', 'm-legacy-disabled'):
                 with self.assertRaises(ValueError):
                     adapter.cli._model(blocked, 'app')
@@ -1501,7 +1498,8 @@ class AntigravitySafetyTests(unittest.TestCase):
         q_queue = server.enqueue_follow_up('scoped-cid', 'queue 2', mode='queue')
         client_sock, server_sock = socket.socketpair()
         self.addCleanup(client_sock.close)
-        _write_frame(client_sock, {'token': server.token, 'event': 'post_invocation', 'payload': {'verified': True}})
+        _write_frame(client_sock, {'token': server.token, 'event': 'post_invocation',
+                                   'payload': native_hook('post_invocation', verified=True)})
         client_sock.shutdown(socket.SHUT_WR)
         with mock.patch('bridge.clients.antigravity.hook_ipc._write_frame', side_effect=OSError('broken pipe')):
             server._handle_client(server_sock)
@@ -1892,7 +1890,7 @@ class AntigravitySafetyTests(unittest.TestCase):
             gateway_id('app', unflushed_cid),
         )
 
-        tool = {'conversationId': CID, 'transcriptPath': str(transcript), 'toolCall': {'name': 'run_command', 'args': {}}}
+        tool = native_hook('pre_tool_use', CID, transcriptPath=str(transcript))
         with mock.patch('bridge.clients.antigravity.hook_ipc.APPROVAL_TIMEOUT', 0.01):
             self.assertEqual(adapter.hooks.dispatch_hook_event('pre_tool_use', tool), {'decision': 'ask'})
         self.assertFalse(adapter.hooks.pending_approvals_for(sid))
@@ -1911,7 +1909,7 @@ class AntigravitySafetyTests(unittest.TestCase):
             ])
             detail = adapter.call('detail', sid)
             self.assertEqual(detail['session']['status'], 'idle')
-            term = adapter.hooks.dispatch_hook_event('post_invocation', {'conversationId': CID, 'transcriptPath': str(transcript)})
+            term = adapter.hooks.dispatch_hook_event('post_invocation', native_hook('post_invocation', CID, transcriptPath=str(transcript)))
             self.assertEqual(term, {'terminationBehavior': 'terminate'})
 
             # Normal path where both CancelCascadeInvocation and ForceStopCascadeTree succeed
@@ -1998,7 +1996,7 @@ class AntigravitySafetyTests(unittest.TestCase):
             self.assertEqual(cat['models'][0]['efforts'], ['low', 'medium', 'high'])
             self.assertEqual(cat['models'][0]['defaultEffort'], 'medium')
             self.assertEqual(cat['models'][1]['efforts'], ['low', 'xhigh'])
-            self.assertEqual([item['name'] for item in cat['usageSummary']['items']], ['Gemini 4 Argon', 'Gemini 4 Hydrogen', 'GPT-OSS 120B'])
+            self.assertNotIn('usageSummary', cat)
 
             # Missing or unsupported effort is rejected cleanly as preflight blocked (not permanent unknown)
             with self.assertRaisesRegex(ValueError, '思考强度'):
@@ -2233,7 +2231,9 @@ class AntigravitySafetyTests(unittest.TestCase):
         pb_file.write_bytes(b'pb')
 
         with mock.patch.object(adapter.store, 'list_sessions', side_effect=AssertionError('must not scan 300 rows')):
-            self.assertEqual(adapter._hook_session({'conversation_id': CID, 'transcript_path': str(full_log)}), app_sid)
+            self.assertIsNone(adapter._hook_session({'conversation_id': CID, 'transcript_path': str(full_log)}))
+            self.assertIsNone(adapter._hook_session({'conversationId': CID, 'transcript_path': str(full_log)}))
+            self.assertEqual(adapter._hook_session({'conversationId': CID, 'transcriptPath': str(full_log)}), app_sid)
             self.assertEqual(adapter._hook_session({'conversationId': CID, 'artifactDirectoryPath': str(artifact_dir)}), app_sid)
             self.assertEqual(adapter._hook_session({'conversationId': CID, 'transcriptPath': str(pb_file)}), app_sid)
             self.assertEqual(adapter._hook_session({'conversationId': CID, 'transcriptPath': ''}), app_sid)

@@ -68,6 +68,7 @@ impl Row {
 
 pub(super) struct View<'a> {
     rows: &'a [Row],
+    recent_start: usize,
     conversation: Vec<Value>,
     groups: HashMap<String, Range<usize>>,
     turn_metadata: HashMap<&'a str, Value>,
@@ -229,6 +230,7 @@ impl<'a> View<'a> {
         }
         Self {
             rows,
+            recent_start: 0,
             conversation,
             groups,
             turn_metadata,
@@ -254,6 +256,41 @@ impl<'a> View<'a> {
         self.conversation.iter().position(|row| row["key"] == key)
     }
 
+    // Count native rows, including folded tool output. A manual open must
+    // cover the two prefetched turns and start at a stable question. The
+    // leading turn may still have an earlier input in the next native page.
+    pub fn bound_recent(&mut self, budget: usize) {
+        let Some(head) = self.rows.first() else {
+            return;
+        };
+        let mut bytes = 0;
+        let mut turns = HashSet::new();
+        for row in self.rows.iter().rev() {
+            bytes += row.bytes;
+            turns.insert(row.turn());
+            if bytes < budget
+                || turns.len() < 2
+                || row.turn() == head.turn()
+                || row.data["role"] != "user"
+                || row.data["kind"] == "steeringUserMessage"
+                || matches!(
+                    row.data["interaction"].as_str(),
+                    Some("response" | "steer" | "supplement")
+                )
+            {
+                continue;
+            }
+            if let Some(first) = self
+                .conversation
+                .iter()
+                .position(|item| item["key"] == row.key() && item["originalQuestion"] == true)
+            {
+                self.recent_start = first;
+                break;
+            }
+        }
+    }
+
     fn first(&self, stop: usize, query: &Query) -> usize {
         let rows = &self.conversation[..stop];
         if let Mode::Recent { turns: Some(turns) } = query.mode {
@@ -272,6 +309,7 @@ impl<'a> View<'a> {
             .filter(|(_, row)| row["kind"] != "processPage")
             .nth(query.limit - 1)
             .map_or(0, |(i, _)| i)
+            .max(self.recent_start)
     }
 
     pub fn needs_older(&self, query: &Query) -> bool {

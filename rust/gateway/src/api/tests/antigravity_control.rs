@@ -194,8 +194,9 @@ pub(super) fn event(native: &Fixture, kind: crate::HookKind) -> anyhow::Result<c
         .join(".system_generated")
         .join("logs")
         .join("transcript.jsonl");
-    let body = json!({"conversationId":CID,"transcriptPath":transcript,"invocationNum":1,
-        "initialNumSteps":3,"terminationReason":"MODEL_STOP","fullyIdle":true});
+    let body = json!({"conversationId":CID,"rootConversationId":CID,"hookEventName":kind.native_name(),
+        "transcriptPath":transcript,"invocationNum":1,"initialNumSteps":3,
+        "terminationReason":"NO_TOOL_CALL","fullyIdle":true,"executionNum":0,"continuationActive":false});
     crate::HookEvent::parse(kind, &serde_json::to_vec(&body)?)
 }
 
@@ -364,6 +365,7 @@ async fn antigravity_tool_approval_expires_on_stop_reconnect_and_turn_change() -
     active["trajectorySummaries"][CID]["lastUserInputStepIndex"] = json!(1);
     let (fixture, _) = connected(&native, active.clone()).await?;
     let mut payload = serde_json::to_value(event(&native, HookKind::PreInvocation)?)?;
+    payload["hookEventName"] = json!("PreToolUse");
     payload["toolCall"] = json!({"name":"run_command","args":{"CommandLine":"fixture-command","secret":"never-forward"}});
     let tool = crate::HookEvent::parse(HookKind::PreToolUse, &serde_json::to_vec(&payload)?)?;
     let server = reads(&native, active.clone());

@@ -48,6 +48,12 @@ case "$root" in /tmp/cmb-reg.????????) ;; *) exit 1 ;; esac
 trap 'rm -rf -- "$root"' EXIT
 profile="$root/config 1"
 mkdir "$profile" "$profile/sessions" "$root/empty"
+mkdir -p "$root/claude/projects/demo"
+cat > "$root/claude/projects/demo/12345678-1234-4234-9234-123456789012.jsonl" <<'HISTORY'
+{"type":"user","uuid":"question","cwd":"/work","sessionId":"12345678-1234-4234-9234-123456789012","message":{"role":"user","content":"question"}}
+{"type":"assistant","uuid":"reply","sessionId":"12345678-1234-4234-9234-123456789012","message":{"role":"assistant","content":"answer"}}
+{"type":"system","subtype":"turn_duration","parentUuid":"reply","sessionId":"12345678-1234-4234-9234-123456789012","timestamp":"2026-01-01T00:02:05Z","durationMs":125000}
+HISTORY
 ln -s "$profile" "$root/alias"
 printf '%s\n' "$root"
 read -r _
@@ -134,11 +140,46 @@ read -r _ || true"#]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         result["accounts"]
     );
     verify_codex_import(&console, &read, &removed).await?;
+    verify_claude_history(&console, &distro, &user, &root).await?;
     writeln!(input, "replace")?;
     assert_eq!(output.next().context("no directory change")??, "replaced");
     assert!(console.action("cliAccess", read).await.is_err());
     drop(input);
     ensure!(fixture.wait()?.success());
+    Ok(())
+}
+
+async fn verify_claude_history(
+    console: &Console,
+    distro: &str,
+    user: &str,
+    root: &str,
+) -> Result<()> {
+    use bridge_domain::WslProvider;
+    let profile = bridge_storage::WslProfile::new(
+        WslProvider::Claude,
+        distro,
+        user,
+        &format!("{root}/claude"),
+        "Isolated Claude",
+    )?;
+    let target = json!({"transport":"wsl","hostId":profile.id});
+    let list = || console.action("claudeSessions", json!({"target":target}));
+    ensure!(list().await.is_err());
+    console
+        .directory
+        .add_wsl_profile(WslProvider::Claude, profile, None, || Ok(()))?;
+    let sessions = list().await?;
+    let row = &sessions["sessions"][0];
+    ensure!(row["host"] == target["hostId"] && row["runtime"] == "wsl");
+    let page = json!({"id":row["id"],"target":target,"limit":1});
+    let history = console.action("claudeHistory", page).await?;
+    ensure!(history["readOnly"] == true && history["capabilities"]["resume"] == false);
+    let answer = &history["messages"][0];
+    ensure!(answer["text"] == "answer" && answer["turnCompletionKnown"] == true);
+    ensure!(answer["turnStartedAt"] == 1_767_225_600_000_u64);
+    ensure!(answer["turnCompletedAt"] == 1_767_225_725_000_u64);
+    ensure!(console.claude_live_sessions.read().await.is_empty());
     Ok(())
 }
 

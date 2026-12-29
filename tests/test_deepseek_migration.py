@@ -7,8 +7,8 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from bridge.clients.deepseek.adapter import DeepSeek, MARKER, BRIDGE_REVISION
-from bridge.clients.errors import BridgeUnavailable
-from bridge.clients.deepseek.setup import insertion, legacy_account_configured
+from bridge.clients.errors import BridgeUnavailable, ResumePreflightBlocked
+from bridge.clients.deepseek.setup import insertion
 from bridge.clients.deepseek import provenance
 
 
@@ -151,7 +151,7 @@ class DeepSeekMigrationTests(unittest.TestCase):
         result = self.new.ensure_installed()
         self.assertTrue(result['reused'])
         self.assertTrue(result['legacyProtocol'])
-        self.assertTrue(result['protocolReady'])
+        self.assertFalse(result['protocolReady'])
         self.assertTrue(result['restartRequired'])
         self.assertEqual(self.new.directory, self.old.directory)
         self.assertEqual(self.new.receipts_path, self.old.directory.parent/'requests.sqlite')
@@ -159,7 +159,7 @@ class DeepSeekMigrationTests(unittest.TestCase):
         self.assertEqual(snapshot, {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in snapshot})
         self.assertTrue(self.new.ensure_installed()['reused'])
 
-    def test_real_compatible_artifact_survives_gateway_source_change_without_writes(self):
+    def test_previous_artifact_requires_update_without_scan_writes(self):
         for crlf in (False, True):
             self.installed_artifact('revision11-host.mjs', 11, crlf=crlf)
             before = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in
@@ -167,7 +167,7 @@ class DeepSeekMigrationTests(unittest.TestCase):
             adapter = DeepSeek(self.new_path, self.home)
             found = adapter.discover_existing()
             self.assertTrue(found['reused'])
-            self.assertFalse(found['updateRequired'])
+            self.assertTrue(found['updateRequired'])
             self.assertEqual(adapter.receipts_path, self.old.directory.parent/'requests.sqlite')
             self.assertEqual(before, {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in before})
             self.assertFalse(self.new_path.exists())
@@ -273,54 +273,45 @@ class DeepSeekMigrationTests(unittest.TestCase):
             self.assertEqual(self.profile.read_text(), value)
         self.assertFalse(self.new_path.exists())
 
-    def test_legacy_ready_requires_matching_live_catalog_and_stored_grant(self):
+    def test_grant_and_old_status_never_enable_an_unversioned_host(self):
         self.legacy()
         self.grant()
         self.new.ensure_installed()
         (self.old.directory/'endpoint.json').write_text('{"port":32123,"pid":4321}')
-        responses = {'status': {'connected': True}, 'list': {'sessions': [{'id': 'native-one'}]},
-                     'catalog': {'models': [{'id': 'deepseek-account/deepseek-flash'}]}}
+        actions = []
         class Opener:
             def open(self, request, timeout):
-                return io.BytesIO(json.dumps(responses[json.loads(request.data)['action']]).encode())
+                actions.append(json.loads(request.data)['action'])
+                return io.BytesIO(b'{"connected":true,"configured":true,"nativeQuit":true}')
         with patch('bridge.clients.deepseek.adapter.urllib.request.build_opener', return_value=Opener()):
             status = self.new.call('status')
-            self.assertTrue(status['configured'])
             self.assertTrue(status['updateRequired'])
-            self.assertEqual(status['configurationEvidence'], 'stored-account-and-catalog')
+            self.assertNotIn('configured', status)
+            self.assertNotIn('nativeQuit', status)
             self.assertNotIn('private-test-token', json.dumps(status))
-            responses['catalog']['models'] = [{'id': 'other/model'}]
-            self.assertFalse(self.new.call('status')['configured'])
-            self.grant(token='')
-            self.assertFalse(self.new.call('status')['configured'])
+            with self.assertRaises(ResumePreflightBlocked):
+                self.new.call('catalog')
+        self.assertEqual(actions, ['status', 'status'])
 
-    def test_loaded_revision_and_missing_detail_capabilities_do_not_claim_modern_controls(self):
+    def test_detail_requires_current_status_and_explicit_capabilities(self):
         self.new.ensure_installed()
         (self.old.directory/'endpoint.json').write_text('{"port":32123,"pid":4321}')
-        responses = {'status': {'connected': True, 'configured': True}, 'detail': {
-            'session': {'id': 'native-one'}, 'records': [{'event': {'seq': 1, 'type': 'assistant/message',
-            'data': {'message': {'content': [{'type': 'text', 'text': 'old history'}]}}}}]}}
+        responses = {'status': {'connected': True, 'configured': True},
+                     'detail': {'session': {'id': 'native-one'}, 'records': []}}
+        actions = []
         class Opener:
             def open(self, request, timeout):
-                return io.BytesIO(json.dumps(responses[json.loads(request.data)['action']]).encode())
+                actions.append(json.loads(request.data)['action'])
+                return io.BytesIO(json.dumps(responses[actions[-1]]).encode())
         with patch('bridge.clients.deepseek.adapter.urllib.request.build_opener', return_value=Opener()):
-            self.assertTrue(self.new.call('status')['updateRequired'])
-            detail = self.new.call('detail', 'native-one')
-            self.assertEqual(detail['messages'][0]['text'], 'old history')
-            self.assertFalse(detail['capabilities']['attachments'])
-            self.assertFalse(detail['capabilities']['send'])
-            self.assertIn('更新', detail['notice'])
+            with self.assertRaises(ResumePreflightBlocked):
+                self.new.call('detail', 'native-one')
+            self.assertEqual(actions, ['status'])
             responses['status']['bridgeRevision'] = BRIDGE_REVISION
-            self.assertFalse(self.new.call('status')['updateRequired'])
-
-    def test_credential_metadata_check_never_accepts_empty_foreign_or_executable_yaml(self):
-        self.grant()
-        self.assertTrue(legacy_account_configured(self.home))
-        for kwargs in ({'issuer': 'https://another.example'}, {'token': ''}, {'kind': 'api-key'}):
-            self.grant(**kwargs)
-            self.assertFalse(legacy_account_configured(self.home))
-        self.grant().write_text('version: 1\nrecords: !!js "never execute"')
-        self.assertFalse(legacy_account_configured(self.home))
+            with self.assertRaises(BridgeUnavailable):
+                self.new.call('detail', 'native-one')
+            responses['detail']['capabilities'] = {'send': False}
+            self.assertEqual(self.new.call('detail', 'native-one')['capabilities'], {'send': False})
 
     def test_manager_restores_only_a_verified_saved_connector_directory(self):
         from bridge.clients.manager import DesktopSessions
@@ -544,36 +535,29 @@ class DeepSeekMigrationTests(unittest.TestCase):
             self.new.update_existing()
         self.assertEqual((self.old.directory/'mobile-host.mjs').read_bytes(), original)
 
-    def test_confirmed_restart_updates_source_and_waits_for_new_loaded_revision(self):
-        self.legacy()
+    def test_running_old_host_cannot_be_restarted_even_when_it_claims_native_quit(self):
+        original = self.legacy()
         manager = self.migration_manager()
         manager.config['enabled'] = {'deepseek': True}
-        live = {'connected': True, 'configured': True, 'updateRequired': True, 'bridgeRevision': 3}
-        def call(adapter, action, *args):
-            return dict(live) if action == 'status' else {'complete': True, 'bridgeRevision': 3, 'sessions': []}
-        with patch.object(DeepSeek, 'call', autospec=True, side_effect=call), \
+        live = {'connected': True, 'nativeQuit': True, 'updateRequired': True, 'bridgeRevision': 11}
+        with patch.object(DeepSeek, 'call', return_value=live) as call, \
+                patch('bridge.clients.lifecycle.stop_deepseek') as stop, \
                 patch('bridge.clients.lifecycle.launch_deepseek') as launch:
             manager.scan()
-            manager.connect_deepseek(restart=True)
-            launch.assert_called_once()
-            self.assertNotIn('restart', launch.call_args.kwargs)
-            self.assertEqual((self.old.directory/'mobile-host.mjs').read_bytes(),
-                             Path(__file__).resolve().parents[1].joinpath('bridge/clients/deepseek/host.mjs').read_bytes())
-            row = next(row for row in manager.scan()['clients'] if row['id'] == 'deepseek')
-            self.assertEqual(row['setupStatus'], 'restart-required')
-            self.assertFalse(row['configured'])
-            live.update(bridgeRevision=BRIDGE_REVISION, updateRequired=False)
-            row = next(row for row in manager.clients(refresh=True)['clients'] if row['id'] == 'deepseek')
-            self.assertEqual(row['setupStatus'], 'ready')
-            self.assertTrue(row['configured'])
+            with self.assertRaisesRegex(ValueError, '无法核对任务状态'):
+                manager.connect_deepseek(restart=True)
+            self.assertTrue(all(item.args[0] == 'status' for item in call.call_args_list))
+            stop.assert_not_called()
+            launch.assert_not_called()
+            self.assertEqual((self.old.directory/'mobile-host.mjs').read_bytes(), original)
 
     def test_failed_launch_retains_pending_upgrade_without_rewriting_credentials(self):
         self.legacy()
         manager = self.migration_manager()
         before = (self.old.directory/'connection.json').read_bytes()
-        def call(adapter, action, *args):
-            return {'connected': True, 'configured': True, 'updateRequired': True, 'bridgeRevision': 3} if action == 'status' else {'complete': True, 'bridgeRevision': 3, 'sessions': []}
-        with patch.object(DeepSeek, 'call', autospec=True, side_effect=call), \
+        stopped = {'running': False, 'pids': [], 'mainPids': [], 'runtimePids': [], 'unknown': False}
+        with patch('bridge.clients.lifecycle.inspect_client', return_value=stopped), \
+                patch.object(DeepSeek, 'call', side_effect=BridgeUnavailable('stopped')), \
                 patch('bridge.clients.lifecycle.launch_deepseek', side_effect=OSError('fixture launch failed')):
             manager.scan()
             with self.assertRaisesRegex(OSError, 'launch failed'):
@@ -586,15 +570,14 @@ class DeepSeekMigrationTests(unittest.TestCase):
             self.assertFalse(row['configured'])
             self.assertEqual(row['setupStatus'], 'restart-required')
 
-    def test_confirmed_restart_refuses_active_tasks_or_pending_questions_before_upgrade(self):
-        self.legacy()
+    def test_confirmed_restart_refuses_active_tasks_or_pending_questions(self):
         manager = self.migration_manager()
         self.new.ensure_installed()
         manager.adapters['deepseek'] = self.new
         source = self.old.directory/'mobile-host.mjs'
         before = source.read_bytes()
         for session in [{'status': 'active'}, {'status': 'idle', 'requests': [{'id': 'pending'}]}]:
-            with patch.object(self.new, 'call', side_effect=lambda action: {'connected': True, 'bridgeRevision': 3} if action == 'status' else {'complete': True, 'bridgeRevision': 3, 'sessions': [session]}), \
+            with patch.object(self.new, 'call', side_effect=lambda action: {'connected': True, 'bridgeRevision': BRIDGE_REVISION} if action == 'status' else {'complete': True, 'bridgeRevision': BRIDGE_REVISION, 'sessions': [session]}), \
                     patch('bridge.clients.lifecycle.launch_deepseek') as launch:
                 with self.assertRaisesRegex(ValueError, '运行或等待确认'):
                     manager.connect_deepseek(restart=True)

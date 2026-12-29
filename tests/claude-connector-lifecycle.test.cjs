@@ -2,8 +2,8 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const {webcrypto,createHmac}=require('node:crypto');
 const template=fs.readFileSync('bridge/clients/claude/connector.js','utf8');
-const config=(cwd,generation)=>({cwd,request:'request.json',response:'response.json',token:generation,generation,reconnect:true,connectorRevision:8,inspectionMarker:generation});
-const packet=(cfg,value)=>{const payload=JSON.stringify({generation:cfg.generation,...value});return JSON.stringify({payload,signature:createHmac('sha256',cfg.token).update(payload).digest('hex')});};
+const config=(cwd,generation)=>({cwd,request:'request.json',response:'response.json',token:generation,generation,reconnect:true,connectorRevision:20,inspectionMarker:generation});
+const packet=(cfg,value)=>{const payload=JSON.stringify({connectorRevision:cfg.connectorRevision,generation:cfg.generation,...value});return JSON.stringify({payload,signature:createHmac('sha256',cfg.token).update(payload).digest('hex')});};
 const waitFor=async predicate=>{const until=Date.now()+3000;while(!predicate()){if(Date.now()>until)throw Error('timeout');await new Promise(resolve=>setTimeout(resolve,10));}};
 function runtime(configs,{fastTimeouts=false}={}){
  const requests=new Map(configs.map(cfg=>[cfg.cwd,packet(cfg,{type:'idle',seq:0})]));
@@ -53,30 +53,38 @@ test('foreign gateway takes over only after the old writer acknowledges the idle
  ui.window.__claudeMobileBridge.stop();await Promise.all([oldRunning,newRunning]);
  assert.equal(ui.api.setAvailableCodeModels,ui.original);
 });
-for(const [from,to] of [[14,15],[14,16],[15,16],[14,17],[15,17],[16,17],[14,18],[15,18],[16,18],[17,18],[14,19],[18,19],[19,20],[20,21]])test('verified idle file handoff from '+from+' to '+to,async()=>{
- const first={...config('/gateway-a','first'),connectorRevision:from},second={...config('/gateway-b','second'),connectorRevision:to},ui=runtime([first,second]);
- const oldRunning=ui.inject(first);await waitFor(()=>ui.writes.length>0);
- if(from <= 19) {
-  const old=ui.window.__claudeMobileBridge, status=old.status.bind(old);
-  old.status=()=>{const value=status(); delete value.idleHandoffProtocol; return value;};
- }
- const newRunning=ui.inject(second);await waitFor(()=>ui.writes.some(row=>row.handoffId));
- const offer=ui.writes.findLast(row=>row.handoffId);
- ui.requests.set(first.cwd,packet(first,{type:'handoff-ack',seq:0,handoffId:offer.handoffId}));
- await waitFor(()=>ui.window.__claudeMobileBridge?.owns(second.cwd));
- ui.window.__claudeMobileBridge.stop();await Promise.all([oldRunning,newRunning]);assert.equal(ui.nativeStops(),0);
-});
-test('incompatible handoff and downgrade preserve the active renderer',async()=>{
- const first={...config('/gateway-a','first'),connectorRevision:20},second={...config('/gateway-b','second'),connectorRevision:19},ui=runtime([first,second]);
+test('old or unknown revisions never release even a suspended or same-workspace owner',async()=>{
+ const first=config('/gateway-a','first'),second=config('/gateway-b','second'),ui=runtime([first,second]);
  const running=ui.inject(first);await waitFor(()=>ui.writes.length>0);
  const old=ui.window.__claudeMobileBridge, status=old.status.bind(old);
  try {
-  await assert.rejects(ui.inject(second),/旧版 Claude/);
-  old.status=()=>({...status(),idleHandoffProtocol:99});
-  await assert.rejects(ui.inject({...second,connectorRevision:21}),/旧版 Claude/);
-  assert.equal(ui.window.__claudeMobileBridge,old);
+  for(const fields of [{connectorRevision:19},{connectorRevision:21},{connectorRevision:undefined},
+                        {idleHandoffProtocol:undefined},{idleHandoffProtocol:99}]) {
+   for(const suspended of [false,true]) {
+    old.status=()=>({...status(),...fields,suspended});
+    await assert.rejects(ui.inject(first),/旧版 Claude/);
+    await assert.rejects(ui.inject(second),/旧版 Claude/);
+    assert.equal(ui.window.__claudeMobileBridge,old);
+    assert.equal(status().stopped,false);
+   }
+  }
   assert.equal(ui.writes.some(row=>row.handoffId),false);
  } finally { old.stop();await running; }
+});
+test('a signed earlier gateway cannot reconnect or dispatch through a current renderer',async()=>{
+ const cfg=config('/gateway-a','first'),ui=runtime([cfg]);
+ ui.requests.set(cfg.cwd,packet(cfg,{type:'idle',seq:0,connectorRevision:undefined}));
+ await assert.rejects(ui.inject(cfg),/已过期/);
+ assert.equal(ui.window.__claudeMobileBridge,undefined);
+ ui.requests.set(cfg.cwd,packet(cfg,{type:'idle',seq:0}));
+ const running=ui.inject(cfg);await waitFor(()=>ui.writes.length>0);
+ try {
+  ui.delayNextRead();await waitFor(()=>ui.readPending());
+  ui.releaseRead(packet(cfg,{type:'request',seq:1,connectorRevision:19,surface:'code',method:'sendMessage',args:['session-0','old'],expires:Date.now()/1000+10}));
+  ui.requests.set(cfg.cwd,packet(cfg,{type:'stop',seq:2}));
+  await waitFor(()=>ui.window.__claudeMobileBridge.status().suspended);
+  assert.deepEqual(ui.calls,[]);
+ } finally { ui.window.__claudeMobileBridge.stop();await running; }
 });
 test('two injectors awaiting one handoff cannot both own the renderer',async()=>{
  const oldCfg=config('/gateway-a','first'),b=config('/gateway-b','second'),c=config('/gateway-c','third');

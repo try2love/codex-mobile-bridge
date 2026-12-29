@@ -8,6 +8,8 @@ Status: implemented
 
 ## Decision
 
+当前 CLI 与 Windows App 的八份事件定义逐字节相同。按[当前 AI 协议](../simplification/2026-12-28-current-ai-protocols.md)区分回合、条目与正文。回合身份只取自 `turn.id`，开始状态为 `inProgress`，结束状态限于 `completed`、`failed`、`interrupted`，均要求 `items` 数组。条目事件要求外层回合编号、内层条目编号和对应的毫秒时间戳。正文仅取 `delta`，推理另验内容或摘要索引。字段混用会使不同消费者选择不同身份，因此失效唤醒和时间线复用同一解析，待审批只由有效的回合结束事件按回合清理。
+
 `bridge-codex` 在已完成 Windows x64 owner 与 proxy generation 核验的 `LiveCodexThread` 内增加有界 `TimelineReducer`。它只接受匹配 thread UUID、无 JSON-RPC `id` 的以下通知：`turn/started`、`turn/completed`、`item/started`、`item/completed`、`item/agentMessage/delta`、`item/commandExecution/outputDelta`、`item/reasoning/textDelta` 和 `item/reasoning/summaryTextDelta`。turn/item 身份必须存在且有界，文本最多 64 KiB；解析失败、未知方法、错线程和 server request 全部丢弃。归约结果只包含 thread/turn/item 身份、受限类型、文本和状态，不携带原始 params、cwd、路径、工具参数、权限或认证字段。
 
 `LiveCodexThread` 以容量 256 的只读内存窗口保存类型化结果，并通过有界广播唤醒本机 `/events` SSE。SSE 仍发送经过 `timeline::view` 的授权快照，不发送原始 JSON-RPC 或未经投影的 delta；事件唤醒只减少等待下一次状态读取的延迟。generation 改变、连接断开或广播落后时清空窗口并沿用现有 owner-核验的 `thread/read` 失效/恢复路径，不能把内存窗口当作原生 replay 日志，也不自动重放写操作。

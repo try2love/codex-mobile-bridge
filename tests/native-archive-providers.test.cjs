@@ -2,7 +2,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 const {webcrypto}=require('node:crypto');
 async function claude({restore=true}={}){
- const config={cwd:'/fixture',transport:'cdp',token:'fixture',generation:'run',connectorRevision:12},calls=[];
+ const config={cwd:'/fixture',transport:'cdp',token:'fixture',generation:'run',connectorRevision:20},calls=[];
  const root={sessionId:'root',isRunning:false,isArchived:false,pendingToolPermissions:[]},child={sessionId:'child',spawnedFrom:{sessionId:'root'},isRunning:false,isArchived:false};
  const unrelated={sessionId:'other',isRunning:true,isArchived:false};
  const api={getAll:async()=>[root,child,unrelated],getSession:async id=>[root,child,unrelated].find(row=>row.sessionId===id),interrupt:async id=>{calls.push(['interrupt',id]);[root,child,unrelated].find(row=>row.sessionId===id).isRunning=false;},loadArchivedSessions:async()=>{calls.push(['metadata']);},archive:async(...args)=>{calls.push(['archive',...args]);root.isArchived=true;child.isArchived=true;},...restore?{unarchive:async(...args)=>{calls.push(['unarchive',...args]);root.isArchived=false;}}:{}};
@@ -19,6 +19,20 @@ test('Claude Code native archive is reversible and preserves worktree; Cowork do
  assert.deepEqual(JSON.parse(JSON.stringify(ui.calls)),[['archive','root',{cleanupWorktree:false}],['unarchive','root']]);
  await ui.invoke('mobileList',[]);assert.deepEqual(ui.calls.at(-1),['metadata']);
  assert.match((await ui.invoke('mobileArchive',['root',{archived:true}],'cowork')).error,/不支持/);
+});
+test('signed archive scope cannot stop newly active or replaced descendants',async()=>{
+ const ui=await claude();
+ const expected=(await ui.invoke('mobileArchiveState')).result;
+ const archive=()=>ui.invoke('mobileArchive',['root',{archived:true,disconnect:true,expected}]);
+ ui.child.isRunning=true;
+ assert.equal((await archive()).result.archiveNotSent,true);
+ ui.child.isRunning=false;
+ ui.child.sessionId='replacement';
+ assert.equal((await archive()).result.archiveNotSent,true);
+ ui.child.sessionId='child';
+ ui.root.cwd='/changed';
+ assert.equal((await archive()).result.archiveNotSent,true);
+ assert.deepEqual(ui.calls,[]);
 });
 test('Claude archive refuses descendants, pending input, background activity and unknown runtime before any native write',async()=>{
  const ui=await claude();ui.child.isRunning=true;
@@ -39,7 +53,7 @@ test('DSH legacy archive stays idle-only; confirmed archive stops and verifies b
  const endpoint=path.join(folder,'endpoint.json'),configPath=path.join(folder,'config.json');await fsp.writeFile(configPath,JSON.stringify({token:'fixture',endpoint}));
  const row={sessionId:'native',cwd:'/original',running:false,projections:{values:{}}},calls=[],disposers=[],handlers=new Map();let nativeBusy=false;
  const registry={archivedSessionIds:[],async archiveSession(sid,options){calls.push(['archive',sid,options]);if(nativeBusy){const error=Object.assign(new Error('active descendant'),{name:'WorkspaceActiveSessionError',sessionId:sid,activity:[{kind:'subagent'}]});throw error;}this.archivedSessionIds=[sid];},async unarchiveSession(sid){calls.push(['unarchive',sid]);this.archivedSessionIds=[];}};
- const ctx={sessionController:{list:async()=>({items:[row]})},workspaceRegistry:registry,permissionPresets:{catalog:()=>({options:[],defaultPreset:'workspace-write'})},agents:{list:()=>[]},on:(name,fn)=>handlers.set(name,fn),effect:setup=>disposers.push(setup())};
+ const ctx={sessionController:{list:async()=>({items:[row]})},workspaceRegistry:registry,profileContext:{runtimeVersion:'0.4.0-rc.1'},permissionPresets:{catalog:()=>({options:[],defaultPreset:'workspace-write'})},agents:{list:()=>[]},on:(name,fn)=>handlers.set(name,fn),effect:setup=>disposers.push(setup())};
  try{
   await apply(ctx,{configPath});const {port}=JSON.parse(await fsp.readFile(endpoint,'utf8'));
   const invoke=async(action,body={})=>{const response=await fetch(`http://127.0.0.1:${port}/mobile`,{method:'POST',headers:{Authorization:'Bearer fixture','Content-Type':'application/json'},body:JSON.stringify({action,sid:'native',body})});return {status:response.status,value:await response.json()};};

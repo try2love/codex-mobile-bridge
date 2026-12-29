@@ -19,13 +19,39 @@ MAX_FRAME_BYTES = 4 * 1024 * 1024
 _FRAME_READ_TIMEOUT = 10.0
 _MAX_CLIENT_CONCURRENCY = 64
 _MAX_TRACKED_SESSIONS = 512
+_HOOK_NAMES = {
+    'session_start': 'SessionStart', 'pre_invocation': 'PreInvocation', 'post_invocation': 'PostInvocation',
+    'pre_tool_use': 'PreToolUse', 'post_tool_use': 'PostToolUse', 'stop': 'Stop',
+}
 
 
 def conversation_id(payload):
-    if not isinstance(payload, dict):
+    if not isinstance(payload, dict) or any(key in payload for key in (
+            'conversation_id', 'root_conversation_id', 'transcript_path', 'artifact_directory_path')):
         return ''
-    value = payload.get('conversationId') or payload.get('conversation_id')
-    return value.strip() if isinstance(value, str) else ''
+    value = payload.get('conversationId')
+    return value if isinstance(value, str) else ''
+
+
+def _native_identity(event, payload):
+    if event not in _HOOK_NAMES or payload.get('hookEventName') != _HOOK_NAMES[event]:
+        return False
+    for value in (conversation_id(payload), payload.get('rootConversationId')):
+        if not isinstance(value, str):
+            return False
+        try:
+            identifier = uuid.UUID(value)
+        except ValueError:
+            return False
+        if not identifier.int or str(identifier) != value.lower():
+            return False
+    return any(isinstance(payload.get(key), str) and payload[key].strip()
+               for key in ('transcriptPath', 'artifactDirectoryPath'))
+
+
+def _counter(payload, key):
+    value = payload.get(key)
+    return value if type(value) is int and 0 <= value < 2 ** 64 else None
 
 
 def _read_frame(conn):
@@ -227,8 +253,7 @@ class HookIPCServer:
                     payload = {}
                 conn.settimeout(APPROVAL_TIMEOUT + 10.0)
                 try:
-                    cid = self._resolve_cid(payload)
-                    resp = self._dispatch_resolved(cid, event, payload)
+                    resp = self.dispatch_hook_event(event, payload)
                 except Exception as exc:
                     LOG.warning('Antigravity hook dispatch failed: %s', type(exc).__name__)
                     return
@@ -246,23 +271,36 @@ class HookIPCServer:
         return (
             self.session_resolver(payload)
             if self.session_resolver
-            else str(payload.get('conversationId') or '').strip()
+            else conversation_id(payload)
         )
 
     def dispatch_hook_event(self, event, payload):
         """Process a hook event payload and return the Antigravity stdout JSON dict."""
+        fallback = {'decision': 'ask'} if event == 'pre_tool_use' else {}
+        if not isinstance(payload, dict) or not _native_identity(event, payload):
+            return fallback
         cid = self._resolve_cid(payload)
+        if not cid:
+            return fallback
+        invocation = event in ('pre_invocation', 'post_invocation')
+        if any('_' in key for key in payload) or (invocation and (
+                _counter(payload, 'invocationNum') is None or _counter(payload, 'initialNumSteps') is None)):
+            with self._lock:
+                if invocation and cid in self._stop_requests:
+                    return {'terminationBehavior': 'terminate'}
+            return fallback
+        if event == 'stop' and (_counter(payload, 'executionNum') is None
+                or type(payload.get('continuationActive')) is not bool
+                or type(payload.get('fullyIdle')) is not bool
+                or not isinstance(payload.get('terminationReason'), str)):
+            return fallback
+        if event == 'pre_tool_use':
+            call = payload.get('toolCall')
+            if not isinstance(call, dict) or not isinstance(call.get('args'), dict) or not call.get('name'):
+                return fallback
+            if call['name'] == 'run_command' and any(key in call['args'] for key in ('command', 'cwd')):
+                return fallback
         return self._dispatch_resolved(cid, event, payload)
-
-    @staticmethod
-    def _extract_nonneg_int(payload, *keys):
-        if not isinstance(payload, dict):
-            return None
-        values = [payload[key] for key in keys if key in payload]
-        if (not values or any(type(value) is not int or value < 0 for value in values)
-                or any(value != values[0] for value in values)):
-            return None
-        return values[0]
 
     def _prune_session_maps_locked(self):
         if (len(self._heartbeats) <= _MAX_TRACKED_SESSIONS
@@ -304,7 +342,7 @@ class HookIPCServer:
                     self._surface_hints[cid] = transcript_path
                     self._prune_session_maps_locked()
             return self._handle_pre_invocation(cid, payload)
-        initial_steps = self._extract_nonneg_int(payload, 'initialNumSteps', 'initial_num_steps')
+        initial_steps = _counter(payload, 'initialNumSteps')
         with self._lock:
             if cid not in self._stop_requests:
                 self._heartbeats[cid] = time.monotonic()
@@ -325,8 +363,8 @@ class HookIPCServer:
     def _handle_pre_invocation(self, cid, payload):
         if not cid:
             return {}
-        invocation_num = self._extract_nonneg_int(payload, 'invocationNum', 'invocation_num')
-        initial_steps = self._extract_nonneg_int(payload, 'initialNumSteps', 'initial_num_steps')
+        invocation_num = _counter(payload, 'invocationNum')
+        initial_steps = _counter(payload, 'initialNumSteps')
         with self._lock:
             if cid not in self._stop_requests:
                 self._heartbeats[cid] = time.monotonic()
@@ -460,7 +498,7 @@ class HookIPCServer:
     def _handle_post_invocation(self, cid, payload=None):
         if not cid:
             return {}
-        initial_steps = self._extract_nonneg_int(payload, 'initialNumSteps', 'initial_num_steps')
+        initial_steps = _counter(payload, 'initialNumSteps')
         with self._lock:
             if cid in self._stop_requests:
                 # A stopped invocation cannot re-enable tools or queued delivery.
@@ -481,12 +519,12 @@ class HookIPCServer:
     def _handle_stop(self, cid, payload):
         if not cid:
             return {}
-        reason = str(payload.get('terminationReason') or '').lower()
         with self._lock:
             if cid in self._stop_requests:
                 self._heartbeats.pop(cid, None)
                 return {}
-            if payload.get('fullyIdle') is not True or reason not in ('model_stop', 'no_tool_call'):
+            if (payload.get('fullyIdle') is not True or payload.get('terminationReason') != 'NO_TOOL_CALL'
+                    or payload.get('continuationActive') is not False or _counter(payload, 'executionNum') != 0):
                 self._heartbeats.pop(cid, None)
                 return {}
             texts = self._pop_queued_texts(cid)

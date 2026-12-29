@@ -6,6 +6,7 @@
  */
 (async () => {
   const config = __BRIDGE_CONFIG__;
+  if (config.connectorRevision !== 20) throw new Error('Claude 连接器修订不匹配，请重新初始化');
   const api = window['claude.web'];
   if (!api?.LocalSessions?.getAll || (config.transport !== 'cdp' && (!api.LocalSessions.readFileAtCwd || !api.LocalSessions.writeSessionFile))) {
     throw new Error('当前 Claude Desktop 不提供所需的本地文件接口');
@@ -22,63 +23,40 @@
       (config.inspectionMarker || config.generation) + ']');
     throw new Error(message);
   }
-  // Independent of transcript features. Older file connectors advertised only
-  // their renderer revision, up to the first release of this explicit protocol.
   const idleHandoffProtocol = 1;
   const existing = window.__claudeMobileBridge;
-  let sameOwner = false, canHandoff = false, safeLegacyStatus = false;
-  if (existing) {
-    let state;
+  function currentOwner() {
+    let state, sameOwner;
     try {
       state = existing.status();
-      // Early file connectors cleared busy at their reply deadline while the
-      // Desktop operation could still be running. Their status cannot fence it.
-      safeLegacyStatus = state?.transport === 'file' ?
-        typeof state.suspended === 'boolean' && typeof state.writing === 'boolean' :
-        state?.transport === 'cdp' && typeof state.busy === 'boolean';
-      // These bridge revisions share the signed idle handoff protocol.
-      const previous = state?.connectorRevision;
-      const compatible = state?.idleHandoffProtocol === undefined
-        ? previous === config.connectorRevision || (Number.isInteger(previous) && previous >= 14 && previous <= 19)
-        : state.idleHandoffProtocol === idleHandoffProtocol;
-      canHandoff = safeLegacyStatus && state.transport === 'file' && typeof existing.handoff === 'function' &&
-        compatible && Number.isInteger(previous) && previous <= config.connectorRevision;
-      if (typeof existing.owns === 'function') sameOwner = existing.owns(config.cwd) === true;
-      else if (state?.transport === 'file' && state.sessionId) {
-        // Legacy connectors expose only a session ID. Check Desktop's live
-        // session list before deciding whether that renderer is ours.
-        const rows = await api.LocalSessions.getAll();
-        const sessions = Array.isArray(rows) ? rows : rows?.sessions;
-        const session = sessions?.find(row => row.sessionId === state.sessionId);
-        sameOwner = sameWorkspace(session?.cwd);
-      }
-    } catch { /* Unknown ownership is occupied, never permission to replace. */ }
-    if (!state || state.busy && !state.handoffPending || state.writing ||
-        sameOwner && !safeLegacyStatus ||
-        !sameOwner && state.suspended !== true && !canHandoff) {
-      const message = state?.busy && !state.handoffPending || state?.writing ?
-        'Claude 桥接仍有请求进行中，请稍后重试连接' :
-        '旧版 Claude 桥接无法核验在途请求；请确认当前任务结束后重新加载或退出重开 Claude Desktop，再初始化新网关（只需迁移一次）';
-      ownerError(state?.busy && !state.handoffPending || state?.writing ? 'BUSY' : 'LEGACY', message);
-    }
+      sameOwner = existing.owns(config.cwd);
+    } catch { /* An unknown owner cannot release the renderer. */ }
+    if (state?.busy && !state.handoffPending || state?.writing)
+      ownerError('BUSY', 'Claude 桥接仍有请求进行中，请稍后重试连接');
+    const currentFile = state?.transport === 'file' && state.idleHandoffProtocol === idleHandoffProtocol &&
+      typeof state.suspended === 'boolean' && typeof state.writing === 'boolean' &&
+      typeof state.handoffPending === 'boolean' && typeof existing.handoff === 'function';
+    const currentCdp = state?.transport === 'cdp' && sameOwner === true;
+    if (state?.connectorRevision !== config.connectorRevision || typeof sameOwner !== 'boolean' ||
+        typeof state.busy !== 'boolean' || typeof existing.stop !== 'function' || !(currentFile || currentCdp))
+      ownerError('LEGACY', '旧版 Claude 桥接无法核验在途请求；请确认当前任务结束后重新加载或退出重开 Claude Desktop，再初始化新网关');
+    if (window.__claudeMobileBridge !== existing)
+      ownerError('UNCONFIRMED', 'Claude 桥接状态已变化，请刷新后重试连接');
+    return {state, sameOwner};
   }
+  if (existing) currentOwner();
   async function replaceExisting() {
     if (!existing) return;
-    let state;
-    try { state = existing.status(); } catch {
-      ownerError('UNCONFIRMED', 'Claude 桥接状态已变化，请刷新后重试连接');
-    }
-    if (!sameOwner && state?.suspended !== true) {
+    const {state, sameOwner} = currentOwner();
+    if (!sameOwner && !state.suspended) {
       let released = false;
-      try { released = canHandoff && await existing.handoff(config.cwd); } catch {}
-      if (!released)
+      try { released = await existing.handoff(config.cwd); } catch {}
+      if (released !== true)
         ownerError('UNCONFIRMED', '旧网关仍有未确认请求或未完成接替，请在旧网关检查结果后重试');
     }
-    try { state = existing.status(); } catch {
-      ownerError('UNCONFIRMED', 'Claude 桥接状态已变化，请刷新后重试连接');
-    }
-    if (!state || window.__claudeMobileBridge !== existing || state.busy || state.writing ||
-        !sameOwner && state.suspended !== true)
+    const after = currentOwner();
+    if (after.sameOwner !== sameOwner || after.state.transport !== state.transport ||
+        after.state.busy || !sameOwner && !after.state.suspended)
       ownerError('UNCONFIRMED', 'Claude 桥接状态已变化，请刷新后重试连接');
     try { existing.stop(); } catch {
       ownerError('UNCONFIRMED', 'Claude 桥接状态已变化，请刷新后重试连接');
@@ -100,12 +78,13 @@
     const signature = new Uint8Array(envelope.signature.match(/../g).map(v => parseInt(v, 16)));
     if (!await crypto.subtle.verify('HMAC', key, signature, encoder.encode(envelope.payload))) return null;
     const value = JSON.parse(envelope.payload);
+    if (value?.connectorRevision !== config.connectorRevision) return null;
     return value.generation === config.generation || config.reconnect ? value : null;
   }
   const surfaces = {code: 'LocalSessions', cowork: 'LocalAgentModeSessions'};
   const allowed = new Set(['getAll', 'getSession', 'getTranscript', 'sendMessage',
     'interrupt', 'stop', 'respondToToolPermission', 'start', 'getPermissionMode', 'archive', 'unarchive', 'loadArchivedSessions', 'delete', 'updateSession',
-    'setPermissionMode', 'setModel', 'setEffort', 'getDefaultEffort', 'getSupportedCommands', 'setThinkingSummariesWanted', 'getContextUsageSummary', 'getContextUsage',
+    'setPermissionMode', 'setModel', 'setEffort', 'getDefaultEffort', 'getSupportedCommands', 'setThinkingSummariesWanted', 'getContextUsageSummary',
     'listSessionDirectory', 'readSessionFile', 'readSessionImageAsDataUrl', 'readSessionPanelDocumentAsDataUrl']);
   const capabilities = Object.fromEntries(Object.entries(surfaces).map(([kind, name]) =>
     [kind, [...allowed].filter(method => typeof api[name]?.[method] === 'function')]));
@@ -119,14 +98,18 @@
   });
   const restore = [];
   for (const [kind, surface] of Object.entries(surfaces)) {
-    capabilities[kind].push('mobileCatalog', 'mobileProgress', 'mobileAccount');
+    capabilities[kind].push('mobileCatalog', 'mobileAccount');
     if(['getSession','getTranscript'].every(method=>typeof api[surface]?.[method]==='function'))capabilities[kind].push('mobileImage');
     if(kind==='code')capabilities[kind].push('mobileList');
     if(kind==='code'&&['checkTrust','saveTrust'].every(method=>typeof api[surface]?.[method]==='function'))capabilities[kind].push('mobileProjectTrust');
     if(kind==='code'&&['getAll','getSession','archive','unarchive'].every(method=>typeof api[surface]?.[method]==='function'))capabilities[kind].push('mobileArchiveState','mobileArchive');
-    if(typeof api[surface]?.getSession==='function'&&typeof api[surface]?.getTranscript==='function')capabilities[kind].push('mobileDetail','mobileHistoryPart');
-    if(kind==='code'&&typeof api[surface]?.getTranscriptTail==='function'&&typeof api[surface]?.getTranscriptPage==='function')capabilities[kind].push('mobileHistory');
-    else if(capabilities[kind].includes('mobileDetail'))capabilities[kind].push('mobileTranscriptWindow');
+    const history = kind==='code' ? ['getTranscriptTail','getTranscriptPage'] : ['getTranscript'];
+    if(history.every(method=>typeof api[surface]?.[method]==='function')){
+      capabilities[kind].push('mobileProgress');
+      if(typeof api[surface].getSession==='function'){
+        capabilities[kind].push('mobileDetail','mobileHistoryPart',kind==='code'?'mobileHistory':'mobileTranscriptWindow');
+      }
+    }
     if(kind==='code'&&typeof api[surface]?.forkSession==='function'&&typeof api[surface]?.getTranscript==='function')capabilities[kind].push('mobileFork');
     if(['getSession','updateSession'].every(method=>typeof api[surface]?.[method]==='function'))capabilities[kind].push('mobileRename');
   }
@@ -200,12 +183,12 @@
     const result={provider:'claude',readOnly:true,canManage:false,status:'unknown',current:null};
     if(typeof settings?.getLoginDesktop3pStatus==='function'){
       const value=await bounded(settings.getLoginDesktop3pStatus(),2500,'接入信息读取超时');
-      if(value?.enabled){
+      if(value?.enabled===true){
         result.status=value.thirdPartyConfigured&&!value.needsInteractiveAuth?'ready':'needs-login';
         result.current={kind:'api',label:typeof value.hybridOrganizationName==='string'&&value.hybridOrganizationName||
           (typeof value.provider==='string'?value.provider:'Claude Desktop'),
           ...(typeof value.provider==='string'?{provider:value.provider}:{})};
-      }else result.current={kind:'official',label:'Claude Desktop'};
+      }else if(value?.enabled===false)result.current={kind:'official',label:'Claude Desktop'};
     }
     result.groups=await Promise.all(Object.entries(surfaces).filter(([,name])=>typeof api[name]?.getAll==='function').map(async([surface,name])=>{
       const catalog=await mobileCatalog(api[name],surface,undefined,false);
@@ -225,7 +208,8 @@
       name:row.name,description:typeof row.description==='string'?row.description:'',
       ...(typeof row.builtin==='boolean'?{builtin:row.builtin}:{}),
       ...(typeof row.argumentHint==='string'?{argumentHint:row.argumentHint}:{}),
-      userInvocable:row.userInvocable!==false&&row.user_invocable!==false&&!row.hidden&&!row.disabled&&row.enabled!==false,
+      userInvocable:!('user_invocable' in row)&&(!('userInvocable' in row)||row.userInvocable===true)&&
+        !row.hidden&&!row.disabled&&!row.hostLineRunsOwn&&row.enabled!==false&&row.selectable!==false,
     }));
   }
   function transcriptRecord(row){
@@ -236,7 +220,7 @@
   }
   function sanitize(method, result) {
     if(method==='getSupportedCommands'&&Array.isArray(result))return publicCommands(result);
-    if (method === 'getContextUsageSummary' || method === 'getContextUsage') {
+    if (method === 'getContextUsageSummary') {
       if(!result||typeof result!=='object')return null;
       // Desktop's summary uses totalTokens/rawMaxTokens, not billing totals.
       const used=result.totalTokens,limit=result.rawMaxTokens;
@@ -371,10 +355,11 @@
     // parameters accept undefined, while null fails the image/tool schema.
     if(method==='sendMessage')return args.map((value,index)=>index>=2&&value===null?undefined:value);
     if (method !== 'getSupportedCommands') return args;
-    const options = args[0];
-    // Older assistants sent a bare session ID (or no argument).
-    return [typeof options === 'string' ? {sessionId:options} :
-      options && typeof options === 'object' && !Array.isArray(options) ? options : {}];
+    const [options] = args;
+    if(args.length!==1 || !options || typeof options!=='object' || Array.isArray(options) ||
+       typeof options.sessionId!=='string' || !options.sessionId || Object.keys(options).length!==1)
+      throw Error('技能查询需要当前会话标识');
+    return args;
   }
   async function mobileRename(target,id,options={}){
     const title=typeof options.title==='string'?options.title.trim():'';
@@ -394,9 +379,11 @@
     if(target!==api.LocalSessions||!capabilities.code.includes('mobileFork'))throw Error('当前 Claude 接入未提供原生分支接口');
     if(typeof options.id!=='string'||!/^[0-9a-f-]{36}$/i.test(options.id)||typeof options.messageId!=='string'||!options.messageId)throw Error('分支标识无效');
     const transcript=await target.getTranscript(id);
-    const anchor=Array.isArray(transcript)&&transcript.find(row=>row.uuid===options.messageId&&row.type==='assistant'&&
-      !['isSynthetic','isMeta','isSidechain','parent_tool_use_id','isCompactSummary'].some(key=>row[key]));
-    if(!anchor)throw Error('原消息已不可用，请刷新聊天后重试');
+    const matches=Array.isArray(transcript)&&transcript.filter(row=>row?.uuid===options.messageId);
+    const anchor=matches.length===1&&matches[0];
+    if(!anchor||anchor.type!=='assistant'||anchor.sessionId&&anchor.sessionId!==id||
+       ['isSynthetic','isMeta','isSidechain','parent_tool_use_id','isCompactSummary','isVirtual','isApiErrorMessage'].some(key=>anchor[key]))
+      throw Error('原消息已不可用，请刷新聊天后重试');
     // Use Desktop's own inclusive UUID cut and preserve the parent workspace.
     // The gateway receipt fences retries; a lost response must never fork again.
     return target.forkSession(id,'local_'+options.id,options.messageId);
@@ -417,6 +404,8 @@
     const scope=new Set([id]);let expanded=true;
     while(expanded){expanded=false;for(const row of all){if(scope.has(row.spawnedFrom?.sessionId)&&!scope.has(row.sessionId)){scope.add(row.sessionId);expanded=true;}}}
     const rows=[root,...all.filter(row=>row.sessionId!==id&&scope.has(row.sessionId))];
+    if(rows.length!==scope.size||rows.some(row=>typeof row.sessionId!=='string'||!row.sessionId)||
+       all.filter(row=>row.sessionId===id).length!==1)throw Error('归档目标或子会话状态无法确认');
     const nonempty=value=>Array.isArray(value)?value.length>0:value&&typeof value==='object'?true:!!value;
     const idle=row=>row&&row.isRunning===false&&typeof row.isArchived==='boolean'&&
       !row.turnRunning&&!row.starting&&!row.cliBootPending&&!row.hasBackgroundActivity&&!row.hasBackgroundWork&&!row.hasLiveWorkflows&&
@@ -428,14 +417,23 @@
   async function mobileArchive(target,id,options={}){
     if(typeof options.archived!=='boolean'||(options.disconnect!=null&&typeof options.disconnect!=='boolean')||options.disconnect&&!options.archived)throw Error('归档设置无效');
     let state=await mobileArchiveState(target,id);
+    if(options.expected){
+      const expected=options.expected;
+      const sorted=flags=>JSON.stringify(Object.entries(flags).sort(([a],[b])=>a<b?-1:a>b?1:0));
+      if(sorted(state.archiveFlags)!==sorted(expected.archiveFlags)||
+         JSON.stringify([...state.runningIds].sort())!==JSON.stringify([...expected.runningIds].sort())||
+         ['cwd','originCwd','userSelectedFolders','permissionMode','lastActivityAt','title'].some(key=>
+           JSON.stringify(state.session[key]??null)!==JSON.stringify(expected.session[key]??null)))
+        return {archiveNotSent:true,message:'聊天或子会话状态已变化，请刷新后重试'};
+    }
     if(options.disconnect){
       if(!state.runtimeKnown||state.runningIds.length&&typeof target.interrupt!=='function')return {archiveNotSent:true,message:'无法确认可停止的原生任务，未停止或归档'};
-      const scope=Object.keys(state.archiveFlags).sort().join(',');
+      const scope=JSON.stringify(Object.keys(state.archiveFlags).sort());
       for(const child of [...state.runningIds].reverse())await target.interrupt(child);
       const deadline=Date.now()+15000;
       do{
         state=await mobileArchiveState(target,id);
-        if(Object.keys(state.archiveFlags).sort().join(',')!==scope)throw Error('子会话范围已变化，尚未发送归档请求');
+        if(JSON.stringify(Object.keys(state.archiveFlags).sort())!==scope)throw Error('子会话范围已变化，尚未发送归档请求');
         if(state.archiveSafe)break;
         if(Date.now()>=deadline)throw Error('停止结果待核对，尚未发送归档请求');
         await new Promise(resolve=>setTimeout(resolve,100));
@@ -467,7 +465,7 @@
     return {mediaType:match[1],data:match[2]};
   }
   function transcriptWindow(rows,before,limit){
-    // Cowork and older Code builds only expose a full read. Bound the reply
+    // Cowork exposes a full read. Bound the reply
     // when a native UUID unambiguously locates every record across reads.
     const ids=new Set();
     for(const row of rows){
@@ -544,15 +542,24 @@
     }
     return detail;
   }
-  async function mobileDetail(target,generation,id,options={}){
-    const paged=target===api.LocalSessions&&capabilities.code.includes('mobileHistory');
+  function historyRows(surface,page){
+    return surface==='cowork' && Array.isArray(page) ? page : page?.messages;
+  }
+  async function mobileProgress(target,surface,id){
+    const page=surface==='code'?await target.getTranscriptTail(id,24):await target.getTranscript(id);
+    const rows=historyRows(surface,page);
+    if(!Array.isArray(rows))throw Error('历史进度响应无效');
+    return sanitize('getTranscript',rows.slice(-24));
+  }
+  async function mobileDetail(target,surface,generation,id,options={}){
+    const paged=surface==='code';
     const limit=Number.isInteger(options.historyLimit)&&options.historyLimit>=1&&options.historyLimit<=100?options.historyLimit:40;
     const before=options.historyBefore,windowed=!paged&&options.historyLimit===limit;
     if(before!=null&&(typeof before!=='string'||!before||!paged&&!windowed))throw Error('历史游标无效');
     const transcriptPromise=paged?(before?target.getTranscriptPage(id,before,limit):target.getTranscriptTail(id,limit)):target.getTranscript(id);
     const [session,page,context]=await Promise.all([target.getSession(id),transcriptPromise,mobileContextUsage(target,id)]);
     if(paged&&(!Array.isArray(page?.messages)||typeof page.hasMore!=='boolean'||before&&page.found!==true))throw Error('历史分页响应无效');
-    const raw=Array.isArray(page)?page:page?.messages??page?.transcript??page?.sessions;
+    const raw=historyRows(surface,page);
     if(!Array.isArray(raw))throw Error('历史分页响应无效');
     const {rows,hasMore,canShrink}=windowed?transcriptWindow(raw.filter(transcriptRecord),before,limit):
       {rows:raw,hasMore:paged&&page.hasMore,canShrink:paged};
@@ -563,19 +570,13 @@
     return historyReply(target,generation,id,detail,canShrink && limit>1 && rows.length>1 && options.historyLimit===limit);
   }
   async function mobileContextUsage(target,id){
-    const methods=['getContextUsageSummary','getContextUsage'].filter(method=>typeof target[method]==='function');
-    if(!methods.length)return {contextUsage:null,contextUsageStatus:'unsupported'};
-    // Desktop's summary is gated by the running CLI version. The older getter
-    // is also read-only and returns null instead of starting a dormant process.
-    // Share one deadline so this optional data never doubles detail latency.
-    const deadline=Date.now()+1500, timeout=new Error('Context unavailable');
-    for(const method of methods){
-      const remaining=deadline-Date.now();if(remaining<=0)break;
-      try{
-        const usage=sanitize(method,await bounded(target[method](id),remaining,timeout));
-        if(usage)return {contextUsage:usage,contextUsageStatus:'available'};
-      }catch(error){if(error===timeout)break;}
-    }
+    if (typeof target.getContextUsageSummary !== 'function')
+      return {contextUsage:null,contextUsageStatus:'unsupported'};
+    try {
+      const summary = await bounded(target.getContextUsageSummary(id),1500,'Context unavailable');
+      const usage = sanitize('getContextUsageSummary',summary);
+      if (usage) return {contextUsage:usage,contextUsageStatus:'available'};
+    } catch { /* An optional summary cannot prevent reading the transcript. */ }
     return {contextUsage:null,contextUsageStatus:'unavailable'};
   }
   if (config.transport === 'cdp') {
@@ -601,11 +602,11 @@
           if (msg.method === 'mobileArchiveState' && capabilities[msg.surface].includes('mobileArchiveState')) return {result:await mobileArchiveState(target,msg.args[0])};
           if (msg.method === 'mobileArchive' && capabilities[msg.surface].includes('mobileArchive')) return {result:await mobileArchive(target,msg.args[0],msg.args[1])};
           if (msg.method === 'mobileList') return {result:await bounded(mobileList(),30000,'读取会话超时')};
-          if (msg.method === 'mobileDetail' && capabilities[msg.surface].includes('mobileDetail')) return {result:await bounded(mobileDetail(target,msg.generation,msg.args[0],msg.args[1]),30000,'读取会话超时')};
+          if (msg.method === 'mobileDetail' && capabilities[msg.surface].includes('mobileDetail')) return {result:await bounded(mobileDetail(target,msg.surface,msg.generation,msg.args[0],msg.args[1]),30000,'读取会话超时')};
           if (msg.method === 'mobileHistoryPart' && capabilities[msg.surface].includes('mobileHistoryPart')) return {result:historyPart(target,msg.generation,...msg.args)};
           if (msg.method === 'mobileFork' && capabilities[msg.surface].includes('mobileFork')) return {result:await mobileFork(target,msg.args[0],msg.args[1])};
           if (msg.method === 'mobileRename' && capabilities[msg.surface].includes('mobileRename')) return {result:await mobileRename(target,msg.args[0],msg.args[1])};
-          if (msg.method === 'mobileProgress') { const page=msg.surface==='code'&&capabilities.code.includes('mobileHistory')?await target.getTranscriptTail(msg.args[0],24):await target.getTranscript(msg.args[0]); const rows=Array.isArray(page)?page:page?.messages; return {result:sanitize('getTranscript',Array.isArray(rows)?rows.slice(-24):[])}; }
+          if (msg.method === 'mobileProgress' && capabilities[msg.surface].includes('mobileProgress')) return {result:await mobileProgress(target,msg.surface,msg.args[0])};
           if (!allowed.has(msg.method) || typeof target[msg.method] !== 'function') throw new Error('不支持的桌面操作');
           return {result:sanitize(msg.method, await target[msg.method](...callArgs(msg.method,msg.args)))};
         } catch (error) { return {error:String(error.message || error)}; }
@@ -771,12 +772,12 @@
             if (target && msg.method === 'mobileArchiveState' && capabilities[msg.surface].includes('mobileArchiveState')) return mobileArchiveState(target,msg.args[0]);
             if (target && msg.method === 'mobileArchive' && capabilities[msg.surface].includes('mobileArchive')) return mobileArchive(target,msg.args[0],msg.args[1]);
             if (target && msg.method === 'mobileList') return mobileList();
-            if (target && msg.method === 'mobileDetail' && capabilities[msg.surface].includes('mobileDetail')) return mobileDetail(target,msg.generation,msg.args[0],msg.args[1]);
+            if (target && msg.method === 'mobileDetail' && capabilities[msg.surface].includes('mobileDetail')) return mobileDetail(target,msg.surface,msg.generation,msg.args[0],msg.args[1]);
             if (target && msg.method === 'mobileHistoryPart' && capabilities[msg.surface].includes('mobileHistoryPart')) return historyPart(target,msg.generation,...msg.args);
             if (target && msg.method === 'mobileFork' && capabilities[msg.surface].includes('mobileFork')) return mobileFork(target,msg.args[0],msg.args[1]);
             if (target && msg.method === 'mobileRename' && capabilities[msg.surface].includes('mobileRename')) return mobileRename(target,msg.args[0],msg.args[1]);
             if (target && msg.method === 'mobileImage' && capabilities[msg.surface].includes('mobileImage')) return mobileImage(target,msg.args[0],msg.args[1]);
-            if (target && msg.method === 'mobileProgress') { const page=msg.surface==='code'&&capabilities.code.includes('mobileHistory')?await target.getTranscriptTail(msg.args[0],24):await target.getTranscript(msg.args[0]); const rows=Array.isArray(page)?page:page?.messages; return sanitize('getTranscript',Array.isArray(rows)?rows.slice(-24):[]); }
+            if (target && msg.method === 'mobileProgress' && capabilities[msg.surface].includes('mobileProgress')) return mobileProgress(target,msg.surface,msg.args[0]);
             if (!target || !allowed.has(msg.method) || typeof target[msg.method] !== 'function' || !Array.isArray(msg.args)) {
               throw new Error('不支持的桌面操作');
             }

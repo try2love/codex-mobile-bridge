@@ -142,7 +142,7 @@ def _skill_catalog(catalog):
     for item in catalog.get('commands') or []:
         if (not isinstance(item, dict) or item.get('builtin') or item.get('hidden')
                 or item.get('disabled') or item.get('enabled') is False or item.get('selectable') is False
-                or item.get('userInvocable') is False or item.get('user_invocable') is False):
+                or item.get('userInvocable', True) is not True or 'user_invocable' in item):
             continue
         name = item.get('name')
         if (not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}', name)
@@ -167,18 +167,20 @@ def _skill_message(catalog, selected, text):
 def _model_catalog(catalog):
     """Expose the CLI's resolved provider IDs, retaining its follow-default choice."""
     rows = {}
-    for item in catalog.get('models') or []:
-        if not isinstance(item, dict):
-            continue
-        value = item.get('value') or item.get('id')
-        resolved = item.get('resolvedModel')
-        if not isinstance(value, str) or not value:
-            continue
-        identifier = 'default' if value == 'default' else resolved or value
-        if not isinstance(identifier, str) or not identifier:
-            continue
-        name = item.get('displayName') or item.get('name') or value
-        if resolved and resolved not in name:
+    aliases = set()
+    if not isinstance(catalog.get('models'), list):
+        raise BridgeUnavailable('Claude Code 未返回模型列表')
+    for item in catalog['models']:
+        if not isinstance(item, dict) or any(
+                not isinstance(item.get(key), str) or not 0 < len(item[key]) <= 256 or not item[key].isprintable()
+                for key in ('value', 'resolvedModel', 'displayName')):
+            raise BridgeUnavailable('Claude Code 模型目录缺少当前协议字段')
+        value, resolved, name = item['value'], item['resolvedModel'], item['displayName']
+        if value in aliases:
+            raise BridgeUnavailable('Claude Code 模型别名冲突')
+        aliases.add(value)
+        identifier = 'default' if value == 'default' else resolved
+        if resolved not in name:
             name += ' · ' + resolved
         levels = item.get('supportedEffortLevels')
         efforts = ([level for level in levels if valid_effort(level)]
@@ -198,10 +200,22 @@ def _applied_settings(owned):
     return settings
 
 
-def _has_resolved_models(catalog):
-    # 2.1.168 reports effort levels but not resolved IDs, and rejects list_models.
-    return any(isinstance(item, dict) and isinstance(item.get('resolvedModel'), str)
-               and item['resolvedModel'] for item in catalog.get('models') or [])
+def _automatic_effort(settings):
+    sources = settings.get('sources')
+    return isinstance(sources, list) and all(
+        isinstance(source, dict) and isinstance(source.get('source'), str) and
+        (source['source'] != 'flagSettings' or isinstance(source.get('settings'), dict)
+         and source['settings'].get('effortLevel') is None) for source in sources)
+
+
+def _model_target(catalog, identifier):
+    models = catalog['models']
+    target = next((item for item in models if item['value'] != 'default' and item['resolvedModel'] == identifier), None)
+    if not target:
+        target = next((item for item in models if item['value'] == identifier), None)
+    if not target and identifier == 'default':
+        raise BridgeUnavailable('Claude Code 未确认默认模型')
+    return (target['value'], target['resolvedModel']) if target else (identifier, identifier)
 
 
 def _cli_selection(owned, public):
@@ -213,28 +227,15 @@ def _cli_catalog(owned, public, refresh=False, *, section=None):
     if section == 'skills':
         return {'skills': _skill_catalog(owned.catalog), 'capabilities': {'skills': True}}
     if refresh:
-        if getattr(owned, 'model_list_unsupported', False):
-            raise BridgeUnavailable('当前 Claude Code 版本不支持刷新模型目录')
-        try:
-            models = owned.control({'subtype': 'list_models'}).get('models')
-        except ClaudeControlRejected as exc:
-            if exc.reason != 'Unsupported control request subtype: list_models':
-                raise
-            owned.model_list_unsupported = True
-            raise BridgeUnavailable('当前 Claude Code 版本不支持刷新模型目录') from None
-        if not isinstance(models, list):
-            raise BridgeUnavailable('Claude Code 未返回模型列表')
-        owned.catalog['models'] = models
-    rows = _model_catalog(owned.catalog)
-    try:
-        selection = _cli_selection(owned, public)
-        verified = True
-    except BridgeUnavailable:
-        selection = {'currentModel': public['model'], 'currentEffort': ''}
-        verified = False
+        result = owned.control({'subtype': 'list_models'})
+        rows = _model_catalog(result)
+        owned.catalog['models'] = result['models']
+    else:
+        rows = _model_catalog(owned.catalog)
+    selection = _cli_selection(owned, public)
     return {'models': rows, **selection,
-            'capabilities': {'models': bool(verified), 'manualModels': bool(verified), 'manualEffort': bool(verified),
-                             'effort': bool(verified and any(row['efforts'] for row in rows)),
+            'capabilities': {'models': True, 'manualModels': True, 'manualEffort': True,
+                             'effort': any(row['efforts'] for row in rows),
                              'skills': True}, 'skills': _skill_catalog(owned.catalog)}
 
 
@@ -253,37 +254,32 @@ def _set_cli_settings(owned, body):
     if effort is not None and not supports_effort(selected, effort, manual=body.get('manualEffort') is True):
         raise ValueError('该模型不支持此思考强度')
     _applied_settings(owned)
-    target = next((item for item in owned.catalog.get('models') or []
-                   if isinstance(item, dict) and (item.get('value') == 'default' and selected['id'] == 'default'
-                   or item.get('resolvedModel') == selected['id'] or item.get('value') == selected['id'])), None)
-    expected = (target.get('resolvedModel') or target.get('value')) if target else selected['id']
-    owned.control({'subtype': 'set_model', 'model': selected['id']})
+    value, expected = _model_target(owned.catalog, selected['id'])
+    confirmed = owned.control({'subtype': 'set_model', 'model': value})
+    if confirmed.get('model') != expected:
+        raise BridgeUnavailable('Claude Code 未确认模型设置，请刷新检查')
     if effort is not None:
         owned.control({'subtype': 'apply_flag_settings',
                        'settings': {'effortLevel': None if effort == 'auto' else effort}})
     settings = _applied_settings(owned)
     applied = settings['applied']
-    if ((_has_resolved_models(owned.catalog) or manual_model) and applied.get('model') != expected or
+    if (applied.get('model') != expected or
             effort not in (None, 'auto') and applied.get('effort') != effort):
         raise BridgeUnavailable('Claude Code 未确认模型或思考强度设置，请刷新检查')
-    sources = settings.get('sources')
-    if effort == 'auto' and (not isinstance(sources, list) or
-                            any(source.get('source') == 'flagSettings' and
-                                source.get('settings', {}).get('effortLevel') is not None
-                                for source in sources if isinstance(source, dict))):
+    if effort == 'auto' and not _automatic_effort(settings):
         raise BridgeUnavailable('Claude Code 未确认默认思考强度，请刷新检查')
     owned.model = applied['model']
 
 
 def _verify_creation_settings(owned, selection):
-    applied = _applied_settings(owned)['applied']
-    target = next((row for row in owned.catalog.get('models') or [] if isinstance(row, dict) and
-                   selection['model'] in (row.get('value'), row.get('resolvedModel'))), None)
-    expected = (target.get('resolvedModel') or target.get('value')) if target else selection['model']
+    settings = _applied_settings(owned)
+    applied = settings['applied']
+    _model_catalog(owned.catalog)
+    _, expected = _model_target(owned.catalog, selection['model'])
     effort = selection.get('effort')
-    if ((expected != 'default' and applied.get('model') != expected) or
+    if (applied.get('model') != expected or
             effort not in (None, 'auto') and applied.get('effort') != effort or
-            effort == 'auto' and applied.get('effort') not in (None, 'auto')):
+            effort == 'auto' and not _automatic_effort(settings)):
         raise ResumePreflightBlocked('新会话模型或思考强度尚未确认，首条消息未发送')
     owned.model = applied['model']
 
@@ -542,7 +538,8 @@ class _Owned:
                             self.error = event.get('message') or 'Claude Code 远端恢复前核验失败'
                     elif kind == 'control_response':
                         response = event.get('response') or {}
-                        self.responses[response.get('request_id')] = response
+                        if isinstance(response.get('request_id'), str):
+                            self.responses[response['request_id']] = response
                     elif kind == 'control_request' and (event.get('request') or {}).get('subtype') == 'can_use_tool':
                         self.pending[event.get('request_id')] = event
                     elif kind == 'control_cancel_request':
@@ -603,7 +600,20 @@ class _Owned:
             raise ClaudeControlRejected(response.get('error'))
         if not response or response.get('subtype') != 'success':
             raise BridgeUnavailable('Claude Code 控制请求未确认，请检查原会话')
-        return response.get('response') or {}
+        result = response.get('response', {})
+        if not isinstance(result, dict):
+            raise BridgeUnavailable('Claude Code 控制响应格式无效')
+        if request['subtype'] == 'initialize':
+            version = result.get('claude_code_version')
+            if (not isinstance(version, str) or not re.fullmatch(r'[0-9]{1,8}(?:[.][0-9]{1,8}){2}', version)
+                    or tuple(map(int, version.split('.'))) < (2, 1, 358)
+                    or response.get('pending_permission_requests') != []
+                    or response.get('pending_user_dialog_requests') != []):
+                raise BridgeUnavailable('请升级 Claude Code 并确认没有待处理的请求')
+            _model_catalog(result)
+        if request['subtype'] == 'interrupt' and result.get('still_queued') != []:
+            raise BridgeUnavailable('Claude Code 未确认队列已清空')
+        return result
 
     def release_for_archive(self, timeout=20):
         return self.release_connection(stop=True, timeout=timeout)

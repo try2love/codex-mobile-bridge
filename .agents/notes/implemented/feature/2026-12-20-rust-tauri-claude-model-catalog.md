@@ -10,11 +10,17 @@ Python `bridge/clients/claude/cli_session.py` 的 `_cli_catalog` 直接把 Claud
 
 `bridge-claude` runtime 增加 owner-generation-scoped `list_models`，只向当前由 Tauri 显式恢复或新建并持有的 Claude CLI 发送一次原生 `control_request`，请求 subtype 为 `list_models`。Bridge 为原生控制请求生成独立 protocol `request_id`，只接受完全匹配的 `control_response`/`request_id`，使用有界命令队列、20 秒超时和每个 operation UUID 的进程内去重；已取消的 Rust 调用丢弃其 pending response，迟到的 native response 不能匹配后续 request ID。目录读取超时/取消不会自动重放，也不会因只读目录请求结束当前 Bridge-owned Claude 会话；进程退出或 owner generation 变化时仍失败关闭，不启动外部共享会话。
 
-`claudeSessionModels({id,ownerGeneration,operationId})` 是严格类型化 Tauri action。请求使用 `deny_unknown_fields`，只允许已登记的 Claude session ID、当前 live owner generation 和非空 operation UUID；必须命中当前 Tauri 进程的 Bridge-owned owner，且原生 session UUID 与 ID 一致。命令直接调用 `ClaudeCliRuntime::list_models`，不调用 Python、旧 Gateway、HTTP、命名管道或 Unix socket。
+`claudeSessionModels({id,ownerGeneration,operationId})` 是严格类型化 Tauri action。请求使用 `deny_unknown_fields`，只允许已登记的 Claude session ID、当前 live owner generation 和非空 operation UUID；必须命中当前 Tauri 进程的 Bridge-owned owner，且原生 session UUID 与 ID 一致。命令通过当前执行者调用 `ClaudeCliRuntime::list_models` 并以 get_settings 核对当前选择，不调用 Python、旧 Gateway、HTTP、命名管道或 Unix socket。
 
 Rust provider 将原生目录投影成 `ClaudeModelCatalog`：只保留安全模型 `id`/`name`、允许的 effort levels、`supportsEffort` 和 `defaultEffort`，丢弃 access token、provider 路由、描述中的敏感值和未知字段，并按模型 ID 去重。Tauri 响应回显 `sessionUuid`、`ownerGeneration`、`operationId` 与 `status=ready`，不回传原始 control frame。
 
 Tauri adapter 暴露 `claudeSessionModels`。调用方核验响应的 session UUID、owner generation、operation UUID 与 `status=ready`，丢弃操作期间 owner 退出或代次变化后的迟到响应。[新建会话](2026-12-21-rust-tauri-claude-session-create.md)选择模型时只复用同一项目和配置范围内空闲子进程初始化时的目录。原版桌面沿用[现有界面](../simplification/2026-12-22-rust-tauri-restore-original-desktop-ui.md)。
+
+## 会话设置
+
+当前模型与思考强度取自原进程的 applied。目录摘要同时覆盖用户可见条目与进程内的原生别名。桌面命令 claudeSessionSettings 在写入门禁内重新读取，沿用新建会话的显式手动选择和思考强度校验。切换后核对原生模型及生效设置。选择 auto 时检查启动参数是否清除了显式覆盖，默认强度仍可为 medium。权限由进程启动时的模式限定，原生状态报告改换模式时会话控制立即失效。
+
+[远端控制](2026-12-28-tauri-claude-remote-control.md)在原目标主机重复同一核验。[Linux 工作台](2026-12-28-rust-linux-claude-session-control.md)额外以登录与当前会话状态限制目录选择。
 
 ## 当场审计
 
@@ -34,7 +40,7 @@ Tauri adapter 暴露 `claudeSessionModels`。调用方核验响应的 session UU
 
 ## Consequences
 
-Tauri 现在可以在显式恢复并确认当前 Bridge-owned Claude CLI 后读取并显示本机模型目录；历史读取不会激活会话，目录请求也不会启动外部共享进程或写入模型设置。UI 的 owner generation、operation UUID 和状态核验阻止跨会话与迟到响应污染。模型/权限写入、账号切换、审批、Skill、远程 Claude、Claude Desktop/Cowork 和真实会话端到端验收仍不在本切片。
+本机和远端分别持有自己的执行者。目录读取只发生在已接入的空闲进程上。设置会消耗原生控制请求，明确写入之前先预约持久回执。部分生效或失去回执时保留未知结果，须重新核对已应用的模型。历史读取始终被动。
 
 ## Verification
 

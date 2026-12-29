@@ -28,6 +28,10 @@ impl Default for CommandLifecycle {
 }
 
 impl CommandLifecycle {
+    pub fn is_closing(&self) -> bool {
+        self.updates.borrow().closing
+    }
+
     pub fn run<Operation, Output>(
         &self,
         operation: Operation,

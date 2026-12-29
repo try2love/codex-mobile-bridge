@@ -10,6 +10,7 @@ import secrets
 import threading
 from concurrent.futures import Future, TimeoutError
 
+from .configuration import current_app_server
 from .ipc_json import FrameReader, JsonLine, iter_wire_json
 from .app_server import (AppServerUnavailable, AppServerUnknownResult, AppServerRequestNotSent,
                          AppServerMessageTooLarge)
@@ -115,11 +116,13 @@ class DesktopStdio:
                 pending[1].set_result(message)
                 return
             _, identifier, method, request, binding = pending
-            if method == 'initialize' and 'result' in message:
-                # Desktop completes its handshake on this response; current
-                # versions do not send a separate "initialized" notification.
-                self.initialized(message['result'])
-                self.ready = True
+            if method == 'initialize':
+                # Always forward the App's own response. Only a supported handshake
+                # can publish an owner or authorize Bridge requests on this stream.
+                self.ready = False
+                if current_app_server(message.get('result')):
+                    self.initialized(message['result'])
+                    self.ready = True
             if self.observer is not None:
                 try:
                     if binding is not None:
@@ -133,6 +136,8 @@ class DesktopStdio:
     def request_packet(self, method, params, timeout=90, *, before_send=None):
         if method not in METADATA_METHODS | self.control_methods or not isinstance(params, dict):
             raise AppServerRequestNotSent('此连接仅支持原生聊天元数据操作')
+        if method == 'thread/read' and params.get('includeTurns') is not False:
+            raise AppServerRequestNotSent('原生聊天只支持元数据和分页读取')
         future = Future()
         with self.lock:
             if self.closed or not self.ready:

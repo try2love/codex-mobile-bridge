@@ -199,47 +199,27 @@ fn valid_id(value: &str) -> bool {
 }
 
 fn answered_question_ids(turns: &[Value]) -> HashSet<String> {
-    let mut answered = HashSet::new();
-    for turn in turns {
-        if let Some(input) = turn
-            .get("params")
-            .and_then(|params| params.get("input"))
-            .and_then(text_content)
-        {
-            answered.extend(reply_question_ids(&input));
-        }
-        let Some(items) = turn.get("items").and_then(Value::as_array) else {
-            continue;
-        };
-        for item in items {
-            let kind = item.get("type").and_then(Value::as_str);
-            let accepted = kind == Some("userMessage")
-                || (kind == Some("steeringUserMessage")
-                    && item.get("status").and_then(Value::as_str) == Some("accepted"));
-            if !accepted {
-                continue;
-            }
-            let text = item
-                .get("content")
-                .or_else(|| item.get("input"))
-                .and_then(text_content);
-            if let Some(text) = text {
-                answered.extend(reply_question_ids(&text));
-            }
-        }
-    }
-    answered
+    turns
+        .iter()
+        .filter_map(|turn| turn["items"].as_array())
+        .flatten()
+        .filter_map(message_text)
+        .flat_map(|text| reply_question_ids(&text))
+        .collect()
 }
 
-fn text_content(value: &Value) -> Option<String> {
-    if let Some(text) = value.as_str() {
-        return Some(text.to_owned());
+pub(crate) fn has_reply(item: &Value) -> bool {
+    message_text(item).is_some_and(|text| !reply_question_ids(&text).is_empty())
+}
+
+fn message_text(item: &Value) -> Option<String> {
+    if item["type"] != "userMessage" {
+        return None;
     }
-    let values = value.as_array()?;
     let mut text = String::new();
-    for value in values {
-        if let Some(part) = value.get("text").and_then(Value::as_str) {
-            text.push_str(part);
+    for part in item["content"].as_array()? {
+        if part["type"] == "text" {
+            text.push_str(part["text"].as_str()?);
         }
     }
     Some(text)
@@ -316,7 +296,7 @@ mod tests {
     }
 
     #[test]
-    fn only_user_and_accepted_steer_markers_answer_questions() {
+    fn only_current_user_message_content_answers_questions() {
         let mut thread = question_thread();
         let reply = question_reply_text();
         thread["turns"][1]["items"] = json!([
@@ -339,14 +319,17 @@ mod tests {
         );
 
         thread["turns"][1]["items"] = json!([
-            {"type":"steeringUserMessage","status":"accepted","input":[{"type":"text","text":reply}]}
+            {"type":"steeringUserMessage","status":"accepted","input":[{"type":"text","text":reply}]},
+            {"type":"userMessage","input":[{"type":"text","text":reply}]},
+            {"type":"userMessage","content":reply},
+            {"type":"userMessage","content":[{"type":"image","text":reply}]}
         ]);
         assert_eq!(
             requests(&thread)[0]["params"]["questions"]
                 .as_array()
                 .unwrap()
                 .len(),
-            1
+            2
         );
     }
 

@@ -9,6 +9,7 @@ from bridge.clients.antigravity.adapter import Antigravity
 from bridge.clients.antigravity.cli_session import AntigravityCli
 from bridge.clients.antigravity.model import gateway_id
 from bridge.clients.errors import BridgeUnavailable
+from antigravity_hook_fixture import native_hook
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,11 +22,11 @@ class AntigravityStopHookTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(dir=ROOT / '.tmp')
         self.addCleanup(temporary.cleanup)
         with mock.patch.object(hook_ipc.HookIPCServer, '_start_server'):
-            self.server = hook_ipc.HookIPCServer(temporary.name)
+            self.server = hook_ipc.HookIPCServer(temporary.name, session_resolver=lambda _: CID)
         self.addCleanup(self.server.close)
 
     def dispatch(self, event, **payload):
-        return self.server.dispatch_hook_event(event, {'conversationId': CID, **payload})
+        return self.server.dispatch_hook_event(event, native_hook(event, **payload))
 
     def start_hook(self):
         replies = []
@@ -107,12 +108,16 @@ class AntigravityStopHookTests(unittest.TestCase):
             sid = gateway_id(surface, native)
             self.server.session_resolver = lambda payload: sid
             self.server.set_permission_mode(sid, 'auto-allow')
-            result = self.server.dispatch_hook_event('pre_tool_use', {'conversation_id': native})
+            for stale in ({'conversation_id': native}, {'hookEventName': 'Stop'}, {'rootConversationId': ''},
+                          {'toolCall': {'name': 'run_command', 'args': {'command': 'legacy'}}}):
+                self.assertEqual(self.server.dispatch_hook_event('pre_tool_use', native_hook('pre_tool_use', **stale)),
+                                 {'decision': 'ask'})
+            result = self.server.dispatch_hook_event('pre_tool_use', native_hook('pre_tool_use', native))
             self.assertEqual(result['decision'], 'ask' if surface == 'app' else 'allow')
             if surface == 'app':
                 self.server.set_permission_mode(sid, 'mobile-ask')
                 with mock.patch.object(hook_ipc, '_PendingApproval', side_effect=AssertionError('duplicate prompt')):
-                    reply = self.server.dispatch_hook_event('pre_tool_use', {'conversationId': native})
+                    reply = self.server.dispatch_hook_event('pre_tool_use', native_hook('pre_tool_use', native))
                 self.assertEqual(reply, {'decision': 'ask'})
                 self.assertFalse(self.server.pending_approvals_for(sid))
                 self.assertEqual(self.server.permission_mode(sid), 'mobile-ask')
@@ -181,7 +186,7 @@ class AntigravityStopHookTests(unittest.TestCase):
             self.server.request_stop(CID)
             self.assertTrue(awakened.wait(2))
             self.server.resolve_approval(CID, approval['id'], 'accept')
-            self.assertEqual(self.dispatch('stop', fullyIdle=True, terminationReason='model_stop'), {})
+            self.assertEqual(self.dispatch('stop', fullyIdle=True, terminationReason='NO_TOOL_CALL'), {})
             self.assertIn(CID, self.server._stop_requests)
             self.server.begin_user_turn(CID)
             self.assertNotIn(CID, self.server._stop_requests)
@@ -201,7 +206,7 @@ class AntigravityStopHookTests(unittest.TestCase):
             self.assertFalse(self.server.has_recent_heartbeat(CID))
         self.server.set_permission_mode(CID, 'auto-allow')
         for _ in range(2):
-            self.assertEqual(self.dispatch('stop', fullyIdle=True, terminationReason='model_stop'), {})
+            self.assertEqual(self.dispatch('stop', fullyIdle=True, terminationReason='NO_TOOL_CALL'), {})
             self.assertIn(CID, self.server._stop_requests)
             self.assertFalse(self.server.has_recent_heartbeat(CID))
             self.assertEqual(self.dispatch('pre_tool_use').get('decision'), 'deny')
@@ -215,7 +220,7 @@ class AntigravityStopHookTests(unittest.TestCase):
         self.assertEqual(self.dispatch('post_invocation'), {
             'injectSteps': [{'userMessage': 'steer later'}], 'terminationBehavior': 'force_continue',
         })
-        self.assertEqual(self.dispatch('stop', fullyIdle=True, terminationReason='model_stop'), {
+        self.assertEqual(self.dispatch('stop', fullyIdle=True, terminationReason='NO_TOOL_CALL'), {
             'decision': 'continue', 'reason': '手机端发来新追问，请直接继续处理并回复用户：\n\nqueue later',
         })
         self.assertEqual(self.server.get_queued_items(CID), [])

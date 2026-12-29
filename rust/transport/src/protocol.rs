@@ -11,7 +11,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::timeout;
 use uuid::Uuid;
 
-const VERSION: u16 = 9;
+const VERSION: u16 = 13;
 const RESPONSE_LIMIT: u32 = 16 * 1024 * 1024;
 const REQUEST_LIMIT: u32 = 64 * 1024;
 const MAX_SEND_TEXT_BYTES: usize = 30 * 1024;
@@ -44,6 +44,10 @@ pub enum Query {
     History {
         thread: Uuid,
         limit: u16,
+    },
+    Subagents {
+        thread: Uuid,
+        agent: Option<Uuid>,
     },
     ModelCatalog {
         thread: Uuid,
@@ -98,6 +102,7 @@ pub enum Response {
     WslProfile(WslProfileProof),
     List(Page),
     History(History),
+    Subagents(bridge_domain::subagents::Subagents),
     ModelCatalog(ModelCatalog),
     HistoryPage(HistoryPage),
     HistoryDetail(HistoryDetail),
@@ -387,6 +392,11 @@ pub async fn serve_with_creator(
                 .await
                 .map(Response::History)
                 .unwrap_or(Response::Unavailable),
+            Query::Subagents { thread, agent } => library
+                .subagents(thread, agent)
+                .await
+                .map(Response::Subagents)
+                .unwrap_or(Response::Unavailable),
             Query::ModelCatalog { thread } => library
                 .models(thread)
                 .await
@@ -629,6 +639,14 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Library for FakeLibrary {
+        async fn subagents(
+            &self,
+            _thread: Uuid,
+            _agent: Option<Uuid>,
+        ) -> Result<bridge_domain::subagents::Subagents> {
+            anyhow::bail!("unused")
+        }
+
         async fn list(&self, _search: Search) -> Result<Page> {
             anyhow::bail!("unused")
         }

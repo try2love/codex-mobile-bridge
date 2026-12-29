@@ -128,7 +128,7 @@ class Antigravity:
             return None
 
         raw_paths = []
-        for key in ('transcriptPath', 'transcript_path', 'artifactDirectoryPath', 'artifact_directory_path'):
+        for key in ('transcriptPath', 'artifactDirectoryPath'):
             val = payload.get(key)
             if isinstance(val, str) and val.strip():
                 raw_paths.append(val.strip())

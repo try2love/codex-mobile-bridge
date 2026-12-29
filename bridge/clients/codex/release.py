@@ -1,5 +1,4 @@
 """Release only the calling connection's native thread subscription."""
-from bridge.clients.codex.app_server import AppServerUnsupported
 
 
 GOAL_STATUSES = ('active', 'paused', 'blocked', 'usageLimited', 'budgetLimited', 'complete')
@@ -30,8 +29,7 @@ def check_terminal_system_error(request, thread):
             or rows[0].get('status') not in ('completed', 'interrupted', 'failed')
             or type(rows[0].get('completedAt')) is not int):
         raise ValueError('原 CLI 错误尚未确认结束，请先在原客户端处理')
-    # Thread has no requests field in 0.164. The terminal timestamp plus native
-    # status (which prioritizes approval/input) is evidence, not a missing list.
+    # The terminal timestamp and native status must agree across both reads.
     current = request('thread/read', {'threadId': identifier, 'includeTurns': False})['thread']
     if not settled(current):
         raise ValueError('原 CLI 会话状态已变化，请重新检查')
@@ -95,16 +93,12 @@ def release_thread(request, identifier, stop=False, *, allow_terminal_error=Fals
         tasks = request('thread/backgroundTerminals/list', {'threadId': identifier, 'limit': 1})
         if not isinstance(tasks.get('data'), list):
             raise ReleaseNotSent('无法确认原 CLI 后台任务，未释放连接')
-        try:
-            result = request('thread/goal/get', {'threadId': identifier})
-            goal = result.get('goal')
-            if status == 'systemError' and ('goal' not in result or goal is not None and (
-                    not isinstance(goal, dict) or goal.get('status') not in GOAL_STATUSES)):
-                raise ReleaseNotSent('无法确认原 CLI 目标状态，未释放连接')
-        except Exception as error:
-            if not isinstance(error, AppServerUnsupported) and getattr(error, 'rpc_error', {}).get('code') != -32601:
-                raise
-            goal = None
+        result = request('thread/goal/get', {'threadId': identifier})
+        if not isinstance(result, dict) or 'goal' not in result:
+            raise ReleaseNotSent('无法确认原 CLI 目标状态，未释放连接')
+        goal = result['goal']
+        if goal is not None and (not isinstance(goal, dict) or goal.get('status') not in GOAL_STATUSES):
+            raise ReleaseNotSent('无法确认原 CLI 目标状态，未释放连接')
         if goal and goal.get('status') == 'active':
             if not stop:
                 return {'status': 'waiting'}

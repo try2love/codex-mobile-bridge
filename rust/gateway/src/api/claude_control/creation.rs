@@ -1,5 +1,7 @@
 //! A Gateway login can choose a known local project, never a process or path.
-use super::{Gateway, Owner, Shared, allowed, attach, digest, error};
+use super::{
+    Gateway, Owner, Shared, allowed, attach, attachments::DeliveryDirectory, digest, error,
+};
 use anyhow::{Context, Result, ensure};
 use axum::{
     Json, Router,
@@ -240,9 +242,7 @@ async fn create(
     if query.is_some()
         || request.id.is_nil()
         || request.environment != "cli"
-        || request.first_message.trim().is_empty()
-        || request.first_message.chars().count() > 20_000
-        || request.first_message.contains('\0')
+        || bridge_providers::claude_control::validate_text(&request.first_message).is_err()
     {
         return error(StatusCode::BAD_REQUEST, "Claude 新建聊天请求无效");
     }
@@ -271,7 +271,7 @@ async fn start(
     login: &str,
     target: &Target,
     selection: CreationSelection,
-) -> Result<(ClaudeCliRuntime, [u8; 32])> {
+) -> Result<(ClaudeCliRuntime, [u8; 32], Arc<DeliveryDirectory>)> {
     let sessions = service.claude_controls.sessions.read().await;
     ensure!(sessions.len() < 32 && !sessions.contains_key(&target.native.native_id));
     drop(sessions);
@@ -279,9 +279,10 @@ async fn start(
     validate_claude_creation_model(&selection, identity, source)?;
     let model = ClaudeLaunchModel::from_selection(selection, target.scope);
     ensure!(allowed(service, login));
+    let files = DeliveryDirectory::new(service)?;
     let mut runtime = service
         .claude
-        .launch_verified_creation(&target.native, Some(model))
+        .launch_verified_creation_with_files(&target.native, Some(model), Some(files.path()))
         .await?;
     let native = target.native.clone();
     let target_scope = target.scope;
@@ -291,7 +292,7 @@ async fn start(
         && runtime.session_id() == target.native.native_id
         && allowed(service, login)
     {
-        return Ok((runtime, scope));
+        return Ok((runtime, scope, files));
     }
     let _ = runtime.close().await;
     anyhow::bail!("Claude creation owner changed")
@@ -357,7 +358,7 @@ async fn create_once(service: &Shared, login: &str, request: CreateRequest) -> R
             );
         }
     }
-    let (runtime, scope) = match start(service, login, &target, choice).await {
+    let (runtime, scope, files) = match start(service, login, &target, choice).await {
         Ok(owner) => owner,
         Err(reason) => {
             let receipts = service.receipts.clone();
@@ -383,7 +384,9 @@ async fn create_once(service: &Shared, login: &str, request: CreateRequest) -> R
             login: login.to_owned(),
             scope,
             runtime,
+            files,
             last_send: Some(id),
+            settings: None,
         },
     )
     .await;

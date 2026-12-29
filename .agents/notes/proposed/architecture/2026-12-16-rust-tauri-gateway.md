@@ -8,7 +8,31 @@ Status: proposed
 
 ## Proposal
 
-[Preview 5 的资源与适配器](../../implemented/process/2026-12-28-upstream-preview4-rust-tauri.md)承接 Preview 4。Rust 服务按各客户端的原生证据传递回合完成信息。输入建议需要单独的来源、权限及采样能力，现有只读入口继续拒绝采样。
+Windows x64 的[本机 Claude Desktop](../../implemented/feature/2026-12-29-windows-claude-desktop-control.md)复用原版客户端页和连接器。初始化前核验开发者设置和原生信任，历史读取、显式继续与创建分别授权。会话命令按来源区分 Desktop、CLI 与受管目标。Windows 夹具和独立安装验收之外，仍需核对真实 Claude 应用以及其他平台的原生接入。
+
+原版工作台的 [Codex 子智能体面板](../../implemented/feature/2026-12-28-rust-codex-subagent-history.md)依赖保存的派生关系。Rust 在父会话所属的本机或受管助手内验证任务树和每次详情请求。客户端只提交主机、父线程和可选子线程标识。子线程不加入普通会话索引，不能借详情读取获得工作区、图片、恢复或写入权限。验收覆盖错根、循环、归档、远端同号、历史上限、原版面板和过期助手。
+
+Harness 复用[技能菜单](../../implemented/simplification/2026-12-24-command-menu-skills.md)与当前插件的会话目录。按需读取、显示与发送分别核验登录和原执行者。仅接受本次会话可由用户调用的唯一名称，发送前重读，调用文本交给原插件组装。插件清单只供展示。验收要覆盖目录变更、伪造名称、重复发送、计划模式和附件共存。
+
+Linux CLI 在[显式继续的 Harness 会话](../../implemented/feature/2026-10-28-dsh-generic-plugin-binding.md)上复用[原生上下文与后台任务](../../implemented/feature/2026-11-01-native-context-and-background-controls.md)和[改名菜单](../../implemented/feature/2026-11-04-native-session-renames.md)。仅按需读取任务列表。停止任务须在原插件重新找到属于该会话的运行项。改名要从同一账号和目录核对新标题。压缩需空闲和当前插件的专用能力，禁止向模型发送代替命令的文本。
+
+各工具的原生接入遵循[当前 AI 协议](../../implemented/simplification/2026-12-28-current-ai-protocols.md)。Windows 桌面的[受管 Claude 控制](../../implemented/feature/2026-12-28-tauri-claude-remote-control.md)通过 v13 助手在目标机核验标题、模型、思考强度、[Skill 选择](../../implemented/feature/2026-12-29-rust-claude-skills.md)和原生压缩。Linux 网关的 SSH 历史读取权限独立。
+
+Claude Code 的[上下文操作](../../implemented/feature/2026-11-01-native-context-and-background-controls.md)沿用原版工作台入口。本机、WSL、SSH 和 Linux CLI 管理页共用原执行者的内置命令检查。提交后立即释放写入门禁，等同一会话的手动压缩边界与成功结果确认完成。持久回执只记录提交结果，缺失确认时禁止自动重发。历史用量只取主线最近一次模型输入和缓存，跨过压缩边界后等待下一次测量。
+
+Claude Code 的[原生改名](../../implemented/feature/2026-11-04-native-session-renames.md)沿用原版会话菜单。Windows 本机命令、受管 WSL 与 SSH 控制通道、Linux CLI 回环管理页共用已接入进程的改名控制请求。初始化必须公布改名能力。原生成功回执可以没有正文，须在同一档案、工作目录和历史文件核对持久标题。重复请求仅查询回执，未知写入禁止更换操作编号重发。历史读取及网关 SSH 只读入口保持只读。
+
+Windows Tauri 的[本机 Claude 目录](../../implemented/feature/2026-12-20-rust-tauri-claude-model-catalog.md)和 Linux 管理页共用当前原生执行者的模型选择与回读。桌面用会话 UUID、运行代次、档案和目录摘要核验本机命令，操作结果与已有会话回执一同保存。复用已有接口能避免把本机权限传给远端助手或新增一套界面。切换前后分别核对原生设置和下一轮实际发送的模型，区分计划模式的自动升级。
+
+Linux 回环管理页沿用[原版 Claude 会话控制](../../implemented/feature/2026-12-28-rust-linux-claude-session-control.md)的模型面板。目录和写入共用当前空闲进程，切换前重查目录、默认别名和生效设置。仅接受同一次登录和会话修订签发的选择。设置与发送、停止共用串行写入与持久回执，切换后回读模型及思考强度。只看成功回包会把未生效的配置当成已应用。验收覆盖原生进程、跨登录、过期选择、未知结果和重放。
+
+本机 Codex 的 [Goal 控制](../../implemented/feature/2026-10-14-cli-session-controls.md)走已恢复连接。创建或恢复之前先核对原生状态和默认协作模式。支持显式用户来源的原生服务自行启动目标，额外发送激活消息会产生重复回合。暂停、编辑和关闭按页面所见的目标身份核对，保留原生预算和执行归属。写请求在调用原生服务前预留持久回执，断线或无法确认时保留未知结果。验收覆盖两平台的原生模式切换、目标生命周期、旧状态、跨模式标识冲突及未接入时的拒绝。
+
+[原生计划模式](../../implemented/feature/2026-10-14-cli-session-controls.md)在本机已接入且支持两种协作模式的会话中随发送选择。核验原生模型和强度，使用内置指令。计划和默认模式分别绑定写回执，避免同一标识跨模式复用。历史、SSH 与 WSL 不凭借该能力取得额外写权限。
+
+Codex CLI 的手动输入建议沿用[原版单次授权](../../implemented/feature/2026-12-27-composer-suggestion-consent.md)。只有在回环管理页显式继续了本机 CLI 的登录才能请求采样。按同一连接、登录、账号配置、模型和最后完成回合签发短期标识，调用前后复查来源。原生 `thread/sample` 携带预期回合并关闭 MCP。普通发送会追加会话历史，远端历史和桌面浏览也缺少此授权。验收覆盖 Windows 原生进程、Linux CLI、原版空草稿采用、并发及回合和账号漂移。
+
+[Preview 5 的资源与适配器](../../implemented/process/2026-12-28-upstream-preview4-rust-tauri.md)承接 Preview 4。Rust 服务按各客户端的[原生证据](../../implemented/feature/2026-11-19-native-turn-completion-time.md)传递回合完成信息。Linux 本机管理页支持 Claude Code 已产生的候选和 Harness 修订 13 的[独立输入建议](../../implemented/feature/2026-12-28-composer-suggestion-settings.md)。其余接入的采样能力仍待迁移，只读入口继续拒绝采样。
 
 [Preview 4 合并](../../implemented/process/2026-12-28-upstream-preview4-rust-tauri.md)以发布提交 `bdb512f9` 为基线。局域网配对、设备证明与旧 Rust 登录审批由 Linux CLI 网关处理。原版桌面维护页的登录启动操作经 Tauri 本机命令执行，带资料目录的请求必须匹配当前目录。
 

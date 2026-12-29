@@ -58,8 +58,11 @@ impl Approvals {
         let Some(tool) = request["tool_name"].as_str().filter(|s| valid_name(s)) else {
             return false;
         };
-        if request["subtype"] != "can_use_tool"
-            || self.pending.len() >= MAX_PENDING
+        request["subtype"] == "can_use_tool" && self.insert_request(id, tool, &request["input"])
+    }
+
+    fn insert_request(&mut self, id: &str, tool: &str, input: &Value) -> bool {
+        if self.pending.len() >= MAX_PENDING
             || self.seen.len() >= MAX_NATIVE_REQUESTS
             || !self.seen.insert(id.to_owned())
         {
@@ -67,7 +70,6 @@ impl Approvals {
         }
         // Malformed or oversized input may be declined but must never be
         // replaced by an empty object and authorized.
-        let input = &request["input"];
         let input = if input.is_object()
             && serde_json::to_vec(input).is_ok_and(|data| data.len() <= MAX_INPUT_BYTES)
         {
@@ -117,6 +119,54 @@ impl Approvals {
     }
 
     pub fn claim(&mut self, response: ClaudeApprovalResponse) -> Option<Value> {
+        let (native_id, body, _) = self.decide(response)?;
+        Some(json!({"type":"control_response","response":{
+            "subtype":"success", "request_id":native_id,"response":body
+        }}))
+    }
+
+    // Desktop returns a snapshot on each read. A replacement with the same
+    // native id, a withdrawn request or a repeated claim invalidates the grant.
+    pub(crate) fn refresh_desktop(&mut self, requests: &[Value]) -> bool {
+        let mut current = HashSet::new();
+        for row in requests {
+            let Some(id) = row["requestId"].as_str().filter(|s| valid_name(s)) else {
+                return false;
+            };
+            let Some(tool) = row["toolName"].as_str().filter(|s| valid_name(s)) else {
+                return false;
+            };
+            if !current.insert(id) {
+                return false;
+            }
+            if let Some(pending) = self.pending.iter().find(|p| p.native_id == id) {
+                if pending.approval.tool != tool
+                    || (pending.approval.input.is_object()
+                        && pending.approval.input != row["input"])
+                {
+                    return false;
+                }
+            } else if !self.insert_request(id, tool, &row["input"]) {
+                return false;
+            }
+        }
+        self.pending
+            .retain(|p| current.contains(p.native_id.as_str()));
+        true
+    }
+
+    pub(crate) fn desktop_response(&mut self, response: ClaudeApprovalResponse) -> Option<Value> {
+        let (id, mut body, needs_input) = self.decide(response)?;
+        Some(if body["behavior"] == "deny" {
+            json!([id, "deny"])
+        } else if needs_input {
+            json!([id, "once", body["updatedInput"].take()])
+        } else {
+            json!([id, "once"])
+        })
+    }
+
+    fn decide(&mut self, response: ClaudeApprovalResponse) -> Option<(String, Value, bool)> {
         let index = self
             .pending
             .iter()
@@ -138,11 +188,8 @@ impl Approvals {
             }
             _ => return None,
         };
-        let frame = json!({"type":"control_response","response":{
-            "subtype":"success", "request_id":pending.native_id,"response":body
-        }});
-        self.pending.remove(index);
-        Some(frame)
+        let item = self.pending.remove(index);
+        Some((item.native_id, body, item.approval.needs_input))
     }
 }
 

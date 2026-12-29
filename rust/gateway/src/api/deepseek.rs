@@ -1,6 +1,7 @@
 //! Only the process starting bridge-cli chooses the plugin. The authenticated
 //! local client switch can enable that one binding or revoke it.
 mod control;
+mod creation;
 pub(crate) use control::Controls;
 pub(super) use control::{decorate, routes, scoped_upload};
 
@@ -29,6 +30,10 @@ use uuid::Uuid;
 
 pub(crate) type History = local_history::History<Verified>;
 
+// A new account may need the full seven-second catalog request in
+// addition to the local identity, session and registration checks.
+const PLUGIN_READ_TIMEOUT: Duration = Duration::from_secs(8);
+
 pub(crate) enum Failure {
     Disabled,
     Unavailable,
@@ -37,6 +42,7 @@ pub(crate) enum Failure {
 
 impl local_history::LocalStore for Verified {
     type Error = Failure;
+    const READ_TIMEOUT: Duration = PLUGIN_READ_TIMEOUT;
     fn home(file: &FsPath) -> PathBuf {
         file.to_owned()
     }
@@ -71,7 +77,7 @@ impl local_history::LocalStore for Verified {
 // the shared asynchronous transport there, keeping its permit until timeout.
 fn plugin_read<T>(request: impl Future<Output = Result<T>>) -> Result<T> {
     tokio::runtime::Handle::current()
-        .block_on(async { tokio::time::timeout(Duration::from_secs(5), request).await? })
+        .block_on(async { tokio::time::timeout(PLUGIN_READ_TIMEOUT, request).await? })
 }
 
 impl History {
@@ -165,7 +171,7 @@ pub(super) fn client(service: &Gateway) -> Value {
         "manageEnabled":service.local_management,"connected":false,"readOnly":true,"running":false,
         "historyAvailable":enabled,"connectionState":if enabled {"history-only"} else {"disabled"},
         "setupStatus":if enabled {"history-only"} else {"disabled"},
-        "capabilities":{"accounts":enabled && service.local_management,"management":false,"create":false,"send":false,"resume":false}})
+        "capabilities":{"accounts":enabled && service.local_management,"management":false,"create":enabled && service.local_management,"send":false,"resume":false}})
 }
 
 pub(super) async fn account_panel(service: &Gateway, models: bool) -> Response {
@@ -200,7 +206,7 @@ pub(super) async fn list(
             for session in &mut sessions {
                 session["access"] = access();
             }
-            Json(json!({"sessions":sessions,"connected":false,"readOnly":true,"capabilities":{"create":false}})).into_response()
+            Json(json!({"sessions":sessions,"connected":false,"readOnly":true,"capabilities":{"create":service.local_management}})).into_response()
         }
         Err(reason) => unavailable(reason),
     }

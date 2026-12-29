@@ -218,7 +218,7 @@ async fn native(app: &AppHandle) -> Result<()> {
 #[ignore = "requires installed dsh, WebView2 and an interactive Windows desktop"]
 fn native_harness_web() -> Result<()> {
     let (tx, rx) = std::sync::mpsc::channel();
-    let mut context = tauri::generate_context!();
+    let mut context = crate::desktop::desktop_context();
     context.config_mut().app.windows.clear();
     let app = tauri::Builder::default()
         .any_thread()

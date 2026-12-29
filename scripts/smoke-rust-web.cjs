@@ -10,10 +10,12 @@ const path = require('node:path');
 const {DatabaseSync} = require('node:sqlite');
 const {setTimeout: delay} = require('node:timers/promises');
 const {stripVTControlCharacters} = require('node:util');
+const {pathToFileURL} = require('node:url');
 
 const root = path.resolve(__dirname, '..');
 const packaged = process.argv.includes('--packaged');
 const claudeNative = process.argv.includes('--claude-native');
+const claudeSuggestions = process.argv.includes('--claude-suggestions');
 const harnessWeb = process.argv.includes('--harness-web');
 const sshOnly = process.argv.includes('--ssh');
 const nativeFixture = process.argv[2] === '--synthetic-antigravity';
@@ -30,11 +32,25 @@ const binary = packaged ? path.join(root, 'start-linux.sh') :
   path.join(process.env.CARGO_TARGET_DIR || path.join(root, 'target'), 'debug', 'bridge-cli');
 const temporary = path.join(root, '.tmp');
 const thread = randomUUID();
+const agentId = randomUUID();
 const projectThread = randomUUID();
 const claudeThread = randomUUID();
 const password = randomUUID();
 // Only used by the isolated network namespace fixture in tests/README.md.
 const pairingAddress = process.argv.includes('--pairing') ? '192.168.231.10' : null;
+
+function savedAgent(db, home, reply) {
+  const log = path.join(home, 'sessions', 'agent.jsonl');
+  const source = {subagent: {thread_spawn: {parent_thread_id: thread, agent_nickname: 'Scout'}}};
+  const rows = [
+    {type: 'session_meta', payload: {id: agentId, source}},
+    {type: 'event_msg', payload: {type: 'task_started', turn_id: 'review'}},
+    {type: 'response_item', payload: {type: 'message', role: 'assistant', content: reply}},
+    {type: 'event_msg', payload: {type: 'task_complete', turn_id: 'review'}},
+  ];
+  fs.writeFileSync(log, rows.map(row => JSON.stringify(row)).join('\n'));
+  db.prepare("INSERT INTO threads VALUES(?,'Review',?,10,'fixture',0,?,NULL,?)").run(agentId, home, JSON.stringify(source), log);
+}
 
 function fixture(home, dataDir) {
   fs.mkdirSync(dataDir, {recursive: true, mode: 0o700});
@@ -59,9 +75,12 @@ function fixture(home, dataDir) {
   fs.writeFileSync(file, rows.map(row => JSON.stringify(row)).join('\n'));
   const claude = path.join(home, 'claude', 'projects', 'test');
   fs.mkdirSync(claude, {recursive: true});
+  const reply = randomUUID();
   fs.writeFileSync(path.join(claude, claudeThread + '.jsonl'), [
     {type: 'user', uuid: randomUUID(), cwd: home, message: {role: 'user', content: 'Claude fixture'}},
-    {type: 'assistant', uuid: randomUUID(), cwd: home, message: {role: 'assistant', content: 'Claude saved reply'}},
+    {type: 'assistant', uuid: reply, sessionId: claudeThread, cwd: home, message: {role: 'assistant', content: 'Claude saved reply'}},
+    {type: 'system', subtype: 'turn_duration', sessionId: claudeThread, parentUuid: reply,
+      timestamp: '2026-01-01T00:02:05.123456789Z', durationMs: 125000},
   ].map(row => JSON.stringify(row)).join('\n') + '\n');
   const project = path.join(home, 'project');
   fs.mkdirSync(project);
@@ -73,6 +92,7 @@ function fixture(home, dataDir) {
     db.exec('CREATE TABLE threads(id TEXT,title TEXT,cwd TEXT,updated_at INTEGER,model_provider TEXT,archived INTEGER,source TEXT,originator TEXT,rollout_path TEXT)');
     db.prepare("INSERT INTO threads VALUES(?,'Smoke chat',?,12,'fixture',0,'vscode','Codex Desktop',?)").run(thread, project, file);
     db.prepare("INSERT INTO threads VALUES(?,'Project chat',?,11,'fixture',0,'cli','codex_cli_rs',?)").run(projectThread, project, cliHistory);
+    savedAgent(db, home, 'Local agent reply');
   } finally {
     db.close();
   }
@@ -172,13 +192,17 @@ async function exercisePackagedSsh(control, home, origin) {
   const remoteProject = path.join(remote, 'claude', 'projects', 'test');
   fs.mkdirSync(remoteProject, {recursive: true});
   const remoteHistory = path.join(remoteProject, claudeThread + '.jsonl');
-  const event = (role, content) => JSON.stringify({type: role, sessionId: claudeThread, uuid: randomUUID(),
+  const remoteReply = randomUUID();
+  const event = (role, content, uuid = randomUUID()) => JSON.stringify({type: role, sessionId: claudeThread, uuid,
     cwd: home, message: {role, content}, privateMetadata: 'hidden remote event'}) + '\n';
-  fs.writeFileSync(remoteHistory, event('user', 'Remote Claude fixture') + event('assistant', 'Remote Claude reply'));
+  fs.writeFileSync(remoteHistory, event('user', 'Remote Claude fixture') + event('assistant', 'Remote Claude reply', remoteReply) +
+    JSON.stringify({type: 'system', subtype: 'turn_duration', sessionId: claudeThread, parentUuid: remoteReply,
+      timestamp: 1767225610000, durationMs: 10000}) + '\n');
   const db = new DatabaseSync(path.join(remote, 'state_5.sqlite'));
   try {
     db.exec('CREATE TABLE threads(id TEXT,title TEXT,cwd TEXT,updated_at INTEGER,model_provider TEXT,archived INTEGER,source TEXT,originator TEXT,rollout_path TEXT)');
     db.prepare("INSERT INTO threads VALUES(?,'Remote chat',?,12,'fixture',0,'cli','codex_cli_rs',?)").run(thread, remote, log);
+    savedAgent(db, remote, 'SSH agent reply');
   } finally {
     db.close();
   }
@@ -241,6 +265,15 @@ exec /bin/sh -c "$3"
   assert.equal(snapshot.meta.access.canSend, false);
   assert.ok(snapshot.rows.some(row => row.text === 'SSH only reply'));
   assert.ok(!JSON.stringify(snapshot).includes('Fixture response'));
+  const agents = '/api/sessions/' + thread + '/subagents?host=ssh-isolated';
+  assert.equal(snapshot.meta.access.canReadSubagents, true);
+  assert.deepEqual((await (await get(agents)).json()).agents.map(row => row.id), [agentId]);
+  for (const [host, expected] of [['ssh-isolated', 'SSH agent reply'], ['local', 'Local agent reply']]) {
+    const detail = await (await get('/api/sessions/' + thread + '/subagents?host=' + host + '&id=' + agentId)).json();
+    assert.equal(detail.turns[0].messages[0].text, expected);
+    assert.equal(detail.saved, true);
+  }
+  assert.equal((await get('/api/sessions/' + projectThread + '/subagents?host=local&id=' + agentId)).status, 404);
   headers['X-CSRF-Token'] = (await (await get('/api/auth')).json()).csrf;
   const base = '/api/desktop-sessions/claude/';
   const callsBeforeList = fs.readFileSync(calls, 'utf8');
@@ -261,10 +294,12 @@ exec /bin/sh -c "$3"
   const session = '?sessionId=' + encodeURIComponent(entry.id);
   const detail = await (await get(base + 'detail' + session + '&historyLimit=1')).json();
   assert.deepEqual(detail.messages.map(item => item.text), ['Remote Claude reply']);
+  assert.equal(detail.messages[0].turnCompletedAt - detail.messages[0].turnStartedAt, 10000);
   const older = await (await get(base + 'detail' + session + '&historyBefore=' + detail.history.before)).json();
   assert.equal(older.messages[0].text, 'Remote Claude fixture');
   const synced = await (await get(base + 'sync' + session + '&mode=recent')).json();
   assert.equal(synced.session.host, 'ssh-isolated');
+  assert.equal(synced.turns[0].completedAt - synced.turns[0].startedAt, 10000);
   assert.ok(synced.rows.some(row => row.text === 'Remote Claude reply'));
   for (const value of [detail, synced]) {
     assert.equal(value.session.access.workspaceScope, undefined);
@@ -303,6 +338,7 @@ exec /bin/sh -c "$3"
   assert.equal((await post('/api/sessions?host=ssh-isolated', create)).status, 501);
   assert.equal(fs.readFileSync(calls, 'utf8'), beforeCreation, 'read-only SSH must never dispatch remote creation');
   fs.unlinkSync(registry);
+  assert.equal((await get(agents)).status, 400);
   assert.equal((await get(base + 'sync' + session)).status, 400);
   assert.equal((await get(base + 'detail' + session)).status, 400);
   assert.equal((await get(base + 'list?host=ssh-isolated')).status, 400);
@@ -319,14 +355,29 @@ async function serveNativeFixture() {
   const id = process.argv[3];
   const server = require('node:http').createServer((request, response) => {
     assert.equal(request.headers['x-codeium-csrf-token'], 'only-for-synthetic-test');
-    request.resume();
     const method = request.url.split('/').at(-1);
+    if (method === 'GetCascadeTrajectorySteps') {
+      assert.ok(fs.existsSync(path.join(folder, 'idle')));
+      let body = '';
+      request.setEncoding('utf8');
+      request.on('data', chunk => {body += chunk;});
+      request.on('end', () => {
+        assert.deepEqual(JSON.parse(body), {cascadeId:id, stepOffset:3});
+        fs.appendFileSync(path.join(folder, 'clock-reads'), '1');
+        response.end(JSON.stringify({steps:[{type:'CORTEX_STEP_TYPE_PLANNER_RESPONSE',status:'CORTEX_STEP_STATUS_DONE',
+          metadata:{sourceTrajectoryStepInfo:{stepIndex:3}, createdAt:'2026-12-24T08:30:02.123456Z',
+            completedAt:'2026-12-24T08:30:08Z'}, privateData:'hidden reply metadata'}]}));
+      });
+      return;
+    }
+    request.resume();
     if (method === 'GetUserStatus') return response.end(JSON.stringify({userStatus:{userId:'test'}}));
     assert.equal(method, 'GetAllCascadeTrajectories');
     const idle = fs.existsSync(path.join(folder, 'idle'));
     const status = idle ? 'CASCADE_RUN_STATUS_IDLE' : 'CASCADE_RUN_STATUS_RUNNING';
     response.end(JSON.stringify({trajectorySummaries:{[id]:{
       status, trajectoryId:'current', stepCount:4, lastUserInputStepIndex:1,
+      lastUserInputTime:'2026-12-24T08:30:01Z',
     }}}));
   });
   server.listen(0, '127.0.0.1');
@@ -360,7 +411,7 @@ async function localManagement(origin) {
   return api;
 }
 
-async function exerciseHarness(origin, home) {
+function stageHarnessPlugin(home) {
   const folder = path.join(home, 'harness');
   const plugin = path.join(folder, 'package');
   const source = path.join(root, 'bridge/clients/deepseek');
@@ -369,9 +420,119 @@ async function exerciseHarness(origin, home) {
     fs.copyFileSync(path.join(source, 'plugin', file), path.join(plugin, file));
   }
   fs.copyFileSync(path.join(source, 'host.mjs'), path.join(plugin, 'host.mjs'));
+  return folder;
+}
+
+// Run only in the isolated --harness-web namespace. No provider invocation:
+// a disposable reference makes the offline model catalog available to the host.
+async function exerciseNativeHarness(origin, home) {
+  const folder = stageHarnessPlugin(home);
+  const project = path.join(folder,'workspace');
+  const dshHome = path.join(folder,'home');
+  fs.mkdirSync(project,{mode:0o700});
+  fs.mkdirSync(dshHome,{mode:0o700});
+  const overlay = path.join(folder,'plugin.yml');
+  const plugin = pathToFileURL(path.join(folder,'package/index.mjs')).href;
+  const patch = fs.readFileSync(path.join(folder,'package/cordis.patch.yml'),'utf8');
+  fs.writeFileSync(overlay,patch.replace('name: dsh-codex-mobile-bridge','name: '+plugin));
+  const host = spawn('dsh',['--profile','selected','--from-default-profile','web','--patch',overlay,
+    '--no-open','--host','127.0.0.1','--port','0'],{
+    cwd:project,detached:true,stdio:'ignore',
+    env:{PATH:process.env.PATH,LD_LIBRARY_PATH:process.env.LD_LIBRARY_PATH,HOME:folder,DSH_HOME:dshHome,
+      DSH_TELEMETRY_DISABLED:'1',DEEPSEEK_API_KEY:'offline-fixture',NO_COLOR:'1'},
+  });
+  const closed = once(host,'exit');
+  try {
+    const directory = path.join(dshHome,'profiles/selected/codex-mobile-bridge');
+    const endpoint = path.join(directory,'endpoint.json');
+    for (let i=0;i<400&&!fs.existsSync(endpoint);i++) {
+      assert.equal(host.exitCode,null,'Harness exited before loading the Bridge plugin');
+      await delay(100);
+    }
+    const {port,pid} = JSON.parse(fs.readFileSync(endpoint,'utf8'));
+    assert.equal(pid,host.pid);
+    const {token} = JSON.parse(fs.readFileSync(path.join(directory,'connection.json'),'utf8'));
+    const {dev:device,ino:inode} = fs.statSync(project);
+    const create = await fetch('http://127.0.0.1:'+port+'/mobile',{
+      method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),
+      headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+      body:JSON.stringify({action:'create',body:{id:randomUUID(),projectDirectory:{cwd:project,device,inode}}}),
+    });
+    assert.equal(create.status,200,'Harness native project creation');
+    assert.equal((await create.json()).status,'ready');
+    const api = await localManagement(origin);
+    await api('clients',{provider:'deepseek',enabled:true});
+    const base = 'desktop-sessions/deepseek/';
+    const {sessions} = await api(base+'list');
+    assert.equal(sessions.length,1);
+    const sessionId = sessions[0].id;
+    const read = name=>api(base+name+'?sessionId='+sessionId);
+    const submit = (name,state,body)=>api(base+name,{
+      id:randomUUID(),sessionId,expectedState:state.controlRevision,...body,
+    });
+    const {session:detached} = await read('detail');
+    assert.equal(detached.connectionState,'detached');
+    await assert.rejects(read('access'),/403/);
+    assert.equal((await submit('resume',detached)).status,'ready');
+    const {session:ready} = await read('detail');
+    assert.equal(ready.capabilities.permissions,true);
+    const {mode,options,accessRevision} = await read('access');
+    assert.equal(mode,'workspace-write');
+    assert.equal(options.find(o=>o.value==='danger-full-access').requiresConfirmation,true);
+    assert.equal((await submit('access',ready,{mode:'read-only',accessRevision})).status,'accepted');
+    const {session:safer} = await read('detail');
+    assert.equal(safer.permissionMode,'read-only');
+    assert.notEqual(safer.draftAccountIdentity,ready.draftAccountIdentity);
+    const catalog = await api(base+'catalog?section=models&sessionId='+sessionId);
+    const alternate = catalog.models.find(model=>model.id!==safer.model);
+    assert.ok(alternate);
+    assert.equal((await submit('settings',safer,{model:alternate.id,modelCatalogIdentity:catalog.cache.identity})).status,'accepted');
+    const {session:selected} = await read('detail');
+    assert.equal(selected.model,alternate.id);
+    assert.equal(selected.permissionMode,'read-only');
+    const skills = await api(base+'catalog?section=skills&sessionId='+sessionId);
+    assert.equal(skills.nativeSkillCommands,true);
+    assert.deepEqual((await read('tasks')).tasks,[]);
+    assert.equal((await submit('rename',selected,{title:'Native Harness fixture'})).status,'confirmed');
+    assert.equal((await read('detail')).session.title,'Native Harness fixture');
+    const choices = await api(base+'projects');
+    assert.equal(choices.browseDirectories,false);
+    const selectedProject = choices.projects.find(row=>row.cwd===project);
+    assert.ok(selectedProject && selectedProject.key!==project,'registered Harness workspace');
+    const projectKey = selectedProject.key;
+    const models = await api(base+'create-models?environment=desktop&projectKey='+projectKey);
+    const createChat = {id:randomUUID(),sessionId:null,environment:'desktop',projectKey,
+      title:'Harness gateway fixture',model:models.models[0].id,modelCatalogIdentity:models.cache.identity};
+    const created = await api(base+'create',createChat);
+    assert.equal(created.status,'ready','native Harness workspace creation');
+    assert.notEqual(created.result.id,sessionId);
+    const replay = await api(base+'create',createChat);
+    assert.equal(replay.replayed,true);
+    assert.equal(replay.result.id,created.result.id);
+    assert.equal((await api(base+'list')).sessions.length,2);
+    const fresh = (await api(base+'detail?sessionId='+created.result.id)).session;
+    assert.equal(fresh.title,createChat.title);
+    assert.equal(fresh.model,createChat.model);
+    assert.equal(fresh.connectionState,'detached');
+    await api('clients',{provider:'deepseek',enabled:false});
+    await api('logout',{});
+    console.log('Official Harness plugin, current projection, permission, model, skills, tasks, rename, creation and replay passed');
+  } finally {
+    if (host.exitCode===null && host.signalCode===null && host.pid) process.kill(-host.pid,'SIGTERM');
+    await closed;
+  }
+}
+
+async function exerciseHarness(origin, home) {
+  const folder = stageHarnessPlugin(home);
   const items = [{sessionId:'session-one', running:false, cwd:path.join(home,'fixture/project'),
     updatedAt:1700000000000, projections:{values:{title:'Harness fixture'}}}];
-  const records = ['turn/start','turn/end'].map((type,seq) => ({event:{type,seq,data:{turn:89}}}));
+  const records = [
+    ['turn/start',{}], ['user/message',{content:'Read the plan'}],
+    ['user/message',{message:{source:{kind:'system'},content:'private-context'}}],
+    ['assistant/message',{message:{content:[{type:'thinking',text:'private-reasoning'},
+      {type:'text',text:'Plan read'}]}}], ['turn/end',{reason:{kind:'completed'}}],
+  ].map(([type,data],seq) => ({event:{type,seq,data:{turn:89,...data}}}));
   fs.writeFileSync(path.join(folder,'dsh-history.json'), JSON.stringify({control:true,items,records}));
   const host = spawn(process.execPath, [path.join(root,'tests/fixtures/dsh-manual-host.mjs'),'history'], {
     cwd:folder, env:{...process.env, HOME:home}, stdio:['pipe','ignore','inherit'],
@@ -405,14 +566,40 @@ async function exerciseHarness(origin, home) {
     const ready = await detail();
     assert.equal(ready.capabilities.send,true);
     const catalog = await api(base + 'catalog?section=models&sessionId=' + sessionId);
+    assert.equal(catalog.skills,undefined);
+    const skillUrl = base+'catalog?section=skills&sessionId='+sessionId;
+    const skills = await api(skillUrl);
+    assert.equal(skills.nativeSkillCommands,true);
+    assert.deepEqual(skills.skills.filter(skill=>skill.selectable).map(skill=>skill.name),['review','test-api']);
+    assert.equal(skills.models,undefined);
     assert.equal(catalog.cache.identity, ready.modelCatalogIdentity);
     assert.equal((await submit('settings', ready, {model:catalog.models[0].id, effort:'high',
       modelCatalogIdentity:catalog.cache.identity})).status,'accepted');
     const selected = await detail();
     assert.equal(selected.effort,'high');
     assert.equal(selected.draftAccountIdentity,ready.draftAccountIdentity);
-    assert.equal((await submit('send', selected, {text:'Smoke message',mode:'send'})).status,'queued');
+    const hint = selected.composerPrediction;
+    assert.equal(hint.status,'available');
+    const sample = {sessionId,sourceTurnId:hint.sourceTurnId,predictionId:hint.id,generate:true,
+      options:{mode:'native',account:selected.draftAccountIdentity}};
+    const samples = path.join(folder,'samples.jsonl');
+    assert.ok(!fs.existsSync(samples));
+    const other = await localManagement(origin);
+    await assert.rejects(other(base+'prediction',sample),/409/);
+    await assert.rejects(other(base+'tasks?sessionId='+sessionId),/403/);
+    await assert.rejects(other(skillUrl),/403/);
+    await assert.rejects(other(base+'compact',{id:randomUUID(),sessionId,expectedState:selected.controlRevision}),/409/);
+    await other('logout',{});
+    assert.deepEqual(await api(base+'prediction',sample),{text:'Check the last change'});
+    assert.deepEqual(await api(base+'prediction',sample),{text:'Check the last change'});
+    assert.deepEqual(JSON.parse(fs.readFileSync(samples,'utf8')),{model:'fixture',reasoningEffort:'high',count:2});
+    await assert.rejects(submit('send',selected,{text:'Smoke message',mode:'send',plugins:['internal']}),/409/);
+    assert.equal((await submit('send', selected, {text:'Smoke message',mode:'send',plugins:['review']})).status,'queued');
     const active = await detail();
+    assert.equal(active.composerPrediction,undefined);
+    assert.equal(active.capabilities.compact,false);
+    await assert.rejects(submit('compact',active),/409/);
+    await assert.rejects(api(base+'prediction',sample),/409/);
     assert.equal(active.requests[0].tool,'fixture-tool');
     let notices = [];
     for (let i=0; i<40 && notices.length<2; i++) {
@@ -429,14 +616,32 @@ async function exerciseHarness(origin, home) {
       answers:{color:{answers:['Blue']},detail:{answers:['explanation']}}});
     await submit('stop',await detail());
     assert.equal((await detail()).status,'idle');
+    const idle = await detail();
+    const renamed = await submit('rename',idle,{title:'Verified Harness title'});
+    assert.equal(renamed.status,'confirmed');
+    assert.equal(renamed.scope,'native');
+    const fresh = await detail();
+    assert.equal(fresh.title,'Verified Harness title');
+    assert.equal(fresh.contextUsage.usedTokens,1024);
+    await assert.rejects(submit('compact',idle),/409/);
+    assert.equal((await submit('compact',fresh)).status,'accepted');
+    const compacted = await detail();
+    assert.equal(compacted.contextUsage.usedTokens,128);
+    const list = async () => (await api(base+'tasks?sessionId='+sessionId)).tasks;
+    const tasks = await list();
+    assert.deepEqual(tasks.map(task=>task.title),['Build','Index','Review']);
+    assert.equal((await submit('stop-task',compacted,{taskId:tasks[0].id})).status,'accepted');
+    assert.equal((await submit('stop-task',compacted,{taskId:tasks[2].id})).status,'accepted');
+    assert.deepEqual((await list()).map(task=>task.status),['killed','running','idle']);
     const log = fs.readFileSync(path.join(folder,'operations.jsonl'),'utf8').trim().split('\n').map(JSON.parse);
-    assert.equal(log.length,6);
+    assert.deepEqual(log.slice(6),[{rename:'Verified Harness title'},'/compact',{kill:'build'},{interrupt:'child-review'}]);
     assert.equal(log[1].reasoningEffort,'high');
+    assert.equal(log[2].content[0].text,'/review\n\nSmoke message');
     assert.equal(log[3],'allowed-once');
     assert.deepEqual(log[4].answers[0].selected,['Blue']);
     await api('clients', {provider:'deepseek',enabled:false});
     await api('logout', {});
-    console.log('Packaged Harness account, passive history, explicit resume, settings, send, notifications, approval, questions, stop and disable passed');
+    console.log('Packaged Harness account, passive history, explicit resume, settings, isolated draft, send, notifications, approval, questions, stop, rename, compact, job and child cancellation and disable passed');
   } finally {
     host.stdin.end();
     assert.equal((await closed)[0],0);
@@ -453,11 +658,11 @@ async function exerciseAntigravity(control, origin, home) {
   fs.mkdirSync(logs, {recursive:true});
   fs.mkdirSync(bin);
   fs.mkdirSync(path.join(folder, 'daemon'));
-  fs.writeFileSync(transcriptPath, JSON.stringify({type:'USER_INPUT',content:'Original message'}));
+  fs.writeFileSync(transcriptPath, JSON.stringify({type:'USER_INPUT',step_index:1,content:'Original message'}));
   const db = new DatabaseSync(path.join(folder, 'conversation_summaries.db'));
   try {
-    db.exec('CREATE TABLE conversation_summaries(conversation_id,title,preview,last_modified_time,workspace_uris,source,step_count,nesting_depth,parent_conversation_id,not_fully_idle,status)');
-    db.prepare("INSERT INTO conversation_summaries VALUES (?, 'Test', '', 1, '', '', 4, 0, NULL, 0, 'CASCADE_RUN_STATUS_IDLE')").run(conversationId);
+    db.exec('CREATE TABLE conversation_summaries(conversation_id,title,preview,last_modified_time,workspace_uris,source,step_count,nesting_depth,parent_conversation_id,not_fully_idle,status,last_user_input_time,last_user_input_step_index)');
+    db.prepare("INSERT INTO conversation_summaries VALUES (?, 'Test', '', 1, '', '', 4, 0, NULL, 0, 'CASCADE_RUN_STATUS_IDLE', '2026-12-24T08:30:01Z', 1)").run(conversationId);
   } finally { db.close(); }
   fs.copyFileSync(process.execPath, exe);
   const {size, mtimeMs} = fs.statSync(exe);
@@ -503,7 +708,8 @@ async function exerciseAntigravity(control, origin, home) {
       const hook = spawn('/bin/sh', ['-c', command], {env,stdio:['pipe','pipe','inherit'],timeout:8000});
       let output = '';
       hook.stdout.on('data', chunk => {output += chunk;});
-      hook.stdin.end(JSON.stringify({conversationId,transcriptPath,initialNumSteps:3,invocationNum:1,...fields}));
+      hook.stdin.end(JSON.stringify({hookEventName:name,conversationId,rootConversationId:conversationId,
+        transcriptPath,initialNumSteps:3,invocationNum:1,...fields}));
       const [code] = await once(hook, 'close');
       assert.equal(code, 0);
       return JSON.parse(output);
@@ -539,6 +745,10 @@ async function exerciseAntigravity(control, origin, home) {
       assert.equal((await pending).decision,decision === 'accept' ? 'allow' : 'deny');
     }
     await setMode('auto-allow',true);
+    for (const stale of [{conversation_id:conversationId},{rootConversationId:null},{hookEventName:'Stop'},
+      {toolCall:{name:'run_command',args:{command:'old'}}}]) {
+      assert.equal((await invoke('PreToolUse',{...tool,...stale})).decision,'ask');
+    }
     assert.equal((await invoke('PreToolUse',tool)).decision, 'allow');
     assert.equal((await invoke('PreToolUse',{toolCall:{name:'unsupported'}})).decision,'ask');
     await setMode('desktop');
@@ -546,14 +756,26 @@ async function exerciseAntigravity(control, origin, home) {
       const receipt = await action('send', {...page.session.sendTarget,mode,text});
       assert.equal(receipt.status, 'queued');
     }
+    assert.deepEqual(await invoke('PostInvocation',{initial_num_steps:3}), {});
+    assert.deepEqual(await invoke('PostInvocation',{invocationNum:null}), {});
     assert.deepEqual((await invoke('PostInvocation')).injectSteps, [{userMessage:'now'}]);
     assert.deepEqual(await invoke('PostInvocation'), {});
     assert.deepEqual((await detail()).queued.map(row => row.text), ['later']);
     fs.writeFileSync(path.join(folder, 'idle'), '');
-    const terminal = {terminationReason:'MODEL_STOP',fullyIdle:true};
+    const terminal = {terminationReason:'NO_TOOL_CALL',fullyIdle:true,continuationActive:false,executionNum:0};
+    assert.deepEqual(await invoke('Stop',{...terminal,continuationActive:null}), {});
     assert.ok((await invoke('Stop',terminal)).reason.endsWith('later'));
     assert.deepEqual(await invoke('Stop',terminal), {});
     assert.deepEqual((await detail()).queued, []);
+    fs.appendFileSync(transcriptPath, '\n' + JSON.stringify({type:'PLANNER_RESPONSE', step_index:3,
+      content:'Recorded answer', created_at:'2026-12-24T08:30:02.123Z'}) + '\n');
+    const timed = await detail();
+    const answer = timed.messages.at(-1);
+    assert.equal(answer.turnCompletedAt - answer.turnStartedAt, 7000);
+    const synced = await api(base + 'sync?mode=recent&sessionId=' + sessionId);
+    assert.equal(synced.turns[0].completedAt - synced.turns[0].startedAt, 7000);
+    assert.equal(fs.readFileSync(path.join(folder, 'clock-reads'), 'utf8'), '1');
+    assert.doesNotMatch(JSON.stringify([timed, synced]), /hidden reply metadata/);
     await press('a', '停用 Antigravity Hook？');
     await press('y', '已停用 Antigravity Hook');
     assert.equal(hooks().enabled, false);
@@ -1047,8 +1269,10 @@ async function exerciseClaudeHistory(page, home, label) {
   assert.equal(data.session.id, 'claude:local:' + claudeThread);
   assert.equal(data.readOnly, true);
   assert.equal(data.capabilities.send, false);
+  assert.equal(data.turns[0].completedAt - data.turns[0].startedAt, 125000);
   const messages = page.locator('.ds-messages:visible');
   await messages.getByText('Claude saved reply', {exact: true}).first().waitFor();
+  await messages.locator('.chat-turn-completion').filter({hasText: /2\D+0?5/}).first().waitFor();
   const text = 'Claude updated ' + label;
   const record = {type: 'assistant', uuid: randomUUID(), cwd: home, message: {role: 'assistant', content: text}};
   fs.appendFileSync(path.join(home, 'claude', 'projects', 'test', claudeThread + '.jsonl'), JSON.stringify(record) + '\n');
@@ -1246,6 +1470,17 @@ async function exercise(browserType, origin, home) {
         for (let count = 0; count < 80 && socketEvents === previous.socketEvents; count++) await delay(100);
         assert.ok(socketEvents > previous.socketEvents && !streams, `expected session WebSocket delivery (ws=${previous.socketEvents}->${socketEvents}, sse=${streams})`);
       }
+      await page.locator('.wb-workspace-entry:visible').click();
+      const tools = page.locator('dialog.wb-new-tab[open]');
+      assert.equal(await tools.locator('[data-workspace-tool="sideChat"]').isDisabled(), true);
+      await tools.locator('[data-workspace-tool="agents"]').click();
+      await page.locator('.wb-agent-card:visible').filter({hasText: 'Scout'}).click();
+      const detail = page.locator('.wb-agent-detail:visible');
+      await detail.getByText('Local agent reply', {exact: true}).waitFor();
+      await detail.getByText('最近记录：已完成', {exact: true}).waitFor();
+      await page.evaluate(() => window.BridgeWorkbench.close('agents'));
+      assert.equal(await page.locator('#send').isDisabled(), true);
+      console.log(browserType.name(), width, 'saved Codex agent tree and history, side chat disabled');
       await exerciseTransferSettings(page, origin, width);
       await exerciseTerminal(page, width);
       console.log(browserType.name(), width, 'workbench PTY open, persistent shell,', width === 390 ? 'SSE output' : 'WebSocket reconnect and CSRF rejection', 'and close passed');
@@ -1368,6 +1603,8 @@ async function main() {
   assert.equal(process.platform, 'linux', 'Ratatui gateway smoke requires Linux and a pseudo-terminal');
   assert.ok(!sshOnly || (packaged && !pairingAddress), '--ssh requires --packaged and its own private fixture');
   assert.ok(!claudeNative || (!sshOnly && !pairingAddress), 'Use --claude-native with its own private fixture');
+  assert.ok(!claudeSuggestions || !(claudeNative || sshOnly || pairingAddress || harnessWeb),
+    'Use --claude-suggestions with its own private fixture');
   fs.mkdirSync(temporary, {recursive: true});
   const folder = fs.mkdtempSync(path.join(temporary, 'rust-web-'));
   const dataDir = path.join(folder, 'bridge-cli-preview');
@@ -1376,6 +1613,7 @@ async function main() {
   let control, claude;
   try {
     if (claudeNative) claude = await require('../tests/fixtures/claude-workbench.cjs').start(folder, home);
+    if (claudeSuggestions) claude = require('../tests/fixtures/claude-workbench.cjs').suggestions(folder, home);
     control = consoleProcess(binary, folder, claude?.env);
     const profile = dataDir;
     await waitForConsole(control);
@@ -1384,6 +1622,7 @@ async function main() {
     await assertHealth(state);
     if (harnessWeb) {
       await exerciseOfficialWeb(control,state.urls[0]);
+      await exerciseNativeHarness(state.urls[0],folder);
       assert.equal(await stopFromConsole(binary,folder,control),0);
       control=null;
       return;

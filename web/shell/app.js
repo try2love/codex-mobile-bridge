@@ -774,7 +774,9 @@ function sessionMenuContext(chat,provider='codex'){
     }
     if(!isCurrent()||!current())throw Error('聊天已切换，请重新打开会话菜单');
   };
-  const family=ClientIdentity.family(provider),nativeOnlyRename=family==='antigravity';
+  const family=ClientIdentity.family(provider);
+  const versionedRename=['claude','deepseek'].includes(family)&&view.access?.gateway==='rust';
+  const nativeOnlyRename=family==='antigravity'||versionedRename;
   const context={title:view.title,subtitle:[clientNavigation.clients.find(client=>client.id===provider)?.name||provider,view.hostLabel||t('此电脑')].join(' · '),
     isCurrent,sessionId:nativeId,pinned:sessionPins.value(identity,chat.bridgePinned),archived:!!view.archived,
     pin:pinned=>{sessionPins.set(identity,pinned);toast(t('已在此设备保存，等待同步'));},
@@ -812,15 +814,18 @@ function sessionMenuContext(chat,provider='codex'){
     if(!isCurrent())throw Error('连接或账号已变化，请重新打开会话菜单');
     if(!renameIds.has(title))renameIds.set(title,uuid());
     const rustRename=provider==='codex'&&access.gateway==='rust';
+    if(versionedRename&&(!current()||!view.controlRevision||view.controlRevision!==desktopSessions.state?.controlRevision))
+      throw Error('聊天已变化，请重新打开会话菜单');
     const result=await api(provider==='codex'?sessionUrl(chat.id,'rename',identity.host):ClientIdentity.path(provider,'rename'),
-      provider==='codex'?{title,...(rustRename?{id:renameIds.get(title)}:{})}:{title,id:renameIds.get(title),sessionId:chat.id},undefined,isCurrent);
+      provider==='codex'?{title,...(rustRename?{id:renameIds.get(title)}:{})}:
+        {title,id:renameIds.get(title),sessionId:chat.id,...(versionedRename?{expectedState:view.controlRevision}:{})},undefined,isCurrent);
     if(provider!=='codex'&&result.status!=='confirmed')throw Error('改名结果待核对；不会重复提交，请先在原客户端核对');
     if(!isCurrent())return;
     if(provider==='codex'){
       if(current()&&state){state.title=result.title;$('chat-title').textContent=result.title;}
       await loadList(true);
     }else{
-      if(current()&&desktopSessions.state){desktopSessions.state.title=result.title;desktopSessions.title.textContent=result.title;}
+      if(!versionedRename&&current()&&desktopSessions.state){desktopSessions.state.title=result.title;desktopSessions.title.textContent=result.title;}
       await desktopSessions.refresh();
     }
   };
@@ -1741,7 +1746,8 @@ function renderState(view){
   $('status').classList.toggle('offline',!view.connected);
   renderConnectionNotice(view,access);
   renderChatProgress($('working'),{agentName:'Codex',active:view.status==='active',waiting:!!view.requests.length,connected:!!view.connected});if(!view.connected&&view.status!=='active')$('working').hidden=true;$('stop').hidden=view.status!=='active'||!view.connected||!access.canInterrupt;
-  $('send').disabled=view.loadingHistory||view.activating||sending||!attachments.ready()||!access.canSend;
+  const canResume=view.connected&&view.capabilities?.resumeTask===true&&access.canResumeTask===true&&!access.readOnly;
+  $('send').disabled=view.loadingHistory||view.activating||sending||!attachments.ready()||(!access.canSend&&!canResume);
   $('message').disabled=limited&&!access.canSend;
   $('attach-button').disabled=attachmentsLocked;
   $('model-button').disabled=!window.BridgeOfflineReads?.active()&&limited&&!access.canChangeModel;
@@ -1916,10 +1922,11 @@ function renderQueue(rows){
 }
 function uuid(){const bytes=crypto.getRandomValues(new Uint8Array(16));bytes[6]=(bytes[6]&15)|64;bytes[8]=(bytes[8]&63)|128;const h=[...bytes].map(x=>x.toString(16).padStart(2,'0')).join('');return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);}
 async function resumeCodexTask(){
-  if(sending||!currentId||composerToolbar.localCompose||!currentAccess().canSend||!state?.connected||
+  const access=currentAccess();
+  if(sending||!currentId||composerToolbar.localCompose||access.readOnly||(!access.canSend&&access.canResumeTask!==true)||!state?.connected||
      !['idle','systemError'].includes(state.status)||state.capabilities?.resumeTask!==true||
      $('message').value.trim()||attachments.rows.length||codexQuotes?.quotes.length)return;
-  const target=currentId,targetHost=currentHost,turnId=state.resumeTurnId||state.turns?.at(-1)?.id;
+  const target=currentId,targetHost=currentHost,turnId=state.resumeTurnId;
   if(!turnId){
     $('send-error').textContent=t('原生任务已变化或正在等待确认，请刷新后再继续');
     window.BridgePresentation?.showError();
@@ -1967,8 +1974,8 @@ $('composer').onsubmit=async event=>{
       }
     });
   }
-  if(sending||!currentId||!currentAccess().canSend)return;
   if(composerToolbar.actionMode()==='resume')return resumeCodexTask();
+  if(sending||!currentId||!currentAccess().canSend)return;
   const rawText=$('message').value,submittedQuotes=JSON.stringify(codexQuotes?.quotes||[]),text=codexQuotes?codexQuotes.serialize(rawText):rawText;
   if(text.length>100000){$('send-error').textContent=t('消息含引用超过 100000 字符，请缩短后发送');return;}
   if(!attachments.ready()){toast('请等待附件上传完成');return;}
