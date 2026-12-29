@@ -16,7 +16,7 @@ def merge_streamed_item(previous, incoming):
     """Keep deltas when a native replacement omits an already streamed field."""
     if not isinstance(previous, dict) or not isinstance(incoming, dict):
         return incoming
-    if previous.get('id') != incoming.get('id') or previous.get('type') != incoming.get('type'):
+    if not incoming.get('id') or previous.get('id') != incoming['id'] or previous.get('type') != incoming.get('type'):
         return incoming
     item = dict(incoming)
     for field in ('text', 'aggregatedOutput'):
@@ -39,6 +39,16 @@ def is_reply(item):
 
 def merge_turn_items(previous, turn, *, completed):
     """A completion event can carry just the input or just the output."""
+    if completed:
+        # A native edit can retain a turn ID. Do not graft an earlier answer
+        # or a streamed field onto an explicitly different set of inputs.
+        def inputs(items):
+            return [{k: v for k, v in item.items() if k != 'timestamp'} for item in items
+                    if item.get('type') in ('userMessage', 'steeringUserMessage')]
+
+        prior_inputs, current_inputs = inputs(previous), inputs(turn['items'])
+        if prior_inputs and current_inputs and prior_inputs != current_inputs:
+            return turn['items']
     prior = {item['id']: item for item in previous if item.get('id') is not None}
     items = []
     for item in turn['items']:
@@ -55,6 +65,13 @@ def merge_turn_items(previous, turn, *, completed):
             # Preserve observed text only. Never manufacture a request, tool or turn.
             items.extend(item for item in previous if is_reply(item) and item.get('id') not in received)
     return items
+
+
+def note_turn_status(state, turn, *, started):
+    # A delayed completion for a previous turn must not clear a more recent
+    # turn's running status or the flags on a pending native request.
+    if turn is state['turns'][-1] and not state.get('requests'):
+        state['threadRuntimeStatus'] = {'type': 'active' if started else 'idle'}
 
 
 def model_settings(catalog, model, effort, fast_mode=None):

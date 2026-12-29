@@ -17,7 +17,7 @@ from functools import partial
 from pathlib import Path
 
 from bridge.features.sessions.create import runtime_environment
-from bridge.features.sessions.model import (attachment_prompt, merge_streamed_item, merge_turn_items,
+from bridge.features.sessions.model import (attachment_prompt, merge_streamed_item, merge_turn_items, note_turn_status,
                                             model_settings, normalize_state, normalize_request)
 from bridge.features.sessions.sleep import record_tool_timing
 from bridge.features.sessions.tool_images import TOOL_IMAGE_CACHE, public_turns, timeline_turns
@@ -230,7 +230,9 @@ class SideChat:
             elif method == 'thread/tokenUsage/updated':
                 self.state['latestTokenUsageInfo'] = copy.deepcopy(params.get('tokenUsage'))
             elif method in ('turn/started', 'turn/completed'):
-                source = params['turn']
+                source = params.get('turn')
+                if not isinstance(source, dict) or not isinstance(source.get('id'), str) or not source['id']:
+                    return
                 turn = self._turn(source['id'])
                 if method == 'turn/started':
                     turn.pop('_sleepTimings', None)
@@ -245,10 +247,10 @@ class SideChat:
                 if source.get('items'):
                     turn['items'] = copy.deepcopy(merge_turn_items(
                         turn['items'], source, completed=method == 'turn/completed'))
-                self.state['threadRuntimeStatus']['type'] = 'active' if method == 'turn/started' else 'idle'
                 if method == 'turn/completed':
                     self.queue_event.set()
                     self.state['requests'] = [r for r in self.state['requests'] if r['params'].get('turnId') != source['id']]
+                note_turn_status(self.state, turn, started=method == 'turn/started')
             elif method in ('item/started', 'item/completed'):
                 turn = self._turn(params['turnId'])
                 record_tool_timing(turn, method, params)

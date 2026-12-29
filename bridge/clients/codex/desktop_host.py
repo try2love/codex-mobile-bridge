@@ -40,16 +40,19 @@ CONTROL_METHODS = frozenset(('thread/loaded/list', 'thread/turns/list', 'thread/
 
 
 HISTORY_TURN_LIMIT = 40
+REPLY_CHECK_TURNS = 4
 
 
 def _turn_page(client, thread_id, header, timeout):
     page = client.request('thread/items/list', {'threadId': thread_id,
         'turnId': header['id'], 'cursor': None, 'limit': 100, 'sortDirection': 'desc'}, timeout)
-    if not isinstance(page, dict) or not isinstance(page.get('data'), list) or len(page['data']) > 100:
+    if (not isinstance(page, dict) or page.get('threadId', thread_id) != thread_id
+            or not isinstance(page.get('data'), list) or len(page['data']) > 100):
         raise AppServerUnavailable('原生聊天消息分页格式已变化')
     items = []
     for row in reversed(page['data']):
-        if not isinstance(row, dict) or row.get('turnId') != header['id'] or not isinstance(row.get('item'), dict):
+        if (not isinstance(row, dict) or row.get('threadId', thread_id) != thread_id
+                or row.get('turnId') != header['id'] or not isinstance(row.get('item'), dict)):
             raise AppServerUnavailable('原生聊天历史回合归属已变化')
         items.append(row['item'])
     return {**header, 'items': items, '_itemsComplete': not page.get('nextCursor')}
@@ -75,6 +78,8 @@ class _NativeClient:
     def read_history(self, params, timeout):
         value = self.request('thread/read', {**params, 'includeTurns': False}, timeout)
         thread = value.get('thread') or {}
+        if thread.get('id') != params['threadId']:
+            raise AppServerUnavailable('原生聊天身份已变化')
         if thread.get('historyMode') != 'paginated':
             return self.read_complete_history(params, timeout)
         if thread.get('path') is None and thread.get('ephemeral') is False:
@@ -85,8 +90,10 @@ class _NativeClient:
         page = self.request('thread/turns/list', {'threadId': params['threadId'],
             'cursor': None, 'limit': HISTORY_TURN_LIMIT, 'sortDirection': 'desc', 'itemsView': 'notLoaded'}, timeout)
         turns = page.get('data')
-        if (not isinstance(turns, list) or len(turns) > HISTORY_TURN_LIMIT
-                or any(not isinstance(t, dict) or not isinstance(t.get('id'), str) or not t['id'] for t in turns)
+        if (page.get('threadId', params['threadId']) != params['threadId']
+                or not isinstance(turns, list) or len(turns) > HISTORY_TURN_LIMIT
+                or any(not isinstance(t, dict) or t.get('threadId', params['threadId']) != params['threadId']
+                       or not isinstance(t.get('id'), str) or not t['id'] for t in turns)
                 or len({t['id'] for t in turns}) != len(turns)):
             raise AppServerUnavailable('原生聊天历史分页格式已变化')
         headers = turns
@@ -218,28 +225,49 @@ class HostedSessions(CliSessions):
         return self.refresh(thread_id)
 
     def _read_thread(self, thread_id):
+        with self.lock:
+            reader = self.read_locks.get(thread_id)
+            process = self.joined.get(thread_id)
         thread = super()._read_thread(thread_id)
         headers = thread.get('_historyHeaders')
         if not headers or thread.get('id') != thread_id:
             return thread
+
+        def may_recover():
+            metadata = self.metadata.get(thread_id)
+            runtime = (self.states.get(thread_id) or {}).get('threadRuntimeStatus') or {}
+            return (process is not None and process is self.client.process and self.joined.get(thread_id) is process
+                    and reader is not None and self.read_locks.get(thread_id) is reader
+                    and metadata is not None and self._matches_metadata(thread, metadata)
+                    and not self.requests.get(thread_id) and not (thread.get('status') or {}).get('activeFlags')
+                    and not runtime.get('activeFlags') and thread_id not in self.editing)
+
         # A finished header only confirms membership and status. A retained
-        # running body, or an event-only completion with no reply, can be stale.
+        # running body, or an event-only completion, can be stale.
         with self.lock:
+            if not may_recover():
+                return thread
             prior = {t['turnId']: t for t in (self.states.get(thread_id) or {}).get('turns', [])}
             oldest = max((i for i, header in enumerate(headers) if header['id'] in prior), default=0)
             missing = []
             # A hole between two observed turns can represent an entire missed
             # turn. Never page further back than the last confirmed anchor.
-            for header in headers[1:oldest + 1]:
+            # Only recheck an existing reply near the live edge. Some owners
+            # routinely omit all completed items, even after a full reply.
+            for age, header in enumerate(headers[1:oldest + 1], 1):
                 old = prior.get(header['id'])
                 if old is None or (header.get('status') == 'completed' and (
                         old.get('status') == 'inProgress' or
+                        (age <= REPLY_CHECK_TURNS and old.get('_unconfirmedReply')) or
                         '_itemsComplete' not in old and not any(map(is_reply, old['items'])))):
                     missing.append(header)
         if missing:
             thread['_recovered'] = repaired = {}
             deadline, remaining = time.monotonic() + 3, MAX_LINE
             for header in missing:
+                with self.lock:
+                    if not may_recover():
+                        break
                 budget = deadline - time.monotonic()
                 if budget <= 0:
                     break
@@ -249,6 +277,9 @@ class HostedSessions(CliSessions):
                     # A missing optional page must not discard the valid tail
                     # or revoke an existing connection. Retry on the next read.
                     break
+                with self.lock:
+                    if not may_recover():
+                        break
                 remaining -= len(json.dumps(page, ensure_ascii=False).encode())
                 if remaining < 0:
                     break
@@ -279,8 +310,10 @@ class HostedSessions(CliSessions):
                 if page is not None:
                     row['items'] = page['items']
                     row['_itemsComplete'] = page['_itemsComplete']
+                    row.pop('_unconfirmedReply', None)
                 elif prior.get('status') == 'inProgress' and header.get('status') == 'completed':
                     row.pop('_itemsComplete', None)
+                    row['_unconfirmedReply'] = True
                     state['turnsPagination']['hasLoadedOldest'] = False
                 if header.get('startedAt') is not None:
                     row['turnStartedAtMs'] = header['startedAt'] * 1000

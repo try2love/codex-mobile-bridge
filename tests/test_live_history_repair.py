@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 import test_hosted_desktop
+import test_remote_desktop
 import test_side_chat
 from bridge.clients.codex.app_server import AppServerUnavailable
 
@@ -120,6 +121,130 @@ class OwnerRepairTests(unittest.TestCase):
             self.assertEqual(arrived(h.sessions.refresh('t')), ['answer-A'])
         self.assertEqual(self.reads().count('A'), 2)
 
+    def test_partial_reply_before_a_thin_completion_is_checked_once(self):
+        h = self.host
+        h.sessions.retain('t', 'one')
+        h.turns[-1] = header('A')
+        h.items.append({'turnId': 'A', 'item': reply('A')})
+        self.event('item/completed', turnId='A', item={**reply('A'), 'text': 'ans'})
+        self.event('turn/completed', turn=header('A'))
+        self.start_b()
+        for _ in range(2):
+            self.assertEqual(arrived(h.sessions.refresh('t')), ['answer-A'])
+        self.assertEqual(self.reads(), ['A', 'B', 'A', 'B'])
+
+    def test_complete_reply_in_the_native_event_needs_no_later_page(self):
+        h = self.host
+        h.sessions.retain('t', 'one')
+        h.turns[-1] = header('A')
+        self.event('turn/completed', turn={**header('A'), 'items': [prompt('A'), reply('A')]})
+        self.start_b()
+        self.assertEqual(arrived(h.sessions.refresh('t')), ['answer-A'])
+        self.assertEqual(self.reads(), ['A', 'B'])
+
+    def test_burst_of_thin_completions_does_not_replay_a_whole_window(self):
+        h = self.host
+        h.sessions.retain('t', 'one')
+        current = 'A'
+        for i in range(39):
+            h.turns[-1] = header(current)
+            h.items.append({'turnId': current, 'item': reply(current)})
+            self.event('item/completed', turnId=current, item=reply(current))
+            self.event('turn/completed', turn=header(current))
+            current = 'next-' + str(i)
+            h.turns.append(header(current, 'inProgress'))
+            self.event('turn/started', turn=header(current, 'inProgress'))
+        self.assertEqual(len(arrived(h.sessions.refresh('t'))), 39)
+        checks = len(self.reads())
+        self.assertLessEqual(checks, 6)  # Initial, latest, at most four unconfirmed.
+        h.sessions.refresh('t')
+        self.assertEqual(len(self.reads()), checks + 1)
+
+    def test_remote_paged_owner_rechecks_only_the_unconfirmed_reply(self):
+        remote = test_remote_desktop.RemoteDesktopTests()
+        remote.setUp()
+        self.addCleanup(remote.tearDown)
+        sid = test_remote_desktop.SID
+        remote.client.thread.update(turns=[{**header('A', 'inProgress'), 'items': [prompt('A')]}],
+                                    turnsPagination={'hasLoadedOldest': True})
+        self.assertTrue(remote.ipc.activate(sid))
+        sessions = remote.ipc.native
+        sessions._event({'method': 'item/agentMessage/delta',
+                         'params': {'threadId': sid, 'turnId': 'A', 'itemId': 'r-A', 'delta': 'ans'}})
+        sessions._event({'method': 'turn/completed', 'params': {'threadId': sid, 'turn': header('A')}})
+        remote.client.thread.update(turns=[header('B')], _historyHeaders=[header('B'), header('A')])
+        pages = []
+        original = remote.client.request
+
+        def read(method, params, *args, **kwargs):
+            if method == 'thread/items/list':
+                pages.append(params['turnId'])
+                return {'data': [{'turnId': 'A', 'item': reply('A')}, {'turnId': 'A', 'item': prompt('A')}]}
+            return original(method, params, **kwargs)
+
+        with patch.object(remote.client, 'request', side_effect=read):
+            for _ in range(2):
+                self.assertEqual(arrived(sessions.refresh(sid)), ['answer-A'])
+        self.assertEqual(pages, ['A'])
+
+    def test_contradictory_input_cannot_inherit_an_observed_reply(self):
+        h = self.host
+        h.sessions.retain('t', 'one')
+        for changed in ({**prompt('A'), 'id': 'different'}, {**prompt('A'), 'content': prompt('edited')['content']}):
+            self.event('turn/started', turn={**header('A', 'inProgress'), 'items': [prompt('A')]})
+            self.event('item/completed', turnId='A', item=reply('A'))
+            self.event('turn/completed', turn={**header('A'), 'items': [changed]})
+            self.assertEqual(arrived(h.sessions.states['t']), [])
+
+    def test_late_completion_and_optional_reads_respect_another_turns_approval(self):
+        h = self.host
+        h.sessions.retain('t', 'one')
+        self.start_b()
+        h.turns[-2] = header('A')
+        h.items.append({'turnId': 'A', 'item': reply('A')})
+        request = {'id': 'approval', 'method': 'item/commandExecution/requestApproval',
+                   'params': {'threadId': 't', 'turnId': 'B'}}
+        h.sessions._server_request(request, publish=False)
+        self.event('turn/completed', turn=header('A'))
+        self.assertEqual(h.sessions.states['t']['threadRuntimeStatus']['type'], 'active')
+        self.assertEqual(h.sessions.refresh('t')['requests'], [request])
+        self.assertEqual(self.reads(), ['A', 'B'])
+        self.event('serverRequest/resolved', requestId='approval')
+        self.assertEqual(arrived(h.sessions.refresh('t')), ['answer-A'])
+
+    def test_invalidated_identity_cannot_fetch_a_supplemental_page(self):
+        h = self.host
+        h.sessions.retain('t', 'one')
+        h.turns[-1] = header('A')
+        self.start_b()
+        h.thread['modelProvider'] = 'another'
+        with self.assertRaises(AppServerUnavailable):
+            h.sessions.refresh('t')
+        self.assertEqual(self.reads().count('A'), 1)
+
+    def test_approval_arriving_during_a_recheck_wins_over_the_supplement(self):
+        h = self.host
+        h.sessions.retain('t', 'one')
+        h.turns[-1] = header('A')
+        h.items.append({'turnId': 'A', 'item': reply('A')})
+        self.start_b()
+        original = h.sessions.client.request
+        request = {'id': 9, 'method': 'item/commandExecution/requestApproval',
+                   'params': {'threadId': 't', 'turnId': 'B'}}
+
+        def read(method, params, *args, **kwargs):
+            value = original(method, params, *args, **kwargs)
+            if method == 'thread/items/list' and params['turnId'] == 'A':
+                h.sessions._server_request(request, publish=False)
+            return value
+
+        with patch.object(h.sessions.client, 'request', side_effect=read):
+            state = h.sessions.refresh('t')
+        self.assertEqual(state['requests'], [request])
+        self.assertEqual(arrived(state), [])
+        self.event('serverRequest/resolved', requestId=9)
+        self.assertEqual(arrived(h.sessions.refresh('t')), ['answer-A'])
+
     def test_gap_between_observed_turns_reads_only_the_missing_turn(self):
         h = self.host
         h.turns[-1] = header('A')
@@ -199,3 +324,7 @@ class OwnerRepairTests(unittest.TestCase):
             emit('item/completed', turnId='A', item=item)
         emit('turn/completed', turn={**header('A'), 'items': [prompt('A')]})
         self.assertEqual(arrived(chat.state), ['answer-A'])
+        emit('turn/started', turn=header('B', 'inProgress'))
+        emit('turn/completed', turn={**header('A'), 'items': [prompt('changed')]})
+        self.assertEqual(arrived(chat.state), [])
+        self.assertEqual(chat.state['threadRuntimeStatus']['type'], 'active')

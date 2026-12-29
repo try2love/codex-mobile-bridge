@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath
 
 from bridge.features.sessions.identity import same_cwd
 from bridge.features.sessions.model import codex_compaction_ready, context_usage, resumable_turn
-from bridge.features.sessions.model import merge_streamed_item, merge_turn_items
+from bridge.features.sessions.model import is_reply, merge_streamed_item, merge_turn_items, note_turn_status
 from bridge.features.sessions.sleep import record_tool_timing
 from bridge.clients.codex import cli_predictions
 from bridge.clients.codex.composer_predictions import _restricted
@@ -502,6 +502,10 @@ class CliSessions:
         return thread.get('modelProvider') == metadata['modelProvider'] or (
             metadata.get('historicalProvider') is not None and thread.get('modelProvider') == metadata['historicalProvider'])
 
+    def _matches_metadata(self, thread, metadata):
+        return (same_cwd(metadata['cwd'], thread.get('cwd'), self.alias is None and os.name == 'nt')
+                and self._provider_matches(thread, metadata))
+
     def _connect_explicit(self, *, allow_start=True):
         if self.alias is None and isinstance(self.client, CodexAppServer):
             executable = _local_cli(self.home, self.configured_cli)
@@ -779,8 +783,7 @@ class CliSessions:
                 metadata = self.metadata.get(thread_id)
                 if metadata is None:
                     raise AppServerUnavailable('CLI thread is no longer joined')
-                if (not same_cwd(metadata['cwd'], thread.get('cwd'), self.alias is None and os.name == 'nt') or
-                        not self._provider_matches(thread, metadata)):
+                if not self._matches_metadata(thread, metadata):
                     invalid_reason = 'CLI thread provider or working directory changed'
             if invalid_reason is None:
                 pending = list(self.requests.get(thread_id, {}).values())
@@ -1296,8 +1299,7 @@ class CliSessions:
         if metadata is None:
             raise AppServerUnavailable('CLI thread is no longer joined')
         if (thread.get('id') != thread_id or thread.get('status', {}).get('type') == 'notLoaded' or
-                not same_cwd(metadata['cwd'], thread.get('cwd'), self.alias is None and os.name == 'nt') or
-                not self._provider_matches(thread, metadata)):
+                not self._matches_metadata(thread, metadata)):
             self._invalidate(thread_id)
             raise AppServerUnavailable('CLI thread identity changed before the operation')
 
@@ -1376,6 +1378,8 @@ class CliSessions:
                     turn['status'] = 'inProgress' if params['willRetry'] else 'failed'
             elif method in ('turn/started', 'turn/completed'):
                 turn = params.get('turn') or {}
+                if not isinstance(turn, dict) or not isinstance(turn.get('id'), str) or not turn['id']:
+                    return
                 row = next((item for item in state['turns'] if item['turnId'] == turn.get('id')), None)
                 if row is None:
                     row = {'turnId': turn.get('id'), 'items': []}
@@ -1398,15 +1402,22 @@ class CliSessions:
                 if turn.get('completedAt') is not None:
                     row['turnCompletedAtMs'] = turn['completedAt'] * 1000
                 row.pop('willRetry', None)
-                state['threadRuntimeStatus'] = {'type': 'active' if method == 'turn/started' else 'idle'}
                 if turn.get('items'):
                     row['items'] = merge_turn_items(row['items'], turn, completed=method == 'turn/completed')
                 if method == 'turn/completed':
+                    if 'turnsPagination' in state and turn.get('status') == 'completed':
+                        # The last observed delta may be only a prefix. Keep it
+                        # visible, but verify once if a newer turn overtakes it.
+                        if any(map(is_reply, turn.get('items') or [])):
+                            row.pop('_unconfirmedReply', None)
+                        elif row.get('_itemsComplete') is not True:
+                            row['_unconfirmedReply'] = True
                     pending = self.requests.get(thread_id, {})
                     for request_id in list(pending):
                         if (pending[request_id].get('params') or {}).get('turnId') == turn.get('id'):
                             pending.pop(request_id)
                     state['requests'] = list(pending.values())
+                note_turn_status(state, row, started=method == 'turn/started')
             elif method in ('item/started', 'item/completed'):
                 turn = next((item for item in state['turns'] if item['turnId'] == params.get('turnId')), None)
                 if turn and isinstance(params.get('item'), dict):
