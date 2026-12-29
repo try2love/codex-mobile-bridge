@@ -1187,3 +1187,53 @@ test('in-stream edits require an unbroken foreground receipt and cannot replace 
  recent();f.cache.cleared({[f.scope]:['turn']},false);assert.equal(apply(),undefined);
  recent();f.cache.requireValidation();assert.equal(apply(),undefined);
 });
+
+test('a slow manifest restores a trusted long preview from the verified index in one request',async()=>{
+ for(const mode of ['same','changed','cleared']){
+  const f=await fixture(),b=bodyFixture(f),text='A'.repeat(32000),row=await b.show(text);
+  await b.settle();f.cache.resident.clear();
+  assert.equal(f.cache.permitted(f.scope),true);
+  const known=f.cache.known.bind(f.cache),calls=[];
+  f.cache.known=()=>new Promise(()=>{});
+  f.window.BridgeUpdates={canFollow:()=>true};
+  const next=mode==='changed'?b.stamp(text+'!'):row.version;
+  const index=[{key:row.key,turnId:row.turnId,role:row.role,version:next}];
+  const target={scope:f.scope,url:'/fixture/sync',follow:'f'.repeat(24),request:async url=>{
+   const q=new URL(url,'https://fixture').searchParams;calls.push(q);
+   const page={index,frame:'a'.repeat(24),bodySync:1,version:'1'.repeat(24),sourceVersion:'9'.repeat(24),
+    meta:{access:{canSend:false}},files:[],turns:[]};
+   if(calls.length===1){
+    assert.equal(q.get('indexOnly'),'1');
+    if(mode==='cleared')f.cache.cleared({[f.scope]:[row.turnId]},false);
+    return {...page,indexOnly:true,rows:[]};
+   }
+   assert.equal(mode,'changed');assert.equal(q.get('known'),row.key+':'+row.version);
+   assert.ok(q.get('prefix').includes(':6000:'));
+   return {...page,rows:[{...row,version:next,text:'',textOffset:6000,bodyBase:row.version,bodyChars:text.length+1,bodyHash:next}]};
+  }};
+  const result=await f.read(target,'recent',{},'manual',()=>true,undefined,f.cache.localPreview(f.scope));
+  f.cache.known=known;
+  if(mode==='cleared')assert.equal(result,null);
+  else{
+   assert.equal(result.rows[0].text,text.slice(0,6000));
+   assert.equal(result.rows[0].version,next);
+   assert.equal(result.meta.access.canSend,false);
+  }
+  assert.equal(calls.length,mode==='changed'?2:1);
+  await b.settle();
+ }
+});
+
+test('consecutive verified appends before paint share the last actually displayed body',async()=>{
+ const f=await fixture(),b=bodyFixture(f);
+ let text='a😀'.repeat(15999)+'尾',row=await b.show(text,{},'manual');
+ assert.equal((await b.read(row)).text,text);
+ const count=b.requests.length;
+ for(const append of ['好🪐','!','下一行']){
+  const prior=row;text+=append;
+  row=await b.show(text,{textOffset:6000,text:'',bodyBase:prior.version,bodyTail:append});
+ }
+ assert.equal((await b.read(row)).text,text);
+ assert.equal(b.requests.length,count+3,'no second body read for coalesced frames');
+ await b.settle();
+});

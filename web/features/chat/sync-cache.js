@@ -339,9 +339,21 @@
         }
       }
       for(const row of rows){
-        memory.rows.delete(row.key);
-        memory.rows.set(row.key,{...safeRow(row),...fields(row,['bodyBase','baseChars','bodyTail']),
-          ...(row.bodyTail?{tailFiles:row.tailFiles||wire.files||[]}:{})});
+        const prior=memory.rows.get(row.key);
+        const saved={...safeRow(row),...fields(row,['bodyBase','baseChars','bodyTail']),
+          ...(row.bodyTail?{tailFiles:row.tailFiles||wire.files||[]}:{})};
+        // Several authenticated appends can land before the next paint. Join
+        // their suffixes against the last held block, keeping the individual
+        // wire versions for archive commits. Never splice file grants.
+        if(saved.bodyTail&&prior?.bodyTail&&prior.version===saved.bodyBase&&prior.bodyChars===saved.baseChars&&
+           prior.turnId===row.turnId&&prior.role===row.role&&!prior.tailFiles?.length&&!saved.tailFiles.length&&
+           !prior.attachments?.length&&!row.attachments?.length&&prior.bodyTail.length+saved.bodyTail.length<=blockChars){
+          const offset=Math.floor((prior.baseChars-1)/blockChars)*blockChars;
+          const last=this.residentBody(scope,row.key,offset);
+          if(last?.version===prior.bodyBase&&last?.next===null&&!last.attachments&&!last.files?.length)
+            Object.assign(saved,{bodyBase:prior.bodyBase,baseChars:prior.baseChars,bodyTail:prior.bodyTail+saved.bodyTail});
+        }
+        memory.rows.delete(row.key);memory.rows.set(row.key,saved);
       }
       if(wire.bodySync===1)memory.bodyEpoch=this.epoch;
       if(mode==='recent'&&wire.frame&&kept.length===index.length){
@@ -753,7 +765,12 @@
       if(scope||known.lookup){
         out.delete('known');
         const ordered=[...page.index.filter(r=>!r.key.startsWith('process-')),...page.index.filter(r=>r.key.startsWith('process-'))];
-        const rows=await this.disk.get(scope||known.lookup,'row',ordered.map(row=>row.key));
+        let rows;
+        if(known.restoring){
+          const [removed,...saved]=await this.disk.readRefs(known.lookup,[['local','removed'],...ordered.map(row=>['row',row.key])]);
+          for(const turn of removed||[])known.bans.add(turn);
+          rows=saved;
+        }else rows=await this.disk.get(scope||known.lookup,'row',ordered.map(row=>row.key));
         if(known.network){
           const memory=this.memory(scope||known.lookup);
           for(let i=0;i<rows.length;i++){
@@ -762,11 +779,15 @@
           }
         }
         out.resident=new Map(rows.filter(Boolean).map(row=>[row.key,row]));
-        let held=0;
+        let held=0,offered=0;
         for(let i=0;i<rows.length;i++){
           const row=rows[i];
-          if(row?.version!==ordered[i].version||known.bans.has(row.turnId))continue;
-          if(held++<100)out.append('known',row.key+':'+row.version);
+          if(!row||known.bans.has(row.turnId)||row.key!==ordered[i].key)continue;
+          const same=row.version===ordered[i].version;
+          if(same)held++;
+          // A growing answer changed version, but its prefix may still match.
+          if((same||known.restoring&&row.bodyHash&&row.turnId===ordered[i].turnId)&&offered++<100)
+            out.append('known',row.key+':'+row.version);
         }
         // Only claim a complete page after validating every stored row.
         if(held===page.index.length&&held&&!known.bans.size)out.set('ifVersion',page.version);

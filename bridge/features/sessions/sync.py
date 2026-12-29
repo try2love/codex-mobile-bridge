@@ -319,18 +319,18 @@ def _reply_prefixes(timeline, page, known, prefix):
     return page
 
 
-def pack_recent(result, frame, known):
+def pack_recent(result, frame, known, *, confirm_index=False):
     """A running reply often changes just one version in an otherwise identical page.
 
     Only elide the exact index and turn metadata the reader still holds. Files,
     approval requests, account identity and notification receipts stay current.
     """
     index = result.get('index')
-    if not index or result.get('bodySync') != 1 or result.get('indexOnly'):
+    if not index or result.get('bodySync') != 1 or (result.get('indexOnly') and not confirm_index):
         return result
     turns = result.get('turns', [])
     token = digest([index, turns])
-    if frame and known and all(item['key'] in known for item in index):
+    if not result.get('indexOnly') and frame and known and all(item['key'] in known for item in index):
         prior = [dict(item, version=known[item['key']]) for item in index]
         if digest([prior, turns]) == frame:
             delta = {k: v for k, v in result.items() if k not in ('index', 'turns', 'unchanged')}

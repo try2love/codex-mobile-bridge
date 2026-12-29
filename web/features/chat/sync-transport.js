@@ -288,10 +288,17 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
     const page=await chatReadWindow(cache,target,params,source,validation,fetchPage,allowed,note);
     if(page!==undefined)return page;
   }
-  const held=known?.warm&&known.has('ifVersion');
+  const held=mode==='recent'&&known?.network&&known.has('ifVersion')&&!known.bans?.size;
   const saved=independent&&target.scope&&!held&&(mode==='body'||!window.CodexBridgeNativeOffline&&(source==='manual'||mode==='process'&&known.cold))
     ?await chatSyncSaved(cache,target.scope,mode,params,source,target.legacyScope):null;
   if(saved?.known)known=Object.assign(saved.known,{network:true,revision:known.revision,body:known.body});
+  else if(mode==='recent'&&source==='manual'&&known?.cold&&target.follow&&preview&&
+      !window.CodexBridgeNativeOffline&&!known.bans.size&&!known.has('known')&&cache.permitted(target.scope)){
+    // A trusted browser reload can outpace its manifest. Ask for the current
+    // index and permissions first, then look up those exact row keys directly.
+    known.set('indexOnly','1');
+    Object.assign(known,{probe:true,restoring:true,lookup:target.scope});
+  }
   const cached=mode==='body'&&target.scope?(independent?saved?.body||known?.body:await cache?.read(target.scope,mode,params)):null;
   if(!active()||target.authorized&&!target.authorized())return blocked();
   if(mode==='body'&&cached?.version===params.version&&cached.offset===params.offset&&Array.isArray(cached.files)){
@@ -341,7 +348,9 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
   if(known?.probe){
     if(!active()||target.authorized&&!target.authorized())return blocked();
     const validation=known;
-    known=independent?await chatSyncWithin(()=>cache.afterProbe(known,wire)):await cache.afterProbe(known,wire);
+    known=independent?await chatSyncWithin(()=>cache.afterProbe(known,wire),validation.restoring?200:50):await cache.afterProbe(known,wire);
+    if(validation.restoring&&(validation.epoch!==cache.epoch||validation.generation!==cache.generation||
+        validation.revision!==cache.resident.get(target.scope)?.revision))return note('discarded');
     if(!known&&independent){
       if(validation.generation!==cache.generation||validation.epoch!==cache.epoch)return note('discarded');
       known=cache.onlineKnown(target.scope,mode,params,source);
@@ -349,8 +358,20 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
     if(!active())return blocked();
     if(!known||known.skip)return note('skipped');
     if(independent)Object.assign(known,{network:true,source:validation.source,nativeBinding:validation.nativeBinding});
-    wire=await fetchPage(known);
-    if(!wire)return null;
+    const complete=validation.restoring&&wire.indexOnly&&wire.bodySync===1&&wire.frame&&
+      wire.version&&known.get('ifVersion')===wire.version;
+    if(!complete){
+      if(validation.restoring){
+        await chatPrefixHints(known,cache,target.scope);
+        if(!active()||target.authorized?.()===false||validation.epoch!==cache.epoch||
+           validation.generation!==cache.generation||validation.revision!==cache.resident.get(target.scope)?.revision)
+          return note('discarded');
+      }
+      wire=await fetchPage(known);
+      if(!wire)return null;
+      if(validation.restoring&&!chatRestorePrefixes(wire,known))wire=await fetchPage();
+      if(!wire)return null;
+    }
   }
   if(target.authorized&&!target.authorized())return note('unauthorized');
   // Owner/history discovery is not an authoritative empty conversation. Keep

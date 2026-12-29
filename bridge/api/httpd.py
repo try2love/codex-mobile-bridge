@@ -283,7 +283,7 @@ class Handler(BaseHTTPRequestHandler):
             token = options.pop('follow', None)
             scope = cursor = follow = reader = None
             resume = options.pop('resume', False)
-            if token and not options.get('indexOnly'):
+            if token:
                 spec = dict(kind='session', provider=provider, entry=entry, host=location, id=thread_id)
                 owner = self.server.auth.key(self.token())
                 scope = owner, provider, entry, location, thread_id
@@ -301,7 +301,7 @@ class Handler(BaseHTTPRequestHandler):
                         reader = session_events.reader(self.server, scope, target, host, read, options)
                         follow.reader = reader
             page = self.notification_page(lambda: read(options), host, thread_id)
-            result = pack_recent(page, frame, options.get('known'))
+            result = pack_recent(page, frame, options.get('known'), confirm_index=bool(token))
             if scope and self.server.recent_windows.remember(scope, page, result.get('frame')):
                 result = {**result, 'warm': True}
             if cursor and result.get('sourceVersion') and not result.get('pending'):
