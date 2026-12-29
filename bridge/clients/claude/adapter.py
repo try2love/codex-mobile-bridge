@@ -12,7 +12,7 @@ from pathlib import Path
 
 import bridge.clients.claude.model as model
 from bridge.clients.claude.context import context_fields
-from bridge.clients.claude.history import file_stamp, page as history_page
+from bridge.clients.claude.history import page as history_page
 from bridge.clients.claude.setup import inspect_installation, console_source, developer_mode_enabled, native_action, running_app, claude_data_home, background_running_app
 from bridge.clients.errors import BridgeUnavailable, HistoryPageTooLarge, ResumePreflightBlocked
 from bridge.features.accounts.models import supports_effort, valid_effort
@@ -817,38 +817,6 @@ class Claude:
         return isinstance(cursor, list) and len(cursor) == 3 and cursor[0] == sid
 
     @staticmethod
-    def _local_cursor_native_before(path, sid, value):
-        """Find the Desktop-native boundary UUID for an older local page.
-
-        The cursor offset only means something in the exact file version that
-        produced it. Replacement, rollback or compaction changes the file stamp;
-        translating the stale offset would mix two different histories.
-        """
-        try:
-            cursor = json.loads(base64.urlsafe_b64decode(value + '=' * (-len(value) % 4)))
-            if not (isinstance(cursor, list) and len(cursor) == 3 and cursor[0] == sid):
-                return None
-            stamp = file_stamp(path)
-            if cursor[1] != stamp:
-                return None
-            offset = cursor[2]
-            if type(offset) is not int or not 0 <= offset < stamp[2]:
-                return None
-            with Path(path).open('rb') as stream:
-                stream.seek(offset)
-                line = stream.readline(32 * 1024 * 1024 + 1)
-            if not line or len(line) > 32 * 1024 * 1024:
-                return None
-            event = json.loads(line)
-            if not isinstance(event, dict):
-                return None
-            message = event.get('message') if isinstance(event.get('message'), dict) else event
-            identifier = event.get('uuid') or message.get('id')
-            return identifier if isinstance(identifier, str) and identifier else None
-        except (OSError, ValueError, TypeError, UnicodeError):
-            return None
-
-    @staticmethod
     def _normalize_tool_results(events):
         """Copy native top-level toolUseResult output into the content block."""
         normalized = []
@@ -909,9 +877,6 @@ class Claude:
             stat = path.stat()
         except ValueError:
             if before is not None:
-                native_before = self._local_cursor_native_before(path, sid, before)
-                if native_before is not None:
-                    return {'fallbackBefore': native_before}
                 raise
             return None
         except OSError:
@@ -1304,10 +1269,6 @@ class Claude:
         fast_source = kind == 'code' and 'mobileHistory' in methods and 'mobileTerminal' in methods
         fast = (await asyncio.to_thread(self._desktop_page, sid, native, history_limit, native_before)
                 if action == 'detail' and fast_source else None)
-        if fast is not None and 'fallbackBefore' in fast:
-            # 本地旧页超出扫描预算时改用 Desktop 原生分页，游标换成它认识的 uuid。
-            native_before = fast['fallbackBefore']
-            fast = None
         detail = None
         source = None
         if fast is None:

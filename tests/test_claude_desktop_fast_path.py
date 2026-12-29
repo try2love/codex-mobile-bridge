@@ -263,7 +263,9 @@ class ClaudeDesktopFastPath(unittest.IsolatedAsyncioTestCase):
             (self.claude_root/'projects'/'linked').symlink_to(outside_dir)
             self.assertIsNone(self.adapter._desktop_transcript(self.native))
 
-    async def test_oversized_older_page_falls_back_to_desktop_with_native_boundary(self):
+    async def test_oversized_older_page_reads_a_sparse_local_page(self):
+        # 更早一页中间有超过 4 MiB 的单条图片记录时，共享分页在预算内返回
+        # 可读的稀疏页并继续向更早推进，不再报错也不再等 Desktop 原生分页。
         events = [
             {'type': 'user', 'uuid': 'u0', 'message': {'role': 'user', 'content': 'zero'}},
             {'type': 'assistant', 'uuid': 'u1', 'message': {'role': 'assistant', 'content': 'one'}},
@@ -277,25 +279,14 @@ class ClaudeDesktopFastPath(unittest.IsolatedAsyncioTestCase):
             for event in events:
                 out.write(json.dumps(event) + '\n')
         self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory', 'mobileTerminal']},
-                                    call=AsyncMock(side_effect=with_terminal(error_raiser('fast path must not ask Desktop'))))
+                                    call=AsyncMock(side_effect=with_terminal(error_raiser('sparse local page must not ask Desktop'))))
         first = await self.adapter.dispatch('detail', self.sid, {'historyLimit': 2})
         self.assertTrue(first['history']['hasMore'])
-        calls = []
-
-        async def call(kind, method, *args):
-            calls.append((kind, method, args))
-            return {'session': {'sessionId': self.native, 'cwd': str(self.folder), 'turnRunning': False},
-                    'transcript': [{'type': 'user', 'uuid': 'old', 'message': {'role': 'user', 'content': 'from desktop'}}],
-                    'history': {'before': 'older-boundary', 'hasMore': True}}
-
-        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory', 'mobileTerminal']},
-                                    call=AsyncMock(side_effect=with_terminal(call)))
         older = await self.adapter.dispatch('detail', self.sid, {
             'historyLimit': 2, 'historyBefore': first['history']['before']})
-        self.assertEqual(older['messages'][0]['text'], 'from desktop')
-        self.assertEqual(calls[0][1], 'mobileDetail')
-        self.assertEqual(calls[0][2][1]['historyBefore'], 'u4')
+        self.assertEqual([message['text'] for message in older['messages']], ['three'])
         self.assertTrue(older['history']['hasMore'])
+        self.assertTrue(older['history']['before'])
 
     async def test_local_tool_use_result_output_is_normalized_before_projection(self):
         events = [
