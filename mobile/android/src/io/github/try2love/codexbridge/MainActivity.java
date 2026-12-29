@@ -272,7 +272,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   if(cmd.startsWith("verify:")&&cmd.substring(7).matches("[0-9]{1,12}")){
    String address=origin,id=cmd.substring(7);WebView page=web;
    java.util.function.BooleanSupplier valid=()->resumed&&web==page&&address.equals(origin);
-   sweep(address,d,Collections.singletonList(address),valid,(u,ms,first)->{if(ms>=0)page.evaluateJavascript("window.BridgeChannelLink?.result("+id+",true)",null);},
+   sweep(address,d,Collections.singletonList(address),valid,(u,ms,first)->{if(ms>=0)page.evaluateJavascript("window.BridgeChannelLink?.result("+id+",true,"+ms+")",null);},
     ()->page.evaluateJavascript("window.BridgeChannelLink?.result("+id+",false)",null));return "started";
   }
   if(cmd.startsWith("traffic:")&&cmd.substring(8).matches("[0-9]{1,6}")){
@@ -280,11 +280,16 @@ public final class MainActivity extends Activity implements SharedPreferences.On
    routeTraffic.put(origin,android.os.SystemClock.elapsedRealtime());times(d).put(origin,ms);return "ok";
   }
   if(cmd.equals("unreachable")){channelUnavailable();return "ok";}
-  if(cmd.startsWith("prefer:")||cmd.startsWith("outage:")||cmd.startsWith("retry:")){
+  boolean prefer=cmd.startsWith("prefer:"),adaptive=cmd.startsWith("adaptive:");
+  if(prefer||adaptive||cmd.startsWith("outage:")||cmd.startsWith("retry:")){
    if(!"manual".equals(prefs.getString(key,"auto"))&&cmd.length()<32768)try{
     JSONArray selection=new JSONArray(cmd.substring(cmd.indexOf(':')+1));List<String> urls=new ArrayList<>();
-    for(int i=0;i<selection.length();i++)urls.add(selection.getString(i));
-    raceActive(web.getUrl(),!cmd.startsWith("prefer:"),null,false,urls,cmd.startsWith("outage:"));
+    boolean local=onWifi(),fromLan=DirectTransport.lan(origin);
+    for(int i=0;i<selection.length();i++){
+     String url=selection.getString(i);
+     if(!url.equals(origin)&&(DirectTransport.lan(url)?local:fromLan&&!prefer))urls.add(url);
+    }
+    if(!adaptive||fromLan&&local)raceActive(web.getUrl(),!prefer&&!adaptive,null,false,urls,cmd.startsWith("outage:"));
    }catch(JSONException invalid){return "invalid";}
    return "ok";
   }
@@ -316,6 +321,14 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   java.util.function.BooleanSupplier current=()->ticket==channelTicket&&screen==generation&&resumed&&origin.equals(address)&&web!=null;
   sweep(address,d,forced==null?targets:Collections.singletonList(forced),current,(url,ms,select)->{
    web.evaluateJavascript("window.dispatchEvent(new Event('bridge-channel-sample'))",null);
+   if(!failure&&allowed!=null){
+    String script="window.BridgeChannelLink?.sample("+JSONObject.quote(url)+","+ms+")";
+    web.evaluateJavascript(script,accepted->{
+     if(select&&"true".equals(accepted)&&current.getAsBoolean()&&onWifi())
+      moveChannel(address,d,url,requested,false,current,false);
+    });
+    return;
+   }
    if(inspect||!select)return;
    if(url.equals(address)&&pageReady)web.evaluateJavascript("window.BridgeChannelLink?.check()",null);
    if(!url.equals(address)){

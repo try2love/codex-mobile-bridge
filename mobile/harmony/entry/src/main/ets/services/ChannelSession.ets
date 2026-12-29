@@ -108,12 +108,12 @@ export class ChannelSession {
     if (/^verify:[0-9]{1,12}$/.test(value)) {
       const id = value.slice(7), address = this.active, ticket = this.ticket, generation = this.guard.generation, revision = this.channels.revision;
       const current = (): boolean => this.live(ticket, generation, revision, address);
-      this.channels.probe(d, [address], current, (_address, ms) => { if (current()) { this.evaluate('window.BridgeChannelLink?.result(' + id + ',' + (ms >= 0) + ')'); } }).catch(() => {});
+      this.channels.probe(d, [address], current, (_address, ms) => { if (current()) { this.evaluate('window.BridgeChannelLink?.result(' + id + ',' + (ms >= 0) + ',' + ms + ')'); } }).catch(() => {});
       return 'started';
     }
     if (/^traffic:[0-9]{1,6}$/.test(value)) { this.times.set(this.active, Math.min(120000, Number(value.slice(8)))); return 'ok'; }
     if (value === 'unreachable') { this.status('当前信道不可达，可手动切换连接信道'); return 'ok'; }
-    if (/^(prefer|outage|retry):/.test(value)) {
+    if (/^(prefer|adaptive|outage|retry):/.test(value)) {
       if (this.channels.mode(d) !== 'manual') {
         try {
           const targets = JSON.parse(value.slice(value.indexOf(':') + 1)) as string[];
@@ -121,7 +121,10 @@ export class ChannelSession {
           // Reapply policy natively: webpage cannot request public-to-public automatic hopping.
           const eligible = targets.filter(target => typeof target === 'string' && target !== this.active &&
             (DirectTransport.lan(target) ? this.network.localNetwork : !value.startsWith('prefer:') && DirectTransport.lan(this.active)));
-          this.race(d, eligible, false);
+          const adaptive = value.startsWith('adaptive:');
+          if (!adaptive || (DirectTransport.lan(this.active) && this.network.localNetwork)) {
+            this.race(d, eligible, false, false, adaptive || value.startsWith('prefer:'));
+          }
         } catch { return null; }
       }
       return 'ok';
@@ -135,7 +138,7 @@ export class ChannelSession {
     }
     return null;
   }
-  private async race(d: RouteCatalog, targets: string[], inspect: boolean, manual: boolean = false): Promise<void> {
+  private async race(d: RouteCatalog, targets: string[], inspect: boolean, manual: boolean = false, compare: boolean = false): Promise<void> {
     if (this.pending || !targets.length || (inspect && this.probing)) { return; }
     const ticket = inspect ? this.ticket : ++this.ticket, address = this.active, generation = this.guard.generation, revision = this.channels.revision;
     const current = (): boolean => this.live(ticket, generation, revision, address);
@@ -143,7 +146,18 @@ export class ChannelSession {
     try {
       await this.channels.probe(d, targets, current, (target, ms) => {
         this.times.set(target, ms); this.evaluate('window.dispatchEvent(new Event("bridge-channel-sample"))');
-        if (!inspect && !chosen && ms >= 0 && target !== address) { chosen = true; this.move(d, target, current, manual).catch(() => { if (manual && current()) { this.unavailable(); } }); }
+        const select = !inspect && !chosen && ms >= 0 && target !== address;
+        if (select) { chosen = true; }
+        if (compare) {
+          const script = 'window.BridgeChannelLink?.sample(' + JSON.stringify(target) + ',' + ms + ')';
+          this.controller.runJavaScript(script).then((accepted: string) => {
+            if (select && accepted === 'true' && current() && this.network.localNetwork) {
+              this.move(d, target, current, false).catch(() => {});
+            }
+          }).catch(() => {});
+        } else if (select) {
+          this.move(d, target, current, manual).catch(() => { if (manual && current()) { this.unavailable(); } });
+        }
       });
     } catch {} finally { if (current()) {
       if (manual && !chosen) { this.unavailable(); }

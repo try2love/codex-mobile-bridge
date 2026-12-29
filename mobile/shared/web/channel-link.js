@@ -22,12 +22,53 @@
   function lan(address){
     try{
       const host=new URL(address).hostname;
-      return /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|169\.254\.)/.test(host);
+      return /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host)&&/^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(host);
     }catch{return false;}
   }
-  function autoRoute(reason){
-    let menu;try{menu=JSON.parse(native('read'));}catch{return;}
-    if(!menu?.rows || !menu.current)return;
+  // Only native challenge timings are comparable. The duration of a file
+  // transfer or a busy provider's response is not a network measurement.
+  const samples=new Map();
+  let activeAddress,routeVersion=0,lastSwitch=-Infinity,nextAdaptive=0,lastEvent=-Infinity;
+  function menuState(){
+    try{
+      const menu=JSON.parse(native('read'));
+      if(menu?.current&&Array.isArray(menu.rows)){activeAddress=menu.current;return menu;}
+    }catch{}
+  }
+  function measure(url,ms){
+    const now=performance.now();
+    const recent=(samples.get(url)||[]).filter(point=>now-point.at<180000);
+    if(Number.isFinite(ms)&&ms>=-1&&ms<=120000){
+      recent.push({ms,at:now});if(recent.length>4)recent.shift();
+      if(samples.size>=16&&!samples.has(url))samples.delete(samples.keys().next().value);
+      samples.set(url,recent);
+    }
+    const valid=recent.filter(point=>point.ms>=0);
+    if(!valid.length)return null;
+    const mean=valid.reduce((sum,point)=>sum+point.ms,0)/valid.length;
+    const jitter=valid.reduce((sum,point)=>sum+Math.abs(point.ms-mean),0)/valid.length;
+    const cost=mean+jitter+600*(1-valid.length/recent.length);
+    const last=recent[recent.length-1],previous=recent[recent.length-2];
+    const slow=last.ms>=800&&previous?.ms>=800&&last.at-previous.at>=15000;
+    return {cost,slow};
+  }
+  function sample(url,ms){
+    if(window.BridgeCloudWorkbench||document.hidden||window.BridgeChatForeground===false)return false;
+    const menu=menuState();
+    if(!menu?.rows.some(row=>row.url===url))return false;
+    const candidate=measure(url,ms);
+    if(!candidate||!Number.isFinite(ms)||ms<0||ms>120000||menu.mode!=='auto'||preview||url===menu.current||
+       performance.now()-lastSwitch<30000||!menu.localNetwork)return false;
+    const current=measure(menu.current);
+    if(lan(menu.current)){
+      // A recovered LAN must win over a late public probe. Actual loss
+      // and explicit user selection bypass this optional quality gate.
+      return !!current?.slow&&candidate.cost<=current.cost*0.75;
+    }
+    return lan(url)&&candidate.cost<=Math.max(80,(current?.cost??240)*0.8);
+  }
+  function autoRoute(reason,menu=menuState()){
+    if(!menu||window.BridgeChatForeground===false||document.hidden)return;
     if(reason==='network'){
       // A lost local network is enough to try a verified public candidate;
       // it is not proof that the gateway is offline. Keep slow confirmation.
@@ -36,15 +77,16 @@
       if(reason==='prefer')nextLanCheck=performance.now()+90000;
     }
     const first=reason==='outage',prefer=reason==='prefer';
+    if(prefer&&(lan(menu.current)||performance.now()-lastSwitch<30000))return;
     const targets=menu.mode==='manual'?[]:menu.rows.map(row=>row.url).filter(url=>
       url!==menu.current && (lan(url)?menu.localNetwork:!prefer&&lan(menu.current)));
     if(targets.length)native(reason+':'+JSON.stringify(targets));
     else if(first)native('unreachable');
   }
-  function preferLan(){
-    if(performance.now()<nextLanCheck || down || preview || lan(target))return;
+  function preferLan(menu){
+    if(performance.now()<nextLanCheck || down || preview || lan(activeAddress||target))return;
     nextLanCheck=performance.now()+90000;
-    autoRoute('prefer');
+    autoRoute('prefer',menu);
   }
   function state(lost){
     down=lost;document.documentElement.classList.toggle('bridge-route-down',lost);
@@ -87,15 +129,15 @@
   }
   async function routed(input, options){
     const path=api(input);if(!path)return direct(input,options);
-    const req=new Request(input,options),method=req.method,started=performance.now();
+    const req=new Request(input,options),method=req.method,started=performance.now(),version=routeVersion;
     if(!['GET','HEAD','POST'].includes(method))throw new TypeError('Unsupported gateway method');
     if(!current){
-      if(method==='POST'){const response=await direct(input,options);if(response.ok&&!response.redirected&&!current)traffic(path,started);return response;}
+      if(method==='POST'){const response=await direct(input,options);if(response.ok&&!response.redirected&&version===routeVersion)traffic(path,started);return response;}
       const abort=new AbortController(), cancel=()=>abort.abort();reads.add(abort);
       const release=()=>{reads.delete(abort);req.signal.removeEventListener('abort',cancel);};
       req.signal.addEventListener('abort',cancel,{once:true});if(req.signal.aborted)cancel();
       try{const response=await direct(input,{...options,signal:abort.signal});
-        if(response.ok && !response.redirected && !current && !abort.signal.aborted)traffic(path,started);
+        if(response.ok && !response.redirected && version===routeVersion && !abort.signal.aborted)traffic(path,started);
         if(!response.body){release();return response;}
         // Fetch resolves at the headers. Keep this read cancellable until its
         // body ends, otherwise a half-read old response blocks fresh updates.
@@ -149,7 +191,10 @@
     }).catch(()=>{});
   }
   window.BridgeChannelLink={
-    worker,
+    worker,sample,
+    activity(){
+      if(!document.hidden&&!window.BridgeCloudWorkbench&&window.BridgeChatForeground!==false)lastEvent=performance.now();
+    },
     get address(){return target;},
     get alternate(){return !!current;},
     get down(){return down;},
@@ -170,23 +215,38 @@
       },true);
     },
     check(reason){
-      if(window.BridgeCloudWorkbench || document.hidden || preview)return;
+      if(window.BridgeCloudWorkbench || document.hidden || window.BridgeChatForeground===false || preview)return;
       if(reason==='network'){
         nextLanCheck=0;confirmAt=0;backoff=3000;lastRace=0;
         autoRoute('network');
       }
       if(verifying)return;
-      if(reason==='tick' && !failures && performance.now()-lastTraffic<30000 && performance.now()-lastProof<90000){preferLan();return;}
+      if(reason==='tick' && !failures && performance.now()-Math.max(lastTraffic,lastEvent)<30000 && performance.now()-lastProof<90000){preferLan();return;}
       if(performance.now()<confirmAt)return;
       const id=++cycle;verifying=id;proofTrafficVersion=trafficVersion;
       clearTimeout(timer);timer=setTimeout(()=>this.result(id,false),12000);
       if(native('verify:'+id)!=='started'){clearTimeout(timer);verifying=0;}
     },
-    result(id,ok){
-      if(id!==verifying)return;
+    result(id,ok,ms){
+      if(!verifying||id!==verifying)return;
       clearTimeout(timer);verifying=0;
       if(!ok && trafficVersion>proofTrafficVersion)return;
-      if(ok){failures=0;backoff=3000;lastRace=0;lastProof=performance.now();if(down)state(false);preferLan();return;}
+      // The WebView's location can be a loopback proxy. Reuse the current
+      // menu identity until the native host confirms another route.
+      const measured=Number.isFinite(ms)||!ok;
+      const menu=measured&&!activeAddress?menuState():undefined;
+      const quality=measured&&activeAddress&&measure(activeAddress,ok?ms:-1);
+      if(ok){
+        failures=0;backoff=3000;lastRace=0;lastProof=performance.now();if(down)state(false);
+        if(quality?.slow&&lan(activeAddress)&&lastProof>=nextAdaptive&&lastProof-lastSwitch>=30000&&!preview){
+          const latest=menu||menuState();
+          if(latest?.localNetwork&&latest.mode==='auto'&&lan(latest.current)){
+            nextAdaptive=lastProof+90000;
+            autoRoute('adaptive',latest);
+          }
+        }
+        preferLan(menu);return;
+      }
       if(++failures===1){confirmAt=performance.now()+1150;timer=setTimeout(()=>this.check(),1200);return;}
       const first=!down;if(first)state(true);
       const now=performance.now();if(first || now-lastRace>=backoff){
@@ -205,7 +265,8 @@
         if(preview!==peer)return;
         if(native('ready:'+nonce)!=='accepted'){reject();return;}
         if(window.BridgeDirect)window.BridgeDirect.select(nonce);
-        detach();const prev=current;current=peer.port?peer:null;preview=null;target=next;
+        detach();const prev=current;current=peer.port?peer:null;preview=null;activeAddress=target=next;
+        ++routeVersion;lastSwitch=performance.now();lastEvent=-Infinity;lastReport=-Infinity;
         ++cycle;verifying=0;clearTimeout(timer);failures=0;backoff=3000;lastRace=0;lastTraffic=-Infinity;lastProof=performance.now();nextLanCheck=0;
         for(const a of reads)a.abort();
         for(const c of [...requests.values()])if(c.peer===prev && c.method!=='POST')c.abort();

@@ -1509,18 +1509,23 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         if ["mode:auto","mode:manual"].contains(cmd){channelTicket+=1;defaults.set(String(cmd.dropFirst(5)),forKey:key);return channelMenu()}
         if cmd.hasPrefix("verify:"),let id=Int(cmd.dropFirst(7)),id>0 {
             func valid()->Bool {web===page && origin==address && UIApplication.shared.applicationState == .active}
-            func result(_ ok:Bool){page.evaluateJavaScript("window.BridgeChannelLink?.result(\(id),\(ok))",completionHandler:nil)}
-            sweep(address,d,targets:[address],current:valid,sample:{_,ms,_ in if ms != nil{result(true)}},exhausted:{result(false)})
+            func result(_ ms:Int?){page.evaluateJavaScript("window.BridgeChannelLink?.result(\(id),\(ms != nil),\(ms ?? -1))",completionHandler:nil)}
+            sweep(address,d,targets:[address],current:valid,sample:{_,ms,_ in if let ms{result(ms)}},exhausted:{result(nil)})
             return "started"
         }
         if cmd.hasPrefix("traffic:"),let ms=Int(cmd.dropFirst(8)),(0...120000).contains(ms),let id=d["deviceId"] as? String {
             routeTraffic[address]=ProcessInfo.processInfo.systemUptime;routeTimes[id,default:[:]][address]=ms;return "ok"
         }
         if cmd=="unreachable"{channelUnavailable();return "ok"}
-        if cmd.hasPrefix("prefer:") || cmd.hasPrefix("outage:") || cmd.hasPrefix("retry:"){
+        let prefer=cmd.hasPrefix("prefer:"),adaptive=cmd.hasPrefix("adaptive:")
+        if prefer || adaptive || cmd.hasPrefix("outage:") || cmd.hasPrefix("retry:"){
             if defaults.string(forKey:key) != "manual",cmd.utf8.count<32768,let split=cmd.firstIndex(of:":"),
                let urls=(try? JSONSerialization.jsonObject(with:Data(cmd[cmd.index(after:split)...].utf8))) as? [String] {
-                _ = raceChannels(failure:!cmd.hasPrefix("prefer:"),allowed:urls,notifyFailure:cmd.hasPrefix("outage:"))
+                let fromLAN=DirectGatewayProtocol.lan(address)
+                let targets=urls.filter{$0 != address && (DirectGatewayProtocol.lan($0) ? channelWiFi : fromLAN && !prefer)}
+                if !adaptive || (fromLAN && channelWiFi){
+                    _ = raceChannels(failure:!prefer && !adaptive,allowed:targets,notifyFailure:cmd.hasPrefix("outage:"))
+                }
             }
             return "ok"
         }
@@ -1545,6 +1550,16 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         func current()->Bool { channelTicket==ticket && generation==screen && web===view && saved.contains(address) && UIApplication.shared.applicationState == .active }
         sweep(address,d,targets:forced.map{[$0]} ?? targets,current:current,sample:{url,ms,select in
             view.evaluateJavaScript("window.dispatchEvent(new Event('bridge-channel-sample'))",completionHandler:nil)
+            if !failure,allowed != nil{
+                guard let encoded=try? JSONEncoder().encode(url) else{return}
+                let script="window.BridgeChannelLink?.sample(\(String(decoding:encoded,as:UTF8.self)),\(ms ?? -1))"
+                view.evaluateJavaScript(script){value,_ in
+                    guard select,value as? Bool==true,current(),self.channelWiFi,
+                          let requested=view.url ?? self.requestedRoute else{return}
+                    self.moveChannel(address,d,to:url,requested:requested,view:view,failure:false,current:current)
+                }
+                return
+            }
             guard !inspect,select else{return}
             if url==address,self.pageReady {view.evaluateJavaScript("window.BridgeChannelLink?.check()",completionHandler:nil)}
             if url != address,let requested=view.url ?? self.requestedRoute {self.moveChannel(address,d,to:url,requested:requested,view:view,failure:failure,current:current)}

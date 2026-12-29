@@ -190,3 +190,67 @@ test('document-start routing preserves the cloud host installed before DOMConten
   assert.deepEqual(seen,[[local+'/api/auth',grant],['https://other.invalid/api/auth',null]]);
   assert.deepEqual(calls,[]);
 });
+
+function qualityFixture(current=pub){
+  const menu={current,localNetwork:true,mode:'auto',rows:[pub,other,lan].map(url=>({url}))};
+  const f=fixture(menu);let id=0;
+  const proof=ms=>{f.link.check();f.link.result(++id,ms>=0,ms);};
+  return {...f,menu,proof};
+}
+
+test('automatic preference requires a stable LAN or a clear gain and forgets stale measurements',()=>{
+  const f=qualityFixture();
+  f.proof(160);
+  assert.equal(f.link.sample(lan,150),false);
+  assert.equal(f.link.sample(lan,20),false,'the new route still has high jitter');
+  assert.equal(f.link.sample(lan,-1),false);
+  assert.equal(f.link.sample(lan,10),false,'one quick reply cannot erase a recent failure');
+  f.advance(180001);
+  assert.equal(f.link.sample(lan,10),true);
+  f.menu.mode='manual';assert.equal(f.link.sample(lan,10),false);
+  f.menu.mode='auto';f.menu.localNetwork=false;assert.equal(f.link.sample(lan,10),false);
+  f.menu.localNetwork=true;f.menu.rows=f.menu.rows.filter(row=>row.url!==lan);
+  assert.equal(f.link.sample(lan,10),false);
+  assert.equal(f.link.sample(other,10),false);
+  assert.equal(f.link.sample(pub,10),false);
+});
+
+test('only persistent slow verified LAN challenges open a bounded alternate race, never a single long request',()=>{
+  const f=qualityFixture(lan),races=()=>f.calls.filter(v=>v.startsWith('adaptive:'));
+  f.proof(920);assert.equal(races().length,0);
+  f.advance(30000);f.proof(980);assert.deepEqual(races(),['adaptive:'+JSON.stringify([pub,other])]);
+  assert.equal(f.link.sample(pub,875),false);
+  assert.equal(f.link.sample(other,120),true);
+  f.advance(30000);f.proof(1100);assert.equal(races().length,1);
+  f.advance(61000);f.proof(1160);assert.equal(races().length,2);
+  f.proof(35);assert.equal(f.link.sample(other,20),false,'a recovered LAN cancels the recommendation');
+  f.menu.mode='manual';f.advance(92000);f.proof(1100);f.proof(1300);
+  assert.equal(races().length,2);
+  assert.equal(f.link.down,false);
+});
+
+test('foreground event traffic can skip idle probes but cannot grant trust or mask an outage',()=>{
+  const f=qualityFixture(lan);f.proof(16);
+  for(let i=1;i<=3;i++){f.advance(29990);f.link.activity();f.advance(10);f.link.check('tick');}
+  assert.deepEqual(f.calls,['verify:1','verify:2']);
+  f.link.result(2,false);f.link.activity();f.advance(1200);f.link.result(3,false);
+  assert.ok(f.link.down);f.link.activity();assert.ok(f.link.down);
+  f.window.BridgeCloudWorkbench=true;assert.equal(f.link.sample(pub,12),false);
+});
+
+test('a response from the former route settles the write once without healing the new route',async()=>{
+  let finish,posts=0;
+  const menu={current:lan,localNetwork:true,mode:'auto',rows:[{url:lan}]};
+  const f=fixture(menu,async url=>{
+    if(url==='/api/auth')return new Response(JSON.stringify({authenticated:true,csrf:'fixture-csrf',mobileRoutes:{deviceId:'fixture-device'}}));
+    ++posts;return new Promise(resolve=>{finish=resolve;});
+  });
+  const prompt=f.window.prompt;
+  f.window.prompt=(key,value)=>value==='ready:nonce'?'accepted':prompt(key,value);
+  f.link.start();const response=f.window.fetch(lan+'/api/send',{method:'POST',body:'once'});
+  f.link.prepare(lan,'nonce','fixture-device');await new Promise(setImmediate);
+  f.link.check();f.link.result(2,false);f.advance(1200);f.link.result(3,false);
+  assert.ok(f.link.down);finish(new Response('done'));
+  assert.equal(await (await response).text(),'done');assert.equal(posts,1);assert.ok(f.link.down);
+  assert.equal(f.calls.some(call=>call.startsWith('traffic:')),false);
+});

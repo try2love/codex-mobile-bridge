@@ -85,10 +85,19 @@ test('failed challenge, foreign saved binding and stale probe cannot grant or sw
 test('channel session enforces LAN/public policy and leaves the main document intact on commit',async()=>{
  const f=fixture();await f.channels.init({});await f.channels.enroll(f.address,f.current);
  const Guard=load('DocumentGuard',f.c),guard=new Guard();guard.navigate(f.address);
- const Session=load('ChannelSession',f.c),changed=[],controller={getUrl:()=>f.address+'/#chat~local',runJavaScript:async s=>f.scripts.push(s)},network={localNetwork:false};
+ const page=vm.createContext({window:{fetch, prompt:(_,action)=>session.command(action)},document:{hidden:false},URL,location:new URL(f.address),performance});
+ vm.runInContext(fs.readFileSync('mobile/shared/web/channel-link.js','utf8'),page);
+ const Session=load('ChannelSession',f.c),changed=[],network={localNetwork:false};
+ const controller={getUrl:()=>f.address+'/#chat~local',runJavaScript:async script=>{
+   f.scripts.push(script);
+   return script.startsWith('window.BridgeChannelLink?.sample(')?String(vm.runInContext(script,page)):'';
+ }};
  const session=new Session(controller,guard,f.channels,network,a=>changed.push(a),()=>{});session.reset(f.address);await session.enroll();
  const before=f.calls.length;session.command('outage:'+JSON.stringify([f.other,f.lan]));await new Promise(setImmediate);assert.equal(f.calls.length,before);
- network.localNetwork=true;session.command('prefer:'+JSON.stringify([f.other,f.lan]));await new Promise(setImmediate);await new Promise(setImmediate);
+ network.localNetwork=true;page.document.hidden=true;
+ session.command('prefer:'+JSON.stringify([f.lan]));await new Promise(setImmediate);
+ assert.equal(session.pending,null);
+ page.document.hidden=false;session.command('prefer:'+JSON.stringify([f.other,f.lan]));await new Promise(setImmediate);await new Promise(setImmediate);
  const pending=session.pending;assert.ok(pending);assert.equal(pending.peer.target,f.lan);assert.ok(f.scripts.some(s=>s.includes('BridgeChannelLink?.prepare')));
  assert.equal(session.takePeer(f.other+'/mobile-channel#'+pending.peer.id),null);assert.equal(session.takePeer(f.lan+'/mobile-channel#'+pending.peer.id),pending.peer);assert.equal(session.takePeer(f.lan+'/mobile-channel#'+pending.peer.id),null);
  assert.equal(session.command('ready:'+pending.peer.id),'accepted');assert.equal(session.active,f.lan);assert.equal(session.document,f.address);assert.equal(guard.base,f.address);assert.ok(changed.includes(f.lan));
