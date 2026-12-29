@@ -85,6 +85,29 @@ test('a confirmed Git page replaces the list without a second read, uncertain wr
     expect(result[key]).toEqual(['write,read','canonical']);
 });
 
+test('staging a different file keeps the active reader controls usable',async({page})=>{
+  const result=await page.evaluate(async()=>{
+    const p=pagedGit,tag='e'.repeat(24);
+    const state=staged=>({available:true,branch:'main',project:'fixture',scope:'.',version:(staged?'2':'1').repeat(64),
+      section:'all',untrackedPath:'',offset:0,total:2,nextOffset:null,counts:{total:2,staged:+staged,unstaged:2-staged},
+      entries:[{path:'a',index:'.',worktree:'M'},{path:'b',index:staged?'M':'.',worktree:staged?'.':'M'}],
+      keptDiffs:staged?[tag]:[]});
+    p.workbench.request=async(url,body)=>{
+      if(body)return {outcome:'success',state:state(true)};
+      if(url.includes('git-diff'))return {kind:'diff',path:'a',section:'unstaged',diffVersion:tag,text:'+a\n'};
+      return state(false);
+    };
+    await p.load();
+    await p.show(p.state.entries[0],'unstaged',p.list.querySelector('.wb-git-file'));
+    const close=p.tab.body.querySelector('.wb-float-close');
+    await p.execute({action:'stage',path:'b'});
+    const same=close===p.tab.body.querySelector('.wb-float-close');
+    close.click();
+    return {same,closed:!p.floating};
+  });
+  expect(result).toEqual({same:true,closed:true});
+});
+
 test('commit review covers all staged pages and rejects a stale preview',async({page})=>{
   await page.evaluate(async()=>{gitFixtureKind='staged';await pagedGit.load();});
   const root=page.locator('#paged-git-fixture');

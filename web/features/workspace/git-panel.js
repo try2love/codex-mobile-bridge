@@ -311,7 +311,11 @@ class GitPanel {
     if (this.busy||!this.ready||!current()) return;
     this.busy = true; this.actionError = '';
     let confirmed;
-    for (const button of this.tab.body.querySelectorAll('button')) button.disabled = true;
+    // A validated patch can survive the write. Keep its close, wrap and
+    // font controls usable while repository actions are locked.
+    for (const button of this.tab.body.querySelectorAll('button')) {
+      if(!this.floating?.element.contains(button))button.disabled=true;
+    }
     try {
       const result = await this.workbench.request(this.workbench.url(this.session,'git-action')+this.diffHints(), {...params, version, limit:this.pageSize});
       if(!current())return result;
