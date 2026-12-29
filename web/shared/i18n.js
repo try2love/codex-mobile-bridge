@@ -4504,6 +4504,8 @@ const en={
   "搜索当前目录": "Search this directory",
   "搜索": "Search",
   "隐藏文件": "Hidden files",
+  "文件已更改，刷新": "File changed. Refresh",
+  "有新变更，刷新": "Changes available. Refresh",
   "正在读取文件…": "Loading files…",
   " 项 · ": " items · ",
   "电脑上的项目": "Local project",

@@ -10,7 +10,8 @@ class GitPanel {
   read(url,signal) {
     return this.workbench.reads?.read(this.session,url,signal) ?? this.workbench.request(url,undefined,signal);
   }
-  dispose() { this.tab.controller?.abort();this.clearDetail(); }
+  dispose() { this.workbench.reads?.stopWatching?.(this.tab);this.tab.controller?.abort();this.clearDetail(); }
+  observation() { return this.workbench.reads?.observeQuery?.(this.session)||''; }
   clearDetail() {
     this.diffController?.abort();this.historyDiffController?.abort();
     this.diffFont?.dispose();this.diffFont=null;this.floating?.destroy();this.floating=null;
@@ -27,7 +28,7 @@ class GitPanel {
     const history=this.mode==='history',branches=this.mode==='branches';
     const url=history?this.workbench.url(this.session,'git-history')+'&limit='+this.historyLimit+'&ref='+(this.historyRef||'all')
       :this.statusUrl({version:pageVersion})+(branches?'&includeBranches=true':'');
-    const result=await this.read(url+'&view='+(previous?.version||'1'),signal);
+    const result=await this.read(url+'&view='+(previous?.version||'1')+this.observation(),signal);
     if(result.unchanged&&(!previous?.version||result.viewVersion!==previous.version))throw Error(BridgeI18n.t('请求失败'));
     if(result.unchanged&&!history&&!/^[a-f0-9]{64}$/.test(result.version))throw Error(BridgeI18n.t('请求失败'));
     if(!signal.aborted&&branches&&result.available&&!result.branches){
@@ -71,6 +72,33 @@ class GitPanel {
     pager.setAttribute('aria-label',BridgeI18n.t('Git 变更分页'));
     pager.append(previous,this.node('span','wb-status',(result.offset+1)+'–'+(result.offset+result.entries.length)+' / '+result.total),next);this.tab.body.append(pager);
   }
+  changed() {
+    this.observedAt=0;
+    if(this.busy)return;
+    if(this.loading)return false;
+    if(!this.floating&&!this.openDialog?.open)return this.load();
+    // A diff or commit form is an active reader. Keep it intact, but no
+    // action on the obsolete version can proceed before another check.
+    this.deferred=true;
+    this.lockActions(true);
+    if(this.floating&&!this.detail.querySelector('.wb-preview-refresh')){
+      const refresh=this.button('有新变更，刷新',()=>this.load());
+      refresh.className='wb-preview-refresh';
+      this.detail.prepend(refresh);
+    }
+  }
+  resumeChanges() {
+    if(this.deferred&&!this.floating&&!this.openDialog?.open&&this.workbench.isVisible(this.session,this.tab))this.load();
+  }
+  changeMode(mode) {
+    const age=Date.now()-this.observedAt;
+    const reusable=this.ready&&this.mode!==mode&&mode!=='history'&&this.mode!=='history'&&
+      !this.offset&&!this.untrackedPath&&this.state?.available&&this.state.section==='all'&&
+      this.tab.watch?.key===this.state.workspaceWatch&&this.observation()&&age>=0&&age<3000&&
+      (mode==='changes'?this.state.changesView:this.state.branches&&this.state.branchView);
+    this.mode=mode;this.offset=0;this.untrackedPath='';this.pageVersion=null;
+    return this.load(reusable?{...this.state,viewVersion:mode==='changes'?this.state.changesView:this.state.branchView}:undefined);
+  }
   async load(confirmedState,afterWrite=false) {
     if(this.busy)return;
     const pageVersion=this.pageVersion;this.pageVersion=null;
@@ -78,7 +106,7 @@ class GitPanel {
     const previous=this.rendered?.key===key?this.rendered:null,body=this.tab.body;
     this.tab.controller?.abort();
     const controller=this.tab.controller=new AbortController();
-    this.ready=false;
+    this.ready=false;this.loading=true;this.deferred=false;
     body.setAttribute('aria-busy','true');
     const head = this.node('div', 'wb-git-head'), title = this.node('div', 'wb-git-heading');
     title.append(this.node('strong', '', 'Git'), this.node('span', '', BridgeI18n.t(this.mode === 'history' ? '提交历史' : '当前项目的变更')));
@@ -86,7 +114,7 @@ class GitPanel {
     head.append(title, refresh);
     const modes = this.node('div', 'wb-git-modes');
     for (const [key, label] of [['changes', BridgeI18n.t('变更')], ['history', BridgeI18n.t('历史')], ['branches', BridgeI18n.t('分支')]]) {
-      const button = this.button(label, () => { this.mode = key; this.offset=0;this.untrackedPath='';this.pageVersion=null;this.load(); }); button.setAttribute('aria-pressed', String(this.mode === key)); modes.append(button);
+      const button = this.button(label, () => this.changeMode(key)); button.setAttribute('aria-pressed', String(this.mode === key)); modes.append(button);
     }
     const status=this.node('p','wb-status',BridgeI18n.t(this.mode==='history'?'正在读取历史…':'正在读取 Git 状态…'));
     status.setAttribute('role','status');
@@ -108,13 +136,18 @@ class GitPanel {
     try {
       const result=confirmedState||await this.readPage(afterWrite?null:previous,pageVersion,controller.signal);
       if (controller.signal.aborted) return;
+      this.detail?.querySelector('.wb-preview-refresh')?.remove();
+      this.workbench.reads?.observe?.(this.session,this.tab,result.workspaceWatch);
+      if(!confirmedState||afterWrite)this.observedAt=result.workspaceWatch?Date.now():0;
       if(this.mode!=='history'){
         this.diffVersions.clear();
         for(const version of result.keptDiffs||[])this.trackDiff(version);
       }
       if(result.unchanged){
         if(this.mode!=='history'){
-          this.state={...this.state,version:result.version,keptDiffs:result.keptDiffs};
+          this.state={...this.state,version:result.version,keptDiffs:result.keptDiffs,workspaceWatch:result.workspaceWatch};
+          if(this.mode==='branches')this.state.changesView=result.changesView;
+          else delete this.state.branchView;
           if(this.mode==='changes'&&this.floating&&!this.diffVersions.has(this.patchVersion)){
             const row=this.list.querySelector('.wb-git-file.selected');
             const entry=row&&this.state.entries.find(item=>item.path===row.dataset.path);
@@ -140,6 +173,7 @@ class GitPanel {
       this.rendered={key,version:result.viewVersion,scope:result.scope};
       if(this.mode==='history'){status.hidden=true;this.history(result);return;}
       this.state = result;this.offset=result.offset||0;
+      if(this.mode==='branches')this.state.branchView=result.viewVersion;
       const counts=this.counts(result);
       const branch = result.branch === '(detached)' ? BridgeI18n.t('分离 HEAD · ') + result.commit.slice(0, 8) : result.branch;
       title.replaceChildren(this.node('strong', '', branch || 'Git'), this.node('span', '', result.project + ' · ' + (this.session.host === 'local' ? BridgeI18n.t('此电脑') : 'SSH')));
@@ -198,7 +232,8 @@ class GitPanel {
       this.pagination(result);
     } catch (error) {
       if(controller.signal.aborted)return;
-      this.ready=false;
+      this.ready=false;this.observedAt=0;
+      if([400,401,403,404,410].includes(error.status))this.workbench.reads?.stopWatching?.(this.tab);
       if(previous&&this.rendered===previous&&!afterWrite&&(!error.status||error.status>=500)){
         // A failed background read may leave a readable view, never writable controls.
         body.querySelector('.wb-refresh-error')?.remove();
@@ -209,6 +244,7 @@ class GitPanel {
       }
     } finally {
       if(!controller.signal.aborted){
+        this.loading=false;
         body.setAttribute('aria-busy','false');
         body.querySelector('.wb-git-head button').disabled=false;
         const list=body.querySelector('.wb-git-list,.wb-branch-list');
@@ -226,6 +262,7 @@ class GitPanel {
         this.diffFont?.dispose();this.diffFont=null;
         this.diffController?.abort(); this.historyDiffController?.abort();
         this.selected = this.selectedCommit = null; this.floating = null;
+        this.resumeChanges();
         for (const row of this.layoutHost.querySelectorAll('.selected')) { row.classList.remove('selected'); row.setAttribute('aria-pressed', 'false'); }
       }});
   }
@@ -308,6 +345,7 @@ class GitPanel {
   async execute(params, version = this.state.version) {
     const controller=this.tab.controller;
     const current=()=>this.session.files?.includes(this.tab)&&controller===this.tab.controller&&!controller?.signal.aborted;
+    if(this.deferred)throw Error(BridgeI18n.t('仓库已发生变化，请刷新并核对后继续查看'));
     if (this.busy||!this.ready||!current()) return;
     this.busy = true; this.actionError = '';
     let confirmed;
@@ -317,9 +355,10 @@ class GitPanel {
       if(!this.floating?.element.contains(button))button.disabled=true;
     }
     try {
-      const result = await this.workbench.request(this.workbench.url(this.session,'git-action')+this.diffHints(), {...params, version, limit:this.pageSize});
+      const result = await this.workbench.request(this.workbench.url(this.session,'git-action')+this.diffHints()+this.observation(), {...params, version, limit:this.pageSize});
       if(!current())return result;
       confirmed=this.actionPage(result);
+      if(confirmed&&result.workspaceWatch)confirmed={...confirmed,workspaceWatch:result.workspaceWatch};
       this.workbench.notify(result.message);
       if (result.outcome !== 'success') this.actionError = result.message;
       return result;
@@ -339,7 +378,11 @@ class GitPanel {
     form.append(head, this.node('p', 'muted', description), ...fields, error, submit); dialog.append(form);
     let pending = false;
     dialog.addEventListener('cancel', event => { if (pending) event.preventDefault(); });
-    dialog.addEventListener('close', () => dialog.remove());
+    this.openDialog=dialog;
+    dialog.addEventListener('close',()=>{
+      dialog.remove();
+      if(this.openDialog===dialog){this.openDialog=null;this.resumeChanges();}
+    });
     form.onsubmit = async event => {
       event.preventDefault(); if (pending) return; pending = true; submit.disabled = close.disabled = true; error.textContent = BridgeI18n.t('正在执行…');
       try { await action(); dialog.close(); }

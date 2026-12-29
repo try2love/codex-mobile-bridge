@@ -382,3 +382,103 @@ test('both session lists display last user input as HH:mm MM/dd even today',asyn
   expect(result.codex).toBe(result.expected);expect(result.native).toBe(result.expected);
   expect(result.afterOutput).toBe(result.expected);expect(result.missing).toBe('');
 });
+
+test('folder hints retain search, address and scroll while sorting a full page needs no read',async({page})=>{
+  await page.addStyleTag({url:'/workbench.css'});
+  const result=await page.evaluate(async()=>{
+    const wb=Object.create(FileWorkbench.prototype),body=document.createElement('div');
+    body.className='wb-browser';body.style.cssText='position:fixed;inset:0;height:480px;z-index:100000';
+    document.body.append(body);
+    const tab={id:'files',body},session={id:'thread',key:'test',host:'local',directory:'',search:'',hidden:false,active:'files',files:[tab]};
+    let hint,count=0;
+    window.BridgeUpdates={canObserveWorkspace:()=>true,listen(spec,cb){hint=cb;return ()=>{};}};
+    Object.assign(wb,{current:session,sessions:new Map([[session.key,session]]),refreshThumbnails(){},canSplit:()=>false,
+      async request(url){
+        const q=new URL(url,location.href).searchParams;
+        if(!q.has('observe'))throw Error('missing observer');
+        count++;
+        const entries=Array.from({length:80},(_,i)=>({kind:'file',name:String(i).padStart(2,'0'),path:'/demo/'+i,size:i}));
+        return {path:'/demo',parentPath:'/',projectPath:'/demo',total:80,entries,nextOffset:null,
+          viewVersion:String(count).repeat(24),workspaceWatch:'a'.repeat(32)};
+      }});
+    await wb.directory(session,tab,'');
+    const search=body.querySelector('input[type=search]'),sort=body.querySelector('select'),path=body.querySelector('.wb-path');
+    sort.value='size-desc';sort.onchange();
+    const first=tab.list.firstChild.dataset.path;
+    search.value='77';search.form.onsubmit({preventDefault(){}});
+    const filtered=tab.list.children.length;
+    search.value='';search.form.onsubmit({preventDefault(){}});
+    const reads=count;
+    search.value='still typing';path.value='/unsubmitted';search.focus();
+    tab.list.scrollTop=350;
+    await hint();
+    return {first,filtered,reads,count,focus:document.activeElement===search,search:search.value,path:path.value,scroll:tab.list.scrollTop};
+  });
+  expect(result).toEqual({first:'/demo/79',filtered:1,reads:1,count:2,focus:true,search:'still typing',path:'/unsubmitted',scroll:350});
+});
+
+test('changed file offers an accessible refresh without refetching or replacing the visible text',async({page})=>{
+  await page.addStyleTag({url:'/workbench.css'});
+  const before=await page.evaluate(async()=>{
+    const wb=Object.create(FileWorkbench.prototype),session={id:'thread',key:'read',host:'local',files:[]};
+    let hint;
+    window.previewReads=0;
+    window.BridgeUpdates={canObserveWorkspace:()=>true,listen(spec,cb){hint=cb;return ()=>{};}};
+    Object.assign(wb,{current:session,sessions:new Map([[session.key,session]]),notify(){},canSplit:()=>false,
+      select(id){
+        session.active=id;
+        const view=session.files[0].body;
+        view.style.cssText='position:fixed;inset:0;height:540px;background:var(--page);z-index:100000';
+        document.body.append(view);
+      },
+      async request(){
+        ++previewReads;
+        return {workspaceWatch:'a'.repeat(32),name:'notes.txt',kind:'text',size:2000,text:('version '+previewReads+'\n').repeat(180)};
+      }});
+    await wb.preview(session,{name:'notes.txt',path:'/demo/notes.txt'});
+    const body=session.files[0].body;
+    const reading=body.querySelector('.wb-preview-content');
+    reading.scrollTop=210;
+    await hint();
+    return {calls:previewReads,stored:reading.isConnected&&reading.textContent.includes('version 1'),scroll:reading.scrollTop};
+  });
+  expect(before).toEqual({calls:1,stored:true,scroll:210});
+  const reload=page.getByRole('button',{name:'文件已更改，刷新'});
+  await expect(reload).toBeVisible();
+  await expect(page.locator('.wb-preview-head')).toBeInViewport();
+  expect(await page.locator('.wb-preview-head').evaluate(n=>n.scrollWidth<=n.clientWidth+1)).toBe(true);
+  await reload.click();
+  await expect(page.locator('.wb-preview .wb-source-body')).toContainText('version 2');
+  expect(await page.evaluate(()=>[previewReads,document.querySelector('.wb-preview-content').scrollTop])).toEqual([2,210]);
+});
+
+test('a change hint defers replacing an open diff and never discards a commit draft',async({page})=>{
+  const result=await page.evaluate(async()=>{
+    const p=pagedGit;
+    p.workbench.isVisible=()=>true;
+    const original=p.workbench.request;
+    let reads=0;
+    p.workbench.request=async(url,body)=>{
+      reads++;
+      const q=new URL(url,location.href).searchParams;
+      if(q.get('operation')==='git-diff')return {kind:'diff',path:'file-000.txt',section:'staged',text:'+draft\n',diffVersion:'a'.repeat(24)};
+      return original(url,body);
+    };
+    window.gitFixtureKind='staged';
+    await p.load();
+    await p.show(p.state.entries[0],'staged',p.list.querySelector('[data-path]'));
+    const detail=p.detail.querySelector('.wb-git-diff'),a=reads;
+    await p.changed();
+    const held=detail.isConnected&&p.deferred&&reads===a&&!!p.detail.querySelector('.wb-preview-refresh');
+    p.tab.body.querySelector('.wb-float-close').click();
+    while(p.loading)await new Promise(resolve=>requestAnimationFrame(resolve));
+    const refreshed=reads>a;
+    p.commitDialog();
+    const draft=p.openDialog.querySelector('textarea');draft.value='work in progress';draft.focus();
+    await p.changed();
+    const kept=p.openDialog.open&&draft.value==='work in progress'&&p.deferred;
+    p.openDialog.close();
+    return {held,refreshed,kept};
+  });
+  expect(result).toEqual({held:true,refreshed:true,kept:true});
+});

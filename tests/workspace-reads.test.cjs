@@ -69,3 +69,52 @@ test('display cache is bounded across sessions and cleared on denied access',asy
   await assert.rejects(denied,/denied/);
   assert.equal(reads.bytes,0);
 });
+
+test('only a fresh complete folder in the observed scope can be sorted or searched locally',()=>{
+  const {wb,reads,session}=fixture(),tab={loaded:true,watch:{key:'a'.repeat(32)}};
+  context.window.crypto={getRandomValues:array=>array.fill(0x7c)};
+  context.window.BridgeUpdates={canObserveWorkspace:()=>true};
+  wb.directoryUrl=(s,path,offset,search,sort)=>[path,s.hidden,offset,search,sort].join(':');
+  session.directory='/here';session.hidden=false;
+  const project=()=>reads.projectDirectory(session,tab,'/here');
+  const result={path:'/here',total:4,nextOffset:null,workspaceWatch:tab.watch.key,viewVersion:'original',
+    entries:[{name:'Folder',kind:'directory'},{name:'A',size:3},{name:'b',size:3},{name:'中文',size:5}]};
+  reads.remember(session,'list',wb.directoryUrl(session,'/here',0,'','name-asc'),{result,checked:Date.now()});
+  assert.match(reads.observeQuery(session),/^&observe=[a-f0-9]{16}$/);
+  session.sort='size-desc';
+  assert.deepEqual([...project().entries].map(e=>e.name),['Folder','中文','b','A']);
+  assert.equal(project().viewVersion,undefined);
+  session.search='中';
+  assert.deepEqual([...project().entries].map(e=>e.name),['中文']);
+  result.entries[1].name='Straße';
+  assert.equal(project(),undefined);
+  session.search='';session.sort='name-asc';
+  assert.equal(project(),result);
+  result.nextOffset=200;assert.equal(project(),undefined);result.nextOffset=null;
+  session.hidden=true;assert.equal(project(),undefined);session.hidden=false;
+  session.host='ssh';assert.equal(project(),undefined);
+  session.host='local';tab.watch.key='b'.repeat(32);assert.equal(project(),undefined);
+  delete context.window.BridgeUpdates;delete context.window.crypto;
+});
+
+test('a workspace change belongs to its visible panel only and late changes cannot reopen a retired one',async()=>{
+  const {wb,reads,session}=fixture(),calls=[];
+  const tab={id:'files',body:{}};session.files.push(tab);
+  context.window.crypto={getRandomValues:array=>array.fill(0x12)};
+  context.window.BridgeUpdates={canObserveWorkspace:()=>true,listen:(spec,read,options)=>{
+    const current={spec,read,options};calls.push(current);return ()=>current.closed=true;
+  }};
+  session.directory='/here';let visible=true,count=0;
+  wb.directory=async()=>{count++;};wb.isVisible=()=>visible;
+  reads.observe(session,tab,'a'.repeat(32));reads.observe(session,tab,'a'.repeat(32));
+  assert.equal(calls.length,1);
+  visible=false;await calls[0].read();assert.equal(count,0);
+  visible=true;await calls[0].read();assert.equal(count,1);
+  reads.observe(session,tab,'b'.repeat(32));
+  assert.equal(calls[0].closed,true);
+  await calls[0].read();assert.equal(count,1);
+  reads.clear(session);
+  assert.equal(calls[1].closed,true);
+  await calls[1].read();assert.equal(count,1);
+  delete context.window.BridgeUpdates;delete context.window.crypto;
+});

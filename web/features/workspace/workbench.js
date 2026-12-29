@@ -103,6 +103,88 @@ class WorkspaceReads {
       if((!session||entry.session===session)&&(!kind||entry.kind===kind||kind==='list'&&entry.kind==='thumbnail'))this.forget(key);
     }
   }
+  projectDirectory(session,tab,path) {
+    // A sort or local search may project only a complete, recently checked
+    // directory. A partial page must never stand in for the whole directory.
+    if(!tab.loaded||!tab.watch||!this.observeQuery(session)||path!==session.directory)return;
+    const url=this.workbench.directoryUrl(session,path,0,'','name-asc');
+    const saved=this.recent(session,url),base=saved?.result,age=Date.now()-saved?.checked;
+    if(!base||base.workspaceWatch!==tab.watch.key||base.path!==path||base.nextOffset!==null||
+       base.entries.length!==base.total||base.total>200||!(age>=0&&age<10000))return;
+    const search=session.search||'',sort=session.sort||'name-asc';
+    if(!search&&sort==='name-asc')return base;
+    // Python casefold and JS lowercasing can disagree (e.g. Straße).
+    // Defer unfamiliar case mappings to the actual filesystem provider.
+    const simple=text=>/^[\x20-\x7e\u3000-\u30ff\u3400-\u9fff]*$/.test(text);
+    if(search.length>200||search&&(!simple(search)||!base.entries.every(entry=>simple(entry.name))))return;
+    const needle=search.toLowerCase(),[field,order]=sort.split('-');
+    const entries=base.entries.filter(item=>item.name.toLowerCase().includes(needle));
+    // Start in canonical server order, reversing its tie breakers as a unit.
+    if(order==='desc')entries.reverse();
+    entries.sort((a,b)=>{
+      const folders=Number(b.kind==='directory')-Number(a.kind==='directory');
+      if(folders||field==='name')return folders;
+      return ((a[field]||0)-(b[field]||0))*(order==='desc'?-1:1);
+    });
+    return {...base,sort,entries,total:entries.length,viewVersion:undefined};
+  }
+  observeQuery(session) {
+    const host=session.host||'local';
+    if(!(host==='local'||host.startsWith('codex:'))||!window.BridgeUpdates?.canObserveWorkspace?.())return '';
+    // Scopes a reader's baseline to this window. This is never an access token.
+    if(!this.observer){
+      const bytes=window.crypto?.getRandomValues?.(new Uint8Array(8));
+      if(!bytes)return '';
+      this.observer=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+    }
+    return '&observe='+this.observer;
+  }
+  stopWatching(tab) {
+    tab.watch?.stop?.();
+    tab.watch=null;
+  }
+  observe(session,tab,key) {
+    if(tab.watch?.key===key)return;
+    if(!this.observeQuery(session)||!/^[a-f0-9]{32}$/.test(key))return this.stopWatching(tab);
+    const previous=tab.watch,wb=this.workbench;
+    const active=()=>tab.watch===watch&&session.files.includes(tab)&&wb.isVisible(session,tab);
+    const watch=tab.watch={key};
+    const refresh=async()=>{
+      if(!active())return;
+      if(tab.git){
+        return tab.git.changed();
+      }else if(tab.fileChanged){
+        this.stopWatching(tab);
+        tab.fileChanged();
+      }else{
+        if(tab.loading||wb.locateState?.session===session)return false;
+        // Keep other visited directories warm. A late response or thumbnail
+        // from this folder must not become current after the notification.
+        const current=this.recent(session,tab.listKey);
+        this.invalidateFolder(session,session.directory);
+        if(current)this.remember(session,'list',tab.listKey,current);
+        await wb.directory(session,tab,session.directory);
+      }
+    };
+    watch.stop=window.BridgeUpdates.listen({kind:'workspace',watch:key},refresh,{
+      active,failed:error=>{
+        if(tab.watch!==watch)return;
+        if(tab.git)tab.git.observedAt=0;
+        if(tab.id==='files')this.invalidateFolder(session,session.directory);
+        // A transport drop will re-arm against the last checked baseline.
+        if(error?.code==='source_unavailable'||[400,401,403,404,410,422].includes(error?.status))this.stopWatching(tab);
+      },
+    });
+    // Register first so switching folders never tears down the page stream
+    // just because this is its only visible topic.
+    previous?.stop?.();
+  }
+  invalidateFolder(session,path) {
+    session.listEpoch=(session.listEpoch||0)+1;
+    for(const [key,entry] of this.saved){
+      if(entry.session===session&&(entry.kind==='thumbnail'||entry.kind==='list'&&entry.value.result.path===path))this.forget(key);
+    }
+  }
   read(session, url, signal, generation) {
     const cancelled=()=>Object.assign(Error('Aborted'),{name:'AbortError'});
     if(signal?.aborted)return Promise.reject(cancelled());
@@ -151,6 +233,7 @@ class WorkspaceReads {
     });
   }
   clear(session) {
+    for(const tab of session?.files||[])this.stopWatching(tab);
     this.invalidate(session);
     for(const [key,task] of this.pending)if(!session||task.session===session){
       this.pending.delete(key);
@@ -502,6 +585,7 @@ class Workbench {
       if (selected) return this.openChat(session.id, session.host);
       this.paint(); return;
     }
+    this.workspaceReads?.stopWatching(session.files[index]);
     if (id === 'files') {this.cancelLocate();this.workspaceReads?.invalidate(session,'list');}
     if (this.previewFullscreen?.tab === session.files[index]) this.closePreviewFullscreen();
     if (!session.files[index] || session.files[index].id !== id) return;
@@ -691,9 +775,9 @@ class Workbench {
     const parent=value.slice(0,value.lastIndexOf('/'))||'/';
     return /^[a-z]:$/i.test(parent)?parent+'/':parent;
   }
-  directoryUrl(session,path,offset=0) {
-    return this.url(session,'',path)+'&hidden='+session.hidden+'&search='+encodeURIComponent(session.search)+
-      '&offset='+offset+'&sort='+(session.sort||'name-asc');
+  directoryUrl(session,path,offset=0,search=session.search,sort=session.sort||'name-asc') {
+    return this.url(session,'',path)+'&hidden='+session.hidden+'&search='+encodeURIComponent(search)+
+      '&offset='+offset+'&sort='+sort;
   }
   enterDirectory(session,tab,path) {
     const parents=tab.parents ||= [];
@@ -710,7 +794,8 @@ class Workbench {
     }else tab.parents=[];
     return this.directory(session,tab,tab.parentPath);
   }
-  async directory(session, tab, path, append = false, locateState = null) {
+  async directory(session, tab, path, append = false, locateState = null, reshape = false) {
+    const projection=reshape&&this.reads.projectDirectory(session,tab,path);
     if(this.locateState&&this.locateState!==locateState)this.cancelLocate();
     tab.controller?.abort(); const controller = tab.controller = new AbortController();tab.loading=true;
     const url=this.directoryUrl(session,path),same=!locateState&&tab.loaded&&tab.listKey===url,epoch=session.listEpoch;
@@ -718,7 +803,7 @@ class Workbench {
     if(last&&tab.loaded)last.scroll=tab.list.scrollTop;
     const saved=locateState&&!append?null:this.reads.recent(session,url);
     const returning=!same&&!append&&saved&&path!==session.directory;
-    if (!append&&!same) {
+    if (!append&&!same&&!projection) {
       if (session === this.current) this.stopThumbnails();
       session.directory=path;tab.listKey=null;tab.parentPath=this.directoryParent(path);tab.next=null;tab.loaded=false;tab.body.replaceChildren();
       const toolbar = this.node('div', 'wb-toolbar');
@@ -732,8 +817,8 @@ class Workbench {
       toolbar.append(tab.up,address,tab.refresh,tab.upload);
       const filters = this.node('div', 'wb-filters');
       const search = this.node('input'); search.type = 'search'; search.setAttribute("data-i18n-placeholder",'搜索当前目录');search.placeholder = BridgeI18n.t('搜索当前目录'); search.setAttribute("data-i18n-aria-label",'搜索当前目录');search.setAttribute('aria-label', BridgeI18n.t('搜索当前目录')); search.value = session.search;
-      const form = this.node('form', 'wb-search'); form.append(search, this.button(BridgeI18n.t('搜索'), () => { session.search = search.value; this.directory(session, tab, session.directory); }));
-      form.onsubmit = e => { e.preventDefault(); session.search = search.value; this.directory(session, tab, session.directory); };
+      const form = this.node('form', 'wb-search'); form.append(search, this.button(BridgeI18n.t('搜索'), () => { session.search = search.value; this.directory(session, tab, session.directory,false,null,true); }));
+      form.onsubmit = e => { e.preventDefault(); session.search = search.value; this.directory(session, tab, session.directory,false,null,true); };
       const label = this.node('label'), hidden = this.node('input'); hidden.type = 'checkbox'; hidden.checked = session.hidden;
       hidden.onchange = () => { session.hidden = hidden.checked; this.directory(session, tab, session.directory); }; label.append(hidden, this.node('span', '', '隐藏文件'));
       filters.append(form, label); tab.list = this.node('div', 'wb-file-list'); tab.status = this.node('p', 'wb-status', BridgeI18n.t('正在读取文件…')); tab.status.setAttribute('role', 'status');
@@ -744,7 +829,7 @@ class Workbench {
       for(const [value,label] of [['name-asc','名称升序'],['name-desc','名称降序'],['modified-desc','修改时间降序'],['modified-asc','修改时间升序'],['size-desc','大小降序'],['size-asc','大小升序']]){
         const option=this.node('option','',label);option.value=value;sort.append(option);
       }
-      sort.value=session.sort||'name-asc';sort.onchange=()=>{session.sort=sort.value;this.directory(session,tab,session.directory);};
+      sort.value=session.sort||'name-asc';sort.onchange=()=>{session.sort=sort.value;this.directory(session,tab,session.directory,false,null,true);};
       summary.append(tab.status,sort,tab.project);tab.body.append(toolbar, filters, summary, tab.list);
     }
     const summary=result=>{
@@ -758,7 +843,9 @@ class Workbench {
       if(!path)tab.initialDirectory=result.path;
       if(locateState)locateState.directory=result.path;
       tab.parentPath=result.parentPath;tab.projectPath=result.projectPath;tab.up.disabled=result.parentPath==null;tab.upload.disabled=false;
-      const crumb=tab.body.querySelector('.wb-path');crumb.value=result.path;crumb.title=result.path;
+      const crumb=tab.body.querySelector('.wb-path');
+      if(!tab.loaded||!crumb.title||crumb.value===crumb.title)crumb.value=result.path;
+      crumb.title=result.path;
       summary(result);
       tab.body.querySelector('.wb-load-more')?.remove();
       if(!append)tab.list.replaceChildren();
@@ -778,19 +865,27 @@ class Workbench {
     const current=()=>!controller.signal.aborted&&tab.controller===controller&&
       this.sessions.get(session.key)===session&&session.files.includes(tab)&&session.directory===path;
     try {
+      if(projection){
+        present(projection,0);
+        tab.list.scrollTop=0;
+        return;
+      }
       if(returning){
         present(saved.result,saved.scroll);
+        this.reads.observe(session,tab,saved.result.workspaceWatch);
         const age=Date.now()-saved.checked;
         if(age>=0&&age<10000)return;
       }
       tab.refresh.disabled=true;tab.list.setAttribute('aria-busy','true');
       const previous=tab.loaded&&saved?.result.viewVersion;
-      const target=(append?this.directoryUrl(session,path,tab.next):url)+'&view='+(previous||'1');
+      const target=(append?this.directoryUrl(session,path,tab.next):url)+'&view='+(previous||'1')+this.reads.observeQuery(session);
       // A new locate target supersedes a pending page of the previous search.
       const result=await this.reads.read(session,target,controller.signal,[epoch,locateState?this.locateGeneration:null]);
       if(!current())return;
       if(epoch!==session.listEpoch)return this.directory(session,tab,path,false,locateState);
+      this.reads.observe(session,tab,result.workspaceWatch);
       if(result.unchanged&&previous&&result.viewVersion===previous&&!append){
+        saved.result.workspaceWatch=result.workspaceWatch;
         saved.checked=Date.now();
         summary(saved.result);
         return;
@@ -808,6 +903,7 @@ class Workbench {
     } catch (error) {
       if(!current()||error.name==='AbortError')return;
       if([400,401,403,404,410].includes(error.status)){
+        this.reads.stopWatching(tab);
         tab.list.replaceChildren();tab.loaded=false;tab.next=null;tab.upload.disabled=true;
         tab.body.querySelector('.wb-load-more')?.remove();
       }
@@ -903,23 +999,46 @@ class Workbench {
     const id = 'file:' + entry.path;
     if (session.files.some(t => t.id === id)) { this.select(id); const tab=session.files.find(t=>t.id===id); if(entry.sourceLocation) {tab.sourceLocation=entry.sourceLocation;tab.showSourceLocation?.();} return; }
     if (session.files.filter(t => t.id.startsWith('file:')).length >= 8) { this.notify(BridgeI18n.t('最多同时打开 8 个文件，请先关闭一个标签')); return; }
-    const tab = {id, name: entry.name, sourceLocation:entry.sourceLocation, body: this.node('div', 'wb-preview'), controller: new AbortController()}; session.files.push(tab);
+    const tab = {id, name: entry.name, sourceLocation:entry.sourceLocation, body: this.node('div', 'wb-preview')}; session.files.push(tab);
     tab.body.append(this.node('p', 'wb-status', BridgeI18n.t('正在读取文件…'))); this.select(id);
+    return this.readPreview(session,tab,entry,imageContext,imageComposerScope);
+  }
+  async readPreview(session,tab,entry,imageContext,imageComposerScope,retry) {
+    const {id}=tab;
+    const controller=tab.controller=new AbortController();
+    if(retry)retry.disabled=true;
     try {
       const pdf = /\.pdf$/i.test(entry.name);
       const downloadUrl = this.url(session, 'download', entry.path);
+      const observe=this.reads.observeQuery(session);
       const result = pdf
-        ? {...await this.reads.read(session,downloadUrl+'&info=1',tab.controller.signal),kind:'pdf'}
-        : await this.reads.read(session,this.url(session,'preview',entry.path),tab.controller.signal);
+        ? {...await this.reads.read(session,downloadUrl+'&info=1'+observe,controller.signal),kind:'pdf'}
+        : await this.reads.read(session,this.url(session,'preview',entry.path)+observe,controller.signal);
       if (window.BridgeFeatures && ['pdf','text'].includes(result.kind)) {
         await window.BridgeFeatures.load('files');
         if(result.kind==='text')await window.BridgeFeatures.load('syntax').catch(()=>{});
       }
       if (window.BridgeFeatures && result.kind === 'text' && /\.md$/i.test(result.name)) await window.BridgeFeatures.load('chat');
-      if (tab.controller.signal.aborted || !this.sessions.has(session.key) || !session.files.includes(tab)) return;
+      if (controller.signal.aborted || this.sessions.get(session.key)!==session || !session.files.includes(tab)) return;
+      const previous=tab.body.querySelector('.wb-preview-content');
+      const offset=node=>node&&({left:node.scrollLeft,top:node.scrollTop});
+      const position=offset(previous),code=offset(previous?.querySelector('.wb-source-body'));
+      const source=tab.body.querySelector('.wb-preview-modes button:nth-child(2)')?.getAttribute('aria-pressed')==='true';
+      const fullscreen=this.previewFullscreen?.tab===tab;
+      if(fullscreen)this.closePreviewFullscreen();
+      for(const key of ['pdf','html','markdown','fileFont']){tab[key]?.dispose();tab[key]=null;}
+      tab.showSourceLocation=null;
       const head = this.node('div', 'wb-preview-head'), title = this.node('div', 'wb-preview-title'), actions = this.node('div', 'wb-preview-actions');
       title.append(this.raw(this.node('strong', '', result.name)), this.node('small', '', this.size(result.size) + ' · ' + entry.path));
       head.append(title, actions);
+      tab.fileChanged=()=>{
+        // Do not fetch a second copy or replace an active selection unasked.
+        const refresh=this.button('文件已更改，刷新',()=>this.readPreview(session,tab,entry,imageContext,imageComposerScope,refresh));
+        refresh.className='wb-preview-refresh';
+        title.setAttribute('aria-live','polite');
+        title.querySelector('small')?.replaceWith(refresh);
+      };
+      this.reads.observe(session,tab,result.workspaceWatch);
       { const download = this.node('a', 'wb-download', '下载'); download.href = pdf && result.size > result.clickDownloadMiB * 1024 * 1024 ? downloadUrl + '&explicit=1' : downloadUrl; download.download = result.name; download.dataset.i18nAriaLabel = '下载文件'; download.setAttribute('aria-label', BridgeI18n.t('下载文件')); actions.append(download); }
       const content = this.node('div', 'wb-preview-content');
       let modes = null, copyAction = null;
@@ -947,7 +1066,7 @@ class Workbench {
             else content.replaceChildren(BridgeSourceView.create({name:result.name, text:result.text, location:tab.sourceLocation}));
           };
           tab.showSourceLocation = () => { show('source'); BridgeSourceView.locate(content.firstChild, tab.sourceLocation.start, tab.sourceLocation.end); };
-          show(tab.sourceLocation ? 'source' : 'preview');
+          show(source||tab.sourceLocation ? 'source' : 'preview');
         }
         else {
           const copy = this.button('复制', () => window.BridgeClipboard.copyWithFeedback(() => result.text, copy, this.notify), '复制代码');
@@ -966,7 +1085,23 @@ class Workbench {
         if (tab.sourceLocation) tab.showSourceLocation();
       }
       if (tab.pdf) tab.pdf.load();
-    } catch (error) { if (error.name !== 'AbortError') tab.body.replaceChildren(this.node('p', 'wb-status error', error.message), this.button(BridgeI18n.t('重试'), () => { this.close(id); this.preview(session, entry); })); }
+      if(fullscreen){
+        const expand=actions.querySelector('.wb-preview-expand');
+        if(expand)this.openPreviewFullscreen(session,tab,content,expand);
+      }
+      for(const [before,after] of [[position,content],[code,content.querySelector('.wb-source-body')]]){
+        if(!before||!after)continue;
+        after.scrollTop=before.top;after.scrollLeft=before.left;
+      }
+    } catch (error) {
+      if(error.name==='AbortError'||controller.signal.aborted)return;
+      if(retry&&(!error.status||error.status>=500)){
+        retry.disabled=false;this.notify(error.message);return;
+      }
+      if(this.previewFullscreen?.tab===tab)this.closePreviewFullscreen();
+      this.reads.stopWatching(tab);
+      tab.body.replaceChildren(this.node('p','wb-status error',error.message),this.button(BridgeI18n.t('重试'),()=>{this.close(id);this.preview(session,entry);}));
+    }
   }
   uploadDialog(session, tab, directory) {
     if(typeof directory!=='string')return;
