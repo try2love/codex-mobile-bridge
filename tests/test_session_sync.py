@@ -900,7 +900,8 @@ class WslProviderSyncTests(unittest.TestCase):
         read_store = Mock()
         read_store.history_revision.return_value = [7, 8, 9]
         read_store.history.return_value = {'id': test_bridge.THREAD, 'turns': raw_example()}
-        endpoint = SimpleNamespace(store=read_store, session=Mock(return_value=session),
+        endpoint = SimpleNamespace(generation=None, closed=threading.Event(),
+                                   store=read_store, session=Mock(return_value=session),
                                    _snapshot=lambda sid, **opts: session.view(process_bodies=opts['process_bodies']),
                                    _refresh=Mock())
         endpoint._sync_saved_history = lambda current, **opts: WslEntry._sync_saved_history(endpoint, current, **opts)
@@ -925,7 +926,8 @@ class WslProviderSyncTests(unittest.TestCase):
         store.history.side_effect = lambda sid, turn_limit: {
             'id': sid, 'turns': turns[-turn_limit:],
             'turnsPagination': {'hasLoadedOldest': turn_limit >= len(turns)}}
-        endpoint = SimpleNamespace(store=store, session=Mock(return_value=session),
+        endpoint = SimpleNamespace(generation=None, closed=threading.Event(),
+                                   store=store, session=Mock(return_value=session),
                                    _snapshot=lambda sid, **opts: session.view(process_bodies=opts['process_bodies']),
                                    _refresh=Mock())
         endpoint._sync_saved_history = lambda current, **opts: WslEntry._sync_saved_history(endpoint, current, **opts)
