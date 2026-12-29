@@ -16,6 +16,7 @@
 - 先添加账号或预览批量导入的 API 配置，等任务结束再切换。可为本机客户端单独指定程序路径，保留原账号和配置。Codex SSH 会话优先接续原运行环境。[PR #321](https://github.com/try2love/codex-mobile-bridge/pull/321)
 - Antigravity 支持 `/btw` 侧聊、撤销前查看影响范围、按会话设置权限，以及查看子任务进度、两组额度和重置时间。[#325](https://github.com/try2love/codex-mobile-bridge/issues/325) [#326](https://github.com/try2love/codex-mobile-bridge/issues/326) [#327](https://github.com/try2love/codex-mobile-bridge/issues/327) [#350](https://github.com/try2love/codex-mobile-bridge/issues/350)
 - 网关优先通过中继建立云连接，再尝试直连。改善 iOS 切网恢复、远程消息同步、图片和附件下载。同一手机的已验证登录会合并显示，解绑前可查看范围。[PR #322](https://github.com/try2love/codex-mobile-bridge/pull/322)
+- 修复 Windows 上检查 Codex 账号后，网关启动和原生会话连接可能一直无响应的问题。[#355](https://github.com/try2love/codex-mobile-bridge/issues/355)
 - 修复部分 macOS 15 设备更新后无法启动、鸿蒙未连接网关时闪退的问题。改善 Windows 跨盘联接目录下的 Claude 识别，适配新版 DeepSeek Harness 模型目录。[#320](https://github.com/try2love/codex-mobile-bridge/issues/320) [#319](https://github.com/try2love/codex-mobile-bridge/issues/319) [#354](https://github.com/try2love/codex-mobile-bridge/issues/354) [#353](https://github.com/try2love/codex-mobile-bridge/issues/353)
 
 ### 升级前请留意
@@ -53,6 +54,7 @@ Pick up a desktop conversation on your phone, follow a long reply as it streams 
 - Add accounts or preview API imports before switching. Choose a local application path without changing the account or profile. Codex SSH chats reconnect to the original runtime when available. [PR #321](https://github.com/try2love/codex-mobile-bridge/pull/321)
 - Antigravity adds `/btw` side chats, undo previews, per-chat permissions, subtask progress, two quota pools and reset times. [#325](https://github.com/try2love/codex-mobile-bridge/issues/325) [#326](https://github.com/try2love/codex-mobile-bridge/issues/326) [#327](https://github.com/try2love/codex-mobile-bridge/issues/327) [#350](https://github.com/try2love/codex-mobile-bridge/issues/350)
 - Cloud connections start through the relay before trying a direct path. This improves iOS network recovery, remote message updates and image and attachment downloads. Review all verified logins for a phone before unlinking it. [PR #322](https://github.com/try2love/codex-mobile-bridge/pull/322)
+- Fixes a Windows hang that could prevent the gateway from starting or native sessions from connecting after a Codex account check. [#355](https://github.com/try2love/codex-mobile-bridge/issues/355)
 - Fixes startup failures after updates on some macOS 15 systems and a HarmonyOS crash before connecting. Improves Claude detection across Windows junctions and supports the newer DeepSeek Harness model service. [#320](https://github.com/try2love/codex-mobile-bridge/issues/320) [#319](https://github.com/try2love/codex-mobile-bridge/issues/319) [#354](https://github.com/try2love/codex-mobile-bridge/issues/354) [#353](https://github.com/try2love/codex-mobile-bridge/issues/353)
 
 ### Upgrade notes

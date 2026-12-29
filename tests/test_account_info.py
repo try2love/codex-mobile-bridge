@@ -1,16 +1,71 @@
 import base64
 import json
+import subprocess
+import sys
+import threading
 import time
 import unittest
 from unittest.mock import Mock, call, patch
 
 import test_accounts
+from bridge.app.desktop import Desktop
 from bridge.features.accounts.accounts import private_json
 
 
 class InfoTests(unittest.TestCase):
     setUp = test_accounts.AccountsTests.setUp
     tearDown = test_accounts.AccountsTests.tearDown
+
+    def test_probe_releases_gateway_handoff_while_descendant_holds_stdout(self):
+        release = self.home/'release-writer'
+        child = """from pathlib import Path
+import time
+deadline = time.monotonic() + 20
+while not Path(%r).exists() and time.monotonic() < deadline:
+    time.sleep(.02)
+""" % str(release)
+        server = self.home/'fixture-server.py'
+        server.write_text("""import json, subprocess, sys
+subprocess.Popen([sys.executable, '-c', %r], stdin=subprocess.DEVNULL,
+                 stdout=sys.stdout, stderr=subprocess.DEVNULL)
+for line in sys.stdin:
+    request = json.loads(line)
+    if 'id' in request:
+        print(json.dumps({'id': request['id'], 'result': {}}), flush=True)
+""" % child, encoding='utf-8')
+        popen = subprocess.Popen
+        processes = []
+        def launch(argv, **kwargs):
+            processes.append(popen([sys.executable, '-u', str(server)], **kwargs))
+            return processes[-1]
+
+        info = self.manager.info
+        info.probing = True
+        probe = threading.Thread(target=info.probe)
+        self.bridge.cli_access = None
+        self.bridge.close = Mock()
+        desktop = Mock(local_bridge=self.bridge, local_sessions=None)
+        with patch('bridge.features.accounts.account.subprocess.Popen', side_effect=launch):
+            probe.start()
+            try:
+                probe.join(timeout=5)
+                self.assertEqual(len(processes), 1)
+                self.assertEqual(processes[0].poll(), 0)
+                self.assertFalse(probe.is_alive(), 'probe held the account lock waiting for EOF')
+                self.assertFalse(info.probing)
+                self.assertEqual(info.identity['kind'], 'signedOut')
+                self.assertFalse(processes[0].stdout.closed)
+                Desktop.close_local(desktop, check_busy=True)
+                self.bridge.close.assert_called_once_with()
+                self.assertIsNone(desktop.local_bridge)
+            finally:
+                release.touch()
+                probe.join(timeout=5)
+            for _ in range(100):
+                if processes[0].stdout.closed:
+                    break
+                time.sleep(.02)
+            self.assertTrue(processes[0].stdout.closed)
 
     def official(self):
         claims=base64.urlsafe_b64encode(b'{"sub":"fixture-user","email":"fixture@example.test"}').decode().rstrip('=')
