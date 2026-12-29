@@ -23,7 +23,10 @@ from bridge.clients.codex.catalog import Catalog, normalize_native_skills
 from bridge.features.sessions import linux_permissions
 from bridge.features.accounts.draft_identity import draft_identity
 from bridge.features.accounts.models import valid_effort, valid_model_id
-from bridge.features.sessions.model import normalize_state, normalize_request, computer_use_approval, context_usage, codex_compaction_ready, model_settings
+from bridge.features.sessions.model import (
+    normalize_state, normalize_request, computer_use_approval, context_usage, codex_compaction_ready,
+    model_settings, is_reply, merge_streamed_item, merge_turn_items, note_turn_status)
+from bridge.features.sessions.sleep import record_tool_timing
 from bridge.features.sessions.timeline import Timeline
 from bridge.features.sessions.tool_images import public_turns, timeline_turns
 from bridge.features.sessions import sync as history_sync
@@ -77,6 +80,9 @@ class Session:
         self.id = identifier
         self.condition = threading.Condition(threading.RLock())
         self.action_lock = threading.RLock()
+        self.read_lock = threading.Lock()
+        self.turn_updates = {}
+        self.snapshot_binding = None
         self.timeline = Timeline()
         self.sync_timeline = Timeline()
         self.sequence = 0
@@ -97,6 +103,102 @@ class Session:
     def changed(self):
         self.sequence += 1
         self.condition.notify_all()
+
+    def apply_turn_event(self, method, params, binding):
+        """Called only for an existing subscription, on the shared RPC reader."""
+        header = params.get('turn') or {}
+        item = params.get('item') or {}
+        if not isinstance(header, dict) or not isinstance(item, dict):
+            return
+        delta = method in ('item/agentMessage/delta', 'item/commandExecution/outputDelta')
+        key = params.get('itemId') if delta else item.get('id')
+        if method.startswith('item/') and (not isinstance(key, str) or not key):
+            return
+        if delta and not isinstance(params.get('delta'), str):
+            return
+        identifier = header.get('id') or params.get('turnId')
+        turns = self.state.setdefault('turns', [])
+        if not identifier and delta:
+            # A legacy delta can only extend an existing item on the live tail.
+            if (turns and turns[-1].get('status') == 'inProgress'
+                    and any(i.get('id') == key for i in turns[-1].get('items', []))):
+                identifier = turns[-1].get('turnId')
+        if not isinstance(identifier, str) or not identifier:
+            return
+        turn = next((row for row in reversed(turns) if row.get('turnId') == identifier), None)
+        if (turn is not None and self.snapshot_binding and self.snapshot_binding != binding
+                and identifier not in self.turn_updates):
+            # A new subscription can deliver output before its first page.
+            # Never append that delta to a body owned by the prior reader.
+            turn.clear()
+            turn.update(id=identifier, turnId=identifier, items=[], status='inProgress')
+        if turn is None:
+            turn = {'id': identifier, 'turnId': identifier, 'items': [], 'status': 'inProgress'}
+            turns.append(turn)
+            if len(turns) > self.history_limit:
+                self.turn_updates.pop(turns.pop(0).get('turnId'), None)
+                self.state['turnHistory'] = {'history': {'isComplete': False}}
+        items = turn.setdefault('items', [])
+        if method in ('turn/started', 'turn/completed'):
+            done = method == 'turn/completed'
+            turn['status'] = header.get('status') or ('completed' if done else 'inProgress')
+            turn['error'] = header.get('error')
+            if not done:
+                turn.pop('turnCompletedAtMs', None)
+                turn.pop('completedAt', None)
+            if type(header.get('startedAt')) in (float, int):
+                turn['turnStartedAtMs'] = header['startedAt'] * 1000
+            if type(header.get('completedAt')) in (float, int):
+                turn['turnCompletedAtMs'] = header['completedAt'] * 1000
+            if header.get('items'):
+                turn['items'] = merge_turn_items(items, header, completed=done)
+            if done:
+                self.state['requests'] = [r for r in self.state.get('requests', [])
+                                          if (r.get('params') or {}).get('turnId') != identifier]
+            note_turn_status(self.state, turn, started=not done)
+        else:
+            index = next((i for i in range(len(items) - 1, -1, -1) if items[i].get('id') == key), None)
+            if not delta:
+                record_tool_timing(turn, method, params)
+                if index is None:
+                    items.append(dict(item))
+                else:
+                    items[index] = merge_streamed_item(items[index], item)
+            else:
+                text = method == 'item/agentMessage/delta'
+                if index is None:
+                    index = len(items)
+                    items.append({'id': key, 'type': 'agentMessage' if text else 'commandExecution'})
+                field = 'text' if text else 'aggregatedOutput'
+                items[index][field] = (items[index].get(field) or '') + params['delta']
+        self.turn_updates[identifier] = self.sequence + 1
+
+    def reconcile_turns(self, state, revision, binding, limit):
+        # Native events can overtake the initial read or any later page.
+        # Reconcile only within this subscription and its existing window.
+        prior = {t.get('turnId'): t for t in self.state.get('turns', [])}
+        newer = {key: t for key, t in prior.items() if self.turn_updates.get(key, 0) > revision}
+        for index, turn in enumerate(state['turns']):
+            key = turn['turnId']
+            previous = prior.get(key)
+            if key in newer:
+                observed = newer.pop(key)
+                state['turns'][index] = {**turn, **observed,
+                    'items': merge_turn_items(turn.get('items', []), observed, completed=True)}
+            elif (previous and binding == self.snapshot_binding
+                    and previous.get('turnStartedAtMs') == turn.get('turnStartedAtMs')):
+                if previous.get('_sleepTimings'):
+                    turn['_sleepTimings'] = previous['_sleepTimings']
+                if (key in self.turn_updates and previous.get('status') == 'completed'
+                        and turn.get('status') == 'completed' and isinstance(turn.get('items'), list)):
+                    if any(is_reply(item) for item in turn['items']):
+                        self.turn_updates.pop(key)
+                    else:
+                        turn['items'] = merge_turn_items(previous.get('items', []), turn, completed=True)
+        state['turns'].extend(newer.values())
+        if len(state['turns']) > limit:
+            state['turns'] = state['turns'][-limit:]
+            state['turnHistory']['history']['isComplete'] = False
 
     def view(self, process_bodies=True):
         with self.condition:
@@ -213,8 +315,13 @@ class WslEntry(WslFeatures):
             except (OSError, ValueError, TimeoutError) as exc:
                 raise IPCError('无法连接 WSL Codex 共享服务，请检查版本、发行版状态或其他独立运行的 Codex') from exc
 
+    def _live_binding(self, identifier):
+        if (self.generation and self.subscriptions.get(identifier) == self.generation
+                and self.server is not None and not self.server.closed and not self.closed.is_set()):
+            return self.generation, self.subscription_tokens.get(identifier)
+
     def _event(self, message, generation):
-        if generation != self.generation:
+        if generation != self.generation or self.closed.is_set():
             return
         method, params = message.get('method'), message.get('params') or {}
         if method == 'bridge/disconnected':
@@ -222,6 +329,9 @@ class WslEntry(WslFeatures):
                 sessions = list(self.live.values())
             for session in sessions:
                 with session.condition:
+                    if generation != self.generation:
+                        return
+                    self.subscriptions.pop(session.id, None)
                     session.connected = False
                     session.state['requests'] = []
                     session.error = '原 WSL 连接已断开；未确认操作不会自动重发'
@@ -234,6 +344,8 @@ class WslEntry(WslFeatures):
         with self.lock:
             self.notification_dirty.add(session.id)
         with session.condition:
+            if generation != self.generation or self.closed.is_set():
+                return
             if 'id' in message:
                 if normalize_request(message).get('supported'):
                     request = {**copy.deepcopy(message), '_generation': generation}
@@ -243,12 +355,12 @@ class WslEntry(WslFeatures):
             elif method == 'serverRequest/resolved':
                 session.state['requests'] = [r for r in session.state.get('requests', [])
                                              if r['id'] != params.get('requestId')]
-            elif method in ('item/agentMessage/delta', 'item/commandExecution/outputDelta'):
-                for turn in session.state.get('turns', []):
-                    for item in turn.get('items', []):
-                        if item.get('id') == params.get('itemId'):
-                            key = 'text' if method == 'item/agentMessage/delta' else 'aggregatedOutput'
-                            item[key] = item.get(key, '') + params.get('delta', '')
+            elif method in ('turn/started', 'turn/completed', 'item/started', 'item/completed',
+                            'item/agentMessage/delta', 'item/commandExecution/outputDelta'):
+                binding = self._live_binding(session.id)
+                if not binding:
+                    return
+                session.apply_turn_event(method, params, binding)
             elif method == 'thread/settings/updated':
                 settings = params.get('threadSettings') or {}
                 session.state['latestThreadSettings'] = copy.deepcopy(settings)
@@ -279,17 +391,26 @@ class WslEntry(WslFeatures):
             session.changed()
 
     def _refresh(self, session):
-        with session.action_lock:
+        # The RPC transport can serve an interrupt while a history page is in
+        # flight. Serialize readers only, then reconcile the sampled window.
+        with session.read_lock:
             metadata = self.store.get(session.id)
+            generation, runtime = self.generation, None
+            binding = self._live_binding(session.id)
+            revision = session.sequence
             try:
                 runtime = self.runtime()
-                generation = self.generation
+                with session.condition:
+                    generation, binding = self.generation, self._live_binding(session.id)
+                    revision, limit = session.sequence, session.history_limit
+                    sampled = {k: session.state.get(k) for k in
+                               ('threadRuntimeStatus', 'latestModel', 'latestReasoningEffort')}
                 thread = runtime.request('thread/read', {'threadId': session.id, 'includeTurns': False})['thread']
                 self._verify_thread(session.id, metadata, thread)
                 turns, cursor = [], None
-                while len(turns) < session.history_limit:
+                while len(turns) < limit:
                     page = runtime.request('thread/turns/list', {'threadId': session.id, 'cursor': cursor,
-                        'limit': min(50, session.history_limit - len(turns)), 'sortDirection': 'desc', 'itemsView': 'full'})
+                        'limit': min(50, limit - len(turns)), 'sortDirection': 'desc', 'itemsView': 'full'})
                     turns.extend(page.get('data', []))
                     cursor = page.get('nextCursor')
                     if not cursor:
@@ -305,14 +426,27 @@ class WslEntry(WslFeatures):
                              and state['threadRuntimeStatus'].get('type') in ('idle', 'active', 'systemError'))
                 error = None if connected else '点击重新连接即可在此设备恢复会话并继续聊天'
                 if runtime.closed or generation != self.generation:
-                    raise IPCError('WSL 原连接已变化')
+                    return
             except IPCError as exc:
+                if self.closed.is_set() or generation != self.generation or binding != self._live_binding(session.id):
+                    return
                 state = self.store.history(session.id, turn_limit=session.history_limit)
                 state['title'] = metadata.get('display_title') or state.get('title')
                 connected, error = False, str(exc)
+            stamp = hashlib.sha256(json.dumps([state, connected, error], sort_keys=True).encode()).hexdigest()
             with session.condition:
+                if (self.closed.is_set() or generation != self.generation or binding != self._live_binding(session.id)
+                        or runtime is not None and (self.server is not runtime or runtime.closed)
+                        or not connected and session.sequence != revision):
+                    return
                 requests = session.state.get('requests', [])
-                stamp = hashlib.sha256(json.dumps([state, connected, error], sort_keys=True).encode()).hexdigest()
+                publish = (stamp != session.stamp or session.loading or session.connected != connected
+                           or session.snapshot_binding != binding)
+                if publish and connected and binding:
+                    session.reconcile_turns(state, revision, binding, limit)
+                    for key, before in sampled.items():
+                        if before != session.state.get(key):
+                            state[key] = session.state.get(key)
                 if context_usage(state) is None and context_usage(session.state) is not None:
                     state['latestTokenUsageInfo'] = copy.deepcopy(session.state['latestTokenUsageInfo'])
                     state['tokenUsageFromHistory'] = not connected or session.state.get('tokenUsageFromHistory') is True
@@ -323,7 +457,10 @@ class WslEntry(WslFeatures):
                 if session.state.get('currentPermissions'):
                     state['currentPermissions'] = copy.deepcopy(session.state['currentPermissions'])
                 state['requests'] = requests
-                if stamp != session.stamp or session.loading:
+                if publish:
+                    session.snapshot_binding = binding
+                    session.turn_updates = {t['turnId']: session.turn_updates[t['turnId']] for t in state.get('turns', [])
+                                            if binding and t.get('turnId') in session.turn_updates}
                     session.state = state
                     session.connected, session.error, session.loading = connected, error, False
                     session.stamp = stamp
@@ -349,10 +486,13 @@ class WslEntry(WslFeatures):
         return session
 
     def _refresh_background(self, session):
+        generation, revision = self.generation, session.sequence
         try:
             self._refresh(session)
         except (OSError, ValueError, KeyError, RemoteUnavailable, IPCError) as exc:
             with session.condition:
+                if generation != self.generation or revision != session.sequence or self.closed.is_set():
+                    return
                 session.error = str(exc)
                 session.loading = False
                 session.connected = False
@@ -571,6 +711,12 @@ class WslEntry(WslFeatures):
         session = self.session(identifier, attach=False)
 
         def probe():
+            with session.condition:
+                if session.connected and self._live_binding(identifier):
+                    # Reuse the maintenance lease only while this subscribed
+                    # native session is being observed. No WSL process per delta.
+                    session.touched = time.monotonic()
+                    return session.sequence, None
             try:
                 revision = self.store.history_revision(identifier)
             except (OSError, RemoteUnavailable, StoreUnavailable):
@@ -584,6 +730,7 @@ class WslEntry(WslFeatures):
         return probe, wait, 2
 
     def _sync_saved_history(self, session, *, refresh):
+        generation, sequence = self.generation, session.sequence
         revision = self.store.history_revision(session.id)
         if not refresh:
             with session.condition:
@@ -591,7 +738,10 @@ class WslEntry(WslFeatures):
                     return
         state = self.store.history(session.id, turn_limit=session.history_limit)
         with session.condition:
-            if not session.connected:
+            if (not session.connected and not self.closed.is_set() and self.generation == generation
+                    and sequence == session.sequence):
+                if session.state.get('requests'):
+                    state['requests'] = session.state['requests']
                 changed = session.state != state or session.loading
                 session.state = state
                 session.loading = False
@@ -608,7 +758,7 @@ class WslEntry(WslFeatures):
         if sync_mode:
             with session.condition:
                 connected, loading = session.connected, session.loading
-            if connected and sync_mode == 'watch':
+            if connected and sync_mode == 'watch' and not self._live_binding(identifier):
                 self.session(identifier, background=True)
             elif not connected and (loading or sync_mode in ('recent', 'watch')):
                 self._sync_saved_history(session, refresh=loading)
@@ -797,8 +947,9 @@ class WslEntry(WslFeatures):
             if permissions:
                 session.state['currentPermissions'] = permissions
                 session.changed()
-        self.subscriptions[identifier] = generation
-        self.subscription_tokens[identifier] = str(uuid.uuid4())
+            session.turn_updates.clear()
+            self.subscriptions[identifier] = generation
+            self.subscription_tokens[identifier] = str(uuid.uuid4())
         if route_proof is not None:
             self._managed_routes[identifier] = (*route_proof[:-1], current.get('model'))
 
