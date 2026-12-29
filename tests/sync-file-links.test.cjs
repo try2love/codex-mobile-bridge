@@ -251,8 +251,81 @@ test('cached body previews remain local and are invalidated by native account an
  const pending=f.cache.previewBody(f.scope,params);await new Promise(setImmediate);
  f.cache.cleared({[f.scope]:['turn']},false);release({body});assert.equal(await pending,null);
 });
+test('the original sync namespace supports a manual read without a bounded prefetch',async()=>{
+ const f=await fixture(),calls=[];
+ const target={scope:f.scope,url:'/sync',request:async url=>{calls.push(url);return f.page;}};
+ await f.window.BridgeChatSync.prefetch(target);
+ assert.equal(calls.length,0);
+ assert.equal((await f.read(target,'recent')).rows[0].text,f.row.text);
+ assert.equal(calls.length,1);
+ assert.ok(!calls[0].includes('turnLimit'));
+});
+
+test('a selected chat can reuse delivered rows without waiting for archive writes or borrowing preview access',async()=>{
+ for(const change of ['none','edited','clear','epoch','login','account','native']){
+  const f=await fixture(),proof={sessionSync:{version:1,...f.cache.owner},listCacheIdentity:'fixture',updateTopics:['session']};
+  await f.cache.bind(proof);
+  const scope=f.cache.scope('gemini','local','pending'),rows=[f.row],index=[{key:f.row.key,version:f.row.version,turnId:f.row.turnId}];
+  let release,started;
+  const gate=new Promise(done=>{release=done;}),called=new Promise(done=>{started=done;});
+  const commit=f.cache.commit.bind(f.cache);
+  f.cache.commit=async(...args)=>{if(args[4].source==='prefetch'){started();await gate;}return commit(...args);};
+  const controller=new AbortController();
+  const incoming=f.window.BridgeChatSync.prefetch({scope,url:'/sync',signal:controller.signal,
+    active:()=>!controller.signal.aborted,request:async()=>({...f.page,rows,index})});
+  await called;controller.abort();
+  try{
+   assert.equal(f.cache.permitted(scope),false);
+   assert.equal(await f.cache.localPreview(scope),null);
+   assert.equal(f.cache.onlineKnown(f.scope,'recent').get('known'),null);
+   if(change==='clear')f.cache.cleared({[scope]:['turn']},false);
+   if(change==='epoch')f.cache.requireValidation();
+   if(change==='login')await f.cache.bind({...proof,listCacheIdentity:'new'});
+   if(change==='account')await f.cache.bind({...proof,sessionSync:{...proof.sessionSync,identity:'c'.repeat(64)}});
+   if(change==='native')f.cache.updateNativeState({clearRevision:'new'});
+   if(!['none','edited'].includes(change)){
+    assert.equal(f.cache.onlineKnown(f.cache.scope('gemini','local','pending'),'recent').get('known'),null,change);
+    continue;
+   }
+   let calls=0;
+   const page=await f.read({scope,url:'/sync',request:async url=>{
+    calls++;
+    const query=new URL(url,'https://fixture').searchParams;
+    assert.equal(query.get('known'),'answer:content');
+    assert.equal(query.has('ifVersion'),false);
+    if(change==='edited')return {index:[{...index[0],version:'new'}],rows:[{...f.row,version:'new',text:'fresh'}],files:[]};
+    return {index,rows:[],unchanged:[f.row.key],files:[]};
+   }},'recent');
+   assert.equal(calls,1);assert.equal(page.rows[0].text,change==='edited'?'fresh':f.row.text);
+   assert.equal(page.files.length,0);
+  }finally{
+   release();await incoming;await f.cache.pending.get(scope);
+  }
+ }
+});
+
+test('pending prefetch validators do not displace unchanged rows held only on disk',async()=>{
+ const f=await fixture(),{cache,scope}=f;
+ await cache.bind({sessionSync:{version:1,...cache.owner},listCacheIdentity:'fixture',updateTopics:['session']});
+ const added={...f.row,key:'new',version:'fresh',text:'added'},rows=[f.row,added],index=rows.map(({text,...entry})=>entry);
+ const validation=await cache.known(scope,'recent',{turnLimit:2},'prefetch');
+ assert.equal(validation.get('known'),'answer:content');
+ let release;
+ cache.pending.set(scope,new Promise(done=>{release=done;}));
+ const job=cache.write(scope,'recent',{turnLimit:2},{rows:[added],index},{source:'prefetch',validation});
+ try{
+  const shown=await f.read({scope,url:'/sync',request:async url=>{
+   const query=new URL(url,'https://fixture').searchParams;
+   assert.deepEqual(query.getAll('known').sort(),['answer:content','new:fresh']);
+   return {rows:[],index};
+  }},'recent');
+  assert.equal(shown.rows[0].text,f.row.text);assert.equal(shown.rows[1].text,added.text);
+ }finally{release();await job;await cache.pending.get(scope);}
+});
+
 test('prefetch requests two turns and warms only ordinary full replies with sequential chunks',async()=>{
  const f=await fixture(),calls=[],sizes=[];
+ await f.cache.bind({sessionSync:{version:1,...f.cache.owner},listCacheIdentity:'fixture',updateTopics:['session']});
  const answer={...f.row,text:'preview',truncated:true,detailCursor:f.row.key},tool={...f.row,key:'tool',role:'activity',truncated:true};
  const page={...f.page,rows:[answer,tool],index:[answer,tool]};
  const target={scope:f.scope,url:'/fixture/sync',authorized:()=>true,active:()=>true,onTransfer:size=>sizes.push(size),request:async url=>{

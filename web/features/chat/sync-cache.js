@@ -172,6 +172,9 @@
     async bind(auth){
       const sync=auth?.sessionSync,valid=sync?.version===1&&/^[a-f0-9]{32}$/.test(sync.gatewayId)&&/^[a-f0-9]{64}$/.test(sync.identity);
       this.sessionEvents=valid&&auth.sessionEvents===1;
+      // The v1 cache namespace predates bounded recent reads. Only the
+      // gateways advertising session subscriptions support both.
+      this.prefetchTurns=valid&&Array.isArray(auth.updateTopics)&&auth.updateTopics.includes('session');
       const tag=auth?.listCacheIdentity||'';
       if(this.owner?.gatewayId===sync?.gatewayId&&this.owner?.identity===sync?.identity&&tag===this.login&&valid)return;
       this.generation++;this.warm.clear();this.verified.clear();this.seeded.clear();this.scopes.clear();this.resident.clear();this.runningScope=null;
@@ -275,6 +278,17 @@
       if(mode==='body'){out.body=page;return out;}
       out.warm=mode==='recent'&&source!=='prefetch'&&!memory.bans.size&&this.isWarm(scope);
       let hints=out.warm?memory.frame.index.map(item=>memory.rows.get(item.key)).filter(Boolean):[...memory.rows.values()].slice(-80);
+      // A foreground open can overtake the archive commit. Offer only
+      // row validators, never a page, file grants or local preview access.
+      const pending=this.pending.get(scope)?.prefetch,check=pending?.validation;
+      if(check&&mode==='recent'&&source==='manual'&&this.prefetchTurns&&!page&&!hints.length&&!memory.bans.size&&
+         check.generation===this.generation&&check.epoch===this.epoch&&check.bans?.size===0&&
+         check.memoryRevision===memory.revision&&check.clearRevision===out.clearRevision&&
+         check.resident&&check.resident.size+pending.rows.length<=80){
+        out.resident=new Map(check.resident);
+        for(const row of pending.rows)if(!row.textRef)out.resident.set(row.key,safeRow(row));
+        hints=[...out.resident.values()];out.prefetched=!!hints.length;out.cold=!out.prefetched;
+      }
       if(mode==='process'){
         const keys=new Map();
         for(const [key,page] of memory.pages){
@@ -660,6 +674,10 @@
     async known(scope,mode,params={},source='manual'){
       const out=new URLSearchParams();out.generation=this.generation;out.epoch=this.epoch;out.source=source;
       if(!this.active(scope))return out;
+      if(source==='prefetch'&&mode==='recent'){
+        if(!this.prefetchTurns){out.skip=true;return out;}
+        out.memoryRevision=this.memory(scope).revision;
+      }
       if(native())await this.legacy(scope,this.scopes.get(scope).legacyScope);
       const state=await this.state(scope),key=pageKey(mode,params);
       const [rev,removed,initialHot,page]=await this.disk.readRefs(scope,[['local','revision'],['local','removed'],['local','hot'],['page',key]]);
@@ -831,6 +849,8 @@
       const job=prior.catch(()=>{}).then(()=>this.commit(scope,mode,params,wire,options)).finally(()=>{
         if(this.pending.get(scope)===job)this.pending.delete(scope);
       });
+      if(mode==='recent'&&options.source==='prefetch'&&wire.rows?.length&&!wire.deleted?.length)
+        job.prefetch={rows:wire.rows,validation:options.validation};
       this.pending.set(scope,job);
       return early?Promise.race([early,job]):job;
     }

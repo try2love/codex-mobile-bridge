@@ -293,7 +293,7 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
     const page=await chatReadWindow(cache,target,params,source,validation,fetchPage,allowed,note);
     if(page!==undefined)return page;
   }
-  const held=mode==='recent'&&known?.network&&known.has('ifVersion')&&!known.bans?.size;
+  const held=mode==='recent'&&known?.network&&(known.prefetched||known.has('ifVersion'))&&!known.bans?.size;
   const saved=independent&&target.scope&&!held&&(mode==='body'||!window.CodexBridgeNativeOffline&&(source==='manual'||mode==='process'&&known.cold))
     ?await chatSyncSaved(cache,target.scope,mode,params,source,target.legacyScope):null;
   if(saved?.known)known=Object.assign(saved.known,{network:true,revision:known.revision,body:known.body});
@@ -411,9 +411,10 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
   });
   if(page?.discarded)return note('discarded');
   if(page){
-    if(source==='prefetch'&&mode==='recent'&&page.bodySync===1&&active()&&!signal?.aborted&&target.authorized?.()!==false){
+    if(source==='prefetch'&&mode==='recent'&&Array.isArray(page.index)&&active()&&!signal?.aborted&&target.authorized?.()!==false){
       const validation=cache.onlineKnown(target.scope,mode,params,source);
-      if(!validation.skip&&validation.generation===known.generation&&validation.epoch===known.epoch)
+      if(!validation.skip&&validation.generation===known.generation&&validation.epoch===known.epoch&&
+         validation.revision===known.memoryRevision&&validation.clearRevision===known.clearRevision)
         cache.onlinePage(target.scope,mode,params,page,validation);
     }
     return {...wire,...page,meta:wire.meta,session:wire.session};
