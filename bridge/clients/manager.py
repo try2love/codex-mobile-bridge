@@ -41,7 +41,7 @@ from bridge.features.sessions.stream_json import has_stored_text
 from bridge.features.sessions.tool_images import public_turns
 from bridge.features.sessions.file_changes import PRIVATE_FIELDS, recorded_changes
 from bridge.features.sessions import sync as history_sync
-from bridge.features.sessions.changes import SessionWait
+from bridge.features.sessions.changes import SessionWait, activity_changed, pending_marker
 from bridge.features.sessions.display_metadata import DisplayMetadata, RenameCommands
 from bridge.features.sessions.organization_commands import OrganizationCommands
 from bridge.features.sessions.organization import OrganizationNotSent
@@ -1832,25 +1832,38 @@ class DesktopSessions:
 
     def sync_watch_source(self, provider, sid):
         self.require_enabled(provider)
-        adapter = self.adapters.get(provider)
-        if adapter is None:
+        if provider not in self.adapters:
             return None
         epoch = self.binding_epochs[provider]
+        # A foreground subscription can beat the first detail read. Construct
+        # this one authorized adapter now, before taking the initial cursor.
+        # get() alone would leave the whole subscription on history polling.
+        adapter = self.adapters.get(provider)
+        if adapter is None:
+            adapter = self.adapters[provider]
+            self.require_enabled(provider)
+            if adapter is None:
+                return None
 
         def current():
             if self.binding_epochs[provider] != epoch or self.adapters.get(provider) is not adapter:
                 raise ValueError('原生会话接入已变化')
 
+        current()
         if callable(getattr(type(adapter), 'native_watch', None)):
             try:
                 native = adapter.native_watch(sid)
             except (OSError, ValueError, KeyError):
                 native = None
             if native is not None:
+                # A native cursor may miss a whole turn between idle samples.
+                # Recheck only a local record supplied by this observer. Never
+                # resolve a remote CLI path locally or start a second watcher.
                 def native_probe():
                     self.require_enabled(provider)
                     current()
-                    return epoch, native.revision
+                    record = getattr(native, 'record_path', None)
+                    return epoch, history_sync.watch_file(Path(record)) if record else None, native.revision
 
                 return native_probe, native, native.interval
         try:
@@ -1915,8 +1928,7 @@ class DesktopSessions:
                     state = self.call(provider, 'detail', sid, {'historyLimit': 1}).get('session') or {}
                 delay = min(10, delay * 2)
                 due = time.monotonic() + delay
-                if (state.get('status') in ('active', 'idle') and
-                        (state['status'], bool(state.get('requests'))) != live):
+                if state.get('status') in ('active', 'idle') and activity_changed(live, state):
                     serial += 1
             return binding, stamps, serial, revision
 
@@ -2249,7 +2261,7 @@ class DesktopSessions:
                     if not reuse_slice:
                         live = (current or {}).get('liveHead')
                         if mode == 'recent':
-                            live = ((session.get('status'), bool(session.get('requests')))
+                            live = ((session.get('status'), pending_marker(session.get('requests')))
                                     if session.get('status') == 'active' or session.get('requests') else None)
                         self.history_views[identity] = {**view, 'expires': time.monotonic() + 45,
                                                         'cwd': session.get('cwd'), 'idle': idle, 'liveHead': live}

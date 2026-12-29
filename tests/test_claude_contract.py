@@ -68,7 +68,7 @@ class ClaudeContract(unittest.IsolatedAsyncioTestCase):
         for kind in ('code', 'cowork'):
             self.rows[kind].update(isRunning=True, pendingToolPermissions=[{'requestId': 'approval', 'input': 'private'}])
             state = await self.adapter.dispatch('watch-activity', self.sid(kind), {})
-            self.assertEqual(state, {'status': 'active', 'requests': True})
+            self.assertEqual(state, {'status': 'active', 'requests': ('approval',)})
             self.rows[kind].update(isRunning=False, pendingToolPermissions=[])
             self.assertEqual(await self.adapter.dispatch('watch-activity', self.sid(kind), {}),
                              {'status': 'idle', 'requests': False})

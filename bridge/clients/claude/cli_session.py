@@ -22,7 +22,7 @@ from bridge.clients.errors import BridgeUnavailable, ResumePreflightBlocked
 from bridge.clients.uploads import DesktopUploads
 from bridge.features.accounts.models import supports_effort, valid_effort
 from bridge.features.sessions.stream_json import json_records
-from bridge.features.sessions.changes import SessionEvents
+from bridge.features.sessions.changes import SessionEvents, pending_marker
 from bridge.features.sessions.display_metadata import confirm_native_title
 
 
@@ -967,7 +967,7 @@ class ClaudeCli:
                 owned = None
             public = self._public(row)
             if action == 'watch-activity':
-                return {'status': public['status'], 'requests': bool(public.get('requests'))}
+                return {'status': public['status'], 'requests': pending_marker(public.get('requests'))}
             live = owned is not None
             if action in ('archive-state', 'archive'):
                 profile = self.profile_resolver()

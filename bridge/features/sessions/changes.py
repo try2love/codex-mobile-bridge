@@ -6,6 +6,23 @@ import time
 from bridge.platforms.file_events import file_events
 
 
+def pending_marker(requests):
+    """Track replacement of an approval without retaining any tool input."""
+    if isinstance(requests, (tuple, list)):
+        ids = (item.get('id') if isinstance(item, dict) else item for item in requests)
+        return tuple(sorted(str(key) for key in ids if isinstance(key, (str, int)))) or bool(requests)
+    return bool(requests)
+
+
+def activity_changed(previous, state):
+    status, pending = previous
+    current = pending_marker(state.get('requests'))
+    # A legacy activity reader only knows whether any approval is pending.
+    if isinstance(current, bool) or isinstance(pending, bool):
+        current, pending = bool(current), bool(pending)
+    return status != state['status'] or current != pending
+
+
 class SessionEvents:
     def __init__(self):
         self.lock = threading.Lock()

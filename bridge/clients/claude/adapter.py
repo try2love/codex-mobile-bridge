@@ -16,6 +16,7 @@ from bridge.clients.claude.setup import inspect_installation, console_source, de
 from bridge.clients.errors import BridgeUnavailable, HistoryPageTooLarge, ResumePreflightBlocked
 from bridge.features.accounts.models import supports_effort, valid_effort
 from bridge.features.sessions.stream_json import JsonReader, JsonStream
+from bridge.features.sessions.changes import pending_marker
 from bridge.clients.file_mentions import file_mentions
 from bridge.features.sessions.create import ArchiveNotSent
 from bridge.clients.claude.mailbox import FileDesktop, MAX_REQUEST, CONNECTOR_REVISION, workspace_trust_rejection
@@ -897,7 +898,7 @@ class Claude:
             if fresh['id'] != sid:
                 raise BridgeUnavailable('Claude 会话身份已变化，请刷新后重试')
             if action == 'watch-activity':
-                return {'status': fresh['status'], 'requests': bool(fresh.get('requests'))}
+                return {'status': fresh['status'], 'requests': pending_marker(fresh.get('requests'))}
             return {'path': await asyncio.to_thread(metadata_record_path, self.discovery.get('dataHome'), kind, native)}
         if action == 'image':
             if 'mobileImage' not in self.desktop.capabilities.get(kind, []):

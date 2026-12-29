@@ -106,19 +106,48 @@ def saved_target(home, sid):
         return _target(db, sid, allow_index_only=True)
 
 
+_WATCH_MESSAGES = 40
+_WATCH_PARTS = 256
+_WATCH_BYTES = 512 * 1024
+
+
+def _tail_cursor(db, sid):
+    # Parts can be replaced in place, including earlier parts of a reply,
+    # without advancing any timestamp. Sort IDs only, never transcript bodies.
+    ids = [row[0] for row in db.execute(
+        'SELECT id FROM cli.message WHERE session_id=? ORDER BY sequence DESC,time_created DESC,id DESC LIMIT ?',
+        (sid, _WATCH_MESSAGES))]
+    if not ids:
+        return ()
+    marks = ','.join('?' for _ in ids)
+    remaining = _WATCH_BYTES
+    signatures = set()
+    for table, key in (('message', 'id'), ('part', 'message_id')):
+        rows = db.execute(
+            f'SELECT id,{key},sequence,time_created,time_updated,substr(CAST(data AS BLOB),1,?) '
+            f'FROM cli.{table} WHERE session_id=? AND {key} IN ({marks}) LIMIT ?',
+            (_WATCH_BYTES + 1, sid, *ids, _WATCH_PARTS + 1))
+        for index, item in enumerate(rows):
+            data = item[-1]
+            if index >= _WATCH_PARTS or data is None or len(data) > remaining:
+                # Fall back to a database wake, never treat a partial sample
+                # as unchanged. The normal history read has no such budget.
+                return None
+            remaining -= len(data)
+            signatures.add((table, *item[:-1], hashlib.sha256(data).digest()))
+    return frozenset(signatures)
+
+
 def saved_cursor(home, sid):
-    # Only indexed tail metadata. A write to a different conversation in the
-    # same SQLite/WAL pair must not trigger another renderer snapshot.
     with _history(home) as db:
         row = _target(db, sid, allow_index_only=True)
         if row.get('indexOnly'):
             return row['updatedAt'], row['archived']
         session = db.execute('SELECT time_updated FROM cli.session WHERE id=?', (sid,)).fetchone()
-        message = db.execute('SELECT id,time_updated FROM cli.message WHERE session_id=? '
-                             'ORDER BY sequence DESC,time_created DESC,id DESC LIMIT 1', (sid,)).fetchone()
-        part = message and db.execute('SELECT id,time_updated FROM cli.part WHERE session_id=? AND message_id=? '
-                                      'ORDER BY sequence DESC LIMIT 1', (sid, message[0])).fetchone()
-        return row['updatedAt'], row['archived'], tuple(session), tuple(message or ()), tuple(part or ())
+        tail = _tail_cursor(db, sid)
+        if tail is None:
+            return None
+        return row['updatedAt'], row['archived'], tuple(session), tail
 
 
 def resume_workspace(home, sid):

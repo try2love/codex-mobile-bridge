@@ -67,6 +67,59 @@ class ZCodeSavedHistoryTests(unittest.TestCase):
             db.commit()
             self.assertNotEqual(initial, probe(0))
 
+    def test_session_cursor_covers_late_parts_and_edits_with_equal_timestamps(self):
+        from bridge.clients.zcode.adapter import ZCodeDesktop
+
+        with closing(sqlite3.connect(self.transcript)) as db:
+            db.execute('PRAGMA journal_mode=WAL').fetchone()
+            for table in ('message', 'part', 'session'):
+                db.execute('ALTER TABLE '+table+' ADD COLUMN time_updated INTEGER DEFAULT 1')
+            db.execute("INSERT INTO part VALUES ('tail', 'sess_ok', '2', 1, 0, ?, 1)",
+                       (json.dumps({'type': 'text', 'text': 'tail'}),))
+            db.commit()
+            probe, _ = ZCodeDesktop(self.home, {'dataDirectory': str(self.home)}).watch_cursor('sess_ok')
+            before = probe(0)
+            for mid in ('sess_ok2', 'sess_ok0', 'tail'):
+                with self.subTest(mid=mid):
+                    previous = json.loads(db.execute('SELECT data FROM part WHERE id=?', (mid,)).fetchone()[0])
+                    previous['text'] = 'x' * len(previous['text'])
+                    db.execute('UPDATE part SET data=? WHERE id=?', (json.dumps(previous), mid))
+                    db.commit()
+                    current = probe(0)
+                    self.assertNotEqual(before, current)
+                    self.assertEqual(current, probe(0))
+                    before = current
+            db.execute("UPDATE part SET data=? WHERE session_id='sess_remote'", (json.dumps(previous),))
+            db.commit()
+            self.assertEqual(before, probe(0))
+
+    def test_uncertain_session_cursor_wakes_without_truncating_saved_history(self):
+        from bridge.clients.zcode.adapter import ZCodeDesktop
+        from bridge.clients.zcode.history import saved_cursor
+
+        adapter = ZCodeDesktop(self.home, {'dataDirectory': str(self.home)})
+        with closing(sqlite3.connect(self.transcript)) as db:
+            for case in ('legacy', 'bytes', 'parts'):
+                with self.subTest(case=case):
+                    if case == 'bytes':
+                        for table in ('message', 'part', 'session'):
+                            db.execute('ALTER TABLE '+table+' ADD COLUMN time_updated INTEGER DEFAULT 1')
+                        db.commit()
+                    with patch('bridge.clients.zcode.history._WATCH_BYTES', 16 if case == 'bytes' else 4096), \
+                         patch('bridge.clients.zcode.history._WATCH_PARTS', 2 if case == 'parts' else 256):
+                        if case != 'legacy':
+                            self.assertIsNone(saved_cursor(self.home, 'sess_ok'))
+                        probe, _ = adapter.watch_cursor('sess_ok')
+                        before = probe(0)
+                        db.execute('UPDATE part SET data=? WHERE id=?',
+                                   (json.dumps({'type': 'text', 'text': case}), 'sess_ok2'))
+                        db.commit()
+                        current = probe(0)
+                        self.assertNotEqual(before, current)
+                        self.assertEqual(current, probe(0))
+                        saved = saved_detail(self.home, 'sess_ok', {})
+                        self.assertEqual(saved['messages'][-1]['text'], case)
+
     def test_long_saved_history_pages_keep_equal_timestamp_boundaries_and_skip_hidden_rows(self):
         expected = ['0', '2']
         with closing(sqlite3.connect(self.transcript)) as db:

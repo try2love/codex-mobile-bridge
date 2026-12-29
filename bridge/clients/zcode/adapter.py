@@ -284,7 +284,7 @@ class ZCodeDesktop:
             marker = tuple(map(watch_file, paths))
             if previous != marker:
                 try:
-                    cursor = saved_cursor(self.home, sid)
+                    cursor = saved_cursor(self.home, sid) or marker
                 except (ValueError, OSError):
                     # Older schemas lack per-record modification times.
                     cursor = marker
