@@ -542,12 +542,20 @@ class ChatTimelineSync {
     }
   }
   cancelWatch(){this.earlyUpdates?.cancel();this.earlyUpdates=null;this.unlisten?.();this.unlisten=null;this.loop=false;}
-  resume(){
+  matchesCursor(cursor){
+    return cursor&&this.enabled&&!this.needsRefresh&&!this.deferred&&!this.host.cached&&
+      cursor===this.value?.updateCursor&&!(this.value.session||this.value.meta)?.loadingHistory;
+  }
+  resume(restoredCursor){
     this.restoreProcesses();
-    this.needsRefresh=true;
     for(const group of this.processes.values())if(group.open&&group.error){
       group.error=null;group.loadedVersion=null;group.previous=null;group.next=null;group.recoveredAt=null;
+      this.needsRefresh=true;
     }
+    // The first subscription cursor covers any changes since a freshly
+    // merged page, including a turn that advanced during offline recovery.
+    if(this.loop&&this.matchesCursor(restoredCursor))return;
+    this.needsRefresh=true;
     if(!this.loop)this.updates();else void this.readChange();
   }
   watching(){return this.active()&&!this.target.offline&&!window.OfflineChatReader?.enabled;}
@@ -604,8 +612,7 @@ class ChatTimelineSync {
           if(this.starting)await this.starting;
           if(!this.watching())return;
           if(write!==this.writeRevision)continue;
-          if(update?.cursor&&this.enabled&&!this.needsRefresh&&!this.deferred&&!this.host.cached&&
-             update.cursor===this.value?.updateCursor&&!(this.value.session||this.value.meta)?.loadingHistory){
+          if(this.matchesCursor(update?.cursor)){
             if(await this.recoverConnection()===false)return false;
             continue;
           }

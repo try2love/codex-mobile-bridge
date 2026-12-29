@@ -136,6 +136,21 @@ test('after online proof, a failed first page restores the current subscription 
   }
 });
 
+test('only a freshly authorized subscription may reuse the recovered cursor',async()=>{
+ for(const initial of [1,undefined]){
+  const f=offlineFixture(),calls=[];
+  f.context.browserNavigation.read=()=>({id:'test',provider:'codex',host:'local'});
+  f.context.sessionUrl=()=>'/sync';
+  const api=f.context.api;
+  f.context.api=async path=>path.startsWith('/sync')?{index:[]}:{...await api(path),initialUpdates:initial};
+  f.context.chatTimeline={syncTarget:{},abort:new AbortController(),cancelWatch(){},
+   async syncRead(){return {updateCursor:'resumed'};},async mergeSyncRecent(){calls.push('merge');},
+   syncUpdates(){calls.push('watch');},wakeSync(cursor){calls.push(cursor);}};
+  await f.offline();assert.equal(await f.window.BridgeHotOffline.reconnect(),true);
+  assert.deepEqual(calls,['merge','watch',initial?'resumed':undefined]);
+ }
+});
+
 test('a suspended proof cannot block or overwrite the new foreground connection',async()=>{
   const f=offlineFixture();await f.offline();let finish;
   const old=f.context.api;f.context.api=()=>new Promise(resolve=>finish=resolve);

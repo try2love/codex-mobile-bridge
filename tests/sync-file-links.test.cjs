@@ -682,6 +682,41 @@ test('a verified live suffix crosses a Unicode block boundary without a second r
  assert.equal(saved.text,Array.from(text).slice(32000).join(''));
 });
 
+test('network recovery sends preview hashes without carrying body access across validation',async()=>{
+ const f=await fixture(),b=bodyFixture(f),text='文😀'.repeat(16000);
+ const row=await b.show(text);assert.equal((await b.read(row)).text,text);
+ await b.settle();f.cache.requireValidation();
+ assert.equal(f.cache.residentBody(f.scope,b.key,16000),undefined);
+ assert.equal(f.cache.permitted(f.scope),false);
+ const next=await b.show(text+' Live-P3',{textOffset:6000,text:'',bodyBase:row.version},'manual');
+ const q=b.requests.at(-1);
+ assert.equal(q.get('prefix'),[b.key,6000,b.stamp(row.text),row.bodyChars,row.bodyHash].join(':'));
+ assert.equal(q.has('frame'),false);
+ assert.equal(next.text,row.text);
+ let offset=0,body='';
+ while(offset!==null){
+  const part=await b.read(next,offset);
+  assert.ok(part.next===null||part.next>offset);
+  body+=part.text;offset=part.next;
+ }
+ assert.equal(body,text+' Live-P3');
+});
+
+test('a gateway that rejects recovery hints gets one plain read and stays on the older path',async()=>{
+ const f=await fixture(),b=bodyFixture(f),text='reply'.repeat(1800);
+ await b.show(text);await b.settle();f.cache.requireValidation();
+ const original=b.target.request,attempts=[];
+ b.target.request=async url=>{
+  const hinted=new URL(url,'https://fixture.invalid').searchParams.has('prefix');
+  attempts.push(hinted);
+  if(hinted)throw Object.assign(Error('unknown parameter'),{status:400});
+  const wire=await original(url);delete wire.bodySync;return wire;
+ };
+ assert.equal((await b.show(text+'x')).text,text.slice(0,6000));
+ f.cache.requireValidation();await b.show(text+'xy');
+ assert.deepEqual(attempts,[true,false,false]);
+});
+
 test('a growing reply larger than the page cache does not resend old windows when persistence stalls',async()=>{
  const f=await fixture(),b=bodyFixture(f);
  let text='头😀'.repeat(319999)+'尾',row=await b.show(text);

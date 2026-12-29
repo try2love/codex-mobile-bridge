@@ -145,7 +145,10 @@
     requireValidation(){
       this.epoch++;this.warm.clear();this.verified.clear();this.runningScope=null;
       for(const memory of this.resident.values()){
-        memory.bodyEpoch=null;delete memory.frame;delete memory.retained;delete memory.nativeReply;
+        // The incremented epoch invalidates body access. Keep only the
+        // capability to offer preview hashes on the next authorized read.
+        // A null epoch still suppresses hints rejected by older gateways.
+        delete memory.frame;delete memory.retained;delete memory.nativeReply;
         for(const key of memory.pages.keys())if(JSON.parse(key)[0]==='body')memory.pages.delete(key);
       }
       try{sessionStorage.setItem('bridge-cache-access-epoch',String(this.epoch));}catch{}

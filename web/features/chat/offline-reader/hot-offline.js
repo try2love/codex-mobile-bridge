@@ -197,7 +197,7 @@
           // Once the archive is closed, even a failed body needs its watcher.
           const sameView=()=>!visit&&window.BridgeChatSyncCache.owner===v.owner&&!view.abort.signal.aborted&&
             view===timeline(route())&&view.syncTarget?.authorized?.()!==false;
-          let merged=false;
+          let merged=false,cursor;
           try{
             const fresh=await view.syncRead('recent',{},'manual');
             if(!fresh||!sameView())return false;
@@ -209,6 +209,7 @@
             view.hasMore=stayed?original.hasMore:fresh.hasMore;
             await view.mergeSyncRecent(fresh,'manual');
             merged=true;
+            if(auth.initialUpdates===1)cursor=fresh.updateCursor;
           }finally{
             if(sameView()){
               if(!merged)view.readFeedback?.fail();
@@ -216,7 +217,7 @@
             }
           }
           if(!sameView())return false;
-          view.wakeSync?.();
+          view.wakeSync?.(cursor);
         }else if(!selected){
           if(isCodexClient(clientNavigation.provider))await loadList(true);else await desktopSessions.refresh();
         }

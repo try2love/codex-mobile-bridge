@@ -156,7 +156,7 @@ class ChatTimeline {
   syncNotice(){this.newer.textContent=timelineText(this.turnRetained()?'查看最终答复':'回到最新');this.newer.hidden=false;}
   get syncEnabled(){return !!this.sync?.enabled;}
   get syncLoop(){return !!this.sync?.loop;}
-  wakeSync(){this.sync?.resume();}
+  wakeSync(cursor){this.sync?.resume(cursor);}
   cancelWatch(){this.sync?.cancelWatch();}
   syncRead(...args){return this.sync?.read(...args);}
   mergeSyncRecent(...args){

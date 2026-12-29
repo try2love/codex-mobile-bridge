@@ -306,6 +306,22 @@ test('returning to a visible chat retries open failed processes without deleting
  assert.equal(group.rows[0].key,'saved');assert.equal(reads,1);
 });
 
+test('only a current recovered subscription can skip the immediate extra chat read',()=>{
+ const {ChatTimelineSync}=syncProjection();
+ for(const mode of ['current','older','legacy','refresh','retry','cached','deferred','loading']){
+  let reads=0,restores=0;
+  const group={open:true,error:mode==='retry'?'retry':null};
+  const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{
+   loop:true,enabled:true,host:{cached:mode==='cached'},value:{updateCursor:'now',meta:{loadingHistory:mode==='loading'}},
+   needsRefresh:mode==='refresh',deferred:mode==='deferred',processes:new Map([['open',group]]),
+   restoreProcesses(){restores++;},readChange(){reads++;}
+  });
+  sync.resume(mode==='legacy'?undefined:mode==='older'?'old':'now');
+  assert.equal(restores,1);assert.equal(reads,mode==='current'?0:1,mode);
+  assert.equal(!!sync.needsRefresh,mode!=='current',mode);
+ }
+});
+
 test('late cached preview never replaces a newer live refresh after a pending first response',async()=>{
  const {ChatTimelineSync}=syncProjection();let release;
  const preview=new Promise(resolve=>{release=resolve;});
