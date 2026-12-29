@@ -6,7 +6,7 @@
 <meta name="description" content="Codex Mobile Bridge 连接配置指南：局域网、已有穿透或反向代理、Cloudflare、Tailscale、自有服务器 SSH、NAS 的图解步骤与排查。">
 <title>连接配置指南 · Codex Mobile Bridge</title>
 <link rel="icon" href="./assets/icon.png">
-<link rel="stylesheet" href="./site.css?v=20261006-setup">
+<link rel="stylesheet" href="./site.css?v=20261229-v224">
 <link rel="stylesheet" href="./setup.css?v=20261010-tailscale">
 <script defer src="./setup.js?v=20261006">
 </script>
@@ -31,7 +31,7 @@
 <p data-en="SETUP / CONNECTIONS" class="eyebrow">SETUP / 连接配置</p>
 <h1 data-en="Connect every step." >把每一步，连起来。</h1>
 <p data-en="Choose how to connect, then follow the diagrams and steps. Each step explains where to work, the permissions needed and how to check success." class="lead">选好访问方式，照着图示和步骤配置。每一步都说明在哪操作、需要什么权限，以及看到什么才算成功。</p>
-<p class="example-note" data-en="Public downloads are v2.1.3 (stable) and include the Existing tunnel / reverse proxy option below. Install and sign in to your desktop clients before setting up remote access.">当前公开下载为 v2.1.3 正式版，包含下方“已有穿透 / 反向代理”连接方式。配置外网前先安装并登录所需桌面客户端。</p>
+<p class="example-note" data-en="v2.2.4 stable · Install and sign in to the clients on your computer first. For a LAN connection, scan the code in Bridge. In a browser, use a trusted HTTPS address.">v2.2.4 正式版 · 配置前先在电脑上安装并登录所需客户端。局域网直连请用 Bridge 扫码，浏览器请使用受信任的 HTTPS 地址。</p>
 </div>
 <nav class="method-picker" aria-label="连接方式 / Connection methods">
 <a href="#lan" data-method="lan">
@@ -62,26 +62,26 @@
 </nav>
 <p data-en="You or your administrator manually install server software and configure SSH and firewalls. The app does not accept sudo passwords. Copy buttons only copy text; they never execute commands." class="boundary-note">安装软件、调整 SSH 和防火墙等管理员操作由你或管理员在服务器手动执行。App 不接收 sudo 密码；网页上的“复制”只复制文本，不会执行命令。</p>
 <section class="setup-panel" id="lan" data-setup-panel="lan" aria-labelledby="lan-title">
-<h2 data-en="LAN: start with the shortest path" id="lan-title">局域网：先跑通最短的一条链路</h2>
+<h2 data-en="LAN · Scan to connect with Bridge" id="lan-title">局域网 · 用 Bridge 扫码直连</h2>
 <p data-en="For a phone and work computer on the same reachable network." class="panel-intro">适合手机和工作电脑处于同一可互访网络。</p>
 <figure class="network-map">
 <div class="map-flow">
 <div class="map-node">
 <span class="map-index">1</span>
-<strong data-en="Phone / browser" >手机／浏览器</strong>
+<strong data-en="Bridge mobile app" >手机 Bridge App</strong>
 <small data-en="Same network as computer" >与电脑同一网络</small>
 </div>
 <span class="map-arrow" aria-hidden="true">→</span>
 <div class="map-node">
 <span class="map-index">2</span>
 <strong data-en="Local network" >局域网</strong>
-<small data-en="Computer LAN IP" >电脑的局域网 IP</small>
+<small data-en="Direct HTTPS" >HTTPS 直连</small>
 </div>
 <span class="map-arrow" aria-hidden="true">→</span>
 <div class="map-node">
 <span class="map-index">3</span>
 <strong data-en="Work computer" >工作电脑</strong>
-<small data-en="Gateway 8787 → Codex" >网关 8787 → Codex</small>
+<small data-en="Gateway → desktop client" >网关 → 桌面客户端</small>
 </div>
 </div>
 <figcaption data-en="No domain or server needed. This address is normally unavailable outside this network." >不需要域名或服务器。离开这个网络后，此地址通常不可达。</figcaption>
@@ -95,21 +95,22 @@
 </div>
 </div>
 <div class="step-body">
-<p data-en="Open Codex App. Enable LAN access in Network access, select the network interface you use, save and start the gateway." >先打开 Codex App。在网关的“网络访问”启用局域网访问，选择实际使用的网卡，保存并启动网关。</p>
-<p data-en="Check: The app shows a LAN address such as http://192.168.1.10:8787." class="checkpoint">确认结果：App 显示类似 http://192.168.1.10:8787 的局域网地址。</p>
+<p data-en="Open the desktop client you use. In Network access, enable LAN access and select your network interface. Save and start the gateway. Choose the LAN address in the overview and display its QR code." >打开需要的桌面客户端。在网关「网络访问」中启用局域网访问，选择实际使用的网卡。保存并启动网关后，在「概览 → 连接入口」中选择局域网地址，点击「扫码」。</p>
+<p data-en="Look for an address such as https://192.168.1.10:8787. Each QR code works once within five minutes. Keep it private." class="checkpoint">电脑会显示类似 https://192.168.1.10:8787 的地址。配对码 5 分钟内有效，只能使用一次，请勿分享。</p>
 </div>
 </article>
 <article class="guide-step" id="lan-phone">
 <div class="step-head">
 <span class="step-number">02</span>
 <div>
-<span data-en="Phone · Browser" class="actor">手机 · 浏览器</span>
-<h3 data-en="Join the same reachable network" >手机连接同一个可互访网络</h3>
+<span data-en="Phone · Bridge app" class="actor">手机 · Bridge App</span>
+<h3 data-en="Join the same network and verify the computer" >连接同一网络，扫码验证电脑</h3>
 </div>
 </div>
 <div class="step-body">
-<p data-en="Open the address shown by the app or scan its sign-in QR code. Do not use localhost or 127.0.0.1 on your phone: those refer to the phone. Guest Wi-Fi, AP isolation and workplace network policies may block device-to-device access." >用手机打开 App 显示的地址或扫码登录。不要在手机输入 localhost 或 127.0.0.1，那表示手机自己。访客 Wi-Fi、AP 隔离和单位网络策略可能阻止设备互访。</p>
-<p data-en="Check: Sign in, load chats, and send a message in your own test chat to verify replies." class="checkpoint">确认结果：能登录、读取聊天；在自己的测试聊天中发送一条消息并收到回复。</p>
+<p data-en="Choose Scan to connect in the Bridge app and scan the code on the computer. Bridge verifies the computer certificate automatically. If the connection times out, check guest Wi-Fi, device isolation and firewall settings." >在手机 Bridge 中选择「扫码连接电脑」，扫描电脑显示的二维码。App 会核对电脑证书，无需手动安装。若连接超时，请检查访客 Wi-Fi、设备隔离和防火墙设置。</p>
+<p data-en="If a six-digit code appears after updating, select your phone under Signed-in devices on the desktop. Choose Confirm existing phone and enter the code. If the pairing has expired, scan a new QR code.">从旧版升级后若手机显示六位码，请在电脑「登录与设备 → 登录设备」中选择对应手机，点「确认原手机」并输入六位码。若原绑定已失效，请重新扫码配对。</p>
+<p data-en="Open an existing chat and check its latest messages. If a browser shows a certificate warning, stop and use the Bridge app to scan the code or switch to a trusted HTTPS address." class="checkpoint">确认能打开原来的会话并看到最新消息。用浏览器访问时，如果遇到证书警告，请停止访问，改用 Bridge 扫码或受信任的 HTTPS 入口。</p>
 </div>
 </article>
 </section>
@@ -170,8 +171,8 @@
 <section class="setup-panel" id="tailscale" data-setup-panel="tailscale" aria-labelledby="tailscale-title">
 <h2 data-en="Tailscale: keep one HTTPS address" id="tailscale-title">Tailscale：保留一个固定 HTTPS 地址</h2><p class="example-note" data-en="Tailscale public forwarding or relay traffic may pass through overseas nodes. Direct access from mainland China can be slow or time out; private peer-to-peer routes differ from public Funnel access.">Tailscale 公网转发或中继链路可能经过境外节点，中国大陆直连可能较慢或超时；私有组网直连与公网 Funnel 的访问路径不同。</p>
 <p class="panel-intro" data-en="No server, domain purchase or invitation required. Install the official client on the work computer and connect it to the gateway.">无需自建服务器、购买域名或邀请码。在工作电脑安装官方客户端，再从网关接入。</p>
-<p class="example-note" data-en="Available in v2.0.0. Install and sign in to official Tailscale on the gateway computer, then grant the initial Serve / Funnel authorization.">v2.0.0 已支持。在网关电脑安装并登录官方 Tailscale，首次使用按提示完成 Serve / Funnel 授权。</p>
-<p class="actions"><a class="button" data-en="View stable source" href="https://github.com/try2love/codex-mobile-bridge/tree/v2.1.3">查看正式版源码</a></p>
+<p class="example-note" data-en="Install and sign in to Tailscale on the gateway computer, then grant the initial Serve or Funnel authorization.">在网关电脑安装并登录官方 Tailscale，首次使用按提示完成 Serve / Funnel 授权。</p>
+<p class="actions"><a class="button" data-en="View stable source" href="https://github.com/try2love/codex-mobile-bridge/tree/v2.2.4">查看正式版源码</a></p>
 <figure class="network-map"><div class="map-flow">
 <div class="map-node"><span class="map-index">1</span><strong data-en="Phone / browser">手机／浏览器</strong><small data-en="https://device.tailnet.ts.net">https://设备名.网络名.ts.net</small></div>
 <span class="map-arrow" aria-hidden="true">→</span>
@@ -202,7 +203,7 @@
 <section class="setup-panel" id="cloudflare" data-setup-panel="cloudflare" aria-labelledby="cloudflare-title">
 <h2 data-en="Named Cloudflare Tunnel: a domain is enough" id="cloudflare-title">Cloudflare 固定域名：只有域名也能配置</h2><p class="example-note" data-en="Cloudflare Tunnel traffic may pass through overseas nodes. Direct access from mainland China can be slow or time out; a stable proxy route may help, depending on the network.">Cloudflare Tunnel 的访问链路可能经过境外节点，中国大陆直连可能较慢或超时；稳定的代理线路可能改善访问体验，实际速度以当前网络为准。</p>
 <p class="callout" data-en="Advanced setups require relevant knowledge of DNS, HTTPS, SSH, server or NAS administration. Commands and configurations are references only and may not suit your environment. Review them, back up your data and obtain the necessary authorization before use. You assume the risks of using, modifying or executing these examples. To the maximum extent permitted by applicable law, the authors and contributors are not liable for resulting data loss, service interruption, security incidents, costs or other loss, except liability that cannot lawfully be excluded or limited.">进阶方案需要具备 DNS、HTTPS、SSH、服务器或 NAS 管理等相关知识。本文命令与配置仅供参考，不保证适合你的环境；执行前请自行核对、备份并取得必要授权。使用、修改或执行这些示例的风险由使用者自行承担。在适用法律允许的最大范围内，项目作者与贡献者不对由此造成的数据丢失、服务中断、安全事件、费用或其他损失承担责任；依法不得排除或限制的责任除外。</p>
-<p class="example-note" data-en="The steps below use the v2.0.0 gateway. Prepare the server and HTTPS endpoint before enabling the connection.">下方步骤对应 v2.0.0 网关。请先准备服务器与 HTTPS 入口，再启用连接。</p>
+<p class="example-note" data-en="Configure your domain and tunnel in Cloudflare before enabling this connection in the gateway.">在 Cloudflare 中配置好域名和隧道后，再启用对应的网关连接。</p>
 <p data-en="Requires your own domain, a Cloudflare account and an online work computer." class="panel-intro">需要自己的域名、Cloudflare 账号，以及保持在线的工作电脑。</p>
 <figure class="network-map">
 <div class="map-flow">
@@ -383,7 +384,7 @@
 <section class="setup-panel" id="server" data-setup-panel="server" aria-labelledby="server-title">
 <h2 data-en="Own server + SSH: prepare the server step by step" id="server-title">自有服务器 + SSH：把服务器准备清楚</h2>
 <p class="callout" data-en="Advanced setups require relevant knowledge of DNS, HTTPS, SSH, server or NAS administration. Commands and configurations are references only and may not suit your environment. Review them, back up your data and obtain the necessary authorization before use. You assume the risks of using, modifying or executing these examples. To the maximum extent permitted by applicable law, the authors and contributors are not liable for resulting data loss, service interruption, security incidents, costs or other loss, except liability that cannot lawfully be excluded or limited.">进阶方案需要具备 DNS、HTTPS、SSH、服务器或 NAS 管理等相关知识。本文命令与配置仅供参考，不保证适合你的环境；执行前请自行核对、备份并取得必要授权。使用、修改或执行这些示例的风险由使用者自行承担。在适用法律允许的最大范围内，项目作者与贡献者不对由此造成的数据丢失、服务中断、安全事件、费用或其他损失承担责任；依法不得排除或限制的责任除外。</p>
-<p class="example-note" data-en="The steps below use the v2.0.0 gateway. Prepare the server and HTTPS endpoint before enabling the connection.">下方步骤对应 v2.0.0 网关。请先准备服务器与 HTTPS 入口，再启用连接。</p>
+<p class="example-note" data-en="Prepare the server and HTTPS endpoint before enabling the gateway connection.">先准备服务器与 HTTPS 入口，再启用网关连接。</p>
 <p data-en="The public server provides HTTPS; your work computer initiates the return tunnel." class="panel-intro">公网服务器提供固定 HTTPS 入口，工作电脑主动建立回程隧道。</p>
 <figure class="network-map">
 <div class="map-flow">
@@ -453,7 +454,7 @@
 </table>
 </div>
 <p class="callout" data-en="The phone URL is optional. For a domain, point DNS to the server public IP and configure HTTPS. Leave it blank to use the public IP from the SSH server address (or alias HostName); saving fills in https://public-IP. The server still needs a reverse proxy and a trusted certificate whose Subject Alternative Name includes that IP. SSH alone is not enough. ">“手机访问地址”可留空。使用域名时，需要自行解析到服务器公网 IP 并配置 HTTPS；留空时，从 SSH 服务器地址（或别名的 HostName）中的公网 IP 自动填入 https://公网IP。服务器仍需配置反向代理，以及 Subject Alternative Name 包含该 IP 的受信任证书；仅有 SSH 不能直接访问。</p>
-<p class="example-note"><a href="https://github.com/try2love/codex-mobile-bridge/blob/refactor/platform-feature-layout/docs/server-ssh.md" data-en="Read the public IP HTTPS requirements ↗">查看公网 IP HTTPS 的准备条件 ↗</a></p>
+<p class="example-note"><a href="https://github.com/try2love/codex-mobile-bridge/blob/v2.2.4/docs/server-ssh.md" data-en="Read the public IP HTTPS requirements ↗">查看公网 IP HTTPS 的准备条件 ↗</a></p>
 <article class="guide-step" id="server-inspect">
 <div class="step-head">
 <span class="step-number">01</span>
@@ -767,14 +768,28 @@ sudo systemctl reload caddy</code>
 </pre>
 </div>
 <h3 data-en="Existing Nginx" >已有 Nginx</h3>
-<p data-en="First provision a valid certificate and HTTP-to-HTTPS redirect for the gateway hostname using your existing certificate tool or panel. Put this location inside that hostname’s HTTPS server block. If location / exists, edit that site’s block rather than duplicating it. This does not issue certificates and is not a complete Nginx configuration file." >先用现有证书工具或面板为网关域名配置有效 HTTPS 证书与 HTTP → HTTPS 跳转。将以下 location 放入该域名的 HTTPS server 块；如果已经有 location /，只调整该站点，不重复添加。这里不包含证书签发步骤，不能直接当成完整 Nginx 配置文件。</p>
+<p data-en="Set up a valid certificate and HTTP to HTTPS redirection for the gateway domain. Add this map in the Nginx http block. If an equivalent map exists, reuse its variable." >先为网关域名配置有效证书和 HTTP 到 HTTPS 的跳转。将下方 map 放在 Nginx 的 http 块中。已有等效映射时，请沿用对应变量。</p>
+<div class="code-block">
+<button data-en="Copy" type="button" data-copy>复制</button>
+<pre>
+<code data-code-kind="nginx">map $http_upgrade $cmb_connection_upgrade {
+    default upgrade;
+    ''      close;
+}</code>
+</pre>
+</div>
+<p data-en="Use this location inside the HTTPS server for the gateway domain. Update any existing location / instead of adding a duplicate. Keep the original Host, path, query and device headers intact.">在网关域名的 HTTPS server 块中添加以下 location。若已有 location /，请修改原配置，避免重复。保留原始 Host、路径、查询参数和设备验证头。</p>
 <div class="code-block">
 <button data-en="Copy" type="button" data-copy>复制</button>
 <pre>
 <code data-code-kind="nginx">location / {
     proxy_pass http://127.0.0.1:18787;
     proxy_http_version 1.1;
-    proxy_set_header Host $host;
+    proxy_set_header Host $http_host;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $cmb_connection_upgrade;
+    proxy_set_header Sec-WebSocket-Protocol $http_sec_websocket_protocol;
+    proxy_set_header X-CMB-Device $http_x_cmb_device;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_buffering off;
@@ -916,7 +931,7 @@ sudo systemctl reload nginx</code>
 </section>
 <section class="setup-panel" id="external" data-setup-panel="external" aria-labelledby="external-title">
 <h2 data-en="Existing tunnel / reverse proxy: keep your HTTPS entry" id="external-title">已有穿透 / 反向代理：沿用你的 HTTPS 入口</h2>
-<p class="panel-intro" data-en="Available in v2.1.0. Use an existing trusted HTTPS tunnel or reverse proxy to reach this gateway.">v2.1.0 正式版已支持。复用已有受信任的 HTTPS 穿透或反向代理访问网关。</p>
+<p class="panel-intro" data-en="Use an existing trusted HTTPS tunnel or reverse proxy to reach this gateway.">复用已有受信任的 HTTPS 穿透或反向代理访问网关。</p>
 <figure class="network-map"><div class="map-flow">
 <div class="map-node"><span class="map-index">1</span><strong data-en="Phone" >手机</strong><small data-en="Trusted HTTPS root URL" >受信任的 HTTPS 根地址</small></div>
 <span class="map-arrow" aria-hidden="true">→</span>
@@ -933,10 +948,10 @@ sudo systemctl reload nginx</code>
 <p data-en="Save and start the gateway. LAN and local browser access can remain off for a same-computer tunnel; the loopback upstream stays available only through the configured public Host.">保存并启动网关。同机穿透可关闭局域网和本机网页访问；回环上游只接受已配置的公开 Host。</p>
 </div></article>
 <article class="guide-step"><div class="step-head"><span class="step-number">03</span><div><span class="actor" data-en="Proxy → App → phone">代理 → App → 手机</span><h3 data-en="Preserve headers and verify each layer">保留请求头并逐层验收</h3></div></div><div class="step-body">
-<p data-en="Preserve the original public Host (including a custom port), Origin, Cookie and X-CSRF-Token. In Nginx, $http_host preserves :8443; $host may drop it. Disable caching and response buffering; allow streaming, long requests and the upload/download sizes you need. Bridge uses HTTP long polling or SSE; WebSocket upgrade support alone is not enough.">保留原始公开 Host（含自定义端口）、Origin、Cookie 和 X-CSRF-Token。Nginx 用 $http_host 保留 :8443；$host 可能丢失端口。关闭缓存和响应缓冲，允许流式响应、长请求及所需上传／下载大小。Bridge 使用 HTTP 长轮询或 SSE；仅支持 WebSocket 升级仍不够。</p>
+<p data-en="Preserve the public Host including any custom port, Origin, Cookie, X-CSRF-Token, X-CMB-Device, and the original path and query. For WebSockets, forward the upgrade request and Sec-WebSocket-Protocol. Disable caching and response buffering. Allow streaming, long requests and the file sizes you need.">转发原始公开 Host（含非标准端口）、Origin、Cookie、X-CSRF-Token 和 X-CMB-Device，保留原始路径与查询参数。WebSocket 还需转发升级请求和 Sec-WebSocket-Protocol。关闭代理缓存和响应缓冲，允许长连接、流式回复和所需的文件大小。</p>
 <p data-en="Select Check fixed entry in the App. It makes a credential-free HTTPS probe, validates the certificate and current gateway instance, and never follows redirects. Then test sign-in, chat and files over phone mobile data; QR sign-in is issued only when the address reaches the current gateway.">在 App 点击“检测固定入口”：它用无凭据 HTTPS 请求核验证书与当前网关实例，不跟随重定向。再用手机蜂窝网络测试登录、聊天和文件；只有地址指向当前网关时才签发扫码登录。</p>
-<p data-en="A proxy on another NAS or server should use advanced NAS setup with a reachable computer LAN address, not this computer's loopback.">若代理位于另一台 NAS 或服务器，请使用进阶 NAS 配置及它可达的电脑局域网地址，不能填写那台设备自己的回环地址。</p>
-<a data-en="Read the complete existing-tunnel guide ↗" href="https://github.com/try2love/codex-mobile-bridge/blob/main/docs/external-tunnel.md">阅读完整的已有穿透说明 ↗</a>
+<p data-en="For a proxy on a NAS or another server, open the advanced location settings and select NAS or another device. Enter the computer address it can reach and add the proxy’s actual source IP to Trusted proxies under the gateway’s IP access settings.">反代在另一台 NAS 或服务器上时，选择「高级 → 目标所在位置 → NAS 或另一台设备」，填写它能访问的电脑地址，在「登录与设备 → IP 访问管理 → 可信代理」中添加实际代理来源 IP。</p>
+<a data-en="Read the complete existing-tunnel guide ↗" href="https://github.com/try2love/codex-mobile-bridge/blob/v2.2.4/docs/external-tunnel.md">阅读完整的已有穿透说明 ↗</a>
 </div></article>
 </section>
 <section class="setup-panel" id="nas" data-setup-panel="nas" aria-labelledby="nas-title">
@@ -970,19 +985,13 @@ sudo systemctl reload nginx</code>
 <div class="step-head">
 <span class="step-number">01</span>
 <div>
-<span data-en="Work computer + NAS terminal" class="actor">工作电脑 + NAS 终端</span>
-<h3 data-en="Verify NAS-to-computer reachability first" >先验证 NAS 到电脑的网络</h3>
+<span data-en="Work computer and NAS" class="actor">工作电脑与 NAS</span>
+<h3 data-en="Check the route from the NAS to your gateway" >确认 NAS 可以访问电脑网关</h3>
 </div>
 </div>
 <div class="step-body">
-<p data-en="Enable LAN access and start the gateway. From the NAS terminal or an existing diagnostic tool, access the computer’s LAN address. A DHCP reservation helps keep the upstream stable." >在电脑 App 启用局域网访问，启动网关。从 NAS 的终端或已有诊断工具访问电脑的局域网地址。建议为电脑保留固定 DHCP 地址，避免上游变化。</p>
-<div class="code-block">
-<button data-en="Copy" type="button" data-copy>复制</button>
-<pre>
-<code data-code-kind="sh">curl --max-time 10 http://192.168.1.10:8787/api/auth</code>
-</pre>
-</div>
-<p data-en="Check: Gateway JSON is returned. Resolve routing, interface or firewall issues before proceeding. For separate networks, use own-server SSH or Cloudflare." class="checkpoint">确认结果：返回网关 JSON。若超时，先解决路由、网卡或防火墙；两地网络不通时改用自有服务器 SSH 或 Cloudflare。</p>
+<p data-en="Enable LAN access on the computer using the interface reachable from the NAS. A DHCP reservation helps keep the address stable. Under the gateway’s IP access settings, add the actual source IP of the proxy to Trusted proxies." >在电脑上启用局域网访问，选中 NAS 可达的网卡。建议为电脑保留固定 DHCP 地址。在「登录与设备 → IP 访问管理 → 可信代理」里填入实际连接网关的代理来源 IP。</p>
+<p data-en="The NAS serves public HTTPS. Only use the HTTP address below as the upstream for your configured trusted proxy on a protected network. Sign in through the public HTTPS address. Check the fixed entry after configuring the proxy and gateway." class="checkpoint">NAS 负责对外提供 HTTPS。下方 HTTP 地址只供已配置的可信反代在受保护的网络中转发，不能直接用于手机登录。请在配置好公网地址和代理后检测固定入口。</p>
 </div>
 </article>
 <article class="guide-step" id="nas-public">
@@ -1031,12 +1040,12 @@ sudo systemctl reload nginx</code>
 <tr>
 <td data-en="NAS proxy" >NAS 反代</td>
 <td data-en="Host / buffering" >Host / 缓冲</td>
-<td data-en="Preserve public Host; disable cache and buffering" >保留公网 Host，关闭缓存和响应缓冲</td>
+<td data-en="Preserve the public Host, X-CMB-Device and WebSocket subprotocols. Forward the client IP and turn off caching and response buffering." >保留公网 Host、X-CMB-Device 和 WebSocket 子协议。转发客户端 IP，关闭缓存和响应缓冲。</td>
 </tr>
 <tr>
 <td data-en="Computer app" >电脑 App</td>
 <td data-en="Connection" >连接方式</td>
-<td data-en="Fixed domain · NAS / existing proxy / Docker" >固定域名 · NAS / 已有反代 / Docker</td>
+<td data-en="Existing tunnel / reverse proxy → Advanced → NAS or another device" >已有穿透 / 反向代理 → 高级 → NAS 或另一台设备</td>
 </tr>
 <tr>
 <td data-en="Computer app" >电脑 App</td>
