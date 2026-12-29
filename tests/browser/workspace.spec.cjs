@@ -106,6 +106,38 @@ test('commit review covers all staged pages and rejects a stale preview',async({
   expect(await page.evaluate(()=>gitCalls.filter(c=>c.body).length)).toBe(1);
 });
 
+test('workspace patches follow per-file validation and lose reuse on a legacy response',async({page})=>{
+  const result=await page.evaluate(async()=>{
+    const p=pagedGit,seen=[],checks=[],versions={a:'a'.repeat(24),b:'b'.repeat(24)};
+    let old=false;
+    p.workbench.url=(_,op,path='')=>'/fixture?op='+op+'&path='+path;
+    p.workbench.request=async url=>{
+      const q=new URL(url,location.href).searchParams,path=q.get('path');
+      if(q.get('op')==='git-diff'){
+        seen.push(path);
+        return {kind:'diff',path,section:'unstaged',text:'+'+versions[path]+'\n',
+          ...!old&&q.has('versioned')?{diffVersion:versions[path]}:{}};
+      }
+      const keep=q.getAll('keepDiff');
+      checks.push(keep.length);
+      return {available:true,branch:'main',scope:'.',version:'v'+checks.length,project:'test',
+        entries:['a','b'].map(path=>({path,index:'.',worktree:'M'})),
+        ...old?{}:{keptDiffs:keep.filter(key=>Object.values(versions).includes(key))}};
+    };
+    const show=async path=>p.show(p.state.entries.find(e=>e.path===path),'unstaged',p.list.querySelector('[data-path="'+path+'"]'));
+    await p.load();await show('a');await show('b');await show('a');
+    p.tab.body.querySelector('.wb-float-close').click();
+    versions.b='c'.repeat(24);await p.load();await show('a');await show('b');
+    const visible=p.tab.body.querySelector('.wb-git-diff').textContent;
+    p.tab.body.querySelector('.wb-float-close').click();
+    old=true;await p.load();await show('a');await show('a');
+    return {seen,checks,visible};
+  });
+  expect(result.seen).toEqual(['a','b','b','a','a']);
+  expect(result.checks).toEqual([0,2,2]);
+  expect(result.visible).toContain('c'.repeat(24));
+});
+
 test('history reuses one scoped commit and its file diffs with either gateway generation',async({page})=>{
   const results=await page.evaluate(async()=>{
     const panel=pagedGit,results=[];

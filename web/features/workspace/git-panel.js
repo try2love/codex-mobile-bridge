@@ -5,6 +5,7 @@ class GitPanel {
     this.workbench = workbench; this.session = session; this.tab = tab; this.mode = 'history'; this.historyLimit = 40; this.windowStates = {}; this.offset = 0; this.untrackedPath = ''; this.pageSize = 200;
     this.node = (...args) => workbench.node(...args);
     this.button = (...args) => workbench.button(...args);
+    this.diffVersions=new Map();
   }
   read(url,signal) {
     return this.workbench.reads?.read(this.session,url,signal) ?? this.workbench.request(url,undefined,signal);
@@ -17,11 +18,20 @@ class GitPanel {
       unstaged:rows.filter(e=>!e.conflict&&!e.untracked&&e.worktree!=='.').length,
       untracked:rows.filter(e=>e.untracked).length, conflict:rows.filter(e=>e.conflict).length};
   }
+  diffHints() {
+    return Array.from(this.diffVersions.keys(),key=>'&keepDiff='+key).join('');
+  }
+  trackDiff(version) {
+    if(!/^[a-f0-9]{24}$/.test(version))return;
+    this.diffVersions.delete(version);
+    this.diffVersions.set(version,Date.now());
+    if(this.diffVersions.size>16)this.diffVersions.delete(this.diffVersions.keys().next().value);
+  }
   statusUrl({offset=this.offset, untrackedPath=this.untrackedPath, section=untrackedPath?'untracked':'all', version} = {}) {
     const params = new URLSearchParams({limit:String(this.pageSize), offset:String(offset), collapseUntracked:'true', section});
     if (untrackedPath) params.set('untrackedPath', untrackedPath);
     if (version) params.set('version', version);
-    return this.workbench.url(this.session, 'git-status') + '&' + params;
+    return this.workbench.url(this.session,'git-status')+'&'+params+(section==='staged'?'':this.diffHints());
   }
   page(offset) {
     this.offset=offset;this.pageVersion=this.state.version;return this.load();
@@ -54,6 +64,8 @@ class GitPanel {
       if (this.mode === 'history') { await this.history(controller); return; }
       const result = confirmedState || await this.read(this.statusUrl({version:pageVersion}), controller.signal);
       if (controller.signal.aborted) return;
+      this.diffVersions.clear();
+      for(const version of result.keptDiffs||[])this.trackDiff(version);
       if (!result.available) { status.textContent = result.message; return; }
       this.state = result;this.offset=result.offset||0;
       const counts=this.counts(result);
@@ -135,8 +147,18 @@ class GitPanel {
     const content = this.node('div', 'wb-git-diff'); content.setAttribute('tabindex', '0'); content.setAttribute("data-i18n-aria-label",'文件差异');content.setAttribute('aria-label', BridgeI18n.t('文件差异'));
     content.append(this.node('p', 'wb-status', BridgeI18n.t('正在读取差异…'))); this.detail.replaceChildren(header, content);
     try {
-      const result = await this.read(this.workbench.url(this.session, 'git-diff', entry.path) + '&section=' + section, controller.signal);
+      const url=this.workbench.url(this.session,'git-diff',entry.path)+'&section='+section+'&versioned=true';
+      const pool=this.workbench.reads, saved=pool?.recent(this.session,url,5*60*1000);
+      const age=Date.now()-this.diffVersions.get(saved?.diffVersion);
+      // A short revisit may use a verified patch. Every status refresh
+      // replaces the set, even on old gateways that return no validators.
+      const reuse=!!saved&&age>=0&&age<10000;
+      const result=reuse?saved:await this.read(url,controller.signal);
       if (controller.signal.aborted) return;
+      if(!reuse&&result.diffVersion&&result.path===entry.path&&result.section===section){
+        this.trackDiff(result.diffVersion);
+        pool?.remember(this.session,'diff',url,result);
+      }
       this.renderDiff(result, content, header);
     } catch (error) { if (!controller.signal.aborted) content.replaceChildren(this.node('p', 'wb-status error', error.message), this.button(BridgeI18n.t('重试'), () => this.show(entry, section, row))); }
   }
@@ -196,7 +218,7 @@ class GitPanel {
     let confirmed;
     for (const button of this.tab.body.querySelectorAll('button')) button.disabled = true;
     try {
-      const result = await this.workbench.request(this.workbench.url(this.session, 'git-action'), {...params, version, limit:this.pageSize});
+      const result = await this.workbench.request(this.workbench.url(this.session,'git-action')+this.diffHints(), {...params, version, limit:this.pageSize});
       if(!current())return result;
       confirmed=this.actionPage(result);
       this.workbench.notify(result.message);

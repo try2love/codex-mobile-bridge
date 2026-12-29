@@ -1772,12 +1772,18 @@ class Handler(BaseHTTPRequestHandler):
                 scope = {'scope': 'host'} if query.get('scope') == ['host'] else {}
                 if scope and not ((not write and operation in (None, 'info', 'preview', 'download')) or (write and operation == 'upload')):
                     raise PermissionError('宿主机文件浏览仅支持读取')
+                # Cache hints belong to the response, not to the mutation
+                # payload. Old gateways ignore the query and still write once.
+                hints = {}
+                known = query.get('keepDiff', [])
+                if 0 < len(known) <= 16 and all(re.fullmatch(r'[0-9a-f]{24}', item) for item in known):
+                    hints['known_diffs'] = known
                 if write:
                     if operation == 'git-action':
                         body = self.read_json()
                         if set(body) - {'action', 'version', 'path', 'branch', 'message', 'limit'} or not {'action', 'version'} <= set(body):
                             raise ValueError('Git 操作请求无效')
-                        return self.output(200, bridge.workspace(thread_id, operation, body))
+                        return self.output(200, bridge.workspace(thread_id, operation, {**body, **hints}))
                     if operation != 'upload': return self.output(405, {'error': '不支持此文件操作'})
                     policy_limit = transfer_settings(self.server.transfer_directory)['clickDownloadMiB'] * 1024 * 1024
                     chunked = 'uploadId' in query
@@ -1818,7 +1824,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.output(200, bridge.workspace(thread_id, operation, {'revision': query.get('revision', [''])[0], 'path': relative}))
                 if operation == 'git-branches': return self.output(200, bridge.workspace(thread_id, operation, {}))
                 if operation == 'git-status':
-                    options = {}
+                    options = hints
                     for key in ('limit', 'offset'):
                         if key in query: options[key] = int(query[key][0])
                     for source, target in (('section', 'section'), ('untrackedPath', 'untracked_path'), ('version', 'version')):
@@ -1826,7 +1832,9 @@ class Handler(BaseHTTPRequestHandler):
                     if 'collapseUntracked' in query: options['collapse_untracked'] = query['collapseUntracked'] == ['true']
                     return self.output(200, bridge.workspace(thread_id, operation, options))
                 if operation == 'git-diff':
-                    return self.output(200, bridge.workspace(thread_id, operation, {'path': relative, 'section': query.get('section', ['unstaged'])[0]}))
+                    options = {'path': relative, 'section': query.get('section', ['unstaged'])[0]}
+                    if query.get('versioned') == ['true']: options['versioned'] = True
+                    return self.output(200, bridge.workspace(thread_id, operation, options))
                 if operation is None:
                     return self.output(200, bridge.workspace(thread_id, 'list', {**scope, 'path': relative, 'hidden': query.get('hidden') == ['true'],
                         'search': query.get('search', [''])[0], 'offset': int(query.get('offset', ['0'])[0]), 'sort': query.get('sort', ['name-asc'])[0]}))

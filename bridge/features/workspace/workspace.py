@@ -285,13 +285,17 @@ class Workspace:
             yield {**download_range(size, '"' + digest.hexdigest() + '"'), 'name': parts[-1] + '.zip'}, snapshot
 
     def working(self, path):
+        return self.working_snapshot(path)[0]
+
+    def working_snapshot(self, path):
         parts = self.parts(path)
         with self.directory(parts[:-1]) as (directory, fd):
             handle = self.open_file(directory, fd, parts[-1], os.O_RDONLY)
             with os.fdopen(handle, 'rb') as stream:
-                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode): raise ValueError('此文件类型暂不支持差异预览')
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode): raise ValueError('此文件类型暂不支持差异预览')
                 data = stream.read(MAX_PREVIEW + 1)
-                return data if len(data) <= MAX_PREVIEW else None
+                return (data if len(data) <= MAX_PREVIEW else None), info
 
     def review_snapshot(self, path, before, after):
         """Internal only. Even over SSH, never return unrelated working bytes."""
@@ -641,13 +645,13 @@ class GitWorkspace:
             if process.stdout: process.stdout.close()
             if process.poll() is None: process.kill(); process.wait()
 
-    def status_records(self, fingerprint):
+    def status_records(self, fingerprint=None, path='.'):
         # Status must be complete for mutation fingerprints. Spool Git's output
         # instead of interrupting a healthy command at the transport byte limit.
         with tempfile.TemporaryFile() as output:
             try:
                 process = subprocess.Popen(self.command + ['status', '--porcelain=v2', '--branch', '-z',
-                    '--untracked-files=all', '--renames', '--ignore-submodules=dirty', '--', '.'],
+                    '--untracked-files=all', '--renames', '--ignore-submodules=dirty', '--', path],
                     cwd=self.workspace.root, env=self.environment, stdin=subprocess.DEVNULL,
                     stdout=output, stderr=subprocess.DEVNULL)
             except FileNotFoundError:
@@ -664,7 +668,7 @@ class GitWorkspace:
                 while True:
                     chunk = output.read(64 * 1024)
                     if not chunk: break
-                    fingerprint.update(chunk)
+                    if fingerprint is not None: fingerprint.update(chunk)
                     records = (pending + chunk).split(b'\0')
                     pending = records.pop()
                     for record in records:
@@ -675,29 +679,7 @@ class GitWorkspace:
                 if process.poll() is None:
                     process.kill(); process.wait()
 
-    @staticmethod
-    def status_counts(entries):
-        return {'total': len(entries), 'conflict': sum(e['conflict'] for e in entries),
-                'staged': sum(not e['conflict'] and not e['untracked'] and e['index'] != '.' for e in entries),
-                'unstaged': sum(not e['conflict'] and not e['untracked'] and e['worktree'] != '.' for e in entries),
-                'untracked': sum(e['untracked'] for e in entries)}
-
-    def status(self, limit=None, offset=0, section='all', untracked_path='', collapse_untracked=False, version=None):
-        if (limit is not None and (type(limit) is not int or not 1 <= limit <= GIT_PAGE_SIZE)
-                or type(offset) is not int or offset < 0
-                or section not in ('all', 'staged', 'unstaged', 'untracked', 'conflict')
-                or type(collapse_untracked) is not bool):
-            raise ValueError('Git 列表分页参数无效')
-        if not isinstance(untracked_path, str):
-            raise ValueError('未跟踪目录无效')
-        if untracked_path:
-            untracked_path = '/'.join(self.workspace.parts(untracked_path.rstrip('/'))) + '/'
-        context = self.repository_context()
-        if not context['available']: return context
-        prefix = context['path_prefix']
-        fingerprint = hashlib.sha256()
-        headers, entries = {}, []
-        records = iter(self.status_records(fingerprint))
+    def _status_entries(self, headers, records):
         for record in records:
             if not record: continue
             if record.startswith('# '):
@@ -709,10 +691,39 @@ class GitWorkspace:
                 submodule = parts[2].startswith('S')
                 if kind == '2': old = next(records)
             else: continue
-            if not path.startswith(prefix): continue
-            relative = path[len(prefix):]
-            entries.append({'path': relative, 'oldPath': old[len(prefix):] if old and old.startswith(prefix) else None,
-                            'index': xy[0], 'worktree': xy[1], 'conflict': kind == 'u', 'untracked': kind == '?', 'submodule': submodule})
+            if not path.startswith(self.prefix): continue
+            relative = path[len(self.prefix):]
+            yield {'path': relative, 'oldPath': old[len(self.prefix):] if old and old.startswith(self.prefix) else None,
+                   'index': xy[0], 'worktree': xy[1], 'conflict': kind == 'u', 'untracked': kind == '?',
+                   'submodule': submodule}, record
+
+    @staticmethod
+    def status_counts(entries):
+        return {'total': len(entries), 'conflict': sum(e['conflict'] for e in entries),
+                'staged': sum(not e['conflict'] and not e['untracked'] and e['index'] != '.' for e in entries),
+                'unstaged': sum(not e['conflict'] and not e['untracked'] and e['worktree'] != '.' for e in entries),
+                'untracked': sum(e['untracked'] for e in entries)}
+
+    def status(self, limit=None, offset=0, section='all', untracked_path='', collapse_untracked=False, version=None,
+               known_diffs=()):
+        if (limit is not None and (type(limit) is not int or not 1 <= limit <= GIT_PAGE_SIZE)
+                or type(offset) is not int or offset < 0
+                or section not in ('all', 'staged', 'unstaged', 'untracked', 'conflict')
+                or type(collapse_untracked) is not bool):
+            raise ValueError('Git 列表分页参数无效')
+        if not isinstance(untracked_path, str):
+            raise ValueError('未跟踪目录无效')
+        if untracked_path:
+            untracked_path = '/'.join(self.workspace.parts(untracked_path.rstrip('/'))) + '/'
+        context = self.repository_context()
+        if not context['available']: return context
+        fingerprint = hashlib.sha256()
+        headers, entries = {}, []
+        known = set(known_diffs)
+        kept = set()
+        for entry, record in self._status_entries(headers, self.status_records(fingerprint)):
+            if known: entry['_record'] = record
+            entries.append(entry)
         entries.sort(key=lambda entry: entry['path'].casefold())
         ahead = headers.get('branch.ab', '').split()
         for name in ('index', 'HEAD', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD'):
@@ -722,7 +733,12 @@ class GitWorkspace:
             try:
                 info = (self.workspace.root / entry['path']).lstat()
                 fingerprint.update(str((entry['path'], info.st_mtime_ns, info.st_ctime_ns, info.st_size)).encode('utf-8', 'replace'))
-            except FileNotFoundError: pass
+            except FileNotFoundError:
+                info = None
+            if known:
+                record = entry.pop('_record')
+                if kept != known:
+                    kept.update(known.intersection(self._diff_versions(entry, record, info).values()))
         snapshot = fingerprint.hexdigest()
         if version is not None and version != snapshot:
             raise ValueError('仓库已发生变化，请刷新并核对后继续查看')
@@ -759,21 +775,27 @@ class GitWorkspace:
                 'behind': -int(ahead[1]) if ahead else None, 'entries': page, 'counts': counts,
                 'viewCounts': view_counts, 'total': total, 'offset': offset,
                 'nextOffset': offset + len(page) if limit is not None and offset + len(page) < total else None,
-                'untrackedPath': untracked_path, 'section': section}
+                'untrackedPath': untracked_path, 'section': section,
+                **({'keptDiffs': sorted(kept)} if known else {})}
 
-    def repository_context(self):
-        """Prepare the repository boundary without enumerating working-tree changes."""
+    def _repository_scope(self):
         code, top, _ = self.run(['rev-parse', '--show-toplevel'])
         if code: return {'available': False, 'message': '当前项目不是 Git 工作区，或仓库不可访问'}
         repository = Path(os.fsdecode(top.rstrip(b'\n'))).resolve()
+        relative = self.workspace.root.relative_to(repository).as_posix()
+        self.prefix = '' if relative == '.' else relative + '/'
+        return {'available': True, 'repository': repository.name, 'scope': relative, 'path_prefix': self.prefix}
+
+    def repository_context(self):
+        """Prepare the repository boundary without enumerating working-tree changes."""
+        scope = self._repository_scope()
+        if not scope['available']: return scope
         code, gitdir, _ = self.run(['rev-parse', '--absolute-git-dir'])
         if code: raise ValueError('无法读取 Git 仓库位置')
         self.gitdir = Path(os.fsdecode(gitdir.rstrip(b'\n')))
-        relative = self.workspace.root.relative_to(repository).as_posix()
-        self.prefix = '' if relative == '.' else relative + '/'
         code, head, _ = self.run(['rev-parse', '--verify', 'HEAD'])
         commit = head.decode('ascii', 'ignore').strip() if code == 0 else '(initial)'
-        return {'available': True, 'repository': repository.name, 'scope': relative, 'path_prefix': self.prefix, 'commit': commit}
+        return {**scope, 'commit': commit}
 
     def blob(self, spec):
         code, data, truncated = self.run(['cat-file', 'blob', spec], MAX_PREVIEW)
@@ -781,26 +803,65 @@ class GitWorkspace:
         if code: raise ValueError('文件状态已变化或 Git 对象不可用，请刷新 Git 面板')
         return data
 
-    def diff(self, path, section):
-        self.workspace.parts(path)
+    def _diff_versions(self, entry, record, info):
+        # Display hints only. The write path still fingerprints the entire
+        # repository twice, including changes outside the visible page.
+        if entry['submodule']: return {}
+        context = (str(self.workspace.root), self.prefix, entry['path'], entry['oldPath'])
+        def tag(section, source):
+            return hashlib.sha256(repr((context, section, source)).encode()).hexdigest()[:24]
+        file_id = None if info is None else (info.st_dev, info.st_ino, info.st_mode, info.st_size,
+                                              info.st_mtime_ns, info.st_ctime_ns)
+        if entry['untracked'] or entry['conflict']:
+            section = 'untracked' if entry['untracked'] else 'conflict'
+            return {section: tag(section, (record, file_id))}
+        fields = record.split(' ', 8)
+        versions = {}
+        if entry['index'] != '.':
+            versions['staged'] = tag('staged', (entry['index'], fields[3:5], fields[6:8]))
+        if entry['worktree'] != '.':
+            versions['unstaged'] = tag('unstaged', (entry['worktree'], fields[4:6], fields[7], file_id))
+        return versions
+
+    def _diff_entry(self, path):
+        def lookup(target):
+            records = self._status_entries({}, self.status_records(path=target))
+            return next(((entry, row) for entry, row in records if entry['path'] == path), (None, None))
+        if not self._repository_scope()['available']: return None, None
+        entry, record = lookup(path)
+        # A pathspec can hide the other half of a staged rename. Recheck
+        # additions and deletions within the original project boundary.
+        if entry and entry['index'] in ('A', 'D'): return lookup('.')
+        return entry, record
+
+    def diff(self, path, section, versioned=False):
+        if not self.workspace.parts(path): raise ValueError('文件路径无效')
         if section not in ('staged', 'unstaged', 'untracked', 'conflict'): raise ValueError('Git 差异类型无效')
-        state = self.status()
-        entry = next((item for item in state.get('entries', []) if item['path'] == path), None)
+        entry, record = self._diff_entry(path)
         if not entry: raise ValueError('文件状态已变化，请刷新 Git 面板')
         valid = ('conflict' if entry['conflict'] else 'untracked' if entry['untracked'] else None)
         if (valid and section != valid) or (not valid and (section not in ('staged', 'unstaged') or entry['index' if section == 'staged' else 'worktree'] == '.')):
             raise ValueError('文件状态已变化，请刷新 Git 面板')
         result = {'path': path, 'section': section, 'oldPath': entry['oldPath'], 'kind': 'diff'}
         if entry['submodule']: return {**result, 'kind': 'submodule'}
+        info = None
         if section in ('untracked', 'conflict'):
-            before, after = b'', self.workspace.working(path)
-        elif section == 'staged':
-            old = entry['oldPath'] or path
-            before = b'' if entry['index'] == 'A' or (entry['index'] == 'R' and not entry['oldPath']) else self.blob('HEAD:' + self.prefix + old)
-            after = b'' if entry['index'] == 'D' else self.blob(':' + self.prefix + path)
+            before = b''
+            after, info = self.workspace.working_snapshot(path)
         else:
-            before = b'' if entry['worktree'] == 'A' else self.blob(':' + self.prefix + path)
-            after = b'' if entry['worktree'] == 'D' else self.workspace.working(path)
+            # Use the Git object IDs from the verified status row. HEAD and
+            # the index may move between reading the row and opening a blob.
+            head, index = record.split(' ', 8)[6:8]
+            if section == 'staged':
+                added = entry['index'] == 'A' or (entry['index'] in ('R', 'C') and not entry['oldPath'])
+                before = b'' if added else self.blob(head)
+                after = b'' if entry['index'] == 'D' else self.blob(index)
+            else:
+                before = b'' if entry['worktree'] == 'A' else self.blob(index)
+                if entry['worktree'] == 'D': after = b''
+                else: after, info = self.workspace.working_snapshot(path)
+        if versioned:
+            result['diffVersion'] = self._diff_versions(entry, record, info)[section]
         return self.text_diff(before, after, result)
 
     @staticmethod
@@ -925,7 +986,7 @@ class GitWorkspace:
                 if os.name == 'nt': lock.seek(0); msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
                 else: fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
-    def mutate(self, action, version, path='', branch='', message='', limit=None):
+    def mutate(self, action, version, path='', branch='', message='', limit=None, known_diffs=()):
         if limit is not None and (type(limit) is not int or not 1 <= limit <= GIT_PAGE_SIZE):
             raise ValueError('Git 列表分页参数无效')
         allowed = ('stage', 'unstage', 'stage-all', 'unstage-all', 'commit', 'create-branch', 'switch-branch', 'merge', 'abort-merge')
@@ -983,7 +1044,7 @@ class GitWorkspace:
                     if branch not in names or branch == state['branch']: raise ValueError('请选择另一个已存在的本地分支')
                     command = ['switch', '--no-guess', branch] if action == 'switch-branch' else ['merge', '--no-edit', '--no-stat', '--no-autostash', 'refs/heads/' + branch]
             code, _, truncated = self.run(command, write=True, message=message if action == 'commit' else None)
-            result = self.status(limit=limit, collapse_untracked=limit is not None)
+            result = self.status(limit=limit, collapse_untracked=limit is not None, known_diffs=known_diffs)
             if code or truncated:
                 if action == 'merge' and result.get('operation') == 'merge':
                     return {'outcome': 'conflict' if any(e['conflict'] for e in result['entries']) else 'merge-pending',
