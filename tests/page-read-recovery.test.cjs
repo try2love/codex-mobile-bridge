@@ -215,3 +215,25 @@ test('lifecycle cancellation is silent while genuine failures still reach the to
   f.context.toast(Object.assign(Error('read timed out'),{name:'AbortError',code:'timeout'}));
   assert.equal(node.textContent,'read timed out');assert.equal(node.hidden,false);f.close();
 });
+
+test('a path replacement releases only old selected reads, never a new read or a write',async()=>{
+  const f=fixture();f.window.CodexBridgeNativeOffline={};
+  const path=networkEpoch=>f.window.dispatchEvent(Object.assign(new Event('codexbridge-native-offline-state'),
+    {detail:{networkEpoch,networkAvailable:true,foreground:true}}));
+  path('a');await f.open();
+  const api=f.window.apiForTest;
+  const stalled=api('/api/sessions/stale/sync',undefined,undefined,undefined,false,'recent');
+  const write=api('/api/sessions/id/stop',{});path('b');
+  const newer=api('/api/sessions/current/sync',undefined,undefined,undefined,false,'recent');
+  const [old,action,fresh]=f.requests;
+  const recovery=[...f.timers].find(([,x])=>x.ms===450);assert.ok(recovery);
+  f.timers.delete(recovery[0]);recovery[1].fn();await tick();
+  assert.equal(old.options.signal.aborted,true);
+  assert.ok(!action.options.signal?.aborted);
+  assert.equal(fresh.options.signal.aborted,false);
+  f.respond(old,{});f.respond(fresh,{});f.respond(action,{});
+  await assert.rejects(stalled,{code:'page_read_cancelled'});
+  await Promise.all([newer,write]);
+  assert.equal(f.requests.filter(r=>r.url.endsWith('/stop')).length,1);
+  f.close();
+});

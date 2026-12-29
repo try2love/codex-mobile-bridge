@@ -512,7 +512,7 @@ async function enter(authInfo,{preview=false}={}){
     $('transfer-usage').hidden=!window.BridgeChatSyncCache?.supported();
     if(draftGateway&&draftGateway!==verified.draftIdentity){clearCodexProvisionalDrafts();if(typeof ChatTimeline!=='undefined')ChatTimeline.clearCache?.();}
     draftGateway=verified.draftIdentity||verified.sessionSync?.gatewayId||'';
-    window.BridgeOfflineComposer?.bind(verified,api,proof=>{if(proof.csrf&&proof.csrf!==csrf){csrf=proof.csrf;window.BridgeUpdates?.bind(csrf,authLost,proof.updateTopics);}});
+    window.BridgeOfflineComposer?.bind(verified,api,proof=>{if(proof.csrf&&proof.csrf!==csrf){csrf=proof.csrf;window.BridgeUpdates?.bind(csrf,authLost,proof.updateTopics,proof.initialUpdates);}});
     sessionPins.bind(draftGateway?JSON.stringify([window.BridgeDirect?'direct':window.BridgeRelayBase||location.origin,draftGateway]):'');
     desktopSessions.bindDraftGateway?.(draftGateway);
   }
@@ -524,7 +524,7 @@ async function enter(authInfo,{preview=false}={}){
   clientNavigation.enabledClients=Array.isArray(verified.enabledClients)?verified.enabledClients.slice():null;
   if(codexListEnabled())restoreListSnapshot();
   if(!direct&&desktopSessions.previewCachedList(clientNavigation.provider))clientNavigation.paint();
-  $('login').hidden=true;$('app').hidden=false;if(!preview){window.BridgeUpdates?.bind(csrf,authLost,verified.updateTopics);syncListWatch();document.dispatchEvent(new Event('bridge-authenticated'));}if(window.BridgeBootstrap)window.BridgeBootstrap.ready();else $('bootstrap-status').hidden=true;
+  $('login').hidden=true;$('app').hidden=false;if(!preview){window.BridgeUpdates?.bind(csrf,authLost,verified.updateTopics,verified.initialUpdates);syncListWatch();document.dispatchEvent(new Event('bridge-authenticated'));}if(window.BridgeBootstrap)window.BridgeBootstrap.ready();else $('bootstrap-status').hidden=true;
   const identity=listIdentity,session=csrf;
   const refresh=()=>{
     if($('app').hidden||listIdentity!==identity||csrf!==session)return Promise.resolve();

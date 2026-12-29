@@ -35,8 +35,11 @@ window.BridgePageLifecycle=(()=>{
   document.addEventListener('visibilitychange',survived);
   return {
     canRead:()=>phase==='active',cancelled,get phase(){return phase;},
-    cancelChatReads(){
-      for(const [read,selected] of reads)if(selected)read.abort(cancellation());
+    // Capture only operations that started before a native path change.
+    // A delayed recovery must not cancel a new request made on that path.
+    pendingChatReads(){return [...reads.keys()].filter(read=>reads.get(read));},
+    cancelChatReads(pending=reads.keys()){
+      for(const read of pending)if(reads.get(read))read.abort(cancellation());
     },
     read(upstream,chatRead=false){
       if(phase!=='active')throw cancellation();

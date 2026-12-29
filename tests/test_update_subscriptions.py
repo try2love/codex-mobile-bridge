@@ -308,10 +308,12 @@ class UpdateSubscriptionTests(unittest.TestCase):
     def test_authenticated_topic_capabilities_match_the_subscription_validator(self):
         from bridge.api.updates import KINDS
         self.assertNotIn('updateTopics', self.request('GET', '/api/auth')[2])
+        self.assertNotIn('initialUpdates', self.request('GET', '/api/auth')[2])
         auth = self.login()
         status, _, value = self.request('GET', '/api/auth', headers=auth)
         self.assertEqual(status, 200)
         self.assertEqual(value['updateTopics'], sorted(KINDS))
+        self.assertEqual(value['initialUpdates'], 1)
         self.assertIn('quota-continuation', value['updateTopics'])
 
     def test_native_subscription_wakes_only_on_notification_revisions(self):

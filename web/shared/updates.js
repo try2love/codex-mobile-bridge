@@ -1,17 +1,27 @@
 'use strict';
 
-// One subscription for the page. Consumers keep only one pending read.
-window.BridgeUpdates=(()=>{
+// A new stream starts a new session cursor. Keep the page's subscription
+// intact while the foreground project panel changes its watch handle.
+window.BridgeUpdates=(stream=>{
+  const page=stream(false),panel=stream(true);
+  const both=method=>(...args)=>{page[method](...args);panel[method](...args);};
+  return {
+    listen(spec,...args){return (spec.kind==='workspace'?panel:page).listen(spec,...args);},
+    sync:both('sync'),bind:both('bind'),suspend:both('suspend'),
+    beforeRead:page.beforeRead,canFollow:page.canFollow,canObserveWorkspace:panel.canObserveWorkspace,
+  };
+})(function stream(passive){
   const listeners=new Set(),path='/api/updates';
   const legacyTopics=['clients','notifications','activity','list','session','queue','agents','terminal'];
   let context,connection,timer,leaving=false,desired='',failures=0,hidden=false,preferStream=false,unsupported=false;
   const visible=()=>context&&!hidden&&!document.hidden&&window.BridgeChatForeground!==false&&window.BridgePageLifecycle?.canRead()!==false&&
     !window.OfflineChatReader?.enabled&&(window.BridgeHotOffline?.canReadOnline?.()??navigator.onLine!==false);
+  let networkEpoch,pathTimer;
   function stop(){
-    clearTimeout(timer);timer=null;
+    clearTimeout(pathTimer);clearTimeout(timer);timer=null;
     for(const listener of listeners){clearTimeout(listener.retry);listener.retry=null;}
     const previous=connection;connection=null;
-    clearTimeout(previous?.pollTimer);
+    clearTimeout(previous?.pollTimer);clearTimeout(previous?.catchUpTimer);
     previous?.abort.abort();previous?.socket?.close();
   }
   function dispatch(listener,head){
@@ -69,18 +79,24 @@ window.BridgeUpdates=(()=>{
       keys.add(item.key);
       // A new subscription can start at the latest revision without ever
       // announcing changes that happened while its reader was suspended.
-      if((item.catchUp?resume:event?.type==='bridge-page-read-state')&&!context.rejectedSpecs.has(item.key)){
+      // Workspace subscriptions compare the just-authorized baseline on
+      // every reconnect. A visibility event alone is not a file change.
+      if(!passive&&(item.catchUp?resume:event?.type==='bridge-page-read-state')&&!context.rejectedSpecs.has(item.key)){
         if(item.catchUp)window.BridgeReadDiagnostics?.record('resume');
         // A reload can paint the outgoing document once between beforeunload
         // and pagehide. Wait for the new foreground stream in that document.
-        if(item.follow&&resume)item.resume=true;
+        if(resume&&(item.follow||context.initial))item.resume=true;
         else invalidate(item);
       }
     }
     const sorted=[...keys].sort();
     const key=sorted.join('\n');
     if(key===desired&&(timer||connection?.key===key))return;
+    // A quick trip into a subfolder and back can settle on the very
+    // same checked handle. Keep the watch unless we missed a hint.
+    const retained=passive&&timer&&connection&&!connection.gap&&connection.key===key;
     clearTimeout(timer);timer=null;desired=key;
+    if(retained&&!immediate&&!returning.length)return;
     if(!sorted.length){stop();preferStream=false;return;}
     if(immediate||returning.length){
       stop();void open(key,sorted);
@@ -93,14 +109,19 @@ window.BridgeUpdates=(()=>{
     // An outgoing document may still paint during a network reload. Only a
     // cancelled navigation needs its own stream back. Ordinary foregrounding
     // and a BFCache pageshow keep their regular schedule.
-    timer=setTimeout(()=>{stop();void open(key,sorted);},leaving?300:80);
+    // Give rapid folder navigation time to settle on a single watch.
+    const moving=passive&&connection;
+    timer=setTimeout(()=>{stop();void open(key,sorted);},leaving?300:moving?240:80);
   }
   async function open(key,allKeys){
     leaving=false;
     const current=context,stream=connection={key,abort:new AbortController()};
+    const missing=new Set();
     for(const item of listeners)if(item.resume&&allKeys.includes(item.key)){
       item.resume=false;
-      if(item.active()&&!current.rejectedSpecs.has(item.key))invalidate(item);
+      if(!item.active()||current.rejectedSpecs.has(item.key))continue;
+      if(!current.initial)invalidate(item);
+      else if(!unsupported)missing.add(item.key);
     }
     const activeKeys=allKeys.filter(value=>!current.rejectedSpecs.has(value));
     // The gateway accepts 16 specs per stream; excess topics use the same
@@ -119,16 +140,27 @@ window.BridgeUpdates=(()=>{
     const poll=pollKeys=>{
       if(!matches()||!visible())return;
       clearTimeout(stream.pollTimer);
+      // A passive workspace hint never opts the user into polling files or Git.
+      if(passive)return;
       for(const listener of listeners)if(pollKeys.includes(listener.key)&&listener.active())dispatch(listener);
       stream.pollTimer=setTimeout(()=>poll(pollKeys),3000);
     };
     const pollLegacy=()=>{if(legacy.length&&!stream.pollTimer)poll(legacy);};
     if(unsupported){if(activeKeys.length)poll(activeKeys);return;}
     if(!keys.length){if(legacy.length)poll(legacy);return;}
+    // A negotiated stream announces the current revision of every active
+    // topic. Only read ahead of it when that first announcement stalls.
+    for(const key of legacy)missing.delete(key);
+    const catchUp=()=>{
+      if(!missing.size||!matches()||!visible())return;
+      for(const item of listeners)if(missing.has(item.key)&&item.active())invalidate(item);
+      missing.clear();
+    };
+    if(missing.size)stream.catchUpTimer=setTimeout(catchUp,1200);
     let watchdog,reader,terminal=false,fallbackOnly=false,reopen=false,received=false;
     const transportLost=()=>{
       const link=window.BridgeChannelLink,state=window.CodexBridgeNativeOffline;
-      if(!received||!matches()||key!==desired||!visible()||window.BridgeCloudWorkbench||
+      if(!received||passive||leaving||!matches()||key!==desired||!visible()||window.BridgeCloudWorkbench||
           window.BridgeSharedRelay||state?.foreground===false||state?.networkAvailable===false||
           !link||link.down||link.switching)return;
       window.BridgeMobileHandoff?.unreachable?.();
@@ -140,14 +172,18 @@ window.BridgeUpdates=(()=>{
     },40000);};
     const visit=(index,call)=>{
       if(!Number.isInteger(index)||!keys[index])throw Error('Invalid update index');
-      for(const listener of listeners)if(listener.key===keys[index]&&listener.active())call(listener);
+      if(missing.delete(keys[index])&&!missing.size)clearTimeout(stream.catchUpTimer);
+      let handled=false;
+      for(const listener of listeners)if(listener.key===keys[index]&&listener.active()){handled=true;call(listener);}
+      if(!handled)stream.gap=true;
     };
     const receive=text=>{
       if(text.length>4096)throw Error('Update frame too large');
       const event=JSON.parse(text);
-      if(event.heartbeat===true){pollLegacy();return;}
       const {changed,unavailable}=event;
-      if(!Array.isArray(changed)||!Array.isArray(unavailable))throw Error('Invalid update event');
+      if(event.heartbeat!==true&&(!Array.isArray(changed)||!Array.isArray(unavailable)))throw Error('Invalid update event');
+      clearTimeout(pathTimer);window.BridgeChannelLink?.activity?.();
+      if(event.heartbeat===true){pollLegacy();return;}
       if(changed.length)failures=0;
       for(const index of changed)visit(index,listener=>{
         const head=specs[index]?.follow&&event.heads?.[index];
@@ -317,7 +353,7 @@ window.BridgeUpdates=(()=>{
         let end;
         while((end=buffer.indexOf('\n\n'))>=0){
           const line=buffer.slice(0,end);buffer=buffer.slice(end+2);
-          if(line.startsWith(':')){received=true;continue;}
+          if(line.startsWith(':')){if(line===': heartbeat')received=true;clearTimeout(pathTimer);window.BridgeChannelLink?.activity?.();continue;}
           if(!line.startsWith('data: '))throw Error('Invalid update event');
           receive(line.slice(6));received=true;
         }
@@ -325,10 +361,11 @@ window.BridgeUpdates=(()=>{
       }
     }catch(error){
       if(connection===stream&&context===current&&(!stream.abort.signal.aborted||stream.abort.signal.reason==='timeout')){
+        if(!terminal&&!error.status&&!error.code)catchUp();
         for(const item of listeners)if(activeKeys.includes(item.key)&&item.active())item.failed?.(error);
       }
     }finally{
-      clearTimeout(watchdog);if(reader)void reader.cancel().catch(()=>{});
+      clearTimeout(stream.catchUpTimer);clearTimeout(watchdog);if(reader)void reader.cancel().catch(()=>{});
       if(!fallbackOnly)clearTimeout(stream.pollTimer);
       if(connection===stream&&reopen){
         connection=null;
@@ -346,18 +383,38 @@ window.BridgeUpdates=(()=>{
       sync();
     });
   }
-  window.addEventListener('bridge-channel-changed',()=>{
+  function reconnect(){
     // The native peer has authenticated the new route. An old socket can stay
     // silent after a network change; do not wait for its watchdog or backoff.
     stop();failures=0;preferStream=false;
     if(visible())for(const listener of listeners){
       if(listener.active()&&!context.rejectedSpecs.has(listener.key)){
         listener.paused=false;
-        if(listener.follow)listener.resume=true;
-        else invalidate(listener);
+        if(!passive&&(listener.follow||context.initial))listener.resume=true;
+        else if(!passive)invalidate(listener);
       }
     }
-    sync();
+    sync(null,context?.initial===true);
+  }
+  window.addEventListener('bridge-channel-changed',reconnect);
+  // The same HTTPS endpoint can survive a Wi-Fi / cellular transition
+  // while its previous transport silently stops delivering events. Give
+  // native route selection a chance to commit, and keep a responsive stream.
+  window.addEventListener('codexbridge-native-offline-state',event=>{
+    const state=event.detail,epoch=state?.networkEpoch;
+    if(!window.CodexBridgeNativeOffline||typeof epoch!=='string'||!epoch)return;
+    const previous=networkEpoch;networkEpoch=epoch;
+    if(state.foreground!==true||state.networkAvailable!==true||!visible()){
+      clearTimeout(pathTimer);return;
+    }
+    if(!previous||previous===epoch||(!connection&&!failures)||unsupported)return;
+    clearTimeout(pathTimer);
+    const pending=!passive&&window.BridgePageLifecycle?.pendingChatReads?.();
+    pathTimer=setTimeout(()=>{
+      if(epoch!==networkEpoch||!visible())return;
+      if(pending?.length)window.BridgePageLifecycle.cancelChatReads(pending);
+      reconnect();
+    },450);
   });
   window.addEventListener('bridge-page-read-state',sync);
   document.addEventListener('bridge-hot-offline',sync);
@@ -372,11 +429,20 @@ window.BridgeUpdates=(()=>{
       sent.then(()=>{clearTimeout(timer);resolve();});
     });
   }
-  return {listen,sync,beforeRead,canFollow:()=>context?.topics.has('session')&&!context.legacySession&&!unsupported,bind(csrf,rejected,topics){stop();context={csrf,rejected,topics:new Set(Array.isArray(topics)?topics:legacyTopics),rejectedSpecs:new Set()};failures=0;preferStream=false;unsupported=false;for(const listener of listeners){listener.resume=listener.dirty=false;listener.head=undefined;listener.failures=0;}sync();},
+  const canObserveWorkspace=()=>!!context?.topics.has('workspace')&&!unsupported&&
+    !window.BridgeCloudWorkbench&&!window.BridgeSharedRelay;
+  return {listen,sync,beforeRead,canObserveWorkspace,canFollow:()=>context?.topics.has('session')&&!context.legacySession&&!unsupported,
+    bind(csrf,rejected,topics,initial){
+      stop();networkEpoch=window.CodexBridgeNativeOffline?.networkEpoch||networkEpoch;
+      context={csrf,rejected,initial:initial===1,topics:new Set(Array.isArray(topics)?topics:legacyTopics),rejectedSpecs:new Set()};
+      failures=0;preferStream=false;unsupported=false;
+      for(const listener of listeners){listener.resume=listener.dirty=false;listener.head=undefined;listener.failures=0;}
+      sync();
+    },
     suspend(){
       context=null;
       for(const item of listeners){item.resume=item.dirty=item.paused=false;item.head=undefined;}
-      window.BridgePageLifecycle?.cancelChatReads?.();
+      if(!passive)window.BridgePageLifecycle?.cancelChatReads?.();
       stop();
     }};
-})();
+});

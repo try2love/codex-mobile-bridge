@@ -181,7 +181,7 @@
         if(auth.sessionSync?.version!==1||auth.sessionSync.gatewayId!==v.owner.gatewayId||auth.sessionSync.identity!==v.owner.identity){
           const preview=v.preview;finished();if(preview)clearListSnapshot();showLogin();csrf=auth.csrf;await enter(auth);return false;
         }
-        if(auth.csrf&&csrf!==auth.csrf){csrf=auth.csrf;window.BridgeUpdates?.bind(csrf,authLost,auth.updateTopics);}
+        if(auth.csrf&&csrf!==auth.csrf){csrf=auth.csrf;window.BridgeUpdates?.bind(csrf,authLost,auth.updateTopics,auth.initialUpdates);}
         if(v.preview){
           finished();csrf=auth.csrf;await enter(auth);return true;
         }
