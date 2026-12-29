@@ -50,7 +50,8 @@ def source_digest(content):
 def packaged_source():
     source = Path(__file__).with_name('host.mjs').read_bytes()
     metadata = json.loads(Path(__file__).with_name('plugin').joinpath('package.json').read_text('utf-8'))
-    return source, metadata['dshBridge']
+    wire = metadata['dshBridge']
+    return source, {'protocol': wire['protocol'], 'revision': wire['revision']}
 
 
 def receipt_path(home, directory):

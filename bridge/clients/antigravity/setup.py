@@ -153,6 +153,12 @@ def ensure_plugin(state_dir, home=None, *, enabled=True, automatic=False):
             changes.append((target, expected))
     for target, expected in changes:
         _atomic_write_json(target, expected)
+    if changes:
+        # Report a prepared hook only after re-reading the actual commands.
+        installed = inspect_plugin(state_dir, home)
+        if (not installed['upToDate'] or installed['enabled'] != bool(enabled)
+                or json.loads((pdir / 'plugin.json').read_text(encoding='utf-8')) != plugin_manifest):
+            raise ValueError(conflict)
 
     return {
         'installed': True,

@@ -51,6 +51,7 @@ class ClaudeKeyboard {
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr window,uint attribute,out uint value,uint size);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window,uint message,IntPtr wparam,IntPtr lparam);
     static string executable;
+    static ExecutableIdentity identity;
     static string cancelFile;
     static IntPtr inputWindow;
     static bool quitAction;
@@ -107,8 +108,12 @@ class ClaudeKeyboard {
     }
     static readonly string expectedStart=Environment.GetEnvironmentVariable("CMB_CLAUDE_MAIN_FILETIME");
     static bool Owned(int pid) {
-        try { using(var p=Process.GetProcessById(pid)) return p.SessionId==session && p.ProcessName.Equals("Claude",StringComparison.OrdinalIgnoreCase) && p.MainModule.FileName.Equals(executable,StringComparison.OrdinalIgnoreCase)
-                && (expectedStart==null || p.StartTime.ToFileTimeUtc().ToString(System.Globalization.CultureInfo.InvariantCulture)==expectedStart); }
+        try {
+            using(var p=Process.GetProcessById(pid))
+                return p.SessionId==session && p.ProcessName.Equals("Claude",StringComparison.OrdinalIgnoreCase)
+                    && identity.Matches(p)
+                    && (expectedStart==null || p.StartTime.ToFileTimeUtc().ToString(System.Globalization.CultureInfo.InvariantCulture)==expectedStart);
+        }
         catch { return false; }
     }
     sealed class AppWindow {
@@ -1412,6 +1417,7 @@ class ClaudeKeyboard {
             backgroundCleanupAction=args[1]=="--close-background-devtools";
             cancelFile=args.Length==4?args[3]:null;
             executable=Path.GetFullPath(args[2]);
+            identity=new ExecutableIdentity(executable);
             var process=Process.GetProcessById(Int32.Parse(args[0]));
             quitPid=process.Id;
             if(!Owned(process.Id)) throw new Exception("目标不是 Claude");

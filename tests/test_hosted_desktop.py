@@ -594,6 +594,35 @@ class HostedSessionTests(unittest.TestCase):
         self.assertNotEqual(old['id'], current['id'])
         self.assertNotIn('text', current)
 
+    def test_only_the_old_local_host_reports_a_connector_update(self):
+        from bridge.app.service import Bridge, LiveSession
+        s = LiveSession('t')
+        state = self.sessions.attach('t')
+        s.owner = 'desktop-runtime:old'
+        bridge = Bridge.__new__(Bridge)
+        bridge.host, bridge.lock, bridge.live = 'local', threading.Lock(), {'t': s}
+        bridge.ipc = Mock(hosted=True, hosted_generation='old', component_revision=0, composer_predictions=False)
+        bridge.released_cli = Mock(contains=Mock(return_value=False))
+        bridge.notification_event, bridge.notification_dirty = threading.Event(), set()
+        bridge.store, bridge.accounts, bridge._access = None, None, Mock(return_value={'canSend':True})
+        def publish():
+            bridge._event({'method':'thread-stream-state-changed', 'sourceClientId':s.owner, 'version':13,
+                'params':{'conversationId':'t', 'hostId':'local', 'change': {
+                    'type':'snapshot', 'revision':1, 'conversationState':state}}})
+        publish()
+        self.assertEqual(s.view().get('composerPrediction'), {'status':'update-required'})
+        self.assertTrue(s.connected)
+        s.connection_epoch += 1
+        self.assertNotIn('composerPrediction', s.view())
+        bridge.ipc.hosted_generation = 'different'
+        publish()
+        self.assertNotIn('composerPrediction', s.view())
+        bridge.ipc.hosted_generation = 'old'
+        bridge.ipc.composer_predictions = True  # Compatible older host already supports suggestions.
+        publish()
+        self.assertNotIn('composerPrediction', s.view())
+        bridge.ipc.request.assert_not_called()
+
     def test_prediction_view_and_gateway(self):
         from bridge.app.service import Bridge, LiveSession
         from bridge.features.sessions.sync import watch
@@ -1260,6 +1289,7 @@ class HostedSessionTests(unittest.TestCase):
             verify.assert_called_once_with(left, endpoint)
             self.assertTrue(ipc.composer_predictions)
             self.assertTrue(ipc.prediction_options)
+            self.assertEqual(ipc.component_revision, runtime.HOST_REVISION)
             self.assertEqual(ipc.owner('t'), owner)
             ipc.follow('t', owner)
             self.assertTrue(delivered.wait(2))

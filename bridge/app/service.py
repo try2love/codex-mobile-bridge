@@ -155,6 +155,7 @@ class LiveSession:
         self.desktop_stream_error = None
         self.desktop_stream_version = None
         self.composer_prediction = None
+        self.prediction_update = None
         self.prediction_revision = 0
         self.inline_prediction = None
         self.viewers = 0
@@ -206,6 +207,11 @@ class LiveSession:
             view['composerPrediction'] = {k: hint[k] for k in ('id', 'sourceTurnId', 'status')}
             if hint.get('_configurable'):
                 view['composerPrediction']['options'] = 1
+        elif (self.prediction_update and self.prediction_update == self.prediction_binding()
+              and self.connected and self.origin == self.runtime == 'desktop' and not self.activating and not self.connecting
+              and view['status'] == 'idle' and not view['requests'] and not self.desktop_stream_error):
+            # A diagnostic is not a sample: no prediction ID, text or request.
+            view['composerPrediction'] = {'status': 'update-required'}
         return view
 
     def has_work(self):
@@ -1518,8 +1524,9 @@ class Bridge:
                 raise TaskStateUnavailable(unknown)
             state = record['state']
             try:
-                runtime = state.get('threadRuntimeStatus', {}).get('type')
-                if (runtime in ('active', 'running', 'waiting', 'busy') or pending_requests(state)
+                status = state.get('threadRuntimeStatus') or {}
+                runtime = status.get('type')
+                if (runtime in ('active', 'running', 'waiting', 'busy') or status.get('activeFlags') or pending_requests(state)
                         or any(turn.get('status') == 'inProgress' for turn in ordered_turns(state))):
                     raise ValueError(busy)
                 if compact_owner is not None:
@@ -2913,6 +2920,12 @@ class Bridge:
                 session.question_window = observe_async_questions(state, {} if newly_connected else session.question_window)
                 session.state = state
                 session.composer_prediction = self._prediction_hint(session, params) if params.get('composerPrediction') else None
+                generation = getattr(self.ipc, 'hosted_generation', None)
+                session.prediction_update = (session.prediction_binding()
+                    if self.host == 'local' and session.origin == 'desktop' and isinstance(generation, str) and generation
+                    and session.owner == 'desktop-runtime:' + generation and state.get('hostId', 'local') == 'local'
+                    and getattr(self.ipc, 'component_revision', None) == 0
+                    and not self.ipc.composer_predictions else None)
                 session.revision = change["revision"]
                 session.runtime = 'desktop'
                 session.discovering = False

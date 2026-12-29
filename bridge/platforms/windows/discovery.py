@@ -9,6 +9,31 @@ from .discovery_ext import (registered_candidates, windows_installations, launch
                             package_registration_fingerprint)
 
 
+def local_application_path(path):
+    """Reject device namespaces, alternate streams and mapped network drives."""
+    import ctypes
+    if not re.fullmatch('[A-Za-z]:', path.drive) or ':' in str(path)[2:]:
+        return False
+    drive_type = ctypes.WinDLL('kernel32').GetDriveTypeW
+    drive_type.argtypes = [ctypes.c_wchar_p]
+    drive_type.restype = ctypes.c_uint
+    return drive_type(path.anchor) in (2, 3)  # DRIVE_REMOVABLE, DRIVE_FIXED
+
+
+def desktop_application(path, provider):
+    from .discovery_ext import PRODUCT_NAMES, application_user_model_id
+    from .executable import product_version
+    if path.name.casefold() not in {name.casefold()+'.exe' for name in PRODUCT_NAMES[provider]}:
+        return False
+    # The CLI and Store launcher can have the same basename as the GUI.
+    if not any(member.is_file() and member.resolve(strict=True).is_relative_to(path.parent)
+               for member in (path.parent/'resources/app.asar', path.parent/'resources/app/package.json')):
+        return False
+    if any((root/'AppxManifest.xml').is_file() for root in path.parents) and not application_user_model_id(path):
+        return False
+    return bool(product_version(path))
+
+
 def _version_key(path):
     return tuple(int(part) if part.isdigit() else part.casefold()
                  for part in re.split(r'(\d+)', path.name))

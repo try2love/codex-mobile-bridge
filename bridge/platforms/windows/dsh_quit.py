@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 
+from .desktop import matches_installation_file
+
 UNSUPPORTED = '当前 Harness 未提供可验证的后台退出通道，请更新桌面端后重试'
 PROFILE_CHANGED = 'Harness 运行实例的数据目录无法核对，请重新扫描后重试'
 FLAG = '--dsh-installer-quit'
@@ -100,7 +102,7 @@ def installer_quit_command(app, state, commands):
     main, hosts = state.get('mainPids', []), state.get('runtimePids', [])
     if len(main) != 1 or len(hosts) != 1: raise ValueError(PROFILE_CHANGED)
     arguments = [_windows_argv(commands.get(pid, '')) for pid in (main[0], hosts[0])]
-    if any(not row or os.path.normcase(str(Path(row[0]).resolve())) != os.path.normcase(str(app.executable)) for row in arguments):
+    if any(not row or not matches_installation_file(row[0], app.executable) for row in arguments):
         raise ValueError(PROFILE_CHANGED)
     explicit, actual = map(_profile, arguments)
     roaming = os.environ.get('APPDATA')

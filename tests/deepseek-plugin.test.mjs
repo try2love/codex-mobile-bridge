@@ -5,6 +5,7 @@ import {resolve,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 test('standalone bundle preserves instance identity and refuses duplicate writers',async()=>{
+  await mkdir(resolve('.tmp'),{recursive:true});
   const root=await mkdtemp(resolve('.tmp/dsh-plugin-test-')),disposers=[];
   try{
     const source=resolve('bridge/clients/deepseek'),bundle=join(root,'bundle'),home=join(root,'home'),profile=join(home,'profiles/web');
@@ -27,7 +28,13 @@ test('standalone bundle preserves instance identity and refuses duplicate writer
     assert.equal(binding.packageDirectory,bundle);assert.equal(connection.token.length,64);
     if(process.platform!=='win32')assert.equal((await stat(join(directory,'connection.json'))).mode&0o777,0o600);
     const response=await fetch(`http://127.0.0.1:${endpoint.port}/mobile`,{method:'POST',headers:{Authorization:'Bearer '+connection.token},body:JSON.stringify({action:'status'})});
-    const status=await response.json();assert.equal(status.bridgeRevision,13);assert.deepEqual(status.plugin,binding.plugin);assert.equal(status.plugin.version,'0.2.1');
+    const status=await response.json();assert.equal(status.bridgeRevision,13);assert.deepEqual(status.plugin,binding.plugin);assert.equal(status.plugin.version,'0.2.2');
+    assert.equal(status.nativeQuit,false);
+    assert.equal(status.sessionEvents,true);
+    assert.deepEqual(Object.keys(status.plugin).sort(),['name','protocol','revision','version']);
+    const request=async(action,body={})=>fetch(`http://127.0.0.1:${endpoint.port}/mobile`,{method:'POST',headers:{Authorization:'Bearer '+connection.token},body:JSON.stringify({action,body})});
+    for(const revision of [9,11,12,14])assert.equal((await request('status',{revision})).status,400);
+    assert.equal((await request('quit')).status,400);
     await assert.rejects(apply(ctx),/已有 Bridge 接入/);
     assert.deepEqual(await json('endpoint.json'),endpoint);
     await disposers.pop()();

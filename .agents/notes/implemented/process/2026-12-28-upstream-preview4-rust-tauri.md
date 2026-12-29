@@ -1,4 +1,4 @@
-# Agent Note: 同步 Preview 4 和 Preview 5 到 Rust/Tauri 迁移分支
+# Agent Note: 同步 2.2.4 发布线到 Rust/Tauri 迁移分支
 
 Status: implemented
 
@@ -15,6 +15,14 @@ Windows 原版账号页保留[原生接入选择](../feature/2026-12-28-windows-
 局域网由 Rust 网关签发每个私网地址的 TLS 证书。明文服务仅接收无 Cookie 的证书引导请求。设备请求证明绑定精确来源、方法、路径及查询、实例和一次性随机数。WebKit 在全页 `no-referrer` 策略下会把签名 POST 的 Origin 序列化为 `null`。签名请求限定同源并禁止重定向，引用地址仅含本站根地址，服务端仍检查精确来源。旧 Rust 可信设备首次补绑需要在本机选择该设备并输入手机显示的六位码。见[认证账本](../architecture/2026-12-19-rust-auth-access-state.md)和[控制台设备管理](../feature/2026-12-25-rust-cli-device-access.md)。
 
 移动离线壳与网关共用渲染模板和 CSP。Rust 构建工具使用 `quick-xml` 读取 Android 颜色和图标资源，使用 `regex` 提取 Java 翻译条目。依赖检查只在构建工具中登记这两项，生产 crate 继续独立于构建工具。
+
+## 2.2.4 发布分支
+
+在 Preview 5 之后合并 release/v2.2.4 的 15 个提交到 94f86948。按文件核对暂存区与工作树，将已验证过的本地迁移作为独立父提交。原桌面、网页和移动资源沿用发布分支。Windows 可执行文件核验、组件状态、升级基线和会话事件需要逐项转到 Rust 入口。
+
+Windows 原生助手共用 executable-identity.cs。跨包目录联接检查运行映像时，Claude 继续核验同一桌面会话及进程启动时间。Rust 构建工具和 Tauri 内嵌助手使用同一编译参数。升级验收入口按 2.2.4 检查版本与提交，十三个基线包含 Preview 5 的安装器和 Windows ZIP。来源检查只增加上游明确列出的硬链接测试文件。
+
+上游手动插件允许按请求协商修订。迁移分支采用[当前协议](../simplification/2026-12-28-current-ai-protocols.md)，只允许协议 1 修订 13，安装和运行端都需要匹配，独立插件的退出操作由宿主负责。独立仓库的本地提交 cef2d14 同步到内置运行时，导出操作与切换档案分别处理。原生事件仅用于唤醒核验，读取仍要通过会话绑定和访问检查。
 
 ## Preview 5
 

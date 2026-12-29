@@ -652,6 +652,7 @@ class AntigravityCli:
         self._stop_generation = 0
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
         self._trajectories_cache = {}
+        self._activity_generations = {}
         self._annotations_cache = {}
         self._side_chats = ({}, {})
         self._step_counts_cache = {}
@@ -660,6 +661,7 @@ class AntigravityCli:
         self._tail_errors_cache = {}
         self._edit_cache = {}
         self._completion_cache = {}
+        self._completion_pending = {}
         self._context_window_cache = {}
         self._waiting_cache = {}
         self._variant_cache = {}
@@ -788,6 +790,13 @@ class AntigravityCli:
             else:
                 self._user_status_cache.pop(surface, None)
                 self._native_model_cache.pop(surface, None)
+
+    def activity_changed(self, surface):
+        # Don't invalidate the expensive turn, edit, context or user caches.
+        # A request started before this event must not republish stale activity.
+        with self._cache_lock:
+            self._activity_generations[surface] = self._activity_generations.get(surface, 0) + 1
+            self._trajectories_cache.pop(surface, None)
 
     def _invalidate_trajectories_cache(self, surface=None):
         with self._cache_lock:
@@ -946,6 +955,7 @@ class AntigravityCli:
             now = time.monotonic()
             with self._cache_lock:
                 cache_gen = self._cache_generation
+                activity_gen = self._activity_generations.get(surface)
                 cached = self._trajectories_cache.get(surface)
                 if not with_side_chats and expected_identity is None and max_age > 0 and cached and (now - cached[0]) < max_age:
                     return {k: [dict(r) for r in v] for k, v in cached[1].items()}, set(cached[2])
@@ -1067,7 +1077,7 @@ class AntigravityCli:
                     active_tasks_by_cid[cid_key] = total
 
             with self._cache_lock:
-                if self._cache_generation == cache_gen:
+                if self._cache_generation == cache_gen and self._activity_generations.get(surface) == activity_gen:
                     self._trajectories_cache[surface] = (time.monotonic(), {k: [dict(r) for r in v] for k, v in waiting_by_cid.items()}, set(active_cids))
                     self._annotations_cache[surface] = {k: dict(v) for k, v in annotations_by_cid.items()}
                     if side_index is not None:
@@ -1217,16 +1227,30 @@ class AntigravityCli:
             cached = self._completion_cache.get(key)
             if cached and (cached[1] or time.monotonic() < cached[0]):
                 return cached[1]
-        raw = self.review_steps(conversation_id, count - 1, count, surface=surface, expected_identity=owner)
-        completed = review.completed_response(raw[0], count - 1, created) if raw else None
-        end = instant_ms(completed)
-        with self._cache_lock:
-            if generation != self._cache_generation:
-                return None
-            if len(self._completion_cache) >= 64 and key not in self._completion_cache:
-                self._completion_cache.pop(next(iter(self._completion_cache)))
-            self._completion_cache[key] = (time.monotonic() + 10, end)
-        return end
+            # Opening the chat and subscribing may ask for the same final
+            # step concurrently. Never hold the cache lock during a native read.
+            pending = self._completion_pending.get((key, generation))
+            if pending is None:
+                self._completion_pending[key, generation] = threading.Event()
+        if pending is not None:
+            pending.wait(_TAIL_STEPS_TIMEOUT)
+            with self._cache_lock:
+                cached = self._completion_cache.get(key)
+                return cached[1] if cached and generation == self._cache_generation else None
+        try:
+            raw = self.review_steps(conversation_id, count - 1, count, surface=surface, expected_identity=owner)
+            completed = review.completed_response(raw[0], count - 1, created) if raw else None
+            end = instant_ms(completed)
+            with self._cache_lock:
+                if generation != self._cache_generation:
+                    return None
+                if len(self._completion_cache) >= 64 and key not in self._completion_cache:
+                    self._completion_cache.pop(next(iter(self._completion_cache)))
+                self._completion_cache[key] = (time.monotonic() + 10, end)
+            return end
+        finally:
+            with self._cache_lock:
+                self._completion_pending.pop((key, generation)).set()
 
     def recorded_edits(self, conversation_id, candidates, count, *, surface):
         candidates = tuple(item for item in candidates if 0 < count - item[0] <= review.REVIEW_STEPS)

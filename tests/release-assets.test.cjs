@@ -172,7 +172,11 @@ test('publication requires the frozen main source for stable and keeps same-vers
   assert.throws(()=>run('2.2.3',{main:'b'.repeat(40)}));
   assert.throws(()=>run('2.2.3',{hotfix:true}));
   assert.throws(()=>run('2.2.3',{tag:'v2.2.3-preview.4'}));
-  assert.throws(()=>run('2.2.4'));
+  assert.doesNotThrow(()=>run('2.2.4'));
+  assert.throws(()=>run('2.2.4',{main:'b'.repeat(40)}));
+  assert.throws(()=>run('2.2.4',{hotfix:true}));
+  assert.throws(()=>run('2.2.4',{tag:'v2.2.4-preview.5'}));
+  assert.throws(()=>run('2.2.5'));
   assert.doesNotThrow(()=>run('2.2.4-preview.1',{main:'b'.repeat(40)}));
   assert.throws(()=>run('2.2.4-preview.1',{hotfix:true}));
   assert.doesNotThrow(()=>run('2.2.4-preview.2',{main:'b'.repeat(40)}));

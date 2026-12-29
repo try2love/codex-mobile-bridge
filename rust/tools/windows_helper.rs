@@ -35,5 +35,12 @@ pub fn compiler(source: &Path, output: &Path) -> Command {
     command
         .arg("/reference:System.Web.Extensions.dll")
         .arg(source.to_string_lossy().replace('/', "\\"));
+    if matches!(
+        source.file_name().and_then(|file| file.to_str()),
+        Some("claude-helper.cs" | "codex-quit-helper.cs")
+    ) {
+        let identity = source.with_file_name("executable-identity.cs");
+        command.arg(identity.to_string_lossy().replace('/', "\\"));
+    }
     command
 }

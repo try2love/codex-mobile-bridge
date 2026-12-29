@@ -3,7 +3,7 @@ import {mkdir,readFile,writeFile,rename,lstat,realpath} from 'node:fs/promises';
 import {join,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomBytes,randomUUID} from 'node:crypto';
-import {apply as attach,inject as services,runtimeVersion} from './host.mjs';
+import {apply as attach,inject as services,runtimeVersion,bridgeRevision} from './host.mjs';
 const packageDirectory=dirname(fileURLToPath(import.meta.url));
 const manifest=JSON.parse(await readFile(join(packageDirectory,'package.json'),'utf8'));
 const plugin={name:manifest.name,version:manifest.version,...manifest.dshBridge};
@@ -20,6 +20,8 @@ async function save(path,value){
   await rename(temp,path);
 }
 export async function apply(ctx){
+  if(plugin.protocol!==1||plugin.revision!==bridgeRevision||Object.keys(manifest.dshBridge).length!==2)
+    throw Error('Bridge 插件清单与运行时不匹配，请重新加载完整插件包');
   const profile=ctx.profileContext;
   if(!profile?.name||!profile?.dir||!profile?.home)throw Error('此 Harness 核心缺少 profileContext，无法绑定');
   if(profile.runtimeVersion!==runtimeVersion||manifest.engines.dsh!==runtimeVersion)throw Error('请使用 DeepSeek Harness '+runtimeVersion);

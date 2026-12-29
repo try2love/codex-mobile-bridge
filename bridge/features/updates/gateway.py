@@ -27,7 +27,7 @@ STOP_RETRY_SECONDS = 8
 DATA_FORMAT = 'bridge-data-v1'
 # Only this source family has been reviewed against the pre-format stable app.
 RETURN_STABLE_SOURCE = re.compile(r'2\.2\.2-preview\.\d+')
-CONFIG_FILES = ('config.json', 'desktop.json', 'desktop-appearance.json', 'auth-sessions.json', 'connection-vault.json',
+CONFIG_FILES = ('config.json', 'desktop.json', 'desktop-appearance.json', 'display-preferences.json', 'auth-sessions.json', 'connection-vault.json',
                 'notifications.json', 'notification-watches.json', 'notification-policies.json',
                 'network-adaptation.json', 'desktop-sessions/settings.json', 'desktop-sessions/settings.user.json',
                 'client-instances/entries.json', 'codex-entries/entries.json', 'cli-access/index.json',
@@ -153,6 +153,13 @@ def configuration_snapshot(data, *, rollback=False, transition=None):
             raise ValueError('现有配置无法读取，已取消安装；请先检查本机配置。') from None
         if path.suffix == '.json' and not isinstance(value, (dict, list)):
             raise ValueError('现有配置格式无法识别，已取消安装。')
+        if (rollback and transition and path.name == 'display-preferences.json'
+                and version_key(transition['to']) < version_key('2.2.4-preview.1')
+                and version_key(transition['to']) < version_key(transition['from'])):
+            # Earlier gateways reject additional preference keys during startup.
+            values = value.get('values') if isinstance(value, dict) else None
+            if not isinstance(values, dict) or set(values) - {'appearance', 'composer-preferences'}:
+                raise ValueError('旧版无法读取当前会话筛选或分组设置，已取消切换。请使用 2.2.4 或更新版本。')
         if rollback and path.name in ('config.json', 'desktop.json', 'settings.json') and not isinstance(value, dict):
             raise ValueError('现有配置格式不兼容，已取消回退。')
         if rollback and path.name == 'config.json':

@@ -626,10 +626,6 @@
   margin: 8px 0;
   text-align: left;
 }
-.toolbar-prediction small {
-  color: var(--muted);
-  font-size: 12px;
-}
 .toolbar-suggestion-settings {
   display: flex;
   align-items: center;
@@ -740,10 +736,6 @@
   color: var(--error);
   font-size: 12px;
   margin: 6px 0;
-}
-.toolbar-menu-tool small {
-  font-size: 10px;
-  color: var(--muted);
 }
 
 .custom-composer .toolbar-group.can-scroll-right {

@@ -22,6 +22,30 @@ class WindowsProcessTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 process_inventory([path])
 
+    def test_worker_arguments_follow_only_the_selected_local_installation(self):
+        from bridge.platforms import antigravity
+        with tempfile.TemporaryDirectory() as folder:
+            target, other, alias = (Path(folder)/name for name in ('installed', 'other', 'link'))
+            target.mkdir()
+            other.mkdir()
+            executable = target/'Antigravity.exe'
+            executable.write_bytes(b'app')
+            os.link(executable, other/executable.name)
+            if os.name == 'nt':
+                import _winapi
+                _winapi.CreateJunction(str(target), str(alias))
+            else:
+                alias.symlink_to(target, target_is_directory=True)
+            for candidate, matched in [(alias/executable.name, True), (other/executable.name, False),
+                                       (alias/'missing.exe', False), (executable.name, False)]:
+                with self.subTest(candidate=candidate), patch.object(sys, 'platform', 'win32'):
+                    self.assertEqual(desktop.matches_installation_file(candidate, executable), matched)
+                    self.assertEqual(antigravity.is_scoped_electron_helper(
+                        4, parent=2, gui_pid=2, server_pid=3, expected_image=executable,
+                        command=f'"{candidate}" --type=renderer'), matched)
+            with patch.object(desktop.os.path, 'samefile', side_effect=PermissionError):
+                self.assertFalse(desktop.matches_installation_file(alias/executable.name, executable))
+
     def test_only_verified_local_drive_aliases_share_an_image_key(self):
         plain = r'F:\程序\ChatGPT.exe'
         extended = '\\\\?\\' + plain

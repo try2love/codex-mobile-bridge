@@ -42,6 +42,8 @@ def hint(manager, provider, sid, detail, binding, *, routes=None, candidate=None
             return None
     elif provider == 'zcode':
         if not model.startswith('cmb-api:'):
+            if getattr(manager.adapters.get(provider), 'pipe_revision', None) == 0:
+                return {'status':'update-required'}
             native_revision = (detail.get('native') or {}).get('revision')
             if ((detail.get('capabilities') or {}).get('inputPrediction') is not True
                     or type(native_revision) is not int or native_revision < 0):
@@ -164,8 +166,8 @@ def predict(manager, provider, sid, body, binding):
         detail = manager.call(provider, 'detail', sid, {'historyLimit': 40},
                               **({'_read_suggestion': True} if reading else {}))
         current = detail['session'].get('composerPrediction')
-        if (not current or current['sourceTurnId'] != body['sourceTurnId'] or current['id'] != body['predictionId']
-                or current['status'] != ('ready' if reading else 'available')
+        if (not current or current.get('status') != ('ready' if reading else 'available')
+                or current.get('sourceTurnId') != body['sourceTurnId'] or current.get('id') != body['predictionId']
                 or manager.binding_epochs[provider] != binding):
             raise ValueError(CHANGED)
         return detail

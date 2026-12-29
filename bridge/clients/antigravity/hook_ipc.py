@@ -107,7 +107,8 @@ class _PendingApproval:
 class HookIPCServer:
     """Coordinate PreToolUse approvals, follow-up message queues, and heartbeats."""
 
-    def __init__(self, state_dir, *, session_resolver=None):
+    def __init__(self, state_dir, *, session_resolver=None, session_events=None):
+        self.session_events = session_events
         self.session_resolver = session_resolver
         self.state_dir = Path(state_dir).resolve()
         self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -335,6 +336,16 @@ class HookIPCServer:
     def _dispatch_resolved(self, cid, event, payload):
         if not cid:
             return {'decision': 'ask'} if event == 'pre_tool_use' else {}
+        try:
+            return self._handle_event(cid, event, payload)
+        finally:
+            # Signal after updating heartbeat/approval/queue state. A Stop may
+            # immediately continue, so it never declares the turn finished.
+            if self.session_events and event in ('session_start', 'pre_invocation', 'post_invocation',
+                                                 'pre_tool_use', 'post_tool_use', 'stop'):
+                self.session_events.publish(cid)
+
+    def _handle_event(self, cid, event, payload):
         transcript_path = str(payload.get('transcriptPath') or '')
         if event == 'pre_invocation':
             if transcript_path:
@@ -452,6 +463,8 @@ class HookIPCServer:
             self._pending[request_id] = pending
 
         try:
+            if self.session_events:
+                self.session_events.publish(cid)
             signaled = pending.event.wait(timeout=APPROVAL_TIMEOUT)
             with self._lock:
                 # An explicit next turn may clear the session marker before this waiter resumes.

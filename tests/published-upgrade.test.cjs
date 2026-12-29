@@ -9,7 +9,7 @@ test('upgrade keeps HTTPS device keys and only confirms original HTTP phones onc
   const {phonePolicy,acceptanceBaselines}=require('../scripts/smoke-published-upgrade.cjs');
   const {pairPhone}=require('../scripts/smoke-phone.cjs');
   for(const [version] of acceptanceBaselines()){
-    const legacy=version!=='2.2.4-preview.4';
+    const legacy=!['2.2.4-preview.4','2.2.4-preview.5'].includes(version);
     const initial=phonePolicy(version,'baseline');
     assert.deepEqual(initial,{legacy,approveOriginal:false});
     const entry=(legacy?'http':'https')+'://192.0.2.1:18278/';
@@ -21,7 +21,9 @@ test('upgrade keeps HTTPS device keys and only confirms original HTTP phones onc
     assert.deepEqual(phonePolicy(version,'candidate'),{legacy:false,approveOriginal:legacy});
     for(const phase of ['cancelled-return','recovered-candidate','manual-handoff'])
       assert.deepEqual(phonePolicy(version,phase),{legacy:false,approveOriginal:false});
-    assert.deepEqual(phonePolicy(version,'returned-stable'),{legacy:true,approveOriginal:false});
+    for(const phase of ['returned-stable','previous-stable-return'])
+      assert.deepEqual(phonePolicy(version,phase),{legacy:true,approveOriginal:false});
+    assert.deepEqual(phonePolicy(version,'reinstalled-candidate'),{legacy:false,approveOriginal:false});
   }
 });
 const script=path.join(__dirname,'../scripts/smoke-published-upgrade.cjs');
@@ -75,11 +77,11 @@ test('upgrade receipts cannot report success without the real matching ACK and r
   await assert.rejects(verifyUpgradeReceipt(path.join(directory,'plan.json'),async()=>({runtime:{running:false}})),/restored gateway/);
   assert.equal((await verifyUpgradeReceipt(path.join(directory,'plan.json'),async()=>({runtime:{running:true}}))).acknowledged,true);
 });
-for(const version of ['2.2.2-preview.4','2.2.3-preview.4','2.2.4-preview.1','2.2.4-preview.2','2.2.4-preview.3','2.2.4-preview.4'])test(version+' baseline proof rejects identical candidate bytes or mismatched official metadata',async t=>{
+for(const version of ['2.2.2-preview.4','2.2.3-preview.4','2.2.4-preview.1','2.2.4-preview.2','2.2.4-preview.3','2.2.4-preview.4','2.2.4-preview.5'])test(version+' baseline proof rejects identical candidate bytes or mismatched official metadata',async t=>{
   const {originalPreviewProof}=require('../scripts/smoke-published-upgrade.cjs');
   const directory=await fs.mkdtemp(path.join(__dirname,'../.tmp/acceptance-original-preview4-'));
   t.after(()=>fs.rm(directory,{recursive:true,force:true}));
-  const folder=version==='2.2.4-preview.4'?'preview-224-4':version==='2.2.4-preview.3'?'preview-224-3':version==='2.2.4-preview.2'?'preview-224-2':version==='2.2.4-preview.1'?'preview-224-1':version==='2.2.3-preview.4'?'current-preview':'preview4';
+  const folder=version==='2.2.4-preview.5'?'preview-224-5':version==='2.2.4-preview.4'?'preview-224-4':version==='2.2.4-preview.3'?'preview-224-3':version==='2.2.4-preview.2'?'preview-224-2':version==='2.2.4-preview.1'?'preview-224-1':version==='2.2.3-preview.4'?'current-preview':'preview4';
   await fs.mkdir(path.join(directory,folder));
   const keys=generateKeyPairSync('ed25519'),bytes=Buffer.from('Original official Preview4 ZIP');
   const name=`Codex-Mobile-Bridge-${version}-Windows-x64.zip`,sha256=createHash('sha256').update(bytes).digest('hex');
@@ -296,8 +298,8 @@ test('baseline fixture waits for an in-flight production update check before req
   setTimeout(()=>release(new Response('[]')),25);
   assert.equal((await checkFixtureUpdate(ui,{evaluate})).state,'current');await pending;
   assert.equal(requests.length,1,'the concurrent original check cannot count as fixture verification');
-  assert.equal(acceptanceBaselines().length,12);
-  assert.deepEqual(acceptanceBaselines().slice(-4),[['2.2.4-preview.1','preview-224-1'],['2.2.4-preview.2','preview-224-2'],['2.2.4-preview.3','preview-224-3'],['2.2.4-preview.4','preview-224-4']]);
+  assert.equal(acceptanceBaselines().length,13);
+  assert.deepEqual(acceptanceBaselines().slice(-5),[['2.2.4-preview.1','preview-224-1'],['2.2.4-preview.2','preview-224-2'],['2.2.4-preview.3','preview-224-3'],['2.2.4-preview.4','preview-224-4'],['2.2.4-preview.5','preview-224-5']]);
   assert.deepEqual(acceptanceBaselines('previous-preview'),[['2.2.3-preview.3','previous-preview']]);
   assert.deepEqual(acceptanceBaselines('current-preview'),[['2.2.3-preview.4','current-preview']]);
   assert.throws(()=>acceptanceBaselines('unknown'),/baseline scope/);
@@ -311,7 +313,7 @@ test('baseline expectations respect old Linux support and published preview mani
   for(const version of ['2.2.2-preview.2','2.2.2-preview.3','2.2.2-preview.4'])for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy(version,platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true});
   for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy('2.2.3',platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false});
   for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy('2.2.3-preview.3',platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true,stableChannelRejected:true});
-  for(const version of ['2.2.3-preview.4','2.2.4-preview.1','2.2.4-preview.2','2.2.4-preview.3','2.2.4-preview.4'])for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy(version,platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true,stableChannelRejected:true});
+  for(const version of ['2.2.3-preview.4','2.2.4-preview.1','2.2.4-preview.2','2.2.4-preview.3','2.2.4-preview.4','2.2.4-preview.5'])for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy(version,platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true,stableChannelRejected:true});
   assert.throws(()=>baselinePolicy('2.2.2-preview.5','darwin'),/Unknown official baseline/);
 });
 test('credential acceptance runs the production source worker and blocks stable and preview3 before any backup',async t=>{
@@ -325,6 +327,7 @@ test('credential acceptance runs the production source worker and blocks stable 
     executable:process.platform==='win32'?'python':'python3',prefix:['-B',path.join(__dirname,'../desktop.py')]},action,payload));
   assert.deepEqual(result.blocked,[{version:'2.2.1',manualInstall:false},{version:'2.2.1',manualInstall:true},
     {version:'2.2.2-preview.3',manualInstall:false},{version:'2.2.2-preview.3',manualInstall:true}]);
+  assert.equal(result.sessionPreferencesProtected,true);
   assert.equal(result.configurationBytesUnchanged,true);assert.equal(result.backupCreated,false);
   assert.equal(result.legacyReturnFixtureHasCmb1,false);assert.equal(result.decryptionTested,false);
 });

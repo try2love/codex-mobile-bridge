@@ -221,12 +221,18 @@ class FileDesktop:
             return self.cached
 
     @property
-    def connected(self):
+    def live_revision(self):
+        """An old signed heartbeat is useful evidence, never a grant of capabilities."""
         value = self.read()
-        timestamp = value.get('timestamp', 0)
-        return (not self.stopped and isinstance(timestamp, (int, float)) and timestamp >= self.resume_after
-                and 0 <= time.time() - timestamp < 20
-                and value.get('connected') is True)
+        timestamp, revision = value.get('timestamp'), value.get('connectorRevision')
+        if (not self.stopped and type(timestamp) in (int, float) and timestamp >= self.resume_after
+                and 0 <= time.time() - timestamp < 20 and value.get('connected') is True
+                and type(revision) is int and revision > 0):
+            return revision
+
+    @property
+    def connected(self):
+        return self.live_revision == CONNECTOR_REVISION
 
     @property
     def capabilities(self):

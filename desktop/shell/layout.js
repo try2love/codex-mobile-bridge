@@ -19,6 +19,10 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66L20 8M20 3v5h-5"/></svg>
         <span data-client-scan-label data-i18n="重新扫描">重新扫描</span>
       </button>
+      <button type="button" class="btn is-pill is-surface" id="client-applications" aria-haspopup="dialog" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8V6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8Zm0 2h18"/></svg>
+        <span data-i18n="程序路径">程序路径</span>
+      </button>
       <button type="button" class="btn is-pill is-soft" id="add-client" aria-haspopup="dialog">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
         <span data-i18n="添加客户端">添加客户端</span>

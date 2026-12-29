@@ -345,6 +345,7 @@ class ClaudeCliRemotes:
         self.wsl = WslClaudeCli(entries)
         self.lock = threading.RLock()
         self.ssh.lock = self.wsl.lock = self.lock
+        self.session_events = self.ssh.session_events = self.wsl.session_events
         self.hosts = _RemoteHosts(hosts, entries)
 
     @property

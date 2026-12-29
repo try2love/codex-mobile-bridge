@@ -23,7 +23,7 @@ fn immutable_history_first() {
     let product = serde_json::from_str(include_str!("../../../../../package.json")).unwrap();
     intel(&a, &a, &product).unwrap();
     assert!(intel(&a, &"b".repeat(40), &product).is_err());
-    assert_eq!(VERSION, "2.2.4-preview.5");
+    assert_eq!(VERSION, "2.2.4");
     for (v, _, _) in BASELINES {
         if v != VERSION {
             assert!(intel(&a, &a, &json!({"version":v})).is_err());
@@ -48,6 +48,7 @@ fn restricted_paths() {
         &[
             DESKTOP.into(),
             "tests/browser/codex-initialization.browser.js".into(),
+            "tests/test_windows_processes.py".into(),
         ],
         false,
     )
@@ -137,8 +138,8 @@ fn original_packages_and_hashes() -> Result<()> {
             continue;
         }
         let list = result?;
-        assert_eq!(downloads, 45);
-        assert_eq!(list.len(), 12);
+        assert_eq!(downloads, 49);
+        assert_eq!(list.len(), 13);
         assert_eq!(
             list.iter()
                 .map(|v| v["version"].as_str().unwrap())
@@ -155,7 +156,8 @@ fn original_packages_and_hashes() -> Result<()> {
                 "2.2.4-preview.1",
                 "2.2.4-preview.2",
                 "2.2.4-preview.3",
-                "2.2.4-preview.4"
+                "2.2.4-preview.4",
+                "2.2.4-preview.5"
             ]
         );
         for (i, (v, folder, _)) in BASELINES.iter().enumerate() {

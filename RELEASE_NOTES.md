@@ -1,3 +1,80 @@
+## v2.2.4 · 多客户端协同、聊天体验与远程连接全面升级
+<a id="v224"></a>
+
+在手机上接着电脑里的对话，长回复可以边生成边读，改过的文件可以逐个查看。局域网直连升级到 HTTPS。**请先备份网关数据，更新电脑端，再覆盖安装同渠道手机 App。**
+
+### 聊天与文件
+
+- 长回复只同步新增部分，重新打开聊天时按需补齐正文。修复超长回复末尾显示不全、Claude 本地和 SSH 会话翻页遗漏消息的问题。可为各客户端分别保存会话来源和分组。[#336](https://github.com/try2love/codex-mobile-bridge/issues/336) [PR #349](https://github.com/try2love/codex-mobile-bridge/pull/349)
+- 在 Codex、Claude、DeepSeek、ZCode 和 Antigravity 中按文件查看修改，展开可核实的上下文。手机离线也能读到已保存的片段。工具明确给出等待时间时，聊天里会显示倒计时。
+- 输入框为空时，按空格可采用当前会话已有的建议，编辑后自行发送。手动生成建议可能消耗模型额度。任务运行、输入法组词或已有草稿时，建议会让开。[#93](https://github.com/try2love/codex-mobile-bridge/issues/93) [PR #352](https://github.com/try2love/codex-mobile-bridge/pull/352)
+- 用手机的系统声音朗读回复，可暂停、跳转和调速。自动朗读默认关闭，切换聊天或退到后台会停止。通过「＋」或 `/skills` 选择技能。
+- 在支持的本地会话中可选择电脑上的文件或文件夹。Cowork 限于已授权目录，ZCode 仅支持文件，确认后才发送文件内容。
+
+### 客户端与连接
+
+- 先添加账号或预览批量导入的 API 配置，等任务结束再切换。可为本机客户端单独指定程序路径，保留原账号和配置。Codex SSH 会话优先接续原运行环境。[PR #321](https://github.com/try2love/codex-mobile-bridge/pull/321)
+- Antigravity 支持 `/btw` 侧聊、撤销前查看影响范围、按会话设置权限，以及查看子任务进度、两组额度和重置时间。[#325](https://github.com/try2love/codex-mobile-bridge/issues/325) [#326](https://github.com/try2love/codex-mobile-bridge/issues/326) [#327](https://github.com/try2love/codex-mobile-bridge/issues/327) [#350](https://github.com/try2love/codex-mobile-bridge/issues/350)
+- 网关优先通过中继建立云连接，再尝试直连。改善 iOS 切网恢复、远程消息同步、图片和附件下载。同一手机的已验证登录会合并显示，解绑前可查看范围。[PR #322](https://github.com/try2love/codex-mobile-bridge/pull/322)
+- 修复部分 macOS 15 设备更新后无法启动、鸿蒙未连接网关时闪退的问题。改善 Windows 跨盘联接目录下的 Claude 识别，适配新版 DeepSeek Harness 模型目录。[#320](https://github.com/try2love/codex-mobile-bridge/issues/320) [#319](https://github.com/try2love/codex-mobile-bridge/issues/319) [#354](https://github.com/try2love/codex-mobile-bridge/issues/354) [#353](https://github.com/try2love/codex-mobile-bridge/issues/353)
+
+### 升级前请留意
+
+- 手机构建号 **178**。Android 请覆盖安装，保留原数据。iOS 和鸿蒙提供未签名包与源码，覆盖时需沿用自己的原签名身份。
+- 局域网扫码会核对电脑证书。Preview 4 和 5 已验证的手机可继续使用原绑定。更早版本若显示六位码，请在电脑的「登录与设备 → 登录设备」确认原手机。浏览器请使用受信任的 HTTPS 地址，可能需要重新登录。
+- 自建反向代理请保留原始 Host、`X-CMB-Device` 和 WebSocket 子协议，在网关配置可信代理。使用输入建议请同步更新自建共享中继。源码用户请更新 `requirements-relay.txt` 中的依赖。
+- Codex、使用私有管道的 ZCode 和网关管理的 DeepSeek Harness 在接入组件待更新时，默认会在连续确认空闲后重启。可在应用管理选择「改为下次启动时更新」。**强制重启可能中断任务。** 第三方 Harness 请在原档案更新 [DSH 插件 0.2.2](https://github.com/try2love/dsh-codex-mobile-bridge)，任务结束后重新加载。
+- 保存会话筛选或分组后，v2.2.3 可能无法打开同一数据目录。网关会阻止不兼容的版本切换。手动降级前请保留当前资料，并使用与旧版本匹配的备份。
+
+### 贡献者
+
+感谢以下贡献者。我们结合各端的实际使用方式采纳和调整了这些改动。
+
+- [@mc373906408](https://github.com/mc373906408) 贡献 SSH 接续、iOS 云连接和宿主机文件引用能力。[PR #321](https://github.com/try2love/codex-mobile-bridge/pull/321) [PR #322](https://github.com/try2love/codex-mobile-bridge/pull/322) [PR #334](https://github.com/try2love/codex-mobile-bridge/pull/334)
+- [@windowmmk](https://github.com/windowmmk) 改进 Antigravity 的历史读取、进度与额度、长会话滚动及 Linux 识别。[PR #324](https://github.com/try2love/codex-mobile-bridge/pull/324) [PR #328](https://github.com/try2love/codex-mobile-bridge/pull/328) [PR #329](https://github.com/try2love/codex-mobile-bridge/pull/329) [PR #330](https://github.com/try2love/codex-mobile-bridge/pull/330) [PR #331](https://github.com/try2love/codex-mobile-bridge/pull/331) [PR #332](https://github.com/try2love/codex-mobile-bridge/pull/332) [PR #351](https://github.com/try2love/codex-mobile-bridge/pull/351)
+- [@heiqiu47](https://github.com/heiqiu47) 改进网关设置与设备管理。[PR #333](https://github.com/try2love/codex-mobile-bridge/pull/333) [@dzrdzrdzr](https://github.com/dzrdzrdzr) 优化 Windows 进程查询。[PR #337](https://github.com/try2love/codex-mobile-bridge/pull/337)
+- [@GoTop](https://github.com/GoTop) 改进离线上下文保存、会话列表读取及 Claude 模型识别、错误提示和翻页。[PR #340](https://github.com/try2love/codex-mobile-bridge/pull/340) [PR #345](https://github.com/try2love/codex-mobile-bridge/pull/345) [PR #346](https://github.com/try2love/codex-mobile-bridge/pull/346) [PR #347](https://github.com/try2love/codex-mobile-bridge/pull/347) [PR #349](https://github.com/try2love/codex-mobile-bridge/pull/349)
+- [@pcj1997](https://github.com/pcj1997) 贡献 Codex 输入建议、空格采用、输入法保护和共享中继支持。[PR #352](https://github.com/try2love/codex-mobile-bridge/pull/352)
+
+### English · v2.2.4 · Remote connections, chat and multi-client workflows
+
+Pick up a desktop conversation on your phone, follow a long reply as it streams and review changes file by file. LAN connections now use HTTPS. **Back up gateway data first, update the desktop gateway, then install the mobile app over your existing copy on the same channel.**
+
+### Chat and files
+
+- Long replies sync incrementally and load missing text on demand. This fixes truncated replies and gaps in local and SSH Claude history. Save source filters and grouping separately for each client. [#336](https://github.com/try2love/codex-mobile-bridge/issues/336) [PR #349](https://github.com/try2love/codex-mobile-bridge/pull/349)
+- Review changes by file in Codex, Claude, DeepSeek, ZCode and Antigravity. Expand verified context and read saved excerpts offline on mobile. Timed tool waits show a countdown.
+- Press Space in an empty composer to accept an existing suggestion. Edit it and send it yourself. Generating a suggestion on demand may use model credits. Suggestions stay hidden during active turns, text composition and editing. [#93](https://github.com/try2love/codex-mobile-bridge/issues/93) [PR #352](https://github.com/try2love/codex-mobile-bridge/pull/352)
+- Listen to replies with the phone’s system voice, pause, seek or change speed. Automatic playback is off by default. Switching chats or leaving the app stops playback. Pick skills from **+** or `/skills`.
+- Choose computer files and folders in supported local sessions. Cowork stays within authorized mounts. ZCode accepts files only and sends their contents after confirmation.
+
+### Clients and connections
+
+- Add accounts or preview API imports before switching. Choose a local application path without changing the account or profile. Codex SSH chats reconnect to the original runtime when available. [PR #321](https://github.com/try2love/codex-mobile-bridge/pull/321)
+- Antigravity adds `/btw` side chats, undo previews, per-chat permissions, subtask progress, two quota pools and reset times. [#325](https://github.com/try2love/codex-mobile-bridge/issues/325) [#326](https://github.com/try2love/codex-mobile-bridge/issues/326) [#327](https://github.com/try2love/codex-mobile-bridge/issues/327) [#350](https://github.com/try2love/codex-mobile-bridge/issues/350)
+- Cloud connections start through the relay before trying a direct path. This improves iOS network recovery, remote message updates and image and attachment downloads. Review all verified logins for a phone before unlinking it. [PR #322](https://github.com/try2love/codex-mobile-bridge/pull/322)
+- Fixes startup failures after updates on some macOS 15 systems and a HarmonyOS crash before connecting. Improves Claude detection across Windows junctions and supports the newer DeepSeek Harness model service. [#320](https://github.com/try2love/codex-mobile-bridge/issues/320) [#319](https://github.com/try2love/codex-mobile-bridge/issues/319) [#354](https://github.com/try2love/codex-mobile-bridge/issues/354) [#353](https://github.com/try2love/codex-mobile-bridge/issues/353)
+
+### Upgrade notes
+
+- Mobile build **178**. Install Android in place to keep data. iOS and HarmonyOS include unsigned packages and source. Use your original signing identity for in-place updates.
+- LAN pairing verifies the computer certificate. Phones verified on Preview 4 or 5 keep their binding. If an older phone shows a six-digit code, confirm the original phone under the desktop gateway’s login devices. Use a trusted HTTPS address in browsers and sign in again if prompted.
+- Reverse proxies must preserve the original Host, `X-CMB-Device` and WebSocket subprotocols. Configure trusted proxies on the gateway. Update self-hosted shared relays for suggestions and refresh `requirements-relay.txt` for source installs.
+- When a connector update is pending, Codex, private-pipe ZCode and gateway-managed DeepSeek Harness restart by default after repeated idle checks. Choose to update on next launch in app management to defer it. **A forced restart may interrupt tasks.** For third-party Harness clients, update [DSH plugin 0.2.2](https://github.com/try2love/dsh-codex-mobile-bridge) in the existing profile and reload it after tasks finish.
+- Once you save session filters or grouping, v2.2.3 may fail to open that data directory. The gateway blocks incompatible switches. Before a manual downgrade, keep a copy of current data and use a backup compatible with the older version.
+
+### Contributors
+
+Thanks to everyone whose work we incorporated and adapted across clients.
+
+- [@mc373906408](https://github.com/mc373906408) contributed SSH reconnection, iOS cloud connectivity and host file references. [PR #321](https://github.com/try2love/codex-mobile-bridge/pull/321) [PR #322](https://github.com/try2love/codex-mobile-bridge/pull/322) [PR #334](https://github.com/try2love/codex-mobile-bridge/pull/334)
+- [@windowmmk](https://github.com/windowmmk) improved Antigravity history, progress and quotas, long-chat scrolling and Linux detection. [PR #324](https://github.com/try2love/codex-mobile-bridge/pull/324) [PR #328](https://github.com/try2love/codex-mobile-bridge/pull/328) [PR #329](https://github.com/try2love/codex-mobile-bridge/pull/329) [PR #330](https://github.com/try2love/codex-mobile-bridge/pull/330) [PR #331](https://github.com/try2love/codex-mobile-bridge/pull/331) [PR #332](https://github.com/try2love/codex-mobile-bridge/pull/332) [PR #351](https://github.com/try2love/codex-mobile-bridge/pull/351)
+- [@heiqiu47](https://github.com/heiqiu47) improved gateway settings and device management. [PR #333](https://github.com/try2love/codex-mobile-bridge/pull/333) [@dzrdzrdzr](https://github.com/dzrdzrdzr) optimized Windows process discovery. [PR #337](https://github.com/try2love/codex-mobile-bridge/pull/337)
+- [@GoTop](https://github.com/GoTop) improved offline context storage, session list reads, Claude model matching, error messages and paging. [PR #340](https://github.com/try2love/codex-mobile-bridge/pull/340) [PR #345](https://github.com/try2love/codex-mobile-bridge/pull/345) [PR #346](https://github.com/try2love/codex-mobile-bridge/pull/346) [PR #347](https://github.com/try2love/codex-mobile-bridge/pull/347) [PR #349](https://github.com/try2love/codex-mobile-bridge/pull/349)
+- [@pcj1997](https://github.com/pcj1997) contributed Codex suggestions, Space to accept, IME handling and shared relay support. [PR #352](https://github.com/try2love/codex-mobile-bridge/pull/352)
+
+---
+
 ## v2.2.4-preview.5 · 输入建议、回复朗读与远程连接体验升级
 <a id="v224-preview5"></a>
 

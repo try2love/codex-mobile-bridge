@@ -138,7 +138,7 @@ class DraftTests(unittest.TestCase):
         for frames, expected in (([turn, event], 'follow up'), ([event], None),
                                  ([turn, dict(event, session_id='other')], None),
                                  ([dict(turn, is_error=True), event], None), ([turn, event, turn], None)):
-            owned = SimpleNamespace(process=SimpleNamespace(stdout=map(json.dumps, frames)), active=False,
+            owned = SimpleNamespace(process=SimpleNamespace(stdout=map(json.dumps, frames)), active=False, notify=None,
                                     pending={}, events=[], condition=threading.Condition(), native='native', suggestion=None)
             _Owned._read(owned)
             self.assertEqual(owned.suggestion, expected)
@@ -192,6 +192,17 @@ class DraftTests(unittest.TestCase):
             self.assertNotIn('secret', sample.call_args.args[5])
             self.session['connectionState'] = 'detached'
             self.assertIsNone(self.read()['session']['composerPrediction'])
+        self.manager._adapter_call.assert_not_called()
+
+    def test_old_zcode_private_holder_never_receives_a_prediction(self):
+        self.provider = 'zcode'
+        self.session['model'] = 'account:test/Flash'
+        self.detail.update(native={'revision': 7}, capabilities={'inputPrediction': True})
+        self.reset()
+        self.manager.adapters['zcode'] = SimpleNamespace(pipe_revision=0)
+        self.assertEqual(self.read()['session']['composerPrediction'], {'status': 'update-required'})
+        with self.assertRaises(ValueError):
+            self.predict()
         self.manager._adapter_call.assert_not_called()
 
     def test_zcode_native_prediction_sends_only_the_attached_revision_and_account(self):

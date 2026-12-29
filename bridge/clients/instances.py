@@ -175,6 +175,9 @@ class ClientInstances:
             'profileInitialized': lambda: self.registry.pin_initialized_roots(selected.id)}
 
     def control(self, value):
+        if isinstance(value, dict) and value.get('operation') in ('applications', 'set-application'):
+            from bridge.clients.application_paths import control
+            return control(self.manager, value)
         allowed = {'action', 'operation', 'family', 'kind', 'label', 'home', 'application', 'entry', 'confirmed', 'distribution', 'user'}
         if not isinstance(value, dict) or set(value)-allowed:
             raise ValueError('独立配置管理请求无效')

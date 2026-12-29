@@ -264,7 +264,8 @@ class DesktopProjectionReuseTests(unittest.TestCase):
                 source = manager.call.side_effect
                 state = {'status': 'active'}
                 manager.call.side_effect = lambda *args: {**source(*args), 'session': dict(state)}
-                probe, _, _ = DesktopSessions.sync_watch_source(manager, provider, 'test')
+                probe, wait, _ = DesktopSessions.sync_watch_source(manager, provider, 'test')
+                self.addCleanup(wait.close)
                 with patch('bridge.clients.manager.time.monotonic', return_value=10) as now:
                     before = probe()
                     page = self.read(manager, 'recent', provider)

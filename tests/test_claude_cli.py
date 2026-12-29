@@ -672,6 +672,32 @@ class ClaudeCliContract(unittest.TestCase):
                 self.assertTrue(owned.condition.wait_for(lambda: owned.finished, timeout=1))
         terminate.assert_called_once_with(1234, 5678)
 
+    def test_native_frames_signal_after_cli_state_changes_without_writing(self):
+        process = Mock()
+        release = threading.Event()
+        result = threading.Event()
+        changed = threading.Event()
+
+        def frames():
+            release.wait(2)
+            yield json.dumps({'type': 'control_request', 'request_id': 'pending',
+                              'request': {'subtype': 'can_use_tool', 'tool_name': 'Bash'}})
+            result.wait(2)
+            yield json.dumps({'type': 'result', 'subtype': 'success'})
+
+        process.stdout = frames()
+        owned = _Owned(process, self.profile['origin'], self.native, str(self.cwd), notify=changed.set)
+        owned.active = True
+        release.set()
+        self.assertTrue(changed.wait(1))
+        self.assertIn('pending', owned.pending)
+        changed.clear()
+        result.set()
+        self.assertTrue(changed.wait(1))
+        self.assertFalse(owned.active)
+        self.assertFalse(owned.pending)
+        process.stdin.write.assert_not_called()
+
     def test_native_cancel_and_terminal_result_clear_pending_approval(self):
         for ending in ({'type': 'control_cancel_request', 'request_id': 'pending'},
                        {'type': 'result', 'subtype': 'error_during_execution'}):

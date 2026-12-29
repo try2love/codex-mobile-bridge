@@ -26,6 +26,10 @@ mod windows_helper;
 fn build_claude_helper(root: &Path) {
     let source = root.join("bridge/platforms/windows/claude-helper.cs");
     println!("cargo:rerun-if-changed={}", source.display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        source.with_file_name("executable-identity.cs").display()
+    );
     println!("cargo:rerun-if-changed=../tools/windows_helper.rs");
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("claude-bridge-helper.exe");
     let build = windows_helper::compiler(&source, &output)

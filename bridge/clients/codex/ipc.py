@@ -122,6 +122,7 @@ class DesktopIPC:
         self.hosted = False
         self.composer_predictions = False
         self.prediction_options = False
+        self.component_revision = None
         self.hosted_generation = None
         self.remote = None
         self.on_event = on_event or (lambda event: None)
@@ -247,6 +248,7 @@ class DesktopIPC:
                 params = {"clientType": "codex-mobile-bridge"}
                 if hosted:
                     params.update({key: hosted[key] for key in ('generation', 'controlToken')})
+                    params['componentRevision'] = 1
                     params['composerPrediction'] = 1
                     params['composerPredictionOptions'] = 1
                 result = self.request("initialize", params, timeout=5, deadline=deadline)
@@ -257,6 +259,7 @@ class DesktopIPC:
                             deadline is not None and time.monotonic() >= deadline):
                         raise IPCError("桌面读取超时；尚未取得实时会话状态。")
                     self.client_id = result["result"]["clientId"]
+                    self.component_revision = result['result'].get('componentRevision', 0) if hosted else None
                     self.composer_predictions = bool(hosted and result['result'].get('composerPrediction') == 1)
                     self.prediction_options = self.composer_predictions and result['result'].get('composerPredictionOptions') == 1
             except Exception:
@@ -454,6 +457,7 @@ class DesktopIPC:
                 if disconnected:
                     self.socket = None
                     self.client_id = None
+                    self.component_revision = None
                     self.composer_predictions = False
                     self.prediction_options = False
                     self.endpoint_identity = None

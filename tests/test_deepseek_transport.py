@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from bridge.clients.deepseek.adapter import DeepSeek
+from bridge.clients.deepseek.adapter import BRIDGE_REVISION, DeepSeek
 from bridge.clients.errors import BridgeUnavailable, HistoryPageTooLarge
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,7 +55,7 @@ class DeepSeekTransportTests(unittest.TestCase):
                 owner.bodies.append(json.loads(self.rfile.read(int(self.headers.get('Content-Length', '0')))))
                 owner.received.append((self.path, self.headers.get('Authorization')))
                 if owner.bodies[-1]['action'] == 'status':
-                    data = json.dumps({'connected': True, 'bridgeRevision': 13, 'error': 'Fixture rejected'}).encode()
+                    data = getattr(owner, 'status_response', None) or json.dumps({'connected': True, 'bridgeRevision': BRIDGE_REVISION, 'sessionEvents': True, 'error': 'Fixture rejected'}).encode()
                 else:
                     data = getattr(owner, 'response', None) or b'{"sessions":[],"capabilities":{}}'
                 self.send_response(owner.status)
@@ -81,6 +81,29 @@ class DeepSeekTransportTests(unittest.TestCase):
         profile.parent.mkdir(parents=True)
         profile.write_text('[]')
         self.adapter.ensure_installed()
+
+    def test_session_wait_is_authenticated_and_idle_timeouts_do_not_request_history(self):
+        self.response = json.dumps({'connected': True, 'bridgeRevision': BRIDGE_REVISION,
+                                    'sessionEvents': True, 'cursor': 'first'}).encode()
+        wait = self.adapter.native_watch('native')
+        self.assertEqual(wait.revision, 0)
+        wait((0, 0), .25)
+        self.assertEqual(wait.revision, 0)
+        self.response = b'{"cursor":"next"}'
+        wait((0, 0), .5)
+        self.assertEqual(wait.revision, 1)
+        self.assertEqual([x['action'] for x in self.bodies],
+                         ['status', 'status', 'watch-session', 'status', 'watch-session', 'status', 'watch-session'])
+        self.assertEqual(self.bodies[-1]['body'], {'cursor': 'first', 'waitMs': 500})
+        self.assertEqual(self.received, [('/mobile', 'Bearer fixture-secret')]*7)
+        self.response = b'{"cursor":false}'
+        with self.assertRaises(BridgeUnavailable):
+            wait((0, 1), .5)
+
+    def test_session_wait_rejects_old_hosts(self):
+        self.status_response = b'{"connected":true,"bridgeRevision":12}'
+        self.assertIsNone(self.adapter.native_watch('native'))
+        self.assertEqual([x['action'] for x in self.bodies], ['status'])
 
     def test_redirects_never_forward_connector_credentials(self):
         for code in (301, 302, 303, 307, 308):

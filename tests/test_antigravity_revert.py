@@ -259,9 +259,33 @@ class AntigravityRevertTests(unittest.TestCase):
             self.assertEqual(len(native), 2)
             self.assertFalse(self.calls)
 
+    def test_stop_hook_refreshes_only_this_surface_before_trajectory_cache_expires(self):
+        from bridge.clients.antigravity.hook_ipc import HookIPCServer
+
+        cli = self.adapter.cli
+        with closing(HookIPCServer(self.directory/'test-hooks', session_resolver=lambda p: p['sid'],
+                                   session_events=self.adapter.session_events)) as hooks:
+            self.adapter.hooks = hooks
+            probe, wait, _ = self.manager.sync_watch_source('antigravity', self.sid)
+            self.addCleanup(wait.close)
+            before = probe()
+            # Last content was already written. Only the callback changes.
+            from time import monotonic
+            cli._trajectories_cache.update(app=(monotonic(), {}, {CID}), ide=(monotonic(), {}, {'other'}))
+            self.assertEqual(self.adapter.watch_activity(self.sid)['status'], 'active')
+            hooks.dispatch_hook_event('stop', {'sid': 'other', 'fullyIdle': True})
+            self.assertEqual(before, probe())
+            hooks.dispatch_hook_event('stop', {'sid': self.sid, 'fullyIdle': True, 'terminationReason': 'MODEL_STOP'})
+            self.assertNotEqual(before, probe())
+            self.assertEqual(self.adapter.watch_activity(self.sid)['status'], 'idle')
+            self.assertIn('ide', cli._trajectories_cache)
+            self.assertFalse(self.calls)
+            self.adapter.hooks = None
+
     def test_live_detail_settles_after_cached_trajectory_without_reading_history_again(self):
         live = {CID}
-        probe, _, _ = self.manager.sync_watch_source('antigravity', self.sid)
+        probe, wait, _ = self.manager.sync_watch_source('antigravity', self.sid)
+        self.addCleanup(wait.close)
         with mock.patch.object(self.adapter, '_waiting_state', side_effect=lambda *args, **kw: ({}, set(live))), \
                 mock.patch.object(self.adapter.cli, 'current_model_quota', return_value={}), \
                 mock.patch.object(self.adapter.cli, 'context_window_metadata', return_value={}), \
@@ -288,7 +312,8 @@ class AntigravityRevertTests(unittest.TestCase):
         db.execute('PRAGMA journal_mode=WAL').fetchone()
         db.execute('INSERT INTO conversation_summaries (conversation_id, step_count) VALUES (?,1)', ('other',))
         db.commit()
-        probe, _, _ = self.manager.sync_watch_source('antigravity', self.sid)
+        probe, wait, _ = self.manager.sync_watch_source('antigravity', self.sid)
+        self.addCleanup(wait.close)
         store = self.adapter.store
         with mock.patch.object(store, 'summary_cursor', wraps=store.summary_cursor) as read:
             before = probe()
