@@ -4,7 +4,7 @@
 window.BridgeUpdates=(()=>{
   const listeners=new Set(),path='/api/updates';
   const legacyTopics=['clients','notifications','activity','list','session','queue','agents','terminal'];
-  let context,connection,timer,desired='',failures=0,hidden=false,preferStream=false,unsupported=false;
+  let context,connection,timer,leaving=false,desired='',failures=0,hidden=false,preferStream=false,unsupported=false;
   const visible=()=>context&&!hidden&&!document.hidden&&window.BridgeChatForeground!==false&&window.BridgePageLifecycle?.canRead()!==false&&
     !window.OfflineChatReader?.enabled&&(window.BridgeHotOffline?.canReadOnline?.()??navigator.onLine!==false);
   function stop(){
@@ -55,11 +55,17 @@ window.BridgeUpdates=(()=>{
     return ()=>{clearTimeout(listener.retry);listeners.delete(listener);sync();};
   }
   function sync(event,immediate=false){
-    const ready=visible(),keys=new Set();
+    const ready=visible(),keys=new Set(),returning=[];
+    if(window.BridgePageLifecycle?.phase==='leaving')leaving=true;
     for(const item of listeners){
       const resume=item.paused;
       item.paused=!!context&&!ready;
-      if(!ready||!item.active())continue;
+      if(!ready)continue;
+      const selected=item.active();
+      if(item.follow&&item.selected===false&&selected&&!resume&&!item.resume&&!context.legacySession&&
+         !unsupported&&!context.rejectedSpecs.has(item.key))returning.push(item);
+      item.selected=selected;
+      if(!selected)continue;
       keys.add(item.key);
       // A new subscription can start at the latest revision without ever
       // announcing changes that happened while its reader was suspended.
@@ -76,11 +82,21 @@ window.BridgeUpdates=(()=>{
     if(key===desired&&(timer||connection?.key===key))return;
     clearTimeout(timer);timer=null;desired=key;
     if(!sorted.length){stop();preferStream=false;return;}
-    if(immediate){stop();void open(key,sorted);return;}
+    if(immediate||returning.length){
+      stop();void open(key,sorted);
+      // A retained timeline already has its rows. Revalidate when the user
+      // selects it, in parallel with the new stream, just like a fresh open.
+      for(const item of returning)invalidate(item);
+      return;
+    }
     // Hold the active stream until layout and provider changes settle.
-    timer=setTimeout(()=>{stop();void open(key,sorted);},80);
+    // An outgoing document may still paint during a network reload. Only a
+    // cancelled navigation needs its own stream back. Ordinary foregrounding
+    // and a BFCache pageshow keep their regular schedule.
+    timer=setTimeout(()=>{stop();void open(key,sorted);},leaving?300:80);
   }
   async function open(key,allKeys){
+    leaving=false;
     const current=context,stream=connection={key,abort:new AbortController()};
     for(const item of listeners)if(item.resume&&allKeys.includes(item.key)){
       item.resume=false;
@@ -206,6 +222,9 @@ window.BridgeUpdates=(()=>{
           !window.BridgeChannelLink?.alternate&&!preferStream&&typeof WebSocket==='function'){
         // The ordinary gateway gives the browser an upgrade; proxies that
         // cannot upgrade can deliver the same invalidations as a stream.
+        let posted;
+        stream.follow=specs.find(spec=>spec.follow)?.follow;
+        if(stream.follow)stream.posted=new Promise(resolve=>{posted=resolve;});
         try{
           const address=new URL(path,location.href);
           address.protocol=address.protocol==='https:'?'wss:':'ws:';
@@ -215,7 +234,10 @@ window.BridgeUpdates=(()=>{
           await new Promise((resolve,reject)=>{
             const socket=stream.socket=new WebSocket(address.href,protocols);
             watch();
-            socket.onopen=()=>{if(matches())socket.send(body);};
+            socket.onopen=()=>{
+              if(matches())socket.send(body);
+              posted?.();stream.posted=null;
+            };
             socket.onmessage=event=>{
               if(!matches())return;
               try{receive(event.data);received=true;watch();}
@@ -245,6 +267,7 @@ window.BridgeUpdates=(()=>{
           }
           preferStream=true;
         }finally{
+          posted?.();stream.posted=null;
           if(!received&&stream.abort.signal.reason==='timeout')preferStream=true;
           clearTimeout(watchdog);stream.socket?.close();stream.socket=null;
         }
@@ -318,7 +341,7 @@ window.BridgeUpdates=(()=>{
   }
   for(const name of ['online','offline','bridge-chat-foreground','pagehide','pageshow']){
     window.addEventListener(name,event=>{
-      if(event.type==='pagehide')hidden=true;
+      if(event.type==='pagehide'){hidden=true;leaving=false;}
       if(event.type==='pageshow')hidden=false;
       sync();
     });
@@ -339,7 +362,17 @@ window.BridgeUpdates=(()=>{
   window.addEventListener('bridge-page-read-state',sync);
   document.addEventListener('bridge-hot-offline',sync);
   document.addEventListener('visibilitychange',sync);
-  return {listen,sync,canFollow:()=>context?.topics.has('session')&&!context.legacySession&&!unsupported,bind(csrf,rejected,topics){stop();context={csrf,rejected,topics:new Set(Array.isArray(topics)?topics:legacyTopics),rejectedSpecs:new Set()};failures=0;preferStream=false;unsupported=false;for(const listener of listeners){listener.resume=listener.dirty=false;listener.head=undefined;listener.failures=0;}sync();},
+  // A cached first screen can overlap the WebSocket upgrade. Wait only for
+  // the subscribe frame to leave this page, never for a reply or reconnect.
+  function beforeRead(follow){
+    if(!follow||connection?.follow!==follow||!connection.posted)return;
+    const sent=connection.posted;
+    return new Promise(resolve=>{
+      const timer=setTimeout(resolve,120);
+      sent.then(()=>{clearTimeout(timer);resolve();});
+    });
+  }
+  return {listen,sync,beforeRead,canFollow:()=>context?.topics.has('session')&&!context.legacySession&&!unsupported,bind(csrf,rejected,topics){stop();context={csrf,rejected,topics:new Set(Array.isArray(topics)?topics:legacyTopics),rejectedSpecs:new Set()};failures=0;preferStream=false;unsupported=false;for(const listener of listeners){listener.resume=listener.dirty=false;listener.head=undefined;listener.failures=0;}sync();},
     suspend(){
       context=null;
       for(const item of listeners){item.resume=item.dirty=item.paused=false;item.head=undefined;}

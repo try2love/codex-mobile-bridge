@@ -314,6 +314,8 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
   if(mode!=='body'&&known?.network&&known.cold&&source==='manual'&&window.CodexBridgeNativeOffline&&cache.localHints)
     known=await chatSyncWithin(()=>cache.localHints(target.scope,mode,params,known,preview),
       preview&&known.nativeBinding?chatArchiveWait:50)||known;
+  if(mode==='recent'&&target.follow&&known?.has('ifVersion')&&!known.bans?.size)
+    await window.BridgeUpdates?.beforeRead?.(target.follow);
   if(mode!=='body'&&known?.resident){
     if(cache?.resident?.get(target.scope)?.bodyEpoch!==null&&[...known.resident.values()].some(row=>row.bodyHash))
       await chatPrefixHints(known,cache,target.scope);

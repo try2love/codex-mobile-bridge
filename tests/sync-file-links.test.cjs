@@ -1140,10 +1140,10 @@ test('warm validators belong to at most three selected chats and never extend th
 });
 
 test('a discarded gateway window retries once with explicit versions and honors current permissions',async()=>{
- const f=await fixture(),calls=[];
- f.window.BridgeUpdates={canFollow:()=>true};
+ const f=await fixture(),calls=[],gates=[];
+ f.window.BridgeUpdates={canFollow:()=>true,beforeRead:id=>gates.push(id)};
  f.cache.write=async()=>null;
- const target={scope:f.scope,follow:'a'.repeat(24),url:'/fixture/sync',request:async url=>{
+ const target={scope:f.cache.scope('claude','local','new'),follow:'a'.repeat(24),url:'/fixture/sync',request:async url=>{
   const q=new URL(url,'https://fixture').searchParams;
   calls.push(q);
   if(calls.length===1)return {...f.page,frame:'f'.repeat(24),warm:true};
@@ -1151,7 +1151,9 @@ test('a discarded gateway window retries once with explicit versions and honors 
   return {...f.page,notModified:true,meta:{access:{canSend:false}},rows:[]};
  }};
  await f.read(target,'recent',{},'manual',()=>true);
+ assert.equal(gates.length,0);
  const next=await f.read(target,'recent',{},'manual',()=>true);
+ assert.deepEqual(gates,[target.follow]);
  assert.equal(calls.length,3);
  assert.equal(calls[1].get('resume'),'1');
  assert.equal(calls[1].has('known'),false);

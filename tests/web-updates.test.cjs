@@ -494,11 +494,17 @@ test('a selected session opens immediately, discards an outgoing reload and down
  f.updates.bind('csrf',assert.fail,['session']);
  const stop=f.updates.listen(spec,head=>seen.push(head?.cursor),{immediate:true,catchUp:true});
  await tick();
- const first=sockets[0];first.onopen();assert.equal(first.spec.follow,spec.follow);
+ let posted=false;
+ assert.equal(f.updates.beforeRead('b'.repeat(24)),undefined);
+ const gate=f.updates.beforeRead(spec.follow).then(()=>{posted=true;});
+ await tick();assert.equal(posted,false);
+ const first=sockets[0];first.onopen();await gate;assert.equal(posted,true);
+ assert.equal(first.spec.follow,spec.follow);
  first.push({cursor:'0123456789abcdef.1'});await tick();
  assert.deepEqual(seen,['0123456789abcdef.1']);
- f.window.BridgePageLifecycle={canRead:()=>false};f.window.dispatchEvent(new Event('bridge-page-read-state'));
+ f.window.BridgePageLifecycle={phase:'leaving',canRead:()=>false};f.window.dispatchEvent(new Event('bridge-page-read-state'));
  f.window.BridgePageLifecycle={canRead:()=>true};f.window.dispatchEvent(new Event('bridge-page-read-state'));
+ assert.ok([...f.timers.values()].some(timer=>timer.ms===300));
  f.window.dispatchEvent(new Event('pagehide'));await tick();assert.equal(seen.length,1);
  f.window.dispatchEvent(new Event('pageshow'));await f.open();
  assert.equal(seen.length,2);assert.equal(seen.at(-1),undefined);
@@ -507,5 +513,28 @@ test('a selected session opens immediately, discards an outgoing reload and down
  assert.deepEqual(sockets[2].spec,{kind:'session',id:'one'});
  sockets[2].push({cursor:'0123456789abcdef.1'});await tick();
  assert.equal(seen.at(-1),undefined);
+ stop();
+});
+
+test('selecting a retained foreground chat starts one validation alongside its subscription',async()=>{
+ const sockets=[];
+ class WebSocket{
+  constructor(){sockets.push(this);}
+  send(){}
+  close(){}
+ }
+ const f=fixture({WebSocket}),spec={kind:'session',id:'one',follow:'a'.repeat(24)};
+ let active=false,reads=0;
+ f.updates.bind('csrf',assert.fail,['session']);
+ const stop=f.updates.listen(spec,async()=>{
+  await f.updates.beforeRead(spec.follow);
+  reads++;
+ },{active:()=>active,catchUp:true});
+ active=true;f.updates.sync();f.updates.sync();await tick();
+ assert.equal(sockets.length,1);assert.equal(reads,0);
+ sockets[0].onopen();await tick();assert.equal(reads,1);
+ active=false;f.updates.sync();active=true;f.updates.sync();
+ assert.equal(sockets.length,2);await runTimer(f,120);
+ assert.equal(reads,2,'a stalled handshake must release the read');
  stop();
 });
