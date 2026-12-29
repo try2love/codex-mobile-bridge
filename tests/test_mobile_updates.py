@@ -48,6 +48,14 @@ def completed(service, job):
 
 
 class MobileUpdateTests(unittest.TestCase):
+    def test_catalog_skips_non_ascii_version_digits(self):
+        from bridge.features.updates.release_catalog import release_assets
+
+        for version in ('2.0.3٣', '2.0.3-rc.1٣'):
+            with self.subTest(version=version):
+                invalid = json.loads(json.dumps(row()).replace('2.0.3', version))
+                self.assertEqual(release_assets([invalid, row()]), release_assets([row()]))
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(dir=support.ROOT / '.tmp')
         self.service = fixture_service(self.temp.name)
