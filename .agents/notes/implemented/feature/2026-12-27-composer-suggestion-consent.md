@@ -10,7 +10,7 @@ Status: implemented
 
 默认复用[桌面已生成的建议](2026-12-27-codex-message-prediction.md)。没有建议时，只有用户点按“生成输入建议”才授权当前轮次的一次采样。入口提示额度消耗。采用建议只填入草稿，发送仍由用户决定。
 
-各接入共用输入框的前台判断、[空草稿检查](2026-12-28-suggestion-draft-boundary.md)、输入法处理和内存缓存。接入方负责证明建议属于当前会话。本机 Codex 桌面适配器和网关协商 `composerPrediction` 后才复用桌面候选。各接入的独立生成范围见[输入建议设置](2026-12-28-composer-suggestion-settings.md)。
+各接入共用输入框的前台判断、[空草稿检查](2026-12-28-suggestion-draft-boundary.md)、输入法处理和本机缓存。接入方负责证明建议属于当前会话。本机 Codex 桌面适配器和网关协商 `composerPrediction` 后才复用桌面候选。各接入的独立生成范围见[输入建议设置](2026-12-28-composer-suggestion-settings.md)。
 
 ### 同步和失效
 
@@ -29,8 +29,10 @@ Status: implemented
 
 ## Consequences
 
-桌面最多缓存 128 个会话，手机最多保留 32 个账号、会话和轮次组合。建议正文不进入离线历史。失去原连接、切换归属或清除缓存后可能读不到之前的建议。首次读取会多带一个标识，以拒绝旧请求和迟到的结果。桌面自身发起的采样仍由桌面控制。
+桌面最多缓存 128 个会话。最后一个查看者离开时保留已完成的建议，丢弃未完成的请求。重新接入时核对本机归属、提供方、工作目录和轮次。
+
+客户端本机最多保存 32 条建议或忽略记录。重进会话时核对网关、主机、账号、会话、轮次、来源和当前建议标识。恢复不发起采样。采用或忽略后只记状态，退出登录时清除。身份不全或本地存储不可用时只用内存。建议正文不进入离线历史。失去原连接、切换归属或清除缓存后可能读不到之前的建议。首次读取会多带一个标识，以拒绝旧请求和迟到的结果。桌面自身发起的采样仍由桌面控制。
 
 ## Testing
 
-`tests/test_hosted_desktop.py` 和 `tests/test_update_subscriptions.py` 覆盖旧版握手、先到的建议、归属变化、撤回、订阅替换、多端并发和长回复复用。`tests/composer-prediction.test.cjs` 与 `tests/browser/composer-toolbar.spec.cjs` 覆盖主动生成、失败重读、输入法、离线草稿和后台切换。
+`tests/test_hosted_desktop.py` 和 `tests/test_update_subscriptions.py` 覆盖旧版握手、先到的建议、归属变化、撤回、订阅替换、多端并发和长回复复用。`tests/composer-prediction.test.cjs` 与 `tests/browser/composer-toolbar.spec.cjs` 覆盖主动生成、失败重读、输入法、离线草稿、后台切换、重新进入和刷新后的采纳与忽略。

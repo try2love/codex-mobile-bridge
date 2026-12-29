@@ -91,6 +91,17 @@ class ComposerPredictions:
         if not keep_identity:
             self.observed.pop(thread_id, None)
 
+    def release(self, tid):
+        # Drop the observation and fence in-flight samples. A fresh attach must
+        # verify the same local thread, provider, cwd and turn before reuse.
+        row = self.entries.get(tid)
+        if (row and row.text and tid in self.sessions.joined and self._identity(tid) == row.identity
+                and prediction_turn(self.sessions.states.get(tid) or {}) == row.turn):
+            self.entries[tid] = _Entry(tid, row.turn, row.identity, token=row.token, text=row.text)
+            self.observed.pop(tid, None)
+        else:
+            self.forget(tid)
+
     def remember(self, thread):
         tid = thread['id']
         identity = _identity(thread)

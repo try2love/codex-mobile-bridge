@@ -61,7 +61,9 @@ class ComposerToolbar {
       const settingsKey = account && target.preferenceScope
         ? 'bridge-suggestion:' + JSON.stringify([...target.preferenceScope, view.provider, account]) : defaultsKey;
       const turn = hint?.sourceTurnId;
-      const key = JSON.stringify([...target.identity, account, turn]);
+      const key = JSON.stringify([target.preferenceScope, ...target.identity, account, turn, hint?.source]);
+      const persist = !!(target.hasSession && target.preferenceScope?.[0] && target.preferenceScope[1] &&
+        account && turn && hint?.id);
       const running = target.busy || view.status === 'active' || view.requests?.length || view.goal?.status === 'active';
       if (!settings && running) return null;
       const blocked = running || view.connecting || view.loadingHistory || view.activating;
@@ -73,7 +75,7 @@ class ComposerToolbar {
       const reason = blocked ? '请等待当前任务和待确认操作结束' :
         updateNeeded ? '接入组件待更新，请在应用管理中查看' :
         !target.hasSession || available ? '' : target.reason || '当前接入暂不支持单独生成建议';
-      return {key, path: target.path, turn, token: hint?.id || key, status: available ? hint.status : 'unavailable',
+      return {key, persist, path: target.path, turn, token: hint?.id || key, status: available ? hint.status : 'unavailable',
         account, settingsKey, defaultsKey, name: target.name, reason, running, independent: target.independent,
         manageUpdate: updateNeeded ? target.manageUpdate : null,
         source: hint?.source, reuseNative: !target.independent || target.reuseNative,
@@ -1029,6 +1031,8 @@ class ComposerToolbar {
 
 // Keep native suggestions outside the draft until the user explicitly accepts.
 class ComposerPrediction {
+  static resultsKey = 'bridge-composer-predictions-v1';
+
   constructor(toolbar, context, request, notify = () => {}, catalog, effortName) {
     this.toolbar = toolbar;
     this.context = context;
@@ -1063,9 +1067,14 @@ class ComposerPrediction {
           (event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey));
       if (skipSpace) return;
       if (event.key === 'Escape') {
-        if (this.key) this.remember(this.key, {dismissed: true});
+        const scope = this.scope();
+        if (this.key && scope?.key === this.key && scope.token === this.token) this.remember(scope, {dismissed: true});
         this.clear();
         return;
+      }
+      if (event.key === 'Tab' && event.cancelable && !event.defaultPrevented && !event.repeat &&
+          !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !toolbar.menu?.open) {
+        this.accept(event);
       }
       if (event.key === ' ' && event.cancelable) this.accept(event);
     });
@@ -1092,7 +1101,14 @@ class ComposerPrediction {
       }
     }
     for (const event of ['bridge-auth-lost', 'bridge-logged-out']) {
-      listen(document, event, () => { this.settings?.close(); this.review?.close(); this.cache.clear(); this.generating = this.requesting = null; this.clear(); });
+      listen(document, event, () => {
+        this.settings?.close();
+        this.review?.close();
+        this.cache.clear();
+        try { localStorage.removeItem(ComposerPrediction.resultsKey); } catch {}
+        this.generating = this.requesting = null;
+        this.clear();
+      });
     }
   }
   dispose() {
@@ -1103,9 +1119,37 @@ class ComposerPrediction {
     this.cache.clear();
     this.clear();
   }
-  remember(key, value) {
+  storedResults() {
+    try {
+      return new Map(JSON.parse(localStorage.getItem(ComposerPrediction.resultsKey) || '[]').slice(-32));
+    } catch { return new Map(); }
+  }
+  cacheResult(key, value) {
     this.cache.set(key, value);
     if (this.cache.size > 32) this.cache.delete(this.cache.keys().next().value);
+  }
+  remember(scope, value) {
+    if (value) this.cacheResult(scope.key, value);
+    else this.cache.delete(scope.key);
+    if (!scope.persist || value?.failed) return;
+    // Both toolbars share this bounded list. Never save the request, settings or history.
+    const rows = this.storedResults();
+    rows.delete(scope.key);
+    if (value) rows.set(scope.key, {token: scope.token, ...value});
+    try { localStorage.setItem(ComposerPrediction.resultsKey, JSON.stringify([...rows].slice(-32))); } catch {}
+  }
+  restoreResult(scope) {
+    if (!scope.persist || this.cache.has(scope.key) ||
+        (this.restoredKey === scope.key && this.restoredToken === scope.token)) return;
+    this.restoredKey = scope.key;
+    this.restoredToken = scope.token;
+    const row = this.storedResults().get(scope.key);
+    if (row?.token !== scope.token) return;
+    if (row.dismissed === true) this.cacheResult(scope.key, {dismissed: true});
+    else if (typeof row.text === 'string' && row.text.trim() && !row.text.trimStart().startsWith('/') &&
+        [...row.text].length <= 500 && !/[\p{Cc}\p{Cs}\u2028-\u202e\u2066-\u2069]/u.test(row.text)) {
+      this.cacheResult(scope.key, {token: row.token, text: row.text, direct: row.direct === true});
+    }
   }
   restore(scope) {
     const prefs = globalThis.window?.BridgeLocalChatSettings;
@@ -1133,10 +1177,12 @@ class ComposerPrediction {
         (!manual && (this.input.disabled || this.input.readOnly))) return null;
     const scope = this.activeContext();
     if (!scope) return null;
+    if (scope.status === 'available' || scope.status === 'ready') this.restoreResult(scope);
     const cached = this.cache.get(scope.key);
+    const direct = cached?.direct && cached.token === scope.token;
     if (!manual && (cached?.dismissed || scope.status === 'unavailable' ||
-        (!cached?.direct && !this.autoDisplay(scope)))) return null;
-    if (scope.status === 'available' && cached?.token === scope.token && cached.direct) {
+        (!direct && !this.autoDisplay(scope)))) return null;
+    if (scope.status === 'available' && direct) {
       return {...scope, status: 'ready'};
     }
     return scope;
@@ -1156,7 +1202,7 @@ class ComposerPrediction {
     if (!text || this.input.placeholder !== text || event?.isComposing || !scope ||
         scope.key !== this.key || scope.token !== this.token || scope.status !== 'ready') return false;
     if (!inserted) event?.preventDefault();
-    this.remember(this.key, {dismissed: true});
+    this.remember(scope, {dismissed: true});
     this.clear();
     this.input.value = text;
     this.input.setSelectionRange(text.length, text.length);
@@ -1203,12 +1249,12 @@ class ComposerPrediction {
       const result = await this.request({path, turn, token, generate: false}, controller.signal);
       if (!current() || typeof result?.text !== 'string' || !result.text.trim()) return;
       this.text = result.text;
-      this.remember(scope.key, {token: scope.token, text: this.text});
+      this.remember(scope, {token: scope.token, text: this.text});
       this.toolbar.syncPlaceholder();
     } catch {
       // Missing suggestions leave the ordinary placeholder and draft untouched.
     } finally {
-      if (current() && !this.text) this.remember(scope.key, {token: scope.token, failed: true});
+      if (current() && !this.text) this.remember(scope, {token: scope.token, failed: true});
       if (this.controller === controller) this.controller = null;
       this.toolbar.requestSync?.();
     }
@@ -1268,7 +1314,7 @@ class ComposerPrediction {
           this.generating = null;
           return;
         }
-        this.remember(scope.key, {token: scope.token, text: result.text, direct: true});
+        this.remember(scope, {token: scope.token, text: result.text, direct: true});
         if (this.scope(false, true) && (this.input.disabled || this.input.readOnly)) this.preview(scope, result.text);
         this.generating = null;
         return;
@@ -1333,7 +1379,7 @@ class ComposerPrediction {
         close: () => {
           this.settings = null;
           if (JSON.stringify(previous) !== JSON.stringify(this.preferences(scope))) {
-            if (this.cache.get(scope.key)?.direct) this.cache.delete(scope.key);
+            if (this.cache.get(scope.key)?.direct) this.remember(scope, null);
             if (this.generating === scope.token) this.generating = null;
           }
           this.toolbar.requestSync();
@@ -1361,7 +1407,7 @@ class ComposerPrediction {
     const adopt = ComposerUI.textButton('采用建议', () => {
       close();
       if (!current() || this.input.disabled || this.input.readOnly) return;
-      this.remember(scope.key, {dismissed: true});
+      this.remember(scope, {dismissed: true});
       this.clear();
       this.input.value = text;
       this.input.dispatchEvent(new Event('input', {bubbles: true}));
@@ -1387,7 +1433,7 @@ class ComposerPrediction {
       const live = this.scope(false, true);
       if (live?.key !== scope.key || live.token !== token) return;
       if (!result?.text) return this.notify('暂无输入建议');
-      this.remember(scope.key, {token, text: result.text});
+      this.remember(scope, {token, text: result.text});
       this.preview(scope, result.text);
     } catch {
       if (this.scope(false, true)?.key === scope.key) this.notify('暂时无法生成输入建议');
@@ -1441,7 +1487,7 @@ class ComposerPrediction {
     if (button.disabled !== disabled) button.disabled = disabled;
     const label = scope.manageUpdate ? '接入组件待更新' : scope.status === 'unavailable' ? '输入建议' : review ? '查看建议' : ready ? '采用建议' : retry ? '重新读取建议' : generate ? '生成输入建议'
       : scope.status === 'empty' ? '暂无输入建议' : scope.status === 'ready' ? '正在读取建议…' : '正在生成输入建议…';
-    const detail = scope.reason ? ComposerUI.t(scope.reason) : ready ? ComposerUI.t('也可按空格填入草稿')
+    const detail = scope.reason ? ComposerUI.t(scope.reason) : ready ? ComposerUI.t('也可按空格或 Tab 填入草稿')
       : generate && scope.source === 'claude-code-confirm' ? ComposerUI.t('确认后使用本机 Claude Code')
       : generate ? ComposerUI.t(scope.optionsVersion === undefined
         ? '旧版接入使用默认提示词，可能消耗模型额度' : '仅本次，可能消耗模型额度') : '';

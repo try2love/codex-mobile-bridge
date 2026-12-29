@@ -161,8 +161,8 @@ class HostedSessions(AppServerSessions):
             subscribers.discard(subscriber)
             if not subscribers:
                 self.subscribers.pop(thread_id, None)
+                self.predictions.release(thread_id)
                 self.thread_hosts.pop(thread_id, None)
-                self.predictions.forget(thread_id)
                 # Local observation cleanup is not a native disconnect. In
                 # particular a failed cold-chat follow shares its socket with
                 # already connected chats and must not close that transport.

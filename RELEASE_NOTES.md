@@ -7,7 +7,7 @@
 
 - 长回复只同步新增部分，重新打开聊天时按需补齐正文。修复超长回复末尾显示不全、Claude 本地和 SSH 会话翻页遗漏消息的问题。可为各客户端分别保存会话来源和分组。[#336](https://github.com/try2love/codex-mobile-bridge/issues/336) [PR #349](https://github.com/try2love/codex-mobile-bridge/pull/349)
 - 在 Codex、Claude、DeepSeek、ZCode 和 Antigravity 中按文件查看修改，展开可核实的上下文。手机离线也能读到已保存的片段。工具明确给出等待时间时，聊天里会显示倒计时。
-- 输入框为空时，按空格可采用当前会话已有的建议，编辑后自行发送。手动生成建议可能消耗模型额度。任务运行、输入法组词或已有草稿时，建议会让开。[#93](https://github.com/try2love/codex-mobile-bridge/issues/93) [PR #352](https://github.com/try2love/codex-mobile-bridge/pull/352)
+- 在本机重新打开同一会话时，可继续使用当前轮次尚未采纳或忽略的建议。输入框为空时，按空格或在电脑网页上按 Tab 填入草稿，编辑后自行发送。手动生成可能消耗模型额度，恢复已有建议不会重新生成。[#93](https://github.com/try2love/codex-mobile-bridge/issues/93) [PR #352](https://github.com/try2love/codex-mobile-bridge/pull/352)
 - 任务运行时，刷新已显示的执行步骤不再让前面的文字上下跳动。
 - 点按朗读按钮，用手机的系统声音听模型的进度说明或最终回复，可暂停、跳转和调速。自动朗读默认关闭，开启后只读新完成的最终回复。切换聊天或退到后台会停止播放。通过「＋」或 `/skills` 选择技能。
 - 在支持的本地会话中可选择电脑上的文件或文件夹。Cowork 限于已授权目录，ZCode 仅支持文件，确认后才发送文件内容。
@@ -46,7 +46,7 @@ Pick up a desktop conversation on your phone, follow a long reply as it streams 
 
 - Long replies sync incrementally and load missing text on demand. This fixes truncated replies and gaps in local and SSH Claude history. Save source filters and grouping separately for each client. [#336](https://github.com/try2love/codex-mobile-bridge/issues/336) [PR #349](https://github.com/try2love/codex-mobile-bridge/pull/349)
 - Review changes by file in Codex, Claude, DeepSeek, ZCode and Antigravity. Expand verified context and read saved excerpts offline on mobile. Timed tool waits show a countdown.
-- Press Space in an empty composer to accept an existing suggestion. Edit it and send it yourself. Generating a suggestion on demand may use model credits. Suggestions stay hidden during active turns, text composition and editing. [#93](https://github.com/try2love/codex-mobile-bridge/issues/93) [PR #352](https://github.com/try2love/codex-mobile-bridge/pull/352)
+- Reopen a chat on the same device to see the current turn’s suggestion unless you accepted or dismissed it. In an empty composer, press Space or, on desktop web, Tab to fill the draft. You decide when to send it. Manual generation may use model credits. Restoring a suggestion never generates another one. [#93](https://github.com/try2love/codex-mobile-bridge/issues/93) [PR #352](https://github.com/try2love/codex-mobile-bridge/pull/352)
 - Fixed a jump in the text above a running task when already visible steps refreshed.
 - Tap to hear progress messages or final replies in the phone’s system voice. Pause, seek or change speed. Automatic playback is off by default and reads only new final replies. Switching chats or leaving the app stops playback. Pick skills from **+** or `/skills`.
 - Choose computer files and folders in supported local sessions. Cowork stays within authorized mounts. ZCode accepts files only and sends their contents after confirmation.

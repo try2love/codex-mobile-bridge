@@ -579,6 +579,39 @@ class HostedSessionTests(unittest.TestCase):
         self.assertIn('t', self.sessions.joined)
         self.sessions.on_disconnect.assert_not_called()
 
+    def test_prediction_reentry_preserves_completed_sample_but_fences_late_replies(self):
+        self.sessions.retain('t', 'subscriber')
+        self.desktop_prediction()
+        old = self.sessions.predictions.describe('t')
+        with patch.object(self.router, 'write'):
+            self.desktop_prediction('迟到')
+        request_id = next(iter(self.router.pending))
+        self.sessions.release('t', 'subscriber')
+        self.assertIsNone(self.sessions.predictions.describe('t'))
+        self.sessions.retain('t', 'other')
+        self.router.from_native({'id': request_id, 'result': self.sample_result})
+        self.assertEqual(self.sessions.predictions.describe('t'), old)
+
+    def test_manual_prediction_reentry_and_account_change_while_away(self):
+        self.sessions.retain('t', 'subscriber')
+        self.sample_result = {'sourceTurnId': 'turn', 'text': '{"suggestion":"手动生成"}'}
+        done = threading.Event()
+        store = self.sessions.predictions
+        store.notify = lambda tid: done.set() if store.describe(tid)['status'] == 'ready' else None
+        self.sessions.call('t', 'thread-follower-prediction', self.prediction_request())
+        self.assertTrue(done.wait(2))
+        old = store.describe('t')
+        self.assertEqual(old['text'], '手动生成')
+        self.sessions.release('t', 'subscriber')
+        self.sessions.retain('t', 'other')
+        self.assertEqual(store.describe('t'), old)
+        store.notify = lambda tid: None
+        self.sessions.release('t', 'other')
+        self.router.from_native({'method': 'account/updated', 'params': {}})
+        self.sessions.retain('t', 'new')
+        self.assertNotIn('text', store.describe('t'))
+        self.assertNotEqual(store.describe('t')['id'], old['id'])
+
     def test_prediction_release_discards_cache_and_late_app_replies(self):
         self.sessions.retain('t', 'subscriber')
         self.desktop_prediction()
