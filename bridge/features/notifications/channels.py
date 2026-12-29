@@ -1102,9 +1102,17 @@ class Notifications:
             if message.get('type') != 'agentMessage' and message.get('role') != 'assistant':
                 continue
             text = message.get('text') or message.get('content')
-            if isinstance(text, str) and text.strip():
-                text = ' '.join(text.split())
-                return text[:280] + ('…' if len(text) > 280 else '')
+            if isinstance(text, str):
+                # Bound both the number and size of pieces. A single CJK line
+                # can be megabytes, and whitespace may span the preview edge.
+                parts, length = [], 0
+                for word in re.finditer(r'\S{1,281}', text):
+                    length += (1 if parts else 0) + len(word[0])
+                    parts.append(word[0])
+                    if length > 280:
+                        return ' '.join(parts)[:280] + '…'
+                if parts:
+                    return ' '.join(parts)
         return ''
 
     def _dispatch(self, config, row, title, channel, target, keys, completed, *, answer_previews=None):
@@ -1263,6 +1271,7 @@ class Notifications:
                 key = (row['host'], row['id'])
                 self.candidates[key] = row
                 self.dormant.discard(key)
+        discovery_done = time.monotonic()
         with self.lock:
             watches = [r for r in self._selected() if (r['host'], r['id']) not in self.dormant] if targets else []
             changed = False
@@ -1316,30 +1325,36 @@ class Notifications:
                 session.watched = True
                 self.attached[(row['host'], row['id'])] = session
                 with self.lock:
+                    # Preferences and delivery use their own locks and disk.
+                    # Keep the native reader free to publish snapshots and stops.
+                    rows = self.watches()
+                    current = self._effective(row, legacy_rows=rows)
                     with session.condition:
                         metadata = {k: session.state[k] for k in ('title', 'cwd') if (session.state or {}).get(k)}
-                        rows = self.watches()
-                        legacy = next((r for r in rows if r['id'] == row['id'] and r['host'] == row['host']), None)
-                        if legacy is not None and any(legacy.get(k) != v for k, v in metadata.items()):
-                            legacy.update(metadata)
-                            write_json(self.data_dir/'notification-watches.json', rows)
-                        current = self._effective(row)
-                        if not session.connected:
-                            # Allow an asynchronous initial snapshot to arrive, then
-                            # retire unanswered probes until a later discovery.
-                            if hasattr(source, 'release_notification_session') and time.monotonic() >= session.notification_probe_until and source.release_notification_session(session):
-                                key = (row['host'], row['id'])
-                                self.dormant.add(key)
-                                self.candidates.pop(key, None)
-                                self.attached.pop(key, None)
-                            continue  # Saved history is not a live pending approval.
-                        requests = session.pending_requests()
-                        live_running = session.state.get('threadRuntimeStatus', {}).get('type') == 'active' or any(t.get('status') == 'inProgress' for t in ordered_turns(session.state))
-                        self.mobile_push.update_activity(row, 'waiting' if requests else 'running' if live_running else 'ready')
-                        title = session.state.get('title') or '聊天'
-                        turns = [{k: t[k] for k in ('turnId', 'status', 'willRetry') if k in t} for t in ordered_turns(session.state)]
-                        previews = {t['turnId']: self._answer_preview(t) for t in ordered_turns(session.state)
-                                    if t.get('turnId')} if config.get('includeAnswer') else {}
+                        connected = session.connected
+                        if connected:
+                            requests = session.pending_requests()
+                            native_turns = ordered_turns(session.state)
+                            live_running = session.state.get('threadRuntimeStatus', {}).get('type') == 'active' or any(
+                                t.get('status') == 'inProgress' for t in native_turns)
+                            title = session.state.get('title') or '聊天'
+                            turns = [{k: t[k] for k in ('turnId', 'status', 'willRetry') if k in t} for t in native_turns]
+                            previews = {t['turnId']: self._answer_preview(t) for t in native_turns
+                                        if t.get('turnId')} if config.get('includeAnswer') else {}
+                        elif (hasattr(source, 'release_notification_session') and time.monotonic() >= session.notification_probe_until
+                              and source.release_notification_session(session)):
+                            # Retire unanswered probes until a later discovery.
+                            key = (row['host'], row['id'])
+                            self.dormant.add(key)
+                            self.candidates.pop(key, None)
+                            self.attached.pop(key, None)
+                    legacy = next((r for r in rows if r['id'] == row['id'] and r['host'] == row['host']), None)
+                    if legacy is not None and any(legacy.get(k) != v for k, v in metadata.items()):
+                        legacy.update(metadata)
+                        write_json(self.data_dir/'notification-watches.json', rows)
+                    if not connected:
+                        continue  # Saved history is not a live pending approval.
+                    self.mobile_push.update_activity(row, 'waiting' if requests else 'running' if live_running else 'ready')
                     completed_keys = {channel: self._completion_pending({**current, 'title': title}, turns, target) if current.get('notifyOnCompletion') else [] for channel, target in targets.items()}
                     attention_keys = {channel: self._attention_pending({**current, 'title': title}, turns, target) for channel, target in targets.items()}
                 for channel, target in targets.items():
@@ -1361,7 +1376,9 @@ class Notifications:
                             self.attached.pop(key, None)
             except Exception:
                 self._status(error='部分关注聊天暂时无法连接，请检查电脑 App 或 SSH 连接。')
+        watches_done = time.monotonic()
         changed = self._scan_desktops(config, targets) or changed
+        desktops_done = time.monotonic()
         # Retry failed durable inbox writes after fresh native snapshots have
         # cancelled recovered episodes, including now-dormant subscriptions.
         if 'mobile' in targets:
@@ -1374,7 +1391,9 @@ class Notifications:
                         changed = self._dispatch(config, row, record.get('title') or '聊天', 'mobile', target, keys, 'attention') or changed
         elapsed = (time.monotonic() - started) * 1000
         if elapsed >= 2000:
-            logging.warning('notification stage=scan work_ms=%.1f', elapsed)
+            logging.warning('notification stage=scan work_ms=%.1f discovery_ms=%.1f watches_ms=%.1f desktop_ms=%.1f count=%d',
+                            elapsed, (discovery_done - started) * 1000, (watches_done - discovery_done) * 1000,
+                            (desktops_done - watches_done) * 1000, len(watches))
         if deliver:
             self.deliver_pending()
 
