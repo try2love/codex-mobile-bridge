@@ -223,6 +223,8 @@ class DynamicListenerManager:
         desired = list(dict.fromkeys(addresses))
         with self.lock:
             previous = list(self.active)
+            previous_lost = set(self._lost)
+            previous_recovery = dict(self._recovery_errors)
             dead = [address for address, entry in self.listeners.items()
                     if not entry[1].is_alive()]
             if set(desired) == set(self.active) and not self.error and not self._recovery_errors and not dead:
@@ -231,9 +233,6 @@ class DynamicListenerManager:
             # thread must be reopened explicitly.
             for address in dead:
                 self._discard(address, 'listener thread stopped')
-            self._lost.intersection_update(desired)
-            self._recovery_errors = {address: message for address, message in self._recovery_errors.items()
-                                     if address in self._lost}
             errors = []
             started = []
             for address in desired:
@@ -259,6 +258,10 @@ class DynamicListenerManager:
                         del self.listeners[address]
                     except OSError:
                         pass
+                # A failed replacement must not forget addresses the watchdog
+                # still has to retry; the caller may roll back to them.
+                self._lost = previous_lost
+                self._recovery_errors = previous_recovery
                 self.active = sorted(self.listeners)
                 self.error = '; '.join(errors)
                 self._set_origins(self.active)
@@ -272,6 +275,8 @@ class DynamicListenerManager:
                     del self.listeners[address]
                 except OSError as exc:
                     errors.append(f'{address}: {exc}')
+            # Prune lost addresses only after the desired replacement is in place.
+            self._lost.intersection_update(desired)
             self._lost.difference_update(self.listeners)
             self._recovery_errors = {address: message for address, message in self._recovery_errors.items()
                                      if address in self._lost}

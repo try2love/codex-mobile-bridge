@@ -353,6 +353,46 @@ class ListenerTests(unittest.TestCase):
         self.assertEqual(status['error'], '')
         self.assertTrue(status['stable'])
 
+    def test_failed_preference_rollback_keeps_lost_address_for_watchdog(self):
+        folder = tempfile.TemporaryDirectory(dir=ROOT / '.tmp')
+        self.addCleanup(folder.cleanup)
+        root = type('Root', (), {})()
+        root.origins, root.hosts = {'http://9.0.0.1:8787'}, {'9.0.0.1:8787'}
+        created = []
+
+        def factory(address, *args, **kwargs):
+            server = FakeServer(address, *args, **kwargs)
+            created.append(server)
+            return server
+
+        manager = DynamicListenerManager(root, 8787, None, {}, '/web', factory)
+        manager.probe = lambda address, port: True
+        monitor = RuntimeNetworkMonitor(
+            folder.name, {'lan': True, 'lanInterfaces': ['en0']}, 8787, manager,
+            'instance', enumerator=lambda: ROWS, route_enumerator=lambda rows: {},
+            enabled=False, watcher_factory=lambda callback: None)
+        self.addCleanup(monitor.close)
+        monitor.scan(initial=True)
+        self.assertEqual(monitor.addresses(), ['192.168.1.7'])
+        created[0].stop_serving()
+        manager.listeners['192.168.1.7'][1].join(1)
+        original = manager.server_factory
+        manager.server_factory = lambda address, *args, **kwargs: (_ for _ in ()).throw(OSError('occupied'))
+        with self.assertLogs('bridge.features.network.runtime', level='WARNING'):
+            manager.check_health()
+        self.assertEqual(monitor.addresses(), [])
+        self.assertIn('192.168.1.7', manager.error_message())
+        # A failed edit to another LAN selection rolls back to the old one, whose
+        # bind also fails transiently; the old address must remain pending retry.
+        with self.assertRaises(ValueError):
+            monitor.apply_preferences({'lan': True, 'lanInterfaces': ['VMnet8']})
+        self.assertEqual(monitor.preferences['lanInterfaces'], ['en0'])
+        manager.server_factory = original
+        with self.assertLogs('bridge.features.network.runtime', level='WARNING'):
+            manager.check_health()
+        self.assertEqual(monitor.addresses(), ['192.168.1.7'])
+        self.assertIn('192.168.1.7', manager.listeners)
+
     def test_probe_requires_an_http_answer(self):
         silent = socket.socket()
         self.addCleanup(silent.close)
