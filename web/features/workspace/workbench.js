@@ -1020,10 +1020,10 @@ class Workbench {
       }
       if (window.BridgeFeatures && result.kind === 'text' && /\.md$/i.test(result.name)) await window.BridgeFeatures.load('chat');
       if (controller.signal.aborted || this.sessions.get(session.key)!==session || !session.files.includes(tab)) return;
-      const previous=tab.body.querySelector('.wb-preview-content');
+      const previous=retry&&tab.body.querySelector('.wb-preview-content');
       const offset=node=>node&&({left:node.scrollLeft,top:node.scrollTop});
       const position=offset(previous),code=offset(previous?.querySelector('.wb-source-body'));
-      const source=tab.body.querySelector('.wb-preview-modes button:nth-child(2)')?.getAttribute('aria-pressed')==='true';
+      const sourceSelected=retry&&tab.body.querySelector('.wb-preview-modes button:nth-child(2)')?.getAttribute('aria-pressed')==='true';
       const fullscreen=this.previewFullscreen?.tab===tab;
       if(fullscreen)this.closePreviewFullscreen();
       for(const key of ['pdf','html','markdown','fileFont']){tab[key]?.dispose();tab[key]=null;}
@@ -1066,7 +1066,7 @@ class Workbench {
             else content.replaceChildren(BridgeSourceView.create({name:result.name, text:result.text, location:tab.sourceLocation}));
           };
           tab.showSourceLocation = () => { show('source'); BridgeSourceView.locate(content.firstChild, tab.sourceLocation.start, tab.sourceLocation.end); };
-          show(source||tab.sourceLocation ? 'source' : 'preview');
+          show(sourceSelected||tab.sourceLocation ? 'source' : 'preview');
         }
         else {
           const copy = this.button('复制', () => window.BridgeClipboard.copyWithFeedback(() => result.text, copy, this.notify), '复制代码');
@@ -1089,9 +1089,10 @@ class Workbench {
         const expand=actions.querySelector('.wb-preview-expand');
         if(expand)this.openPreviewFullscreen(session,tab,content,expand);
       }
-      for(const [before,after] of [[position,content],[code,content.querySelector('.wb-source-body')]]){
-        if(!before||!after)continue;
-        after.scrollTop=before.top;after.scrollLeft=before.left;
+      if(position){
+        content.scrollTop=position.top;content.scrollLeft=position.left;
+        const sourceBody=code&&content.querySelector('.wb-source-body');
+        if(sourceBody){sourceBody.scrollTop=code.top;sourceBody.scrollLeft=code.left;}
       }
     } catch (error) {
       if(error.name==='AbortError'||controller.signal.aborted)return;
