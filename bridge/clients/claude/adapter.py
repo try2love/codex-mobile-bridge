@@ -885,14 +885,18 @@ class Claude:
         return normalized
 
     async def _desktop_terminal_events(self, kind, native):
-        """Read only live SDK root results; never use them as display messages."""
+        """Read only live SDK root results; never use them as display messages.
+
+        Return None when the terminal source cannot be read so callers can tell
+        an unavailable receipt source from an authoritative empty result.
+        """
         if 'mobileTerminal' not in self.desktop.capabilities.get(kind, []):
             return []
         try:
             return model.rows(await self.desktop.call(kind, 'mobileTerminal', native))
         except Exception:
-            # 转写正文仍可读；终端回执拿不到时不要拖垮详情请求。
-            return []
+            # 转写正文仍可读；终端回执拿不到时不要拖垮详情请求，但不能伪装成空结果。
+            return None
 
     def _desktop_page(self, sid, native, limit, before):
         path = self._desktop_transcript(native)
@@ -1372,16 +1376,18 @@ class Claude:
             if before:
                 payload = json.dumps({'sid': sid, 'kind': kind, 'uuid': before}, separators=(',', ':')).encode()
                 before = 'claude.' + base64.urlsafe_b64encode(payload).decode().rstrip('=')
+            rows = model.rows(raw)
             messages = model.transcript(raw)
             if capabilities['fork']:
-                anchors = {event.get('uuid') for event in model.rows(raw)
+                anchors = {event.get('uuid') for event in rows
                            if event.get('type') == 'assistant' and isinstance(event.get('uuid'), str)
                            and not any(event.get(key) for key in ('isSynthetic', 'isMeta', 'isSidechain', 'parent_tool_use_id', 'isCompactSummary'))}
                 for message in messages:
                     if message['role'] == 'assistant' and message.get('eventId') in anchors:
                         message['forkMessageId'] = message['eventId']
             return {'connected': True, 'session': row, 'messages': messages,
-                    'turns': model.turns(raw + terminal_events), 'notice': model.transcript_notice(raw),
+                    'turns': None if terminal_events is None else model.turns(rows + terminal_events),
+                    'notice': model.transcript_notice(raw),
                     **({'_nativeSuggestion': source['promptSuggestion']}
                        if source is not None and not native_before and source.get('promptSuggestion')
                        and row['runtimeKnown'] else {}),

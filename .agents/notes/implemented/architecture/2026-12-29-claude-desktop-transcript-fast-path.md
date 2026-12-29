@@ -12,7 +12,7 @@ Claude Desktop 的 code 会话详情原来每次都要通过渲染进程文件�
 
 **历史游标。** 磁盘分页沿用 `history.page` 的游标 `[sid, 文件版本, 字节偏移]`，文件版本包含设备、inode、大小、mtime 和 ctime。文件被替换、回滚、追加或切换 `cliSessionId` 后，旧游标直接失效并要求重新加载最近一页；游标里的偏移只有在文件版本完全一致时才能翻译成 Desktop 原生边界 UUID。超出单页 4 MiB 扫描预算时，用已校验版本的边界 UUID 退回 Desktop 原生分页；版本不一致不做偏移翻译。单行超过 32 MiB、游标格式或长度无效、历史页大小不在 1–100 时拒绝请求。
 
-**原生终端回执。** SDK 根 `result` 只存在于 Desktop 的实时转写，不写入 JSONL。连接器新增只读 `mobileTerminal` 能力，从 `getTranscript` 中只挑出 `type=result` 行并按现有 `sanitize('getTranscript', …)` 规则过滤字段，不返回正文。快路径只在连接器提供 `mobileTerminal` 能力时启用；旧连接器没有该能力时退回原生 `mobileDetail`，避免静默丢掉完成/失败回执。首屏详情把磁盘事件与终端事件分别投影：消息只来自磁盘页，`turns` 合并两者并按 UUID 去重；旧页请求不额外读取终端事件。
+**原生终端回执。** SDK 根 `result` 只存在于 Desktop 的实时转写，不写入 JSONL。连接器新增只读 `mobileTerminal` 能力，从 `getTranscript` 中只挑出 `type=result` 行并按现有 `sanitize('getTranscript', …)` 规则过滤字段，不返回正文。快路径只在连接器提供 `mobileTerminal` 能力时启用；旧连接器没有该能力时退回原生 `mobileDetail`，避免静默丢掉完成/失败回执。首屏详情把磁盘事件与终端事件分别投影：消息只来自磁盘页，`turns` 合并两者并按 UUID 去重；旧页请求不额外读取终端事件。`mobileTerminal` 读取失败时正文仍然返回，但 `turns` 为 `null`，与真实的空回执列表区分开，通知扫描会跳过缓存并在下次轮询重试。非快路径的容器转写（`{"messages": [...]}` / `{"transcript": [...]}`）先经 `model.rows` 归一化再拼接终端事件。
 
 **写前检查。** `fresh: true` 的详情请求绕过 8 秒列表索引缓存，直接向 Desktop 要 `getSession`；权限模式等写前安全判断只信这次原生状态。普通展示详情可以复用索引里的实时状态。
 
@@ -28,4 +28,4 @@ Claude Desktop 的 code 会话详情原来每次都要通过渲染进程文件�
 
 ## 验证
 
-`tests/test_claude_desktop_fast_path.py` 覆盖磁盘快路径与旧页、缺失记录回退、外部游标回退、上下文缓存读取/刷新/过期/重启恢复、压缩后跟随新 `cliSessionId`、符号链接拒绝、超大旧页原生回退、工具结果归一化、实时根结果回执保留与不进入消息、缺少 `mobileTerminal` 能力时回退原生通道，以及等长替换文件后旧游标版本校验失败。`tests/claude-history-page.test.cjs` 覆盖连接器 `mobileTerminal` 只返回净化后的根结果。相关 Claude 契约、历史页与上下文用例一并回归。
+`tests/test_claude_desktop_fast_path.py` 覆盖磁盘快路径与旧页、缺失记录回退、外部游标回退、上下文缓存读取/刷新/过期/重启恢复、压缩后跟随新 `cliSessionId`、符号链接拒绝、超大旧页原生回退、工具结果归一化、实时根结果回执保留与不进入消息、终端来源失败时 `turns` 为 `null` 且恢复后返回真实回执、缺少 `mobileTerminal` 能力时回退原生通道、容器转写回退不报错，以及等长替换文件后旧游标版本校验失败。`tests/claude-history-page.test.cjs` 覆盖连接器 `mobileTerminal` 只返回净化后的根结果。相关 Claude 契约、历史页与上下文用例一并回归。

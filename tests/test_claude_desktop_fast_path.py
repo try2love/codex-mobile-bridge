@@ -355,6 +355,30 @@ class ClaudeDesktopFastPath(unittest.IsolatedAsyncioTestCase):
         # 终端回执只进 turns，不混进消息投影。
         self.assertNotIn('live-result-ok', [message.get('id') for message in result['messages']])
 
+    async def test_terminal_source_failure_is_not_reported_as_empty_history(self):
+        # mobileTerminal 读不到时返回 turns=None，通知消费者才不会把空列表缓存成
+        # 已确认的完成状态；转写正文仍然可读，恢复后再给出真实回执。
+        terminal_calls = 0
+
+        async def call(kind, method, *args):
+            nonlocal terminal_calls
+            if method == 'mobileTerminal':
+                terminal_calls += 1
+                if terminal_calls == 1:
+                    raise RuntimeError('desktop busy')
+                return [{'type': 'result', 'uuid': 'live-result-ok', 'subtype': 'success',
+                         'is_error': False, 'num_turns': 1}]
+            raise AssertionError('fast path must not ask Desktop for the transcript')
+
+        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory', 'mobileTerminal']},
+                                    call=AsyncMock(side_effect=call))
+        failed = await self.adapter.dispatch('detail', self.sid, {'historyLimit': 4})
+        self.assertEqual([message['text'] for message in failed['messages']],
+                         [f'message {index}' for index in (8, 9, 10, 11)])
+        self.assertIsNone(failed['turns'])
+        recovered = await self.adapter.dispatch('detail', self.sid, {'historyLimit': 4})
+        self.assertEqual(recovered['turns'], [{'turnId': 'live-result-ok', 'status': 'completed'}])
+
     async def test_missing_terminal_capability_keeps_native_detail_channel(self):
         calls = []
 
