@@ -222,6 +222,26 @@ test('history reuses one scoped commit and its file diffs with either gateway ge
   }
 });
 
+test('directory revisits reuse only the scaled thumbnail for a matching image revision',async({page})=>{
+  const result=await page.evaluate(async()=>{
+    const wb=Object.create(FileWorkbench.prototype),session={key:'demo',id:'id',host:'local'};
+    const image=document.createElement('canvas');image.width=300;image.height=200;
+    const data=image.toDataURL('image/png').split(',')[1];
+    let reads=0;
+    wb.request=async()=>{reads++;return {kind:'image',mime:'image/png',data};};
+    const show=async modified=>{
+      const icon=wb.fileIcon({kind:'file',name:'a.png',path:'/a.png',modified,size:100});
+      await wb.thumbnail(session,icon,new AbortController().signal);
+      const preview=icon.querySelector('img');await preview.decode();
+      return [reads,preview.naturalWidth];
+    };
+    const first=await show(1),second=await show(1),changed=await show(2);
+    wb.reads.invalidate(session,'list');
+    return [first,second,changed,await show(2)];
+  });
+  expect(result).toEqual([[1,96],[1,96],[2,96],[3,96]]);
+});
+
 test('file return restores loaded pages, search and reading position, refresh retains rows until verified',async({page})=>{
   await page.addStyleTag({url:'/workbench.css'});
   const results=await page.evaluate(async()=>{

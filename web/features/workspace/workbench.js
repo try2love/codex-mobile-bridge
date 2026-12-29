@@ -79,11 +79,16 @@ class WorkspaceReads {
     this.forget(key);
     const size=2*(key.length+JSON.stringify(value).length);
     if(size>4*1024*1024)return;
+    if(kind==='thumbnail'){
+      // A long image grid must not evict the directory needed for Back.
+      const thumbnails=[...this.saved].filter(([,entry])=>entry.kind==='thumbnail');
+      if(thumbnails.length>=16)this.forget(thumbnails[0][0]);
+    }
     this.saved.set(key,{session,kind,value,size,at:Date.now()});
     this.bytes+=size;
     while(this.bytes>4*1024*1024||this.saved.size>32)this.forget(this.saved.keys().next().value);
   }
-  recent(session,url,maxAge) {
+  recent(session,url,maxAge=5*60*1000) {
     if(window.OfflineChatReader?.enabled||window.OfflineChatReader?.cold)return;
     const key=this.key(session,url),entry=this.saved.get(key);
     if(!entry||entry.session!==session)return;
@@ -95,7 +100,7 @@ class WorkspaceReads {
   invalidate(session,kind) {
     if(session&&kind==='list')session.listEpoch=(session.listEpoch||0)+1;
     for(const [key,entry] of this.saved){
-      if((!session||entry.session===session)&&(!kind||entry.kind===kind))this.forget(key);
+      if((!session||entry.session===session)&&(!kind||entry.kind===kind||kind==='list'&&entry.kind==='thumbnail'))this.forget(key);
     }
   }
   read(session, url, signal, generation) {
@@ -257,7 +262,10 @@ class Workbench {
       label.textContent = (extension || 'FILE').slice(0, 4).toUpperCase(); svg.append(label);
     }
     icon.append(svg);
-    if (entry.kind === 'file' && /^(png|jpe?g|gif|webp)$/.test(extension) && entry.size <= 20 * 1024 * 1024) icon.dataset.imagePath = entry.path;
+    if (entry.kind === 'file' && /^(png|jpe?g|gif|webp)$/.test(extension) && entry.size <= 20 * 1024 * 1024) {
+      icon.dataset.imagePath=entry.path;
+      if(Number.isFinite(entry.modified))icon.dataset.imageVersion=entry.modified+':'+entry.size;
+    }
     return icon;
   }
   setThumbnails(enabled) {
@@ -287,7 +295,16 @@ class Workbench {
   }
   async thumbnail(session, icon, signal) {
     try {
-      const result = await this.reads.read(session,this.url(session,'preview',icon.dataset.imagePath),signal);
+      const url=this.url(session,'preview',icon.dataset.imagePath);
+      const key=icon.dataset.imageVersion&&[url,icon.dataset.imageVersion];
+      const display=src=>{
+        const image=this.node('img','wb-thumbnail');image.alt='';image.src=src;
+        icon.append(image);icon.classList.add('wb-has-thumbnail');
+      };
+      if(signal.aborted)return;
+      const saved=key&&this.reads.recent(session,key);
+      if(saved)return display(saved);
+      const result=await this.reads.read(session,url,signal);
       if (signal.aborted) return;
       if (result.kind !== 'image') throw Error('No image preview');
       const source = new Image(); source.src = 'data:' + result.mime + ';base64,' + result.data;
@@ -297,8 +314,9 @@ class Workbench {
       const canvas = document.createElement('canvas'), scale = Math.min(1, 96 / Math.max(source.naturalWidth, source.naturalHeight));
       canvas.width = Math.max(1, Math.round(source.naturalWidth * scale)); canvas.height = Math.max(1, Math.round(source.naturalHeight * scale));
       canvas.getContext('2d').drawImage(source, 0, 0, canvas.width, canvas.height);
-      const image = this.node('img', 'wb-thumbnail'); image.alt = ''; image.src = canvas.toDataURL('image/png');
-      icon.append(image); icon.classList.add('wb-has-thumbnail');
+      const preview=canvas.toDataURL('image/png');
+      if(key)this.reads.remember(session,'thumbnail',key,preview);
+      display(preview);
     } catch (error) { if (!signal.aborted) icon.dataset.thumbnailFailed = 'true'; }
   }
   async resolveChat(id, host, read) {
@@ -696,9 +714,9 @@ class Workbench {
     if(this.locateState&&this.locateState!==locateState)this.cancelLocate();
     tab.controller?.abort(); const controller = tab.controller = new AbortController();tab.loading=true;
     const url=this.directoryUrl(session,path),same=!locateState&&tab.loaded&&tab.listKey===url,epoch=session.listEpoch;
-    const last=tab.listKey&&this.reads.recent(session,tab.listKey,5*60*1000);
+    const last=tab.listKey&&this.reads.recent(session,tab.listKey);
     if(last&&tab.loaded)last.scroll=tab.list.scrollTop;
-    const saved=locateState&&!append?null:this.reads.recent(session,url,5*60*1000);
+    const saved=locateState&&!append?null:this.reads.recent(session,url);
     const returning=!same&&!append&&saved&&path!==session.directory;
     if (!append&&!same) {
       if (session === this.current) this.stopThumbnails();

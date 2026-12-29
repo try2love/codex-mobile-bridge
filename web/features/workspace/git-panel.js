@@ -233,7 +233,7 @@ class GitPanel {
     content.append(this.node('p', 'wb-status', BridgeI18n.t('正在读取差异…'))); this.detail.replaceChildren(header, content);
     try {
       const url=this.workbench.url(this.session,'git-diff',entry.path)+'&section='+section+'&versioned=true';
-      const pool=this.workbench.reads, saved=pool?.recent(this.session,url,5*60*1000);
+      const pool=this.workbench.reads, saved=pool?.recent(this.session,url);
       const age=Date.now()-this.diffVersions.get(saved?.diffVersion);
       // A short revisit may use a verified patch. Every status refresh
       // replaces the set, even on old gateways that return no validators.
@@ -403,7 +403,7 @@ class GitPanel {
   }
   async historyRead(url,signal) {
     const pool=this.workbench.reads;
-    const saved=pool?.recent(this.session,url,5*60*1000);
+    const saved=pool?.recent(this.session,url);
     if(saved)return saved;
     const value=await this.read(url,signal);
     if(!signal.aborted&&!value.firstDiffError)pool?.remember(this.session,'history',url,value);
