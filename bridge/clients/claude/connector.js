@@ -125,6 +125,7 @@
     if(kind==='code'&&['checkTrust','saveTrust'].every(method=>typeof api[surface]?.[method]==='function'))capabilities[kind].push('mobileProjectTrust');
     if(kind==='code'&&['getAll','getSession','archive','unarchive'].every(method=>typeof api[surface]?.[method]==='function'))capabilities[kind].push('mobileArchiveState','mobileArchive');
     if(typeof api[surface]?.getSession==='function'&&typeof api[surface]?.getTranscript==='function')capabilities[kind].push('mobileDetail','mobileHistoryPart');
+    if(typeof api[surface]?.getTranscript==='function')capabilities[kind].push('mobileTerminal');
     if(kind==='code'&&typeof api[surface]?.getTranscriptTail==='function'&&typeof api[surface]?.getTranscriptPage==='function')capabilities[kind].push('mobileHistory');
     else if(capabilities[kind].includes('mobileDetail'))capabilities[kind].push('mobileTranscriptWindow');
     if(kind==='code'&&typeof api[surface]?.forkSession==='function'&&typeof api[surface]?.getTranscript==='function')capabilities[kind].push('mobileFork');
@@ -562,6 +563,11 @@
       history:{before:hasMore?boundary:null,hasMore,canShrink},...context};
     return historyReply(target,generation,id,detail,canShrink && limit>1 && rows.length>1 && options.historyLimit===limit);
   }
+  async function mobileTerminal(target,id){
+    // Only SDK root result rows are terminal receipts; never use them for messages.
+    const raw=await target.getTranscript(id),rows=Array.isArray(raw)?raw:raw?.messages||raw?.transcript||[];
+    return sanitize('getTranscript',Array.isArray(rows)?rows.filter(row=>row&&row.type==='result'):[]);
+  }
   async function mobileContextUsage(target,id){
     const methods=['getContextUsageSummary','getContextUsage'].filter(method=>typeof target[method]==='function');
     if(!methods.length)return {contextUsage:null,contextUsageStatus:'unsupported'};
@@ -603,6 +609,7 @@
           if (msg.method === 'mobileList') return {result:await bounded(mobileList(),30000,'读取会话超时')};
           if (msg.method === 'mobileDetail' && capabilities[msg.surface].includes('mobileDetail')) return {result:await bounded(mobileDetail(target,msg.generation,msg.args[0],msg.args[1]),30000,'读取会话超时')};
           if (msg.method === 'mobileHistoryPart' && capabilities[msg.surface].includes('mobileHistoryPart')) return {result:historyPart(target,msg.generation,...msg.args)};
+          if (msg.method === 'mobileTerminal' && capabilities[msg.surface].includes('mobileTerminal')) return {result:await bounded(mobileTerminal(target,msg.args[0]),30000,'读取会话超时')};
           if (msg.method === 'mobileFork' && capabilities[msg.surface].includes('mobileFork')) return {result:await mobileFork(target,msg.args[0],msg.args[1])};
           if (msg.method === 'mobileRename' && capabilities[msg.surface].includes('mobileRename')) return {result:await mobileRename(target,msg.args[0],msg.args[1])};
           if (msg.method === 'mobileProgress') { const page=msg.surface==='code'&&capabilities.code.includes('mobileHistory')?await target.getTranscriptTail(msg.args[0],24):await target.getTranscript(msg.args[0]); const rows=Array.isArray(page)?page:page?.messages; return {result:sanitize('getTranscript',Array.isArray(rows)?rows.slice(-24):[])}; }
@@ -773,6 +780,7 @@
             if (target && msg.method === 'mobileList') return mobileList();
             if (target && msg.method === 'mobileDetail' && capabilities[msg.surface].includes('mobileDetail')) return mobileDetail(target,msg.generation,msg.args[0],msg.args[1]);
             if (target && msg.method === 'mobileHistoryPart' && capabilities[msg.surface].includes('mobileHistoryPart')) return historyPart(target,msg.generation,...msg.args);
+            if (target && msg.method === 'mobileTerminal' && capabilities[msg.surface].includes('mobileTerminal')) return mobileTerminal(target,msg.args[0]);
             if (target && msg.method === 'mobileFork' && capabilities[msg.surface].includes('mobileFork')) return mobileFork(target,msg.args[0],msg.args[1]);
             if (target && msg.method === 'mobileRename' && capabilities[msg.surface].includes('mobileRename')) return mobileRename(target,msg.args[0],msg.args[1]);
             if (target && msg.method === 'mobileImage' && capabilities[msg.surface].includes('mobileImage')) return mobileImage(target,msg.args[0],msg.args[1]);

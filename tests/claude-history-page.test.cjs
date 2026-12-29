@@ -102,3 +102,29 @@ test('an oversize desktop record is read once and pieces stay on that connection
   assert.ok(!text.includes('private-field'));
   assert.ok((await call('mobileHistoryPart',['sid',id,part.number])).error);
 });
+
+test('mobileTerminal returns only sanitized root result receipts',async()=>{
+  const code={
+    getAll:async()=>[],getSession:async id=>({sessionId:id}),
+    getTranscript:async()=>[
+      {type:'user',uuid:'u1',message:{role:'user',content:'private prompt'}},
+      {type:'result',uuid:'r1',subtype:'success',is_error:false,num_turns:2,
+       result:'private answer',modelUsage:{model:{contextWindow:200000,totalTokens:9}}},
+      {type:'result',uuid:'r2',subtype:'error_max_turns',is_error:true,result:'private error'},
+      {type:'result',uuid:'r3',subtype:'success',is_error:false,num_turns:1,isSidechain:true},
+    ],
+  };
+  const window={'claude.web':{LocalSessions:code,LocalAgentModeSessions:code}};
+  const source=fs.readFileSync('bridge/clients/claude/connector.js','utf8').replace('__BRIDGE_CONFIG__',JSON.stringify({transport:'cdp',token:'fixture',generation:'fixture'}));
+  await vm.runInNewContext(source,{window,crypto:webcrypto,TextEncoder,Uint8Array,console,setTimeout,clearTimeout});
+  const result=await window.__claudeMobileBridge.invoke({token:'fixture',generation:'fixture',seq:1,expires:Date.now()/1000+10,surface:'code',method:'mobileTerminal',args:['session']});
+  assert.equal(result.result.length,3);
+  assert.deepEqual(result.result.map(row=>row.uuid),['r1','r2','r3']);
+  assert.equal(result.result[0].subtype,'success');
+  assert.equal(result.result[0].num_turns,2);
+  assert.equal(result.result[0].result,undefined);
+  assert.equal(result.result[0].message,undefined);
+  assert.equal(JSON.stringify(result.result[0].modelUsage),JSON.stringify({model:{contextWindow:200000}}));
+  assert.equal(result.result[1].is_error,true);
+  assert.equal(result.result[2].isSidechain,true);
+});

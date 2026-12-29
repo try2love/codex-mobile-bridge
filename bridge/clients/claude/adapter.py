@@ -12,10 +12,11 @@ from pathlib import Path
 
 import bridge.clients.claude.model as model
 from bridge.clients.claude.context import context_fields
+from bridge.clients.claude.history import page as history_page
 from bridge.clients.claude.setup import inspect_installation, console_source, developer_mode_enabled, native_action, running_app, claude_data_home, background_running_app
 from bridge.clients.errors import BridgeUnavailable, HistoryPageTooLarge, ResumePreflightBlocked
 from bridge.features.accounts.models import supports_effort, valid_effort
-from bridge.features.sessions.stream_json import JsonReader, JsonStream
+from bridge.features.sessions.stream_json import JsonReader, JsonStream, join_text
 from bridge.clients.file_mentions import file_mentions
 from bridge.features.sessions.create import ArchiveNotSent
 from bridge.clients.claude.mailbox import FileDesktop, MAX_REQUEST, CONNECTOR_REVISION, workspace_trust_rejection
@@ -26,6 +27,13 @@ from bridge.platforms.windows import session as windows_session
 from bridge.platforms.windows.session import DesktopUnavailable
 
 DESKTOP_WAIT_STATES = {'needs-screen-saver', 'needs-unlock', 'needs-desktop'}
+
+# Desktop 的上下文容量只能通过原生接口拿到；本地 JSONL 只有 lastPrompt 读数。
+# 详情快路径不等这次往返，只在会话运行中后台补取，并把最近一次读数按会话存盘。
+CONTEXT_USAGE_MIN_INTERVAL = 8.0
+CONTEXT_USAGE_ACTIVITY_WINDOW = 90.0
+CONTEXT_USAGE_TIMEOUT = 8.0
+CONTEXT_USAGE_MAX_ENTRIES = 512
 
 
 def _rejected(result):
@@ -120,6 +128,12 @@ class Claude:
             self.remote_cli = RemoteClaudeCli(hosts)
         self.desktop = None
         self.index = {}
+        self.index_at = 0.0
+        self.desktop_records = {}
+        self.desktop_record_links = {}
+        self.context_cache = {}
+        self.context_refresh = set()
+        self._load_context_usage()
         self.loop = None
         self.thread = None
         self.discovery = {}
@@ -688,6 +702,300 @@ class Claude:
         result['cliAvailable'] = result['cliAvailable'] or self.remote_cli.available()
         return result
 
+    def _transcript_roots(self):
+        roots = []
+        try:
+            profile = self.cli.profile_resolver() if self.cli else None
+        except Exception:
+            # 读取记录是只读快路径，任何配置异常都不该拖垮 detail；退回 Desktop 通道。
+            profile = None
+        if profile and profile.get('directory'):
+            roots.append(Path(profile['directory']))
+        home = Path.home() / '.claude'
+        if home not in roots:
+            roots.append(home)
+        return roots
+
+    @staticmethod
+    def _safe_transcript_path(path, roots):
+        """Only accept a regular JSONL directly under <profile>/projects/<dir>/."""
+        path = Path(path)
+        try:
+            if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
+                return None
+            resolved = path.resolve(strict=True)
+        except OSError:
+            return None
+        for root in roots:
+            try:
+                projects = (root / 'projects').resolve(strict=True)
+            except OSError:
+                continue
+            try:
+                relative = resolved.relative_to(projects)
+            except ValueError:
+                continue
+            if len(relative.parts) == 2 and relative.parts[1] == path.name:
+                return path
+        return None
+
+    def _desktop_transcript(self, native):
+        """Desktop 的 code 会话背后就是 Claude Code 的 JSONL，直接读它。
+
+        Desktop 的 getTranscript 要走渲染进程的文件信箱：整段转写序列化、落盘、
+        再由网关读回，实测 1–3 秒。同一份 JSONL 用反向分页读只要 1 毫秒左右。
+        找不到记录（新会话还没落盘、数据目录不认识）就返回 None，调用方退回原通道。
+        """
+        roots = self._transcript_roots()
+        cached = self.desktop_records.get(native)
+        if cached is not None:
+            cached = self._safe_transcript_path(cached, roots)
+            if cached is None:
+                self.desktop_records.pop(native, None)
+                self.desktop_record_links.pop(native, None)
+            else:
+                self.desktop_records[native] = cached
+        link = self.desktop_record_links.get(native)
+        meta_path = link.get('meta') if isinstance(link, dict) else None
+        cli = link.get('cli') if isinstance(link, dict) else None
+        stamp = link.get('stamp') if isinstance(link, dict) else None
+        if meta_path and cli and cached is not None and cached.stem == cli:
+            # Claude Code 压缩（compaction）后会换 cliSessionId 并更新 Desktop 元数据。
+            # 只有元数据文件没变时缓存才可信；否则重新解析并跟随新的 JSONL。
+            try:
+                current = Path(meta_path).stat()
+                current_stamp = (current.st_ino, current.st_size, current.st_mtime_ns, current.st_ctime_ns)
+            except OSError:
+                current_stamp = None
+            if current_stamp is not None and current_stamp == stamp:
+                return cached
+        try:
+            meta_path = metadata_record_path(self.discovery.get('dataHome'), 'code', native)
+        except (OSError, ValueError):
+            meta_path = None
+        if not meta_path:
+            return cached
+        try:
+            current = Path(meta_path).stat()
+            stamp = (current.st_ino, current.st_size, current.st_mtime_ns, current.st_ctime_ns)
+            meta = json.loads(Path(meta_path).read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return cached
+        cli = meta.get('cliSessionId') if isinstance(meta, dict) else None
+        if not isinstance(cli, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,200}', cli):
+            return cached
+        if cached is not None and cached.stem == cli:
+            self.desktop_record_links[native] = {'meta': meta_path, 'stamp': stamp, 'cli': cli}
+            return cached
+        for root in roots:
+            projects = root / 'projects'
+            if not projects.is_dir() or projects.is_symlink():
+                continue
+            try:
+                entries = sorted(projects.iterdir())
+            except OSError:
+                continue
+            for project in entries:
+                if not project.is_dir() or project.is_symlink():
+                    continue
+                candidate = self._safe_transcript_path(project / (cli + '.jsonl'), [root])
+                if candidate is not None:
+                    self.desktop_records[native] = candidate
+                    self.desktop_record_links[native] = {'meta': meta_path, 'stamp': stamp, 'cli': cli}
+                    return candidate
+        if cached is not None:
+            # 新 JSONL 可能还没落盘，先继续给旧记录，但不更新 link，下次调用再查。
+            return cached
+        return None
+
+    @staticmethod
+    def _local_cursor(value, sid):
+        try:
+            cursor = json.loads(base64.urlsafe_b64decode(value + '=' * (-len(value) % 4)))
+        except (ValueError, TypeError):
+            return False
+        return isinstance(cursor, list) and len(cursor) == 3 and cursor[0] == sid
+
+    @staticmethod
+    def _normalize_tool_results(events):
+        """Copy native top-level toolUseResult output into the content block."""
+        normalized = []
+        for event in events:
+            if not isinstance(event, dict) or not isinstance(event.get('toolUseResult'), dict):
+                normalized.append(event)
+                continue
+            result = event['toolUseResult']
+            detail = join_text([result[key] for key in ('stdout', 'stderr', 'output', 'content')
+                                if isinstance(result.get(key), str) and result[key]])
+            if not detail:
+                normalized.append(event)
+                continue
+            message = event.get('message') if isinstance(event.get('message'), dict) else event
+            content = message.get('content')
+            if isinstance(content, str):
+                blocks = [{'type': 'text', 'text': content}]
+            elif isinstance(content, list):
+                blocks = [dict(block) if isinstance(block, dict) else block for block in content]
+            else:
+                blocks = []
+            tool = next((block for block in blocks
+                         if isinstance(block, dict) and block.get('type') == 'tool_result'), None)
+            if tool is not None:
+                if not tool.get('content') or (isinstance(tool.get('content'), list) and not tool['content']):
+                    tool['content'] = detail
+            else:
+                blocks.append({'type': 'tool_result', 'content': detail})
+            if isinstance(event.get('message'), dict):
+                event = {**event, 'message': {**message, 'content': blocks}}
+            else:
+                event = {**event, 'content': blocks}
+            normalized.append(event)
+        return normalized
+
+    async def _desktop_terminal_events(self, kind, native):
+        """Read only live SDK root results; never use them as display messages.
+
+        Return None when the terminal source cannot be read so callers can tell
+        an unavailable receipt source from an authoritative empty result.
+        """
+        if 'mobileTerminal' not in self.desktop.capabilities.get(kind, []):
+            return []
+        try:
+            return model.rows(await self.desktop.call(kind, 'mobileTerminal', native))
+        except Exception:
+            # 转写正文仍可读；终端回执拿不到时不要拖垮详情请求，但不能伪装成空结果。
+            return None
+
+    def _desktop_page(self, sid, native, limit, before):
+        path = self._desktop_transcript(native)
+        if path is None:
+            return None
+        if before is not None and not self._local_cursor(before, sid):
+            return None  # 旧版 Desktop 游标，交给原通道
+        try:
+            events, cursor, has_more = history_page(path, sid, before, limit)
+            stat = path.stat()
+        except ValueError:
+            if before is not None:
+                raise
+            return None
+        except OSError:
+            return None
+        return {'events': events, 'cursor': cursor, 'hasMore': has_more, 'mtime': stat.st_mtime,
+                'revision': [stat.st_size, stat.st_mtime_ns]}
+
+    def _context_usage_path(self):
+        return self.directory / 'context-usage.json'
+
+    def _load_context_usage(self):
+        """恢复上次运行测到的上下文容量；读数只跟会话相连，重启后仍适用。"""
+        try:
+            stored = json.loads(self._context_usage_path().read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return
+        if not isinstance(stored, dict):
+            return
+        for key, entry in stored.items():
+            if not isinstance(key, str) or not isinstance(entry, dict):
+                continue
+            kind, _, native = key.partition(':')
+            usage = entry.get('usage')
+            if (not native or not isinstance(usage, dict)
+                    or type(usage.get('usedTokens')) not in (int, float)
+                    or type(usage.get('contextWindow')) not in (int, float)):
+                continue
+            revision = entry.get('revision')
+            if not (isinstance(revision, list) and len(revision) == 2
+                    and all(type(value) is int for value in revision)):
+                revision = None
+            self.context_cache[(kind, native)] = {
+                'updated_at': entry.get('updated_at'), 'revision': revision, 'at': -1e9,
+                'usage': {'usedTokens': int(usage['usedTokens']), 'contextWindow': int(usage['contextWindow'])}}
+
+    def _save_context_usage(self):
+        stored = {f'{kind}:{native}': {'updated_at': entry['updated_at'],
+                                       **({'revision': entry['revision']} if entry.get('revision') is not None else {}),
+                                       'usage': entry['usage']}
+                  for (kind, native), entry in self.context_cache.items() if entry['usage'] is not None}
+        if not stored:
+            return
+        try:
+            private_json(self._context_usage_path(), stored)
+        except OSError:
+            pass
+
+    def _cached_context_usage(self, kind, native, row=None, fast=None):
+        """最近一次测到的上下文用量（含容量）；原生会话或转写变化后不再复用。"""
+        entry = self.context_cache.get((kind, native))
+        if not entry or entry['usage'] is None:
+            return None
+        if row is not None:
+            updated = row.get('updatedAt')
+            saved = entry.get('updated_at')
+            if (type(updated) in (int, float) and updated > 0
+                    and (type(saved) not in (int, float) or saved < updated)):
+                return None
+        if (fast is not None and entry.get('revision') is not None
+                and fast.get('revision') is not None and entry['revision'] != fast['revision']):
+            return None
+        return dict(entry['usage'])
+
+    def _refresh_context_usage(self, kind, native, updated_at, revision=None):
+        """会话运行中后台向 Desktop 补一次上下文容量。
+
+        详情快路径本身不等这次往返；补取在后台排队等文件桥，只在会话
+        运行或刚写入转写时触发，不会把整份会话列表排成超时队列。
+        """
+        key = (kind, native)
+        if self.loop is None or key in self.context_refresh:
+            return
+        desktop = self.desktop
+        if desktop is None or not desktop.connected:
+            return
+        entry = self.context_cache.get(key)
+        if entry is not None and time.monotonic() - entry['at'] < CONTEXT_USAGE_MIN_INTERVAL:
+            return
+        self.context_refresh.add(key)
+        try:
+            self.loop.create_task(self._fetch_context_usage(kind, native, updated_at, revision, key))
+        except RuntimeError:
+            self.context_refresh.discard(key)
+
+    async def _fetch_context_usage(self, kind, native, updated_at, revision, key):
+        usage = None
+        try:
+            methods = self.desktop.capabilities.get(kind, []) if self.desktop is not None else []
+            for method in ('getContextUsageSummary', 'getContextUsage'):
+                if method not in methods:
+                    continue
+                try:
+                    value = await self.desktop.call(kind, method, native, timeout=CONTEXT_USAGE_TIMEOUT)
+                except Exception:
+                    continue
+                if (isinstance(value, dict) and type(value.get('usedTokens')) in (int, float)
+                        and type(value.get('contextWindow')) in (int, float)
+                        and value['usedTokens'] >= 0 and value['contextWindow'] > 0):
+                    usage = {'usedTokens': int(value['usedTokens']), 'contextWindow': int(value['contextWindow'])}
+                    break
+        except Exception:
+            usage = None
+        finally:
+            if usage is not None:
+                self.context_cache[key] = {'updated_at': updated_at, 'revision': revision,
+                                           'usage': usage, 'at': time.monotonic()}
+                self._save_context_usage()
+            elif key in self.context_cache:
+                # 临时失败或会话转入空闲不抹掉上次读数；只推迟下一次重试。
+                self.context_cache[key]['at'] = time.monotonic()
+            else:
+                self.context_cache[key] = {'updated_at': updated_at, 'revision': revision,
+                                           'usage': None, 'at': time.monotonic()}
+            self.context_refresh.discard(key)
+        if len(self.context_cache) > CONTEXT_USAGE_MAX_ENTRIES:
+            for stale, _ in sorted(self.context_cache.items(),
+                                   key=lambda item: (item[1]['usage'] is not None, item[1]['at']))[:64]:
+                self.context_cache.pop(stale, None)
+
     async def listing(self):
         rows = []; coverage = {'code': False, 'cowork': False}
         batch = (await self.desktop.call('code', 'mobileList')
@@ -698,6 +1006,7 @@ class Claude:
                 rows.extend({**model.session(kind, row), 'capabilities': self.session_capabilities(kind)} for row in model.rows(raw))
                 coverage[kind] = True
         self.index = {row['id']: row for row in rows}
+        self.index_at = time.monotonic()
         return {'connected': True, 'sessions': rows, 'coverage': coverage, 'complete': all(coverage.values())}
 
     def desktop_listing(self):
@@ -954,18 +1263,70 @@ class Claude:
                  'mobileTranscriptWindow' in methods and ('historyLimit' in body or history_before is not None))
         if action == 'detail' and native_before is not None and not paged:
             raise ValueError('当前 Claude 接入不支持历史分页')
+        fresh = body.get('fresh') is True
+        # 本地快路径：转写直接读 Claude Code 的 JSONL，只向 Desktop 要实时状态。
+        # 没有原生终端回执来源（旧版注入连接器）时不走快路径，避免丢掉完成回执。
+        fast_source = kind == 'code' and 'mobileHistory' in methods and 'mobileTerminal' in methods
+        fast = (await asyncio.to_thread(self._desktop_page, sid, native, history_limit, native_before)
+                if action == 'detail' and fast_source else None)
         detail = None
-        if action == 'detail' and 'mobileDetail' in methods:
-            options = {'historyLimit': history_limit, 'historyBefore': native_before} if paged else None
-            detail = await _history_detail(self.desktop, kind, native, options)
-        source = detail['session'] if detail is not None else await self.desktop.call(kind, 'getSession', native)
-        row = model.session(kind, source)
+        source = None
+        if fast is None:
+            if action == 'detail' and 'mobileDetail' in methods:
+                options = {'historyLimit': history_limit, 'historyBefore': native_before} if paged else None
+                detail = await _history_detail(self.desktop, kind, native, options)
+            source = detail['session'] if detail is not None else await self.desktop.call(kind, 'getSession', native)
+            row = model.session(kind, source)
+        else:
+            # 列表每 2–5 秒轮询一次，index 里的实时状态足够新；detail 不再单独等
+            # 一次 Desktop 往返（实测 1.7–2.5 秒）。索引过期或状态不可知才回退。
+            cached = self.index.get(sid) if not fresh and time.monotonic() - self.index_at <= 8 else None
+            if cached is not None and cached.get('runtimeKnown') and not cached.get('archived'):
+                row = dict(cached)
+                # 原生输入建议只随 Desktop 的 getSession 返回（getAll 刻意不带，
+                # model.session 也会丢掉），索引缓存给不了。空闲会话补一次轻量
+                # getSession，别把原生建议丢掉；失败时继续用索引缓存。
+                if not native_before and row.get('status') == 'idle' and not row.get('requests'):
+                    try:
+                        source = await self.desktop.call(kind, 'getSession', native)
+                        row = model.session(kind, source)
+                    except Exception:
+                        source = None
+            else:
+                source = await self.desktop.call(kind, 'getSession', native)
+                row = model.session(kind, source)
         if row['id'] != sid:
             raise BridgeUnavailable('桌面返回的会话标识不一致')
         if action == 'detail':
-            raw = detail['transcript'] if detail is not None else await self.desktop.call(kind, 'getTranscript', native)
-            row['contextUsage'] = detail.get('contextUsage') if detail is not None else None
-            usage_status = detail.get('contextUsageStatus') if detail is not None else None
+            terminal_events = []
+            if fast is not None and native_before is None:
+                # SDK root result 只存在于 Desktop 的实时转写，不落 JSONL；
+                # 单独作为只读终端事件源合并进 turns，不参与消息投影。
+                terminal_events = await self._desktop_terminal_events(kind, native)
+            if fast is not None:
+                raw = self._normalize_tool_results(fast['events'])
+                context = context_fields(raw)
+                # JSONL 只有最近一次请求的输入量，没有上下文容量；UI 需要容量
+                # 才能算占比。Desktop 的 getContextUsageSummary 才有容量，
+                # 由后台任务补齐并缓存，详情本身不多等一次桥接往返。
+                native_usage = self._cached_context_usage(kind, native, row, fast)
+                row['contextUsage'] = native_usage or context['contextUsage']
+                usage_status = 'available' if native_usage is not None else context['contextUsageStatus']
+                # 列表索引里 status 可能滞后；转写刚被写入同样说明会话在运行。
+                recent = (type(fast.get('mtime')) in (int, float)
+                          and time.time() - fast['mtime'] <= CONTEXT_USAGE_ACTIVITY_WINDOW)
+                if (native_before is None and (row.get('status') == 'active' or recent)
+                        and self.session_capabilities(kind)['contextUsage']):
+                    self._refresh_context_usage(kind, native, row.get('updatedAt'), fast.get('revision'))
+                before = fast['cursor'] if fast['hasMore'] else None
+                has_more = bool(fast['hasMore'])
+            else:
+                raw = detail['transcript'] if detail is not None else await self.desktop.call(kind, 'getTranscript', native)
+                row['contextUsage'] = detail.get('contextUsage') if detail is not None else None
+                usage_status = detail.get('contextUsageStatus') if detail is not None else None
+                history = detail.get('history', {}) if detail is not None else {}
+                before = history.get('before')
+                has_more = bool(history.get('hasMore'))
             row['contextUsageStatus'] = (usage_status if usage_status in ('available', 'unavailable', 'unsupported') else
                                          'available' if row['contextUsage'] is not None else
                                          'unavailable' if self.session_capabilities(kind)['contextUsage'] else 'unsupported')
@@ -982,23 +1343,25 @@ class Claude:
                                        row['status'] == 'idle' and not row['requests'])
             if row['contextUsage'] is not None:
                 capabilities = {**capabilities, 'contextUsage': True}
-            history = detail.get('history', {}) if detail is not None else {}
-            before = history.get('before')
             if before:
                 payload = json.dumps({'sid': sid, 'kind': kind, 'uuid': before}, separators=(',', ':')).encode()
                 before = 'claude.' + base64.urlsafe_b64encode(payload).decode().rstrip('=')
+            rows = model.rows(raw)
             messages = model.transcript(raw)
             if capabilities['fork']:
-                anchors = {event.get('uuid') for event in model.rows(raw)
+                anchors = {event.get('uuid') for event in rows
                            if event.get('type') == 'assistant' and isinstance(event.get('uuid'), str)
                            and not any(event.get(key) for key in ('isSynthetic', 'isMeta', 'isSidechain', 'parent_tool_use_id', 'isCompactSummary'))}
                 for message in messages:
                     if message['role'] == 'assistant' and message.get('eventId') in anchors:
                         message['forkMessageId'] = message['eventId']
-            return {'connected': True, 'session': row, 'messages': messages, 'turns': model.turns(raw), 'notice': model.transcript_notice(raw),
+            return {'connected': True, 'session': row, 'messages': messages,
+                    'turns': None if terminal_events is None else model.turns(rows + terminal_events),
+                    'notice': model.transcript_notice(raw),
                     **({'_nativeSuggestion': source['promptSuggestion']}
-                       if not native_before and source.get('promptSuggestion') and row['runtimeKnown'] else {}),
-                    'history': {'before': before, 'hasMore': bool(history.get('hasMore'))},
+                       if source is not None and not native_before and source.get('promptSuggestion')
+                       and row['runtimeKnown'] else {}),
+                    'history': {'before': before, 'hasMore': has_more},
                     'capabilities': capabilities, 'maxRequestBytes': MAX_REQUEST}
         if action == 'fork':
             if not self.session_capabilities(kind)['fork']:
@@ -1158,7 +1521,7 @@ class Claude:
             mode = (body or {}).get('mode')
             if mode not in ('default', 'plan'):
                 raise ValueError('工作模式无效')
-            current = self._call('detail', sid, timeout=timeout)
+            current = self._call('detail', sid, {'fresh': True}, timeout=timeout)
             row = current['session']
             if current.get('capabilities', {}).get('permissions') is not True:
                 raise ValueError('当前 Claude 接入未提供原生计划模式')
