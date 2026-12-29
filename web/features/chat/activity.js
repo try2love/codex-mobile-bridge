@@ -460,6 +460,8 @@ function captureChatScrollAnchor(viewport,container,accept=()=>true){
   const edge=clock&&clock.bottom>top&&clock.bottom<bottom?clock.bottom:top;
   let anchor=null,lastBody,clip;
   for(const node of container.__chatGroups?container.querySelectorAll('.timeline-row[data-key]'):container.children){
+    // A pager disappears when its read finishes. Anchor to the actual step.
+    if(node.__chatMessage?.kind==='syncProcessPage')continue;
     if(node.closest?.('.chat-process-group.chat-process-collapsed,.chat-process-group.is-closed'))continue;
     if(node.hidden||node.dataset.key===undefined||node.classList?.contains('chat-turn-completion')||node.classList?.contains('chat-turn-outcome')||node.classList?.contains('chat-process-collapsed')||!accept(node))continue;
     // A long process may extend thousands of pixels beyond its own scroll

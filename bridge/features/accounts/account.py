@@ -45,15 +45,20 @@ class AccountRPC:
                 env={**{key: value for key, value in os.environ.items() if key != 'CODEX_SQLITE_HOME'},
                      'CODEX_HOME': str(self.home)}, stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding='utf-8', **options)
+            stdout, messages = self.process.stdout, self.messages
+
             def read():
                 try:
-                    for line in self.process.stdout:
+                    for line in stdout:
                         try:
-                            self.messages.put(json.loads(line))
+                            messages.put(json.loads(line))
                         except ValueError:
                             continue
                 finally:
-                    self.messages.put(None)
+                    messages.put(None)
+                    # A descendant may retain the writer after app-server exits.
+                    # Closing from __exit__ would wait on the blocked reader's buffer lock.
+                    stdout.close()
             self.reader = threading.Thread(target=read, daemon=True)
             self.reader.start()
             self.request('initialize', {'clientInfo': {'name': 'codex_mobile_account', 'version': '0.2'},
@@ -105,7 +110,6 @@ class AccountRPC:
                 process.kill()
                 process.wait()
         self.reader.join(timeout=1)
-        process.stdout.close()
 
 
 def number(value):

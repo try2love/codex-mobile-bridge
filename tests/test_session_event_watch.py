@@ -48,14 +48,16 @@ class SessionEventTests(unittest.TestCase):
         self.assertFalse(self.events.listeners)
 
     def test_native_record_write_create_and_replace_wake_before_the_safety_poll(self):
+        # Creating a sibling also wakes the Windows directory observer. Stage
+        # it first so the probe cannot race the replacement on that extra wake.
+        other = self.path.with_suffix('.new')
+        other.write_text('rotation')
         probe, wait, interval = self.source()
         self.assertGreater(interval, .2)
         def append():
             with self.path.open('a') as stream:
                 stream.write('next')
         def rotate():
-            other = self.path.with_suffix('.new')
-            other.write_text('rotation')
             other.replace(self.path)
         for change in (append, rotate, append):
             previous = probe()
@@ -69,6 +71,7 @@ class SessionEventTests(unittest.TestCase):
                 self.assertLess(time.monotonic()-start, 1)
             finally:
                 worker.join()
+        self.assertEqual(self.path.read_text(), 'rotationnext')
 
     def test_first_wake_is_immediate_and_a_burst_merges_into_the_next_probe(self):
         probe, wait, _ = self.source()

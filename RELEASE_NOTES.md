@@ -8,7 +8,8 @@
 - 长回复只同步新增部分，重新打开聊天时按需补齐正文。修复超长回复末尾显示不全、Claude 本地和 SSH 会话翻页遗漏消息的问题。可为各客户端分别保存会话来源和分组。[#336](https://github.com/try2love/codex-mobile-bridge/issues/336) [PR #349](https://github.com/try2love/codex-mobile-bridge/pull/349)
 - 在 Codex、Claude、DeepSeek、ZCode 和 Antigravity 中按文件查看修改，展开可核实的上下文。手机离线也能读到已保存的片段。工具明确给出等待时间时，聊天里会显示倒计时。
 - 输入框为空时，按空格可采用当前会话已有的建议，编辑后自行发送。手动生成建议可能消耗模型额度。任务运行、输入法组词或已有草稿时，建议会让开。[#93](https://github.com/try2love/codex-mobile-bridge/issues/93) [PR #352](https://github.com/try2love/codex-mobile-bridge/pull/352)
-- 用手机的系统声音朗读回复，可暂停、跳转和调速。自动朗读默认关闭，切换聊天或退到后台会停止。通过「＋」或 `/skills` 选择技能。
+- 任务运行时，刷新已显示的执行步骤不再让前面的文字上下跳动。
+- 点按朗读按钮，用手机的系统声音听模型的进度说明或最终回复，可暂停、跳转和调速。自动朗读默认关闭，开启后只读新完成的最终回复。切换聊天或退到后台会停止播放。通过「＋」或 `/skills` 选择技能。
 - 在支持的本地会话中可选择电脑上的文件或文件夹。Cowork 限于已授权目录，ZCode 仅支持文件，确认后才发送文件内容。
 
 ### 客户端与连接
@@ -16,6 +17,7 @@
 - 先添加账号或预览批量导入的 API 配置，等任务结束再切换。可为本机客户端单独指定程序路径，保留原账号和配置。Codex SSH 会话优先接续原运行环境。[PR #321](https://github.com/try2love/codex-mobile-bridge/pull/321)
 - Antigravity 支持 `/btw` 侧聊、撤销前查看影响范围、按会话设置权限，以及查看子任务进度、两组额度和重置时间。[#325](https://github.com/try2love/codex-mobile-bridge/issues/325) [#326](https://github.com/try2love/codex-mobile-bridge/issues/326) [#327](https://github.com/try2love/codex-mobile-bridge/issues/327) [#350](https://github.com/try2love/codex-mobile-bridge/issues/350)
 - 网关优先通过中继建立云连接，再尝试直连。改善 iOS 切网恢复、远程消息同步、图片和附件下载。同一手机的已验证登录会合并显示，解绑前可查看范围。[PR #322](https://github.com/try2love/codex-mobile-bridge/pull/322)
+- 修复 Windows 上检查 Codex 账号后，网关启动和原生会话连接可能一直无响应的问题。[#355](https://github.com/try2love/codex-mobile-bridge/issues/355)
 - 修复部分 macOS 15 设备更新后无法启动、鸿蒙未连接网关时闪退的问题。改善 Windows 跨盘联接目录下的 Claude 识别，适配新版 DeepSeek Harness 模型目录。[#320](https://github.com/try2love/codex-mobile-bridge/issues/320) [#319](https://github.com/try2love/codex-mobile-bridge/issues/319) [#354](https://github.com/try2love/codex-mobile-bridge/issues/354) [#353](https://github.com/try2love/codex-mobile-bridge/issues/353)
 
 ### 升级前请留意
@@ -45,7 +47,8 @@ Pick up a desktop conversation on your phone, follow a long reply as it streams 
 - Long replies sync incrementally and load missing text on demand. This fixes truncated replies and gaps in local and SSH Claude history. Save source filters and grouping separately for each client. [#336](https://github.com/try2love/codex-mobile-bridge/issues/336) [PR #349](https://github.com/try2love/codex-mobile-bridge/pull/349)
 - Review changes by file in Codex, Claude, DeepSeek, ZCode and Antigravity. Expand verified context and read saved excerpts offline on mobile. Timed tool waits show a countdown.
 - Press Space in an empty composer to accept an existing suggestion. Edit it and send it yourself. Generating a suggestion on demand may use model credits. Suggestions stay hidden during active turns, text composition and editing. [#93](https://github.com/try2love/codex-mobile-bridge/issues/93) [PR #352](https://github.com/try2love/codex-mobile-bridge/pull/352)
-- Listen to replies with the phone’s system voice, pause, seek or change speed. Automatic playback is off by default. Switching chats or leaving the app stops playback. Pick skills from **+** or `/skills`.
+- Fixed a jump in the text above a running task when already visible steps refreshed.
+- Tap to hear progress messages or final replies in the phone’s system voice. Pause, seek or change speed. Automatic playback is off by default and reads only new final replies. Switching chats or leaving the app stops playback. Pick skills from **+** or `/skills`.
 - Choose computer files and folders in supported local sessions. Cowork stays within authorized mounts. ZCode accepts files only and sends their contents after confirmation.
 
 ### Clients and connections
@@ -53,6 +56,7 @@ Pick up a desktop conversation on your phone, follow a long reply as it streams 
 - Add accounts or preview API imports before switching. Choose a local application path without changing the account or profile. Codex SSH chats reconnect to the original runtime when available. [PR #321](https://github.com/try2love/codex-mobile-bridge/pull/321)
 - Antigravity adds `/btw` side chats, undo previews, per-chat permissions, subtask progress, two quota pools and reset times. [#325](https://github.com/try2love/codex-mobile-bridge/issues/325) [#326](https://github.com/try2love/codex-mobile-bridge/issues/326) [#327](https://github.com/try2love/codex-mobile-bridge/issues/327) [#350](https://github.com/try2love/codex-mobile-bridge/issues/350)
 - Cloud connections start through the relay before trying a direct path. This improves iOS network recovery, remote message updates and image and attachment downloads. Review all verified logins for a phone before unlinking it. [PR #322](https://github.com/try2love/codex-mobile-bridge/pull/322)
+- Fixes a Windows hang that could prevent the gateway from starting or native sessions from connecting after a Codex account check. [#355](https://github.com/try2love/codex-mobile-bridge/issues/355)
 - Fixes startup failures after updates on some macOS 15 systems and a HarmonyOS crash before connecting. Improves Claude detection across Windows junctions and supports the newer DeepSeek Harness model service. [#320](https://github.com/try2love/codex-mobile-bridge/issues/320) [#319](https://github.com/try2love/codex-mobile-bridge/issues/319) [#354](https://github.com/try2love/codex-mobile-bridge/issues/354) [#353](https://github.com/try2love/codex-mobile-bridge/issues/353)
 
 ### Upgrade notes

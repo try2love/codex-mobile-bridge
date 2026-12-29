@@ -88,7 +88,8 @@ const BridgeReadAloud = (() => {
   let automatic = get('automatic') === 'on';
   let active, histories = new WeakMap();
   const key = row => row?.key || row?.id;
-  const reply = row => row?.role === 'assistant' && row.phase !== 'commentary' && !row.agentEvent && !row.fileSummary;
+  const reply = row => row?.role === 'assistant' && !row.agentEvent && !row.fileSummary;
+  const automaticReply = row => reply(row) && row.phase !== 'commentary';
   const visible = root => root?.isConnected && root.getClientRects().length && !root.closest('[hidden],[inert]') &&
     !document.hidden && window.BridgeChatForeground !== false && window.BridgePageLifecycle?.canRead() !== false;
   const alert = label => {
@@ -432,9 +433,9 @@ const BridgeReadAloud = (() => {
     if (prior && prior.scope !== scope) { reset(root); prior = null; }
     if (!visible(root) || state?.connected === false || state?.loadingHistory || state?.preview ||
         state?.requests?.length || window.OfflineChatReader?.enabled) return reset(root);
-    const latest = rows.findLast(item => item.role === 'user' || reply(item));
+    const latest = rows.findLast(item => item.role === 'user' || automaticReply(item));
     const user = key(rows.findLast(item => item.role === 'user'));
-    const id = reply(latest) && key(latest);
+    const id = automaticReply(latest) && key(latest);
     const running = state?.status === 'active' || ['running','inProgress','active'].includes(latest?.turnStatus);
     const turn = latest?.turnId;
     // Backfills and first snapshots only establish a baseline. Never replay a saved answer.
