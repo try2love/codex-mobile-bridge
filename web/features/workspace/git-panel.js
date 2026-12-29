@@ -6,6 +6,9 @@ class GitPanel {
     this.node = (...args) => workbench.node(...args);
     this.button = (...args) => workbench.button(...args);
   }
+  read(url,signal) {
+    return this.workbench.reads?.read(this.session,url,signal) ?? this.workbench.request(url,undefined,signal);
+  }
   dispose() { this.diffFont?.dispose(); this.diffFont=null; this.floating?.destroy(); this.floating = null; this.tab.controller?.abort(); this.diffController?.abort(); this.historyDiffController?.abort(); }
   counts(state = this.state) {
     if (state.counts) return state.counts;
@@ -49,7 +52,7 @@ class GitPanel {
     this.tab.body.replaceChildren(head, modes, status);
     try {
       if (this.mode === 'history') { await this.history(controller); return; }
-      const result = await this.workbench.request(this.statusUrl({version:pageVersion}), undefined, controller.signal);
+      const result = await this.read(this.statusUrl({version:pageVersion}), controller.signal);
       if (controller.signal.aborted) return;
       if (!result.available) { status.textContent = result.message; return; }
       this.state = result;this.offset=result.offset||0;
@@ -132,7 +135,7 @@ class GitPanel {
     const content = this.node('div', 'wb-git-diff'); content.setAttribute('tabindex', '0'); content.setAttribute("data-i18n-aria-label",'文件差异');content.setAttribute('aria-label', BridgeI18n.t('文件差异'));
     content.append(this.node('p', 'wb-status', BridgeI18n.t('正在读取差异…'))); this.detail.replaceChildren(header, content);
     try {
-      const result = await this.workbench.request(this.workbench.url(this.session, 'git-diff', entry.path) + '&section=' + section, undefined, controller.signal);
+      const result = await this.read(this.workbench.url(this.session, 'git-diff', entry.path) + '&section=' + section, controller.signal);
       if (controller.signal.aborted) return;
       this.renderDiff(result, content, header);
     } catch (error) { if (!controller.signal.aborted) content.replaceChildren(this.node('p', 'wb-status error', error.message), this.button(BridgeI18n.t('重试'), () => this.show(entry, section, row))); }
@@ -220,7 +223,7 @@ class GitPanel {
     const load=async()=>{
       if(loading||controller.signal.aborted)return;loading=true;more.disabled=true;submit.disabled=true;
       try{
-        const result=await this.workbench.request(this.statusUrl({offset,section:'staged',untrackedPath:'',version}),undefined,controller.signal);
+        const result=await this.read(this.statusUrl({offset,section:'staged',untrackedPath:'',version}),controller.signal);
         if(controller.signal.aborted||!dialog.open)return;
         if(result.version!==version)throw Error(BridgeI18n.t('仓库已发生变化，请刷新并核对后继续查看'));
         for(const entry of result.entries)list.append(this.workbench.raw(this.node('li','',entry.path)));
@@ -256,7 +259,7 @@ class GitPanel {
     const layout = this.historyLayout = this.node('div', 'wb-git-layout wb-history-layout'), list = this.node('div', 'wb-git-list wb-history-list');
     this.layoutHost = layout; layout.classList.add('wb-float-host'); layout.append(list);
     list.append(this.node('p', 'wb-status', BridgeI18n.t('正在读取历史…'))); this.tab.body.append(toolbar, layout);
-    const result = await this.workbench.request(this.workbench.url(this.session, 'git-history') + '&limit=' + this.historyLimit + '&ref=' + scope.value, undefined, controller.signal);
+    const result = await this.read(this.workbench.url(this.session, 'git-history') + '&limit=' + this.historyLimit + '&ref=' + scope.value, controller.signal);
     if (controller.signal.aborted) return;
     list.replaceChildren(); const lanes = [];
     for (const commit of result.commits) {
@@ -276,7 +279,7 @@ class GitPanel {
     for (const row of this.tab.body.querySelectorAll('.wb-history-row')) { row.classList.toggle('selected', row.dataset.commit === commit.id); row.setAttribute('aria-pressed', String(row.dataset.commit === commit.id)); }
     this.detail.replaceChildren(this.node('p', 'wb-status', BridgeI18n.t('正在读取提交…')));
     try {
-      const result = await this.workbench.request(this.workbench.url(this.session, 'git-commit') + '&revision=' + commit.id, undefined, controller.signal);
+      const result = await this.read(this.workbench.url(this.session, 'git-commit') + '&revision=' + commit.id, controller.signal);
       if (controller.signal.aborted) return;
       const info = this.node('details', 'wb-commit-info'), summary = this.node('summary', '', result.message.split('\n')[0] || commit.id.slice(0, 8));
       info.append(summary, this.workbench.raw(this.node('p', '', result.message)), this.node('small', '', result.author + ' · ' + result.date), this.node('code', '', result.id));
@@ -298,7 +301,7 @@ class GitPanel {
     const header = this.node('div', 'wb-git-diff-head'), content = this.node('div', 'wb-git-diff'); content.tabIndex = 0;
     content.append(this.node('p', 'wb-status', BridgeI18n.t('正在读取差异…'))); area.replaceChildren(header, content);
     try {
-      const result = await this.workbench.request(this.workbench.url(this.session, 'git-history-diff', path) + '&revision=' + revision, undefined, controller.signal);
+      const result = await this.read(this.workbench.url(this.session, 'git-history-diff', path) + '&revision=' + revision, controller.signal);
       if (!controller.signal.aborted) this.renderDiff(result, content, header);
     } catch (error) { if (!controller.signal.aborted) content.replaceChildren(this.node('p', 'wb-status error', error.message)); }
   }
@@ -310,7 +313,7 @@ class GitPanel {
     });
     create.disabled = this.state.scope !== '.' || !!this.state.operation; toolbar.append(create); this.tab.body.append(toolbar);
     const list = this.node('div', 'wb-branch-list'); list.append(this.node('p', 'wb-status', BridgeI18n.t('正在读取分支…'))); this.tab.body.append(list);
-    const result = await this.workbench.request(this.workbench.url(this.session, 'git-branches'), undefined, controller.signal);
+    const result = await this.read(this.workbench.url(this.session, 'git-branches'), controller.signal);
     if (controller.signal.aborted) return;
     list.replaceChildren();
     for (const branch of result.branches) {

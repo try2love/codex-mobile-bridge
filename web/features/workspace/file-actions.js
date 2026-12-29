@@ -2,6 +2,7 @@
 // One file-choice flow for browser, Android and iOS; downloads still use the host's manager.
 window.BridgeFileActions = (() => {
   const workbenches=new WeakMap(),t=text=>BridgeI18n.t(text);
+  const read=(workbench,session,url)=>workbench.reads?.read(session,url) ?? workbench.request(url);
   const node=(tag,text,cls='')=>{const n=document.createElement(tag);n.className=cls;if(text!==undefined)n.textContent=text;return n;};
   function dialog(title){const box=node('dialog',undefined,'picker'),head=node('div',undefined,'picker-head'),close=node('button','×','icon-button');close.type='button';close.setAttribute('aria-label',t('关闭'));close.onclick=()=>box.close();head.append(node('h2',title),close);box.append(head);box.addEventListener('close',()=>box.remove());document.body.append(box);return box;}
   function download(box,url,name){const link=node('a',t('下载到本地'),'wb-download');link.href=url;link.download=name;link.dataset.directDownload='true';link.onclick=()=>setTimeout(()=>box.close(),0);box.append(link);return link;}
@@ -55,7 +56,7 @@ window.BridgeFileActions = (() => {
     const controls=()=>{up.disabled=busy||parent==null;folder.disabled=busy||!path;more.disabled=busy;submit.disabled=openPath.disabled=busy;};
     async function select(entry){
       if(busy||!current())return;busy=true;controls();
-      try{const info=await workbench.request(workbench.url(session,'info',entry.path,'host'));
+      try{const info=await read(workbench,session,workbench.url(session,'info',entry.path,'host'));
         if(await addReference(workbench,session,info,box)){box.close();workbench.notify(t('已加入草稿，尚未发送'));}
       }catch(error){if(current())status.textContent=t(error.message);}
       finally{busy=false;controls();}
@@ -64,7 +65,7 @@ window.BridgeFileActions = (() => {
       if(busy||!current())return;
       const generation=++ticket;busy=true;path=target;controls();status.textContent=t('正在读取目录…');if(!append){list.replaceChildren(more);list.scrollTop=0;}
       try{
-        const result=await workbench.request(workbench.url(session,'',path,'host')+'&hidden=false&search='+encodeURIComponent(search.value||'')+'&offset='+(append?next:0));
+        const result=await read(workbench,session,workbench.url(session,'',path,'host')+'&hidden=false&search='+encodeURIComponent(search.value||'')+'&offset='+(append?next:0));
         if(!current()||generation!==ticket)return;
         path=result.path??path;parent=result.parentPath??null;
         pathInput.value=path||result.project;
@@ -82,7 +83,7 @@ window.BridgeFileActions = (() => {
     pathForm.onsubmit=async event=>{
       event.preventDefault();if(busy||!current())return;busy=true;controls();
       try{
-        const info=await workbench.request(workbench.url(session,'info',pathInput.value.trim(),'host'));
+        const info=await read(workbench,session,workbench.url(session,'info',pathInput.value.trim(),'host'));
         if(!current())return;
         if(info.kind==='directory'){busy=false;search.value='';await navigate(info.path);}
         else if(await addReference(workbench,session,info,box)){box.close();workbench.notify(t('已加入草稿，尚未发送'));}
@@ -97,7 +98,7 @@ window.BridgeFileActions = (() => {
     download(box,url,entry.name+(entry.kind==='directory'?'.zip':''));
     const copy=node('button',t('复制绝对路径'),'plain message-copy');copy.type='button';
     copy.onclick=()=>BridgeClipboard.copyWithFeedback(async()=>{
-      const info=await workbench.request(workbench.url(session,'info',entry.path));
+      const info=await read(workbench,session,workbench.url(session,'info',entry.path));
       if(session!==workbench.current||!box.open)throw Error(t('复制失败，请重试'));
       if(typeof info.absolutePath!=='string')throw Error(t('复制失败，请重试'));
       return info.absolutePath;
@@ -106,7 +107,7 @@ window.BridgeFileActions = (() => {
       const quote=node('button',t('引用到消息'),'plain');quote.type='button';quote.disabled=workbench.composer.disabled||workbench.composer.readOnly;
       quote.onclick=async()=>{
         quote.disabled=true;
-        try{const info=await workbench.request(workbench.url(session,'info',entry.path));
+        try{const info=await read(workbench,session,workbench.url(session,'info',entry.path));
           if(session!==workbench.current||!box.open)return;
           if(await addReference(workbench,session,info,box)){box.close();workbench.notify(t('已加入草稿，尚未发送'));}
         }catch(error){if(box.open&&session===workbench.current)workbench.notify(t(error.message));}

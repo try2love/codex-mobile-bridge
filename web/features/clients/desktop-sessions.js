@@ -698,6 +698,7 @@ class DesktopSessionsView {
       this.workbench.open(this.sid,'local',{rootId:parent,title:this.state.title,cwd:this.state.cwd});
     }
     if(this.workbench.current){
+      if(this.freshDetail&&this.workbench.current.id===this.sid)this.workbench.bindWorkspace?.(this.state.cwd,this.contextAccount,this.draftGateway);
       const active=this.workbench.current,tab=active.files.find(row=>row.chatId===this.sid);
       if(tab&&this.state.title&&tab.name!==this.state.title){tab.name=this.state.title;this.workbench.paint();}
       active.capabilities={...active.capabilities,referenceDelivery:this.state.capabilities.referenceDelivery,tasks:this.state.capabilities.tasks===true,sideChat:!cached&&this.state.capabilities.sideChat===true};

@@ -56,7 +56,104 @@ const FileFont=(()=>{
   };
 })();
 
+// Only the explicit workspace GET call sites use this pool. One consumer may
+// leave (e.g. a thumbnail scrolled away) while another still needs the read.
+class WorkspaceReads {
+  constructor(workbench) {
+    this.workbench=workbench;
+    this.pending=new Map();
+    this.saved=new Map();
+    this.bytes=0;
+  }
+  key(session,url) {
+    return JSON.stringify([session.key,session.cwd,session.binding,url]);
+  }
+  // One in-memory budget across all project tabs. Never persist paths or
+  // patches. A saved response is display data, never a write precondition.
+  forget(key) {
+    const entry=this.saved.get(key);
+    if(entry){this.saved.delete(key);this.bytes-=entry.size;}
+  }
+  remember(session,kind,url,value) {
+    const key=this.key(session,url);
+    this.forget(key);
+    const size=2*(key.length+JSON.stringify(value).length);
+    if(size>4*1024*1024)return;
+    this.saved.set(key,{session,kind,value,size,at:Date.now()});
+    this.bytes+=size;
+    while(this.bytes>4*1024*1024||this.saved.size>32)this.forget(this.saved.keys().next().value);
+  }
+  recent(session,url,maxAge) {
+    const key=this.key(session,url),entry=this.saved.get(key);
+    if(!entry||entry.session!==session)return;
+    const age=Date.now()-entry.at;
+    if(age<0||age>maxAge){this.forget(key);return;}
+    this.saved.delete(key);this.saved.set(key,entry);
+    return entry.value;
+  }
+  invalidate(session,kind) {
+    for(const [key,entry] of this.saved){
+      if((!session||entry.session===session)&&(!kind||entry.kind===kind))this.forget(key);
+    }
+  }
+  read(session, url, signal, generation) {
+    const cancelled=()=>Object.assign(Error('Aborted'),{name:'AbortError'});
+    if(signal?.aborted)return Promise.reject(cancelled());
+    const key=this.key(session,[url,generation]);
+    let task=this.pending.get(key);
+    if(!task||task.session!==session){
+      const controller=new AbortController();
+      task={session,controller,users:0};
+      this.pending.set(key,task);
+      const finish=()=>{if(this.pending.get(key)===task)this.pending.delete(key);};
+      try{
+        task.promise=Promise.resolve(this.workbench.request(url,undefined,controller.signal)).finally(finish);
+      }catch(error){finish();return Promise.reject(error);}
+    }
+    task.users++;
+    return new Promise((resolve,reject)=>{
+      let done=false;
+      const leave=()=>{
+        if(done)return false;
+        done=true;
+        signal?.removeEventListener('abort',abort);
+        task.users--;
+        return true;
+      };
+      const abort=()=>{
+        if(!leave())return;
+        reject(cancelled());
+        // A replacement view may acquire the very same GET in this event.
+        if(!task.users)Promise.resolve().then(()=>{
+          if(!task.users&&this.pending.get(key)===task){
+            this.pending.delete(key);task.controller.abort();
+          }
+        });
+      };
+      signal?.addEventListener('abort',abort,{once:true});
+      if(signal?.aborted)abort();
+      task.promise.then(value=>{
+        if(!leave())return;
+        if(task.controller.signal.aborted)reject(cancelled());
+        else resolve(value);
+      },error=>{
+        if(!leave())return;
+        if([400,401,403,404,410].includes(error.status))this.invalidate(session);
+        reject(error);
+      });
+    });
+  }
+  clear(session) {
+    this.invalidate(session);
+    for(const [key,task] of this.pending)if(!session||task.session===session){
+      this.pending.delete(key);
+      task.controller.abort();
+    }
+  }
+}
+
 class Workbench {
+  get reads(){return this.workspaceReads ||= new WorkspaceReads(this);}
   constructor({chat, request, csrf, notify, onUnauthorized, openChat, composer, onReference}) {
     Object.assign(this, {chat, request, csrf, notify, onUnauthorized, openChat, composer, onReference});
     window.BridgeFileActions?.register(chat,this);
@@ -188,7 +285,7 @@ class Workbench {
   }
   async thumbnail(session, icon, signal) {
     try {
-      const result = await this.request(this.url(session, 'preview', icon.dataset.imagePath), undefined, signal);
+      const result = await this.reads.read(session,this.url(session,'preview',icon.dataset.imagePath),signal);
       if (signal.aborted) return;
       if (result.kind !== 'image') throw Error('No image preview');
       const source = new Image(); source.src = 'data:' + result.mime + ';base64,' + result.data;
@@ -226,11 +323,41 @@ class Workbench {
     if (!this.sessions.has(key)) this.sessions.set(key, {id:rootId, host, key, provider:this.provider, active: 'chat', files: [], directory: '', search: '', hidden: false, scroll: 0});
     this.current = this.sessions.get(key);
     this.current.chatId = id;
-    this.current.cwd = cwd;
+    if(cwd!==undefined&&this.current.cwd!==cwd){
+      if(this.current.cwd!==undefined)this.discardWorkspace(this.current);
+      this.current.cwd=cwd;
+    }
     this.current.scroll = this.current.chatScroll?.get(id) || 0;
     if (id !== rootId && !this.current.files.some(tab => tab.chatId === id)) this.current.files.push({id:'child:'+id, chatId:id, name:title||BridgeI18n.t('侧边聊天'), body:this.node('div')});
     this.current.active = id === rootId ? 'chat' : 'child:'+id;
     this.paint();
+  }
+  bindWorkspace(cwd,account,gateway) {
+    const session=this.current;
+    if(!session)return;
+    const binding=JSON.stringify([gateway,account]);
+    const moved=cwd!==undefined&&session.cwd!==undefined&&cwd!==session.cwd;
+    const switched=session.binding!==undefined&&session.binding!==binding;
+    if(moved||switched)this.discardWorkspace(session);
+    if(cwd!==undefined)session.cwd=cwd;
+    session.binding=binding;
+    if(moved||switched)this.paint();
+  }
+  discardWorkspace(session) {
+    this.workspaceReads?.clear(session);
+    if(this.locateState?.session===session)this.cancelLocate();
+    if(this.previewFullscreen?.session===session)this.closePreviewFullscreen();
+    if(this.current===session)this.stopThumbnails();
+    // Preserve the chat, attached sessions and terminal connections.
+    for(const tab of [...session.files]){
+      if(tab.id!=='files'&&tab.id!=='git'&&!tab.id.startsWith('file:'))continue;
+      tab.controller?.abort();tab.git?.dispose();tab.pdf?.dispose();tab.html?.dispose();tab.markdown?.dispose();tab.fileFont?.dispose();
+      session.files.splice(session.files.indexOf(tab),1);
+      if(session.active===tab.id)session.active='chat';
+      if(session.splitTab===tab.id)session.splitTab=null;
+      if(session.lastToolTab===tab.id)session.lastToolTab=null;
+    }
+    Object.assign(session,{directory:'',project:'',search:'',hidden:false});
   }
   reset(provider=null) {
     if(provider)window.BridgeMermaidCards?.resetScope(this.mermaidScope);
@@ -239,7 +366,7 @@ class Workbench {
     if (this.previewFullscreen && (!provider || this.previewFullscreen.session.provider === provider)) this.closePreviewFullscreen();
     const visible=!provider||this.current?.provider===provider;
     if(visible){this.stopThumbnails();this.uploadController?.abort();}
-    for(const [key,session] of this.sessions)if(!provider||session.provider===provider){for(const tab of session.files){tab.controller?.abort();tab.pdf?.dispose();tab.html?.dispose();tab.markdown?.dispose();tab.fileFont?.dispose();tab.git?.dispose();tab.terminal?.dispose();tab.agents?.dispose();tab.sideChat?.dispose();tab.review?.dispose();}this.sessions.delete(key);}
+    for(const [key,session] of this.sessions)if(!provider||session.provider===provider){this.workspaceReads?.clear(session);for(const tab of session.files){tab.controller?.abort();tab.pdf?.dispose();tab.html?.dispose();tab.markdown?.dispose();tab.fileFont?.dispose();tab.git?.dispose();tab.terminal?.dispose();tab.agents?.dispose();tab.sideChat?.dispose();tab.review?.dispose();}this.sessions.delete(key);}
     if(visible){this.current=null;this.mainPane.inert=false;this.chat.classList.remove('workbench-active','wb-split','chat-review-overlay');this.panel.classList.remove('chat-review-sheet');this.endDrag();this.panel.replaceChildren();this.panel.hidden=true;this.tabs.replaceChildren();}
   }
   get isFileVisible() { return !!this.current && !this.splitMode && this.current.active !== 'chat' && !this.current.active.startsWith('child:'); }
@@ -409,7 +536,7 @@ class Workbench {
     this.cancelLocate();
     const generation=this.locateGeneration;
     if(!/^(?:[a-z]:[\\/]|\/)/i.test(path)){
-      const info=await this.request(this.url(session,'info',path));
+      const info=await this.reads.read(session,this.url(session,'info',path));
       if(session!==this.current||generation!==this.locateGeneration)return;
       path=info.absolutePath;
     }
@@ -573,7 +700,8 @@ class Workbench {
     }
     try {
       const url = this.url(session, '', path) + '&hidden=' + session.hidden + '&search=' + encodeURIComponent(session.search) + '&offset=' + (append ? tab.next : 0) + '&sort=' + (session.sort || 'name-asc');
-      const result = await this.request(url, undefined, controller.signal);
+      // A new locate target supersedes a pending page of the previous search.
+      const result = await this.reads.read(session,url,controller.signal,locateState?this.locateGeneration:undefined);
       if (controller.signal.aborted || tab.controller!==controller || this.sessions.get(session.key)!==session || !session.files.includes(tab) || session.directory!==path) return;
       session.project=result.project;session.directory=result.path;
       tab.project.disabled=!result.project||result.path===result.project;
@@ -690,8 +818,8 @@ class Workbench {
       const pdf = /\.pdf$/i.test(entry.name);
       const downloadUrl = this.url(session, 'download', entry.path);
       const result = pdf
-        ? {...await this.request(downloadUrl + '&info=1', undefined, tab.controller.signal), kind:'pdf'}
-        : await this.request(this.url(session, 'preview', entry.path), undefined, tab.controller.signal);
+        ? {...await this.reads.read(session,downloadUrl+'&info=1',tab.controller.signal),kind:'pdf'}
+        : await this.reads.read(session,this.url(session,'preview',entry.path),tab.controller.signal);
       if (window.BridgeFeatures && ['pdf','text'].includes(result.kind)) {
         await window.BridgeFeatures.load('files');
         if(result.kind==='text')await window.BridgeFeatures.load('syntax').catch(()=>{});
