@@ -7,8 +7,8 @@ const {spawn,execFileSync}=require('node:child_process'),net=require('node:net')
 const {createHash,createPublicKey,randomUUID}=require('node:crypto');
 const {pairPhone,verifyPhone,userAgent}=require('./smoke-phone.cjs');
 const {runWorker}=require('../desktop/shared/controller.cjs');
-const oldVersion='2.2.1',preview4Version='2.2.2-preview.4',previousStableVersion='2.2.3',previousPreviewVersion='2.2.3-preview.3',currentPreviewVersion='2.2.3-preview.4',preview224Version='2.2.4-preview.1',preview224P2Version='2.2.4-preview.2',preview224P3Version='2.2.4-preview.3',preview224P4Version='2.2.4-preview.4',candidateVersion=require('../package.json').version;
-const preview224Versions=[preview224Version,preview224P2Version,preview224P3Version,preview224P4Version];
+const oldVersion='2.2.1',preview4Version='2.2.2-preview.4',previousStableVersion='2.2.3',previousPreviewVersion='2.2.3-preview.3',currentPreviewVersion='2.2.3-preview.4',preview224Version='2.2.4-preview.1',preview224P2Version='2.2.4-preview.2',preview224P3Version='2.2.4-preview.3',preview224P4Version='2.2.4-preview.4',preview224P5Version='2.2.4-preview.5',candidateVersion=require('../package.json').version;
+const preview224Versions=[preview224Version,preview224P2Version,preview224P3Version,preview224P4Version,preview224P5Version];
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 function baselinePolicy(version,platform=process.platform){
   if(version===previousStableVersion)return {state:'current',includeCandidate:false,previewDiscoveryTested:false};
@@ -33,13 +33,13 @@ async function until(fn,label,timeout=45000){
 }
 function acceptanceBaselines(scope='all'){
   assert.ok(['all','previous-preview','current-preview'].includes(scope),'Unknown acceptance baseline scope');
-  const rows=[[oldVersion,'old'],['2.2.2-preview.1','preview1'],['2.2.2-preview.2','preview2'],['2.2.2-preview.3','preview3'],[preview4Version,'preview4'],[previousStableVersion,'previous-stable'],[previousPreviewVersion,'previous-preview'],[currentPreviewVersion,'current-preview'],[preview224Version,'preview-224-1'],[preview224P2Version,'preview-224-2'],[preview224P3Version,'preview-224-3'],[preview224P4Version,'preview-224-4']];
+  const rows=[[oldVersion,'old'],['2.2.2-preview.1','preview1'],['2.2.2-preview.2','preview2'],['2.2.2-preview.3','preview3'],[preview4Version,'preview4'],[previousStableVersion,'previous-stable'],[previousPreviewVersion,'previous-preview'],[currentPreviewVersion,'current-preview'],[preview224Version,'preview-224-1'],[preview224P2Version,'preview-224-2'],[preview224P3Version,'preview-224-3'],[preview224P4Version,'preview-224-4'],[preview224P5Version,'preview-224-5']];
   return scope==='all'?rows:rows.filter(row=>row[1]===scope);
 }
 function phonePolicy(baseline,phase){
-  // Preview 4 already enrolled the device key. Reapproval would mask a lost binding.
-  const fromHttp=baseline!==preview224P4Version;
-  return {legacy:phase==='returned-stable'||(phase==='baseline'&&fromHttp),
+  // Preview 4 and 5 already enrolled the device key. Reapproval would mask a lost binding.
+  const fromHttp=![preview224P4Version,preview224P5Version].includes(baseline);
+  return {legacy:phase==='returned-stable'||phase==='previous-stable-return'||(phase==='baseline'&&fromHttp),
     approveOriginal:phase==='candidate'&&fromHttp};
 }
 const updateReady="typeof updates==='undefined' ? !updateBusy : !updates.busy";
@@ -427,7 +427,17 @@ async function credentialBoundaryProof(files,work,worker=runWorker){
     for(const [name,bytes] of Object.entries(records))assert.deepEqual(await fs.readFile(path.join(dataDir,name)),bytes,'blocked credential switch preserves '+name);
     blocked.push({version,manualInstall});
   }
-  return {syntheticCmb1:true,blocked,configurationBytesUnchanged:true,backupCreated:false,
+  const display=path.join(dataDir,'display-preferences.json');
+  const saved=JSON.stringify({revision:1,values:{'list-mode:codex':{value:'project'}}});
+  await fs.writeFile(display,saved,{flag:'wx',mode:0o600});
+  for(const manualInstall of [false,true]){
+    const transition={intent:'switch-version',from:candidateVersion,to:previousStableVersion,dataFormat:'bridge-data-v1'};
+    await assert.rejects(worker({executable:files.runtime,dataDir},'update-backup',
+      {target,version:previousStableVersion,transition,manualInstall}),/会话筛选/);
+    assert.equal(await fs.readFile(display,'utf8'),saved);
+    await assert.rejects(fs.access(path.join(dataDir,'update-backups')),error=>error.code==='ENOENT');
+  }
+  return {syntheticCmb1:true,blocked,sessionPreferencesProtected:true,configurationBytesUnchanged:true,backupCreated:false,
     legacyReturnFixtureHasCmb1:false,decryptionTested:false};
 }
 async function seedLegacyConnection(data,files){
@@ -582,7 +592,7 @@ async function main(){
         await worker('start');await until(async()=>(await fetch(`http://127.0.0.1:${port}/api/auth`,{signal:AbortSignal.timeout(2000)})).ok,'fixture gateway');
         const assetResponse=await fetch(`http://127.0.0.1:${port}/activity.js`);assert.equal(assetResponse.status,200);
         const servedActivitySha256=createHash('sha256').update(Buffer.from(await assetResponse.arrayBuffer())).digest('hex');
-        if(['candidate','cancelled-return','recovered-candidate','manual-handoff'].includes(phase))assert.equal(servedActivitySha256,candidateActivitySha256,'running gateway serves the frozen patch bytes');
+        if(['candidate','reinstalled-candidate','cancelled-return','recovered-candidate','manual-handoff'].includes(phase))assert.equal(servedActivitySha256,candidateActivitySha256,'running gateway serves the frozen patch bytes');
         if(phase==='baseline'&&baseline===candidateVersion)assert.notEqual(servedActivitySha256,candidateActivitySha256,'original same-version gateway must serve different bytes');
         const {legacy,approveOriginal}=phonePolicy(baseline,phase);
         if(seed||preview){
@@ -663,6 +673,20 @@ async function main(){
         await useRuntime();await verifyVersion(candidateVersion);
         await inspectDesktop(files.app,data,candidateVersion,work,'candidate');await verifyData('candidate',{preview:true});
         const credentialBoundary=await credentialBoundaryProof(files,work);
+        if(baseline===previousStableVersion){
+          // Retain the existing 2.2.1 updater scenarios and separately exercise a
+          // same-directory installer round trip with the last stable package.
+          const transition={intent:'switch-version',from:candidateVersion,to:baseline,dataFormat:'bridge-data-v1'};
+          const backup=await worker('update-backup',{target,version:baseline,transition,manualInstall:true});
+          await fs.access(path.join(backup.backup,'backup.json'));
+          for(const [phase,archive,version] of [['previous-stable-return',baselineArchive,baseline],
+                                               ['reinstalled-candidate',candidateArchive,candidateVersion]]){
+            await worker('stop');
+            await install(archive,target,work,phase);
+            await useRuntime();await verifyVersion(version);
+            await inspectDesktop(files.app,data,version,work,phase);await verifyData(phase);
+          }
+        }
         // First prove cancel leaves the verified candidate and live data intact.
         let cancellation;
         const cancel=()=>inspectDesktop(files.app,data,candidateVersion,work,'cancel-return',async({ui,main,child})=>{
