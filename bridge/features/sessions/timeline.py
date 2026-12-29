@@ -93,6 +93,7 @@ class Timeline:
         self.conversation = False
         self.window_anchor = None
         self.source_anchor = None
+        self.source_results = set()
         self.window_more = False
 
     def update(self, view, limit=None, conversation=False, *, retain_attachments=False):
@@ -141,8 +142,16 @@ class Timeline:
         self.window_anchor = entries[start][0] if start < len(entries) else None
         # A tool call carried only to interpret a recent result must not expand
         # the next source read to every intervening historical item.
-        self.source_anchor = next((entry[0] for entry in entries[start:]
-                                   if entry[2] is not None and entry[2].get('kind') != 'fileChanges' and not entry[2].get('_historyCarry')), None)
+        self.source_anchor = None
+        self.source_results.clear()
+        for identity, _, message, _ in entries[start:]:
+            if message is None or message.get('kind') == 'fileChanges':
+                continue
+            if message.get('_historyCarry'):
+                self.source_results.add(identity[:2])
+                continue
+            self.source_anchor = identity
+            break
         rows, details, detail_sources, initial_users = [], {}, {}, set()
         text_hashes = {}
         source_chars = 0

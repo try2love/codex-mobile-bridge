@@ -40,7 +40,7 @@ from bridge.clients.desktop_app import DesktopApp
 from bridge.clients.codex.transport import ipc_endpoint
 from bridge.clients.codex.native_queue import read_native_queue
 from bridge.clients.codex.prediction_options import PredictionOptions, valid_suggestion, CHANGED as PREDICTION_CHANGED
-from bridge.features.sessions.model import apply_patches, attachment_prompt, computer_use_approval, context_usage, items_array, normalize_state, normalize_request, ordered_turns, pending_requests, prediction_turn, async_requests, async_question_answers, observe_async_questions, request_id, resumable_turn, user_display_text, merge_saved_message_times, prepend_saved_process
+from bridge.features.sessions.model import apply_patches, attachment_prompt, computer_use_approval, context_usage, items_array, normalize_state, normalize_request, ordered_turns, visible_window_item, pending_requests, prediction_turn, async_requests, async_question_answers, observe_async_questions, request_id, resumable_turn, user_display_text, merge_saved_message_times, prepend_saved_process
 from bridge.features.sessions.store import SessionStore, StoreUnavailable, persisted_submission_ids
 from bridge.features.workspace.files import artifact_paths, referenced_model_images, host_file_links, visualization_files, visualization_paths
 from bridge.features.workspace.visualize import identifier as visualization_id, read_source as read_visualization
@@ -271,14 +271,24 @@ class LiveSession:
             # Preserve the actual loaded anchor across appends, rather than
             # treating older Desktop hydration as newly appended messages.
             anchor = self.timeline.source_anchor
-            if anchor is not None:
+            results = self.timeline.source_results
+            if anchor is not None or results:
                 after, found = 0, False
                 for turn in ordered_turns(source or {}):
                     occurrences = {}
                     calls = set()
                     for item in items_array(turn.get('items')):
+                        if not visible_window_item(item):
+                            continue
+                        if found:
+                            # The raw window counts tool results even when the
+                            # timeline folds them into their calls.
+                            after += 1
+                            continue
                         kind = item.get('type', 'unknown')
                         if kind in ('function_call_output', 'custom_tool_call_output') and item.get('call_id') in calls:
+                            if (turn.get('turnId'), item.get('call_id')) in results:
+                                found, after = True, 1
                             continue
                         if kind in ('function_call', 'custom_tool_call'):
                             calls.add(item.get('call_id', item.get('id')))
@@ -287,8 +297,8 @@ class LiveSession:
                                (turn.get('turnId'), item.get('id'), kind))
                         ordinal = occurrences.get(key, 0)
                         occurrences[key] = ordinal + 1
-                        found = found or key + (ordinal,) == anchor
-                        after += int(found)
+                        if key + (ordinal,) == anchor:
+                            found, after = True, 1
                 if found:
                     self.timeline_limit = max(self.timeline_limit, after)
             source_limit = (self.timeline_limit, conversation, sync_history)

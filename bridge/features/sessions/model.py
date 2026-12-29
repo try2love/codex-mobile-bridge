@@ -613,15 +613,19 @@ def turn_items_complete(turn):
             and (not isinstance(turn.get('items'), dict) or turn['items'].get('isComplete', True)))
 
 
+def visible_window_item(item):
+    # An empty reasoning placeholder stays in the patch base, but does not
+    # consume a slot in the raw history window until its text is available.
+    return item.get('type') != 'reasoning' or bool(reasoning_parts(item))
+
+
 def normalize_state(state, connected=True, *, image_cache=None, item_limit=None, process_bodies=True,
                     retain_transfer_attachments=False, question_answers=(), question_window=None):
     turns = ordered_turns(state)
-    # Native reasoning placeholders can receive text later. Keep them in the
-    # patch base, but never let them consume the phone's bounded history window.
     def visible_items(turn):
         items = items_array(turn.get('items'))
         # A hidden reasoning placeholder still advances the native tail.
-        return ([item for item in items if item.get('type') != 'reasoning' or reasoning_parts(item)],
+        return ([item for item in items if visible_window_item(item)],
                 items[-1] if items else None)
     # Select bodies before normalization (tool results can contain megabytes).
     # The original state remains intact for revisions, approvals and commands.
