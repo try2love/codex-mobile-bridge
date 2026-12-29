@@ -279,7 +279,8 @@ test('Git history remains available after an oversized changes list and loads ol
     body.querySelector('.wb-history-list button:last-child').click(); await wait(() => historyRequests.length === 2);
     await wait(() => body.querySelector('.wb-history-list')?.textContent.includes('加载更早的提交'));
     const nextLimit = new URL(historyRequests[1], location.href).searchParams.get('limit');
-    body.querySelector('.wb-git-modes button:first-child').click(); await wait(() => statusRequests === 1);
+    body.querySelector('.wb-git-modes button:first-child').click();
+    await wait(() => statusRequests === 1 && !!body.querySelector('.wb-status.error'));
     const navigationVisible = !!body.querySelector('.wb-git-modes') && body.querySelectorAll('.wb-git-modes button').length === 3;
     const changeErrorVisible = !!body.querySelector('.wb-status.error');
     body.querySelector('.wb-git-modes button:nth-child(2)').click(); await wait(() => historyRequests.length === 3);
