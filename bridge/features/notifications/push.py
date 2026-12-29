@@ -35,27 +35,34 @@ class MobilePush:
 
     def status(self):
         config = self.config()
+        from bridge.features.notifications.huawei import configured
+        huawei = configured(config.get('huawei'))
         return {'apns': bool(config.get('apns')), 'fcm': bool(config.get('fcm')),
-                'configured': bool(config.get('apns') or config.get('fcm'))}
+                'huawei': huawei, 'configured': bool(config.get('apns') or config.get('fcm') or huawei)}
 
     def register(self, body, owner, origin):
         identifier = str(uuid.UUID(body.get('deviceId', '')))
         kind = body.get('kind')
-        if kind not in ('apns', 'fcm', 'activity'):
+        if kind not in ('apns', 'fcm', 'activity', 'huawei'):
             raise ValueError('不支持的推送类型')
         key = hashlib.sha256((owner + identifier + kind).encode()).hexdigest()
         with self.lock:
             if body.get('enabled') is False:
                 self.devices.pop(key, None)
+                if kind == 'apns':
+                    self.devices.pop(hashlib.sha256((owner + identifier + 'activity').encode()).hexdigest(), None)
                 write_json(self.path, self.devices)
                 return {'registered': False}
             token = body.get('token', '')
-            pattern = r'[0-9a-fA-F]{32,512}' if kind != 'fcm' else r'[A-Za-z0-9_:.-]{20,4096}'
+            pattern = r'[A-Za-z0-9_:.-]{20,4096}' if kind in ('fcm', 'huawei') else r'[0-9a-fA-F]{32,512}'
             if not isinstance(token, str) or not re.fullmatch(pattern, token):
                 raise ValueError('推送设备标识格式不正确')
-            provider = 'fcm' if kind == 'fcm' else 'apns'
+            provider = kind if kind in ('fcm', 'huawei') else 'apns'
             if not self.status()[provider]:
                 raise ValueError('电脑尚未配置系统推送服务')
+            route = body.get('route', '') if kind == 'huawei' else ''
+            if kind == 'huawei' and (not isinstance(route, str) or not re.fullmatch(r'[a-f0-9]{64}', route)):
+                raise ValueError('推送来源标识格式不正确')
             thread = host = ''
             if kind == 'activity':
                 thread = str(uuid.UUID(body.get('thread', '')))
@@ -73,7 +80,7 @@ class MobilePush:
             if previous.get('streamId') != feed['streamId'] or (kind == 'activity' and previous.get('token') != token):
                 previous = {}
             self.devices[key] = {**previous, 'owner': owner, 'token': token, 'kind': kind,
-                'sourceIcon': body.get('sourceIcon') is True,
+                'sourceIcon': body.get('sourceIcon') is True, 'route': route,
                 'origin': origin, 'thread': thread, 'host': host, 'updated': time.time(),
                 'cursor': previous.get('cursor', feed['cursor']), 'streamId': feed['streamId'], 'next': 0}
             write_json(self.path, self.devices)
@@ -150,6 +157,8 @@ def payload(device, event):
     title = ('运行遇到问题，需要你处理' if event['kind'] == 'attention' else
              '本轮已结束' if event['kind'] == 'completion' else '有任务等待你确认')
     client = {'claude': 'Claude', 'deepseek': 'DeepSeek Harness', 'codex': 'Codex', 'zcode': 'ZCode', 'antigravity': 'Antigravity'}[provider]
+    if event['kind'] in ('lowQuota', 'quotaReset'):
+        title = '额度不足' if event['kind'] == 'lowQuota' else '额度已恢复'
     heading = client + ' · Codex Bridge'
     if device['kind'] == 'fcm':
         if device.get('sourceIcon'):
@@ -168,6 +177,9 @@ def payload(device, event):
 
 def send_provider(config, device, event):
     """Optional provider SDKs are loaded only on an explicitly configured source deployment."""
+    if device['kind'] == 'huawei':
+        from bridge.features.notifications.huawei import send
+        return send(config['huawei'], device, event)
     import httpx
     body = payload(device, event)
     if device['kind'] == 'fcm':

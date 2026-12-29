@@ -20,7 +20,7 @@ const api = {
   async getSupportedCommands(options) {assert.ok(options && typeof options==='object' && !Array.isArray(options));return options;},
   async getContextUsageSummary() {usageCalls.push('summary');return {totalTokens:42000,rawMaxTokens:200000,categories:[],private:'SECRET'};},
   async getContextUsage() {usageCalls.push('full');return null;},
-  async getSession(id) { return {sessionId:id, oauthToken:'SECRET'}; },
+  async getSession(id) { return {sessionId:id, oauthToken:'SECRET',promptSuggestion:'continue this task'}; },
   async sendMessage(...args) { calls.push(args); },
   async getTranscript() {return [
     {type:'user',isSynthetic:true,uuid:'retry',message:{role:'user',content:[{type:'text',text:'internal retry'}]}},
@@ -34,7 +34,14 @@ const api = {
 const window = {'claude.web':{LocalSessions:api,LocalAgentModeSessions:api}};
 let budgetNow=0;
 class FixtureDate extends Date {static now(){return realContextBudget?budgetNow:Date.now();}}
-const context = {window,Date:FixtureDate,TextEncoder,Uint8Array,crypto:webcrypto,console,
+class FixtureEncoder extends TextEncoder {
+  encode(value){
+    // Simulate an oversized packed envelope without allocating 32 MiB in every test run.
+    if(value.startsWith('{"payload":')&&value.includes('fixture-oversized-reply'))return {length:32*1024*1024+1};
+    return super.encode(value);
+  }
+}
+const context = {window,Date:FixtureDate,TextEncoder:FixtureEncoder,Uint8Array,crypto:webcrypto,console,
   clearTimeout,setTimeout:(fn,ms)=>realContextBudget&&ms>1000&&ms<2000
     // A native timer can fire just before the wall-clock deadline. Its timeout
     // still consumes the budget and must not start another desktop request.
@@ -105,6 +112,8 @@ const waitFor = async predicate => {
   }
   request=pack({generation:'next',type:'request',seq:++seq,surface:'code',method:'mobileDetail',args:['local_test'],expires:Date.now()/1000+10});
   await waitFor(()=>response.seq===seq&&response.done);
+  assert.equal(response.result.session.promptSuggestion,'continue this task');
+  assert.equal(response.result.session.oauthToken,undefined);
   assert.deepEqual(response.result.contextUsage,{usedTokens:42000,contextWindow:200000});
   assert.equal(response.result.contextUsageStatus,'available');
   assert.deepEqual(usageCalls,['summary'],'valid summary must not trigger the larger getter');
@@ -165,6 +174,58 @@ const waitFor = async predicate => {
     {type:'tool_result',tool_use_id:'malformed-tool',content:'unclassified result'},
   ]);
   assert.ok(!JSON.stringify(response).includes('PRIVATE_'));
+  const editBlock = {type:'tool_result', tool_use_id:'tool-edit', is_error:false, content:'ok'};
+  const hunk = {oldStart:1, oldLines:1, newStart:1, newLines:1, lines:['-before','+after']};
+  const applied = {filePath:'a.py', originalFile:'PRIVATE_FILE', structuredPatch:[{...hunk, private:'PRIVATE_HUNK'}]};
+  const edited = {type:'user', uuid:'tool-row', message:{role:'user', content:[editBlock]}};
+  api.getTranscript=async()=>[
+    {...edited, toolUseResult:applied},
+    {...edited, tool_use_result:{type:'create',file_path:'b.py',private:'PRIVATE_TOOL'}},
+    {...edited, toolUseResult:{...applied,truncated:true}},
+    {...edited, toolUseResult:{...applied,structuredPatch:[{...hunk,lines:[{raw:'PRIVATE_LINE'}]}]}},
+    {...edited, toolUseResult:applied,message:{role:'user',content:[editBlock,{...editBlock,tool_use_id:'other'}]}},
+    {...edited, toolUseResult:applied, isSidechain:true},
+    {...edited, toolUseResult:applied, isCompactSummary:true},
+    {...edited, toolUseResult:applied, message:{role:'user',content:[{...editBlock,is_error:true}]}},
+    {...edited, toolUseResult:applied, message:{role:'user',content:[{...editBlock,is_error:undefined}]}},
+    {...edited, toolUseResult:applied, message:{role:'user',content:[{...editBlock,is_error:'false'}]}},
+    {...edited, toolUseResult:applied, isVirtual:true},
+    {...edited, toolUseResult:applied, cut_for_size:'throughout'},
+    {...edited, toolUseResult:applied, error:'PRIVATE_ERROR'},
+    {...edited, toolUseResult:applied, message:{...edited.message,success:false}},
+    {...edited, toolUseResult:applied, message:{role:'user',content:[{...editBlock,truncated:true}]}},
+    {...edited, toolUseResult:{...applied,structuredPatch:[{...hunk,isError:true}]}},
+    {type:'assistant',message:{role:'assistant',content:[{type:'tool_use',name:'Edit',id:'edit',input:{},error:'PRIVATE_ERROR'}]}},
+    {type:'assistant',cwd:'/original',message:{role:'assistant',content:[{type:'tool_use',name:'Edit',id:'edit',input:{file_path:'a.py'}}]}},
+    {...edited,cwd:'PRIVATE_UNRELATED'},
+  ];
+  request=pack({generation:'next',type:'request',seq:++seq,surface:'code',method:'getTranscript',args:['local_test'],expires:Date.now()/1000+10});
+  await waitFor(()=>response.seq===seq&&response.done);
+  assert.deepEqual(response.result.map(row=>row.toolUseResult),[
+    {filePath:'a.py',structuredPatch:[hunk]}, {type:'create',filePath:'b.py'}, {error:true}, {error:true},
+    undefined, undefined, undefined, undefined,
+    {filePath:'a.py',structuredPatch:[hunk]},undefined,undefined,undefined,
+    undefined,undefined,undefined,{error:true},undefined,undefined,undefined,
+  ]);
+  assert.equal(response.result[6].isCompactSummary,true);
+  assert.equal(response.result[10].isVirtual,true);
+  assert.equal(response.result[11].truncated,true);
+  assert.equal(response.result[12].error,true);
+  assert.equal(response.result[13].error,true);
+  assert.equal(response.result[14].message.content[0].truncated,true);
+  assert.equal(response.result[16].message.content[0].error,true);
+  assert.equal(response.result[17].cwd,'/original');
+  assert.equal(response.result[18].cwd,undefined);
+  assert.ok(!JSON.stringify(response).includes('PRIVATE_'));
+  api.getTranscript=async()=>[
+    {type:'assistant',isApiErrorMessage:true,error:{message:'PRIVATE_TOKEN'},message:{role:'assistant',content:'failed'}},
+    {type:'assistant',message:{role:'assistant',isApiErrorMessage:true,content:'failed'}},
+    {type:'assistant',isApiErrorMessage:'true',message:{role:'assistant',content:'ordinary'}},
+  ];
+  request=pack({generation:'next',type:'request',seq:++seq,surface:'code',method:'getTranscript',args:['local_test'],expires:Date.now()/1000+10});
+  await waitFor(()=>response.seq===seq&&response.done);
+  assert.deepEqual(response.result.map(row=>row.isApiErrorMessage),[true,true,undefined]);
+  assert.ok(!JSON.stringify(response).includes('PRIVATE_TOKEN'));
   api.getTranscript=semanticsTranscript;
   const imageData='iVBORw0KGgo=',originalTranscript=api.getTranscript;
   api.getTranscript=async()=>[{type:'user',uuid:'native-image',message:{role:'user',content:[{type:'unknown',secret:'PRIVATE'},
@@ -184,6 +245,15 @@ const waitFor = async predicate => {
     if(!wantError)assert.deepEqual(response.result,{trusted:confirmed,path:'D:/fixture'});
   }
   assert.equal(trustSaves,1,'Explicit native trust is idempotent and never sent by a passive check');
+  api.getTranscript=async()=>[{type:'assistant',uuid:'a',message:{content:'fixture-oversized-reply'}}];
+  for(const options of [[{historyLimit:10}],[]]){
+    request=pack({generation:'next',type:'request',seq:++seq,surface:'cowork',method:'mobileDetail',
+      args:['local_test',...options],expires:Date.now()/1000+10});
+    await waitFor(()=>response.seq===seq&&response.done);
+    assert.match(response.error,/32 MiB/);
+    assert.equal(response.historyPageTooLarge,options.length?true:undefined);
+    assert.equal(response.result,undefined);
+  }
   api.getTranscript=originalTranscript;
   window.__claudeMobileBridge.stop(); await running;
   assert.equal(window.__claudeMobileBridge.status().stopped,true);

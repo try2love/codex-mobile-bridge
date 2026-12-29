@@ -104,3 +104,42 @@ class LoginEnvironmentTests(unittest.TestCase):
         self.assertIsNone(self.loaded)
         self.assertFalse(self.target.exists())
         self.assertFalse(codex_launch.remove_login_environment(self.root))
+
+    def test_read_access_time_alone_does_not_block_removal(self):
+        codex_launch.install_login_environment(self.launcher)
+        lstat = Path.lstat
+        checks = []
+
+        def with_access_time(path):
+            current = lstat(path)
+            if path != self.target:
+                return current
+            checks.append(current)
+            values = list(current)
+            values[7] += len(checks)
+            return os.stat_result(values, {'st_atime_ns': current.st_atime_ns + len(checks)*10**9,
+                                           'st_mtime_ns': current.st_mtime_ns, 'st_ctime_ns': current.st_ctime_ns})
+
+        with patch.object(Path, 'lstat', with_access_time):
+            self.assertTrue(codex_launch.remove_login_environment(self.root))
+        self.assertGreaterEqual(len(checks), 3)
+        self.assertFalse(self.target.exists())
+        self.assertIsNone(self.loaded)
+
+    def test_release_preserves_same_bytes_replaced_during_service_check(self):
+        codex_launch.install_login_environment(self.launcher)
+        original = self.target.stat()
+        raw = self.target.read_bytes()
+
+        def replace(target, root):
+            other = target.with_suffix('.replacement')
+            other.write_bytes(raw)
+            other.chmod(0o600)
+            os.utime(other, ns=(original.st_atime_ns, original.st_mtime_ns))
+            os.replace(other, target)
+
+        with patch.object(codex_launch, '_login_service', side_effect=replace):
+            with self.assertRaisesRegex(ValueError, '正在变化'):
+                codex_launch.remove_login_environment(self.root)
+        self.assertNotEqual(self.target.stat().st_ino, original.st_ino)
+        self.assertEqual(self.target.read_bytes(), raw)

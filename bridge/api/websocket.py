@@ -45,7 +45,8 @@ def accept_key(headers, protocol, csrf):
             headers.get('Sec-WebSocket-Version') != '13' or
             len(headers.get_all('Sec-WebSocket-Key', [])) != 1 or
             len(headers.get_all('Sec-WebSocket-Protocol', [])) != 1 or
-            len(protocols) != 2 or protocols[0] != protocol or
+            (len(protocols) != 2 and not (len(protocols) == 3 and protocols[2].startswith('cmbproof.v1.'))) or
+            protocols[0] != protocol or
             not hmac.compare_digest(protocols[1].encode(), csrf.encode()) or
             headers.get('Content-Length') is not None or headers.get('Transfer-Encoding') is not None):
         raise PermissionError('WebSocket validation failed')

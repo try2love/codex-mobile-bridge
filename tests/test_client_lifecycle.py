@@ -44,6 +44,19 @@ class ClientLifecycleTests(unittest.TestCase):
         self.assertTrue(client['canInitializeDesktop'])
         self.assertTrue(client['confirmTaskState'])
 
+    def test_external_relaunch_is_actionable_only_for_a_disconnected_native_desktop(self):
+        self.running = True
+        self.bridge.desktop_connection_ready = Mock(return_value=False)
+        self.accounts.desktop_runtime_status = Mock(return_value={'supported': True, 'preparation': {
+            'state': 'waiting', 'launcherMissing': True, 'taskStateUnavailable': True}})
+        client = self.manager.clients(refresh=True)['clients'][0]['entries'][0]
+        self.assertTrue(client['desktopInitializationRequired'])
+        self.assertTrue(client['confirmTaskState'])
+        self.assertIn('接入组件', client['reason'])
+        self.bridge.desktop_connection_ready.return_value = True
+        client = self.manager.clients(refresh=True)['clients'][0]['entries'][0]
+        self.assertFalse(client.get('desktopInitializationRequired'))
+
     def test_codex_initialization_failure_is_visible_even_when_transport_is_connected(self):
         self.running=True
         self.bridge.desktop_connection_ready=Mock(return_value=True)
@@ -312,6 +325,33 @@ class ClientLifecycleTests(unittest.TestCase):
         manager.closed.set()
         with self.assertRaises(BridgeUnavailable):
             manager.clients_status()
+
+    def test_close_waits_for_status_event_without_blocking_cached_reads(self):
+        from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+        manager = self.manager
+        event_path = self.root/'client-status-event.json'
+        entered, release = threading.Event(), threading.Event()
+
+        def notify(path, value):
+            if path == event_path:
+                entered.set()
+                release.wait(5)
+            private_json(path, value)
+
+        with patch('bridge.clients.manager.private_json', side_effect=notify), ThreadPoolExecutor(1) as worker:
+            try:
+                self.assertTrue(manager.clients_status(refresh=True)['pending'])
+                self.assertTrue(entered.wait(3))
+                ready = worker.submit(manager.clients_status).result(timeout=.5)
+                self.assertFalse(ready['pending'])
+                closing = worker.submit(manager.close)
+                self.assertTrue(manager.closed.wait(1))
+                with self.assertRaises(FutureTimeout):
+                    closing.result(timeout=.1)
+            finally:
+                release.set()
+            closing.result(timeout=3)
+        self.assertEqual(set(json.loads(event_path.read_text(encoding='utf-8'))), {'revision'})
 
     def test_client_status_does_not_publish_a_refresh_after_close(self):
         manager = self.manager
@@ -735,13 +775,70 @@ class ClientLifecycleTests(unittest.TestCase):
                 self.delay = delay
                 return len(checks) >= 2
         def ready(app, **options):
-            checks.append(options['allow_cold_start'])
+            checks.append((options['allow_cold_start'],app.executable))
+            self.manager.config['discovered']['codex'] = {**original, 'executable':str(replacement)}
             return False
+        original = self.manager.config['discovered']['codex']
+        replacement = Path(original['executable']).with_name('replacement')
         self.accounts.prepare_desktop_runtime.side_effect = ready
         with patch.object(module, 'threading', SimpleNamespace(Event=lambda: MonitorEvent(), Thread=threading.Thread)):
             self.manager._prepare_codex_runtime(self.manager.config['discovered']['codex'])
             self.manager.runtime_preparation_thread.join(2)
-        self.assertEqual(checks, [True, False])
+        self.assertEqual(checks, [(True,Path(original['executable']).resolve()), (False,replacement.resolve())])
+
+    def test_store_upgrade_is_detected_without_visiting_client_management(self):
+        from bridge.clients import manager as module
+        original = self.manager.config['discovered']['codex']
+        family = 'OpenAI.Codex_fixture'
+        original.update(packageFamilyName=family, applicationUserModelId=family+'!App')
+        self.manager.config['discoveryPackages'] = {family:['before']}
+        new = self.root/'updated'/'ChatGPT.exe'
+        replacement = {**original, 'executable':str(new), 'runtime':''}
+        def refresh():
+            self.manager.config['discovered']['codex'] = {**original,'pendingInstallation':replacement}
+        def observe(*args, **kwargs):
+            self.manager.runtime_preparation_cancel.set()
+        self.accounts.prepare_desktop_runtime.side_effect = observe
+        with patch.object(module,'sys',SimpleNamespace(platform='win32')), \
+                patch('bridge.platforms.windows.discovery.package_registration_fingerprint',
+                      return_value={family:['after']}), \
+                patch.object(self.manager,'_refresh_installation_inventory',side_effect=refresh) as scan, \
+                patch('bridge.clients.codex.desktop_runtime.reconcile_store_runtime',create=True) as reconcile:
+            self.manager._prepare_codex_runtime(original,allow_cold_start=False)
+            self.manager.runtime_preparation_thread.join(3)
+            scan.assert_called_once_with()
+            reconcile.assert_called_once()
+            self.assertEqual(reconcile.call_args.args, (str(self.root), replacement))
+        self.assertEqual(self.accounts.prepare_desktop_runtime.call_args.args[0].executable,
+                         Path(original['executable']).resolve())
+        self.launch.assert_not_called()
+
+    def test_store_runtime_verification_does_not_block_other_clients_and_can_be_cancelled(self):
+        from bridge.clients import manager as module
+        row = self.manager.config['discovered']['codex']
+        family = 'OpenAI.Codex_fixture'
+        row.update(packageFamilyName=family, applicationUserModelId=family+'!App')
+        self.manager.config['discoveryPackages'] = {family:['same']}
+        entered, finish = threading.Event(), threading.Event()
+        def verify(*args, **kwargs):
+            entered.set()
+            finish.wait(3)
+        with patch.object(module,'sys',SimpleNamespace(platform='win32')), \
+                patch('bridge.platforms.windows.discovery.package_registration_fingerprint',
+                      return_value={family:['same']}), \
+                patch('bridge.clients.codex.desktop_runtime.reconcile_store_runtime',side_effect=verify):
+            self.manager._prepare_codex_runtime(row)
+            try:
+                self.assertTrue(entered.wait(2))
+                available = self.manager.client_lock.acquire(timeout=.3)
+                if available:
+                    self.manager.client_lock.release()
+                self.assertTrue(available)
+            finally:
+                self.manager.runtime_preparation_cancel.set()
+                finish.set()
+                self.manager.runtime_preparation_thread.join(3)
+        self.accounts.prepare_desktop_runtime.assert_not_called()
 
     def test_codex_disable_cancels_preparation_before_waiting_for_its_gate(self):
         entered, cancelled = threading.Event(), threading.Event()
@@ -966,6 +1063,21 @@ class ClientLifecycleTests(unittest.TestCase):
             self.manager.client_accounts('claude', {'operation': 'switch', 'id': 'other'})
         store.restore.assert_not_called()
         self.stop.assert_not_called()
+
+    def test_bad_saved_login_never_closes_the_original_client(self):
+        for provider in ('claude', 'deepseek'):
+            with self.subTest(provider=provider):
+                store = Mock()
+                store.validate_saved.side_effect = ValueError('账号快照不可用')
+                self.manager._account_store = Mock(return_value=store)
+                with patch.object(self.manager, '_stop_client') as stop, \
+                     patch.object(self.manager, '_launch_account_client') as launch:
+                    with self.assertRaisesRegex(ValueError, '快照不可用'):
+                        self.manager.client_accounts(provider, {'operation': 'switch', 'id': 'lost'})
+                store.validate_saved.assert_called_once_with('lost')
+                stop.assert_not_called()
+                launch.assert_not_called()
+                store.restore.assert_not_called()
 
     def test_account_switch_stops_then_restores_and_restarts(self):
         store = Mock()

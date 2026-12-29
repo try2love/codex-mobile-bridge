@@ -11,9 +11,9 @@
 }
 .custom-composer .composer-frame textarea {
   width: 100%;
-  min-height: 60px;
-  height: 60px;
-  padding: 16px 10px;
+  min-height: 44px;
+  height: 44px;
+  padding: 8px 10px;
   border: 0;
   border-radius: 8px;
   background: transparent;
@@ -30,6 +30,10 @@
 }
 .custom-composer .toolbar-top {
   margin: 0;
+}
+.custom-composer .toolbar-top .remaining-quota[data-has-quota='true'] {
+  /* Align the first ring with an 18px icon centered in a 44px target. */
+  padding-inline: 13px;
 }
 .custom-composer .toolbar-bottom {
   padding-top: 4px;
@@ -204,6 +208,20 @@
   border: 0;
   border-radius: 8px;
   background: transparent;
+}
+.custom-composer [data-tool='model'] button[data-fast]::before {
+  content: '';
+  flex: none;
+  width: 12px;
+  height: 15px;
+  background: var(--accent);
+  clip-path: polygon(62% 0, 8% 57%, 44% 57%, 33% 100%, 93% 38%, 55% 38%);
+}
+.custom-composer [data-tool='model'] button[data-fast] > svg {
+  order: -1;
+}
+.custom-composer [data-tool='model'][data-display='icon'] button[data-fast] > svg {
+  display: none;
 }
 .custom-composer [data-tool='model'] button > span:first-of-type {
   min-width: 0;
@@ -398,6 +416,28 @@
 .custom-composer .composer-submit > .composer-submit-primary {
   min-width: 44px;
 }
+.custom-composer .composer-submit-primary[aria-busy='true'] > :is(span, svg) {
+  visibility: hidden;
+}
+.custom-composer .composer-submit-primary[aria-busy='true']::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .custom-composer .composer-submit-primary[aria-busy='true']::before {
+    animation: composer-send-spin .8s linear infinite;
+  }
+}
+@keyframes composer-send-spin {
+  to { transform: rotate(360deg); }
+}
 .custom-composer .composer-submit[data-display='icon'] > .composer-submit-primary {
   width: 44px;
   padding-inline: 0;
@@ -586,6 +626,35 @@
   margin: 8px 0;
   text-align: left;
 }
+.toolbar-suggestion-settings {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px;
+  border: 0;
+  border-top: 1px solid var(--line);
+  color: var(--text);
+  background: transparent;
+  font: inherit;
+  font-size: 14px;
+}
+.toolbar-suggestion-settings[hidden] { display: none; }
+.toolbar-suggestion-settings small {
+  margin-inline-start: auto;
+  color: var(--muted);
+  font-size: 13px;
+}
+.toolbar-suggestion-settings::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-top: 1.5px solid var(--muted);
+  border-right: 1.5px solid var(--muted);
+  transform: rotate(45deg);
+}
 .toolbar-choice-option[aria-pressed='true'] {
   background: var(--soft);
   color: var(--green);
@@ -668,10 +737,6 @@
   font-size: 12px;
   margin: 6px 0;
 }
-.toolbar-menu-tool small {
-  font-size: 10px;
-  color: var(--muted);
-}
 
 .custom-composer .toolbar-group.can-scroll-right {
   mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent);
@@ -744,3 +809,6 @@
 .custom-composer .composer-submit-caret:focus-visible::after {
   background: color-mix(in srgb, currentColor 16%, transparent);
 }
+
+.suggestion-review p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.suggestion-review > button { min-height: 44px; width: 100%; background: var(--surface); }

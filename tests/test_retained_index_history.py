@@ -43,6 +43,28 @@ class RetainedIndexHistoryTests(unittest.TestCase):
             db.commit()
         self.store = SessionStore(self.home)
 
+    def test_streamed_file_add_and_delete_use_complete_content_not_the_preview(self):
+        lines = [f'line {i:05d}' for i in range(19999)] + ['末尾 😀']
+        content = '\n'.join(lines)
+        records = [
+            {'type': 'session_meta', 'payload': {'id': THREAD, 'text': 'x' * (4 * 1024 * 1024)}},
+            {'type': 'event_msg', 'payload': {'type': 'task_started', 'turn_id': 't'}},
+            {'type': 'event_msg', 'payload': {'type': 'item_completed', 'item': {
+                'type': 'FileChange', 'changes': {'a.py': {'type': 'add', 'content': content}}}}},
+            {'type': 'event_msg', 'payload': {'type': 'item_completed', 'item': {
+                'type': 'fileChange', 'changes': [{'path': 'b.py', 'type': 'delete', 'content': content}]}}},
+            {'type': 'event_msg', 'payload': {'type': 'task_complete', 'turn_id': 't'}},
+        ]
+        self.rollout.write_text(''.join(json.dumps(row) + '\n' for row in records), encoding='utf-8')
+        page = self.store._history(THREAD, {'rollout_path': str(self.rollout), 'cwd': str(self.home)})
+        changes = page['turns'][0]['_nativeFileChanges']
+        self.assertEqual([row['path'] for row in changes], ['a.py', 'b.py'])
+        for row, prefix, counts in zip(changes, '+-', [(20000, 0), (0, 20000)]):
+            with self.subTest(path=row['path']):
+                self.assertEqual((row['added'], row['removed']), counts)
+                self.assertEqual(row['diff'], '\n'.join(prefix + line for line in lines))
+                self.assertTrue(row['_context']['complete'])
+
     def test_missing_rollout_still_reads_bounded_native_saved_messages(self):
         page = self.store.history(THREAD, item_limit=10)
         self.assertEqual(page['historyReadSource'], 'native-index-retained')

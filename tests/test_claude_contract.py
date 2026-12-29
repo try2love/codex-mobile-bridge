@@ -62,6 +62,50 @@ class ClaudeContract(unittest.IsolatedAsyncioTestCase):
 
     def sid(self, kind='code'): return claude_model.gateway_id(kind, self.rows[kind]['sessionId'])
 
+    async def test_live_watch_reads_only_the_native_session_not_the_transcript(self):
+        await self.adapter.listing()
+        self.calls.clear()
+        for kind in ('code', 'cowork'):
+            self.rows[kind].update(isRunning=True, pendingToolPermissions=[{'requestId': 'approval', 'input': 'private'}])
+            state = await self.adapter.dispatch('watch-activity', self.sid(kind), {})
+            self.assertEqual(state, {'status': 'active', 'requests': True})
+            self.rows[kind].update(isRunning=False, pendingToolPermissions=[])
+            self.assertEqual(await self.adapter.dispatch('watch-activity', self.sid(kind), {}),
+                             {'status': 'idle', 'requests': False})
+        self.assertEqual([method for _, method, _ in self.calls], ['getSession'] * 4)
+
+    async def test_desktop_skill_uses_session_command_and_rechecks_before_send(self):
+        commands = [{'name': 'pkg:review', 'description': 'Review', 'content': 'PRIVATE'},
+                    {'name': 'color'}, {'name': 'compact'}, {'name': 'remote-control'},
+                    {'name': 'private', 'userInvocable': False}, {'name': 'blocked', 'enabled': False},
+                    {'name': 'other', 'builtin': True}, {'name': 'invalid\nname'}]
+        async def call(kind, method, *args, **kwargs):
+            if method == 'getSupportedCommands':
+                self.assertEqual(args, ({'sessionId': self.rows[kind]['sessionId']},))
+                return commands
+            return await self.call(kind, method, *args, **kwargs)
+        self.adapter.desktop.call.side_effect = call
+        for kind in ('code', 'cowork'):
+            with self.subTest(kind=kind):
+                self.calls.clear()
+                commands[0]['userInvocable'] = True
+                result = await self.adapter.dispatch('catalog', self.sid(kind), {'section': 'skills'})
+                self.assertEqual([s['id'] for s in result['skills']], ['pkg:review'])
+                self.assertNotIn('PRIVATE', str(result))
+                self.assertFalse(any(method == 'mobileCatalog' for _, method, _ in self.calls))
+                body = {'id': str(uuid.uuid4()), 'text': 'check\nlines', 'plugins': ['pkg:review']}
+                await self.adapter.dispatch('send', self.sid(kind), body)
+                self.assertEqual([args[1] for _, method, args in self.calls if method == 'sendMessage'],
+                                 ['/pkg:review check\nlines'])
+                self.assertEqual(body['text'], 'check\nlines')
+                self.calls.clear()
+                commands[0]['userInvocable'] = False
+                for ids in (body['plugins'], ['color'], ['other'], ['private'], ['blocked'], ['compact'],
+                            ['pkg:review', 'other'], [{}]):
+                    with self.assertRaises(ValueError):
+                        await self.adapter.dispatch('send', self.sid(kind), {**body, 'plugins': ids})
+                self.assertFalse(any(method == 'sendMessage' for _, method, _ in self.calls))
+
     async def test_manual_model_and_effort_use_native_setters_and_readback_on_both_surfaces(self):
         original = self.call
         async def call(kind, method, *args, **kwargs):
@@ -76,6 +120,60 @@ class ClaudeContract(unittest.IsolatedAsyncioTestCase):
             await self.adapter.dispatch('settings', self.sid(kind), {'model': 'new-model', 'effort': 'high', 'manualEffort': True})
             self.assertEqual(self.rows[kind]['model'], 'new-model')
             self.assertEqual(self.rows[kind]['effort'], 'high')
+
+    async def test_desktop_context_suffix_requires_a_unique_catalog_choice_and_readback(self):
+        choices = ['api/large']
+        async def call(kind, method, *args, **kwargs):
+            if method == 'mobileCatalog':
+                return {'models': [{'id': mid, 'efforts': ['high', 'low']} for mid in choices]}
+            result = await self.call(kind, method, *args, **kwargs)
+            if method == 'setModel':
+                self.rows[kind]['model'] = args[1] + '[1m]'
+            return result
+
+        self.adapter.desktop.call.side_effect = call
+        for kind in ('code', 'cowork'):
+            sid = self.sid(kind)
+            await self.adapter.dispatch('settings', sid, {'model': 'api/large', 'effort': 'high'})
+            self.assertEqual(self.rows[kind]['model'], 'api/large[1m]')
+            self.assertEqual(claude_model.session(kind, self.rows[kind])['modelCatalogAlias'],
+                             {'source': 'api/large[1m]', 'id': 'api/large'})
+            self.calls.clear()
+            await self.adapter.dispatch('settings', sid, {'model': 'api/large', 'effort': 'high'})
+            self.assertEqual([method for _, method, _ in self.calls], ['getSession', 'getSession'])
+            await self.adapter.dispatch('settings', sid, {'model': 'api/large', 'effort': 'low'})
+            self.assertEqual(self.rows[kind]['effort'], 'low')
+            self.assertFalse(any(method == 'setModel' for _, method, _ in self.calls))
+            with self.assertRaisesRegex(BridgeUnavailable, '未确认模型设置'):
+                await self.adapter.dispatch('settings', sid, {'model': 'api/large', 'manualModel': True})
+        choices.append('api/large[1m]')
+        with self.assertRaisesRegex(BridgeUnavailable, '未确认模型设置'):
+            await self.adapter.dispatch('settings', self.sid(), {'model': 'api/large'})
+        for identifier in ('[1m]', 'api/a[1m][1m]', 'api/x[1M]', 'api/other'):
+            self.assertNotIn('modelCatalogAlias', claude_model.session('code', {'sessionId': 'x', 'model': identifier}))
+
+    async def test_settings_stop_after_an_explicit_refusal_and_check_the_readback_session(self):
+        async def refuse(kind, method, *args, **kwargs):
+            if method == 'setModel':
+                return {'applied': False}
+            return await self.call(kind, method, *args, **kwargs)
+        self.adapter.desktop.call.side_effect = refuse
+        with self.assertRaisesRegex(BridgeUnavailable, '未确认模型设置'):
+            await self.adapter.dispatch('settings', self.sid(), {'model': 'other', 'effort': 'low'})
+        self.assertFalse(any(method == 'setEffort' for _, method, _ in self.calls))
+
+        for wrong in ({'sessionId': 'wrong', 'model': 'api/code', 'effort': 'low'}, None):
+            reads = 0
+            async def observe(kind, method, *args, **kwargs):
+                nonlocal reads
+                if method == 'getSession':
+                    reads += 1
+                    if reads == 2:
+                        return wrong
+                return await self.call(kind, method, *args, **kwargs)
+            self.adapter.desktop.call.side_effect = observe
+            with self.assertRaises(BridgeUnavailable):
+                await self.adapter.dispatch('settings', self.sid(), {'model': 'api/code', 'effort': 'low'})
 
     async def test_catalog_failure_preserves_explicit_cached_selection_and_readback(self):
         original = self.call
@@ -121,16 +219,28 @@ class ClaudeContract(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(method == 'sendMessage' for _, method, _ in self.calls))
 
     async def test_project_references_use_native_mentions_without_upload_bytes(self):
+        mount = Path(self.temp.name) / 'project'
+        self.rows['cowork']['userSelectedFolders'] = [str(mount)]
+        path = (mount / '中文 文件.md').as_posix()
         for kind in ('code', 'cowork'):
             self.calls.clear()
             body = {'text': '检查文件', 'id': str(uuid.uuid4()), 'resolvedReferences': [
-                {'path': '/host/project/中文 文件.md', 'name': '中文 文件.md', 'kind': 'file'}]}
+                {'path': path, 'name': '中文 文件.md', 'kind': 'file'}]}
             await self.adapter.dispatch('send', self.sid(kind), body)
             args = next(args for _, method, args in self.calls if method == 'sendMessage')
-            mention = '@"/host/project/中文 文件.md"' if kind == 'code' else '@/host/project/中文 文件.md'
+            mention = f'@"{path}"' if kind == 'code' else '@' + path
             self.assertEqual(args[1], '检查文件\n\n' + mention)
             self.assertIsNone(args[2]); self.assertIsNone(args[4] if kind == 'code' else args[3])
             self.assertEqual(body['text'], '检查文件')
+
+    async def test_cowork_rechecks_the_original_host_mount_before_dispatch(self):
+        mount = Path(self.temp.name) / 'project'
+        self.rows['cowork']['userSelectedFolders'] = [str(mount)]
+        body = {'text': 'review', 'id': str(uuid.uuid4()), 'resolvedReferences': [
+            {'path': (mount.parent / 'project-copy/file.md').as_posix(), 'name': 'file.md', 'kind': 'file'}]}
+        with self.assertRaisesRegex(ValueError, 'Cowork'):
+            await self.adapter.dispatch('send', self.sid('cowork'), body)
+        self.assertFalse(any(method == 'sendMessage' for _, method, _ in self.calls))
 
     async def test_invalid_effort_cannot_partially_change_model(self):
         async def call(kind, method, *args, **kwargs):
@@ -140,6 +250,13 @@ class ClaudeContract(unittest.IsolatedAsyncioTestCase):
         self.adapter.desktop.call.side_effect = call
         with self.assertRaisesRegex(ValueError, '思考强度'):
             await self.adapter.dispatch('settings', self.sid('cowork'), {'model': 'another', 'effort': ''})
+        self.assertFalse(any(method in ('setEffort', 'setModel') for _, method, _ in self.calls))
+
+    async def test_known_native_efforts_are_checked_even_for_manual_input(self):
+        for kind in ('code', 'cowork'):
+            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, '不支持'):
+                await self.adapter.dispatch('settings', self.sid(kind), {'model': self.rows[kind]['model'],
+                    'effort': 'other', 'manualEffort': True})
         self.assertFalse(any(method in ('setEffort', 'setModel') for _, method, _ in self.calls))
 
     async def test_effort_reset_uses_native_surface_semantics(self):

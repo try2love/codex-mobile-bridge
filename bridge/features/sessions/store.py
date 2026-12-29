@@ -17,6 +17,38 @@ from pathlib import Path
 ROLLOUT_TIME_BYTES = 2 * 1024 * 1024
 
 
+def reverse_jsonl_lines(stream, end, max_bytes=None):
+    """Yield (start offset, complete line) backwards without crossing the byte budget."""
+    position = offset = end
+    floor = max(0, end - max_bytes) if max_bytes is not None else 0
+    pending = []
+    while position > floor:
+        size = min(position - floor, 65536)
+        position -= size
+        stream.seek(position)
+        chunk = stream.read(size)
+        if len(chunk) != size:
+            raise ValueError('历史读取期间发生变化')
+        # Keep split image/tool records as chunks. Re-splitting an unfinished
+        # multi-megabyte line on every backwards read would be quadratic.
+        if position and b'\n' not in chunk:
+            pending.append(chunk)
+            continue
+        lines = chunk.splitlines(keepends=True)
+        if pending:
+            suffix = b''.join(reversed(pending))
+            pending.clear()
+            if chunk.endswith(b'\n'):
+                lines.append(suffix)
+            else:
+                lines[-1] += suffix
+        if position:
+            pending.append(lines.pop(0))
+        for line in reversed(lines):
+            offset -= len(line)
+            yield offset, line
+
+
 def project_root_key(path, platform=None):
     """Compare registered roots for display without resolving filesystem paths."""
     if not isinstance(path, str) or not path:
@@ -217,11 +249,20 @@ def native_patch_counts(diff):
     return added, removed
 
 
+def _settled_file_change(record):
+    # Older saved FileChange records omit the status. If an item or one
+    # of its operations supplies one, require affirmative completion.
+    return (isinstance(record, dict) and not record.get('error') and not record.get('truncated')
+            and record.get('success') is not False and not record.get('isError') and not record.get('is_error')
+            and ('status' not in record or str(record['status']).casefold() in
+                 ('completed', 'succeeded', 'success', 'done', 'applied')))
+
+
 def native_file_changes(items):
     """Keep native patch evidence separate from tool prose and workspace state."""
     files, seen = {}, set()
     for item in items:
-        if item.get('type') not in ('fileChange', 'FileChange') or item.get('status') in ('failed', 'declined', 'inProgress'):
+        if not _settled_file_change(item) or item.get('type') not in ('fileChange', 'FileChange'):
             continue
         identity = item.get('id')
         if identity and identity in seen:
@@ -232,7 +273,7 @@ def native_file_changes(items):
         if isinstance(changes, dict):
             changes = [dict(change, path=path) for path, change in changes.items() if isinstance(change, dict)]
         for change in changes:
-            if not isinstance(change, dict) or not isinstance(change.get('path'), str):
+            if not _settled_file_change(change) or not isinstance(change.get('path'), str):
                 continue
             diff = change.get('diff', change.get('unified_diff', ''))
             # Native App add/delete events put the entire file in `diff`.
@@ -246,23 +287,49 @@ def native_file_changes(items):
                 prefix = '+' if kind == 'add' else '-'
                 ending = '\n' if diff.endswith(('\n', '\r')) else '\n\\ No newline at end of file\n'
                 diff = header + '\n' + '\n'.join(prefix + line for line in lines) + ending
-            content_diff = not diff and change.get('type') in ('add', 'delete') and isinstance(change.get('content'), str)
+            content = change.get('content')
+            content_diff = not diff and change.get('type') in ('add', 'delete') and isinstance(content, str)
             if content_diff:
+                # Streaming readers retain only a preview in the str value.
+                # The standalone SSH store receives plain strings.
+                if type(content) is not str:
+                    from bridge.features.sessions.stream_json import StoredString
+                    if isinstance(content, StoredString):
+                        content = content.read(content.size)
+                lines = content.splitlines()
                 prefix = '+' if change['type'] == 'add' else '-'
-                diff = '\n'.join(prefix + line for line in change['content'].splitlines())
+                diff = '\n'.join(prefix + line for line in lines)
             if not isinstance(diff, str):
                 continue
             path = change['path']
+            first = path not in files
             entry = files.setdefault(path, {'path': path, 'added': 0, 'removed': 0, 'diff': ''})
+            if first and diff and (content_diff or kind in ('add', 'delete')):
+                entry['_context'] = {'gaps': [0, 0], 'lines': [], 'complete': True,
+                                     **({'contentKind': change['type']} if content_diff else {})}
+            elif not first:
+                entry.pop('_context', None)
             if content_diff:
-                lines = len(change['content'].splitlines())
-                added, removed = (lines, 0) if change['type'] == 'add' else (0, lines)
+                added, removed = (len(lines), 0) if change['type'] == 'add' else (0, len(lines))
             else:
                 added, removed = native_patch_counts(diff)
             entry['added'] += added
             entry['removed'] += removed
             entry['diff'] += ('\n' if entry['diff'] else '') + diff
     return list(files.values())
+
+
+def git_diff_path(token):
+    """Git quotes paths with C escapes, including octal UTF-8 bytes."""
+    if not token.startswith('"'):
+        return token
+    try:
+        # Preserve escaped backslashes. A literal \\123 is not an octal byte.
+        raw = re.sub(rb'\\\\|\\([0-3][0-7]{2})',
+                     lambda m: bytes([int(m[1], 8)]) if m[1] else m[0], token.encode())
+        return json.loads(raw.decode())
+    except ValueError:
+        return None
 
 
 def native_turn_file_changes(turn):
@@ -274,19 +341,20 @@ def native_turn_file_changes(turn):
         for section in re.split(r'(?=^diff --git )', diff, flags=re.MULTILINE):
             if not section:
                 continue
-            target = re.search(r'^\+\+\+ (.+)$', section, re.MULTILINE)
-            original = re.search(r'^--- (.+)$', section, re.MULTILINE)
-            path = target.group(1) if target and target.group(1) != '/dev/null' else original.group(1) if original else None
-            if not path:
-                renamed = re.search(r'^rename to (.+)$', section, re.MULTILINE)
-                path = renamed.group(1) if renamed else None
-            if path and path.startswith('"'):
-                try:
-                    path = json.loads(path)
-                except ValueError:
-                    continue
+            boundary = section.find('\n@@ ')
+            header = section[:boundary] if boundary != -1 else section
+            target = re.search(r'^\+\+\+ (.+)$', header, re.MULTILINE)
+            original = re.search(r'^--- (.+)$', header, re.MULTILINE)
+            if target or original:
+                selected = target if target and target[1].removesuffix('\t') != '/dev/null' else original
+                path = git_diff_path(selected[1].removesuffix('\t')) if selected else None
+                if path and path.startswith(('a/', 'b/')):
+                    path = path[2:]
+            else:
+                renamed = re.search(r'^rename to (.+)$', header, re.MULTILINE)
+                path = git_diff_path(renamed[1]) if renamed else None
             if path:
-                changes.append({'path': path[2:] if path.startswith(('a/', 'b/')) else path, 'diff': section})
+                changes.append({'path': path, 'diff': section})
         if changes:
             return native_file_changes([{'type': 'fileChange', 'changes': changes}])
     return native_file_changes(items_array(turn.get('items', [])))
@@ -413,6 +481,8 @@ class SessionStore:
         with self._connect() as conn:
             columns = {r[1] for r in conn.execute("PRAGMA table_info(threads)")}
             fields = [name for name in ("id", "name", "title", "cwd", "updated_at", "updated_at_ms", "recency_at", "recency_at_ms", "model_provider", "model", "originator", "source", "thread_source", "archived", "is_pinned", "project_id", "attached_thread_parent_id", "rollout_path") if name in columns]
+            if project_scope and 'workspace_kind' in columns:
+                fields.append('workspace_kind AS workspaceKind')
             where = ["archived = ?"]
             params = [int(archived)]
             where.append(self._user_origin_filter(columns))
@@ -462,7 +532,7 @@ class SessionStore:
                 identifiers = list({row['project_id'] for row in rows if row['project_id']})
                 native_projects = {row['id']: dict(row) for row in conn.execute(
                     'SELECT id,name FROM projects WHERE id IN (' + ','.join('?' for _ in identifiers) + ')', identifiers)} if identifiers else {}
-            if project_roots and {'projects', 'project_roots'} <= project_tables and 'cwd' in columns:
+            if (project_roots or project_scope) and {'projects', 'project_roots'} <= project_tables and 'cwd' in columns:
                 directories = {project_root_key(row['cwd']) for row in rows if row['cwd'] and
                                ('project_id' not in columns or not row['project_id'])}
                 if directories:
@@ -472,6 +542,7 @@ class SessionStore:
                                                 'WHERE bridge_list_directory(roots.path)'):
                         root_projects.setdefault(project_root_key(project['path']), []).append(
                             {'id': project['id'], 'name': project['name']})
+            user_home = Path.home() if project_scope else None
             for row in rows:
                 item = dict(row)
                 rollout_path = item.pop('rollout_path', None)
@@ -487,8 +558,10 @@ class SessionStore:
                     item['lastUserInputAt'] = self.last_user_input(rollout_path, item['id'])
                 if native_projects is not None:
                     item['_nativeProject'] = native_projects.get(item.get('project_id'))
-                    if project_scope and item['_nativeProject'] is not None:
-                        item['_nativeProjectHome'] = str(self.home)
+                if project_scope:
+                    item['_projectPlatform'] = sys.platform
+                    item['_nativeProjectHome'] = str(self.home)
+                    item['_userHome'] = isinstance(item.get('cwd'), str) and Path(item['cwd']) == user_home
                 if root_projects and not item.get('project_id'):
                     candidates = root_projects.get(project_root_key(item.get('cwd')))
                     if candidates:
@@ -732,6 +805,16 @@ class SessionStore:
             result['origin'] = origin
             return result
 
+    def cli_identity(self, thread_id):
+        """Keep SSH identity checks tied to the selected store, without exporting the whole row."""
+        row = self.get(thread_id)
+        path = Path(row.get('rollout_path') or '')
+        if not path.is_absolute() or not self._rollout_in_home(path.resolve()) or not path.is_file():
+            return {}
+        return dict({key: row.get(key) for key in ('id', 'origin', 'originator', 'source', 'thread_source',
+                                                  'archived', 'model_provider', 'cwd', 'rollout_path')},
+                    home=str(self.home))
+
     def _rollout_in_home(self, resolved):
         for base in (self.home / 'sessions', self.home / 'archived_sessions'):
             root = base.resolve()
@@ -796,7 +879,7 @@ class SessionStore:
         return result
 
     @staticmethod
-    def _recent_lines(path, turn_limit, end=None):
+    def _recent_lines(path, turn_limit, end=None, *, decoded=None):
         """Read complete turns backwards without parsing the older rollout prefix."""
         with path.open('rb') as stream:
             stream.seek(0, 2)
@@ -809,29 +892,33 @@ class SessionStore:
                     if stream.read(1) != b'\n':
                         raise ValueError('聊天历史分界点不在记录边界')
                 position = end
+            if decoded:
+                records, starts = [], 0
+                for offset, record in decoded(stream, position, position):
+                    if not isinstance(record, dict):
+                        continue
+                    records.append(record)
+                    if record.get('type') == 'event_msg' and (record.get('payload') or {}).get('type') == 'task_started':
+                        starts += 1
+                        if turn_limit is not None and starts >= turn_limit:
+                            return records[::-1], offset == 0, starts
+                return records[::-1], True, starts
             if turn_limit is None:
                 stream.seek(0)
                 return stream.read(position), True, 0
-            parts, pending, starts = [], b'', 0
-            while position:
-                size = min(position, 65536)
-                position -= size
-                stream.seek(position)
-                chunk = stream.read(size) + pending
-                lines = chunk.splitlines(keepends=True)
-                pending = lines.pop(0) if position else b''
-                for line in reversed(lines):
-                    parts.append(line)
-                    if b'"task_started"' not in line:
-                        continue
-                    try:
-                        record = json.loads(line)
-                    except ValueError:
-                        continue
-                    if record.get('type') == 'event_msg' and record.get('payload', {}).get('type') == 'task_started':
-                        starts += 1
-                        if starts >= turn_limit:
-                            return b''.join(reversed(parts)), position == 0 and len(parts) == len(lines), starts
+            parts, starts = [], 0
+            for offset, line in reverse_jsonl_lines(stream, position):
+                parts.append(line)
+                if b'"task_started"' not in line:
+                    continue
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if record.get('type') == 'event_msg' and record.get('payload', {}).get('type') == 'task_started':
+                    starts += 1
+                    if starts >= turn_limit:
+                        return b''.join(reversed(parts)), offset == 0, starts
             return b''.join(reversed(parts)), True, starts
 
     @staticmethod
@@ -845,12 +932,12 @@ class SessionStore:
         payload = record.get('payload') if isinstance(record, dict) and record.get('type') == 'session_meta' else None
         return payload if isinstance(payload, dict) else {}
 
-    def _history_tail(self, path, thread_id, limit):
+    def _history_tail(self, path, thread_id, limit, *, decoded=None):
         # An edit starts a new physical segment of the same logical thread.
         # Only the parent's records before the recorded byte boundary survive.
         parts, seen, end = [], set(), None
         while True:
-            raw, complete, starts = self._recent_lines(path, limit, end)
+            raw, complete, starts = self._recent_lines(path, limit, end, decoded=decoded)
             parts.append(raw)
             if not complete:
                 break
@@ -877,6 +964,8 @@ class SessionStore:
             if path is None:
                 complete = False
                 break
+        if decoded:
+            return [row for part in reversed(parts) for row in part], complete
         return b''.join(reversed(parts)), complete
 
     def _parent_rollout(self, thread_id, parent):
@@ -1103,6 +1192,13 @@ class SessionStore:
 
     def history_revision(self, thread_id):
         return self.history_status(thread_id)['revision']
+
+    def history_if_changed(self, thread_id, known_revision, turn_limit, item_limit):
+        """One remote round trip. Keep the pre-read revision so a concurrent append stays visible."""
+        revision = self.history_revision(thread_id)
+        if known_revision is not None and revision == known_revision:
+            return revision, None
+        return revision, self.history(thread_id, turn_limit=turn_limit, item_limit=item_limit)
 
     def history_status(self, thread_id, *, include_usage=False, known_revision=None):
         rollout = Path(self.get(thread_id)['rollout_path']).resolve()
@@ -1488,11 +1584,30 @@ class SessionStore:
                 if meta.get('model'):
                     result['latestModel'] = meta['model']
                 return result
-        raw, complete = self._history_tail(resolved, thread_id, turn_limit)
-        lines = raw.splitlines()
-        result = self._decode_history(thread_id, meta, _records(lines), complete, clock_records=_records(lines))
+        # The standalone SSH store serializes plain JSON on its own host.
+        # Local large rollouts can retain seekable bodies through projection.
+        if stat.st_size > 4 * 1024 * 1024 and __name__ == 'bridge.features.sessions.store':
+            from bridge.features.sessions.stream_json import join_text, reverse_records
+            scanned = 0
+
+            def measured(stream, end, budget):
+                nonlocal scanned
+                previous = end
+                for start, record in reverse_records(stream, end, budget):
+                    scanned += previous - start
+                    previous = start
+                    yield start, record
+
+            records, complete = self._history_tail(resolved, thread_id, turn_limit, decoded=measured)
+            result = self._decode_history(thread_id, meta, records, complete, join_text=join_text)
+            cacheable = scanned <= 4 * 1024 * 1024
+        else:
+            raw, complete = self._history_tail(resolved, thread_id, turn_limit)
+            lines = raw.splitlines()
+            result = self._decode_history(thread_id, meta, _records(lines), complete, clock_records=_records(lines))
+            cacheable = len(raw) <= 4 * 1024 * 1024
         with self.history_lock:
-            if len(raw) <= 4 * 1024 * 1024:
+            if cacheable:
                 self.history_cache[cache_key] = result
             while len(self.history_cache) > 8:
                 self.history_cache.popitem(last=False)
@@ -1512,6 +1627,15 @@ class SessionStore:
                 items = current["items"]
             elif record.get("type") == "event_msg" and payload.get("type") == "token_count":
                 token_usage = _recorded_token_usage(payload) or token_usage
+            elif (record.get("type") == "event_msg" and payload.get("type") == "turn_diff"
+                  and current and current['status'] == 'inProgress' and current.get('turnId')
+                  and payload.get('thread_id', thread_id) == thread_id
+                  and payload.get('turn_id', current['turnId']) == current['turnId']):
+                # A TurnDiffEvent replaces the full turn diff, including when
+                # later work cancels earlier edits. Keep it out of message text.
+                value = payload.get('unified_diff')
+                if isinstance(value, str) and (not value or value.startswith('diff --git ')):
+                    current['diff'] = value
             elif record.get("type") == "turn_context" and current is not None:
                 settings = (payload.get('collaboration_mode') or {}).get('settings') or {}
                 current['params'] = {'model':payload.get('model') or settings.get('model'),
@@ -1586,8 +1710,10 @@ class SessionStore:
         # Rollout parsing already visited these records. Retain the native patch
         # projection once so a later bounded item window need not reopen bodies.
         for turn in turns:
-            turn['_nativeFileChanges'] = native_turn_file_changes(turn)
-            turn['_nativeFileChangesBasis'] = 'recorded'
+            net = 'diff' in turn
+            turn['_nativeFileChanges'] = [] if net and not turn['diff'] else native_turn_file_changes(turn)
+            turn['_nativeFileChangesBasis'] = 'net' if net else 'recorded'
+            turn.pop('diff', None)
         return {"id": thread_id, "title": meta.get("name") or meta.get("title"), "cwd": meta["cwd"],
                 "latestModel": meta.get('model') or next((t['params']['model'] for t in reversed(turns) if (t.get('params') or {}).get('model')), None),
                 "latestReasoningEffort": next((t['params']['effort'] for t in reversed(turns) if (t.get('params') or {}).get('effort')), None),

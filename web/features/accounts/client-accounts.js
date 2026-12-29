@@ -1,13 +1,14 @@
 'use strict';
 // Shared account snapshots for native clients; only the desktop host can enroll them.
 class DesktopClientAccountsPanel {
-  constructor({root,provider,read,request,readModels=null,desktop=false,toolbar=null,visible=null,onChanged=()=>{},onUpdate=()=>{}}){
+  constructor({root,provider,read,request,readModels=null,resetUpdates=null,openResetLink=null,desktop=false,toolbar=null,visible=null,onChanged=()=>{},onUpdate=()=>{}}){
     Object.assign(this,{root,provider,read,request,readModels,desktop,toolbar,onChanged,onUpdate});
     this.visible=visible||(()=>!document.hidden&&!root.closest('[hidden]')&&(!root.closest('dialog')||root.closest('dialog').open));
     this.value=null;this.generation=0;this.checkedAt=0;this.busy=false;this.loading=false;this.queryingId=null;this.error='';this.models=null;this.modelsOpen=false;this.modelsRevision=0;this.syncLocalCliIds=new Set();
-    this.languageListener=()=>{BridgeI18n.apply(this.root);this.render();};this.visibilityListener=()=>this.resume();
+    this.languageListener=()=>{BridgeI18n.apply(this.root);this.render();this.resetCard?.render();};this.visibilityListener=()=>this.resume();
     document.addEventListener('bridge-language',this.languageListener);document.addEventListener('visibilitychange',this.visibilityListener);
     this.build();this.render();
+    if(resetUpdates)this.resetCard=new GeminiResetCard(this,resetUpdates,openResetLink);
   }
   text(value){return typeof BridgeI18n==='undefined'?value:BridgeI18n.t(value);}
   node(tag,text,cls){const node=document.createElement(tag);if(text!==undefined){node.textContent=this.text(text);if(typeof BridgeI18n!=='undefined'&&Object.hasOwn(BridgeI18n.dictionary,text))node.dataset.i18n=text;}if(cls)node.className=cls;return node;}
@@ -26,8 +27,10 @@ class DesktopClientAccountsPanel {
       this.buildEditor();
       this.scanDetails=ApiAccessEditor.section(this.management,this.node.bind(this),'扫描本机配置');
       const name=this.node('label',undefined,'accounts-import-name');this.importName=name;this.nameInput=this.node('input');this.nameInput.type='text';this.nameInput.maxLength=80;name.append(this.node('span','接入名称（可选）'),this.nameInput);
-      this.importButton=this.button(this.provider==='deepseek'?'保存当前账号':'保存当前接入',()=>this.importCurrent());this.scanDetails.append(name,this.importButton);
-      if(this.provider==='deepseek'){this.importApiButton=this.button('保存当前 API',()=>this.importCurrent('api'));this.scanDetails.append(this.importApiButton);}this.scanDetails.append(this.hint);
+      const actions=this.node('div',undefined,'account-actions');
+      this.importButton=this.button(this.provider==='deepseek'?'保存当前账号':'保存当前接入',()=>this.importCurrent());actions.append(this.importButton);
+      if(this.provider==='deepseek'){this.importApiButton=this.button('保存当前 API',()=>this.importCurrent('api'));actions.append(this.importApiButton);}
+      this.scanDetails.append(name,actions,this.hint);
     }else this.root.append(this.hint);
   }
   setManagementAction(value){
@@ -98,8 +101,12 @@ class DesktopClientAccountsPanel {
     if(!this.desktop||this.busy||this.loading||row.saved===false)return;
     if(window.confirm(this.text('删除此已保存接入？仅删除网关保存的副本，不会退出电脑上的账号。')))return this.perform({action:'remove',id:row.id});
   }
-  dispose(){this.generation++;this.closeEditor();this.disposed=true;document.removeEventListener('bridge-language',this.languageListener);document.removeEventListener('visibilitychange',this.visibilityListener);}
-  resume(){if(this.disposed||!this.visible())return;if(!this.checkedAt||Date.now()-this.checkedAt>=300000)return this.refresh(false);}
+  dispose(){this.generation++;this.resetCard?.close();this.closeEditor();this.disposed=true;document.removeEventListener('bridge-language',this.languageListener);document.removeEventListener('visibilitychange',this.visibilityListener);}
+  resume(){
+    if(this.disposed||!this.visible())return;
+    if(!this.checkedAt||Date.now()-this.checkedAt>=300000)return this.refresh(false);
+    this.resetCard?.load({check:'open'});
+  }
   activeIds(value=this.value){return new Set(value?.activeIds||[value?.activeId].filter(Boolean));}
   accept(value,notifyChange=true){
     if(!value||!Array.isArray(value.accounts))throw Error(this.text('账号信息暂不可用'));
@@ -109,6 +116,7 @@ class DesktopClientAccountsPanel {
   }
   async refresh(force=true){
     if(this.disposed||this.loading||this.busy)return;this.loading=true;this.error='';this.render();const generation=this.generation;
+    this.resetCard?.load({check:'open'});
     try{
       const value=await this.read();if(generation!==this.generation)return;this.accept(value);
       if(this.provider!=='claude'&&this.value.capabilities?.quota!==false&&this.visible())for(const row of this.value.accounts){
@@ -141,7 +149,7 @@ class DesktopClientAccountsPanel {
   queryTime(seconds){const date=new Date(seconds*1000),pad=value=>String(value).padStart(2,'0');return `${date.getFullYear()}-${pad(date.getMonth()+1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;}
   usageControls(row){
     const usage=row.usage||row.quota,controls=this.node('div',undefined,'accounts-usage-controls');
-    const label=this.text(this.queryingId===row.id?'查询中…':this.provider==='zcode'?'读取原 App 最新额度':this.provider==='claude'?'查看剩余额度':'刷新余额');
+    const label=this.text(this.queryingId===row.id?'查询中…':this.provider==='zcode'?'读取原 App 最新额度':this.provider==='claude'?'查看剩余额度':this.provider==='antigravity'?'刷新额度':'刷新余额');
     const refresh=this.button('',()=>this.perform({action:'details',id:row.id,refresh:true}));
     refresh.title=label;refresh.setAttribute('aria-label',label);refresh.className='accounts-usage-refresh';
     refresh.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 12a8 8 0 1 1-2.34-5.66L20 8M20 3v5h-5"/></svg>';
@@ -153,18 +161,19 @@ class DesktopClientAccountsPanel {
     const usage=row.usage||row.quota;
     if(row.kind==='api'&&!usage?.balance)return;
     const heading=this.node('div',undefined,'accounts-client-usage-heading');
-    heading.append(this.node('strong',this.provider==='zcode'?'今日剩余额度':this.provider==='claude'?'剩余额度':'账户余额'));
+    heading.append(this.node('strong',this.provider==='zcode'?'今日剩余额度':this.provider==='claude'||this.provider==='antigravity'?'剩余额度':'账户余额'));
     box.append(heading);
     const results=this.node('div',undefined,'accounts-client-usage-results');
     let shown=false;
     if(usage?.limits?.some(bucket=>bucket.windows?.length)){results.append(QuotaDisplay.pools(usage.limits,{stale:usage.status==='error'}));shown=true;}
     for(const wallet of usage?.balance?.wallets||[]){
-      const line=this.node('div',undefined,'accounts-window');line.append(this.node('span','账户余额'),this.node('strong',[wallet.currency,wallet.remaining].filter(value=>value!=null).join(' ')));
-      if(wallet.toppedUp!=null||wallet.granted!=null)line.append(this.node('small',[wallet.toppedUp!=null?this.text('充值余额：')+wallet.toppedUp:'',wallet.granted!=null?this.text('赠送余额：')+wallet.granted:''].filter(Boolean).join(' · '),'account-reset-time'));
+      const line=this.node('div',undefined,'accounts-window');line.append(this.node('span','账户余额'),this.node('strong',[wallet.currency,QuotaDisplay.walletAmount(wallet.remaining)].filter(Boolean).join(' ')));
+      if(wallet.toppedUp!=null||wallet.granted!=null)line.append(this.node('small',[wallet.toppedUp!=null?this.text('充值余额：')+QuotaDisplay.walletAmount(wallet.toppedUp):'',wallet.granted!=null?this.text('赠送余额：')+QuotaDisplay.walletAmount(wallet.granted):''].filter(Boolean).join(' · '),'account-reset-time'));
       results.append(line);shown=true;
     }
-    const unavailable=this.provider==='claude'?'暂未提供额度信息':'余额信息暂不可用',failure=this.provider==='claude'?'额度查询失败':'余额查询失败';
-    if(!shown)results.append(this.node('span',usage?.source==='nativeSnapshot'?'原 App 暂无当前账号的今日额度记录':usage?.status==='error'?(usage.error||failure):usage?.status==='loading'?'查询中…':usage?.status==='unsupported'?unavailable:!usage&&this.provider==='claude'?'尚未查询':!usage&&this.provider==='zcode'?'正在读取额度…':!usage?'正在读取余额…':unavailable,'account-muted'));
+    const quotaLike=this.provider==='claude'||this.provider==='antigravity';
+    const unavailable=quotaLike?'暂未提供额度信息':'余额信息暂不可用',failure=quotaLike?'额度查询失败':'余额查询失败';
+    if(!shown)results.append(this.node('span',usage?.source==='nativeSnapshot'?'原 App 暂无当前账号的今日额度记录':usage?.status==='error'?(usage.error||failure):usage?.status==='loading'?'查询中…':usage?.status==='unsupported'?unavailable:!usage&&this.provider==='claude'?'尚未查询':!usage&&(this.provider==='zcode'||this.provider==='antigravity')?'正在读取额度…':!usage?'正在读取余额…':unavailable,'account-muted'));
     if(shown&&usage?.status==='error')results.append(this.node('small',this.text(usage.error||failure)+' · '+this.text('保留上次结果，数据尚未更新'),'account-muted'));
     box.append(results);
   }

@@ -6,6 +6,59 @@ test.beforeEach(async({context,request,baseURL})=>{
   expect(await(await request.get('/__fixture_health')).json()).toEqual({fixture:'cmb-browser-regression'});
 });
 
+test('Codex keeps the exact native effort when toggling Fast and when the catalog refreshes',async({page})=>{
+  const model='gpt-6.3-astra',efforts=['low','medium','high','xhigh','max','ultra','persistent','future-level-7'];
+  const writes=[],catalog={modelSource:'codex',fastMode:{allowed:true,provider:'openai'},
+    models:[{id:model,name:'GPT-6.3-Astra',efforts,defaultEffort:'medium',fastTier:'fast'},{id:'manual',name:'Unknown levels'}]};
+  let reads=0;
+  await page.route('**/api/sessions/effort-fixture/catalog?**',route=>{reads++;return route.fulfill({json:catalog});});
+  await page.route('**/api/sessions/effort-fixture/settings?**',route=>{
+    writes.push(route.request().postDataJSON());return route.fulfill({json:{confirmed:true}});
+  });
+  await page.goto('/?case=session-menu');
+  await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden&&window.BridgeWorkbench);
+  await page.evaluate(()=>BridgeFeatures.load('chat'));
+  await page.evaluate(()=>{
+    BridgeI18n.setLanguage('zh');
+    currentId='effort-fixture';currentHost='local';window.BridgeWorkbench.open(currentId,currentHost);
+    catalogStarted=true;
+    state={id:currentId,host:currentHost,requests:[],submissions:[],status:'idle',historyComplete:true,
+      model:'manual',connected:false,provider:'openai',effort:'high',serviceTier:'default'};
+    document.getElementById('welcome').hidden=true;document.getElementById('chat').hidden=false;
+    document.getElementById('app').classList.add('chat-open');document.getElementById('model-button').disabled=false;
+  });
+  const dialog=page.locator('#model-dialog'),fast=dialog.locator('#fast-mode-enabled'),save=dialog.locator('#model-save');
+  await page.locator('#model-button').click();
+  await expect(dialog.locator('#custom-effort')).toHaveValue('high');await expect(save).toBeDisabled();
+  await page.evaluate(model=>renderState({...state,model,effort:'persistent',connected:true}),model);
+  await expect(save).toBeEnabled();expect(reads).toBe(1);
+  await expect(dialog.locator('#effort-options input:checked')).toHaveValue('persistent');
+  expect(await dialog.locator('#effort-options input').evaluateAll(nodes=>nodes.map(node=>node.value))).toEqual(efforts);
+  expect(await dialog.locator('.effort-choice').evaluateAll(nodes=>nodes.every(node=>node.scrollWidth<=node.clientWidth+1))).toBe(true);
+  await fast.check();await dialog.locator('#model-refresh').click();await expect(dialog.locator('#model-refresh')).toBeEnabled();
+  await expect(fast).toBeChecked();await expect(dialog.locator('#effort-options input:checked')).toHaveValue('persistent');
+  await save.click();await expect(dialog).toBeHidden();expect(writes).toEqual([{model,effort:'persistent',fastMode:true}]);
+  const label=page.locator('#model-button');
+  await expect(label).not.toHaveAttribute('data-fast','');
+  await page.evaluate(()=>renderState({...state,serviceTier:'fast'}));
+  await expect(label).toHaveAttribute('data-fast','');
+  await expect(label).toHaveAccessibleName(/Fast/);
+  await expect(page.locator('#toast')).toBeHidden();
+  await test.info().attach('fast-mode',{contentType:'image/png',body:await page.locator('#composer').screenshot()});
+  await expect(label).toHaveCSS('display','flex');
+  expect(await label.evaluate(n=>getComputedStyle(n,'::before').backgroundColor)).not.toBe('rgba(0, 0, 0, 0)');
+  await page.locator('#model-button').click();await expect(fast).toBeChecked();
+  await dialog.locator('#effort-options').getByText('future-level-7',{exact:true}).click();await fast.uncheck();
+  await page.evaluate(()=>renderState({...state,connected:false}));await expect(save).toBeDisabled();
+  await page.evaluate(()=>renderState({...state,connected:true}));await expect(save).toBeEnabled();
+  await expect(fast).not.toBeChecked();await expect(dialog.locator('#effort-options input:checked')).toHaveValue('future-level-7');
+  await save.click();await expect(dialog).toBeHidden();expect(writes[1]).toEqual({model,effort:'future-level-7',fastMode:false});
+  await page.locator('#model-button').click();await dialog.locator('#model-options').getByText('Unknown levels',{exact:true}).click();
+  await expect(dialog.locator('#effort-options')).toBeHidden();await expect(fast).toBeHidden();
+  await expect(dialog.getByRole('textbox',{name:'手动输入思考强度'})).toHaveValue('');
+  await save.click();await expect(dialog).toBeHidden();expect(writes[2]).toEqual({model:'manual'});
+});
+
 test('grouped catalogs preserve cached choices, keyboard focus and refresh boundaries',async({page},info)=>{
   await page.goto('/?case=session-menu');
   await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);
@@ -67,4 +120,40 @@ test('grouped catalogs preserve cached choices, keyboard focus and refresh bound
   await page.evaluate(async()=>{catalogFixture.view.contextAccount='different-account';catalogFixture.resolve(catalogFixture.catalog);await catalogFixture.opening;});
   await expect(page.locator('.ds-model-dialog[open]')).toHaveCount(0);
   expect(await page.evaluate(()=>catalogFixture.calls.filter(row=>row.body).length)).toBe(0);
+});
+
+test('a native context alias preserves the effort across catalog refresh and apply',async({page})=>{
+  await page.goto('/?case=session-menu');
+  await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);
+  await page.evaluate(async()=>{
+    await BridgeFeatures.load('chat');
+    const root=document.createElement('div');root.className='app';document.body.append(root);
+    const fixture=window.claudeSelection={writes:[]};
+    const catalog={models:[{id:'code/base',name:'Base',efforts:['low','high'],defaultEffort:'low'}],
+      cache:{identity:'account',updatedAt:1},capabilities:{models:true,effort:true,manualModels:true}};
+    const session={id:'fixture',status:'idle',title:'Selection',backend:'code',model:'code/base[1m]',effort:'high',
+      modelCatalogAlias:{source:'code/base[1m]',id:'code/base'}};
+    const view=new DesktopSessionsView({root,select:document.createElement('select'),notify(){},onSelect(){},csrf:()=>'',onUnauthorized(){},request:async(url,body)=>{
+      if(body){fixture.writes.push(body);return {status:'accepted'};}
+      if(url.includes('/catalog'))return new Promise(resolve=>fixture.refresh=()=>resolve(catalog));
+      if(url.includes('/detail'))return {session,modelCatalogIdentity:'account',capabilities:{send:true,...catalog.capabilities},messages:[]};
+      return {connected:true,sessions:[session]};
+    }});
+    view.listCacheIdentity='gateway';view.listCacheHost='local';
+    view.setClientStates([{id:'claude',enabled:true,connected:true,historyAvailable:true}]);
+    await view.choose('claude');await view.open('fixture');clearTimeout(view.timer);
+    BridgeModelCatalogCache.write(view.modelCatalogs,['gateway','local','claude'],catalog);
+    fixture.opening=view.models();
+  });
+  const dialog=page.locator('.ds-model-dialog[open]');
+  await expect(dialog.locator('.model-options input[value="code/base"]')).toBeChecked();
+  await expect(dialog.locator('.effort-options input[value="high"]')).toBeChecked();
+  await page.evaluate(async()=>{claudeSelection.refresh();await claudeSelection.opening;});
+  await expect(dialog.locator('.ds-manual-model')).toBeHidden();
+  await expect(dialog.locator('.effort-options input[value="high"]')).toBeChecked();
+  await dialog.locator('.ds-model-actions .primary').click();
+  await expect(dialog).toBeHidden();
+  expect(await page.evaluate(()=>claudeSelection.writes)).toEqual([{
+    sessionId:'fixture',id:expect.stringMatching(/^[a-f0-9-]{36}$/),model:'code/base',modelCatalogIdentity:'account',effort:'high'
+  }]);
 });

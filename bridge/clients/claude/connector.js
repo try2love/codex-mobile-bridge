@@ -22,6 +22,9 @@
       (config.inspectionMarker || config.generation) + ']');
     throw new Error(message);
   }
+  // Independent of transcript features. Older file connectors advertised only
+  // their renderer revision, up to the first release of this explicit protocol.
+  const idleHandoffProtocol = 1;
   const existing = window.__claudeMobileBridge;
   let sameOwner = false, canHandoff = false, safeLegacyStatus = false;
   if (existing) {
@@ -33,9 +36,13 @@
       safeLegacyStatus = state?.transport === 'file' ?
         typeof state.suspended === 'boolean' && typeof state.writing === 'boolean' :
         state?.transport === 'cdp' && typeof state.busy === 'boolean';
-      canHandoff = state?.transport === 'file' &&
-        (state.connectorRevision === config.connectorRevision || state.connectorRevision === 14 && config.connectorRevision === 15 ||
-          [14,15].includes(state.connectorRevision) && config.connectorRevision === 16) && typeof existing.handoff === 'function';
+      // These bridge revisions share the signed idle handoff protocol.
+      const previous = state?.connectorRevision;
+      const compatible = state?.idleHandoffProtocol === undefined
+        ? previous === config.connectorRevision || (Number.isInteger(previous) && previous >= 14 && previous <= 19)
+        : state.idleHandoffProtocol === idleHandoffProtocol;
+      canHandoff = safeLegacyStatus && state.transport === 'file' && typeof existing.handoff === 'function' &&
+        compatible && Number.isInteger(previous) && previous <= config.connectorRevision;
       if (typeof existing.owns === 'function') sameOwner = existing.owns(config.cwd) === true;
       else if (state?.transport === 'file' && state.sessionId) {
         // Legacy connectors expose only a session ID. Check Desktop's live
@@ -117,8 +124,9 @@
     if(kind==='code')capabilities[kind].push('mobileList');
     if(kind==='code'&&['checkTrust','saveTrust'].every(method=>typeof api[surface]?.[method]==='function'))capabilities[kind].push('mobileProjectTrust');
     if(kind==='code'&&['getAll','getSession','archive','unarchive'].every(method=>typeof api[surface]?.[method]==='function'))capabilities[kind].push('mobileArchiveState','mobileArchive');
-    if(typeof api[surface]?.getSession==='function'&&typeof api[surface]?.getTranscript==='function')capabilities[kind].push('mobileDetail');
+    if(typeof api[surface]?.getSession==='function'&&typeof api[surface]?.getTranscript==='function')capabilities[kind].push('mobileDetail','mobileHistoryPart');
     if(kind==='code'&&typeof api[surface]?.getTranscriptTail==='function'&&typeof api[surface]?.getTranscriptPage==='function')capabilities[kind].push('mobileHistory');
+    else if(capabilities[kind].includes('mobileDetail'))capabilities[kind].push('mobileTranscriptWindow');
     if(kind==='code'&&typeof api[surface]?.forkSession==='function'&&typeof api[surface]?.getTranscript==='function')capabilities[kind].push('mobileFork');
     if(['getSession','updateSession'].every(method=>typeof api[surface]?.[method]==='function'))capabilities[kind].push('mobileRename');
   }
@@ -181,8 +189,8 @@
       skills:typeof target.getSupportedCommands==='function',queue:kind==='code',steer:kind==='code'}};
     if(includeSkills&&typeof target.getSupportedCommands==='function'){
       const commands=await bounded(target.getSupportedCommands(sessionId?{sessionId}:{}),2500,'技能读取超时').catch(()=>[]);
-      result.skills=(Array.isArray(commands)?commands:[]).filter(row=>typeof row.name==='string').map(row=>({
-        id:row.name,name:row.name,description:typeof row.description==='string'?row.description:'',kind:'skill',selectable:row.userInvocable!==false}));
+      result.skills=publicCommands(commands).map(row=>({
+        id:row.name,name:row.name,description:row.description,kind:'skill',selectable:!row.builtin&&row.userInvocable}));
     }
     if(source==='session-history')result.notice='客户端尚未提供当前可选模型，历史模型仅供查看';
     return result;
@@ -212,7 +220,22 @@
       'lastActivityAt', 'createdAt', 'isArchived', 'isRunning', 'turnRunning',
       'lifecycleState', 'error', 'pendingToolPermissions', 'permissionMode', 'effort', 'effortLevel', 'userSelectedFolders'].filter(k => k in row).map(k => [k, row[k]]));
   }
+  function publicCommands(rows) {
+    return (Array.isArray(rows)?rows:[]).filter(row=>typeof row?.name==='string').map(row=>({
+      name:row.name,description:typeof row.description==='string'?row.description:'',
+      ...(typeof row.builtin==='boolean'?{builtin:row.builtin}:{}),
+      ...(typeof row.argumentHint==='string'?{argumentHint:row.argumentHint}:{}),
+      userInvocable:row.userInvocable!==false&&row.user_invocable!==false&&!row.hidden&&!row.disabled&&row.enabled!==false,
+    }));
+  }
+  function transcriptRecord(row){
+    return row&&(['user','assistant','result'].includes(row.type||row.message?.role)||
+      row.type==='system'&&(row.subtype==='compact_boundary'||row.subtype==='turn_duration'&&
+        typeof row.parentUuid==='string'&&!!row.parentUuid&&Number.isSafeInteger(row.durationMs)&&row.durationMs>=0&&
+        !row.isVirtual&&!row.isSynthetic&&!row.isMeta&&!row.isSidechain&&row.parent_tool_use_id==null&&!row.isCompactSummary&&!row.isSyntheticResult));
+  }
   function sanitize(method, result) {
+    if(method==='getSupportedCommands'&&Array.isArray(result))return publicCommands(result);
     if (method === 'getContextUsageSummary' || method === 'getContextUsage') {
       if(!result||typeof result!=='object')return null;
       // Desktop's summary uses totalTokens/rawMaxTokens, not billing totals.
@@ -221,11 +244,22 @@
         ? {usedTokens:used,contextWindow:limit} : null;
     }
     if (method === 'getAll' && Array.isArray(result)) return result.map(publicSession);
-    if (method === 'getSession') return publicSession(result);
+    if (method === 'getSession') {
+      const row = publicSession(result);
+      // The native app can already have a prediction. Never attach it to getAll
+      // or opt the user into the extra request that enables this feature.
+      if (typeof result?.promptSuggestion === 'string' && result.promptSuggestion.length <= 1000)
+        row.promptSuggestion = result.promptSuggestion;
+      return row;
+    }
     if (method === 'getTranscript' && Array.isArray(result)) return result
-      .filter(row => ['user', 'assistant', 'result'].includes(row.type || row.message?.role) ||
-        row.type==='system'&&row.subtype==='compact_boundary')
+      .filter(transcriptRecord)
       .map(row => {
+        if(row.type==='system'&&row.subtype==='turn_duration')return {
+          type:'system',subtype:row.subtype,durationMs:row.durationMs,parentUuid:row.parentUuid,
+          ...(typeof row.uuid==='string'?{uuid:row.uuid}:{}),
+          ...(typeof row.sessionId==='string'?{sessionId:row.sessionId}:{}),
+          ...(typeof row.timestamp==='string'||typeof row.timestamp==='number'?{timestamp:row.timestamp}:{})};
         if(row.type==='system')return {type:'system',subtype:'compact_boundary',
           ...(typeof row.uuid==='string'?{uuid:row.uuid}:{}),
           ...(typeof row.timestamp==='string'||typeof row.timestamp==='number'?{timestamp:row.timestamp}:{})};
@@ -247,10 +281,14 @@
         let content = typeof source.content === 'string' ? source.content :
           (Array.isArray(source.content) ? source.content : []).filter(b =>
             ['text','input_text','output_text','tool_use','tool_result','image','input_image','thinking_summary'].includes(b.type))
-          .map(b => b.type === 'tool_use' ? {type:b.type,name:b.name,input:b.input,id:b.id} :
-            b.type === 'tool_result' ? {type:b.type,content:b.content,tool_use_id:b.tool_use_id,
+          .map(b => b.type === 'tool_use' ? {type:b.type,name:b.name,input:b.input,id:b.id,...editFlags(b),...toolClock(b)} :
+            b.type === 'tool_result' ? {type:b.type,content:b.content,tool_use_id:b.tool_use_id,...editFlags(b),...toolClock(b),
               ...(typeof b.is_error==='boolean'?{is_error:b.is_error}:{})} :
             ['image','input_image'].includes(b.type) ? {type:b.type,imageRef:{event:row.uuid||source.id,part:source.content.indexOf(b)}} : b.type === 'thinking_summary' ? {type:b.type,text:b.text || b.summary} : {type:b.type,text:b.text});
+        const editCall = Array.isArray(content) && content.some(b => b.type==='tool_use' &&
+          ['Write','Edit','MultiEdit'].includes(b.name) && typeof b.input?.file_path==='string');
+        const flags = editFlags(row,source);
+        const receipt = flags ? undefined : editReceipt(row,source.content);
         const result = row.toolUseResult;
         if (result && typeof result === 'object') {
           const detail = ['stdout','stderr','output','content'].filter(k => typeof result[k] === 'string' && result[k]).map(k => result[k]).join('\n');
@@ -267,10 +305,17 @@
             .map(key=>[key,source.usage[key]])):null;
         return {type:row.type||source.role,uuid:row.uuid,isSynthetic:row.isSynthetic === true,isMeta:row.isMeta === true,
           isSidechain:row.isSidechain === true,
+          ...(row.isApiErrorMessage===true||source.isApiErrorMessage===true?{isApiErrorMessage:true}:{}),
+          ...(row.isCompactSummary === true ? {isCompactSummary:true} : {}),
+          ...(row.isSyntheticResult === true ? {isSyntheticResult:true} : {}),
+          ...(row.isVirtual || row.is_virtual ? {isVirtual:true} : {}),
+          ...flags,
+          ...(editCall && typeof row.cwd==='string' ? {cwd:row.cwd} : {}),
+          ...(receipt ? {toolUseResult:receipt} : {}),
           ...Object.fromEntries(['entrypoint','promptId','parentUuid','sessionId','sourceToolAssistantUUID']
             .filter(key=>typeof row[key]==='string').map(key=>[key,row[key]])),
           ...(typeof row.timestamp==='string'||typeof row.timestamp==='number'?{timestamp:row.timestamp}:{}),
-          ...(typeof row.parent_tool_use_id==='string'?{parent_tool_use_id:row.parent_tool_use_id}:{}),
+          ...(row.parent_tool_use_id != null ? {parent_tool_use_id:typeof row.parent_tool_use_id==='string'?row.parent_tool_use_id:'nested'}:{}),
           message:{id:source.id,role:source.role || row.type,content,
             ...(['tool_use','end_turn'].includes(source.stop_reason)?{stop_reason:source.stop_reason}:{}),
             ...(typeof source.model==='string'?{model:source.model}:{}),
@@ -278,6 +323,48 @@
             ...(typeof source.effort==='string'?{effort:source.effort}:{})}};
       });
     return result ?? null;
+  }
+  // Preserve negative evidence without relaying the original error payload.
+  function toolClock(block) {
+    const result = {};
+    for (const key of ['startedAtMs','completedAtMs']) {
+      if (Number.isSafeInteger(block[key]) && block[key] > 0) result[key] = block[key];
+    }
+    if (result.startedAtMs && block.completedAtMs == null && ['running','inProgress','RUNNING'].includes(block.status))
+      result.status = block.status;
+    return result;
+  }
+  function editFlags(...parts) {
+    if (parts.some(p => p?.truncated || p?.cut_for_size)) return {truncated:true};
+    if (parts.some(p => p?.error || p?.success === false || p?.isError ||
+        (p?.is_error && p.type !== 'tool_result'))) return {error:true};
+  }
+  function editReceipt(row, content) {
+    const value = row.toolUseResult ?? row.tool_use_result;
+    if (!value || typeof value !== 'object' || !Array.isArray(content) ||
+        row.parent_tool_use_id != null || row.isSidechain || row.isSynthetic || row.isSyntheticResult ||
+        row.isCompactSummary || row.isMeta || row.isVirtual || row.is_virtual) return;
+    const tools = content.filter(block => block?.type === 'tool_result');
+    if (tools.length !== 1 || !tools[0].tool_use_id || editFlags(tools[0]) ||
+        tools[0].is_error !== undefined && tools[0].is_error !== false) return;
+    // Never pass originalFile, arbitrary tool metadata or partially sanitized hunks.
+    // An invalid receipt must also prevent falling back to the proposed edit.
+    const filePath = value.filePath ?? value.file_path;
+    if (editFlags(value) ||
+        filePath != null && (typeof filePath !== 'string' || !filePath.trim())) return {error:true};
+    const patch = value.structuredPatch;
+    if (patch != null && !Array.isArray(patch)) return {error:true};
+    if (!filePath) return patch?.length || value.type === 'create' ? {error:true} : undefined;
+    if (!patch?.length) return value.type === 'create' ? {filePath,type:'create'} : {filePath};
+    const structuredPatch = [];
+    for (const hunk of patch) {
+      if (!Array.isArray(hunk?.lines) || editFlags(hunk) ||
+          !hunk.lines.every(line => typeof line === 'string')) return {error:true};
+      const {oldStart,oldLines,newStart,newLines,lines} = hunk;
+      if (![oldStart,oldLines,newStart,newLines].every(Number.isSafeInteger)) return {error:true};
+      structuredPatch.push({oldStart,oldLines,newStart,newLines,lines});
+    }
+    return {filePath,structuredPatch};
   }
   function callArgs(method, args) {
     // JSON cannot encode holes/undefined. Claude's optional IPC positional
@@ -379,19 +466,101 @@
     if(!match)throw Error('原生图片格式不支持预览');
     return {mediaType:match[1],data:match[2]};
   }
-  async function mobileDetail(target,id,options={}){
+  function transcriptWindow(rows,before,limit){
+    // Cowork and older Code builds only expose a full read. Bound the reply
+    // when a native UUID unambiguously locates every record across reads.
+    const ids=new Set();
+    for(const row of rows){
+      const id=row?.uuid;
+      if(typeof id!=='string'||!id||ids.has(id)){
+        if(before)throw Error('历史游标无效');
+        return {rows,hasMore:false,canShrink:false};
+      }
+      ids.add(id);
+    }
+    const end=before?rows.findIndex(row=>row.uuid===before):rows.length;
+    if(before&&end<=0)throw Error('历史游标无效');
+    const start=Math.max(0,end-limit);
+    return {rows:rows.slice(start,end),hasMore:start>0,canShrink:true};
+  }
+  // Stream the sanitized snapshot only. No second native read can mix two
+  // revisions of an answer, and no fragment can invoke a desktop action.
+  const historyTransfers = new Map();
+  function* historyJSON(value) {
+    if (typeof value === 'string') {
+      yield '"';
+      for (let start=0;start<value.length;start+=65536)
+        yield JSON.stringify(value.slice(start,start+65536)).slice(1,-1);
+      yield '"';
+    } else if (Array.isArray(value)) {
+      yield '[';
+      for (let i=0;i<value.length;i++) {
+        if (i) yield ',';
+        yield* historyJSON(value[i]);
+      }
+      yield ']';
+    } else if (value && typeof value === 'object') {
+      yield '{';
+      let first=true;
+      for (const key of Object.keys(value)) {
+        if (value[key]===undefined) continue;
+        if (!first) yield ',';
+        first=false;
+        yield JSON.stringify(key)+':';
+        yield* historyJSON(value[key]);
+      }
+      yield '}';
+    } else yield JSON.stringify(value) ?? 'null';
+  }
+  function historyPart(target,generation,id,transfer,number) {
+    const item=historyTransfers.get(transfer);
+    if (!item || target!==item.target || generation!==item.generation || id!==item.id || number!==item.next)
+      throw Error('历史内容已更新，请重新打开聊天');
+    let text='',done=false;
+    while (text.length<3*1024*1024) {
+      const part=item.source.next();
+      if (part.done) { done=true; break; }
+      text+=part.value;
+    }
+    item.next++;
+    clearTimeout(item.timer);
+    if (done) historyTransfers.delete(transfer);
+    else item.timer=setTimeout(()=>historyTransfers.delete(transfer),60000);
+    return {historyPart:{transfer,number,text,done}};
+  }
+  function historyReply(target,generation,id,detail,canShrink) {
+    // Count without building or signing a multi-hundred-megabyte envelope.
+    // Ordinary replies keep the existing one-call contract.
+    let remaining=31*1024*1024;
+    for (const piece of historyJSON(detail)) {
+      remaining-=encoder.encode(JSON.stringify(piece)).length - 2;
+      if (remaining<0) {
+        if (canShrink) return {historyPageTooLarge:true};
+        if (historyTransfers.size>=3) throw Error('正在读取其他长消息，请稍后重试');
+        const transfer=hex(crypto.getRandomValues(new Uint8Array(16)));
+        historyTransfers.set(transfer,{target,generation,id,next:0,source:historyJSON(detail)});
+        return historyPart(target,generation,id,transfer,0);
+      }
+    }
+    return detail;
+  }
+  async function mobileDetail(target,generation,id,options={}){
     const paged=target===api.LocalSessions&&capabilities.code.includes('mobileHistory');
     const limit=Number.isInteger(options.historyLimit)&&options.historyLimit>=1&&options.historyLimit<=100?options.historyLimit:40;
-    const before=options.historyBefore;
-    if(before!=null&&(typeof before!=='string'||!before||!paged))throw Error('历史游标无效');
+    const before=options.historyBefore,windowed=!paged&&options.historyLimit===limit;
+    if(before!=null&&(typeof before!=='string'||!before||!paged&&!windowed))throw Error('历史游标无效');
     const transcriptPromise=paged?(before?target.getTranscriptPage(id,before,limit):target.getTranscriptTail(id,limit)):target.getTranscript(id);
     const [session,page,context]=await Promise.all([target.getSession(id),transcriptPromise,mobileContextUsage(target,id)]);
     if(paged&&(!Array.isArray(page?.messages)||typeof page.hasMore!=='boolean'||before&&page.found!==true))throw Error('历史分页响应无效');
-    const rows=paged?page.messages:page;
-    const boundary=rows?.[0]?.uuid;
-    if(paged&&page.hasMore&&(typeof boundary!=='string'||!boundary||boundary===before))throw Error('历史游标未前进');
-    return {session:sanitize('getSession',session),transcript:sanitize('getTranscript',rows),
-      history:{before:paged&&page.hasMore?boundary:null,hasMore:paged?page.hasMore:false},...context};
+    const raw=Array.isArray(page)?page:page?.messages??page?.transcript??page?.sessions;
+    if(!Array.isArray(raw))throw Error('历史分页响应无效');
+    const {rows,hasMore,canShrink}=windowed?transcriptWindow(raw.filter(transcriptRecord),before,limit):
+      {rows:raw,hasMore:paged&&page.hasMore,canShrink:paged};
+    const boundary=rows[0]?.uuid;
+    if(hasMore&&(typeof boundary!=='string'||!boundary||boundary===before))throw Error('历史游标未前进');
+    const detail={session:sanitize('getSession',session),transcript:sanitize('getTranscript',rows),
+      history:{before:hasMore?boundary:null,hasMore,canShrink},...context};
+    return historyReply(target,generation,id,detail,canShrink && limit>1 && rows.length>1 && options.historyLimit===limit);
   }
   async function mobileContextUsage(target,id){
     const methods=['getContextUsageSummary','getContextUsage'].filter(method=>typeof target[method]==='function');
@@ -432,7 +601,8 @@
           if (msg.method === 'mobileArchiveState' && capabilities[msg.surface].includes('mobileArchiveState')) return {result:await mobileArchiveState(target,msg.args[0])};
           if (msg.method === 'mobileArchive' && capabilities[msg.surface].includes('mobileArchive')) return {result:await mobileArchive(target,msg.args[0],msg.args[1])};
           if (msg.method === 'mobileList') return {result:await bounded(mobileList(),30000,'读取会话超时')};
-          if (msg.method === 'mobileDetail' && capabilities[msg.surface].includes('mobileDetail')) return {result:await bounded(mobileDetail(target,msg.args[0],msg.args[1]),30000,'读取会话超时')};
+          if (msg.method === 'mobileDetail' && capabilities[msg.surface].includes('mobileDetail')) return {result:await bounded(mobileDetail(target,msg.generation,msg.args[0],msg.args[1]),30000,'读取会话超时')};
+          if (msg.method === 'mobileHistoryPart' && capabilities[msg.surface].includes('mobileHistoryPart')) return {result:historyPart(target,msg.generation,...msg.args)};
           if (msg.method === 'mobileFork' && capabilities[msg.surface].includes('mobileFork')) return {result:await mobileFork(target,msg.args[0],msg.args[1])};
           if (msg.method === 'mobileRename' && capabilities[msg.surface].includes('mobileRename')) return {result:await mobileRename(target,msg.args[0],msg.args[1])};
           if (msg.method === 'mobileProgress') { const page=msg.surface==='code'&&capabilities.code.includes('mobileHistory')?await target.getTranscriptTail(msg.args[0],24):await target.getTranscript(msg.args[0]); const rows=Array.isArray(page)?page:page?.messages; return {result:sanitize('getTranscript',Array.isArray(rows)?rows.slice(-24):[])}; }
@@ -480,7 +650,7 @@
   let state = {seq: 0, done: false};
   await activate({stop() { stopped = true;wakePoll(); for (const undo of restore) undo(); },
     owns(cwd) { return sameWorkspace(cwd); },
-    status() { return {transport: 'file', stopped, suspended, busy:busy || inFlight > 0 || !!handoff,
+    status() { return {transport: 'file', idleHandoffProtocol, stopped, suspended, busy:busy || inFlight > 0 || !!handoff,
       handoffPending:!!handoff,
       writing:writing > 0, sessionId, lastWrite, connectorRevision:config.connectorRevision}; },
     async handoff(cwd) {
@@ -521,7 +691,8 @@
       let text = await pack(value);
       if (stopped) return;
       if (encoder.encode(text).length > 32 * 1024 * 1024) {
-        state = {seq: state.seq, done: true, error: '会话内容超过 32 MiB，请在桌面查看'};
+        state = {seq: state.seq, done: true, error: '会话内容超过 32 MiB，请在桌面查看',
+          ...(state.result?.history?.canShrink===true?{historyPageTooLarge:true}:{})};
         text = await pack({...value, ...state, result: undefined});
       }
       if (stopped) return;
@@ -600,7 +771,8 @@
             if (target && msg.method === 'mobileArchiveState' && capabilities[msg.surface].includes('mobileArchiveState')) return mobileArchiveState(target,msg.args[0]);
             if (target && msg.method === 'mobileArchive' && capabilities[msg.surface].includes('mobileArchive')) return mobileArchive(target,msg.args[0],msg.args[1]);
             if (target && msg.method === 'mobileList') return mobileList();
-            if (target && msg.method === 'mobileDetail' && capabilities[msg.surface].includes('mobileDetail')) return mobileDetail(target,msg.args[0],msg.args[1]);
+            if (target && msg.method === 'mobileDetail' && capabilities[msg.surface].includes('mobileDetail')) return mobileDetail(target,msg.generation,msg.args[0],msg.args[1]);
+            if (target && msg.method === 'mobileHistoryPart' && capabilities[msg.surface].includes('mobileHistoryPart')) return historyPart(target,msg.generation,...msg.args);
             if (target && msg.method === 'mobileFork' && capabilities[msg.surface].includes('mobileFork')) return mobileFork(target,msg.args[0],msg.args[1]);
             if (target && msg.method === 'mobileRename' && capabilities[msg.surface].includes('mobileRename')) return mobileRename(target,msg.args[0],msg.args[1]);
             if (target && msg.method === 'mobileImage' && capabilities[msg.surface].includes('mobileImage')) return mobileImage(target,msg.args[0],msg.args[1]);

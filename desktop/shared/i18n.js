@@ -2,6 +2,9 @@
 const {dictionary,translateEnglish}=require('../../web/shared/i18n.js');
 // Only native-shell messages live here; all shared UI text comes from web/shared/i18n.js.
 const english={...dictionary,
+  '切换到桌面端':'Use on desktop',
+  '切换 ZCode 桌面账号？':'Switch the ZCode desktop account?',
+  '将打开或刷新 ZCode 窗口，请先保存草稿。官方远控账号保持不变。':'Save drafts before ZCode opens or reloads. The Official Remote account will stay unchanged.',
   '正在读取状态':'Loading status','打开控制面板':'Open control panel',
   '网关运行中':'Gateway running','网关未启动':'Gateway stopped',
   '打开手机访问地址':'Open phone URL','复制手机访问地址':'Copy phone URL',

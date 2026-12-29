@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 import bridge.clients.manager as manager_module
 from bridge.clients.manager import DesktopSessions
-from bridge.clients.errors import BridgeUnavailable
+from bridge.clients.errors import BridgeUnavailable, HistoryPageTooLarge
 
 
 class Reads(unittest.TestCase):
@@ -53,6 +53,42 @@ class Reads(unittest.TestCase):
                         pending.result(2)
                 return
             return [pending.result(2) for pending in [first, *rest]]
+
+    def test_legacy_reads_shrink_only_the_page_and_preserve_the_cursor(self):
+        for provider in ('claude', 'deepseek', 'antigravity', 'zcode'):
+            with self.subTest(provider=provider):
+                adapter = self.manager.adapters[provider] = Mock()
+                def read(action, sid, options):
+                    self.assertEqual((action, sid, options.get('historyBefore')), ('detail', 'one', 'same'))
+                    if options['historyLimit'] > 1:
+                        raise HistoryPageTooLarge('smaller page')
+                    return {'messages': [{'id': 'old', 'role': 'assistant', 'text': 'complete'}]}
+                adapter.call.side_effect = read
+                page = self.manager.call(provider, 'detail', 'one', {'historyBefore': 'same', 'historyLimit': 100})
+                self.assertEqual(page['messages'][0]['text'], 'complete')
+                self.assertEqual([call.args[2]['historyLimit'] for call in adapter.call.call_args_list],
+                                 [100, 25, 6, 1])
+
+    def test_notifications_can_finish_a_single_long_record_without_changing_the_read_mode(self):
+        self.adapter.supports_lightweight_detail = True
+        def read(action, sid, options):
+            self.assertEqual((action, sid), ('detail', 'one'))
+            self.assertTrue(options.get('background'))
+            if options.get('historyLimit', 40) != 1:
+                raise HistoryPageTooLarge('smaller page')
+            return {'messages': [{'role': 'assistant', 'text': 'complete'}]}
+        self.adapter.call.side_effect = read
+        self.assertEqual(self.manager.notification_detail('deepseek', 'one')['messages'][0]['text'], 'complete')
+        self.assertEqual(self.adapter.call.call_count, 4)
+
+    def test_legacy_retry_cannot_cross_a_new_binding(self):
+        def read(*args):
+            self.manager.binding_epochs['deepseek'] += 1
+            raise HistoryPageTooLarge('smaller page')
+        self.adapter.call.side_effect = read
+        with self.assertRaisesRegex(BridgeUnavailable, '客户端状态已变化'):
+            self.manager.call('deepseek', 'detail', 'one', {'historyLimit': 40})
+        self.adapter.call.assert_called_once()
 
     def test_identical_reads_join_only_while_pending_and_copy_results(self):
         values = self.concurrent('detail', {'after': 12})

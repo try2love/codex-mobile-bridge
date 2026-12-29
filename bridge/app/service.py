@@ -29,13 +29,16 @@ from bridge.features.sessions import linux_permissions
 from bridge.clients.codex.ipc import (DesktopIPC, IPCError, StreamCompatibilityError,
                                      KNOWN_STREAM_VERSIONS, validate_stream_version, validate_stream_state)
 from bridge.clients.errors import TaskStateUnavailable, TaskAuditIncomplete
-from bridge.clients.codex.app_server import AppServerError, AppServerUnavailable
+from bridge.clients.codex.app_server import AppServerError, AppServerUnavailable, AppServerUnknownResult
 from bridge.clients.codex.cli_session import CliSessions
+from bridge.clients.codex import cli_predictions
+from bridge.features.sessions.suggestions import SuggestionCache
 from bridge.features.sessions.identity import same_cwd
 from bridge.clients.desktop_app import DesktopApp
 from bridge.clients.codex.transport import ipc_endpoint
 from bridge.clients.codex.native_queue import read_native_queue
-from bridge.features.sessions.model import apply_patches, attachment_prompt, computer_use_approval, context_usage, items_array, normalize_state, normalize_request, ordered_turns, pending_requests, async_requests, async_question_answers, request_id, resumable_turn, user_display_text, merge_saved_message_times, prepend_saved_process
+from bridge.clients.codex.prediction_options import PredictionOptions, valid_suggestion, CHANGED as PREDICTION_CHANGED
+from bridge.features.sessions.model import apply_patches, attachment_prompt, computer_use_approval, context_usage, items_array, normalize_state, normalize_request, ordered_turns, pending_requests, prediction_turn, async_requests, async_question_answers, observe_async_questions, request_id, resumable_turn, user_display_text, merge_saved_message_times, prepend_saved_process
 from bridge.features.sessions.store import SessionStore, StoreUnavailable, persisted_submission_ids
 from bridge.features.workspace.files import artifact_paths, referenced_model_images, host_file_links, visualization_files, visualization_paths
 from bridge.features.workspace.visualize import identifier as visualization_id, read_source as read_visualization
@@ -52,6 +55,7 @@ from bridge.features.sessions.create import (
 from bridge.features.sessions.archive import ArchiveCommands
 from bridge.features.sessions.deletion import DeleteCommands, deletion_scope, delete_native
 from bridge.features.sessions.compaction import CompactCommands
+from bridge.features.sessions.model import codex_compaction_ready, model_settings
 from bridge.features.sessions.quota_continue import candidate as quota_candidate, CONTINUE_TEXT, quota_windows, scope_stamp, QuotaDeferred
 from bridge.features.sessions.cli_release import ReleasedSessions
 from bridge.features.sessions.cli_force import CliForce, maintenance_daemon_status
@@ -65,16 +69,23 @@ from bridge.features.sessions.organization import organization as native_organiz
 from bridge.features.sessions.projects import Projects
 from bridge.features.sessions.timeline import Timeline
 from bridge.features.sessions import sync as history_sync
-from bridge.features.sessions.tool_images import TOOL_IMAGE_CACHE, public_turns
+from bridge.features.sessions.retention import IdleLease
+from bridge.features.sessions.tool_images import TOOL_IMAGE_CACHE, public_turns, timeline_turns
 from bridge.features.accounts.account import Account
 from bridge.features.accounts.accounts import Accounts, operation
 from bridge.features.accounts.operation_gate import OperationGate
 from bridge.features.accounts.draft_identity import codex_account_identity, draft_identity
 from bridge.features.accounts.cli_access import CliAccess
-from bridge.features.accounts.models import valid_model_id
+from bridge.features.accounts.models import valid_effort, valid_model_id
 from bridge.features.sessions.goal import GoalRPC, GoalError, GoalUnavailable, GoalUnsupported, goal_activation, goal_identity, normalize_goal_result, normalize_ui_locale, goal_command_fingerprint, goal_state_confirms_command, native_goal_absent, normalize_goal, plan_goal_command, read_native_goal
 from bridge.features.workspace.uploads import Uploads, image_type
 from bridge.clients.codex.remote import upload_file
+
+DESKTOP_SNAPSHOT_TIMEOUT = 1.5
+
+
+class DesktopInitializationRequired(IPCError):
+    """The running App needs an explicit, task-checked initialization."""
 
 
 class SubmissionRejected(ValueError):
@@ -88,6 +99,8 @@ class LiveSession:
         self.owner = None
         self.origin = "desktop"
         self.origin_verified = False
+        self.ssh_desktop_cli = False
+        self.origin_lock = threading.Lock()
         self.runtime = "desktop"
         self.saved_cwd = None
         self.saved_provider = None
@@ -105,6 +118,7 @@ class LiveSession:
         self.recorded_context_usage = None
         self.context_usage_revision = None
         self.recorded_question_answers = {}
+        self.question_window = {}
         self.question_read_lock = threading.Lock()
         self.question_retry_at = 0
         self.saved_title = None
@@ -114,6 +128,9 @@ class LiveSession:
         self.history_limit = 2
         self.sync_history_lock = threading.Lock()
         self.sync_history_revision = None
+        self.remote_revision_pending = False
+        self.remote_revision_at = 0
+        self.remote_revision = None
         self.sync_history_item_limit, self.sync_history_turn_limit = 40, 2
         self.timeline_limit = 40
         self.timeline_source = None
@@ -142,12 +159,21 @@ class LiveSession:
         self.desktop_restart_recommended = False
         self.desktop_stream_error = None
         self.desktop_stream_version = None
+        self.composer_prediction = None
+        self.prediction_update = None
+        self.prediction_revision = 0
+        self.inline_prediction = None
         self.viewers = 0
         self.watched = False
         self.notification_probe_until = 0
         self.notification_connecting = False
         self.activity_only = False
         self.touched = time.monotonic()
+        self.idle_lease = IdleLease()
+        self.retire_after = 0
+        self.rejoin_at = 0
+        self.rejoin_delay = 0
+        self.rejoining = False
         self.condition = threading.Condition(threading.RLock())
         self.attach_lock = threading.Lock()
         self.activation_lock = threading.Lock()
@@ -160,9 +186,58 @@ class LiveSession:
         self.tool_images_sequence = -1
 
     def changed(self):
+        # Observe short turns that start and finish between maintenance ticks.
+        if self.connected and self.state:
+            status = self.state.get('threadRuntimeStatus') or {}
+            if status.get('type') in ('active', 'running', 'waiting', 'busy') or status.get('activeFlags'):
+                self.idle_lease.observe(time.monotonic(), True)
         self.sequence += 1
         self.timeline_source = None
         self.condition.notify_all()
+
+    def prediction_binding(self):
+        state = self.state or {}
+        return self.owner, self.connection_epoch, state.get('hostId', 'local'), state.get('cwd'), state.get('modelProvider')
+
+    def prediction(self):
+        hint = self.composer_prediction
+        if (hint and self.connected and self.owner and self.origin == self.runtime == 'desktop'
+                and hint.get('_binding') == self.prediction_binding()
+                and not self.desktop_stream_error and not self.activating and not self.connecting
+                and prediction_turn(self.state or {}) == hint['sourceTurnId']):
+            return hint
+        return None
+
+    def cli_prediction(self):
+        if self.runtime == 'cli' and self.connected and not self.activating and not self.connecting:
+            return cli_predictions.hint(self.state or {})
+
+    def _with_prediction(self, view):
+        cli = self.cli_prediction()
+        if cli and view['status'] == 'idle' and not view['requests']:
+            view['composerPrediction'] = cli
+        hint = self.prediction()
+        if hint and view['status'] == 'idle' and not view['requests']:
+            # Text stays in live memory, outside the timeline and saved history.
+            view['composerPrediction'] = {k: hint[k] for k in ('id', 'sourceTurnId', 'status')}
+            if hint.get('_configurable'):
+                view['composerPrediction']['options'] = 1
+        elif (self.prediction_update and self.prediction_update == self.prediction_binding()
+              and self.connected and self.origin == self.runtime == 'desktop' and not self.activating and not self.connecting
+              and view['status'] == 'idle' and not view['requests'] and not self.desktop_stream_error):
+            # A diagnostic is not a sample: no prediction ID, text or request.
+            view['composerPrediction'] = {'status': 'update-required'}
+        return view
+
+    def has_work(self):
+        state = self.state or {}
+        status = state.get('threadRuntimeStatus') or {}
+        return bool(status.get('type') in ('active', 'running', 'waiting', 'busy')
+                    or status.get('activeFlags') or state.get('requests')
+                    or (state.get('threadGoal') or state.get('goal') or {}).get('status') == 'active'
+                    or state.get('backgroundTerminals')
+                    or any(turn.get('status') == 'inProgress' for turn in ordered_turns(state))
+                    or self.pending_requests())
 
     def observe_saved_title(self, metadata):
         title = metadata.get('name') or metadata.get('title')
@@ -210,10 +285,13 @@ class LiveSession:
                     self.timeline_limit = max(self.timeline_limit, after)
             source_limit = (self.timeline_limit, conversation, sync_history)
             if self.timeline_source is None or self.timeline_source_limit != source_limit:
-                self.timeline_source = self.view(item_limit=None if conversation else self.timeline_limit,
-                                                 process_bodies=not conversation, sync_history=sync_history)
+                # Timeline builds its own bounded response. Give it the per-file
+                # evidence before the public state projection removes patches.
+                self.timeline_source = self._snapshot(
+                    timeline_turns, item_limit=None if conversation else self.timeline_limit,
+                    process_bodies=not conversation, sync_history=sync_history)
                 self.timeline_source_limit = source_limit
-            return dict(self.timeline_source)
+            return self._with_prediction(dict(self.timeline_source))
 
     def set_history(self, state):
         self.history_state = state
@@ -234,7 +312,7 @@ class LiveSession:
     def pending_requests(self):
         if self.runtime == 'cli-observer':
             return (self.state or {}).get('notificationRequests', [])
-        requests = pending_requests(self.state or {}, question_answers=self.question_answers())
+        requests = pending_requests(self.state or {}, question_answers=self.question_answers(), question_window=self.question_window)
         return self.question_skips.project(self.id, requests) if self.question_skips else requests
 
     def question_answers(self):
@@ -244,10 +322,15 @@ class LiveSession:
 
     def view(self, *, item_limit=None, process_bodies=True, sync_history=False):
         with self.condition:
+            return self._with_prediction(self._snapshot(public_turns, item_limit=item_limit,
+                process_bodies=process_bodies, sync_history=sync_history))
+
+    def _snapshot(self, project_turns, *, item_limit, process_bodies, sync_history):
+        with self.condition:
             source = (self.state if self.connected else self.history_state or self.state) or {"id": self.id}
             result = normalize_state(source, self.connected,
                                      image_cache=self.tool_image_cache, item_limit=item_limit, process_bodies=process_bodies,
-                                     question_answers=self.question_answers())
+                                     question_answers=self.question_answers(), question_window=self.question_window)
             if result['title'] == '未命名聊天' and self.saved_title:
                 result['title'] = self.saved_title
             if self.question_skips:
@@ -328,7 +411,10 @@ class LiveSession:
             result["rebuildRecommended"] = self.rebuild_recommended and not self.connected
             result["desktopRestartRecommended"] = self.desktop_restart_recommended and not self.connected
             result["connecting"] = self.connecting
-            result['capabilities'] = {'compact': self.connected and result['status'] == 'idle' and not result['requests']}
+            supported = bool(self.connected and self.owner and not (self.access or {}).get('readOnly'))
+            result['capabilities'] = {'compactSupported': supported,
+                                      'compact': supported and not self.activating and not self.connecting
+                                      and not result['requests'] and codex_compaction_ready(source)}
             result["activating"] = self.activating
             result["loadingHistory"] = self.state is None and self.history_state is None
             if self.access is not None:
@@ -337,9 +423,14 @@ class LiveSession:
                 result['cliRecovery'] = dict(self.cli_recovery)
                 if self.cli_recovery.get('reason') == 'modelProviderMismatch' and 'access' in result:
                     result['access'].update(readOnly=True, canSend=False)
-            result['capabilities']['resumeTask'] = bool(self.connected and not self.activating and not self.connecting and
-                not result['loadingHistory'] and self.runtime in ('desktop', 'cli') and resumable_turn(source) and
-                (self.access is None or result.get('access', {}).get('canSend')))
+            resume_turn = None
+            if (self.connected and not self.activating and not self.connecting and not result['loadingHistory']
+                    and self.runtime in ('desktop', 'cli') and (self.access is None or result.get('access', {}).get('canSend'))):
+                resume_turn = resumable_turn(source)
+            result['capabilities']['resumeTask'] = bool(resume_turn)
+            if resume_turn:
+                # Timeline pages omit turns. Bind the action to this exact snapshot.
+                result['resumeTurnId'] = resume_turn
             self.tool_images = {
                 attachment['desktopId']: dict(attachment)
                 for turn in result['turns'] for message in turn['messages']
@@ -348,7 +439,7 @@ class LiveSession:
             }
             self.tool_images_sequence = self.sequence
             # Base64 stays in the private index; state, polls and SSE carry ids only.
-            result['turns'] = public_turns(result['turns'])
+            result['turns'] = project_turns(result['turns'])
             return result
 
     def tool_image(self, image_id):
@@ -366,7 +457,7 @@ class Bridge:
     def observation_enabled(self):
         return True
 
-    def __init__(self, codex_home, data_dir, host="local", alias=None, ipc_path=None, codex_bin=None, goal_rpc=None, owner_goal=None, cli_sessions=None, entry_label=None, owner_guard=None, observation_enabled=None, *, desktop_account_events=False):
+    def __init__(self, codex_home, data_dir, host="local", alias=None, ipc_path=None, codex_bin=None, goal_rpc=None, owner_goal=None, cli_sessions=None, entry_label=None, owner_guard=None, observation_enabled=None, *, desktop_account_events=False, app_hosts=None):
         self.host = host
         if observation_enabled is not None:
             self.observation_enabled = observation_enabled
@@ -374,6 +465,8 @@ class Bridge:
         self.owner_guard = owner_guard
         self.entry_gate = OperationGate() if host.startswith('codex:') else None
         self.codex_home = Path(codex_home)
+        self.prediction_options = PredictionOptions(self.codex_home)
+        self.suggestion_cache = SuggestionCache()
         self._draft_remote_lock = threading.Lock()
         self._draft_remote_cache = {}
         self._draft_remote_pending = set()
@@ -388,7 +481,7 @@ class Bridge:
         self.cli_force = CliForce(self, private_json)
         self.cli_scope = CliScope(self, private_json)
         self.organization_commands = OrganizationCommands(data_dir, private_json)
-        self.hosts = AppHosts(codex_home)
+        self.hosts = app_hosts or AppHosts(codex_home, preferences=self.data_dir / 'ssh-disabled-hosts.json')
         self.directory_projects = Projects(data_dir)
         if host == 'local':
             from bridge.features.endpoints.registry import Entries
@@ -1394,15 +1487,34 @@ class Bridge:
         with self.lock:
             if host not in self.remote_bridges:
                 folder = self.data_dir / 'hosts' / hashlib.sha256(host.encode()).hexdigest()[:16]
-                self.remote_bridges[host] = Bridge(self.codex_home, folder, host, available[host]['alias'], ipc_path=self.ipc.path,
-                                                  observation_enabled=lambda: self.observation_enabled())
+                self.remote_bridges[host] = Bridge(self.codex_home, folder, host, available[host]['alias'], ipc_path=self.ipc.original_path,
+                                                  observation_enabled=lambda: self.observation_enabled(), app_hosts=self.hosts)
+                from bridge.clients.codex.remote_desktop import RemoteDesktopIPC
+                target = self.remote_bridges[host]
+                target.ipc = RemoteDesktopIPC(self.ipc.original_path, self.codex_home, host,
+                    available[host]['alias'], target.store, target._event, target._disconnected)
                 self.remote_bridges[host].accounts = self.accounts
-            return self.remote_bridges[host]
+            target = self.remote_bridges[host]
+            if isinstance(getattr(target, 'store', None), RemoteStore) and target.store.alias != available[host]['alias']:
+                raise ValueError('SSH 主机配置已变化，请重启网关后重试')
+            return target
 
     def ssh_status(self):
         return [{'host': host, 'label': info.get('displayName') or info['alias'],
-                 **ssh_connection(info['alias']).status()}
-                for host, info in self.hosts.hosts().items()]
+                 'enabled': info['enabled'], 'identity': info['identity'],
+                 **(ssh_connection(info['alias']).status() if info['enabled'] else {'state': 'disabled'})}
+                for host, info in self.hosts.manageable().items()]
+
+    def set_ssh_enabled(self, host, enabled, identity):
+        self.hosts.set_enabled(host, enabled, identity, private_json)
+        if not enabled:
+            with self.lock:
+                self.host_errors = [row for row in self.host_errors if row.get('host') != host]
+                target = self.remote_bridges.get(host)
+            if target:
+                target.store.retire_reads()
+                with target.store.poll_lock:
+                    target.store.poll_results.clear()
 
     def retry_ssh(self, host):
         info = self.hosts.hosts().get(host) if isinstance(host, str) else None
@@ -1411,12 +1523,14 @@ class Bridge:
         target = self.for_host(host)
         if target.store.alias != info['alias']:
             raise ValueError('SSH 主机配置已变化，请重启网关后重试')
+        target.store.retire_reads()
         retry_ssh(info['alias'])
         with target.store.poll_lock:
             target.store.poll_results.clear()
 
     def assert_desktop_idle(self, timeout=20, identifiers=None, allow_missing_ipc=False, allow_stopped_app=False,
-                            *, desktop_only=False, desktop_executable=None, validate_state=None, allow_quota_error=False):
+                            *, desktop_only=False, desktop_executable=None, validate_state=None, allow_quota_error=False,
+                            compact_owner=None):
         """Passively check every desktop owner before an application shutdown.
 
         The caller holds the account operation gate until shutdown completes.
@@ -1474,12 +1588,18 @@ class Bridge:
             if metadata.exists() and not isinstance(json.loads(metadata.read_text(encoding='utf-8')), dict):
                 raise ValueError('Invalid desktop metadata')
             hosts = self.hosts.lifecycle_hosts() if identifiers is None else {}
-            sources = {self.host: self, **{key: value for key, value in self.remote_bridges.items() if key in hosts}}
-            if desktop_only:
+            sources = {self.host: self}
+            if identifiers is None:
                 for host, source in self.remote_bridges.items():
+                    if host in hosts:
+                        sources[host] = source
+                        continue
+                    if not getattr(source, 'live', None):
+                        continue
+                    # A disabled host must not reconnect over SSH. Keep known
+                    # owners in the fresh local Desktop IPC audit nonetheless.
                     with source.lock:
-                        if any(getattr(live, 'runtime', None) == 'cli' and getattr(live, 'connected', False)
-                               for live in source.live.values()):
+                        if source.live:
                             sources[host] = source
             for host in hosts:
                 remaining()
@@ -1495,18 +1615,19 @@ class Bridge:
             raise ValueError(f'无法读取 SSH 主机“{label}”的连接设置，请检查该主机后重试') from exc
         check_submissions()
 
-        def metadata_message(host, error):
+        def metadata_failure(host, error):
             reason = '超时' if isinstance(error, TimeoutError) else '失败'
             if host == self.host:
-                return f'读取 Codex 本机会话索引{reason}，请检查本机历史目录后重试'
+                return TaskStateUnavailable(f'读取 Codex 本机会话索引{reason}，请检查本机历史目录后重试')
             info = hosts.get(host, {})
             label = info.get('displayName') or info.get('alias') or host
-            return f'读取 SSH 主机“{label}”的会话索引{reason}，请检查该主机的 SSH 连接后重试'
+            return TaskStateUnavailable(f'读取 SSH 主机“{label}”的会话索引{reason}，请检查该主机的 SSH 连接后重试', ssh_host=host)
 
         # SSH metadata already has its own finite transport timeout. Waiting on
         # these read-only jobs is also bounded by this operation's deadline.
         executor = ThreadPoolExecutor(max_workers=min(4, len(sources)))
-        reads = {host: executor.submit(source.store.lifecycle_threads) for host, source in sources.items()} if identifiers is None else {}
+        reads = {host: executor.submit(source.store.lifecycle_threads) for host, source in sources.items()
+                 if host == self.host or host in hosts} if identifiers is None else {}
         threads = []
         metadata_error = None
         metadata_deadline = time.monotonic() + remaining() / 2
@@ -1514,7 +1635,12 @@ class Bridge:
             for host, source in sources.items():
                 source_identifiers = set()
                 try:
-                    rows = reads[host].result(timeout=max(0, metadata_deadline - time.monotonic())) if identifiers is None else [{'id': sid} for sid in identifiers]
+                    if identifiers is not None:
+                        rows = [{'id': sid} for sid in identifiers]
+                    elif host in reads:
+                        rows = reads[host].result(timeout=max(0, metadata_deadline - time.monotonic()))
+                    else:
+                        rows = []
                     source_identifiers = {row['id'] for row in rows}
                     if any(not isinstance(sid, str) or not sid for sid in source_identifiers):
                         source_identifiers = set()
@@ -1536,7 +1662,7 @@ class Bridge:
                 read.cancel()
             executor.shutdown(wait=False)
         if metadata_error and not threads:
-            raise TaskStateUnavailable(metadata_message(metadata_source, metadata_error)) from metadata_error
+            raise metadata_failure(metadata_source, metadata_error) from metadata_error
 
         condition = threading.Condition()
         followed = {}
@@ -1597,14 +1723,16 @@ class Bridge:
                 raise TaskStateUnavailable(unknown)
             state = record['state']
             try:
-                runtime = state.get('threadRuntimeStatus', {}).get('type')
-                if (runtime in ('active', 'running', 'waiting', 'busy') or pending_requests(state)
+                status = state.get('threadRuntimeStatus') or {}
+                runtime = status.get('type')
+                if (runtime in ('active', 'running', 'waiting', 'busy') or status.get('activeFlags') or pending_requests(state)
                         or any(turn.get('status') == 'inProgress' for turn in ordered_turns(state))):
                     raise ValueError(busy)
-                if runtime != 'idle':
-                    # Quota failures are native systemError states, not idle.
-                    # Only the quota continuation preflight may admit this exact
-                    # terminal state, and it must still prove the quota failure.
+                if compact_owner is not None:
+                    if record['owner'] != compact_owner or not codex_compaction_ready(state):
+                        raise TaskStateUnavailable(unknown)
+                elif runtime != 'idle':
+                    # Preserve the stricter general lifecycle and quota checks.
                     eligible_error = (runtime == 'systemError' and allow_quota_error and validate_state is not None
                                       and quota_candidate(SimpleNamespace(connected=True, runtime='desktop', origin='desktop',
                                           owner=record['owner'], state=state)) is not None)
@@ -1654,6 +1782,8 @@ class Bridge:
                                            deadline=min(deadline, time.monotonic() + budget))
                 except IPCError as exc:
                     if str(exc) == 'no-client-found':
+                        if compact_owner is not None:
+                            return True
                         if native is not None and native_connection(host, sid) == native:
                             with condition:
                                 if disconnected or time.monotonic() >= deadline:
@@ -1734,7 +1864,7 @@ class Bridge:
             if unavailable:
                 raise TaskStateUnavailable(unknown)
             if metadata_error:
-                raise TaskStateUnavailable(metadata_message(metadata_source, metadata_error)) from metadata_error
+                raise metadata_failure(metadata_source, metadata_error) from metadata_error
         except TaskAuditIncomplete:
             # A stalled historical lookup must not conceal a busy snapshot
             # already delivered by another owner during this same audit.
@@ -1772,6 +1902,9 @@ class Bridge:
                 'canUseGoal': (desktop and self.host == 'local') or cli_controls and goal,
                 'canUseSideChat': desktop_controls, 'canEditMessages': desktop_controls,
                 'reason': None if reconnect else '未找到可用的 Codex CLI 后台服务或已安装的服务包；请先在电脑上安装或更新 Codex CLI，并运行一次。'}
+        if (origin == 'cli' and session and session.ssh_desktop_cli and not connected
+                and reconnect and not self.released_cli.contains(session.id)):
+            access['canJoinLoadedCli'] = True
         if session and session.desktop_stream_error:
             access.update({key: False for key in access if key.startswith('can')})
             access.update(readOnly=True, reason=session.desktop_stream_error)
@@ -1790,7 +1923,7 @@ class Bridge:
         from bridge.clients.codex.cli_session import _managed_cli
         from bridge.clients.codex.daemon_network import (inspect_proxy, configuration_stamp,
             graceful_restart_supported, system_proxy_user_layer, enable_system_proxy_following,
-            native_recovery_target, daemon_version, CliProviderMismatch, file_auth_provider, AUTH_ENV_NAMES,
+            native_recovery_target, CliProviderMismatch, file_auth_provider, AUTH_ENV_NAMES,
             automatic_proxy_update)
         from bridge.features.accounts.cli_sync import LocalCliSync
         from bridge.clients.codex.daemon_lifecycle import maintenance_lock
@@ -2019,8 +2152,12 @@ class Bridge:
                         raise IPCError('当前 CLI 接入变化尚未核验；本次操作未发送。' + str(error)) from error
                     raise
                 provider = before['modelProvider'] if before['modelProvider'] in target['aliases'] else target['provider']
-                if (daemon_version(runtime_info) in ('0.167.0', '0.167.0-alpha.3.2')
-                        and target['provider'] != before['modelProvider']):
+                # Credential rotation cannot authorize moving a thread to another provider.
+                # A cold override also needs an explicit, generation-bound confirmation.
+                route_changed = configuration_changed and (
+                    configuration['config.toml'] != baseline['config.toml'] if baseline is not None
+                    else configuration_after_start(cli.home, generation, files=('config.toml',)))
+                if provider != before['modelProvider'] and (_follow_account or not route_changed):
                     error = CliProviderMismatch(before['modelProvider'], target['provider'])
                     if _follow_account or body is not None:
                         raise error
@@ -2034,8 +2171,6 @@ class Bridge:
                         stamp = hashlib.sha256(json.dumps([stamp, updates], sort_keys=True).encode()).hexdigest()
                 if _follow_account and configuration_changed and provider == before['modelProvider']:
                     try:
-                        route_changed = (configuration['config.toml'] != baseline['config.toml']
-                            if baseline is not None else configuration_after_start(cli.home, generation, files=('config.toml',)))
                         if not route_changed and not target.get('unknownAuthSource'):
                             with closing(CodexAppServer(cli.client.socket_path, cli=executable,
                                                         client_name='codex-mobile-bridge-auth-check')) as probe:
@@ -2096,9 +2231,8 @@ class Bridge:
                 message += ('恢复时会在此 CODEX_HOME 的 CLI 用户配置中保存 features.respect_system_proxy=true，'
                             '使使用此配置的其他客户端今后加载的会话也跟随系统代理；不修改系统代理。')
             if _follow_account and body is None:
-                if not graceful_restart_supported(runtime_info):
-                    raise IPCError('当前 CLI 版本的正常重建能力尚未核验；请在原客户端同步账号。')
-                self._check_windows_cli_drain(cli, executable, generation)
+                if not graceful_restart_supported(runtime_info, cli.home, executable, generation):
+                    raise IPCError('当前 CLI 服务的正常重建能力尚未核验，请在原客户端同步账号。')
                 confirmation = {'confirmed': True, 'generation': stamp}
                 message = ('正在等待此配置的任务安全结束，以采用当前系统代理。' if auto_proxy else
                            '正在等待此配置的任务安全结束，以同步当前原生 CLI 接入。')
@@ -2116,9 +2250,8 @@ class Bridge:
                 with closing(CodexAppServer(cli.client.socket_path, cli=executable,
                                             client_name='codex-mobile-bridge-network-check')) as probe:
                     info = probe.connect()
-                    if not graceful_restart_supported(info):
-                        raise ValueError('当前 CLI 版本尚未核验安全排空能力，请在电脑端正常重启后继续')
-                    self._check_windows_cli_drain(cli, executable, generation)
+                    if not graceful_restart_supported(info, cli.home, executable, generation):
+                        raise ValueError('当前 CLI 服务尚未核验安全排空能力，请在电脑端正常重启后继续')
                     LocalCliSync.check_idle_daemon(probe, cli.home)
                     if body is not None or follow_system_proxy:
                         snapshot = probe.request('config/read', {'includeLayers': follow_system_proxy}, replay_safe=True)
@@ -2576,15 +2709,6 @@ class Bridge:
         elif sync.current_file_auth_matches(probe, target) is False:
             raise ValueError('新服务尚未使用已核验的原生认证，未接续会话')
 
-    @staticmethod
-    def _check_windows_cli_drain(cli, executable, generation):
-        if sys.platform == 'win32':
-            from bridge.platforms.codex_daemon_env import read_daemon_environment
-            from bridge.platforms.windows.codex_daemon_env import SHUTDOWN_FLAG
-            values, current = read_daemon_environment(cli.home, executable, {SHUTDOWN_FLAG})
-            if current != generation or values.get(SHUTDOWN_FLAG) != '1':
-                raise IPCError('当前 CLI 的正常排空能力或进程身份尚未核验；请在原客户端处理。')
-
     def _drain_cli_daemon(self, cli, executable, generation, configuration, updates, preserved, connections=(), *,
                           follow_system_proxy=False, provider_plan=None, release_operation=None,
                           waiting_operation=None, setting_verified=False, auto_proxy=None):
@@ -2617,8 +2741,8 @@ class Bridge:
                 with closing(CodexAppServer(cli.client.socket_path, cli=executable,
                                             client_name='codex-mobile-bridge-final-idle-check')) as probe:
                     try:
-                        if not graceful_restart_supported(probe.connect()):
-                            raise ValueError('当前 CLI 版本尚未核验安全排空能力，请在电脑端正常重启')
+                        if not graceful_restart_supported(probe.connect(), cli.home, executable, generation):
+                            raise ValueError('当前 CLI 服务尚未核验安全排空能力，请在电脑端正常重启')
                         LocalCliSync.check_idle_daemon(probe, cli.home)
                         if waiting_operation is not None:
                             self._verify_cli_recovery_thread(probe, cli, previous['targetThread'])
@@ -2664,7 +2788,7 @@ class Bridge:
                         self.cli_scope.dispatched.add(record['scopeRequestId'])
             if windows is None:
                 checkpoint()
-                stop_daemon_gracefully(cli.home, executable, generation, graceful_only=True)
+                stop_daemon_gracefully(cli.home, executable, generation)
             else:
                 if observe:
                     if not windows.observe_only:
@@ -2784,12 +2908,14 @@ class Bridge:
                     not session.native_attaching and not (session.runtime == 'cli' and session.connected)):
                 return
             newly_connected = not session.connected or session.runtime != 'cli'
+            session.question_window = {}
             session.state = state
             if state.get('modelProvider'):
                 session.saved_provider = state['modelProvider']
             session.runtime = 'cli'
             session.owner = 'cli:' + thread_id
             session.connected = True
+            session.rejoin_at = session.rejoin_delay = 0
             session.discovering = False
             session.error = None
             if newly_connected:
@@ -2812,6 +2938,12 @@ class Bridge:
             if thread_id is None or session.id == thread_id:
                 with session.condition:
                     session.native_goal_supported = None
+                    if (thread_id is None and session.connected and session.runtime == 'cli'
+                            and session.ssh_desktop_cli and session.has_work()):
+                        # Only recover a lost transport for work already being
+                        # followed. Native revocation must not be auto-undone.
+                        session.rejoin_at = time.monotonic() + 3
+                        session.rejoin_delay = 3
                 self._invalidate(session, 'CLI 连接已断开，请重新连接；未自动重发任何操作。', runtime='cli')
         with self.lock:
             observers = list(self.cli_notifications.values())
@@ -2834,6 +2966,7 @@ class Bridge:
             rows.append({'key': ':'.join([self.host, session.id, owner, generation]), 'sessionId': session.id,
                          'provider': 'codex', 'title': session.view().get('title') or session.id,
                          'host': self.host, 'location': self.host_label + ' · VS Code', '_release': release})
+        can_unload = None
         for row in self.cli_sessions.cli_connections():
             callback, sid = row['_release'], row['sessionId']
             release = lambda stop, callback=callback, sid=sid: self._release_cli_connection(sid, callback, stop)
@@ -2842,9 +2975,9 @@ class Bridge:
             if '_check' in row:
                 callbacks['_check'] = lambda callback=row['_check'], sid=sid, key=row['key']: self._check_cli_connection(
                     sid, callback, key=key)
-                from bridge.clients.codex.daemon_network import graceful_restart_supported
-                if (self.cli_sessions.alias is None and sys.platform in ('darwin', 'linux', 'win32') and
-                        graceful_restart_supported(getattr(self.cli_sessions.client, 'server_info', None) or {})):
+                if can_unload is None:
+                    can_unload = self.cli_scope.can_unload_local()
+                if can_unload:
                     callbacks['canUnload'] = True
                     callbacks['_unload'] = lambda operation_id, callback=row['_check'], sid=sid, key=row['key']: self._unload_cli_connection(sid, key, callback, operation_id)
             rows.append({**row, 'host': self.host, '_release': release, **callbacks})
@@ -3074,7 +3207,6 @@ class Bridge:
                 for provider in (config.get('model_providers') or {}):
                     names.update(cli._required_model_environment(config, provider))
                 original, generation = read_daemon_environment(cli.home, executable, names)
-                self._check_windows_cli_drain(cli, executable, generation)
             except Exception as error:
                 raise ReleaseNotSent(error) from error
             self._drain_cli_daemon(cli, executable, generation, configuration_stamp(cli.home), {},
@@ -3120,6 +3252,7 @@ class Bridge:
 
     def _record_cli_release(self, session, result):
         if result['status'] in ('released', 'detached'):
+            session.rejoin_at = 0
             self.released_cli.set(session.id, True)
             with self.lock:
                 observer = self.cli_notifications.get(session.id)
@@ -3165,10 +3298,12 @@ class Bridge:
                 self.host_errors = [{'host': entry, 'label': host_label or 'WSL', 'error': str(exc)}]
                 return ([], []) if include_sources else []
         entry_errors = []
+        ssh_hosts = {}
         sources = [(self, host_label or self.host_label)]
         if self.host == 'local' and not local_only:
             entries = self.entries.hosts() if self.entries is not None and entry != 'desktop' else {}
-            for host, info in codex_list_hosts(self.hosts.hosts(), entries).items():
+            ssh_hosts = self.hosts.hosts()
+            for host, info in codex_list_hosts(ssh_hosts, entries).items():
                 label = info.get('displayName') or info.get('label') or info.get('alias') or host
                 try:
                     sources.append((self.for_host(host), label))
@@ -3187,10 +3322,7 @@ class Bridge:
                 # A host-scoped HTTP read can wait for that host. Aggregated
                 # readers must never make local results wait for SSH.
                 remote = self.host == 'local' and isinstance(bridge.store, RemoteStore)
-                available = ((bridge.store.poll('available_sources', {}) if remote else
-                              bridge.store.available_sources()) if include_sources else [])
                 excluded = () if bridge.host.startswith('codex:') else ('ide',)
-                available = [item for item in available if item not in excluded]
                 pins = set(bridge.session_pins.identifiers())
                 options = dict(limit=limit + offset, archived=archived, query=query, source=source,
                                **({'exclude_sources': excluded} if excluded else {}),
@@ -3199,8 +3331,15 @@ class Bridge:
                     options['project_roots'] = True
                 elif isinstance(bridge.store, RemoteStore):
                     options['project_scope'] = True
-                rows = ([] if source == 'wsl' else bridge.store.poll('list', options) if remote else
-                        bridge.store.list(**options))
+                if include_sources and isinstance(bridge.store, RemoteStore) and source != 'wsl':
+                    rows, available = (bridge.store.poll('list_with_sources', options) if remote else
+                                       bridge.store.list(include_sources=True, **options))
+                else:
+                    available = ((bridge.store.poll('available_sources', {}) if remote else
+                                  bridge.store.available_sources()) if include_sources else [])
+                    rows = ([] if source == 'wsl' else bridge.store.poll('list', options) if remote else
+                            bridge.store.list(**options))
+                available = [item for item in available if item not in excluded]
                 rows = self.hosts.decorate(rows, bridge.host, label, bridge.organization_commands.native_memberships())
                 live_titles = []
                 with bridge.lock:
@@ -3211,6 +3350,10 @@ class Bridge:
                         row['bridgePinned'] = row['id'] in pins
                         row['connected'] = bool(session and session.connected)
                         row['access'] = bridge._access(row.get('origin', 'desktop'), session)
+                        if (isinstance(bridge.store, RemoteStore) and RemoteStore.desktop_cli(row)
+                                and not row['connected'] and row['access']['canReconnect']
+                                and not bridge.released_cli.contains(row['id'])):
+                            row['access']['canJoinLoadedCli'] = True
                         row['title'] = row.get('name') or row.get('title') or '未命名聊天'
                         if session is not None:
                             live_titles.append((session, row))
@@ -3221,6 +3364,14 @@ class Bridge:
                 return [], {'host': bridge.host, 'label': label, 'error': str(exc)}, []
         with ThreadPoolExecutor(max_workers=min(4, len(sources))) as pool:
             results = list(pool.map(read, sources))
+        # Drop late rows and failures if an App switch changed during a read.
+        if ssh_hosts:
+            current = self.hosts.hosts()
+            removed = {host for host, info in ssh_hosts.items() if current.get(host, {}).get('alias') != info['alias']}
+            results = [result for (bridge, _), result in zip(sources, results) if bridge.host not in removed]
+            entry_errors = [error for error in entry_errors if error['host'] not in removed]
+        elif isinstance(self.store, RemoteStore) and not self._ssh_enabled():
+            results = []
         self.host_errors = entry_errors + [error for _, error, _ in results if error]
         rows = [row for group, _, _ in results for row in group]
         available_sources = {source for _, _, available in results for source in available}
@@ -3242,7 +3393,9 @@ class Bridge:
                     session.activity_only = True
                     session.origin = self.origins.get(identifier, "desktop")
                     session.access = self._access(session.origin, session)
-                session.touched = time.monotonic()
+                # A list poll is not a reader of a previously opened chat.
+                if session.activity_only:
+                    session.touched = time.monotonic()
                 sessions.append(session)
             pending = [s for s in sessions if not s.connected and time.monotonic() >= s.retry_at]
             if pending and not self.activity_following:
@@ -3278,7 +3431,11 @@ class Bridge:
     def notification_candidates(self):
         sources = [self] if self.observation_enabled() else []
         if self.host == 'local' and sources:
-            sources.extend(self.for_host(host, cached=True) for host in self.hosts.hosts(cached=True))
+            for host in self.hosts.hosts(cached=True):
+                try:
+                    sources.append(self.for_host(host, cached=True))
+                except (KeyError, ValueError):
+                    continue  # A changed registration must not suppress local notifications.
         rows = []
         for source in sources:
             if not source.observation_enabled():
@@ -3316,7 +3473,7 @@ class Bridge:
         sources = [self] + list(self.remote_bridges.values()) if self.host == 'local' else [self]
         rows = []
         for source in sources:
-            if not source.observation_enabled():
+            if not source.observation_enabled() or (isinstance(source.store, RemoteStore) and not source._ssh_enabled()):
                 continue
             with source.lock:
                 identifiers = source.notification_dirty
@@ -3646,7 +3803,7 @@ class Bridge:
         # Reconcile their bounded question window against native saved replies;
         # never mutate the revisioned stream or replay an answer.
         with session.condition:
-            if not session.connected or not async_requests(session.state or {}):
+            if not session.connected or not async_requests(session.state or {}, question_window=session.question_window):
                 return
             remote = isinstance(self.store, RemoteStore)
             if remote and time.monotonic() < session.question_retry_at:
@@ -3679,12 +3836,20 @@ class Bridge:
     def _load_session_origin(self, session):
         if session.origin_verified:
             return
+        # The first screen and foreground reconnect race on the same metadata.
+        # Serialize that one lookup, never the host or a live control operation.
+        with session.origin_lock:
+            if not session.origin_verified:
+                self._read_session_origin(session)
+
+    def _read_session_origin(self, session):
         # Restored queued entries have no verified source until this read.
         # Keep SSH/SQLite IO outside the shared live-session lock.
         metadata = self.store.get(session.id)
         parent = self.store.attached_parent(session.id) if self.local and hasattr(self.store, 'attached_parent') else None
         with session.condition:
             session.origin = metadata.get("origin", "desktop")
+            session.ssh_desktop_cli = isinstance(self.store, RemoteStore) and RemoteStore.desktop_cli(metadata)
             session.saved_cwd = metadata.get('cwd')
             session.saved_provider = metadata.get('model_provider')
             session.attached_parent = dict(parent, host=self.host) if parent else None
@@ -3841,7 +4006,7 @@ class Bridge:
                 pass
         return False
 
-    def _attach(self, session, timeout=1.5):
+    def _attach(self, session, timeout=DESKTOP_SNAPSHOT_TIMEOUT):
         with session.condition:
             probe_sequence = session.owner_probe_sequence
             epoch = session.connection_epoch
@@ -3939,8 +4104,9 @@ class Bridge:
                 if not self.observation_enabled():
                     self.suspend_observation()
                     return
-                owner = (self.ipc.owner(session.id, host=self.native_host, legacy_discovery=False)
-                         if self.ipc.hosted and self.native_host == 'local' else None)
+                host_route = self.local or getattr(self.ipc, 'host', None) == self.native_host
+                owner = (self.ipc.owner(session.id, host=self.native_host, legacy_discovery=not self.local)
+                         if self.ipc.hosted and host_route else None)
                 with session.condition:
                     session.owner = owner
                     session.revision = None
@@ -3987,11 +4153,14 @@ class Bridge:
             return any(session.desktop_restart_recommended and not session.connected
                        for session in self.live.values())
 
-    def reconnect_session(self, thread_id, *, rebuild=False):
+    def reconnect_session(self, thread_id, *, rebuild=False, ssh_desktop=False, ssh_loaded_cli=False):
         # Join duplicate phone reconnects before they queue behind the host gate.
         # Only connection reads are shared; writes keep their existing receipts.
-        key = (thread_id, rebuild)
+        key = (thread_id, rebuild, ssh_desktop, ssh_loaded_cli)
+        started = time.monotonic()
         with self.lock:
+            existing = getattr(self, 'live', {}).get(thread_id)
+            warm = bool(existing and existing.connected)
             pending = self.reconnect_pending.get(key)
             if pending is None:
                 pending = self.reconnect_pending[key] = Future()
@@ -4001,15 +4170,59 @@ class Bridge:
         if not leader:
             return pending.result()
         try:
-            result = self.rebuild_connection(thread_id) if rebuild else self.activate(thread_id)
+            if ssh_loaded_cli:
+                result = self._join_loaded_ssh_cli(thread_id)
+            elif ssh_desktop:
+                result = self.activate(thread_id, _ssh_desktop=True)
+            else:
+                result = self.rebuild_connection(thread_id) if rebuild else self.activate(thread_id)
             pending.set_result(result)
             return result
         except Exception as exc:
             pending.set_exception(exc)
             raise
         finally:
+            if ssh_loaded_cli or ssh_desktop:
+                logging.getLogger(__name__).info(
+                    "SSH reconnect route=%s warm=%s elapsed_ms=%d connected=%s",
+                    'cli' if ssh_loaded_cli else 'desktop', warm,
+                    int((time.monotonic() - started) * 1000),
+                    pending.done() and pending.exception() is None and pending.result().connected)
             with self.lock:
                 self.reconnect_pending.pop(key, None)
+
+    @operation
+    def _join_loaded_ssh_cli(self, thread_id):
+        """Foreground selection can rejoin an existing SSH writer, never start one."""
+        def check_host():
+            if (not isinstance(self.store, RemoteStore) or not self._ssh_enabled()
+                    or self.cli_sessions.alias != self.store.alias or self.closed.is_set()
+                    or not self.observation_enabled()):
+                raise IPCError('远程接入不可用')
+        check_host()
+        session = self.session(thread_id, background=True, attach=False)
+        with session.activation_lock, session.attach_lock:
+            if (not session.ssh_desktop_cli or session.origin != 'cli' or session.desktop_stream_error
+                    or session.cli_recovery):
+                raise IPCError('会话来源已变化，请刷新列表')
+            if session.connected or self.released_cli.contains(thread_id):
+                return session
+            with session.condition:
+                session.activating = session.native_attaching = True
+                session.changed()
+            try:
+                state = self.cli_sessions.attach(thread_id, explicit=True, loaded_guard=check_host)
+                if state is not None:
+                    self._cli_state(thread_id, state)
+                return session
+            except AppServerUnknownResult as exc:
+                raise IPCError('原 SSH 会话连接结果未确认，请先检查 CLI 连接。') from exc
+            except (AppServerError, RemoteUnavailable, StoreUnavailable, KeyError, OSError, ValueError) as exc:
+                raise IPCError('暂时无法连接原 SSH 会话，可先阅读历史。') from exc
+            finally:
+                with session.condition:
+                    session.activating = session.native_attaching = False
+                    session.changed()
 
     def _rebuild_desktop_transport(self):
         # Caller holds the host operation gate: wait for writes before replacing
@@ -4039,9 +4252,21 @@ class Bridge:
             if gate is not None:
                 gate.release()
 
+    def _check_desktop_launcher(self, session):
+        if (self.host != 'local' or session.origin != 'desktop' or session.connected or session.desktop_stream_error
+                or not self.accounts.desktop_initialization_required()):
+            return
+        with session.condition:
+            if session.connected:
+                return
+            session.error = '本次 Codex 未加载接入组件，请核对桌面任务后初始化连接。'
+            session.rebuild_recommended = False
+            session.changed()
+            raise DesktopInitializationRequired(session.error)
+
     @operation
     def rebuild_connection(self, thread_id):
-        session = self.session(thread_id, background=True)
+        session = self.session(thread_id, background=True, attach=False)
         self._load_session_origin(session)
         if session.origin != 'desktop' or self.host != 'local':
             raise IPCError('此会话不使用桌面连接，请使用继续会话。')
@@ -4058,7 +4283,11 @@ class Bridge:
             self._rebuild_desktop_transport()
             rebuilt = True
             return self.activate(thread_id, _transport_rebuilt=True)
+        except DesktopInitializationRequired:
+            raise
         except IPCError as exc:
+            if not rebuilt:
+                self._check_desktop_launcher(session)
             with session.condition:
                 if session.connected:
                     return session
@@ -4094,17 +4323,23 @@ class Bridge:
 
     @operation
     def activate(self, thread_id, *, allow_ide_resume=True, _transport_rebuilt=False, _cli_recovery=None, _expected_cli=None,
-                 _defer_cli_account=False):
+                 _defer_cli_account=False, _ssh_desktop=False):
         """Explicit phone operation only; reads and notification watches never navigate."""
         from bridge.clients.codex.daemon_network import CliProviderMismatch
-        if _cli_recovery is None:
+        if _ssh_desktop:
+            if not isinstance(self.store, RemoteStore) or not self._ssh_enabled():
+                raise IPCError('远程桌面接入不可用')
+        elif _cli_recovery is None:
             record = self._cli_recovery_record()
             plan = record.get('providerTarget')
             if (plan and plan['before']['id'] == thread_id and record.get('phase') == 'complete'
                     and record.get('providerPhase') == 'authorized'):
                 return self._activate_cli_recovery(thread_id, plan)
-        session = self.session(thread_id, background=True)
+        session = (self.session(thread_id, background=True, attach=False) if _ssh_desktop or _transport_rebuilt else
+                   self.session(thread_id, background=True))
         with session.condition:
+            if _ssh_desktop and (session.origin != 'desktop' or session.runtime != 'desktop'):
+                raise IPCError('会话来源已变化，请刷新列表')
             if session.desktop_stream_error and not session.connected:
                 raise IPCError(session.desktop_stream_error)
         if self.host.startswith('codex:') and self.store.get(thread_id).get('origin') == 'desktop':
@@ -4156,8 +4391,8 @@ class Bridge:
                     _transport_rebuilt = True
                 if session.connected:
                     return session
-                # Reuse this in-flight passive owner probe once. If none is
-                # running, the explicit action performs its own fresh probe.
+                # A passive probe may still be waiting for a snapshot from the
+                # retired router. Its negative result says nothing about the new one.
                 with session.condition:
                     probe_inflight = session.owner_probe_inflight
                 if probe_inflight:
@@ -4169,10 +4404,32 @@ class Bridge:
                             timeout=20 if session.origin in ('cli', 'ide') else 8)
                     if not ready:
                         raise IPCError('桌面连接检查未完成，请稍后重试。')
-                else:
+                if not probe_inflight or (_transport_rebuilt and session.origin == 'desktop' and not session.connected):
                     self._attach(session)
                 if session.connected:
                     return session
+                if session.origin == 'desktop' and not self.local and hasattr(self.ipc, 'activate'):
+                    with session.attach_lock:
+                        with session.condition:
+                            session.owner = None
+                            session.revision = None
+                            session.discovering = True
+                        try:
+                            if self.ipc.activate(session.id):
+                                # Hosted follow is asynchronous. A subscription
+                                # alone never confirms the remote writer.
+                                with session.condition:
+                                    session.condition.wait_for(
+                                        lambda: session.connected or not session.discovering or self.closed.is_set(),
+                                        timeout=DESKTOP_SNAPSHOT_TIMEOUT)
+                                    if not session.connected:
+                                        raise IPCError('远程桌面快照尚未就绪，请重新连接')
+                                return session
+                        finally:
+                            with session.condition:
+                                session.discovering = False
+                if _ssh_desktop:
+                    raise IPCError('远程桌面尚未连接，请稍后重试')
                 if session.origin == 'ide' and not allow_ide_resume:
                     raise IPCError(session.error or 'VS Code 原会话尚未连接。若编辑器已关闭，请主动继续此会话以启用后台接续。')
                 if session.origin == 'ide' and session.desktop_owner_probe != 'absent':
@@ -4212,6 +4469,7 @@ class Bridge:
                         finally:
                             with session.condition:
                                 session.native_attaching = False
+                self._check_desktop_launcher(session)
                 if session.last_activation is not None and time.monotonic() - session.last_activation < 20:
                     raise IPCError(session.error or '桌面仍在加载此聊天；操作未发送，请稍后重试。')
                 session.last_activation = time.monotonic()
@@ -4227,7 +4485,11 @@ class Bridge:
                 if not session.connected:
                     raise IPCError('桌面仍在加载此聊天；操作未发送，请稍后重试。')
                 return session
+            except DesktopInitializationRequired:
+                raise
             except IPCError as exc:
+                if replace_transport and not _transport_rebuilt:
+                    self._check_desktop_launcher(session)
                 with session.condition:
                     session.rebuild_recommended = not session.desktop_stream_error and session.origin == 'desktop' and self.host == 'local'
                     if session.desktop_stream_error:
@@ -4247,6 +4509,33 @@ class Bridge:
                     session.activating = False
                     session.changed()
 
+    def _prediction_hint(self, session, params):
+        if (self.host != 'local' or session.origin != 'desktop' or not session.owner
+                or (session.state or {}).get('hostId', 'local') != 'local'
+                or getattr(self.ipc, 'composer_predictions', False) is not True
+                or session.owner in self.ipc.legacy_owners):
+            return None
+        hint = params.get('composerPrediction')
+        if (not isinstance(hint, dict) or not isinstance(hint.get('id'), str)
+                or not re.fullmatch('[0-9a-f]{24}', hint['id'])
+                or not isinstance(hint.get('sourceTurnId'), str)
+                or hint['sourceTurnId'] != prediction_turn(session.state or {})
+                or hint.get('status') not in ('available', 'pending', 'ready', 'empty')):
+            return None
+        binding = session.prediction_binding()
+        if hint['status'] == 'ready':
+            if 'text' not in hint:
+                # Connecting can temporarily hide the draft. An unchanged
+                # reference still belongs to this connection and turn.
+                held = session.composer_prediction
+                if (held and held.get('_binding') == binding and held['id'] == hint['id']
+                        and held['sourceTurnId'] == hint['sourceTurnId'] and held['status'] == 'ready'):
+                    return held
+                return None
+            if not valid_suggestion(hint.get('text')):
+                return None
+        return {**hint, '_binding': binding, '_configurable': getattr(self.ipc, 'prediction_options', False) is True}
+
     def _event(self, message):
         if message.get("method") == "client-status-changed":
             params = message.get("params", {})
@@ -4264,7 +4553,7 @@ class Bridge:
             self.notification_boundary.clear()
             self.notification_event.set()
             return
-        if message.get("method") != "thread-stream-state-changed":
+        if message.get('method') not in ('thread-stream-state-changed', 'thread-composer-prediction-changed'):
             return
         params = message.get("params", {})
         if not isinstance(params, dict):
@@ -4280,6 +4569,17 @@ class Bridge:
             if session.origin in ('cli', 'ide') and (session.native_attaching or session.runtime == 'cli' and session.connected):
                 return
             if session.origin in ('cli', 'ide') and session.desktop_owner_probe != 'found':
+                return
+            if message.get('method') == 'thread-composer-prediction-changed':
+                if not session.connected or session.owner != message.get('sourceClientId'):
+                    return
+                hint = self._prediction_hint(session, params)
+                if (hint or params.get('composerPrediction', False) is None) and hint != session.composer_prediction:
+                    session.composer_prediction = hint
+                    # Wake live readers without invalidating message, image or timeline caches.
+                    if not (hint and hint['status'] == 'ready' and session.inline_prediction == hint['id']):
+                        session.prediction_revision += 1
+                    session.condition.notify_all()
                 return
             if session.discovering and session.origin not in ('cli', 'ide') and isinstance(change, dict) and change.get("type") == "snapshot" and isinstance(change.get('conversationState'), dict) and change['conversationState'].get('id') == session.id:
                 session.owner = message.get("sourceClientId")
@@ -4314,15 +4614,26 @@ class Bridge:
                     raise ValueError("Session mismatch")
                 validate_stream_state(message.get('version'), state)
                 previous_cwd = session.state.get('cwd') if session.connected and session.state else None
-                if session.origin in ('cli', 'ide') and (state.get('hostId', self.native_host) != self.native_host or
-                        not session.saved_cwd or not session.saved_provider or
-                        state.get('modelProvider') != session.saved_provider or
-                        not (previous_cwd and previous_cwd == state.get('cwd') or
-                             same_cwd(session.saved_cwd, state.get('cwd'), self.local and sys.platform == 'win32'))):
-                    reason = 'owner_identity_mismatch'
-                    raise ValueError("CLI owner identity mismatch")
+                remote_desktop = session.origin == 'desktop' and isinstance(self.store, RemoteStore)
+                if remote_desktop or session.origin in ('cli', 'ide'):
+                    same_workspace = session.saved_cwd and (state.get('cwd') == session.saved_cwd if remote_desktop else
+                        (previous_cwd and previous_cwd == state.get('cwd') or
+                         same_cwd(session.saved_cwd, state.get('cwd'), self.local and sys.platform == 'win32')))
+                    if (state.get('hostId', self.native_host) != self.native_host
+                            or not session.saved_provider or state.get('modelProvider') != session.saved_provider
+                            or not same_workspace):
+                        reason = 'owner_identity_mismatch'
+                        raise ValueError("Desktop owner identity mismatch")
                 newly_connected = not session.connected or session.runtime != 'desktop'
+                session.question_window = observe_async_questions(state, {} if newly_connected else session.question_window)
                 session.state = state
+                session.composer_prediction = self._prediction_hint(session, params) if params.get('composerPrediction') else None
+                generation = getattr(self.ipc, 'hosted_generation', None)
+                session.prediction_update = (session.prediction_binding()
+                    if self.host == 'local' and session.origin == 'desktop' and isinstance(generation, str) and generation
+                    and session.owner == 'desktop-runtime:' + generation and state.get('hostId', 'local') == 'local'
+                    and getattr(self.ipc, 'component_revision', None) == 0
+                    and not self.ipc.composer_predictions else None)
                 session.revision = change["revision"]
                 session.runtime = 'desktop'
                 session.discovering = False
@@ -4370,7 +4681,9 @@ class Bridge:
                 logging.getLogger(__name__).info(
                     "Codex connection transition thread=%s cause=%s", session.id, reason)
             session.connected = False
+            session.composer_prediction = None
             session.connection_epoch += 1
+            session.question_window = {}
             if reason in ('desktop_ipc_disconnected', 'desktop_client_disconnected'):
                 # The old route's successful read is no longer a reason to
                 # delay recovery. Allow two ordinary maintenance passes while
@@ -4403,6 +4716,33 @@ class Bridge:
             self.ipc.close()
         for source in list(self.remote_bridges.values()):
             source.suspend_observation()
+
+    def _recover_busy_ssh(self, session, now):
+        if (not session.rejoin_at or session.connected or session.rejoining
+                or session.activating or session.rejoin_at > now):
+            return
+        if (self.released_cli.contains(session.id) or not session.ssh_desktop_cli
+                or not session.has_work() or not self._ssh_enabled() or self.closed.is_set()):
+            session.rejoin_at = 0
+            return
+        if self._pending_submission(session.id):
+            return
+        session.rejoining = True
+        def rejoin():
+            try:
+                self.reconnect_session(session.id, ssh_loaded_cli=True)
+                # A definitive "not loaded" never triggers a cold resume.
+                session.rejoin_at = 0
+            except (IPCError, RemoteUnavailable, StoreUnavailable, OSError, ValueError, KeyError) as error:
+                with session.condition:
+                    if isinstance(error.__cause__, AppServerUnknownResult):
+                        session.rejoin_at = 0
+                    elif session.rejoin_at and not session.connected:
+                        session.rejoin_delay = min(120, max(3, session.rejoin_delay * 2))
+                        session.rejoin_at = time.monotonic() + session.rejoin_delay
+            finally:
+                session.rejoining = False
+        threading.Thread(target=rejoin, name='ssh-rejoin-active', daemon=True).start()
 
     def _maintain_session(self, session):
         if session.viewers > 0 or session.watched:
@@ -4437,6 +4777,12 @@ class Bridge:
                     self._send_queued(session, key, entry)
                 except Exception:
                     pass  # Unknown outcomes stay recorded and are never automatically replayed.
+        blocked = bool(queued) or self._pending_submission(session.id)
+        if session.rejoin_at:
+            self._recover_busy_ssh(session, now)
+        with session.condition:
+            working = (session.connected or session.rejoin_at > 0) and session.has_work()
+            session.idle_lease.observe(now, working or blocked)
         if (session.viewers > 0 or queued or session.watched) and not session.connected:
             if session.activity_only and session.viewers == 0 and not queued:
                 if time.monotonic() >= session.retry_at:
@@ -4446,21 +4792,82 @@ class Bridge:
                     self._attach(session, timeout=0)
             else:
                 self._refresh_async(session)
-        elif session.viewers == 0 and not queued and not session.watched and time.monotonic() - session.touched > 300:
+        elif (not session.viewers and not session.watched and now >= session.retire_after
+              and session.idle_lease.expired(now, session.touched)):
+            self._retire_session(session)
+
+    def _pending_submission(self, sid):
+        with self.submit_lock:
+            return any(k.startswith(sid + ':') and v.get('status') in ('queued', 'unknown')
+                       for k, v in self.submissions.items())
+
+    def _retire_session(self, session):
+        # Never wait behind user input. A later tick can retry a read-only check.
+        with ExitStack() as locks:
+            for lock in (session.activation_lock, session.action_lock, session.attach_lock):
+                if not lock.acquire(blocking=False):
+                    return
+                locks.callback(lock.release)
+            epoch = session.connection_epoch
+            def eligible():
+                with self.lock:
+                    if self.live.get(session.id) is not session:
+                        return False
+                with session.condition:
+                    if (session.viewers or session.watched or session.connecting or session.activating or session.rejoining
+                            or session.connection_epoch != epoch or session.native_attaching
+                            or not session.idle_lease.expired(time.monotonic(), session.touched)
+                            or session.connected and session.has_work()):
+                        return False
+                return not self._pending_submission(session.id)
+
+            if not eligible():
+                return
+            remote = not self.local and session.connected
+            native = remote and session.runtime == 'cli'
+            desktop = remote and getattr(self.ipc, 'native_mode', False) is True
+            if native or desktop:
+                if self.closed.is_set() or not self._ssh_enabled() or self.released_cli.contains(session.id):
+                    return
+                target = self.cli_sessions if native else self.ipc
+                try:
+                    if not target.release_idle(session.id, eligible):
+                        session.retire_after = time.monotonic() + 30
+                        return
+                except (AppServerError, IPCError, OSError, ValueError, KeyError) as error:
+                    session.retire_after = time.monotonic() + 60
+                    if isinstance(error, AppServerUnknownResult):
+                        self._invalidate(session, '退订结果未确认，请核对原生连接。')
+                    return
+                # The reader may have come back during the unsubscribe RPC.
+                # Remove write authority even when keeping its history object.
+                with session.condition:
+                    session.connected = False
+                    session.connection_epoch += 1
+                    session.access = self._access(session.origin, session)
+                    session.changed()
+            elif session.connected and session.runtime == 'cli':
+                # Local CLI subscriptions remain explicitly user-managed.
+                return
             with self.lock:
-                if (session.viewers != 0 or session.watched or time.monotonic() - session.touched <= 300
+                if (session.viewers != 0 or session.watched or not session.idle_lease.expired(time.monotonic(), session.touched)
                         or self.live.get(session.id) is not session):
                     return
                 # A follow is a socket-level subscription, not a LiveSession
                 # generation. Release it before another lookup can create and
                 # subscribe the replacement; otherwise this old unfollow would
                 # revoke the new, already connected session's native authority.
-                if (session.connected or session.discovering) and session.runtime != "cli":
+                if not desktop and (session.connected or session.discovering) and session.runtime != "cli":
                     try:
                         self.ipc.follow(session.id, session.owner, False, host=self.native_host)
                     except IPCError:
-                        pass
+                        session.retire_after = time.monotonic() + 30
+                        return
                 self.live.pop(session.id, None)
+
+    def _ssh_enabled(self):
+        current = self.hosts.hosts(cached=True).get(self.host)
+        return current is not None and current['alias'] == self.store.alias
 
     def _maintain(self):
         delay = 3
@@ -4469,9 +4876,12 @@ class Bridge:
                 if not self.observation_enabled():
                     continue
                 if isinstance(self.store, RemoteStore):
-                    current = self.hosts.hosts(cached=True).get(self.host)
-                    if current and current['alias'] == self.store.alias:
-                        retry_ssh(self.store.alias, manual=False)
+                    if not self._ssh_enabled():
+                        self.store.retire_reads()
+                        with self.store.poll_lock:
+                            self.store.poll_results.clear()
+                        continue
+                    retry_ssh(self.store.alias, manual=False)
                 if self.accounts is not None:
                     try:
                         self.accounts.check_ready()
@@ -4487,6 +4897,11 @@ class Bridge:
                         # 单个会话维护异常（例如原会话消失导致 store.get 抛 KeyError）
                         # 不得中断其他会话维护或杀死后台线程。
                         logging.getLogger(__name__).exception("后台维护会话 %s 失败", session.id)
+                if isinstance(self.store, RemoteStore) and isinstance(self.cli_sessions, CliSessions):
+                    now = time.monotonic()
+                    self.cli_sessions.retire_idle_proxy(now)
+                    if hasattr(self.ipc, 'retire_idle_proxy'):
+                        self.ipc.retire_idle_proxy(now)
                 recovering = any(not session.connected and time.monotonic() < session.desktop_recovery_until
                                  for session in sessions)
                 delay = 3 if self.ipc.client_id or recovering else min(30, delay * 2)
@@ -4516,8 +4931,8 @@ class Bridge:
                 return self.cli_sessions.call(session.id, method, params, timeout=timeout)
             except AppServerError as exc:
                 raise IPCError(str(exc)) from exc
-        if 'resumeTurnId' in params and not (self.ipc.hosted and self.native_host == 'local' and
-                                             session.owner not in self.ipc.legacy_owners):
+        if ('resumeTurnId' in params and getattr(self.ipc, 'native_mode', False) is not True
+                and not (self.ipc.hosted and self.native_host == 'local' and session.owner not in self.ipc.legacy_owners)):
             # This preflight target belongs to Bridge's native adapter only.
             # Official Desktop IPC retains its original start-turn shape.
             params = {key: value for key, value in params.items() if key != 'resumeTurnId'}
@@ -4707,9 +5122,12 @@ class Bridge:
                                for k, v in entries if v["status"] in ("queued", "unknown")
                                and k not in activation_ids]
         resume_turn = resumable_turn(session.state or {})
+        if view['submissions']:
+            view['capabilities']['compact'] = False
         if any(v['status'] in ('queued', 'unknown') or resume_turn is not None and v.get('resumeTurnId') == resume_turn
                for _, v in entries):
             view['capabilities']['resumeTask'] = False
+            view.pop('resumeTurnId', None)
         view["goalSubmission"] = None
         goal = view.get('goal')
         goal_commands = [(k.split(':',2)[-1], copy.deepcopy(v)) for k, v in self.goal_commands.items()
@@ -4801,9 +5219,10 @@ class Bridge:
         if directory not in ('project', 'home') or ('directory' in params and action not in ('info', 'open')):
             raise ValueError('无效终端目录范围')
         def root():
-            project = self.store.get(thread_id).get('cwd')
             if isinstance(self.store, RemoteStore):
-                return directory_root(project, directory, reader=lambda source: ssh_read(self.store.alias, source))
+                return directory_root(None, directory, lookup=self.store.terminal_lookup(thread_id),
+                                      reader=lambda source: ssh_read(self.store.alias, source))
+            project = self.store.get(thread_id).get('cwd')
             if not self.local:
                 raise ValueError('此接入暂不支持手机终端')
             return directory_root(project, directory)
@@ -4841,11 +5260,39 @@ class Bridge:
         if not isinstance(after, int) or not 0 <= after <= 10**12: raise ValueError('无效输出游标')
         return job.read(after)
 
+    @staticmethod
+    def _visible_image_state(session):
+        # A paginated owner can omit earlier turns still shown by history sync.
+        # Reuse its current merge boundaries, never union in superseded turns
+        # or use a client-provided path as evidence.
+        if not session.connected or not session.history_state:
+            return {}
+        view = session.timeline_view(True, sync_history=True)
+        items = []
+        for turn in view['turns']:
+            for message in turn['messages']:
+                kind = message.get('kind')
+                if kind in ('ImageView', 'imageView'):
+                    paths = [item.get('path') for item in message.get('_detailSource', ())
+                             if item.get('type') in ('ImageView', 'imageView')]
+                    paths.extend(a.get('path') for a in message.get('attachments', ()) if a.get('type') == 'localImage')
+                    items.extend({'type': 'ImageView', 'path': path} for path in paths if path)
+                elif kind in ('agentMessage', 'assistantMessage', 'userMessage', 'steeringUserMessage'):
+                    items.append({'type': 'userMessage' if kind == 'steeringUserMessage' else kind,
+                                  'text': message.get('text') or '', 'content': message.get('attachments', [])})
+        return {'cwd': view.get('cwd'), 'turns': [{'items': items}]}
+
     def artifact(self, thread_id, artifact_id):
         session = self.session(thread_id, attach=False)
         with session.condition:
             source = session.state if session.connected else session.history_state or session.state
             files = artifact_paths(source or {}, self.store.home) if self.local else {}
+            if self.local and artifact_id not in files:
+                visible = self._visible_image_state(session)
+                if visible:
+                    image = artifact_paths(visible, self.store.home).get(artifact_id)
+                    if image and image['image']:
+                        return image
         if artifact_id not in files:
             raise KeyError("文件不属于此聊天的工作目录")
         return files[artifact_id]
@@ -4912,9 +5359,7 @@ class Bridge:
             if raw is not None and session.tool_image(image_id) == attachment:
                 return {'previewBytes': raw, 'previewMime': attachment['mime'],
                         'previewSha256': image_id, 'name': attachment['name']}, 'tool'
-        paths = []
-        with session.condition:
-            source = (session.state if session.connected else session.history_state or session.state) or {}
+        def image_paths(source):
             for turn in ordered_turns(source):
                 for item in items_array(turn.get('items', [])):
                     if item.get('type') not in ('userMessage', 'steeringUserMessage'):
@@ -4927,9 +5372,20 @@ class Bridge:
                             continue
                         path = attachment.get('path')
                         if isinstance(path, str) and path:
-                            paths.append(Path(path))
-            paths.extend(referenced_model_images(source, image_views_only=True))
-        for path in paths:
+                            yield Path(path)
+            yield from referenced_model_images(source, image_views_only=True)
+
+        def candidates():
+            with session.condition:
+                source = (session.state if session.connected else session.history_state or session.state) or {}
+                paths = list(image_paths(source))
+            yield from paths
+            if self.local:
+                with session.condition:
+                    visible = self._visible_image_state(session)
+                yield from image_paths(visible)
+
+        for path in candidates():
             try:
                 resolved = path.resolve()
                 if hashlib.sha256(str(resolved).encode('utf-8')).hexdigest() != image_id or not resolved.is_file():
@@ -4991,17 +5447,45 @@ class Bridge:
             with self.lock:
                 if self.live.get(thread_id) is session:
                     session.touched = time.monotonic()
+            if isinstance(self.store, RemoteStore) and session.connected and ordered_turns(session.state or {}):
+                return session.sequence, self._live_revision(session), session.prediction_revision
             try:
                 revision = self.store.history_revision(thread_id)
             except (OSError, RemoteUnavailable, StoreUnavailable):
                 revision = None
-            return session.sequence, revision
+            return session.sequence, revision, session.prediction_revision
 
         def wait(previous, delay):
             with session.condition:
-                session.condition.wait_for(lambda: session.sequence != previous[0], timeout=delay)
+                session.condition.wait_for(lambda: session.sequence != previous[0]
+                    or session.prediction_revision != previous[2], timeout=delay)
 
         return probe, wait, .2 if self.local else 2
+
+    def _live_revision(self, session):
+        """A rollout may lag its live owner. Never serialize live deltas behind SSH."""
+        with session.condition:
+            previous = session.remote_revision or session.sync_history_revision
+            if session.remote_revision_pending or time.monotonic() < session.remote_revision_at:
+                return previous
+            session.remote_revision_pending = True
+            epoch = session.connection_epoch
+        def refresh():
+            try:
+                revision = self._recent_revision(session)
+                with session.condition:
+                    if session.connected and session.connection_epoch == epoch and session.remote_revision != revision:
+                        session.remote_revision = revision
+                        session.changed()
+            except (OSError, RemoteUnavailable, StoreUnavailable):
+                pass
+            finally:
+                with session.condition:
+                    session.remote_revision_at = time.monotonic() + 2
+                    session.remote_revision_pending = False
+                    session.condition.notify_all()
+        threading.Thread(target=refresh, daemon=True, name='ssh-live-revision').start()
+        return previous
 
     def _recent_revision(self, session):
         with session.condition:
@@ -5029,9 +5513,16 @@ class Bridge:
             saved_limit = max(session.history_limit, session.sync_history_turn_limit)
             item_limit = max(session.timeline_limit, session.sync_history_item_limit)
             revision = session.sync_history_revision
+            remote_recent = mode == 'recent' and refresh and isinstance(self.store, RemoteStore)
+            known_revision = revision if session.history_state else None
+        initial_history = None
         if mode in ('watch', 'recent') or refresh:
             try:
-                revision = self._recent_revision(session) if mode == 'recent' else self.store.history_revision(session.id)
+                if remote_recent:
+                    revision, initial_history = self.store.history_if_changed(
+                        session.id, known_revision, saved_limit, item_limit)
+                else:
+                    revision = self._recent_revision(session) if mode == 'recent' else self.store.history_revision(session.id)
             except FileNotFoundError:
                 # A newly opened native session can be visible to its owner
                 # before its first rollout file is present.
@@ -5042,17 +5533,21 @@ class Bridge:
                     raise
             with session.condition:
                 refresh = refresh and (session.history_state is None or session.sync_history_revision != revision)
-                if mode != 'watch' and session.connected and session.sync_history_revision != revision:
-                    live = session.timeline_view(True)
-                    refresh = not live.get('historyComplete') or any(
-                        turn.get('itemsComplete') is False for turn in live.get('turns', ()))
+                # A live owner already supplies the mutable tail. Consult saved
+                # history only for a missing prefix, not for every new token.
+                if mode == 'recent' and session.connected and session.sync_history_revision != revision:
+                    live = session.timeline_view(True, sync_history=True)
+                    refresh = not live.get('turns') and not live.get('historyComplete')
         if mode == 'watch':
             return revision
         expanding = False
         while True:
             if refresh:
                 try:
-                    saved = self.store.history(session.id, turn_limit=saved_limit, item_limit=item_limit)
+                    if initial_history is not None:
+                        saved, initial_history = initial_history, None
+                    else:
+                        saved = self.store.history(session.id, turn_limit=saved_limit, item_limit=item_limit)
                 except (FileNotFoundError, RemoteUnavailable, StoreUnavailable):
                     if not session.connected:
                         raise
@@ -5078,24 +5573,58 @@ class Bridge:
                     break
                 if not history_sync.needs_older(session.sync_timeline, mode, options):
                     break
-                if refresh and not partial_head and session.saved_view and session.saved_view['historyComplete']:
+                if refresh and session.saved_view and session.saved_view['historyComplete']:
                     break
-                # A single turn can contain tens of thousands of process rows
-                # between its input and answer. Grow until the requested interval
-                # is covered, keeping the resulting projection for later pages.
-                saved_limit += max(20, saved_limit)
-                item_limit += max(100, item_limit)
+                # Indexed reads count items. Rollout reads count entire turns.
+                # Increasing both together can turn a single long tool loop into
+                # a full transcript scan if the index lags just one append.
+                source = session.history_state or {}
+                if partial_head and session.connected and mode in ('recent', 'process') and any(
+                        turn.get('turnId') == view['turns'][0]['id'] and turn.get('_itemsComplete', True)
+                        for turn in ordered_turns(source)):
+                    # The desktop and saved tool IDs may differ. Once this
+                    # turn is complete on disk, older turns cannot join it.
+                    if mode == 'process' or view.get('historyComplete'):
+                        break
+                if source.get('historyReadSource') in ('native-index', 'native-index-retained'):
+                    item_limit += max(100, item_limit)
+                elif source:
+                    saved_limit += max(2, saved_limit)
                 expanding = refresh = True
         return revision
 
+    def _sync_source(self, session, mode, options):
+        if mode in ('recent', 'watch') and isinstance(self.store, RemoteStore):
+            with session.condition:
+                if session.connected and ordered_turns(session.state or {}):
+                    return self._live_revision(session)
+        if mode == 'watch':
+            return self._sync_history_source(session, mode, options)
+        if mode == 'recent':
+            with session.condition:
+                # Requests and their removal are authoritative in the connected
+                # owner. Neither should wait behind an older page or media read.
+                live = session.connected and bool(session.state)
+                if live and (session.pending_requests() or session.sync_timeline.meta.get('requests')):
+                    return session.sync_history_revision
+            if live:
+                if not session.sync_history_lock.acquire(blocking=False):
+                    return session.sync_history_revision
+                try:
+                    return self._sync_history_source(session, mode, options)
+                finally:
+                    session.sync_history_lock.release()
+        with session.sync_history_lock:
+            return self._sync_history_source(session, mode, options)
+
+    @history_sync.with_file_context
     def timeline_read(self, thread_id, mode='page', **options):
         sync_mode = options.pop('sync_mode', None)
         session = (self.session(thread_id, background=True, attach=False) if sync_mode
                    else self.session(thread_id, background=True))
         conversation = options.get('projection') == 'conversation' or mode == 'process' or bool(sync_mode)
         if sync_mode:
-            with session.sync_history_lock if sync_mode != 'watch' else nullcontext():
-                sync_revision = self._sync_history_source(session, sync_mode, options)
+            sync_revision = self._sync_source(session, sync_mode, options)
             if sync_mode == 'watch':
                 self._refresh_async(session)
         if mode == 'detail':
@@ -5129,8 +5658,12 @@ class Bridge:
                     and not authoritative_view.get('loadingHistory')
                     and all(turn.get('itemsComplete', True) for turn in authoritative_view['turns']))
                 projection.meta['syncSourceRevision'] = history_sync.digest(sync_revision)
-            # Goals/access may change independently of the history revision.
+            # These controls may change independently of the history revision.
             projection.meta.update(goal=authoritative_view.get('goal'), access=authoritative_view['access'])
+            if 'composerPrediction' in authoritative_view:
+                projection.meta['composerPrediction'] = authoritative_view['composerPrediction']
+            else:
+                projection.meta.pop('composerPrediction', None)
             # Annotate the full projection, not only the returned page. Otherwise
             # older pages briefly render raw localImage paths after an upgrade.
             self._annotate_upload_attachments(session, projection.rows)
@@ -5139,9 +5672,7 @@ class Bridge:
                 return {**projection.process(**options), 'files': []}
             if sync_mode:
                 result = history_sync.read(projection, sync_mode, **options)
-                if sync_mode == 'body' and options.get('fileIndex') is not None:
-                    return {**result, 'files': []}
-                if sync_mode == 'watch' or sync_mode == 'body' and result.get('notModified'):
+                if not history_sync.needs_file_references(sync_mode, result):
                     return result
             detail = mode == 'detail' or sync_mode == 'body'
             if detail:
@@ -5596,7 +6127,7 @@ class Bridge:
     def settings(self, thread_id, model, effort, *, fast_mode=None):
         if not valid_model_id(model):
             raise ValueError("模型 ID 格式不正确")
-        if effort is not None and effort not in ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"):
+        if effort is not None and not valid_effort(effort):
             raise ValueError("请选择有效的推理强度")
         if fast_mode is not None and not isinstance(fast_mode, bool):
             raise ValueError('Fast 模式开关无效')
@@ -5611,15 +6142,7 @@ class Bridge:
         with session.action_lock:
             # Recheck login/model/policy on the execution host before a speed change.
             catalog = self.catalog(session.id, refresh=fast_mode is not None, kind='models')
-            known = next((m for m in catalog["models"] if m["id"] == model), None)
-            if effort is not None and known and known["efforts"] and effort not in known["efforts"]:
-                raise ValueError("这个模型不支持所选推理强度")
-            settings = {'model': model, **({'effort': effort} if effort is not None else {})}
-            if fast_mode is not None:
-                if not catalog.get('fastMode', {}).get('allowed') or not known or not known.get('fastTier'):
-                    raise ValueError('当前账号、模型或工作区不支持 Fast 模式，请刷新模型设置')
-                # null can inherit a default; "default" explicitly opts out of Fast.
-                settings['serviceTier'] = known['fastTier'] if fast_mode else 'default'
+            settings = model_settings(catalog, model, effort, fast_mode)
             result = self._call(session, "thread-follower-update-thread-settings", {"threadSettings": settings})
         if not result.get("applied"):
             raise IPCError("Codex 未应用模型设置，请刷新后重试")
@@ -6304,6 +6827,108 @@ class Bridge:
         return {"status": "accepted", "id": submission_id, "result": response}
 
     @operation
+    def _prediction_target(self, thread_id, turn_id, prediction_id):
+        if self.host != 'local' or getattr(self.ipc, 'composer_predictions', False) is not True:
+            return None
+        with self.lock:
+            session = self.live.get(thread_id)
+        if session:
+            with session.condition:
+                hint = session.prediction()
+                if (hint and session.owner not in self.ipc.legacy_owners and hint['id'] == prediction_id
+                        and hint['sourceTurnId'] == turn_id and not session.pending_requests()):
+                    return session, session.owner, hint
+        return None
+
+    def prediction(self, thread_id, source_turn_id, prediction_id, generate=False, *, inline=None, settings=None):
+        if generate is True and self.host == 'local':
+            with self.lock:
+                live = self.live.get(thread_id)
+            if live and live.runtime == 'cli':
+                with live.condition:
+                    hint = live.cli_prediction()
+                    if not hint or hint['id'] != prediction_id or hint['sourceTurnId'] != source_turn_id:
+                        return {}
+                    state = live.state
+                    provider, cwd = state.get('modelProvider'), state.get('cwd')
+                account = lambda: self._draft_account_identity({'provider': provider})
+                owner = account()
+                if not owner or settings is not None and settings.get('account') != owner:
+                    raise ValueError(PREDICTION_CHANGED)
+                text = self.suggestion_cache.sample(('cli', thread_id, prediction_id, owner), settings,
+                    lambda: cli_predictions.sample(self.cli_sessions, thread_id, hint, settings, account,
+                        self.prediction_options, lambda: self.catalog_reader.get_kind('models', cwd, provider=provider)))
+                with live.condition:
+                    unchanged = live.cli_prediction() == hint
+                return {'text': text} if text and unchanged and owner == account() else {}
+        target = self._prediction_target(thread_id, source_turn_id, prediction_id)
+        if not target:
+            return {}
+        session, owner, hint = target
+        if hint['status'] == 'ready':
+            return {'text': hint['text']}
+        if hint['status'] == 'pending':
+            return {'pending': True}
+        if generate is not True or hint['status'] != 'available':
+            return {}
+        options = None
+        if settings is not None:
+            if not hint.get('_configurable') or getattr(self.ipc, 'prediction_options', False) is not True:
+                raise ValueError('当前接入组件不支持建议设置，请更新连接后重试')
+            with session.condition:
+                current = session.state or {}
+                state = {key: current.get(key) for key in ('modelProvider', 'cwd', 'latestModel', 'latestCollaborationMode')}
+            provider = state['modelProvider']
+            account = self._draft_account_identity({'provider': provider})
+            # The existing catalog cache owns model/effort capabilities. No thread activation or forced refresh.
+            options = self.prediction_options.resolve(settings, state, account,
+                lambda: self.catalog_reader.get_kind('models', state['cwd'], provider=provider))
+            if (self._draft_account_identity({'provider': provider}) != account or
+                    self._prediction_target(thread_id, source_turn_id, prediction_id) != target):
+                raise ValueError(PREDICTION_CHANGED)
+        if inline is None:
+            return self._request_prediction(thread_id, source_turn_id, prediction_id, owner, options)
+        # A quick sample for a sole subscriber can use this POST. A slow result,
+        # other viewers or a changed connection use ordinary live updates.
+        with session.condition:
+            if session.inline_prediction or session.prediction() != hint:
+                return {}
+            session.inline_prediction = prediction_id
+        deadline = time.monotonic() + 2
+        delivered = False
+        try:
+            ack = self._request_prediction(thread_id, source_turn_id, prediction_id, owner, options)
+            with session.condition:
+                if ack:
+                    session.condition.wait_for(lambda: session.prediction() != hint,
+                                               timeout=max(0, deadline - time.monotonic()))
+                current = session.prediction()
+                if (current and current['status'] == 'ready' and current['id'] == prediction_id
+                        and current['_binding'] == hint['_binding'] and inline()):
+                    delivered = True
+                    return {'text': current['text']}
+                return ack
+        finally:
+            with session.condition:
+                session.inline_prediction = None
+                current = session.composer_prediction
+                if not delivered and current and current['id'] == prediction_id and current['status'] == 'ready':
+                    session.prediction_revision += 1
+                    session.condition.notify_all()
+
+    def _request_prediction(self, thread_id, source_turn_id, prediction_id, owner, options=None):
+        # Never hold the host's operation gate across IPC. The adapter checks
+        # both the original owner and this one-use turn binding before sampling.
+        try:
+            result = self.ipc.request('thread-follower-prediction',
+                {'conversationId': thread_id, 'sourceTurnId': source_turn_id,
+                 'predictionId': prediction_id, 'generate': True, **({'options': options} if options else {})},
+                target=owner, host='local', timeout=2)['result']
+        except IPCError:
+            return {}
+        return {'pending': True} if isinstance(result, dict) and result.get('pending') is True else {}
+
+    @operation
     def compact(self, thread_id, request_id):
         session = self.session(thread_id, attach=False)
         with session.action_lock:
@@ -6314,16 +6939,21 @@ class Bridge:
                         raise ValueError('请先连接原会话后再压缩上下文')
                 if session.runtime == 'cli':
                     self.cli_sessions.refresh(thread_id)
+                elif getattr(getattr(self, 'ipc', None), 'native_mode', False) is True:
+                    self.ipc.preflight_compact(thread_id, identity[1])
                 else:
                     try:
-                        self.assert_desktop_idle(timeout=8, identifiers=[thread_id])
+                        self.assert_desktop_idle(timeout=8, identifiers=[thread_id], compact_owner=identity[1])
                     except ValueError as exc:
                         raise ValueError('原生会话忙碌或状态暂不可确认，请稍后再压缩上下文') from exc
+                with self.submit_lock:
+                    if any(key.startswith(thread_id + ':') and row.get('status') in ('queued', 'unknown')
+                           for key, row in self.submissions.items()):
+                        raise ValueError('请等待当前任务结束并核对原会话连接后再压缩上下文')
                 with session.condition:
                     view = session.view()
                     if (not session.connected or identity != (session.runtime, session.owner) or
-                            view['status'] != 'idle' or view['requests'] or
-                            any(turn.get('status') == 'inProgress' for turn in ordered_turns(session.state))):
+                            not view['capabilities']['compact']):
                         raise ValueError('请等待当前任务结束并核对原会话连接后再压缩上下文')
                 return lambda: self._call(session, 'thread-follower-compact-thread', {})
             return self.compact_commands.perform(thread_id, request_id, prepare)
@@ -6369,7 +6999,7 @@ class Bridge:
             if not self.question_skips.contains(thread_id, request_id, question_id):
                 if not session.connected:
                     raise ValueError('请先连接原会话')
-                pending = next((r for r in async_requests(session.state, question_answers=session.question_answers())
+                pending = next((r for r in async_requests(session.state, question_answers=session.question_answers(), question_window=session.question_window)
                                 if r['id'] == request_id), None)
                 if not pending or question_id not in {q['id'] for q in pending['params']['questions']}:
                     raise ValueError('此请求已处理或已过期')
@@ -6543,6 +7173,8 @@ class Bridge:
             self._close()
 
     def _close(self):
+        if isinstance(self.store, RemoteStore):
+            self.store.retire_reads()
         self.terminals.close()
         self.side_chats.close()
         if self.cli_access:
@@ -6563,6 +7195,7 @@ class Bridge:
             self.accounts.monitor.close()
             self.accounts.login_cancel.set()
             self.accounts.reset_forecast.close()
+            self.accounts.gemini_resets.close()
             with self.accounts.lock:
                 for timer in self.accounts.api_model_timers.values():
                     timer.cancel()

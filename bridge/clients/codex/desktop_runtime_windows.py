@@ -19,7 +19,7 @@ from .app_server import (AppServerError, AppServerUnavailable, AppServerUnknownR
 from .desktop_runtime import (VERSION, _read, _write, directory, exclusive_lock,
                               process_identity, require_inactive, server_arguments, verify_record)
 from .desktop_runtime_host import _forward_input
-from .desktop_stdio import DesktopStdio, MAX_LINE, METADATA_METHODS
+from .desktop_stdio import DesktopStdio, MAX_LINE, METADATA_METHODS, _forward_native_output, emit_native
 
 
 NAME = 'codex-desktop'
@@ -91,8 +91,12 @@ class MetadataClient:
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise AppServerRequestNotSent('Codex 原生连接已变化') from exc
         try:
-            response = self.service._exchange({'command': 'call', 'generation': self.record['generation'],
-                                               'method': method, 'params': params}, timeout=timeout)
+            history = method == 'thread/read' and params.get('includeTurns') is True
+            request = {'command': 'call', 'generation': self.record['generation'],
+                       'method': method, 'params': params}
+            if history:
+                request['historyFrames'] = 1
+            response = self.service._exchange(request, timeout=timeout, history=history)
         except LocalRequestNotSent as exc:
             raise AppServerRequestNotSent(str(exc)) from exc
         except (OSError, ValueError, EOFError, KeyError, TypeError) as exc:
@@ -121,23 +125,35 @@ def ordinary_run(configuration, arguments):
     if hashlib.sha256(helper.read_bytes()).hexdigest() != helper.parent.name:
         raise ValueError('普通启动分派器身份已变化')
     parent = process_identity(dispatcher['parent'])
-    selected_app = codex_launch.selected_application(parent['image'], record)
+    selected_app = codex_launch.selected_application(parent['image'], record, pid=parent['pid'])
     from .desktop_runtime import takeover_disabled
     disabled = takeover_disabled(home)
     from .desktop_runtime_selection import active_cli
+    current_home = Path(os.environ.get('CODEX_HOME') or Path(os.environ['USERPROFILE'])/'.codex').resolve()
+    sqlite_home = Path(os.environ.get('CODEX_SQLITE_HOME') or current_home).resolve()
+    active = None
     if selected_app:
         active = active_cli(home, application=parent['image'])
-        cli = str(active) if active is not None else codex_launch.registered_cli(
-            {**record, 'application': parent['image']})
+        try:
+            cli = str(active) if active is not None else codex_launch.registered_cli(
+                {**record, 'application': parent['image']})
+        except PermissionError:
+            # A direct Store update can bypass the gateway's handoff. Do not
+            # run an unverified older CLI or consume/replay any App input.
+            entry = record.get('applicationUserModelId')
+            if (not disabled and home == current_home == sqlite_home and entry
+                    and codex_launch.application_user_model_id(parent['image']) == entry):
+                from .desktop_runtime import prepare_store_update
+                prepare_store_update(home, entry)
+            raise
     else:
         try:
             cli = codex_launch.bundled_cli(parent['image'])
         except ValueError:
             active = active_cli(home)
             cli = str(active) if active is not None else codex_launch.registered_cli(record)
-    current_home = Path(os.environ.get('CODEX_HOME') or Path(os.environ['USERPROFILE'])/'.codex').resolve()
-    sqlite_home = Path(os.environ.get('CODEX_SQLITE_HOME') or current_home).resolve()
-    if current_home != home or sqlite_home != home or not selected_app or disabled:
+    if (current_home != home or sqlite_home != home or not selected_app or disabled or
+            (active is not None and Path(config['launcher']).resolve() != Path(sys.executable).resolve())):
         env = {k:v for k,v in os.environ.items() if k != 'CMB_CODEX_DESKTOP_CONFIGURATION'}
         env['CODEX_CLI_PATH'] = cli
         return subprocess.call([cli, *arguments], env=env, stdin=sys.stdin, stdout=sys.stdout,
@@ -152,7 +168,9 @@ def ordinary_run(configuration, arguments):
             active = directory(home)/'active.json'
             if active.exists():
                 require_inactive(_read(active))
-            updated = {**config, 'application': parent['image'], 'cli': cli,
+            from .desktop_runtime import launched_generation
+            selected = launched_generation(home, config, dispatch=record)
+            updated = {**selected, 'application': parent['image'], 'cli': cli,
                        'launcher': str(Path(sys.executable).resolve())}
             _write(path, json.dumps(updated))
     if process_identity(dispatcher['pid']) != dispatcher or process_identity(parent['pid']) != parent:
@@ -240,8 +258,7 @@ def _serve(config, app, arguments, initialize, env, native, *, dispatcher=None):
 
     def emit(message):
         with output_lock:
-            sys.stdout.buffer.write(json.dumps(message, ensure_ascii=False).encode('utf-8') + b'\n')
-            sys.stdout.buffer.flush()
+            emit_native(sys.stdout.buffer, message)
 
     def write(data):
         offset = 0
@@ -272,7 +289,7 @@ def _serve(config, app, arguments, initialize, env, native, *, dispatcher=None):
                 supplied = message.get('token')
                 if not isinstance(supplied, str) or not hmac.compare_digest(supplied, token):
                     return
-                dispatched = False
+                dispatched = history = False
                 try:
                     _verify(record)
                     request = message.get('request')
@@ -282,13 +299,16 @@ def _serve(config, app, arguments, initialize, env, native, *, dispatcher=None):
                         value = {'generation': generation, 'home': config['home'], 'ready': router.ready}
                     elif request.get('command') == 'call' and request.get('generation') == generation:
                         dispatched = True
+                        history = (request.get('historyFrames') == 1 and request.get('method') == 'thread/read'
+                                   and isinstance(request.get('params'), dict)
+                                   and request['params'].get('includeTurns') is True)
                         value = router.request_packet(request.get('method'), request.get('params'), timeout=max(.01, deadline-time.monotonic()))
                     else:
                         raise ValueError('原生元数据请求无效')
                     response = {'ok': True, 'value': value}
                 except (OSError, ValueError, AppServerError, EOFError) as exc:
                     response = {'ok': False, 'error': str(exc), 'notSent': not dispatched or isinstance(exc, AppServerRequestNotSent)}
-                write_packet(lambda data: pipe.send(data, timeout=5), response)
+                write_packet(lambda data: pipe.send(data, timeout=5), response, history=history)
         except (OSError, ValueError, EOFError, KeyError, TypeError) as exc:
             logging.getLogger(__name__).warning('Codex local metadata peer rejected: %s', exc)
         finally:
@@ -307,16 +327,7 @@ def _serve(config, app, arguments, initialize, env, native, *, dispatcher=None):
 
     def output():
         try:
-            while not stopped.is_set():
-                line = child.stdout.readline(MAX_LINE + 2)
-                if not line:
-                    return
-                if len(line.rstrip(b'\r\n')) > MAX_LINE:
-                    raise ValueError('原生回执超过消息大小限制')
-                message = json.loads(line)
-                if not isinstance(message, dict):
-                    raise ValueError('原生回执格式无效')
-                router.from_native(message)
+            _forward_native_output(child.stdout, router, stopped)
         except (OSError, ValueError, AppServerError):
             pass
         finally:

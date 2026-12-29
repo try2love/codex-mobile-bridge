@@ -12,13 +12,14 @@ import uuid
 from pathlib import Path
 
 from bridge.clients.claude.file_archive import archive_paths, state as archive_file_state, change as archive_file_change, supported as archive_supported, assert_no_cli as archive_assert_no_cli
-from bridge.clients.claude.history import image_event, session_custom_title, local_command_text
+from bridge.features.sessions.stream_json import iter_wire_json, json_records, reverse_records
+from bridge.clients.claude.history import MAX_PAGE_BYTES, image_event, session_custom_title, local_command_text, read_events
 from bridge.clients.claude.creation import creation_launch_options
 
 MODES = {'default', 'acceptEdits', 'plan', 'dontAsk', 'auto', 'bypassPermissions'}
 
 
-def draft_account_identity(directory, cwd=None, environment=None):
+def draft_account_identity(directory, cwd=None, environment=None, *, oauth_only=False):
     """Use stable local account metadata without starting or querying Claude."""
     directory = Path(directory)
     selected = {name: value for name, value in (environment or {}).items()
@@ -32,12 +33,20 @@ def draft_account_identity(directory, cwd=None, environment=None):
             value = json.loads(path.read_text(encoding='utf-8'))
         except (OSError, ValueError, TypeError):
             continue
+        if oauth_only and isinstance(value, dict) and value.get('apiKeyHelper'):
+            return ''
         settings = value.get('env') if isinstance(value, dict) else None
         if isinstance(settings, dict):
             selected.update({name: item for name, item in settings.items()
                              if name in ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN',
                                          'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_BASE_URL')
                              and isinstance(item, str) and item})
+            if oauth_only and any(settings.get(k) for k in (
+                    'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY')):
+                return ''
+    if oauth_only and (selected or any((environment or {}).get(k) for k in (
+            'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'))):
+        return ''
     key = selected.get('ANTHROPIC_API_KEY') or selected.get('ANTHROPIC_AUTH_TOKEN') or selected.get('CLAUDE_CODE_OAUTH_TOKEN')
     if key:
         value = ['claude-code-api', str(directory.resolve()), selected.get('ANTHROPIC_BASE_URL') or '', key]
@@ -58,6 +67,8 @@ def draft_account_identity(directory, cwd=None, environment=None):
         if isinstance(user, str) and user:
             value = ['claude-code', str(directory.resolve()), user, organization]
             return hashlib.sha256(json.dumps(value, separators=(',', ':')).encode()).hexdigest()
+    if oauth_only:
+        return ''
     try:
         credential = (directory/'.credentials.json').read_bytes()
         if credential:
@@ -173,21 +184,6 @@ def auth_ready(found):
     return auth_status(found['binary'], found['directory']).get('loggedIn') is True
 
 
-def events(path):
-    if path.stat().st_size > 20_000_000:
-        raise ValueError('Claude 会话记录过大')
-    result = []
-    with path.open(encoding='utf-8', errors='replace') as source:
-        for line in source:
-            try:
-                event = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(event, dict):
-                result.append(event)
-    return result
-
-
 def _file_stamp(fd):
     stat = os.fstat(fd)
     return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
@@ -221,46 +217,8 @@ def history_page(path, identity, before=None, limit=40):
                 stream.seek(end - 1)
                 if stream.read(1) != b'\n':
                     raise ValueError('Claude 历史游标无效')
-        pos, pending, consumed, selected, boundary, visible = end, b'', 0, [], end, 0
-        has_more = False
-        while pos or pending:
-            if pos:
-                size = min(65536, pos, 4 * 1024 * 1024 - consumed)
-                if size <= 0:
-                    raise ValueError('Claude 历史单页扫描超过限制，请缩小分页范围')
-                pos -= size
-                stream.seek(pos)
-                block = stream.read(size)
-                if len(block) != size:
-                    raise ValueError('Claude 历史读取期间发生变化')
-                consumed += size
-                pending = block + pending
-            lines = pending.splitlines(keepends=True)
-            keep = lines.pop(0) if pos else b''
-            offset = pos + len(keep) + sum(map(len, lines))
-            for line in reversed(lines):
-                offset -= len(line)
-                if not line.strip():
-                    continue
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(event, dict) or event.get('type') not in ('user', 'assistant', 'result', 'system'):
-                    continue
-                if event['type'] in ('user', 'assistant') and not event.get('isSynthetic') and not event.get('isMeta'):
-                    visible += 1
-                    if not event.get('uuid') and not (isinstance(event.get('message'), dict)
-                                                      and event['message'].get('id')):
-                        event = {**event, 'uuid': 'file:' + str(offset)}
-                selected.append(event)
-                boundary = offset
-                if visible >= limit:
-                    has_more = boundary > 0
-                    break
-            pending = keep
-            if has_more:
-                break
+        selected, boundary = read_events(reverse_records(stream, end, MAX_PAGE_BYTES), end, limit)
+        has_more = boundary > 0
         if _file_stamp(stream.fileno()) != stamp:
             raise ValueError('Claude 历史读取期间发生变化')
         try:
@@ -273,7 +231,7 @@ def history_page(path, identity, before=None, limit=40):
         if has_more:
             data = json.dumps([identity, stamp, boundary], separators=(',', ':')).encode()
             cursor = base64.urlsafe_b64encode(data).decode().rstrip('=')
-        return {'events': list(reversed(selected)), 'history': {'before': cursor, 'hasMore': has_more},
+        return {'events': selected, 'history': {'before': cursor, 'hasMore': has_more},
                 'stamp': stamp}
 
 
@@ -291,14 +249,8 @@ def saved(path, found, *, include_events=False):
     context = []
     history = [] if include_events else None
     try:
-        with path.open(encoding='utf-8', errors='replace') as source:
-            for line in source:
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(event, dict):
-                    continue
+        with path.open('rb') as source:
+            for _, event in json_records(source):
                 if include_events:
                     history.append(event)
                 kind = event.get('type')
@@ -321,9 +273,10 @@ def saved(path, found, *, include_events=False):
                 if kind in ('user', 'assistant') and isinstance(event.get('cwd'), str) and event['cwd']:
                     cwd = event['cwd']
                 if kind == 'assistant' and isinstance(event.get('message'), dict):
+                    if event.get('isApiErrorMessage') is True or event['message'].get('isApiErrorMessage') is True:
+                        continue
                     candidate = event['message'].get('model')
-                    if (isinstance(candidate, str) and candidate != '<synthetic>'
-                            and not event.get('isApiErrorMessage')):
+                    if isinstance(candidate, str) and candidate != '<synthetic>':
                         model = candidate
                 if kind == 'mode' and event.get('mode') in MODES:
                     permission = event['mode']
@@ -711,7 +664,12 @@ if __name__ == '__main__':
         if request.get('operation') in ('resume', 'create'):
             (resume if request['operation'] == 'resume' else create)(request)
         else:
-            print(json.dumps({'ok': True, 'value': command(request)}, ensure_ascii=False), flush=True)
+            reply = {'ok': True, 'value': command(request)}
+            if request.get('operation') in ('history', 'detail', 'image'):
+                sys.stdout.buffer.writelines(iter_wire_json(reply))
+                sys.stdout.buffer.write(b'\n')
+            else:
+                print(json.dumps(reply, ensure_ascii=False), flush=True)
     except Exception as exc:
         if 'request' in locals() and request.get('operation') in ('resume', 'create'):
             value = {'type': 'bridge_preflight', 'status': 'blocked', 'message': str(exc)[:300]}

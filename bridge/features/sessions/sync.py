@@ -2,12 +2,15 @@
 import hashlib
 import re
 import time
+from functools import wraps
 
-from .timeline import PAGE_BYTES, assistant_output, encoded
+from .stream_json import StoredString, text_length
+from .timeline import DETAIL_CHARS, PAGE_BYTES, assistant_output, encoded
 
 _ITEM = re.compile(r'(?:[0-9a-f]{24}-(?:[0-9]+|error)|process-[0-9a-f]{24})\Z')
 _VERSION = re.compile(r'[0-9a-f]{24}\Z')
 _RUNNING = {'inProgress', 'active'}
+RECENT_SCAN_BYTES = 16 * 1024 * 1024
 CONTEXT_FIELDS = ('contextUsage', 'contextUsageStatus', 'lastPromptContextUsage')
 
 
@@ -24,19 +27,21 @@ def digest(value):
 def parse_query(query):
     mode = query.get('mode', ['recent'])[0]
     fields = {
-        'recent': {'limit', 'turnLimit', 'ifVersion', 'known', 'omitTurn', 'indexOnly', 'heldText'},
+        'recent': {'limit', 'turnLimit', 'ifVersion', 'known', 'omitTurn', 'indexOnly', 'heldText', 'frame'},
         'older': {'limit', 'before', 'ifVersion', 'known', 'omitTurn', 'indexOnly'},
         'range': {'limit', 'start', 'end', 'ifVersion', 'known', 'omitTurn', 'indexOnly'},
         'process': {'key', 'limit', 'before', 'after', 'ifVersion', 'known', 'indexOnly'},
-        'body': {'key', 'offset', 'version', 'ifVersion', 'fileIndex'},
+        'body': {'key', 'offset', 'version', 'ifVersion', 'fileIndex', 'fileContext', 'blocks', 'reuse'},
         'watch': {'ifVersion', 'waitMs'},
     }
+    if mode in ('recent', 'older', 'range', 'process'):
+        fields[mode].add('prefix')
     if mode in fields and mode != 'watch':
         fields[mode].add('scan')
     if len(query.get('mode', (mode,))) != 1 or mode not in fields or set(query) - fields[mode] - {'mode', 'host', 'entry', 'sessionId', 'side'}:
         raise ValueError('无效同步参数')
     options = {}
-    for name in fields[mode] - {'known', 'omitTurn', 'heldText'}:
+    for name in fields[mode] - {'known', 'omitTurn', 'heldText', 'prefix', 'reuse'}:
         if name not in query:
             continue
         values = query[name]
@@ -46,21 +51,27 @@ def parse_query(query):
         if name == 'scan':
             if not re.fullmatch(r'[0-9a-f]{32}', value):
                 raise ValueError('无效同步续页')
+        elif name == 'fileContext':
+            if value != '1' or not {'fileIndex', 'version'} <= query.keys():
+                raise ValueError('无效同步参数')
+            value = 1
         elif name == 'indexOnly':
             if value != '1':
                 raise ValueError('无效同步参数')
             value = True
-        elif name in ('limit', 'turnLimit', 'offset', 'waitMs', 'fileIndex'):
-            if not value.isascii() or not value.isdigit() or len(value) > 9:
+        elif name in ('limit', 'turnLimit', 'offset', 'waitMs', 'fileIndex', 'blocks'):
+            if not value.isascii() or not value.isdigit() or len(value) > (16 if name == 'offset' else 9):
                 raise ValueError('无效同步参数')
             value = int(value)
+            if name == 'offset' and value > 2 ** 53 - 1:
+                raise ValueError('无效的正文偏移')
             if name == 'waitMs' and not 0 <= value <= 8000:
                 raise ValueError('同步等待超过限制')
             if name == 'limit' and not 1 <= value <= 100:
                 raise ValueError('无效同步页大小')
             if name == 'turnLimit' and not 1 <= value <= 25:
                 raise ValueError('无效同步回合数')
-        elif not (_VERSION if name in ('version', 'ifVersion') else _ITEM).fullmatch(value):
+        elif not (_VERSION if name in ('version', 'ifVersion', 'frame') else _ITEM).fullmatch(value):
             if not (name == 'after' and value == 'latest'):
                 raise ValueError('无效同步游标')
         options[name] = value
@@ -74,6 +85,32 @@ def parse_query(query):
             if not _ITEM.fullmatch(key) or not _VERSION.fullmatch(version) or key in options['known']:
                 raise ValueError('无效同步索引')
             options['known'][key] = version
+    if 'prefix' in query:
+        hints = {}
+        for value in query['prefix']:
+            match = re.fullmatch(r'([^:]+):([0-9]{1,5}):([0-9a-f]{24}):([0-9]{1,16}):([0-9a-f]{24})(:1)?', value)
+            if not match or len(hints) >= 4:
+                raise ValueError('无效的正文前缀')
+            key, preview, tag, size, full, tail = match.groups()
+            if key not in options['known'] or key in hints or not 0 < int(preview) <= min(int(size), DETAIL_CHARS):
+                raise ValueError('无效的正文前缀')
+            hints[key] = (int(preview), tag, int(size), full, bool(tail))
+        options['prefix'] = hints
+    if 'blocks' in options:
+        if ('version' not in options or 'fileIndex' in options or 'ifVersion' in options
+                or options.get('offset', 0) % DETAIL_CHARS or not 1 <= options['blocks'] <= 16):
+            raise ValueError('无效的正文块范围')
+    if 'reuse' in query:
+        reuse = {}
+        for value in query['reuse']:
+            match = re.fullmatch(r'([0-9]{1,2}):([0-9]{1,5}):([0-9a-f]{24})', value)
+            if not match:
+                raise ValueError('无效的正文块索引')
+            block, count, tag = match.groups()
+            if int(block) >= options.get('blocks', 0) or int(block) in reuse or not 0 < int(count) <= DETAIL_CHARS:
+                raise ValueError('无效的正文块索引')
+            reuse[int(block)] = (int(count), tag)
+        options['reuse'] = reuse
     held_text = query.get('heldText', ())
     if len(held_text) > 40 or any(not _VERSION.fullmatch(value) for value in held_text):
         raise ValueError('无效的正文索引')
@@ -100,6 +137,69 @@ def cursors(row):
     return {'detailCursor': row['key']}
 
 
+def join_turn_events(rows, *, more):
+    """Resolve native start/end events after joining adjacent source pages."""
+    result = []
+    # A page starting mid-turn can contain unnumbered user supplements. Wait
+    # for an older page before assigning identities to this unresolved prefix.
+    aligned = not more
+    start = None
+    first = 0
+    for row in rows:
+        boundary = row.get('_turnBoundary')
+        if boundary == 'start':
+            aligned = True
+            start = row
+            first = len(result)
+        elif boundary == 'end':
+            aligned = True
+            if start and start['turnId'] == row['turnId'] and len(result) > first:
+                result[-1]['turnStatus'] = row['turnStatus']
+                if row.get('time') is not None:
+                    result[-1]['turnCompletedAt'] = row['time']
+                if row['turnStatus'] == 'completed':
+                    for index in range(len(result) - 1, first - 1, -1):
+                        if result[index].get('role') == 'assistant':
+                            result[index]['phase'] = 'final_answer'
+                            if row.get('forkMessageId'):
+                                result[index]['forkMessageId'] = row['forkMessageId']
+                            break
+            start = None
+        elif aligned:
+            if start and row.get('turnId') not in (None, start['turnId']):
+                start = None
+            if start:
+                row = dict(row, turnId=start['turnId'])
+                if len(result) == first:
+                    row.setdefault('turnStatus', 'inProgress')
+                    if start.get('time') is not None:
+                        row['turnStartedAt'] = start['time']
+                if row.get('role') == 'assistant':
+                    row.setdefault('phase', 'commentary')
+            result.append(row)
+    return result
+
+
+def large_recent_start(timeline):
+    """Prefer a stable tail to scanning more history to fill the recent quota."""
+    # Text length is a lower bound on UTF-8 bytes for sources without offsets.
+    if (not timeline.meta.get('syncPageUnavailable') and
+            max(timeline.source_chars, timeline.meta.get('syncScanBytes', 0)) < RECENT_SCAN_BYTES):
+        return None
+    if not (timeline.window_more or timeline.meta.get('historyComplete') is False):
+        return None
+    source = timeline.conversation_rows
+    for i, row in enumerate(source):
+        # A partial first turn can gain an earlier prompt, a different turn ID
+        # or a different process key on the next read. Never publish that gap.
+        if timeline.meta.get('syncPartialHead') and row['turnId'] == source[0]['turnId']:
+            continue
+        if (row['key'] in timeline.initial_users and row.get('kind') != 'steeringUserMessage'
+                and row.get('interaction') not in ('response', 'steer', 'supplement')):
+            return i
+    return None
+
+
 def select_page(timeline, mode, limit=20, before=None, start=None, end=None, turnLimit=None):
     """Return a contiguous projection, including the initial input of a cut turn."""
     source = timeline.conversation_rows
@@ -124,6 +224,8 @@ def select_page(timeline, mode, limit=20, before=None, start=None, end=None, tur
     if mode == 'recent' and turnLimit is not None:
         recent_turns = set(list(dict.fromkeys(row['turnId'] for row in source[:stop]))[-turnLimit:])
         first = next((i for i, row in enumerate(source[:stop]) if row['turnId'] in recent_turns), 0)
+    elif mode == 'recent':
+        first = max(first, large_recent_start(timeline) or 0)
     if not before and first:
         first_turn = source[first]['turnId']
         initial = next((i for i, row in enumerate(source[:first])
@@ -167,7 +269,89 @@ def _conditional(index, rows, version, known=None, ifVersion=None):
             **({'reusedBytes': reused_bytes} if reused_bytes else {})}
 
 
-def page(timeline, mode, *, known=None, ifVersion=None, omitTurn=(), indexOnly=False, heldText=(), **options):
+def _text_hash(text, count):
+    """Hash the visible Unicode prefix, never a stored leaf's JSON preview."""
+    if isinstance(text, StoredString):
+        if count == text.chars:
+            return text.digest[:24]
+        state = hashlib.sha256()
+        for start in range(0, count, 256 * 1024):
+            state.update(text.slice(start, min(start + 256 * 1024, count)).encode())
+        return state.hexdigest()[:24]
+    return hashlib.sha256(text[:count].encode()).hexdigest()[:24]
+
+
+def _reply_prefixes(timeline, page, known, prefix):
+    # Hints only suppress bytes on rows already selected by an authorized read.
+    # Never reuse interaction metadata, attachment grants or lazy tool sources.
+    for row in page['rows']:
+        key = row['key']
+        if (row.get('role') not in ('user', 'assistant') or key in timeline.detail_sources
+                or not (row.get('truncated') or row.get('turnStatus') in _RUNNING or key in (prefix or {}))):
+            continue
+        text = timeline.details.get(key)
+        if not isinstance(text, str):
+            continue
+        size = text_length(text)
+        tag = timeline.text_hashes.get(key) or _text_hash(text, size)
+        row['bodyChars'], row['bodyHash'] = size, tag
+        hint = (prefix or {}).get(key)
+        if not hint:
+            continue
+        count, head, prior_size, prior_hash, tail = hint
+        preview = row.get('text', '')
+        if len(preview) < count or _text_hash(preview, count) != head:
+            continue
+        row['textOffset'] = count
+        row['text'] = preview[count:]
+        page['reusedBytes'] = page.get('reusedBytes', 0) + len(preview[:count].encode())
+        if prior_size <= size and (tag if prior_size == size else _text_hash(text, prior_size)) == prior_hash:
+            row['bodyBase'] = known[key]
+            # Only ship a small suffix if the reader still holds the last
+            # block. Never include bytes already carried in this preview.
+            if (tail and row.get('truncated') and not row.get('attachments') and
+                    prior_size >= len(preview) and 0 < size - prior_size <= 4096):
+                row['bodyTail'] = text.slice(prior_size, size) if isinstance(text, StoredString) else text[prior_size:]
+    return page
+
+
+def pack_recent(result, frame, known):
+    """A running reply often changes just one version in an otherwise identical page.
+
+    Only elide the exact index and turn metadata the reader still holds. Files,
+    approval requests, account identity and notification receipts stay current.
+    """
+    index = result.get('index')
+    if not index or result.get('bodySync') != 1 or result.get('indexOnly'):
+        return result
+    turns = result.get('turns', [])
+    token = digest([index, turns])
+    if frame and known and all(item['key'] in known for item in index):
+        prior = [dict(item, version=known[item['key']]) for item in index]
+        if digest([prior, turns]) == frame:
+            delta = {k: v for k, v in result.items() if k not in ('index', 'turns', 'unchanged')}
+            return {**delta, 'frame': token, 'baseFrame': frame}
+    return {**result, 'frame': token}
+
+
+def pack_body(result, options):
+    """Resolve links and permissions against the full window before stripping text."""
+    if (not options.get('reuse') or result.get('version') != options.get('version')
+            or result.get('offset') != options.get('offset', 0) or not result.get('text')):
+        return result
+    text, pieces, kept, saved = result['text'], [], [], 0
+    for start in range(0, len(text), DETAIL_CHARS):
+        part = text[start:start + DETAIL_CHARS]
+        count, tag = options['reuse'].get(start // DETAIL_CHARS, (0, None))
+        if count > len(part) or (count and _text_hash(part, count) != tag):
+            count = 0
+        kept.append(count)
+        saved += len(part[:count].encode())
+        pieces.append(part[count:])
+    return {**result, 'text': ''.join(pieces), 'kept': kept, 'reusedBytes': saved} if saved else result
+
+
+def page(timeline, mode, *, known=None, ifVersion=None, omitTurn=(), indexOnly=False, heldText=(), prefix=None, **options):
     if mode == 'range':
         options.setdefault('limit', 100)
     selected, before, has_more, complete = select_page(timeline, mode, **options)
@@ -192,7 +376,7 @@ def page(timeline, mode, *, known=None, ifVersion=None, omitTurn=(), indexOnly=F
     index_fields = ('key', 'version', 'role', 'kind', 'turnId', 'turnStatus', 'turnStartedAt', 'turnCompletedAt',
                     'turnCompletionKnown', 'timestamp', 'originalQuestion', 'phase', 'interaction', 'editable', 'forkable',
                     'editMessageId', 'forkMessageId', 'revertMessageId', 'revertStepIndex', 'order',
-                    'detailCursor', 'processCursor', 'model', 'effort', 'activityType', 'commandActions')
+                    'detailCursor', 'processCursor', 'model', 'effort', 'activityType', 'commandActions', 'sleep')
     index = [{**{key: row[key] for key in index_fields if key in row},
               **({'model': row.get('model'), 'effort': row.get('effort')} if assistant_output(row) else {})}
              for row in rows]
@@ -207,7 +391,7 @@ def page(timeline, mode, *, known=None, ifVersion=None, omitTurn=(), indexOnly=F
         if row.get('role') == 'error' and row.get('text'):
             turn['error'] = row['text'][:500]
         if row.get('processCursor'):
-            turn['processes'].append({key: row[key] for key in ('key', 'version', 'processCursor', 'order', 'title')})
+            turn['processes'].append({key: row[key] for key in ('key', 'version', 'processCursor', 'order', 'title', 'sleep') if key in row})
     coverage = {'start': selected[0]['key'] if selected else None, 'end': selected[-1]['key'] if selected else None,
                 'complete': complete and mode == 'range'}
     # An ordinary recent or older page cannot prove absence. For an exact
@@ -224,12 +408,13 @@ def page(timeline, mode, *, known=None, ifVersion=None, omitTurn=(), indexOnly=F
     version = digest([[{k: v for k, v in item.items() if k != 'order'} for item in index],
                       list(turns), before, has_more, coverage])
     result = _conditional(index, [] if indexOnly else rows, version, known, ifVersion)
+    _reply_prefixes(timeline, result, known, prefix)
     if heldText:
         # The client can reuse a text body proved identical to this authorized
         # row. All metadata and attachment references still come from here.
         for position, row in enumerate(result['rows']):
             text = row.get('text')
-            if text:
+            if text and 'textOffset' not in row:
                 fingerprint = hashlib.sha256(text.encode()).hexdigest()[:24]
                 if fingerprint in heldText:
                     result['rows'][position] = {**{k: v for k, v in row.items() if k != 'text'}, 'textRef': fingerprint}
@@ -240,14 +425,28 @@ def page(timeline, mode, *, known=None, ifVersion=None, omitTurn=(), indexOnly=F
             'reset': not complete and not index, 'meta': meta}
 
 
+def needs_file_references(mode, result):
+    """Only message text can introduce links. A patch is literal source code."""
+    return mode != 'watch' and not (mode == 'body' and ('fileIndex' in result or result.get('notModified')))
+
+
 def reference_rows(timeline, result):
     """File metadata follows the authorized page, including reused text rows."""
-    return [timeline.rows[timeline.positions[item['key']]] for item in result['index']
+    rows = [timeline.rows[timeline.positions[item['key']]] for item in result['index']
             if item['key'] in timeline.positions]
+    # Resolve links that span the join without scanning the entire reply.
+    for row in result.get('rows', ()):
+        if row.get('bodyTail'):
+            text = timeline.details[row['key']]
+            end = text_length(text)
+            start = max(0, end - len(row['bodyTail']) - DETAIL_CHARS)
+            rows.append({'key': row['key'], 'role': row['role'],
+                         'text': text.slice(start, end) if isinstance(text, StoredString) else text[start:end]})
+    return rows
 
 
 def process(timeline, *, key, before=None, after=None, limit=20, known=None, ifVersion=None, indexOnly=False,
-            from_start=False):
+            from_start=False, prefix=None):
     group = timeline.process_groups.get(key)
     if not group:
         raise SyncCursorChanged('过程记录已变化，正在更新')
@@ -269,7 +468,7 @@ def process(timeline, *, key, before=None, after=None, limit=20, known=None, ifV
         while first and known.get(group[first - 1]['key']) == group[first - 1]['version']:
             row = group[first - 1]
             item = {field: row[field] for field in
-                    ('key', 'version', 'role', 'kind', 'title', 'toolName', 'activityType', 'commandActions', 'status', 'turnId', 'turnStatus',
+                    ('key', 'version', 'role', 'kind', 'title', 'toolName', 'activityType', 'commandActions', 'sleep', 'status', 'turnId', 'turnStatus',
                      'phase', 'timestamp', 'interaction', 'originalQuestion', 'turnStartedAt', 'turnCompletedAt', 'turnCompletionKnown', 'model', 'effort', 'agentEvent') if field in row}
             item.update({field: row[field] for field in ('activityInputLength', 'activityOutputOffset') if field in row})
             if assistant_output(row):
@@ -285,25 +484,77 @@ def process(timeline, *, key, before=None, after=None, limit=20, known=None, ifV
             result['previous'] = group[first]['key'] if first else None
     version = digest([index, result['previous'], result['next']])
     deleted = sorted(set(known or ()) - timeline.positions.keys()) if timeline.meta.get('syncSourceComplete') else []
-    return {**_conditional(index, [] if indexOnly else rows, version, known, ifVersion),
+    page = _conditional(index, [] if indexOnly else rows, version, known, ifVersion)
+    return {**_reply_prefixes(timeline, page, known, prefix),
             **({'indexOnly': True} if indexOnly else {}), 'previous': result['previous'], 'next': result['next'], 'hasEarlier': bool(result['previous']),
             'hasMore': bool(result['next']), 'deleted': deleted, 'files': []}
 
 
-def body(timeline, *, key, offset=0, version=None, ifVersion=None, fileIndex=None):
+def with_file_context(read):
+    """Capture immutable edit evidence under the session lock, then resolve it outside."""
+    @wraps(read)
+    def resolve(self, *args, **options):
+        if options.get('sync_mode') != 'body' or 'fileIndex' not in options:
+            return read(self, *args, **options)
+        pending = []
+        result = read(self, *args, **options, _review=pending)
+        if not pending:
+            return result
+        identifier = args[0] if args else options.get('thread_id', options.get('identifier'))
+        cache, path, patch = pending[0]
+        identity = (result['key'], result['version'], result['fileIndex'])
+        context = cache.resolve(identity, path, patch, lambda params: self.workspace(identifier, 'review-snapshot', params))
+        return _file_page(result, context, options.get('fileContext'), options.get('offset', 0))
+    return resolve
+
+
+def body(timeline, *, key, offset=0, version=None, ifVersion=None, fileIndex=None, fileContext=None, _review=None, blocks=1, reuse=None):
     position = timeline.positions.get(key)
     if position is None:
         raise SyncCursorChanged('这条内容已更新，正在更新聊天')
     entry = timeline.rows[position]
+    if (blocks != 1 or reuse) and version != entry['version']:
+        raise SyncCursorChanged('这条内容已更新，正在更新聊天')
+    if fileContext is not None and (fileContext != 1 or fileIndex is None or version != entry['version']):
+        raise SyncCursorChanged('文件变更已更新，请重新打开')
     if fileIndex is not None:
-        return timeline.detail(timeline.cursor(key), offset=offset, version=version, fileIndex=fileIndex)
+        detail = timeline.detail(timeline.cursor(key), offset=offset, version=version, fileIndex=fileIndex)
+        records = timeline.file_contexts.get(key)
+        context = records[fileIndex] if records else None
+        if (_review is not None and not context and (fileContext or not detail['offset'])
+                and entry['fileSummary']['basis'] == 'net' and version == entry['version']):
+            _review.append((timeline.review_cache, entry['fileSummary']['files'][fileIndex]['path'],
+                            timeline.file_patches[key][fileIndex]))
+            return detail
+        return _file_page(detail, context, fileContext, offset)
     if ifVersion == entry['version']:
         detail = timeline.detail(timeline.cursor(key), offset=offset, version=version)
         reused_bytes = len(detail['text'].encode('utf-8'))
         return {'key': key, 'version': ifVersion, 'notModified': True, 'files': [],
-                **{field: detail[field] for field in ('activityType', 'commandActions') if field in detail},
+                **{field: detail[field] for field in ('activityType', 'commandActions', 'sleep') if field in detail},
                 **({'reusedBytes': reused_bytes} if reused_bytes else {})}
-    return timeline.detail(timeline.cursor(key), offset=offset, version=version)
+    return timeline.detail(timeline.cursor(key), offset=offset, version=version,
+                           blocks=blocks if version == entry['version'] else 1)
+
+
+def _file_page(detail, context, file_context, offset):
+    """Line offsets in the omitted rows are independent of raw patch characters."""
+    if not file_context:
+        if context and detail['offset'] == 0:
+            detail['context'] = {field: context[field] for field in ('gaps', 'complete', 'contentKind') if field in context}
+        return {**detail, 'files': []}
+    lines = context['lines'] if context else ()
+    if type(offset) is not int or offset < 0 or (context and offset > len(lines)):
+        raise ValueError('无效同步参数')
+    rows, size = [], 0
+    for line in lines[offset:offset + (20 - offset % 20)]:
+        if size + len(line) + 1 > DETAIL_CHARS:
+            break
+        rows.append(line + '\n')
+        size += len(line) + 1
+    end = offset + len(rows)
+    return {**detail, 'fileContext': 1, 'text': ''.join(rows), 'offset': offset,
+            'next': end if end < len(lines) else None, 'available': bool(rows), 'files': []}
 
 
 def watch_file(path):
@@ -317,21 +568,27 @@ def watch_file(path):
 def wait_for_watch(read, wait_ms, source=None):
     """Recheck a compact source marker before computing another projection."""
     probe, wait, interval = source or (lambda: None, lambda old, delay: time.sleep(delay), 2)
-    before = probe() if wait_ms else None
-    deadline = time.monotonic() + wait_ms / 1000
-    value = read()
-    while value.get('notModified') and (remaining := deadline - time.monotonic()) > 0:
-        wait(before, min(remaining, interval))
-        after = probe()
-        if after is None or after != before:
-            value = read()
-        before = after
-    return {**value, 'waitSupported': True}
+    try:
+        before = probe() if wait_ms else None
+        deadline = time.monotonic() + wait_ms / 1000
+        value = read()
+        while value.get('notModified') and (remaining := deadline - time.monotonic()) > 0:
+            wait(before, min(remaining, interval))
+            after = probe()
+            if after is None or after != before:
+                value = read()
+            before = after
+        return {**value, 'waitSupported': True}
+    finally:
+        if hasattr(wait, 'close'):
+            wait.close()
 
 
 def watch(timeline, *, ifVersion=None):
     control = timeline.meta.get('syncControl', {key: timeline.meta.get(key) for key in
         ('status', 'connected', 'connecting', 'requests', 'goal', 'access', 'permissionMode', *CONTEXT_FIELDS)})
+    if 'composerPrediction' in timeline.meta:
+        control = {**control, 'composerPrediction': timeline.meta['composerPrediction']}
     version = digest([timeline.meta.get('syncSourceRevision'), control,
                       [(row['key'], row['version'], row.get('turnStatus'), row.get('status'), row.get('timestamp'), row.get('model'), row.get('effort'))
                        for row in timeline.rows[-20:]]])
@@ -340,12 +597,13 @@ def watch(timeline, *, ifVersion=None):
 
 def read(timeline, mode, **options):
     if mode == 'process':
-        return process(timeline, **options)
+        return {**process(timeline, **options), 'bodySync': 1}
     if mode == 'body':
         return body(timeline, **options)
     if mode == 'watch':
         return watch(timeline, **options)
     result = page(timeline, mode, **options)
+    result['bodySync'] = 1
     if mode == 'recent':
         result['sourceVersion'] = watch(timeline)['version']
     return result
@@ -354,7 +612,14 @@ def read(timeline, mode, **options):
 def needs_older(timeline, mode, options):
     """Check whether the loaded source can serve the requested interval."""
     if mode == 'body':
-        return options['key'] not in timeline.positions
+        position = timeline.positions.get(options['key'])
+        if position is None:
+            return True
+        # A file summary keeps the same key when only the end of its turn is
+        # loaded. Earlier edits can change both the file order and the hunks.
+        row = timeline.rows[position]
+        return (options.get('fileIndex') is not None and bool(timeline.meta.get('syncPartialHead'))
+                and row['turnId'] == timeline.rows[0]['turnId'] and row['version'] != options.get('version'))
     if mode == 'process':
         group = timeline.process_groups.get(options['key'])
         return not group or (bool(timeline.meta.get('syncPartialHead')) and
@@ -365,6 +630,12 @@ def needs_older(timeline, mode, options):
     before = options.get('before')
     stop = timeline.conversation_positions.get(before, 0) if before else len(source)
     limit = 20 if mode == 'recent' else options.get('limit', 20)
+    if mode == 'recent' and options.get('turnLimit'):
+        turns = list(dict.fromkeys(row['turnId'] for row in source))
+        return len(turns) < options['turnLimit'] or (
+            len(turns) == options['turnLimit'] and bool(timeline.meta.get('syncPartialHead')))
+    if mode == 'recent' and large_recent_start(timeline) is not None:
+        return False
     anchors = [row for row in source[:stop] if primary(row)]
     if len(anchors) < limit:
         return True

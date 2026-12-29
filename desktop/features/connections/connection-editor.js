@@ -171,7 +171,7 @@ function renderServerFields(row,{card,field,selectField,note,action,secretField}
   appendSetupLinks(links,[['HTTPS 服务配置参考','server-https-help'],['SSH 转发权限参考','server-ssh-help']]);
   links.append(action('复制服务器检查 Prompt','diagnostics',()=>api.copyServerDiagnostics({id:row.id,language:BridgeI18n.language()})));
   card.append(guide);
-  note('2. 保存上方配置，再检查 SSH 登录。检查通过仅代表账号能登录，不代表转发或公网入口可用。');
+  note('2. 保存上方配置，再检查 SSH 登录。登录成功后，继续检查端口转发和公网入口。');
   const actions=actionGroup(card);
   async function checkHost(){
     const host=await api.serverSetup({id:row.id,action:'host'});
@@ -189,14 +189,14 @@ function renderServerFields(row,{card,field,selectField,note,action,secretField}
 function renderCloudflareFields({card,field,note,secretField}){
   field('publicUrl','手机访问地址','text','https://codex.try2love.com');
   note('没有服务器也可以使用私人域名。先在 Cloudflare 创建固定隧道并配置公开主机名，再填写该隧道的 Token。');
-  note('Cloudflare Tunnel 的访问链路可能经过境外节点，中国大陆直连可能较慢或超时；稳定的代理线路可能改善访问体验，实际速度以当前网络为准。');
+  note('Cloudflare Tunnel 的访问链路可能经过境外节点，中国大陆直连可能较慢或超时。稳定的代理线路可能改善访问体验。');
   const guide=document.createElement('details'),summary=document.createElement('summary');guide.className='guide-more';summary.textContent=t('首次配置：从购买域名到手机访问');guide.append(summary);
-  appendSetupSteps(guide,['在 Cloudflare 添加根域名，例如 try2love.com，取得分配给你的两条名称服务器（NS）地址。','在阿里云等域名注册商修改“DNS 服务器”为这两条 NS，等待 Cloudflare 显示 Active。域名仍在原注册商续费；已有网站和邮箱需保留原解析记录。','在 Cloudflare 的 Tunnels / 隧道中创建 Cloudflared 隧道，复制安装命令中的 Tunnel Token。这里只需要 Token，不需要整条命令或 API Key；App 已内置程序，无需重复安装服务。','在本卡片填写 https://codex.try2love.com 和 Token，启用并保存，启动网关；回到 Cloudflare 确认连接器已连接。','在隧道 Routes / 路由中添加 Published application / 公开主机名：子域名 codex，选择自己的域名，路径留空；服务类型 HTTP，服务地址使用下方电脑网关地址。保存时会创建对应 DNS 记录。','点击“检测固定入口”，再用手机关闭 Wi-Fi 后访问域名，验证登录和聊天。隧道显示 Healthy 不代表网页已经可用；电脑、Codex 和网关需要保持在线。']);
+  appendSetupSteps(guide,['在 Cloudflare 添加根域名，例如 try2love.com，取得分配给你的两条名称服务器（NS）地址。','在阿里云等域名注册商修改“DNS 服务器”为这两条 NS，等待 Cloudflare 显示 Active。域名仍在原注册商续费；已有网站和邮箱需保留原解析记录。','在 Cloudflare 的 Tunnels / 隧道中创建 Cloudflared 隧道，复制安装命令中的 Tunnel Token。这里只需要 Token，不需要整条命令或 API Key；App 已内置程序，无需重复安装服务。','在本卡片填写 https://codex.try2love.com 和 Token，启用并保存，启动网关；回到 Cloudflare 确认连接器已连接。','在隧道 Routes / 路由中添加 Published application / 公开主机名：子域名 codex，选择自己的域名，路径留空；服务类型 HTTP，服务地址使用下方电脑网关地址。保存时会创建对应 DNS 记录。','点击“检测固定入口”，再用手机关闭 Wi-Fi 后访问域名，验证登录和聊天。电脑、Codex 和网关需要保持在线。']);
   note('找不到域名：检查 NS、Active 状态和 DNS 缓存；1033：检查 Token 与隧道连接；502：检查电脑网关、HTTP 服务类型和端口。',guide);card.append(guide);
   note('Cloudflare 路由的服务地址（HTTP）：');
   const upstream=document.createElement('p');upstream.className='mono';upstream.textContent='http://localhost:'+($('port').value||8787);card.append(upstream);
   secretField('tunnelToken','Cloudflare Tunnel Token');
-  note('Tunnel Token 用于运行已配置的隧道，不会自动创建 DNS 或修改 Cloudflare 账号。电脑和网关需保持在线。');
+  note('请先在 Cloudflare 配置隧道和 DNS，再填写 Tunnel Token。电脑和网关需保持在线。');
   const links=actionGroup(card);
   appendSetupLinks(links,[['打开 Cloudflare 控制台','cloudflare-dashboard'],['固定隧道配置教程','cloudflare-domain-help']]);
 }

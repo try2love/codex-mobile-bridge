@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 from bridge.clients.claude.adapter import Claude
+from bridge.clients.manager import DesktopSessions
 import bridge.clients.claude.model as claude_model
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,6 +17,24 @@ def result(identifier='native-result', **extra):
 
 
 class ClaudeTurns(unittest.TestCase):
+    def test_turn_duration_is_bound_to_its_primary_answer(self):
+        prompt = {'type': 'user', 'uuid': 'question', 'message': {'content': 'ask'}}
+        answer = {'type': 'assistant', 'uuid': 'answer', 'sessionId': 'session',
+                  'message': {'content': 'answer', 'role': 'assistant'}}
+        clock = {'type': 'system', 'subtype': 'turn_duration', 'parentUuid': 'answer',
+                 'sessionId': 'session', 'durationMs': 125000, 'timestamp': '2026-01-01T00:02:05Z'}
+        rows = claude_model.transcript([prompt, answer, clock])
+        turns = DesktopSessions._history_turns(rows, {'status': 'idle'})
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(turns[0]['status'], 'completed')
+        self.assertEqual(turns[0]['completedAt'] - turns[0]['startedAt'], 125000)
+        for invalid in (dict(clock, parentUuid='other'), dict(clock, sessionId='other'),
+                        dict(clock, durationMs=True), dict(clock, durationMs=-1),
+                        dict(clock, timestamp='invalid'), dict(clock, isSidechain=True)):
+            self.assertNotIn('turnStartedAt', claude_model.transcript([prompt, answer, invalid])[-1])
+        for events in ([prompt, answer, prompt, clock], [prompt, dict(answer, isSidechain=True), clock]):
+            self.assertFalse(any('turnCompletedAt' in msg for msg in claude_model.transcript(events)))
+
     def test_only_native_root_results_establish_terminal_turns(self):
         transcript = [
             {'type': 'user', 'uuid': 'prompt', 'message': {'role': 'user', 'content': 'task'}},
@@ -53,6 +72,57 @@ class ClaudeTurns(unittest.TestCase):
     def test_failed_result_does_not_become_success_when_no_model_turn_ran(self):
         self.assertEqual(claude_model.turns([result('failure', is_error=True, num_turns=0)]),
                          [{'turnId': 'failure', 'status': 'failed'}])
+
+
+class ClaudeErrorTurns(unittest.TestCase):
+    def test_api_error_event_becomes_error_row_and_failed_turn(self):
+        transcript = [
+            {'type': 'user', 'uuid': 'prompt', 'message': {'role': 'user', 'content': 'task'}},
+            {'type': 'assistant', 'uuid': 'api-error', 'isApiErrorMessage': True, 'error': 'not_found_error',
+             'message': {'role': 'assistant', 'content': [
+                 {'type': 'text', 'text': "There's an issue with the selected model (claude-x)"}]}},
+        ]
+        messages = claude_model.transcript(transcript)
+        self.assertEqual(messages[-1]['role'], 'error')
+        self.assertIn('claude-x', messages[-1]['text'])
+        turns = DesktopSessions._history_turns(messages, {'status': 'idle', 'error': True})
+        self.assertEqual(turns[-1]['status'], 'failed')
+        self.assertTrue(turns[-1]['completionKnown'])
+
+    def test_diagnostic_does_not_override_live_pending_or_recovered_work(self):
+        prompt = {'type': 'user', 'uuid': 'u', 'message': {'content': 'task'}}
+        error = {'type': 'assistant', 'uuid': 'e', 'error': {'detail': 'PRIVATE'}, 'timestamp': 123,
+                 'message': {'content': 'failure', 'isApiErrorMessage': True, 'stop_reason': 'end_turn'}}
+        rows = claude_model.transcript([prompt, error])
+        self.assertEqual(rows[-1]['role'], 'error')
+        self.assertEqual(rows[-1]['timestamp'], 123)
+        self.assertNotIn('PRIVATE', str(rows))
+        self.assertNotIn('phase', rows[-1])
+        self.assertEqual(claude_model.turns([prompt, error]), [])
+        for session in ({'status': 'active'}, {'status': 'idle', 'requests': [{'id': 'ask'}]},
+                        {'status': 'idle', 'turnStatus': 'inProgress'}):
+            with self.subTest(session=session):
+                turn = DesktopSessions._history_turns(rows, session)[0]
+                self.assertNotEqual(turn['status'], 'failed')
+                self.assertFalse(turn['completionKnown'])
+        idle = {'status': 'idle'}
+        recovered = rows + [{'id': 'later', 'role': 'assistant', 'text': 'recovered'}]
+        self.assertNotEqual(DesktopSessions._history_turns(recovered, idle)[0]['status'], 'failed')
+        for fields in ({'parent_tool_use_id': 'subtask'}, {'isSidechain': True}, {'isVirtual': True}):
+            nested = claude_model.transcript([prompt, {**error, **fields}])
+            self.assertNotEqual(DesktopSessions._history_turns(nested, idle)[0]['status'], 'failed')
+        self.assertFalse(DesktopSessions._history_turns(rows[:1], {**idle, 'error': True})[0]['completionKnown'])
+        ordinary = rows[:1] + [{'role': 'error', 'kind': 'error', 'text': 'diagnostic'}]
+        self.assertFalse(DesktopSessions._history_turns(ordinary, idle)[0]['completionKnown'])
+
+    def test_error_text_never_uses_private_error_metadata_or_user_flag(self):
+        prompt = {'type': 'user', 'uuid': 'u', 'isApiErrorMessage': True, 'message': {'content': 'task'}}
+        error = {'type': 'assistant', 'uuid': 'e', 'isApiErrorMessage': True, 'error': 'PRIVATE',
+                 'message': {'content': [{'type': 'thinking', 'text': 'SECRET'}]}}
+        user, failure = claude_model.transcript([prompt, error])
+        self.assertEqual(user['role'], 'user')
+        self.assertEqual(failure['text'], '模型调用失败')
+        self.assertNotIn('PRIVATE', str(failure))
 
 
 class ClaudeDetailTurns(unittest.IsolatedAsyncioTestCase):

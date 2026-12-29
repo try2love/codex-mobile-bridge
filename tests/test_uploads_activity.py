@@ -2,6 +2,7 @@ import base64
 import copy
 import http.client
 import json
+import os
 import time
 import unittest
 import uuid
@@ -324,6 +325,26 @@ class UploadActivityTests(unittest.TestCase):
         with self.assertRaises(KeyError):
             self.bridge.artifact(THREAD, files[str(image)]['id'])
 
+    def test_imageview_uri_and_projected_native_path_keep_literal_percent(self):
+        image = self.root / 'image%20one.png'
+        nearby = self.root / 'image one.png'
+        image.write_bytes(PNG)
+        nearby.write_bytes(PNG)
+        session = self.bridge.session(THREAD)
+        for path in (image.as_uri(), str(image)):
+            with self.subTest(path=path):
+                with session.condition:
+                    session.state = {**self.fixture.state, 'turns': [{'turnId': 'percent', 'status': 'completed',
+                        'items': [{'id': 'view', 'type': 'imageView', 'path': path}]}]}
+                    session.changed()
+                page = self.bridge.timeline_read(THREAD)
+                attachment = page['rows'][0]['attachments'][0]
+                self.assertNotIn('path', attachment)
+                preview, _ = self.bridge.desktop_image_preview(THREAD, attachment['desktopId'])
+                self.assertEqual(Path(preview['previewPath']), image.resolve())
+                self.assertEqual([f['name'] for f in page['files']], [image.name])
+                self.assertEqual(self.bridge.artifact(THREAD, page['files'][0]['id'])['path'], image.resolve())
+
     def test_first_conversation_process_image_detail_keeps_private_path_hidden(self):
         image = self.root/'lazy-preview.png'
         image.write_bytes(PNG)
@@ -368,6 +389,40 @@ class UploadActivityTests(unittest.TestCase):
             with session.condition:
                 session.state = evidence_state;session.changed()
             self.assertEqual(Path(self.bridge.desktop_image_preview(THREAD, image_id)[0]['previewPath']), outside.resolve())
+
+    def test_image_reads_follow_visible_saved_prefix_but_not_superseded_turns(self):
+        session = self.bridge.session(THREAD)
+        workspace = self.root / 'workspace'
+        workspace.mkdir(exist_ok=True)
+        image = workspace / 'earlier.png'
+        image.write_bytes(PNG)
+        # Artifact IDs use host-normalized paths. Desktop previews use the resolved path spelling.
+        artifact_id = hashlib.sha256(os.path.normcase(str(image.resolve())).encode()).hexdigest()
+        identifier = hashlib.sha256(str(image.resolve()).encode()).hexdigest()
+        viewed = self.root / 'viewed.png'
+        viewed.write_bytes(PNG)
+        view_id = hashlib.sha256(str(viewed.resolve()).encode()).hexdigest()
+        saved = {'turnId': 'earlier', 'status': 'completed', 'items': [
+            {'type': 'userMessage', 'id': 'ask', 'content': [{'type': 'localImage', 'path': str(image)}]},
+            {'type': 'ImageView', 'id': 'view', 'path': str(viewed)},
+            {'type': 'agentMessage', 'id': 'reply', 'text': f'![earlier]({image})'}]}
+        last = {'turnId': 'last', 'status': 'inProgress', 'items': []}
+        with session.condition:
+            session.state = {'id': THREAD, 'cwd': str(workspace), 'turns': [last],
+                             'turnsPagination': {'hasLoadedOldest': False}}
+            session.set_history({'id': THREAD, 'cwd': str(workspace), 'turns': [saved, last]})
+            session.changed()
+        self.assertEqual(self.bridge.artifact(THREAD, artifact_id)['path'], image)
+        for key, target in ((identifier, image), (view_id, viewed)):
+            self.assertEqual(Path(self.bridge.desktop_image_preview(THREAD, key)[0]['previewPath']), target)
+        with session.condition:
+            session.state['turns'].insert(0, dict(saved, items=[]))
+            session.changed()
+        with self.assertRaises(KeyError):
+            self.bridge.artifact(THREAD, artifact_id)
+        for key in (view_id, identifier):
+            with self.assertRaises(KeyError):
+                self.bridge.desktop_image_preview(THREAD, key)
 
     def test_timeline_annotates_only_ledger_image_attachments(self):
         image = self.upload('photo.png', PNG)

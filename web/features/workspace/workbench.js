@@ -253,7 +253,18 @@ class Workbench {
     return this.endpoint(session,'workspace'+(operation?'/'+operation:''))+'&path='+encodeURIComponent(path)+
       (scope==='host'&&['','info','preview','download','upload'].includes(operation)?'&scope=host':'');
   }
-  rememberScroll() { const timeline=this.chat.querySelector('.timeline');if (this.current && !this.chat.classList.contains('workbench-active') && timeline.clientHeight) {this.current.scroll = timeline.scrollTop;(this.current.chatScroll ||= new Map()).set(this.current.chatId||this.current.id,timeline.scrollTop);} }
+  rememberScroll() {
+    const timeline=this.chat.querySelector('.timeline'),session=this.current;
+    if(!session||this.chat.classList.contains('workbench-active')||!timeline.clientHeight)return;
+    // A split-layout resize may run before the first page arrives. Only a
+    // scrollable transcript can supply a position to restore on a later open.
+    const bottom=timeline.scrollHeight-timeline.clientHeight;
+    if(bottom<=0)return;
+    const id=session.chatId||session.id;
+    session.scroll=timeline.scrollTop;
+    if(bottom-session.scroll<=1)session.chatScroll?.delete(id);
+    else (session.chatScroll||=new Map()).set(id,session.scroll);
+  }
   select(id) {
     if (!this.current) return;
     const target = id === 'chat' ? this.current.id : this.current.files.find(tab => tab.id === id)?.chatId;
@@ -305,7 +316,8 @@ class Workbench {
   }
   updateNavigation(){
     const prefs=this.chat.__chatPreferences;
-    const collapsed=prefs?.workspaceMode==='auto'&&!this.isFileVisible&&!this.splitMode;
+    const attached=this.createSideQuestion&&this.current?.files.some(tab=>tab.chatId);
+    const collapsed=prefs?.workspaceMode==='auto'&&!this.isFileVisible&&!this.splitMode&&!attached;
     this.strip.classList.toggle('is-collapsed',collapsed);this.strip.inert=collapsed;this.strip.setAttribute('aria-hidden',String(collapsed));
   }
   back() {
@@ -317,7 +329,10 @@ class Workbench {
     const viewingFiles=files&&(this.splitMode?session.splitTab==='files':session.active==='files');
     if(viewingFiles&&files.parentPath!=null&&session.directory!==files.initialDirectory){this.directory(session,files,files.parentPath);return true;}
     if(this.splitMode){if(!viewingFiles)return false;session.splitTab=null;this.select('chat');return true;}
-    if(!this.isFileVisible)return false;
+    if(!this.isFileVisible){
+      if(this.createSideQuestion&&session?.chatId&&session.id!==session.chatId){this.select('chat');return true;}
+      return false;
+    }
     this.select('chat');return true;
   }
   async close(id) {
@@ -460,7 +475,7 @@ class Workbench {
     for(const id of this.chat.__chatPreferences?.toolOrder||['files','terminal','git','sideChat','agents']){
       const [label,action]=entries[id],b=this.button('',()=>{dialog.close();action();},label);b.dataset.workspaceTool=id;b.append(window.BridgeUIIcons.create(id),this.node('strong','',BridgeI18n.t(label)));
       const capability=id==='terminal'?'terminal':id==='sideChat'?'sideChat':null;
-      const unavailable=this.current.provider&&(id==='sideChat'||id==='agents'&&this.current.capabilities?.tasks!==true)
+      const unavailable=this.current.provider&&(id==='sideChat'&&this.current.capabilities?.sideChat!==true||id==='agents'&&this.current.capabilities?.tasks!==true)
         ||this.current.access?.canUseSideChat===false&&['sideChat','agents'].includes(id)
         ||capability&&this.current.capabilities?.[capability]===false;
       if(unavailable){b.disabled=true;b.title=BridgeI18n.t('当前客户端尚未提供此能力');}choices.append(b);
@@ -500,7 +515,8 @@ class Workbench {
     requestAnimationFrame(()=>tab.body.querySelector('button')?.focus({preventScroll:true}));
   }
   sideChat() {
-    const session=this.current;if(!session||session.access?.canUseSideChat===false)return;
+    const session=this.current;if(!session||session.access?.canUseSideChat===false||
+      session.provider&&session.capabilities?.sideChat!==true)return;
     if(!session.files.some(tab=>tab.id==='sidechat')) {
       const tab={id:'sidechat',name:BridgeI18n.t('侧边聊天'),body:this.node('div','wb-side-content')};
       session.files.push(tab);tab.sideChat=new SideChatPanel(this,session,tab);

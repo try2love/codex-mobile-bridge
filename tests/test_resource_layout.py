@@ -25,6 +25,7 @@ PUBLIC_URLS = set('''
 /client-navigation.js /client-navigation.css /client-lifecycle.js /client-lifecycle.css /desktop-sessions.js
 /client-accounts.js /cli-access.js /wsl-accounts.js /desktop-sessions.css /vendor/xterm/xterm.js
 /vendor/xterm/addon-fit.js /vendor/xterm/xterm.css /command-terminal-panel.js
+/device-worker.js
 /list-sync.js /agents-panel.js /side-chat.js /terminal-panel.js /floating-panel.js /project-picker.js
 /git-panel.js /file-actions.js /code-syntax.js /workbench.js /source-view.js /pdf-preview.js /html-preview.js /vendor/pdfjs/pdf.min.mjs /vendor/pdfjs/pdf.worker.min.mjs /vendor/prism/source-view.min.js /image-viewer.js /workbench.css /i18n.js /app.js
 /composer-toolbar-editor.css /composer-toolbar-editor.js /modes.js /attachments.js /activity.js /fast-mode.js /accounts.js /account.js
@@ -39,6 +40,7 @@ PUBLIC_URLS = set('''
 
 SSH_SOURCES = {
     'bridge/clients/claude/history.py': ['image_event'],
+    'bridge/features/sessions/stream_json.py': ['JsonReader', 'reverse_records'],
     'bridge/clients/claude/remote_worker.py': ['profile', 'command', 'resume'],
     'bridge/clients/claude/file_archive.py': ['archive_paths', 'state', 'change', 'supported'],
     'bridge/features/sessions/store.py': ['SessionStore'],
@@ -61,6 +63,7 @@ PLATFORM_SOURCES = {
     'bridge/platforms/codex_daemon_env.py',
     'bridge/platforms/linux/codex_daemon_env.py',
     'bridge/platforms/linux/codex_cli_control.py',
+    'bridge/platforms/linux/codex_socket_proxy.py',
     'bridge/platforms/macos/codex_daemon_env.py',
     'bridge/platforms/macos/force_exit.py',
     'bridge/platforms/windows/codex_daemon_env.py',
@@ -76,6 +79,7 @@ NATIVE_SOURCES = {'bridge/platforms/macos/claude-helper.swift',
                   'bridge/platforms/macos/update-launcher.swift',
                   'bridge/platforms/windows/claude-helper.cs',
                   'bridge/platforms/windows/codex-quit-helper.cs',
+                  'bridge/platforms/windows/executable-identity.cs',
                   'bridge/platforms/windows/codex-launcher.cs'}
 
 ISOLATED_DEFINITIONS = r'''

@@ -509,6 +509,12 @@ test('pairing explains scan consent and shows gateway progress without another a
   await ui.directoryChanged();
   assert.deepEqual(ui.calls.filter(call=>call.action==='access'),[]);
   assert.equal(ui.node('device-controls').hidden,false);
+  assert.equal(ui.node('device-title').textContent,'配对成功');
+  assert.equal(ui.node('delete').hidden,true);
+  assert.equal(ui.node('device-editor').hidden,true);
+  await ui.node('device-done').onclick();
+  assert.equal(ui.device().open,false);
+  assert.equal(ui.calls.some(call=>['rename-device','delete-device'].includes(call.action)),false);
   assert.equal(row().querySelector('[data-cloud-allow]').checked,true);
   assert.ok(ui.node('devices').querySelector('[data-cloud-device="old-phone"]'));
   assert.ok(ui.node('devices').querySelector('[data-cloud-device="other-phone"]'));
@@ -531,6 +537,32 @@ test('pairing shows the required replacement before scan and never retries an un
   assert.equal(ui.calls.some(call=>call.action==='access'),false);
 });
 
+test('a local name survives refresh while editing and can be cleared without touching access',async()=>{
+  const ui=fixture();await signedIn(ui);ui.language('en');
+  const phone={binding_id:'device-one',device_name:'Pixel 10',trusted:true,allowed:true,remote_status:'active'};
+  ui.responses.devices={devices:[phone,{...phone,binding_id:'device-two'}]};
+  ui.setRequest(payload=>{
+    if(payload.action!=='rename-device')return ui.respond(payload);
+    phone.device_alias=payload.device_alias;
+    return {binding_id:phone.binding_id,device_alias:phone.device_alias};
+  });
+  await ui.directoryChanged();ui.openDevice(phone.binding_id);
+  const input=ui.node('device-alias');
+  assert.equal(input.placeholder,'Pixel 10');
+  input.value='  Work phone  ';input.oninput();await ui.directoryChanged();ui.language('zh');
+  assert.equal(input.value,'  Work phone  ');
+  await ui.node('device-done').onclick();
+  assert.equal(ui.device().open,false);
+  assert.match(ui.node('devices').querySelector('[data-cloud-device="device-one"]').textContent,/Work phone.*Pixel 10/);
+  assert.doesNotMatch(ui.node('devices').querySelector('[data-cloud-device="device-two"]').textContent,/Work phone/);
+  ui.openDevice(phone.binding_id);
+  ui.node('device-reset').onclick();await ui.node('device-done').onclick();
+  assert.doesNotMatch(ui.node('devices').textContent,/Work phone/);
+  assert.deepEqual(ui.calls.filter(call=>call.action!=='devices'),['Work phone',''].map(device_alias=>({
+    action:'rename-device',origin:account.origin,account_id:account.account_id,gateway_id:account.gateway_id,binding_id:phone.binding_id,device_alias
+  })));
+});
+
 test('deleting a paired phone confirms its identity and never removes another row or accepts a late directory',async()=>{
   const ui=fixture();await signedIn(ui);
   const target={binding_id:'target-phone',device_name:'iPhone',trusted:true,allowed:false,online:false,remote_status:'disabled',safety_code:'12345678 9ABCDEF0'};
@@ -539,10 +571,10 @@ test('deleting a paired phone confirms its identity and never removes another ro
   ui.openDevice(target.binding_id);
   const button=()=>ui.node('delete');
   let prompt;
-  ui.language('zh');assert.equal(button().textContent,'删除');
+  ui.language('zh');assert.equal(button().textContent,'解除配对…');
   ui.context.window.confirm=message=>{prompt=message;return false;};
   await button().onclick();
-  assert.match(prompt,/从本电脑删除 iPhone · 9ABCDEF0.*重新配对/);
+  assert.match(prompt,/解除与 iPhone · 9ABCDEF0 的配对.*重新配对/);
   assert.deepEqual(ui.calls.filter(call=>call.action!=='devices'),[]);
 
   let read,complete;
@@ -554,14 +586,14 @@ test('deleting a paired phone confirms its identity and never removes another ro
   const polling=ui.directoryChanged();
   ui.context.window.confirm=()=>true;
   const deleting=button().onclick();
-  ui.language('en');assert.equal(button().textContent,'Delete');assert.equal(button().disabled,true);
+  ui.language('en');assert.equal(button().textContent,'Unpair…');assert.equal(button().disabled,true);
   assert.deepEqual(ui.calls.filter(call=>call.action!=='devices'),[{action:'delete-device',origin:account.origin,account_id:account.account_id,gateway_id:account.gateway_id,binding_id:target.binding_id}]);
   complete({deleted_binding_id:target.binding_id});await deleting;
   read({devices:[target,other]});await polling;
   assert.equal(ui.device().open,false);
   assert.equal(ui.node('devices').querySelector('[data-cloud-device="target-phone"]'),null);
   assert.ok(ui.root().querySelector('[data-cloud-allow="other-phone"]').checked);
-  assert.equal(ui.node('result').textContent,'Cloud device deleted.');
+  assert.equal(ui.node('result').textContent,'Device unpaired.');
 });
 
 test('an unconfirmed deletion keeps the row and does not retry on refresh or language change',async()=>{
@@ -672,6 +704,84 @@ function multipleAccounts(){
     async toggle(id,enabled){const node=selector('profile-enabled',id);node.checked=enabled;await node.onchange();await ui.flush();}
   };
 }
+
+test('only a fresh live pairing notice opens the verified account once, without writing permissions',async()=>{
+  const {ui,a,b,c,aggregate}=multipleAccounts();
+  const start=ui.context.Date.now(),request={binding_id:'request-one',requested_at_ms:start,expires_at_ms:start+600000};
+  const phone={binding_id:request.binding_id,device_name:'Test phone',proof_verified:true,remote_status:'pending',
+    pairing_image:'data:image/png;base64,AAAA',pairing_code:'synthetic'};
+  ui.setRequest(()=>({devices:[phone]}));
+  a.pairing_requests=[{...request,requested_at_ms:start-100}];
+  b.pairing_requests=[request];b.enabled=false;
+  c.pairing_requests=[request];
+  ui.update(aggregate());await ui.flush();
+  assert.equal(ui.device().open,true);
+  assert.match(ui.node('device-title').textContent,/Test phone wants to pair/);
+  assert.equal(ui.node('device-account').textContent,c.login+' / '+c.origin);
+  assert.equal(ui.node('close-device').textContent,'Later');
+  assert.equal(ui.node('pairing-image').hidden,false);
+  assert.equal(ui.node('delete').hidden,true);
+  assert.deepEqual(ui.calls,[{action:'devices',profile_id:c.profile_id}]);
+  ui.node('close-device').onclick();
+  ui.update(aggregate());await ui.flush();
+  assert.equal(ui.device().open,false);
+  assert.equal(ui.node('pairing-image').getAttribute('src'),null);
+  assert.equal(ui.calls.length,1);
+  b.enabled=true;
+  ui.update(aggregate());await ui.flush();
+  assert.equal(ui.device().open,true);
+  assert.equal(ui.calls.at(-1).profile_id,b.profile_id);
+  Object.assign(phone,{remote_status:'active',trusted:true,allowed:true});
+  await ui.directoryChanged();
+  assert.equal(ui.node('device-title').textContent,'Pairing successful');
+  assert.equal(ui.node('delete').hidden,true);
+  assert.equal(ui.node('device-editor').hidden,true);
+  assert.equal(ui.context.document.activeElement,ui.node('device-done'));
+  ui.node('device-done').onclick();
+  assert.equal(ui.device().open,false);
+  assert.ok(ui.calls.every(op=>op.action==='devices'));
+});
+
+test('an open QR is withdrawn on expiry, failed verification, or a changed connection',async()=>{
+  for(const reason of ['expiry','failure','connection']){
+    const {ui,a,aggregate}=multipleAccounts();
+    const now=ui.context.Date.now();
+    a.pairing_requests=[{binding_id:'phone',requested_at_ms:now,expires_at_ms:now+600000}];
+    ui.setRequest(()=>({devices:[{binding_id:'phone',device_name:'phone',proof_verified:true,remote_status:'pending',
+      pairing_image:'data:image/png;base64,AAAA',pairing_code:'synthetic'}]}));
+    ui.update(aggregate());await ui.flush();
+    assert.equal(ui.device().open,true);
+    if(reason==='expiry')await ui.tick(600001);
+    if(reason==='failure'){
+      ui.setRequest(()=>{throw Error('offline');});
+      await ui.directoryChanged();
+    }
+    if(reason==='connection'){delete a.pairing_requests;a.connection_generation++;ui.update(aggregate());}
+    assert.equal(ui.device().open,false,reason);
+    assert.equal(ui.node('pairing-image').getAttribute('src'),null);
+    assert.ok(ui.calls.every(op=>op.action==='devices'));
+  }
+});
+
+test('stale pairing replies and unverified or revoked directory rows never reveal a QR code',async()=>{
+  for(const condition of ['proof','scanned','revoked','generation','account','expired']){
+    const {ui,c,aggregate}=multipleAccounts();
+    const now=ui.context.Date.now();
+    c.pairing_requests=[{binding_id:'phone',requested_at_ms:now,expires_at_ms:now+600000}];
+    const device={binding_id:'phone',device_name:'phone',proof_verified:condition!=='proof',remote_status:'pending',
+      scan_verified:condition==='scanned',device_revoked:condition==='revoked',pairing_image:'data:image/png;base64,AAAA',pairing_code:'synthetic'};
+    let finish;
+    ui.setRequest(()=>new Promise(resolve=>{finish=resolve;}));
+    ui.update(aggregate());await ui.flush();
+    if(condition==='generation'){c.connection_generation++;delete c.pairing_requests;ui.update(aggregate());}
+    if(condition==='expired')await ui.tick(600001);
+    finish({devices:[device],...(condition==='account'?{account_id:'wrong-account'}:{})});
+    await ui.flush();
+    assert.equal(ui.device().open,false,condition);
+    assert.equal(ui.node('pairing-image').getAttribute('src'),null);
+    assert.ok(ui.calls.every(op=>op.action==='devices'));
+  }
+});
 
 test('multiple saved accounts keep the add entry and toggle only the selected connection',async()=>{
   const {ui,a,b,c,selector,toggle}=multipleAccounts();

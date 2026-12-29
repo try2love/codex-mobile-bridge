@@ -30,19 +30,21 @@ class ChatCustomizationPreview {
   }
   rows(){
     const t=text=>BridgeI18n.t(text),running=['inProgress','needsInput','needsApproval'].includes(this.state);
-    const command='npm test -- --runInBand',output='PASS  tests/chat-layout.test.js\n  ✓ preserves the reading position\n  ✓ keeps the draft when changing tabs\n\nTests:  12 passed, 12 total';
+    const failed=this.state==='failed',stopped=failed||this.state==='interrupted';
+    const command='npm test -- --runInBand',output=failed?'FAIL  tests/chat-layout.test.js\nTimeout':running?'RUNS  tests/chat-layout.test.js':'PASS  tests/chat-layout.test.js\n  ✓ preserves the reading position\n  ✓ keeps the draft when changing tabs\n\nTests:  12 passed, 12 total';
     const common={turnId:'layout-preview',turnStatus:running?'inProgress':this.state,turnStartedAt:this.started,turnCompletedAt:running?null:this.started+46000,timestamp:new Date(this.started).toISOString(),version:this.state};
     const rows=[
       {key:'preview-user',role:'user',text:this.prompt||t('请优化移动端会话布局，并检查文件变更和子智能体状态。'),editable:true},
-      {key:'preview-commentary',role:'assistant',phase:'commentary',text:t('我先检查页面布局，再运行测试验证交互。')},
       {key:'preview-reasoning',role:'activity',kind:'reasoning',text:t('保留用户输入和阅读位置，让窄屏和宽屏分别使用适合的布局。')},
-      {key:'preview-command',role:'activity',kind:'commandExecution',text:command+'\n\n'+output,activityInputLength:command.length,activityOutputOffset:command.length+2},
+      {key:'preview-command',role:'activity',kind:'commandExecution',status:running?'inProgress':this.state,text:command+'\n\n'+output,activityInputLength:command.length,activityOutputOffset:command.length+2},
+      {key:'preview-commentary',role:'assistant',phase:'commentary',text:t('接下来检查横屏切换时的阅读位置。')},
       {key:'preview-agent',role:'activity',text:'',agentEvent:{event:'observed',agents:[{id:'layout-preview-reviewer',name:'reviewer',status:running?'running':this.state==='completed'?'completed':'interrupted'}]}},
       {key:'preview-answer',role:'assistant',phase:'final_answer',model:'GPT',effort:'medium',forkable:true,text:running?t('正在核对窄屏布局和键盘操作。'):this.state==='interrupted'?t('运行已停止，可以继续修改并发送消息。'):t('已完成布局调整。\n\n- 输入与操作按钮分别排列。\n- 运行过程可以独立展开。\n- 文件变更和子智能体状态可直接查看。')},
       {key:'preview-files',role:'fileChanges',fileSummary:{count:2,added:14,removed:3,basis:'net',files:[{path:'src/chat-layout.css',added:10,removed:2},{path:'tests/chat-layout.test.js',added:4,removed:1}]}},
       {key:'preview-next',role:'user',turnId:'layout-preview-next',turnStatus:'completed',text:t('再检查一下宽屏上的显示效果。'),editable:false}
     ];
-    return rows.filter(row=>!running||!['preview-files','preview-next'].includes(row.key)).map((row,index)=>({...common,...row,order:index}));
+    if(failed)rows.push({key:'preview-error',role:'error',text:t('测试超时，请检查运行日志。')});
+    return rows.filter(row=>!((running||stopped)&&['preview-files','preview-next'].includes(row.key)||failed&&row.key==='preview-answer')).map((row,index)=>({...common,...row,order:index}));
   }
   paint(){
     const timeline=this.timeline,top=this.viewport.scrollTop,rows=this.rows();
@@ -54,12 +56,28 @@ class ChatCustomizationPreview {
     for(const row of rows){
       timeline.rows.set(row.key,{row});
       if(row.role==='activity')timeline.details.set(row.key,{version:row.version,text:row.text,next:null,activityInputLength:row.activityInputLength,activityOutputOffset:row.activityOutputOffset});
-      const element=timeline.renderRow(row,row.kind==='commandExecution');element.dataset.key=row.key;timeline.nodes.set(row.key,{node:element});
+      const element=timeline.renderRow(row);element.dataset.key=row.key;timeline.nodes.set(row.key,{node:element});
     }
     syncChatMessageNodes(this.messages,chatNodesWithTurnCompletions(this.messages,rows.map(row=>timeline.nodes.get(row.key).node),rows,timeline.foldOptions(false)));
     timeline.refreshActions();this.requestCard();this.viewport.scrollTop=top;this.send.textContent=BridgeI18n.t(this.state==='inProgress'?'停止':'发送');this.refresh();
   }
   setState(state){this.state=state;this.paint();this.onState?.(state);}
+  previewFolding(phase,key){
+    if(this.state!==phase)this.setState(phase);
+    const turn=this.messages.querySelector('.chat-turn-completion');
+    if(!turn)return;
+    const group=this.messages.querySelector('.chat-process-group:not(.is-prose)');
+    const target=phase==='completed'&&this.layout()==='wide'&&turn.__chatOpen&&key!=='processDefault'&&group?group:turn;
+    // Measure in normal flow so a pinned clock doesn't obscure the preview.
+    const position=turn.style.position;turn.style.position='static';
+    const top=target.getBoundingClientRect().top-this.viewport.getBoundingClientRect().top;
+    turn.style.position=position;
+    this.viewport.scrollTop+=top-12;
+    // The sample can be within the normal follow-latest threshold. Keep the
+    // selected tier in view through the resize caused by opening its details.
+    this.timeline.following=false;
+    this.timeline.restore(null,false);
+  }
   refresh(){
     const p=BridgeChatCustomization.preferences(this.surface);
     const compact=this.layout()==='narrow';

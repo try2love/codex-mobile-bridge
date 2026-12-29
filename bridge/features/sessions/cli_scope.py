@@ -27,6 +27,22 @@ class CliScope:
         except (OSError, ValueError):
             return {}
 
+    def can_unload_local(self):
+        """Passive list hint only. Do not start a CLI or connect to another host."""
+        from bridge.clients.codex.cli_session import _managed_cli
+        cli = self.bridge.cli_sessions
+        info = getattr(cli.client, 'server_info', None)
+        if cli.alias is not None or not info:
+            return False
+        try:
+            executable = _managed_cli(cli.home)
+            if not executable:
+                return False
+            generation = read_daemon_environment(cli.home, executable, (), require_home=True)[1]
+            return graceful_restart_supported(info, cli.home, executable, generation)
+        except (OSError, ValueError):
+            return False
+
     def preview(self, thread, key):
         if self.target is not None:
             try:
@@ -36,7 +52,7 @@ class CliScope:
         force = self.bridge.cli_force
         try:
             cli = force._scope()
-            preview, executable, *_ = force._snapshot(cli, thread, key, self.bridge._cli_recovery_record())
+            preview, executable, generation, *_ = force._snapshot(cli, thread, key, self.bridge._cli_recovery_record())
         except (OSError, ValueError, KeyError):
             return {'canRelease': False, 'canForce': False, 'message': '当前无法核验原 CLI 配置与进程。'}
         preview.update(canRelease=False, message='将释放此配置的整个共享 CLI 服务，包含其它连接和未列出的任务；默认等待安全结束。')
@@ -44,7 +60,7 @@ class CliScope:
             with closing(CodexAppServer(cli.client.socket_path, cli=executable,
                                         client_name='codex-mobile-bridge-target-check')) as probe:
                 info = probe.connect(timeout=2)
-                preview['canRelease'] = graceful_restart_supported(info) and Path(info.get('codexHome', '')).resolve() == cli.home.resolve()
+                preview['canRelease'] = graceful_restart_supported(info, cli.home, executable, generation)
         except (OSError, AppServerError):
             pass
         return preview
@@ -178,8 +194,8 @@ class CliScope:
             try:
                 with closing(CodexAppServer(cli.client.socket_path, cli=executable,
                                             client_name='codex-mobile-bridge-final-idle-check')) as probe:
-                    if not graceful_restart_supported(probe.connect()):
-                        raise ReleaseNotSent('此原生版本尚未核验正常排空能力')
+                    if not graceful_restart_supported(probe.connect(), cli.home, executable, generation):
+                        raise ReleaseNotSent('此原生服务尚未核验正常排空能力')
                     LocalCliSync.check_idle_daemon(probe, cli.home)
                     preserved, observed = self.release_environment(cli, executable, probe)
                     if observed != generation:

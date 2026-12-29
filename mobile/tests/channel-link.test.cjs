@@ -171,3 +171,22 @@ test('traffic invalidates older proof failure and public or rejected responses n
     await window.fetch(pub+'/api/'+path);assert.equal(link.down,true,path+' '+status);
   }
 });
+
+test('document-start routing preserves the cloud host installed before DOMContentLoaded', async () => {
+  const local='http://127.0.0.1:41981', grant='b'.repeat(32), seen=[];
+  const {window,link,calls}=fixture({current:local,rows:[]},async(input,options)=>{
+    const request=new Request(input,options);
+    seen.push([request.url,request.headers.get('X-CMB-Cloud-View')]);
+    return new Response('{}');
+  });
+  // ArkWeb injects channel-link before the page parses the cloud host. The
+  // mobile UI starts routing later, after the host has wrapped fetch.
+  const host=fs.readFileSync(require.resolve('../shared/cloud/src/host.js'),'utf8');
+  vm.runInNewContext(host,{window,URL,Request,Headers,location:new URL(local+'/#cmb-cloud='+grant),
+    history:{replaceState(){}},sessionStorage:{setItem(){}}});
+  link.start();link.check('network');
+  await window.fetch(local+'/api/auth');
+  await window.fetch('https://other.invalid/api/auth');
+  assert.deepEqual(seen,[[local+'/api/auth',grant],['https://other.invalid/api/auth',null]]);
+  assert.deepEqual(calls,[]);
+});

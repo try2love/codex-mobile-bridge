@@ -36,7 +36,7 @@ class FakeClient:
     def connect(self):
         return self.server_info
 
-    def is_loaded(self, thread_id):
+    def is_loaded(self, thread_id, *, timeout=15):
         return self.loaded
 
     def request(self, method, params, **kwargs):
@@ -172,6 +172,40 @@ class CliSessionTests(unittest.TestCase):
         self.assertEqual((turns[0]['startedAt'], turns[0]['completedAt']), (stamp, stamp + 125000))
         self.assertIsNone(turns[1]['completedAt'])
 
+    def test_native_sleep_clock_uses_event_envelopes_and_stops_on_item_completion(self):
+        self.sessions.attach('thread-a', explicit=True)
+        item = {'id': 'pause', 'type': 'sleep', 'durationMs': 90000}
+        stamp = 1794211440000
+        self.sessions._event({'method': 'turn/started', 'params': {'threadId': 'thread-a',
+                              'turn': {'id': 'turn-1', 'status': 'inProgress', 'startedAt': stamp / 1000}}})
+        for method, timing, expected in [
+                ('item/started', {'startedAtMs': stamp}, {'startedAt': stamp, 'running': True}),
+                ('item/completed', {'completedAtMs': stamp + 12345}, {'elapsedMs': 12345})]:
+            self.sessions._event({'method': method, 'params': {'threadId': 'thread-a', 'turnId': 'turn-1',
+                                                             'item': item, **timing}})
+            turn = normalize_state(self.states[-1][1])['turns'][0]
+            self.assertEqual(turn['messages'][-1]['sleep'], {'durationMs': 90000, **expected})
+            self.fake.thread.update(status={'type': 'active'}, turns=[
+                {'id': 'turn-1', 'status': 'inProgress', 'startedAt': stamp / 1000, 'items': [dict(item)]}])
+            self.sessions.refresh('thread-a')
+            refreshed = normalize_state(self.states[-1][1])['turns'][0]['messages'][-1]
+            self.assertEqual(refreshed['sleep'], {'durationMs': 90000, **expected})
+        # A thread/read snapshot can lag the item's completion event.
+        stale = {'startedAtMs': stamp, 'isInProgress': True}
+        self.fake.thread['turns'][0]['itemTimingsById'] = {'pause': stale}
+        self.sessions.refresh('thread-a')
+        refreshed = normalize_state(self.states[-1][1])['turns'][0]['messages'][-1]
+        self.assertEqual(refreshed['sleep'], {'durationMs': 90000, 'elapsedMs': 12345})
+        stale['startedAtMs'] = stamp + 15000
+        self.sessions.refresh('thread-a')
+        restarted = normalize_state(self.states[-1][1])['turns'][0]['messages'][-1]
+        self.assertEqual(restarted['sleep'], {'durationMs': 90000, 'startedAt': stamp + 15000, 'running': True})
+        del self.fake.thread['turns'][0]['itemTimingsById']
+        self.fake.thread['turns'][0]['items'] = [dict(item, durationMs=15000)]
+        self.sessions.refresh('thread-a')
+        self.assertEqual(normalize_state(self.states[-1][1])['turns'][0]['messages'][-1]['sleep'], {'durationMs': 15000})
+        self.assertNotIn('startedAtMs', item)
+
     def test_resuming_same_native_turn_clears_previous_completion_clock(self):
         self.sessions.attach('thread-a', explicit=True)
         for method, turn in (
@@ -243,12 +277,12 @@ class CliSessionTests(unittest.TestCase):
             self.sessions._check_identity('thread-a')
         self.assertNotIn('thread-a', self.sessions.joined)
 
-    def test_terminal_error_release_uses_verified_current_connection_version(self):
+    def test_terminal_error_release_requires_a_final_turn_on_the_same_connection(self):
         self.sessions.attach('thread-a', explicit=True)
         token = self.sessions.metadata['thread-a']['connectionToken']
         self.fake.thread['status'] = {'type': 'systemError'}
         self.fake.server_info['userAgent'] = 'codex-mobile-bridge-cli/0.163.0 (fixture)'
-        with self.assertRaisesRegex(ValueError, '版本'):
+        with self.assertRaisesRegex(ValueError, '尚未确认结束'):
             self.sessions.release_connection('thread-a', token)
         self.assertFalse(any(method == 'thread/unsubscribe' for method, _ in self.fake.sent))
         request = self.fake.request
@@ -257,7 +291,6 @@ class CliSessionTests(unittest.TestCase):
                 return {'data': [{'id': 'failed', 'status': 'failed', 'completedAt': 1794332820}]}
             return request(method, params, **kwargs)
         self.fake.request = completed
-        self.fake.server_info['userAgent'] = 'codex-mobile-bridge-cli/0.168.0 (fixture)'
         self.assertEqual(self.sessions.release_connection('thread-a', token)['status'], 'detached')
         self.assertNotIn('thread-a', self.sessions.joined)
 
@@ -447,6 +480,66 @@ class CliSessionTests(unittest.TestCase):
         self.assertEqual(connection['_check']()['status'], 'released')
         self.assertEqual([method for method, _ in self.fake.sent[before:]], ['thread/read'])
         self.assertFalse(self.sessions.cli_connections())
+
+    def ssh_loaded_fixture(self):
+        self.sessions.alias = 'fixture'
+        self.sessions._start_daemon = Mock(side_effect=AssertionError('must not launch a daemon'))
+        self.fake.server_info.update(codexHome='/remote/.codex')
+        path = '/remote/.codex/sessions/original.jsonl'
+        self.fake.thread.update(path=path, sessionId='original')
+        self.saved = dict(id='thread-a', origin='cli', originator='Codex Desktop', source='vscode',
+                          thread_source='cli', cwd='/original/project', model_provider='original-provider',
+                          rollout_path=path, home='/remote/.codex')
+        self.sessions.store = SimpleNamespace(cli_identity=Mock(return_value=self.saved))
+
+    def test_ssh_foreground_join_reuses_only_the_loaded_thread(self):
+        self.ssh_loaded_fixture()
+        guard = Mock()
+        state = self.sessions.attach('thread-a', explicit=True, loaded_guard=guard)
+        self.assertEqual(state['id'], 'thread-a')
+        guard.assert_called_once_with()
+        self.assertEqual([params for method, params in self.fake.sent if method == 'thread/resume'],
+                         [{'threadId': 'thread-a', 'excludeTurns': True}])
+        self.assertEqual(len(self.sessions.cli_connections()), 1)
+        self.sessions.attach('thread-a', explicit=True, loaded_guard=guard)
+        self.assertEqual([m for m, _ in self.fake.sent].count('thread/resume'), 1)
+
+    def test_ssh_foreground_join_never_starts_cold_or_uses_a_changed_identity(self):
+        self.ssh_loaded_fixture()
+        guard = Mock()
+        self.fake.loaded = False
+        self.assertIsNone(self.sessions.attach('thread-a', explicit=True, loaded_guard=guard))
+        self.assertFalse(self.fake.sent)
+        self.fake.loaded = True
+        for field, changed in [('home','/other'),('origin','ide'),('originator','codex-tui'),('archived',1),
+                               ('model_provider','changed'),('cwd','/elsewhere'),('rollout_path','/other')]:
+            with self.subTest(field=field), patch.dict(self.saved, {field:changed}), self.assertRaises(AppServerError):
+                self.sessions.attach('thread-a', explicit=True, loaded_guard=guard)
+        for field, changed in [('canAcceptDirectInput',False),('status',{'type':'notLoaded'}),('path',None)]:
+            with self.subTest(field=field), patch.dict(self.fake.thread, {field:changed}), self.assertRaises(AppServerError):
+                self.sessions.attach('thread-a', explicit=True, loaded_guard=guard)
+        self.fake.is_loaded = Mock(side_effect=[True,False])
+        self.assertIsNone(self.sessions.attach('thread-a', explicit=True, loaded_guard=guard))
+        self.fake.connect = Mock(side_effect=AppServerUnavailable('closed'))
+        with self.assertRaises(AppServerUnavailable):
+            self.sessions.attach('thread-a', explicit=True, loaded_guard=guard)
+        self.assertTrue(all(m == 'thread/read' for m,_ in self.fake.sent))
+        self.assertFalse(self.sessions.joined)
+
+    def test_ssh_foreground_join_checks_response_before_publishing(self):
+        self.ssh_loaded_fixture()
+        request = self.fake.request
+        def changed(method, params, **kw):
+            result = request(method, params, **kw)
+            if method == 'thread/resume':
+                result['thread']['sessionId'] = 'other'
+            return result
+        self.fake.request = changed
+        with self.assertRaises(AppServerError):
+            self.sessions.attach('thread-a', explicit=True, loaded_guard=lambda: None)
+        self.assertFalse(self.sessions.joined)
+        self.assertFalse(self.states)
+        self.assertEqual(self.fake.sent[-1][0], 'thread/unsubscribe')
 
     def test_loaded_thread_preserves_identity(self):
         state = self.sessions.attach('thread-a', explicit=True)
@@ -1070,11 +1163,17 @@ class CliSessionTests(unittest.TestCase):
                 return {'config':{'openai_base_url':'http://127.0.0.1:3425/backend-api/codex'}}
             if method=='account/read':
                 return {'account':{'type':'chatgpt'},'requiresOpenaiAuth':True}
+            if method=='model/list':
+                return {'data':[{'model':'native-model','supportedReasoningEfforts':[
+                    {'reasoningEffort':'future-7'},None,{'reasoningEffort':'future-7'},'bad value'],
+                    'defaultReasoningEffort':'future-7'}]}
             return original(method,params,**kwargs)
         self.fake.request=request
         result=self.sessions.get_kind('thread-a','models')
         self.assertEqual(result['modelSource'],'codex')
         self.assertEqual(result['models'][0]['id'],'native-model')
+        self.assertEqual(result['models'][0]['efforts'],['future-7'])
+        self.assertEqual(result['models'][0]['defaultEffort'],'future-7')
         self.assertFalse(any(method=='turn/start' for method,_ in self.fake.sent))
 
     def test_native_goal_unknown_result_is_not_replayed(self):

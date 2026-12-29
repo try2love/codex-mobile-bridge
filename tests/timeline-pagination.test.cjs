@@ -34,6 +34,17 @@ function scrollFixture(){
  ui.sequence=1;ui.epoch='test';ui.before='test.oldest';ui.hasMore=true;ui.lastTop=3200;
  return {ui,viewport,requests,resize:()=>resize(),emit:(type,event={})=>listeners.get(type)?.({target:viewport,...event})};
 }
+test('a scroll while redisplaying a hidden chat cannot cancel following or trigger a history request',()=>{
+ const f=scrollFixture();
+ try{
+  f.ui.lastTop=f.viewport.scrollTop=9400;
+  f.viewport.clientHeight=0;f.resize();
+  f.viewport.clientHeight=600;f.viewport.scrollTop=0;f.emit('scroll');
+  assert.equal(f.ui.following,true);assert.equal(f.requests.length,0);
+  f.resize();assert.equal(f.viewport.scrollTop,f.viewport.scrollHeight);
+  f.viewport.scrollTop=9364;f.emit('scroll');assert.equal(f.ui.following,false);
+ }finally{f.ui.dispose();}
+});
 test('an explicit 36px upward read near the bottom disables following before resize',()=>{
  const f=scrollFixture();
  try{f.ui.following=true;f.ui.lastTop=9400;f.viewport.scrollTop=9364;f.emit('scroll');assert.equal(f.ui.following,false);f.viewport.scrollHeight=12000;f.resize();assert.equal(f.viewport.scrollTop,9364);}
@@ -75,7 +86,7 @@ function persistentFixture(){
  vm.runInContext(fs.readFileSync('web/features/chat/timeline-sync.js','utf8'),ctx);
  vm.runInContext(fs.readFileSync('web/features/chat/timeline.js','utf8'),ctx);const Type=vm.runInContext('ChatTimeline',ctx);
  const ui=Object.assign(Object.create(Type.prototype),{cacheKey:'synthetic-history',sequence:-1,epoch:'',generation:0,windowRevision:0,rows:new Map(),nodes:new Map(),files:new Map(),details:new Map(),abort:new AbortController(),older:{},newer:{},following:true,
-  container:{classList:{toggle(){}},children:[],replaceChildren(){this.children=[];},querySelectorAll(){return [];}},viewport:{removeEventListener(){}},resize:{disconnect(){}},
+  container:{classList:{toggle(){}},children:[],replaceChildren(){this.children=[];},querySelectorAll(){return [];}},viewport:{removeEventListener(){}},stopObserving(){},
   active:()=>true,read:()=>new Promise(resolve=>freshResolve=resolve),renderMeta:value=>meta.push(value),renderRow:()=>({dataset:{}}),capture(){},refreshActions(){},historyStatus(){},restore(){},updates(){},status(){}});
  return {ui,writes,meta,cached:value=>cachedResolve(value),fresh:value=>freshResolve(value)};
 }

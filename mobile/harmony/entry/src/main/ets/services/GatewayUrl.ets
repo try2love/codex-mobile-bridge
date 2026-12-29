@@ -6,6 +6,7 @@ export class GatewayUrl {
       throw new Error('请填写完整的 HTTP 或 HTTPS 网关地址');
     }
     const parsed = url.URL.parseURL(value);
+    if (parsed.port === '0' || Number(parsed.port) > 65535) { throw new Error('请填写完整的 HTTP 或 HTTPS 网关地址'); }
     if (parsed.username || parsed.password || !parsed.hostname) {
       throw new Error('网关地址不应包含账号信息');
     }
@@ -41,12 +42,19 @@ export class GatewayUrl {
     return GatewayUrl.parse(value).pathname.slice(GatewayUrl.parse(base).pathname.replace(/\/$/, '').length);
   }
 
+  static pairingToken(value: string): string {
+    const hash = value.indexOf('#');
+    if (hash < 0) { return ''; }
+    const match = value.slice(hash).match(/^#pair=([A-Za-z0-9_-]{43})(?:&transfer=local)?$/);
+    return match ? match[1] : '';
+  }
+
   static connection(value: string): string {
     const trimmed = value.trim();
     const hash = trimmed.indexOf('#');
     const base = GatewayUrl.origin(hash < 0 ? trimmed : trimmed.slice(0, hash));
     const fragment = hash < 0 ? '' : trimmed.slice(hash);
-    if (fragment && !/^#pair=[A-Za-z0-9_-]{43}$/.test(fragment)) {
+    if (fragment && !GatewayUrl.pairingToken(fragment)) {
       throw new Error('请使用电脑网关提供的配对二维码');
     }
     return base + '/' + fragment;
@@ -57,6 +65,13 @@ export class GatewayUrl {
     if (!thread || thread.length > 512 || host.length > 256 || /[\u0000-\u001f\u007f]/.test(thread + host) ||
       (!desktop && (host.startsWith('desktop:') || !/^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$/.test(thread)))) { throw new Error('通知聊天地址无效'); }
     return GatewayUrl.origin(base) + '/#' + encodeURIComponent(thread).replace(/~/g, '%7E') + '~' + encodeURIComponent(host).replace(/~/g, '%7E');
+  }
+
+  static passwordLogin(base: string, requested: string): string {
+    if (GatewayUrl.origin(base) !== base || base.endsWith('.cloud.codexbridge.invalid') ||
+      !GatewayUrl.sameOrigin(requested, base)) { throw new Error('聊天链接无效'); }
+    const fragment = GatewayUrl.parse(requested).hash;
+    return base + '/?login=password' + (/^#(?:pair=|cmb-cloud=)/.test(fragment) ? '' : fragment);
   }
 
   static sameOrigin(value: string, base: string): boolean {

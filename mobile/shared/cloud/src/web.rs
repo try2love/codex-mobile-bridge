@@ -19,7 +19,25 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 include!(concat!(env!("OUT_DIR"), "/assets.rs"));
-type Body = UnsyncBoxBody<Bytes, std::io::Error>;
+
+pub(super) fn direct_asset(path: &str, origin: &str) -> Response<Body> {
+    if let Some((policy, data)) = renderer(path) {
+        let mut frame = bytes(200, "text/html; charset=utf-8", Bytes::from_static(data));
+        let Ok(value) = policy.replace("{origin}", origin).parse() else {
+            return failure(500, "Invalid renderer policy");
+        };
+        frame.headers_mut().insert("Content-Security-Policy", value);
+        return frame;
+    }
+    let file = if path == "/cmb-cloud-host.js" {
+        Some(("application/javascript", include_bytes!("host.js").as_slice()))
+    } else { asset(path) };
+    match file {
+        Some((mime, data)) => bytes(200, mime, Bytes::from_static(data)),
+        None => failure(404, "Not found"),
+    }
+}
+pub(super) type Body = UnsyncBoxBody<Bytes, std::io::Error>;
 struct View {
     profile: String,
     entry: Entry,
@@ -319,13 +337,13 @@ async fn listen(
         shutdown,
     ))
 }
-fn bytes(status: u16, mime: &str, data: Bytes) -> Response<Body> {
+pub(super) fn bytes(status: u16, mime: &str, data: Bytes) -> Response<Body> {
     Response::builder().status(status).header("Content-Type",mime).header("Cache-Control","no-store")
         .header("X-Content-Type-Options","nosniff").header("Referrer-Policy","no-referrer")
         .header("Content-Security-Policy","default-src 'self'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
         .body(Full::new(data).map_err(|never|match never {}).boxed_unsync()).unwrap()
 }
-fn failure(code: u16, reason: &str) -> Response<Body> {
+pub(super) fn failure(code: u16, reason: &str) -> Response<Body> {
     bytes(
         code,
         "application/json",

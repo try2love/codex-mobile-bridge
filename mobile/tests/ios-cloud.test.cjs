@@ -58,3 +58,56 @@ test('a verified cloud loopback view keeps direct gateway settings and uses a pr
   assert.match(open, /self\.connect\(target, address: connection\.archiveOrigin, cloud: connection\)/);
   assert.doesNotMatch(open, /UIApplication\.shared\.open|SFSafariViewController/);
 });
+
+test('iOS uses the native language for direct and cloud workspaces without replacing the active WebView', () => {
+  const settings = method('private func populateSettings(', 'private func refreshCachedUpdate(');
+  assert.match(settings, /UISegmentedControl\(items: \["简体中文", "English"\]\)/);
+  assert.match(settings, /defaults\.set\(language, forKey: "bridge-language"\)/);
+  assert.match(settings, /GatewayURL\.same\(url, self\.documentAddress\)[\s\S]*?BridgeNativeLanguage\?\.apply/);
+  const prompt = method('if prompt == "codexbridge-language:"', 'guard prompt == "codexbridge-copy:"');
+  assert.match(prompt, /webView === web, frame\.isMainFrame,[\s\S]+GatewayURL\.same\(source, documentAddress\)[\s\S]+GatewayURL\.same\(current, documentAddress\)/);
+  assert.ok(prompt.indexOf('completionHandler(MobileStrings.language)') > prompt.indexOf('GatewayURL.same(current, documentAddress)'));
+  assert.match(prompt, /guard \["zh", "en"\]\.contains\(language\)/);
+  assert.match(method('private func appIconsMenu()', 'private func uuContext()'), /collapsed \? "eye" : "eye\.slash"/);
+});
+
+test('iOS lets people return to the notification computer picker and rejects stale contents', () => {
+  const inbox = method('@objc private func inbox()', '@objc private func active()');
+  assert.doesNotMatch(inbox, /knownConnection\(origin\)/);
+  assert.match(inbox, /notificationOrigins \+ paired/);
+  assert.match(inbox, /sheet\.pushViewController\(page/);
+  assert.match(inbox, /status\.superview === content/);
+  assert.match(inbox, /self\.bindingRevision == revision/);
+  assert.match(inbox, /self\.notificationCloud\(address\)\?\.binding == cloudBinding/);
+});
+
+test('iOS read-only browsing leaves the exit in the offline shell and handles native navigation failure', () => {
+  const reader = method('private func showOfflineReader(', 'private func dropOfflineReader(');
+  assert.match(reader, /navigation\(home: false\)/);
+  assert.doesNotMatch(reader, /leftBarButtonItem|setNavigationBarHidden\(false/);
+  assert.match(app, /if action == "close" \{\s*if readerAddress == nil \{ exitOfflineHistory\(\)/);
+  for (const failure of ['didFailProvisionalNavigation', 'didFail navigation']) {
+    assert.match(method(failure, '\n    }'), /webView === offlineReader/);
+  }
+});
+
+test('iOS settings use app sections and only clear WebKit network caches after confirmation', () => {
+  const settings = method('private func populateSettings(', 'private func refreshCachedUpdate(');
+  for (const key of ['通知', '系统权限', '应用', '存储空间', '保留的离线记录', '清除离线缓存', '应用更新', '灵动岛与锁屏']) {
+    assert.ok(settings.includes('"' + key + '"'), key);
+  }
+  const clear = method('private func confirmWebCacheClear(', '\n    }');
+  assert.match(clear, /\.cancel/);
+  assert.match(clear, /\.destructive[\s\S]*removeData\(ofTypes: \[WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache\]/);
+  assert.doesNotMatch(clear, /allWebsiteDataTypes|removeItem|WKWebsiteDataTypeCookies|WKWebsiteDataTypeLocalStorage|offlineArchive/);
+  assert.match(read('mobile/ios/BridgePreview.xcodeproj/project.pbxproj'), /AppStorage\.swift in Sources/);
+});
+
+test('iOS preserves an enabled manual entry and renews new endpoints after enrollment', () => {
+  const enroll = method('private func enrollChannels(', 'private var routeTimes');
+  assert.match(enroll, /"unbound"[\s\S]*refreshRoutes\(address/);
+  const open = method('private func openComputer(', 'private func moveChannel(');
+  assert.match(open, /preferenceKey\("channel-mode",\s*address\)/);
+  assert.match(open, /"manual"[\s\S]*\.contains\(address\)[\s\S]*\[address\]/);
+  assert.match(open, /sweep\(address,d,targets:targets/);
+});

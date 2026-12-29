@@ -43,6 +43,16 @@ final class MobileStrings {
   values.put("离线聊天","Offline chats");
   values.put("离线会话","Offline session");
   values.put("保留的离线记录","Retained offline history");
+  values.put("未能验证此信道的登录，已保留当前连接","Could not verify sign-in for this channel. Your current connection is unchanged.");
+  values.put("清理网页缓存","Clear web cache");values.put("清理","Clear");values.put("无法清理网页缓存","Could not clear web cache");
+  values.put("下次打开网页时可能需要重新下载资源。保留登录、草稿和离线记录。","Pages may need to download resources again. Sign-ins, drafts and offline records are kept.");
+  values.put("存储空间","Storage");values.put("正在统计…","Calculating…");
+  values.put("本机数据","Local data");values.put("缓存","Cache");values.put("合计","Total");
+  values.put("离线数据库","Offline database");values.put("数据库日志","Database journals");
+  values.put("网页数据","Web data");values.put("云服务与显示设置","Cloud and display settings");
+  values.put("更新文件","Update files");values.put("其他数据","Other data");
+  values.put("网页缓存","Web cache");values.put("临时下载","Temporary downloads");
+  values.put("代码缓存","Code cache");values.put("其他缓存","Other cache");
   values.put("暂无保留的离线记录","No retained offline history");
   values.put("清除离线缓存","Clear offline cache");
   values.put("同时删除缓存","Also delete the cache");
@@ -291,6 +301,10 @@ values.put("请填写完整的 HTTPS 网关地址，或局域网 HTTP 地址，�
   values.put("暂不可达","Unreachable");
   values.put("再按一次返回退出 App","Press back again to exit");
   values.put("通知收件箱","Notification inbox");
+  values.put("选择电脑","Choose computer");
+  values.put("刷新","Refresh");
+  values.put("清空通知？","Clear notifications?");
+  values.put("电脑暂未连接，请连接后重试","Computer unavailable. Reconnect and try again.");
   values.put("手机设置","Mobile settings");
   values.put("返回电脑列表","Back to computers");
   values.put("账号与接入","Accounts and connections");

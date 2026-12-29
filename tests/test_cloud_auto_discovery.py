@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from bridge.features.network.cloud_account import CloudError, scope
+from bridge.features.network.cloud_account import CloudError, device_name, scope
 from bridge.features.network.cloud_connector import Connector
 from bridge.features.network.cloud_crypto import new_key, public_key
 from bridge.features.notifications.channels import read_json, write_json
@@ -79,6 +79,44 @@ class CloudAutomaticDiscovery(unittest.TestCase):
     def delete_value(self):
         return {'action': 'delete-device', 'origin': self.config['origin'], 'account_id': self.config['account_id'],
                 'gateway_id': self.config['gateway_id'], 'binding_id': self.binding}
+
+    def test_legacy_pair_labels_do_not_hide_the_registered_phone(self):
+        for platform, legacy, model in [('iPhone', 'iOS Codex Bridge', 'iPhone18,3'),
+                                        ('Android phone', 'Android Bridge', 'Pixel 10'),
+                                        ('Phone', 'HarmonyOS Codex Bridge', 'HUAWEI Mate 80')]:
+            record = {'device_name': platform}
+            self.assertEqual(device_name(record, {'device_name': legacy}), platform)
+            self.assertEqual(device_name(record, {'device_name': model}), model)
+            self.assertEqual(device_name(record, {}), platform)
+
+    def test_alias_is_local_scoped_and_never_rewrites_pins_or_permissions(self):
+        self.record['device_name'] = 'Android phone'
+        self.proof['device_name'] = 'Pixel 10'
+        target = {**self.delete_value(), 'action': 'rename-device', 'device_alias': '工作手机'}
+        with self.assertRaisesRegex(CloudError, 'device_proof_unavailable'):
+            self.connector.control(target)
+        self.allow()
+        before = (self.directory / 'cloud-bindings.json').read_bytes()
+        self.connector.accounts.request.reset_mock()
+        self.assertEqual(self.connector.control(target), {'binding_id': self.binding, 'device_alias': '工作手机'})
+        self.connector.accounts.request.assert_not_called()
+        self.assertEqual((self.directory / 'cloud-bindings.json').read_bytes(), before)
+        device = self.connector.control({'action': 'devices'})['devices'][0]
+        self.assertEqual((device['device_name'], device['device_alias']), ('Pixel 10', '工作手机'))
+        self.assertTrue(device['trusted'] and device['allowed'])
+        for key in ('gateway_id', 'account_id', 'binding_id'):
+            with self.assertRaises(CloudError):
+                self.connector.control({**target, key: str(uuid.uuid4())})
+        for name in (None, 'x' * 81, 'x\n', '\u202ebidi'):
+            with self.assertRaisesRegex(CloudError, 'invalid_device_alias'):
+                self.connector.control({**target, 'device_alias': name})
+        self.record['device_name'] = 'Pixel 10 Pro'
+        self.connector.control({**target, 'device_alias': ''})
+        device = self.connector.control({'action': 'devices'})['devices'][0]
+        self.assertEqual((device['device_name'], device['device_alias']), ('Pixel 10 Pro', ''))
+        self.connector.control(target)
+        self.connector.control(self.delete_value())
+        self.assertEqual(read_json(self.directory / 'cloud-device-aliases.json', None), {})
 
     def test_directory_is_not_authority_and_does_not_require_an_online_gateway(self):
         self.connector.ws = None

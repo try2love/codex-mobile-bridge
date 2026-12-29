@@ -1,24 +1,50 @@
 """macOS bundle identities, executable metadata and installation paths."""
+from functools import lru_cache
 import logging
 import plistlib
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 
+from bridge.platforms import stat_fingerprint
+
+
+@lru_cache(maxsize=256)
+def _bundle_metadata(plist, identity):
+    """Keep only public metadata. A hit never substitutes for checking the main executable."""
+    info = plistlib.loads(plist.read_bytes())
+    if not isinstance(info, dict) or stat_fingerprint(plist.stat()) != identity:
+        raise ValueError('invalid application metadata')
+    name = info.get('CFBundleExecutable')
+    if not isinstance(name, str) or Path(name).name != name:
+        raise ValueError('invalid executable')
+    return info.get('CFBundleIdentifier'), name, str(info.get('CFBundleShortVersionString') or '')
+
+
+def _bundle_main(application, identifier=None):
+    """An alias may select a bundle, but both identity and program must come from it."""
+    root = application.resolve(strict=True)
+
+    def member(relative):
+        target = (root/relative).resolve(strict=True)
+        if not target.is_relative_to(root) or not target.is_file():
+            raise ValueError('invalid application bundle member')
+        return target
+
+    plist = member('Contents/Info.plist')
+    actual, name, version = _bundle_metadata(plist, stat_fingerprint(plist.stat()))
+    if identifier is not None and actual != identifier:
+        raise ValueError('invalid application identity')
+    return member(Path('Contents/MacOS')/name), version
+
 
 def bundle(path, identifier):
     try:
-        info = plistlib.loads((path/'Contents/Info.plist').read_bytes())
-        name = info['CFBundleExecutable']
-        if info.get('CFBundleIdentifier') != identifier or not isinstance(name, str) or Path(name).name != name:
-            return None
-        executable = path/'Contents/MacOS'/name
-        if executable.is_file():
-            return {'application': str(path), 'executable': str(executable),
-                    'version': str(info.get('CFBundleShortVersionString', ''))}
+        executable, version = _bundle_main(path, identifier)
+        return {'application': str(path), 'executable': str(executable), 'version': version}
     except ExpatError as exc:
         logging.getLogger(__name__).warning('Skipping invalid application plist %s: %s',
                                             path/'Contents/Info.plist', exc)
-    except (OSError, ValueError, KeyError, plistlib.InvalidFileException):
+    except (OSError, RuntimeError, ValueError, plistlib.InvalidFileException):
         pass
     return None
 
@@ -40,21 +66,18 @@ def candidates(app_names, roots):
 
 
 def bundle_executable(application):
-    info = plistlib.loads((application/'Contents/Info.plist').read_bytes())
-    name = info['CFBundleExecutable']
-    if not isinstance(name, str) or Path(name).name != name:
-        raise ValueError('invalid executable')
-    return (application/'Contents/MacOS'/name).resolve()
+    try:
+        return _bundle_main(application)[0]
+    except (ExpatError, RuntimeError, plistlib.InvalidFileException) as exc:
+        raise ValueError('invalid application bundle') from exc
 
 
 def codex_from_runtime(runtime):
     for parent in runtime.parents:
         if parent.suffix == '.app':
             try:
-                info = plistlib.loads((parent/'Contents/Info.plist').read_bytes())
-                candidate = parent/'Contents/MacOS'/info['CFBundleExecutable']
-                return str(candidate) if candidate.is_file() else ''
-            except (OSError, ValueError, KeyError):
+                return str(bundle_executable(parent))
+            except (OSError, ValueError):
                 return ''
     return None
 

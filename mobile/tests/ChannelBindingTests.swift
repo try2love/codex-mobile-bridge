@@ -3,6 +3,7 @@ import Foundation
 import UIKit
 @preconcurrency import WebKit
 
+enum MobileClientIdentity { static let userAgent = "BridgeMobile/fixture-iOS" }
 private enum DeviceBinding {
     struct Credential {let name:String,token:String;var cookie:String{name+"="+token}}
     static var values=[String:Credential]()
@@ -57,6 +58,8 @@ private func check(_ result:Bool,_ message:String)throws{if !result{throw Failur
 
 @MainActor private final class Fixture:NSObject,WKUIDelegate,WKNavigationDelegate {
     static let name="codex_mobile_session_"+String(repeating:"1",count:24),id=String(repeating:"a",count:32),root=String(repeating:"r",count:64),newRoot=String(repeating:"n",count:64)
+    let offlineArchive=OfflineArchive(url:FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    var directBase:String?
     var origin:String,documentAddress:String,active=true,pageReady=true,generation=1,channelTicket=1,bindingRevision=1
     var channelCookieOwners=[String:UUID]()
     let defaults=MemoryDefaults(),cookies=CookieStore()
@@ -155,6 +158,10 @@ private func check(_ result:Bool,_ message:String)throws{if !result{throw Failur
     static var passed=[String](),details=[String:Any]()
     static func run() async throws{
         let source="https://10.248.248.248:8788",same="https://10.248.248.248:8790",http="http://10.248.248.248:8790",other="https://other-fixture.invalid"
+        let legacyRoutes: [String:Any] = ["endpoints":[http,other,"https://previous.trycloudflare.com"]]
+        try check(GatewayChannels.recognizes(same, in: legacyRoutes), "A saved LAN origin can migrate to HTTPS")
+        try check(!GatewayChannels.recognizes(source, in: legacyRoutes), "A different port is a separate gateway")
+        try check(!GatewayChannels.recognizes("https://new.trycloudflare.com", in: legacyRoutes), "A display preference cannot authorize an unknown tunnel")
         if ProcessInfo.processInfo.environment["CHANNEL_BINDING_FOCUS"]=="ownership" {try await ownershipCases(source,same);return}
         if ProcessInfo.processInfo.environment["CHANNEL_BINDING_FOCUS"]=="concurrent" {try await concurrentCase(source,same,other);return}
         if ProcessInfo.processInfo.environment["CHANNEL_BINDING_FOCUS"]=="seed-diagnostic" {
@@ -180,7 +187,8 @@ private func check(_ result:Bool,_ message:String)throws{if !result{throw Failur
                 let accepted=opening ? fixture.connected==[to]:await fixture.finish()
                 try check(accepted,"same gateway handoff: "+from+" -> "+to+" opening="+String(opening))
                 try check(DeviceBinding.load(to)?.token==GatewayChannels.token(Fixture.root,anchor:from,target:to),"target binding committed")
-                try check(await fixture.cookies.value(to)==GatewayChannels.token(Fixture.root,anchor:from,target:to),"target native cookie")
+                try check(await fixture.cookies.value(DirectGatewayProtocol.secure(to))==GatewayChannels.token(Fixture.root,anchor:from,target:to),"target native cookie")
+                if to==http {try check(await fixture.cookies.value(http)==nil,"LAN destinations only receive Secure cookies")}
                 passed.append("handoff:"+from+"->"+to+":"+String(opening))
             }
         }
@@ -218,6 +226,10 @@ private func check(_ result:Bool,_ message:String)throws{if !result{throw Failur
         let rollback=Fixture(source,same);await rollback.cookies.seed(source,Fixture.root);await rollback.begin(same);await rollback.fail()
         try check(await rollback.cookies.value(source)==Fixture.root,"failed peer restores shared source slot")
         passed.append("peer-failure:rollback-source")
+        let legacy=Fixture(http,source);await legacy.cookies.seed(http,Fixture.root);await legacy.begin(source);await legacy.fail()
+        try check(await legacy.cookies.value(source)==Fixture.root,"legacy rollback retains the signed-in device")
+        try check(await legacy.cookies.value(http)==nil,"legacy rollback must keep Secure")
+        passed.append("peer-failure:secure-legacy-source")
         let later=Fixture(source,same);await later.cookies.seed(source,Fixture.root);await later.begin(same);await later.cookies.seed(source,Fixture.newRoot,httpOnly:true);await later.fail()
         try check(await later.cookies.value(source)==Fixture.newRoot,"rollback preserves a later cookie even before vault refresh")
         passed.append("peer-failure:newer-cookie-preserved")

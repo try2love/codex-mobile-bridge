@@ -138,6 +138,9 @@ class AccessTests(unittest.TestCase):
         files = self.desktop.deployment({'id':'nas'})['files']
         self.assertIn('proxy_pass http://192.168.2.30:8787;', files['nginx.conf'])
         self.assertIn('Host $http_host', files['nginx.conf'])
+        for guide in ('部署说明.md', 'DEPLOYMENT_EN.md'):
+            self.assertIn('X-CMB-Device', files[guide])
+            self.assertIn('X-Forwarded-For', files[guide])
         self.assertIn('127.0.0.1', files['compose.yaml'])
         for changes in [dict(lan=False), dict(proxyUpstream='http://127.0.0.1:8787'),
                         dict(proxyUpstream='http://192.168.2.30:80'), dict(proxyUpstream='http://x/${evil}:8787')]:
@@ -199,11 +202,12 @@ class AccessTests(unittest.TestCase):
         host = urlsplit(expected).netloc
         self.assertEqual(self.desktop.config()['origins'], ['https://'+host])
         request = Handler.__new__(Handler)
-        request.server = SimpleNamespace(hosts={host}, secure_hosts={host}, local_access=False)
+        request.server = SimpleNamespace(hosts={host}, secure_hosts={host}, local_access=False, lan_tls=None)
+        request.client_address = ('::1', 9443)
         request.headers = Message()
         request.headers['Host'] = host
         request.headers['Origin'] = 'https://'+host
-        request.connection = SimpleNamespace(getsockname=lambda: ('2001:db8::10', 8787))
+        request.connection = SimpleNamespace(getsockname=lambda: ('::1', 8787))
         request.command, request.path = 'POST', '/api/test'
         request.check_request(write=True)
         request.headers.replace_header('Origin', 'https://[2001:0db8:0:0:0:0:0:42]:8443')
@@ -480,6 +484,7 @@ class ConcurrentRuntimeTests(unittest.TestCase):
             executable = data/'cloudflared';executable.touch()
             api_ready = threading.Event()
             first_failure = threading.Event()
+            terminated = threading.Event()
             class RetryStream:
                 def __init__(self): self.lines = iter([
                     'failed to request quick Tunnel: Post "https://api.trycloudflare.com/tunnel": EOF',
@@ -491,8 +496,10 @@ class ConcurrentRuntimeTests(unittest.TestCase):
                     first_failure.set()
                     api_ready.wait(3)
                     yield from self.lines
+                    # Keep stdout open while the mock child is still alive.
+                    terminated.wait(10)
             process = MagicMock(stdout=RetryStream(), poll=lambda: None)
-            process.terminate.side_effect = api_ready.set
+            process.terminate.side_effect = lambda: (api_ready.set(), terminated.set())
             tunnel = QuickTunnel(executable, 8787, data, MagicMock())
             starter = threading.Thread(target=tunnel.start)
             try:
@@ -587,9 +594,12 @@ class ConcurrentRuntimeTests(unittest.TestCase):
 
             old_origin = threading.Event()
             new_origin = threading.Event()
-            tunnel.on_origin.side_effect = lambda url: (
-                old_origin.set() if url.endswith('old-network.trycloudflare.com') else new_origin.set()
-            )
+            def origin_changed(url):
+                if url.endswith('old-network.trycloudflare.com'):
+                    old_origin.set()
+                elif url.endswith('new-network.trycloudflare.com'):
+                    new_origin.set()
+            tunnel.on_origin.side_effect = origin_changed
             with patch('bridge.features.network.tunnel.subprocess.Popen',
                        side_effect=[old_process, new_process]):
                 starter = threading.Thread(target=tunnel.start)

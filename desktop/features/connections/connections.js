@@ -16,11 +16,14 @@ function connectionCheckIdentity(row){return JSON.stringify([snapshot?.dataDir,s
 function isLoopbackAddress(url){
   return ['127.0.0.1','localhost','[::1]'].includes(new URL(url).hostname);
 }
-function connectionEntrances(urls,connections=[]){
+function isLanAddress(url,value){
+  return !isLoopbackAddress(url)&&(value?.lanUrls?.includes(url)||url.startsWith('http://'));
+}
+function connectionEntrances(urls,connections=[],value=typeof snapshot==='undefined'?null:snapshot){
   const tailscale=new Set(connections.filter(row=>row.enabled&&row.accessMode==='tailscale').map(row=>row.publicUrl.replace(/\/$/,'')));
   const entries={remote:[],lan:[],local:[]};
   for(const url of urls){
-    const kind=url.startsWith('https://')?'remote':isLoopbackAddress(url)?'local':'lan';
+    const kind=isLoopbackAddress(url)?'local':isLanAddress(url,value)?'lan':'remote';
     const label=kind==='remote'?(tailscale.has(url.replace(/\/$/,''))?'Tailscale':'远程 HTTPS'):kind==='lan'?'局域网':'本机网页';
     entries[kind].push({url,kind,label});
   }
@@ -72,7 +75,7 @@ function renderAddresses(node,urls,{status='',statusAction,interactive=false}={}
 }
 function renderLocalAddresses(value){
   const {preferences,runtime}=value;
-  const urls=runtime.running?value.urls.filter(url=>url.startsWith('http://')):[];
+  const urls=runtime.running?value.urls.filter(url=>isLoopbackAddress(url)||isLanAddress(url,value)):[];
   const localUrl=urls.find(isLoopbackAddress);
   const lanUrls=urls.filter(url=>!isLoopbackAddress(url));
   const status=t(runtime.running?'暂无可用地址':'网关未启动');
@@ -92,15 +95,17 @@ function updateQuickEntry(node,enabled){
   const running=snapshot?.runtime.running;
   const fixed=new Set(snapshot?.preferences.connections.filter(row=>row.enabled).map(row=>row.publicUrl));
   const address=enabled&&running&&snapshot?.quickTunnel?.state==='ready'
-    ? snapshot.urls.find(url=>url.startsWith('https:')&&!fixed.has(url.replace(/\/$/,''))) : '';
+    ? snapshot.urls.find(url=>/^https:\/\/[a-z0-9-]+\.trycloudflare\.com\/?$/i.test(url)&&!fixed.has(url.replace(/\/$/,''))) : '';
   const missingComponent=!address&&snapshot?.cloudflared?.available===false
     && (enabled||quickSetupDataDir===snapshot.dataDir);
   const status=t(missingComponent?'未找到 Cloudflare 组件'
     : !enabled?'由 Cloudflare 提供，重新连接后网址可能变化。'
     : !running?'等待网关启动'
-    : snapshot.quickTunnel?.state==='failed'?snapshot.quickTunnel.message:'正在获取网址…');
+    : '正在获取网址…');
+  const explanation=!missingComponent&&enabled&&running&&snapshot.quickTunnel?.state!=='ready'&&snapshot.quickTunnel?.message
+    ? quickTunnelMessage() : status;
   const statusAction=missingComponent?{label:t('检查 Cloudflare'),open:openCloudflareSetup}:undefined;
-  renderAddresses(node,address?[address]:[],{status,statusAction,interactive:!!address});
+  renderAddresses(node,address?[address]:[],{status:explanation,statusAction,interactive:!!address});
 }
 function renderConnections(connections=snapshot.preferences.connections){
   $('connections').replaceChildren();

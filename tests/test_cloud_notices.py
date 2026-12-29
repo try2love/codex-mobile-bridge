@@ -49,7 +49,7 @@ class CloudNoticeTests(unittest.TestCase):
         outbox = CloudNotifications(directory)
         self.addCleanup(outbox.close)
         mobile = MobileEvents(directory)
-        manager = SimpleNamespace(mobile=mobile, mobile_snapshot=lambda after: {**mobile.read(after), 'enabled': True})
+        manager = SimpleNamespace(mobile=mobile, mobile_snapshot=lambda after: {**mobile.read(after, include_title=True), 'enabled': True})
         updates = MobileUpdates(directory)
         self.addCleanup(updates.close)
         updates.announcements.fetch = lambda: [{'version': '2.2.3', 'notes': 'Fixture release', 'size': 123,
@@ -63,7 +63,8 @@ class CloudNoticeTests(unittest.TestCase):
                                 accounts=SimpleNamespace(request=cloud_request), notifications=outbox,
                                 gateway=SimpleNamespace(notifications=manager, mobile_updates=updates),
                                 secret={'control_private': encoded(desktop_private), 'preview_private': encoded(b'\x04' * 32)})
-        mobile.append(['synthetic-event'], {'id': 'fixture-chat', 'host': 'local'}, 'Example', 'Body', True)
+        mobile.append(['synthetic-event'], {'id': 'fixture-chat', 'host': 'local'}, 'Example', 'Body', True,
+                      session_title='Private chat name')
         request = str(uuid.uuid4())
         signal = {'origin': origin, 'device_id': gateway, 'account_id': account, 'binding_id': binding,
                   'request_id': request, 'operation': 'snapshot', 'access_revision': 4, 'ciphertext': ''}
@@ -71,9 +72,11 @@ class CloudNoticeTests(unittest.TestCase):
         status = rows[-1][2]
         self.assertEqual(status['status'], 200)
         self.assertNotIn('fixture-chat', str(status))
+        self.assertNotIn('Private chat name', str(status))
         ciphertext = status['ciphertext']
         value = json.loads(open_notice(origin, binding, request, 'snapshot_reply', phone_private, desktop_public, ciphertext))
         self.assertEqual(value['events'][0]['threadId'], 'fixture-chat')
+        self.assertEqual(value['events'][0]['sessionTitle'], 'Private chat name')
         self.assertTrue(value['events'][0]['unread'])
         self.assertEqual(value['appUpdate']['releases'][0]['version'], '2.2.3')
         self.assertNotIn('Fixture release', str(status))
@@ -97,6 +100,20 @@ class CloudNoticeTests(unittest.TestCase):
         self.assertFalse(mobile.read()['events'][0]['unread'])
         self.assertEqual(json.loads(open_notice(origin, binding, request, 'read_reply', phone_private, desktop_public,
                                                rows[-1][2]['ciphertext']))['cursor'], value['cursor'])
+
+        home = 'codex:' + 'b' * 32
+        for host in ('local', 'remote', home, 'desktop:claude'):
+            mobile.append([host], {'id': 'fixture-chat', 'host': host}, 'Example', 'Body', True)
+        marker = {'provider': 'codex', 'entry': 'codex', 'streamId': value['streamId'], 'through': mobile.checkpoint()['cursor']}
+        mobile.append(['later'], {'id': 'other', 'host': 'local'}, 'Example', 'Body', True)
+        for change, code in [({'entry': None}, 409), ({'entry': 'all'}, 409), ({'provider': 'claude'}, 409),
+                             ({'host': 'local', 'threadId': 'other'}, 409), ({}, 200)]:
+            request = str(uuid.uuid4())
+            sealed = seal_notice(origin, binding, request, 'read', phone_private, desktop_public,
+                                 json.dumps({**marker, **change}).encode())
+            asyncio.run(reply(owner, socket, {**read_signal, 'request_id': request, 'ciphertext': sealed}))
+            self.assertEqual(rows[-1][2]['status'], code, change)
+        self.assertEqual([row['unread'] for row in mobile.read()['events']], [False, False, False, True, True, True])
 
 
 class CloudNoticeWakeTests(unittest.IsolatedAsyncioTestCase):

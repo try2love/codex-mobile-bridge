@@ -8,7 +8,14 @@
   const syncLanguage = () => {
     if (typeof BridgeI18n === 'undefined') return;
     const language = BridgeI18n.language();
-    if (language !== nativeLanguage && nativePrompt('codexbridge-language:__BRIDGE_CLIPBOARD_TOKEN__', language) === 'saved') nativeLanguage = language;
+    if (language === nativeLanguage) return;
+    // Older gateways apply their own preference after /api/auth. Neither screen
+    // can be edited during bootstrap, so don't save that value as a user choice.
+    if (document.getElementById?.('app')?.hidden && document.getElementById('login')?.hidden) {
+      Promise.resolve().then(() => window.BridgeNativeLanguage.apply(nativeLanguage));
+      return;
+    }
+    if (nativePrompt('codexbridge-language:__BRIDGE_CLIPBOARD_TOKEN__', language) === 'saved') nativeLanguage = language;
   };
   window.BridgeNativeLanguage = {
     get value() { return nativeLanguage; },
@@ -22,7 +29,13 @@
     }
   };
   document.addEventListener('bridge-language', syncLanguage);
-  if (window.BridgeCloudWorkbench) window.BridgeNativeLanguage.apply(nativeLanguage); else syncLanguage();
+  // An existing WebView can reload an injection script created before the user changed languages.
+  const restoreLanguage = () => {
+    if (!['en', 'zh'].includes(nativeLanguage)) return;
+    const current = nativePrompt('codexbridge-language:__BRIDGE_CLIPBOARD_TOKEN__', '');
+    window.BridgeNativeLanguage.apply(['zh', 'en'].includes(current) ? current : nativeLanguage);
+  };
+  if (document.readyState !== 'loading') restoreLanguage();
   let clicked = false;
   document.addEventListener('click', event => {
     clicked = event.isTrusted && !!event.target.closest?.('.message-copy, .code-copy');
@@ -52,5 +65,7 @@
     };
   };
   install();
-  document.addEventListener('DOMContentLoaded', install, { once: true });
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => { install(); restoreLanguage(); }, { once: true });
+  }
 })();

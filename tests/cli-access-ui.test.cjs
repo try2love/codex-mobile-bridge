@@ -50,7 +50,7 @@ test('source selector uses full inventory and preserves its open options across 
   locale='en-US';ctx.renderSourceFilter();assert.equal($('source-filter').rebuilds,rebuilds+1);
   ctx.listSource='wsl';ctx.availableSources=['desktop'];assert.equal(ctx.renderSourceFilter(),true);
   assert.equal($('source-filter-label').hidden,false);assert.equal(ctx.listSource,'wsl');assert.equal(saved.length,0);
-  ctx.clientNavigation.wslSupported=false;ctx.renderSourceFilter();assert.deepEqual($('source-filter').children.map(option=>option.value),['all','cli','ide','desktop']);assert.equal(ctx.listSource,'all');assert.equal(saved.at(-1)[1],'all');
+  ctx.clientNavigation.wslSupported=false;ctx.renderSourceFilter();assert.deepEqual($('source-filter').children.map(option=>option.value),['all','cli','ide','desktop']);assert.equal(ctx.listSource,'all');assert.equal(saved.length,0);
 });
 test('every Codex row identifies its source even with a single-source inventory',()=>{
   const {ctx,$}=fixture();$('list-mode').value='recent';
@@ -185,6 +185,27 @@ test('disconnected native Desktop chat offers initialization and keeps CLI and r
  ctx.renderState({...view,connected:true});assert.equal($('initialize-codex').hidden,true);
  ctx.renderState({...view,access:{source:'cli',runtime:'cli'}});assert.equal($('initialize-codex').hidden,true);
  ctx.currentHost='remote:fixture';ctx.renderState(view);assert.equal($('initialize-codex').hidden,true);
+});
+test('a verified missing launcher directs local desktop chats to initialization only',()=>{
+ const {ctx,$}=fixture(),client={id:'codex',canInitializeDesktop:true,desktopInitializationRequired:true};
+ ctx.clientNavigation.managementClients=()=>[client];
+ const view={connected:false,status:'idle',requests:[],submissions:[],historyComplete:true,rebuildRecommended:true,
+   access:{source:'desktop',runtime:'desktop',canReconnect:true}};
+ ctx.renderState(view);
+ assert.equal($('reconnect').hidden,true);assert.equal($('initialize-codex').hidden,false);
+ assert.match($('notice-text').textContent,/核对桌面任务后初始化连接/);
+ ctx.currentHost='remote:fixture';ctx.renderState(view);
+ assert.equal($('reconnect').hidden,false);assert.equal($('initialize-codex').hidden,true);
+ ctx.currentHost='local';ctx.renderState({...view,access:{source:'cli',runtime:'cli',canReconnect:true}});
+ assert.equal($('reconnect').hidden,false);assert.equal($('initialize-codex').hidden,true);
+ ctx.currentHost='local';ctx.renderState(view);
+ ctx.clientNavigation.provider='codex';ctx.renderSourceFilter=()=>{};ctx.listSource='all';
+ vm.runInContext(extract('clientNavigation.onClientStates=', 'desktopSessions.onListEnter='),ctx);
+ client.enabled=true;client.desktopInitializationRequired=false;
+ ctx.clientNavigation.onClientStates([client]);
+ assert.equal($('reconnect').hidden,false);assert.match($('notice-text').textContent,/建议重建连接/);
+ client.desktopInitializationRequired=true;ctx.clientNavigation.onClientStates([client]);
+ assert.equal($('reconnect').hidden,true);assert.match($('notice-text').textContent,/核对桌面任务后初始化连接/);
 });
 test('desktop router failure offers explicit rebuild and keeps failure plus draft visible',async()=>{
   const {ctx,$}=fixture(),view={host:'local',connected:false,status:'idle',requests:[],submissions:[],historyComplete:true,rebuildRecommended:true,access:{source:'desktop',canReconnect:true}};

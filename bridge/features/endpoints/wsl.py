@@ -22,8 +22,10 @@ from bridge.clients.codex.configuration import magpie_managed
 from bridge.clients.codex.catalog import Catalog, normalize_native_skills
 from bridge.features.sessions import linux_permissions
 from bridge.features.accounts.draft_identity import draft_identity
-from bridge.features.sessions.model import normalize_state, normalize_request, computer_use_approval, context_usage
+from bridge.features.accounts.models import valid_effort, valid_model_id
+from bridge.features.sessions.model import normalize_state, normalize_request, computer_use_approval, context_usage, codex_compaction_ready, model_settings
 from bridge.features.sessions.timeline import Timeline
+from bridge.features.sessions.tool_images import public_turns, timeline_turns
 from bridge.features.sessions import sync as history_sync
 from bridge.features.sessions.store import StoreUnavailable
 from bridge.features.sessions.archive import ArchiveCommands
@@ -99,6 +101,8 @@ class Session:
     def view(self, process_bodies=True):
         with self.condition:
             return {**normalize_state(self.state, self.connected, process_bodies=process_bodies), 'permissionMode': linux_permissions.current_mode(self.state), 'sequence': self.sequence,
+                    'capabilities': {**CAPABILITIES, 'compactSupported': self.connected,
+                                     'compact': self.connected and not self.activating and codex_compaction_ready(self.state)},
                     'loadingHistory': self.loading, 'activating': self.activating, 'error': self.error}
 
 
@@ -297,7 +301,8 @@ class WslEntry(WslFeatures):
                          'threadRuntimeStatus': thread.get('status') or {},
                          'turns': [{**t, 'turnId': t['id'], 'turnStartedAtMs': (t.get('startedAt') or 0) * 1000} for t in turns],
                          'turnHistory': {'history': {'isComplete': not bool(cursor)}}}
-                connected = not self.released_cli.contains(session.id) and thread.get('status', {}).get('type') in ('idle', 'active') and thread.get('canAcceptDirectInput') is True
+                connected = (not self.released_cli.contains(session.id) and thread.get('canAcceptDirectInput') is True
+                             and state['threadRuntimeStatus'].get('type') in ('idle', 'active', 'systemError'))
                 error = None if connected else '点击重新连接即可在此设备恢复会话并继续聊天'
                 if runtime.closed or generation != self.generation:
                     raise IPCError('WSL 原连接已变化')
@@ -396,11 +401,12 @@ class WslEntry(WslFeatures):
         return (rows, available) if include_sources else rows
 
     def _access(self, session=None):
-        connected = bool(session and session.connected)
+        attached = bool(session and session.connected)
+        connected = attached and session.state.get('threadRuntimeStatus', {}).get('type') != 'systemError'
         return {
             'source': 'cli',
             'runtime': 'wsl',
-            'readOnly': not connected,
+            'readOnly': not attached,
             'canSend': connected,
             'canInterrupt': connected,
             'canApprove': connected,
@@ -413,7 +419,7 @@ class WslEntry(WslFeatures):
             'canUseGoal': False,
             'canUseSideChat': False,
             'canEditMessages': False,
-            'reason': None if connected else '点击重新连接以恢复 WSL 会话',
+            'reason': None if attached else '点击重新连接以恢复 WSL 会话',
         }
 
     def _account_draft_state(self, provider):
@@ -534,6 +540,12 @@ class WslEntry(WslFeatures):
             return None
 
     def view(self, identifier, **options):
+        result = self._snapshot(identifier, project_turns=public_turns, **options)
+        messages = [message for turn in result['turns'] for message in turn['messages']]
+        result['files'] = workspace_references(messages, result.get('cwd'), host_files=True)
+        return result
+
+    def _snapshot(self, identifier, *, project_turns, **options):
         process_bodies = options.pop('process_bodies', True)
         session = self.session(identifier, **options)
         result = session.view(process_bodies=process_bodies)
@@ -544,13 +556,13 @@ class WslEntry(WslFeatures):
             result['draftContinuation'] = continuation
         result.update(host=self.host, endpointId=self.host, hostLabel=self.row['label'],
                       files=[], queue=self._queue(identifier), submissions=self._submissions(identifier), goalRuntimeAvailable=False,
-                      capabilities=CAPABILITIES, access=self._access(session),
+                      access=self._access(session),
                       accessManagement='external', forkedFrom=None)
-        result['files'] = workspace_references([message for turn in result['turns'] for message in turn['messages']], result.get('cwd'), host_files=True)
+        result['turns'] = project_turns(result['turns'])
         for turn in result['turns']:
             turn['actionable'] = False
-        result['capabilities'] = {**result['capabilities'], 'compact': result['connected'] and
-                                  result['status'] == 'idle' and not result['requests']}
+        if result['submissions'] or result['requests']:
+            result['capabilities']['compact'] = False
         if not result['connected']:
             result['readOnlyReason'] = result.get('error') or '点击重新连接以恢复 WSL 会话'
         return self._view_features(session, result)
@@ -587,6 +599,7 @@ class WslEntry(WslFeatures):
                 if changed:
                     session.changed()
 
+    @history_sync.with_file_context
     def timeline_read(self, identifier, mode='page', **options):
         sync_mode = options.pop('sync_mode', None)
         session = (self.session(identifier, attach=False) if sync_mode
@@ -606,9 +619,9 @@ class WslEntry(WslFeatures):
             with session.action_lock:
                 session.history_limit += 50
             self._refresh(session)
-        # view() reads write receipts; do not take the entry write gate while
+        # _snapshot() reads write receipts; do not take the entry write gate while
         # holding the session condition (writers acquire them in reverse order).
-        snapshot = self.view(identifier, attach=False, process_bodies=not conversation)
+        snapshot = self._snapshot(identifier, project_turns=timeline_turns, attach=False, process_bodies=not conversation)
         if sync_mode:
             while not snapshot.get('historyComplete'):
                 with session.condition:
@@ -624,7 +637,7 @@ class WslEntry(WslFeatures):
                     self._refresh(session)
                 else:
                     self._sync_saved_history(session, refresh=True)
-                snapshot = self.view(identifier, attach=False, process_bodies=False)
+                snapshot = self._snapshot(identifier, project_turns=timeline_turns, attach=False, process_bodies=False)
                 if len(snapshot.get('turns', ())) <= loaded_turns:
                     break
         with session.condition:
@@ -634,9 +647,7 @@ class WslEntry(WslFeatures):
                 timeline.meta['syncSourceComplete'] = bool(snapshot.get('historyComplete') and not snapshot.get('loadingHistory'))
                 timeline.meta['syncSourceRevision'] = history_sync.digest(session.sync_source_revision)
                 result = history_sync.read(timeline, sync_mode, **options)
-                if sync_mode == 'body' and options.get('fileIndex') is not None:
-                    return {**result, 'files': []}
-                if sync_mode in ('watch', 'process') or result.get('notModified') and sync_mode == 'body':
+                if sync_mode == 'process' or not history_sync.needs_file_references(sync_mode, result):
                     return result
                 messages = result['rows'] if sync_mode != 'body' else [{'role': 'assistant', 'text': result['text']}]
                 return {**result, 'files': workspace_references(messages, snapshot.get('cwd'), host_files=True)}
@@ -726,7 +737,7 @@ class WslEntry(WslFeatures):
             raise IPCError('此 WSL 会话已由其他连接加载，无法核验原 API 路由；请退出原 WSL 服务后重新连接')
         return proof
 
-    def _target(self, identifier, activate=False, managed_control=False):
+    def _target(self, identifier, activate=False, managed_control=False, *, for_compaction=False):
         if not activate and self.released_cli.contains(identifier):
             raise IPCError('CLI 连接已释放，请点击继续会话重新连接')
         metadata = self.store.get(identifier)
@@ -749,7 +760,8 @@ class WslEntry(WslFeatures):
             self._verify_thread(identifier, metadata, thread)
         if (thread.get('id') != identifier or thread.get('parentThreadId') or
                 thread.get('threadSource') == 'subagent' or
-                thread.get('canAcceptDirectInput') is not True or thread.get('status', {}).get('type') not in ('idle', 'active')):
+                thread.get('canAcceptDirectInput') is not True or
+                thread.get('status', {}).get('type') not in (('idle', 'active', 'systemError') if for_compaction else ('idle', 'active'))):
             raise IPCError('WSL 会话尚未就绪或由其他执行器独占；操作未发送，请重新连接')
         if proof is not None and thread.get('status', {}).get('type') != 'notLoaded':
             self._managed_routes[identifier] = (*proof[:-1], thread.get('model'))
@@ -1460,8 +1472,15 @@ class WslEntry(WslFeatures):
         session = self.session(identifier, attach=False)
         with session.action_lock:
             def prepare():
-                runtime, thread = self._target(identifier)
-                if thread['status']['type'] != 'idle' or session.view()['requests']:
+                generation = self.generation
+                runtime, thread = self._target(identifier, for_compaction=True)
+                if thread['status']['type'] == 'systemError':
+                    from bridge.clients.codex.release import check_terminal_system_error
+                    check_terminal_system_error(runtime.request, thread)
+                elif not codex_compaction_ready({'threadRuntimeStatus': thread['status'], 'turns': thread.get('turns', [])}):
+                    raise ValueError('请等待当前 Codex 任务结束后再压缩上下文')
+                if (session.view()['requests'] or self._submissions(identifier) or thread.get('requests')
+                        or generation != self.generation or runtime.closed or self.released_cli.contains(identifier)):
                     raise ValueError('请等待当前 Codex 任务结束后再压缩上下文')
                 return lambda: runtime.request('thread/compact/start', {'threadId': identifier})
             return self.compact_commands.perform(identifier, request_id, prepare)
@@ -1479,25 +1498,20 @@ class WslEntry(WslFeatures):
 
     @_entry_write
     def settings(self, identifier, model, effort, *, fast_mode=None):
-        if (not isinstance(model, str) or not model or len(model) > 200 or any(c in model for c in '\r\n\0')
-                or effort not in (None, 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra')):
+        if not valid_model_id(model) or effort is not None and not valid_effort(effort):
             raise ValueError('模型或推理强度无效')
         if fast_mode is not None and not isinstance(fast_mode, bool):
             raise ValueError('Fast 模式开关无效')
         with self.session(identifier, attach=False).action_lock:
             runtime, thread = self._target(identifier)
-            settings = {'model': model, 'effort': effort}
-            if fast_mode is not None:
-                catalog = self.catalog(identifier, refresh=True, kind='models')
-                known = next((m for m in catalog['models'] if m['id'] == model), None)
-                if not catalog.get('fastMode', {}).get('allowed') or not known or not known.get('fastTier'):
-                    raise ValueError('当前账号、模型或工作区不支持 Fast 模式，请刷新模型设置')
-                settings['serviceTier'] = known['fastTier'] if fast_mode else 'default'
+            catalog = (self.catalog(identifier, refresh=fast_mode is not None, kind='models')
+                       if effort is not None or fast_mode is not None else {})
+            settings = model_settings(catalog, model, effort, fast_mode)
             self._subscribe(identifier, runtime, thread)
             runtime.request('thread/settings/update', {'threadId': identifier, **settings})
             self._refresh(self.live[identifier])
             view = self.live[identifier].view()
-            return {'applied': True, 'confirmed': view.get('model') == model and view.get('effort') == effort and
+            return {'applied': True, 'confirmed': view.get('model') == model and (effort is None or view.get('effort') == effort) and
                     (fast_mode is None or (self.live[identifier].state.get('latestThreadSettings') or {}).get('serviceTier') == settings['serviceTier'])}
 
     def catalog(self, identifier, refresh=False, kind=None, **options):

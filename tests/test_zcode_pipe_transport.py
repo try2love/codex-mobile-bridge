@@ -75,6 +75,40 @@ def normal(transport, msg):
 
 @unittest.skipUnless(os.name == "posix", "POSIX byte pipe fixture")
 class PipeTests(unittest.TestCase):
+    def test_desktop_signin_is_a_guarded_argument_and_exceptions_are_redacted(self):
+        with peer(normal) as (transport, _), patch.object(transport, '_rpc') as rpc:
+            target = {'type':'page','url':transport.window_url,'targetId':'x'}
+            def invoke(method, params, *args):
+                if method == 'Target.getTargets':
+                    return {'targetInfos':[target]}
+                if method == 'Target.attachToTarget':
+                    return {'sessionId':'session'}
+                if method == 'Runtime.evaluate':
+                    self.assertNotIn('fixture-data', params['expression'])
+                    return {'result':{'objectId':'original'}}
+                if method == 'Runtime.callFunctionOn':
+                    self.assertNotIn('fixture-data', params['functionDeclaration'])
+                    self.assertIn(transport.window_url, params['functionDeclaration'])
+                    self.assertEqual(params['arguments'][0]['value']['body']['desktop'], 'fixture-data')
+                    if fail:
+                        raise ValueError('fixture-data')
+                    return {'result':{'value':{**receipt,'secret':'fixture-data'}}}
+                return {}
+            rpc.side_effect = invoke
+            request = {'action':'login-commit','body':{'desktop':'fixture-data'}}
+            fail = False
+            receipt = {'state': 'prepared', 'hasRuntime': False}
+            self.assertEqual(transport.call({**request, 'action': 'login-prepare'}), receipt)
+            receipt = {'state': 'applied'}
+            self.assertEqual(transport.call(request), {'state':'applied'})
+            receipt = {'state': 'verified', 'canCreate': True}
+            self.assertEqual(transport.call({**request, 'action': 'login-verify'}), receipt)
+            fail = True
+            with self.assertRaisesRegex(ValueError, '未能核验') as caught:
+                transport.call(request)
+            self.assertNotIn('fixture-data', str(caught.exception))
+            self.assertEqual(sum(c.args[0]=='Page.reload' for c in rpc.call_args_list),1)
+
     def test_cold_application_probe_waits_for_a_missing_window_but_rejects_ambiguous_targets(self):
         with peer(normal) as (transport, _), patch.object(transport, '_rpc') as rpc:
             rpc.return_value = {'targetInfos': []}
@@ -88,9 +122,41 @@ class PipeTests(unittest.TestCase):
             with self.assertRaises(TimeoutError):
                 transport.call({'action':'list'})
 
+    def test_original_pipe_accepts_native_prediction_without_reclassifying_it_as_a_send(self):
+        from bridge.clients.zcode.pipe_rpc import ACTIONS
+        self.assertIn('prediction', ACTIONS)
+        with peer(normal) as (transport, _), patch.object(transport, '_with_window', return_value={'text':'continue'}) as send:
+            self.assertEqual(transport.call({'action':'prediction','body':{'revision':1}}), {'text':'continue'})
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[0]['action'], 'prediction')
+            with self.assertRaises(ValueError):
+                transport.call({'action': 'unrecognized'})
+
+    def test_long_history_streams_through_native_and_private_pipes_only(self):
+        from bridge.clients.zcode.pipe_rpc import read_packet, write_packet
+        from bridge.features.sessions.stream_json import StoredString
+        body = '长消息' * 130000 + '最后一行'
+        def history(transport, msg):
+            for reply in normal(transport, msg):
+                if msg['method'] == 'Runtime.evaluate' and reply.get('sessionId') == 'target-session':
+                    reply['result']['result']['value'] = {'text': body}
+                yield reply
+        with peer(history) as (transport, _):
+            document = transport.call({'action': 'history'})
+            self.assertIsInstance(document['text'], StoredString)
+            frames = []
+            write_packet(document, frames.append, history=True)
+            self.assertGreater(len(frames), 3)
+            self.assertLess(max(map(len, frames)), 1024 * 1024)
+            with self.assertRaises(ValueError):
+                read_packet(iter(frames).__next__)
+            result = read_packet(iter(frames).__next__, history=True)
+            self.assertEqual(result['text'].slice(0, len(body)), body)
+            self.assertFalse(transport.broken)
+
     def test_parallel_calls_serialize_and_filter_foreign_sessions(self):
         with peer(normal) as (t, seen), ThreadPoolExecutor(max_workers=4) as pool:
-            self.assertEqual(list(pool.map(lambda _: t.probe(), range(4))), [{"ready": True}] * 4)
+            self.assertEqual(list(pool.map(lambda _: t.probe(), range(4))), [{"ready": True, "pipeRevision": 1}] * 4)
             self.assertEqual(
                 [m["method"] for m in seen],
                 [
@@ -156,7 +222,7 @@ class PipeTests(unittest.TestCase):
         with peer(delay) as (t, seen):
             with self.assertRaises(TimeoutError):
                 t.call({"action": "send", "expiresAt": int(time.time() * 1000) + 120})
-            self.assertEqual(t.probe(), {"ready": True})
+            self.assertEqual(t.probe(), {"ready": True, "pipeRevision": 1})
             self.assertEqual(sum(m["method"] == "Runtime.evaluate" for m in seen), 2)
 
     def test_no_generic_runtime_requests(self):

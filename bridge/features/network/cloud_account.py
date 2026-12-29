@@ -17,7 +17,7 @@ from bridge.features.auth.auth import session_file_lock
 from bridge.features.auth.tls import client_context
 from bridge.features.network.cloud_crypto import exact_origin, new_key, public_key
 from bridge.features.network.cloud_access import BindingAccess, WebAccess
-from bridge.features.notifications.channels import read_json, write_json
+from bridge.features.notifications.channels import read_json, read_status_json, write_json
 from bridge.features.notifications.cloud import CloudNotifications
 
 
@@ -96,6 +96,16 @@ def gateway_name(gateway_id):
         name = ''
     name = ''.join(char for char in name if char.isprintable()).encode('utf-8')[:100].decode('utf-8', 'ignore')
     return name.strip() or 'Computer-' + gateway_id[:8]
+
+
+def device_name(record, proof):
+    # Older cloud registrations name the platform, even when the phone supplies
+    # its model in the verified pairing exchange. Never use a label as identity.
+    registered = record['device_name'].strip()
+    paired = proof.get('device_name', '').strip()
+    if registered.casefold() in ('', 'phone', 'iphone', 'android phone') and paired:
+        return paired if paired.casefold() not in ('ios codex bridge', 'android codex bridge', 'android bridge', 'harmonyos codex bridge', 'bridge mobile') else registered
+    return registered
 
 
 def cloud_time(value):
@@ -539,8 +549,12 @@ class Controller:
             del entries[binding]
             write_json(pins_path, pins)
         self.access.forget(key, config['gateway_id'], binding)
+        try:
+            self.save_device_alias(config, binding, '')
+        except (OSError, ValueError):
+            pass  # Local display preferences must never interrupt revocation.
 
-    def binding_delete_target(self, value):
+    def binding_target(self, value):
         if set(value) != {'action', 'origin', 'account_id', 'gateway_id', 'binding_id'} or not isinstance(value['binding_id'], str):
             raise ValueError('invalid cloud operation')
         binding = str(uuid.UUID(value['binding_id']))
@@ -551,9 +565,37 @@ class Controller:
             raise CloudError('credential_scope_mismatch')
         return config, binding
 
+    def save_device_alias(self, config, binding, alias):
+        path = self.directory / 'cloud-device-aliases.json'
+        aliases = read_json(path, {})
+        if not isinstance(aliases, dict):
+            raise CloudError('device_alias_unavailable')
+        key = ':'.join((scope(config['origin'], config['account_id']), config['gateway_id'], binding))
+        if alias:
+            aliases[key] = alias
+        elif aliases.pop(key, None) is None:
+            return
+        write_json(path, aliases)
+
+    def rename_binding(self, value):
+        target = dict(value)
+        alias = target.pop('device_alias', None)
+        if not isinstance(alias, str) or len(alias) > 80 or not all(c.isprintable() for c in alias):
+            raise CloudError('invalid_device_alias')
+        alias = alias.strip()
+        with session_file_lock(self.lock_path):
+            config, binding = self.binding_target(target)
+            if not self.trusted_pin(config, binding):
+                raise CloudError('device_proof_unavailable')
+            try:
+                self.save_device_alias(config, binding, alias)
+            except (OSError, ValueError):
+                raise CloudError('device_alias_unavailable') from None
+        return {'binding_id': binding, 'device_alias': alias}
+
     def delete_binding(self, value):
         with session_file_lock(self.lock_path):
-            config, binding = self.binding_delete_target(value)
+            config, binding = self.binding_target(value)
             key, gateway = scope(config['origin'], config['account_id']), config['gateway_id']
             revision = self.access.state(key, gateway, binding)['remote_revision']
             generation = self.access.begin(key, gateway, binding, False, revision)
@@ -598,6 +640,7 @@ class Controller:
             if self.config() != config or self.secret(config).get('device_token') != secret['device_token']:
                 raise CloudError('credential_scope_mismatch')
             proofs = read_json(self.directory / 'cloud-device-proofs.json', {}).get(key + ':' + config['gateway_id'], {})
+            aliases = read_status_json(self.directory / 'cloud-device-aliases.json')
             devices = []
             seen = set()
             for record in records:
@@ -632,7 +675,9 @@ class Controller:
                 challenge = (f"bridge-pair:v1:{binding}:{proof['safety_code'].replace(' ', '')}:{proof['scan_token']}"
                              if pending and verified and not scanned else '')
                 devices.append({'binding_id': binding, 'installation_id': installation,
-                                'device_name': record['device_name'], 'mobile_public_key': record['mobile_public_key'],
+                                'device_name': device_name(record, proof if verified else {}),
+                                'device_alias': aliases.get(':'.join((key, config['gateway_id'], binding)), '') if pin and matches and not pending else '',
+                                'mobile_public_key': record['mobile_public_key'],
                                 'preview_public_key': proof.get('preview_public_key', '') if verified else '',
                                 'safety_code': proof.get('safety_code', '') if verified else '', 'proof_verified': verified,
                                 'pairing_code': challenge, 'scan_verified': scanned,
@@ -739,6 +784,8 @@ class Controller:
             return self.device_directory()
         if action == 'access':
             return self.set_binding_access(value)
+        if action == 'rename-device':
+            return self.rename_binding(value)
         if action == 'delete-device':
             return self.delete_binding(value)
         if action == 'web-access':

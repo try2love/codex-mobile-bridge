@@ -1,6 +1,19 @@
 use super::*;
 use std::io::{Read, Write};
 
+#[test]
+fn only_complete_bounded_authenticated_objects_authorize_probes() {
+    let ok = br#"{"authenticated":true}"#;
+    assert!(authenticated_workbench_body(ok));
+    for invalid in [r#"{"authenticated":"true"}"#, r#"{"authenticated":false}"#,
+                    r#"{"ok":true}"#, r#"{"authenticated":true"#, "not json"] {
+        assert!(!authenticated_workbench_body(invalid.as_bytes()));
+    }
+    let mut oversized = ok.to_vec();
+    oversized.resize(MAX_AUTH_RESPONSE + 1, b' ');
+    assert!(!authenticated_workbench_body(&oversized));
+}
+
 fn account(origin: &str) -> AccountSecrets {
     AccountSecrets {
         origin: origin.into(), account_id: Uuid::new_v4().to_string(), login: "fixture".into(),

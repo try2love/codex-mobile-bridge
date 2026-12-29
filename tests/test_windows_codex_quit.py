@@ -205,10 +205,27 @@ class CodexQuitTests(unittest.TestCase):
 
     def test_valid_pre_dispatch_failure_returns_native_reason(self):
         self.runner.return_value = self.receipt('failed', marker=False, code=1)
-        with self.assertRaisesRegex(ValueError, '请在电脑端检查后重试'):
+        with self.assertRaisesRegex(quit.QuitNotDispatched, '请在电脑端检查后重试'):
             quit.stop_codex(self.app)
         self.assertEqual(self.clock, 0)
         self.runner.assert_called_once()
+
+    def test_open_menu_marker_is_not_a_quit_dispatch(self):
+        result = self.receipt('failed', marker=False, code=1)
+        result.stdout = json.dumps({'quitPhase':'opening-menu', 'pid':41}) + '\n' + result.stdout
+        self.runner.return_value = result
+        with self.assertRaises(quit.QuitNotDispatched):
+            quit.stop_codex(self.app)
+        self.runner.assert_called_once()
+
+    def test_contradictory_or_incomplete_reply_never_proves_no_dispatch(self):
+        for marker, code, prefix in ((True, 1, ''), (False, 0, ''), (False, 1, 'bad-json\n')):
+            self.runner.return_value = self.receipt('failed', marker=marker, code=code)
+            self.runner.return_value.stdout = prefix + self.runner.return_value.stdout
+            with self.subTest(marker=marker, code=code, prefix=prefix), self.assertRaises(ValueError) as caught:
+                quit.stop_codex(self.app)
+            self.assertNotIsInstance(caught.exception, quit.QuitNotDispatched)
+        self.assertEqual(self.runner.call_count, 3)
 
     def test_explicit_pending_confirmation_returns_after_final_process_check(self):
         self.runner.return_value = self.receipt('pending')

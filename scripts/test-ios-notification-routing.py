@@ -10,6 +10,9 @@ source = (ROOT / 'mobile/ios/BridgePreview/App.swift').read_text()
 start = source.index('    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response:')
 end = source.index('    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification:', start)
 methods = source[start:end]
+start = source.index('    private var pendingAppUpdateTap')
+end = source.index('    private func showAppUpdate(_ release:', start)
+update_methods = source[start:end]
 
 fixture = r'''
 import Foundation
@@ -28,11 +31,28 @@ final class UNNotificationResponse {
 }
 struct UNUserNotificationCenter {}
 final class View { var window: Bool? }
-final class BridgeController {
+class UIViewController { var presentedViewController: UIViewController? }
+final class UIApplication {
+    enum State { case background, inactive, active }
+    static let shared = UIApplication()
+    var applicationState: State = .active
+}
+struct Notices {
+    func pending() -> String? { nil } // Posted notifications are already marked shown.
+    func latest() -> String? { "2.2.7" }
+}
+final class BridgeController: UIViewController {
     var viewIfLoaded: View? = View()
     var routes: [String] = []
     var updateTaps = 0
-    func openAppUpdateNotification() { updateTaps += 1 }
+    let appUpdates = Notices()
+    var web: Bool?
+    func activate() { showPendingAppUpdate() }
+    func showAppUpdate(_ release: String, from presenter: UIViewController) {
+        if UIApplication.shared.applicationState == .active { updateTaps += 1 }
+    }
+'''
+fixture += update_methods + r'''
     func openNotification(_ origin: String, thread: String?, host: String) {
         routes.append(origin + "/" + (thread ?? "") + "/" + host)
     }
@@ -87,6 +107,18 @@ check(reverse.controller.updateTaps == 1 && reverse.controller.routes.count == 2
 reverse.userNotificationCenter(center, didReceive: update) {}
 RunLoop.main.run(until: Date().addingTimeInterval(0.02))
 check(reverse.controller.updateTaps == 1, "update scene and delegate callbacks are deduplicated")
+let waking = AppDelegate()
+waking.controller.viewIfLoaded?.window = true
+waking.controller.web = true
+UIApplication.shared.applicationState = .background
+waking.receiveNotification(update, fromScene: true)
+UIApplication.shared.applicationState = .inactive
+waking.controller.activate()
+check(waking.controller.updateTaps == 0, "do not present before activation")
+UIApplication.shared.applicationState = .active
+waking.controller.activate()
+waking.controller.activate()
+check(waking.controller.updateTaps == 1 && waking.controller.routes.isEmpty, "recover a tap on a shown release exactly once")
 print("iOS notification routing passed")
 '''
 (WORK / 'main.swift').write_text(fixture)

@@ -1,13 +1,16 @@
 {
   "repositoryName": "dsh-codex-mobile-bridge",
   "remotePublished": false,
-  "commit": "6961acecdfd338aaa016585d568783909bc2ebed",
+  "commit": "50298708776daf388eda6f194a322ee90b7e0524",
   "files": {
     "host.mjs": "bridge/clients/deepseek/host.mjs",
     "index.mjs": "bridge/clients/deepseek/plugin/index.mjs",
     "cordis.patch.yml": "bridge/clients/deepseek/plugin/cordis.patch.yml",
     "LICENSE": "LICENSE",
-    "LICENSE.coding-mobile": "bridge/clients/LICENSE.coding-mobile"
+    "LICENSE.coding-mobile": "bridge/clients/LICENSE.coding-mobile",
+    "NOTICE": "NOTICE",
+    "README.md": "bridge/clients/deepseek/plugin/README.md",
+    "package.json": "bridge/clients/deepseek/plugin/package.json"
   },
   "manifestFields": [
     "name",
@@ -17,13 +20,8 @@
     "license",
     "files",
     "dsh",
+    "engines",
     "dshBridge"
   ],
-  "manifestOverrides": {
-    "engines": {
-      "upstream": {"dsh": "0.2.1-rc.2"},
-      "bundled": {"dsh": "*"}
-    }
-  },
   "repository": "https://github.com/try2love/dsh-codex-mobile-bridge"
 }

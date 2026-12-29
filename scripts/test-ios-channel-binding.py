@@ -36,8 +36,8 @@ with (app/'Info.plist').open('wb') as stream:
   'CFBundleSupportedPlatforms':['iPhoneSimulator']},stream)
 sdk=subprocess.check_output(['xcrun','--sdk','iphonesimulator','--show-sdk-path'],text=True).strip()
 subprocess.run(['xcrun','--sdk','iphonesimulator','swiftc','-swift-version','5','-parse-as-library','-target','arm64-apple-ios17.0-simulator',
- '-sdk',sdk,'-module-cache-path',str(WORK/'swift-cache'),str(ROOT/'mobile/ios/BridgePreview/GatewayURL.swift'),
- str(ROOT/'mobile/ios/BridgePreview/ConnectionDiscovery.swift'),str(generated),'-o',str(app/'ChannelBindingTests')],check=True,timeout=60)
+ '-sdk',sdk,'-module-cache-path',str(WORK/'swift-cache'),str(ROOT / 'mobile/tests/DirectGatewayFixture.swift'), str(ROOT/'mobile/ios/BridgePreview/GatewayURL.swift'),
+ str(ROOT/'mobile/ios/BridgePreview/ConnectionDiscovery.swift'),str(ROOT/'mobile/ios/BridgePreview/OfflineArchive.swift'),str(generated),'-o',str(app/'ChannelBindingTests')],check=True,timeout=60)
 if args.compile_only:
  print('compiled real WKHTTPCookieStore handoff fixture');raise SystemExit(0)
 devices=json.loads(subprocess.check_output(['xcrun','simctl','list','devices','available','-j'],text=True))

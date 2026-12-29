@@ -3,6 +3,8 @@ package io.github.try2love.codexbridge;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DatePickerDialog;
+import android.app.Dialog;
+import android.widget.LinearLayout;
 import android.app.KeyguardManager;
 import android.content.Intent;
 import android.view.View;
@@ -20,6 +22,7 @@ import java.util.Calendar;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
 import java.util.List;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -81,13 +84,21 @@ final class OfflinePages {
   bridge.run(archive->{
    List<OfflineArchive.Account> accounts=archive.available(false);
    accounts.removeIf(account->!archive.hasContent(account));
+   List<String> descriptions=new ArrayList<>();
+   for(OfflineArchive.Account account:accounts)descriptions.add(archive.summary(account,"en".equals(owner.offlineLanguage())));
    owner.runOnUiThread(()->{
     if(!active())return;
-    AlertDialog.Builder page=new AlertDialog.Builder(owner).setTitle(l("保留的离线记录"))
-      .setNegativeButton(l("关闭"),null).setNeutralButton(l("清除缓存"),(d,w)->clearSelection());
-    if(accounts.isEmpty())page.setMessage(l("暂无保留的离线记录"));
-    else page.setItems(names(accounts),(d,w)->browse(accounts.get(w),null,()->true));
-    page.show();
+    LinearLayout content=owner.column();
+    Dialog page=owner.panel(l("保留的离线记录"),content);
+    if(accounts.isEmpty()){owner.add(owner.text(l("暂无保留的离线记录"),16),content,0);return;}
+    for(int i=0;i<accounts.size();i++){
+     OfflineArchive.Account account=accounts.get(i);
+     owner.computerChoice(content,account.name,descriptions.get(i),()->{
+      page.dismiss();
+      browse(account,null,()->true);
+     });
+    }
+    owner.add(owner.button(l("清除缓存"),()->{page.dismiss();clearSelection();}),content,0);
    });
   });
  }
@@ -121,12 +132,20 @@ final class OfflinePages {
   int request=++opening;
   bridge.run(archive->{
    OfflineArchive.Account account=address==null?archive.account(id):archive.forAddress(address);
-   if(!canRead(account,authenticated)||account.id!=id||!archive.hasContent(account))return;
+   boolean available=canRead(account,authenticated)&&account.id==id&&archive.hasContent(account);
+   boolean readable=available&&archive.hasReadableContent(account);
+   final Map<String,String> assets;
+   try{assets=readable?shellAssets():null;}
+   catch(Exception badPackage){
+    owner.runOnUiThread(()->{
+     if(active()&&owner.offlineForeground()&&request==opening&&current.getAsBoolean())owner.message(l("无法读取离线缓存"));
+    });
+    return;
+   }
    owner.runOnUiThread(()->{
     if(!active()||!owner.offlineForeground()||request!=opening||!current.getAsBoolean())return;
-    final Map<String,String> assets;
-    try{assets=shellAssets();}
-    catch(Exception badPackage){owner.message(l("无法读取离线缓存"));return;}
+    if(!available){owner.message(l("此电脑暂无离线缓存"));return;}
+    if(!readable){owner.message(l("登录状态需要验证。请使用原账号重新连接并打开要恢复的会话。"));return;}
     destroyReader();
     Reader opened=new Reader(account,address,authenticated,current);
     reader=opened;
@@ -145,7 +164,12 @@ final class OfflinePages {
      @Override public WebResourceResponse shouldInterceptRequest(WebView view,WebResourceRequest request){
       return resource(assets,request.getUrl(),request.isForMainFrame(),request.getMethod());
      }
-     @Override public boolean shouldOverrideUrlLoading(WebView view,WebResourceRequest request){return true;}
+     @Override public boolean shouldOverrideUrlLoading(WebView view,WebResourceRequest request){
+      // An archive error must remain dismissible even if the JavaScript bridge failed.
+      if(request.isForMainFrame()&&request.hasGesture()&&(HOST+"close-history").equals(request.getUrl().toString()))
+       view.post(()->{if(current(opened))exit(opened);});
+      return true;
+     }
      @Override public void onPageStarted(WebView view,String url,android.graphics.Bitmap favicon){
       if(!readerDocument(url)&&reader==opened)destroyReader();
      }
@@ -173,8 +197,10 @@ final class OfflinePages {
   if(!files.containsKey("/offline-reader.html"))throw new IOException("Missing offline entry");
   return files;
  }
+ private static final Pattern ASSET_PATH=Pattern.compile("[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*");
+ private static final Pattern DOT_SEGMENT=Pattern.compile("(?:^|.*/)\\.{1,2}(?:/.*|$)");
  private static boolean safePath(String value){
-  return value.matches("[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*")&&!value.matches("(?:^|.*/)\\.{1,2}(?:/.*|$)");
+  return ASSET_PATH.matcher(value).matches()&&!DOT_SEGMENT.matcher(value).matches();
  }
  private WebResourceResponse resource(Map<String,String> assets,android.net.Uri url,boolean mainFrame,String method){
   if("GET".equals(method)&&"https".equals(url.getScheme())&&"offline-reader.invalid".equals(url.getEncodedAuthority())){
@@ -208,13 +234,14 @@ final class OfflinePages {
  private boolean current(Reader item){
   return reader==item&&active()&&owner.offlineForeground()&&item.current.getAsBoolean()&&readerDocument(item.view.getUrl());
  }
+ private void exit(Reader item){close();if(item.address!=null)owner.offlineHome();}
  private void request(Reader item,String message) {
   if(!current(item))return;
   try{
    JSONObject input=new JSONObject(message);
    String id=input.getString("id"),action=input.getString("action");
    if(!id.matches("[0-9]{1,16}"))return;
-   if("close".equals(action)){close();if(item.address!=null)owner.offlineHome();return;}
+   if("close".equals(action)){exit(item);return;}
    if("reconnect".equals(action)){
     String selected=input.optString("sessionId");
     item.anchor=selected.equals(item.sessionId)?anchor(input.optJSONObject("anchor")):null;
@@ -223,6 +250,7 @@ final class OfflinePages {
    }
    boolean listing="list".equals(action), attachment="attachment".equals(action), open="attachmentOpen".equals(action);
    boolean composer=OfflineArchive.composerAction(action);
+   if(composer&&item.address==null){error(item,id,"只读");return;}
    if(!composer&&!listing&&!attachment&&!open&&!"session".equals(action))return;
    if(listing){item.sessionId="";item.anchor=null;}
    String session=input.optString("sessionId"),before=input.isNull("before")?"":input.optString("before");
@@ -254,8 +282,8 @@ final class OfflinePages {
        sessions.put(new JSONObject().put("id",row.id).put("title",row.title).put("syncedAt",row.syncedAt));
       JSONObject appearance=null;
       try{appearance=owner.offlineAppearance(item.address);}catch(Exception ignored){}
-      if(appearance==null)appearance=archive.appearance(account);
-      value=new JSONObject().put("name",account.name).put("lang",lang).put("sessions",sessions).put("composerWritable","valid".equals(account.status))
+      if(appearance==null)try{appearance=archive.appearance(account);}catch(org.json.JSONException ignored){}
+      value=new JSONObject().put("name",account.name).put("lang",lang).put("sessions",sessions).put("historyOnly",item.address==null).put("composerWritable",item.address!=null&&"valid".equals(account.status))
         .put("appearance",appearance).put("nativeTheme",owner.offlineNativeTheme());
      }else if(attachment){
       JSONObject part=archive.transferAttachment(account,input);
@@ -295,7 +323,7 @@ final class OfflinePages {
   Reader item=reader;
   if(item==null)return false;
   if(current(item)&&item.ready)item.view.evaluateJavascript("window.OfflineChatReader.back()",null);
-  else{close();if(item.address!=null)owner.offlineHome();}
+  else exit(item);
   return true;
  }
  boolean showing(){return reader!=null;}
@@ -321,7 +349,7 @@ final class OfflinePages {
  }
  void networkChanged(){
   Reader item=reader;
-  if(item!=null&&current(item)&&item.ready&&!item.reconnecting)
+  if(item!=null&&item.address!=null&&current(item)&&item.ready&&!item.reconnecting)
    item.view.evaluateJavascript("window.OfflineChatReader.reconnect()",null);
  }
  private void reconnect(Reader item,String id,String session) {

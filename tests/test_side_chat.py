@@ -66,6 +66,17 @@ class SideChatTests(unittest.TestCase):
         rows = self.chat.view()['turns'][0]['messages']
         self.assertEqual([row.get('timestamp') for row in rows], [stamp, stamp + 1000])
 
+    def test_sleep_timing_survives_completion_and_snapshot_replacement(self):
+        stamp = 1794211440000
+        item = {'id': 'sleep', 'type': 'sleep', 'durationMs': 60000}
+        self.runtime.emit('turn/started', turn={'id': 't', 'status': 'inProgress', 'startedAt': stamp / 1000})
+        self.runtime.emit('item/started', turnId='t', item=item, startedAtMs=stamp + 5000)
+        sleep = self.chat.view()['turns'][0]['messages'][0]['sleep']
+        self.assertEqual(sleep, {'durationMs': 60000, 'startedAt': stamp + 5000, 'running': True})
+        self.runtime.emit('item/completed', turnId='t', item=item, completedAtMs=stamp + 12000)
+        self.runtime.emit('turn/completed', turn={'id': 't', 'status': 'completed', 'items': [item]})
+        self.assertEqual(self.chat.view()['turns'][0]['messages'][0]['sleep'], {'durationMs': 60000, 'elapsedMs': 7000})
+
     def test_fork_boundary_goal_and_no_parent_execution(self):
         calls = self.runtime.calls
         self.assertEqual([m for m, _ in calls], ['thread/fork', 'thread/inject_items'])
@@ -81,10 +92,10 @@ class SideChatTests(unittest.TestCase):
         self.assertEqual(self.chat.send('question', str(uuid.uuid4()))['status'], 'accepted')
         self.runtime.emit('item/completed', turnId='turn', item={'id': 'shot', 'type': 'mcpToolCall',
             'result': {'content': [{'type': 'image', 'mimeType': 'image/png', 'data': png}]}})
-        view = self.chat.view()
-        self.assertNotIn(png, json.dumps(view))
-        row = next(m for m in view['turns'][0]['messages'] if m['id'] == 'shot')
-        self.assertFalse(row.get('attachments'))
+        for view in (self.chat.view(), self.chat.timeline_view()):
+            self.assertNotIn(png, json.dumps(view))
+            row = next(m for m in view['turns'][0]['messages'] if m['id'] == 'shot')
+            self.assertFalse(row.get('attachments'))
 
     def test_streaming_dedupe_stop_and_close(self):
         submission = str(uuid.uuid4())
@@ -356,6 +367,22 @@ class SideChatHttpTests(unittest.TestCase):
             body['expectedAccount'] = 'temporary:' + child
             self.assertEqual(self.request('POST', url + '/message-management', body, auth)[2]['queue'], [])
             self.assertTrue(self.request('POST', url + '/permissions', {'preset':'ask'}, auth)[2]['confirmed'])
+            chat.runtime.emit('item/completed', turnId='turn', item={
+                'type': 'fileChange', 'id': 'edit', 'status': 'completed',
+                'changes': [{'path': 'side.py', 'diff': '@@ -1 +1 @@\n-before\n+after\n'}]})
+            chat.runtime.emit('turn/completed', turn={'id': 'turn', 'status': 'completed'})
+            self.assertNotIn('diff', chat.view()['turns'][0]['fileChanges'][0])
+            status, _, recent = self.request('GET', url + '/sync?mode=recent', headers=auth)
+            self.assertEqual(status, 200)
+            footer = next(row for row in recent['rows'] if row.get('fileSummary'))
+            self.assertNotIn('+after', json.dumps(recent))
+            query = f"/sync?mode=body&key={footer['detailCursor']}&version={footer['version']}&fileIndex=0"
+            with patch('bridge.features.sessions.temporary_session.artifact_paths') as scan:
+                status, _, body = self.request('GET', url + query, headers=auth)
+                self.assertEqual(status, 200)
+                self.assertEqual(body['text'], '@@ -1 +1 @@\n-before\n+after\n')
+                self.assertEqual(body['files'], [])
+                scan.assert_not_called()
             for action in ('archive', 'delete', 'rename', 'organization', 'reconnect', 'message-action'):
                 self.assertEqual(self.request('POST', url + '/' + action, {}, auth)[0], 400)
             bridge.send.assert_not_called()
@@ -386,6 +413,18 @@ class SideChatHttpTests(unittest.TestCase):
             self.assertFalse(any(method == 'turn/start' for method, _ in chat.runtime.calls))
 
 class SideSettingsTests(unittest.TestCase):
+    def test_side_chat_uses_the_advertised_effort_for_its_next_turn(self):
+        chat = SideChat('runtime', '/home', str(uuid.uuid4()), '/project',
+                        {'model': 'original', 'modelProvider': 'custom'}, RuntimeFixture)
+        self.addCleanup(chat.close)
+        catalog = {'models': [{'id': 'chosen', 'efforts': ['future-7']}]}
+        self.assertEqual(chat.settings('chosen', 'future-7', catalog)['effort'], 'future-7')
+        for invalid in (None, 'high', 'bad\n'):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                chat.settings('chosen', invalid, catalog)
+        chat.send('test', str(uuid.uuid4()))
+        self.assertEqual(chat.runtime.calls[-1][1]['effort'], 'future-7')
+
     def test_next_turn_settings_shared_without_parent_mutation(self):
         parent = str(uuid.uuid4())
         settings = {'model': 'original', 'modelProvider': 'custom', 'config': {'model_reasoning_effort': 'low'}}

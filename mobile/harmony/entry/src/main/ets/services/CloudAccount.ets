@@ -1,3 +1,4 @@
+import { MobileIdentity } from './MobileIdentity';
 import { CloudDiagnostics } from './CloudDiagnostics';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
@@ -8,7 +9,7 @@ import { ArchiveObject } from './OfflineArchive';
 
 export interface CloudProfile { id: string; label: string; login: string; serverType: string; customOrigin: string; signedOut: boolean; }
 export interface CloudGateway { id: string; name: string; online: boolean; }
-export interface CloudDevice { profile: string; binding_id: string; name: string; source: string; status: string; gateway: CloudGateway; archiveOrigin?: string; }
+export interface CloudDevice { profile: string; binding_id: string; name: string; source: string; status: string; gateway: CloudGateway; archiveOrigin?: string; access_allowed?: boolean; safety?: string; }
 interface CloudReply { ok: boolean; error?: string; result: ArchiveObject; }
 export class CloudConnection {
   profile: string;
@@ -30,6 +31,14 @@ export class CloudConnection {
     if (thread) { return this.entry + '&chat=' + encodeURIComponent(GatewayUrl.chat(this.origin, thread, host).split('#')[1]); }
     if (['codex', 'claude', 'deepseek', 'zcode', 'antigravity'].includes(provider)) { return this.origin + '/?client=' + provider + '#cmb-cloud=' + this.authority; }
     return this.entry;
+  }
+  resume(previous: string): string {
+    const fragment = previous.split('#')[1] || '';
+    const chat = fragment.startsWith('cmb-cloud=') ? fragment.match(/&chat=([^&]+)/)?.[1] : '';
+    if (chat) { return this.entry + '&chat=' + chat; }
+    if (fragment && !/^(?:pair=|cmb-cloud=)/.test(fragment)) { return this.entry + '&chat=' + encodeURIComponent(fragment); }
+    const provider = previous.match(/[?&]client=(codex|claude|deepseek|zcode|antigravity)(?:[&#]|$)/)?.[1] || '';
+    return this.target('', 'local', provider);
   }
 }
 /** This interface is never exposed to ArkWeb. Account commands are serialized;
@@ -54,11 +63,16 @@ export class CloudAccount {
   directory(): ArchiveObject {
     try { return JSON.parse(this.prefs?.getSync('directory', '{}') as string) as ArchiveObject; } catch { return {}; }
   }
+  hideUnpaired(): boolean { return this.prefs?.getSync('hide-unpaired', true) !== false; }
+  async setHideUnpaired(value: boolean): Promise<void> {
+    this.prefs?.putSync('hide-unpaired', value); await this.prefs?.flush();
+  }
   run(input: ArchiveObject): Promise<ArchiveObject> {
     if (!this.root) { return Promise.reject(new Error('云账号未初始化')); }
     const command: ArchiveObject = {};
     for (const key of Object.keys(input)) { command[key] = input[key]; }
     command['stateRoot'] = this.root;
+    command['deviceModel'] = MobileIdentity.model();
     const stage = ['devices', 'open', 'close', 'notificationSources'].includes(input['op'] as string) ? 'native.' + input['op'] : 'native.account';
     const started = Date.now(); CloudDiagnostics.record(stage, 'queued');
     const execute = async (): Promise<ArchiveObject> => {
@@ -67,6 +81,13 @@ export class CloudAccount {
       const response = JSON.parse(await cloud.run(JSON.stringify(command), this.root + '/vault.enc')) as CloudReply;
       if (!response.ok) { throw new Error(response.error || '云服务暂不可用'); }
       if (input['op'] === 'devices') { this.prefs?.putSync('directory', JSON.stringify(response.result)); await this.prefs?.flush(); }
+      if (input['op'] === 'forgetBinding') {
+        const address = response.result['archiveOrigin'] as string;
+        if (address) { this.prefs?.deleteSync(address); }
+        const directory = this.directory();
+        directory['devices'] = (directory['devices'] as CloudDevice[] || []).filter(row => row.profile !== input['profile'] || row.binding_id !== input['binding']);
+        this.prefs?.putSync('directory', JSON.stringify(directory)); await this.prefs?.flush();
+      }
       if (['logout', 'remove', 'login'].includes(input['op'] as string)) { this.prefs?.deleteSync('directory'); await this.prefs?.flush(); }
       return response.result;
       } finally { CloudDiagnostics.record(stage, 'done', started); }

@@ -27,13 +27,13 @@ STOP_RETRY_SECONDS = 8
 DATA_FORMAT = 'bridge-data-v1'
 # Only this source family has been reviewed against the pre-format stable app.
 RETURN_STABLE_SOURCE = re.compile(r'2\.2\.2-preview\.\d+')
-CONFIG_FILES = ('config.json', 'desktop.json', 'desktop-appearance.json', 'auth-sessions.json', 'connection-vault.json',
+CONFIG_FILES = ('config.json', 'desktop.json', 'desktop-appearance.json', 'display-preferences.json', 'auth-sessions.json', 'connection-vault.json',
                 'notifications.json', 'notification-watches.json', 'notification-policies.json',
                 'network-adaptation.json', 'desktop-sessions/settings.json', 'desktop-sessions/settings.user.json',
                 'client-instances/entries.json', 'codex-entries/entries.json', 'cli-access/index.json',
                 'account-drafts.json', '.credential-vault/key', '.credential-vault/connections.enc',
                 '.credential-vault/cloud.enc', 'cloud-vault.json', 'cloud-account.json', 'cloud-profiles.json', 'cloud-bindings.json',
-                'cloud-access.json', 'cloud-web-access.json', 'cloud-entitlement.json', 'cloud-redemption.json',
+                'cloud-device-aliases.json', 'cloud-access.json', 'cloud-web-access.json', 'cloud-entitlement.json', 'cloud-redemption.json',
                 'zcode-official.json', 'zcode-official-auth.enc', 'zcode-official-auth.legacy.enc')
 ACCOUNT_FILES = ('index.json', 'switch.json', 'shared-daemon-stop.json', 'reset-dynamic.json',
                  'reminders.json', 'global-reset-watch.json')
@@ -153,6 +153,13 @@ def configuration_snapshot(data, *, rollback=False, transition=None):
             raise ValueError('现有配置无法读取，已取消安装；请先检查本机配置。') from None
         if path.suffix == '.json' and not isinstance(value, (dict, list)):
             raise ValueError('现有配置格式无法识别，已取消安装。')
+        if (rollback and transition and path.name == 'display-preferences.json'
+                and version_key(transition['to']) < version_key('2.2.4-preview.1')
+                and version_key(transition['to']) < version_key(transition['from'])):
+            # Earlier gateways reject additional preference keys during startup.
+            values = value.get('values') if isinstance(value, dict) else None
+            if not isinstance(values, dict) or set(values) - {'appearance', 'composer-preferences'}:
+                raise ValueError('旧版无法读取当前会话筛选或分组设置，已取消切换。请使用 2.2.4 或更新版本。')
         if rollback and path.name in ('config.json', 'desktop.json', 'settings.json') and not isinstance(value, dict):
             raise ValueError('现有配置格式不兼容，已取消回退。')
         if rollback and path.name == 'config.json':
@@ -614,13 +621,17 @@ def wait_parent(pid, timeout=45):
 
 def launch_app(target, transaction, plan, acknowledge=True):
     executable, _, _ = locations(target)
+    command = [str(executable)]
+    if sys.platform == 'darwin' and acknowledge:
+        from bridge.platforms.macos.updates import update_launch_command
+        command = update_launch_command(target, transaction)
     env = {**os.environ, 'CMB_UPDATE_DATA_DIR': plan['dataDir'], 'PYINSTALLER_RESET_ENVIRONMENT': '1'}
     for key in ('ELECTRON_RUN_AS_NODE', 'CMB_UPDATE_TRANSACTION', 'CMB_UPDATE_TOKEN', 'CMB_UPDATE_LAUNCHER_PID'):
         env.pop(key, None)
     if acknowledge:
         env.update(CMB_UPDATE_TRANSACTION=str(transaction), CMB_UPDATE_TOKEN=plan['token'])
     with (transaction / 'new-app.log').open('ab') as log:
-        child = subprocess.Popen([str(executable)], env=env, stdin=subprocess.DEVNULL,
+        child = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
                                  stdout=log, stderr=subprocess.STDOUT,
                                  **({'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt' else {'start_new_session': True}))
     write_json(transaction / 'launched.json', {'pid': child.pid})

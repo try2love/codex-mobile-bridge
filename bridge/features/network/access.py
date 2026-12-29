@@ -197,7 +197,8 @@ def public_urls(preferences):
 def phone_urls(preferences, hosts, quick_url=''):
     """Ordered entry list used by both the desktop overview and paired phones."""
     fixed = [url.rstrip('/') for url in public_urls(preferences)]
-    local = [f'http://{host}:{preferences["port"]}' for host in hosts if host != 'localhost']
+    local = [('http' if host in ('127.0.0.1', '::1') else 'https') + f'://{host}:{preferences["port"]}'
+             for host in hosts if host != 'localhost']
     return list(dict.fromkeys(fixed + ([quick_url.rstrip('/')] if quick_url else []) + local))
 
 
@@ -312,8 +313,8 @@ Caddy 自动申请和续期 HTTPS 证书，证书保存在 Docker 卷中。此�
             '.env.example': '# 外层反代运行在 NAS 主机上时保持默认。若反代也在容器内，填写 NAS 局域网 IP，并限制仅反代可访问。\nBIND_ADDRESS=127.0.0.1\n'}
         steps = f'''## NAS / 已有 HTTPS 反代
 
-1. 先在 NAS 确认可以访问 {upstream}/。电脑与 NAS 必须网络互通；家中 NAS 无法直接访问校园网电脑时，改用 App 的“自有服务器 + SSH”或先建立可用的 VPN 路由。
-2. 推荐直接在群晖、威联通或 Nginx Proxy Manager 创建 HTTPS 反代：公网入口 {url}，目标 {upstream}。使用已有证书，保留外部 Host、Origin、Cookie、X-CSRF-Token，关闭缓存和缓冲，读写超时设为 300 秒。
+1. 在电脑网关的“登录与设备 → IP 访问管理 → 可信代理”中，将直接连接网关的 NAS 来源 IP 加入可信代理。确认 NAS 能连接 {upstream} 的端口，并保护这段 HTTP 回程。电脑与 NAS 必须网络互通；家中 NAS 无法直接访问校园网电脑时，改用 App 的“自有服务器 + SSH”或先建立可用的 VPN 路由。
+2. 推荐直接在群晖、威联通或 Nginx Proxy Manager 创建 HTTPS 反代：公网入口 {url}，目标 {upstream}。使用已有证书，保留外部 Host、Origin、Cookie、X-CSRF-Token、X-CMB-Device 和 WebSocket 子协议，正确追加或覆盖 X-Forwarded-For，关闭缓存和缓冲，读写超时设为 300 秒。
 3. 若希望用 Docker 统一管理 HTTP 转发，将本包放在 NAS 新目录执行：
 
 ```sh
@@ -347,8 +348,8 @@ docker compose logs --tail=50
 5. On the server run `docker compose config`, then `docker compose up -d`. Caddy obtains and renews certificates, persisted in the named Docker volumes. If an existing proxy already owns 80/443, keep it and use {upstream} as its upstream, preserving the public Host header; do not start another Caddy instance.
 '''
     else:
-        english_steps = f'''1. From the NAS, verify that {upstream}/ is reachable. It must be the computer's address, not the NAS loopback address. A home NAS cannot directly reach an isolated campus computer without a working network route; use the SSH server option or an existing VPN route in that case.
-2. Prefer an existing NAS HTTPS reverse proxy directly to {upstream}. Preserve Host, Origin, Cookie and X-CSRF-Token. Disable caching/buffering and use 300-second read/send timeouts.
+        english_steps = f'''1. Add the immediate NAS source IP to the desktop gateway’s trusted proxies. Keep the HTTP return path on a trusted network and verify that the NAS can reach the port at {upstream}. It must be the computer's address, not the NAS loopback address. A home NAS cannot directly reach an isolated campus computer without a working network route; use the SSH server option or an existing VPN route in that case.
+2. Prefer an existing NAS HTTPS reverse proxy directly to {upstream}. Preserve Host, Origin, Cookie, X-CSRF-Token, X-CMB-Device and WebSocket subprotocols. Append or overwrite X-Forwarded-For. Disable caching/buffering and use 300-second read/send timeouts.
 3. To manage an optional HTTP intermediary in Docker, extract this bundle and run `docker compose config`, then `docker compose up -d`. Set the NAS HTTPS proxy's upstream to http://127.0.0.1:18787. The container does not issue certificates: the existing NAS proxy handles HTTPS.
 4. If the outer proxy is also containerized, copy .env.example to .env and set BIND_ADDRESS to the NAS LAN IP. Point the outer proxy there, restrict access to that proxy, and do not expose port 18787 publicly.
 '''
@@ -400,7 +401,7 @@ This is a reference for user review and manual setup, not an automatic deploymen
 2. 如使用本包的可选 Caddy 示例，由管理员将证书完整链和私钥放在服务器上的 tls/fullchain.pem 与 tls/privkey.pem（不随本包提供），限制私钥权限并负责证书续期。不要将私钥传回网关或提交到代码仓库。
 3. 服务器公网 TCP {https_port} 需可达。SSH 需允许远程转发，保持 GatewayPorts no，{p['sshRemotePort']} 仅监听 127.0.0.1，不向公网开放。Docker 示例仅适用于同一 SSH 服务器上的 Linux Docker Engine；已有服务占用端口时使用现有反代。
 4. 保存电脑配置、检查 SSH 登录并核对指纹，再启动网关。若使用 Docker 示例，在服务器执行 docker compose config 验证后，再由管理员执行 docker compose up -d。
-5. 点击“检测固定入口”，再用手机蜂窝网络测试。证书错误时修正证书，502 时检查 SSH 隧道；SSH 登录成功不代表 HTTPS 入口已经可用。
+5. 点击“检测固定入口”，再用手机蜂窝网络测试。证书错误时修正证书，502 时检查 SSH 隧道。
 
 管理员权限的命令必须由用户自行执行。App 不修改服务器配置、安装服务或接收 sudo 密码。本包不含凭据，保留已有服务及电脑网关端口 {p['port']}。
 '''
@@ -415,17 +416,17 @@ No domain DNS record is needed. Provision a valid certificate trusted by the pho
 2. For the optional Caddy example, place the full certificate chain and private key on the server at tls/fullchain.pem and tls/privkey.pem. They are not included. Restrict key permissions and arrange renewal. Never send the private key to the gateway or commit it.
 3. Make public TCP {https_port} reachable. Allow SSH remote forwarding with GatewayPorts no and restrict port {p['sshRemotePort']} to 127.0.0.1. The Docker example requires Linux Docker Engine on the SSH server; do not start another proxy over existing listeners.
 4. Save the computer configuration, check SSH sign-in and the host fingerprint, then start the gateway. For the Docker example, validate with docker compose config before the administrator runs docker compose up -d.
-5. Check the fixed entry, then test on phone cellular data. Fix certificate errors at the server; for 502 check the SSH tunnel. Successful SSH authentication alone does not prove HTTPS access.
+5. Check the fixed entry, then test on phone cellular data. Fix certificate errors on the server. For a 502 error, check the SSH tunnel.
 
 Administrative commands must be executed by the user. The app does not configure the server, install services or accept sudo passwords. This bundle contains no credentials. Preserve existing services and computer gateway port {p['port']}.
 '''
     return files
 
 
-def read_auth(url):
+def read_auth(url, *, context=None):
     parsed = urlsplit(url)
     if parsed.scheme == 'https':
-        connection = http.client.HTTPSConnection(parsed.hostname, parsed.port, timeout=8, context=client_context())
+        connection = http.client.HTTPSConnection(parsed.hostname, parsed.port, timeout=8, context=context or client_context())
     else:
         connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=8)
     try:

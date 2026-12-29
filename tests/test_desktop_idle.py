@@ -94,6 +94,23 @@ class DesktopIdle(unittest.TestCase):
             self.bridge.assert_desktop_idle()
         self.assertEqual(self.bridge.live, {})
 
+    def test_compaction_only_accepts_settled_error_on_original_owner(self):
+        self.transform_event = lambda message: {**message, 'version': 13}
+        turn = {'turnId': 'failed', 'status': 'failed', 'items': []}
+        self.states[('local', 'desktop-only')] = {
+            'id': 'desktop-only', 'modelProvider': 'openai', 'cwd': '/project',
+            'threadRuntimeStatus': {'type': 'systemError'}, 'requests': [], 'turns': [turn]}
+        def check(owner):
+            self.bridge.assert_desktop_idle(identifiers=['desktop-only'], compact_owner=owner)
+        with self.assertRaises(TaskStateUnavailable):
+            check('owner')
+        turn['completedAt'] = 100
+        check('owner')
+        with self.assertRaises(TaskStateUnavailable):
+            check('changed')
+        with self.assertRaises(TaskStateUnavailable):
+            self.bridge.assert_desktop_idle(identifiers=['desktop-only'])
+
     def test_system_error_is_not_idle_but_quota_only_preflight_can_verify_it(self):
         def v13(message):
             message['version'] = 13
@@ -462,6 +479,16 @@ class DesktopIdle(unittest.TestCase):
                 self.assertIs(failure.exception.__cause__, error)
                 self.assertIn(('follow', 'local', 'desktop-only', 'owner'), self.calls)
                 self.bridge.activate.assert_not_called()
+
+    def test_disabled_host_keeps_known_owner_audit_without_opening_ssh(self):
+        remote = SimpleNamespace(lock=threading.RLock(), live={'known': SimpleNamespace(origin='desktop')},
+                                 store=SimpleNamespace(lifecycle_threads=Mock()))
+        self.bridge.remote_bridges['remote:disabled'] = remote
+        self.states[('remote:disabled', 'known')] = {'id': 'known', 'threadRuntimeStatus': {'type': 'active'}}
+        with self.assertRaisesRegex(ValueError, '任务运行'):
+            self.bridge.assert_desktop_idle()
+        self.assertIn(('follow', 'remote:disabled', 'known', 'owner'), self.calls)
+        remote.store.lifecycle_threads.assert_not_called()
 
     def test_remote_and_live_only_threads_are_checked_with_their_original_host(self):
         remote = SimpleNamespace(host='remote:test', lock=threading.RLock(), live={'remote-live': object()},

@@ -3,7 +3,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const {stripTypeScriptTypes}=require('node:module');
 function fixture(){
  const saved=new Map(),calls=[];let resets=0,run=async()=>({});
- const context=vm.createContext({URL,Promise,Error,Uint8Array,Map,url:{URL:{parseURL:value=>new URL(value)}},
+ const context=vm.createContext({MobileIdentity:{model:()=>"Harmony test phone"},URL,Promise,Error,Uint8Array,Map,url:{URL:{parseURL:value=>new URL(value)}},
  util:{TextEncoder:class{encodeInto(value){return new TextEncoder().encode(value);}}},
  Digest:{sha256:async value=>crypto.createHash('sha256').update(value).digest('hex')},
  CloudDiagnostics:{initialize:()=>false,record:()=>{},text:value=>value},fileIo:{mkdirSync:()=>{}},
@@ -47,4 +47,16 @@ test('Harmony archives remain stable across ports and never export a grant to an
  f.context.Scope.remove(a.origin);assert.throws(()=>f.context.Scope.header(a.origin,'cloud:'+a.authority));
  const c=new f.context.Connection({entry:f.entry,archiveOrigin:f.archiveOrigin.replace('b'.repeat(64),'d'.repeat(64))},'other','b','name');f.context.Scope.add(c);
  assert.notEqual(await f.context.Scope.gateway(c.origin,'c'.repeat(32)),original);
+});
+
+test('Harmony hiding unpaired devices and removing one binding preserves other accounts, routes and settings',async()=>{
+ const f=fixture(),account=new f.context.Account();await account.init({filesDir:'/private/app'});
+ assert.equal(account.hideUnpaired(),true);await account.setHideUnpaired(false);assert.equal(account.hideUnpaired(),false);
+ const a=new f.context.Connection({entry:f.entry,archiveOrigin:f.archiveOrigin},'p','one','first');
+ const b=new f.context.Connection({entry:f.entry,archiveOrigin:f.archiveOrigin.replace('b'.repeat(64),'c'.repeat(64))},'p','two','second');
+ await account.remember(a);await account.remember(b);
+ f.saved.set('directory',JSON.stringify({profiles:[{id:'p'},{id:'other'}],devices:[{profile:'p',binding_id:'one'},{profile:'p',binding_id:'two'},{profile:'other',binding_id:'one'}]}));
+ f.run(()=>{throw Error('storage failure');});await assert.rejects(account.run({op:'forgetBinding',profile:'p',binding:'one'}));assert(account.route(a.archiveOrigin));assert.equal(account.directory().devices.length,3);
+ f.run(()=>({archiveOrigin:a.archiveOrigin}));await account.run({op:'forgetBinding',profile:'p',binding:'one'});
+ assert.equal(account.route(a.archiveOrigin),null);assert.equal(account.route(b.archiveOrigin).name,'second');assert.equal(account.directory().devices.length,2);assert.equal(account.directory().profiles.length,2);assert.equal(account.hideUnpaired(),false);
 });

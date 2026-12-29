@@ -5,15 +5,18 @@ import json
 from pathlib import Path
 import sqlite3
 import tempfile
+import time
 import unittest
 from unittest import mock
 import urllib.error
+import uuid
 
 from bridge.clients.antigravity.adapter import Antigravity
 from bridge.clients.antigravity import cli_session
 from bridge.clients.antigravity.cli_session import AntigravityCli
 from bridge.clients.antigravity.model import gateway_id, normalize_steps
 from bridge.clients.antigravity.store import AntigravityStore
+from bridge.clients.errors import BridgeUnavailable
 from bridge.clients.manager import DesktopSessions
 from bridge.features.notifications.channels import Notifications, save_settings
 
@@ -340,6 +343,90 @@ class AntigravityNotificationsAndQuotaErrorTests(unittest.TestCase):
             self.addCleanup(restarted.close)
             restarted.scan()
             self.assertEqual(restarted.mobile.read()['events'], events)
+
+    def test_detail_skips_tail_errors_for_evicted_idle_chats_and_404_preserves_endpoint_cache(self):
+        from datetime import datetime, timezone
+        app_root = self.home / '.gemini' / 'antigravity'
+        app_root.mkdir(parents=True)
+        evicted_cid = CID
+        active_cid = str(uuid.uuid4())
+        recent_cid = str(uuid.uuid4())
+        recent_iso = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+        conn = sqlite3.connect(str(app_root / 'conversation_summaries.db'))
+        try:
+            conn.execute('''
+                CREATE TABLE IF NOT EXISTS conversation_summaries (
+                    conversation_id TEXT PRIMARY KEY,
+                    title TEXT,
+                    preview TEXT,
+                    step_count INTEGER,
+                    last_modified_time TEXT,
+                    workspace_uris TEXT,
+                    status TEXT,
+                    source TEXT,
+                    project_id TEXT,
+                    parent_conversation_id TEXT,
+                    nesting_depth INTEGER,
+                    not_fully_idle INTEGER,
+                    killed INTEGER
+                )
+            ''')
+            conn.executemany(
+                'INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                [
+                    (evicted_cid, 'Old Evicted Chat', '', 8, '2026-12-01T00:00:00Z', '[]',
+                     'CASCADE_RUN_STATUS_IDLE', '', '', '', 0, 0, 0),
+                    (active_cid, 'Active LS Chat', '', 3, '2026-12-01T00:00:00Z', '[]',
+                     'CASCADE_RUN_STATUS_RUNNING', '', '', '', 0, 1, 0),
+                    (recent_cid, 'Brand New Chat', '', 2, recent_iso, '[]',
+                     'CASCADE_RUN_STATUS_IDLE', '', '', '', 0, 0, 0),
+                ],
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        adapter = Antigravity(Path(self.temp.name) / 'gw', home=self.home)
+        self.addCleanup(adapter.close)
+        rpc_calls = []
+
+        def fake_rpc(method, payload=None, *, surface='app', expected_identity=None, return_identity=False):
+            rpc_calls.append((method, payload))
+            if method == 'GetAllCascadeTrajectories':
+                return {'trajectorySummaries': {
+                    active_cid: {'status': 'CASCADE_RUN_STATUS_RUNNING', 'stepCount': 3},
+                }}
+            if method == 'GetCascadeTrajectorySteps':
+                return {'steps': []}
+            return {}
+
+        with mock.patch.object(adapter.cli, 'available', return_value=True), \
+                mock.patch.object(adapter.cli, 'call_ls_rpc', side_effect=fake_rpc):
+            evicted_detail = adapter.call('detail', gateway_id('app', evicted_cid), {'background': True})
+            self.assertEqual(evicted_detail['messages'], [])
+            self.assertFalse(adapter.cli.trajectory_known(evicted_cid, surface='app'))
+            self.assertTrue(adapter.cli.trajectory_known(active_cid, surface='app'))
+            self.assertEqual([m for m, _ in rpc_calls], ['GetAllCascadeTrajectories'])
+
+            # Active chat and newly created chat (<15s) still query tail errors when steps are unlogged.
+            rpc_calls.clear()
+            adapter.call('detail', gateway_id('app', active_cid), {'background': True})
+            self.assertIn(('GetCascadeTrajectorySteps', {'cascadeId': active_cid, 'stepOffset': 0}), rpc_calls)
+
+            rpc_calls.clear()
+            adapter.call('detail', gateway_id('app', recent_cid), {'background': True})
+            self.assertIn(('GetCascadeTrajectorySteps', {'cascadeId': recent_cid, 'stepOffset': 0}), rpc_calls)
+
+        # HTTP 404/501 on GetCascadeTrajectorySteps must not wipe the endpoint cache.
+        for code in (404, 501):
+            with self.subTest(http_code=code), \
+                    mock.patch('bridge.clients.antigravity.cli_session.invalidate_endpoint_cache') as inv, \
+                    mock.patch.object(adapter.cli._opener, 'open', side_effect=urllib.error.HTTPError(
+                        'http://127.0.0.1/', code, 'missing', {}, io.BytesIO(b'not found'))):
+                with self.assertRaises(BridgeUnavailable):
+                    adapter.cli.tail_error_steps(evicted_cid, 0, surface='app', expected_step_count=4)
+                inv.assert_not_called()
 
 
 if __name__ == '__main__':

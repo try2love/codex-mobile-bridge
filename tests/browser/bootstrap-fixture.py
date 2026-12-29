@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(1, str(ROOT / 'tests'))
 from bridge.api.assets import STATIC, served_asset_bytes  # noqa: E402
 from bridge.api.updates import KINDS, parse_specs  # noqa: E402
 from bridge.api.visualize import shell_bytes as visualize_shell, SHELL_CSP as VISUALIZE_CSP  # noqa: E402
@@ -35,6 +36,47 @@ addEventListener('securitypolicyviolation',e=>{if(e.effectiveDirective.startsWit
 addEventListener('load',()=>{__startupTest.loadClipboard=!!window.BridgeClipboard;});
 new MutationObserver(records=>{for(const record of records)for(const node of record.addedNodes)if(node.tagName==='LINK'&&node.href&&new URL(node.href).pathname==='/style.css')__startupTest.shellLoads++;const title=document.getElementById('bootstrap-title');if(title&&!__startupTest.titles.includes(title.textContent))__startupTest.titles.push(title.textContent);if(document.getElementById('bootstrap-status')?.hidden)__startupTest.readyAt??=performance.now()-__startupTest.started;}).observe(document,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['hidden']});
 function sample(){const root=document.getElementById('bootstrap-status');if(root){if(root.hidden){__startupTest.readyAt=performance.now()-__startupTest.started;return;}const style=getComputedStyle(root);__startupTest.visibilitySamples.push({at:performance.now()-__startupTest.started,visible:style.visibility!=='hidden',styled:style.position==='fixed'});}setTimeout(sample,25);}setTimeout(sample,25);"""
+
+
+def turn_review_page(query, *, summary_only=False, context=False):
+    """Exercise the session-to-timeline projection instead of mocking readPatch."""
+    from bridge.app.service import LiveSession
+    from bridge.features.sessions import sync
+
+    mode, options = sync.parse_query(query)
+    session = LiveSession('review-fixture')
+    session.connected = True
+    session.state = {'id': session.id, 'turns': [{
+        'turnId': 'review', 'status': 'completed', 'items': [
+            {'type': 'userMessage', 'id': 'input', 'content': [{'type': 'text', 'text': '修改文件。'}]},
+            {'type': 'fileChange', 'id': 'edit', 'status': 'completed', 'changes': [
+                {'path': 'src/title.py', 'diff': '@@ -1 +1 @@\n-old_title\n+new_title\n'},
+                {'path': 'src/状态.py', 'diff': '@@ -2 +2 @@\n-ready = False\n+ready = True\n'},
+                {'path': 'empty.txt', 'diff': ''}]},
+            {'type': 'agentMessage', 'id': 'answer', 'text': '文件已更新。'},
+        ]}]}
+    timeline = session.sync_timeline
+    # Previous gateways projected the public summary before building the timeline.
+    view = session.view(process_bodies=False, sync_history=True) if summary_only else session.timeline_view(True, sync_history=True)
+    if context:
+        from bridge.features.sessions.file_changes import text_change
+        before = ''.join(f'const text{i} = "line {i}";\n' for i in range(1, 101))
+        after = before.replace('line 26', 'changed 26').replace('line 60";', 'changed 60";\nconst extra = true;')
+        view['turns'][0].update(fileChanges=[text_change('src/labels.js', before, after, 1, whole=True)],
+                                fileChangesBasis='recorded')
+    timeline.update(view, conversation=True)
+    return sync.read(timeline, mode, **options)
+
+
+def desktop_review_page(provider, query):
+    from agent_edit_fixture import agent_edits
+    from bridge.clients.manager import DesktopSessions
+    from bridge.features.sessions import sync
+
+    mode, options = sync.parse_query(query)
+    session = {'id': 'fixture', 'status': 'idle', 'title': '文件变更'}
+    timeline = DesktopSessions._project_history([agent_edits(provider)], {'session': session}, False, True)
+    return {'connected': True, 'session': session, **sync.read(timeline, mode, **options)}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -63,6 +105,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == '/__fixture_health':
             self.output('{"fixture":"cmb-browser-regression"}', 'application/json')
+            return
+        if re.fullmatch(r'/__turn_review/(claude|deepseek|zcode|antigravity)', path):
+            query = parse_qs(urlsplit(self.path).query)
+            self.output(json.dumps(desktop_review_page(path.rsplit('/', 1)[1], query)), 'application/json')
+            return
+        if path in ('/__turn_review', '/__turn_review_legacy', '/__turn_context'):
+            query = parse_qs(urlsplit(self.path).query)
+            self.output(json.dumps(turn_review_page(query, summary_only=path.endswith('_legacy'),
+                                                    context=path.endswith('_context'))), 'application/json')
             return
         if path in BROWSER_CHECKS:
             self.output(BROWSER_CHECKS[path].read_bytes())

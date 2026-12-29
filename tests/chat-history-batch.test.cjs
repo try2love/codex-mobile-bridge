@@ -28,3 +28,16 @@ test('a failed request after switching chats discards every buffered page',async
  const result=await readBatch(async()=>{if(calls++){valid=false;throw Error('old transport closed');}return page([{id:'old',role:'activity'}],'more');},'recent',{current:()=>valid});
  assert.equal(result.cancelled,true);assert.equal(result.pages.length,0);
 });
+
+test('an advancing empty page can lead to dialogue but a missing or repeated cursor cannot',async()=>{
+ const pages=[page([],'first'),page([],'second'),page([{id:'old',role:'user'}],null,false)];
+ const result=await readBatch(async()=>pages.shift(),'recent');
+ assert.equal(result.pages.length,3);assert.equal(result.pages.at(-1).rows[0].id,'old');
+ const cycle=[page([],'first'),page([],'recent')];
+ const repeated=await readBatch(async()=>cycle.shift(),'recent');
+ assert.equal(repeated.stalled,true);assert.equal(repeated.pages.length,1);
+ assert.equal((await readBatch(async()=>page([],null),'recent')).stalled,true);
+ let count=0;
+ const gap=await readBatch(async()=>page([],String(++count)),'recent');
+ assert.equal(gap.pages.length,4);assert.equal(gap.pages.at(-1).before,'4');
+});

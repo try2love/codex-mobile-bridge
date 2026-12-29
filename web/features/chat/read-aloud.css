@@ -1,0 +1,49 @@
+.reading-strip {
+  margin: 0 2px 6px;
+  padding: 0 8px 4px;
+  color: var(--text);
+  background: var(--surface);
+  border-radius: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.reading-strip input[type=range] {
+  display: block;
+  accent-color: var(--accent);
+  width: calc(100% - 12px);
+  height: 30px;
+  margin: 0 6px -4px;
+  cursor: pointer;
+  touch-action: pan-y;
+}
+.reading-strip > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+}
+.reading-strip span {
+  margin: 0 2px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.3;
+}
+.reading-strip .plain {
+  display: inline-flex;
+  min-width: 38px;
+  min-height: 38px;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 4px;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.reading-strip .plain:active { background: var(--line); }
+.reading-strip .reading-auto { color: var(--muted); font-size: 13px; white-space: nowrap; }
+.reading-strip .reading-auto[aria-pressed=true] { color: var(--accent); background: color-mix(in srgb,var(--accent) 12%,transparent); }
+.reading-strip .reading-stop { color: var(--muted); font-size: 24px; font-weight: 400; }
+.reading-strip .bridge-ui-icon { height: 21px; width: 21px; stroke-width: 2.3; }
+@container (max-width: 346px) {
+  .reading-strip span { max-width: 46px; margin: 0; font-size: 11px; }
+  .reading-strip .plain { min-width: 32px; padding-inline: 2px; }
+}

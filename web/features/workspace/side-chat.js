@@ -14,12 +14,23 @@ class SideChatPanel {
     this.refreshButton = workbench.button('↻', () => this.load(), '刷新');
     this.toolbar.append(this.createButton, this.temporaryButton, this.refreshButton);
     this.help = n('p', 'wb-status', '侧边聊天使用 Codex App 原生方案；临时侧聊在结束或网关重启后清除。');
+    if (session.provider && workbench.createSideQuestion) {
+      this.temporaryButton.remove();
+      this.help = n('div', 'wb-question');
+      this.question = n('textarea');
+      this.question.rows = 3;
+      this.question.placeholder = BridgeI18n.t('输入侧边问题，保留主聊天的上下文');
+      this.question.setAttribute('aria-label', BridgeI18n.t('侧边问题'));
+      const send = workbench.button('发送', () => this.ask());
+      this.help.append(this.question, send);
+      this.help.hidden = true;
+    }
     this.status = n('p', 'wb-status'); this.status.setAttribute('role', 'status');
     this.list = n('div', 'wb-agents-list');
     tab.body.append(this.toolbar, this.help, this.status, this.list);
     this.load();
   }
-  url() { return this.workbench.endpoint(this.session, 'side-chat') + '&view=native'; }
+  url() { return this.workbench.endpoint(this.session, 'side-chat') + (this.question ? '' : '&view=native'); }
   relabel() { this.paint(); }
   async load() {
     if (this.disposed || this.loading) return;
@@ -46,16 +57,39 @@ class SideChatPanel {
       if (chat.archived) open.append(n('small', '', '已归档'));
       const more = chat.temporary ? this.workbench.button('结束', () => this.end(chat), '结束临时侧聊') :
         this.workbench.button('⋯', () => this.workbench.openSessionMenu?.(chat, more), '聊天菜单');
-      row.append(open, more); this.list.append(row);
+      row.append(open);
+      if (!this.question) row.append(more);
+      this.list.append(row);
     }
     if (!this.chats.length) this.list.append(n('p', 'wb-empty', '此聊天还没有侧边聊天。'));
     this.list.scrollTop = scroll;
   }
   open(chat) {
-    if (!this.disposed) return this.workbench.openChat(chat.id, chat.host || this.session.host);
+    if (!this.disposed && this.session === this.workbench.current) return this.workbench.openChat(chat.id, chat.host || this.session.host, chat.title);
+  }
+  async ask() {
+    if (this.disposed || this.creating || this.session !== this.workbench.current) return;
+    const text = this.question.value;
+    if (!text.trim()) return this.question.focus();
+    this.creating = true;
+    this.question.disabled = this.help.lastElementChild.disabled = true;
+    try {
+      if (await this.workbench.createSideQuestion(this.session, text)) {
+        this.question.value = '';
+        this.help.hidden = true;
+        await this.load();
+      }
+    } finally {
+      this.creating = false;
+      this.question.disabled = this.help.lastElementChild.disabled = false;
+    }
   }
   async create(temporary = false) {
     if (this.disposed || this.creating) return;
+    if (this.question) {
+      this.help.hidden = false;
+      return this.question.focus();
+    }
     this.creating = true; this.createButton.disabled = this.temporaryButton.disabled = true;
     this.status.textContent = BridgeI18n.t('正在创建侧边聊天…');
     try {

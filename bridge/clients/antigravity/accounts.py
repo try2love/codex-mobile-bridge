@@ -11,6 +11,7 @@ from bridge.features.accounts.accounts import private_bytes, private_json
 from bridge.clients.errors import BridgeUnavailable
 from bridge.platforms.antigravity import login_processes, profile_lease
 from .credentials import NativeCredentials
+from .quota import account_usage
 
 
 TOKEN_FILES = ('jetski-standalone-oauth-token', 'antigravity-cli/antigravity-oauth-token',
@@ -58,8 +59,10 @@ def identity(raw):
 
 
 class AntigravityAccounts:
-    def __init__(self, directory, home, metadata):
+    def __init__(self, directory, home, metadata, *, quota_reader=None):
         self.directory, self.home, self.metadata = Path(directory), Path(home), metadata
+        self.quota_reader = quota_reader
+        self.quota_cache = {}
         self.lock = threading.RLock()
 
     def supported(self):
@@ -104,16 +107,25 @@ class AntigravityAccounts:
             rows, active, matched = [], [], set()
             for saved in self._index():
                 row = {key: saved[key] for key in ('id', 'name', 'email')}
-                row.update(kind='official', saved=True, canReadQuota=False)
                 matches = [item for item in native['accounts'] if item.get('email') == row['email']]
+                can_quota = bool(self.quota_reader and matches)
+                row.update(kind='official', saved=True, canReadQuota=can_quota)
                 row['connectedSurfaces'] = [item['surface'] for item in matches]
+                cache_key = (row.get('email') or '').strip() or row['id']
+                if can_quota and cache_key in self.quota_cache:
+                    row['usage'] = dict(self.quota_cache[cache_key])
                 if matches:
                     active.append(row['id'])
                     matched.update(item['id'] for item in matches)
                 rows.append(row)
             for row in native['accounts']:
                 if row['id'] not in matched:
-                    rows.append({**row, 'canSwitch': False})
+                    can_quota = bool(self.quota_reader)
+                    entry = {**row, 'canSwitch': False, 'canReadQuota': can_quota}
+                    cache_key = (entry.get('email') or '').strip() or entry['id']
+                    if can_quota and cache_key in self.quota_cache:
+                        entry['usage'] = dict(self.quota_cache[cache_key])
+                    rows.append(entry)
                     active.append(row['id'])
             supported = self.supported()
             return {**native, 'accounts': rows, 'activeIds': active,
@@ -121,7 +133,62 @@ class AntigravityAccounts:
                     'readOnly': not supported, 'canImport': supported, 'canSwitch': supported,
                     'enrollmentHint': SCOPE_HINT,
                     'switchConfirmation': '将更新此电脑 APP、CLI、IDE 共用的 Google 登录，使用同一系统登录的自定义入口也会受影响；其他电脑不变。已核验空闲的单个 APP 或 IDE 会正常退出并重新打开；独立 CLI、其他实例或无法核验的入口需要先手动退出。聊天、配置和草稿保留。确认应用？',
-                    'capabilities': {'addApi': False, 'quota': False, 'switchRequiresStopped': True}}
+                    'capabilities': {'addApi': False, 'quota': bool(self.quota_reader), 'switchRequiresStopped': True}}
+
+    def details(self, identifier, refresh=False):
+        if not identifier:
+            raise ValueError('请指定 Antigravity 账号')
+        # A login change replaces the cache while the native quota request is in flight.
+        # Keep its result attached to the snapshot that started the request.
+        with self.lock:
+            native = self.metadata()
+            snap = self.public(native=native)
+            cache = self.quota_cache
+        target = next((row for row in snap['accounts'] if row['id'] == identifier), None)
+        if target is None:
+            raise ValueError('保存的 Antigravity 账号不存在')
+        target_email = (target.get('email') or '').strip()
+        cache_key = target_email or target['id']
+        surfaces = (
+            list(target.get('connectedSurfaces') or [])
+            if target.get('saved')
+            else ([target['surface']] if target.get('surface') else [])
+        )
+        if not surfaces or not self.quota_reader:
+            usage = {'source': 'native', 'status': 'unsupported', 'limits': []}
+            with self.lock:
+                cache[cache_key] = usage
+            return self.public()
+        surface = 'app' if 'app' in surfaces else surfaces[0]
+        try:
+            res = self.quota_reader(surface=surface, refresh=refresh)
+        except (OSError, ValueError, TimeoutError, BridgeUnavailable):
+            with self.lock:
+                prev = dict(cache.get(cache_key) or {})
+                usage = (
+                    {**prev, 'status': 'error', 'error': '额度查询失败，请稍后重试'}
+                    if prev.get('limits')
+                    else {'source': 'native', 'status': 'error', 'limits': [], 'error': '额度查询失败，请稍后重试'}
+                )
+                cache[cache_key] = usage
+            return self.public()
+        res_email = (res.get('email') or '').strip() if isinstance(res, dict) else ''
+        actual = res_email or (str(res.get('userId') or '') if isinstance(res, dict) else '')
+        if (not actual or (target_email and res_email != target_email)
+                or not target_email and target['id'] != surface+':'+hashlib.sha256(actual.encode()).hexdigest()):
+            with self.lock:
+                cache.pop(cache_key, None)
+            raise ValueError('Antigravity 登录正在变化，请刷新账号后重试')
+        raw_snap = res.get('snapshot') if isinstance(res, dict) else None
+        usage = account_usage(raw_snap)
+        with self.lock:
+            prev = dict(cache.get(cache_key) or {})
+            if usage['status'] in ('error', 'unavailable') and not usage['limits'] and prev.get('limits'):
+                usage = {**prev, 'status': 'error', 'error': usage.get('error') or '额度查询失败，请稍后重试'}
+            cache[cache_key] = usage
+            # Only reuse metadata after checking the returned identity. An
+            # intervening restore retires both the cache and the original owner.
+            return self.public(native=native if cache is self.quota_cache else None)
 
     def _snapshot(self, vault):
         return {'keyring': vault.read(), 'files': {name: read(self.home/'.gemini'/name) for name in TOKEN_FILES}}
@@ -148,6 +215,20 @@ class AntigravityAccounts:
                 raise ValueError('已保存的登录快照不完整，请重新保存')
             return row['email']
 
+    def add_login(self, name, raw):
+        """Keep the new CLI grant inactive, including when a different Google login is running."""
+        with self.lock:
+            self._check(stopped=False)
+            email = identity(raw)
+            # The isolated file is transport only. Publish through the native
+            # vault on explicit switch; never seed plaintext fallback files.
+            snapshot = {'keyring': raw, 'files': dict.fromkeys(TOKEN_FILES)}
+            rows = self._index()
+            for item in rows:
+                if item['email'].casefold() == email.casefold():
+                    return item['id']
+            return self._save_login(name, snapshot, email, rows)
+
     def import_current(self, name=''):
         if not isinstance(name, str) or len(name.strip()) > 100:
             raise ValueError('名称长度不能超过 100 字')
@@ -160,22 +241,25 @@ class AntigravityAccounts:
                 self._check()
                 if self._snapshot(vault) != snapshot:
                     raise ValueError('原生登录正在变化，请稍后重新保存')
-                rows = self._index()
-                # A new private snapshot replaces the prior entry only after both writes succeed.
-                identifier = uuid.uuid4().hex
-                path = self.directory/(identifier+'.json')
-                row = {'id': identifier, 'name': name.strip() or email, 'email': email,
-                       'fingerprint': fingerprint(snapshot)}
-                previous = [item for item in rows if item['email'] == email]
-                try:
-                    private_json(path, snapshot)
-                    private_json(self.directory/'index.json', {'accounts': [item for item in rows if item['email'] != email]+[row]})
-                except Exception:
-                    path.unlink(missing_ok=True)
-                    raise
-                for item in previous:
-                    (self.directory/(item['id']+'.json')).unlink(missing_ok=True)
+                self._save_login(name, snapshot, email, self._index())
                 return self.public()
+
+    def _save_login(self, name, snapshot, email, rows):
+        # A new private snapshot replaces the prior entry only after both writes succeed.
+        identifier = uuid.uuid4().hex
+        path = self.directory/(identifier+'.json')
+        row = {'id': identifier, 'name': name.strip() or email, 'email': email,
+               'fingerprint': fingerprint(snapshot)}
+        previous = [item for item in rows if item['email'] == email]
+        try:
+            private_json(path, snapshot)
+            private_json(self.directory/'index.json', {'accounts': [item for item in rows if item['email'] != email]+[row]})
+        except Exception:
+            path.unlink(missing_ok=True)
+            raise
+        for item in previous:
+            (self.directory/(item['id']+'.json')).unlink(missing_ok=True)
+        return identifier
 
     def _write_file(self, name, value):
         path = self.home/'.gemini'/name
@@ -239,7 +323,10 @@ class AntigravityAccounts:
                         complete = False
                     if complete:
                         backup.unlink(missing_ok=True)
+                    else:
+                        self.quota_cache = {}
                     raise ValueError('账号应用未完成；'+('已恢复原配置' if complete else '未覆盖外部变化，恢复备份已保留，请在电脑端检查')) from None
+                self.quota_cache = {}
                 try:
                     backup.unlink(missing_ok=True)
                 except OSError:

@@ -394,31 +394,9 @@ body[data-active-tab="overview"] #credential-migration { display: none; }
 }
 
 .quota-track {
-  --progress-color: var(--ui-primary);
+  --ui-progress-fill: var(--ui-primary);
   grid-column: 1 / -1;
-  appearance: none;
-  display: block;
-  width: 100%;
-  height: 6px;
-  margin-top: 0;
-  border: 0;
-  border-radius: var(--ui-radius-pill);
-  background: var(--ui-surface-inset);
-  overflow: hidden;
 }
-
-.quota-track::-webkit-progress-bar { background: transparent; }
-.quota-track::-webkit-progress-value {
-  background: var(--progress-color);
-  border-radius: var(--ui-radius-pill);
-  transition: width 360ms var(--ui-ease-out);
-}
-.quota-track::-moz-progress-bar {
-  background: var(--progress-color);
-  border-radius: var(--ui-radius-pill);
-}
-.quota-track.is-low { --progress-color: var(--ui-amber-9); }
-.quota-track.is-empty { --progress-color: var(--ui-error); }
 
 .device-pills {
   display: flex;
@@ -628,6 +606,5 @@ body[data-active-tab="overview"] #credential-migration { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .quota-track::-webkit-progress-value { transition: none; }
   .quota-skeleton { animation: none; }
 }

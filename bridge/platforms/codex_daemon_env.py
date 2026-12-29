@@ -116,13 +116,24 @@ def configuration_after_start(home, generation, *, files=('config.toml', 'auth.j
         raise DaemonEnvironmentUnavailable('Codex daemon configuration age could not be verified') from error
 
 
-def stop_daemon_gracefully(home, executable, expected, timeout=10, *, graceful_only=False):
+def posix_drain_supported(pid):
+    """Only for already identified managed processes. The caller still checks for work."""
+    import signal
+    if sys.platform == 'darwin':
+        from bridge.platforms.macos.codex_daemon_env import catches_hangup
+    elif sys.platform == 'linux' and hasattr(os, 'pidfd_open') and hasattr(signal, 'pidfd_send_signal'):
+        from bridge.platforms.linux.codex_daemon_env import catches_hangup
+    else:
+        return False
+    return catches_hangup(pid)
+
+
+def stop_daemon_gracefully(home, executable, expected, timeout=10):
     """Signal one verified generation once. Never escalate to a forced exit."""
     import signal
-    if graceful_only and sys.platform not in ('darwin', 'linux'):
-        raise DaemonEnvironmentUnavailable('Graceful-only daemon shutdown is unsupported on this platform')
-    requested_signal = signal.SIGHUP if graceful_only else signal.SIGTERM
-    _exit_posix_daemon(home, executable, expected, requested_signal, timeout,
+    if not posix_drain_supported(expected[0]):
+        raise DaemonEnvironmentUnavailable('Graceful-only daemon shutdown is unsupported by this process')
+    _exit_posix_daemon(home, executable, expected, signal.SIGHUP, timeout,
                        'Codex daemon did not exit normally; no force was used')
 
 

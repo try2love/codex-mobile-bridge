@@ -6,6 +6,7 @@ import { DeviceBinding, BindingValue } from './DeviceBinding';
 import { Digest } from './Digest';
 import { GatewayHttp } from './GatewayHttp';
 import { GatewayUrl } from './GatewayUrl';
+import { DirectTransport } from './DirectTransport';
 import { CloudScope } from './CloudScope';
 
 interface RacePolicy { parallel?: number; }
@@ -43,9 +44,12 @@ export class GatewayChannels {
     if (!['auto', 'manual'].includes(mode)) { return; } this.revision++; this.prefs?.putSync('mode:' + d.deviceId, mode); this.prefs?.flush().catch(() => {});
   }
   private disabled(d: RouteCatalog): string[] {
-    try { return JSON.parse(this.prefs?.getSync('disabled:' + d.deviceId, '[]') as string) as string[]; } catch { return []; }
+    try {
+      const saved = JSON.parse(this.prefs?.getSync('disabled:' + d.deviceId, '[]') as string) as string[];
+      return saved.map(value => GatewayChannels.selection(value));
+    } catch { return []; }
   }
-  private static selection(value: string): string { return value.startsWith('https://') && value.endsWith('.trycloudflare.com') ? 'quick-tunnel' : value; }
+  private static selection(value: string): string { return value.startsWith('https://') && value.endsWith('.trycloudflare.com') ? 'quick-tunnel' : DirectTransport.secure(value); }
   enabled(d: RouteCatalog): string[] { const disabled = this.disabled(d); return d.endpoints.filter(value => !disabled.includes(GatewayChannels.selection(value))); }
   toggle(d: RouteCatalog, target: string): void {
     if (!d.endpoints.includes(target)) { return; }
@@ -58,14 +62,17 @@ export class GatewayChannels {
     const key = await GatewayChannels.hash(secret), nonce = (util.generateRandomUUID() + util.generateRandomUUID()).replace(/-/g, '');
     const http = new GatewayHttp(4000); this.clients.add(http);
     try {
-      const proof = await http.json(target, '/api/connection/prove?device=' + d.deviceId + '&id=' + await GatewayChannels.hash(key) + '&challenge=' + nonce, '') as RouteProof;
-      return proof.deviceId === d.deviceId && typeof proof.proof === 'string' && Digest.equal(proof.proof, await GatewayChannels.sign(key, d.deviceId + '\n' + target + '\n' + nonce));
+      const proof = await http.json(target, '/api/connection/prove?device=' + d.deviceId + '&id=' + await GatewayChannels.hash(key) + '&challenge=' + nonce, '', undefined, key) as RouteProof;
+      return proof.deviceId === d.deviceId && typeof proof.proof === 'string' && Digest.equal(proof.proof, await GatewayChannels.sign(key, d.deviceId + '\n' + DirectTransport.secure(target) + '\n' + nonce));
     } catch { return false; } finally { this.clients.delete(http); http.cancel(); }
   }
   bind(d: RouteCatalog, verified: string): void {
     // A published URL is only a candidate; it cannot overwrite another saved computer's identity.
+    if (d.endpoints.includes(DirectTransport.secure(verified))) {
+      this.prefs?.putSync('route:' + verified, JSON.stringify(d));
+    }
     for (const address of d.endpoints) {
-      if (address === verified || this.record(address)?.deviceId === d.deviceId) { this.prefs?.putSync('route:' + address, JSON.stringify(d)); }
+      if (address !== verified && this.record(address)?.deviceId === d.deviceId) { this.prefs?.putSync('route:' + address, JSON.stringify(d)); }
     }
     this.prefs?.putSync('anchor:' + d.deviceId, d.anchor); this.prefs?.flush().catch(() => {});
   }
@@ -76,13 +83,16 @@ export class GatewayChannels {
     const auth = await http.json(address, '/api/auth', cookie) as RouteAuth;
     const d = auth.mobileRoutes ? GatewayChannels.parse(auth.mobileRoutes) : null;
     const credential = DeviceBinding.credential(cookie, auth.cookieName || 'codex_mobile_session');
-    if (!valid() || !auth.authenticated || !auth.trustedDevice || !d || !credential || !d.endpoints.includes(address)) { return null; }
+    if (!valid() || !auth.authenticated || !auth.trustedDevice || !d || !credential || !d.endpoints.includes(DirectTransport.secure(address))) { return null; }
     let root = await DeviceBinding.load(GatewayChannels.vault(d.deviceId));
     d.anchor = this.prefs?.getSync('anchor:' + d.deviceId, address) as string || address;
     if (!root || root.name !== credential.name || await GatewayChannels.token(root.token, d.anchor, address) !== credential.token) {
       if (credential.token.startsWith('cmbroute1_')) { return null; }
-      const old = this.record(address);
-      if (root && address !== d.anchor && (!old || old.deviceId !== d.deviceId || !old.endpoints.includes(address))) { return null; }
+      const origin = DirectTransport.secure(address);
+      if (root && origin !== DirectTransport.secure(d.anchor)) {
+        const old = this.record(address) || this.record(d.anchor);
+        if (!old || old.deviceId !== d.deviceId || !old.endpoints.some(url => DirectTransport.secure(url) === origin)) { return null; }
+      }
       if (!await this.proves(d, address, credential.token) || !valid()) { return null; }
       root = credential; d.anchor = address;
       await DeviceBinding.capture(GatewayChannels.vault(d.deviceId), root.name + '=' + root.token, root.name);
@@ -123,20 +133,20 @@ export class GatewayChannels {
   async stage(d: RouteCatalog, source: string, target: string, current: () => boolean): Promise<RouteLease | null> {
     const root = await DeviceBinding.load(GatewayChannels.vault(d.deviceId)); if (!root || !current() || !this.enabled(d).includes(target)) { return null; }
     const secret = await GatewayChannels.token(root.token, d.anchor, target), cookie = root.name + '=' + secret;
-    // All cookie slots touched by a same-host HTTP/HTTPS handoff must belong to this binding.
+    // The HTTPS view includes legacy cookies. Restore only the verified slot, always with Secure.
     const host = url.URL.parseURL(target).hostname, secure = 'https://' + url.URL.parseURL(target).host;
     const read = (base: string): string => { const found = DeviceBinding.credential(DeviceBinding.cookies(base), root.name); return found ? found.name + '=' + found.token : ''; };
-    const before = read(secure), plain = read('http://' + url.URL.parseURL(target).host), sourceCookie = read(source);
+    const before = read(secure), sourceCookie = read(source);
     const retained = await DeviceBinding.load(target), known: string[] = [];
     for (const endpoint of [...d.endpoints, d.anchor]) { known.push(root.name + '=' + await GatewayChannels.token(root.token, d.anchor, endpoint)); }
-    if (!current() || (before && !known.includes(before)) || (plain && !known.includes(plain)) || (sourceCookie && !known.includes(sourceCookie)) ||
+    if (!current() || (before && !known.includes(before)) || (sourceCookie && !known.includes(sourceCookie)) ||
       (retained && (retained.name !== root.name || !known.includes(retained.name + '=' + retained.token)))) { return null; }
     const sameHost = url.URL.parseURL(source).hostname === host;
-    const expected = sameHost ? (!source.startsWith('https://') && target.startsWith('https://') ? '' : cookie) : sourceCookie;
-    const write = (value: string, isSecure: boolean): void => { webview.WebCookieManager.configCookieSync(secure + '/',
-      (value || root.name + '=; Max-Age=0') + '; Path=/; HttpOnly; SameSite=Strict' + (isSecure ? '; Secure' : ''), false, true); };
-    write(cookie, target.startsWith('https://'));
+    const expected = sameHost ? cookie : sourceCookie;
+    const write = (value: string): void => { webview.WebCookieManager.configCookieSync(secure + '/',
+      (value || root.name + '=; Max-Age=0') + '; Path=/; HttpOnly; SameSite=Strict; Secure', false, true); };
+    write(cookie);
     const written = (): boolean => read(target) === cookie && read(source) === expected;
-    return { cookie, valid: (): boolean => current() && written(), rollback: (): void => { if (written()) { write(before, !!before && before !== plain); } } };
+    return { cookie, valid: (): boolean => current() && written(), rollback: (): void => { if (written()) { write(before); } } };
   }
 }

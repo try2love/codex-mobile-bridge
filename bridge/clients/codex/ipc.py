@@ -86,6 +86,10 @@ class IPCError(Exception):
     pass
 
 
+class DesktopUnavailable(IPCError):
+    """The endpoint is absent. A timeout or failed identity check never qualifies."""
+
+
 class DesktopIPC:
     # The native protocol has an unsigned 32-bit little-endian frame length.
     MAX_FRAME = (1 << 32) - 1
@@ -98,6 +102,7 @@ class DesktopIPC:
         "thread-follower-edit-last-user-turn": 2,
         "thread-follower-update-thread-settings": 2,
         "thread-follower-load-complete-history": 1,
+        "thread-follower-prediction": 1,
         "thread-follower-compact-thread": 1,
         "thread-follower-steer-turn": 1,
         "thread-follower-interrupt-turn": 4,
@@ -115,6 +120,9 @@ class DesktopIPC:
         self.original_path = str(path)
         self.codex_home = codex_home
         self.hosted = False
+        self.composer_predictions = False
+        self.prediction_options = False
+        self.component_revision = None
         self.hosted_generation = None
         self.legacy = None
         self.legacy_owners = set()
@@ -145,8 +153,10 @@ class DesktopIPC:
             except (OSError, ValueError, KeyError, TypeError):
                 return False  # An unverified replacement cannot select a route.
             with self.lock:
-                if self.socket and hosted and (not self.hosted or self.path != hosted['path'] or
-                                               self.hosted_generation != hosted['generation']):
+                # The previous App may have exited before the replacement
+                # published its endpoint. No open chat is needed to reconnect.
+                if hosted and (not self.socket or not self.hosted or self.path != hosted['path'] or
+                               self.hosted_generation != hosted['generation']):
                     return True
         current = endpoint_identity(self.path)
         with self.lock:
@@ -154,6 +164,29 @@ class DesktopIPC:
                         current is not None and current != self.endpoint_identity)
 
     def connect(self, *, deadline=None):
+        hosted_endpoint = None
+        if self.codex_home is not None:
+            from bridge.clients.codex.desktop_runtime import hosted_endpoint
+        self._connect(deadline, hosted_endpoint)
+
+    @classmethod
+    def probe_retained(cls, home, expected, verified):
+        """Authenticate a disposable follower, never fall back to another IPC route."""
+        from bridge.clients.codex.desktop_runtime import _retained_endpoint
+
+        def endpoint(directory):
+            live = _retained_endpoint(directory)
+            if not live or live != expected:
+                raise ValueError('原生桌面连接在握手期间已变化。')
+            return live
+
+        probe = cls('', codex_home=home)
+        try:
+            probe._connect(time.monotonic() + 5, endpoint, verified)
+        finally:
+            probe.close()
+
+    def _connect(self, deadline, hosted_endpoint, verified=None):
         with self.connect_lock:
             if self.client_id and self.socket:
                 return
@@ -161,7 +194,6 @@ class DesktopIPC:
                 generation = self.generation
             hosted = None
             if self.codex_home is not None:
-                from bridge.clients.codex.desktop_runtime import hosted_endpoint
                 try:
                     hosted = hosted_endpoint(self.codex_home)
                 except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -186,7 +218,8 @@ class DesktopIPC:
                         sock.close()
                         raise IPCError('原生桌面连接对端身份无法核验，请查看网关诊断。') from exc
             except OSError as exc:
-                raise IPCError("桌面 App 未连接，请打开 Codex App。") from exc
+                kind = DesktopUnavailable if isinstance(exc, (FileNotFoundError, ConnectionRefusedError)) else IPCError
+                raise kind("桌面 App 未连接，请打开 Codex App。") from exc
             with self.lock:
                 if generation != self.generation or deadline is not None and time.monotonic() >= deadline:
                     sock.close()
@@ -195,9 +228,14 @@ class DesktopIPC:
                 self.endpoint_identity = identity
             threading.Thread(target=self._read_loop, args=(sock,), daemon=True).start()
             try:
+                if hosted and verified:
+                    verified()
                 params = {"clientType": "codex-mobile-bridge"}
                 if hosted:
                     params.update({key: hosted[key] for key in ('generation', 'controlToken')})
+                    params['componentRevision'] = 1
+                    params['composerPrediction'] = 1
+                    params['composerPredictionOptions'] = 1
                 result = self.request("initialize", params, timeout=5, deadline=deadline)
                 if hosted and hosted_endpoint(self.codex_home) != hosted:
                     raise IPCError('原生桌面连接在握手期间已变化。')
@@ -206,6 +244,9 @@ class DesktopIPC:
                             deadline is not None and time.monotonic() >= deadline):
                         raise IPCError("桌面读取超时；尚未取得实时会话状态。")
                     self.client_id = result["result"]["clientId"]
+                    self.component_revision = result['result'].get('componentRevision', 0) if hosted else None
+                    self.composer_predictions = bool(hosted and result['result'].get('composerPrediction') == 1)
+                    self.prediction_options = self.composer_predictions and result['result'].get('composerPredictionOptions') == 1
             except Exception:
                 self.close()
                 raise
@@ -226,7 +267,7 @@ class DesktopIPC:
     def request(self, method, params, target=None, host="local", timeout=15, *, deadline=None, legacy_discovery=False):
         if method not in self.VERSIONS:
             raise IPCError("不支持的桌面操作")
-        if self.hosted and (target in self.legacy_owners or host != 'local'):
+        if self.hosted and target in self.legacy_owners:
             return self._legacy_request(method, params, target, host, timeout, deadline)
         if deadline is not None:
             timeout = min(timeout, max(0, deadline - time.monotonic()))
@@ -291,7 +332,7 @@ class DesktopIPC:
         return response["handledByClientId"]
 
     def follow(self, session_id, owner, enabled=True, host="local"):
-        if self.hosted and (owner in self.legacy_owners or host != 'local'):
+        if self.hosted and owner in self.legacy_owners:
             if enabled:
                 client = self._legacy_connection()
             else:
@@ -300,7 +341,7 @@ class DesktopIPC:
                 # here could wait for an event reader that needs that same lock.
                 with self.lock:
                     client = self.legacy
-                if client is None:
+                if client is None or client.socket is None:
                     return
             return client.follow(session_id, owner, enabled, host)
         message = {"type": "broadcast", "sourceClientId": self.client_id,
@@ -389,6 +430,9 @@ class DesktopIPC:
                 if disconnected:
                     self.socket = None
                     self.client_id = None
+                    self.component_revision = None
+                    self.composer_predictions = False
+                    self.prediction_options = False
                     self.endpoint_identity = None
                     for future in self.pending.values():
                         if not future.done():

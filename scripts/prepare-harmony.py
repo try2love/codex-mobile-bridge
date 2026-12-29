@@ -4,6 +4,7 @@ import argparse
 from pathlib import Path
 import shutil
 import importlib.util
+from harmony_native_ui import prepare as prepare_native_ui
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ('channel-link.js', 'mobile-ui.js', 'mobile-clipboard.js', 'mobile-system-bars.js')
@@ -11,6 +12,7 @@ SCRIPTS = ('channel-link.js', 'mobile-ui.js', 'mobile-clipboard.js', 'mobile-sys
 
 def prepare(destination):
     destination.mkdir(parents=True, exist_ok=True)
+    prepare_native_ui(ROOT, destination)
     for name in SCRIPTS:
         shutil.copyfile(ROOT / 'mobile/shared/web' / name, destination / name)
     shutil.copyfile(ROOT / 'mobile/shared/web/mobile-offline.js', destination / 'mobile-offline.js')

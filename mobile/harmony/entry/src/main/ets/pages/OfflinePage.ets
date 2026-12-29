@@ -8,15 +8,20 @@ import { DocumentGuard } from '../services/DocumentGuard';
 import { NativeBridge } from '../services/NativeBridge';
 import { NativePreferences } from '../services/NativePreferences';
 import { WebScriptLoader } from '../services/WebScriptLoader';
+import { WebNavigation } from '../services/WebNavigation';
 import { MobileIdentity } from '../services/MobileIdentity';
 import { SystemBars } from '../services/SystemBars';
+import { PhoneStyle, PhoneIconButton } from '../components/PhoneUi';
 
 @Component
 export struct OfflinePage {
+  @StorageLink('phoneDark') dark: boolean = false;
+  @StorageLink('phoneLanguage') language: string = 'zh';
   archive: OfflineArchive | null = null;
   transfers: HistoryTransfer | null = null;
   prefs: NativePreferences = new NativePreferences();
   account: ArchiveAccount = new ArchiveAccount();
+  historyOnly: boolean = false;
   onClose: () => void = () => {};
   onReconnect: () => void = () => {};
   @State error: string = '';
@@ -28,11 +33,22 @@ export struct OfflinePage {
   private foreground: boolean = true;
   private guard: DocumentGuard = new DocumentGuard();
   private bridge: NativeBridge | null = null;
+  private backing: boolean = false;
+  private systemBack = (): void => { this.back(); };
   private lifecycle = (foreground: boolean): void => { this.foreground = foreground; this.guard.foreground = foreground; };
+  private async back(): Promise<void> {
+    if (!this.foreground || this.backing) { return; }
+    const generation = this.generation, current = (): boolean => this.foreground && generation === this.generation;
+    this.backing = true;
+    try { if (await this.controller.runJavaScript(WebNavigation.back(true)) === 'false' && current()) { this.onClose(); } }
+    catch { if (current()) { this.onClose(); } }
+    finally { this.backing = false; }
+  }
 
   aboutToAppear(): void {
     const context = getContext(this) as common.UIAbilityContext;
     context.eventHub.on('bridge-foreground', this.lifecycle);
+    context.eventHub.on('bridge-offline-back', this.systemBack);
     try {
       this.shell = new OfflineShell(context);
       this.guard.navigate(OfflineShell.ORIGIN);
@@ -42,12 +58,13 @@ export struct OfflinePage {
         'window.OfflineChatHost=Object.freeze({postMessage:value=>window.prompt(' + JSON.stringify('codexbridge-reader:' + this.token) + ',value)});})();';
       // The offline reader has its own transport. Injecting mobile-offline here
       // would incorrectly suspend that transport while no gateway is connected.
-      this.scripts = [{ script: WebScriptLoader.load(context, this.token, this.prefs.read('language') || 'zh', OfflineShell.ORIGIN, false) + script, scriptRules: ['*'] }];
+      this.scripts = [{ script: WebScriptLoader.load(context, this.token, this.prefs.read('language') || 'zh', OfflineShell.ORIGIN, false, this.account.name) + script, scriptRules: ['*'] }];
     } catch { this.error = '无法读取离线资源，请重新编译安装包'; }
   }
   aboutToDisappear(): void {
     this.generation++; this.foreground = false; this.guard.foreground = false;
     (getContext(this) as common.UIAbilityContext).eventHub.off('bridge-foreground', this.lifecycle);
+    (getContext(this) as common.UIAbilityContext).eventHub.off('bridge-offline-back', this.systemBack);
   }
   private async read(value: string, generation: number): Promise<void> {
     const event = JSON.parse(value) as ArchiveObject, id = event['id'] as string;
@@ -57,6 +74,7 @@ export struct OfflinePage {
       let result: Object | null;
       const action = event['action'] as string;
       if (action === 'close') { this.onClose(); return; }
+      if (this.historyOnly && (action === 'reconnect' || OfflineArchive.composerAction(action))) { throw new Error('只读'); }
       if (action === 'reconnect') { this.onReconnect(); return; }
       if (action === 'attachmentOpen' && this.transfers) {
         if (!this.guard.consumeTouch()) { throw new Error('请点击附件后重试'); }
@@ -71,7 +89,11 @@ export struct OfflinePage {
             const listing = await archive.list(account);
             const saved = await archive.db.rows('SELECT content FROM appearance WHERE account=?', [account.id]);
             const raw = this.prefs.read('appearance') || (saved.length ? saved[0][0] as string : '');
-            if (raw) { listing['appearance'] = JSON.parse(raw) as Object; }
+            if (raw) {
+              try { listing['appearance'] = JSON.parse(raw) as Object; } catch (_) { /* Optional appearance. */ }
+            }
+            listing['historyOnly'] = this.historyOnly;
+            if (this.historyOnly) { listing['composerWritable'] = false; }
             listing['lang'] = this.prefs.read('language') || 'zh';
             listing['nativeTheme'] = { 'theme': this.prefs.read('theme') || 'system' } as ArchiveObject; return listing;
           }
@@ -89,15 +111,24 @@ export struct OfflinePage {
       }
     }
   }
+  private appearance(): void {
+    this.controller.runJavaScript('document.querySelector("[data-open-appearance]")?.click()').catch(() => {});
+  }
   build() {
     Column() {
-      Row() {
-        Button('返回').onClick(() => { this.controller.runJavaScript('window.OfflineChatReader?.back()').catch(() => { this.onClose(); }); })
-        Text(this.account.status === 'valid' ? '离线' : '离线 · 只读').layoutWeight(1).fontSize(14)
-        Button('显示设置').onClick(() => { this.controller.runJavaScript('document.querySelector("[data-open-appearance]")?.click()').catch(() => {}); })
-        Button('重新连接').onClick(() => { this.onReconnect(); })
-      }.padding(8).width('100%')
-      if (this.error) { Text(this.error).padding(16) }
+      if (!this.historyOnly) {
+        Row({ space: 8 }) {
+          PhoneIconButton({ action: () => { this.back(); } })
+          Text(PhoneStyle.text(this.account.status === 'valid' ? '离线' : '离线（只读）', this.language)).layoutWeight(1).fontSize(16).fontColor(PhoneStyle.color('text', this.dark))
+          PhoneIconButton({ icon: 'appearance', label: '显示设置', action: () => { this.appearance(); } })
+          PhoneIconButton({ icon: 'refresh', label: '重新连接', action: this.onReconnect })
+        }.padding(8).width('100%').backgroundColor(PhoneStyle.color('surface', this.dark))
+      }
+      if (!this.shell && this.historyOnly) {
+        Blank()
+        Button(this.language === 'en' ? 'Exit offline history' : '退出离线记录浏览').onClick(this.onClose)
+      }
+      if (this.error) { Text(PhoneStyle.text(this.error, this.language)).padding(16).fontColor(PhoneStyle.color('danger', this.dark)) }
       if (this.shell) {
         Web({ src: OfflineShell.ORIGIN + '/offline-reader.html', controller: this.controller })
           .width('100%').layoutWeight(1).javaScriptAccess(true).domStorageAccess(true).fileAccess(false).mixedMode(MixedMode.None)
@@ -128,6 +159,6 @@ export struct OfflinePage {
           .onShowFileSelector(event => { event?.result.handleFileList([]); return true; })
           .onSslErrorEventReceive(event => { event?.handler.handleCancel(); })
       }
-    }.width('100%').height('100%').backgroundColor($r('sys.color.ohos_id_color_background'))
+    }.width('100%').height('100%').backgroundColor(PhoneStyle.color('page', this.dark))
   }
 }

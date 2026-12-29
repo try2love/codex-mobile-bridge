@@ -4,6 +4,8 @@
 
 ## 继续 CLI 中的工作
 
+在 SSH 主机上，部分由 Codex 桌面创建的聊天会被原生记录标为 CLI。从列表点开时，若原服务仍加载着这条聊天，网关会尝试连接同一会话。CLI 标签和释放入口保留。已手动释放或未加载时仍可先读历史，按需点“继续会话”。普通终端创建的聊天仍按以下步骤操作。
+
 1. 在手机或 Web 中打开带 `CLI` 标记的聊天，先阅读已保存历史。
 2. 点击“继续会话”，直接连接所选主机及配置的原 CLI daemon。原终端可以已经关闭；仅安装完整 CLI、尚未在该 home 启动 daemon 时，也可使用已有 CLI 启动该 `CODEX_HOME` 的原生托管 daemon，再恢复同一条会话。即使 App 已打开同一聊天，也不改用 App 通路；原生写入占用未解除时会显示连接失败原因。
 3. 连接成功后可发送、排队、补充任务、停止，以及处理支持的审批和问题卡片；也可选择模型与推理强度、添加 Skill、切换普通/计划模式。兼容的本机和 SSH 原生 CLI 运行时支持 Goal 的创建、暂停、修改、恢复与关闭。任务保留原工作目录，并使用所选配置的原生接入。
@@ -49,6 +51,8 @@ IDE 来源保留其独立规则：先核验原 VS Code owner，确认缺席后�
 当前官方 app-server 接口仍可能变化。显式接入前会核验运行环境与会话身份；冷恢复还会比较已保存的来源、提供商和工作目录。0.162.1 的 `thread/resume` 没有原子化“仅恢复经核验会话”选项：若会话恰在核验与恢复之间变化，不能宣称具有绝对无竞态的 owner 保证。被动阅读不会执行此操作。
 
 ## English
+
+Some SSH chats created in Codex Desktop carry a native CLI marker. Selecting one in the list can rejoin that same loaded session through its original CLI proxy. The CLI label and release action remain available. Cold or explicitly released chats still require **Continue chat**.
 
 Source labels remain visible above dates; when the readable inventory contains both App and CLI origins, type filters are shown. Opening a CLI chat reads saved history. Select **Continue chat** to connect directly to that host and configuration’s native CLI daemon, or start that home’s managed daemon using an already installed complete CLI package and resume the same chat, even if the terminal has closed. App-origin chats use App; CLI-origin chats do not probe or reuse an App owner. A native writer conflict remains a CLI connection failure, and Bridge does not fall back to App. It does not install CLI, bypass SSH host-key checks, change the chat's identity, or seize another runtime's writer lock. Supported actions include send, queue, steer, interrupt, approvals and input requests, plus model/effort selection, Skills and default/plan modes. Compatible joined native CLI runtimes, including SSH hosts, support creating, pausing, editing, resuming and clearing Goals through the same daemon. IDE-origin chats retain their existing VS Code owner checks and explicit continuation rules.
 

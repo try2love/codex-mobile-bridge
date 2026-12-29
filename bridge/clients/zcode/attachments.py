@@ -78,6 +78,20 @@ def read_image(home, sid, source):
     return {'mediaType': mime, 'data': data.decode('ascii')}
 
 
+def confirmed_references(references):
+    # An old draft selecting a host *path* never authorizes sending its bytes.
+    if not isinstance(references, list) or len(references) > 10:
+        raise ValueError('每条消息最多添加 10 个不同附件')
+    result = []
+    for item in references:
+        if isinstance(item, dict) and item.get('scope') == 'host':
+            if item.get('asAttachment') is not True:
+                raise ValueError('请重新选择宿主机文件并确认发送文件内容')
+            item = {k: v for k, v in item.items() if k != 'asAttachment'}
+        result.append(item)
+    return result
+
+
 def remember_project_files(db, sid, command, files):
     # V4 preserves sourceCommandId and the attachment order. The gateway puts
     # validated project references before ordinary uploads when building this command.

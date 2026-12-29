@@ -137,6 +137,7 @@ test('a slow IndexedDB lookup falls back twice before storage resumes and preser
 
 test('an Android foreground chat recovers a changed process cursor without reloading the page',async({page,context})=>{
   const root=path.resolve(__dirname,'../..');
+  const updates=sessionSubscriptions(page);
   const server=spawn(process.platform==='win32'?'python':'python3',['-B','tests/browser/session-transfer-http-fixture.py'],{cwd:root});
   const lines=createInterface({input:server.stdout});
   try{
@@ -168,11 +169,16 @@ test('an Android foreground chat recovers a changed process cursor without reloa
     await expect(page.locator('#messages').getByRole('button',{name:/读取失败，点击重试|加载后续过程/})).toHaveCount(0);
     expect(recentReads).toBeGreaterThan(baseline+1);expect(processReads).toBeGreaterThan(1);
     expect(await page.evaluate(()=>window.recoveryDocumentMarker)).toBe('same-document');
+    // The first session subscription can arrive after process recovery.
+    // Include its catch-up read in the baseline for repeated foreground events.
+    const selected=await page.evaluate(()=>currentId);
+    await expect.poll(updates.selected).toEqual([selected]);
     // Android can publish repeated foreground=true storage/network facts. They
     // must not continually restart recent reads or abort the current watch.
     const before=recentReads;
     await page.evaluate(()=>{for(let i=0;i<5;i++)window.dispatchEvent(new CustomEvent('bridge-chat-foreground',{detail:{foreground:true}}));});
     await page.waitForTimeout(600);expect(recentReads).toBe(before);
+    expect(updates.selected()).toEqual([selected]);
   }finally{lines.close();server.kill();}
 });
 
@@ -205,7 +211,8 @@ test('process metadata remains visible and native read-only status stays below c
     await expect(assistant.locator('.who')).toHaveText('CODEX recorded-model high');
     await expect(assistant.locator('.who time')).toHaveCount(0);
     const time=assistant.locator('.message-actions time');await expect(time).toHaveAttribute('datetime',new Date(1700000000000).toISOString());
-    expect(await time.evaluate(node=>node.previousElementSibling?.textContent)).toBe('引用');
+    await expect(assistant.locator('.message-actions > button')).toHaveText(['复制','引用','朗读']);
+    expect(await time.evaluate(node=>node.previousElementSibling?.textContent)).toBe('朗读');
     await expect(fixture.locator('.message.user .who')).toBeHidden();
     for(const activity of await fixture.locator('details.activity').all()){
       await expect(activity.locator('summary')).not.toContainText('recorded-model');await expect(activity.locator('time')).toHaveCount(0);
@@ -410,13 +417,18 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
       await body();
       await longBody();
       const coldBodies=pages.filter(value=>value.mode==='body');
-      // Two tool chunks remain explicit; two reply chunks now arrive automatically.
-      expect(coldBodies).toHaveLength(4);
+      // Two tool chunks remain explicit. One automatic window carries both reply blocks.
+      expect(coldBodies).toHaveLength(3);
+      const windows=coldBodies.filter(({response})=>new URL(response.url()).searchParams.has('blocks'));
+      expect(windows).toHaveLength(1);
+      const reply=await windows[0].response.json();
+      expect(reply.kept).toEqual([6000,0]);
+      expect(reply.text).toContain('late.md');
       const requests=coldBodies.map(({response})=>{
         const query=new URL(response.url()).searchParams;
         return JSON.stringify(['key','version','offset'].map(key=>query.get(key)));
       });
-      expect(new Set(requests).size).toBe(4);
+      expect(new Set(requests).size).toBe(3);
       const coldBytes=await mappedBytes(pages);
       // Zero retransmission applies to committed records. Rendering is allowed
       // to finish before the independent persistence lane.
@@ -499,6 +511,8 @@ test('device usage is requested on open and signed-out users can clear selected 
     await page.locator('[data-open-appearance]:visible').first().click();
     await page.locator('#transfer-usage').click();
     await expect(page.locator('#transfer-usage-dialog [data-usage]')).toContainText(/\d[\d,.]* [KMGT]?B/);
+    await expect(page.locator('#transfer-usage-dialog th').nth(1)).toHaveText(/累计传输|Transferred/);
+    await expect(page.locator('#transfer-usage-dialog')).toContainText(/重复传输会累加|Repeated transfers count/);
     expect(summaries).toBe(1);
     await page.locator('[data-close="transfer-usage-dialog"]').click();
     const logout=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/logout');
@@ -830,6 +844,13 @@ test('a reopened running turn reuses 100 committed steps with deterministic cach
     await expect(jump).toBeInViewport();
     await jump.click();
     await expect(final).toBeInViewport();
+    const wide=info.project.name.endsWith('wide');
+    if(wide){
+      await expect(finished).toHaveAttribute('aria-expanded','true');
+      await expect(contents.first()).toBeVisible();
+      await expect(contents.last()).toBeVisible();
+      await finished.click();
+    }
     await expect(finished).toHaveAttribute('aria-expanded','false');
     await expect(contents.first()).toBeHidden();
     await expect(contents.last()).toBeHidden();
@@ -874,7 +895,6 @@ test('a reopened running turn reuses 100 committed steps with deterministic cach
     await append([event('task_complete',3809000,follow)]);
     const followDone=page.getByRole('button',{name:'已完成，用时 9 秒',exact:true});
     await expect(followDone).toBeInViewport();
-    const wide=info.project.name.endsWith('wide');
     await expect(followDone).toHaveAttribute('aria-expanded',String(wide));
     if(wide){await followDone.click();await expect(followContents.first()).toBeHidden();}
     await followDone.click();
@@ -896,7 +916,9 @@ test('a reopened running turn reuses 100 committed steps with deterministic cach
     await expect(lastStep).toBeVisible();
     await stopControl.click();
     await expect(lastStep).toBeHidden();
-    await expect(outcome).toBeHidden();
+    // Folding cached steps keeps the interruption status readable.
+    await expect(outcome).toBeVisible();
+    await expect(outcome).toHaveText('已停止');
     await stopControl.click();
     await expect(lastStep).toBeVisible();
     await expect(outcome).toBeVisible();

@@ -27,7 +27,7 @@ test('Codex initialization remains a manual recovery option for a reported conne
 });
 test('Codex initialization explains automatic preparation and keeps cancellation write-free',async()=>{
  const ui=fixture(),pending=ui.initialize({id:'codex',name:'Codex',running:true});
- const dialog=ui.dialog();assert.match(dialog.textContent,/Codex.*正常.*重新启动/);
+ const dialog=ui.dialog();assert.match(dialog.textContent,/Codex.*优先恢复.*原生连接.*活动任务或待确认操作时不会重启/);
  assert.doesNotMatch(dialog.textContent,/Claude|开发者工具|ZCode/);
  dialog.children.at(-1).children.at(-1).onclick();assert.equal(await pending,false);
 });
@@ -57,6 +57,29 @@ test('manual DSH binding only offers disabling access and cancellation',async()=
  const buttons=ui.dialog().children.at(-1).children;
  assert.equal(buttons.length,2);assert.match(buttons[0].textContent,/仅停用手机接入/);
  assert.equal(ui.document.activeElement,buttons[1]);buttons[0].onclick();assert.equal(await pending,false);
+});
+
+test('manual plugin update stays local and distinguishes compatibility from a pending reload',async()=>{
+ for(const language of ['zh','en']){
+  const ui=fixture(language);vm.runInContext(fs.readFileSync('desktop/features/clients/desktop-sessions.js','utf8'),ui.context);
+  const Panel=vm.runInContext('DesktopConnectionsPanel',ui.context),controller=Object.create(Panel.prototype),calls=[];
+  const status=ui.document.createElement('p'),help=ui.document.createElement('p'),button=ui.document.createElement('button');
+  const section={querySelector:selector=>selector.includes('status')?status:selector.includes('help')?help:button};
+  Object.assign(controller,{root:{querySelector:()=>section},renderClients(){},renderScan(){},feedback(){},
+   api:{choose:async()=>'/fixture',desktopSessions:async body=>{calls.push(body.action);return {path:'fixture.zip'};}}});
+  controller.renderManualPlugin({installed:'0.2.0',available:'0.2.2',state:'update'});
+  assert.match(status.textContent,/0\.2\.0.*0\.2\.2/);
+  assert.equal(button.textContent,language==='zh'?'导出更新包':'Export update');
+  assert.match(help.textContent,language==='zh'?/任务和审批/:/tasks and approvals/);
+  await controller.manualDeepseek('export-deepseek-plugin');
+  assert.deepEqual(calls,['export-deepseek-plugin']);
+  controller.renderManualPlugin({installed:'0.2.2',available:'0.2.2',state:'reload'});
+  assert.match(status.textContent,language==='zh'?/等待重新加载/:/Reload pending/);
+  assert.doesNotMatch(status.textContent,/协议兼容|Compatible protocol/);
+  controller.renderManualPlugin(undefined);
+  assert.equal(status.hidden,true);
+  assert.equal(button.textContent,language==='zh'?'导出插件包':'Export plugin package');
+ }
 });
 
 test('manual plugin controls use selected local paths and cancellation submits nothing',async()=>{
@@ -368,4 +391,46 @@ test('unknown quit responses are never replayed and never create a second prompt
  });
  await new Promise(resolve=>setImmediate(resolve));ui.dialog().children.at(-1).children[0].onclick();
  await assert.rejects(pending,error);assert.equal(calls,2);assert.equal(ui.document.body.children.length,0);
+});
+
+test('pending connector updates keep access enabled and use one scoped confirmation',async()=>{
+ const ui=fixture(),life=vm.runInContext('ClientLifecycle',ui.context);
+ const client={id:'codex',name:'Codex',enabled:true,componentUpdate:{target:'generation',state:'waiting',automatic:true,canForce:true}};
+ assert.equal(life.componentStatus({...client,enabled:false}),'');
+ assert.equal(life.componentStatus({enabled:true}),'');
+ assert.match(life.componentStatus(client),/空闲/);
+ const buttons=()=>ui.dialog().children.at(-1).children;
+ let pending=life.chooseComponentUpdate(client);
+ assert.equal(ui.document.activeElement,buttons()[2]);
+ buttons()[2].onclick();
+ assert.equal(await pending,null);
+ pending=life.chooseComponentUpdate(client);
+ buttons()[0].onclick();
+ assert.deepEqual({...await pending},{action:'update-client-component',provider:'codex',target:'generation',automatic:false});
+ for(const proceed of [false,true]){
+  pending=life.chooseComponentUpdate(client);
+  buttons()[1].onclick();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(ui.dialog().textContent,/运行中的任务和待审批操作/);
+  assert.equal(ui.document.activeElement,buttons()[1]);
+  buttons()[proceed?0:1].onclick();
+  const result=await pending;
+  if(proceed)assert.deepEqual({...result},{action:'update-client-component',provider:'codex',target:'generation',forceConfirmed:true});
+  else assert.equal(result,null);
+ }
+ const profile={...client,id:'deepseek:profile',componentUpdate:{...client.componentUpdate,automatic:false,canForce:false}};
+ pending=life.chooseComponentUpdate(profile);
+ assert.equal(buttons().length,2);
+ buttons()[0].onclick();
+ assert.deepEqual({...await pending},{action:'update-client-component',provider:profile.id,target:'generation',automatic:true});
+ assert.equal(await life.chooseComponentUpdate({...client,componentUpdate:{state:'applying'}}),null);
+ assert.equal(ui.dialog(),undefined);
+});
+test('old Claude heartbeat points to initialization without offering forced restart',async()=>{
+ const ui=fixture(),life=vm.runInContext('ClientLifecycle',ui.context);
+ const client={id:'claude',enabled:true,installed:true,running:true,setupStatus:'needs-initialization',componentUpdate:{state:'initialization'}};
+ assert.equal(life.connection(client).canInitialize,true);
+ assert.equal(life.connection(client).initializeLabel,'更新接入组件');
+ assert.equal(await life.chooseComponentUpdate(client),null);
+ assert.equal(ui.dialog(),undefined);
 });

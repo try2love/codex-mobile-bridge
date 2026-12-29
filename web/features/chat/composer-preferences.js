@@ -19,6 +19,7 @@ const composerTools = Object.freeze(
     { id: 'sendMode', label: '发送方式', zone: 'more', display: 'text' },
     { id: 'plan', label: '计划模式', zone: 'more' },
     { id: 'goal', label: '目标模式', zone: 'more' },
+    { id: 'prediction', label: '输入建议', zone: 'more', display: 'both' },
   ].map(Object.freeze),
 );
 const composerSubmitTool = Object.freeze({ id: 'submit', label: '发送按钮', display: 'both' });
@@ -52,7 +53,7 @@ function composerPreset(id) {
     layout.topRight = [];
     layout.bottomLeft = ['more', 'model', 'quota'];
     layout.bottomRight = ['context', 'attachments'];
-    layout.more = ['permissions', 'collapse', 'skills', 'sendMode', 'plan', 'goal'];
+    layout.more = ['permissions', 'collapse', 'skills', 'sendMode', 'plan', 'goal', 'prediction'];
     display.collapse = 'hidden';
   } else if (id !== 'default') {
     throw new Error('Unknown composer preset');

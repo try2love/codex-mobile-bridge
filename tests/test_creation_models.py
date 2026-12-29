@@ -6,13 +6,25 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from bridge.clients.claude.adapter import Claude
 from bridge.clients.manager import DesktopSessions
-from bridge.features.sessions.create import create_empty, CreationError
+from bridge.features.sessions.create import create_empty, CreationError, CreationUnavailable, model_overrides
 from bridge.features.sessions.creation_models import validate
 from bridge.clients.codex.catalog import Catalog, CatalogError
 from bridge.app.service import Bridge
 
 
 class CreationChoices(unittest.TestCase):
+    def test_catalog_effort_survives_native_creation_without_a_second_enumeration(self):
+        catalog = {'models': [{'id': 'chosen', 'efforts': ['future-7']}], 'cache': {'identity': 'scope'},
+                   'capabilities': {'manualEffort': True}}
+        choice = {'model': 'chosen', 'effort': 'future-7', 'modelCatalogIdentity': 'scope'}
+        self.assertEqual(model_overrides(**validate(choice, catalog)),
+                         {'model': 'chosen', 'config': {'model_reasoning_effort': 'future-7'}})
+        with self.assertRaises(ValueError):
+            validate({**choice, 'effort': 'other', 'manualEffort': True}, catalog)
+        for invalid in (False, {}, 'bad\n', 'x' * 65):
+            with self.subTest(invalid=invalid), self.assertRaises(CreationUnavailable):
+                model_overrides('chosen', invalid)
+
     def test_official_directory_failure_keeps_manual_creation_and_verified_identity(self):
         with tempfile.TemporaryDirectory() as folder:
             reader = Catalog(Path(folder), 'fixture', allow_background_refresh=False)

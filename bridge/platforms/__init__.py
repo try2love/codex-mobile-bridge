@@ -1,6 +1,23 @@
 """Native OS operations; application policies remain in their feature modules."""
 
 
+class QuitNotDispatched(ValueError):
+    """The native helper proved it exited before sending the quit command."""
+
+
+def stat_fingerprint(info):
+    """Installation cache key shared by file readers and persisted discovery results."""
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def discovery_file(path):
+    """Probe a single installation candidate without failing on protected directories."""
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
 def desktop(platform):
     if platform == 'win32':
         from .windows import desktop as native

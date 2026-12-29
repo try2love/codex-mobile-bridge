@@ -28,6 +28,8 @@ pub(super) struct Session {
     cancel: mpsc::Sender<u64>,
     large: Arc<Semaphore>,
     pub quiesce: CancellationToken,
+    probe_runtime: Option<bridge_vnt::Runtime>,
+    probe_authorization: std::sync::Once,
     writes: Arc<AtomicUsize>,
 }
 
@@ -122,9 +124,6 @@ impl Session {
         let (tx, rx) = mpsc::channel(8);
         let (cancel, cancelled) = mpsc::channel(16);
         let quiesce = CancellationToken::new();
-        if let Some(runtime) = &channel._runtime {
-            runtime.enable_probes(quiesce.clone());
-        }
         let writes = Arc::new(AtomicUsize::new(0));
         let session = Arc::new(Self {
             register: tx,
@@ -134,6 +133,8 @@ impl Session {
             cancel,
             large: Arc::new(Semaphore::new(1)),
             quiesce: quiesce.clone(),
+            probe_runtime: channel._runtime.clone(),
+            probe_authorization: std::sync::Once::new(),
             writes: writes.clone(),
         });
         let closed = session.closed.clone();
@@ -158,6 +159,18 @@ impl Session {
         });
         session
     }
+    pub(super) fn authorize_probes(&self) {
+        self.probe_authorization.call_once(|| {
+            if self.closed.is_cancelled() || self.quiesce.is_cancelled() {
+                return;
+            }
+            crate::diagnostics::record("vnt.probe", "authorized", 0);
+            if let Some(runtime) = &self.probe_runtime {
+                runtime.enable_probes(self.quiesce.clone());
+            }
+        });
+    }
+
     pub async fn open(&self, write: bool) -> Result<Substream> {
         if self.quiesce.is_cancelled() {
             return Err(BridgeError::Cancelled);

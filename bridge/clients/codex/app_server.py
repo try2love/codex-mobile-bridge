@@ -5,9 +5,11 @@ daemon, resumes a thread, or changes its model, provider, cwd, or approvals.
 """
 
 import json
+import logging
 import os
 import subprocess
 import threading
+import time
 from concurrent.futures import Future, TimeoutError
 from bridge.clients.websocket import WebSocket
 from bridge.clients.codex.ipc_json import FrameReader
@@ -158,9 +160,11 @@ class CodexAppServer:
                 self.close()
                 raise
 
-    def _send(self, message):
+    def _send(self, message, *, expected_process=None):
         with self.write_lock:
             transport = self.transport
+            if expected_process is not None and self.process is not expected_process:
+                raise AppServerRequestNotSent('原生连接已变化，未执行操作')
             if transport is None:
                 raise AppServerUnavailable('Codex app-server connection is closed')
             try:
@@ -168,18 +172,21 @@ class CodexAppServer:
             except (OSError, ValueError) as exc:
                 raise AppServerUnknownResult('Codex runtime connection failed; request result is unknown') from exc
 
-    def request(self, method, params=None, timeout=15, replay_safe=False):
+    def request(self, method, params=None, timeout=15, replay_safe=False, *, expected_process=None):
         """Send one RPC. A failed write or lost response is never retried here."""
+        started = time.monotonic()
         with self.lock:
             request_id = self.next_id
             self.next_id += 1
             future = Future()
             self.pending[request_id] = future
         try:
-            self._send({'id': request_id, 'method': method, 'params': params or {}})
+            self._send({'id': request_id, 'method': method, 'params': params or {}}, expected_process=expected_process)
             try:
                 response = future.result(timeout=timeout)
             except TimeoutError as exc:
+                if method in ('thread/loaded/list', 'thread/read', 'thread/resume', 'thread/goal/get'):
+                    logging.getLogger(__name__).warning('Codex RPC timeout method=%s read_only=%s', method, replay_safe)
                 if replay_safe:
                     raise AppServerReadTimeout('Codex runtime read timed out') from exc
                 raise AppServerUnknownResult('Codex runtime response timed out; request may have completed') from exc
@@ -187,8 +194,13 @@ class CodexAppServer:
         finally:
             with self.lock:
                 self.pending.pop(request_id, None)
+            if (self.command and self.command[0] == 'ssh'
+                    and method in ('initialize', 'thread/loaded/list', 'thread/read', 'thread/resume',
+                                   'thread/goal/get', 'thread/unsubscribe')):
+                logging.getLogger(__name__).info('SSH stage=rpc method=%s elapsed_ms=%d',
+                                                 method, (time.monotonic() - started) * 1000)
 
-    def loaded_threads(self, limit=200):
+    def loaded_threads(self, limit=200, *, timeout=15):
         """List IDs loaded in this runtime; loading does not establish ownership."""
         self.connect()
         ids = []
@@ -196,7 +208,7 @@ class CodexAppServer:
         seen = set()
         while True:
             result = self.request('thread/loaded/list', {'limit': limit, 'cursor': cursor},
-                                  replay_safe=True)
+                                  replay_safe=True, timeout=timeout)
             if not isinstance(result, dict) or not isinstance(result.get('data'), list):
                 raise AppServerUnsupported('Unexpected loaded thread list response')
             ids.extend(result['data'])
@@ -207,8 +219,8 @@ class CodexAppServer:
                 raise AppServerUnsupported('Repeated loaded thread cursor')
             seen.add(cursor)
 
-    def is_loaded(self, thread_id):
-        return thread_id in self.loaded_threads()
+    def is_loaded(self, thread_id, *, timeout=15):
+        return thread_id in self.loaded_threads(timeout=timeout)
 
     def respond(self, request_id, result=None, error=None):
         """Return a decision to a server request only after the caller authorizes it."""
@@ -256,9 +268,11 @@ class CodexAppServer:
                 self._stop_process(process)
                 self.on_disconnect()
 
-    def close(self, *, expected_process=None):
+    def close(self, *, expected_process=None, only_idle=False):
         """Disconnect this proxy client; never stop or restart the daemon."""
         with self.lock:
+            if only_idle and self.pending:
+                return False
             if expected_process is not None and self.process is not expected_process:
                 return False
             process = self.process

@@ -2,6 +2,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const {stripTypeScriptTypes}=require('node:module');
 const downloadScript=fs.readFileSync('mobile/harmony/entry/src/main/resources/rawfile/mobile-download.js','utf8');
+const readerSource=fs.readFileSync('mobile/harmony/entry/src/main/ets/services/SystemReader.ets','utf8');
 const guardSource=fs.readFileSync('mobile/harmony/entry/src/main/ets/services/DocumentGuard.ets','utf8');
 const bridgeSource=fs.readFileSync('mobile/harmony/entry/src/main/ets/services/NativeBridge.ets','utf8');
 const gatewayUrlSource=fs.readFileSync('mobile/harmony/entry/src/main/ets/services/GatewayUrl.ets','utf8');
@@ -42,7 +43,7 @@ function nativeFixture(){
   webview:{},pasteboard:{},
   util:{Base64Helper:class{decodeSync(b64){const buf=Buffer.from(b64,'base64');return new Uint8Array(buf.buffer,buf.byteOffset,buf.byteLength);}}},
  });
- vm.runInContext(stripImports(gatewayUrlSource)+'\n'+stripImports(guardSource)+'\n'+stripImports(bridgeSource)+'\nglobalThis.DocumentGuard=DocumentGuard;globalThis.NativeBridge=NativeBridge;',context);
+ vm.runInContext(stripImports(gatewayUrlSource)+'\n'+stripImports(guardSource)+'\n'+stripImports(readerSource)+'\n'+stripImports(bridgeSource)+'\nglobalThis.DocumentGuard=DocumentGuard;globalThis.NativeBridge=NativeBridge;',context);
  const guard=new context.DocumentGuard();guard.foreground=true;guard.navigate('https://gateway.example');
  const controller={getUrl:()=>currentUrl,runJavaScript:async()=>{}};
  const bridge=new context.NativeBridge(controller,guard,{save:async()=>{},read:()=>''},'tok-1');

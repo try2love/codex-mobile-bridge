@@ -125,6 +125,151 @@ class AntigravityAnnotationTests(unittest.TestCase):
             with self.assertRaises(ArchiveNotSent):
                 adapter.call('archive', sid, {'archived': True})
 
+    def permission_fixture(self, adapter=None):
+        if adapter is None:
+            adapter = Antigravity(self.directory, home=self.home)
+            self.addCleanup(adapter.close)
+        sid = gateway_id('app', CID)
+        identity = {'pid': 51}
+        summary = {'trajectoryType': 'CORTEX_TRAJECTORY_TYPE_CASCADE', 'stepCount': 2,
+                   'annotations': {'title': 'kept'}, 'status': 'CASCADE_RUN_STATUS_IDLE'}
+        policy = {'permissionsV2': True, 'effectivePermissionPreset': 'AGENT_PERMISSION_PRESET_AUTO',
+                  'effectiveGrants': ['private'], 'enterpriseConfig': {'enforceWorkspaceValidation': True}}
+        writes = []
+
+        def rpc(method, payload=None, *, surface='app', expected_identity=None):
+            self.assertEqual(surface, 'app')
+            if method == 'GetAllCascadeTrajectories':
+                return {'trajectorySummaries': {CID: summary}}
+            if method == 'GetCascadeTrajectoryGeneratorMetadata':
+                self.assertEqual(payload['cascadeId'], CID)
+                return {'generatorMetadata': [{'plannerConfig': {'toolConfig': {'permissionConfig': policy}}}]}
+            self.assertEqual(method, 'UpdateConversationAnnotations')
+            self.assertEqual(expected_identity, identity)
+            self.assertEqual(payload['cascadeIds'], [CID])
+            self.assertEqual(set(payload['annotations']), {'permissionPreset'})
+            self.assertTrue(payload['mergeAnnotations'])
+            preset = payload['annotations']['permissionPreset']
+            writes.append(preset)
+            if summary.get('ignoreWrites'):
+                return {}
+            if preset == 'AGENT_PERMISSION_PRESET_UNSPECIFIED':
+                summary['annotations'].pop('permissionPreset', None)
+            else:
+                summary['annotations'].update(payload['annotations'])
+            return {}
+
+        adapter.cli.call_ls_rpc = rpc
+        adapter.cli.source_identity = lambda surface='app': identity
+        adapter.cli.available = lambda surface: True
+        return adapter, sid, summary, policy, writes
+
+    def test_permission_receipt_survives_duplicate_submission_and_later_restore(self):
+        settings = self.directory / 'desktop-sessions/settings.json'
+        settings.parent.mkdir(parents=True)
+        settings.write_text(json.dumps({'antigravityHome': str(self.home), 'enabled': {'antigravity': True}}))
+        manager = DesktopSessions(self.directory)
+        self.addCleanup(manager.close)
+        _, sid, _, _, writes = self.permission_fixture(manager.adapters['antigravity'])
+
+        def access(body=None):
+            return manager.call('antigravity', 'access', sid, body)
+
+        self.assertEqual(access()['mode'], 'native-auto')
+        change = {'id': str(uuid.uuid4()), 'mode': 'native-request-review'}
+        first = access(change)
+        self.assertEqual(first['status'], 'accepted')
+        self.assertEqual(access(change), first)
+        self.assertFalse(access()['inherited'])
+        restored = access({'id': str(uuid.uuid4()), 'mode': 'native-inherit', 'confirmed': True})
+        self.assertTrue(restored['inherited'])
+        self.assertEqual(access(change), first)
+        self.assertEqual(access()['mode'], 'native-auto')
+        self.assertEqual(writes, ['AGENT_PERMISSION_PRESET_REQUEST_REVIEW', 'AGENT_PERMISSION_PRESET_UNSPECIFIED'])
+
+    def test_local_permissions_use_the_conversation_not_the_approval_destination(self):
+        adapter, sid, summary, _, writes = self.permission_fixture()
+        access = adapter.call('access', sid)
+        self.assertEqual(access['mode'], 'native-auto')
+        self.assertTrue(access['inherited'])
+        self.assertEqual([o['label'] for o in access['options']], ['Request Review', 'Auto', 'Turbo'])
+        self.assertNotIn('private', json.dumps(access))
+        self.assertFalse(writes)
+        changed = adapter.call('access', sid, {'mode': 'native-request-review'})
+        self.assertEqual(changed['mode'], 'native-request-review')
+        self.assertFalse(changed['inherited'])
+        self.assertEqual(changed['options'][-1]['value'], 'native-inherit')
+        for mode in ('native-auto', 'native-turbo', 'native-inherit'):
+            with self.assertRaises(ResumePreflightBlocked):
+                adapter.call('access', sid, {'mode': mode})
+        self.assertEqual(writes, ['AGENT_PERMISSION_PRESET_REQUEST_REVIEW'])
+        restored = adapter.call('access', sid, {'mode': 'native-inherit', 'confirmed': True})
+        self.assertTrue(restored['inherited'])
+        self.assertEqual(summary['annotations'], {'title': 'kept'})
+        self.assertEqual(writes[-1], 'AGENT_PERMISSION_PRESET_UNSPECIFIED')
+
+    def test_app_only_accepts_native_permissions_even_with_legacy_hook_settings(self):
+        adapter, sid, _, _, writes = self.permission_fixture()
+        hooks = mock.Mock()
+        hooks.pending_approvals_for.return_value = []
+        hooks.get_queued_items.return_value = []
+        hooks.permission_mode.return_value = 'auto-allow'
+        with mock.patch.object(adapter, 'hooks', hooks):
+            access = adapter.call('access', sid)
+            self.assertNotIn('approval', access)
+            self.assertEqual(access['mode'], 'native-auto')
+            for stale in ('desktop', 'mobile-ask', 'auto-allow'):
+                with self.assertRaises(ResumePreflightBlocked):
+                    adapter.call('access', sid, {'mode': stale, 'confirmed': True})
+            hooks.set_permission_mode.assert_not_called()
+            hooks.permission_mode.assert_not_called()
+        self.assertFalse(writes)
+
+    def test_permission_unknown_or_managed_never_raises_privileges(self):
+        adapter, sid, summary, policy, writes = self.permission_fixture()
+        for extra in ({'killed': True}, {'parentCascadeId': 'another'},
+                      {'trajectoryMetadata': {'parentConversationId': 'another'}}):
+            with mock.patch.dict(summary, extra):
+                with self.assertRaises(ResumePreflightBlocked):
+                    adapter.call('access', sid, {'mode': 'native-request-review'})
+        for key, value in [('adminControlsApplied', True), ('permissionsV2', False),
+                           ('effectivePermissionPreset', 'AGENT_PERMISSION_PRESET_FUTURE')]:
+            with mock.patch.dict(policy, {key: value}):
+                with self.assertRaises(ResumePreflightBlocked):
+                    adapter.call('access', sid, {'mode': 'native-turbo', 'confirmed': True})
+        with mock.patch.dict(summary['annotations'], {'permissionPreset': 'FUTURE'}):
+            with self.assertRaises(ResumePreflightBlocked):
+                adapter.call('access', sid, {'mode': 'native-auto', 'confirmed': True})
+        self.assertFalse(writes)
+        summary['ignoreWrites'] = True
+        with self.assertRaises(BridgeUnavailable):
+            adapter.call('access', sid, {'mode': 'native-request-review'})
+        self.assertEqual(writes, ['AGENT_PERMISSION_PRESET_REQUEST_REVIEW'])
+
+    def test_side_question_never_writes_its_own_or_parent_preset(self):
+        adapter, sid, summary, _, writes = self.permission_fixture()
+        summary['trajectoryType'] = 'CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION'
+        access = adapter.call('access', sid)
+        self.assertTrue(all(item['disabled'] for item in access['options']))
+        self.assertEqual(access['mode'], 'native-auto')
+        with self.assertRaises(ResumePreflightBlocked):
+            adapter.call('access', sid, {'mode': 'native-request-review'})
+        self.assertFalse(writes)
+
+    def test_permission_post_requires_bound_identity_and_a_fresh_read(self):
+        adapter, sid, summary, _, writes = self.permission_fixture()
+        cli = adapter.cli
+        with self.assertRaises(ValueError):
+            cli.update_annotations(CID, permission_preset='AGENT_PERMISSION_PRESET_TURBO')
+        with mock.patch.object(cli, 'call_ls_rpc', side_effect=BridgeUnavailable('offline')):
+            self.assertFalse(adapter.call('access', sid)['options'])
+            with self.assertRaises(ResumePreflightBlocked):
+                adapter.call('access', sid, {'mode': 'native-request-review'})
+        self.assertFalse(writes)
+        adapter.call('access', sid, {'mode': 'native-turbo', 'confirmed': True})
+        self.assertEqual(summary['annotations']['permissionPreset'], 'AGENT_PERMISSION_PRESET_TURBO')
+        self.assertEqual(writes, ['AGENT_PERMISSION_PRESET_TURBO'])
+
     def test_manager_rename_archive_unarchive_and_disconnect_flow(self):
         settings = self.directory / 'desktop-sessions' / 'settings.json'
         settings.parent.mkdir(parents=True)
@@ -241,7 +386,8 @@ class AntigravityAnnotationTests(unittest.TestCase):
     def test_create_reports_unconfirmed_title_without_repeating_create(self):
         adapter = Antigravity(self.directory, home=self.home)
         self.addCleanup(adapter.close)
-        with mock.patch.object(adapter.cli, 'start_cascade', return_value=(CID, 'source')) as start, \
+        with mock.patch.object(adapter.cli, 'user_status', return_value={}), \
+                mock.patch.object(adapter.cli, 'start_cascade', return_value=(CID, 'source')) as start, \
                 mock.patch.object(adapter.cli, 'update_annotations', side_effect=BridgeUnavailable('unknown')), \
                 mock.patch.object(adapter.cli, 'send_user_message') as send:
             result = adapter.call('create', body={
@@ -282,7 +428,8 @@ class AntigravityAnnotationTests(unittest.TestCase):
         self.assertTrue(all(env['createTitle'] is True for env in envs))
         new_cid = '99999999-8888-4777-8666-555555555555'
         calls = []
-        with mock.patch.object(adapter.cli, 'start_cascade', return_value=(new_cid, 'source')), \
+        with mock.patch.object(adapter.cli, 'user_status', return_value={}), \
+                mock.patch.object(adapter.cli, 'start_cascade', return_value=(new_cid, 'source')), \
                 mock.patch.object(adapter.cli, 'update_annotations', side_effect=lambda *a, **kw: calls.append(('ann', a, kw))), \
                 mock.patch.object(adapter.cli, 'send_user_message', side_effect=lambda *a, **kw: calls.append(('send', a, kw))):
             result = adapter.call('create', body={

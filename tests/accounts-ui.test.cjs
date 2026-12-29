@@ -107,15 +107,59 @@ for(const desktop of [false,true])test(`${desktop?'desktop':'web'} releases take
  assert.equal(ui.panel.releaseRuntime.hidden,true);assert.equal(ui.panel.initializeRuntime.textContent,'重新启用原生连接');
  assert.match(ui.panel.runtimeStatus.textContent,/不会自动重新准备/);
  assert.equal(ui.panel.runtimeRegistration.hidden,true);assert.equal(ui.panel.runtimeRegistration.textContent,'');
+ ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,configured:true,disabled:true,liveRestore:true}});
+ ui.confirm(false);await ui.panel.initializeRuntime.onclick();
+ assert.match(ui.prompts.at(-1),/优先恢复当前连接.*空闲/);
+ assert.equal(ui.requests.length,1);
+});
+for(const desktop of [false,true])test(`${desktop?'desktop':'web'} switches only the selected SSH host and restores a rejected change`,async()=>{
+ const ui=fixture(desktop),host={label:'Server',host:'one',identity:'same',state:'offline',enabled:true};
+ ui.setValue({...ui.value(),sshHosts:[host]});await ui.panel.refresh();
+ const toggle=()=>ui.all().find(node=>node.attributes.role==='switch'&&node.className==='account-ssh-toggle');
+ assert.equal(toggle().checked,true);
+ ui.setRequest(async()=>{throw new Error('rejected');});
+ toggle().checked=false;await toggle().onchange();
+ assert.equal(toggle().checked,true);
+ ui.setRequest(async()=>({...ui.value(),sshHosts:[{...host,state:'disabled',enabled:false}]}));
+ toggle().checked=false;await toggle().onchange();
+ assert.deepEqual({...ui.requests[1]},{action:'setSshEnabled',host:'one',identity:'same',enabled:false});
+ assert.equal(toggle().checked,false);
+ assert.equal(ui.all().some(n=>n.textContent==='重试 SSH 连接'),false);
+ if(!desktop){
+   ui.panel.accept({...ui.value(),canManageDesktop:false});
+   ui.setRequest(async()=>({...ui.value(),canManageDesktop:true}));
+   await ui.panel.perform({action:'retrySsh',host:'one'});
+   assert.equal(toggle().disabled,true);
+ }
+});
+test('desktop recovery only appears for an interrupted default account switch',()=>{
+ const ui=fixture(true);ui.panel.accept(ui.value());assert.equal(ui.panel.recover.hidden,true);
+ const interrupted={...ui.value(),switch:{phase:'interrupted'}};
+ ui.panel.accept(interrupted);assert.equal(ui.panel.recover.hidden,false);assert.equal(ui.panel.recover.disabled,false);
+ ui.panel.accept({...interrupted,scope:'profile'});assert.equal(ui.panel.recover.hidden,true);
+ ui.panel.accept({...interrupted,management:{external:true}});assert.equal(ui.panel.recover.hidden,true);
 });
 test('automatic native preparation stays passive and offers unknown-task recovery',()=>{
  const ui=fixture();ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,preparation:{state:'checking'}}});
  assert.match(ui.panel.runtimeStatus.textContent,/自动检查/);assert.equal(ui.requests.length,0);
  ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,preparation:{state:'waiting',taskStateUnavailable:true}}});
  assert.match(ui.panel.runtimeStatus.textContent,/空闲后自动准备/);assert.equal(ui.panel.forceInitializeRuntime.hidden,false);
+ ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,configured:true,preparation:{state:'waiting',taskStateUnavailable:true,launcherMissing:true,reason:'检查任务'}}});
+ assert.match(ui.panel.runtimeStatus.textContent,/未加载接入组件.*检查任务/);
+ assert.doesNotMatch(ui.panel.runtimeStatus.textContent,/现有聊天可继续使用/);assert.equal(ui.panel.forceInitializeRuntime.hidden,false);
  ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,configured:true,preparation:{state:'ready'}}});
  assert.match(ui.panel.runtimeStatus.textContent,/准备好/);assert.equal(ui.panel.forceInitializeRuntime.hidden,true);
+ assert.equal(ui.panel.initializeRuntime.hidden,true);assert.equal(ui.panel.initializeRuntime.disabled,true);
+ assert.equal(ui.panel.releaseRuntime.disabled,false);
  assert.equal(ui.requests.length,0);
+ ui.language();assert.equal(ui.panel.runtimeStatus.textContent,'Native side chat is ready');
+ ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,preparation:{state:'ready'}},
+   switch:{operation:'desktopRuntime',phase:'failed',taskStateUnavailable:true}});
+ assert.equal(ui.panel.forceInitializeRuntime.hidden,true);
+ assert.equal(ui.panel.forceInitializeRuntime.disabled,true);
+ ui.panel.accept({...ui.value(),desktopRuntime:{supported:true}});
+ assert.match(ui.panel.runtimeStatus.textContent,/gateway sets up native side chat/);
+ assert.equal(ui.panel.initializeRuntime.textContent,'Set up connection again');
 });
 
 for(const desktop of [false,true])test(`${desktop?'desktop':'web'} separates current connection from persistent launch registration`,()=>{
@@ -124,6 +168,7 @@ for(const desktop of [false,true])test(`${desktop?'desktop':'web'} separates cur
  assert.match(ui.panel.runtimeStatus.textContent,/准备好/);
  assert.match(ui.panel.runtimeRegistration.textContent,/当前连接可用.*自动接入尚未就绪/);
  assert.match(ui.panel.runtimeRegistration.textContent,/fixture registration conflict/);
+ assert.equal(ui.panel.initializeRuntime.textContent,'修复自动接入');assert.equal(ui.panel.initializeRuntime.disabled,false);
  assert.equal(ui.panel.runtimeRegistration.hidden,false);
  ui.language();assert.match(ui.panel.runtimeRegistration.textContent,/current connection works.*not ready/);
  ui.panel.accept({...base,desktopRuntime:{...base.desktopRuntime,preparation:{state:'waiting',taskStateUnavailable:true},launchRegistration:{state:'ready'}}});
@@ -203,6 +248,53 @@ test('a read started before an account mutation cannot resurrect a deleted row',
  ui.setRead(()=>new Promise(r=>finish=r));const stale=ui.panel.refresh();
  ui.setRequest(async()=>({...ui.value(),accounts:[]}));await ui.panel.perform({action:'delete',id:'a'});
  finish(ui.value());await stale;assert.equal(ui.panel.value.accounts.length,0);
+});
+for(const kind of ['api','chatgpt'])test('save current '+kind+' is desktop only and bound to the displayed revision',async()=>{
+ const ui=fixture(true),panel=ui.panel,current={status:'ready',kind,name:'Other',id:null};
+ const value={...ui.value(),current,managementRevision:'shown',externalChange:false};
+ const row={id:'candidate',kind,name:'Other',baseUrl:'https://test.invalid',model:'m',canImport:true};
+ ui.setValue(value);await panel.refresh();
+ assert.equal(panel.saveCurrent.hidden,false);assert.equal(ui.requests.length,0);
+ const phone=fixture();phone.panel.accept(value);assert.equal(phone.panel.saveCurrent,undefined);
+ for(const hidden of [{readOnly:true},{management:{external:true}},{current:{...current,id:'known'}},{current:{status:'checking'}}]){
+   panel.accept({...value,...hidden});assert.equal(panel.saveCurrent.hidden,true);
+ }
+ panel.accept(value);
+ ui.setRequest(async req=>req.action==='scanCurrent'?{...value,discovery:{candidates:[row]}}:
+   {...value,current:{...current,id:'saved'},activeId:'saved'});
+ await panel.saveCurrent.onclick();
+ assert.deepEqual({...ui.requests[0]},{action:'scanCurrent',kind,revision:'shown'});
+ if(kind==='api'){
+   assert.equal(ui.requests.length,1);assert.equal(panel.key.input.value,'');assert.equal(panel.key.input.disabled,true);
+   assert.equal(panel.model.input.value,'m');await panel.form.onsubmit({preventDefault(){}});
+ }
+ assert.equal(ui.requests[1].action,'import');assert.equal(ui.requests[1].candidateId,'candidate');
+ assert.equal(panel.saveCurrent.hidden,true);
+});
+test('a separate official login can be saved without switching away from a saved API',async()=>{
+ const ui=fixture(true),panel=ui.panel;
+ const loginAccount={id:'current-login',kind:'chatgpt',transient:true,accountKey:'login',name:'Official'};
+ const value={...ui.value(),current:{status:'ready',name:'Test API',kind:'api',id:'a'},activeId:'a',loginAccount,managementRevision:'shown'};
+ ui.setValue(value);await panel.refresh();
+ assert.equal(panel.saveCurrent.hidden,true);
+ const save=ui.all(panel.rows).find(n=>n.textContent==='保存当前账号');
+ assert.ok(save&&!save.hidden);
+ assert.deepEqual(ui.requests.map(r=>r.action),['details']);
+ const before=ui.requests.length;
+ ui.setRequest(async request=>request.action==='scanCurrent'?
+   {...value,discovery:{candidates:[{id:'official',kind:'chatgpt',canImport:true}]}}:
+   {...value,loginAccount:{...loginAccount,id:'imported',transient:false}});
+ await save.onclick();
+ assert.deepEqual(ui.requests.slice(before).map(v=>({...v})),[{action:'scanCurrent',kind:'chatgpt',revision:'shown',accountKey:'login'},
+   {action:'import',candidateId:'official'}]);
+ assert.equal(panel.value.activeId,'a');assert.equal(panel.saveLogin.hidden,true);
+});
+test('leaving a profile before the current login preview returns prevents import',async()=>{
+ const ui=fixture(true),current={status:'ready',kind:'chatgpt',name:'Personal'};
+ ui.setValue({...ui.value(),current,managementRevision:'same'});await ui.panel.refresh();
+ ui.setRequest(async()=>{ui.configHidden(true);return {...ui.value(),discovery:{candidates:[{...current,id:'c',canImport:true}]}};});
+ await ui.panel.saveCurrent.onclick();
+ assert.deepEqual(ui.requests.map(r=>r.action),['scanCurrent']);
 });
 test('desktop scanner imports official logins without displaying credentials',async()=>{
  const ui=fixture(true);ui.setValue({...ui.value(),discovery:{source:'/fixture/home',candidates:[{id:'official',kind:'chatgpt',name:'Local login',canImport:true}]}});await ui.panel.refresh();
@@ -306,6 +398,9 @@ for(const desktop of [false,true])test(`${desktop?'desktop':'web'} groups reset 
 test('official credits retain zero and unlimited balances and omit missing values',()=>{
  const ui=fixture();ui.panel.accept({...ui.value(),accounts:[{id:'official',kind:'chatgpt',name:'Official',details:{usage:{status:'ready',limits:[{name:'Missing',credits:{balance:null}},{name:'Empty',credits:{balance:' '}},{name:'Zero',credits:{balance:0}},{name:'Paid',credits:{balance:'12.5'}},{name:'Unlimited',credits:{unlimited:true}}]}}}]});
  assert.doesNotMatch(ui.text(),/Missing · Credits:|Empty · Credits:/);assert.match(ui.text(),/Zero · Credits: 0/);assert.match(ui.text(),/Paid · Credits: 12.5/);assert.match(ui.text(),/Unlimited · Credits: 不限量/);
+ const credits=ui.all().filter(node=>node.className==='accounts-credit');
+ assert.equal(credits.length,3);
+ for(const credit of credits)assert.equal(credit.parent.className,'accounts-name-heading');
 });
 test('viewed quotas refresh at five minutes only while the account page is visible',async()=>{
  const ui=fixture();const official={id:'official',kind:'chatgpt',name:'Official',details:{usage:{status:'ready',checkedAt:Date.now()/1000-299,limits:[]}}};
@@ -416,8 +511,8 @@ test('both saved-account views treat stale subscription claims as unknown',()=>{
   assert.equal(ui.all().filter(n=>n.textContent==='订阅有效期暂未确认').length,2);
   assert.doesNotMatch(ui.text(),/当前订阅周期|已到记录日期|后结束/);
   accounts[0].details.usage.subscription.periodEndsAt=ui.now()/1000+86400;ui.panel.render();
-  assert.match(ui.text(),/登录记录中的订阅日期（非实时）：/);assert.match(ui.text(),/请以 ChatGPT 订阅页面为准/);
-  ui.language();assert.match(ui.text(),/Subscription date in login record \(not live\):/);
+  assert.match(ui.text(),/订阅日期 .+ · 来自登录记录/);assert.doesNotMatch(ui.text(),/续订与扣费/);
+  ui.language();assert.match(ui.text(),/Subscription date .+ · From sign-in record/);
   ui.advance(86401000);ui.panel.render();assert.equal(ui.all().filter(n=>n.textContent==='Subscription end date is unconfirmed').length,2);
  }
 });

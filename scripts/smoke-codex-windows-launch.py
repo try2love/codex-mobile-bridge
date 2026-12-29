@@ -132,7 +132,8 @@ def real_gui(area, application, cli, helper, compiler):
     subprocess.run([str(compiler),'/nologo','/target:exe','/platform:x64','/out:'+str(quit_helper),
         *['/reference:'+str(framework/'WPF'/name) for name in
           ('UIAutomationClient.dll','UIAutomationTypes.dll','WindowsBase.dll')],
-        str(ROOT/'bridge/platforms/windows/codex-quit-helper.cs')],check=True,timeout=40)
+        str(ROOT/'bridge/platforms/windows/codex-quit-helper.cs'),
+        str(ROOT/'bridge/platforms/windows/executable-identity.cs')],check=True,timeout=40)
     owned=None
     try:
         native.start(app,home,{'CODEX_HOME':str(home),'CODEX_SQLITE_HOME':str(home),

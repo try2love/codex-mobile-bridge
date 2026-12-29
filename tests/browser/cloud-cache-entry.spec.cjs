@@ -76,3 +76,95 @@ test('cloud preview waits for the real native bridge handshake without waiting f
   expect(errors).toEqual([]);
  }finally{release();}
 });
+
+// WKWebView installs scripts at document end. ArkWeb installs them before the cloud host.
+for(const platform of ['iOS','HarmonyOS'])test(platform+' gets a verified snapshot through the prompt bridge before live auth',async({page,context,baseURL})=>{
+ await context.route('**/*',r=>new URL(r.request().url()).origin===baseURL?r.continue():r.abort());
+ let release;const auth=new Promise(resolve=>release=resolve);
+ await page.route('**/api/auth',async route=>{await auth;await route.fulfill({json:{authenticated:true,csrf:'live',sessionSync:owner,enabledClients:['codex']}});});
+ const script=readFileSync(path.join(root,'mobile/shared/web/mobile-offline.js'),'utf8').replaceAll('__BRIDGE_CLIPBOARD_TOKEN__','fixture-token');
+ const setup=({platform,owner},inject)=>{
+  Object.defineProperty(navigator,'userAgent',{value:'BridgeMobile/150-'+platform});
+  window.nativeCacheCommands=[];
+  window.prompt=(label,payload)=>{
+   if(label!=='codexbridge-offline:fixture-token')return null;
+   const command=JSON.parse(payload),id=command.requestId;
+   nativeCacheCommands.push(command);
+   queueMicrotask(()=>{
+    const reply=value=>window.CodexBridgeNativeOffline.receive('fixture-token',value);
+    if(command.type==='ready')reply({state:{foreground:true,allowPrefetch:false}});
+    const preview=command.type==='preview'&&command.action==='list'&&command.snapshotOnly&&
+     command.gatewayId===owner.gatewayId&&command.identity===owner.identity;
+    reply({id,ok:command.type!=='preview'||preview,value:preview?{sessions:[],composerWritable:false}:{}});
+   });
+   return 'queued';
+  };
+  if(platform==='HarmonyOS')inject();
+  window.BridgeCloudWorkbench=true;
+  const data=new Map([['cloud-list-owner-v1',JSON.stringify({owner,name:'Cache',lang:'zh'})],
+   ['codex-list-v1:'+owner.identity+':'+JSON.stringify(['',false,'all','recent']),JSON.stringify({rows:[{id:'cached',host:'local',title:'已缓存的聊天',projectName:'工作项目'}]})]]);
+  window.BridgeLocalStateStorage={get length(){return data.size;},key:i=>[...data.keys()][i],getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)};
+ };
+ await context.addInitScript({content:`(${setup})(${JSON.stringify({platform,owner})},()=>{${script}})`});
+ try{
+  await page.goto('/?case=session-menu',{waitUntil:'domcontentloaded'});
+  if(platform==='iOS')await page.evaluate(script);
+  await expect(page.locator('#sessions')).toContainText('已缓存的聊天',{timeout:3000});
+  expect(await page.evaluate(()=>nativeCacheCommands.map(c=>c.type))).toEqual(['ready','preview']);
+  expect(await page.evaluate(()=>[OfflineChatReader.enabled,Boolean(csrf)])).toEqual([true,false]);
+  release();
+  await expect(page.locator('#sessions')).toContainText('页面交互验证');
+  expect(await page.evaluate(()=>[OfflineChatReader.enabled,csrf])).toEqual([false,'live']);
+ }finally{release();}
+});
+
+for(const local of [true,false])test('inline reply images use the authenticated phone view '+(local?'direct':'relay'),async({page,baseURL})=>{
+  // Match the app-owned WebView, which accepts local image object URLs.
+  await page.route('**/?case=success',async route=>{
+    const response=await route.fetch(),headers=response.headers();
+    headers['content-security-policy']=headers['content-security-policy'].replace("img-src 'self' data:","img-src 'self' data: blob:");
+    await route.fulfill({response,headers});
+  });
+  await page.goto('/?case=success');
+  await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);
+  await page.evaluate(()=>BridgeFeatures.load('chat'));
+  const grant='8'.repeat(32), prefix=local?'/d/'+grant:'';
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8XcAAAAASUVORK5CYII=','base64');
+  const requests=[];
+  await page.route('**/api/sessions/11111111-1111-4111-8111-111111111111/files/*',async route=>{
+    const req=route.request();
+    const verified=req.headers()['x-cmb-cloud-view']===grant;
+    requests.push({path:new URL(req.url()).pathname,verified,kind:req.resourceType()});
+    return route.fulfill({status:verified?200:403,contentType:'image/png',body:verified?png:Buffer.alloc(0)});
+  });
+  await page.route('**/__mobile_host.js',route=>route.fulfill({contentType:'text/javascript',body:readFileSync(path.join(root,'mobile/shared/cloud/src/host.js'))}));
+  await page.evaluate(({local,grant,prefix})=>{
+    history.replaceState(null,'',local?prefix+'/':'/#cmb-cloud='+grant);
+  },{local,grant,prefix});
+  await page.addScriptTag({url:baseURL+'/__mobile_host.js'});
+  await page.evaluate(prefix=>{
+    const box=document.createElement('div');
+    box.id='reply-image-test';box.style.cssText='position:fixed;inset:0;z-index:20;overflow:auto;background:white';
+    document.body.prepend(box);
+    const files=['settings','fast'].map((id,index)=>({id:String(index).repeat(64),image:true,reference:'/project/'+id+'.png',name:id+'.png'}));
+    renderMarkdown(box,'![设置按钮](/project/settings.png)\n\n![Fast 标识](/project/fast.png)\n\n![外部](https://outside.invalid/a.png)',files,
+      file=>prefix+'/api/sessions/11111111-1111-4111-8111-111111111111/files/'+file.id);
+    const far=document.createElement('div');
+    far.style.marginTop='300vh';far.id='deferred-test';box.append(far);
+    renderMarkdown(far,'![稍后](/project/settings.png)',files,
+      ()=>prefix+'/api/sessions/11111111-1111-4111-8111-111111111111/files/'+'a'.repeat(64));
+  },prefix);
+  const images=page.locator('#reply-image-test > .markdown-body img');
+  await expect(images).toHaveCount(2);
+  await expect.poll(()=>images.evaluateAll(items=>items.map(n=>n.naturalWidth>0)),{timeout:3500}).toEqual([true,true]);
+  expect(requests).toHaveLength(2);
+  expect(requests.every(r=>r.verified&&r.kind==='fetch')).toBeTruthy();
+  expect(await images.first().getAttribute('data-image-preview')).toBe(prefix+'/api/sessions/11111111-1111-4111-8111-111111111111/files/'+'0'.repeat(64));
+  await images.first().click();
+  await expect.poll(()=>page.locator('#image-preview-dialog img').evaluate(img=>img.naturalWidth)).toBe(1);
+  expect(requests).toHaveLength(2);
+  await page.keyboard.press('Escape');
+  await page.locator('#deferred-test').scrollIntoViewIfNeeded();
+  await expect.poll(()=>requests.length).toBe(3);
+  await expect(page.locator('#reply-image-test a')).toHaveAttribute('href','https://outside.invalid/a.png');
+});

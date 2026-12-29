@@ -7,14 +7,14 @@ function fixture(){
   let serial=0,authorized=true;
   document.hidden=false;
   window.requestAnimationFrame=fn=>{frames.set(++serial,fn);return serial;};window.cancelAnimationFrame=id=>frames.delete(id);
-  const context=vm.createContext({window,document,Event,URL,URLSearchParams,TextEncoder,TextDecoder,AbortController,Error,
+  const context=vm.createContext({window,document,Event,URL,URLSearchParams,TextEncoder,TextDecoder,AbortController,Error,queueMicrotask,BridgeI18n:{t:x=>x},
     location:new URL('https://fixture.invalid/'),navigator:{onLine:true},csrf:'fixture',hostUrl:x=>x,t:x=>x,timelineText:x=>x,
     setTimeout(fn,ms){timers.set(++serial,{fn,ms});return serial;},clearTimeout:id=>timers.delete(id),
     authLost(){authorized=false;window.BridgeUpdates.suspend();},
     WebSocket:class{constructor(){sockets.push(this);}send(){}close(){this.closed=true;}push(){this.onmessage({data:'{"changed":[0],"unavailable":[]}'});}},
     fetch(url,options){return new Promise(resolve=>requests.push({url,options,resolve}));},
   });
-  for(const path of ['web/shared/page-lifecycle.js','web/shared/updates.js','web/features/chat/sync-transport.js'])vm.runInContext(fs.readFileSync(path,'utf8'),context);
+  for(const path of ['web/shared/page-lifecycle.js','web/shared/read-diagnostics.js','web/shared/updates.js','web/features/chat/sync-transport.js'])vm.runInContext(fs.readFileSync(path,'utf8'),context);
   vm.runInContext(app.slice(app.indexOf('async function api('),app.indexOf('const workbench='))+'\nwindow.apiForTest=api;',context);
   const Type=vm.runInContext(fs.readFileSync('web/features/chat/timeline-sync.js','utf8')+';ChatTimelineSync',context);
   const host={abort:new AbortController(),active:()=>authorized,cached:false,following:false,status:value=>notices.push(value),renderSync:page=>painted.push(page.value?.meta?.revision)};
@@ -77,6 +77,115 @@ test('background page restoration does not resume subscriptions until native for
   f.window.BridgeChatForeground=true;f.window.dispatchEvent(new Event('bridge-chat-foreground'));
   await f.open();f.sockets.at(-1).push();await tick();assert.equal(f.requests.length,1);
   f.respond(f.requests[0],f.page(1));await tick();f.close();
+});
+
+test('a restored chat catches up once without waiting for another socket event',async()=>{
+  const f=fixture();await f.open();
+  const report=value=>{f.window.BridgeChatForeground=value;f.window.dispatchEvent(new Event('bridge-chat-foreground'));};
+  report(false);f.document.hidden=true;f.document.dispatchEvent(new Event('visibilitychange'));
+  report(true);await tick();assert.equal(f.requests.length,0);
+  f.document.hidden=false;f.document.dispatchEvent(new Event('visibilitychange'));report(true);report(true);await tick();
+  assert.equal(f.requests.length,1);
+  assert.match(f.requests[0].url,/\/sync\?mode=recent/);assert.equal(f.requests[0].options.body,undefined);
+  f.respond(f.requests[0],f.page(1));await tick();
+  assert.deepEqual(f.painted,[0,1]);assert.equal(f.requests.length,1);f.close();
+});
+
+test('a late foreground signal repairs an opening blocked by the host, even on a quiet stream',async()=>{
+  const f=fixture();f.chat.cancelWatch();f.chat.enabled=false;
+  f.window.BridgeChatForeground=false;f.window.dispatchEvent(new Event('bridge-chat-foreground'));
+  await f.chat.start();f.chat.updates();assert.equal(f.requests.length,0);
+  f.window.BridgeChatForeground=true;f.window.dispatchEvent(new Event('bridge-chat-foreground'));await tick();
+  assert.equal(f.requests.length,1);f.respond(f.requests[0],f.page(2));await tick();
+  assert.deepEqual(f.painted,[0,2]);f.close();
+});
+
+test('a missing foreground event is repaired even when the authorized native port replies immediately',async()=>{
+  const f=fixture();f.chat.cancelWatch();f.chat.enabled=false;
+  const w=f.window;let checks=0;
+  w.OfflineChatReader={enabled:false};w.BridgeChatSyncCache={owner:{gatewayId:'g',identity:'u'}};
+  w.CodexBridgeNativeOffline={request:async event=>{
+    assert.equal(event.type,'state');checks++;return {foreground:true,networkAvailable:true};
+  }};
+  f.context.CustomEvent=class extends Event{constructor(type,init){super(type);this.detail=init?.detail;}};
+  vm.runInContext(fs.readFileSync('web/features/chat/offline-reader/hot-offline.js','utf8'),f.context);
+  w.BridgeChatForeground=false;w.dispatchEvent(new Event('bridge-chat-foreground'));
+  await f.chat.start();f.chat.updates();await tick();
+  assert.equal(checks,1);assert.equal(f.requests.length,1);
+  assert.match(w.BridgeReadDiagnostics.summary(),/state-confirmed/);
+  f.respond(f.requests[0],f.page(1));await tick();
+  assert.deepEqual(f.painted,[0,1]);assert.equal(checks,1);f.close();
+});
+
+test('a discarded recent page leaves an actionable retry and never overwrites the preview',async()=>{
+  const f=fixture();let failed=0;
+  f.chat.host.readFeedback={begin(){},fail(){failed++;},contentChanged(){},finish(){}};
+  f.chat.target.scope='test';
+  f.window.BridgeChatSyncCache={onlineKnown:()=>new URLSearchParams(),onlinePage:()=>({discarded:true})};
+  const read=f.chat.start();await tick();f.respond(f.requests[0],f.page(1));await read;
+  assert.equal(failed,1);assert.deepEqual(f.painted,[0]);
+  delete f.window.BridgeChatSyncCache;
+  const next=f.chat.start();await tick();f.respond(f.requests[1],f.page(2));await next;
+  assert.deepEqual(f.painted,[0,2]);f.close();
+});
+
+test('a quiet history discovery cannot keep retry disabled forever, and completion cancels the deadline',()=>{
+  const f=fixture(),nodes=()=>({classList:{contains:()=>false,add(){},remove(){}},setAttribute(){},append(){},prepend(){},remove(){}});
+  f.document.createElement=nodes;
+  vm.runInContext(fs.readFileSync('web/features/chat/reading-state.js','utf8'),f.context);
+  const feedback=f.chat.host.readFeedback=f.window.BridgeChatReading.feedback({viewport:nodes(),hasContent:()=>false,retry(){}});
+  const pending={...f.page(1),meta:{loadingHistory:true}};
+  feedback.begin();f.chat.accept(pending);f.chat.accept(pending);
+  const timers=()=>[...f.timers.values()].filter(t=>t.ms===30000);
+  assert.equal(timers().length,1);timers()[0].fn();assert.equal(feedback.button.disabled,false);
+  assert.match(f.window.BridgeReadDiagnostics.summary(),/history-timeout/);
+  feedback.begin();f.chat.accept(pending);f.chat.accept(f.page(2));
+  assert.equal(timers().length,0);assert.equal(feedback.state,null);feedback.dispose();f.close();
+});
+
+test('a pending body times out, releases its reader and cannot replace the next page',async()=>{
+  const f=fixture();let failed=0,finish;
+  f.chat.host.readFeedback={begin(){},fail(){failed++;},contentChanged(){},finish(){}};
+  const read=f.chat.start();await tick();
+  f.respond(f.requests[0],new Promise(resolve=>finish=resolve));await tick();
+  const log=f.window.BridgeReadDiagnostics;
+  assert.match(log.summary(),/headers recent manual #1 HTTP 200/);
+  assert.doesNotMatch(log.summary(),/decoded/);
+  const deadline=[...f.timers.values()].find(x=>x.ms===30000);
+  assert.ok(deadline);deadline.fn();assert.ok(f.requests[0].options.signal.aborted);
+  finish(f.page(1));await assert.rejects(read,{code:'chat_read_timeout'});
+  assert.match(log.summary(),/timeout recent manual #1/);
+  assert.equal(failed,1);assert.deepEqual(f.painted,[0]);
+  const retry=f.chat.start();await tick();f.respond(f.requests[1],f.page(2));await retry;
+  assert.deepEqual(f.painted,[0,2]);assert.equal([...f.timers.values()].some(x=>x.ms===30000),false);
+  assert.match(log.summary(),/decoded recent manual #2/);f.close();
+});
+
+test('an early read cancelled before subscription is replaced only on a surviving document',async()=>{
+  const f=fixture();f.chat.cancelWatch();f.chat.enabled=false;
+  const first=f.window.BridgeChatSync.begin(f.chat.target,()=>true);await tick();
+  f.window.dispatchEvent(new Event('beforeunload'));f.respond(f.requests[0],f.page(1));await f.frame();
+  f.chat.initial=first;const opening=f.chat.start();await tick();
+  assert.equal(f.requests.length,2);f.respond(f.requests[1],f.page(2));await opening;
+  assert.deepEqual(f.painted,[0,2]);f.close();
+});
+
+test('read diagnostics distinguish lifecycle, native flags and failures without identifying a conversation',async()=>{
+  const f=fixture(),log=f.window.BridgeReadDiagnostics;
+  f.window.BridgeChatForeground=false;f.window.dispatchEvent(new Event('bridge-chat-foreground'));
+  await f.chat.start();
+  assert.match(log.summary(),/inactive recent manual .*fg=0/);
+  f.window.BridgeChatForeground=true;
+  f.chat.target.url='/api/sessions/private-session/sync?secret=token';
+  const read=f.chat.start();await tick();
+  f.respond(f.requests[0],{error:'private text with user@example.com',code:'private-key'},403);
+  await assert.rejects(read,{status:403});
+  log.record('private-event');log.record('read',{mode:'private-mode',source:'private-source',provider:'private-agent',status:'private'});
+  assert.match(log.summary(),/http-error recent manual #1 HTTP 403/);
+  assert.doesNotMatch(log.summary(),/private|@|fixture|token|secret|\/api|https:/);
+  for(let i=0;i<80;i++)log.record('retry');
+  assert.equal(log.summary().match(/ retry /g).length,64);
+  log.clear();assert.doesNotMatch(log.summary(),/retry|HTTP/);f.close();
 });
 
 test('lifecycle cancellation is silent while genuine failures still reach the toast',()=>{

@@ -81,10 +81,13 @@ class AccountPanel {
       root.append(QuotaDisplay.pools(value.limits,{stale:!!value.error}));
       for(const bucket of value.limits)if(bucket.credits)root.append(this.node('p','Credits: '+(bucket.credits.unlimited?t('不限量'):bucket.credits.balance??t('暂未提供')),'account-muted'));
       const period=value.subscription?.periodEndsAt,online=value.subscription?.source==='online';
-      if(Number.isFinite(period)&&(online||period>Date.now()/1000))root.append(this.node('p',t(online?'查询到的订阅周期截止日期：':'登录记录中的订阅日期（非实时）：')+this.time(period),'account-subscription'));
+      if(Number.isFinite(period)&&(online||period>Date.now()/1000)){
+        const date=this.time(period);
+        root.append(this.node('p',online?t('查询到的订阅周期截止日期：')+date:t('订阅日期 {date} · 来自登录记录').replace('{date}',date),'account-subscription'));
+      }
       else root.append(this.node('p',t('订阅有效期暂未确认'),'account-subscription'));
       if(value.subscription?.error)root.append(this.node('p',t(value.subscription.error),'account-muted'));
-      root.append(this.node('p',t(online?'订阅日期来自在线查询，续订与扣费状态请以 ChatGPT 订阅页面为准。':'登录记录可能滞后，请以 ChatGPT 订阅页面为准。'),'account-muted'));
+      if(online)root.append(this.node('p',t('续订与扣费详情请查看 ChatGPT 订阅页。'),'account-muted'));
     }
     const cards=value.resetCredits,section=this.node('section',undefined,'account-cards');
     if(!this.resetOnly)section.append(this.node('h3',t('重置卡')));

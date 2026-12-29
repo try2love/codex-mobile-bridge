@@ -1,3 +1,115 @@
+.suggestion-settings {
+  width: min(calc(100vw - 24px), 460px);
+  max-height: calc(100dvh - 32px);
+  padding: 0 18px 18px;
+  border-radius: 22px;
+  background: var(--page);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.suggestion-settings .picker-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--page);
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 0 8px;
+}
+.suggestion-settings .picker-head button {
+  width: auto;
+  min-width: 56px;
+  white-space: nowrap;
+  border-radius: 12px;
+}
+.suggestion-settings .picker-head .secondary {
+  justify-self: start;
+  background: transparent;
+  border: 0;
+  color: var(--text);
+  padding-inline: 0;
+  text-align: start;
+}
+.suggestion-settings .picker-head .primary {
+  justify-self: end;
+}
+.suggestion-settings h2 {
+  font-size: 16px;
+  text-align: center;
+  margin: 0;
+}
+.suggestion-settings button {
+  min-height: 44px;
+  padding: 6px 12px;
+  font-size: 14px;
+}
+.suggestion-settings .muted, .suggestion-settings .error {
+  display: block;
+  font-size: 13px;
+  line-height: 1.55;
+  margin: 6px 0 0;
+}
+.suggestion-settings .error:empty, .suggestion-settings [hidden] {
+  display: none;
+}
+.suggestion-modes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  margin: 16px 0;
+  border-radius: 14px;
+  background: var(--surface);
+}
+.suggestion-modes button {
+  border: none;
+  color: var(--muted);
+  background: transparent;
+  border-radius: 10px;
+}
+.suggestion-modes [aria-pressed=true] {
+  color: var(--text);
+  font-weight: 600;
+  background: var(--page);
+  box-shadow: 0 1px 4px #0002;
+}
+.suggestion-fields label {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+  color: var(--text);
+  font-size: 14px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.suggestion-fields select, .suggestion-fields textarea {
+  box-sizing: border-box;
+  min-height: 44px;
+  min-width: 0;
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--text);
+  background: var(--page);
+  padding: 9px 12px;
+  line-height: 1.5;
+  font-size: 16px;
+}
+.suggestion-fields textarea {
+  resize: vertical;
+}
+.suggestion-fields select {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 44px;
+  padding-inline-end: 32px;
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+                    linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-size: 5px 5px;
+  background-position: right 17px center, right 12px center;
+  background-repeat: no-repeat;
+}
 .toolbar-editor {
   --toolbar-editor-accent: var(--green);
   --toolbar-editor-selected: var(--soft);
@@ -499,3 +611,7 @@
     min-height: 44px;
   }
 }
+
+.suggestion-settings .suggestion-source { margin: 0 0 10px; font-weight: 600; overflow-wrap: anywhere; }
+.suggestion-settings .display-option { min-height: 44px; font-size: 14px; }
+.suggestion-settings .suggestion-fields > button { padding-inline: 0; margin: 0; }

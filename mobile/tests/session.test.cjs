@@ -49,24 +49,50 @@ test('only the currently displayed and loaded chat requests notification cleanup
 });
 
 
-test('Android cloud diagnostics forward only a trusted primary click to the native validator',()=>{
- const anchor={href:'http://127.0.0.1:1234/api/sessions/diagnostics'},f=fixture();
- f.window.BridgeCloudWorkbench=true;f.window.BridgeMobileCapabilities={fileDownload:true};
+function downloadPage(route,frame=false){
+ const ui=fs.readFileSync(path.join(__dirname,'../shared/web/mobile-ui.js'),'utf8');
+ const start=ui.indexOf("if (window === window.top) document.addEventListener('click'");
+ const calls=[],events={},window={prompt:(...args)=>{calls.push(args);return 'queued';}};
+ window.top=frame?{}:window;
+ window.BridgeMobileCapabilities={fileDownload:true,diagnosticsExport:true};
+ if(route==='direct')window.BridgeDirect={};
+ if(route==='cloud')window.BridgeCloudWorkbench=true;
+ const base='http://127.0.0.1:1234'+(route==='direct'?'/d/'+'a'.repeat(32):'');
+ const document={addEventListener:(name,fn)=>events[name]=fn};
+ const context={window,document,location:{href:base+'/'},BridgeDownload:require('../../web/features/workspace/downloads.js')};
+ vm.runInNewContext(ui.slice(start,ui.indexOf('let focusedAnswer',start)),context);
+ return {base,window,events,calls};
+}
+for(const route of ['direct','cloud'])test(route+' native file actions send a single checked prompt without navigating the WebView',()=>{
+ const f=downloadPage(route),path='/api/sessions/11111111-1111-4111-8111-111111111111/files/'+'b'.repeat(64);
+ const anchor={href:f.base+path,hasAttribute:()=>false};
  const event={isTrusted:true,defaultPrevented:false,button:0,target:{closest:()=>anchor},preventDefault(){this.prevented=true;}};
  for(const change of [{isTrusted:false},{defaultPrevented:true},{button:1},{metaKey:true},{ctrlKey:true},{shiftKey:true},{altKey:true},{target:{closest:()=>null}}]){
   f.events.click({...event,...change});assert.equal(f.calls.length,0);
  }
- f.window.BridgeCloudWorkbench=false;f.events.click(event);assert.equal(f.calls.length,0);
- f.window.BridgeCloudWorkbench=true;f.window.BridgeMobileCapabilities={};f.events.click(event);assert.equal(f.calls.length,0);
- f.window.BridgeMobileCapabilities={fileDownload:true};f.events.click(event);
- assert.equal(event.prevented,true);assert.deepEqual(f.calls,[['codexbridge-download:__BRIDGE_CLIPBOARD_TOKEN__',anchor.href]]);
- assert.equal(fixture({frame:true}).events.click,undefined);
+ for(const href of ['https://other.invalid'+path,f.base+'/api/auth',f.base+path+'#preview','http://127.0.0.1:1234/d/'+'c'.repeat(32)+path]){
+  anchor.href=href;f.events.click(event);assert.equal(f.calls.length,0);
+ }
+ anchor.href=f.base+path;
+ const capabilities=f.window.BridgeMobileCapabilities;
+ f.window.BridgeMobileCapabilities={};f.events.click(event);assert.equal(f.calls.length,0);
+ f.window.BridgeMobileCapabilities=capabilities;
+ anchor.hasAttribute=()=>true;f.events.click(event);assert.equal(f.calls.length,0);
+ anchor.hasAttribute=()=>false;
+ for(const [index,url] of [path,'/api/desktop-sessions/claude/workspace/download?path=app.apk','/api/sessions/diagnostics'].entries()){
+  anchor.href=f.base+url;anchor.id=index===2?'session-diagnostics-export':'';
+  event.prevented=false;f.events.click(event);
+  assert.equal(event.prevented,true);assert.equal(f.calls.length,index+1);
+  assert.deepEqual(f.calls.at(-1),['codexbridge-download:__BRIDGE_CLIPBOARD_TOKEN__',anchor.href]);
+ }
+ assert.equal(downloadPage(route,true).events.click,undefined);
+ const legacy=downloadPage('legacy');legacy.events.click(event);assert.equal(legacy.calls.length,0);
 });
 
-test('Android cloud download gate keeps source, token, view and destination checks',()=>{
+test('Android direct and cloud download gates keep source, token, view and destination checks',()=>{
  const app=fs.readFileSync(path.join(__dirname,'../android/src/io/github/try2love/codexbridge/MainActivity.java'),'utf8');
  const gate=app.slice(app.indexOf('if(prompt.startsWith("codexbridge-download:"))'),app.indexOf('if(prompt.equals("codexbridge-system-bars:"'));
- for(const condition of ['prompt.equals("codexbridge-download:"+clipboardToken)','view!=web','!cloudView','cloudDownloadGrant==null','!resumed','!view.hasWindowFocus()','!pageReady','navigationFailed','scope.equals(ArtifactDownload.documentScope(url,pageOrigin))','value.length()>16384','!ArtifactDownload.accepts(value,scope)'])assert.ok(gate.includes(condition),condition);
+ for(const condition of ['prompt.equals("codexbridge-download:"+clipboardToken)','view!=web','directBase==null','cloudDownloadGrant==null','!resumed','!view.hasWindowFocus()','!pageReady','navigationFailed','scope.equals(ArtifactDownload.documentScope(url,pageOrigin))','value.length()>16384','!ArtifactDownload.accepts(value,scope)'])assert.ok(gate.includes(condition),condition);
  assert.ok(gate.indexOf('result.cancel()')<gate.indexOf('downloadArtifact(value)'));
- assert.match(app,/setDownloadListener[\s\S]*?web==downloadView&&!cloudView/);
+ assert.match(app,/setDownloadListener[\s\S]*?web==downloadView&&!cloudView&&directBase==null/);
 });

@@ -104,7 +104,7 @@ class PublishedUpgradeProvenanceTests(unittest.TestCase):
                'status': 'completed', 'conclusion': 'success'}
         with patch.dict(os.environ, {'SOURCE_REF': source, 'CANDIDATE_RUN_ID': '123', 'SOURCE_ONLY': 'true'}), \
                 patch.object(prepare.subprocess, 'run') as ancestry, \
-                patch.object(prepare.subprocess, 'check_output', side_effect=[json.dumps({'version': prepare.VERSION}).encode(), '.github/workflows/desktop.yml\n']), \
+                patch.object(prepare.subprocess, 'check_output', side_effect=[json.dumps({'version': prepare.VERSION}).encode(), '.github/workflows/desktop.yml\ntests/browser/codex-initialization.browser.js\ntests/test_windows_processes.py\n']), \
                 patch.object(prepare, 'api', return_value=run) as api, \
                 patch.object(prepare.urllib.request, 'urlretrieve') as download:
             prepare.main()
@@ -117,13 +117,18 @@ class PublishedUpgradeProvenanceTests(unittest.TestCase):
     def test_stable_guard_uses_actual_product_version_and_full_history_acceptance_checkout(self):
         product = json.loads((ROOT/'package.json').read_text(encoding='utf-8'))
         self.assertEqual(product['version'], prepare.VERSION)
-        self.assertEqual(prepare.VERSION, '2.2.3')
+        self.assertEqual(prepare.VERSION, '2.2.4')
         self.assertEqual(prepare.BASELINES, (('2.2.1', 'old', False), ('2.2.2-preview.1', 'preview1', True),
                                            ('2.2.2-preview.2', 'preview2', True), ('2.2.2-preview.3', 'preview3', True),
-                                           ('2.2.2-preview.4', 'preview4', True), ('2.2.2', 'previous-stable', False),
+                                           ('2.2.2-preview.4', 'preview4', True), ('2.2.3', 'previous-stable', False),
                                            ('2.2.3-preview.3', 'previous-preview', True),
-                                           ('2.2.3-preview.4', 'current-preview', True)))
-        self.assertEqual(prepare.BASE, '4fff15109d6a67d88e42c9577a76db5f843e0ea8')
+                                           ('2.2.3-preview.4', 'current-preview', True),
+                                           ('2.2.4-preview.1', 'preview-224-1', True),
+                                           ('2.2.4-preview.2', 'preview-224-2', True),
+                                           ('2.2.4-preview.3', 'preview-224-3', True),
+                                           ('2.2.4-preview.4', 'preview-224-4', True),
+                                           ('2.2.4-preview.5', 'preview-224-5', True)))
+        self.assertEqual(prepare.BASE, 'ae665c0718755ae1fae297682079445f13f6fbf3')
         workflow = (ROOT/'.github/workflows/upgrade-acceptance.yml').read_text(encoding='utf-8')
         self.assertIn('fetch-depth: 0', workflow)
 
@@ -158,7 +163,7 @@ class PublishedUpgradeProvenanceTests(unittest.TestCase):
         releases, content = {}, {}
         for version, _, prerelease in prepare.BASELINES:
             names = ['bridge-update.json', 'Codex-Mobile-Bridge-' + version + '-' + suffix]
-            if version in ('2.2.1', '2.2.2-preview.4', '2.2.2', '2.2.3-preview.3', '2.2.3-preview.4'):
+            if version in ('2.2.1', '2.2.2-preview.4', '2.2.3', '2.2.3-preview.3', '2.2.3-preview.4', '2.2.4-preview.1', '2.2.4-preview.2', '2.2.4-preview.3', '2.2.4-preview.4', '2.2.4-preview.5'):
                 names.append('Codex-Mobile-Bridge-' + version + '-Windows-x64.zip')
             prefix = 'https://github.com/' + repository + '/releases/download/v' + version + '/'
             for name in names:
@@ -183,14 +188,19 @@ class PublishedUpgradeProvenanceTests(unittest.TestCase):
             provenance = json.loads((work/'provenance.json').read_text())
             self.assertEqual([row['version'] for row in provenance['baselines']], [row[0] for row in prepare.BASELINES])
             self.assertEqual(provenance['source'], source)
-            self.assertEqual(len(downloads.call_args_list), 29)
+            self.assertEqual(len(downloads.call_args_list), 49)
             self.assertEqual({call.args[0] for call in downloads.call_args_list}, set(content))
             for version, directory, _ in prepare.BASELINES:
                 package = 'Codex-Mobile-Bridge-' + version + '-' + suffix
                 self.assertEqual((work/directory/package).read_bytes(), content[
                     'https://github.com/' + repository + '/releases/download/v' + version + '/' + package])
                 self.assertTrue((work/directory/'release.json').exists())
-            for version, folder in [('2.2.2-preview.4', 'preview4'), ('2.2.3-preview.4', 'current-preview')]:
+            for version, folder in [('2.2.2-preview.4', 'preview4'), ('2.2.3-preview.4', 'current-preview'),
+                                    ('2.2.4-preview.1', 'preview-224-1'),
+                                    ('2.2.4-preview.2', 'preview-224-2'),
+                                    ('2.2.4-preview.3', 'preview-224-3'),
+                                    ('2.2.4-preview.4', 'preview-224-4'),
+                                    ('2.2.4-preview.5', 'preview-224-5')]:
                 name = 'Codex-Mobile-Bridge-' + version + '-Windows-x64.zip'
                 original = (work/folder/name).read_bytes()
                 self.assertEqual(next(row for row in provenance['baselines'] if row['version']==version)['sha256'][name], hashlib.sha256(original).hexdigest())
@@ -217,4 +227,4 @@ class PublishedUpgradeProvenanceTests(unittest.TestCase):
                     self.assertEqual({row['artifact'] for row in rows}, expected.get(target,
                         {'desktop-macOS-arm64', 'desktop-macOS-x64', 'desktop-Windows-x64', 'desktop-Linux-x64', 'desktop-Linux-arm64'}))
                     if target == 'remaining':
-                        self.assertEqual({row['os'] for row in rows}, {'windows-latest', 'macos-26'})
+                        self.assertEqual({row['os'] for row in rows}, {'windows-latest', 'macos-15'})

@@ -79,6 +79,7 @@ function createDesktopEvents(deliver,{watch=fs.watch,delay=75,alive=pid=>{
           if(!file||snapshotFiles.has(file)||/^ssh-status(?:-[a-z0-9-]+)?\.json$/i.test(file))publish('snapshot');
           if(!file||clientFiles.has(file))publish('clients');
           if(!file||directoryFiles.has(file))publish('directory');
+          if(!file||file==='cloud-device-proofs.json')publish('pairing');
         });
         handle.once('error',failed);handle.once('close',failed);
       }catch{failed();}

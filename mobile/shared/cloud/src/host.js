@@ -2,10 +2,18 @@
 // per-view capability to another origin, to a redirect or to an asset URL.
 (()=>{
   'use strict';
-  window.BridgeCloudWorkbench=true;
+  const local=/^\/d\/([a-f0-9]{32})\/$/.exec(location.pathname);
+  if(!local)window.BridgeCloudWorkbench=true;
   const prefix='#cmb-cloud=';
   let grant='';
-  if(location.hash.startsWith(prefix)){
+  if(local){
+    grant=local[1];
+    const base='/d/'+grant;
+    window.BridgeRelayBase=base;
+    window.BridgeRelayURL=path=>typeof path==='string'&&/^\/api(?:\/|\?|$)/.test(path)?base+path:path;
+    window.BridgeRelayPath=path=>typeof path==='string'&&path.startsWith(base+'/')?path.slice(base.length):path;
+  }
+  else if(location.hash.startsWith(prefix)){
     const entry=/^([a-f0-9]{32})(?:&chat=([^&]+))?$/.exec(location.hash.slice(prefix.length));
     let chat='',valid=!!entry;
     if(entry?.[2]){
@@ -37,10 +45,11 @@
     removeItem(key){if(!(key in snapshot()))return;storageCall({key,value:null});delete saved[key];}
   };
   const images=new WeakMap(), activeImages=new Set();
-  let imageWatch;
+  let imageWatch,nearby;
   function releaseImage(image){
     const state=images.get(image);if(!state)return;
-    images.delete(image);activeImages.delete(image);state.abort.abort();
+    images.delete(image);activeImages.delete(image);nearby?.unobserve(image);
+    if(--state.resource.users===0)state.resource.abort.abort();
     if(state.url)URL.revokeObjectURL(state.url);
   }
   function watchImages(){
@@ -51,17 +60,27 @@
   }
   // Image elements cannot attach the view header. Keep the capability out of
   // image URLs and load only this loopback's API images through the same fetch.
-  window.BridgeCloudImageSource=(image,source)=>{
+  const gateway=url=>url.origin===location.origin&&(local?window.BridgeRelayPath(url.pathname):url.pathname).startsWith('/api/');
+  window.BridgeCloudImageSource=(image,source,original)=>{
     releaseImage(image);
     let url;try{url=new URL(source,location.href);}catch{image.src=source;return;}
-    if(url.origin!==location.origin||!url.pathname.startsWith('/api/')){image.src=source;return;}
+    if(!gateway(url)){image.src=source;return;}
     watchImages();
-    const state={abort:new AbortController(),before:image.getAttribute('src'),url:null};
+    // A viewer may borrow this exact authenticated request while its source is
+    // still mounted. Each element owns its own URL and can close independently.
+    const other=images.get(original);
+    const resource=other?.resource.href===url.href&&original.isConnected&&
+      original.getAttribute('src')===(other.url??other.before)
+      ? other.resource : {href:url.href,abort:new AbortController(),users:0};
+    resource.users++;
+    const state={resource,before:image.getAttribute('src'),url:null};
     images.set(image,state);activeImages.add(image);
-    const current=()=>images.get(image)===state&&!state.abort.signal.aborted;
-    Promise.resolve().then(()=>window.fetch(url.href,{signal:state.abort.signal,redirect:'error',credentials:'omit'}))
-      .then(response=>{if(!response.ok)throw new Error('Cloud image unavailable');return response.blob();})
-      .then(blob=>{
+    const current=()=>images.get(image)===state&&!resource.abort.signal.aborted;
+    state.load=()=>{
+      state.load=null;
+      resource.request??=Promise.resolve().then(()=>window.fetch(url.href,{signal:resource.abort.signal,redirect:'error',credentials:'omit'}))
+        .then(response=>{if(!response.ok)throw new Error('Cloud image unavailable');return response.blob();});
+      resource.request.then(blob=>{
         if(!current())return;
         if(!image.isConnected||image.getAttribute('src')!==state.before){releaseImage(image);return;}
         state.url=URL.createObjectURL(blob);image.src=state.url;
@@ -70,13 +89,43 @@
         const connected=image.isConnected&&image.getAttribute('src')===state.before;releaseImage(image);
         if(connected)image.dispatchEvent(new Event('error'));
       });
+    };
+    if(image.loading==='lazy'&&typeof IntersectionObserver==='function'){
+      nearby??=new IntersectionObserver(entries=>{
+        for(const {target,isIntersecting} of entries)if(isIntersecting){
+          nearby.unobserve(target);images.get(target)?.load?.();
+        }
+      },{rootMargin:'320px'});
+      nearby.observe(image);
+    }else state.load();
   };
   window.BridgeCloudImageSource.release=releaseImage;
   const request=window.fetch.bind(window);
-  window.fetch=(input,options)=>{
+  let selected='';
+  const send=(input,options,channel=selected)=>{
     const outgoing=new Request(input,options), url=new URL(outgoing.url);
-    if(url.origin!==location.origin||!url.pathname.startsWith('/api/'))return request(outgoing);
+    if(!gateway(url))return request(outgoing);
     const headers=new Headers(outgoing.headers);headers.set('X-CMB-Cloud-View',grant);
+    if(local&&channel)headers.set('X-CMB-Channel',channel);
     return request(new Request(outgoing,{headers,redirect:'error',credentials:'omit'}));
   };
+  if(local){
+    let finish;
+    window.BridgeDirect={
+      send,select:nonce=>{selected=nonce;},bound:false,
+      beforeBind(){
+        saved=undefined; // Reload this authenticated gateway's persisted drafts.
+        this.bound=false;
+        return new Promise(resolve=>{
+          // Native code stores the verified cookie before offline sync asks
+          // for its own proof. Old hosts may only listen after page load.
+          const done=()=>{clearTimeout(timer);if(finish===done)finish=null;resolve();};
+          const timer=setTimeout(done,1500);
+          finish=done;document.dispatchEvent(new Event('bridge-direct-binding'));
+        });
+      },
+      saved(){this.bound=true;finish?.();}
+    };
+  }
+  window.fetch=send;
 })();

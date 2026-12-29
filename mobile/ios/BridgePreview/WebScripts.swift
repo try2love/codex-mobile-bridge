@@ -10,7 +10,11 @@ struct WebScripts {
 
     init(bundle: Bundle = .main) throws {
         route = try Self.source("channel-link", bundle: bundle)
-        appearance = try Self.source("mobile-ui", bundle: bundle)
+        guard let controls = bundle.url(forResource: "native-list", withExtension: "js", subdirectory: "offline-shell") else {
+            throw NSError(domain: NSCocoaErrorDomain, code: NSFileReadNoSuchFileError,
+                          userInfo: [NSFilePathErrorKey: "offline-shell/native-list.js"])
+        }
+        appearance = try String(contentsOf: controls, encoding: .utf8) + "\n" + Self.source("mobile-ui", bundle: bundle)
         clipboard = try Self.source("mobile-clipboard", bundle: bundle)
         systemBars = try Self.source("mobile-system-bars", bundle: bundle)
         offline = try Self.source("mobile-offline", bundle: bundle)

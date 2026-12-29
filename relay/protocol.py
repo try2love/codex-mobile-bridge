@@ -21,7 +21,7 @@ READ = {'', 'catalog', 'poll', 'timeline', 'detail', 'changes', 'sync', 'notific
         'workspace/git-branches'}
 WRITE = {'send', 'delivery', 'stop', 'history', 'respond', 'reconnect', 'queue', 'settings',
          'permissions', 'uploads', 'message-action', 'rename', 'pin', 'archive', 'notifications',
-         'goal/cancel', 'goal/edit', 'goal/status', 'side-chat', 'terminal',
+         'goal/cancel', 'goal/edit', 'goal/status', 'prediction', 'side-chat', 'terminal',
          'workspace/upload', 'workspace/git-action'}
 DESKTOP_READ = {'delivery', 'list', 'detail', 'catalog', 'projects', 'account', 'access', 'terminal', 'notifications'} | {action for action in READ if action.startswith('workspace')}
 DESKTOP_WRITE = {'delivery', 'pin', 'send', 'stop', 'settings', 'respond', 'create', 'access', 'uploads', 'terminal', 'notifications', 'workspace/upload', 'workspace/git-action', 'archive'}

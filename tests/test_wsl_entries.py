@@ -623,6 +623,24 @@ class WslSessionTests(unittest.TestCase):
         self.assertEqual(failures, [])
         self.assertEqual(acquired, [True], 'timeline inverted the session and write locks')
 
+    def test_wsl_turn_patch_is_private_to_the_selected_file(self):
+        self.entry.server.turns = [{'id': 'turn', 'status': 'completed', 'items': [
+            {'id': 'answer', 'type': 'agentMessage', 'text': 'Done'}],
+            'diff': 'diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-old\n+changed\n'}]
+        public = self.entry.view(self.identifier)
+        read = lambda mode, **options: self.entry.timeline_read(self.identifier, 'sync', sync_mode=mode, **options)
+        recent = read('recent')
+        footer = next(row for row in recent['rows'] if row.get('fileSummary'))
+        with patch('bridge.features.endpoints.wsl.workspace_references', return_value=[]) as scan:
+            patch_page = read('body', key=footer['detailCursor'], version=footer['version'], fileIndex=0)
+            scan.assert_not_called()
+        self.assertEqual(patch_page['text'], self.entry.server.turns[0]['diff'])
+        self.assertEqual(patch_page['files'], [])
+        self.assertNotIn('+changed', str(recent))
+        self.assertNotIn('diff', public['turns'][0])
+        self.assertEqual(public['turns'][0]['fileChanges'], footer['fileSummary']['files'])
+        self.assertFalse(any(method in ('thread/resume', 'turn/start') for method, _ in self.entry.server.calls))
+
     def test_delayed_timeline_snapshot_cannot_replace_a_newer_projection(self):
         session = self.entry.session(self.identifier, attach=False)
         session.refreshing = True
@@ -632,7 +650,7 @@ class WslSessionTests(unittest.TestCase):
             with session.condition:
                 session.timeline.update(newer)
             return older
-        with patch.object(self.entry, 'view', side_effect=delayed_view):
+        with patch.object(self.entry, '_snapshot', side_effect=delayed_view):
             page = self.entry.timeline_read(self.identifier)
         self.assertEqual(page['sequence'], newer['sequence'])
         self.assertEqual(page['meta']['title'], 'Newer state')
@@ -648,7 +666,16 @@ class WslSessionTests(unittest.TestCase):
         self.assertTrue(view['access']['canChangePermissions'])
         self.assertFalse(any(m == 'thread/resume' for m, _ in self.entry.server.calls))
         identifier = str(uuid.uuid4())
-        result = self.entry.send(self.identifier, 'synthetic input', identifier, work_mode='default')
+        refreshed = threading.Event()
+        refresh = self.entry._refresh_background
+
+        def refresh_after_send(session):
+            refresh(session)
+            refreshed.set()
+
+        with patch.object(self.entry, '_refresh_background', refresh_after_send):
+            result = self.entry.send(self.identifier, 'synthetic input', identifier, work_mode='default')
+            self.assertTrue(refreshed.wait(3), 'post-send refresh did not finish before teardown')
         self.assertEqual(result['status'], 'accepted')
         writes = [p for m, p in self.entry.server.calls if m == 'turn/start']
         self.assertEqual(writes, [{'threadId': self.identifier,
@@ -959,6 +986,28 @@ class WslSessionTests(unittest.TestCase):
         self.assertEqual([(row['id'], row['name'], row['efforts']) for row in result['models']], [('group/fixture', 'group/fixture', [])])
         self.assertNotIn('model_providers', result)
         self.assertFalse(any(m == 'turn/start' for m, _ in self.entry.server.calls))
+
+    def test_settings_follow_runtime_efforts_and_do_not_reset_an_omitted_effort(self):
+        server = self.entry.server
+        request = server.request
+        writes = []
+        def respond(method, params):
+            if method == 'model/list':
+                return {'data': [{'model': 'group/fixture', 'supportedReasoningEfforts': [
+                    {'reasoningEffort': 'future-7'}]}]}
+            if method == 'thread/settings/update':
+                writes.append(params)
+                if 'effort' in params:
+                    server.thread['reasoningEffort'] = params['effort']
+                return {}
+            return request(method, params)
+        server.request = respond
+        self.assertTrue(self.entry.settings(self.identifier, 'group/fixture', 'future-7')['confirmed'])
+        with self.assertRaisesRegex(ValueError, '不支持'):
+            self.entry.settings(self.identifier, 'group/fixture', 'high')
+        self.assertTrue(self.entry.settings(self.identifier, 'group/fixture', None)['confirmed'])
+        self.assertEqual(writes, [{'threadId': self.identifier, 'model': 'group/fixture', 'effort': 'future-7'},
+                                  {'threadId': self.identifier, 'model': 'group/fixture'}])
 
     def test_catalog_normalizes_paged_native_models_and_keeps_group_ids_and_efforts(self):
         request = self.entry.server.request

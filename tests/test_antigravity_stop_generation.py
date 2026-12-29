@@ -39,6 +39,7 @@ class AntigravityStopGenerationTests(unittest.TestCase):
             mock.patch.object(self.adapter.cli, 'available', return_value=True),
             mock.patch.object(self.adapter.cli, 'waiting_state_by_cid', return_value=({}, set())),
             mock.patch.object(self.adapter.cli, 'call_ls_rpc', side_effect=rpc),
+            mock.patch.object(self.adapter.cli, 'user_status', return_value={}),
             mock.patch.object(self.adapter, '_session', return_value=self.session),
             mock.patch.object(self.adapter, '_commands_by_name', return_value=self.commands),
         ):
@@ -48,7 +49,7 @@ class AntigravityStopGenerationTests(unittest.TestCase):
     def test_stop_during_preparation_rejects_old_turn_but_allows_explicit_next_turn(self):
         for action, body in [('send', {'text': '/inspect work'}),
                              ('goal', {'operation': 'set', 'objective': 'finish'}), ('compact', {})]:
-            for stage in ('resolve', 'session', 'commands', 'model'):
+            for stage in ('resolve', 'session', 'default', 'commands', 'model'):
                 with self.subTest(action=action, stage=stage):
                     self.calls.clear()
                     queued = self.adapter.hooks.enqueue_follow_up(SID, 'keep queued')
@@ -57,6 +58,7 @@ class AntigravityStopGenerationTests(unittest.TestCase):
                     target, name, value = {
                         'resolve': (self.adapter.store, 'resolve_session', self.row),
                         'session': (self.adapter, '_session', self.session),
+                        'default': (self.adapter.cli, 'default_planner_model', None),
                         'commands': (self.adapter, '_commands_by_name', self.commands),
                         'model': (self.adapter.cli, '_model', None),
                     }[stage]

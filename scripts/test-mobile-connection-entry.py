@@ -83,6 +83,7 @@ class DeviceBinding{
  static Boolean verify(String address,Credential credential){checks++;if(entered!=null)entered.countDown();if(gate!=null)try{gate.await(1,TimeUnit.SECONDS);}catch(InterruptedException interrupted){Thread.currentThread().interrupt();return null;}return credential.token.equals("backup");}
 }
 class EventClient{static String sessionCookie(String cookie,String address){return cookie==null?"":cookie;}static void setName(String a,String n){}}
+class DirectTransport{static String secure(String address){return address;}}
 class GatewayURL{static String cookiePath(String address){return "/";}}
 class MonitorService{static void bindingsChanged(){}}
 class Prefs{Prefs edit(){return this;}Prefs putString(String k,String v){return this;}void apply(){}}

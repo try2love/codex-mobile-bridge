@@ -298,10 +298,12 @@ def remote_main(root, cols, rows):
     threading.Thread(target=control, daemon=True).start()
     cursor = 0
     try:
+        event = session.read(cursor)
         while True:
-            event = session.read(cursor); cursor = event['cursor']; emit(event)
+            cursor = event['cursor']
+            emit(event)
             if not event['running']: break
-            session.read(cursor, 1000)
+            event = session.read(cursor, 1000)
     finally: session.stop(); session.done.wait(3)
 
 
@@ -326,6 +328,7 @@ class RemoteTerminalSession:
 
     read = TerminalSession.read
     append = TerminalSession.append
+    wait_for_output = TerminalSession.wait_for_output
 
     def _read(self):
         try:

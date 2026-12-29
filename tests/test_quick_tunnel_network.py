@@ -56,6 +56,90 @@ class QuickTunnelNetworkTests(unittest.TestCase):
             self.tunnel._supervise()
         self.assertEqual(waits, [0, 2, 4, 8, 16, 32, 60, 2, 4])
 
+    def test_provisioning_backoff_keeps_the_reason_until_recovery(self):
+        tunnel = self.tunnel
+        waits, states = [], []
+        def wait(delay):
+            waits.append(delay)
+            if delay:
+                states.append(json.loads((tunnel.data_dir/'cloudflare-status.json').read_text(encoding='utf-8')))
+            return len(waits) > 2
+        def fail():
+            tunnel.url = None
+            tunnel.ready.clear()
+            tunnel.finished.clear()
+            self.process.stdout = io.StringIO('quick tunnel provisioning failed with status 429\n')
+            tunnel._read(self.process)
+            return False
+        with patch.object(tunnel.closed, 'wait', side_effect=wait), \
+             patch.object(tunnel, '_spawn', side_effect=fail), patch.object(tunnel, '_retire'):
+            tunnel._supervise()
+        self.assertGreaterEqual(waits[1], tunnel.MAX_RESTART_DELAY)
+        self.assertGreater(waits[2], waits[1])
+        for s in states:
+            self.assertEqual(s['state'], 'retrying')
+            self.assertIn('限流', s['message'])
+            self.assertIn('自动重试', s['message'])
+        self.assertFalse(tunnel.ready.is_set())
+        tunnel.on_origin.assert_not_called()
+
+    def test_restarting_during_backoff_keeps_deadline_and_previous_interval(self):
+        tunnel = self.tunnel
+        tunnel.url = None
+        tunnel.ready.clear()
+        path = tunnel.data_dir/'cloudflare-status.json'
+        path.write_text(json.dumps({'state': 'retrying', 'pid': -1, 'retryAt': 1050, 'retryDelay': 120}))
+        waits = []
+        def wait(delay):
+            waits.append(delay)
+            self.assertGreater(json.loads(path.read_text(encoding='utf-8'))['pid'], 0)
+            return len(waits) > 1
+        tunnel.rate_limited = True
+        with patch('time.time', return_value=1000), patch.object(tunnel.closed, 'wait', side_effect=wait), \
+             patch.object(tunnel, '_spawn', return_value=False) as spawn, patch.object(tunnel, '_retire'):
+            tunnel._supervise()
+        self.assertEqual(waits, [50, 240])
+        spawn.assert_called_once()
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['retryAt'], 1240)
+        self.assertIsNone(tunnel.url)
+
+    def test_ignore_stale_invalid_or_unbounded_schedule(self):
+        tunnel = self.tunnel
+        with patch('time.time', return_value=1000):
+            for at in [1234, 1000, 930, {}, True, 10**60, float('nan')]:
+                tunnel._retry(60, at)
+                self.assertEqual(tunnel._resume_backoff(), (0, 0))
+            tunnel.status('ready', 'ok')
+            self.assertEqual(tunnel._resume_backoff(), (0, 0))
+
+    def test_retry_in_same_child_publishes_only_registered_url_and_retires_it(self):
+        tunnel = self.tunnel
+        tunnel.url = None
+        tunnel.ready.clear()
+        public = tunnel.data_dir/'外网地址.txt'
+        def lines():
+            yield 'https://obsolete.trycloudflare.com\n'
+            yield 'quick tunnel provisioning failed with status 429\n'
+            yield 'Registered tunnel connection\n'
+            yield 'https://healthy.trycloudflare.com\n'
+            self.assertIsNone(tunnel.url)
+            self.assertFalse(public.exists())
+            self.assertTrue(tunnel.rate_limited)
+            tunnel.on_origin.assert_not_called()
+            yield 'Registered tunnel connection\n'
+            yield 'Registered tunnel connection\n'
+            self.assertTrue(tunnel.entry_stable())
+            self.assertFalse(tunnel.rate_limited)
+        self.process.stdout = lines()
+        tunnel._read(self.process)
+        tunnel.on_origin.assert_called_once_with('https://healthy.trycloudflare.com')
+        self.assertTrue(public.exists())
+        self.assertFalse(tunnel.entry_stable())
+        tunnel._retire()
+        tunnel.on_origin.assert_called_with('')
+        self.assertFalse(public.exists())
+        self.assertFalse(tunnel.ready.is_set())
+
     def test_two_explicit_failures_after_grace_trigger_recovery_with_cooldown(self):
         with patch.object(self.tunnel, '_local_readiness', return_value=False) as ready:
             self.tunnel.network_changed()

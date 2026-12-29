@@ -195,7 +195,7 @@ test('complete transferred history remains readable offline with every intermedi
   await expect(messages.getByText('Saved choice sentinel',{exact:true})).toBeVisible();
   const tool=messages.locator('details.activity').filter({hasText:'Saved tool output sentinel'});
   await openOfflineActivity(tool);await expect(tool.locator('.activity-body')).toContainText('Saved tool output sentinel');
-  const reasoning=messages.locator('details.activity').filter({hasText:'Reasoning end sentinel'});
+  const reasoning=messages.locator('details.activity[data-key="offline-reasoning"]');
   await openOfflineActivity(reasoning);await expect(reasoning.locator('.activity-body')).toContainText('Reasoning end sentinel');
   expect(await messages.getByRole('button',{name:'加载后续过程',exact:true}).count()).toBe(0);
   await page.screenshot({path:info.outputPath('offline-complete-process.png')});
@@ -215,7 +215,7 @@ for(const savedPreview of [false,true,'migrating'])test('versioned Android nativ
     window.nativePortCalls=[];
     ${source}
     document.addEventListener('DOMContentLoaded',()=>{
-      const channel=new MessageChannel(),state={foreground:true,allowPrefetch:false,allowTransfer:true,networkAvailable:true,clearRevision:'0',freeBytes:1e9,recordPages:1};
+      const channel=new MessageChannel(),state={foreground:true,allowPrefetch:false,allowTransfer:true,networkAvailable:true,clearRevision:'0',freeBytes:1e9,recordPages:1,sessionCatalog:1};
       channel.port1.onmessage=event=>{
         if(event.data==='ready'){channel.port1.postMessage(JSON.stringify({state}));return;}
         const call=JSON.parse(event.data);nativePortCalls.push(call.type);
@@ -241,10 +241,70 @@ for(const savedPreview of [false,true,'migrating'])test('versioned Android nativ
   await expect(page.locator('#messages').getByText('Answer 89',{exact:true})).toBeVisible();
   const native=await page.evaluate(()=>({prompts:nativePrompts,calls:nativePortCalls,foreground:BridgeChatForeground}));
   expect(native.prompts).toEqual([]);expect(native.calls).toContain('auth');expect(native.calls).toContain('read');expect(native.foreground).toBe(true);
+  await page.waitForFunction(()=>nativePortCalls.includes('catalog')&&nativePortCalls.includes('merge'));
   await page.screenshot({path:info.outputPath('android-versioned-native-chat.png')});
  }finally{lines.close();server.kill('SIGTERM');}
 });
 
+
+for(const listed of [true,false])test('offline history ends locally without offering a network retry '+(listed?'for a listed title':'after a saved page'),async({page})=>{
+ await page.goto('/?case=session-menu');await page.waitForFunction(()=>document.getElementById('app')?.hidden===false);
+ await page.evaluate(()=>BridgeFeatures.load('chat'));
+ await page.evaluate(async listed=>{
+  const id=JSON.stringify(['codex','local','partial-chat']);
+  window.localReads=0;
+  OfflineChatReader.enableHot(async(action,input)=>{
+   if(action==='list')return {sessions:[{id,title:'Partial local chat'}]};
+   window.localReads++;
+   if(input.before)throw Error('Archive page unavailable');
+   return {recordPage:1,id,title:'Partial local chat',gaps:true,before:listed?null:'local-cursor',hasMore:!listed,
+    turns:[],rows:listed?[]:[{key:'q',role:'user',order:0,version:'v',turnId:'t',text:'Local message sentinel'}]};
+  });
+  await loadList(true);
+ },listed);
+ const network=[];await page.route('**/api/**',route=>{network.push(route.request().url());return route.abort();});
+ await page.locator('#sessions .session').filter({hasText:'Partial local chat'}).click();
+ const older=page.locator('#older');
+ if(!listed){
+  await expect(page.locator('#messages')).toContainText('Local message sentinel');
+  if(await older.isEnabled())await older.click();
+ }
+ await expect(older).toBeVisible();
+ await expect(older).toBeDisabled();
+ await expect(older).toHaveText(listed?'此会话尚未保存到本机':'本机仅保存了部分历史记录');
+ expect(await page.evaluate(()=>window.localReads)).toBe(listed?1:2);
+ expect(network).toEqual([]);
+});
+
+test('offline reopening a completed turn reads displaced local steps without a floating live clock',async({page})=>{
+ await page.goto('/?case=session-menu');await page.waitForFunction(()=>document.getElementById('app')?.hidden===false);
+ await page.evaluate(()=>BridgeFeatures.load('chat'));
+ await page.evaluate(async()=>{
+  const id=JSON.stringify(['codex','local','old-order']),start=Date.parse('2026-12-14T01:31:00+08:00');
+  const row=(key,role,order,text,fields={})=>({key,role,order,text,version:'v',turnId:'t',turnStatus:'completed',
+    turnStartedAt:start,turnCompletedAt:start+2578000,turnCompletionKnown:true,...fields});
+  const group=(key,order)=>({key,order,version:'v',processCursor:key});
+  OfflineChatReader.enableHot(async(action,input)=>{
+   if(action==='list')return {sessions:[{id,title:'Offline clock fixture'}]};
+   if(input.mode==='process')return {recordPage:1,id,rows:input.key==='process-one'?[]:[
+    row('saved-step','assistant',0,'Previously opened process',{phase:'commentary',turnStatus:'inProgress'})],hasMore:false};
+   return {recordPage:1,id,rows:[row('q','user',0,'Question',{originalQuestion:true}),row('a','assistant',2,'Saved answer',{phase:'final_answer',timestamp:start+2578000})],
+    turns:[{id:'t',status:'inProgress',startedAt:start,processes:[group('process-one',1),group('offline-process:t:a',3)]}]};
+  });
+  await loadList(true);
+ });
+ const network=[];await page.route('**/api/**',route=>{network.push(route.request().url());return route.abort();});
+ await page.locator('#sessions .session').filter({hasText:'Offline clock fixture'}).click();
+ const messages=page.locator('#messages'),label=messages.locator('.chat-turn-completion');
+ await expect(label).toHaveText(/已完成，用时\s*42\s*分钟\s*58\s*秒/);
+ await expect(messages.locator('.chat-turn-locator')).toHaveCount(0);
+ if(await label.getAttribute('aria-expanded')==='false')await label.click();
+ const step=messages.getByText('Previously opened process',{exact:true});
+ await expect(step).toBeVisible();
+ await label.click();await expect(step).toBeHidden();
+ await expect(label).toContainText('已完成');
+ expect(network).toEqual([]);
+});
 
 test('normalized offline pages render process pagination and body pieces without full-turn JSON',async({page},info)=>{
  await page.goto('/?case=session-menu');await page.waitForFunction(()=>document.getElementById('app')?.hidden===false);

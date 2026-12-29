@@ -39,6 +39,8 @@ def local_command_text(event, chain):
             or not isinstance(message.get('content'), str)
             or not all(isinstance(event.get(key), str) and event[key] for key in ('uuid', 'promptId', 'sessionId'))):
         return None
+    if type(message['content']) is not str:
+        return None  # A stored preview cannot prove a complete command envelope.
     text = message['content'].strip()
     phase, display = None, None
     if event.get('isMeta') is True and re.fullmatch(r'<local-command-caveat>.*</local-command-caveat>', text, re.S):
@@ -72,20 +74,9 @@ def image_event(path, source):
     """Read only an evidenced event; never resolve an image's arbitrary path."""
     if not isinstance(source, dict) or not isinstance(source.get('event'), str):
         raise ValueError('图片引用无效')
+    from bridge.features.sessions.stream_json import json_records
     with Path(path).open('rb') as stream:
-        while True:
-            offset = stream.tell()
-            line = stream.readline(32 * 1024 * 1024 + 1)
-            if not line:
-                break
-            if len(line) > 32 * 1024 * 1024:
-                raise ValueError('原生图片记录超出预览大小限制')
-            try:
-                event = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(event, dict):
-                continue
+        for offset, event in json_records(stream):
             message = event.get('message') if isinstance(event.get('message'), dict) else event
             identity = event.get('uuid') or message.get('id') or 'file:' + str(offset)
             if identity == source['event'] and event.get('type') in ('user', 'assistant'):
@@ -113,12 +104,33 @@ def _cursor(identity, stamp, offset):
     return base64.urlsafe_b64encode(data).decode().rstrip('=')
 
 
+def read_events(lines, end, limit):
+    """Share native event filtering, stable IDs and sparse cursors with the SSH worker."""
+    events, boundary, visible = [], end, 0
+    for offset, event in lines:
+        # The cursor also covers complete non-display records.
+        boundary = offset
+        if not isinstance(event, dict) or event.get('type') not in ('user', 'assistant', 'result', 'system'):
+            continue
+        if event['type'] in ('user', 'assistant') and not event.get('isSynthetic') and not event.get('isMeta'):
+            visible += 1
+            if not event.get('uuid') and not (isinstance(event.get('message'), dict) and event['message'].get('id')):
+                event = {**event, 'uuid': 'file:' + str(offset)}
+        events.append(event)
+        if visible >= limit:
+            break
+    events.reverse()
+    return events, boundary
+
+
 def page(path, identity, before=None, limit=40):
     """Return chronological native events and a cursor to older complete records.
 
     A cursor is tied to a precise file version; append, replacement and rollback
-    require a new recent page. No partial page is returned after the byte cap.
+    require a new recent page. A byte-limited page can have no displayable
+    events. Its cursor always advances past at least one complete line.
     """
+    from bridge.features.sessions.stream_json import reverse_records
     if type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError('Claude 历史分页大小无效')
     path = Path(path)
@@ -137,50 +149,8 @@ def page(path, identity, before=None, limit=40):
                 stream.seek(end - 1)
                 if stream.read(1) != b'\n':
                     raise ValueError('Claude 历史游标无效')
-        pos, pending, consumed, events, boundary, visible = end, b'', 0, [], end, 0
-        has_more = False
-        while pos or pending:
-            if pos:
-                size = min(65536, pos, MAX_PAGE_BYTES - consumed)
-                if size <= 0:
-                    raise ValueError('Claude 历史单页扫描超过限制，请缩小分页范围')
-                pos -= size
-                stream.seek(pos)
-                block = stream.read(size)
-                if len(block) != size:
-                    raise ValueError('Claude 历史读取期间发生变化')
-                consumed += size
-                pending = block + pending
-            lines = pending.splitlines(keepends=True)
-            keep = lines.pop(0) if pos else b''
-            offset = pos + len(keep) + sum(map(len, lines))
-            for line in reversed(lines):
-                offset -= len(line)
-                if not line.strip():
-                    continue
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(event, dict):
-                    continue
-                kind = event.get('type')
-                if kind not in ('user', 'assistant', 'result', 'system'):
-                    continue
-                if kind in ('user', 'assistant') and not event.get('isSynthetic') and not event.get('isMeta'):
-                    visible += 1
-                    # Native records without IDs need a stable ID across pages.
-                    if not event.get('uuid') and not (isinstance(event.get('message'), dict)
-                                                      and event['message'].get('id')):
-                        event = {**event, 'uuid': 'file:' + str(offset)}
-                events.append(event)
-                boundary = offset
-                if visible >= limit:
-                    has_more = boundary > 0
-                    break
-            pending = keep
-            if has_more:
-                break
+        events, boundary = read_events(reverse_records(stream, end, MAX_PAGE_BYTES), end, limit)
+        has_more = boundary > 0
         if _stamp(os.fstat(stream.fileno()), stream.fileno()) != stamp:
             raise ValueError('Claude 历史读取期间发生变化')
         try:
@@ -189,4 +159,4 @@ def page(path, identity, before=None, limit=40):
             raise ValueError('Claude 历史读取期间发生变化') from exc
         if current != stamp:
             raise ValueError('Claude 历史读取期间发生变化')
-        return list(reversed(events)), (_cursor(identity, stamp, boundary) if has_more else None), has_more
+        return events, (_cursor(identity, stamp, boundary) if has_more else None), has_more

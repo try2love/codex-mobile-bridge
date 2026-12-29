@@ -69,6 +69,14 @@ test('deleting a cloud device requires one binding and its exact account and gat
   }
 });
 
+test('local cloud device names require the exact account, gateway and binding and can be cleared',()=>{
+  const value={action:'rename-device',origin:'https://relay.example.test',account_id:'11111111-1111-4111-8111-111111111111',gateway_id:'22222222-2222-4222-8222-222222222222',binding_id:'33333333-3333-4333-8333-333333333333',profile_id:'f'.repeat(64),device_alias:'Pixel 10'};
+  for(const device_alias of ['','工作手机','iPhone'])assert.deepEqual(validateCloud({...value,device_alias}),{...value,device_alias});
+  for(const change of [{gateway_id:undefined},{binding_id:'any'},{profile_id:'a'},{account_id:undefined},{device_alias:undefined},{device_alias:'x'.repeat(81)},{device_alias:'A\nB'},{device_alias:'\u202eName'},{allowed:true}]){
+    assert.throws(()=>validateCloud({...value,...change}));
+  }
+});
+
 test('email codes require an explicit server and email scope and never accept tokens or passwords',()=>{
   const value={action:'signup-verify',origin:'https://relay.example.test',login:'email@example.test',verification_code:'012345'};
   assert.deepEqual(validateCloud(value),value);
@@ -105,7 +113,10 @@ test('official cloud preset is an exact HTTPS origin on the default port',()=>{
 test('entitlement refresh participates in the application update write guard',()=>{
   const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
   const source=fs.readFileSync(path.join(__dirname,'../desktop/main.cjs'),'utf8');
-  const expression=source.match(/const writes=([^\n]+);/)[1];
+  const expression=source.slice(source.indexOf('  const passwordAction='),source.indexOf('  if(setupPending&&(passwordAction'))+
+    source.match(/const writes=([^\n]+);/)[1];
+  for(const action of ['change-password','retry-password-start','auth-settings','startup-settings','notification-settings','notification-watches'])
+    assert.equal(vm.runInNewContext(expression,{action}),true,action);
   for(const action of ['entitlement','login','logout','redeem','access','delete-device','web-access','set-enabled'])assert.equal(vm.runInNewContext(expression,{action:'cloud',payload:{action}}),true,action);
   for(const action of ['status','capabilities','sponsorship','devices'])assert.equal(vm.runInNewContext(expression,{action:'cloud',payload:{action}}),false,action);
 });

@@ -30,7 +30,8 @@ class CodexQuit {
     [StructLayout(LayoutKind.Sequential)] struct Rect {public int left,top,right,bottom;}
     [DllImport("shell32.dll")] static extern int Shell_NotifyIconGetRect(ref IconId id,out Rect rect);
     static bool tray;
-    static string executable,cancelFile;
+    static string cancelFile;
+    static ExecutableIdentity identity;
     static readonly int session=Process.GetCurrentProcess().SessionId;
     static string Json(string text) {return "\""+text.Replace("\\","\\\\").Replace("\"","\\\"").Replace("\r","\\r").Replace("\n","\\n").Replace("\t","\\t")+"\"";}
     static void Stage(string text) {Console.WriteLine(text);Console.Out.Flush();}
@@ -64,7 +65,7 @@ class CodexQuit {
     }
     static bool Owned(Process process,long started) {
         try {return !process.HasExited&&process.SessionId==session&&process.StartTime.ToUniversalTime().Ticks==started&&
-            String.Equals(Path.GetFullPath(process.MainModule.FileName),executable,StringComparison.OrdinalIgnoreCase);}
+            identity.Matches(process);}
         catch {return false;}
     }
     sealed class Operation {
@@ -120,7 +121,8 @@ class CodexQuit {
             try {found=find();}catch(ElementNotAvailableException) {}
             check();if(found!=null)return found;Thread.Sleep(100);
         } while(timer.ElapsedMilliseconds<milliseconds);
-        throw new Exception("Codex 应用程序退出菜单尚未就绪，请在电脑端检查后重试");
+        throw new Exception(tray?"ZCode 退出菜单尚未就绪，请在电脑端检查后重试":
+            "尚未发送退出命令，请在电脑端将 Codex 窗口切到前台后重试");
     }
     static string Compact(string text) {
         var result=new StringBuilder();foreach(char value in text??"")if(!Char.IsWhiteSpace(value))result.Append(value);return result.ToString();
@@ -257,14 +259,13 @@ class CodexQuit {
                 throw new Exception("Codex 应用程序菜单已变化，尚未提交退出");
             check();
             operation.OpenMenu(process.Id,openMenu);
-            content=Wait(()=>Unique(AutomationElement.FromHandle(main),condition,process.Id),check,3000);
         }
-        // Chromium can expose the menu container before its lazy children.
-        // Wait only for the same exact Quit selector; never reopen the menu.
+        // Chromium can expose the container before its lazy children. Share
+        // the original two waits' budget; never reopen the menu or steal focus.
         var exit=Wait(()=>{
             content=Unique(AutomationElement.FromHandle(main),condition,process.Id);
             return content==null?null:FindQuit(content,process.Id);
-        },check,3000);
+        },check,6000);
         object pattern;
         if(!exit.TryGetCurrentPattern(InvokePattern.Pattern,out pattern))throw new Exception("Codex 退出菜单不支持正常调用，尚未提交退出");
         check();
@@ -315,8 +316,11 @@ class CodexQuit {
         try {
             if(args.Length==1&&args[0]=="--self-check"){SelfCheck();return 0;}
             if((args.Length!=4&&args.Length!=5)||(args[1]!="--quit"&&args[1]!="--quit-zcode"))throw new Exception("Codex 退出参数无效");
-            tray=args[1]=="--quit-zcode";pid=Int32.Parse(args[0]);executable=Path.GetFullPath(args[2]);
-            if(tray&&!String.Equals(Path.GetFileName(executable),"ZCode.exe",StringComparison.OrdinalIgnoreCase))throw new Exception("ZCode 程序身份无效");long expectedFileTime=Int64.Parse(args[3]);cancelFile=args.Length==5?args[4]:null;
+            tray=args[1]=="--quit-zcode";pid=Int32.Parse(args[0]);
+            string executable=Path.GetFullPath(args[2]);
+            if(tray&&!String.Equals(Path.GetFileName(executable),"ZCode.exe",StringComparison.OrdinalIgnoreCase))throw new Exception("ZCode 程序身份无效");
+            long expectedFileTime=Int64.Parse(args[3]);cancelFile=args.Length==5?args[4]:null;
+            identity=new ExecutableIdentity(executable);
             using(var process=Process.GetProcessById(pid)) {
                 if(expectedFileTime<=0||process.StartTime.ToFileTimeUtc()!=expectedFileTime)throw new Exception("Codex 启动身份已变化，退出请求已停止");
                 long started=process.StartTime.ToUniversalTime().Ticks;operation=new Operation();

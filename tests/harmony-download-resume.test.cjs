@@ -53,3 +53,25 @@ test('401 retains progress and corrupted checkpoint cannot select an arbitrary f
  const manifest=f.dir+'/bridge-download/attachment.json',row=JSON.parse(fs.readFileSync(manifest));row.route='/api/auth';fs.writeFileSync(manifest,JSON.stringify(row));
  const restored=new f.Download(()=>{});restored.init({filesDir:f.dir});assert.equal(restored.state.phase,'cancelled');assert.equal(fs.existsSync(f.dir+'/bridge-download/attachment.part'),false);
 });
+test('preview is bound to the completed download and survives reopen without another copy',async t=>{
+ const f=fixture(t),opened=[];f.c.fileUri={getUriFromPath:path=>path};f.c.util.generateRandomUUID=crypto.randomUUID;
+ f.c.filePreview={openPreview:async (_,info)=>opened.push(info)};
+ await assert.rejects(f.d.preview({}),/下载未完成/);
+ await f.start();await assert.rejects(f.d.preview({}),/暂不支持/);
+ f.d.state.name=f.Download.filename('attachment; filename="'+('n'.repeat(200))+'.PDF"');
+ assert.equal(f.d.state.name.length,180);assert.ok(f.d.state.name.endsWith('.PDF'));
+ f.identity('other');await assert.rejects(f.d.preview({}),/登录身份已变化/);assert.equal(opened.length,0);
+ f.identity('identity');await f.d.preview({});const info=opened[0];
+ assert.equal(info.mimeType,'application/pdf');assert.equal(info.title,f.d.state.name);
+ assert.match(info.uri,/\/preview-[0-9a-f-]{36}\.pdf$/);assert.deepEqual(fs.readFileSync(info.uri),f.data);
+ assert.equal(fs.existsSync(f.dir+'/bridge-download/attachment.part'),false);
+ const restored=new f.Download(()=>{});restored.init({filesDir:f.dir});
+ await restored.preview({});assert.equal(opened[1].uri,info.uri);
+ restored.cancel();assert.equal(fs.existsSync(info.uri),false);
+});
+test('preview cannot reuse a cancelled authorization or show bytes from another session',async t=>{
+ const f=fixture(t);await f.start();f.d.state.name='test.txt';
+ const pending=f.d.preview({});f.d.cancel();await assert.rejects(pending,/登录身份已变化/);
+ await f.start();f.d.state.name='test.txt';
+ f.c.CloudScope.resolve=()=>'';f.cookie('');await assert.rejects(f.d.preview({}),/请先登录/);
+});

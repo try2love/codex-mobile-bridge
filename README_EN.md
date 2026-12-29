@@ -22,6 +22,8 @@
 
 # Codex Mobile Bridge · A remote workbench for desktop agents
 
+> **v2.2.4 stable** · Review changes by file, read long replies as they stream and use suggestions or local playback. LAN access now uses HTTPS. Update the gateway first, then install mobile build **178** in place. [Upgrade notes and contributors](RELEASE_NOTES.md#v224)
+
 > **v2.2.3 stable:** Cloud access and HarmonyOS packages, a new gateway overview, better chat reading and custom layouts, and improved native connections, live updates and mobile recovery. Update the gateway and mobile app together. See the [release notes](RELEASE_NOTES.md#v223).
 
 > **v2.2.2 stable:** [Download](https://github.com/try2love/codex-mobile-bridge/releases/tag/v2.2.2) · [Release notes](RELEASE_NOTES.md). Recommended for the latest Codex App native connection, full-history downloads, offline reading and queued messages, with Antigravity, gateway version management and one-click legacy-credential migration improvements. Install in place to retain connections and drafts.
@@ -32,7 +34,7 @@
 
 [简体中文](README.md) · [English](README_EN.md)
 
-**[Product guide and interactive demos ↗](https://try2love.github.io/codex-mobile-bridge/?lang=en)** · **[Download desktop and mobile apps](https://github.com/try2love/codex-mobile-bridge/releases/tag/v2.2.0)**
+**[Product guide and interactive demos ↗](https://try2love.github.io/codex-mobile-bridge/?lang=en)** · **[Download desktop and mobile apps](https://github.com/try2love/codex-mobile-bridge/releases/tag/v2.2.4)**
 
 [![Desktop gateway: clients and access, with demo data](site/assets/v2-clients.png)](https://try2love.github.io/codex-mobile-bridge/?lang=en)
 
@@ -86,7 +88,7 @@ Desktop/mobile version: **2.1.5**, Android/iOS build **38**. Thanks to [@we-work
 
 - **Public access and caching:** improve Cloudflare entry startup, initial resource loading and transient-network recovery; reuse unchanged resources on repeat visits.
 - **Long chats:** fix large snapshots disconnecting sessions; show cached and recent messages first, load older history on demand, and preserve reading position, drafts and the original control connection.
-- **One-click Web copying:** copy replies, code and Mermaid source, including over LAN HTTP; retry and manual fallback remain available when the browser refuses access.
+- **One-click copying** works for replies, code and Mermaid source. If the browser blocks clipboard access, retry or copy the text manually.
 - **Optional network recovery:** off by default, configurable from desktop or phone/Web. Update working entries after address changes without rebuilding tunnels on every lease renewal or brief outage.
 
 Desktop/mobile version: **2.1.4**, Android/iOS build **37**. Thanks to [@qybgh](https://github.com/qybgh) for network adaptation in [PR #63](https://github.com/try2love/codex-mobile-bridge/pull/63); the original commits are retained.
@@ -177,34 +179,34 @@ Supports macOS, Windows and experimental Ubuntu x64/ARM64. See the [Linux guide]
 
 - Copy user messages from their action row. Choose **Edit and resend** on the latest user message, or **Edit in new branch** on an older message to keep the original conversation.
 - Choose **Branch from here** under a completed answer. The new chat keeps history through that turn and waits for your next message. Chat details link back to the source.
-- Copy complete replies as Markdown, individual code blocks, or Mermaid source. Long replies load their full text. Web copy buttons write directly to the clipboard, including a compatibility attempt on LAN HTTP. Selectable text and a retry button appear only when the browser blocks automatic copying.
+- Copy complete replies as Markdown, individual code blocks, or Mermaid source. Long replies load their full text. Web copy buttons write directly to the clipboard. Selectable text and a retry button appear only when the browser blocks automatic copying.
 - In-place editing requires the turn to be stopped and generates a new answer. Editing and branching do not undo file changes; both chats share the working directory.
 - Branching requires a Codex runtime with turn-specific forking and deferred goal continuation; older versions show an update prompt. Copying and latest-message editing do not require those fork capabilities. Creating a branch does not send a model request.
 - If delivery is uncertain, check the chat list first; repeating the same request does not replay it. If a branch was created but could not connect, the replacement remains an edit draft for that branch.
 
 ## Download and quick start (recommended)
 
-Download the desktop App for everyday use. **No deployment Agent, Python, Node.js or terminal is required.** The links below target **v2.2.3 (stable)**.
+Download the desktop App for everyday use. **No deployment Agent, Python, Node.js or terminal is required.** The links below target **v2.2.4 (stable)**.
 
 | Platform | Download | Open |
 | --- | --- | --- |
-| Windows x64 (recommended installer) | [Download Setup.exe](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.3/Codex-Mobile-Bridge-2.2.3-Windows-x64-Setup.exe) | Run the installer and launch from the shortcut |
-| Windows x64 (no installation) | [Download full ZIP](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.3/Codex-Mobile-Bridge-2.2.3-Windows-x64.zip) | Extract the entire ZIP and run `Codex Mobile Bridge.exe`; do not move just the exe |
-| macOS Apple Silicon (M series) | [Download arm64 DMG](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.3/Codex-Mobile-Bridge-2.2.3-macOS-arm64.dmg) | Open the DMG and drag the App to Applications |
-| macOS Intel | [Download x64 DMG](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.3/Codex-Mobile-Bridge-2.2.3-macOS-x64.dmg) | Open the DMG and drag the App to Applications |
-| Ubuntu x64 (experimental) | [Download .deb](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.3/Codex-Mobile-Bridge-2.2.3-Linux-amd64.deb) | Ubuntu 22.04; launch as a regular user |
-| Ubuntu ARM64 (experimental) | [Download .deb](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.3/Codex-Mobile-Bridge-2.2.3-Linux-arm64.deb) | Ubuntu 22.04 ARM64; no 32-bit ARM build |
+| Windows x64 (recommended installer) | [Download Setup.exe](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.4/Codex-Mobile-Bridge-2.2.4-Windows-x64-Setup.exe) | Run the installer and launch from the shortcut |
+| Windows x64 (no installation) | [Download full ZIP](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.4/Codex-Mobile-Bridge-2.2.4-Windows-x64.zip) | Extract the entire ZIP and run `Codex Mobile Bridge.exe`; do not move just the exe |
+| macOS Apple Silicon (M series) | [Download arm64 DMG](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.4/Codex-Mobile-Bridge-2.2.4-macOS-arm64.dmg) | Open the DMG and drag the App to Applications |
+| macOS Intel | [Download x64 DMG](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.4/Codex-Mobile-Bridge-2.2.4-macOS-x64.dmg) | Open the DMG and drag the App to Applications |
+| Ubuntu x64 (experimental) | [Download .deb](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.4/Codex-Mobile-Bridge-2.2.4-Linux-amd64.deb) | Ubuntu 22.04; launch as a regular user |
+| Ubuntu ARM64 (experimental) | [Download .deb](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.4/Codex-Mobile-Bridge-2.2.4-Linux-arm64.deb) | Ubuntu 22.04 ARM64; no 32-bit ARM build |
 
-[All releases and release notes](https://github.com/try2love/codex-mobile-bridge/releases) · [Download SHA256 checksums](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.3/SHA256SUMS.txt). Both Mac architectures also include ZIPs for in-app updates or manual replacement. Windows ARM packages are not available. The Mac build is ad-hoc signed but not notarized and may require manual approval; Windows builds have no certificate signature. See the macOS first-launch instructions below.
+[All releases and release notes](https://github.com/try2love/codex-mobile-bridge/releases) · [Download SHA256 checksums](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.4/SHA256SUMS.txt). Both Mac architectures also include ZIPs for in-app updates or manual replacement. Windows ARM packages are not available. The Mac build is ad-hoc signed but not notarized and may require manual approval; Windows builds have no certificate signature. See the macOS first-launch instructions below.
 
 1. Install and sign in to the desktop clients you need. Open **Codex Mobile Bridge**, inspect **Clients and access**, complete required permissions and enable configured clients.
 2. Keep LAN access or add an HTTPS entry under **Network access**, save, and select **Start gateway** from Overview or Clients. Preserve your configured port.
-3. In the mobile app, select **Scan to connect** and scan the chosen entry's QR code. A browser can also scan a sign-in code or open the address manually.
+3. In the mobile app, select **Scan to connect** and scan the chosen entry's QR code. The app verifies the LAN certificate directly. No domain or system certificate installation is required. In a browser, use a trusted HTTPS address.
 4. Choose a client and chat, then continue the conversation or open workbench tabs. Keep the computer, gateway and selected client online.
 
 For remote access, choose [Tailscale HTTPS](docs/tailscale.md), bundled temporary Cloudflare HTTPS, a [fixed Cloudflare tunnel](docs/fixed-domain.md), an [existing HTTPS tunnel](docs/external-tunnel.md), [your own SSH server](docs/server-ssh.md) or an advanced NAS proxy. See [Parallel connections](#parallel-connections). Fixed addresses do not guarantee mainland China performance; test the actual cellular network.
 
-Android APK, unsigned iOS IPA and Xcode source downloads are in the same [v2.2.0 Release](https://github.com/try2love/codex-mobile-bridge/releases/tag/v2.2.0). Install Android over the existing app; iOS requires your own signing, with no App Store/TestFlight distribution. Source/custom setups are covered by the [Deployment Agent instructions](#deployment-agent-instructions).
+The Android APK, unsigned iOS and HarmonyOS packages and source archives are in the same [v2.2.4 Release](https://github.com/try2love/codex-mobile-bridge/releases/tag/v2.2.4). Install Android over the existing app. Sign iOS and HarmonyOS packages yourself. There is no App Store or TestFlight distribution. Source/custom setups are covered by the [Deployment Agent instructions](#deployment-agent-instructions).
 
 ### In-app updates
 
@@ -243,15 +245,17 @@ View remaining percentages, reset times and available usage resets. In v2.0.0, r
 
 ### Login validity and device access
 
-- Web sign-in defaults to **Remember me (7 days)**. It keeps a login cookie, not the plaintext password, and renews during authenticated use; inactivity beyond the expiry requires sign-in. Uncheck it to use the normal validity with a browser-session cookie.
+- Web sign-in selects **Remember me** by default. Authenticated visits renew the login cookie. By default it expires after 7 days of inactivity. Uncheck the box for a standard browser session.
 - Five consecutive password failures automatically block the source IP. The page shows remaining attempts; counts and blocks survive restarts. Successful authentication resets the count. Unblock and reset attempts only under **Login and devices → Automatically blocked IPs** in the desktop app.
 - **Notifications → Login security notifications** is enabled by default and uses enabled PushPlus, Bark and ntfy channels. Disabling alerts does not disable blocking.
-- Set standard login validity under **Login and devices → Login validity (hours)** to an integer from 0 to 87600, then restart the gateway. The default is 12 hours; 0 sets no server expiry. A finite deadline starts at login and does not slide with activity.
-- Normal gateway restarts and App updates preserve unexpired logins. Changing the account or login mode revokes earlier logins. A password change revokes all logins by default; uncheck **Also revoke all bound phones** to retain only current, valid logins marked as trusted phones. Ordinary browser logins must sign in again. This mark uses the existing mobile User-Agent check and is not an unforgeable device identity. Stop the gateway before saving a password change that keeps these logins. Logout, clearing browser cookies or changing hostnames requires signing in again; browsers may also remove long-unused cookies.
+- Under **Sign-in & devices → Login authentication → Session duration**, set separate durations for standard web sessions, remembered logins and mobile apps. Enter 0 to 87,600 whole hours. Zero disables automatic expiry. Standard web sessions default to 12 hours. Mobile sessions have no automatic expiry by default. A finite mobile session expires a fixed time after sign-in or QR pairing, even during active use. After restarting the gateway, new logins and pairings use the new settings. Existing logins retain their original terms.
+- Update the gateway and mobile app together. For a phone with an existing binding, open its computer card. On the computer, go to **Sign-in & devices → Signed-in devices**, select the phone and choose **Confirm existing phone**. Enter only the six-digit code shown on the phone in your hand. It will reconnect automatically. An expired or revoked binding, or a lost key, requires a new pairing. Older browser sessions may require a fresh sign-in.
+- Direct mobile and remote browser sessions require a device key. A copied cookie alone cannot authorize requests. Changing networks does not require signing in again when a verified route is available and the IP policy permits it.
+- Normal gateway restarts and App updates preserve unexpired logins. Changing the account or login mode revokes earlier logins. A password change revokes all logins by default; uncheck **Also revoke all bound phones** to retain only current, valid logins marked as trusted phones. Ordinary browser logins must sign in again. The User-Agent classifies the login. Remote requests also require proof of possession of the device key. Stop the gateway before saving a password change that keeps these logins. Logout, clearing browser cookies or changing hostnames requires signing in again; browsers may also remove long-unused cookies.
 - **Signed-in devices** shows browser login records, IPs, browser identifiers, login/expiry times and last activity (updated at most once a minute). **Revoke login** removes one login; **Block this IP** revokes every login at that IP and prevents new logins.
 - The optional allowlist accepts only listed IPs; the blocklist takes priority. Enter exact IPv4 or IPv6 addresses, one per line. Rules apply immediately and can always be changed in the local desktop App.
 - These are browser logins, not immutable hardware identities. Web pages cannot read phone MAC addresses, and phones may use rotating private MAC addresses. IPs can change, and devices sharing a public IP share its access rules.
-- LAN connections use the peer IP. Local HTTPS tunnels are trusted automatically. For NAS or other reverse proxies, configure **Trusted proxy IPs**, and have each proxy append or overwrite `X-Forwarded-For`. Headers from untrusted peers are ignored. Missing forwarded addresses are labelled as proxy IPs; blocking a proxy IP affects all its clients.
+- LAN connections use the peer IP. Local HTTPS tunnels are trusted automatically. For a NAS or another reverse proxy, keep its HTTP upstream on a trusted network. Forward the public Host, `X-CMB-Device` and WebSocket subprotocols. Configure **Trusted proxy IPs** and have each proxy append or overwrite `X-Forwarded-For`. Headers from untrusted peers are ignored. Missing forwarded addresses are labelled as proxy IPs; blocking a proxy IP affects all its clients.
 - `auth-sessions.json` contains private session records (only hashes of bearer tokens) and IP rules. Keep it private and preserve it during updates.
 
 ### First launch on macOS: “damaged” or unidentified developer
@@ -304,10 +308,10 @@ Desktop builds bundle a pinned cloudflared binary for the target OS and architec
 
 1. Start the gateway. In **Overview → Connection addresses**, choose a LAN, remote HTTPS, or Tailscale address your phone can reach.
 2. Click **Scan** next to that address to open the **Scan to connect** dialog. **Local web** addresses such as `127.0.0.1` are for this computer only.
-3. Scan with the Bridge app to connect, or scan with your phone camera and open the link in a browser to sign in without typing a password. The desktop app generates the QR code after verifying that the address points to the running gateway.
+3. Scan LAN codes with the Bridge app. For an HTTPS site trusted by your browser, you can also use the phone camera. The desktop app generates the QR code after verifying that the address points to the running gateway.
 4. Each QR code expires after **5 minutes** and works **once**. Closing the dialog or refreshing the code revokes the old code. Restarting the gateway invalidates all codes. If the code expires or has been used, click **Refresh QR code** in the dialog. Browser logins follow the duration set in **Sign-in & devices** and survive gateway restarts. The default is 12 hours, and 0 disables automatic expiry.
 
-Treat the QR code as a short-lived login credential and keep screenshots private. It does not contain your username/password, disable password protection or create a network tunnel. Images are generated locally. Opening the ordinary URL still uses the configured login method. LAN reachability or a working public HTTPS entry is required; verify camera scanning and connectivity on your own phone.
+Treat the QR code as a short-lived login credential and keep screenshots private. It does not contain your username/password, disable password protection or create a network tunnel. Images are generated locally. If you see a certificate warning, stop and scan with Bridge instead. LAN reachability or a working public HTTPS entry is required; verify camera scanning and connectivity on your own phone.
 
 ### Parallel connections
 
@@ -359,7 +363,7 @@ If an existing proxy already owns 80/443, keep it. Use the upstream printed in t
 
 #### NAS and Docker
 
-Docker hosts the access entry. The original computer still needs to stay awake with Codex App and the gateway running. If the NAS already has an HTTPS proxy that can reach the computer, direct forwarding is usually enough. The optional Nginx container is an HTTP intermediary behind the NAS's existing HTTPS termination.
+Docker hosts the access entry. The original computer still needs to stay awake with Codex App and the gateway running. Add the immediate NAS source IP to the gateway’s trusted proxies. Preserve the public Host and `X-CMB-Device` headers, and append or overwrite `X-Forwarded-For`. Keep the HTTP hop from the NAS to the gateway on a trusted network. The optional Nginx container is an HTTP intermediary behind the NAS's existing HTTPS termination.
 
 A domain alone does not make separate private networks reachable. A home NAS cannot directly reach an isolated campus computer; use a working VPN route or the own-server SSH option. See [NAS deployment instructions](deploy/nas/README.md) and the English instructions in an exported ZIP.
 
@@ -433,7 +437,7 @@ Large history pages also have a byte budget, so a large reply may require multip
 
 - macOS, Windows 10/11 or experimental Ubuntu, with the desktop clients you need installed and configured. Claude automatic connection supports macOS/Windows only.
 - Release packages include the gateway runtime; no Python or Node.js installation is needed.
-- For command-line deployment: native Python 3.9+. The gateway uses only the Python standard library; no WSL or pip dependencies are needed.
+- For command-line deployment, use native Python 3.9.2 or later. LAN and remote access need the crypto dependencies. Run `python3 -m pip install -r requirements-relay.txt` first. On Windows use `py -3 -m pip install -r requirements-relay.txt`.
 - Desktop App development and packaging additionally require Node.js and the build dependencies below.
 - Keep the computer awake, network reachable and gateway running.
 - For SSH chats: the host is configured in the App, the SSH alias works non-interactively, and remote Python 3 is available. Model/Skill discovery also needs the remote Codex runtime. On Windows, OpenSSH `ssh.exe` must be on PATH.
@@ -473,7 +477,9 @@ python3 -B "$PWD/run.py" --lan
 
 Alternatively, double-click `启动手机网关.command`. Stop with `Ctrl+C`, `python3 -B stop.py`, or `停止手机网关.command`.
 
-Open the printed LAN URL on a phone on the same network, for example `http://192.168.1.10:8787`. The initial username is `admin`; the generated password is in `.local/首次登录.txt`. Select a chat and wait for **Connected** before sending.
+For a LAN connection, use the HTTPS address printed at startup in a second terminal. Run `python3 -B run.py --pair-lan https://192.168.1.10:8787` with your actual address. Paste the full one-time link into the Bridge app on the same LAN within five minutes. Keep it private. For an existing phone showing a six-digit code, run `python3 -B run.py --confirm-phone` and enter the code at the prompt. On Windows substitute `py -3` for `python3`. Use the same `--config` as the running gateway.
+
+For browser access use a trusted HTTPS domain. The initial username is `admin` and the generated password is in `.local/首次登录.txt`. Select a chat and wait for **Connected** before sending.
 
 Without `--lan`, the gateway listens only on `127.0.0.1`. It does not install a system login service. Restarting with the same data directory preserves valid sign-ins and trusted phone bindings. If a Desktop chat shows saved history only, open it in the desktop App and reconnect on the phone; the gateway does not replace its original execution owner. Use **Continue chat** to explicitly connect or resume a CLI chat after its terminal closes. Reading history does not start a runtime.
 
@@ -524,7 +530,7 @@ The default is independent username/password authentication. To change the passw
 python3 -B run.py --set-password
 ```
 
-Use `py -3 -B .\run.py --set-password` on Windows. Passwords must contain at least 12 characters. Restart the gateway for login changes to take effect. Passwordless access is explicit through the App or `--no-auth`; anyone who can reach that entry can then operate connected chats. Keep authentication for public access.
+Use `py -3 -B .\run.py --set-password` on Windows. Passwords must contain at least 12 characters. Restart the gateway for login changes to take effect. Enabling passwordless access in the App or with `--no-auth` allows local access without a password. Direct remote access still requires a pairing code and a device key.
 
 ## Architecture and stored data
 
@@ -635,6 +641,8 @@ packaged users do not install Python dependencies themselves.
 
 For packaging, use a project-local Python environment on the target OS:
 
+macOS builds target 13.0. Create the environment with a compatible CPython 3.13 distribution, such as a Python.org universal build or Python Build Standalone, rather than the Python bundled with Xcode. Mac builds also require Go 1.27.3 to compile the locked Cloudflare source for older systems. The build checks Python's deployment target, and package verification checks every native helper and dependency. An environment variable alone cannot lower an existing binary's OS requirement.
+
 ```sh
 python -m pip install -r requirements-desktop.txt
 python scripts/build-desktop.py
@@ -651,6 +659,16 @@ npm run test:desktop
 Report the OS, App/runtime version, branch/commit and redacted reproduction steps when opening an issue. Include logs without credentials or private chat content. Current verification boundaries are recorded in [VERIFICATION.md](VERIFICATION.md).
 
 ## Acknowledgements
+
+See the [v2.2.4 contributions and pull requests](RELEASE_NOTES.md#v224) for changes included across all five previews.
+
+For v2.2.4-preview.5, thanks to [@pcj1997](https://github.com/pcj1997) for Codex message prediction, Space to accept, IME safeguards and shared relay support ([#352](https://github.com/try2love/codex-mobile-bridge/pull/352)). We adapted this work across clients and added draft protection and on-demand generation.
+
+For v2.2.4-preview.4, thanks to [@GoTop](https://github.com/GoTop) for fixing repeated saves of offline context ([#340](https://github.com/try2love/codex-mobile-bridge/pull/340)). We adapted parts of their work on session list reads ([#345](https://github.com/try2love/codex-mobile-bridge/pull/345)), Claude 1M model recognition ([#346](https://github.com/try2love/codex-mobile-bridge/pull/346)), API error display ([#347](https://github.com/try2love/codex-mobile-bridge/pull/347)) and pagination in large local and SSH conversations ([#349](https://github.com/try2love/codex-mobile-bridge/pull/349)). Thanks to [@windowmmk](https://github.com/windowmmk) for recognizing the renamed Antigravity Linux AppImage ([#351](https://github.com/try2love/codex-mobile-bridge/pull/351)).
+
+v2.2.4-preview.2 thanks [@dzrdzrdzr](https://github.com/dzrdzrdzr) for reducing PowerShell launches during background process checks on Windows. [PR #337](https://github.com/try2love/codex-mobile-bridge/pull/337) · [Release notes](RELEASE_NOTES.md#v224-preview2)
+
+v2.2.4-preview.1 thanks [@mc373906408](https://github.com/mc373906408) for SSH, cloud connections and host file references, [@windowmmk](https://github.com/windowmmk) for Antigravity and long chats, and [@heiqiu47](https://github.com/heiqiu47) for gateway settings and device management. See the [release notes](RELEASE_NOTES.md#v224-preview1).
 
 v2.2.3 thanks [@TheRealKamisama](https://github.com/TheRealKamisama) for native Codex image generation support in [PR #283](https://github.com/try2love/codex-mobile-bridge/pull/283); subsequent lazy loading and display-setting improvements are retained separately. Thanks to [@mc373906408](https://github.com/mc373906408), [@heiqiu47](https://github.com/heiqiu47), [@windowmmk](https://github.com/windowmmk) and [@ufomaker](https://github.com/ufomaker) for cloud, gateway, native-client and mobile contributions. See the [release notes](RELEASE_NOTES.md#v223) for attribution.
 

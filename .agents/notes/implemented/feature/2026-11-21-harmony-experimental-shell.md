@@ -31,3 +31,5 @@ PR #248 提供鸿蒙工程，但其 Huawei 推送类型与后端不符，跨地�
 Node 执行生产 URL 规则，覆盖允许地址、pair 格式、非根路径、编码绕过、跨 origin/设备前缀拒绝。Web src/loadUrl 和 UIContext 对话框使用官方文档核对。系统 Cookie 生命周期仍待真机验收。
 
 后续的[鸿蒙原生桥与分记录离线归档](2026-11-24-harmony-native-offline.md)在用户授权后扩展本篇的网页壳范围，保留独立实验身份，并记录 API 21 构建结果及真机验证缺口。
+
+后续的[鸿蒙原生界面对齐 Android](2026-12-11-harmony-android-native-ui.md)复用 Android 视觉资源并重组首页、云服务和设置，保持本篇的实验身份与导航边界。

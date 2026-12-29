@@ -60,14 +60,15 @@ final class DeviceBinding {
   HttpURLConnection connection=null;
   try{
    if(!GatewayURL.origin(origin).equals(origin))return false;
-   connection=(HttpURLConnection)new URL(origin+"/api/auth").openConnection();
+   connection=DirectTransport.connect(origin+"/api/auth",credential.cookie());
    connection.setInstanceFollowRedirects(false);connection.setConnectTimeout(4000);connection.setReadTimeout(4000);
-   connection.setRequestProperty("Cookie",credential.cookie());connection.setRequestProperty("Origin",GatewayURL.httpOrigin(origin));connection.setRequestProperty("User-Agent",EventClient.USER_AGENT);
-   if(connection.getResponseCode()!=200||!GatewayURL.sameOrigin(connection.getURL().toString(),origin))return null;
+   connection.setRequestProperty("Cookie",credential.cookie());connection.setRequestProperty("Origin",DirectTransport.secure(GatewayURL.httpOrigin(origin)));connection.setRequestProperty("User-Agent",EventClient.USER_AGENT);
+   if(connection.getResponseCode()!=200)return null;
    ByteArrayOutputStream out=new ByteArrayOutputStream();try(InputStream in=connection.getInputStream()){
     byte[] bytes=new byte[4096];int n;while((n=in.read(bytes))!=-1){if(out.size()+n>65536)return null;out.write(bytes,0,n);}
    }
    JSONObject auth=new JSONObject(out.toString("UTF-8"));
+   if(auth.has("deviceConfirmation"))return null;
    if(!auth.optBoolean("authenticated"))return false;
    String returned=auth.optString("cookieName","");
    return returned.isEmpty()?credential.name.equals("codex_mobile_session"):returned.equals(credential.name);

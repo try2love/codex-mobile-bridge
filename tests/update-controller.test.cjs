@@ -335,8 +335,11 @@ test('only the matching unfinished update binds the GUI data directory and ackno
   assert.equal(directory(rollback),data);assert.equal(rollback.updateManaged(),false);await rollback.acknowledgeUpdate();assert.equal(fs.existsSync(ack),false);
 });
 
-test('Test packages browse releases and caches without automatic checks or installation',async()=>{
- const f=controller({packageName:'codex-mobile-bridge-test'});f.context.setupUpdater();
+test('Test packages browse releases and caches without automatic checks or installation',async t=>{
+ const f=controller({packageName:'codex-mobile-bridge-test'});
+ // Setup queues an update event on the real debounce timer. Dispose it with the IPC fixture.
+ t.after(()=>vm.runInContext('desktopEvents.close()',f.context));
+ f.context.setupUpdater();
  const u=vm.runInContext('updater',f.context);assert.equal(u.supported,true);assert.equal(u.status().canInstall,false);
  assert.deepEqual(f.timers,[]);assert.deepEqual(f.intervals,[]);
  f.register(u);await assert.rejects(f.invoke('bridge:install-update',{candidateId:'untrusted'}),/Test/);

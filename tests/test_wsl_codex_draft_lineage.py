@@ -112,7 +112,7 @@ class WslCodexDraftLineageTests(unittest.TestCase):
         snapshot = self.entry.capture_account_drafts('original_api')
         self.entry.complete_account_drafts(snapshot, self.switch(1))
         sid = self.rows[-2]['id']  # Archived and never live/subscribed.
-        view = Mock(side_effect=lambda **_kwargs: {'id': sid, 'turns': [], 'connected': False})
+        view = Mock(side_effect=lambda **_kwargs: {'id': sid, 'turns': [], 'requests': [], 'connected': False})
         session = SimpleNamespace(connected=False, view=view)
         self.entry.session = lambda *_args, **_kwargs: session
         self.entry._management_identity = lambda *_args, **_kwargs: ''

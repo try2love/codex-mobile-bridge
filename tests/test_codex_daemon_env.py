@@ -16,6 +16,41 @@ from bridge.platforms.codex_daemon_env import read_daemon_environment, DaemonEnv
 ROOT = Path(__file__).resolve().parents[1]
 
 
+class DaemonDrainTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'POSIX signal handlers')
+    def test_only_an_installed_hangup_handler_proves_signal_support(self):
+        # Never touch a user daemon or send a signal. Change only our own disposition.
+        import signal
+        if sys.platform == 'darwin':
+            from bridge.platforms.macos.codex_daemon_env import catches_hangup
+        else:
+            from bridge.platforms.linux.codex_daemon_env import catches_hangup
+        original = signal.getsignal(signal.SIGHUP)
+        self.addCleanup(signal.signal, signal.SIGHUP, original)
+        for handler, expected in ((signal.SIG_DFL, False), (signal.SIG_IGN, False), (lambda *_: None, True)):
+            signal.signal(signal.SIGHUP, handler)
+            self.assertIs(catches_hangup(os.getpid()), expected)
+
+    def test_missing_handler_blocks_before_dispatch(self):
+        from bridge.platforms.codex_daemon_env import stop_daemon_gracefully
+        with patch('sys.platform', 'linux'), \
+             patch('bridge.platforms.codex_daemon_env.posix_drain_supported', return_value=False), \
+             patch('bridge.platforms.codex_daemon_env._exit_posix_daemon') as send:
+            with self.assertRaises(DaemonEnvironmentUnavailable):
+                stop_daemon_gracefully('/fixture', '/fixture/codex', (42, 555))
+        send.assert_not_called()
+
+    @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'POSIX signals')
+    def test_verified_drain_only_requests_hangup(self):
+        import signal
+        from bridge.platforms.codex_daemon_env import stop_daemon_gracefully
+        with patch('bridge.platforms.codex_daemon_env.posix_drain_supported', return_value=True), \
+             patch('bridge.platforms.codex_daemon_env._exit_posix_daemon') as send:
+            stop_daemon_gracefully('/fixture', '/fixture/codex', (42, 555))
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[3], signal.SIGHUP)
+
+
 class DaemonEnvironmentTests(unittest.TestCase):
     def test_selected_values_come_from_verified_process_not_gateway(self):
         with tempfile.TemporaryDirectory(dir=ROOT / '.tmp') as temporary:
@@ -152,7 +187,7 @@ class DaemonRecoveryBoundaryTests(unittest.TestCase):
         with patch('bridge.platforms.codex_daemon_env.sys.platform', 'win32'), \
                 patch('bridge.platforms.codex_daemon_env.read_daemon_environment', return_value=({}, generation)):
             with self.assertRaisesRegex(DaemonEnvironmentUnavailable, 'unsupported'):
-                stop_daemon_gracefully(ROOT / '.tmp', sys.executable, generation, graceful_only=True)
+                stop_daemon_gracefully(ROOT / '.tmp', sys.executable, generation)
 
 
 if __name__ == '__main__':

@@ -49,6 +49,33 @@ class UpdateDataSafetyTests(unittest.TestCase):
     def backup(self):
         return updater.backup_configuration(self.data, self.payload)
 
+    def test_session_preferences_back_up_and_stop_only_incompatible_switches(self):
+        def switch(source, target, manual=False):
+            self.write(self.target / 'Contents/Resources/update-version.json',
+                       {'version': source, 'dataFormat': updater.DATA_FORMAT})
+            return updater.backup_configuration(self.data, {
+                'target': str(self.target), 'version': target, 'manualInstall': manual,
+                'transition': {'intent': 'switch-version', 'from': source, 'to': target,
+                               'dataFormat': updater.DATA_FORMAT}})
+
+        display = self.data / 'display-preferences.json'
+        for key, value in [('list-source:codex', 'cli'), ('list-mode:claude', 'project')]:
+            self.write(display, {'revision': 2, 'values': {key: {'value': value}}})
+            original = display.read_bytes()
+            for manual in (False, True):
+                for target in ('2.2.3', '2.2.3-preview.4', '2.2.1'):
+                    with self.assertRaisesRegex(ValueError, '会话筛选'):
+                        switch('2.2.4', target, manual)
+                    self.assertFalse((self.data / 'update-backups').exists())
+                    self.assertEqual(display.read_bytes(), original)
+        for source, target in [('2.2.4', '2.2.4-preview.1'), ('2.2.4-preview.5', '2.2.4'),
+                               ('2.2.4', '2.2.4')]:
+            backup = Path(switch(source, target)['backup'])
+            self.assertEqual((backup / display.name).read_bytes(), original)
+            self.assertEqual(display.read_bytes(), original)
+        self.write(display, {'revision': 3, 'values': {'appearance': {}, 'composer-preferences': {}}})
+        self.assertTrue(Path(switch('2.2.4', '2.2.3')['backup']).is_dir())
+
     def test_update_hands_off_only_verified_dsh_without_rewriting_connector_or_auth(self):
         from bridge.clients.deepseek.adapter import DeepSeek
         from bridge.clients.deepseek import provenance

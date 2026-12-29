@@ -8,7 +8,7 @@ Antigravity 原生 `GetUserStatus` 的 `clientModelConfigs` 会把同一个基�
 
 ## 决策
 
-- **基座模型与变体聚合**：在 `AntigravityCli._build_catalog_from_status()` 通过 `_split_model_variant()` 识别后缀为 `(None|Minimal|Low|Medium|High|XHigh|Max|Ultra)` 的启用条目；当基座 ID 不与独立模型碰撞且每个强度只有一个原生模型时聚合成单一基座模型条，生成有序 `efforts`、`defaultEffort` 与 `variants` 映射，并将 `usageSummary.items` 与配额文本按基座去重保留一条代表配额。
+- **基座模型与变体聚合**使用启用条目的原生分组与强度后缀。旧客户端继续识别原有标签，新后缀在分组的 `defaultThinkingSuffix`、模型 ID 后缀及标签一致时也可聚合。只有基座 ID 不与独立模型碰撞、每种强度唯一对应原生模型时，才生成有序的 `efforts`、`defaultEffort` 与 `variants`，并按基座去重配额。缺少证据的括号名称保留为独立选项。
 - **强度校验与原生枚举还原**：新增 `canonicalize_model_selection()` 与 `_resolve_from_catalog()`，将 `(model, effort)` 还原为原生 `MODEL_*` 枚举供 `StartCascade` 与 `SendUserCascadeMessage` 使用；对需要强度但缺省、强度不被该模型支持、或手动填写 `MODEL_*` 同时传 `effort` 的请求显式报错。
 - **向后兼容与动态能力暴露**：`resolve_model_display()` 与 `_save_session_model()` 将历史已保存的扁平变体 ID（如 `gemini-4-hydrogen-xhigh`）自动投影为 `(base_id, effort, modelDisplayName)`；`Antigravity` 与 `DesktopSessions` 仅在目录实际包含带 `efforts` 的分组模型时开放 `capabilities.effort`（保持 `manualEffort: False`），新建弹窗同步启用 `fallbackCapabilities.effort: true`。
 
@@ -19,6 +19,8 @@ Antigravity 原生 `GetUserStatus` 的 `clientModelConfigs` 会把同一个基�
 曾考虑在前端单方面用正则折叠展示而不改后端契约，但这会导致配额重复、各端（桌面/Web/管理页/新建会话）显示与发送逻辑分裂且无法持久化标准 `(model, effort)`；集中在 Antigravity adapter/cli 层统一聚合与映射可让共享模型弹窗直接生效并保持旧配置兼容。
 
 ## 验证
+
+`test_antigravity_model_collisions.py` 用新声明的强度验证原生枚举与默认值，覆盖相似的 Preview 标签、缺少分组声明时的原始 ID 选择以及重名冲突。
 
 - 基于 `upstream/main` (`1004e5ae`) 独立分支实测：
   - `python3 -B scripts/check-boundaries.py` 通过；

@@ -3,11 +3,12 @@ import io
 import json
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from bridge.clients.deepseek.adapter import DeepSeek, MARKER, BRIDGE_REVISION
-from bridge.clients.errors import BridgeUnavailable
+from bridge.clients.errors import BridgeUnavailable, DesktopInternalError
 from bridge.clients.deepseek.setup import insertion, legacy_account_configured
 from bridge.clients.deepseek import provenance
 
@@ -481,6 +482,172 @@ class DeepSeekMigrationTests(unittest.TestCase):
             row = next(row for row in manager.clients(refresh=True)['clients'] if row['id'] == 'deepseek')
             self.assertEqual(row['setupStatus'], 'restart-required')
             self.assertFalse(row['configured'])
+
+    def test_compatible_host_with_broken_catalog_waits_for_process_and_endpoint_to_exit(self):
+        original = self.installed_artifact('revision11-host.mjs', revision=11)
+        manager = self.migration_manager()
+        manager.scan()
+        manager.config.setdefault('enabled', {})['deepseek'] = True
+        source = self.old.directory/'mobile-host.mjs'
+        saved = {p: p.read_bytes() for p in (self.profile, self.old.directory/'connection.json',
+                                              self.old.directory/'installation.json')}
+        stopped = {'running': False, 'unknown': False, 'pids': [], 'mainPids': [], 'runtimePids': []}
+        with patch.object(DeepSeek, 'call', side_effect=DesktopInternalError('internal')) as status, \
+                patch('threading.Timer') as timer, patch.object(manager, '_stop_client') as stop, \
+                patch('bridge.clients.lifecycle.launch_deepseek') as launch:
+            manager.connect_deepseek()
+            launch.assert_not_called()
+            stop.assert_not_called()
+            check = timer.call_args.args[1]
+            check()
+            self.assertEqual(source.read_bytes(), original)
+            with patch('bridge.clients.lifecycle.inspect_client', return_value=stopped):
+                check()  # An authenticated HTTP 500 still proves a responder exists.
+                self.assertEqual(source.read_bytes(), original)
+                status.side_effect = BridgeUnavailable('closed')
+                check()
+        self.assertEqual(source.read_bytes(), provenance.packaged_source()[0])
+        self.assertEqual(saved, {p: p.read_bytes() for p in saved})
+        launch.assert_not_called()
+        stop.assert_not_called()
+
+    def test_running_gateway_host_requires_complete_idle_and_verifies_new_endpoint(self):
+        import sqlite3
+        from bridge.clients.deepseek import upgrade
+        original = self.legacy()
+        manager = self.migration_manager()
+        manager.scan()
+        manager.config.setdefault('enabled', {})['deepseek'] = True
+        adapter = manager.adapters['deepseek']
+        adapter.use_existing(self.old.directory)
+        identity = adapter.pending_upgrade()
+        slot = manager.component_updates['deepseek']
+        row = manager._descriptor('deepseek')
+        endpoint = adapter.directory/'endpoint.json'
+        endpoint.write_text(json.dumps({'pid':12,'port':32323,'generation':'first'}))
+        file = adapter.directory/'mobile-host.mjs'
+        saved = {p:p.read_bytes() for p in (self.profile, adapter.directory/'connection.json',
+                                              adapter.directory/'installation.json')}
+        with closing(sqlite3.connect(adapter.receipts_path)) as db, db:
+            db.execute('CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, fingerprint TEXT, result TEXT)')
+        idle = {'status':'idle', 'runtimeKnown':True, 'requests':[]}
+        status = {'connected':True, 'bridgeRevision':3}
+        listing = {'sessions': [idle], 'complete':True, 'bridgeRevision':3}
+        running = {'running':True, 'unknown':False, 'mainPids':[11], 'runtimePids':[12], 'pids':[11,12]}
+        stopped = {'running':False, 'unknown':False, 'mainPids':[], 'runtimePids':[], 'pids':[]}
+        snapshot = {'state':running, 'identities':{11:'main',12:'host'}, 'executable':'test', 'home':str(self.home),
+                    'unrecognized':[]}
+        def call(action):
+            return status if action == 'status' else listing
+        def drive():
+            upgrade.activate(manager, adapter, row, identity)
+        with patch.object(upgrade.recovery, '_snapshot', return_value=snapshot), \
+             patch.object(adapter,'call',side_effect=call), patch.object(upgrade,'inspect_client',return_value=stopped), \
+             patch.object(upgrade,'launch_deepseek',return_value={'launched':True,'running':True}) as launch, \
+             patch('bridge.clients.lifecycle.stop_client') as stop, patch('bridge.clients.lifecycle.stop_deepseek') as stop_win:
+            for evidence in ({**idle,'status':'running'}, {**idle,'requests':[{}]}, {**idle,'runtimeKnown':False}):
+                listing['sessions'] = [idle, evidence]
+                with self.assertRaises(ValueError):
+                    drive()
+                self.assertEqual(file.read_bytes(), original)
+            listing.update(sessions=[idle], complete=False)
+            with self.assertRaises(ValueError):
+                drive()
+            listing.update(complete=True, bridgeRevision=4)
+            with self.assertRaises(ValueError):
+                drive()
+            listing['bridgeRevision'] = 3
+            drive()
+            token = slot.view()['target']
+            slot.idle_since -= 16
+            endpoint.write_text(json.dumps({'pid':12,'port':32323,'generation':'second'}))
+            drive()
+            self.assertNotEqual(slot.view()['target'], token)
+            self.assertEqual(file.read_bytes(), original)
+            self.assertFalse(stop.called or stop_win.called or launch.called)
+            slot.idle_since -= 16
+            # The final, in-gate audit sees a new approval just before quit.
+            pending = {**listing, 'sessions':[{**idle, 'requests':[{}]}]}
+            with patch.object(adapter, 'call', side_effect=[status, listing, status, pending]):
+                with self.assertRaises(ValueError):
+                    drive()
+            self.assertEqual(slot.view()['state'], 'waiting')
+            self.assertIsNone(slot.idle_since)
+            self.assertFalse(stop.called or stop_win.called or launch.called)
+            drive()
+            slot.idle_since -= 16
+            drive()
+            self.assertEqual(stop.call_count + stop_win.call_count, 1)
+            launch.assert_called_once()
+            self.assertEqual(slot.view()['state'], 'applying')
+            self.assertEqual(file.read_bytes(), provenance.packaged_source()[0])
+            self.assertEqual(saved, {p:p.read_bytes() for p in saved})
+            self.assertFalse(upgrade.verify(manager, adapter))
+            status.update(bridgeRevision=BRIDGE_REVISION)
+            self.assertTrue(upgrade.verify(manager, adapter))
+            self.assertIsNone(slot.view())
+
+    def test_enabled_legacy_host_updates_only_after_observed_exit_without_relaunch(self):
+        original = self.legacy()
+        manager = self.migration_manager()
+        manager.scan()
+        manager.config.setdefault('enabled', {})['deepseek'] = True
+        source = self.old.directory/'mobile-host.mjs'
+        saved = {p: p.read_bytes() for p in (self.profile, self.old.directory/'connection.json',
+                                              self.old.directory/'installation.json')}
+        stopped = {'running':False, 'unknown':False, 'pids':[], 'mainPids':[], 'runtimePids':[]}
+        before = provenance.read_receipt(self.home, self.old.directory)
+        with patch.object(DeepSeek, 'call', return_value={'connected':True, 'updateRequired':True,
+                'bridgeRevision':3}) as status, patch('threading.Timer') as timer, \
+                patch.object(manager, '_stop_client') as stop, patch('bridge.clients.lifecycle.launch_deepseek') as launch:
+            manager.connect_deepseek()
+            check = timer.call_args.args[1]
+            check()
+            with patch('bridge.clients.lifecycle.inspect_client', return_value={**stopped, 'unknown':True}) as inspect:
+                check()
+                inspect.return_value = stopped
+                check()  # A live endpoint still answers.
+                self.assertEqual(source.read_bytes(), original)
+                status.side_effect = BridgeUnavailable('closed')
+                check()
+            stop.assert_not_called()
+            launch.assert_not_called()
+        self.assertEqual(source.read_bytes(), provenance.packaged_source()[0])
+        self.assertEqual(saved, {p:p.read_bytes() for p in saved})
+        after = provenance.read_receipt(self.home, self.old.directory)
+        self.assertEqual((after['revision'], after['installationId']), (BRIDGE_REVISION, before['installationId']))
+        self.assertNotIn('requiredBridgeRevision', manager.config['setup']['deepseek'])
+
+    def test_deferred_update_is_cancelled_when_disabled_or_profile_changes(self):
+        original = self.legacy()
+        manager = self.migration_manager()
+        manager.scan()
+        manager.config.setdefault('enabled', {})['deepseek'] = True
+        with patch.object(DeepSeek, 'call', return_value={'connected': True, 'updateRequired': True,
+                'bridgeRevision':3}), patch('threading.Timer') as timer:
+            manager.connect_deepseek()
+            check = timer.call_args.args[1]
+            with patch('bridge.clients.lifecycle.inspect_client') as inspect:
+                manager.config['enabled']['deepseek'] = False
+                check()
+                manager.config['enabled']['deepseek'] = True
+                manager.config['discovered']['deepseek']['dataDirectory'] = str(self.root/'other')
+                check()
+                inspect.assert_not_called()
+        self.assertEqual((self.old.directory/'mobile-host.mjs').read_bytes(), original)
+
+    def test_auto_upgrade_does_not_replace_a_newer_installation_or_changed_source(self):
+        self.legacy()
+        self.new.ensure_installed()
+        expected = self.new.pending_upgrade()
+        self.assertIsNotNone(expected)
+        original = self.installed_artifact('revision11-host.mjs', 99)
+        with self.assertRaises(provenance.ProvenanceError):
+            self.new.update_existing(expected=expected)
+        self.assertIsNone(self.new.pending_upgrade())
+        with self.assertRaises(provenance.ProvenanceError):
+            self.new.update_existing()
+        self.assertEqual((self.old.directory/'mobile-host.mjs').read_bytes(), original)
 
     def test_confirmed_restart_updates_source_and_waits_for_new_loaded_revision(self):
         self.legacy()

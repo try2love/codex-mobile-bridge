@@ -436,7 +436,7 @@ class WslAccountRoutingBoundaries(unittest.TestCase):
                 self.assertFalse(result['capabilities']['switch'])
                 self.assertFalse(result['capabilities']['restore'])
                 self.assertIn('无法核验' if original == b'invalid receipt json' else '结果待核对', result['blockers'][-1])
-                self.assertNotIn('仍运行', result['blockers'][-1])
+                self.assertNotIn(worker.ERROR_MESSAGES['runtime_running'], result['blockers'])
                 self.assertEqual(path.read_bytes(), original)
 
     def test_successful_read_is_advisory_and_change_rechecks_receipts(self):

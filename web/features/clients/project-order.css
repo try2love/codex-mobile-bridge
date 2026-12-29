@@ -1,0 +1,7 @@
+.project-order{margin-left:auto;display:inline-flex;align-items:center;flex:none}
+.project-group-host+.project-order{margin-left:0}
+.project-group .project-move{display:grid;place-items:center;width:32px;height:30px;padding:0;border:0;border-radius:8px;color:var(--muted);background:transparent}
+.project-move::before{content:"";width:7px;height:7px;border:solid currentColor;border-width:1.5px 1.5px 0 0;transform:translateY(2px) rotate(-45deg)}
+.project-move[data-direction="down"]::before{transform:translateY(-2px) rotate(135deg)}
+.project-group .project-move:disabled{opacity:.22}
+@media(hover:hover){.project-group .project-move:enabled:hover{background:var(--surface);color:var(--accent)}}

@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import patch
 
 import test_bridge
+from bridge.features.sessions.tool_images import timeline_turns
 from test_bridge import THREAD
 
 
@@ -18,10 +19,11 @@ class ProgressiveLoadingTests(unittest.TestCase):
         # A background metadata read may legitimately invalidate the projection.
         # Keep state unchanged while asserting reuse; the patch below still runs.
         with session.condition:
+            self.assertTrue(session.condition.wait_for(lambda: session.connected and session.revision == 1, timeout=5))
             first = self.bridge.timeline_read(THREAD)
             self.assertEqual(len(first['rows']), 20)
             self.assertEqual(len(session.timeline.rows), 40)
-            with patch.object(session, 'view', wraps=session.view) as normalize:
+            with patch.object(session, '_snapshot', wraps=session._snapshot) as normalize:
                 again = self.bridge.timeline_read(THREAD)
                 normalize.assert_not_called()
                 older = self.bridge.timeline_read(THREAD, before=first['before'], limit=100)
@@ -29,7 +31,7 @@ class ProgressiveLoadingTests(unittest.TestCase):
                 self.assertEqual(len(older['rows']), 100)
                 # A newly requested window is normalized lazily; old bodies were
                 # deliberately not converted during the initial read.
-                normalize.assert_called_once_with(item_limit=140, process_bodies=True, sync_history=False)
+                normalize.assert_called_once_with(timeline_turns, item_limit=140, process_bodies=True, sync_history=False)
         self.fixture.publish({'type': 'patches', 'baseRevision': 1, 'revision': 2,
                               'patches': [{'op': 'replace', 'path': ['turns', 0, 'items', 9999, 'text'], 'value': 'updated'}]})
         with session.condition:

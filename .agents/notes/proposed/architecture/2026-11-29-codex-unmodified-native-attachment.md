@@ -31,6 +31,22 @@ Linux 探针还曾把 App-server 的 `thread/loaded/list` 发给 Desktop IPC bro
 
 随后只读核对 Linux 安装包，确认 `early-bootstrap-631-323d6d878201a736.js` 约 914312 字符处实际注册 `thread-owner-discovery`，主协议表对应版本 1。没有再向实际 App 发请求；正确 owner 查询的运行时结果仍待验证。
 
+### Windows SSH 远程桌面会话现场复核（2026-12-12）
+
+用户报告远程主机的手机页面反复重连，并显示“桌面 App 未连接，请打开 Codex App”。本次是只读调查，未实现本提案，未重启网关、App 或远程 daemon，未执行 thread/resume、发送或审批。以下时间均为北京时间；私有脱敏证据位于 `.local/investigations/20261212-ssh-reconnect/evidence.json`。
+
+已安装 Bridge 为 2.2.3，Windows Codex 为 26.1209.2770.0，远程原生 daemon 为 0.174.0。网关本地管理通道报告目标 SSH 主机 `online`、`failures=0`、无退避；远程 daemon 与两个已有 proxy 进程均在。当前 App 日志仅记录 19:46:21 开始连接和 19:46:25 初始化成功，至采样时未出现该主机后续断连或重试状态变化。所查聊天的原生元数据为 `originator=Codex Desktop`，数据库 `source=vscode` 不应将它误判成独立 VS Code 会话。
+
+Windows 旧入口 `\\.\pipe\codex-ipc` 的系统核验返回 error 2；通过生产 `DesktopIPC.connect()` 连接同一入口，立即得到与截图完全相同的“桌面 App 未连接，请打开 Codex App”。当前 Bridge 专用管道存在，活动记录、进程代次与端点身份核验通过。一次独立源码客户端握手返回连接已关闭，因此只把该探针计为端点身份与监听证据，不宣称新的本地控制连接已验收。
+
+源码中 `Bridge.for_host()` 将父实例当时的 `ipc.path` 固定给远程 Bridge；远程实例没有启用本机 `codex_home` 的 hosted 端点重新发现。`DesktopIPC` 的 hosted 路径仍将非 local 主机交给 legacy 连接；`_Follower.handle()` 明确只接受 local 主机。故本机适配器就绪不能证明 SSH 桌面会话可接入；将远程请求直接指向当前本机专用管道也不能补齐主机身份和原生 writer 能力。未读取网关内存，不能进一步断言运行中的远程实例缓存的是旧专用管道还是旧公开入口。
+
+网关在 21:32:27–21:32:47、21:33:12–21:33:33 分别记录约 20.66 秒、20.23 秒的重连请求并返回 409；App 导航记录与该远程聊天的访问时间相符。`activate()` 在显式打开原聊天后最多等待 20 秒反复附着，解释了页面长期转圈再失败的时序。HTTP 日志本身没有主机与聊天字段，因此这些请求保留为时间相关证据，不声称逐请求身份已经完整追踪。21:22 另有云中继关闭记录，但旧 IPC 缺失可以在本机独立复现，不应将持续的会话控制失败都归因于手机网络。
+
+本次确认的故障层是远程 Desktop 会话的 Bridge 控制接入，不能从页面文案反推 SSH 或远端 Codex 持续重启。仅能读取历史或完成 initialize 不足以验收；反复重试、延长等待、重启远端服务或改为独立 CLI 执行者都不能替代同进程、会话身份、事件与审批归属核验。此处保留只读调查证据；后续针对 Linux 已有 daemon 的实现、显式接续及验证边界见[SSH 桌面原生重连修复](../../implemented/bug-fix/2026-12-12-ssh-desktop-native-reconnect.md)，不代表本篇跨平台旁路接入提案整体完成。
+
+本节补充现有提案的 Windows 与同一 daemon 接入证据，不改变方案决定。[本机连接恢复](../../implemented/bug-fix/2026-11-21-desktop-connection-recovery.md)与[显式 IPC 重建](../../implemented/bug-fix/2026-10-30-desktop-ipc-rebuild-and-send-receipts.md)部分重叠，继续保留本机恢复与未知写入不重放规则；[SSH 离线隔离](../../implemented/bug-fix/2026-10-30-ssh-offline-isolation-and-backoff.md)和[元数据读取重试](../../implemented/bug-fix/2026-11-16-passive-metadata-retry.md)处理不同故障，本次没有相应离线或维护线程退出证据，不替代这些决定。没有新增、删除或归档其他笔记。
+
 ### 隔离二进制实验
 
 使用官方 App 随附的 0.171 CLI、全新私有配置、自己的前台进程和仅绑定 loopback 的合成模型。未启动 managed daemon，也未连接原 App、真实线程或用户凭据。

@@ -39,5 +39,5 @@ for name,value in files.items():
 if args.prepare_only:
  print('prepared exact Android methods; no Java process or network started');raise SystemExit(0)
 jdk=Path(os.environ['JAVA_HOME'])/'bin';classes=WORK/'classes';classes.mkdir(exist_ok=True)
-subprocess.run([str(jdk/'javac'),'-d',str(classes),*[str(WORK/name) for name in files]],check=True)
+subprocess.run([str(jdk/'javac'),'-d',str(classes),str(ROOT / 'mobile/tests/DirectTransportFixture.java'), *[str(WORK/name) for name in files]],check=True)
 subprocess.run([str(jdk/'java'),'-cp',str(classes),'io.github.try2love.codexbridge.ChannelMoveTests'],check=True,timeout=20)

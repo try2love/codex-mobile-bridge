@@ -1,5 +1,7 @@
 -dontobfuscate
 -dontoptimize
+# WebView discovers LocalHost.postMessage through @JavascriptInterface at runtime.
+-keepattributes RuntimeVisibleAnnotations
 -keep class io.github.try2love.codexbridge.** { *; }
 -keep class com.google.zxing.** { *; }
 # JNI and Android's classloader resolve the verifier and its upcalls by name.

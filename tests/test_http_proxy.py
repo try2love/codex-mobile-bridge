@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 
 from bridge.api.assets import served_asset_bytes
 from bridge.api.httpd import GatewayServer
+from device_signer import DeviceSigner
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -123,14 +124,42 @@ class ProxyHTTPTests(unittest.TestCase):
         self.assertEqual(response.getheader('Connection'), 'close')
 
 
+    def signed_header(self, action):
+        path = f'/api/sessions/{THREAD}/{action}'
+        proof = self.device.sign(self.server, 'https://' + HOST, 'POST', path)
+        return 'X-CMB-Device: ' + proof + '\r\n'
+
     def session_target(self):
         target = self.server.bridge
         target.for_host = lambda host: target
         target.pin = MagicMock(return_value={'id': THREAD, 'bridgePinned': True})
         target.archive = MagicMock(return_value={'id': THREAD, 'archived': True, 'status': 'confirmed'})
-        token, session = self.server.auth.new_session('127.0.0.1')
+        self.device = DeviceSigner()
+        token, session = self.server.auth.new_session('127.0.0.1', device_key=self.device.public)
         cookie = 'Cookie: ' + self.server.auth.cookie_name + '=' + token + '\r\n'
         return target, cookie, 'X-CSRF-Token: ' + session['csrf'] + '\r\n'
+
+    def test_prediction_requires_current_origin_and_exact_turn_body(self):
+        target, cookie, csrf = self.session_target()
+        target.prediction = MagicMock(return_value={'text': '继续'})
+        self.start()
+        source = {'sourceTurnId': 'turn', 'predictionId': 'a' * 24}
+        for origin, value, status in [(HOST, source, 200), ('other.example.com', source, 403),
+                                      (HOST, {'sourceTurnId': 'turn', 'generate': True}, 400),
+                                      (HOST, {**source, 'generate': 1}, 400),
+                                      (HOST, {**source, 'options': {'mode': 'custom'}}, 400),
+                                      (HOST, {**source, 'generate': False, 'options': {}}, 400),
+                                      (HOST, {**source, 'generate': True, 'options': []}, 400),
+                                      (HOST, {**source, 'text': 'unexpected'}, 400)]:
+            payload = json.dumps(value).encode()
+            headers = (f'Origin: https://{origin}\r\n' + cookie + csrf + self.signed_header('prediction?host=local') +
+                       f'Content-Type: application/json\r\nContent-Length: {len(payload)}\r\n')
+            response, result = self.request(self.connect(), headers, payload, method='POST',
+                                            path=f'/api/sessions/{THREAD}/prediction?host=local')
+            self.assertEqual(response.status, status)
+            if status == 200:
+                self.assertEqual(json.loads(result), {'text': '继续'})
+        target.prediction.assert_called_once_with(THREAD, 'turn', 'a' * 24, False)
 
     def test_framed_get_cannot_dispatch_pipelined_session_mutations(self):
         target, cookie, csrf = self.session_target()
@@ -138,7 +167,7 @@ class ProxyHTTPTests(unittest.TestCase):
         for action, value in [('pin', {'pinned': True}), ('archive', {'archived': True, 'id': THREAD})]:
             body = json.dumps(value).encode()
             pipeline = (f'POST /api/sessions/{THREAD}/{action} HTTP/1.1\r\nHost: {HOST}\r\n'
-                        f'Origin: https://{HOST}\r\n' + cookie + csrf +
+                        f'Origin: https://{HOST}\r\n' + cookie + csrf + self.signed_header(action) +
                         f'Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n').encode() + body
             # Without close, the unread GET body itself is a valid authenticated
             # POST, so this checks actual mutation suppression, not just a 400 tail.
@@ -169,15 +198,17 @@ class ProxyHTTPTests(unittest.TestCase):
                 (origin + cookie + csrf + common + f'Content-Length: {len(payload)}\r\n', payload, 400),
                 (origin + cookie + csrf + 'Content-Type: application/json\r\nContent-Length: invalid\r\n', payload, 400),
             ]
-            for headers, body, status in cases:
-                with self.subTest(action=action, status=status, headers=headers):
+            for index, (headers, body, status) in enumerate(cases):
+                with self.subTest(action=action, status=status, case=index):
+                    headers += self.signed_header(action)
                     connection = self.connect()
                     response, _ = self.request(connection, headers, body, method='POST', path=f'/api/sessions/{THREAD}/{action}')
                     self.assertEqual(response.status, status)
                     self.assertEqual(response.getheader('Connection'), 'close')
                     target.pin.assert_not_called()
                     target.archive.assert_not_called()
-            response, _ = self.request(self.connect(), origin + cookie + csrf + common + 'Connection: close\r\n',
+            headers = origin + cookie + csrf + self.signed_header(action) + common + 'Connection: close\r\n'
+            response, _ = self.request(self.connect(), headers,
                                        payload, method='POST', path=f'/api/sessions/{THREAD}/{action}')
             self.assertEqual(response.status, 200)
             getattr(target, action).assert_called_once()

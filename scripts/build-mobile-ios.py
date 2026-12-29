@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE_PATHS = ('mobile/ios', 'mobile/shared/web', 'mobile/shared/cloud', 'native/bridge-vnt', 'web', 'scripts/build-offline-shell.py',
                 'scripts/build_dependencies.py', 'scripts/build-dependencies.json',
                 'scripts/build-mobile-cloud-prototype.py', 'scripts/native_build_paths.py',
+                'bridge/api/html_preview.py', 'bridge/api/mermaid_render.py', 'bridge/api/visualize.py',
                 'bridge/api/assets.py', 'bridge/resources.py', 'bridge/__init__.py', 'bridge/api/__init__.py',
                 'mobile/README.md', 'mobile/NOTICE.md', 'mobile/licenses',
                 'LICENSE', 'NOTICE', 'README.md')

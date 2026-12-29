@@ -1,6 +1,7 @@
 {
   "/": "index.html",
   "/index.html": "index.html",
+  "/device-worker.js": "shared/device-proof.js",
   "/icon.png": "icon.png",
   "/icon-ui.png": "icon-ui.png",
   "/icon-favicon.png": "icon-favicon.png",
@@ -15,6 +16,7 @@
   "/manifest.webmanifest": "manifest.webmanifest",
   "/manifest-dark.webmanifest": "manifest-dark.webmanifest",
   "/app.js": [
+    "shared/device-proof.js",
     "features/chat/offline-reader/hot-offline.js",
     "shared/dialog-dismiss.js",
     "features/chat/session-menu.js",
@@ -28,7 +30,7 @@
     "features/settings/display-preferences.js",
     "shell/app.js"
   ],
-  "/bootstrap.js": ["shared/page-lifecycle.js", "features/chat/offline-reader/offline-reader.js", "shared/bootstrap.js", "shared/brand-icons.js", "shared/interface-icons.js", "shared/process-icons.js", "shared/control-hints.js"],
+  "/bootstrap.js": ["shared/page-lifecycle.js", "shared/read-diagnostics.js", "features/chat/offline-reader/offline-reader.js", "shared/bootstrap.js", "shared/brand-icons.js", "shared/interface-icons.js", "shared/process-icons.js", "shared/control-hints.js"],
   "/cloud-web.js": "hosts/cloud-web.js",
   "/style.css": [
     "shell/style.css",
@@ -45,7 +47,7 @@
     "features/chat/approval-ui.css",
     "shared/visualize.css"
   ],
-  "/activity.js": ["shared/updates.js", "features/chat/history-cache.js", "features/chat/sync-transport.js", "features/chat/reading-state.js", "features/chat/activity.js", "features/chat/activity-icons.js", "features/chat/turn-presentation.js"],
+  "/activity.js": ["shared/updates.js", "features/chat/history-cache.js", "features/chat/sync-transport.js", "features/chat/reading-state.js", "features/chat/local-preferences.js", "features/chat/read-aloud.js", "features/chat/activity.js", "features/chat/activity-icons.js", "features/chat/turn-presentation.js"],
   "/attachments.js": [
     "features/chat/composer-state.js",
     "features/chat/composer-preferences.js",
@@ -67,7 +69,7 @@
     "shared/composer-icons.js",
     "features/chat/permissions.js"
   ],
-  "/timeline.js": ["features/chat/timeline-sync.js", "features/chat/timeline.js", "features/chat/turn-review.js"],
+  "/timeline.js": ["features/chat/timeline-sync.js", "features/chat/timeline.js", "features/chat/turn-diff.js", "features/chat/turn-review.js"],
   "/account.css": ["features/accounts/account.css", "features/accounts/quota-display.css"],
   "/account.js": ["features/accounts/quota-display.js", "features/accounts/account.js"],
   "/accounts.js": ["features/accounts/api-editor.js", "features/accounts/accounts.js"],
@@ -77,6 +79,7 @@
   "/client-lifecycle.css": "features/clients/client-lifecycle.css",
   "/client-navigation.css": [
     "features/clients/client-navigation.css",
+    "features/clients/project-order.css",
     "hosts/mobile-navigation.css",
     "layouts/medium/client-navigation.css",
     "layouts/compact/client-navigation.css",
@@ -86,7 +89,7 @@
     "features/clients/client-management.css"
   ],
   "/client-lifecycle.js": "features/clients/client-lifecycle.js",
-  "/client-navigation.js": "features/clients/client-navigation.js",
+  "/client-navigation.js": ["features/clients/project-order.js", "features/clients/client-navigation.js"],
   "/desktop-sessions.css": [
     "features/clients/desktop-sessions.css",
     "layouts/wide/desktop-sessions.css",
@@ -95,7 +98,7 @@
     "features/clients/desktop-session-controls.css"
   ],
   "/project-picker.js": ["shared/creation-model-picker.js", "shared/project-picker.js"],
-  "/desktop-sessions.js": "features/clients/desktop-sessions.js",
+  "/desktop-sessions.js": ["features/clients/desktop-review.js", "features/clients/desktop-sessions.js"],
   "/agents-panel.js": "features/workspace/agents-panel.js",
   "/command-terminal-panel.js": "features/workspace/command-terminal-panel.js",
   "/downloads.css": "features/workspace/downloads.css",
@@ -139,6 +142,7 @@
     "hosts/mobile-header.css",
     "shared/presentation-content.css",
     "features/chat/turn-presentation.css",
+    "features/chat/read-aloud.css",
     "layouts/compact/presentation.css",
     "shared/presentation-controls.css",
     "hosts/mobile-footer.css",
@@ -159,6 +163,7 @@
   "/vendor/pdfjs/pdf.worker.min.mjs": "vendor/pdfjs/pdf.worker.min.mjs",
   "/composer-toolbar-editor.css": "features/chat/composer-toolbar-editor.css",
   "/composer-toolbar-editor.js": [
+    "features/chat/composer-suggestion-settings.js",
     "features/chat/composer-toolbar-drag.js",
     "features/chat/composer-toolbar-editor.js"
   ]

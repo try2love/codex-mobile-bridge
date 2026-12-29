@@ -129,6 +129,18 @@ function observedChat(f,read){
   return {sync,notices,rendered,writes,page};
 }
 
+test('a write supersedes a pending desktop snapshot without dropping the live subscription',async()=>{
+ const f=fixture({timelineText:value=>value});
+ let finish,reads=0;
+ const chat=observedChat(f,async()=>++reads===1?new Promise(done=>finish=done):chat.page(true));
+ const pending=chat.sync.readChange(),subscription=chat.sync.unlisten;
+ chat.sync.afterWrite();chat.sync.afterWrite();
+ finish(chat.page(false));await pending;
+ assert.equal(chat.sync.unlisten,subscription);
+ assert.equal(reads,2);assert.deepEqual(chat.notices,['已连接','已连接']);
+ assert.deepEqual(chat.writes,[]);chat.sync.dispose();f.updates.suspend();
+});
+
 test('verified channel handoff replaces a silent old socket and immediately refreshes the visible chat',async()=>{
  const sockets=[];let streams=0,reads=0;
  const f=fixture({timelineText:value=>value,WebSocket:class{
@@ -313,7 +325,8 @@ for(const status of [503,401,403])test(`quota first subscription observes an ove
 
 test('a cloud page keeps legacy topics subscribed and only polls an undeclared new topic',async()=>{
   const calls=[],reads=[0,0];
-  const f=fixture({async fetch(_path,options){
+  let upgrades=0;
+  const f=fixture({WebSocket:class{constructor(){upgrades++;throw Error('HTTP only');}},async fetch(_path,options){
     const specs=JSON.parse(options.body).specs;
     assert.deepEqual(specs,[{kind:'clients'}]);
     return new Response(new ReadableStream({start(controller){
@@ -330,6 +343,7 @@ test('a cloud page keeps legacy topics subscribed and only polls an undeclared n
   f.document.hidden=true;f.document.dispatchEvent(new Event('visibilitychange'));assert.equal(f.timers.size,0);
   f.document.hidden=false;f.document.dispatchEvent(new Event('visibilitychange'));await f.open();assert.deepEqual(reads,[1,3]);
   quotaVisible=false;f.updates.sync();await f.open();assert.equal([...f.timers.values()].some(value=>value.ms===3000),false);
+  assert.equal(upgrades,0,'the cloud app can prove its view only over HTTP');
   f.updates.suspend();await tick();assert.equal(f.timers.size,0);
 });
 

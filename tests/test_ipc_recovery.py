@@ -23,7 +23,7 @@ class RecoveryTests(unittest.TestCase):
         old.touched = time.monotonic() - 301
         follower = _Follower(Mock(), 'owner', 'token', 'generation', Mock())
         follower.authenticated = True
-        follower.following.add(THREAD)
+        follower.following[THREAD] = 'local'
         releasing, resume_release, opening = threading.Event(), threading.Event(), threading.Event()
         follow = self.bridge.ipc.follow
 
@@ -410,6 +410,12 @@ class RecoveryTests(unittest.TestCase):
             closer.join(1)
 
     def test_rebuild_leaves_native_running_and_uses_replacement_router(self):
+        self._replace_live_router(probing=False)
+
+    def test_rebuild_rechecks_owner_after_passive_probe_on_retired_router(self):
+        self._replace_live_router(probing=True)
+
+    def _replace_live_router(self, *, probing):
         if os.name == 'nt':
             self.skipTest('Unix pathname replacement; Windows reconnect covered separately')
         session = self.bridge.session(THREAD)
@@ -426,7 +432,18 @@ class RecoveryTests(unittest.TestCase):
         original_socket = self.bridge.ipc.socket
         self.bridge._attach(session, timeout=.01)
         self.assertFalse(session.connected, 'Existing connection still reaches retired router')
-        with patch('bridge.app.service.open_in_desktop') as navigate:
+        old_follow = threading.Event()
+        follow = self.bridge.ipc.follow
+        def observe_follow(*args, **kwargs):
+            follow(*args, **kwargs)
+            if self.bridge.ipc.socket is original_socket:
+                old_follow.set()
+
+        with patch.object(self.bridge.ipc, 'follow', side_effect=observe_follow), \
+                patch('bridge.app.service.open_in_desktop') as navigate:
+            if probing:
+                self.bridge._refresh_async(session, force=True)
+                self.assertTrue(old_follow.wait(2))
             result = self.bridge.rebuild_connection(THREAD)
         self.assertTrue(result.connected)
         self.assertIsNot(self.bridge.ipc.socket, original_socket)
@@ -484,6 +501,23 @@ class RecoveryTests(unittest.TestCase):
         client_id = ipc.client_id
         ipc._disconnect(old)  # A delayed old reader must not invalidate the replacement.
         self.assertEqual(ipc.client_id, client_id)
+
+    def test_uninstrumented_launch_skips_navigation_after_trying_the_current_owner(self):
+        session = self.bridge.session(THREAD)
+        self.bridge._disconnected()
+        with patch.object(self.bridge.accounts, 'desktop_initialization_required', return_value=True), \
+                patch('bridge.app.service.open_in_desktop', side_effect=AssertionError('no desktop navigation')):
+            with patch.object(self.bridge, '_attach') as attach:
+                with self.assertRaisesRegex(IPCError, '初始化连接'):
+                    self.bridge.rebuild_connection(THREAD)
+                attach.assert_called_once_with(session)
+                self.assertIn('初始化连接', session.view()['connectionError'])
+                self.assertFalse(session.activating)
+            with patch.object(self.bridge.ipc, 'reconnect', side_effect=IPCError('offline')):
+                with self.assertRaisesRegex(IPCError, '初始化连接'):
+                    self.bridge.rebuild_connection(THREAD)
+            self.assertTrue(self.bridge.rebuild_connection(THREAD).connected)
+            self.assertIsNone(session.view()['connectionError'])
 
     def test_unreachable_owner_finishes_with_remote_rebuild_available(self):
         session = self.bridge.session(THREAD)

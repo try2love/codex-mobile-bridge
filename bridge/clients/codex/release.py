@@ -83,7 +83,7 @@ def release_thread(request, identifier, stop=False, *, allow_terminal_error=Fals
             raise ReleaseNotSent('无法确认原 CLI 会话状态，未释放连接')
         if status == 'systemError':
             if not allow_terminal_error:
-                raise ReleaseNotSent('当前 CLI 版本的错误终态尚未核验，未释放连接')
+                raise ReleaseNotSent('当前 CLI 会话的错误终态尚未核验，未释放连接')
             try:
                 check_terminal_system_error(request, thread)
             except ValueError as error:

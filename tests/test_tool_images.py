@@ -326,6 +326,7 @@ class ToolImageCacheTests(unittest.TestCase):
         self.item = {'type': 'mcpToolCall', 'id': 'shot', 'result': result()}
         self.session.state = {'turns': [{'turnId': 'turn', 'items': [self.item]}]}
         self.bridge = Bridge.__new__(Bridge)
+        self.bridge.host = 'local'
         self.sessions = {'images': self.session, 'other': LiveSession('other', image_cache=self.cache)}
         self.bridge.session = lambda thread, **kwargs: self.sessions[thread]
         self.raw = base64.b64decode(PNG)
@@ -383,6 +384,7 @@ class ToolImageCacheTests(unittest.TestCase):
             self.session.changed()
         view = self.session.view()
         self.assertNotIn(PNG, json.dumps(view))
+        self.assertNotIn(PNG, json.dumps(self.session.timeline_view()))
         attachment = view['turns'][0]['messages'][0]['attachments'][0]
         self.assertEqual((attachment['type'], attachment['desktopId']), ('toolImage', self.identifier))
         self.assertEqual(self.session.saved_view['turns'][0]['messages'][0]['attachments'][0]['data'], PNG)

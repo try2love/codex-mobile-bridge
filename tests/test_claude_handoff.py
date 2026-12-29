@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from bridge.clients.claude.mailbox import CONNECTOR_REVISION, FileDesktop
-from bridge.clients.errors import BridgeUnavailable
+from bridge.clients.errors import BridgeUnavailable, HistoryPageTooLarge
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -61,6 +61,20 @@ class ClaudeHandoff(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.request(), acknowledgement)
         self.desktop.close()
         self.assertEqual(self.request(), acknowledgement)
+
+    async def test_only_explicit_paged_detail_size_errors_allow_smaller_reads(self):
+        for options, signal, expected in (([{'historyLimit': 20}], True, HistoryPageTooLarge),
+                                          ([{'historyLimit': 20}], False, BridgeUnavailable),
+                                          ([], True, BridgeUnavailable)):
+            self.reply(seq=self.desktop.seq, surfaces={'code': ['mobileDetail', 'mobileHistory']})
+            call = asyncio.create_task(self.desktop.call('code', 'mobileDetail', 'session', *options, timeout=2))
+            request = await self.wait_request('request')
+            self.reply(seq=request['seq'], done=True, historyPageTooLarge=signal,
+                       error='会话内容超过 32 MiB，请在桌面查看')
+            with self.assertRaises(BridgeUnavailable) as failure:
+                await call
+            self.assertIs(type(failure.exception), expected)
+            self.assertEqual(self.request()['type'], 'idle')
 
     async def test_known_workspace_trust_rejection_is_acknowledged_without_hiding_unknown_errors(self):
         self.reply(seq=0, surfaces={'code': ['start', 'mobileFork']})
@@ -129,6 +143,40 @@ class ClaudeHandoff(unittest.IsolatedAsyncioTestCase):
                 await call
             acknowledgement = await self.wait_request('handoff-ack')
             self.assertEqual(acknowledgement['handoffId'], 'offer-3')
+
+    async def test_close_fences_an_inflight_and_a_queued_idle_write(self):
+        entered, release = threading.Event(), threading.Event()
+        closing, stopped = threading.Event(), threading.Event()
+        original = self.desktop.write
+        idle = {'generation': self.desktop.generation, 'type': 'idle', 'seq': 0}
+
+        def hold_idle(value):
+            if value['type'] == 'idle':
+                entered.set()
+                if not release.wait(3):
+                    raise TimeoutError('idle write was not released')
+            original(value)
+            if value['type'] == 'stop':
+                stopped.set()
+
+        def close():
+            closing.set()
+            self.desktop.close()
+
+        with patch.object(self.desktop, 'write', side_effect=hold_idle):
+            writer = asyncio.create_task(self.desktop._write_locked(idle))
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 1))
+                shutdown = asyncio.create_task(asyncio.to_thread(close))
+                self.assertTrue(await asyncio.to_thread(closing.wait, 1))
+                await asyncio.to_thread(stopped.wait, .2)
+            finally:
+                release.set()
+            await asyncio.gather(writer, shutdown)
+        self.assertEqual(self.request()['type'], 'stop')
+        with self.assertRaises(OSError):
+            await self.desktop._write_locked(idle)
+        self.assertEqual(self.request()['type'], 'stop')
 
     async def test_failed_idle_write_does_not_stop_the_monitor(self):
         original = self.desktop.write

@@ -18,6 +18,65 @@ async function ready(page, scenario = 'success') {
   });
 }
 
+test('chat file icons respect resolved files and keep download and image actions',async({page},info)=>{
+  await ready(page);
+  await page.evaluate(async()=>{
+    await BridgeFeatures.load('chat');
+    const host=document.createElement('section');host.className='chat';host.id='file-links';document.body.replaceChildren(host);
+    const root=document.createElement('div');host.append(root);
+    const files=['test.APK','details.png','report.md'].map((name,index)=>({id:String(index+1).repeat(64),name,reference:'/fixture/'+name,image:index===1}));
+    window.fileLookups=[];
+    BridgeFileActions.register(host,{current:{},size:String,request:async url=>{
+      fileLookups.push(url);
+      return {kind:'file',name:files[0].name,path:files[0].reference,size:42,clickDownloadMiB:10};
+    }});
+    renderMarkdown(root,'[下载安卓 Test](/fixture/test.APK)\n\n[查看新版设备详情](/fixture/details.png)\n\n[报告](/fixture/report.md)\n\n[网站](https://example.com/test.apk) [其他](/unknown/test.png)',files,file=>'/api/sessions/11111111-1111-4111-8111-111111111111/files/'+file.id);
+  });
+  const links=page.locator('#file-links a');
+  await expect(links).toHaveCount(4);
+  expect(await links.evaluateAll(nodes=>nodes.map(node=>node.firstElementChild?.dataset.icon||''))).toEqual(['download','image','document','']);
+  const icon=links.first().locator('svg');
+  await expect(icon).toHaveAttribute('aria-hidden','true');
+  await expect(icon).toHaveCSS('pointer-events','none');
+  await expect(links.first()).toHaveAccessibleName('下载安卓 Test');
+  await expect(links.nth(1)).toHaveAttribute('data-image-preview',await links.nth(1).getAttribute('href'));
+  expect(await page.evaluate(()=>fileLookups)).toEqual([]);
+  await page.locator('#file-links .markdown-body').screenshot({path:info.outputPath('chat-links.png')});
+  const box=await icon.boundingBox();
+  await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
+  await expect(page.locator('dialog[open] a[download]')).toHaveAttribute('download','test.APK');
+  expect(await page.evaluate(()=>fileLookups.length)).toBe(1);
+});
+
+test('session filters survive a cold list without gateway sync across browser and mobile shells',async({browser,baseURL})=>{
+  for(const host of ['browser','iOS','Android','HarmonyOS']){
+    const context=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,
+      ...(host==='browser'?{}:{userAgent:'BridgeMobile/1.0-'+host})});
+    try{
+      await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
+      const page=await context.newPage(),errors=[];
+      page.on('pageerror',error=>errors.push(error.message));
+      const lists=[];
+      page.on('request',request=>{
+        const url=new URL(request.url());
+        if(url.pathname==='/api/sessions')lists.push([url.searchParams.get('source'),url.searchParams.get('order')]);
+      });
+      await ready(page,'session-menu');
+      await expect(page.locator('#sessions .session').first()).toBeVisible();
+      expect(await page.evaluate(()=>BridgeHost.kind())).toBe(host==='HarmonyOS'?'harmony':host.toLowerCase());
+      await page.locator('#source-filter').selectOption('desktop');
+      await page.locator('#list-mode').selectOption('project');
+      await expect.poll(()=>lists.at(-1)).toEqual(['desktop','project']);
+      await page.evaluate(()=>clearListSnapshot());
+      lists.length=0;await page.reload();
+      await expect(page.locator('#source-filter')).toHaveValue('desktop');
+      await expect(page.locator('#list-mode')).toHaveValue('project');
+      await expect.poll(()=>lists[0]).toEqual(['desktop','project']);
+      expect(errors).toEqual([]);
+    }finally{await context.close();}
+  }
+});
+
 test('dismissed navigation recovers reads without pageshow or a document replacement',async({page})=>{
   await ready(page,'session-menu');
   await page.evaluate(()=>{
@@ -183,7 +242,9 @@ test('Codex initialization is available remotely and shares one confirmed native
   await page.evaluate(readFileSync(path.join(__dirname,'codex-initialization.browser.js'),'utf8'));
   const result=await page.evaluate(()=>runCodexInitializationChecks());
   expect(result.passed).toBe(8);
-  await page.evaluate(readFileSync(path.join(__dirname,'../../desktop/features/clients/desktop-sessions.js'),'utf8')+'\nwindow.DesktopConnectionsPanel=DesktopConnectionsPanel;void 0;');
+  const panelScripts=['shared/controls.js','features/clients/desktop-sessions.js']
+    .map(file=>readFileSync(path.join(__dirname,'../../desktop',file),'utf8')).join('\n');
+  await page.evaluate(panelScripts+'\nwindow.DesktopConnectionsPanel=DesktopConnectionsPanel;void 0;');
   const desktop=await page.evaluate(()=>runCodexGatewayInitializationChecks());
   expect(desktop.passed).toBe(4);
 });
@@ -314,14 +375,26 @@ test('quota account switch stays below native connection and syncs across gatewa
   await other.close();
 });
 
+test('remembered login describes the configured idle window and handles older gateways', async ({page}) => {
+  let rememberHours;
+  await page.route('**/api/auth', route => route.fulfill({json: {authenticated: false, passwordless: false, rememberHours}}));
+  for (const [hours, text] of [[undefined, '7 天'], [1, '1 小时'], [0, '不自动过期'], [48, '2 天']]) {
+    rememberHours = hours;
+    await ready(page);
+    await expect(page.locator('.remember-login')).toContainText(text);
+    await expect(page.locator('#remember-login')).toBeChecked();
+  }
+});
+
 test('login status follows language changes without resetting attempts or credentials', async ({page}) => {
   await page.route('**/api/auth', route => route.fulfill({json: {
-    authenticated: false, passwordless: false,
+    authenticated: false, passwordless: false, rememberHours: 36,
     loginStatus: {attemptsRemaining: 3, attemptLimit: 5, blocked: false},
   }}));
   await ready(page);
   await page.locator('#password').fill('synthetic-unsent-password');
   await page.locator('#phone-language').selectOption('en');
+  await expect(page.locator('.remember-login')).toContainText('36 hours');
   await expect(page.locator('#login-attempts')).toHaveText('Attempts remaining: 3/5; 5 consecutive failures will block this IP.');
   await page.locator('#phone-language').selectOption('zh');
   await expect(page.locator('#login-attempts')).toHaveText('剩余尝试次数：3/5；连续输错 5 次将封禁此 IP。');
@@ -331,6 +404,7 @@ test('login status follows language changes without resetting attempts or creden
   await expect(page.locator('#password')).toHaveValue('synthetic-unsent-password');
   await expect(page.locator('#login-button')).toBeEnabled();
   await page.evaluate(() => renderLoginStatus({attemptsRemaining: 0, attemptLimit: 5, blocked: true}));
+  await expect(page.locator('.remember-login')).toContainText('36 hours');
   await expect(page.locator('#login-attempts')).toHaveText( 'This IP is blocked. Unblock it under Login devices in the desktop gateway app.');
   await page.locator('#phone-language').selectOption('zh');
   await expect(page.locator('#login-attempts')).toHaveText('此 IP 已被封禁，请在电脑网关 App 的“登录设备”中解除。');
@@ -772,11 +846,14 @@ test('SSH retry lives in accounts and preserves other controls',async({page},tes
   await ready(page);
   await page.evaluate(()=>{
     const value={accounts:[],reminders:{},current:{status:'ready',name:'Local account'},switch:{phase:'idle'},
-      sshHosts:[{host:'remote:fixture',label:'Offline SSH',state:'offline',nextRetryAt:Date.now()/1000+60}]};
+      sshHosts:[{host:'remote:fixture',label:'Offline SSH',state:'offline',enabled:true,identity:'stable',nextRetryAt:Date.now()/1000+60}]};
     window.__sshRetryCalls=[];
     accountsPanel.read=async()=>value;
     accountsPanel.request=async request=>{
       window.__sshRetryCalls.push(request);
+      if(request.action==='setSshEnabled'){
+        Object.assign(value.sshHosts[0],{enabled:request.enabled,state:request.enabled?'unknown':'disabled'});return value;
+      }
       value.sshHosts[0].state='checking';return value;
     };
     accountsPanel.accept(value);document.getElementById('accounts-dialog').showModal();
@@ -790,7 +867,152 @@ test('SSH retry lives in accounts and preserves other controls',async({page},tes
   await page.screenshot({path:testInfo.outputPath('ssh-accounts-retry.png')});
   await retry.click();await expect(retry).toBeDisabled();
   expect(await page.evaluate(()=>window.__sshRetryCalls)).toEqual([{action:'retrySsh',host:'remote:fixture'}]);
+  const toggle=dialog.getByRole('switch',{name:'Offline SSH'});
+  await expect(toggle).toBeChecked();
+  await toggle.click();await expect(toggle).not.toBeChecked();await expect(retry).toHaveCount(0);
+  await toggle.click();await expect(toggle).toBeChecked();await expect(retry).toBeEnabled();
+  expect(await page.evaluate(()=>window.__sshRetryCalls.slice(1))).toEqual([false,true].map(enabled=>({action:'setSshEnabled',host:'remote:fixture',identity:'stable',enabled})));
   await expect(dialog.getByRole('button',{name:'刷新',exact:true})).toBeEnabled();
+});
+
+test('Gemini announcements stay separate from personal usage and Codex settings',async({page},testInfo)=>{
+  let enabled=false,reminder=false,checks=0,polls=0,checking=false,stale=false;
+  const writes=[],now=Date.now()/1000;
+  const posted=await page.evaluate(()=>{const date=new Date();date.setDate(date.getDate()-1);return date.setHours(6,51,0,0)/1000;});
+  const text='Gemini quota on Antigravity is resetting.\n\nYour weekly refresh time is unchanged.\n\n<img src="test"> '+'x'.repeat(160);
+  await page.route('**/api/accounts',route=>route.fulfill({json:{accounts:[],resetDynamicEnabled:true,geminiResetEnabled:enabled}}));
+  await page.route('**/api/desktop-sessions/antigravity/accounts*',route=>route.fulfill({json:{
+    accounts:[{id:'one',name:'Account A'},{id:'two',name:'Account B'}],capabilities:{quota:false},activeId:'one'
+  }}));
+  await page.route('**/api/accounts/gemini-reset*',route=>{
+    const req=route.request(),body=req.postDataJSON(),check=new URL(req.url()).searchParams.get('check');
+    if(body){writes.push(body);if('enabled'in body)enabled=body.enabled;if('reminder'in body)reminder=body.reminder;}
+    if(enabled&&check){checks++;checking=check==='refresh';}
+    else if(enabled&&!body&&!check){polls++;checking=false;}
+    return route.fulfill({json:enabled?{enabled,reminder,state:stale?'error':'ready',stale,updatedAt:now,
+      announcement:{at:posted,scope:'paid',provisional:true,text,url:stale?'javascript:bad':'https://x.com/example/status/12345'},
+      refresh:{id:checks,checking,changed:false,instanceId:'gateway'}}:{enabled}});
+  });
+  await ready(page);
+  const open=()=>page.evaluate(()=>{clientNavigation.provider='antigravity';openCurrentAccounts();});
+  const dialog=page.locator('dialog[open]').filter({has:page.locator('.provider-account')});
+  const card=dialog.locator('.accounts-global-reset');
+  await open();await expect(dialog).toContainText('Account A');await expect(card).toBeHidden();
+  expect(checks).toBe(0);
+  await page.evaluate(async()=>{
+    document.querySelector('dialog[open] .provider-account').closest('dialog').close();
+    await loadResetDynamicSetting();
+    document.querySelector('#appearance-gemini-reset').click();
+  });
+  await expect(page.locator('#appearance-gemini-reset')).toBeEnabled();
+  await expect(page.locator('#appearance-reset-dynamic')).toBeChecked();
+  await open();await expect(dialog).toContainText('Account B');
+  await expect(card).toHaveCount(1);await expect(card).toContainText('待人工复核');
+  await expect(card).toContainText('付费方案');await expect(card).not.toContainText('概率');
+  const post=card.locator('.accounts-global-announcement'),footer=card.locator('.accounts-global-source');
+  await expect(post).toContainText('公告原文');
+  await expect(post).toContainText('发布于 昨天 06:51');
+  await expect(post.locator('.accounts-global-announcement-text')).toHaveText(text);
+  await expect(post.locator('img,.accounts-global-language')).toHaveCount(0);
+  await expect(post.locator('a')).toHaveAttribute('href','https://x.com/example/status/12345');
+  await expect(footer.locator('a')).toHaveAttribute('href','https://gemini-resets.com/zh-CN?ref=gh-codex-mobile-bridge');
+  await expect(footer).toContainText('来源 Gemini Resets');
+  await expect(footer).toContainText('更新于');
+  await post.getByRole('button',{name:'展开全文'}).click();
+  await expect(post.locator('.accounts-global-expand')).toHaveAttribute('aria-expanded','true');
+  await expect(post.locator('.accounts-global-announcement-text')).toHaveCSS('white-space','pre-wrap');
+  expect(await card.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+  expect(checks).toBe(1);expect(polls).toBe(0);
+  await card.getByRole('button',{name:'开启重置动态提醒'}).click();
+  await expect(card.getByRole('button',{name:'关闭重置动态提醒'})).toHaveAttribute('aria-pressed','true');
+  await post.getByRole('button',{name:'收起全文'}).click();
+  await expect(post.locator('.accounts-global-announcement-text')).toHaveCSS('white-space','normal');
+  expect(writes).toEqual([{enabled:true},{reminder:true}]);
+  await card.getByRole('button',{name:'刷新重置动态'}).click();
+  await expect(card).toContainText('已检查，暂无新动态');
+  expect(polls).toBe(1);expect(checks).toBe(2);
+  expect(await card.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+  await page.screenshot({path:testInfo.outputPath('gemini-reset.png')});
+  stale=true;
+  await card.getByRole('button',{name:'刷新重置动态'}).click();
+  await expect(card).toContainText('数据延迟');
+  await expect(card.locator('a')).toHaveCount(1);
+  await dialog.evaluate(el=>el.close());
+  await page.waitForTimeout(1400);expect(polls).toBe(1);
+});
+
+test('Gemini announcements prefer the interface language and switch locally',async({page})=>{
+  await ready(page);
+  let reads=0;
+  const text='Weekly refresh times are unchanged.',translated='每周的刷新时间保持不变。\n\n<img src="example"> '+'说明。'.repeat(45);
+  await page.route('**/api/desktop-sessions/antigravity/accounts*',route=>route.fulfill({json:{
+    accounts:[{id:'one',name:'Account A'}],capabilities:{quota:false},activeId:'one'
+  }}));
+  await page.route('**/api/accounts/gemini-reset*',route=>{
+    reads++;
+    return route.fulfill({json:{enabled:true,state:'ready',announcement:{at:Date.now()/1000,scope:'all',
+      text,translation:{locale:'zh',text:translated},url:'https://x.com/demo/status/12345'}}});
+  });
+  await page.evaluate(()=>{clientNavigation.provider='antigravity';openCurrentAccounts();});
+  const post=page.locator('dialog[open] .accounts-global-announcement'),body=post.locator('.accounts-global-announcement-text');
+  await expect(post).toContainText('机器翻译');
+  await expect(body).toHaveText(translated);
+  await expect(post.locator('img')).toHaveCount(0);
+  await post.getByRole('button',{name:'展开全文'}).click();
+  await post.getByRole('button',{name:'查看原文'}).click();
+  await expect(body).toHaveText(text);
+  await expect(post.locator('.accounts-global-expand')).toBeHidden();
+  await post.getByRole('button',{name:'查看译文'}).click();
+  await expect(body).toHaveText(translated);
+  await expect(body).toHaveAttribute('data-expanded','false');
+  await page.evaluate(()=>BridgeI18n.setLanguage('en'));
+  await expect(body).toHaveText(text);
+  await post.getByRole('button',{name:'View translation'}).click();
+  await expect(body).toHaveText(translated);
+  expect(await post.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+  expect(reads).toBe(1);
+});
+
+test('Gemini announcements restore paragraphs after widening without resize errors',async({page})=>{
+  const errors=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  await page.setViewportSize({width:320,height:844});
+  await ready(page);
+  await page.evaluate(()=>{
+    const root=document.createElement('div');root.id='test-reset';document.body.prepend(root);
+    const panel=new DesktopClientAccountsPanel({root,provider:'antigravity',resetUpdates:async()=>({enabled:true,state:'ready',
+      announcement:{at:Date.now()/1000,scope:'all',text:'First sentence here.\n\nSecond sentence here.'}})});
+    return panel.resetCard.load();
+  });
+  const body=page.locator('#test-reset .accounts-global-announcement-text');
+  await body.evaluate(el=>{el.style.width='125px';});
+  await expect(body).toHaveCSS('white-space','normal');
+  await body.evaluate(el=>{el.style.width='240px';});
+  await expect(body).toHaveCSS('white-space','pre-wrap');
+  await expect(page.locator('#test-reset .accounts-global-expand')).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
+test('Gemini announcements fit narrow cards without text or a translation',async({page})=>{
+  await page.setViewportSize({width:320,height:844});
+  await ready(page);
+  const card=page.locator('#test-reset .accounts-global-reset');
+  await page.evaluate(()=>{
+    const root=document.createElement('div');root.id='test-reset';root.style.width='240px';document.body.prepend(root);
+    const panel=new DesktopClientAccountsPanel({root,provider:'antigravity',resetUpdates:async()=>({enabled:true,state:'ready',
+      updatedAt:Date.now()/1000,announcement:{at:Date.now()/1000,scope:'other',url:'https://x.com/demo/status/123'}})});
+    return panel.resetCard.load();
+  });
+  await expect(card).toContainText('范围见原帖');
+  await expect(card).toContainText('发布于 今天');
+  await expect(card.locator('.accounts-global-announcement a')).toHaveText('查看原帖 ↗');
+  await expect(card.locator('.accounts-global-announcement-text,.accounts-global-expand,.accounts-global-language')).toHaveCount(0);
+  await page.evaluate(()=>BridgeI18n.setLanguage('en'));
+  await expect(card).toContainText('See original post for scope');
+  const source=card.locator('.accounts-global-source a');
+  await expect(source).toContainText('Gemini Resets');
+  expect(await source.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+  expect(await card.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
 });
 
 test('reset outlook is opt-in and fits both themes',async({page},testInfo)=>{
@@ -832,8 +1054,17 @@ test('reset outlook is opt-in and fits both themes',async({page},testInfo)=>{
   });
   expect(alignment.length).toBeGreaterThan(0);
   for(const row of alignment){expect(row.normal).toBeLessThanOrEqual(1);expect(row.wrapped).toBeLessThanOrEqual(1);}
+  await page.evaluate(()=>accountsPanel.accept({...accountsPanel.value,globalReset:{...accountsPanel.value.globalReset,
+    officialSignal:{at:Date.now()/1000,text:'Original announcement',translation:{locale:'zh',text:'预告译文'},url:'https://x.com/thsottiaux/status/123'}}}));
+  const post=card.locator('.accounts-global-announcement');
+  await expect(post).toContainText('机器翻译');await expect(post).toContainText('预告译文');
+  await post.getByRole('button',{name:'查看原文'}).click();
+  await expect(post).toContainText('Original announcement');
+  await post.getByRole('button',{name:'查看译文'}).click();
+  await expect(post).toContainText('预告译文');
   await page.evaluate(()=>accountsPanel.accept({...accountsPanel.value,globalReset:{...accountsPanel.value.globalReset,state:'error',stale:true}}));
   await expect(card).toContainText('数据延迟');
+  await expect(post).toHaveCount(0);
   await expect(card.locator('.accounts-global-odds')).toHaveCount(0);
   await page.evaluate(()=>accountsPanel.accept({...accountsPanel.value,resetDynamicEnabled:false,globalReset:null}));
   await expect(card).toBeHidden();
@@ -1112,7 +1343,7 @@ test('every desktop client uses the shared next-level management shell',async({p
  const errors=[];page.on('pageerror',error=>errors.push(error.message));
  await page.setViewportSize({width:1200,height:950});await page.goto('/desktop/index.html');
  for(const client of clients){
-  await page.locator('[data-client-id="'+client.id+'"] button').filter({hasText:/^管理$/}).click();
+  await page.locator('#client-overview [data-manage-client="'+client.id+'"][data-manage-kind="settings"]').click();
   await expect(page.locator('#clients-page')).toBeHidden();await expect(page.locator('.client-config-back')).toBeInViewport();
   const section=client.kind==='codex-local'?'codex':client.id;
   await expect(page.locator('[data-client-config="'+section+'"]:visible').first()).toBeVisible();
@@ -1213,16 +1444,30 @@ test('inline account connection methods confirm switches and keep normal lists q
  await page.route('**/api/desktop-sessions/zcode/list',route=>route.fulfill({json:{sessions:[{id:'sess_fixture',title:'独立布局验收聊天',cwd:'/fixture',backend:'desktop'}],connected:false,readOnly:true,sessionAccess:true}}));
  await page.route('**/api/desktop-sessions/zcode/accounts',route=>route.fulfill({json:{accounts:[],activeIds:[],current:{name:'官方账号'},capabilities:{quota:false,addApi:false}}}));
  await ready(page,'session-menu');
+ // A status refresh can land between pointerdown and pointerup. WebKit
+ // cancels the click if its original text node has been replaced.
+ const clickDuringRefresh=async button=>{
+   await button.evaluate(node=>{
+     window.__stableAction=false;
+     node.addEventListener('pointerdown',()=>{
+       const child=node.lastChild;
+       clientNavigation.paint();
+       window.__stableAction=node.isConnected&&node.lastChild===child;
+     },{once:true});
+   });
+   await button.click();
+   expect(await page.evaluate(()=>window.__stableAction)).toBe(true);
+ };
  await page.locator('.client-picker').click();
- await page.locator('.client-picker-options [data-client-id="zcode"]').click();
+ await clickDuringRefresh(page.locator('.client-picker-options [data-client-id="zcode"]'));
  await expect(page.locator('.ds-list-status')).toHaveText('');await expect(page.locator('.ds-list-status')).toBeHidden();
- await page.locator('#accounts-button').click();
+ await clickDuringRefresh(page.locator('#accounts-button'));
  const options=page.locator('.accounts-management-action .client-connection-options'),local=options.locator('[data-connection-mode="private-pipe"]'),official=options.locator('[data-connection-mode="official-remote"]');
  await expect(local).toBeVisible();await expect(official).toBeVisible();await expect(official).toBeEnabled();
  const layout=await options.evaluate(node=>{const box=node.getBoundingClientRect(),buttons=[...node.children].map(button=>button.getBoundingClientRect());return {sameRow:Math.abs(buttons[0].top-buttons[1].top)<1,fits:buttons.every(b=>b.left>=box.left&&b.right<=box.right+1),labels:[...node.children].map(b=>b.textContent)};});
  expect(layout.sameRow).toBe(true);expect(layout.fits).toBe(true);expect(layout.labels).toEqual(['本机连接','官方远控']);
  await testInfo.attach('inline-account-methods',{body:await page.locator('dialog[open]').screenshot(),contentType:'image/png'});
- await official.click();const confirm=page.locator('.client-disable-dialog');await expect(confirm).toBeVisible();await expect(confirm).toContainText('切换应用接入方式');await expect(confirm).toContainText('不会退出或重启电脑 App');expect(writes).toHaveLength(0);
+ await clickDuringRefresh(official);const confirm=page.locator('.client-disable-dialog');await expect(confirm).toBeVisible();await expect(confirm).toContainText('切换应用接入方式');await expect(confirm).toContainText('不会退出或重启电脑 App');expect(writes).toHaveLength(0);
  await confirm.getByRole('button',{name:'取消',exact:true}).click();expect(writes).toHaveLength(0);await expect(local).toHaveAttribute('aria-pressed','true');
  await official.click();await expect(confirm).toBeVisible();await testInfo.attach('mode-switch-confirmation',{body:await confirm.screenshot(),contentType:'image/png'});
  await confirm.getByRole('button',{name:'确认切换',exact:true}).click();await expect(official).toHaveAttribute('aria-pressed','true');expect(writes).toEqual([{provider:'zcode',enabled:true,connectionMode:'official-remote'}]);await expect(page.locator('dialog[open]')).toHaveCount(1);
@@ -1367,7 +1612,7 @@ test('Antigravity desktop management configures existing models and approvals pe
  window.testPanel=new DesktopConnectionsPanel({root:document.getElementById('desktop-connections'),feedback(){},api:{desktopSessions:async body=>{testCalls.push(body);if(window.__agyFail)throw Error('配置读取失败');if(body.operation==='catalog'&&window.__agyModelsFail)throw Error('模型目录暂不可用');if(body.operation==='catalog')return {models:[{id:'cli-model',name:'Gemini Pro'}],cache:{identity:'cli-account'},capabilities:{models:true,manualModels:true,manualEffort:false,effort:false}};if(['settings','access'].includes(body.operation)){if(body.surface!=='cli'||body.sessionId!=='cli-session')throw Error('Wrong source');const row=sources[1].sessions[0];if(body.operation==='settings')row.model=body.model;else row.permissionMode=body.mode;return {status:'accepted'};}return state();}}});testPanel.clients=[client];testPanel.renderClients();document.querySelectorAll('[data-panel]').forEach(node=>node.hidden=!['accounts','account','desktop-sessions','harness'].includes(node.dataset.panel));GatewayLayout.tab('accounts');`;
  await page.route('**/desktop/**',async route=>{const filename=new URL(route.request().url()).pathname;if(filename==='/desktop/shell/renderer.js')return route.fulfill({contentType:'text/javascript',body:bootstrap});const file=path.resolve(root,'.'+filename);if(!file.startsWith(root+path.sep))return route.abort();try{return route.fulfill({body:readFileSync(file),contentType:filename.endsWith('.html')?'text/html':filename.endsWith('.js')?'text/javascript':filename.endsWith('.css')?'text/css':'image/png'});}catch{return route.abort();}});
  await page.route('**/web/**',route=>{const filename=new URL(route.request().url()).pathname;try{return route.fulfill({body:readFileSync(path.resolve(root,'.'+filename)),contentType:filename.endsWith('.js')?'text/javascript':filename.endsWith('.css')?'text/css':'image/png'});}catch{return route.abort();}});
- await page.goto('/desktop/index.html');await page.locator('[data-client-id="antigravity"] button').filter({hasText:/^管理$/}).click();
+ await page.goto('/desktop/index.html');await page.locator('#client-overview [data-manage-client="antigravity"][data-manage-kind="settings"]').click();
  const panel=page.locator('[data-antigravity-management]');await expect(panel.locator(':scope > [role=status]')).toContainText('本机历史可用 · 原生服务未连接');
  await expect(panel.getByRole('button',{name:'应用模型',exact:true})).toBeDisabled();await panel.getByLabel('会话来源',{exact:true}).selectOption('cli');await expect(panel.getByLabel('聊天',{exact:true})).toHaveValue('cli-session');
  await panel.getByLabel('模型',{exact:true}).selectOption('cli-model');await panel.getByRole('button',{name:'应用模型',exact:true}).click();
@@ -1376,7 +1621,7 @@ test('Antigravity desktop management configures existing models and approvals pe
  await page.screenshot({path:path.join(root,'.tmp/feedback-20261110/agy-'+info.project.name+'-management-'+page.viewportSize().width+'.png'),fullPage:true});
  const writes=await page.evaluate(()=>testCalls.filter(row=>['settings','access'].includes(row.operation)));expect(writes.map(row=>row.surface)).toEqual(['cli','cli','cli']);expect(writes.map(row=>row.sessionId)).toEqual(['cli-session','cli-session','cli-session']);expect(writes[0].modelCatalogIdentity).toBe('cli-account');expect(writes[1]).toMatchObject({model:'MODEL_PLACEHOLDER_M525',manualModel:true,modelCatalogIdentity:'cli-account'});expect(await page.evaluate(()=>testCalls.some(row=>row.action==='accounts'))).toBe(false);
  await panel.getByLabel('会话来源',{exact:true}).selectOption('ide');await expect(panel.locator(':scope > [role=status]')).toContainText('未发现本机历史');await expect(panel.getByRole('button',{name:'应用审批方式',exact:true})).toBeDisabled();
- await page.evaluate(()=>window.__agyFail=true);await panel.getByRole('button',{name:'重新加载',exact:true}).click();await expect(panel.locator(':scope > [role=alert]')).toContainText('配置读取失败');await expect(panel.getByRole('button',{name:'应用模型',exact:true})).toBeDisabled();
+ await page.evaluate(()=>window.__agyFail=true);await page.locator('#client-config-header [data-client-refresh]').click();await expect(panel.locator(':scope > [role=alert]')).toContainText('配置读取失败');await expect(panel.getByRole('button',{name:'应用模型',exact:true})).toBeDisabled();
 });
 
 test('shared session menu retains working chat notification settings without a composer reminder',async({page})=>{
@@ -1532,7 +1777,7 @@ test('desktop update cache and official version controls keep download and insta
  });
  // Retain production HTML, layout, translation and renderer; unrelated client panels
  // stay absent and every host call is served by the isolated bridge stub above.
- const omitted=new Set(['/desktop/features/clients/desktop-sessions.js','/desktop/features/clients/harness.js','/web/features/accounts/accounts.js','/web/features/accounts/client-accounts.js','/web/features/accounts/cli-access.js','/desktop/features/files/settings.js']);
+ const omitted=new Set(['/desktop/features/clients/desktop-sessions.js','/desktop/features/clients/harness.js','/web/features/accounts/accounts.js','/web/features/accounts/client-accounts.js','/web/features/accounts/cli-access.js']);
  await page.route('**/*',async route=>{
   const filename=new URL(route.request().url()).pathname;
   if(filename==='/desktop/index.html')return route.fulfill({contentType:'text/html',body:readFileSync(path.join(root,'desktop/index.html'))});
@@ -1544,9 +1789,11 @@ test('desktop update cache and official version controls keep download and insta
  await page.setViewportSize({width:1200,height:950});await page.goto('/desktop/index.html');
  await expect(page.locator('#hero-title')).toHaveText('网关已停止');
  expect(await page.evaluate(()=>fixtureCacheCalls.length+fixtureVersionCalls.length)).toBe(0);
- await page.locator('[data-tab=advanced]').click();await page.locator('[data-maintenance-tab=updates]').click();
+ await page.locator('[data-tab=advanced]').click();await page.locator('.maintenance [data-jump=updates]').click();
+ await expect(page.locator('#update-versions-platform')).toHaveText('macOS arm64');
+ await expect(page.locator('#cache-summary')).toHaveText('3 KiB');
  await expect(page.locator('.update-cache-entry')).toHaveCount(2);
- await expect(page.locator('#update-cache-summary')).toHaveText('2 个更新包 · 3 KiB');
+ await expect(page.locator('#update-cache-summary')).toHaveText('2 个更新包，3 KiB');
  await expect(page.locator('[data-update-cache-id="preview.zip"]')).toBeDisabled();
  await expect(page.locator('.update-cache-in-use')).toHaveText('使用中');
  await page.locator('#update-cache-all').check();await expect(page.locator('#update-cache-delete')).toBeEnabled();
@@ -1559,12 +1806,21 @@ test('desktop update cache and official version controls keep download and insta
  await expect(page.locator('#update-cache-state')).toHaveText('Deletion cancelled. Downloaded packages were kept.');
  await page.locator('#update-versions-version').selectOption('2.2.2-preview.3');await expect(page.locator('#update-versions-download')).toBeEnabled();
  expect(await page.evaluate(()=>fixtureDownloads.length+fixtureInstalls.length)).toBe(0);
- await page.locator('#update-versions-download').click();await expect(page.locator('#update-state')).toContainText('current version is still running');
+ await page.setViewportSize({width:390,height:844});
+ await page.emulateMedia({colorScheme:'dark'});
+ await expect(page.locator('#update-versions')).toBeVisible();
+ expect(await page.locator('#update-versions').evaluate(node=>node.scrollWidth<=node.clientWidth+1)).toBe(true);
+ await expect(page.locator('#update-versions-version')).toHaveCSS('height','48px');
+ await testInfo.attach('versions-dark',{body:await page.screenshot({animations:'disabled'}),contentType:'image/png'});
+ await page.locator('#update-versions-download').click();
+ await expect(page.locator('#update-versions')).toBeVisible();
+ await expect(page.locator('#update-state')).toContainText('current version is still running');
  expect(await page.evaluate(()=>fixtureDownloads.length)).toBe(1);expect(await page.evaluate(()=>fixtureInstalls.length)).toBe(0);
- await page.locator('#update-versions-install').click();expect(await page.evaluate(()=>fixtureInstalls.map(call=>call.candidateId))).toEqual(['preview-zip']);
+ await page.locator('#install-update').click();expect(await page.evaluate(()=>fixtureInstalls.map(call=>call.candidateId))).toEqual(['preview-zip']);
  await page.locator('#update-versions-asset').selectOption('preview-dmg');await expect(page.locator('#update-versions-install')).toHaveText('Download and open installer');
  await page.locator('#update-versions-version').selectOption('2.2.2');await expect(page.locator('#update-versions-install')).toHaveText('Switch version and restart');
  await page.locator('#update-versions-install').click();expect(await page.evaluate(()=>fixtureInstalls.map(call=>call.candidateId))).toEqual(['preview-zip','stable-zip']);
+ await page.emulateMedia({colorScheme:'light'});
  await page.evaluate(()=>{fixtureSnapshot.update.state='downloading';render(fixtureSnapshot);});
  await expect(page.locator('#update-cache-delete')).toBeDisabled();await expect(page.locator('[data-update-cache-id="stable.zip"]')).toBeDisabled();
  await page.evaluate(()=>{fixtureSnapshot.update.state='error';render(fixtureSnapshot);fixtureCancelDelete=false;});
@@ -1572,13 +1828,13 @@ test('desktop update cache and official version controls keep download and insta
  await expect(page.locator('#update-cache-state')).toHaveText('Selected downloaded packages were deleted.');
  for(const width of [1200,820,700]){
   await page.setViewportSize({width,height:950});
-  const geometry=await page.locator('#update-cache').evaluate(node=>{const article=node.getBoundingClientRect(),toolbar=node.querySelector('.update-cache-toolbar').getBoundingClientRect(),check=node.querySelector('.update-cache-toolbar label').getBoundingClientRect(),actions=node.querySelector('.update-cache-toolbar .actions').getBoundingClientRect();return {fits:node.scrollWidth<=node.clientWidth+1&&toolbar.right<=article.right,overflow:document.documentElement.scrollWidth>innerWidth+1,sameRow:Math.abs(check.y+check.height/2-actions.y-actions.height/2)<2};});
+  const geometry=await page.locator('#update-cache').evaluate(node=>{const article=node.getBoundingClientRect(),toolbar=node.querySelector('.update-cache-toolbar').getBoundingClientRect(),check=node.querySelector('.update-cache-toolbar label').getBoundingClientRect(),actions=node.querySelector('#update-cache-refresh').getBoundingClientRect();return {fits:node.scrollWidth<=node.clientWidth+1&&toolbar.right<=article.right,overflow:document.documentElement.scrollWidth>innerWidth+1,sameRow:Math.abs(check.y+check.height/2-actions.y-actions.height/2)<2};});
   expect(geometry).toEqual({fits:true,overflow:false,sameRow:true});
-  const versionFits=await page.locator('#update-versions').evaluate(node=>node.scrollWidth<=node.clientWidth+1);expect(versionFits).toBe(true);
   await testInfo.attach('desktop-updates-'+width,{body:await page.screenshot({fullPage:true}),contentType:'image/png'});
  }
  await page.evaluate(()=>{fixtureEntries=[];});await page.locator('#update-cache-refresh').click();await expect(page.locator('#update-cache-state')).toHaveText('No downloaded packages.');
  await expect(page.locator('#update-cache-all')).toBeDisabled();await expect(page.locator('#update-cache-delete')).toBeDisabled();
+ await page.keyboard.press('Escape');
  await expect(page.getByRole('group',{name:'Appearance'})).toBeVisible();
  await expect(page.locator('[data-set-theme]')).toHaveText(['Auto','Light','Dark']);
  await page.evaluate(()=>{fixtureSnapshot.update.canInstall=false;render(fixtureSnapshot);});
@@ -1622,4 +1878,100 @@ test('official account subscription and quota pools keep compact spacing on web 
   expect(await root.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
   await page.evaluate(()=>{spacingRegression.clear();document.getElementById('account-spacing-regression').remove();});
  }
+});
+
+test('按项目调整位置只改变当前身份和当前 Agent 的项目顺序',async({page})=>{
+  await ready(page,'session-menu');
+  await page.waitForFunction(()=>document.querySelectorAll('#sessions .session').length>0);
+  await page.evaluate(()=>{
+    BridgeUpdates.suspend();
+    listIdentity='a'.repeat(64);
+    listRows=['Alpha','Beta','Gamma'].map((title,i)=>({...listRows[0],id:'test-'+i,title,projectKey:title,projectName:title,recency:10-i}));
+    listHasMore=false;currentId=null;$('list-mode').value='project';listRenderStamp='';renderList();
+  });
+  const names=page.locator('#sessions .project-group-name');
+  await expect(names).toHaveText(['Alpha','Beta','Gamma']);
+  const first=page.locator('#sessions details').first();
+  await first.locator('[data-direction="down"]').click();
+  await expect(names).toHaveText(['Beta','Alpha','Gamma']);
+  await page.evaluate(()=>{listRenderStamp='';renderList();});
+  await expect(names).toHaveText(['Beta','Alpha','Gamma']);
+  await page.evaluate(()=>{listIdentity='b'.repeat(64);renderList();});
+  await expect(names).toHaveText(['Alpha','Beta','Gamma']);
+  await page.evaluate(()=>{listIdentity='a'.repeat(64);clientNavigation.provider='codex:'+'1'.repeat(32);renderList();});
+  await expect(names).toHaveText(['Alpha','Beta','Gamma']);
+  await page.evaluate(()=>{$('list-mode').value='recent';renderList();});
+  await expect(page.locator('#sessions .project-move')).toHaveCount(0);
+});
+
+test('旧版云页面使用原生项目排序，重新渲染后不重复添加按钮',async({page})=>{
+  await ready(page,'session-menu');
+  await page.waitForFunction(()=>document.querySelectorAll('#sessions .session').length>0);
+  await page.evaluate(()=>{
+    BridgeUpdates.suspend();
+    const data=new Map();
+    window.BridgeCloudWorkbench=true;
+    window.BridgeLocalStateStorage={getItem:key=>data.get(key)??null,setItem:(key,value)=>data.set(key,value)};
+    listIdentity='c'.repeat(64);
+    listRows=['Alpha','Beta'].map((title,i)=>({...listRows[0],id:'legacy-'+i,title,projectKey:title,projectName:title,recency:5-i}));
+    listHasMore=false;currentId=null;$('list-mode').value='project';
+    // Older pages supplied groups and session IDs, but no order function or group keys.
+    window.paintLegacy=()=>{
+      window.arrangeChatProjects=()=>{};
+      listRenderStamp='';renderList();
+      for(const group of $('sessions').querySelectorAll('.project-group'))delete group.dataset.project;
+      window.arrangeChatProjects=undefined;
+    };
+    window.paintLegacy();
+  });
+  const read=name=>readFileSync(path.resolve(__dirname,'../..',name),'utf8');
+  await page.evaluate('(()=>{'+read('web/features/clients/project-order.js')+
+    '\nwindow.BridgeListControls={arrangeChatProjects,desktopProjectKey,rules:'+
+    JSON.stringify(read('web/features/clients/project-order.css').trim().split(/\r?\n/))+'};})();\n'+
+    read('mobile/shared/web/mobile-ui.js').replaceAll('__BRIDGE_CLIPBOARD_TOKEN__','fixture'));
+  const buttons=page.locator('#sessions .project-move'),names=page.locator('#sessions .project-group-name');
+  await expect(buttons).toHaveCount(4);
+  await buttons.nth(1).click();
+  await expect(names).toHaveText(['Beta','Alpha']);
+  await page.evaluate(()=>{window.paintLegacy();document.dispatchEvent(new Event('bridge-authenticated'));});
+  await expect(names).toHaveText(['Beta','Alpha']);
+  await expect(buttons).toHaveCount(4);
+  expect(await page.evaluate(()=>Object.keys(localStorage).some(key=>key.startsWith('project-order-v1:')))).toBe(false);
+});
+
+test('light session lists match the conversation and app management keeps controls in bounds',async({page},info)=>{
+  await page.route('**/api/network-adaptation',route=>route.fulfill({json:{enabled:true,canEdit:true}}));
+  await ready(page,'session-menu');
+  await page.evaluate(()=>{document.documentElement.dataset.theme='light';clientNavigation.openManager();});
+  const manager=page.locator('dialog.client-manager');
+  const rows=manager.locator('.client-management-row');
+  await expect(rows.first()).toBeVisible();
+  await expect(manager.getByRole('button',{name:'查看聊天'})).toHaveCount(0);
+  await expect(manager.locator('.gateway-network-settings input')).toBeChecked();
+  await expect(page.locator('aside').first()).toHaveCSS('background-color','rgb(255, 255, 255)');
+  for(const theme of ['light','dark']){
+    await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
+    await expect.poll(()=>rows.evaluateAll(items=>items.every(row=>{
+      const box=row.getBoundingClientRect(),toggle=row.querySelector('[role=switch]').getBoundingClientRect();
+      return row.scrollWidth<=row.clientWidth+1&&toggle.right<=box.right&&toggle.left>=box.left&&toggle.width>=40;
+    }))).toBe(true);
+    await page.screenshot({path:info.outputPath('apps-'+theme+'.png')});
+  }
+  const clients=await page.evaluate(()=>{
+    document.documentElement.dataset.theme='light';
+    return clientNavigation.clients.map(client=>{
+      if(client.id==='codex')return {...client,canInitializeDesktop:true,installed:true,connected:false,pipeReady:false,setupState:'needs-initialization'};
+      if(client.id==='claude')return {...client,connected:false,canReconnect:true,reconnectSupported:true,setupState:'needs-retry'};
+      return client;
+    });
+  });
+  // The manager refreshes on open. Serve the recovery state for every subsequent refresh.
+  await page.route('**/api/clients',route=>route.fulfill({json:{clients}}));
+  await page.waitForFunction(()=>!clientNavigation.loading);
+  await page.evaluate(()=>clientNavigation.refresh());
+  await expect(manager.getByRole('button',{name:/初始化连接/}).first()).toBeVisible();
+  await expect(manager.getByRole('button',{name:'重新连接',exact:true})).toBeVisible();
+  await page.screenshot({path:info.outputPath('apps-recovery.png')});
+  await manager.locator('summary').first().click();
+  await expect(manager.locator('.client-management-help p')).toBeVisible();
 });

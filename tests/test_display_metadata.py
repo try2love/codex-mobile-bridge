@@ -127,6 +127,22 @@ class ManagerMetadataTests(unittest.TestCase):
                     'projects': [{'id': 'p', 'title': 'Original'}], 'identity': {'id': 'chat', 'cwd': '/original'}}
         self.fail('Unexpected action: ' + action)
 
+    def test_one_display_snapshot_per_list_keeps_host_backend_and_provider_boundaries(self):
+        store = self.manager.display_metadata
+        rows = [self.row, {**self.row, 'host': 'ssh:elsewhere'}, {**self.row, 'backend': 'code'}]
+        self.manager._adapter_call = lambda *_args, **_kwargs: {'sessions': [dict(row) for row in rows]}
+        scope = self.manager._display_scope('claude', self.row)
+        store.change(scope, 'chat', change('create-project', title='Only this CLI'))
+        with patch.object(store, '_read', wraps=store._read) as read:
+            first = self.manager.call('claude', 'list')['sessions']
+            self.assertEqual([row.get('projectName') for row in first], ['Only this CLI', None, None])
+            self.assertEqual(read.call_count, 1)
+            other = self.manager.call('deepseek', 'list')['sessions']
+            self.assertFalse(any(row.get('projectName') for row in other))
+            self.assertEqual(read.call_count, 2)
+        store.change(scope, 'chat', change('create-project', title='Updated'))
+        self.assertEqual(self.manager.call('claude', 'list')['sessions'][0]['projectName'], 'Updated')
+
     def test_unavailable_native_rename_is_explicit_and_never_creates_an_alias(self):
         for provider in ('claude', 'deepseek'):
             with self.assertRaisesRegex(OrganizationNotSent, '原生改名'):

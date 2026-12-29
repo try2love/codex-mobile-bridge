@@ -36,7 +36,7 @@ from bridge.features.accounts.models import model_catalog, model_ids, valid_mode
 from bridge.clients.codex.catalog import Catalog, ModelStore, MODEL_REFRESH_SECONDS
 from bridge.features.accounts.info import AccountInfo
 from bridge.features.accounts.operation_gate import OperationGate
-from bridge.features.accounts.reset_forecast import ResetForecast
+from bridge.features.accounts.reset_forecast import GeminiResets, ResetForecast
 from bridge.clients.codex.configuration import magpie_managed
 from bridge.clients.codex.transport import connect_stream
 from bridge.features.notifications.channels import read_json
@@ -73,8 +73,36 @@ def token_owner(auth):
         claims = json.loads(base64.urlsafe_b64decode(encoded + '=' * (-len(encoded) % 4)))
         # These are local native-login records, not independent token validation.
         return [tokens.get('account_id'), claims.get('sub'), claims.get('email')]
-    except (ValueError, KeyError, IndexError, TypeError):
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
         return None
+
+
+def official_candidate(auth):
+    if not isinstance(auth, dict) or not isinstance(auth.get('tokens'), dict):
+        return None
+    tokens, owner = auth['tokens'], token_owner(auth)
+    if (not owner or not all(isinstance(v, str) and v.strip() for v in owner)
+            or not all(isinstance(tokens.get(k), str) and tokens[k] for k in ('access_token', 'refresh_token'))):
+        return None
+    return {'kind': 'chatgpt', 'name': owner[2][:80], 'email': owner[2], 'tokenOwner': owner,
+            'accountId': tokens['account_id'],
+            'auth': {'auth_mode': 'chatgpt', 'OPENAI_API_KEY': None, 'tokens': tokens,
+                     **({'last_refresh': auth['last_refresh']} if auth.get('last_refresh') else {})}}
+
+
+def selected_login(path):
+    """Read only the user-picked native login. Never scan sibling files or load project settings."""
+    try:
+        if path.is_absolute() and not path.is_symlink() and path.is_file() and path.suffix.lower() == '.json':
+            with path.open('rb') as stream:
+                data = stream.read(256*1024+1)
+            if len(data) <= 256*1024:
+                candidate = official_candidate(json.loads(data))
+                if candidate:
+                    return candidate, hashlib.sha256(data).hexdigest()
+    except (OSError, ValueError, RecursionError):
+        pass
+    raise ValueError('请选择包含 ChatGPT 登录的 Codex auth.json 文件')
 
 
 def operation(method=None, *, host=None, project=None, entry_only=False):
@@ -118,6 +146,28 @@ def operation(method=None, *, host=None, project=None, entry_only=False):
     return call
 
 
+def login_challenge(method, flow):
+    """Expose only the official browser link and the one-time code to the desktop."""
+    device = method == 'chatgptDeviceCode'
+    if not isinstance(flow, dict) or flow.get('type', 'chatgpt') != method:
+        raise ValueError('登录方式未通过验证')
+    url = flow.get('verificationUrl' if device else 'authUrl')
+    if not isinstance(url, str) or re.search(r'[\x00-\x20\\\x7f]', url):
+        raise ValueError('登录地址未通过验证')
+    parsed = urlsplit(url)
+    if (parsed.scheme != 'https' or parsed.hostname not in ('auth.openai.com', 'chatgpt.com', 'auth0.openai.com')
+            or parsed.username is not None or parsed.port not in (None, 443)):
+        raise ValueError('登录地址未通过验证')
+    result = {'authUrl': url}
+    if device:
+        code = flow.get('userCode')
+        if (not isinstance(flow.get('loginId'), str) or not flow['loginId']
+                or not isinstance(code, str) or not re.fullmatch('[A-Za-z0-9-]{4,32}', code)):
+            raise ValueError('登录码未通过验证')
+        result['userCode'] = code
+    return result
+
+
 class ManagedRPC(AccountRPC):
     METHODS = AccountRPC.METHODS | {'account/login/start', 'account/login/cancel', 'config/batchWrite', 'model/list'}
 
@@ -146,7 +196,7 @@ class ManagedRPC(AccountRPC):
             self.notifications.append(value)
         raise AccountError('账号服务超时或已断开')
 
-    def login_finished(self, cancel):
+    def login_finished(self, cancel, login_id):
         end = time.monotonic() + 600
         while time.monotonic() < end and not cancel.is_set():
             if self.notifications:
@@ -159,7 +209,9 @@ class ManagedRPC(AccountRPC):
             if value is None:
                 break
             if value.get('method') == 'account/login/completed':
-                return value.get('params', {}).get('success') is True
+                params = value.get('params') or {}
+                if not login_id or params.get('loginId') == login_id:
+                    return params.get('success') is True
         return False
 
 
@@ -191,14 +243,19 @@ class Accounts:
         self.candidates = {}
         self.info = AccountInfo(self, desktop_events=desktop_events)
         self.reset_forecast = ResetForecast()
-        self.reset_dynamic_enabled = read_json(self.root/'reset-dynamic.json', {}).get('enabled') is True
+        self.gemini_resets = GeminiResets()
+        reset_settings = read_json(self.root/'reset-dynamic.json', {})
+        self.reset_dynamic_enabled = reset_settings.get('enabled') is True
+        self.gemini_reset_enabled = reset_settings.get('gemini') is True
         from bridge.features.updates.codex import DesktopUpdates
         from bridge.features.accounts.monitor import AccountMonitor
         self.updates = DesktopUpdates(self)
         self.monitor = AccountMonitor(self)
         self.login_cancel = threading.Event()
         self.thread = None
+        self.component_update = None  # Attached by the local client manager.
         self.desktop_preparation = {'state': 'idle'}
+        self.unattached_desktop = None
         self.launch_registration = None
 
     @property
@@ -276,6 +333,10 @@ class Accounts:
             self.index['activeStamp']['auth'] = hashlib.sha256(auth.read_bytes()).hexdigest() if auth.is_file() else None
         self.save()
 
+    @staticmethod
+    def management_revision(stamp):
+        return hashlib.sha256(json.dumps(stamp).encode('utf-8')).hexdigest()
+
     def public(self):
         with self.lock:
             management = self.management()
@@ -290,7 +351,7 @@ class Accounts:
             # Reuse AccountInfo's existing source version; do not introduce a
             # second credential scanner or an old-cloud compatibility identity.
             try:
-                revision = hashlib.sha256(json.dumps(self.info.source_stamp()).encode('utf-8')).hexdigest()
+                revision = self.management_revision(self.info.source_stamp())
             except OSError:
                 revision = ''
             return {'managementRevision': revision,
@@ -301,10 +362,11 @@ class Accounts:
                     'externalChange': bool(self.index.get('activeId')) and not verified,
                     'sharedWithLocalCli': True, 'scope': 'profile' if self.independent else 'desktop',
                     'scopeLabel': getattr(self.bridge, 'host_label', '此电脑'), 'codexHome': str(self.home),
-                    'canManageDesktop': not self.independent, 'switch': dict(self.state),
+                    'canManageDesktop': not self.independent, 'switch': self.desktop_operation_status(),
                     'desktopRuntime': self.desktop_runtime_status(),
                     'loginAccount': copy.deepcopy(self.info.current_login()),
                     'resetDynamicEnabled':self.reset_dynamic_enabled,
+                    'geminiResetEnabled':self.gemini_reset_enabled,
                     'globalReset':self.reset_forecast.status() if self.reset_dynamic_enabled else None,
                     'reminders':dict(self.monitor.preferences), 'reminderError':self.monitor.last_error,
                     'desktopUpdate':self.updates.status(), 'management': management,
@@ -317,8 +379,31 @@ class Accounts:
         with self.lock:
             if enabled and not self.reset_dynamic_enabled:
                 self.monitor.reset_global_watch()
-            private_json(self.root/'reset-dynamic.json', {'enabled': enabled})
+            private_json(self.root/'reset-dynamic.json', {'enabled': enabled, 'gemini': self.gemini_reset_enabled})
             self.reset_dynamic_enabled = enabled
+
+    def gemini_reset(self, value):
+        if not isinstance(value, dict) or value and set(value) not in ({'check'}, {'enabled'}, {'reminder'}):
+            raise ValueError('重置动态设置无效')
+        with self.lock:
+            if 'enabled' in value:
+                enabled = value['enabled']
+                if type(enabled) is not bool:
+                    raise ValueError('重置动态设置无效')
+                if enabled and not self.gemini_reset_enabled:
+                    self.monitor.reset_global_watch(('geminiReset',))
+                private_json(self.root/'reset-dynamic.json', {'enabled': self.reset_dynamic_enabled, 'gemini': enabled})
+                self.gemini_reset_enabled = enabled
+            if 'check' in value and value['check'] not in ('open', 'refresh'):
+                raise ValueError('重置动态设置无效')
+            if not self.gemini_reset_enabled:
+                return {'enabled': False}
+            if 'reminder' in value:
+                self.monitor.configure({'geminiReset': value['reminder']})
+            if 'check' in value:
+                self.gemini_resets.request(refresh=value['check'] == 'refresh')
+            return {**self.gemini_resets.status(), 'enabled': True,
+                    'reminder': self.monitor.preferences['geminiReset']}
 
     def management(self):
         try:
@@ -344,19 +429,68 @@ class Accounts:
                           enrollment=self.enrollment, discovery=self.discovery, codexHome=str(self.home))
         return result
 
+    def desktop_operation_status(self):
+        operation = dict(self.state)
+        if operation.get('operation') == 'desktopRuntime' and operation.get('phase') == 'failed':
+            return self._visible_task_status(operation, 'error')
+        return operation
+
+    def _visible_task_status(self, record, field):
+        # A past audit remains on disk for recovery. Only suppress its display
+        # when the affected SSH source is no longer in this owner's audit set.
+        if not record.get('taskStateUnavailable'):
+            return record
+        hosts = getattr(self.bridge, 'hosts', None)
+        if not hosts:
+            return record
+        host_id = record.pop('auditHostId', None)
+        # Older switch.json records retained only the displayed host name.
+        legacy = re.fullmatch(r'读取 SSH 主机“(.+)”的会话索引(?:失败|超时)，请检查该主机的 SSH 连接后重试',
+                              record.get(field) or '')
+        if not host_id and not legacy:
+            return record
+        state = hosts.state()
+        registered = state.get('codex-managed-remote-connections')
+        if not isinstance(registered, list):
+            return record
+        enabled = hosts._enabled_hosts(state)
+        if host_id:
+            obsolete = host_id not in enabled
+        else:
+            matches = [row.get('hostId') for row in registered if isinstance(row, dict)
+                       and (row.get('displayName') or row.get('alias')) == legacy[1]]
+            obsolete = len(matches) == 1 and matches[0] not in enabled
+        if obsolete:
+            return {'phase': 'idle'} if field == 'error' else {'state': 'idle'}
+        return record
+
+    def desktop_initialization_required(self):
+        """A missing launch override only describes the exact App we audited."""
+        identity = self.unattached_desktop
+        if not identity or not self.desktop_preparation.get('launcherMissing'):
+            return False
+        from bridge.clients.codex.desktop_runtime import launcher_absent
+        try:
+            return launcher_absent(self.home, identity)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return False
+
     def desktop_runtime_status(self):
         supported = sys.platform in ('darwin', 'win32', 'linux') and getattr(self.bridge, 'host', 'local') == 'local'
         if supported and sys.platform == 'linux':
             from bridge.platforms.linux.codex_launch import supported as supported_layout
             application = self.index.get('desktopExecutable') or DesktopApp.discover(self.runtime)
             supported = bool(application and supported_layout(application))
-        result = {'supported': supported, 'configured': False, 'preparation': dict(self.desktop_preparation)}
+        result = {'supported': supported, 'configured': False, 'preparation': self._visible_task_status(dict(self.desktop_preparation), 'reason')}
+        if result['preparation'].get('launcherMissing') and not self.desktop_initialization_required():
+            result['preparation'].pop('launcherMissing')
         if supported:
             from bridge.clients.codex.desktop_runtime import settings, takeover_disabled
             try:
                 result['disabled'] = takeover_disabled(self.home)
                 result['configured'] = settings(self.home) is not None
                 result['releaseSupported'] = sys.platform in ('darwin','win32')
+                result['liveRestore'] = result['releaseSupported'] and result['configured']
             except (OSError, ValueError, TypeError, KeyError):
                 result['error'] = '共享接入配置无法读取，请重新初始化连接'
             if sys.platform == 'darwin':
@@ -403,6 +537,8 @@ class Accounts:
         if key == '' and value.get('id'):
             old = self.row(value['id'])
             if old['kind'] == 'api':
+                if url != self.api_url(old['baseUrl']):
+                    raise ValueError('修改 API 地址后，请重新填写 API Key')
                 key = read_json(self.directory(old['id'])/'api.json', {}).get('key', '')
         if not isinstance(key, str) or not 1 <= len(key) <= 8192 or any(c in key for c in '\r\n\x00'):
             raise ValueError('请填写有效 API Key')
@@ -412,6 +548,85 @@ class Accounts:
     def source_stamp(source):
         return [hashlib.sha256((source/name).read_bytes()).hexdigest() if (source/name).is_file() else None
                 for name in ('config.toml', 'auth.json')]
+
+    def scan_auth(self, value):
+        with self.lock:
+            self.assert_editable()
+            self.require_managed_writes()
+            path = Path(value.get('source') or '')
+            candidate, stamp = selected_login(path)
+            identifier = uuid.uuid4().hex
+            # Reread after confirmation. No access or refresh token in the pending record.
+            del candidate['auth']
+            candidate.update(id=identifier, loginFile=path, stamp=stamp)
+            self.candidates = {identifier: candidate}
+            self.discovery = {'source': path.name, 'candidates': [], 'loginFile': True}
+            self.update_discovery()
+            return self.desktop_status()
+
+    def api_import_reason(self, definition, url, key):
+        if any(definition.get(k) for k in ('http_headers', 'env_http_headers', 'auth', 'aws', 'query_params', 'gateway_oauth')):
+            return '暂不支持导入含额外请求配置的提供商'
+        if definition.get('wire_api', 'responses') != 'responses':
+            return '此提供商不是 Responses API，暂不支持导入'
+        try:
+            self.api_credentials({'baseUrl': url, 'apiKey': key})
+        except ValueError:
+            return '未找到可用 API Key 或地址，请检查环境变量或手动添加'
+        return None
+
+    def scan_current(self, value):
+        """Bind one desktop import to the effective connection the user saw."""
+        with self.gate, self.bridge.account.lock, self.lock:
+            self.assert_editable()
+            self.require_managed_writes()
+            stamp = self.info.source_stamp()
+            previous = self.info.identity
+            changed = '当前接入已变化，请刷新后重新选择'
+            kind = value.get('kind')
+            separate_login = kind == 'chatgpt' and previous and previous['kind'] == 'api'
+            fields = {'action', 'kind', 'revision'}
+            if separate_login:
+                fields.add('accountKey')
+            if (set(value) != fields or not previous or stamp != self.info.stamp or kind not in ('chatgpt', 'api')
+                    or value['revision'] != self.management_revision(stamp)):
+                raise ValueError(changed)
+            if separate_login:
+                login = self.info.current_login()
+                if not login or not login.get('transient') or login['accountKey'] != value['accountKey']:
+                    raise ValueError(changed)
+            elif kind != previous['kind'] or self.info.match(previous):
+                raise ValueError(changed)
+            identity = self.info.read_identity(for_import=kind)
+            if any(previous.get(k) != identity.get(k) for k in ('kind', 'name', 'owner', 'baseUrl', 'model', 'key')):
+                raise ValueError(changed)
+            if kind == 'chatgpt':
+                path = self.home/'auth.json'
+                owner, email = identity.get('owner'), identity['name']
+                if separate_login:
+                    native = identity.get('login')
+                    if not native or native != previous.get('login'):
+                        raise ValueError(changed)
+                    owner, email = native['owner'], native['context'].get('email')
+                if not owner:
+                    raise ValueError('系统凭据库中的官方登录不能直接复制，请使用官方登录添加')
+                candidate, digest = selected_login(path)
+                if (not isinstance(email, str) or candidate['tokenOwner'] != owner or digest != stamp[1] or
+                        candidate['email'].casefold() != email.casefold()):
+                    raise ValueError(changed)
+                del candidate['auth']
+                candidate.update(loginFile=path, stamp=digest)
+            else:
+                candidate = {k: identity[k] for k in ('kind', 'name', 'baseUrl', 'model', 'key')}
+                candidate.update(source=self.home, stamp=list(stamp[:2]))
+            if stamp != self.info.source_stamp():
+                raise ValueError(changed)
+            identifier = uuid.uuid4().hex
+            candidate.update(id=identifier, revision=value['revision'])
+            self.candidates = {identifier: candidate}
+            self.discovery = {'source': str(self.home), 'candidates': []}
+            self.update_discovery()
+            return self.desktop_status()
 
     def scan(self, value):
         with self.gate, self.bridge.account.lock, self.lock:
@@ -429,12 +644,9 @@ class Accounts:
             if stamp != self.source_stamp(source):
                 raise ValueError('本机配置已变化，请重新扫描')
             candidates = []
-            tokens, owner = auth.get('tokens') or {}, token_owner(auth)
-            if owner and owner[1] and owner[2] and all(tokens.get(k) for k in ('access_token', 'refresh_token', 'account_id')):
-                candidates.append({'kind': 'chatgpt', 'name': owner[2][:80], 'email': owner[2], 'tokenOwner': owner,
-                                   'accountId': tokens['account_id'],
-                                   'auth': {'auth_mode': 'chatgpt', 'OPENAI_API_KEY': None, 'tokens': tokens,
-                                            **({'last_refresh': auth['last_refresh']} if auth.get('last_refresh') else {})}})
+            login = official_candidate(auth)
+            if login:
+                candidates.append(login)
             definitions = dict(config.get('model_providers') or {})
             if auth.get('OPENAI_API_KEY') or os.environ.get('OPENAI_API_KEY'):
                 definitions.setdefault('openai', {'name': 'OpenAI API', 'base_url': config.get('openai_base_url') or 'https://api.openai.com/v1', 'requires_openai_auth': True})
@@ -449,16 +661,7 @@ class Accounts:
                        else definition.get('experimental_bearer_token') or '')
                 if not key and not definition.get('env_key') and (provider == 'openai' or definition.get('requires_openai_auth')):
                     key = auth.get('OPENAI_API_KEY') or os.environ.get('OPENAI_API_KEY', '')
-                reason = None
-                if any(definition.get(k) for k in ('http_headers', 'env_http_headers', 'auth', 'aws', 'query_params', 'gateway_oauth')):
-                    reason = '暂不支持导入含额外请求配置的提供商'
-                elif definition.get('wire_api', 'responses') != 'responses':
-                    reason = '此提供商不是 Responses API，暂不支持导入'
-                else:
-                    try:
-                        self.api_credentials({'baseUrl': url, 'apiKey': key})
-                    except ValueError:
-                        reason = '未找到可用 API Key 或地址，请检查环境变量或手动添加'
+                reason = self.api_import_reason(definition, url, key)
                 variants = [(provider, config.get('model') or '')]
                 variants += [(provider+' / '+name, profile.get('model') or config.get('model') or '')
                              for name, profile in (config.get('profiles') or {}).items()
@@ -472,7 +675,7 @@ class Accounts:
                 self.candidates[candidate['id']] = candidate
             self.discovery = {'source': str(source), 'candidates': [],
                               'notice': ('系统凭据库中的官方登录不能直接复制，请使用官方登录添加'
-                                         if not owner and config.get('cli_auth_credentials_store') in ('keyring', 'auto') else None)}
+                                         if not login and config.get('cli_auth_credentials_store') in ('keyring', 'auto') else None)}
             self.update_discovery()
             return self.desktop_status()
 
@@ -497,6 +700,16 @@ class Accounts:
         row = self.candidates.get(identifier)
         if not row or row.get('reason'):
             raise ValueError('请重新扫描并选择可导入的配置')
+        if 'revision' in row:
+            self.require_managed_writes()
+            if row['revision'] != self.management_revision(self.info.source_stamp()):
+                raise ValueError('当前接入已变化，请刷新后重新选择')
+        if 'loginFile' in row:
+            self.require_managed_writes()
+            current, stamp = selected_login(row['loginFile'])
+            if stamp != row['stamp']:
+                raise ValueError('所选登录文件已变化，请重新选择')
+            return {**row, 'auth': current['auth']}
         if row['stamp'] != self.source_stamp(row['source']):
             raise ValueError('本机配置已变化，请重新扫描')
         return row
@@ -703,6 +916,9 @@ class Accounts:
         with self.lock:
             self.assert_editable()
             name = self.name(value)
+            method = value.get('loginMethod', 'chatgpt')
+            if method not in ('chatgpt', 'chatgptDeviceCode'):
+                raise ValueError('登录方式未通过验证')
             replacing = self.row(value['replaceId']) if value.get('replaceId') else None
             if replacing and (replacing['kind'] != 'chatgpt' or replacing['id'] == self.info.current().get('id')):
                 raise ValueError('请先切换到其他接入，再重新登录此账号')
@@ -710,20 +926,18 @@ class Accounts:
             folder = self.directory(identifier)
             folder.mkdir(parents=True, mode=0o700)
             private_bytes(folder/'config.toml', b'cli_auth_credentials_store = "file"\n')
-            self.enrollment = {'phase': 'starting', 'id': identifier, 'name': name}
+            self.enrollment = {'phase': 'starting', 'id': identifier, 'name': name, 'loginMethod': method}
             self.login_cancel = threading.Event()
             def run():
                 accepted = False
                 try:
                     with ManagedRPC(folder, self.runtime) as rpc:
-                        flow = rpc.request('account/login/start', {'type': 'chatgpt'})
-                        url = flow.get('authUrl', '')
-                        parsed = urlsplit(url)
-                        if parsed.scheme != 'https' or parsed.hostname not in ('auth.openai.com', 'chatgpt.com', 'auth0.openai.com'):
-                            raise ValueError('登录地址未通过验证')
+                        flow = rpc.request('account/login/start', {'type': method})
+                        challenge = login_challenge(method, flow)
                         with self.lock:
-                            self.enrollment.update(phase='waiting', authUrl=url)
-                        if not rpc.login_finished(self.login_cancel):
+                            if not self.login_cancel.is_set():
+                                self.enrollment = {**self.enrollment, 'phase': 'waiting', **challenge}
+                        if self.login_cancel.is_set() or not rpc.login_finished(self.login_cancel, flow.get('loginId')):
                             if flow.get('loginId'):
                                 rpc.request('account/login/cancel', {'loginId': flow['loginId']})
                             raise ValueError('登录已取消或过期，请重新登录')
@@ -755,7 +969,9 @@ class Accounts:
                             self.enrollment = {'phase': 'complete', 'name': name}
                 except Exception:
                     with self.lock:
-                        self.enrollment = {'phase': 'failed', 'error': '登录未完成、已取消或账号已存在，请重新添加'}
+                        self.enrollment = {'phase': 'failed', 'loginMethod': method,
+                                           'cancelled': self.login_cancel.is_set(),
+                                           'error': '登录未完成、已取消或账号已存在，请重新添加'}
                 finally:
                     if not accepted:
                         shutil.rmtree(folder, ignore_errors=True)
@@ -845,8 +1061,18 @@ class Accounts:
             self.info.entries.get(value['id'], {}).pop('usage', None)
             return result
 
+    def set_ssh_enabled(self, value):
+        if self.independent or not isinstance(value, dict) or set(value) != {'host', 'enabled', 'identity'}:
+            raise ValueError('SSH 连接设置无效')
+        with self.gate, self.lock:
+            self.assert_editable()
+            self.bridge.set_ssh_enabled(**value)
+
     def control(self, value):
         action = value.get('action', 'list')
+        if action == 'setSshEnabled':
+            self.set_ssh_enabled({k: v for k, v in value.items() if k != 'action'})
+            return self.desktop_status()
         if self.independent and action in ('retrySsh', 'checkDesktopUpdate', 'requestDesktopUpdate', 'scanDesktop', 'configure', 'recover', 'initializeDesktopRuntime', 'releaseDesktopRuntime'):
             raise ValueError('独立配置不管理默认 Codex Desktop')
         if action == 'initializeDesktopRuntime':
@@ -868,6 +1094,8 @@ class Accounts:
             return self.desktop_status()
         if action == 'account':
             return self.account(value)
+        if action == 'geminiReset':
+            return self.gemini_reset({k: v for k, v in value.items() if k != 'action'})
         if action == 'quotaContinuation':
             changes = {k: v for k, v in value.items() if k != 'action'}
             return self.monitor.continuation.configure(changes) if changes else self.monitor.continuation.public()
@@ -889,6 +1117,10 @@ class Accounts:
             if self.reset_dynamic_enabled and value.get('resetForecast') in (True, 'refresh'):
                 self.reset_forecast.request(refresh=value.get('resetForecast') == 'refresh')
             return self.desktop_status()
+        if action == 'scanAuth':
+            return self.scan_auth(value)
+        if action == 'scanCurrent':
+            return self.scan_current(value)
         if action in ('scan', 'import', 'models'):
             return {'scan': self.scan, 'import': self.import_account, 'models': self.models}[action](value)
         if action == 'addApi':
@@ -896,12 +1128,24 @@ class Accounts:
         if action == 'login':
             return self.login(value)
         if action == 'cancelLogin':
-            self.login_cancel.set()
-            return self.desktop_status()
+            with self.lock:
+                if 'loginId' in value and value['loginId'] != (self.enrollment or {}).get('id'):
+                    raise ValueError('登录已过期，请重新登录')
+                self.login_cancel.set()
+                if self.enrollment and self.enrollment['phase'] in ('starting', 'waiting'):
+                    self.enrollment = {'phase': 'starting', 'cancelled': True}
+                return self.desktop_status()
         if action == 'switch':
             return self.switch(value)
         if action == 'recover':
             return self.recover(value)
+        selector = getattr(self, 'select_desktop_application', None)
+        if selector and action in ('scanDesktop', 'configure'):
+            # The session manager acquires the client gate before the account lock.
+            if action == 'configure' and not isinstance(value.get('desktopExecutable'), str):
+                raise ValueError('请填写桌面程序的完整路径')
+            selector(value['desktopExecutable'] if action == 'configure' else None)
+            return self.desktop_status()
         with self.lock:
             self.assert_editable()
             if action == 'scanDesktop':
@@ -998,6 +1242,20 @@ class Accounts:
             return initialization_lock(self.home)
         return nullcontext()
 
+    def _saved_login(self, row):
+        """Older official snapshots lack tokenOwner. ManagedRPC still checks the login."""
+        try:
+            raw = (self.directory(row['id'])/'auth.json').read_bytes()
+            auth = json.loads(raw)
+            tokens = auth.get('tokens')
+            if (row['kind'] == 'chatgpt' and isinstance(tokens, dict) and tokens.get('account_id')
+                    and (not row.get('accountId') or tokens['account_id'] == row['accountId'])
+                    and (not row.get('tokenOwner') or token_owner(auth) == row['tokenOwner'])):
+                return raw
+        except (OSError, ValueError, AttributeError):
+            pass
+        raise ValueError('保存的账号需要重新登录')
+
     def switch(self, value):
         self.require_managed_writes()
         if value.get('confirmed') is not True or value.get('tasksConfirmed') is not True:
@@ -1024,6 +1282,10 @@ class Accounts:
                 return self.public()
             # One local account home always verifies CLI effectiveness.
             self.assert_editable()
+            if row['kind'] == 'api':
+                self.api_credentials(row)
+            else:
+                self._saved_login(row)
             if sync.switch_live_api(row, request_id):
                 return self.public()
             if self.info.current().get('id') == row['id']:
@@ -1108,21 +1370,48 @@ class Accounts:
                                      and self.desktop_preparation.get('taskStateUnavailable') is True):
                 raise ValueError('请先核验原生连接初始化的任务状态，再确认是否继续')
             self.idle(pending_only=True)
-            executable = self.index.get('desktopExecutable') or DesktopApp.discover(self.runtime)
+            runtime = self.runtime
+            executable = self.index.get('desktopExecutable') or DesktopApp.discover(runtime)
             if not executable:
-                executable = DesktopApp.scan(self.runtime, self.home)
+                executable = DesktopApp.scan(runtime, self.home)
             app = DesktopApp(executable, self.home)
-            app.validate(self.runtime)
+            app.validate(runtime)
             from bridge.clients.codex.desktop_runtime import validate_runtime, launcher_settings
-            validate_runtime(self.runtime)
+            validate_runtime(runtime)
             launcher_settings(app.executable)
             self.state = {'phase': 'preparing', 'operation': 'desktopRuntime', 'requestId': request_id, 'error': None}
             self.phase('preparing')
-            self.thread = threading.Thread(target=self._initialize_desktop_runtime, args=(app, acknowledged), daemon=True)
+            self.thread = threading.Thread(target=self._initialize_desktop_runtime, args=(app, acknowledged),
+                                           kwargs={'runtime':runtime}, daemon=True)
             self.thread.start()
             return self.public()
 
-    def prepare_desktop_runtime(self, app, *, cancelled=lambda: False, allow_cold_start=True):
+    @staticmethod
+    def _check_component_state(state, owner):
+        if ((state.get('threadGoal') or state.get('goal') or {}).get('status') == 'active'
+                or state.get('backgroundTerminals')):
+            raise ValueError('Codex 仍有目标或后台任务在运行')
+
+    def _check_component_idle(self):
+        # The exclusive operation gate protects in-flight writes in both modes.
+        # Durable intents can outlive the writer and only veto automatic restarts.
+        for source in [self.bridge, *self.bridge.remote_bridges.values()]:
+            for name, field in (('goal_commands', 'state'), ('message_actions', 'status'), ('submissions', 'status')):
+                if any(row.get(field) in ('queued', 'unknown', 'pending', 'sent')
+                       for row in list(getattr(source, name, {}).values())):
+                    raise ValueError('有待核对的聊天操作，请处理后再更新接入组件')
+            with source.lock:
+                live = list(source.live.values())
+            for session in live:
+                if not session.condition.acquire(False):
+                    raise ValueError('Codex 正在同步会话')
+                try:
+                    if session.connected and session.has_work():
+                        raise ValueError('Codex 仍有任务或待确认操作')
+                finally:
+                    session.condition.release()
+
+    def prepare_desktop_runtime(self, app, *, cancelled=lambda: False, allow_cold_start=True, force_update=None):
         """Startup preparation; return True only when a passive retry is safe.
 
         Waiting does not change account state or hold a gate between attempts.
@@ -1134,22 +1423,27 @@ class Accounts:
             return False
         from bridge.clients.codex.desktop_runtime import takeover_disabled
         if takeover_disabled(self.home):
+            if self.component_update:
+                self.component_update.clear()
             self.launch_registration = None
             self.desktop_preparation = {'state':'disabled'}
             return False
-        if sys.platform == 'darwin':
-            from bridge.clients.codex.desktop_runtime import repair_ordinary_launch, DesktopRuntimeBusy
-            try:
-                # Future launches do not touch the current writer. In particular,
-                # an account operation or unknown task must not block registration.
-                registration = repair_ordinary_launch(self.home, app.executable, self.runtime,
-                    cancelled=lambda: self.bridge.closed.is_set() or cancelled())
-                self.launch_registration = registration
-            except DesktopRuntimeBusy:
-                self.launch_registration = {'state': 'waiting'}
-            except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
-                self.launch_registration = {'state': 'failed', 'error': str(exc)}
+        from bridge.clients.codex.desktop_runtime import repair_ordinary_launch, DesktopRuntimeBusy
+        try:
+            # Future launches do not touch the current writer. In particular,
+            # an account operation or unknown task must not block registration.
+            registration = repair_ordinary_launch(self.home, app.executable, self.runtime,
+                cancelled=lambda: self.bridge.closed.is_set() or cancelled())
+        except DesktopRuntimeBusy:
+            registration = {'state': 'waiting'}
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+            registration = {'state': 'failed', 'error': str(exc)}
+        self.launch_registration = registration
         if not self.gate.acquire(timeout=0):
+            if self.component_update:
+                self.component_update.blocked()
+            if force_update is not None:
+                raise ValueError('Codex 正在处理其他操作，请稍后重试')
             self.desktop_preparation = {'state': 'waiting', 'reason': '等待当前操作结束后自动准备原生侧聊'}
             return True
         try:
@@ -1157,15 +1451,20 @@ class Accounts:
                 return False
             self.assert_editable()
             return self._initialize_desktop_runtime(app, automatic=True, cancelled=cancelled,
-                                                    allow_cold_start=allow_cold_start)
+                                                    allow_cold_start=allow_cold_start, registration=registration,
+                                                    force_update=force_update)
         except ValueError as exc:
+            if self.component_update:
+                self.component_update.blocked()
+            if force_update is not None:
+                raise
             self.desktop_preparation = {'state': 'waiting', 'reason': str(exc)}
             return True
         finally:
             self.gate.release()
 
-    def _initialize_desktop_runtime(self, app, acknowledged=False, *, automatic=False, cancelled=lambda: False,
-                                    allow_cold_start=True):
+    def _initialize_desktop_runtime(self, app, acknowledged=False, *, runtime=None, automatic=False, cancelled=lambda: False,
+                                    allow_cold_start=True, registration=None, force_update=None):
         from bridge.clients.codex.desktop_runtime import configure, connect, initialization_lock, process_identity, DesktopRuntimeBusy
         from bridge.clients.codex.desktop_runtime import preparation, record_preparation, settings
         from bridge.clients.codex.app_server import AppServerUnavailable
@@ -1210,13 +1509,15 @@ class Accounts:
             if any(identity['image'] != os.path.normcase(str(app.executable)) for identity in identities.values()):
                 raise ValueError('Codex 桌面进程身份已变化，请重新初始化连接')
             launch_commands = commands(main) if main else {}
+            missing_launcher = False
             for pid, identity in identities.items():
                 record = ({'processStartTime': str(identity['created'])} if sys.platform == 'win32' else
                           {'processIdentity': {'bootId': identity['bootId'], 'startTicks': identity['birth'][0]}} if sys.platform == 'linux' else
                           {'processIdentity': {'uniqueId': identity['birth'][0], 'startSeconds': identity['started'][0],
                                                'startMicroseconds': identity['started'][1]}})
                 environment, _ = read_process_environment(pid, record, app.executable,
-                    ('CODEX_HOME', 'CODEX_SQLITE_HOME', 'CODEX_ELECTRON_USER_DATA_PATH', 'HOME', 'USERPROFILE'))
+                    ('CODEX_HOME', 'CODEX_SQLITE_HOME', 'CODEX_ELECTRON_USER_DATA_PATH', 'HOME', 'USERPROFILE', 'CODEX_CLI_PATH'))
+                missing_launcher = not environment.get('CODEX_CLI_PATH')
                 user_home = environment.get('USERPROFILE' if sys.platform == 'win32' else 'HOME') or Path.home()
                 home = Path(environment.get('CODEX_HOME') or Path(user_home)/'.codex').resolve()
                 sqlite_home = Path(environment.get('CODEX_SQLITE_HOME') or home).resolve()
@@ -1226,39 +1527,93 @@ class Accounts:
                     raise ValueError('运行中的 Codex 使用其他配置目录，不能初始化此接入')
                 if process_identity(pid) != identity:
                     raise ValueError('Codex 桌面进程身份已变化，请重新初始化连接')
-            return state, identities
+            return state, identities, missing_launcher
 
+        from bridge.clients.codex import desktop_runtime
+        from bridge.clients.component_update import CHANGED
+        update = self.component_update if automatic else None
+        target = None
         try:
             with self.gate, self.bridge.account.lock, initialization_lock(self.home):
                 assert_no_pending_quit(self.home)
                 preparation_error = None
                 if automatic:
-                    from bridge.clients.codex.desktop_runtime import takeover_disabled
+                    from bridge.clients.codex.desktop_runtime import takeover_disabled, owns_registration
                     if takeover_disabled(self.home):
+                        if update:
+                            update.clear()
                         self.desktop_preparation = {'state':'disabled'}
                         return False
                     self.desktop_preparation = {'state': 'checking'}
                     # Recheck under the shared initialization lock: another
                     # gateway may have prepared this same App in the meantime.
+                    configured = settings(self.home)
                     try:
                         client = connect(self.home, self.runtime)
                     except (OSError, ValueError, AppServerUnavailable):
                         client = None
-                    if client is not None:
-                        client.close()
-                        prior = preparation(self.home)
-                        if prior and prior['state'] == 'pending':
-                            record_preparation(self.home, prior['requestId'], complete=True)
-                        self.desktop_preparation = {'state': 'ready', **ordinary_launch()}
-                        return False
+                    if configured and not owns_registration(configured):
+                        if update:
+                            update.clear()
+                        if force_update is not None:
+                            if client is not None:
+                                client.close()
+                            raise ValueError(CHANGED)
+                        # A second gateway can use an existing attachment, but a
+                        # failed probe does not grant it ownership of the App.
+                        if client is not None:
+                            client.close()
+                            self.desktop_preparation = {'state': 'ready'}
+                        else:
+                            self.desktop_preparation = {'state': 'waiting', 'reason': '等待已登记的网关恢复 Codex 连接'}
+                        return client is None
                     prior = preparation(self.home)
+                    if client is not None:
+                        try:
+                            ipc = getattr(client, 'client', None)
+                            if prior and prior['state'] == 'pending':
+                                previous = prior.get('upgradeFrom')
+                                if previous and not desktop_runtime.upgraded(ipc, previous):
+                                    raise ValueError('上次接入组件更新尚未生效，请检查原生连接；不会自动重复重启')
+                                record_preparation(self.home, prior['requestId'], complete=True)
+                            staged = (registration or {}).get('state') == 'ready'
+                            if update and not staged:
+                                update.blocked()
+                            if update and staged:
+                                target = desktop_runtime.update_target(self.home, configured, ipc)
+                                if target:
+                                    update.offer(target)
+                                else:
+                                    update.clear()
+                        finally:
+                            client.close()
+                        if not target or not update.should_check(force_update):
+                            if force_update is not None:
+                                raise ValueError(CHANGED)
+                            launch = {'ordinaryLaunch': True} if staged else ordinary_launch()
+                            self.desktop_preparation = {'state': 'ready', **launch}
+                            return False
+                    elif force_update is not None:
+                        raise ValueError(CHANGED)
+                    elif update:
+                        update.blocked()
                     if prior and prior['state'] == 'pending':
                         self.desktop_preparation = {'state': 'failed', 'reason': '上次原生连接准备结果待核对，请在账号管理中重新准备；不会自动重复重启'}
                         return False
-                    app.validate(self.runtime)
+                    if not target and configured and prior and prior['state'] == 'complete':
+                        # A failed handshake can indicate an older or starting
+                        # adapter. Never restart its App to pick up an upgrade.
+                        from bridge.clients.codex.desktop_runtime import wait_stopped
+                        try:
+                            wait_stopped(self.home, timeout=0)
+                        except (OSError, ValueError, KeyError, TypeError):
+                            self.desktop_preparation = {'state': 'waiting', 'reason': '等待当前 Codex 连接恢复或正常退出'}
+                            return True
+                    runtime = self.runtime
+                    app.validate(runtime)
                     from bridge.clients.codex.desktop_runtime import validate_runtime, launcher_settings
                     try:
-                        validate_runtime(self.runtime)
+                        validate_runtime(runtime)
                         launcher_settings(app.executable)
                     except ValueError as exc:
                         # An unsupported shared transport must not prevent an
@@ -1267,58 +1622,101 @@ class Accounts:
                         if settings(self.home) is not None:
                             raise
                         preparation_error = exc
-                state, identities = observed()
+                state, identities, missing_launcher = observed()
+                if not automatic and state['running'] and identities:
+                    from bridge.clients.codex.desktop_runtime import restore_live_takeover, owns_registration
+                    if restore_live_takeover(self.home, next(iter(identities.values())), runtime):
+                        launch = ordinary_launch() if owns_registration(settings(self.home) or {}) else {}
+                        self.desktop_preparation = {'state': 'ready', **launch}
+                        self.phase('complete', error=None)
+                        return False
+                if target and list(identities.values()) != [target[1]]:
+                    raise ValueError(CHANGED)
                 if automatic and not state['running'] and not allow_cold_start:
                     self.desktop_preparation = {'state': 'waiting', 'reason': '等待 Codex 启动后自动恢复原生连接'}
                     return True
                 if preparation_error and state['running']:
                     raise preparation_error
                 try:
-                    self.bridge.assert_desktop_idle(allow_stopped_app=not state['running'], desktop_only=True,
-                        desktop_executable=app.executable,
-                        **({'timeout': 3} if automatic else {}))
+                    if force_update is None:
+                        if target:
+                            self._check_component_idle()
+                        self.bridge.assert_desktop_idle(allow_stopped_app=not state['running'], desktop_only=True,
+                            desktop_executable=app.executable,
+                            **({'validate_state': self._check_component_state} if target else {}),
+                            **({'timeout': 3} if automatic else {}))
                 except (TaskStateUnavailable, TaskAuditIncomplete) as exc:
+                    audit = {'taskStateUnavailable': True}
+                    if getattr(exc, 'ssh_host', None):
+                        audit['auditHostId'] = exc.ssh_host
                     if automatic:
-                        self.desktop_preparation = {'state': 'waiting', 'reason': str(exc), 'taskStateUnavailable': True}
+                        if target:
+                            update.blocked()
+                        if missing_launcher and prior and prior['state'] == 'complete' and 'auditHostId' not in audit:
+                            self.unattached_desktop = next(iter(identities.values()))
+                            audit['launcherMissing'] = True
+                        self.desktop_preparation = {'state': 'waiting', 'reason': str(exc), **audit}
                         return True
                     if not acknowledged:
-                        self.phase('failed', error=str(exc), taskStateUnavailable=True)
+                        self.phase('failed', error=str(exc), **audit)
                         return
                     # Consent covers unknown tasks, never a new queued/unknown
                     # write or a known busy owner found by the fresh audit.
                     self.idle(pending_only=True)
                 except ValueError as exc:
-                    if not automatic:
+                    if not automatic or force_update is not None:
                         raise
+                    if target:
+                        update.blocked()
+                        self.desktop_preparation = {'state': 'ready', 'ordinaryLaunch': True}
+                        return True
                     self.desktop_preparation = {'state': 'waiting', 'reason': str(exc)}
                     return True
-                current, current_identities = observed()
+                current, current_identities, _ = observed()
                 if identities != current_identities or set(state['pids']) != set(current['pids']):
                     raise ValueError('Codex 桌面进程已变化，请重新初始化连接')
+                if not preparation_error and self.runtime != runtime:
+                    raise ValueError('Codex 运行时已变化，请重新准备连接')
                 from bridge.clients.codex.desktop_runtime import legacy_cli_paths
                 prior_cli_paths = legacy_cli_paths(self.home, app.executable) if not automatic else ()
                 if automatic:
                     if self.bridge.closed.is_set() or cancelled():
+                        if update:
+                            update.blocked()
                         return False
+                    if target:
+                        desktop_runtime.check_update_target(self.home, configured, target)
+                        if force_update is None:
+                            self._check_component_idle()
+                        if self.bridge.closed.is_set() or cancelled() or not update.begin(target, force_update):
+                            self.desktop_preparation = {'state': 'ready', 'ordinaryLaunch': True}
+                            return True
                     self.state = {'phase': 'preparing', 'operation': 'desktopRuntime', 'automatic': True,
                                   'requestId': str(uuid.uuid4()), 'error': None}
                     self.phase('preparing')
                     self.desktop_preparation = {'state': 'preparing'}
                 # This receipt must precede stop/configure/start and live beside
                 # the shared lock, not in a gateway-specific account directory.
-                record_preparation(self.home, self.state['requestId'])
+                record_preparation(self.home, self.state['requestId'], **({'upgrade_from': target[0]} if target else {}))
                 if state['running']:
                     self.phase('stopping')
-                    stop_client(descriptor, state=current)
+                    if force_update is not None:
+                        from bridge.clients.lifecycle import force_stop_client
+                        force_stop_client(descriptor, state=current)
+                    else:
+                        stop_client(descriptor, state=current)
                     self.wait_stopped()
-                self.invalidate()
+                if target:
+                    self.bridge.suspend_observation()
+                else:
+                    self.invalidate()
                 if observed()[0]['running']:
                     raise ValueError('Codex 桌面已被重新启动，请重新初始化连接')
                 if automatic and (self.bridge.closed.is_set() or cancelled()):
                     raise ValueError('网关已停止准备，原生连接尚未完成；请在账号管理中重新准备')
                 if not preparation_error:
                     self.phase('applying')
-                    configure(self.home, app.executable, self.runtime)
+                    configure(self.home, app.executable, runtime)
                     if not automatic:
                         self.repair_native_cli_environment(prior_cli_paths)
                 if automatic and (self.bridge.closed.is_set() or cancelled()):
@@ -1327,20 +1725,35 @@ class Accounts:
                 app.start()
                 self.phase('verifying')
                 self.wait_ready(app, native_runtime=not preparation_error)
+                if target:
+                    # During startup the public IPC socket can win the race
+                    # against the authenticated hosted endpoint. Refresh only
+                    # the follower, never quit or relaunch the native App again.
+                    if not desktop_runtime.upgraded(self.bridge.ipc, target[0]) and self.bridge.ipc.endpoint_changed() is True:
+                        self.bridge.suspend_observation()
+                        self.bridge.ipc.connect()
+                    if not desktop_runtime.upgraded(self.bridge.ipc, target[0]):
+                        raise ValueError('新版接入组件尚未完成握手，请检查 Codex 连接')
+                    update.clear()
                 record_preparation(self.home, self.state['requestId'], complete=True)
                 self.phase('complete', error=None)
                 self.desktop_preparation = ({'state': 'failed', 'reason': str(preparation_error)}
                                             if preparation_error else {'state': 'ready', **ordinary_launch()})
                 return False
         except Exception as exc:
+            if update:
+                update.failed()
             # Keep a successfully saved configuration available for an explicit
             # retry. Never force-stop or automatically start the App a second time.
-            if automatic and isinstance(exc, DesktopRuntimeBusy) and self.desktop_preparation.get('state') != 'preparing':
+            if (automatic and force_update is None and isinstance(exc, DesktopRuntimeBusy)
+                    and self.desktop_preparation.get('state') != 'preparing'):
                 self.desktop_preparation = {'state': 'waiting', 'reason': str(exc)}
                 return True
             if not automatic or self.desktop_preparation.get('state') == 'preparing':
                 self.phase('failed', error=str(exc))
             self.desktop_preparation = {'state': 'failed', 'reason': str(exc)}
+            if force_update is not None:
+                raise ValueError(str(exc)) from exc
             return False
 
     def repair_native_cli_environment(self, prior_paths):
@@ -1389,7 +1802,7 @@ class Accounts:
             private_bytes(folder/'config.toml', base64.b64decode(before['config.toml']))
         changes = {'cli_auth_credentials_store': 'file', 'model_provider': 'openai', 'model_providers.bridge_api': None, 'openai_base_url': None}
         if row['kind'] == 'chatgpt':
-            private_bytes(folder/'auth.json', (self.directory(row['id'])/'auth.json').read_bytes())
+            private_bytes(folder/'auth.json', self._saved_login(row))
             changes['model_providers.openai'] = None
             # Saved chats may still use this ID. Keep an official-auth alias so
             # the desktop can resume them normally without migrating projects.
@@ -1397,7 +1810,7 @@ class Accounts:
                 'name': 'OpenAI', 'wire_api': 'responses',
                 'requires_openai_auth': True, 'supports_websockets': True}
         else:
-            secret = read_json(self.directory(row['id'])/'api.json', {})['key']
+            _, secret = self.api_credentials(row)
             private_json(folder/'auth.json', {'auth_mode': 'apikey', 'OPENAI_API_KEY': secret})
             changes.update(model_provider='bridge_api', model=row['model'], service_tier=None)
             provider = {'name': 'Bridge API', 'base_url': row['baseUrl'], 'wire_api': 'responses',
@@ -1512,12 +1925,22 @@ class Accounts:
             self.phase('failed', error=str(exc))
 
     def _apply_switch(self, row, app):
+        from bridge.features.accounts.cli_sync import LocalCliSync
+        from bridge.features.sessions.cli_maintenance import CliTasksPending
+        local_cli = LocalCliSync(self.bridge)
+        confirmed = self.state.get('sharedDaemonConfirmed') is True
         before = None
         stopped = False
+        checking_shared = False
+        wrote_config = False
         try:
             before = self.snapshot_files()
             self.retain_current(before)
             folder = self.prepare(row, before)
+            if confirmed:
+                checking_shared = True
+                local_cli.check_shared_daemon_switch(confirmed=True)
+                checking_shared = False
             backup = {'files': before, 'activeId': self.index.get('activeId'), 'desktopExecutable': str(app.executable)}
             private_json(self.root/'rollback.json', backup)
             self.phase('stopping')
@@ -1535,15 +1958,16 @@ class Accounts:
                 self.retain_current(before)
             if changed:
                 folder = self.prepare(row, before)
-            from bridge.features.accounts.cli_sync import LocalCliSync
-            local_cli = LocalCliSync(self.bridge)
-            local_cli.prepare_shared_daemon_switch(confirmed=self.state.get('sharedDaemonConfirmed') is True)
+            checking_shared = True
+            local_cli.prepare_shared_daemon_switch(confirmed=confirmed)
             local_cli._codex_idle()
+            checking_shared = False
             self.phase('applying')
             self.require_managed_writes()
             if self.snapshot_files() != before:
                 raise ValueError('接入配置被外部工具修改，已停止覆盖')
             private_bytes(self.home/'config.toml', (folder/'config.toml').read_bytes())
+            wrote_config = True
             backup['writtenConfig'] = base64.b64encode((folder/'config.toml').read_bytes()).decode('ascii')
             private_json(self.root/'rollback.json', backup)
             self.require_managed_writes()
@@ -1561,8 +1985,6 @@ class Accounts:
                 self.mark_active(row['id'])
                 if self.state.get('cliSync', {}).get('status') == 'pending':
                     try:
-                        from bridge.features.accounts.cli_sync import LocalCliSync
-                        local_cli = LocalCliSync(self.bridge)
                         local_cli._codex_idle()
                         local_cli.verify('codex', row)
                         self.state['cliSync'] = {'status': 'verified'}
@@ -1571,28 +1993,38 @@ class Accounts:
                                                  'sharedConfigChanged': True}
                 self.phase('complete')
             (self.root/'rollback.json').unlink(missing_ok=True)
-        except Exception:
+        except Exception as exc:
+            # Runtime errors may contain thread identifiers, paths or login data.
+            reason = None
+            if checking_shared:
+                reason = ('共享服务有任务或任务状态未知，请在原客户端检查后重试' if isinstance(exc, CliTasksPending)
+                          else '无法确认 Codex 共享服务可以安全退出，请检查服务状态和版本')
             if stopped and before is not None:
                 try:
-                    self.require_managed_writes()
-                    expected = backup.get('writtenConfig', before['config.toml'])
-                    if self.snapshot_files()['config.toml'] != expected:
-                        raise ValueError('配置已被其他工具修改，禁止覆盖恢复')
                     self.phase('restoring')
-                    app.stop(provider='codex')
-                    self.wait_stopped()
-                    self.require_managed_writes()
-                    if self.snapshot_files()['config.toml'] != expected:
-                        raise ValueError('配置已被其他工具修改，禁止覆盖恢复')
-                    self.restore_files(before)
+                    if wrote_config:
+                        self.require_managed_writes()
+                        expected = backup['writtenConfig']
+                        if self.snapshot_files()['config.toml'] != expected:
+                            raise ValueError('配置已被其他工具修改，禁止覆盖恢复')
+                        app.stop(provider='codex')
+                        self.wait_stopped()
+                        self.require_managed_writes()
+                        if self.snapshot_files()['config.toml'] != expected:
+                            raise ValueError('配置已被其他工具修改，禁止覆盖恢复')
+                        self.restore_files(before)
+                    # Before the first write another client may have refreshed
+                    # its login. Reopen Desktop without rolling those files back.
                     self.invalidate()
-                    app.start()
+                    if wrote_config or not app.processes():
+                        app.start()
                     self.wait_ready(app)
-                    with self.lock:
-                        self.mark_active(backup['activeId'])
+                    if wrote_config:
+                        with self.lock:
+                            self.mark_active(backup['activeId'])
                     if self.state.get('cliSync', {}).get('status') == 'pending':
                         self.state['cliSync'] = {'status': 'not-applied', 'desktopStatus': 'restored'}
-                    self.phase('restored', error='切换未完成，已恢复原接入；请检查桌面程序或重新登录')
+                    self.phase('restored', error=reason or '切换未完成，已恢复原接入；请检查桌面程序或重新登录')
                     (self.root/'rollback.json').unlink(missing_ok=True)
                 except Exception:
                     if self.state.get('cliSync', {}).get('status') == 'pending':
@@ -1603,7 +2035,7 @@ class Accounts:
                            else '切换未执行，请检查账号登录、配置限制和桌面程序路径')
                 if self.state.get('cliSync', {}).get('status') == 'pending':
                     self.state['cliSync'] = {'status': 'not-applied', 'desktopStatus': 'failed'}
-                self.phase('failed', error=message)
+                self.phase('failed', error=reason or message)
         finally:
             shutil.rmtree(self.root/'prepared', ignore_errors=True)
 

@@ -33,3 +33,5 @@ Windows 清单失效依据补充当前用户的包注册指纹。原生 GetPacka
 后续同身份跟随：安装更新 22 项、Windows 原生注册包装 8 项与发现 19 项通过，覆盖模糊身份、buffer 变化、查询失败、锁内选项变化及保留模型/账号资料之外的安装边界。Windows 实机只读查询返回 Codex、Claude 当前注册包，与 Get-AppxPackage 结果一致；没有退出或升级应用，不能视为全部商店升级流程实测。原生回执位于本轮 .tmp/recovery-20261116/windows-registration-proof.json。
 
 运行时接线的目录、账号、桌面入口与消费者 132 项检查通过，补充失败保留和更新间隙后运行时及安装跟随 43 项通过。Windows 真实文件系统隔离验证 13 项通过，确认 bin 根 mtime 不变时仍能识别程序稍后到位和同路径替换；仅删除本次夹具，未操作实际 App 或账号。回执位于 .tmp/recovery-20261116/windows-runtime-stamp-proof.json。
+
+[手动指定程序路径](../feature/2026-12-29-desktop-application-paths.md)沿用安装发现记录，选中的程序失效时可恢复自动识别。

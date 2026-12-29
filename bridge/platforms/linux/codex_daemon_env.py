@@ -1,7 +1,19 @@
 """Read selected initial variables from a verified same-user Linux daemon."""
 
 import os
+import re
+import signal
 from pathlib import Path
+
+
+def catches_hangup(pid):
+    """SigCgt excludes default and ignored signals. The caller verifies the generation."""
+    try:
+        status = (Path('/proc') / str(pid) / 'status').read_text()
+        mask, = (line.split(':', 1)[1].strip() for line in status.splitlines() if line.startswith('SigCgt:'))
+        return bool(re.fullmatch('[0-9a-fA-F]{16}', mask) and int(mask, 16) & (1 << (signal.SIGHUP - 1)))
+    except (OSError, ValueError):
+        return False
 
 
 def _identity(pid):

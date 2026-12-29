@@ -138,6 +138,7 @@
     return;
   }
   startWhenParsed.started = true;
+  var archive = document.documentElement.hasAttribute?.('data-bridge-offline');
   var root = document.getElementById('bootstrap-status');
   var title = document.getElementById('bootstrap-title');
   var message = document.getElementById('bootstrap-message');
@@ -227,11 +228,13 @@
     if (typeof navigator !== 'undefined') lines.push(String(navigator.userAgent || '').slice(0, 256));
     return lines.join('\n');
   }
-  function fail(kind) {
+  function fail(kind, status) {
     if (complete) return false;
     if (stopped) return true;
     stopped = true;
     failureKind = kind;
+    var http = Number.isInteger(status) && status >= 400 && status < 600;
+    if (http) lastFailure = {kind: 'HTTP ' + status};
     cancelPending();
     root.hidden = false;
     root.setAttribute('data-state', 'failed');
@@ -241,9 +244,32 @@
       ? text('配对请求结果尚未确认。可重新加载查看连接状态；若仍未登录，请重新扫描新的配对码。', 'The pairing result is not confirmed. Reload to check the connection; if you are still signed out, scan a new pairing code.')
       : kind === 'script'
       ? text('部分页面组件未能启动。请重新加载；若仍失败，请检查网络或更新浏览器。', 'Some page components could not start. Reload the page; if it still fails, check your connection or update your browser.')
+      : phase === 'auth' && kind === 'connection'
+        ? window.BridgeCloudWorkbench && (status === 401 || status === 403)
+          ? text('云连接验证未通过。请返回电脑列表，重新打开这台电脑。', 'Cloud verification failed. Go back to your computers and reopen this computer.')
+          : window.BridgeDirect && status === 502
+            ? text('无法验证电脑连接。请先检查网络和网关。首次连接局域网时，请扫描电脑上的配对二维码。', 'Could not verify the computer. Check the network and gateway. For your first LAN connection, scan the pairing code on the computer.')
+            : text('无法连接网关，请检查网络后重新加载。', 'Could not reach the gateway. Check your connection and reload.')
       : phase === 'auth'
         ? text('等待网关响应时间较长。请检查网络和电脑网关，再重新加载。', 'The gateway is taking longer to respond. Check your connection and computer gateway, then reload.')
         : text('页面资源加载时间较长。请检查网络后重新加载。', 'Page resources are taking longer to load. Check your connection, then reload.');
+    if (archive) {
+      phase = 'archive';
+      title.textContent = text('无法读取本机离线记录', 'Cannot read offline history');
+      message.textContent = text('请重试或退出离线记录浏览。', 'Retry or exit offline history.');
+      var exit = document.createElement('button');
+      exit.textContent = text('退出离线记录浏览', 'Exit offline history');
+      exit.onclick = function () {
+        if (location.origin === 'https://offline-reader.invalid' && /BridgeMobile\/\S+-Android\b/.test(navigator.userAgent)) {
+          location.replace('/close-history');
+          return;
+        }
+        var command = {id:'0', action:'close'};
+        if (window.OfflineChatHost) window.OfflineChatHost.postMessage(JSON.stringify(command));
+        else window.webkit.messageHandlers.offlineChat.postMessage(command);
+      };
+      retry.after(exit);
+    }
     diagnosticText.textContent = diagnostics();
     details.hidden = false;
     return true;
@@ -252,6 +278,7 @@
     if (complete || stopped) return;
     root.setAttribute('data-state', 'recovering');
     root.setAttribute('aria-busy', 'true');
+    if (archive) return;
     title.textContent = text('正在恢复连接…', 'Restoring your connection…');
     message.textContent = text('连接暂时较慢，正在等待恢复，请稍候。', 'The connection is taking a moment. Waiting for it to recover.');
   }
@@ -488,7 +515,7 @@
     window.removeEventListener('unhandledrejection', onRejection);
   }
   title.textContent = text('聊天', 'Chats');
-  message.textContent = text('正在连接…', 'Connecting…');
+  message.textContent = archive ? text('正在读取本机记录…', 'Reading offline history…') : text('正在连接…', 'Connecting…');
   document.getElementById('bootstrap-details-label').textContent = text('查看详情', 'View details');
   details.hidden = true;
   retry.textContent = text('重新加载', 'Reload');
@@ -504,7 +531,7 @@
   window.addEventListener('pagehide', function (event) { if (!event.persisted) { stopped = true; cancelPending(); } });
   beginPhase();
   window.BridgeBootstrap = {waitingForAuth: waitingForAuth, pairingSubmitted: pairingSubmitted,
-    failed: function () { return fail('connection'); }, ready: ready, readAuth: readAuth};
+    failed: function (status, timedOut) { return fail(timedOut ? 'timeout' : 'connection', status); }, ready: ready, readAuth: readAuth};
   if (document.readyState !== 'complete') document.addEventListener('DOMContentLoaded', loadResources, {once: true});
   else loadResources();
 })();

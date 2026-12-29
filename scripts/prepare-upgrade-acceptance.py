@@ -9,13 +9,18 @@ import subprocess
 import sys
 import urllib.request
 
-BASE = '4fff15109d6a67d88e42c9577a76db5f843e0ea8'
-VERSION = '2.2.3'
+BASE = 'ae665c0718755ae1fae297682079445f13f6fbf3'
+VERSION = '2.2.4'
 BASELINES = (('2.2.1', 'old', False), ('2.2.2-preview.1', 'preview1', True),
              ('2.2.2-preview.2', 'preview2', True), ('2.2.2-preview.3', 'preview3', True),
-             ('2.2.2-preview.4', 'preview4', True), ('2.2.2', 'previous-stable', False),
+             ('2.2.2-preview.4', 'preview4', True), ('2.2.3', 'previous-stable', False),
              ('2.2.3-preview.3', 'previous-preview', True),
-             ('2.2.3-preview.4', 'current-preview', True))
+             ('2.2.3-preview.4', 'current-preview', True),
+             ('2.2.4-preview.1', 'preview-224-1', True),
+             ('2.2.4-preview.2', 'preview-224-2', True),
+             ('2.2.4-preview.3', 'preview-224-3', True),
+             ('2.2.4-preview.4', 'preview-224-4', True),
+             ('2.2.4-preview.5', 'preview-224-5', True))
 ACCEPTANCE_FILES = {'scripts/prepare-upgrade-acceptance.py', 'scripts/smoke-published-upgrade.cjs',
                     'scripts/publish-preview-hotfix.cjs', 'tests/preview-hotfix.test.cjs',
                     '.github/workflows/preview4-desktop-assembly.yml',
@@ -31,11 +36,13 @@ ACCEPTANCE_FILES = {'scripts/prepare-upgrade-acceptance.py', 'scripts/smoke-publ
                     'mobile/ios/BridgeActivity/Info.plist',  # iOS-only metadata is absent from desktop packages.
                     'tests/published-upgrade.test.cjs', 'tests/test_published_upgrade.py',
                     'tests/test_ci_test_scope.py', 'tests/test_bridge.py', 'tests/test_hosted_desktop.py',
+                    'tests/test_antigravity_review.py', 'tests/test_antigravity_revert.py',
                     'tests/test_antigravity_reading.py', 'tests/test_retained_index_history.py',
                     'tests/test_history_control_separation.py', 'tests/test_progressive_loading.py',
                     'tests/browser/session-transfer-http.spec.cjs', 'tests/browser/chat-prefetch.spec.cjs',
                     'tests/desktop-appearance.test.cjs', 'tests/harmony-gateway-url.test.cjs',
                     'tests/test_claude_native_helper.py',
+                    'tests/test_windows_processes.py',  # Python 3.9 hard-link fixture only.
                     'tests/test_desktop.py', 'tests/test_desktop_discovery.py',
                     'tests/test_desktop_core_regressions.py', 'tests/test_goal_rpc.py',
                     'tests/test_notification_delivery_isolation.py',
@@ -47,7 +54,7 @@ ACCEPTANCE_FILES = {'scripts/prepare-upgrade-acceptance.py', 'scripts/smoke-publ
                     'tests/browser/turn-fold.browser.js',
                     'tests/browser/history-transfer-ui.spec.cjs', 'tests/browser/i18n.browser.js',
                     'tests/browser/offline-composer.spec.cjs',
-                    'tests/browser/shared-agent-conversation.spec.cjs',
+                    'tests/browser/shared-agent-conversation.spec.cjs', 'tests/browser/codex-initialization.browser.js',
                     'tests/test_wsl_manual_profiles.py', 'tests/test_cli_network_recovery.py',
                     'tests/test_wsl_entries.py', 'tests/browser/critical.spec.cjs',
                     'tests/browser/composer-toolbar.spec.cjs', 'tests/browser/quota-rings.spec.cjs', 'tests/browser/chat-list-density.browser.js',
@@ -120,7 +127,7 @@ def main():
         assets = {row['name']: row for row in release['assets']}
         names = {'Codex-Mobile-Bridge-' + version + '-' + suffix}
         # Windows uses NSIS for manual bootstrap, ZIP for the genuine Updater.
-        if suffix == 'Windows-x64-Setup.exe' and version in ('2.2.1', '2.2.2-preview.4', '2.2.2', '2.2.3-preview.3', '2.2.3-preview.4'):
+        if suffix == 'Windows-x64-Setup.exe' and version in ('2.2.1', '2.2.2-preview.4', '2.2.3', '2.2.3-preview.3', '2.2.3-preview.4', '2.2.4-preview.1', '2.2.4-preview.2', '2.2.4-preview.3', '2.2.4-preview.4', '2.2.4-preview.5'):
             names.add('Codex-Mobile-Bridge-' + version + '-Windows-x64.zip')
         filenames = ['SHA256SUMS.txt', 'bridge-update.json', *sorted(names)]
         for filename in filenames:
@@ -146,10 +153,10 @@ def main():
     (work / 'provenance.json').write_text(json.dumps({'source': source, 'candidateRun': run['html_url'],
         'buildSource': build_source, 'sourceEquivalentChanges': build_changes,
         'baselines': baselines, 'acceptanceOnlyChanges': changed,
-        'mode': 'original-preview3-preview4-and-stable-updaters-to-ci-candidate-on-macos-windows; older-baselines-manual; updater-return-previous-stable',
+        'mode': 'original-preview3-preview4-224p1-224p2-224p3-224p4-224p5-and-stable-updaters-to-ci-candidate-on-macos-windows; older-baselines-manual; updater-return-previous-stable',
         'candidateManifest': 'same-run CI signature using original shipped public key; no release publication',
         'catalogue': 'fixture release directory; original official baseline manifests/packages and signed CI candidate'}, indent=2) + '\n')
-    print('Verified official stable and preview1 through original preview4 packages and exact candidate build provenance')
+    print('Verified official stable and preview packages through 2.2.4-preview.5 and exact candidate build provenance')
 
 
 if __name__ == '__main__':

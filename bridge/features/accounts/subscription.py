@@ -41,7 +41,7 @@ def claims(token):
         return {}
 
 
-def request_json(path, token, query=None):
+def request_json(path, token, query=None, *, account_id=None):
     url = 'https://chatgpt.com/backend-api/' + path
     if query:
         url += '?' + urlencode(query)
@@ -49,6 +49,8 @@ def request_json(path, token, query=None):
                                    'User-Agent': 'Codex-Mobile-Bridge', 'Referer': 'https://chatgpt.com/',
                                    'x-openai-target-path': '/backend-api/'+path,
                                    'x-openai-target-route': '/backend-api/'+path})
+    if account_id:
+        request.add_header('ChatGPT-Account-ID', account_id)
     opener = build_opener(NoRedirect(), HTTPSHandler(context=client_context()))
     with opener.open(request, timeout=8) as response:
         payload = response.read(1024*1024+1)

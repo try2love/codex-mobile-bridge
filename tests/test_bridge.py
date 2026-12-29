@@ -15,6 +15,7 @@ from contextlib import closing
 from pathlib import Path, PureWindowsPath
 from unittest.mock import patch
 
+from device_signer import DeviceSigner
 from bridge.features.auth.auth import Auth, password_record
 from bridge.features.workspace.files import artifact_paths
 from bridge.api.httpd import GatewayServer
@@ -429,6 +430,20 @@ class IntegrationTests(unittest.TestCase):
                 'path': 'new-native-endpoint', 'generation': 'new-generation'}):
             self.assertTrue(ipc.endpoint_changed())
         self.assertIs(ipc.socket, original)
+
+    def test_verified_native_host_recovers_without_an_open_chat_or_old_socket(self):
+        ipc = self.bridge.ipc
+        ipc.codex_home = self.root
+        endpoint = {'path': self.fixture.path, 'generation': 'replacement', 'controlToken': 'fixture'}
+        with patch('bridge.clients.codex.desktop_runtime.hosted_endpoint', return_value=endpoint), \
+                patch('bridge.clients.codex.desktop_runtime.verify_hosted_peer') as verify:
+            self.assertFalse(self.bridge.desktop_connection_ready())
+            self.bridge._recover_desktop_transport()
+            self.assertTrue(self.bridge.desktop_connection_ready())
+            self.bridge._recover_desktop_transport()
+            verify.assert_called_once_with(ipc.socket, endpoint)
+            self.assertFalse(self.bridge.live)
+            self.opened_desktop.assert_not_called()
 
     def test_native_chat_unload_does_not_invalidate_another_chat_with_same_owner(self):
         session = self.bridge.session(THREAD)
@@ -1620,6 +1635,23 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(self.request('POST', '/api/clients', {'action': 'scan-wsl'}, headers)[0], 200)
         manager.scan_wsl.assert_called_once_with()
 
+    def test_wsl_environment_start_requires_protected_session_csrf_and_exact_target(self):
+        from unittest.mock import Mock
+        manager = self.server.desktop_sessions = Mock()
+        manager.start_wsl.return_value = {'clients': []}
+        route, body = '/api/clients/wsl/start', {'distribution': 'Ubuntu'}
+        self.assertEqual(self.request('POST', route, body)[0], 401)
+        headers = self.login()
+        self.assertEqual(self.request('POST', route, body, {'Cookie':headers['Cookie']})[0], 403)
+        self.assertEqual(self.request('POST', route, {**body,'command':'other'}, headers)[0], 400)
+        self.assertEqual(self.request('POST', route+'?start=all', body, headers)[0], 400)
+        manager.start_wsl.assert_not_called()
+        self.assertEqual(self.request('POST', route, body, headers)[0], 200)
+        manager.start_wsl.assert_called_once_with('Ubuntu')
+        with patch.dict(self.server.auth.config, mode='none'):
+            self.assertEqual(self.request('POST', route, body, headers)[0], 403)
+        manager.start_wsl.assert_called_once()
+
     def test_wsl_session_routes_require_its_app_instead_of_windows_codex(self):
         from unittest.mock import Mock
         identifier = 'wsl:' + 'a' * 32
@@ -2468,6 +2500,30 @@ class HttpTests(unittest.TestCase):
         self.assertTrue(body['connected'])
         self.assertEqual(calls, [THREAD])
 
+    def test_ssh_desktop_list_open_requires_exact_intent_and_csrf(self):
+        from types import SimpleNamespace
+        calls = []
+        self.server.bridge.reconnect_session = lambda tid, **kw: calls.append((tid, kw)) or SimpleNamespace(connected=True)
+        path = '/api/sessions/' + THREAD + '/reconnect'
+        body = {'activate': True, 'sshDesktop': True}
+        self.assertEqual(self.request('POST', path, body)[0], 401)
+        headers = self.login()
+        self.assertEqual(self.request('POST', path, body, {'Cookie': headers['Cookie']})[0], 403)
+        for invalid in ({'sshDesktop': True}, {**body, 'sshDesktop': 1}, {**body, 'rebuild': True},
+                        {**body, 'progressive': True}):
+            self.assertEqual(self.request('POST', path, invalid, headers)[0], 400)
+        self.assertEqual(calls, [])
+        self.assertEqual(self.request('POST', path, body, headers)[0], 200)
+        self.assertEqual(calls, [(THREAD, {'ssh_desktop': True})])
+        loaded = {'sshLoadedCli': True}
+        self.assertEqual(self.request('POST', path, loaded, {'Cookie': headers['Cookie']})[0], 403)
+        for invalid in ({**loaded, 'activate': True}, {**loaded, 'sshLoadedCli': 1}, {**loaded, 'sshDesktop': True},
+                        {**loaded, 'rebuild': True}, {**loaded, 'progressive': True}):
+            self.assertEqual(self.request('POST', path, invalid, headers)[0], 400)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.request('POST', path, loaded, headers)[0], 200)
+        self.assertEqual(calls[-1], (THREAD, {'ssh_loaded_cli': True}))
+
     def test_database_read_failure_has_actionable_http_error(self):
         from bridge.features.sessions.store import StoreUnavailable
         def unavailable(*args, **kwargs):
@@ -2497,11 +2553,15 @@ class HttpTests(unittest.TestCase):
         origin='https://codex.example.test:9443'
         host='codex.example.test:9443'
         self.server.origins.add(origin);self.server.hosts.add(host);self.server.secure_hosts.add(host)
-        headers={'Host':host,'Origin':origin}
+        device = DeviceSigner()
+        headers = {'Host': host, 'Origin': origin,
+                   'X-CMB-Device': device.sign(self.server, origin, 'POST', '/api/login')}
         status,response,body=self.request('POST','/api/login',{'username':'admin','password':'correct password test'},headers)
         self.assertEqual(status,200)
         self.assertIn('; Secure',response['Set-Cookie'])
         headers['Cookie']=response['Set-Cookie'].split(';')[0]
+        self.assertEqual(self.request('GET', '/api/sessions', headers=headers)[0], 401)
+        headers['X-CMB-Device'] = device.sign(self.server, origin, 'GET', '/api/sessions')
         self.assertEqual(self.request('GET','/api/sessions',headers=headers)[0],200)
         self.assertEqual(self.request('GET','/api/sessions',headers={**headers,'Host':'unconfigured.example','X-Forwarded-Host':host})[0],403)
 
@@ -2660,6 +2720,8 @@ class HttpTests(unittest.TestCase):
         headers = {'Host': host, 'Origin': origin}
         status, _, body = self.request('GET', '/api/auth', headers=headers)
         self.assertEqual(body['transport'], 'poll')
+        self.assertIn('deviceProof', body)
+        headers['X-CMB-Device'] = DeviceSigner().sign(self.server, origin, 'POST', '/api/login')
         status, response_headers, body = self.request('POST', '/api/login', {'username': 'admin', 'password': 'correct password test'}, headers)
         self.assertEqual(status, 200)
         self.assertIn('; Secure', response_headers['Set-Cookie'])

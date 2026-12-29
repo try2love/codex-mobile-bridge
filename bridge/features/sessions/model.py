@@ -3,13 +3,32 @@ import copy
 import json
 import re
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
-from urllib.request import url2pathname
 import ntpath
-from bridge.clients.codex.ipc_json import StoredString, join_text, json_body
+from bridge.features.accounts.models import supports_effort
+from bridge.features.sessions.stream_json import StoredString, join_text, json_body, keep_text
+from bridge.features.sessions.sleep import native_sleep, project_tool_sleep
 from bridge.features.sessions.tool_images import extract_tool_images, generated_image_content
 from bridge.features.sessions.store import items_array, native_file_changes, native_turn_file_changes, native_patch_counts
+from bridge.features.workspace.paths import file_uri_path
 
+
+def model_settings(catalog, model, effort, fast_mode=None):
+    """Resolve next-turn settings against this provider's exact model row."""
+    known = next((row for row in catalog.get('models', []) if row['id'] == model), None)
+    settings = {'model': model}
+    if effort is not None:
+        # Missing metadata still permits an explicit manual value, subject to native confirmation.
+        if not supports_effort(known, effort, manual=True):
+            raise ValueError("这个模型不支持所选推理强度")
+        settings['effort'] = effort
+    if fast_mode is not None:
+        # A failed refresh can carry the previous directory for display only.
+        if (catalog.get('modelError') or (catalog.get('cache') or {}).get('state') in ('stale', 'unavailable')
+                or (catalog.get('fastMode') or {}).get('allowed') is not True or not known or not known.get('fastTier')):
+            raise ValueError('当前账号、模型或工作区不支持 Fast 模式，请刷新模型设置')
+        # null can inherit a default. Explicitly opt out when disabling Fast.
+        settings['serviceTier'] = known['fastTier'] if fast_mode else 'default'
+    return settings
 
 
 def apply_patches(state, patches):
@@ -65,6 +84,21 @@ def ordered_turns(state):
                 seen.add(key)
                 turns.append(entities[key])
     return turns
+
+
+def prediction_turn(state):
+    """Only a completed, idle turn can offer a draft. Never use saved history."""
+    status = state.get('threadRuntimeStatus') or {}
+    goal = state.get('threadGoal') or state.get('goal')
+    if (not isinstance(status, dict) or status.get('type') != 'idle' or status.get('activeFlags')
+            or state.get('requests') or isinstance(goal, dict) and goal.get('status') == 'active'):
+        return None
+    turns = ordered_turns(state)
+    if turns and turns[-1].get('status') == 'completed':
+        turn_id = turns[-1].get('turnId')
+        if isinstance(turn_id, str) and 0 < len(turn_id) <= 128:
+            return turn_id
+    return None
 
 
 def text_content(content):
@@ -153,6 +187,8 @@ def user_display_text(text):
     if bounds is None:
         return text
     _, _, boundary, _ = bounds
+    if isinstance(text, StoredString):
+        return keep_text(text.slice(boundary, text.chars).strip("\r\n"))
     return text[boundary:].strip("\r\n")
 
 
@@ -188,12 +224,28 @@ def native_activity_type(item):
             'subAgentActivity': 'agent', 'collabAgentToolCall': 'collaboration'}.get(kind)
 
 
-def normalize_item(item, *, image_cache=None, include_body=True, retain_transfer_attachments=False):
+def reasoning_parts(item):
+    """Use the same visible text for process counts, previews and expanded rows."""
+    summary = item.get('summary')
+    if isinstance(summary, list):
+        parts = [part.get('text') if isinstance(part, dict) and part.get('type') in (None, 'summary_text')
+                 else part for part in summary]
+        text = [part for part in parts if isinstance(part, str) and part.strip()]
+        if text:
+            return text
+    content = item.get('content')
+    return [part for part in content if isinstance(part, str) and part.strip()] if isinstance(content, list) else []
+
+
+def normalize_item(item, *, image_cache=None, include_body=True, retain_transfer_attachments=False,
+                   turn=None, last=False):
     kind = item.get("type", "unknown")
     row = {"id": item.get("id"), "kind": kind, "status": item.get("status")}
     activity_type = native_activity_type(item)
     if activity_type:
         row['activityType'] = activity_type
+    if sleep := native_sleep(item, turn, last=last):
+        row.update(sleep=sleep, activityType='wait')
     if kind == 'commandExecution' and isinstance(item.get('commandActions'), list):
         # The native parser is best-effort. Preserve all positions, including
         # unknown actions, without copying the command body into metadata.
@@ -276,27 +328,14 @@ def normalize_item(item, *, image_cache=None, include_body=True, retain_transfer
                    **{field: item[field] for field in ('model', 'effort') if field in item})
     elif kind in ("ImageView", "imageView"):
         raw = item.get("path", "")
-        path = raw
-        try:
-            parsed = urlsplit(raw)
-            if parsed.scheme == "file" and parsed.netloc in ("", "localhost"):
-                file_path = unquote(parsed.path)
-                # file:///D:/... has a leading slash on Windows too.
-                if re.fullmatch(r"/[A-Za-z]:[\\/].+", file_path):
-                    file_path = file_path[1:]
-                path = url2pathname(file_path)
-        except ValueError:
-            path = raw
+        path = raw if isinstance(raw, str) else ''
+        if path[:5].lower() == 'file:':
+            path = str(file_uri_path(path) or '')
         row.update(role="activity", title="图片预览", text="", phase="commentary")
         if path:
             row["attachments"] = [{"type": "localImage", "path": path, "name": Path(path).name}]
     elif kind == "reasoning":
-        summary = [x for x in item.get("summary", []) if isinstance(x, str) and x.strip()] if isinstance(item.get("summary"), list) else []
-        # Third-party Responses backends often leave `summary` empty and put the
-        # chain of thought in `content` only. Fall back to it so the row is not
-        # an expandable but visually empty panel.
-        content = [x for x in item.get("content", []) if isinstance(x, str) and x.strip()] if isinstance(item.get("content"), list) else []
-        row.update(role="activity", title="思考摘要", text=join_text(summary or content))
+        row.update(role="activity", title="思考摘要", text=join_text(reasoning_parts(item)))
     elif kind == "commandExecution":
         row.update(role="activity", title="执行命令", text=item.get("command", ""), output=item.get("aggregatedOutput", ""), exitCode=item.get("exitCode"))
     elif kind in ("fileChange", "FileChange"):
@@ -371,6 +410,24 @@ def permission_mode(state, *, legacy_reviewer=False):
             reviewer = values.get('approvalsReviewer')
             return 'auto-review' if reviewer == 'auto_review' or (legacy_reviewer and reviewer == 'guardian_subagent') else 'ask'
     return 'custom'
+
+
+def codex_compaction_ready(state):
+    """Only compaction may recover a failed session without treating it as idle."""
+    runtime = state.get('threadRuntimeStatus') or {}
+    turns = ordered_turns(state)
+    if (runtime.get('type') not in ('idle', 'systemError') or runtime.get('activeFlags', []) != []
+            or pending_requests(state) or any(t.get('status') == 'inProgress' or t.get('willRetry') for t in turns)):
+        return False
+    if turns and turns[-1].get('status') not in ('failed', 'interrupted', 'completed'):
+        return False
+    if runtime['type'] == 'idle':
+        return True
+    # An error event can precede the end of the native turn.
+    last = turns[-1] if turns else {}
+    finished = last.get('turnCompletedAtMs', last.get('completedAt'))
+    return bool(isinstance(last.get('turnId'), str) and last['turnId']
+                and type(finished) in (int, float) and finished > 0)
 
 
 def resumable_turn(state):
@@ -489,26 +546,36 @@ def prepend_saved_process(live_turns, saved_turns):
             turn.pop('itemsComplete', None)
 
 
+def turn_items_complete(turn):
+    return (turn.get('_itemsComplete', True) and (turn.get('itemsPagination') or {}).get('hasLoadedOldest', True)
+            and (not isinstance(turn.get('items'), dict) or turn['items'].get('isComplete', True)))
+
+
 def normalize_state(state, connected=True, *, image_cache=None, item_limit=None, process_bodies=True,
-                    retain_transfer_attachments=False, question_answers=()):
+                    retain_transfer_attachments=False, question_answers=(), question_window=None):
     turns = ordered_turns(state)
+    # Native reasoning placeholders can receive text later. Keep them in the
+    # patch base, but never let them consume the phone's bounded history window.
+    def visible_items(turn):
+        items = items_array(turn.get('items'))
+        # A hidden reasoning placeholder still advances the native tail.
+        return ([item for item in items if item.get('type') != 'reasoning' or reasoning_parts(item)],
+                items[-1] if items else None)
     # Select bodies before normalization (tool results can contain megabytes).
     # The original state remains intact for revisions, approvals and commands.
-    counts = [len(items_array(turn.get('items'))) for turn in turns] if item_limit is not None else []
+    windows = [visible_items(turn) for turn in turns] if item_limit is not None else []
+    counts = [len(items) for items, _ in windows]
     skip = max(0, sum(counts) - item_limit) if item_limit is not None else 0
     window_more = skip > 0
     result = []
     for ordinal, turn in enumerate(turns):
         started_at = turn.get('turnStartedAtMs') or turn.get('startedAt')
         completed_at = turn.get('turnCompletedAtMs') or turn.get('completedAt')
-        items = items_array(turn.get("items", []))
+        items, tail = windows[ordinal] if windows else visible_items(turn)
         if skip >= len(items) and skip:
             skip -= len(items)
             continue
-        pagination = turn.get('itemsPagination') or {}
-        items_complete = turn.get('_itemsComplete', True) and pagination.get('hasLoadedOldest', True)
-        if isinstance(turn.get('items'), dict):
-            items_complete = items_complete and turn['items'].get('isComplete', True)
+        items_complete = turn_items_complete(turn)
         authoritative_diff = isinstance(turn.get('diff'), str) and turn['diff'].startswith('diff --git ')
         omitted = skip
         file_changes_complete = '_nativeFileChanges' in turn or not omitted and (items_complete or authoritative_diff)
@@ -560,6 +627,8 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
                     message['_detailSource'] = [item]
                 if isinstance(item.get('name'), str) and item['name']:
                     message['toolName'] = item['name'][:160]
+                    if item.get('namespace') in (None, 'clock'):
+                        project_tool_sleep(message, item['name'], arguments)
                 calls[message['id']] = message
             elif kind in ('function_call_output', 'custom_tool_call_output') and item.get('call_id') in calls:
                 if not process_bodies:
@@ -575,7 +644,8 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
                 continue
             else:
                 message = normalize_item(item, image_cache=image_cache, include_body=process_bodies,
-                                         retain_transfer_attachments=retain_transfer_attachments)
+                                         retain_transfer_attachments=retain_transfer_attachments,
+                                         turn=turn, last=item is tail and ordinal == len(turns) - 1)
             if (kind in ('agentMessage', 'assistantMessage') and message.get('role') == 'assistant'
                     and not str(message.get('text') or '').strip() and not message.get('attachments')):
                 # Codex can persist whitespace-only assistant items around a
@@ -642,11 +712,12 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
             "collaborationMode": (state.get("latestCollaborationMode") or {}).get("mode"),
             **({'serviceTier': tier['serviceTier']} if 'serviceTier' in tier else {}),
             "goal": copy.deepcopy(state.get("threadGoal") or state.get("completedThreadGoal")),
-            "turns": result, "requests": pending_requests(state, question_answers=question_answers), "historyWindowMore": window_more,
+            "turns": result, "requests": pending_requests(state, question_answers=question_answers, question_window=question_window),
+            "historyWindowMore": window_more,
             "historyComplete": history.get("isComplete", state.get("turnsPagination", {}).get("hasLoadedOldest", True))}
 
 
-def pending_requests(state, *, question_answers=()):
+def pending_requests(state, *, question_answers=(), question_window=None):
     turns = ordered_turns(state)
     requests = []
     for request in state.get("requests", []):
@@ -659,7 +730,7 @@ def pending_requests(state, *, question_answers=()):
             elif request.get("method") == "item/commandExecution/requestApproval" and not normalized["params"].get("command"):
                 normalized["params"]["command"] = related.get("command", "")
         requests.append(normalized)
-    return requests + async_requests(state, question_answers=question_answers)
+    return requests + async_requests(state, question_answers=question_answers, question_window=question_window)
 
 
 def computer_use_approval(params):
@@ -766,19 +837,57 @@ def retain_async_question_answers(state, previous=None, *, replace_complete=Fals
             turn.pop('_asyncQuestionAnswers', None)
 
 
-def async_requests(state, *, question_answers=()):
+def observe_async_questions(state, previous):
+    """Preserve only questions seen on this owner, outside its revisioned item array."""
+    window = {}
+    turns = ordered_turns(state)
+    for turn in turns:
+        key = turn.get('turnId')
+        if not key or turn.get('status') not in ('inProgress', 'completed'):
+            continue
+        cards = {} if turn_items_complete(turn) else dict(previous.get(key, {}).get('cards', {}))
+        for item in items_array(turn.get('items')):
+            identifier = item.get('id')
+            if not isinstance(identifier, str):
+                continue
+            if item.get('type') == 'agentMessage' and item.get('questions'):
+                cards[identifier] = {'type': 'agentMessage', 'id': identifier, 'questions': item['questions']}
+            else:
+                cards.pop(identifier, None)
+        if cards:
+            window[key] = {'cards': cards}
+    if window:
+        # Keep accepted IDs only for observed questions. A rollback can remove
+        # the reply turn without removing the earlier question turn.
+        ids = {_async_question_id(item['id'], i) for entry in window.values()
+               for item in entry['cards'].values() for i in range(len(item['questions']))}
+        for turn in turns:
+            key = turn.get('turnId')
+            answers = async_question_answers(turn)
+            answers.update(turn.get('_asyncQuestionAnswers', ()))
+            if not turn_items_complete(turn):
+                answers.update(previous.get(key, {}).get('answers', ()))
+            if key and answers & ids:
+                window.setdefault(key, {})['answers'] = answers & ids
+    return window
+
+
+def async_requests(state, *, question_answers=(), question_window=None):
     result = []
     turns = ordered_turns(state)
     # An answer can start a new turn while other cards remain pending, and its
     # body can later leave the hosted window while the question stays visible.
     answered = {key for turn in turns for key in turn.get('_asyncQuestionAnswers', [])}
     answered.update(question_answers)
+    for entry in (question_window or {}).values():
+        answered.update(entry.get('answers', ()))
     for turn in turns:
         answered.update(async_question_answers(turn))
     for turn in turns:
         if turn.get("status") not in ("inProgress", "completed"):
             continue
-        for item in items_array(turn.get("items")):
+        cards = (question_window or {}).get(turn.get('turnId'), {}).get('cards')
+        for item in cards.values() if cards else items_array(turn.get("items")):
             if item.get("type") != "agentMessage" or not item.get("questions"):
                 continue
             questions = []

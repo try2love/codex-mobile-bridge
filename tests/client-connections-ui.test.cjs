@@ -3,6 +3,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 function fixture({accounts=false}={}){
   function node(tag){const value={tag,textContent:'',value:'',hidden:false,disabled:false,children:[],dataset:{},attributes:{},className:'',append(...children){for(const child of children){child.parent=this;this.children.push(child);}},insertBefore(child,before){if(child===before)return child;child.remove();const index=before?this.children.indexOf(before):-1;this.children.splice(index<0?this.children.length:index,0,child);child.parent=this;return child;},replaceChildren(...children){this.children=[];this.append(...children);},after(...children){const at=this.parent.children.indexOf(this)+1;for(const child of children)child.parent=this.parent;this.parent.children.splice(at,0,...children);},setAttribute(k,v){this.attributes[k]=v;},matches(selector){if(selector.startsWith('.'))return this.className.split(' ').includes(selector.slice(1));const attribute=selector.match(/^\[([^=\]]+)(?:="([^"]+)")?\]$/);if(attribute){const actual=this.attributes[attribute[1]]??this.dataset[attribute[1].replace(/^data-/,'').replace(/-([a-z])/g,(_,letter)=>letter.toUpperCase())];return attribute[2]===undefined?actual!==undefined:actual===attribute[2];}return this.tag===selector;},querySelectorAll(selector){return this.children.flatMap(child=>[...(child.matches(selector)?[child]:[]),...child.querySelectorAll(selector)]);},querySelector(selector){return this.querySelectorAll(selector)[0]||null;},closest(){return null;}};const events={};Object.assign(value,{addEventListener(type,fn){events[type]=fn;},showModal(){this.open=true;},close(){this.open=false;events.close?.();},remove(){if(this.parent)this.parent.children=this.parent.children.filter(child=>child!==this);},focus(){}});value.classList={toggle(){},add(...names){value.className+=' '+names.join(' ');},contains:name=>value.className.split(' ').includes(name)};return value;}
   const nodes=Object.fromEntries(['client-overview','client-scan-status','refresh-clients','clients-page'].map(id=>[id,node('div')]));
+  nodes['add-client']=node('button');
   const input=node('input'),workspace=node('pre'),claudeHome=node('pre'),claudeData=node('div'),statuses={deepseek:node('p'),claude:node('p')},choose=node('button'),scan=node('button');scan.dataset.desktopAction='scan';claudeData.hidden=true;for(const status of Object.values(statuses))status.dataset.i18n='正在检查接入…';
   const articles={};if(accounts)for(const provider of ['deepseek','claude']){const article=node('article'),automatic=node('div');automatic.className='client-auto-setup';article.append(automatic);if(provider==='deepseek'){const details=node('details'),label=node('label');label.append(input);details.append(label);article.append(details);}articles[provider]=article;}
   const root={hidden:false,querySelector(selector){const provider=selector.includes('deepseek')?'deepseek':'claude';if(selector.includes('.client-auto-setup'))return articles[provider]?.querySelector('.client-auto-setup')||null;if(selector.startsWith('[data-client-config='))return articles[provider]||null;if(selector==='input')return accounts?articles.deepseek.querySelector('input'):input;if(selector==='[data-deepseek-home]')return input;if(selector==='[data-desktop-choose]')return choose;if(selector==='[data-claude-workspace]')return workspace;if(selector==='[data-claude-home]')return claudeHome;if(selector==='[data-claude-data]')return claudeData;return statuses[provider];},querySelectorAll(selector){if(selector==='[data-desktop-status]')return Object.values(statuses);if(selector.includes('data-desktop-action'))return [scan];return Object.values(articles).flatMap(article=>article.querySelectorAll(selector));}};
@@ -11,11 +12,11 @@ function fixture({accounts=false}={}){
   const layout={hasClient:id=>['codex','claude','deepseek'].includes(id)||id.startsWith('codex:')||pages.has(id),clientPage(id){if(pages.has(id))return pages.get(id);const page=node('section');pages.set(id,page);return page;},forgetClient(id){pages.delete(id);this.selectClient(null);},selectClient(id){selected.push(id);listeners['bridge-client-config']?.({detail:id});}};
   const context=vm.createContext({crypto:require('node:crypto').webcrypto,ClientLifecycle:{...require('../web/features/clients/client-lifecycle.js'),chooseDisable(client){choices.push(client.id);return closeChoice==='pending'?new Promise(resolve=>finishChoice=resolve):closeChoice;}},CustomEvent:class{constructor(type){this.type=type;}},document:{body:node('body'),documentElement:{},getElementById:id=>nodes[id],createElement:node,querySelector:()=>null,querySelectorAll:selector=>selector==='[data-i18n]'?Object.values(statuses):[],hidden:false,addEventListener(type,fn){listeners[type]=fn;},removeEventListener(type,fn){if(listeners[type]===fn)delete listeners[type];},dispatchEvent(event){listeners[event.type]?.(event);}},setInterval(fn,ms){timers.push({fn,ms});return timers.length;},clearInterval(id){if(id)timers[id-1]=null;},setTimeout(){},clearTimeout(){},localStorage:{getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value)},window:{confirm:message=>{prompts.push(message);return confirmed;},GatewayLayout:layout}});
   context.ClientLifecycle.chooseInitialize=client=>{initializations.push(client.id);return initializeChoice==='pending'?new Promise(resolve=>finishInitialize=resolve):initializeChoice;};
-  for(const file of ['web/shared/i18n.js','web/features/accounts/quota-display.js','web/shared/creation-model-picker.js','web/features/accounts/wsl-accounts.js',...(accounts?['web/features/accounts/api-editor.js','web/features/accounts/client-accounts.js']:[]),'desktop/features/clients/desktop-sessions.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'..',file),'utf8'),context);
+  for(const file of ['web/shared/i18n.js','web/features/accounts/quota-display.js','web/shared/creation-model-picker.js','web/features/accounts/wsl-accounts.js',...(accounts?['web/features/accounts/api-editor.js','web/features/accounts/client-accounts.js']:[]),'desktop/shared/controls.js','desktop/features/clients/desktop-sessions.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'..',file),'utf8'),context);
   context.ClientLifecycle.mountConnectionModes=vm.runInContext('(function(){'+fs.readFileSync('web/features/clients/client-lifecycle.js','utf8')+';return ClientLifecycle.mountConnectionModes;})()',context);context.ClientLifecycle.confirmConnectionMode=async()=>confirmed;
   const Class=vm.runInContext('DesktopConnectionsPanel',context),panel=new Class({root,api:{choose:async()=>chosen,cliAccess:body=>{calls.push(body);return handler(body);},desktopSessions:body=>{calls.push(body);return handler(body);}},feedback:message=>errors.push(message)});
   const all=n=>[n,...n.children.flatMap(all)];
-  return {panel,nodes,timers,calls,errors,scan,pages,selected,storage,prompts,choices,initializations,setInitializeChoice:value=>initializeChoice=value,decideInitialize:value=>finishInitialize(value),setChoice:value=>closeChoice=value,decide:value=>finishChoice(value),statuses,workspace,claudeHome,claudeData,input,choose,root,document:context.document,setChosen:value=>chosen=value,poll:async()=>{panel.syncPolling();await timers.find(Boolean)?.fn();},apply:()=>vm.runInContext('BridgeI18n.apply()',context),confirm:value=>confirmed=value,setHandler:fn=>handler=fn,all:()=>all(nodes['client-overview']),text:()=>all(nodes['client-overview']).map(n=>n.textContent).join('\n'),english:()=>vm.runInContext("BridgeI18n.setLanguage('en')",context)};
+  return {panel,nodes,context,timers,calls,errors,scan,pages,selected,storage,prompts,choices,initializations,setInitializeChoice:value=>initializeChoice=value,decideInitialize:value=>finishInitialize(value),setChoice:value=>closeChoice=value,decide:value=>finishChoice(value),statuses,workspace,claudeHome,claudeData,input,choose,root,document:context.document,setChosen:value=>chosen=value,poll:async()=>{panel.syncPolling();await timers.find(Boolean)?.fn();},apply:()=>vm.runInContext('BridgeI18n.apply()',context),confirm:value=>confirmed=value,setHandler:fn=>handler=fn,all:()=>all(nodes['client-overview']),text:()=>all(nodes['client-overview']).map(n=>n.textContent).join('\n'),english:()=>vm.runInContext("BridgeI18n.setLanguage('en')",context)};
 }
 
 test('Codex gateway initialization uses the same account transaction and has no separate toggle write',async()=>{
@@ -35,8 +36,13 @@ test('Antigravity management edits only the selected source session without clai
   ui.setHandler(async body=>body.operation==='catalog'?{models:[{id:'cli-model',name:'CLI Model'}],cache:{identity:'cli-account'},capabilities:{models:true}}:{enabled:true,surfaces:sources,plugin:{active:true},permissionOptions:[{value:'desktop',label:'电脑端处理'},{value:'mobile-ask',label:'手机端审批'}]});
   await ui.panel.manageClient(client);await new Promise(setImmediate);const root=ui.pages.get('antigravity').querySelector('[data-antigravity-management]');assert.ok(root);
   const [source,session,model,effort,permission]=root.querySelectorAll('select'),buttons=root.querySelectorAll('button');
-  assert.equal(source.value,'app');assert.equal(session.value,'app-session');assert.equal(model.disabled,true);assert.equal(permission.disabled,false);
-  source.value='cli';await source.onchange();assert.equal(session.value,'cli-session');await buttons.find(b=>b.textContent==='刷新模型').onclick();
+  assert.equal(source.value,'app');assert.equal(session.value,'app-session');assert.equal(model.disabled,true);
+  const savePermission=buttons.find(b=>b.textContent==='应用审批方式');
+  assert.equal(permission.parent.hidden,true);assert.equal(permission.disabled,true);assert.equal(savePermission.hidden,true);
+  await savePermission.onclick();assert.equal(ui.calls.some(body=>body.operation==='access'),false);
+  source.value='cli';await source.onchange();
+  assert.equal(permission.parent.hidden,false);assert.equal(permission.disabled,false);assert.equal(savePermission.hidden,false);
+  assert.equal(session.value,'cli-session');await buttons.find(b=>b.textContent==='刷新模型').onclick();
   assert.equal(ui.calls.at(-1).surface,'cli');assert.equal(ui.calls.at(-1).sessionId,'cli-session');model.value='cli-model';model.onchange();
   assert.equal(buttons.find(b=>b.textContent==='应用模型').disabled,false);
   source.value='ide';source.onchange();assert.equal(model.value,'');assert.equal(buttons.find(b=>b.textContent==='应用模型').disabled,true);
@@ -70,7 +76,7 @@ test('first Claude setup guides both permissions without launching, trusting or 
 });
 
 test('English Claude preparation stays translated and initialization keeps the foreground confirmation',async()=>{
-  const ui=fixture();ui.english();ui.panel.clients=[{id:'claude',installed:true,connected:false}];ui.panel.connectionValue={claudeWorkspace:'/fixture'};
+  const ui=fixture();ui.english();ui.panel.clients=[{id:'claude',installed:true,enabled:true,connected:false}];ui.panel.connectionValue={claudeWorkspace:'/fixture'};
   ui.setHandler(async()=>({supported:true,platform:'win32',workspace:'/fixture',gatewayRunning:true,developerMode:true,accessibility:{setupState:'not-required'}}));
   await ui.panel.showClaudeSetup();const dialog=ui.document.body.children[0],buttons=dialog.children.at(-1).children;
   assert.equal(buttons[0].hidden,true);assert.equal(buttons[3].disabled,false);
@@ -81,7 +87,7 @@ test('English Claude preparation stays translated and initialization keeps the f
 
 test('connected and unsupported Claude do not interrupt startup with a setup dialog',async()=>{
   for(const extra of [{connected:true},{installed:false},{setupStatus:'unsupported'}]){
-    const ui=fixture();ui.panel.clients=[{id:'claude',installed:true,...extra}];ui.panel.connectionValue={claudeWorkspace:'/fixture'};
+    const ui=fixture();ui.panel.clients=[{id:'claude',installed:true,enabled:true,...extra}];ui.panel.connectionValue={claudeWorkspace:'/fixture'};
     await ui.panel.showClaudeSetup(true);assert.equal(ui.calls.length,0);assert.equal(ui.document.body.children.length,0);
   }
 });
@@ -155,6 +161,71 @@ test('desktop inventory failures preserve cached rows and manual refresh can cle
  }
 });
 
+test('successful inventory refresh publishes the client list once after the read latch clears',async()=>{
+  const ui=fixture(),renders=[],render=ui.panel.renderClients.bind(ui.panel);
+  ui.panel.renderClients=()=>{renders.push(!!ui.panel.clientsLoading);render();};
+  ui.setHandler(async()=>({clients:[{id:'codex',name:'Codex',installed:true,enabled:true}],inventoryAvailable:true}));
+  await ui.panel.refreshClients();
+  assert.deepEqual(renders,[false]);assert.match(ui.text(),/Codex/);
+});
+
+test('DeepSeek wallet follows an owner change even when the active public ID is reused',async()=>{
+  const ui=fixture(),panel=ui.panel;
+  let owner='old';
+  ui.setHandler(async ({operation})=>{
+    const changed=operation==='details'&&owner==='old';
+    if(changed)owner='new';
+    const usage=operation==='details'?{balance:{wallets:[{currency:changed?'USD':'JPY',remaining:changed?5:89}]}}:undefined;
+    return {activeIds:['live'],modelCatalogIdentity:owner,capabilities:{quota:true},
+      accounts:[{id:'live',kind:'official',usage},{id:'spare',kind:'official'}]};
+  });
+  panel.gatewayRunning=true;
+  panel.clients=[{id:'deepseek',installed:true,enabled:true,connected:true}];
+  panel.renderClients();await new Promise(setImmediate);
+  assert.match(ui.text(),/JPY 89/);assert.doesNotMatch(ui.text(),/USD 5/);
+  assert.deepEqual(ui.calls.map(({operation,id,refresh})=>[operation,id,refresh]),[
+    ['list',undefined,undefined],['details','live',false],['list',undefined,undefined],['details','live',false],
+  ]);
+});
+
+test('DeepSeek home queries active wallets per entry, ignores late replies and waits for fresh inventory',async()=>{
+ const ui=fixture({accounts:true}),panel=ui.panel,entries=['b','c'].map(id=>'deepseek:'+id.repeat(32));
+ const clients=['deepseek',...entries].map(id=>({id,family:'deepseek',kind:id==='deepseek'?undefined:'desktop-profile',
+   installed:true,configured:true,enabled:id==='deepseek',connected:false,setupStatus:'restart-required',capabilities:{accounts:true}}));
+ const tick=()=>new Promise(setImmediate),route=({entry,operation,id})=>[entry||'default',operation,id].filter(Boolean).join('/'),
+   text=id=>panel.homeSlot(id).querySelectorAll('.is-balance').map(node=>node.textContent);
+ let release,amounts=[0,42,7];
+ ui.setHandler(async ({entry,id,refresh})=>{
+   const i=entry?entries.indexOf(entry)+1:0,activeIds=entry?['live']:['live','other'];
+   const result={activeIds,modelCatalogIdentity:entry,capabilities:{quota:true},accounts:[...activeIds,'saved'].map(key=>({
+     id:key,kind:'official',...(key===id||id==='other'&&key==='live'?{usage:{status:'ready',checkedAt:Date.now()/1000,
+       balance:{wallets:[key==='other'?{currency:'EUR',remaining:3.5}:{currency:'USD',remaining:amounts[i]}]}}}:{})
+   }))};
+   return refresh&&entry===entries[0]?new Promise(resolve=>release=()=>resolve(result)):result;
+ });
+ panel.gatewayRunning=true;panel.clients=clients;panel.renderClients();assert.deepEqual(ui.calls,[]);
+ clients.forEach(row=>Object.assign(row,{enabled:true,connected:true,setupStatus:'ready',connectionState:'connected'}));
+ panel.renderClients();await tick();
+ assert.deepEqual(ui.calls.map(route).sort(),['default/details/other',...['default',...entries].flatMap(id=>[id+'/details/live',id+'/list'])].sort());
+ assert.deepEqual(clients.map(row=>text(row.id)),[['USD 0','EUR 3.5'],['USD 42'],['USD 7']]);
+ const button=panel.homeSlot(entries[0]).querySelector('button'),pending=button.onclick();await button.onclick();
+ assert.ok(panel.homeSlot(entries[0]).querySelector('button')===button,'a pending wallet read keeps its button');
+ assert.equal(panel.homeSlot(entries[0]).querySelector('button').disabled,true);
+ ui.nodes['clients-page'].hidden=true;panel.resumeHomeWallets();
+ amounts=[0,17,7];ui.nodes['clients-page'].hidden=false;panel.resumeHomeWallets();await tick();
+ release();await pending;
+ assert.deepEqual(entries.map(text),[['USD 17'],['USD 7']]);
+ assert.deepEqual(ui.calls.filter(r=>r.refresh).map(route),[entries[0]+'/details/live']);
+
+ const mark=ui.calls.length;panel.resetHomeWallets();panel.renderClients();
+ assert.ok(clients.every(row=>!panel.homeSlot(row.id)));assert.equal(ui.calls.length,mark);
+ panel.applyClientSnapshot({clients,pending:false});panel.renderClients();await tick();
+ assert.deepEqual(entries.map(text),[['USD 17'],['USD 7']]);
+ ui.nodes['clients-page'].className='configuration-open';ui.calls.length=0;
+ await panel.manageClient(clients[1]);await tick();
+ assert.deepEqual(ui.calls.map(route).sort(),['details/live','details/saved','list'].map(path=>entries[0]+'/'+path));
+});
+
 test('desktop pending cached inventory cannot confirm an uncertain write but continues its status refresh',async()=>{
  const ui=fixture(),cached=[{id:'codex',name:'Codex',installed:true,enabled:false,running:false}];ui.panel.clients=cached;
  ui.panel.operationFailures=new Map([['codex',{action:'disable',uncertain:true,message:'awaiting result'}]]);
@@ -217,39 +288,60 @@ test('an offline read failure preserves established configuration instead of inv
 test('failed automatic scan reports failure, then can recover through the same rescan control',async()=>{
   const ui=fixture();ui.setHandler(async body=>{if(body.action==='scan')throw Error('setup failed');return body.action==='status'?{backends:{}}:{clients:[]};});await ui.panel.scan(true);
   assert.deepEqual(ui.errors,['setup failed']);assert.equal(ui.nodes['refresh-clients'].disabled,false);assert.match(ui.nodes['client-scan-status'].textContent,/setup failed/);
-  ui.setHandler(async body=>body.action==='status'?{backends:{}}:{clients:[]});await ui.nodes['refresh-clients'].onclick();assert.equal(ui.panel.scanError,false);assert.match(ui.nodes['client-scan-status'].textContent,/扫描完成/);
+  ui.setHandler(async body=>body.action==='status'?{backends:{}}:{clients:[]});await ui.nodes['refresh-clients'].onclick();assert.equal(ui.panel.scanError,false);
+  assert.equal(ui.nodes['client-scan-status'].textContent,'');assert.match(ui.errors.at(-1),/扫描完成/);
 });
 
 test('DSH restart button requires explicit confirmation and never starts the public gateway',async()=>{
-  const ui=fixture(),clients=[{id:'deepseek',name:'DSH',installed:true,configured:false,connected:false,enabled:false,setupStatus:'restart-required',reason:'请结束当前任务后重启 Harness 完成接入'}];
+  const ui=fixture(),clients=[{id:'deepseek',name:'DSH',installed:true,configured:false,connected:false,enabled:true,selectable:true,setupStatus:'restart-required',reason:'请结束当前任务后重启 Harness 完成接入'}];
   ui.panel.clients=clients;ui.panel.renderClients();ui.confirm(false);await ui.all().find(n=>n.textContent==='重启并接入').onclick();assert.equal(ui.calls.length,0);assert.equal(ui.prompts.length,1);
   ui.confirm(true);ui.setHandler(async body=>body.action==='status'?{backends:{}}:{clients});await ui.all().find(n=>n.textContent==='重启并接入').onclick();assert.equal(ui.calls[0].action,'restart-deepseek');assert.equal(ui.calls.some(c=>c.action==='start'),false);assert.ok(ui.errors.includes('正在等待 Harness 连接'));
 });
 test('DSH first-open action triggers a follow-up scan and uses no manual directory',async()=>{
-  const ui=fixture(),clients=[{id:'deepseek',name:'DSH',installed:true,configured:false,connected:false,enabled:false,setupStatus:'needs-first-launch',reason:'请先打开 Harness 完成首次设置，再重新扫描'}];
+  const ui=fixture(),clients=[{id:'deepseek',name:'DSH',installed:true,configured:false,connected:false,enabled:true,selectable:true,setupStatus:'needs-first-launch',reason:'请先打开 Harness 完成首次设置，再重新扫描'}];
   ui.panel.clients=clients;ui.panel.renderClients();ui.setHandler(async body=>body.action==='status'?{backends:{}}:{clients});await ui.all().find(n=>n.textContent==='打开并接入').onclick();
   assert.equal(ui.calls[0].action,'connect-deepseek');assert.equal(ui.calls[0].home,undefined);assert.equal(ui.calls.some(c=>c.action==='scan'&&c.setup===false),true);
 });
 
 test('Claude setup exposes native permission and developer confirmation without enabling an unverified connection',async()=>{
-  const ui=fixture();ui.english();const client={id:'claude',name:'Claude',installed:true,configured:false,connected:false,enabled:false,setupStatus:'needs-permission',reason:'请在系统设置中允许 Claude 连接组件使用辅助功能，授权后会继续连接'};
+  const ui=fixture();ui.english();const client={id:'claude',name:'Claude',installed:true,configured:false,connected:false,enabled:true,selectable:true,connectionState:'needs-initialization',setupStatus:'needs-permission',reason:'请在系统设置中允许 Claude 连接组件使用辅助功能，授权后会继续连接'};
   ui.panel.clients=[client];ui.panel.renderClients();
-  assert.match(ui.text(),/Permission required/);assert.doesNotMatch(ui.text(),/[\u4e00-\u9fff]/);assert.equal(ui.all().find(n=>n.tag==='input').disabled,true);
+  assert.match(ui.text(),/Permission required/);assert.doesNotMatch(ui.text(),/[\u4e00-\u9fff]/);assert.equal(ui.all().find(n=>n.tag==='input').disabled,false);
   ui.setHandler(async body=>body.action==='status'?{backends:{}}:{clients:[client]});await ui.all().find(n=>n.textContent==='Authorize & connect').onclick();assert.equal(ui.calls[0].action,'connect-claude');
   client.setupStatus='needs-developer-mode';client.reason='请确认 Claude 的开发者模式提示，完成后会继续连接';ui.panel.renderClients();
   assert.match(ui.text(),/Developer mode confirmation required/);assert.doesNotMatch(ui.text(),/[\u4e00-\u9fff]/);
   await ui.all().find(n=>n.textContent==='Retry initialization').onclick();assert.ok(ui.calls.some(c=>c.action==='connect-claude'));
-  client.setupStatus='connecting';ui.panel.renderClients();await ui.all().find(n=>n.textContent==='Cancel connection').onclick();assert.ok(ui.calls.some(c=>c.action==='cancel-claude'));
+  client.connectionState=client.setupStatus='connecting';ui.panel.renderClients();await ui.all().find(n=>n.textContent==='Cancel connection').onclick();assert.ok(ui.calls.some(c=>c.action==='cancel-claude'));
 });
 
-test('Claude connection recovery waits for an explicit initialization click and explains foreground use',async()=>{
+test('disabled desktop clients do not offer setup, even when a sibling entry is enabled',async()=>{
+  for(const id of ['codex','claude','zcode','deepseek']){
+    const ui=fixture(),client={id,name:id,installed:true,configured:true,enabled:false,connected:false,canInitializeDesktop:true,
+      pipeSupported:true,setupStatus:id==='deepseek'?'restart-required':'needs-initialization',reason:'请点击初始化连接'};
+    if(id==='claude')Object.assign(client,{enabled:true,nativeEnabled:false,entries:[{id:'wsl:other',kind:'wsl-claude-cli',name:'Claude Code',enabled:true,connected:true}]});
+    ui.panel.clients=[client];ui.panel.connectionValue={claudeWorkspace:'/fixture'};ui.panel.renderClients();
+    const view=ui.panel.homeClientView(ui.panel.managementClients()[0]);
+    assert.equal(view.status,'未启用',id);assert.equal(view.toggleDisabled,false,id);assert.equal(view.toggleTitle,'',id);
+    assert.deepEqual(Array.from(view.actions,a=>a.id),[],id);
+    if(id==='claude'){
+      assert.equal(ui.statuses.claude.textContent,'未启用');
+      client.connectionState='idle';client.setupStatus='needs-unlock';
+      const dormant=ui.panel.homeClientView(ui.panel.managementClients()[0]);
+      assert.equal(dormant.statusBusy,'false');assert.equal(dormant.actions.length,0);
+      await ui.panel.showClaudeSetup();await ui.panel.action('connect-claude');
+    }
+    assert.deepEqual(ui.calls,[]);assert.deepEqual(ui.initializations,[]);
+  }
+});
+
+test('Claude recovery uses a single initialization action and keeps foreground confirmation on click',async()=>{
   const ui=fixture();const client={id:'claude',name:'Claude',installed:true,configured:true,connected:false,running:false,enabled:true,setupStatus:'needs-initialization',reason:'Claude 未恢复已有连接；请点击“初始化连接”。初始化会使用电脑前台，请保持桌面可交互。'};
   ui.panel.clients=[client];ui.panel.renderClients();ui.panel.renderScan();
-  assert.match(ui.text(),/需要初始化连接/);assert.match(ui.text(),/初始化会使用电脑前台/);assert.doesNotMatch(ui.text(),/连接失败/);
+  assert.match(ui.text(),/尚未连接/);assert.doesNotMatch(ui.text(),/需要初始化连接|初始化会使用电脑前台|连接失败/);
   ui.setHandler(async body=>body.action==='status'?{backends:{}}:{clients:[client]});await ui.poll();
   assert.equal(ui.calls.some(call=>call.action==='connect-claude'),false);
   await ui.all().find(node=>node.tag==='button'&&node.textContent==='初始化连接').onclick();assert.ok(ui.calls.some(call=>call.action==='connect-claude'));assert.deepEqual(ui.initializations,['claude']);
-  ui.english();assert.match(ui.text(),/Connection initialization required/);assert.match(ui.text(),/Initialization uses the foreground window/);assert.doesNotMatch(ui.text(),/[\u4e00-\u9fff]/);
+  ui.english();assert.match(ui.text(),/Not connected/);assert.doesNotMatch(ui.text(),/Connection initialization required|Initialization uses the foreground window|[\u4e00-\u9fff]/);
 });
 
 test('desktop ZCode access switch stays separate from private-pipe initialization',async()=>{
@@ -308,13 +400,13 @@ test('desktop pending initialization choice blocks duplicate actions and stale s
 });
 
 test('Claude restart requires confirmation and connected clients no longer offer setup actions',async()=>{
-  const ui=fixture(),client={id:'claude',name:'Claude',installed:true,configured:false,connected:false,enabled:false,setupStatus:'restart-required',reason:'未找到 Claude Console，请在结束当前任务后重启 Claude 再连接'};
+  const ui=fixture(),client={id:'claude',name:'Claude',installed:true,configured:false,connected:false,enabled:true,selectable:true,setupStatus:'restart-required',reason:'未找到 Claude Console，请在结束当前任务后重启 Claude 再连接'};
   ui.panel.clients=[client];ui.panel.renderClients();ui.confirm(false);await ui.all().find(n=>n.textContent==='重启并接入').onclick();assert.equal(ui.calls.length,0);
   ui.confirm(true);ui.setHandler(async body=>body.action==='status'?{backends:{}}:{clients:[client]});await ui.all().find(n=>n.textContent==='重启并接入').onclick();assert.equal(ui.calls[0].action,'restart-claude');
   Object.assign(client,{configured:true,connected:true,enabled:true,setupStatus:'connected',reason:'桌面连接可用'});ui.panel.renderClients();assert.equal(ui.all().find(n=>n.tag==='input').disabled,false);assert.ok(!ui.all().some(n=>n.tag==='button'&&/连接|接入/.test(n.textContent)));
 });
 
-const clientState=reason=>({id:'claude',name:'Claude',installed:true,configured:false,connected:false,enabled:false,setupStatus:'failed',reason});
+const clientState=reason=>({id:'claude',name:'Claude',installed:true,configured:false,connected:false,enabled:true,selectable:true,setupStatus:'failed',reason});
 test('status invalidation keeps list and open detail on the same snapshot',async()=>{
   const ui=fixture();ui.panel.clients=[clientState('正在等待 Claude 连接')];ui.panel.renderClients();await ui.panel.refresh();
   ui.setHandler(async()=>({clients:[clientState('未收到 Claude 连接确认，请检查登录和目录信任后重试')]}));await ui.panel.readVisibleClients();
@@ -485,7 +577,10 @@ test('desktop offers force only inside close choices and retains a disabled runn
   assert.equal(ui.all().some(node=>node.textContent==='强制关闭 App'),false);assert.equal(ui.all().some(node=>node.textContent==='关闭电脑 App…'),false);
   Object.assign(client,{enabled:false,configured:false,selectable:false,connected:false});ui.panel.renderClients();
   const close=ui.all().find(node=>node.textContent==='关闭电脑 App…');assert.ok(close);assert.equal(!!close.disabled,false);assert.equal(!!ui.all().find(node=>node.tag==='input').disabled,true);
-  ui.setChoice(null);await close.onclick();assert.deepEqual(ui.choices,[id]);assert.equal(ui.calls.length,0);
+  const expectedReads=id==='deepseek'?[{action:'accounts',provider:'deepseek',operation:'list'}]:[];
+  assert.deepEqual(ui.calls.map(call=>({...call})),expectedReads,'only a visible DeepSeek wallet may have read its local account index');
+  ui.setChoice(null);await close.onclick();assert.deepEqual(ui.choices,[id]);
+  assert.deepEqual(ui.calls.map(call=>({...call})),expectedReads,'cancel must not issue any request');
   ui.english();assert.ok(ui.all().some(node=>node.textContent==='Close desktop app…'));assert.equal(ui.all().some(node=>node.textContent==='Force quit App'),false);
   ui.setChoice('force');ui.setHandler(async()=>({clients:[{...client,running:false}]}));await close.onclick();const body=ui.calls.find(call=>call.action==='toggle-client');
   assert.equal(body.enabled,false);assert.equal(body.quitDesktop,true);assert.equal(body.forceDesktop,true);assert.equal(body.forceConfirmed,true);assert.equal(ui.all().some(node=>node.textContent==='Close desktop app…'),false);
@@ -500,11 +595,27 @@ function codexEntries({native=true,wsl=true,nativeSelectable=true}={}){
   {id:entry,kind:'wsl-cli',icon:'codex',name:'WSL Codex · Ubuntu',enabled:wsl,configured:true,selectable:true,installed:true,running:wsl,connected:wsl,canQuitDesktop:false}
  ]};
 }
+test('desktop lists stopped distributions without treating them as applications or starting them on refresh',async()=>{
+ const ui=fixture(),{panel}=ui,distribution='NVIDIA Ubuntu';
+ panel.applyClientSnapshot({clients:[],gatewayRunning:true,wslDistributions:[{distribution,running:false}]});
+ panel.renderClients();assert.match(ui.text(),/NVIDIA Ubuntu/);assert.equal(panel.managementClients().length,0);
+ const start=()=>ui.all().find(row=>row.textContent==='启动并扫描');
+ assert.ok(start());assert.equal(ui.calls.length,0);
+ ui.setHandler(async body=>({clients:[],gatewayRunning:true,wslDistributions:[]}));
+ const action=start().onclick();await panel.startWsl(distribution);await action;
+ assert.deepEqual(ui.calls.map(row=>[row.action,row.distribution]),[['start-wsl',distribution]]);
+ assert.equal(start(),undefined);
+});
 test('desktop client management keeps native and WSL rows without redundant provider headings',()=>{
  const ui=fixture();ui.panel.clients=[codexEntries()];ui.panel.renderClients();
- const rows=ui.all().filter(node=>node.tag==='tr'),group=rows.find(row=>row.children[0]?.attributes.scope==='rowgroup');assert.equal(group,undefined);assert.ok(ui.all().some(node=>node.tag==='strong'&&node.textContent==='Codex'));assert.ok(ui.all().some(node=>node.tag==='strong'&&node.textContent==='WSL Codex · Ubuntu'));
+ const rows=ui.all().filter(node=>node.tag==='li'&&node.dataset.clientId);
+ assert.equal(ui.all().some(node=>['table','th'].includes(node.tag)),false);
+ assert.deepEqual(rows.map(row=>row.querySelector('strong').textContent),['Codex','Codex：Ubuntu']);
+ assert.equal(rows[1].querySelector('.ui-badge').textContent,'WSL');
  const entries=rows.filter(row=>row.dataset.clientParent==='codex');assert.deepEqual(entries.map(row=>row.dataset.clientId),['codex','wsl:'+'c'.repeat(32)]);
- assert.equal(ui.all().filter(node=>node.tag==='input'&&node.className==='client-toggle').length,2);assert.equal(ui.all().some(node=>node.textContent==='关闭电脑 App…'),false);
+ assert.equal(entries[0].querySelector('.is-iris'),null);assert.equal(entries[1].querySelector('.is-iris').textContent,'WSL');
+ assert.equal(ui.all().filter(node=>node.tag==='input'&&node.className==='ui-switch'&&node.attributes.role==='switch').length,2);
+ assert.equal(ui.all().some(node=>node.textContent==='关闭电脑 App…'),false);
 });
 test('desktop native Codex disable preserves WSL-only availability while the write is pending',async()=>{
  const ui=fixture();ui.panel.clients=[codexEntries()];ui.panel.refreshClients=async()=>{};let finish;ui.setHandler(()=>new Promise(resolve=>finish=resolve));
@@ -529,7 +640,12 @@ test('desktop WSL Manage buttons mount the real account panel for the exact prov
  for(const [provider,kind,prefix] of [['codex','wsl-cli','wsl:'],['claude','wsl-claude-cli','wsl-claude:']]){
   const ui=fixture(),entry=prefix+'a'.repeat(32),client={id:entry,kind,name:'Fixture WSL',configured:true,enabled:true,installed:true,canQuitDesktop:false};ui.panel.clients=[client];
   ui.setHandler(async value=>{assert.equal(value.action,'wslAccounts');assert.equal(value.provider,provider);assert.equal(value.entry,entry);return{provider,entry,identity:'fixture',available:true,target:{distribution:'Fixture',user:'tester',configDir:'/home/tester/.config'},accounts:[],blockers:['External CLI remains running'],capabilities:{save:true,import:true,capture:false,switch:false}};});
-  ui.panel.renderClients();assert.ok(ui.text().includes('在网关中管理 WSL 账号与 API'));const button=ui.all().find(node=>node.tag==='button'&&node.textContent==='管理');const panel=await button.onclick();await new Promise(resolve=>setImmediate(resolve));
+  ui.panel.renderClients();
+  assert.equal(ui.all().find(node=>node.matches('.client-row-name')).children[0].textContent,client.name);
+  assert.equal(ui.all().find(node=>node.matches('.is-iris')).textContent,'WSL');
+  const button=ui.all().find(node=>node.tag==='button'&&node.dataset.manageClient===entry);
+  assert.equal(button.attributes['aria-label'],'管理 Fixture WSL');assert.equal(button.attributes['aria-label'],button.title);
+  await button.onclick();await new Promise(resolve=>setImmediate(resolve));
   const page=ui.pages.get(entry),account=ui.panel.managementPages.get(entry).panel;
   assert.ok(page);assert.equal(ui.selected.at(-1),entry);assert.equal(ui.document.body.children.length,0);assert.equal(page.children[0].children[0].textContent,'Fixture WSL');const labels=page.querySelectorAll('button').map(node=>node.textContent);assert.ok(labels.includes('保存 API 接入'));assert.ok(labels.includes('从本机导入 API 接入'));assert.equal(labels.includes('确认切换'),false);assert.equal(account.entry,entry);
   await button.onclick();assert.equal(ui.pages.size,1,'reuse the management page');
@@ -557,14 +673,122 @@ test('desktop WSL resource is optional and remains in the package',()=>{
  const html=fs.readFileSync(path.join(__dirname,'../desktop/index.html'),'utf8');assert.ok(html.includes('../web/features/accounts/account.css'));assert.equal(html.includes('src="../web/features/accounts/wsl-accounts.js"'),false);assert.ok(fs.existsSync(path.join(__dirname,'../web/features/accounts/wsl-accounts.js')));
 });
 
+test('phone access supports CLI alone, keeps WSL separate and does not read wallets while disabled',async()=>{
+ const ui=fixture({accounts:true}),codex={id:'codex',name:'Codex',installed:false,configured:true,enabled:false,cliAvailable:true,canQuitDesktop:false};
+ const claude={id:'claude',name:'Claude',installed:false,nativeEnabled:false,enabled:true,configured:true,cliAvailable:true,localCliAvailable:null,entries:[
+   {id:'wsl-claude:abc',kind:'wsl-claude-cli',enabled:true,configured:true,name:'Linux',distributionRunning:false}]};
+ ui.panel.clients=[codex,claude];ui.panel.renderClients();
+ assert.deepEqual([...ui.panel.clientAccess(codex).routes],['Codex CLI']);assert.match(ui.text(),/WSL/);
+ assert.doesNotMatch(ui.text(),/账号与额度|Codex Desktop|初始化连接|关闭电脑 App/);
+ assert.equal(ui.panel.connection(codex).label,'CLI 可用');
+ assert.deepEqual(ui.all().filter(n=>n.dataset.clientId).map(n=>n.dataset.clientId),['codex','wsl-claude:abc']);
+ assert.deepEqual(ui.calls,[]);
+ const toggle=ui.all().find(n=>n.className==='ui-switch');assert.equal(!!toggle.disabled,false);
+ assert.match(toggle.attributes['aria-label'],/Codex/);
+ toggle.checked=true;await toggle.onchange();assert.equal(ui.calls[0].provider,'codex');assert.equal(ui.calls[0].enabled,true);
+ assert.equal(ui.initializations.length,0);assert.equal(ui.choices.length,0);
+});
+
+function codexHome(){
+ const ui=fixture(),{panel,context}=ui,calls=[],timers=[];
+ panel.clients=[{id:'codex',name:'Codex',enabled:true,installed:true,configured:true,connected:true,canInitializeDesktop:true}];
+ panel.gatewayRunning=true;
+ panel.api.accounts=request=>{calls.push({...request});return ui.reply(request);};
+ context.setTimeout=(fn,ms)=>{const timer={fn,ms};timers.push(timer);return timer;};
+ context.clearTimeout=timer=>{if(timer)timer.cancelled=true;};
+ return Object.assign(ui,{calls,timers,button:()=>panel.homeSlot('codex')?.querySelector('button'),
+   show:async()=>{panel.renderClients();await new Promise(setImmediate);}});
+}
+
 test('Codex overview shows unsaved native login quota and refreshes that exact login',async()=>{
- const ui=fixture();ui.document.querySelector=selector=>ui.all().find(node=>node.matches(selector))||null;
- ui.panel.clients=[{id:'codex',name:'Codex',enabled:true,configured:true}];ui.panel.renderClients();
- const login={id:'native-login',kind:'chatgpt',name:'fixture@example.invalid',details:{usage:{status:'ready',resetCredits:{availableCount:2},limits:[{name:'5h',windows:[{remainingPercent:75}]}]}}};
+ const ui=codexHome(),{panel,calls}=ui;
+ const windows=[{windowDurationMins:10080,remainingPercent:54},{windowDurationMins:300,remainingPercent:75}];
+ const login={id:'native-login',kind:'chatgpt',name:'fixture@example.invalid',details:{usage:{status:'ready',checkedAt:Date.now()/1000,resetCredits:{availableCount:2},limits:[{id:'codex',windows}]}}};
  const value={activeId:null,accounts:[],loginAccount:login,current:{name:login.name}};
- ui.panel.renderAccount(value);assert.match(ui.text(),/75%/);assert.match(ui.text(),/重置卡 · 2/);assert.equal(ui.all().find(node=>node.tag==='progress').value,75);
- const calls=[];ui.panel.api.accounts=async request=>{calls.push(request);return value;};await ui.all().find(node=>node.textContent==='查看剩余额度').onclick();assert.deepEqual(JSON.parse(JSON.stringify(calls)),[{action:'details',id:'native-login',section:'usage',refresh:true}]);
- ui.panel.renderAccount({accounts:[{...login,id:'another'}],activeId:null,current:{name:'Unknown'}});assert.doesNotMatch(ui.text(),/75%|重置卡/);
+ const progress=()=>ui.all().filter(node=>node.tag==='progress').map(node=>node.value);
+ ui.reply=()=>structuredClone(value);
+ await ui.show();assert.match(ui.text(),/75%/);assert.doesNotMatch(ui.text(),/重置卡|重新初始化连接/);
+ assert.deepEqual(progress(),[75,54],'5-hour allowance always precedes seven days');
+ assert.deepEqual(calls.splice(0),[{entry:'desktop',action:'list',resetForecast:false}]);
+ const summary=ui.button();assert.match(summary.attributes['aria-label'],/查看剩余额度/);
+ Object.assign(login.details.usage,{status:'error',error:'额度暂不可用，请检查登录后重试'});
+ await summary.onclick();assert.deepEqual(calls,[{action:'details',id:'native-login',section:'usage',refresh:true}]);
+ const retry=ui.button();
+ assert.deepEqual(progress(),[]);assert.equal(retry.textContent,login.details.usage.error);
+ assert.match(retry.attributes['aria-label'],/额度暂不可用.*查看剩余额度/);assert.equal(retry.disabled,false);
+ windows.pop();login.details.usage={status:'ready',limits:[{id:'codex',windows}]};await retry.onclick();assert.deepEqual(progress(),[54]);
+ panel.operationFailures=new Map([['codex',{action:'enable',uncertain:true,message:'Fixture request outcome unknown'}]]);
+ panel.renderClients();assert.deepEqual(progress(),[]);assert.match(ui.text(),/刷新状态/);
+ panel.operationFailures.clear();panel.gatewayRunning=false;panel.renderClients();assert.deepEqual(progress(),[]);assert.match(ui.text(),/随网关启动/);
+ assert.equal(calls.length,2,'no reads while an action replaces the slot or the gateway is down');
+ panel.gatewayRunning=true;ui.reply=()=>({accounts:[{...login,id:'another'}],activeId:null,current:{name:'Unknown'}});
+ await ui.show();assert.deepEqual(progress(),[]);
+});
+
+test('Codex home refresh only forces the known login and rejects displaced or old-scope results',async()=>{
+ const ui=codexHome(),{panel,calls,button}=ui;
+ const value=(key,percent)=>({loginAccount:{id:'current-login',accountKey:key,kind:'chatgpt',details:{usage:{status:'ready',checkedAt:Date.now()/1000,
+   limits:[{id:'codex',windows:[{windowDurationMins:10080,remainingPercent:percent}]}]}}}});
+ const percent=()=>button().querySelector('progress').value;
+ let release,listed=value('old',64);
+ ui.reply=request=>request.refresh?new Promise(resolve=>release=resolve):listed;
+ await ui.show();calls.length=0;
+ const old=button(),switched=old.onclick();await button().onclick();assert.equal(calls.length,1);assert.equal(button().disabled,true);
+ assert.ok(button()===old,'a pending quota read keeps its button until the login or contents change');
+ listed=Promise.reject(Error('offline'));release(value('new',13));await switched;
+ assert.deepEqual(calls.map(r=>r.action),['details','list']);
+ await old.onclick();assert.equal(calls.length,2,'an old button cannot refresh the displaced account');
+ const retry=button();assert.match(retry.textContent,/额度暂不可用/);assert.equal(retry.disabled,false);
+ listed=value('new',13);await retry.onclick();assert.equal(percent(),13);
+ assert.deepEqual(calls.map(r=>r.action),['details','list','list'],'retry only rereads the list');
+ const pending=button().onclick();listed=value('other',8);await panel.readHomeQuota(panel.homeQuota);
+ release(value('new',13));await pending;assert.equal(percent(),8,'a newer passive read wins over the late manual response');
+ const late=button().onclick();panel.resetHomeWallets();panel.renderClients();assert.ok(!panel.homeSlot('codex'));
+ listed=value('another',25);panel.applyClientSnapshot({clients:panel.clients,pending:false});await ui.show();
+ release(value('old',76));await late;
+ assert.equal(percent(),25);assert.equal(button().disabled,false);
+});
+
+test('Codex home quota follows the login identity, falls back to the active ID, and ignores saved-account polling',async()=>{
+ const ui=codexHome(),login={id:'native',kind:'chatgpt'},saved={id:'saved',kind:'chatgpt'},
+   spare={id:'spare',kind:'chatgpt',details:{usage:{status:'loading'}}};
+ const show=async current=>{
+   ui.reply=()=>({accounts:[saved,spare],activeId:'saved',loginAccount:current});
+   ui.document.hidden=true;ui.panel.syncPolling();ui.document.hidden=false;await ui.show();
+   return ui.calls.filter(r=>r.action==='details').map(r=>r.id);
+ };
+ assert.deepEqual(await show(login),['native']);
+ assert.deepEqual(await show({...login,kind:'api'}),['native']);
+ assert.deepEqual(await show(null),['native','saved']);
+ assert.equal(ui.timers.some(timer=>!timer.cancelled),false,'a saved loading account must not start a home poll');
+});
+
+test('opening Codex details during a home quota read still loads saved accounts',async()=>{
+ const ui=codexHome(),{panel,context,calls}=ui,root=ui.document.createElement('div');
+ for(const file of ['account','api-editor','accounts'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/features/accounts',file+'.js'),'utf8'),context);
+ const rows=['login','saved-a','saved-b'].map(id=>({id,kind:'chatgpt',name:id}));
+ let release,loginAccount=rows[0],hidden=true;
+ root.closest=selector=>hidden&&selector.includes('hidden')?root:null;
+ ui.reply=({id})=>id==='login'?new Promise(resolve=>release=resolve):{accounts:rows,loginAccount};
+ const Detail=vm.runInContext('AccountsPanel',context),detail=new Detail({root,desktop:true,read:()=>panel.api.accounts({action:'list'}),request:panel.api.accounts});
+ await ui.show();assert.deepEqual(calls.map(r=>r.id),[undefined,'login']);assert.equal(detail.value,null);
+ ui.nodes['clients-page'].classList.add('configuration-open');panel.syncPolling();hidden=false;
+ loginAccount={...loginAccount,details:{usage:{status:'ready',checkedAt:Date.now()/1000}}};
+ await detail.resume();release({accounts:rows,loginAccount:rows[0]});await new Promise(setImmediate);
+ assert.deepEqual(calls.filter(r=>r.id).map(r=>r.id),['login','saved-a','saved-b']);
+ assert.equal(detail.rows.children.length,3);assert.equal(ui.button(),null);
+});
+
+test('Codex home quota polls a pending read and stops polling on exit',async()=>{
+ const ui=codexHome(),{panel,calls,button,timers}=ui;
+ let status='ready';ui.reply=request=>({loginAccount:{id:'login',kind:'chatgpt',details:{usage:{status:request.refresh?'loading':status,checkedAt:Date.now()/1000}}}});
+ await ui.show();status='loading';await button().onclick();
+ assert.equal(button().disabled,true);assert.equal(timers.length,1);assert.equal(timers[0].ms,2000);
+ status='ready';await timers[0].fn();assert.equal(button().disabled,false);
+ assert.deepEqual(calls.map(r=>r.refresh?'forced':r.action),['list','forced','list','list']);
+ status='loading';await button().onclick();const before=calls.length;
+ ui.nodes['clients-page'].hidden=true;panel.syncPolling();
+ assert.ok(timers.at(-1).cancelled);await timers.at(-1).fn();assert.equal(calls.length,before);
 });
 
 test('absent unconfigured clients do not occupy the list, but offline configured bindings remain',async()=>{
@@ -574,8 +798,15 @@ test('absent unconfigured clients do not occupy the list, but offline configured
  ui.panel.clients=[{id:'claude',name:'Claude',configured:true,installed:false}];ui.panel.renderClients();assert.match(ui.text(),/Claude/);
  ui.panel.clients=[];ui.panel.renderClients();assert.match(ui.text(),/尚未发现客户端/);
  ui.setHandler(async()=>({capabilities:[{family:'codex',kind:'codex-local',supported:true},{family:'claude',kind:'desktop-profile',supported:true},{family:'deepseek',kind:'desktop-profile',supported:true},{family:'zcode',supported:false,reason:'仅使用默认接入'}]}));
- await ui.panel.addClient();const dialog=ui.document.body.children[0],buttons=dialog.children[1].children;
- assert.equal(dialog.open,true);assert.deepEqual(buttons.map(button=>button.textContent),['Codex','Claude','DSH','ZCode · 仅使用默认接入','Antigravity','取消']);assert.equal(buttons[3].disabled,true);assert.equal(buttons[4].disabled,true);buttons[3].onclick();assert.equal(dialog.open,true);await buttons[2].onclick();assert.notEqual(ui.document.body.children[0],dialog);assert.match(ui.document.body.children[0].querySelector('h2').textContent,/DSH/);assert.equal(ui.selected.length,0,'adding never opens the default account page');
+ await ui.panel.addClient();const dialog=ui.document.body.children[0],buttons=dialog.querySelectorAll('[data-client-add-family]');
+ assert.equal(dialog.open,true);
+ assert.deepEqual(buttons.map(button=>button.dataset.clientAddFamily),['codex','claude','deepseek','antigravity','zcode']);
+ assert.deepEqual(buttons.map(button=>button.querySelector('strong').textContent),['Codex','Claude','DSH','Antigravity','ZCode']);
+ assert.equal(dialog.querySelectorAll('button').at(-1).textContent,'取消');
+ assert.equal(buttons[3].disabled,true);assert.equal(buttons[4].disabled,true);assert.equal(buttons[4].querySelector('.client-add-type-summary').textContent,'仅使用默认接入');
+ assert.equal(buttons[4].attributes['aria-describedby'],buttons[4].querySelector('.client-add-type-summary').id);
+ buttons[4].onclick();assert.equal(dialog.open,true);assert.equal(dialog.querySelector('form'),null);
+ await buttons[2].onclick();assert.equal(ui.document.body.children[0],dialog);assert.equal(dialog.querySelector('.client-add-picker').hidden,true);assert.ok(dialog.querySelector('form'));assert.match(dialog.querySelector('h2').textContent,/DSH/);assert.equal(ui.selected.length,0,'adding never opens the default account page');
 });
 
 test('ZCode uses its own logo and shared next-level management page',async()=>{
@@ -583,10 +814,9 @@ test('ZCode uses its own logo and shared next-level management page',async()=>{
     canQuitDesktop:false,description:'连接 ZCode 原生聊天',accountNotice:'在 ZCode 中管理模型与账号',configurationNotice:'仅接入原生测试聊天'};
   ui.panel.clients=[client];ui.panel.renderClients();
   assert.ok(ui.all().some(node=>node.tag==='img'&&node.src==='../web/client-icons/zcode.png'));
-  assert.match(ui.text(),/连接 ZCode 原生聊天/);assert.match(ui.text(),/在 ZCode 中管理模型与账号/);
-  assert.doesNotMatch(ui.text(),/在 Harness 中管理/);
-  await ui.all().find(node=>node.tag==='button'&&node.textContent==='管理').onclick();
-  assert.equal(ui.selected.at(-1),'zcode');assert.ok(ui.pages.get('zcode'));assert.equal(ui.document.body.children.length,0);assert.deepEqual(ui.calls.map(value=>value.action),['zcode-official-state']);
+  assert.match(ui.text(),/已连接/);assert.doesNotMatch(ui.text(),/连接 ZCode 原生聊天|在 ZCode 中管理模型与账号|在 Harness 中管理/);
+  await ui.all().find(node=>node.tag==='button'&&node.dataset.clientLeading==='zcode').onclick();
+  assert.equal(ui.selected.at(-1),'zcode');assert.match(ui.pages.get('zcode').querySelector('p').textContent,/连接 ZCode 原生聊天/);assert.equal(ui.document.body.children.length,0);assert.deepEqual(ui.calls.map(value=>value.action),['zcode-official-state']);
 });
 
 test('ZCode management removes the compatibility port even from legacy descriptors',async()=>{
@@ -661,7 +891,7 @@ test('shared independent profile form scans, picks and manually saves the select
  for(const [family,label,kind,prefix] of [['codex','Codex','codex-local','codex:'],['claude','Claude','desktop-profile','claude-profile:'],['deepseek','DSH','desktop-profile','deepseek-profile:']]){
   const ui=fixture(),profile={id:prefix+'a'.repeat(32),family,kind,home:'/fixture/profile',label:'Independent',name:'Independent',configured:true};
   ui.setHandler(async body=>body.action==='client-profiles'?body.operation==='save'?{instance:{...profile,home:body.home,label:body.label,name:body.label},instances:[profile]}:{capabilities:[{family,kind,supported:true}],candidates:[profile,{family:'other',kind,home:'/wrong',label:'Wrong'}]}:{clients:[profile]});
-  if(family==='codex')await ui.panel.codexProfile();else await ui.panel.clientProfile(family);
+  await ui.nodes['add-client'].onclick();ui.document.body.querySelector('[data-client-add-family="'+family+'"]').onclick();
   const dialog=ui.document.body.children[0],form=dialog.querySelector('form'),inputs=form.querySelectorAll('input'),button=text=>form.querySelectorAll('button').find(b=>b.textContent===text);
   assert.equal(ui.calls.length,1);assert.equal(ui.calls[0].operation,'list');assert.equal(form.querySelector('.error').textContent,'');
   assert.ok(button('保存配置'));assert.equal(form.querySelectorAll('label')[1].textContent,label+' 配置目录');
@@ -707,9 +937,13 @@ test('failed removal preserves the independent management page for retry',async(
 
 test('profile errors retain the form and unsupported capabilities never open a default page',async()=>{
  const ui=fixture();ui.setHandler(async()=>({capabilities:[{family:'claude',kind:'desktop-profile',supported:false,reason:'Unsupported on this host'}]}));
- await ui.panel.clientProfile('claude');assert.equal(ui.document.body.children.length,0);assert.equal(ui.selected.length,0);assert.ok(ui.errors.includes('Unsupported on this host'));
+ await ui.nodes['add-client'].onclick();const unavailable=ui.document.body.querySelector('[data-client-add-family="claude"]');
+ assert.equal(unavailable.disabled,true);assert.equal(unavailable.querySelector('.client-add-type-summary').textContent,'Unsupported on this host');
+ unavailable.onclick();assert.equal(ui.document.body.querySelector('form'),null);assert.equal(ui.selected.length,0);assert.equal(ui.calls.length,1);
+ ui.document.body.querySelectorAll('button').find(button=>button.textContent==='取消').onclick();assert.equal(ui.document.body.children.length,0);
  ui.setHandler(async body=>{if(body.operation==='save')throw Error('Configuration directory is already used');return {capabilities:[{family:'claude',kind:'desktop-profile',supported:true}]};});
- await ui.panel.clientProfile('claude');const dialog=ui.document.body.children[0],form=dialog.querySelector('form');form.querySelectorAll('input')[1].value='/duplicate';await form.onsubmit({preventDefault(){}});
+ await ui.nodes['add-client'].onclick();ui.document.body.querySelector('[data-client-add-family="claude"]').onclick();
+ const dialog=ui.document.body.children[0],form=dialog.querySelector('form');form.querySelectorAll('input')[1].value='/duplicate';await form.onsubmit({preventDefault(){}});
  assert.equal(dialog.open,true);assert.match(form.querySelector('.error').textContent,/already used/);assert.equal(ui.selected.length,0);
 });
 
@@ -740,10 +974,12 @@ test('Antigravity App IDE and CLI paths use the shared default-application form'
   const client={id:'antigravity',name:'Antigravity',installed:true,enabled:false};let selected;
   ui.panel.manageClient=async value=>{selected=value.id;};
   ui.setHandler(async body=>body.action==='client-profiles'?body.operation==='save'?{entry:'antigravity',instance:client}:{capabilities:[capability]}:{clients:[client]});
-  await ui.panel.addClient();await ui.document.body.children[0].querySelectorAll('button').find(button=>button.textContent==='Antigravity').onclick();
+  await ui.panel.addClient();await ui.document.body.children[0].querySelector('[data-client-add-family="antigravity"]').onclick();
   const dialog=ui.document.body.children[0],form=dialog.querySelector('form');
   assert.equal(form.querySelectorAll('input').length,1);
-  assert.match(form.querySelector('.hint').textContent,/Antigravity App.*IDE.*agy/);
+  assert.match(dialog.querySelector('h2').textContent,/Antigravity/);
+  assert.match(form.querySelector('.hint').textContent,/app.*IDE.*agy/i);
+  assert.match(form.querySelector('.hint').textContent,english?/accounts and chats are preserved/i:/账号和会话不变/);
   if(english)assert.doesNotMatch(form.querySelector('.hint').textContent,/[\u4e00-\u9fff]/);
   form.querySelector('input').value='/user/.gemini/bin/agy';await form.onsubmit({preventDefault(){}});
   assert.deepEqual(JSON.parse(JSON.stringify(ui.calls.find(body=>body.operation==='save'))),{action:'client-profiles',operation:'save',family:'antigravity',kind:'default-application',application:'/user/.gemini/bin/agy'});
@@ -760,7 +996,7 @@ test('missing ZCode can be added through the shared client form without creating
   ui.panel.api.choose=async kind=>{chosen.push(kind);return 'F:\\Portable Apps\\ZCode\\ZCode.exe';};
   await ui.panel.addClient();let dialog=ui.document.body.children[0];
   assert.equal(dialog.querySelector('h2').textContent,english?'Add client':'添加客户端');
-  const zcode=dialog.querySelectorAll('button').find(button=>button.textContent==='ZCode');assert.equal(zcode.disabled,false);await zcode.onclick();
+  const zcode=dialog.querySelector('[data-client-add-family="zcode"]');assert.equal(zcode.querySelector('strong').textContent,'ZCode');assert.equal(zcode.disabled,false);await zcode.onclick();
   dialog=ui.document.body.children[0];const form=dialog.querySelector('form'),inputs=form.querySelectorAll('input');
   assert.equal(inputs.length,1,'Default ZCode has an installation path, not a second home or account');
   await form.querySelectorAll('button').find(button=>button.textContent===(english?'Choose application':'选择应用程序')).onclick();
@@ -775,8 +1011,37 @@ test('missing ZCode can be added through the shared client form without creating
 
 test('already present ZCode is not offered as a duplicate client',async()=>{
  const ui=fixture();ui.setHandler(async()=>({capabilities:[{family:'zcode',kind:'default-application',supported:false,reason:'ZCode 客户端已存在，请使用已有管理入口'}]}));
- await ui.panel.addClient();const button=ui.document.body.children[0].querySelectorAll('button').find(node=>node.textContent.startsWith('ZCode'));
- assert.equal(button.textContent,'ZCode · 已添加');assert.equal(button.disabled,true);button.onclick();assert.equal(ui.calls.length,1);
+ await ui.panel.addClient();const button=ui.document.body.children[0].querySelector('[data-client-add-family="zcode"]');
+ assert.equal(button.querySelector('strong').textContent,'ZCode');assert.equal(button.querySelector('.client-add-type-value'),null);
+ assert.equal(button.querySelector('.client-add-type-summary').textContent,'ZCode 客户端已存在，请使用已有管理入口');assert.equal(button.disabled,true);
+ assert.equal(button.attributes['aria-describedby'],button.querySelector('.client-add-type-summary').id);
+ button.onclick();assert.equal(ui.document.body.children[0].querySelector('form'),null);assert.equal(ui.calls.length,1);
+});
+
+test('Add client keeps separate local/WSL path drafts and submits only the chosen environment once',async()=>{
+ const ui=fixture();ui.panel.api.platform='win32';let finishList, finishSave;
+ ui.setHandler(request=>request.operation==='list'?new Promise(resolve=>finishList=resolve):
+   request.operation==='save'?new Promise((_,reject)=>finishSave=reject):Promise.resolve({clients:[]}));
+ const first=ui.panel.addClient();await ui.panel.addClient();assert.equal(ui.calls.length,1);
+ finishList({capabilities:[{family:'codex',kind:'codex-local',supported:true,wslSupported:true}]});await first;
+ const dialog=ui.document.body.children[0];await dialog.querySelector('[data-client-add-family="codex"]').onclick();
+ const form=dialog.querySelector('form'),[name,distribution,user,home]=form.querySelectorAll('input');
+ const local=form.querySelector('[data-env-btn="local"]'),wsl=form.querySelector('[data-env-btn="wsl"]');
+ assert.equal(local.attributes['aria-pressed'],'true');assert.equal(distribution.disabled,true);
+ name.value='Local profile';home.value='C:/fixture/.codex';wsl.onclick();assert.equal(wsl.attributes['aria-pressed'],'true');
+ assert.equal(distribution.disabled,false);assert.equal(home.value,'');
+ name.value='Fixture profile';distribution.value='Ubuntu-24.04';home.value='/home/tester/.codex';
+ user.value='other';user.oninput();assert.equal(home.placeholder,'/home/other/.codex');assert.equal(home.value,'/home/tester/.codex');
+ user.value='tester';user.oninput();
+ local.onclick();assert.equal(home.value,'C:/fixture/.codex');assert.equal(name.value,'Local profile');assert.equal(user.disabled,true);
+ name.value='Scanned local profile';
+ wsl.onclick();assert.equal(home.value,'/home/tester/.codex');assert.equal(name.value,'Fixture profile');assert.equal(distribution.value,'Ubuntu-24.04');assert.equal(user.value,'tester');
+ const pending=form.onsubmit({preventDefault(){}});await form.onsubmit({preventDefault(){}});
+ assert.equal(form.attributes['aria-busy'],'true');assert.equal(wsl.disabled,true);
+ const requests=ui.calls.filter(call=>call.operation==='save');
+ assert.deepEqual(JSON.parse(JSON.stringify(requests)),[{action:'client-profiles',operation:'save',family:'codex',kind:'wsl-cli',distribution:'Ubuntu-24.04',user:'tester',home:'/home/tester/.codex',label:'Fixture profile'}]);
+ finishSave(Error('Fixture save failed'));await pending;
+ assert.equal(form.querySelector('[role="alert"]').textContent,'Fixture save failed');assert.equal(home.value,'/home/tester/.codex');assert.equal(wsl.disabled,false);
 });
 
 test('official login can explicitly retry unavailable storage without status polling probing it',async()=>{
@@ -802,7 +1067,13 @@ test('Codex alone creates no other account editors or account reads; invisible l
   ui.nodes['clients-page'].hidden=true;ui.panel.syncPolling();
   assert.equal(ui.timers.filter(Boolean).length,0);
   ui.nodes['clients-page'].hidden=false;ui.panel.clients[2].enabled=true;ui.panel.renderClients();
-  assert.deepEqual(Object.keys(ui.panel.accountPanels),['deepseek']);assert.ok(ui.calls.some(call=>call.provider==='deepseek'));
+  assert.deepEqual(ui.calls,[],'the gateway is not known to be running, so there is no wallet slot');
+  ui.panel.gatewayRunning=true;ui.panel.renderClients();await new Promise(setImmediate);
+  assert.ok(ui.all().some(node=>node.dataset.clientAccount==='deepseek'));
+  assert.deepEqual(Object.keys(ui.panel.accountPanels),[],'a home wallet does not mount a hidden detail editor');
+  assert.deepEqual(ui.calls.map(call=>[call.provider,call.operation]),[['deepseek','list']]);
+  await ui.panel.manageClient(ui.panel.clients[2]);await new Promise(setImmediate);
+  assert.deepEqual(Object.keys(ui.panel.accountPanels),['deepseek'],'the actual detail view still creates its editor');
   assert.ok(!ui.calls.some(call=>call.provider==='claude'));
 });
 

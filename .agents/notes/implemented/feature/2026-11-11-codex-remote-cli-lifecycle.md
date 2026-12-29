@@ -8,6 +8,8 @@ SSH 的 `codex app-server proxy` 与 WSL 字节 relay 连接的是目标 home �
 
 ## 决策
 
+目标端在检查和正常退出前都[核验现有进程的退出能力](../bug-fix/2026-12-15-codex-switch-capabilities.md)。服务版本只参与身份核对，不能据此推断已经安装信号处理器。
+
 现有 `CliScope` 注入 SSH/WSL 的目标身份、只读 probe 与退出操作，沿用 `CliConnections` 的范围选择、确认、等待、取消和历史回执，不增加另一套队列或轮询器。稳定 scope 仍按 Codex、注册 host、真实目标 home、UID/user 分组；配置、进程代次与连接 token 进入单独确认摘要。
 
 `LinuxCliControl` 通过既有严格 SSH reader 或所选发行版/用户的 WSL reader，原样加载 [Linux worker](2026-11-11-linux-codex-lifecycle-worker.md)、既有身份 reader 和共享 WebSocket framing。目标端先 inspect，连接同一 canonical socket 并核验 SO_PEERCRED，只读 initialize，再 inspect 确认代次未变。返回实际 home/user/PID/出生时间/映像/socket 与该代的原生版本；配置与认证文件只返回变更摘要。initialize 不可用时，正常退出能力保持未核验，已证明的 force 身份仍可用；版本读取失败不改变物理进程身份，不阻挡新的明确 force。

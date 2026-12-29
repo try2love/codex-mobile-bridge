@@ -6,6 +6,7 @@ import tempfile
 import unittest
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 from bridge.app.service import Bridge
@@ -284,6 +285,35 @@ class IndependentAccountsTests(ProfileRegistryTests):
             self.assertEqual(LocalCliSync(self.target)._codex_runtime(), (False, None))
             desktop.assert_not_called()
 
+    def test_profile_switch_needs_proven_graceful_exit_and_never_resends(self):
+        from unittest.mock import patch
+        from bridge.features.accounts.cli_sync import LocalCliSync
+        cli = self.target.cli_sessions
+        cli.daemon_status = Mock(return_value='running')
+        cli.client = Mock()
+        cli.client.connect.return_value = {'codexHome': str(self.other), 'userAgent': 'editor/fixture'}
+        cli.client.loaded_threads.return_value = []
+        cli.running_daemon_report = Mock(return_value={
+            'status': 'running', 'appServerVersion': 'fixture', 'socketPath': str(cli.client.socket_path),
+            'managedCodexPath': str(self.root/'codex')})
+        sync = LocalCliSync(self.target)
+        with patch('bridge.features.accounts.cli_sync.sys', SimpleNamespace(platform='darwin')), \
+             patch('bridge.clients.codex.daemon_network.sys', SimpleNamespace(platform='darwin')), \
+             patch('bridge.clients.codex.cli_session._managed_cli', return_value=self.root/'codex'), \
+             patch('bridge.platforms.codex_daemon_env.read_daemon_environment', return_value=({}, (123, 456))), \
+             patch('bridge.platforms.codex_daemon_env.posix_drain_supported', return_value=False) as handler, \
+             patch('bridge.platforms.codex_daemon_env.stop_daemon_gracefully') as stop:
+            with self.assertRaisesRegex(ValueError, '安全排空能力'):
+                sync.prepare_profile_switch()
+            stop.assert_not_called()
+            handler.return_value = True
+            with self.assertRaisesRegex(ValueError, '未确认退出'):
+                sync.prepare_profile_switch()
+            with self.assertRaisesRegex(ValueError, '不会重复'):
+                sync.prepare_profile_switch()
+            stop.assert_called_once_with(self.other, self.root/'codex', (123, 456))
+            self.assertFalse((self.bridge.accounts.root/'shared-daemon-stop.json').exists())
+
     def test_active_native_turn_blocks_profile_switch_before_signalling(self):
         from unittest.mock import patch
         from bridge.features.accounts.cli_sync import LocalCliSync
@@ -292,7 +322,9 @@ class IndependentAccountsTests(ProfileRegistryTests):
         self.target.cli_sessions.client.connect.return_value={'codexHome':str(self.other)}
         self.target.cli_sessions.client.loaded_threads.return_value=['busy']
         self.target.cli_sessions.client.request.return_value={'thread':{'id':'busy','status':{'type':'active'}}}
-        with patch('bridge.clients.codex.cli_session._managed_cli',return_value=self.root/'codex'), \
+        with patch('bridge.features.accounts.cli_sync.sys', SimpleNamespace(platform='darwin')), \
+             patch('bridge.clients.codex.daemon_network.graceful_restart_supported',return_value=True), \
+             patch('bridge.clients.codex.cli_session._managed_cli',return_value=self.root/'codex'), \
              patch('bridge.platforms.codex_daemon_env.read_daemon_environment',return_value=({},('generation',))), \
              patch('bridge.platforms.codex_daemon_env.stop_daemon_gracefully') as stop:
             with self.assertRaisesRegex(ValueError,'正在运行'):

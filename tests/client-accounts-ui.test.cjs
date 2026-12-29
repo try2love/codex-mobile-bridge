@@ -194,8 +194,8 @@ test('closing a panel discards its late account response and refresh timers',asy
   const ui=fixture();let finish;ui.setRead(()=>new Promise(resolve=>finish=resolve));const pending=ui.panel.resume();ui.panel.dispose();finish(snapshot([row('current')]));await pending;assert.equal(ui.panel.value,null);assert.equal(ui.timers.size,0);assert.equal(ui.updates.length,0);
 });
 test('DSH wallet amounts stay separate from percent quota and never invent missing balances',()=>{
-  const ui=fixture();ui.panel.accept(snapshot([row('current','account',{status:'ready',limits:[],balance:{wallets:[{currency:'CNY',remaining:'12.30',toppedUp:'10.00',granted:'2.30'},{currency:'USD',remaining:'4.00'}]}})]));
-  assert.match(ui.text(),/CNY 12.30/);assert.match(ui.text(),/USD 4.00/);assert.match(ui.text(),/10.00/);assert.equal(ui.all().filter(node=>node.tag==='progress').length,0);
+  const ui=fixture();ui.panel.accept(snapshot([row('current','account',{status:'ready',limits:[],balance:{wallets:[{currency:'CNY',remaining:'12.30000000',toppedUp:'10.0000000',granted:'2.30'},{currency:'USD',remaining:'4.000000'}]}})]));
+  assert.match(ui.text(),/CNY 12.30/);assert.match(ui.text(),/USD 4.00/);assert.match(ui.text(),/10.00/);assert.doesNotMatch(ui.text(),/\d\.\d\d000/);assert.equal(ui.all().filter(node=>node.tag==='progress').length,0);
   const card=ui.panel.rows.children[0];assert.match(card.className,/accounts-client-card is-current/);assert.match(card.children[1].className,/accounts-client-usage/);
   assert.equal(card.children[1].children[0].children[0].textContent,'账户余额');assert.equal(card.children.find(n=>n.className==='accounts-card-footer').children.at(-1).children[0].attributes['aria-label'],'刷新余额');
   ui.panel.accept(snapshot([row('current','account',{status:'unsupported',limits:[]})]));assert.match(ui.text(),/余额信息暂不可用/);assert.doesNotMatch(ui.text(),/0%|12.30|USD/);
@@ -356,4 +356,21 @@ test('model quota pools and aligned windows use shared display for every provide
   let reads=0;ui.setHandler(async()=>{reads++;return {};});await ui.advance(60000);assert.equal(reads,0);
   ui.panel.dispose();
  }
+});
+
+test('antigravity account card shows dual-pool quota and quota-specific refresh copy',async()=>{
+ const ui=fixture({provider:'antigravity'}),usage={status:'ready',source:'native',checkedAt:1000,
+  limits:[{id:'gemini-models',name:'Gemini Models',windows:[{kind:'5h',windowDurationMins:300,remainingPercent:52},{kind:'weekly',windowDurationMins:10080,remainingPercent:88}]},
+   {id:'claude-gpt',name:'Claude and GPT models',windows:[{kind:'5h',windowDurationMins:300,remainingPercent:100}]}]};
+ const listSnap={...snapshot([{...row('current','official',usage),canReadQuota:true}]),capabilities:{addApi:false,quota:true}};
+ ui.setValue(listSnap);
+ await ui.panel.resume();
+ assert.deepEqual(ui.calls.map(c=>c.action),['list','details']);
+ assert.match(ui.text(),/剩余额度/);
+ assert.doesNotMatch(ui.text(),/账户余额|余额查询/);
+ assert.match(ui.text(),/Gemini Models/);
+ assert.match(ui.text(),/Claude and GPT models/);
+ const refreshBtn=ui.all().find(n=>n.tag==='button'&&n.className==='accounts-usage-refresh');
+ assert.equal(refreshBtn.title,'刷新额度');
+ ui.panel.dispose();
 });

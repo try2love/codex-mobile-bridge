@@ -77,6 +77,77 @@ class Adapters(unittest.TestCase):
             adapter.call.return_value = {'session': {'id': 'composer', 'cwd': str(self.root)}, 'capabilities': caps}
             self.assertEqual(self.manager._read('deepseek', 'detail', 'composer')['capabilities'], expected)
 
+    def test_explicit_host_files_work_without_a_project_and_are_rechecked_at_send(self):
+        from bridge.clients.antigravity.adapter import Antigravity
+        for provider in ('antigravity', 'claude', 'deepseek'):
+            with self.subTest(provider=provider):
+                self.manager.config['enabled'] = {provider: True}
+                directory = self.root / ('files-' + provider)
+                directory.mkdir()
+                file = directory / 'report.txt'
+                file.write_text('fixture')
+                row = {'id': 'unassigned', 'cwd': '', 'host': 'local', 'status': 'idle'}
+                adapter = Mock(receipts_path=None)
+                sent = []
+                def native(action, sid=None, body=None, **kwargs):
+                    if action == 'list':
+                        return {'sessions': [row]}
+                    if action == 'detail':
+                        return {'session': row, 'capabilities': {'send': True, 'attachments': True}}
+                    self.assertEqual(action, 'send')
+                    sent.append(body['resolvedReferences'])
+                    return {'status': 'accepted'}
+                adapter.call.side_effect = native
+                adapter.record_path.return_value = str(directory / 'history.jsonl')
+                self.manager.adapters[provider] = adapter
+                detail = self.manager._read(provider, 'detail', row['id'])
+                self.assertTrue(detail['capabilities']['hostReferences'])
+                bridge = self.manager.workspace_bridge(provider, row['id'], host_files=True)
+                info = bridge.workspace(row['id'], 'info', {'scope': 'host', 'path': str(file)})
+                self.assertIsNone(info['projectPath'])
+                def send(ref):
+                    self.manager.call(provider, 'send', row['id'], {
+                        'id': str(uuid.uuid4()), 'text': 'review', 'references': [ref]})
+                self.assertEqual(info['path'], file.as_posix())
+                self.assertEqual(info['absolutePath'], file.as_posix())
+                ref = {'scope': 'host', 'path': info['path'], 'absolutePath': info['absolutePath']}
+                send(ref)
+                self.assertEqual(sent[0][0]['path'], file.as_posix())
+                if provider == 'antigravity':
+                    scopes, _ = Antigravity._build_scope_items({'resolvedReferences': sent[0]})
+                    self.assertEqual(scopes, [{'item': {'file': {'absolute_uri': file.as_uri()}}}])
+                with self.assertRaises(ValueError):
+                    send({'path': file.name, 'absolutePath': str(file)})
+                with self.assertRaises(ValueError):
+                    send(dict(ref, absolutePath=directory.as_posix()))
+                file.unlink()
+                with self.assertRaises((ValueError, FileNotFoundError)):
+                    send(ref)
+                self.assertEqual(len(sent), 1)
+
+    def test_cowork_file_picker_and_submission_use_native_mount_instead_of_vm_cwd(self):
+        self.manager.config['enabled'] = {'claude': True}
+        directory = self.root / 'host project'
+        directory.mkdir()
+        file = directory / 'report.txt'
+        file.write_text('fixture')
+        adapter = Mock(receipts_path=None)
+        self.manager.adapters['claude'] = adapter
+        row = {'id': 'cowork', 'backend': 'cowork', 'cwd': '/vm/work', 'host': 'local',
+               'folders': [str(directory)], 'status': 'idle'}
+        adapter.call.return_value = {'sessions': [row]}
+        picker = self.manager.workspace_bridge('claude', 'cowork', host_files=True)
+        page = picker.workspace('cowork', 'list', {'path': '', 'scope': 'host'})
+        self.assertEqual(page['path'], directory.as_posix())
+        self.assertEqual(page['entries'][0]['projectPath'], file.name)
+        target = self.manager.workspace_bridge('claude', 'cowork', for_send=True)
+        items = target.workspace('cowork', 'references', {'references': [
+            {'path': file.name, 'absolutePath': str(file)}]})
+        self.assertEqual(items[0]['path'], str(file))
+        row['folders'] = []
+        with self.assertRaises(ValueError):
+            self.manager.workspace_bridge('claude', 'cowork', for_send=True)
+
     def test_host_references_are_resolved_once_and_left_to_native_adapters(self):
         from bridge.features.workspace.workspace import operate
         file = self.root / '中文.txt'; file.write_text('fixture')

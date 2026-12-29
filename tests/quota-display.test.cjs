@@ -9,6 +9,13 @@ const {QuotaDisplay:Q,AccountQuotaIndicator}=require('../web/features/accounts/q
 const windows=[{kind:'primary',remainingPercent:70,windowDurationMins:300,resetsAt:2000000000},{kind:'secondary',remainingPercent:0,windowDurationMins:10080}];
 const quota=(key='a',percent=70)=>({visible:true,accountKey:key,updatedAt:100,limits:[{id:'codex',windows:[{...windows[0],remainingPercent:percent},windows[1]]}]});
 const flatten=node=>[node,...node.children.flatMap(flatten)];
+test('wallet displays trim redundant decimal places without rounding money or losing a zero balance',()=>{
+  for(const [value,expected] of [['12.30000000','12.30'],['1020.000000','1020.00'],['3.00100000','3.001'],
+    ['-0.000001000','-0.000001'],['12345678901234567890.123456789000','12345678901234567890.123456789'],
+    [0,'0'],['0E-8','0'],['9.5','9.5'],['1000','1000'],['1E-7','1E-7'],['—','—'],[null,'']]){
+    assert.equal(Q.walletAmount(value),expected);
+  }
+});
 test('shared window projection supports Codex, Claude, daily token buckets and unknown data',()=>{
   assert.deepEqual(Q.windows(windows).map(Q.label),['5h','7d']);
   assert.equal(Q.windows([{windowDurationMins:1440,remainingPercent:45,remaining:9,total:20,unit:'tokens'}])[0].percent,45);
@@ -38,6 +45,23 @@ test('failed refresh preserves same-account time, throttles retry, and discards 
   indicator.read=async()=>({error:'offline',accountKey:'b'});await indicator.refresh(true);assert.equal(Q.accountWindows(indicator.value).length,0);
 });
 
+test('switching chats reuses pending and fresh usage only for the same verified scope',async()=>{
+  let now=1,scope={key:'host/a'},reads=0,finish;
+  const meter=new AccountQuotaIndicator({context:()=>scope,visible:()=>true,now:()=>now,
+    read:()=>{reads++;return new Promise(resolve=>finish=resolve);}});
+  const first=meter.refresh(),original=finish;scope=null;await meter.refresh();
+  scope={key:'host/a'};const returned=meter.refresh();assert.equal(reads,1);original(quota());await Promise.all([first,returned]);
+  for(let i=0;i<4;i++){
+    scope=null;await meter.refresh();assert.equal(meter.value,null);
+    scope={key:'host/a'};await meter.refresh();assert.equal(meter.value.accountKey,'a');
+  }
+  assert.equal(reads,1);
+  now+=300001;const expired=meter.refresh();assert.equal(reads,2);assert.equal(meter.value.accountKey,'a');
+  const late=finish;meter.clear();const next=meter.refresh();assert.equal(reads,3);
+  late(quota('old'));await expired;assert.equal(meter.value,null);finish(quota('new'));await next;assert.equal(meter.value.accountKey,'new');
+  scope={key:'other/a'};const host=meter.refresh();assert.equal(meter.value,null);finish(quota('other'));await host;
+  scope={key:'host/a'};await meter.refresh();assert.equal(meter.value.accountKey,'new');
+});
 test('native quota pools replace legacy credits while no-pool accounts keep their fallback',()=>{
   const root=new Node('div');
   Q.summary(root,{groups:[{name:'Shared',windows}],credits:'Prompt: 100 / Flow: 200'});

@@ -50,6 +50,29 @@ class WindowsPrivateRoute(unittest.TestCase):
             clone = {**commands, 12: f'{exe} /other/zcode.cjs app-server --stdio --surface desktop'}
             self.assertTrue(zcode_pipe.main_processes(exe, ids, clone)[1])
 
+    def test_worker_script_uses_the_resolved_application_directory(self):
+        with tempfile.TemporaryDirectory() as root:
+            base, alias = Path(root)/'base', Path(root)/'alias'
+            script = base/'resources/glm/zcode.cjs'
+            script.parent.mkdir(parents=True)
+            script.touch()
+            if os.name == 'nt':
+                import _winapi
+                _winapi.CreateJunction(str(base), str(alias))
+            else:
+                alias.symlink_to(base, target_is_directory=True)
+            exe = base/'ZCode.exe'
+            worker = alias/script.relative_to(base)
+            def owner(pid, *, parent):
+                return {'pid': pid, 'image': os.path.normcase(str(exe)), 'session': 2, 'parent': pid-1, 'created': pid}
+            commands = {10: str(exe), 11: 'utility', 12: str(worker)}
+            def arguments(value):
+                if value == 'utility':
+                    return [str(exe), '--type=utility', '--utility-sub-type=node.mojom.NodeService']
+                return [str(exe), value, 'app-server', '--stdio', '--surface', 'desktop']
+            with patch.object(zcode_pipe, '_windows_argv', side_effect=arguments), patch.object(zcode_pipe, '_identity', side_effect=owner):
+                self.assertEqual(zcode_pipe.main_processes(exe, [10, 12], commands), ([10], False))
+
     def test_private_quit_only_uses_tray_after_explicit_unsupported_reply_for_same_owner(self):
         from unittest.mock import Mock
         from bridge.platforms.windows import codex_quit

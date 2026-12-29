@@ -1,6 +1,8 @@
 """Creation-time model choices use the same account-bound catalogs as chat settings."""
 import re
 
+from bridge.features.accounts.models import supports_effort, valid_effort
+
 
 FIELDS = ('model', 'effort', 'modelCatalogIdentity', 'manualModel', 'manualEffort')
 
@@ -34,10 +36,10 @@ def validate(value, catalog):
     if effort is not None:
         if selected and selected.get('supportsEffort') is False:
             raise ValueError('所选模型未提供思考强度设置')
-        if not isinstance(effort, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', effort):
+        if not valid_effort(effort):
             raise ValueError('请选择有效的思考强度')
-        allowed = (selected or {}).get('efforts') or []
-        if effort not in allowed and not (selection.get('manualEffort') is True and capabilities.get('manualEffort') is True):
+        manual = selection.get('manualEffort') is True and capabilities.get('manualEffort') is True
+        if not supports_effort(selected, effort, manual=manual):
             raise ValueError('所选模型不支持此思考强度，请重新选择')
     elif selected and selected.get('efforts'):
         raise ValueError('请先选择新会话的思考强度')

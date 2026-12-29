@@ -8,6 +8,8 @@ Windows 原生 daemon 的 `stop` 和 `restart` 先请求排空，到达期限后
 
 ## 决策
 
+下文的发行号标识历史验证样本。当前[按进程代次、关闭标记与原生通道核验能力](../bug-fix/2026-12-15-codex-switch-capabilities.md)，不使用版本下限。
+
 Windows 本机受管 CLI 的已核验版本为 `0.167.0-alpha.3.2`。网关沿用[原待闲恢复事务](2026-11-11-cli-recovery-waits-for-idle.md)，只在原接入需要重建或用户明确确认维护时使用该通路。只读历史、通知、远端配置与未核验版本不启用它。服务确认原生 home、进程拥有者 SID、映像、PID 出生时间和受管关闭标记；控制 socket 的系统 peer PID 必须属于同一仍存活的进程句柄。
 
 确认重建或释放时使用同 home 的网关维护锁；Windows 原生排空还使用 [Codex 同一个操作锁](https://github.com/openai/codex/blob/c40729ea5cf8e947481b130c59807273eda2f8e9/codex-rs/app-server-daemon/src/backend/windows.rs#L38-L66)与字节范围，以便和原生 stop/restart/updater 串行。持原生锁完成最后闲态核验，随后在该 home 的私有 Bridge 目录持久化此代已经请求关闭，再对[原生本机 WebSocket](https://github.com/openai/codex/blob/c40729ea5cf8e947481b130c59807273eda2f8e9/codex-rs/app-server-daemon/src/client.rs#L63-L97)最多发送一次 PID。共享 home 但数据目录不同的网关也读同一标记。原生锁被占用、观察到同代 `serverShuttingDown` 或已有同代派发标记时只观察，回执丢失不重发。原生锁持有到观察退出或该轮观察结束；释放锁后才可调用会重新取得该锁的原生 start。

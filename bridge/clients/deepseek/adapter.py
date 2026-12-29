@@ -5,22 +5,27 @@ import os
 import re
 import secrets
 import shutil
+import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
 from bridge.features.accounts.models import NoRedirect
 from bridge.app.lifecycle import private_json
-from bridge.clients.errors import BridgeUnavailable, DesktopInternalError, ResumePreflightBlocked
+from bridge.clients.errors import BridgeUnavailable, DesktopInternalError, HistoryPageTooLarge, ResumePreflightBlocked
 from bridge.clients.file_mentions import file_mentions, display_file_mentions
+from bridge.features.sessions.file_changes import incomplete_edit, text_change, valid_path
 from bridge.features.sessions.create import ArchiveNotSent
-from bridge.clients.deepseek.setup import MARKER, insertion, require_directory, connector_identity, legacy_account_configured, without_empty_array
+from bridge.features.sessions.stream_json import JsonReader, JsonStream, StoredString, has_stored_text, json_body, text_length
+from bridge.features.sessions.sleep import end_tool_sleep, project_tool_sleep
+from bridge.clients.deepseek.setup import MARKER, insertion, require_directory, verified_installation, connector_identity, legacy_account_configured, without_empty_array
 from bridge.clients.deepseek import provenance
 
 PLUGIN_ID = re.compile(r'''["']?id["']?\s*:\s*["']?codex-mobile-desktop(?:["'\s,}]|$)''')
-BRIDGE_REVISION = 11
+BRIDGE_REVISION = 13
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 # Revisions 3–10 share the complete native-agent lifecycle schema; presentation
 # and fork capability additions do not invalidate an older idle snapshot.
-LIFECYCLE_REVISIONS = (3, 4, 5, 6, 7, 8, 9, 10, BRIDGE_REVISION)
+LIFECYCLE_REVISIONS = (3, 4, 5, 6, 7, 8, 9, 10, 11, 12, BRIDGE_REVISION)
 UPDATE_REASON = 'Harness 接入需要更新，请结束任务后点击“重启并接入”'
 
 
@@ -32,12 +37,38 @@ def _write_patch(patch, text):
     temp.replace(patch)
 
 
+class _SessionWatch:
+    """One authenticated, owner-bound wait shared by every viewer of this chat."""
+    interval = 3
+
+    def __init__(self, adapter, sid):
+        self.adapter = adapter
+        self.sid = sid
+        self.revision = 0
+        self.cursor = self._read(0)
+
+    def _read(self, wait_ms):
+        result = self.adapter.call('watch-session', self.sid, {
+            'cursor': getattr(self, 'cursor', None), 'waitMs': wait_ms})
+        cursor = result.get('cursor')
+        if not isinstance(cursor, str) or not cursor or len(cursor) > 64:
+            raise BridgeUnavailable('Harness 会话订阅已断开')
+        return cursor
+
+    def __call__(self, previous, timeout):
+        cursor = self._read(int(timeout * 1000))
+        if cursor != self.cursor:
+            self.cursor = cursor
+            self.revision += 1
+
+
 class DeepSeek:
     def __init__(self, directory, home=None):
         self.directory = Path(directory).expanduser().resolve()
         self.home = Path(home or os.environ.get('DSH_HOME', '').strip() or Path.home()/'.dsh').expanduser().resolve()
         self.reused = False
         self.legacy_protocol = False
+        self.installation = None
         self.receipts_path = None
 
     def install(self):
@@ -82,10 +113,10 @@ class DeepSeek:
         """Restore a verified previous Bridge connector without taking it over."""
         text = (self.home/'profiles/desktop/cordis.patch.yml').read_text('utf-8')
         block = insertion(text)
-        verified = require_directory(block[0], self.home) if block and len(PLUGIN_ID.findall(text)) == 1 else None
+        verified = verified_installation(block[0], self.home) if block and len(PLUGIN_ID.findall(text)) == 1 else None
         if not verified or (directory is not None and Path(directory).resolve() != verified[0]):
             raise ValueError('已有 Harness 接入无法验证，尚未修改配置')
-        self.directory, self.legacy_protocol = verified
+        self.directory, self.legacy_protocol, self.installation = verified
         self.reused = True
         self.receipts_path = self.directory.parent/'requests.sqlite'
         return {'installed': True, 'changed': False, 'restartRequired': self.legacy_protocol,
@@ -106,30 +137,48 @@ class DeepSeek:
                                         protocol=metadata['protocol'], revision=metadata['revision'],
                                         previous=previous, pending_endpoint=pending_endpoint)
 
-    def update_existing(self):
-        """Update a verified reused connector only for a confirmed restart.
+    def pending_upgrade(self):
+        """Only a recognized, strictly older installed revision may auto-update."""
+        receipt = self.installation
+        if (receipt and receipt.get('installationId') and receipt['protocol'] == provenance.PROTOCOL
+                and receipt['revision'] in LIFECYCLE_REVISIONS and receipt['revision'] < BRIDGE_REVISION):
+            return (self.directory, receipt['installationId'], receipt['identity'], receipt['source']['sha256'])
 
-        The owning gateway's source location, token and durable receipts stay in
-        place. Discovery may update a stopped app; a running app must pass the
-        manager's idle check and exit first. Unknown sources are never replaced.
-        """
+    def update_existing(self, *, expected=None, check_stopped=None):
+        """Keep the verified profile, endpoint credentials and request ledger in place."""
+        from bridge.platforms.profile_lease import acquire
+        lock = provenance.receipt_path(self.home, self.directory).with_suffix('.lock')
+        provenance.plain_path(lock)
+        with acquire(lock, busy='其他网关正在更新 Harness 接入，请稍后重试'):
+            return self._update_stopped(expected, check_stopped)
+
+    def _update_stopped(self, expected, check_stopped):
         self.use_existing(self.directory)
+        if (self.installation['protocol'] != provenance.PROTOCOL or self.installation['revision'] > BRIDGE_REVISION
+                or expected is not None and expected != self.pending_upgrade()):
+            raise provenance.ProvenanceError('Harness 接入版本或安装记录已变化，已保留现有接入')
         previous = provenance.checkpoint(self)
         target = self.directory/'mobile-host.mjs'
         content = Path(__file__).with_name('host.mjs').read_bytes()
         before = target.read_bytes()
+        if provenance.source_digest(before) != previous['source']['sha256']:
+            raise provenance.ProvenanceError('Harness 接入源码在更新期间变化，尚未替换')
         changed = before != content
         endpoint = self.directory/'endpoint.json'
         pending = json.loads(endpoint.read_text('utf-8')) if changed and endpoint.is_file() else previous.get('pendingEndpoint')
         if changed:
-            temp = target.with_suffix('.tmp')
-            temp.write_bytes(content)
-            temp.chmod(0o600)
-            if target.read_bytes() != before:
-                temp.unlink()
-                raise provenance.ProvenanceError('Harness 接入源码在更新期间变化，尚未替换')
-            temp.replace(target)
-        self._record_installation(content, previous=previous, pending_endpoint=pending)
+            fd, name = tempfile.mkstemp(prefix='.host-', dir=target.parent)
+            try:
+                with os.fdopen(fd, 'wb') as stream:
+                    stream.write(content)
+                if check_stopped:
+                    check_stopped()
+                if target.read_bytes() != before:
+                    raise provenance.ProvenanceError('Harness 接入源码在更新期间变化，尚未替换')
+                os.replace(name, target)
+            finally:
+                Path(name).unlink(missing_ok=True)
+        self.installation = self._record_installation(content, previous=previous, pending_endpoint=pending)
         self.legacy_protocol = False
         return {'installed': True, 'changed': changed, 'restartRequired': True,
                 'reused': True, 'sourceDirectory': str(self.directory)}
@@ -217,6 +266,11 @@ class DeepSeek:
         provenance.receipt_path(self.home, self.directory).unlink(missing_ok=True)
         return {'installed': False, 'restartRequired': True}
 
+    def native_watch(self, sid):
+        status = self.call('status')
+        if status.get('sessionEvents') is True and not status.get('updateRequired'):
+            return _SessionWatch(self, sid)
+
     def record_path(self, sid):
         if self.call('status').get('recordLocation') is not True:
             return None
@@ -224,9 +278,12 @@ class DeepSeek:
         path = value.get('path')
         return path if isinstance(path, str) and Path(path).is_absolute() else None
 
-    def call(self, action, sid=None, body=None):
+    def call(self, action, sid=None, body=None, *, expected_connection=None):
         receipt = None
         expected_endpoint = None
+        turn_stream = action == 'detail' and (body or {}).get('historySync') is True
+        if turn_stream:
+            body = {key: item for key, item in body.items() if key != 'historySync'}
         if not getattr(self, 'manual', False):
             installation = self.installation_status()
             if not installation['installed'] and not installation['conflict']:
@@ -237,7 +294,7 @@ class DeepSeek:
             entry = json.loads(self._line()[2:])
             directory, credentials, content = connector_identity(entry, self.home)
             receipt = provenance.verify(self.home, directory, entry, credentials, content)
-            if action not in ('status', 'list', 'detail', 'catalog', 'lifecycle', 'record-location', 'history-image'):
+            if action not in ('status', 'list', 'detail', 'catalog', 'lifecycle', 'record-location', 'history-image', 'watch-session'):
                 try:
                     expected_endpoint = json.loads((self.directory/'endpoint.json').read_text('utf-8'))
                 except (OSError, ValueError) as exc:
@@ -265,17 +322,29 @@ class DeepSeek:
         try:
             config = json.loads((self.directory/'connection.json').read_text())
             endpoint = json.loads((self.directory/'endpoint.json').read_text())
-            if expected_endpoint is not None and (endpoint != expected_endpoint or config != credentials):
+            if (expected_connection is not None and (config, endpoint) != expected_connection or
+                    expected_endpoint is not None and (endpoint != expected_endpoint or config != credentials)):
                 raise ResumePreflightBlocked('Harness 运行实例或凭据已变化，本次操作未发送，请重新检查')
             port = endpoint['port']
             if not isinstance(port, int) or not 1 <= port <= 65535:
                 raise ValueError('Harness 端口无效')
             request = urllib.request.Request(f'http://127.0.0.1:{port}/mobile', data=json.dumps({'action': action, 'sid': sid, 'body': body or {}}).encode(), headers={'Authorization': 'Bearer '+config['token'], 'Content-Type': 'application/json'})
             with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open(request, timeout=30) as response:
-                raw = response.read(32*1024*1024+1)
-            if len(raw) > 32*1024*1024:
-                raise BridgeUnavailable('会话内容过大，请在桌面查看')
-            value = json.loads(raw)
+                paged = action == 'detail' and 'historyLimit' in (body or {})
+                if action == 'detail' and (not paged or body['historyLimit'] == 1):
+                    # Unpaged clients and single-record pages have no smaller
+                    # native window. Stream the same read without changing writes.
+                    try:
+                        value = JsonReader(JsonStream(response)).read()
+                    except (ValueError, EOFError) as exc:
+                        raise BridgeUnavailable(self.connection_error()) from exc
+                else:
+                    raw = response.read(MAX_RESPONSE_BYTES + 1)
+                    if len(raw) > MAX_RESPONSE_BYTES:
+                        if paged:
+                            raise HistoryPageTooLarge('请缩小历史分页后重试')
+                        raise BridgeUnavailable('响应内容过大')
+                    value = json.loads(raw)
         except urllib.error.HTTPError as exc:
             try:
                 payload = json.loads(exc.read(4096))
@@ -300,7 +369,9 @@ class DeepSeek:
             raise ArchiveNotSent(value.get('message') or '原生客户端拒绝归档，操作未发送')
         if action == 'detail':
             records = value.pop('records', [])
-            value['messages'] = messages(records)
+            if turn_stream:
+                value['_turnStream'] = True
+            value['messages'] = messages(records, cwd=(value.get('session') or {}).get('cwd'), turn_stream=turn_stream)
             value['turns'] = turns(records)
             if not isinstance(value.get('capabilities'), dict):
                 # Older connectors still provide readable history. Do not imply
@@ -360,8 +431,51 @@ def turns(records):
     return sorted(result.values(), key=lambda value: value['sequence'])
 
 
-def messages(records):
+def _edit_evidence(kind, data, cwd):
+    if kind == 'tool/call':
+        call_id, name = data.get('callId'), data.get('name')
+        if (not isinstance(call_id, str) or not call_id or incomplete_edit(data)
+                or name not in ('edit', 'write', 'apply_patch', 'str_replace_editor')):
+            return {}
+        call = {'id': call_id}
+        if name in ('write', 'edit'):
+            args = data.get('arguments')
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    args = None
+            if isinstance(args, dict) and valid_path(args.get('file_path')):
+                call.update(path=args['file_path'], cwd=cwd)
+                if name == 'write':
+                    call['create'] = args.get('content')
+        return {'_editCall': call}
+    if kind != 'tool/result':
+        return {}
+    message, meta = data.get('message'), data.get('meta')
+    source = message.get('source') if isinstance(message, dict) else None
+    if not isinstance(source, dict) or source.get('kind') != 'tool' or not isinstance(source.get('callId'), str):
+        return {}
+    result = {'id': source['callId'], 'success': message.get('isError') is False and not incomplete_edit(data, message, meta)}
+    if result['success'] and isinstance(meta, dict):
+        # A stopped multi-file patch can include earlier applied hunks.
+        # Never fill a missing hunk from the proposed patch text.
+        hunks = meta.get('diffs')
+        if isinstance(hunks, list) and hunks:
+            result['changes'] = [text_change(h.get('path'), h['oldText'] or '', h.get('newText'))
+                                 for h in hunks if isinstance(h, dict) and 'oldText' in h and not incomplete_edit(h)
+                                 and ('status' not in h or h['status'] == 'completed')
+                                 and (h['oldText'] is None or isinstance(h['oldText'], str))]
+        elif hunks == [] and meta.get('operation') == 'create' and not meta.get('stopped'):
+            result['created'] = True
+            if valid_path(meta.get('path')):
+                result['path'] = meta['path']
+    return {'_editResult': result}
+
+
+def messages(records, *, cwd=None, turn_stream=False):
     result = []
+    active_waits = {}
     final_assistant = None
     current_turn = None
     states = {turn['turnId']: turn['status'] for turn in turns(records)}
@@ -380,9 +494,19 @@ def messages(records):
         native_turn = data.get('turn')
         if type(native_turn) is int and native_turn >= 0:
             current_turn = str(native_turn)
+        if turn_stream and kind in ('turn/start', 'turn/end') and type(native_turn) is int and native_turn >= 0:
+            evidence = turns([item])
+            if evidence or kind == 'turn/end':
+                boundary = {'_turnBoundary': 'start' if kind == 'turn/start' else 'end',
+                            'turnId': str(native_turn), 'time': event.get('time'),
+                            'turnStatus': evidence[0]['status'] if evidence else 'unknown'}
+                if boundary['turnStatus'] == 'completed':
+                    boundary['forkMessageId'] = str(evidence[0]['sequence'])
+                result.append(boundary)
         first_row = len(result)
         if kind == 'turn/start':
             final_assistant = None
+            active_waits.clear()
         if kind == 'turn/end':
             if (final_assistant is not None and isinstance(data.get('reason'), dict)
                     and data['reason'].get('kind') == 'completed'
@@ -431,13 +555,22 @@ def messages(records):
                     visible = True
         elif kind in ('tool/call', 'tool/result', 'todo/write'):
             tool = data.get('name') or data.get('toolName')
-            text = json.dumps(data, ensure_ascii=False, indent=2)
+            text = json_body(data)
             result.append({'id': str(event.get('seq')), 'role': 'activity', 'kind': kind,
+                           **({} if has_stored_text(data) else _edit_evidence(kind, data, cwd)),
                            'title': tool or kind, 'text': text,
+                           **({'status': data['status']} if kind == 'tool/call' and isinstance(data.get('status'), str) else {}),
                            **({'activityType': 'tool-output'} if kind == 'tool/result' and not (isinstance(tool, str) and tool) else {'activityType': 'plan'} if kind == 'todo/write' else {}),
-                           **({'activityInputLength': len(text), 'activityOutputOffset': len(text)} if kind == 'tool/call' else
+                           **({'activityInputLength': text_length(text), 'activityOutputOffset': text_length(text)} if kind == 'tool/call' else
                               {'activityInputLength': 0, 'activityOutputOffset': 0} if kind == 'tool/result' else {}),
                            **({'toolName': tool[:160]} if isinstance(tool, str) and tool else {})})
+            call_id = data.get('toolCallId') or data.get('callId')
+            if kind == 'tool/call':
+                project_tool_sleep(result[-1], tool, data.get('input') or data.get('arguments') or data.get('args'), data)
+                if result[-1].get('sleep', {}).get('running') and isinstance(call_id, str) and call_id:
+                    active_waits[call_id] = result[-1]
+            elif kind == 'tool/result' and isinstance(call_id, str):
+                end_tool_sleep(active_waits.pop(call_id, None), data.get('completedAtMs'))
         # Presentation metadata follows native boundaries, including a user
         # supplement inside a turn. It does not change write/approval routing.
         for row in result[first_row:]:
@@ -449,5 +582,6 @@ def messages(records):
                 if row['role'] == 'assistant' and current_turn in states:
                     row['phase'] = 'commentary'
     for message in result:
-        display_file_mentions(message)
+        if not isinstance(message.get("text"), StoredString):
+            display_file_mentions(message)
     return result

@@ -1,6 +1,15 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const source=file=>fs.readFileSync('web/'+file,'utf8');
+test('cached empty reasoning stays hidden without suppressing deferred or late text',()=>{
+ const ctx=vm.createContext({window:{}});
+ for(const name of ['activity','timeline'])vm.runInContext(source('features/chat/'+name+'.js'),ctx);
+ const view=Object.assign(Object.create(vm.runInContext('ChatTimeline.prototype',ctx)),{showReasoning:true});
+ const row={kind:'reasoning',role:'activity',text:' \n'};
+ assert.equal(view.rowVisible(row),false);
+ assert.equal(view.rowVisible({...row,truncated:true}),true);
+ assert.equal(view.rowVisible({...row,text:'Summary'}),true);
+});
 test('generated images stay in the conversation when process rows are hidden',()=>{
  const ctx=vm.createContext({window:{}});
  for(const name of ['activity','timeline'])vm.runInContext(source('features/chat/'+name+'.js'),ctx);

@@ -5,7 +5,8 @@ window.BridgeUpdates=(()=>{
   const listeners=new Set(),path='/api/updates';
   const legacyTopics=['clients','notifications','activity','list','session','queue','agents','terminal'];
   let context,connection,timer,desired='',failures=0,hidden=false,preferStream=false,unsupported=false;
-  const visible=()=>context&&!hidden&&!document.hidden&&window.BridgeChatForeground!==false&&window.BridgePageLifecycle?.canRead()!==false&&navigator.onLine!==false&&!window.OfflineChatReader?.enabled;
+  const visible=()=>context&&!hidden&&!document.hidden&&window.BridgeChatForeground!==false&&window.BridgePageLifecycle?.canRead()!==false&&
+    !window.OfflineChatReader?.enabled&&(window.BridgeHotOffline?.canReadOnline?.()??navigator.onLine!==false);
   function stop(){
     clearTimeout(timer);timer=null;
     for(const listener of listeners){clearTimeout(listener.retry);listener.retry=null;}
@@ -44,19 +45,32 @@ window.BridgeUpdates=(()=>{
     clearTimeout(listener.retry);listener.retry=null;listener.failures=0;
     dispatch(listener);
   }
-  function listen(spec,changed,{active=()=>true,failed}={}){
-    const listener={key:JSON.stringify(spec),changed,active,failed};
+  function listen(spec,changed,{active=()=>true,failed,catchUp=false}={}){
+    const listener={key:JSON.stringify(spec),changed,active,failed,catchUp};
     listeners.add(listener);sync();
     return ()=>{clearTimeout(listener.retry);listeners.delete(listener);sync();};
   }
-  function sync(){
-    const keys=visible()?[...new Set([...listeners].filter(item=>item.active()).map(item=>item.key))].sort():[];
-    const key=keys.join('\n');
+  function sync(event){
+    const ready=visible(),keys=new Set();
+    for(const item of listeners){
+      const resume=item.paused;
+      item.paused=!!context&&!ready;
+      if(!ready||!item.active())continue;
+      keys.add(item.key);
+      // A new subscription can start at the latest revision without ever
+      // announcing changes that happened while its reader was suspended.
+      if((item.catchUp?resume:event?.type==='bridge-page-read-state')&&!context.rejectedSpecs.has(item.key)){
+        if(item.catchUp)window.BridgeReadDiagnostics?.record('resume');
+        invalidate(item);
+      }
+    }
+    const sorted=[...keys].sort();
+    const key=sorted.join('\n');
     if(key===desired&&(timer||connection?.key===key))return;
     clearTimeout(timer);timer=null;desired=key;
-    if(!keys.length){stop();preferStream=false;return;}
+    if(!sorted.length){stop();preferStream=false;return;}
     // Hold the active stream until layout and provider changes settle.
-    timer=setTimeout(()=>{stop();void open(key,keys);},80);
+    timer=setTimeout(()=>{stop();void open(key,sorted);},80);
   }
   async function open(key,allKeys){
     const current=context,stream=connection={key,abort:new AbortController()};
@@ -114,19 +128,24 @@ window.BridgeUpdates=(()=>{
       if(!await split(subset.slice(0,mid))||!await split(subset.slice(mid)))return null;
       return {rejected,healthy};
     };
-    const probeWs=subset=>new Promise(resolve=>{
-      let settled=false;
-      const done=(outcome,socket)=>{if(settled)return;settled=true;clearTimeout(probeTimer);socket?.close();resolve(outcome);};
+    const probeWs=async subset=>{
       const address=new URL(path,location.href);
       address.protocol=address.protocol==='https:'?'wss:':'ws:';
-      const socket=new WebSocket(address.href,['bridge.updates.v1',current.csrf]);
-      const probeTimer=setTimeout(()=>done('error',socket),10000);
-      stream.abort.signal.addEventListener('abort',()=>done('abort',socket),{once:true});
-      socket.onopen=()=>{if(matches()&&!settled)socket.send(JSON.stringify({specs:subset.map(value=>JSON.parse(value))}));else done('abort',socket);};
-      socket.onmessage=()=>done('ok',socket);
-      socket.onclose=event=>done(event.code===1008?'rejected':'error',socket);
-      socket.onerror=()=>done('error',socket);
-    });
+      let protocols=['bridge.updates.v1',current.csrf];
+      if(window.BridgeDevice?.protocols)protocols=await window.BridgeDevice.protocols(address,protocols);
+      if(!matches())return 'abort';
+      return new Promise(resolve=>{
+        let settled=false;
+        const done=(outcome,socket)=>{if(settled)return;settled=true;clearTimeout(probeTimer);socket?.close();resolve(outcome);};
+        const socket=new WebSocket(address.href,protocols);
+        const probeTimer=setTimeout(()=>done('error',socket),10000);
+        stream.abort.signal.addEventListener('abort',()=>done('abort',socket),{once:true});
+        socket.onopen=()=>{if(matches()&&!settled)socket.send(JSON.stringify({specs:subset.map(value=>JSON.parse(value))}));else done('abort',socket);};
+        socket.onmessage=()=>done('ok',socket);
+        socket.onclose=event=>done(event.code===1008?'rejected':'error',socket);
+        socket.onerror=()=>done('error',socket);
+      });
+    };
     const probeHttp=async subset=>{
       const controller=new AbortController(),onAbort=()=>controller.abort();
       stream.abort.signal.addEventListener('abort',onAbort,{once:true});
@@ -153,15 +172,19 @@ window.BridgeUpdates=(()=>{
       reopen=true;
     };
     try{
-      if(!window.BridgeSharedRelay&&!window.BridgeChannelLink?.alternate&&!preferStream&&typeof WebSocket==='function'){
+      if(!window.BridgeDirect&&!window.BridgeCloudWorkbench&&!window.BridgeSharedRelay&&
+          !window.BridgeChannelLink?.alternate&&!preferStream&&typeof WebSocket==='function'){
         // The ordinary gateway gives the browser an upgrade; proxies that
         // cannot upgrade can deliver the same invalidations as a stream.
         let received=false;
         try{
           const address=new URL(path,location.href);
           address.protocol=address.protocol==='https:'?'wss:':'ws:';
+          let protocols=['bridge.updates.v1',current.csrf];
+          if(window.BridgeDevice?.protocols)protocols=await window.BridgeDevice.protocols(address,protocols);
+          if(!matches())return;
           await new Promise((resolve,reject)=>{
-            const socket=stream.socket=new WebSocket(address.href,['bridge.updates.v1',current.csrf]);
+            const socket=stream.socket=new WebSocket(address.href,protocols);
             watch();
             socket.onopen=()=>{if(matches())socket.send(body);};
             socket.onmessage=event=>{
@@ -267,18 +290,18 @@ window.BridgeUpdates=(()=>{
     // silent after a network change; do not wait for its watchdog or backoff.
     stop();failures=0;preferStream=false;
     if(visible())for(const listener of listeners){
-      if(listener.active()&&!context.rejectedSpecs.has(listener.key))invalidate(listener);
+      if(listener.active()&&!context.rejectedSpecs.has(listener.key)){listener.paused=false;invalidate(listener);}
     }
     sync();
   });
-  window.addEventListener('bridge-page-read-state',()=>{
-    if(visible())for(const listener of listeners){
-      if(listener.active()&&!context.rejectedSpecs.has(listener.key))invalidate(listener);
-    }
-    sync();
-  });
+  window.addEventListener('bridge-page-read-state',sync);
   document.addEventListener('bridge-hot-offline',sync);
   document.addEventListener('visibilitychange',sync);
   return {listen,sync,bind(csrf,rejected,topics){stop();context={csrf,rejected,topics:new Set(Array.isArray(topics)?topics:legacyTopics),rejectedSpecs:new Set()};failures=0;preferStream=false;unsupported=false;for(const listener of listeners){listener.dirty=false;listener.failures=0;}sync();},
-    suspend(){context=null;for(const item of listeners)item.dirty=false;stop();}};
+    suspend(){
+      context=null;
+      for(const item of listeners)item.dirty=item.paused=false;
+      window.BridgePageLifecycle?.cancelChatReads?.();
+      stop();
+    }};
 })();

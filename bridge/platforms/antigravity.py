@@ -1,4 +1,5 @@
 """Read-only native identity and loopback checks for Antigravity language servers."""
+from collections import OrderedDict
 import configparser
 import hashlib
 import json
@@ -13,15 +14,25 @@ import threading
 import time
 from functools import lru_cache
 
+from bridge.platforms import stat_fingerprint
 from bridge.platforms.electron import package_manifest
 
 
 BUNDLE_IDS = {'com.google.antigravity': 'app', 'com.google.antigravity-ide': 'ide'}
 CLI_RELEASES = ('https://antigravity-cli-auto-updater-974169037036.us-central1.run.app',
                 'https://storage.googleapis.com/antigravity-public/antigravity-cli')
-_LOGIN_WRITER_NAMES = ('agy', 'agy.exe', 'antigravity', 'antigravity.exe', 'antigravity ide',
-                       'antigravity ide.exe', 'antigravity-ide')
-_GUI_IMAGE_NAMES = frozenset({'antigravity', 'antigravity-ide'})
+# A Linux payload determines its desktop member and surface. Display names
+# are discovery hints only and must not become extra executable names.
+_LINUX_PAYLOADS = {
+    'antigravity': ('app', ('Antigravity',)),
+    'antigravity-app': ('app', ('Antigravity App', 'Antigravity')),
+    'antigravity-ide': ('ide', ('Antigravity IDE',)),
+}
+LINUX_DESKTOP_NAMES = tuple(dict.fromkeys(label for _, labels in _LINUX_PAYLOADS.values() for label in labels))
+LINUX_MAINS = ('Antigravity', *_LINUX_PAYLOADS, 'Antigravity IDE')
+_WINDOWS_MAINS = ('Antigravity.exe', 'Antigravity IDE.exe', 'antigravity-ide.exe')
+_GUI_IMAGE_NAMES = frozenset(_LINUX_PAYLOADS)
+_LOGIN_WRITER_NAMES = frozenset(name.casefold() for name in ('agy', 'agy.exe', *LINUX_MAINS, *_WINDOWS_MAINS))
 _CHROMIUM_CHILD_TYPES = frozenset({'zygote', 'gpu-process', 'utility', 'renderer',
                                    'crashpad-handler', 'ppapi', 'ppapi-broker', 'broker'})
 _FORBIDDEN_EVAL_FLAGS = frozenset({'-e', '-p', '--eval', '--print', '--run', '--expose-internals'})
@@ -30,6 +41,12 @@ _FORBIDDEN_SIDECAR_FLAGS = _FORBIDDEN_EVAL_FLAGS | frozenset({'--user-data-dir',
 _FORBIDDEN_SIDECAR_PREFIXES = _FORBIDDEN_EVAL_PREFIXES + ('--user-data-dir=', '--profile=', '--new-window=', '--hub=')
 _GUI_ENV_KEYS = ('DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS',
                  'XAUTHORITY', 'XDG_SESSION_TYPE')
+_MAX_UNPACKED_MANIFEST_CACHE = 32
+_UNPACKED_MANIFEST_CACHE = OrderedDict()
+_UNPACKED_MANIFEST_CACHE_LOCK = threading.Lock()
+_MAX_LISTENER_FD_HINT = 32
+_LISTENER_FD_HINT = OrderedDict()
+_LISTENER_FD_HINT_LOCK = threading.Lock()
 
 
 def _read_proc_cmdline_raw(path):
@@ -277,11 +294,15 @@ def _exiting_helper_state(pid, expected):
     return 'alive'
 
 
+class IncompleteLoginInventory(ValueError):
+    """A process may have exited between enumeration and identity lookup."""
+
+
 def login_processes(*, exiting_helpers=None):
     """Fresh process inventory covering frontends and servers sharing the login."""
     names = _LOGIN_WRITER_NAMES
-    def relevant(image):
-        path = Path(image)
+    def relevant(image, *, pid=None):
+        path = Path(image.removesuffix(' (deleted)'))
         if path.name.casefold() in names:
             return True
         if sys.platform == 'darwin':
@@ -291,7 +312,10 @@ def login_processes(*, exiting_helpers=None):
                     return plistlib.loads((bundle/'Contents/Info.plist').read_bytes()).get('CFBundleIdentifier') in BUNDLE_IDS
                 except FileNotFoundError:
                     return 'antigravity' in bundle.name.casefold()
-        return any('antigravity' in part.casefold() for part in path.parts) and path.name.startswith('language_server')
+        # A conventional path can block a write during an update, never authorize
+        # a connection. A portable server is identified just as it is at connect time.
+        return path.name.casefold().startswith('language_server') and (
+            any('antigravity' in part.casefold() for part in path.parts) or _trusted_image(image, pid=pid))
     if sys.platform == 'darwin':
         from bridge.platforms.macos.desktop import _process_rows
         return [pid for pid, image in _process_rows() if relevant(image)]
@@ -306,9 +330,8 @@ def login_processes(*, exiting_helpers=None):
                 # A running executable can be unlinked by an updater. Its
                 # kernel symlink remains evidence of a live credential writer.
                 raw_image = os.readlink(path/'exe')
-                image = raw_image.removesuffix(' (deleted)')
                 pid = int(path.name)
-                if relevant(image) or _trusted_image(raw_image, pid=pid):
+                if relevant(raw_image, pid=pid):
                     result.append(pid)
             except FileNotFoundError:
                 try:
@@ -316,7 +339,7 @@ def login_processes(*, exiting_helpers=None):
                 except FileNotFoundError:
                     continue
                 if state not in ('Z', 'X'):
-                    raise ValueError('无法核验同用户进程，请稍后重试账号操作') from None
+                    raise IncompleteLoginInventory('无法核验同用户进程，请稍后重试账号操作') from None
             except PermissionError:
                 # 不可转储进程（如 sd-pam 或 Electron 沙箱子进程）：仅放行可追溯到已核验 GUI 主进程的沙箱子进程
                 pid = int(path.name)
@@ -345,18 +368,29 @@ def login_processes(*, exiting_helpers=None):
         return result
     if sys.platform == 'win32':
         # Credential Manager is per user, including CLI processes in other sessions.
-        script = ("$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; "
-                  "$ids=@(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {"
-                  "$_.Name -match '^(agy|antigravity|antigravity ide|antigravity-ide)\\.exe$' -or "
-                  "($_.Name -match '^language_server.*\\.exe$' -and (!$_.ExecutablePath -or $_.ExecutablePath -match 'antigravity'))"
+        script = ("[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new(); "
+                  "$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; "
+                  "$rows=@(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {"
+                  "$_.Name -match '^(agy|antigravity|antigravity ide|antigravity-ide|language_server.*)\\.exe$'"
                   "} | ForEach-Object {$owner=Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction Stop; "
                   "if($owner.ReturnValue -ne 0){throw 'process owner unavailable'}; "
-                  "if($owner.Sid -eq $sid){[int]$_.ProcessId}}); ConvertTo-Json -Compress -InputObject $ids")
-        result = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
-                                 "$ErrorActionPreference='Stop'; "+script],
-                                capture_output=True, text=True, check=True, timeout=15,
-                                creationflags=subprocess.CREATE_NO_WINDOW)
-        return json.loads(result.stdout or '[]')
+                  "if($owner.Sid -eq $sid){$_ | Select-Object ProcessId,ExecutablePath}}); "
+                  "ConvertTo-Json -Compress -InputObject $rows")
+        try:
+            result = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+                                     "$ErrorActionPreference='Stop'; "+script],
+                                    capture_output=True, text=True, encoding='utf-8', check=True, timeout=15,
+                                    creationflags=subprocess.CREATE_NO_WINDOW)
+        except subprocess.CalledProcessError:
+            raise IncompleteLoginInventory('无法核验同用户进程，请稍后重试账号操作') from None
+        rows = json.loads(result.stdout)
+        if not isinstance(rows, list) or any(
+                not isinstance(row, dict) or type(row.get('ProcessId')) is not int or row['ProcessId'] <= 0
+                or 'ExecutablePath' not in row or not isinstance(row['ExecutablePath'], (str, type(None)))
+                for row in rows):
+            raise ValueError('无法核验 Antigravity 进程，请稍后重试账号操作')
+        return [row['ProcessId'] for row in rows
+                if not row['ExecutablePath'] or relevant(row['ExecutablePath'])]
     raise ValueError('当前系统无法核验 Antigravity 进程')
 
 
@@ -381,8 +415,7 @@ def _cli_metadata(path, identity, metadata_identity):
 
 
 def _file_identity(path):
-    value = path.stat()
-    return value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns
+    return stat_fingerprint(path.stat())
 
 
 def _desktop_entry_surface(raw, *, member=None):
@@ -390,23 +423,26 @@ def _desktop_entry_surface(raw, *, member=None):
     if not raw or raw.get('type') != 'Application':
         return None
     command = shlex.split(raw.get('exec', ''))
-    if not command or command[0] not in ('AppRun', 'antigravity', 'antigravity-ide'):
+    if not command:
         return None
     version = raw.get('x-appimage-version', '')
     if len(version) > 128 or any(ord(char) < 32 for char in version):
         return None
     name_cf = raw.get('name', '').casefold()
     wm_cf = raw.get('startupwmclass', '').casefold()
-    specs = (
-        ('antigravity.desktop', ('antigravity',), 'app'),
-        ('antigravity-ide.desktop', ('antigravity ide', 'antigravity-ide'), 'ide'),
-    )
-    for desktop_name, expected_names, surface in specs:
-        if member and member != desktop_name:
+    for payload, (surface, labels) in _LINUX_PAYLOADS.items():
+        if member and member != payload+'.desktop':
             continue
-        if name_cf in expected_names and wm_cf in (*expected_names, 'antigravity'):
+        if command[0] != 'AppRun' and not _payload_matches(command[0], surface):
+            continue
+        expected_names = {label.casefold() for label in labels} | {payload}
+        if name_cf in expected_names and (wm_cf in expected_names or wm_cf == 'antigravity'):
             return {'surface': surface, 'version': version}
     return None
+
+
+def _payload_matches(name, surface):
+    return name in _LINUX_PAYLOADS and _LINUX_PAYLOADS[name][0] == surface
 
 
 def _read_mounted_desktop(mount_root, desktop_name):
@@ -423,25 +459,72 @@ def _read_mounted_desktop(mount_root, desktop_name):
         return None
 
 
-def _unpacked_installation(path):
+def _unpacked_installation(path, *, platform='linux'):
     """识别普通解包桌面目录（同时兼容 resources/app/product.json 与 Electron app.asar）。"""
+    mains = _WINDOWS_MAINS if platform == 'win32' else LINUX_MAINS
+    if path.name.casefold() not in {name.casefold() for name in mains}:
+        return None
     product_file = path.parent/'resources/app/product.json'
     if product_file.is_file():
-        product = json.loads(product_file.read_text(encoding='utf-8'))
+        if product_file.resolve(strict=True) != product_file:
+            return None
+        product_identity = _file_identity(product_file)
+        cache_key = ('product', str(product_file), product_identity)
+        product = None
+        with _UNPACKED_MANIFEST_CACHE_LOCK:
+            cached = _UNPACKED_MANIFEST_CACHE.get(cache_key)
+            if cached is not None and cached['reader'] is json.loads:
+                _UNPACKED_MANIFEST_CACHE.move_to_end(cache_key)
+                product = cached['manifest']
+        if product is None:
+            product = json.loads(product_file.read_text(encoding='utf-8'))
+            if _file_identity(product_file) != product_identity:
+                return None
+            if isinstance(product, dict):
+                with _UNPACKED_MANIFEST_CACHE_LOCK:
+                    _UNPACKED_MANIFEST_CACHE[cache_key] = {'reader': json.loads, 'manifest': dict(product)}
+                    _UNPACKED_MANIFEST_CACHE.move_to_end(cache_key)
+                    while len(_UNPACKED_MANIFEST_CACHE) > _MAX_UNPACKED_MANIFEST_CACHE:
+                        _UNPACKED_MANIFEST_CACHE.popitem(last=False)
+        elif _file_identity(product_file) != product_identity:
+            with _UNPACKED_MANIFEST_CACHE_LOCK:
+                _UNPACKED_MANIFEST_CACHE.pop(cache_key, None)
+            return None
+        if not isinstance(product, dict):
+            return None
         name = product.get('applicationName')
-        if name in ('antigravity', 'antigravity-ide') and path.stem.casefold() in ('antigravity', 'antigravity ide', 'antigravity-ide'):
+        if name in ('antigravity', 'antigravity-ide'):
             return {'application': str(path), 'executable': str(path),
                     'version': str(product.get('ideVersion') or ''),
                     'surface': 'ide' if name.endswith('-ide') else 'app'}
     archive = path.parent/'resources/app.asar'
-    if archive.is_file() and archive.resolve() == archive and path.stem.casefold() in ('antigravity', 'antigravity ide', 'antigravity-ide'):
+    if archive.is_file() and archive.resolve(strict=True) == archive:
         archive_identity = _file_identity(archive)
-        manifest = package_manifest(archive)
-        if _file_identity(archive) != archive_identity:
+        cache_key = ('asar', str(archive), archive_identity)
+        manifest = None
+        with _UNPACKED_MANIFEST_CACHE_LOCK:
+            cached = _UNPACKED_MANIFEST_CACHE.get(cache_key)
+            if cached is not None and cached['reader'] is package_manifest:
+                _UNPACKED_MANIFEST_CACHE.move_to_end(cache_key)
+                manifest = cached['manifest']
+        if manifest is None:
+            manifest = package_manifest(archive)
+            if _file_identity(archive) != archive_identity:
+                return None
+            if isinstance(manifest, dict):
+                with _UNPACKED_MANIFEST_CACHE_LOCK:
+                    _UNPACKED_MANIFEST_CACHE[cache_key] = {'reader': package_manifest, 'manifest': dict(manifest)}
+                    _UNPACKED_MANIFEST_CACHE.move_to_end(cache_key)
+                    while len(_UNPACKED_MANIFEST_CACHE) > _MAX_UNPACKED_MANIFEST_CACHE:
+                        _UNPACKED_MANIFEST_CACHE.popitem(last=False)
+        elif _file_identity(archive) != archive_identity:
+            with _UNPACKED_MANIFEST_CACHE_LOCK:
+                _UNPACKED_MANIFEST_CACHE.pop(cache_key, None)
             return None
         name = manifest.get('name')
         product_name = str(manifest.get('productName') or '')
-        if name in ('antigravity', 'antigravity-ide') or product_name.casefold() in ('antigravity', 'antigravity ide'):
+        if name in ('antigravity', 'antigravity-ide') or (
+                not name and product_name.casefold() in ('antigravity', 'antigravity ide')):
             surface = 'ide' if (name == 'antigravity-ide' or 'ide' in product_name.casefold()) else 'app'
             return {'application': str(path), 'executable': str(path),
                     'version': str(manifest.get('version') or ''),
@@ -451,13 +534,13 @@ def _unpacked_installation(path):
 
 def _fuse_installation(appimage_path, mount_root):
     """验证 FUSE 只读挂载目录中的 Antigravity 主程序或桌面元数据（免 unsquashfs）。"""
-    for member, payload_name in (('antigravity.desktop', 'antigravity'), ('antigravity-ide.desktop', 'antigravity-ide')):
+    for payload_name in _LINUX_PAYLOADS:
         # 优先读取 .desktop 保持与冷启动 _appimage_metadata() 返回的 version/surface 一致
-        desktop_info = _read_mounted_desktop(mount_root, member)
+        desktop_info = _read_mounted_desktop(mount_root, payload_name+'.desktop')
         if desktop_info:
             return {'application': str(appimage_path), 'executable': str(appimage_path), **desktop_info}
         exe = mount_root/payload_name
-        if exe.is_file() and os.access(exe, os.X_OK):
+        if exe.is_file() and not exe.is_symlink() and os.access(exe, os.X_OK):
             unpacked = _unpacked_installation(exe)
             if unpacked:
                 return unpacked
@@ -469,7 +552,8 @@ def _appimage_metadata(path):
     from bridge.platforms.linux import appimage
     if not os.access(path, os.X_OK) or not appimage.is_type2(path):
         return None
-    for member in ('antigravity.desktop', 'antigravity-ide.desktop'):
+    for payload in _LINUX_PAYLOADS:
+        member = payload+'.desktop'
         raw = appimage.metadata(path, member)
         verified = _desktop_entry_surface(raw, member=member)
         if verified:
@@ -551,8 +635,9 @@ def _extract_run_installation(path, image_identity):
 
 def installation(application, *, platform=None):
     """Inspect official bundles or the CLI installer's matching binary metadata."""
-    platform, path = platform or sys.platform, Path(application).expanduser().resolve()
+    platform = platform or sys.platform
     try:
+        path = Path(application).expanduser().resolve()
         if path.name.casefold() in ('agy', 'agy.exe') and path.is_file():
             return _cli_metadata(str(path), _file_identity(path), _file_identity(path.parent/'agy.version.json'))
         if platform == 'darwin':
@@ -567,20 +652,18 @@ def installation(application, *, platform=None):
                 if os.access(path, os.X_OK) and appimage.is_type2(path):
                     identity = appimage.file_identity(path)
                     # 若当前已有 FUSE 挂载运行，优先直读只读挂载目录元信息，避免无 unsquashfs 时冷启动检测失败
-                    runtimes = []
                     try:
-                        for payload_name in ('antigravity', 'antigravity-ide'):
-                            runtimes.extend(appimage.runtime_candidates(path, payload_name))
+                        runtimes = appimage.runtime_candidates(path, *_LINUX_PAYLOADS)
                     except OSError:
                         # Installation identity is still available from the
                         # image; a missing/unreadable proc inventory must not
                         # prevent its metadata-based installation discovery.
                         runtimes = []
-                    unique_runtimes = list({(row.get('pid'), row.get('executable')): row for row in runtimes}.values())
-                    if len(unique_runtimes) == 1:
-                        runtime_exe = Path(unique_runtimes[0]['executable'])
+                    if len(runtimes) == 1:
+                        runtime_exe = Path(runtimes[0]['executable'])
                         fuse_info = _fuse_installation(path, runtime_exe.parent)
-                        if fuse_info and appimage.file_identity(path) == identity:
+                        if (fuse_info and _payload_matches(runtime_exe.name.casefold(), fuse_info['surface'])
+                                and appimage.file_identity(path) == identity):
                             return {**fuse_info, 'application': str(path), 'executable': str(path),
                                     'packageType': 'appimage', 'installationIdentity': list(identity)}
                     appimage_row = _appimage_metadata(path)
@@ -590,32 +673,15 @@ def installation(application, *, platform=None):
                     if extract_row:
                         return extract_row
                     return None
-            return _unpacked_installation(path)
+            return _unpacked_installation(path, platform=platform)
     except (OSError, ValueError, TypeError, KeyError, RuntimeError):
         return None
     return None
 
 
 def profile_lease(path):
-    """Keep a nonblocking cross-process lock until its returned stream closes."""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    stream = path.open('a+b')
-    try:
-        if os.name == 'nt':
-            import msvcrt
-            if path.stat().st_size == 0:
-                stream.write(b'0')
-                stream.flush()
-            stream.seek(0)
-            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        stream.close()
-        raise ValueError('此 Antigravity 用户资料已由另一网关接入，请先停用原接入') from None
-    return stream
+    from bridge.platforms.profile_lease import acquire
+    return acquire(path, busy='此 Antigravity 用户资料已由另一网关接入，请先停用原接入')
 
 
 def _proc_env(pid, keys=(b'APPIMAGE', b'APPDIR')):
@@ -730,9 +796,7 @@ def _appimage_fuse_match(appimage_path, payload_name, payload_root, *, pid=None)
     except (OSError, ValueError):
         return None
     for row in runtimes:
-        if pid is not None and row.get('pid') == pid:
-            return row
-        if pid is None and payload_root is not None and Path(row['executable']).is_relative_to(payload_root):
+        if (pid is None or row.get('pid') == pid) and Path(row['executable']).parent == payload_root:
             return row
     return None
 
@@ -744,16 +808,15 @@ def appimage_gui_runtime(found, pid, row):
     clean = _clean_proc_path(row.get('image', ''))
     if clean is None:
         return None
-    payload_name = 'antigravity-ide' if found.get('surface') == 'ide' else 'antigravity'
-    if clean.name.casefold() != payload_name:
+    payload_name = clean.name.casefold()
+    if not _payload_matches(payload_name, found.get('surface')):
         return None
     from bridge.platforms.linux import appimage
     try:
         appimage_path = Path(found['executable']).resolve(strict=True)
-        expected_identity = (
-            tuple(found['installationIdentity']) if found.get('installationIdentity')
-            else appimage.file_identity(appimage_path)
-        )
+        expected_identity = appimage.file_identity(appimage_path)
+        if found.get('installationIdentity') and tuple(found['installationIdentity']) != expected_identity:
+            return None
     except (OSError, RuntimeError, ValueError):
         return None
     fuse_row = _appimage_fuse_match(appimage_path, payload_name, clean.parent, pid=pid)
@@ -809,7 +872,11 @@ def is_scoped_electron_helper(pid, *, parent, gui_pid, server_pid, command=None,
                 return False
         if not tokens:
             return False
-        if expected_image and os.path.normcase(tokens[0]) != os.path.normcase(str(expected_image)):
+        if expected_image and sys.platform == 'win32':
+            from bridge.platforms.windows.desktop import matches_installation_file
+            if not matches_installation_file(tokens[0], expected_image):
+                return False
+        elif expected_image and os.path.normcase(tokens[0]) != os.path.normcase(str(expected_image)):
             return False
         if _argv_chromium_child_type(tokens) is not None:
             return True
@@ -898,6 +965,8 @@ def _trusted_appimage_runtime(image, pid):
                 raise OSError('appdir removed')
             if cached['asar_identity'] is not None and _file_identity(cached['asar_path']) != cached['asar_identity']:
                 raise OSError('asar changed')
+            if cached['unpacked'] and not _unpacked_root_verified(clean_path):
+                raise OSError('unpacked installation changed')
             return True
         except OSError:
             with _APPIMAGE_TRUST_CACHE_LOCK:
@@ -935,11 +1004,10 @@ def _trusted_appimage_runtime(image, pid):
     if payload_root is None:
         return False
 
-    def cache_verified():
+    def cache_verified(*, unpacked=False):
         try:
             env_stat = (proc_root/'environ').stat()
             env_stamp = (env_stat.st_ino, env_stat.st_size, env_stat.st_mtime_ns) if env_stat.st_size > 0 else None
-            appimage_stat = _file_identity(appimage_path) if appimage_path is not None else None
             appdir_existed = bool(appdir_path is not None and appdir_path.is_dir())
             asar_path = (appdir_path/'resources/app.asar') if appdir_existed else None
             asar_identity = _file_identity(asar_path) if (asar_path is not None and asar_path.is_file()) else None
@@ -951,7 +1019,8 @@ def _trusted_appimage_runtime(image, pid):
                 'signature': _appimage_trust_signature(),
                 'env_stamp': env_stamp,
                 'appimage_path': appimage_path,
-                'appimage_identity': appimage_stat,
+                'appimage_identity': image_identity,
+                'unpacked': unpacked,
                 'appdir_path': appdir_path,
                 'appdir_existed': appdir_existed,
                 'asar_path': asar_path,
@@ -1008,7 +1077,7 @@ def _trusted_appimage_runtime(image, pid):
                             _unpacked_surface(clean_path) is not None and
                             appimage.file_identity(resolved) == image_identity):
                         if process_unchanged() and ancestor_unchanged():
-                            cache_verified()
+                            cache_verified(unpacked=True)
                             return True
                         return False
             # 中间父进程必须留在同一解包根目录内，防止跨进程树伪造来源
@@ -1026,33 +1095,41 @@ def _trusted_appimage_runtime(image, pid):
     if appimage_path is not None and appdir_path is not None and appdir_path.is_dir():
         from bridge.platforms.linux import appimage
         try:
-            if appdir_path in appimage._mounts():
-                # 优先直接校验已挂载只读目录中的资源/桌面元信息，缺 unsquashfs 时同样可用
+            # runtime_candidates verifies the read-only mount, user and keeper pipe in one pass.
+            runtimes = appimage.runtime_candidates(appimage_path, *_LINUX_PAYLOADS)
+            payloads = {Path(row['executable']).name.casefold() for row in runtimes
+                        if Path(row['executable']).parent == appdir_path}
+            if payloads:
                 info = _fuse_installation(appimage_path, appdir_path) or _appimage_metadata(appimage_path)
-                if info:
-                    payload_name = 'antigravity-ide' if info['surface'] == 'ide' else 'antigravity'
-                    runtimes = appimage.runtime_candidates(appimage_path, payload_name)
-                    if (any(Path(row['executable']).is_relative_to(appdir_path) for row in runtimes) and
-                            appimage.file_identity(appimage_path) == image_identity and process_unchanged()):
-                        cache_verified()
-                        return True
+                if (info and any(_payload_matches(name, info['surface']) for name in payloads)
+                        and appimage.file_identity(appimage_path) == image_identity and process_unchanged()):
+                    cache_verified()
+                    return True
         except (OSError, ValueError):
             return False
     return False
 
 
 def _unpacked_surface(image):
-    """Return one app.asar-verified unpacked product surface for a runtime path."""
+    """Bind a native server to a main executable and manifest in the same installation."""
     surfaces = set()
+    if sys.platform == 'win32':
+        from bridge.platforms.windows.discovery import can_execute
+        mains = _WINDOWS_MAINS
+    else:
+        mains = LINUX_MAINS
     for root in _parent_before(image, 'resources', 'extensions'):
-        for name in ('antigravity', 'Antigravity', 'antigravity-ide', 'Antigravity IDE'):
+        for name in mains:
             candidate = root/name
             try:
-                info = (_unpacked_installation(candidate) if candidate.is_file() and
-                        not candidate.is_symlink() and os.access(candidate, os.X_OK) else None)
-                if info and Path(info['executable']).resolve(strict=True).is_relative_to(root.resolve(strict=True)):
+                if not candidate.is_file() or candidate.resolve(strict=True) != candidate:
+                    continue
+                if not (can_execute(candidate) if sys.platform == 'win32' else os.access(candidate, os.X_OK)):
+                    continue
+                info = _unpacked_installation(candidate, platform=sys.platform)
+                if info:
                     surfaces.add(info['surface'])
-            except (OSError, ValueError, TypeError, KeyError):
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError):
                 continue
     return next(iter(surfaces)) if len(surfaces) == 1 else None
 
@@ -1068,31 +1145,32 @@ def _trusted_directory_image(image):
         return False
     if not _has_antigravity_image_basename(raw):
         return False
-    image = Path(raw).resolve()
+    try:
+        image = Path(raw)
+        if not image.is_absolute() or not image.is_file():
+            return False
+        image = image.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return False
     if image.name.casefold() in ('agy', 'agy.exe'):
         return installation(image) is not None
     if not image.name.startswith('language_server'):
         return False
     if sys.platform == 'darwin':
-        bundle = next((p for p in image.parents if p.suffix == '.app'), None)
-        if bundle is None:
-            return False
-        try:
-            info = plistlib.loads((bundle/'Contents/Info.plist').read_bytes())
-        except (OSError, ValueError):
-            return False
-        return info.get('CFBundleIdentifier') in BUNDLE_IDS
-    # Packaged native servers only; never accept a process name or PATH alias.
-    parts = {part.casefold() for part in image.parts}
-    if ('antigravity' in parts or 'antigravity-ide' in parts) and ('resources' in parts or 'extensions' in parts):
-        return True
+        return installation(image) is not None
     return _unpacked_root_verified(image)
 
 
 def _trusted_image(image, *, pid=None):
     if not _has_antigravity_image_basename(image):
         return False
-    return _trusted_directory_image(image) or _trusted_appimage_runtime(image, pid)
+    if _trusted_directory_image(image):
+        # A live AppImage can also look like an ordinary unpacked directory.
+        # Its launcher binding must still hold, even with a valid local manifest.
+        if (sys.platform != 'linux' or pid is None or not Path(image).name.startswith('language_server')
+                or 'APPIMAGE' not in _proc_env(pid, (b'APPIMAGE',))):
+            return True
+    return _trusted_appimage_runtime(image, pid)
 
 
 def _identity(pid):
@@ -1131,7 +1209,11 @@ def _candidates():
         for path, image in _process_rows(preserve_deleted_marker=True):
             pid = int(path.name)
             if _trusted_image(image, pid=pid):
-                yield pid, (path/'cmdline').read_bytes().decode('utf-8', 'replace').rstrip('\0').split('\0')
+                try:
+                    raw_cmd = (path/'cmdline').read_bytes()
+                except OSError:
+                    continue
+                yield pid, raw_cmd.decode('utf-8', 'replace').rstrip('\0').split('\0')
 
 
 def _flag(args, name):
@@ -1153,22 +1235,55 @@ def _listener(pid, port, image):
         return listener_identity(port, image)['pid'] == pid
     # Linux exposes socket ownership through /proc without running lsof.
     hex_port = f'{port:04X}'
+    needle = f':{hex_port} '
     listeners = []
     for name in ('tcp', 'tcp6'):
-        for line in (Path('/proc/net')/name).read_text().splitlines()[1:]:
-            fields = line.split()
-            address, number = fields[1].split(':')
-            if number == hex_port and fields[3] == '0A':
-                listeners.append((address, fields[9]))
+        try:
+            with (Path('/proc/net')/name).open('r', encoding='utf-8', errors='replace') as stream:
+                next(stream, None)
+                for line in stream:
+                    if needle not in line:
+                        continue
+                    fields = line.split()
+                    if len(fields) < 10 or ':' not in fields[1]:
+                        continue
+                    address, number = fields[1].split(':', 1)
+                    if number == hex_port and fields[3] == '0A':
+                        listeners.append((address, fields[9]))
+        except FileNotFoundError:
+            if name == 'tcp6':
+                continue
+            raise
     if len(listeners) != 1 or listeners[0][0] != '0100007F':
         return False
     expected_socket = f'socket:[{listeners[0][1]}]'
-    for fd in (Path('/proc')/str(pid)/'fd').iterdir():
+    fd_dir = Path('/proc')/str(pid)/'fd'
+    hint_key = (pid, port)
+    with _LISTENER_FD_HINT_LOCK:
+        hint_fd = _LISTENER_FD_HINT.get(hint_key)
+    if hint_fd:
         try:
-            if os.readlink(fd) == expected_socket:
+            if os.readlink(fd_dir/hint_fd) == expected_socket:
                 return True
         except OSError:
-            continue
+            pass
+    try:
+        with os.scandir(fd_dir) as entries:
+            for entry in entries:
+                try:
+                    if os.readlink(entry.path) == expected_socket:
+                        with _LISTENER_FD_HINT_LOCK:
+                            _LISTENER_FD_HINT[hint_key] = entry.name
+                            _LISTENER_FD_HINT.move_to_end(hint_key)
+                            while len(_LISTENER_FD_HINT) > _MAX_LISTENER_FD_HINT:
+                                _LISTENER_FD_HINT.popitem(last=False)
+                        return True
+                except OSError:
+                    continue
+    except OSError:
+        return False
+    with _LISTENER_FD_HINT_LOCK:
+        _LISTENER_FD_HINT.pop(hint_key, None)
     return False
 
 
@@ -1301,6 +1416,10 @@ def invalidate_endpoint_cache(surface=None):
     if surface is None:
         with _APPIMAGE_TRUST_CACHE_LOCK:
             _APPIMAGE_TRUST_CACHE.clear()
+        with _UNPACKED_MANIFEST_CACHE_LOCK:
+            _UNPACKED_MANIFEST_CACHE.clear()
+        with _LISTENER_FD_HINT_LOCK:
+            _LISTENER_FD_HINT.clear()
 
 
 def endpoint(surface, home, *, expected_identity=None):
@@ -1335,7 +1454,8 @@ def endpoint(surface, home, *, expected_identity=None):
     if cached is not None:
         try:
             pid = cached['pid']
-            if _identity(pid) == cached['identity'] and _listener(pid, cached['port'], cached['identity']['image']):
+            if (_identity(pid) == cached['identity'] and _trusted_image(cached['identity']['image'], pid=pid)
+                    and _listener(pid, cached['port'], cached['identity']['image'])):
                 return {
                     'address': cached['address'],
                     'token': cached['token'],

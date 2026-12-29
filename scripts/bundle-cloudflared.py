@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-"""Fetch exactly one locked upstream binary at build time, never at app startup."""
+"""Bundle a locked upstream release; Mac builds its source for older systems."""
 import hashlib
 import base64
-import io
 import json
 import platform
 import sys
-import tarfile
 from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
@@ -40,26 +38,27 @@ def bundle():
     system = {'darwin': 'darwin', 'win32': 'windows', 'linux': 'linux'}[sys.platform]
     suffix = '.tgz' if system == 'darwin' else '.exe' if system == 'windows' else ''
     name = f'cloudflared-{system}-{arch}{suffix}'
-    expected = lock['assets'][name]
     cache = ROOT/'.tmp/cloudflared'
     cache.mkdir(parents=True, exist_ok=True)
-    archive = cache/name
-    if not archive.exists() or hashlib.sha256(archive.read_bytes()).hexdigest() != expected:
-        url = f'https://github.com/cloudflare/cloudflared/releases/download/{lock["version"]}/{name}'
-        with urlopen(Request(url, headers={'User-Agent': 'Codex-Mobile-Bridge-build'}), timeout=180) as response:
-            data = response.read(128*1024*1024)
-        if hashlib.sha256(data).hexdigest() != expected:
-            raise ValueError('cloudflared SHA-256 mismatch')
-        archive.write_bytes(data)
-    data = archive.read_bytes()
-    if suffix == '.tgz':
-        with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as tar:
-            member = next(m for m in tar if m.name in ('cloudflared', './cloudflared') and m.isfile())
-            data = tar.extractfile(member).read()
     target = ROOT/'dist/cloudflared'
     target.mkdir(parents=True, exist_ok=True)
     executable = target/('cloudflared.exe' if system == 'windows' else 'cloudflared')
-    executable.write_bytes(data)
+    if system == 'darwin':
+        sys.path.insert(0, str(ROOT))
+        from scripts.macos_cloudflared import build
+        data = build(lock, arch, cache, executable)
+    else:
+        expected = lock['assets'][name]
+        archive = cache/name
+        if not archive.exists() or hashlib.sha256(archive.read_bytes()).hexdigest() != expected:
+            url = f'https://github.com/cloudflare/cloudflared/releases/download/{lock["version"]}/{name}'
+            with urlopen(Request(url, headers={'User-Agent': 'Codex-Mobile-Bridge-build'}), timeout=180) as response:
+                data = response.read(128*1024*1024)
+            if hashlib.sha256(data).hexdigest() != expected:
+                raise ValueError('cloudflared SHA-256 mismatch')
+            archive.write_bytes(data)
+        data = archive.read_bytes()
+        executable.write_bytes(data)
     executable.chmod(0o755)
     for name in ('LICENSE', 'NOTICE'):
         cached = cache/(lock['version']+'-'+name)

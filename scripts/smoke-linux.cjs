@@ -99,8 +99,8 @@ async function main(){
     const originalPid=child.pid;
     verifyUpdateDiscovery(await client.evaluate('snapshot.update'),metadata.version);
     await client.evaluate("tab('updates')");
-    assert.equal(await client.evaluate("document.getElementById('update-channel').value"),metadata.version.includes('-')?'preview':'stable');
-    assert.equal(await client.evaluate("document.getElementById('update-channel').disabled"),false);
+    assert.equal(await client.evaluate("document.querySelector('#update-channel [aria-pressed=true]').id.slice(8)"),metadata.version.includes('-')?'preview':'stable');
+    assert.equal(await client.evaluate("document.getElementById('channel-stable').disabled"),false);
     assert.equal(await client.evaluate('snapshot.runtime.running'),false);
     await client.evaluate("document.querySelector('[data-set-language=en]').click()");
     await until(()=>client.evaluate("document.documentElement.lang==='en'"),'English UI');

@@ -125,13 +125,14 @@ class ProxyTests(unittest.TestCase):
 
     def test_cookie_header_isolation_and_streaming(self):
         login = self.login()
-        headers = {**login, 'Authorization': 'Bearer bridge-secret', 'X-Forwarded-For': '203.0.113.1', 'Forwarded': 'evil'}
+        headers = {**login, 'Authorization': 'Bearer bridge-secret', 'X-CMB-Device': 'private-proof',
+                   'X-Forwarded-For': '203.0.113.1', 'Forwarded': 'evil'}
         status, outgoing, body = self.raw(path='/harness/inspect?value=1', headers=headers)
         self.assertEqual(status, 200)
         value = json.loads(body)
         self.assertEqual(value['path'], '/inspect?value=1')
         self.assertEqual(value['headers']['Cookie'], 'dsh-auth-fixture=private_fixture_cookie')
-        for key in ('Authorization', 'X-CSRF-Token', 'Forwarded', 'X-Forwarded-For'):
+        for key in ('Authorization', 'X-CSRF-Token', 'X-CMB-Device', 'Forwarded', 'X-Forwarded-For'):
             self.assertNotIn(key, value['headers'])
         self.assertNotIn('dsh-auth', outgoing.get('Set-Cookie', ''))
         self.assertEqual(self.raw(path='/harness/redirect', headers=login)[1]['Location'], '/harness/download')

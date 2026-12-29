@@ -1,6 +1,8 @@
+import { DirectTransport } from './DirectTransport';
 import { CloudScope } from './CloudScope';
 import { asset } from '@kit.AssetStoreKit';
 import { util } from '@kit.ArkTS';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { webview } from '@kit.ArkWeb';
 import { Digest } from './Digest';
 import { GatewayHttp } from './GatewayHttp';
@@ -15,7 +17,17 @@ export class DeviceBinding {
   private static async alias(base: string): Promise<Uint8Array> {
     return DeviceBinding.encoder.encodeInto('bridge-binding-' + await Digest.sha256(DeviceBinding.encoder.encodeInto(GatewayUrl.origin(base))));
   }
-  static cookies(base: string): string { return CloudScope.credential(base) ?? webview.WebCookieManager.fetchCookieSync(base + '/', false); }
+  static cookies(base: string): string {
+    if (!base) { return ''; }
+    const cloudCredential = CloudScope.credential(base);
+    if (cloudCredential !== undefined) { return cloudCredential; }
+    try {
+      return webview.WebCookieManager.fetchCookieSync(DirectTransport.secure(base) + '/', false);
+    } catch (error) {
+      if ((error as BusinessError)?.code === 17100002) { return ''; }
+      throw error as Error;
+    }
+  }
   static credential(cookie: string, name: string): BindingValue | null {
     if (!/^codex_mobile_session(?:_[a-f0-9]{24})?$/.test(name)) { return null; }
     const matches = cookie.split(';').map(part => part.trim()).filter(part => part.startsWith(name + '='));
@@ -45,6 +57,25 @@ export class DeviceBinding {
       return DeviceBinding.credential(saved.name + '=' + saved.token, saved.name);
     } catch { return null; }
   }
+  static async open(base: string, target: string): Promise<string> {
+    const pairing = GatewayUrl.pairingToken(target);
+    if (pairing) { return DirectTransport.local({ 'op': 'directOpen', 'origin': base, 'secret': pairing }); }
+    const saved = await DeviceBinding.load(base);
+    const existing = DirectTransport.session(DeviceBinding.cookies(base), saved?.name || '');
+    const cookie = existing || (saved ? saved.name + '=' + saved.token : '');
+    return DirectTransport.local({ 'op': 'directOpen', 'origin': base, 'cookie': cookie });
+  }
+  static async remember(page: string, base: string, current: () => boolean): Promise<boolean> {
+    const result = await DirectTransport.command({ 'op': 'directCookie', 'base': page, 'origin': base });
+    const cookie = DirectTransport.session(result['cookie'] as string);
+    if (!cookie || !current()) { return false; }
+    webview.WebCookieManager.configCookieSync(DirectTransport.secure(base) + '/',
+      cookie + '; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=34560000', false, true);
+    await webview.WebCookieManager.saveCookieAsync();
+    if (!current()) { return false; }
+    await DeviceBinding.capture(base, cookie, cookie.split('=')[0]);
+    return current();
+  }
   static async restore(base: string, current: () => boolean): Promise<boolean> {
     if (CloudScope.get(base)) { return false; }
     if (!current() || /(?:^|;\s*)codex_mobile_session(?:_[a-f0-9]{24})?=/.test(DeviceBinding.cookies(base))) { return false; }
@@ -53,12 +84,12 @@ export class DeviceBinding {
     let proof: BindingAuth;
     try { proof = await new GatewayHttp(4000).json(base, '/api/auth', cookie) as BindingAuth; } catch { return false; }
     if (proof.authenticated !== true || (proof.cookieName || 'codex_mobile_session') !== saved.name) {
-      if (current()) { await DeviceBinding.clear(base); } return false;
+      if (current() && !DirectTransport.direct(base)) { await DeviceBinding.clear(base); } return false;
     }
     if (!current() || /(?:^|;\s*)codex_mobile_session(?:_[a-f0-9]{24})?=/.test(DeviceBinding.cookies(base))) { return false; }
     const prefix = base.slice(GatewayUrl.httpOrigin(base).length) || '/';
-    webview.WebCookieManager.configCookieSync(base + '/', cookie + '; Path=' + prefix + '; HttpOnly; SameSite=Strict' +
-      (base.startsWith('https://') ? '; Secure' : ''), false, true);
+    webview.WebCookieManager.configCookieSync(DirectTransport.secure(base) + '/', cookie + '; Path=' + prefix + '; HttpOnly; SameSite=Strict' +
+      (DirectTransport.secure(base).startsWith('https://') ? '; Secure' : ''), false, true);
     await webview.WebCookieManager.saveCookieAsync(); return true;
   }
 }

@@ -19,14 +19,39 @@ class AuthTests(unittest.TestCase):
     def setUp(self):
         (ROOT / '.tmp').mkdir(exist_ok=True)
         self.temp = tempfile.TemporaryDirectory(dir=ROOT / '.tmp')
+        self.addCleanup(self.temp.cleanup)
         self.directory = Path(self.temp.name)
         self.config = {'mode': 'none', 'sessionHours': 0}
 
-    def tearDown(self):
-        self.temp.cleanup()
-
     def auth(self):
         return Auth(self.config, self.directory)
+
+    def test_device_unlink_rechecks_membership_and_rolls_back_a_failed_save(self):
+        auth = self.auth()
+        self.addCleanup(auth.close)
+        ua = 'BridgeMobile/2.2.4-Android'
+        first, _ = auth.new_session('192.0.2.8', ua, device_key='phone')
+        second, _ = auth.new_session('192.0.2.9', ua, device_key='phone')
+        ids = [auth.key(first), auth.key(second)]
+        request = {'action': 'revoke-device', 'id': ids[0], 'ids': ids}
+        auth.record_transfer(ids[0], 'codex', 'local', 'one', 'title', 88)
+        auth.record_transfer(ids[1], 'codex', 'local', 'two', 'title', 13)
+        with patch.object(auth, 'persist', side_effect=OSError('disk full')):
+            with self.assertRaises(OSError):
+                auth.manage(request)
+        self.assertEqual(auth.transfer_summary(first)['totalBytes'], 88)
+        self.assertEqual(auth.transfer_summary(second)['totalBytes'], 13)
+        self.assertTrue(all(auth.get(token) for token in (first, second)))
+        auth.manage({'action': 'revoke', 'id': ids[1]})
+        with self.assertRaisesRegex(ValueError, '重新确认'):
+            auth.manage(request)
+        self.assertIsNotNone(auth.get(first))
+        auth.manage({**request, 'ids': ids[:1]})
+        self.assertFalse(auth.sessions)
+        self.assertEqual(auth.usage.summary(ids[0])['totalBytes'], 0)
+        reopened = self.auth()
+        self.addCleanup(reopened.close)
+        self.assertFalse(reopened.sessions)
 
     def test_permanent_login_survives_restart_without_storing_bearer(self):
         auth = self.auth()
@@ -188,6 +213,14 @@ class AuthTests(unittest.TestCase):
             desktop.devices({'action': 'block', 'id': rows[0]['id']})
             self.assertIsNone(auth.get(token))
             self.assertFalse(auth.permitted('192.0.2.7'))
+            first, _ = auth.new_session('192.0.2.8', 'BridgeMobile/1.0-iOS', device_key='tablet')
+            second, _ = auth.new_session('192.0.2.9', 'BridgeMobile/1.1-iOS', device_key='tablet')
+            rows = desktop.devices({'action': 'list'})['sessions']
+            self.assertEqual(rows[0]['deviceId'], rows[1]['deviceId'])
+            result = desktop.devices({'action': 'revoke-device', 'id': rows[0]['id'],
+                                      'ids': [Auth.key(first), Auth.key(second)]})
+            self.assertEqual(result['sessions'], [])
+            self.assertFalse(auth.sessions)
         finally:
             control.close()
 

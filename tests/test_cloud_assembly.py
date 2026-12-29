@@ -143,7 +143,7 @@ class CloudAssemblyTests(unittest.TestCase):
             self.assertNotIn('displayPreferences', auth())
             token, _ = server.auth.new_session('127.0.0.1', 'BridgeMobile/0.1-Android')
             value = auth(server.auth.cookie_name + '=' + token)
-            self.assertEqual(value['displayPreferences'], {'version': 1, 'gatewayId': self.gateway.auth.gateway_id, 'sync': True})
+            self.assertEqual(value['displayPreferences'], {'version': 1, 'gatewayId': self.gateway.auth.gateway_id, 'sync': True, 'sessionLists': True})
             self.assertEqual(value['sessionSync']['gatewayId'], 'cloud-history-only')
             self.assertIsNone(self.gateway.auth.get(token))
         finally:

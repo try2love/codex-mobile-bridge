@@ -80,6 +80,72 @@ class RuntimeRefreshTests(unittest.TestCase):
             self.assertEqual(Catalog.find_runtime(), bundled)
             query.assert_called_once()
 
+    def test_protected_store_runtime_uses_exact_executable_group_in_every_entry_point(self):
+        from bridge.clients.discovery import _runtime
+        from bridge.clients.desktop_app import DesktopApp
+        from bridge.platforms.windows import codex_launch, discovery
+        local = self.root/'Local'
+        package = self.root/'WindowsApps/OpenAI.Codex_current'
+        app = package/'app/ChatGPT.exe'
+        bundled = app.parent/'resources/codex.exe'
+        cache = local/'OpenAI/Codex/bin'
+        stale, current = cache/'stale/codex.exe', cache/'current/codex.exe'
+        for path in (bundled, current, stale):
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b'original')
+            (path.parent/'codex-command-runner.exe').write_bytes(b'old' if path == stale else b'new')
+        app.touch()
+        os.utime(stale, (300, 300))
+        os.utime(current, (100, 100))
+        record = dict(cli=str(stale), application=str(app), cliRelative=None)
+        env = {'LOCALAPPDATA': str(local)}
+        with patch.object(catalog_module, 'os', SimpleNamespace(name='nt', environ=env)), \
+                patch.dict(os.environ, env), patch.object(catalog_module, 'sys', SimpleNamespace(platform='win32')), \
+                patch.object(catalog_module.subprocess, 'CREATE_NO_WINDOW', 0, create=True), \
+                patch.object(catalog_module.subprocess, 'run', return_value=SimpleNamespace(stdout=str(package))), \
+                patch.object(discovery, 'can_execute', side_effect=lambda path: Path(path) != bundled):
+            self.assertEqual(Catalog.find_runtime(), current)
+            self.assertEqual(_runtime(app, 'win32'), str(current))
+            self.assertEqual(codex_launch.registered_cli(record), str(current))
+            (current.parent/'ChatGPT.exe').touch()
+            with patch('bridge.clients.desktop_app.sys', SimpleNamespace(platform='win32')), \
+                    patch.object(discovery, 'windows_installations', return_value={}), \
+                    patch.object(discovery, 'registered_candidates', return_value=[{'executable':str(app)}]):
+                self.assertEqual(DesktopApp.discover(current), str(app))
+                self.assertEqual(DesktopApp.discover(stale), '')
+            record['cliRelative'] = 'resources/codex.exe'
+            self.assertEqual(codex_launch.registered_cli(record), str(current))
+            current.write_bytes(b'tampered')
+            self.assertNotEqual(Catalog.find_runtime(), stale)
+            self.assertNotEqual(_runtime(app, 'win32'), str(stale))
+            with self.assertRaises(PermissionError):
+                codex_launch.registered_cli(record)
+            record['cliRelative'] = None
+            with self.assertRaises(PermissionError):
+                codex_launch.registered_cli(record)
+
+    def test_protected_package_without_matching_download_cannot_reuse_a_previous_cached_cli(self):
+        local = self.root/'Local'
+        stale = local/'OpenAI/Codex/bin/previous/codex.exe'
+        bundled = local/'Programs/Codex/resources/codex.exe'
+        for path in (stale, bundled):
+            path.parent.mkdir(parents=True)
+            path.write_bytes(path.parent.name.encode())
+        from bridge.platforms.windows import discovery
+        env = {'LOCALAPPDATA':str(local)}
+        with patch.object(catalog_module, 'os', SimpleNamespace(name='nt', environ=env)), \
+                patch.object(catalog_module, 'sys', SimpleNamespace(platform='win32')), \
+                patch.object(discovery, 'can_execute', side_effect=lambda path: path != bundled):
+            with patch.object(Catalog, 'find_runtime', return_value=stale):
+                reader = Catalog(self.root)
+            # A touch within one filesystem tick may leave both times unchanged.
+            stale.write_bytes(b'partially replaced runtime')
+            self.assertIsNone(reader.executable)
+            current = local/'OpenAI/Codex/bin/updated/codex.exe'
+            current.parent.mkdir()
+            current.write_bytes(bundled.read_bytes())
+            self.assertEqual(reader.executable, current)
+
     def test_known_installation_update_follows_automatic_runtime_without_clearing_model_caches(self):
         with patch.object(Catalog, 'find_runtime', return_value=self.old) as find:
             reader = Catalog(self.root)
@@ -132,13 +198,32 @@ class RuntimeRefreshTests(unittest.TestCase):
             find.assert_not_called()
 
     def test_failed_rediscovery_keeps_an_existing_runtime_and_model_cache(self):
-        with patch.object(Catalog, 'find_runtime', side_effect=[self.old, None]), \
+        with patch.object(catalog_module, 'os', SimpleNamespace(name='nt',environ={'LOCALAPPDATA':str(self.root)})), \
+                patch.object(Catalog, 'find_runtime', side_effect=[self.old, None]), \
                 patch.object(Catalog, '_windows_runtime_stamp', side_effect=[('old',), ('changed',), ('changed',)]):
             reader = Catalog(self.root)
             cached = {'models': ['kept']}
             reader.cache['catalog'] = cached
             self.assertEqual(reader.executable, self.old)
             self.assertIs(reader.cache['catalog'], cached)
+
+    def test_installation_change_drops_only_the_previous_automatic_native_download(self):
+        previous = self.root/'OpenAI/Codex/bin/previous/codex.exe'
+        previous.parent.mkdir(parents=True)
+        previous.touch()
+        with patch.object(catalog_module,'os',SimpleNamespace(name='nt',environ={'LOCALAPPDATA':str(self.root)})), \
+                patch.object(Catalog,'find_runtime',side_effect=[previous,None]), \
+                patch('bridge.clients.codex.desktop_runtime_selection.active_cli',return_value=None) as active:
+            reader = Catalog(self.root)
+            explicit = Catalog(self.root,previous)
+            self.assertFalse(explicit.follow_runtime(previous,''))
+            self.assertEqual(explicit.executable,previous)
+            active.return_value = previous
+            self.assertFalse(reader.follow_runtime(previous,''))
+            self.assertEqual(reader.executable,previous)
+            active.return_value = None
+            self.assertTrue(reader.follow_runtime(previous,''))
+            self.assertIsNone(reader.executable)
 
     def test_unreadable_installation_target_keeps_the_current_runtime(self):
         with patch.object(Catalog, 'find_runtime', return_value=self.old):

@@ -299,6 +299,8 @@ class DeepSeekAccountsTests(unittest.TestCase):
         with patch.dict(os.environ, {API_REF: 'launch-environment'}):
             self.assertNotIn(api, self.accounts.public()['activeIds'])
             with self.assertRaisesRegex(ValueError, '启动环境'):
+                self.accounts.validate_saved(api)
+            with self.assertRaisesRegex(ValueError, '启动环境'):
                 self.accounts.restore(api)
 
     def test_quota_uses_precise_currency_amounts_caches_and_manual_refresh_resets_timer(self):

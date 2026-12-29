@@ -4,6 +4,22 @@ from bridge.clients.antigravity.cli_session import AntigravityCli
 
 
 class ModelCollisions(unittest.TestCase):
+    def test_new_effort_follows_an_explicit_model_group_and_matching_native_id(self):
+        cli = AntigravityCli()
+        rows = [{'modelId': 'gemini-' + effort, 'label': 'Gemini (' + effort + ')',
+                 'modelOrAlias': {'model': native}} for effort, native in
+                [('high', 'MODEL_HIGH'), ('future-7', 'MODEL_NEW')]]
+        rows.append({'modelId': 'gemini-preview', 'label': 'Gemini (Preview)', 'modelOrAlias': {'model': 'MODEL_OTHER'}})
+        data = {'clientModelConfigs': rows, 'groupedModels': {'gemini': {'defaultThinkingSuffix': 'future-7'}}}
+        catalog = cli._build_catalog_from_status({'cascadeModelConfigData': data})
+        self.assertEqual([row['id'] for row in catalog['models']], ['gemini', 'gemini-preview'])
+        self.assertEqual(catalog['models'][0]['efforts'], ['high', 'future-7'])
+        self.assertEqual(catalog['models'][0]['defaultEffort'], 'future-7')
+        self.assertEqual(cli._resolve_from_catalog('gemini', 'future-7', catalog)[0], 'MODEL_NEW')
+        del data['groupedModels']
+        flat = cli._build_catalog_from_status({'cascadeModelConfigData': data})
+        self.assertEqual(cli._resolve_from_catalog('gemini-future-7', None, flat)[0], 'MODEL_NEW')
+
     def test_same_label_and_effort_preserve_each_native_model(self):
         cli = AntigravityCli()
         status = {'cascadeModelConfigData': {'clientModelConfigs': [

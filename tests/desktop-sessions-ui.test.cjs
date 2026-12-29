@@ -48,6 +48,7 @@ function fixture({storage=new Map(),sessionStore=new Map()}={}){
   insertBefore(n,next){n.remove();n.parentElement=this;const i=this.children.indexOf(next);this.children.splice(i<0?this.children.length:i,0,n);}
   add(option){this.append(option);if(this.children.length===1)this.value=option.value;}
   setAttribute(k,v){this.attributes[k]=String(v);if(k==='class')this.className=v;if(k.startsWith('data-'))this.dataset[k.slice(5).replace(/-([a-z])/g,(_,c)=>c.toUpperCase())]=v;}
+  hasAttribute(k){return Object.hasOwn(this.attributes,k);}
   getAttribute(k){return this.attributes[k];}removeAttribute(k){delete this.attributes[k];}addEventListener(type,fn){this['on'+type]=fn;}removeEventListener(type,fn){if(this['on'+type]===fn)this['on'+type]=null;}
   matches(selector){return selector.split(',').some(s=>{s=s.trim();if(s==='input:checked')return this.tagName==='INPUT'&&this.checked;if(s.startsWith('.'))return s.slice(1).split('.').every(name=>this.classList.contains(name));if(s.startsWith('#'))return this.id===s.slice(1);const attr=s.match(/^\[([^=\]]+)(?:="?([^"\]]+)"?)?\]$/);if(attr){const value=attr[1].startsWith('data-')?this.dataset[attr[1].slice(5).replace(/-([a-z])/g,(_,c)=>c.toUpperCase())]:this.attributes[attr[1]];return attr[2]===undefined?value!==undefined:value===attr[2];}return this.tagName===s.toUpperCase();});}
   closest(selector){return this.matches(selector)?this:this.parentElement?.closest(selector)||null;}
@@ -58,7 +59,7 @@ function fixture({storage=new Map(),sessionStore=new Map()}={}){
  const root=new Node('div');root.className='app';document.body.append(root);const select=new Node('select'),calls=[],notices=[];let uploadHandler=async()=>({ok:true,status:200,json:async()=>({image:true,size:16,name:'image.png'})}),handler=async(url,body)=>body?{status:'accepted'}:url.includes('/detail')?{session:{id:'a',title:'Chat',model:'model-a',effort:'high',status:'idle',capabilities:{send:true,queue:true,steer:true}},messages:[]}:url.includes('/workspace')?{entries:[],total:0,project:'/project'}:{sessions:[]};
  const context=vm.createContext({ComposerToolbar:class{addChoices(){return [];}requestSync(){}resizeInput(){}actionMode(){return this.sendState?.().running?this.controls.sendMode.value:'send';}constructor({input,controls,sendState}){this.input=input;this.controls=controls;this.sendState=sendState;}sync(){}setCollapsed(value){this.input.closest('.ds-composer-body').hidden=value;}anchor(id){return this.controls[id];}},document,window:{addEventListener:(type,fn)=>listeners['window:'+type]=fn,removeEventListener:(type,fn)=>{if(listeners['window:'+type]===fn)delete listeners['window:'+type];},dispatchEvent:event=>listeners['window:'+event.type]?.(event)},navigator:{},location:{pathname:'/'},history:{replaceState(){}},localStorage:{get length(){return storage.size;},key:i=>[...storage.keys()][i],getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},sessionStorage:{get length(){return sessionStore.size;},key:i=>[...sessionStore.keys()][i],getItem:k=>sessionStore.get(k),setItem:(k,v)=>sessionStore.set(k,v),removeItem:k=>sessionStore.delete(k)},crypto:{getRandomValues:array=>webcrypto.getRandomValues(array)},Uint8Array,TextEncoder,Option:class extends Node{constructor(text,value){super('option');this.textContent=text;this.value=value;this.setAttribute('value',value);}},ResizeObserver:class{observe(){}},MutationObserver:class{observe(){}},AbortController,URLSearchParams,requestAnimationFrame:fn=>fn(),cancelAnimationFrame(){},getComputedStyle:()=>({getPropertyValue:()=>8}),setTimeout(){return 1;},clearTimeout(){},fetch:async(url,options)=>{calls.push({url,upload:options});return uploadHandler(url,options);},renderMarkdown:(node,text)=>node.textContent=text,CustomEvent:class{constructor(type,options){this.type=type;Object.assign(this,options);}}});
  vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/shell/app.js'),'utf8').match(/^function uuid\(\).*$/m)[0],context);
- for(const file of ['web/shared/interface-icons.js','web/layouts/viewport.js','web/features/chat/activity.js','web/shared/process-icons.js','web/features/chat/activity-icons.js','web/features/chat/turn-presentation.js','web/features/chat/approval-ui.js','web/features/chat/composer-drafts.js','web/features/chat/composer-quotes.js','web/features/chat/attachments.js','web/shared/i18n.js','web/features/accounts/quota-display.js','web/features/clients/client-lifecycle.js','web/features/chat/message-actions.js','web/shared/composer-icons.js','web/features/chat/permissions.js','web/features/chat/modes.js','web/shared/splitter.js','web/features/workspace/workbench.js','web/features/chat/list-sync.js','web/shared/creation-model-picker.js','web/features/clients/desktop-sessions.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'..',file),'utf8'),context);
+ for(const file of ['web/shared/interface-icons.js','web/layouts/viewport.js','web/features/chat/activity.js','web/shared/process-icons.js','web/features/chat/activity-icons.js','web/features/chat/turn-presentation.js','web/features/chat/approval-ui.js','web/features/chat/composer-drafts.js','web/features/chat/composer-quotes.js','web/features/chat/attachments.js','web/shared/i18n.js','web/features/accounts/quota-display.js','web/features/clients/client-lifecycle.js','web/features/chat/message-actions.js','web/shared/composer-icons.js','web/features/chat/permissions.js','web/features/chat/modes.js','web/shared/splitter.js','web/features/workspace/workbench.js','web/features/chat/list-sync.js','web/shared/creation-model-picker.js','web/features/clients/desktop-review.js','web/features/clients/desktop-sessions.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'..',file),'utf8'),context);
  require('./fixtures/codex-entry-predicates.cjs')(context);
  const View=vm.runInContext('DesktopSessionsView',context),view=new View({root,select,request:(url,body,signal)=>{calls.push({url,body});return handler(url,body,signal);},notify:text=>notices.push(text),onSelect(){},csrf:()=>'csrf-test',onUnauthorized(){}});
  return {view,root,document,calls,notices,storage,sessionStore,setHandler:fn=>handler=fn,setUploadHandler:fn=>uploadHandler=fn,run:s=>vm.runInContext(s,context),text:n=>n.textContent};
@@ -85,6 +86,38 @@ test('online desktop sync keeps writable state without showing offline reader st
  ui.run('window.OfflineChatReader.enabled=true');
  await ui.view.startHistorySync({},null,()=>true,ui.view.generation,ui.view.detailRevision);
  assert.equal(ui.run('window.offlineNotices.length'),1);
+});
+test('a warm desktop visit keeps live status without trusting cached permissions or another gateway',async()=>{
+ const ui=fixture(),view=ui.view;
+ const client={id:'antigravity',enabled:true,connected:true,historyAvailable:true};
+ const page={connected:true,session:{id:'a',title:'Chat',connectionState:'ready',status:'idle',capabilities:{send:true}},draftAccountIdentity:'a1',messages:[]};
+ ui.setHandler(async url=>url.includes('/detail')?page:{sessions:[page.session]});
+ view.bindDraftGateway('first');view.setClientStates([client]);await view.choose(client.id);await view.open('a');
+ assert.equal(view.canMutate(),true);view.backToList();
+ let resolve;ui.setHandler(()=>new Promise(done=>resolve=done));
+ const reopening=view.open('a');
+ assert.equal(view.statusKey,'已连接');assert.equal(view.canMutate(),false);assert.equal(view.send.disabled,true);
+ assert.notEqual(view.progress.dataset.state,'unknown');
+ resolve({...page,readOnly:true,session:{...page.session,readOnly:true,connectionState:'detached'}});await reopening;
+ assert.equal(view.canMutate(),false);assert.notEqual(view.statusKey,'已连接');
+ view.backToList();view.prepareChat('a');assert.notEqual(view.statusKey,'已连接');
+ view.applyDetail(page);view.backToList();view.bindDraftGateway('other');view.prepareChat('a');
+ assert.notEqual(view.statusKey,'已连接');assert.equal(view.canMutate(),false);
+ view.applyDetail(page);view.backToList();view.setClientStates([{...client,connected:false}]);view.prepareChat('a');
+ assert.notEqual(view.statusKey,'已连接');assert.equal(view.canMutate(),false);
+});
+for(const action of ['send','settings','access'])test(action+' preserves the current sync subscription and schedules one in-place refresh',async()=>{
+ const ui=await opened(),view=ui.view;
+ let reads=0,disposed=0,resolve;
+ view.syncTimeline={active:()=>true,abort:new AbortController(),sync:{enabled:true,dispose(){disposed++;},afterWrite(){reads++;}}};
+ const timeline=view.syncTimeline;
+ ui.setHandler((url,body)=>body?new Promise(done=>resolve=done):Promise.resolve({sessions:[]}));
+ const change=view.mutate(action,{});
+ assert.equal(view.syncTimeline,timeline);assert.equal(view.progress.hidden,true);assert.equal(disposed,0);
+ resolve({status:'accepted'});await change;await new Promise(setImmediate);
+ assert.equal(disposed,0);assert.equal(view.syncTimeline,timeline);assert.equal(reads,1);
+ assert.equal(view.statusKey,'已连接');
+ view.invalidateReads(view.provider);assert.equal(disposed,1);assert.equal(view.canMutate(),false);
 });
 test('persistent history is display only and cannot override fresh disconnected history',async()=>{
  const ui=fixture(),view=ui.view;await view.choose('claude');view.listCacheIdentity='auth-a';view.listCacheHost='machine-a';
@@ -141,6 +174,65 @@ test('native revert rejects a stale dialog and does not restore text into a late
  const pending=form.onsubmit({preventDefault(){}});view.prepareChat('b');view.input.value='';
  finish({status:'accepted'});await pending;
  assert.equal(writes.length,1);assert.equal(view.input.value,'');assert.equal(view.sid,'b');
+});
+test('Antigravity undo binds a scoped preview to the confirmed write, never replays or replaces a draft',async()=>{
+ const ui=fixture(),view=ui.view;await view.choose('antigravity');await view.open('a');
+ const message={id:'prompt',role:'user',text:'Do this',revertStepIndex:0,revertMessageId:'a'.repeat(64)};
+ const detail={session:{id:'a',title:'Test',status:'idle'},capabilities:{revert:true,revertPreview:true},messages:[message]};
+ view.applyDetail(detail);
+ let finish;const writes=[];
+ view.mutate=async(action,data)=>{writes.push({action,...data});return {status:'accepted',verified:true,revertedUris:['file:///a']};};
+ view.input.value='  ';ui.setHandler(()=>new Promise(resolve=>finish=resolve));
+ const opening=view.revert(message);
+ const dialog=ui.document.body.querySelector('dialog'),form=dialog.querySelector('form'),check=form.querySelector('input');
+ assert.equal(form.querySelector('.primary').disabled,true);
+ await form.onsubmit({preventDefault(){}});assert.equal(writes.length,0);
+ const url=new URL(ui.calls.at(-1).url,'http://fixture');
+ assert.equal(url.pathname,'/api/desktop-sessions/antigravity/revert-preview');
+ assert.equal(url.searchParams.get('stepIndex'),'0');assert.equal(url.searchParams.get('sessionId'),'a');
+ finish({stepIndex:0,messageId:message.revertMessageId,revision:'d'.repeat(64),complete:false,
+   laterPrompts:2,fileCount:1,files:[{name:'a.txt',added:2,removed:1}]});
+ await opening;
+ assert.match(form.textContent,/a.txt/);assert.match(form.textContent,/无法列出全部文件/);
+ check.checked=true;check.onchange();
+ await form.onsubmit({preventDefault(){}});await form.onsubmit({preventDefault(){}});
+ assert.deepEqual(writes,[{action:'revert',stepIndex:0,messageId:message.revertMessageId,revision:'d'.repeat(64),conversationOnly:false}]);
+ assert.equal(view.input.value,'  ');assert.match(ui.notices.at(-1),/回退 1 个文件/);
+ for(const state of [{status:'active'},{requests:[{}]}]){
+   view.applyDetail({...detail,session:{...detail.session,...state}});
+   assert.equal(view.messageList.querySelector('.message-revert').disabled,true);
+ }
+ view.applyDetail({...detail,queued:[{id:'q',text:'later'}]});
+ assert.equal(view.messageList.querySelector('.message-revert').disabled,true);
+});
+test('Antigravity undo has no write fallback after a failed or mismatched preview',async()=>{
+ const ui=fixture(),view=ui.view;await view.choose('antigravity');await view.open('a');
+ const message={id:'prompt',role:'user',text:'partial',truncated:true,revertStepIndex:0,revertMessageId:'a'.repeat(64)};
+ view.applyDetail({session:{id:'a',title:'Test',status:'idle'},capabilities:{revert:true,revertPreview:true},messages:[message]});
+ let writes=0;view.mutate=async()=>{writes++;return {status:'accepted',verified:true};};
+ const valid={stepIndex:0,messageId:message.revertMessageId,revision:'d'.repeat(64),complete:true,files:[],fileCount:0};
+ for(const invalid of [{...valid,messageId:'e'.repeat(64)},{...valid,revision:''},null]){
+   ui.setHandler(async()=>{if(invalid)return invalid;throw Error('Network');});await view.revert(message);
+   const d=ui.document.body.querySelector('dialog'),form=d.querySelector('form');
+   assert.equal(form.querySelector('.primary').disabled,true);
+   await form.onsubmit({preventDefault(){}});assert.equal(writes,0);d.close();
+ }
+ ui.setHandler(async()=>valid);await view.revert(message);
+ const form=ui.document.body.querySelector('dialog').querySelector('form');
+ assert.equal(form.querySelector('input').disabled,true);
+ await form.onsubmit({preventDefault(){}});assert.equal(view.input.value,'');assert.equal(writes,1);
+});
+test('stale document reads cannot publish into a different Antigravity chat or append feedback',async()=>{
+ const ui=fixture(),view=ui.view;await view.choose('antigravity');await view.open('a');
+ const item={id:'plan',name:'implementation_plan.md',version:'d'.repeat(64)};
+ const detail={session:{id:'a',title:'Test',status:'idle',artifacts:[item]},capabilities:{send:true,artifacts:true},messages:[]};
+ view.applyDetail(detail);
+ let finish;ui.setHandler(()=>new Promise(resolve=>finish=resolve));
+ const pending=view.documentsButton.onclick();view.prepareChat('b');
+ finish({...item,text:'old private document'});await pending;
+ assert.equal(ui.document.body.querySelector('dialog'),null);
+ assert.doesNotMatch(ui.document.body.textContent,/old private document/);
+ assert.equal(view.input.value,'');
 });
 test('native details expose each intermediate row without process-directory requests',async()=>{
  const ui=await opened(),view=ui.view;const rows=[
@@ -246,7 +338,10 @@ test('ZCode project image exposes both the shared image viewer and the session f
 test('shared task indicator separates native work, approvals, stale reads and completion',async()=>{
  const ui=await opened(),view=ui.view,apply=(status,requests=[])=>view.applyDetail({connected:true,session:{id:'a',title:'Chat',status,requests},messages:[]});
  apply('active');assert.equal(view.progress.dataset.state,'working');assert.equal(view.progress.hidden,false);assert.ok(view.messageList.children.includes(view.progress));
- apply('active',[{id:'approval',tool:'Confirm',input:{}}]);assert.equal(view.progress.dataset.state,'waiting');
+ const showProgress=(focus,requests=[])=>view.applyDetail({connected:true,session:{id:'a',status:'active',requests,liveProgress:{focus,steps:[{title:'Run tests',status:'in_progress'}]}},messages:[]});
+ showProgress('Read files');assert.match(view.progress.textContent,/Read files/);
+ showProgress('');assert.match(view.progress.textContent,/Run tests/);
+ showProgress('Read files',[{id:'approval',tool:'Confirm',input:{}}]);assert.equal(view.progress.dataset.state,'waiting');assert.doesNotMatch(view.progress.textContent,/Read files/);
  view.staleDetail();assert.equal(view.progress.dataset.state,'unknown');assert.doesNotMatch(view.progress.textContent,/正在工作/);
  apply('blocked');assert.equal(view.progress.dataset.state,'blocked');apply('idle');assert.equal(view.progress.hidden,true);
  view.provider='future-agent';apply('active');assert.equal(view.progress.dataset.state,'working');assert.match(view.progress.textContent,/future-agent/);
@@ -510,7 +605,15 @@ test('project rows contain only the title while recent rows retain source and lo
  assert.equal(view.rowsRoot.querySelectorAll('.session').find(node=>node.dataset.id==='wsl').querySelector('small').textContent,'Ubuntu · /wsl');
  assert.equal(view.rowsRoot.querySelectorAll('.session').find(node=>node.dataset.id==='wsl').querySelector('.ds-session-type').textContent,'CLI · WSL');
 });
-test('Claude type choice survives provider switches but not loss of that type',async()=>{
+test('a partial list never erases the preferred Claude source',async()=>{
+ const {view}=fixture();await view.choose('claude',{loadList:false});
+ const code={id:'code',title:'Code',backend:'code'},cli={id:'cli',title:'CLI',backend:'cli'};
+ view.rows=[code,cli];view.renderList();view.surface.value='code';view.surface.onchange();
+ for(const partial of [[],[cli]]){view.rows=partial;view.renderList();assert.equal(view.surface.hidden,true);}
+ view.rows=[code,cli];view.renderList();assert.equal(view.surface.value,'code');
+ assert.deepEqual(view.rowsRoot.querySelectorAll('.session').map(n=>n.dataset.id),['code']);
+});
+test('Claude type choice survives provider switches',async()=>{
  const ui=fixture();ui.setHandler(async url=>({sessions:url.includes('/claude/')?[{id:'code',title:'Code',backend:'code'},{id:'cowork',title:'Cowork',backend:'cowork'}]:[]}));await ui.view.choose('claude');ui.view.surface.value='cowork';ui.view.surface.onchange();await ui.view.choose('deepseek');assert.equal(ui.view.surface.hidden,true);await ui.view.choose('claude');assert.equal(ui.view.surface.value,'cowork');assert.deepEqual(ui.view.rowsRoot.querySelectorAll('.session').map(n=>n.dataset.id),['cowork']);
 });
 test('workspace tabs use the real Workbench provider routes and split behavior',async()=>{
@@ -698,6 +801,27 @@ test('closing a side-chat tab preserves the native chat and updates only its ori
  await wb.close('sidechat');assert.equal(ended,0);assert.equal(disposed,1);assert.equal(s.splitTab,'files');assert.equal(s.files.length,1);assert.equal(wb.current.id,'other');assert.equal(wb.current.active,'chat');
 });
 
+test('model picker accepts a matching catalog alias without changing the native effort or manual value',async()=>{
+ for(const [alias,distinct,expected] of [
+  [{source:'model-a[1m]',id:'model-a'},false,'model-a'],
+  [{source:'model-a[1m]',id:'model-a'},true,'model-a[1m]'],
+  [{source:'different',id:'model-a'},false,'__custom__'],
+  [undefined,false,'__custom__']
+ ]){
+  const ui=await opened();
+  Object.assign(ui.view.state,{model:'model-a[1m]',effort:'high',modelCatalogAlias:alias});
+  ui.view.state.capabilities.manualModels=true;
+  const models=[{id:'model-a',efforts:['low','high'],defaultEffort:'low'}];
+  if(distinct)models.push({id:'model-a[1m]',efforts:['low','high']});
+  ui.setHandler(async()=>({models}));
+  await ui.view.models();
+  const dialog=ui.document.querySelector('dialog');
+  assert.equal(dialog.querySelector('.model-options').querySelector('input:checked').value,expected);
+  assert.equal(dialog.querySelector('.ds-manual-model').value,'model-a[1m]');
+  if(expected!=='__custom__')assert.equal(dialog.querySelector('.effort-options').querySelector('input:checked').value,'high');
+  assert.equal(ui.calls.filter(call=>call.body).length,0);
+ }
+});
 test('model picker preserves current effort only for compatible models',async()=>{
  const ui=await opened();ui.setHandler(async()=>({models:[{id:'model-a',efforts:[{id:'high',name:'Native Strong'},'low']},{id:'model-b',efforts:['low'],defaultEffort:'low'}],currentModel:'model-a',currentEffort:'high'}));await ui.view.models();const dialog=ui.document.querySelector('dialog'),selects=dialog.querySelectorAll('select');assert.equal(selects[1].value,'high');assert.equal(dialog.querySelector('.effort-options').querySelector('input:checked').parentElement.textContent,'Native Strong');assert.equal(dialog.querySelector('.model-options').querySelector('input:checked').value,'model-a');const choice=dialog.querySelector('.model-options').querySelectorAll('input')[1];choice.checked=true;choice.onchange();assert.equal(selects[1].value,'low');assert.equal(dialog.querySelector('.effort-options').querySelector('input:checked').value,'low');
 });
@@ -1317,35 +1441,35 @@ test('explicit Bridge project and section grouping preserves execution location'
  assert.ok(ui.view.rows.every(row=>row.cwd==='/original'));
 });
 
-for(const [provider,backend,runtime] of [['claude','code','local'],['claude','cowork','local'],['claude','cli','local'],['claude','cli','wsl'],['deepseek','desktop','local']])test(`${provider} ${backend} ${runtime} send shows pending content synchronously and confirms only after acknowledgement`,async()=>{
+for(const [provider,backend,runtime] of [['claude','code','local'],['claude','cowork','local'],['claude','cli','local'],['claude','cli','wsl'],['deepseek','desktop','local'],['antigravity','app','local'],['zcode','desktop','local']])test(`${provider} ${backend} ${runtime} send stays in the button and only the native echo enters history`,async()=>{
  const ui=fixture(),view=ui.view;await view.choose(provider);await view.open('a');view.state={...view.state,backend,runtime,connectionState:'ready'};
  let finish;ui.setHandler((url,body)=>body?new Promise(resolve=>finish=resolve):Promise.resolve(url.includes('/detail')?{session:{id:'a',status:'idle',capabilities:{}},messages:[{id:'native',role:'user',text:'slow message'}]}:{sessions:[]}));
  view.input.value='slow message';const sending=view.submit();
- assert.equal(view.sendFeedback.hidden,false);assert.match(view.sendFeedback.textContent,/正在发送….*slow message/);assert.equal(view.send.disabled,true);assert.equal(ui.notices.length,0);
+ assert.equal(view.sendingHere(),true);assert.equal(view.form.querySelectorAll('.ds-send-feedback').length,0);assert.equal(view.send.disabled,true);assert.equal(ui.notices.length,0);
  await view.submit();assert.equal(ui.calls.filter(call=>call.body).length,1,'a second click does not submit twice');
- view.applyDetail({session:{id:'a',status:'idle',capabilities:{}},messages:[{id:'native',role:'user',text:'slow message'}]});assert.equal(view.messages.querySelectorAll('.message').length,1,'pending preview is not a second native-history bubble');assert.equal(view.sendFeedback.hidden,false);
+ view.applyDetail({session:{id:'a',status:'idle',capabilities:{}},messages:[{id:'native',role:'user',text:'slow message'}]});assert.equal(view.messages.querySelectorAll('.message').length,1,'pending preview is not a second native-history bubble');assert.equal(view.sendingHere(),true);
  view.input.value='next draft';view.input.oninput();finish({status:'accepted'});await sending;
- assert.equal(view.sendFeedback.hidden,true);assert.equal(view.input.value,'next draft');assert.deepEqual(ui.notices,['已发送到会话']);
+ assert.equal(view.sendingHere(),false);assert.equal(view.input.value,'next draft');assert.deepEqual(ui.notices,[]);
 });
 
 test('queued send confirmation differs from delivery and failures keep the original draft and request id',async()=>{
  const ui=await opened(),view=ui.view;let writes=0,first;ui.setHandler(async(url,body)=>{if(!body)return url.includes('/detail')?{session:{id:'a',status:'idle',capabilities:{}},messages:[]}:{sessions:[]};writes++;first??=body.id;assert.equal(body.id,first);return writes===1?{status:'unknown',message:'结果待核对'}:{status:'queued'};});
- view.input.value='keep me';await view.submit();assert.equal(view.sendFeedback.hidden,true);assert.equal(view.input.value,'keep me');assert.deepEqual(ui.notices,['结果待核对']);assert.equal(writes,1);
+ view.input.value='keep me';await view.submit();assert.equal(view.sendingHere(),false);assert.equal(view.input.value,'keep me');assert.deepEqual(ui.notices,['结果待核对']);assert.equal(writes,1);
  view.freshDetail=true;await view.submit();assert.equal(writes,2);assert.equal(view.input.value,'');assert.equal(ui.notices.at(-1),'已加入待发送队列');
 });
 
 test('pending send feedback stays scoped across chat, provider and account changes',async()=>{
  for(const change of ['chat','provider','account','gateway','logout']){
   const ui=await opened(),view=ui.view;view.bindDraftGateway('gateway-a');view.bindDraftScope({draftAccountIdentity:'account-a'});let finish;
-  ui.setHandler((url,body)=>body?new Promise(resolve=>finish=resolve):Promise.resolve({sessions:[]}));view.input.value='private pending text';const sending=view.submit();assert.equal(view.sendFeedback.hidden,false);
+  ui.setHandler((url,body)=>body?new Promise(resolve=>finish=resolve):Promise.resolve({sessions:[]}));view.input.value='private pending text';const sending=view.submit();assert.equal(view.sendingHere(),true);
   if(change==='chat')view.sid='b';else if(change==='provider')view.provider='deepseek';else if(change==='account')view.bindDraftScope({draftAccountIdentity:'account-b'});else if(change==='gateway')view.bindDraftGateway('gateway-b');else view.clear();
-  view.updateComposer();assert.equal(view.sendFeedback.hidden,true,change);assert.equal(view.sendFeedback.textContent,'',change+' removes hidden private text');
-  finish({status:'accepted'});await sending;assert.equal(view.sendFeedback.hidden,true);assert.equal(ui.notices.length,0,change+' does not announce success in another context');
+  view.updateComposer();assert.equal(view.sendingHere(),false,change);assert.equal(JSON.stringify(view.sendingTarget||{}).includes('private pending text'),false);
+  finish({status:'accepted'});await sending;assert.equal(view.sendingHere(),false);assert.equal(ui.notices.length,0,change+' does not announce success in another context');
  }
 });
 
 test('network failure clears only transient sending UI and never retries or clears the draft',async()=>{
- const ui=await opened(),view=ui.view;ui.setHandler(async(url,body)=>{if(body)throw Error('connection lost');return {sessions:[]};});view.input.value='preserved after timeout';await view.submit();assert.equal(view.sendFeedback.hidden,true);assert.equal(view.input.value,'preserved after timeout');assert.equal(ui.calls.filter(call=>call.body).length,1);assert.deepEqual(ui.notices,['connection lost']);assert.equal(view.pending.size,1);
+ const ui=await opened(),view=ui.view;ui.setHandler(async(url,body)=>{if(body)throw Error('connection lost');return {sessions:[]};});view.input.value='preserved after timeout';await view.submit();assert.equal(view.sendingHere(),false);assert.equal(view.input.value,'preserved after timeout');assert.equal(ui.calls.filter(call=>call.body).length,1);assert.deepEqual(ui.notices,['connection lost']);assert.equal(view.pending.size,1);
 });
 
 test('late send failure does not expose its message after leaving the original provider',async()=>{
@@ -1900,15 +2024,21 @@ test('interactive questions support canSkip, exclusiveWriteIn and explicit canCa
  // Native exclusive write-ins are one answer; choosing a fixed option clears custom text.
  select.value='Option A';select.onchange();texts[0].value='Custom';texts[0].oninput();assert.equal(select.value,'__custom__');
  select.value='Option B';select.onchange();assert.equal(texts[0].value,'');
- // The second question can explicitly skip, clearing its checked option.
- checkboxes[1].checked=true;checkboxes[2].checked=true;checkboxes[2].onchange();assert.equal(checkboxes[1].checked,false);
+ // A multi-question request is atomic. Restore the choice if the user undoes Skip.
+ assert.equal(checkboxes.length,1);checkboxes[0].checked=true;
+ const skip=form.answerInputs[1].field.querySelector('[data-action=skip-question]');
+ await skip.click();assert.equal(skip.getAttribute('aria-pressed'),'true');
+ assert.equal(ui.calls.filter(c=>c.body).length,0);
+ await skip.click();assert.equal(checkboxes[0].checked,true);await skip.click();
  await form.onsubmit({preventDefault(){}});
  await new Promise(setImmediate);
  const acceptWrite=ui.calls.filter(c=>c.body).at(-1).body;
  assert.equal(acceptWrite.decision,'accept');
  assert.deepEqual(JSON.parse(JSON.stringify(acceptWrite.answers)),{'0':{answers:['Option B']},'1':{answers:[],skipped:true}});
- const buttons=form.querySelector('.ds-request-actions').querySelectorAll('button');assert.equal(buttons.length,2);assert.equal(buttons[1].textContent,'取消');
- await buttons[1].click();
+ ui.view.renderRequests([{...req,id:'other'}]);
+ const buttons=ui.view.requests.querySelector('.ds-request-actions').querySelectorAll('button');
+ assert.deepEqual(buttons.map(b=>b.textContent),['取消','发送']);
+ await buttons[0].click();
  await new Promise(setImmediate);
  assert.equal(ui.calls.filter(c=>c.body).at(-1).body.decision,'decline');
 });
@@ -2005,14 +2135,23 @@ test('Antigravity live session enables native slash commands, multi-select skill
  if(!view.input.setAttribute)view.input.setAttribute=()=>{};
  if(!view.input.removeAttribute)view.input.removeAttribute=()=>{};
  const Commands=ui.run('ComposerCommands');
- const picker=new Commands({input:view.input,scope:()=>view.sid,actions:()=>view.buildCommandActions(),onError:text=>view.notify(text)});
+ const picker=new Commands({input:view.input,scope:()=>view.sid,actions:name=>view.buildCommandActions(name),onError:text=>view.notify(text)});
  view.commands=picker;
  const actions=view.buildCommandActions();
- for(const id of ['boost','teamwork','plan','goal','compact','gdrive','generative_ui','deploy-flow']){
+ assert.equal(actions.some(row=>row.category==='skill'),false);
+ assert.equal(view.nativeCommands.get(view.nativeCommandKey()).commands.some(row=>row.category==='skill'),false);
+ for(const id of ['boost','teamwork','plan','goal','compact','deploy-flow']){
   const matches=actions.filter(row=>row.id===id);
   assert.equal(matches.length,1,id);
   assert.equal(matches[0].native,true,id);
   assert.equal(matches[0].enabled,true,id);
+ }
+
+ for(const id of ['gdrive','generative_ui']){
+  view.input.value='/'+id+' check';
+  assert.equal(picker.consume(),false);
+  assert.equal(picker.nativeIntent?.category,'skill');
+  assert.equal(picker.nativeIntent?.id,id);
  }
 
  // Native /plan and /boost pass straight through consume() to send without switching local workMode dropdown
@@ -2024,11 +2163,16 @@ test('Antigravity live session enables native slash commands, multi-select skill
  assert.equal(ui.calls.filter(c=>c.body).at(-1).body.text,'/plan design cache');
  assert.equal(view.workMode.value,'default');
 
+ view.quotes.restore([{text:'quoted task'}]);
+ view.workMode.value='goal';
  view.input.value='/boost refactor';
  assert.equal(picker.consume(),false);
  await view.submit();
  await new Promise(setImmediate);
- assert.equal(ui.calls.filter(c=>c.body).at(-1).body.text,'/boost refactor');
+ assert.equal(ui.calls.filter(c=>c.body).at(-1).body.text,'/boost > quoted task\n\nrefactor');
+ assert.equal(ui.calls.filter(c=>c.body).at(-1).body.workMode,undefined);
+ assert.equal(ui.calls.filter(c=>c.body).at(-1).body.nativeCommand.category,'system');
+ assert.equal(ui.calls.filter(c=>c.body).at(-1).body.nativeCommand.id,'boost');
 
  // Skill picker allows multi-selection even with backend === 'cli' when multiSkills is true
  await view.skills();
@@ -2070,6 +2214,25 @@ async function nativeCommandFixture(){
  view.draftGateway='gateway-a';view.draftScope={...view.draftScope,account:'account-a'};
  return ui;
 }
+test('native commands only offer work modes advertised for the current session',async()=>{
+ const {view,run}=await nativeCommandFixture();
+ run(require('node:fs').readFileSync(require('node:path').join(__dirname,'../web/features/chat/composer-commands.js'),'utf8'));
+ view.provider='antigravity';view.state.capabilities.plan=true;view.state.capabilities.goal=true;
+ view.workMode.hidden=false;
+ view.rememberCommands(view.nativeCommandKey(),{commands:[{id:'boost',category:'system'}]});
+ assert.deepEqual(Array.from(view.nativeCommandActions(),row=>row.id),['boost']);
+ assert.equal(view.buildCommandActions().some(row=>['goal','plan'].includes(row.id)),false);
+});
+test('legacy DeepSeek skill catalogs remain usable in the picker without claiming native slash skills',async()=>{
+ const {view}=await nativeCommandFixture();
+ view.provider='deepseek';view.state.capabilities.slashCommands=false;
+ const key=view.nativeCommandKey(),catalog={skills:[{id:'review',name:'review'}]};
+ view.rememberCommands(key,catalog);
+ assert.equal(view.nativeCommands.get(key)?.skills.length,0);
+ assert.equal(catalog.skills.length,1);
+ view.rememberCommands(key,{...catalog,nativeSkillCommands:true});
+ assert.equal(view.nativeCommands.get(key).skills[0].id,'review');
+});
 for(const field of ['model','effort','modelCatalogIdentity'])test('native command cache separates '+field+' and retains the previous scope on return',async()=>{
  const ui=await nativeCommandFixture(),view=ui.view,original=view.state[field];let reads=0;
  ui.setHandler(async()=>({commands:[{id:'command-'+(++reads)}]}));
@@ -2311,6 +2474,21 @@ test('native remaining quota tool shares windows independently of model settings
  }
 });
 
+test('native sessions reuse verified matching quota windows until the provider clears or replaces them',async()=>{
+ for(const provider of ['antigravity','claude','zcode','deepseek']){
+  const ui=fixture(),view=ui.view;
+  view.listCacheIdentity='gateway';view.listCacheHost='computer';
+  let owner='first',model='a',detail={quotaWindows:[{remainingPercent:44,windowDurationMins:300}]};
+  ui.setHandler(async url=>url.includes('/detail')?{draftAccountIdentity:owner,modelCatalogIdentity:'catalog',
+    session:{id:view.sid,model,status:'idle',capabilities:{send:true,models:true},...detail},messages:[]}:{sessions:[]});
+  await view.choose(provider);await view.open('one');assert.match(view.quotaButton.title,/44%/);
+  detail={};await view.open('two');assert.match(view.quotaButton.title,/44%/);assert.equal(view.quotaButton.hidden,false);
+  owner='second';await view.open('three');assert.equal(view.quotaButton.hidden,true);
+  owner='first';model='b';await view.open('four');assert.equal(view.quotaButton.hidden,true);
+  model='a';detail={quotaAvailable:false};await view.open('five');assert.equal(view.quotaButton.hidden,true);
+  detail={};await view.open('six');assert.equal(view.quotaButton.hidden,true);
+ }
+});
 test('remaining quota closes on an identity switch and rejects the old catalog response',async()=>{
  const ui=await opened(),view=ui.view;
  view.state.modelCatalogIdentity='account-a';view.listCacheIdentity='gateway-a';view.listCacheHost='host-a';
@@ -2527,9 +2705,9 @@ test('bindListCache preloads antigravity snapshots, renderMessages updates mutab
  await view.choose('antigravity');await view.open('a');
  const msg={id:'m1',role:'user',text:'hi',revertStepIndex:0,revertMessageId:'c'.repeat(64)};
  view.applyDetail({session:{id:'a',title:'A',status:'idle'},capabilities:{revert:true},messages:[msg]});
- assert.equal(view.messageList.querySelector('.message-actions').querySelectorAll('button').find(b=>b.textContent==='撤回').disabled,false);
+ assert.equal(view.messageList.querySelector('.message-revert').disabled,false);
  view.busy=true;view.renderMessages([msg]);
- assert.equal(view.messageList.querySelector('.message-actions').querySelectorAll('button').find(b=>b.textContent==='撤回').disabled,true);
+ assert.equal(view.messageList.querySelector('.message-revert').disabled,true);
  view.busy=false;view.setStatus('重新连接中');
  ui.run("BridgeI18n.setLanguage('en')");view.relabel();
  assert.equal(view.status.textContent,'Reconnecting');
@@ -2543,4 +2721,53 @@ test('cold CreationModelPicker outage shows truthful refresh guidance instead of
  assert.doesNotMatch(picker.feedback.textContent,/可手动填写模型/);
  assert.match(picker.feedback.textContent,/刷新模型确认账号后方可创建/);
  picker.dispose();
+});
+
+test('antigravity liveProgressStrip renders active focus and steps checklist, preserves open state, and hides when idle or stale',async()=>{
+ const ui=fixture(),view=ui.view;await view.choose('antigravity');await view.open('a');
+ const activeDetail={
+  session:{id:'a',title:'AGY',status:'active',liveProgress:{focus:'Verifying edits',steps:[{title:'Edit model',status:'done'},{title:'Run tests',status:'in_progress'}]}},
+  capabilities:{send:true},
+  messages:[],
+ };
+ view.applyDetail(activeDetail);
+ assert.equal(view.liveProgressStrip.hidden,false);
+ assert.match(view.liveProgressStrip.textContent,/Verifying edits/);
+ assert.doesNotMatch(view.progress.textContent,/Verifying edits/);
+ assert.match(view.liveProgressStrip.textContent,/1\/2/);
+ const details=view.liveProgressStrip.querySelector('.ds-live-progress-details');
+ assert.ok(details);details.open=true;
+ view.applyDetail({
+  ...activeDetail,
+  session:{...activeDetail.session,liveProgress:{focus:'Verifying edits',steps:[{title:'Edit model',status:'done'},{title:'Run tests',status:'done'}]}},
+ });
+ assert.equal(view.liveProgressStrip.querySelector('.ds-live-progress-details').open,true);
+ assert.match(view.liveProgressStrip.textContent,/2\/2/);
+ view.applyDetail({...activeDetail,session:{...activeDetail.session,requests:[{id:'approval',tool:'Confirm',input:{}}]}});
+ assert.equal(view.liveProgressStrip.hidden,true);
+ assert.equal(view.progress.dataset.state,'waiting');
+ view.applyDetail(activeDetail);
+ assert.equal(view.liveProgressStrip.hidden,false);
+ view.staleDetail();
+ assert.equal(view.liveProgressStrip.hidden,true);
+ view.applyDetail({session:{id:'a',title:'AGY',status:'idle',liveProgress:{focus:'Old',steps:[]}},capabilities:{send:true},messages:[]});
+ assert.equal(view.liveProgressStrip.hidden,true);
+});
+
+test('single native skip only submits that question and an expired card cannot respond',async()=>{
+ const ui=await opened(),view=ui.view;
+ const request={id:'pending',needsInput:true,canCancel:true,cancelLabel:'取消',exclusiveWriteIn:true,
+   input:{questions:[{id:'choice',question:'Pick one',canSkip:true,options:[{label:'Yes'}]}]}};
+ view.renderRequests([request]);
+ const actions=view.requests.querySelector('.ds-request-actions');
+ assert.deepEqual(actions.querySelectorAll('button').map(b=>b.textContent),['取消','跳过','发送']);
+ assert.equal(view.requests.querySelectorAll('input').length,0);
+ const old=actions.querySelector('[data-action=skip-question]');
+ view.renderRequests([{...request,id:'replacement'}]);await old.click();
+ assert.equal(ui.calls.filter(c=>c.body).length,0);
+ await view.requests.querySelector('[data-action=skip-question]').click();await new Promise(setImmediate);
+ const writes=ui.calls.filter(c=>c.body);assert.equal(writes.length,1);
+ const {requestId,decision,answers}=writes[0].body;
+ assert.equal(requestId,'replacement');assert.equal(decision,'accept');
+ assert.deepEqual(JSON.parse(JSON.stringify(answers)),{choice:{answers:[],skipped:true}});
 });

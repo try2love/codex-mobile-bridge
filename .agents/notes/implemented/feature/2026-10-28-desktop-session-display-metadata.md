@@ -10,6 +10,8 @@ Status: implemented
 
 ## 决策
 
+采用 [#345](https://github.com/try2love/codex-mobile-bridge/pull/345) 的显示元数据批量读取。一次非空列表只解析一份网关分类，各行仍按自己的接入、主机与后端查找，下一次列表重新读盘。保留原生列表的新鲜度与审批、写前检查，不跨请求缓存。合成列表覆盖同名会话的隔离和分类修改后立即可见。
+
 网关持久化 `DisplayMetadata`，记录 Bridge 项目、分区及显示别名。界面在相应操作页显示“仅在 Bridge 中生效”；手机与 Web 读取同一网关记录。分类按 provider、接入目录、原生 home、host 与 backend 隔离，避免 Code、Cowork、CLI、WSL 或其他 DSH 实例互相套用标签。原有会话 ID、cwd、owner、provider、auth 不变。
 
 具有可验证原生能力时优先使用原生操作：Claude Code/Cowork 原生改名；DSH 已加载会话原生改名和同 cwd 的工作区成员变更。Claude CLI 及未加载的 DSH 会话使用显示别名，不为改名启动会话。DSH 的分区仍是 Bridge 分类；项目与分区分别标明作用范围。原生具体接口、冷会话限制及版本核验由[原生接入笔记](2026-10-28-native-session-metadata.md)记录。

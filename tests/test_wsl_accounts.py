@@ -30,7 +30,7 @@ class WslExplicitStartTests(unittest.TestCase):
                 accounts = WslAccounts(bridge)
                 self.addCleanup(accounts.close)
                 with patch('bridge.features.accounts.wsl_accounts.wsl.running_distributions', return_value=[]), \
-                     patch('bridge.features.accounts.wsl_accounts.wsl.read') as read:
+                     patch('bridge.features.accounts.wsl_accounts.wsl.read', return_value={'ok': True}) as read:
                     stopped = accounts.read(provider, row['id'])
                     self.assertFalse(stopped['available'])
                     self.assertTrue(stopped['capabilities']['connect'])
@@ -91,6 +91,14 @@ class WslAccountWorkerTests(unittest.TestCase):
     def switch(self, identifier):
         return self.store.change({'action': 'switch', 'id': identifier,
                                   'expectedIdentity': self.store.public()['identity']})
+
+    def test_api_edits_require_a_fresh_key_for_another_endpoint_or_scheme(self):
+        identifier = self.save()
+        for change in ({'baseUrl': 'https://other.invalid'}, {'authScheme': 'bearer'}):
+            with self.assertRaisesRegex(worker.AccountError, '重新填写 API Key'):
+                self.save(id=identifier, apiKey='', **change)
+        self.save(id=identifier, apiKey='', name='Renamed')
+        self.assertEqual(self.store.row(identifier)['key'], 'fixture-private-key')
 
     def test_claude_api_preserves_history_settings_and_restores_exact_native_bytes(self):
         identifier = self.save()
