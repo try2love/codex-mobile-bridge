@@ -120,8 +120,8 @@ function chatElapsedShort(start,now,estimate){
 }
 // A page can start mid-turn. Only the original input can anchor an estimate;
 // never promote a process timestamp or a follow-up to a native turn start.
-function chatInputClock(turn,now){
-  if(turn.start!=null||turn.end!=null||turn.status!=='inProgress'||turn.answerKey)return;
+function chatInputClock(turn,now,verified=false){
+  if(turn.start!=null||turn.end!=null||turn.status!=='inProgress'||(turn.answerKey&&!verified))return;
   const first=turn.rows[0]?.row;
   if(first?.role!=='user'||first.originalQuestion===false||first.kind==='steeringUserMessage'||
      ['steer','response','supplement'].includes(first.interaction))return;
@@ -219,10 +219,22 @@ function chatProcessDefaults(p={},compact,status){
 function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=true,onDisclosure,live=false,offline=false,responsive=false,compact=true}={}){
   container.classList.toggle('chat-compact-layout',responsive&&compact);
   const turns=new Map(),nodeByKey=new Map(nodes.map(node=>[node.dataset.key,node])),managed=new Set();
+  let latest;
   for(const [index,row] of rows.entries()){
-    const key=String(row.key??row.id??index);
-    if(row.turnId===undefined||row.turnId===null||row.turnId==='history'||row.turnCompletionKnown===false&&row.turnStatus!=='inProgress')continue;
-    const id=String(row.turnId),turn=turns.get(id)||{id,rows:[]};
+    // Legacy Agent views can key the rendered node by its native id while
+    // sync tracks a separate row key. Anchor the clock to the visible node.
+    const key=nodes[index]?.dataset.key??String(row.key??row.id??index);
+    // A trailing unscoped notice or history row is not a new turn.
+    if(row.turnId===undefined||row.turnId===null||row.turnId===''||row.turnId==='history')continue;
+    const id=String(row.turnId);latest=id;
+    // A status-only completion can reuse a running step without an end
+    // timestamp or even a completion label. Retire its countdown as well.
+    if(row.sleep?.running&&row.kind!=='syncProcessPage'&&row.turnStatus&&row.turnStatus!=='inProgress'){
+      const step=nodeByKey.get(key)?.querySelector?.('.chat-activity-text');
+      if(step)chatClockText(step,chatSleepLabel(row));
+    }
+    if(row.turnCompletionKnown===false&&row.turnStatus!=='inProgress')continue;
+    const turn=turns.get(id)||{id,rows:[]};
     turn.last=key;turn.rows.push({row,key,index});
     if(row.turnStatus)turn.status=row.turnStatus;
     if(row.turnStartedAt!==undefined)turn.start=row.turnStartedAt;
@@ -237,22 +249,24 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
   if(responsive)for(const [key,node] of container.__chatControls||[])existing.set(key,node);
   const controls=new Map();
   const preferences=window.BridgeChatCustomization?.preferences(container);
-  const latest=rows.at(-1)?.turnId;
   const before=new Map(),after=new Map(),outcomes=new Set();
   for(const turn of turns.values()){
+    const running=turn.status==='inProgress',stopped=chatTurnStopped(turn.status);
+    // The final_answer phase can start while text is still streaming, and
+    // more tool steps can follow it. Only a settled turn has an answer boundary.
     const process=turn.rows.filter(({row,index})=>chatTurnProcessRow(row)&&
-      (turn.answerIndex===undefined||index<turn.answerIndex));
+      (running||turn.answerIndex===undefined||index<turn.answerIndex));
     const directAnswer=turn.status==='completed'&&!process.length;
     if(directAnswer&&!turn.answerKey)continue;
-    const running=turn.status==='inProgress',stopped=chatTurnStopped(turn.status);
-    // A running turn normally has no final answer yet. Its locator is anchored
-    // below the input and must survive a temporary cached/reconnecting view.
+    // A live receipt or bound offline reader can confirm the last known
+    // running state. A cached answer alone cannot restart that clock.
     const locate=running;
     const key='turn-completion:'+turn.id;
-    const ticking=running&&String(latest)===turn.id&&!turn.end&&!turn.answerKey&&!window.OfflineChatReader?.historyOnly&&
-      !window.BridgeHotOffline?.cloudPreview&&(live||offline||chatClockOffline());
+    const verified=live||offline;
+    const ticking=running&&latest===turn.id&&!turn.end&&!window.OfflineChatReader?.historyOnly&&
+      !window.BridgeHotOffline?.cloudPreview&&(verified||(!turn.answerKey&&chatClockOffline()));
     turn.observedAt=ticking?Date.now():existing.get(key)?.__chatTurn?.observedAt;
-    const inputAt=ticking?chatInputClock(turn,turn.observedAt):undefined;
+    const inputAt=ticking?chatInputClock(turn,turn.observedAt,verified):undefined;
     const duration=chatTurnCompletionLabel(turn,{live:ticking,requireDuration:directAnswer});
     const runningLabel=typeof BridgeI18n==='undefined'?'正在思考与执行…':BridgeI18n.t('正在思考与执行…');
     const label=running?duration||runningLabel:duration;
@@ -311,8 +325,8 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
     const defaults=chatProcessDefaults(preferences,!responsive||compact,turn.status);
     if(!control.__chatRetained||!control.__chatDefaults)control.__chatDefaults=defaults;
     if(!control.__chatLabel){control.__chatLabel=document.createElement('span');control.__chatLabel.className='chat-turn-label';control.replaceChildren(control.__chatLabel);}
-    const waits=process.filter(({row})=>row.sleep?.running&&row.kind!=='syncProcessPage');
-    const summary=process.findLast(({row})=>row.sleep?.running)?.row.sleep;
+    const waits=running?process.filter(({row})=>row.sleep?.running&&row.kind!=='syncProcessPage'):[];
+    const summary=running?process.findLast(({row})=>row.sleep?.running)?.row.sleep:undefined;
     // Only update existing text. No disclosure, scroll measurement or fetch
     // belongs in the per-second path. The nearest visible level owns the wait.
     const paintClock=()=>{
@@ -406,7 +420,8 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
     if(responsive&&(previousOpen!==control.__chatOpen||pages.some(key=>!control.__chatPages?.has(key))))onDisclosure?.(turn.id,control.__chatOpen,false);
     else if(!responsive&&finished&&foldable&&!control.__chatProcessOpen)onDisclosure?.(turn.id,false);
     control.__chatPages=new Set(pages);
-    if(directAnswer||responsive&&!compact&&turn.answerKey&&!running)before.set(turn.answerKey,control);
+    const replyFirst=running&&turn.answerKey&&(!process.length||turn.answerIndex<process[0].index);
+    if(directAnswer||replyFirst||responsive&&!compact&&turn.answerKey&&!running)before.set(turn.answerKey,control);
     else if(process.length)before.set(process[0].key,control);else after.set(turn.last,control);
   }
   for(const node of nodes){

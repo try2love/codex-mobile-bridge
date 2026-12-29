@@ -195,6 +195,74 @@ test('Codex folds follow running steps and retain manual reading across reconnec
   await expect(page.locator('#message')).toHaveValue('保留这份未发送草稿');
 });
 
+test('a streaming final reply cannot freeze the active turn or a later expanded wait',async({page})=>{
+  await mount(page,{cached:false});
+  await page.evaluate(()=>{
+    const f=readingFixture,s=f.timeline.sync,settings=BridgeAppearance.get();
+    for(const layout of ['narrow','wide'])Object.assign(settings.chatLayouts[layout],{processDefault:'open',runningGroupsOpen:true});
+    BridgeAppearance.commit(settings);
+    const now=f.now=Date.now();Date.now=()=>f.now;
+    const ask={key:'ask',role:'user',text:'核对进度',originalQuestion:true};
+    const reply={key:'reply',role:'assistant',phase:'final_answer',text:'正在检查',timestamp:now};
+    const wait={key:'wait',role:'activity',kind:'commandExecution',text:'sleep 120',status:'inProgress',
+      sleep:{durationMs:120000,startedAt:now-10000,running:true}};
+    f.paint=(rows,done=false,dated=true)=>{
+      const data=rows.map((row,order)=>({turnId:'turn',order,version:'v1',...row}));
+      const turn={id:'turn',startedAt:now-233000,status:done?'completed':'inProgress',...(done&&dated?{completedAt:now+13000}:{})};
+      s.accept({index:data,rows:data,turns:[turn],files:[],meta:{connected:true,requests:[]}});
+    };
+    s.clearWindow();f.paint([ask,wait]);
+    f.advance=()=>f.paint([ask,reply,wait]);
+    f.finish=dated=>f.paint([ask,reply,wait],true,dated);
+    f.control=document.querySelector('#messages .chat-turn-locator');f.reads=f.calls.length;
+  });
+  const clock=page.locator('#messages .chat-turn-locator'),step=page.locator('#messages [data-key=wait] .chat-activity-text');
+  await expect(clock).toHaveText('用时 3 分钟 53 秒');
+  await expect(step).toContainText('剩余 1分50秒');
+  await step.click();
+  const body=page.locator('#messages [data-key=wait] .chat-activity-detail');
+  await expect(body).toBeVisible();
+  await expect(body).toContainText('sleep 120');
+  await page.evaluate(()=>{const f=readingFixture;f.advance();f.now+=12000;});
+  // Let the real foreground timer run without dispatching a visibility or network event.
+  await expect(clock).toHaveText('用时 4 分钟 5 秒',{timeout:3000});
+  await expect(step).toContainText('剩余 1分38秒');
+  await expect(body).toBeVisible();
+  expect(await clock.evaluate(n=>n===readingFixture.control&&n.nextElementSibling?.dataset.key==='reply'&&
+    readingFixture.calls.length===readingFixture.reads)).toBe(true);
+  // Older providers may report the terminal state before its timestamp.
+  await page.evaluate(()=>readingFixture.finish(false));
+  await expect(clock).toHaveCount(0);
+  await expect(step).not.toContainText('剩余');
+  await page.evaluate(()=>{readingFixture.finish(true);readingFixture.now+=60000;document.dispatchEvent(new Event('visibilitychange'));});
+  await expect(page.locator('#messages .chat-turn-completion')).toHaveText('已完成，用时 4 分钟 6 秒');
+  await expect(step).not.toContainText('剩余');
+});
+
+test('unscoped trailing rows do not stop parallel waits or restart an older turn',async({page})=>{
+  await mount(page,{cached:false});
+  const samples=await page.evaluate(()=>{
+    const f=readingFixture,s=f.timeline.sync,settings=BridgeAppearance.get();
+    for(const layout of ['narrow','wide'])Object.assign(settings.chatLayouts[layout],{processDefault:'open',runningGroupsOpen:true});
+    BridgeAppearance.commit(settings);
+    const now=f.now=Date.now();Date.now=()=>f.now;
+    const wait=(key,durationMs)=>({key,role:'activity',kind:'commandExecution',status:'inProgress',text:'sleep '+durationMs/1000,
+      sleep:{durationMs,startedAt:now,running:true}});
+    const tick=turnId=>{
+      const rows=[{key:'ask',role:'user',text:'等待中'},wait('a',90000),wait('b',60000),
+        {key:'notice',turnId,role:'activity',text:'状态更新',turnCompletionKnown:false}].map((r,order)=>({turnId:'live',version:'v1',order,...r}));
+      s.accept({rows,index:rows,turns:[{id:'live',status:'inProgress',startedAt:now-6000}],files:[],meta:{connected:true,requests:[]}});
+      f.now+=1000;document.dispatchEvent(new Event('visibilitychange'));
+      return ['.chat-turn-locator','[data-key=a] .chat-activity-text','[data-key=b] .chat-activity-text']
+        .map(selector=>document.querySelector('#messages '+selector).textContent);
+    };
+    s.clearWindow();return [tick('history'),tick(undefined),tick('next')];
+  });
+  expect(samples[0]).toEqual(['用时 7 秒','等待 1分钟30秒 · 剩余 1分29秒','等待 1分钟 · 剩余 59秒']);
+  expect(samples[1]).toEqual(['用时 8 秒','等待 1分钟30秒 · 剩余 1分28秒','等待 1分钟 · 剩余 58秒']);
+  expect(samples[2]).toEqual(['用时 8 秒','等待 1分钟30秒','等待 1分钟']);
+});
+
 test('native sleep ticks locally through network loss and foreground return without opening a process page',async({page})=>{
   await mount(page,{cached:false});
   await page.evaluate(()=>{
@@ -288,11 +356,12 @@ test('offline sleep reopening estimates only the latest task of a bound gateway,
     const now=Date.now(),start=now-101000;
     f.now=now;Date.now=()=>f.now;
     f.timeline.syncTarget.offline=true;
-    f.reopen=historyOnly=>{
+    f.reopen=(historyOnly,reply=false)=>{
       window.OfflineChatReader={enabled:true,historyOnly};
       const turns=['older','current'].map((id,index)=>({id,status:'inProgress',startedAt:start-30000,
         processes:[{key:'g'+id,processCursor:id,order:index*2+1,version:'v',sleep:{durationMs:3600000,startedAt:start,running:true}}]}));
       const rows=turns.map(({id},i)=>({turnId:id,key:'q'+i,role:'user',order:i*2,version:'q',text:'任务 '+i}));
+      if(reply)rows.push({turnId:'current',key:'reply',role:'assistant',phase:'final_answer',order:4,version:'r',text:'仍在等待。'});
       s.clearWindow();s.accept({recordPage:1,rows,index:rows,turns,files:[],meta:{}},{cached:true});
     };
     f.reopen(false);
@@ -302,7 +371,9 @@ test('offline sleep reopening estimates only the latest task of a bound gateway,
   await expect(labels.last()).toHaveText('用时 02:11 · 等待 1小时 · 预计剩余 58分19秒');
   await page.evaluate(()=>{readingFixture.now+=10000;readingFixture.reopen(false);});
   await expect(labels.last()).toHaveText('用时 02:21 · 等待 1小时 · 预计剩余 58分09秒');
-  await page.evaluate(()=>{readingFixture.reopen(true);readingFixture.now+=80000;window.dispatchEvent(new Event('offline'));});
+  await page.evaluate(()=>{readingFixture.reopen(false,true);readingFixture.now+=1000;window.dispatchEvent(new Event('offline'));});
+  await expect(labels.last()).toHaveText('用时 02:22 · 等待 1小时 · 预计剩余 58分08秒');
+  await page.evaluate(()=>{readingFixture.reopen(true,true);readingFixture.now+=80000;window.dispatchEvent(new Event('offline'));});
   await expect(labels.last()).not.toContainText('剩余');
   await expect(labels.last()).not.toContainText('预计');
 });

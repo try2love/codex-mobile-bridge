@@ -110,8 +110,10 @@ test('chat list time always includes HH:mm MM/dd using only a native clock',()=>
 test('only the original user input anchors a running estimate, regardless of client',()=>{
  const ctx=vm.createContext({Date});vm.runInContext(fs.readFileSync('web/features/chat/activity.js','utf8'),ctx);
  const now=Date.now(),at=now-65000,turn={status:'inProgress'},row={role:'user',timestamp:at};
- const estimate=(change={},fields={})=>ctx.chatInputClock({...turn,...fields,rows:[{row:{...row,...change}}]},now);
+ const estimate=(change={},fields={},live=false)=>ctx.chatInputClock({...turn,...fields,rows:[{row:{...row,...change}}]},now,live);
  assert.equal(estimate(),at);
+ assert.equal(estimate({},{answerKey:'streaming'},true),at);
+ assert.equal(estimate({originalQuestion:false},{answerKey:'streaming'},true),undefined);
  assert.equal(estimate({timestamp:new Date(at).toISOString(),originalQuestion:true}),at);
  for(const change of [{originalQuestion:false},{role:'activity'},{role:'assistant'},{interaction:'response'},
     {interaction:'supplement'},{interaction:'steer'},{kind:'steeringUserMessage'},{timestamp:null},{timestamp:now+1},{timestamp:'bad'}])
