@@ -3,6 +3,7 @@ import io
 import json
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -527,7 +528,7 @@ class DeepSeekMigrationTests(unittest.TestCase):
         file = adapter.directory/'mobile-host.mjs'
         saved = {p:p.read_bytes() for p in (self.profile, adapter.directory/'connection.json',
                                               adapter.directory/'installation.json')}
-        with sqlite3.connect(adapter.receipts_path) as db:
+        with closing(sqlite3.connect(adapter.receipts_path)) as db, db:
             db.execute('CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, fingerprint TEXT, result TEXT)')
         idle = {'status':'idle', 'runtimeKnown':True, 'requests':[]}
         status = {'connected':True, 'bridgeRevision':3}
