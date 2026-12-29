@@ -111,6 +111,8 @@ async function api(path,body,signal,authCurrent,onlineOnly=false,chatRead,{optio
   const navigation=body===undefined||path==='/api/activity'?globalThis.window?.BridgePageLifecycle?.read(signal,selected):null;
   if(navigation)signal=navigation.signal;
   const wait=operation=>navigation?.wait?navigation.wait(operation):operation;
+  const action=body!==undefined&&typeof path==='string'&&/\/(?:send|respond|stop|continue-task|delivery|side-chat|goal\/cancel)$/.test(path.split('?')[0]);
+  const release=selected||action?globalThis.window?.BridgePageLifecycle?.prioritize?.():null;
   try{
     navigation?.check();
     const options={signal,credentials:'same-origin',cache:'no-store',headers:{}};
@@ -164,7 +166,7 @@ async function api(path,body,signal,authCurrent,onlineOnly=false,chatRead,{optio
   }catch(error){
     trace?.(error?.code==='chat_read_timeout'?'timeout':signal?.aborted?'cancelled':error?.status?'http-error':'failed',error?.status);
     throw error;
-  }finally{navigation?.release();}
+  }finally{release?.();navigation?.release();}
 }
 const workbench=window.BridgeWorkbench=new Workbench({chat:$('chat'),request:api,csrf:()=>csrf,notify:toast,onUnauthorized:authLost,openChat,composer:$('message'),onReference:()=>window.BridgePresentation?.openChat()});
 // Account quota is shared display data; automatic continuation has its own fresh preflight.

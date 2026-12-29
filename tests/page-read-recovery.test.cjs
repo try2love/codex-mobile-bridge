@@ -242,3 +242,27 @@ for(const switching of [false,true])test('a path replacement releases only old s
   assert.equal(f.requests.filter(r=>r.url.endsWith('/stop')).length,1);
   f.close();
 });
+
+test('file blocks wait for overlapping chat actions but not for a hung request, auth or an idle subscription',async()=>{
+  const f=fixture();await f.open();
+  const gate=f.window.BridgePageLifecycle;
+  const post=(path)=>f.window.apiForTest(path,{});
+  const first=post('/api/sessions/thread/stop'),second=post('/api/desktop-sessions/provider/respond?id=1');
+  let ready=false;
+  const waiting=gate.beforeTransfer().then(()=>{ready=true;});await tick();assert.equal(ready,false);
+  f.respond(f.requests[0],{});await first;assert.equal(ready,false);
+  f.respond(f.requests[1],{});await second;await waiting;assert.equal(ready,true);
+  const read=f.window.apiForTest('/api/desktop-sessions/provider/sync',undefined,undefined,undefined,false,{kind:'session'});
+  const timeout=gate.beforeTransfer();
+  const [key,timer]=[...f.timers].find(([,t])=>t.ms>0&&t.ms<=200);
+  f.timers.delete(key);timer.fn();await timeout;
+  f.respond(f.requests[2],{});await read;
+  const login=f.window.apiForTest('/api/auth');
+  assert.equal(gate.beforeTransfer(),undefined);f.respond(f.requests[3],{});await login;
+  const send=post('/api/desktop-sessions/any/send'),stop=new AbortController();
+  const held=gate.beforeTransfer(stop.signal);stop.abort();await held;
+  assert.ok(!f.requests[4].options.signal?.aborted);
+  f.respond(f.requests[4],{},409);await assert.rejects(send);
+  assert.equal(gate.beforeTransfer(),undefined);
+  f.close();assert.equal(f.timers.size,0);
+});

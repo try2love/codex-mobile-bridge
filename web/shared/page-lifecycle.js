@@ -8,6 +8,31 @@
 window.BridgePageLifecycle=(()=>{
   let phase='active',generation=0,frame=null;
   const reads=new Map();
+  // Give a burst of chat actions one bounded turn before reading the next
+  // file block. No polling, and no timer unless a transfer actually competes.
+  let actions;
+  function prioritize(){
+    const turn=actions??={pending:0,until:Date.now()+200,waiting:new Set()};
+    turn.pending++;
+    return ()=>{
+      if(--turn.pending)return;
+      if(actions===turn)actions=null;
+      for(const done of turn.waiting)done();
+    };
+  }
+  function beforeTransfer(signal){
+    const turn=actions;
+    if(!turn||signal?.aborted)return;
+    const remaining=Math.min(200,turn.until-Date.now());
+    if(remaining<=0)return;
+    return new Promise(resolve=>{
+      const done=()=>{
+        clearTimeout(timer);signal?.removeEventListener('abort',done);turn.waiting.delete(done);resolve();
+      };
+      const timer=setTimeout(done,remaining);
+      turn.waiting.add(done);signal?.addEventListener('abort',done,{once:true});
+    });
+  }
   const cancelled=error=>error?.code==='page_read_cancelled';
   const cancellation=()=>Object.assign(Error('Page read cancelled'),{name:'AbortError',code:'page_read_cancelled'});
   const visible=()=>!document.hidden&&window.BridgeChatForeground!==false;
@@ -34,6 +59,7 @@ window.BridgePageLifecycle=(()=>{
   for(const name of ['bridge-chat-foreground','bridge-channel-changed','focus'])window.addEventListener(name,survived);
   document.addEventListener('visibilitychange',survived);
   return {
+    prioritize,beforeTransfer,
     canRead:()=>phase==='active',cancelled,get phase(){return phase;},
     // Capture only operations that started before a native path change.
     // A delayed recovery must not cancel a new request made on that path.

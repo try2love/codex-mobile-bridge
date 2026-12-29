@@ -173,6 +173,8 @@ class HistoryTransferTask {
     if (cached.present) { this.task.currentBytes=item.bytes; return 'saved'; }
     const chunkBytes = item.chunkBytes || 524288;
     for (let index = 0, offset = 0; offset < item.bytes; index++, offset += chunkBytes) {
+      const turn = globalThis.window?.BridgePageLifecycle?.beforeTransfer?.();
+      if (turn) await turn;
       if (this.task.state !== 'running') return 'paused';
       state = await this.state();
       if (this.task.allowMetered && this.task.meteredNetworkEpoch && state.networkEpoch !== this.task.meteredNetworkEpoch)

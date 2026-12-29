@@ -789,12 +789,16 @@ class Workbench {
     const hex=Array.from(random,value=>value.toString(16).padStart(2,'0')).join('');
     const id=[hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
     const uncertain=()=>Error(BridgeI18n.t('上传结果未确认，请刷新目录核对，或重试同一文件；不会覆盖已有文件。'));
+    // A queued block (including cancellation) belongs to the original
+    // login. A verified channel handoff preserves this CSRF value.
+    const owner=this.csrf();
     let started=false,finished=false;
     const send=async(action,offset=0,body=new Uint8Array(),digest='0'.repeat(64),signal=controller.signal)=>{
+      if(this.csrf()!==owner)throw uncertain();
       const target=url+'&'+new URLSearchParams({uploadId:id,uploadAction:action,total:String(file.size),offset:String(offset),digest});
       const timeout=setTimeout(()=>controller.abort(),120000);
       try{
-        const response=await fetch(target,{method:'POST',credentials:'same-origin',redirect:'error',headers:{'X-CSRF-Token':this.csrf(),'Content-Type':'application/octet-stream'},body,signal});
+        const response=await fetch(target,{method:'POST',credentials:'same-origin',redirect:'error',headers:{'X-CSRF-Token':owner,'Content-Type':'application/octet-stream'},body,signal});
         const result=await response.json();if(response.status===401)this.onUnauthorized();
         if(!response.ok)throw Error(BridgeI18n.t(result.error||'上传失败'));
         return result;
@@ -808,6 +812,8 @@ class Workbench {
         started=true;const initial=await send('start');if(initial.offset!==0)throw uncertain();
         let chain='0'.repeat(64);
         for(let offset=0;offset<file.size;offset+=1024*1024){
+          const turn=window.BridgePageLifecycle?.beforeTransfer?.(controller.signal);
+          if(turn)await turn;
           if(controller.signal.aborted)throw uncertain();
           const block=new Uint8Array(await file.slice(offset,offset+1024*1024).arrayBuffer()),digest=uploadSha256(block);
           const response=await send('append',offset,block,digest);

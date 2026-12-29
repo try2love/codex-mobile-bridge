@@ -36,6 +36,7 @@ from bridge.clients.deepseek.legacy_gateway import Harness
 from bridge.clients.deepseek.legacy_proxy import proxy as harness_proxy
 from bridge.features.auth.device import DeviceProofs, LOOPBACK, proof_header
 from bridge.features.network.lan_tls import LanIdentity
+from bridge.features.network.transfer_priority import TransferPriority
 from bridge.features.auth.pairing import Pairing
 from bridge.features.auth.auth import Auth, LoginRejected
 from bridge.features.updates.mobile import MobileUpdates
@@ -112,6 +113,7 @@ class GatewayServer(ThreadingHTTPServer):
     def __init__(self, address, bridge, config, web_dir, data_dir=None, shared=None, *, transfer_usage=None, updates=None, display_preferences=None):
         self.display_preferences = (shared.display_preferences if shared is not None else
                                     display_preferences if display_preferences is not None else DisplayPreferences(data_dir))
+        self.transfer_priority = shared.transfer_priority if shared else TransferPriority()
         self.lan_identity = shared.lan_identity if shared else LanIdentity(data_dir)
         self.lan_host = None
         self.lan_tls = None
@@ -714,6 +716,7 @@ class Handler(BaseHTTPRequestHandler):
     def handle_method(self, write):
         self._body_pending = write and ('Transfer-Encoding' in self.headers or
                                         self.headers.get_all('Content-Length', []) not in ([], ['0']))
+        self._release_priority = None
         self._authorized_token = self._device_key = None
         self._proof_checked = False
         # Correlate transport boundaries without recording identities, URLs,
@@ -734,6 +737,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             return self._handle_method(write)
         finally:
+            if self._release_priority:
+                self._release_priority()
             if traced:
                 elapsed = (time.monotonic() - started) * 1000
                 level = logging.WARNING if not self._transport_written or self._transport_status >= 400 or elapsed >= 2000 else (
@@ -851,6 +856,11 @@ class Handler(BaseHTTPRequestHandler):
             auth = self.authorized(write)
             if not auth:
                 return
+            if self._authorized_token and path.startswith(('/api/sessions/', '/api/desktop-sessions/')):
+                operation = path.rsplit('/', 1)[-1]
+                if ((write and operation in ('send', 'respond', 'stop', 'continue-task', 'delivery', 'side-chat', 'cancel'))
+                        or (not write and operation == 'sync' and query.get('mode') != ['watch'])):
+                    self._release_priority = self.server.transfer_priority.begin(self.server.auth.key(self._authorized_token))
             if path == '/api/display-preferences':
                 if '?' in self.path:
                     raise ValueError('显示设置不接受查询参数')
@@ -2187,8 +2197,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Set-Cookie', self.cookie(token))
         self.end_headers()
         remaining = metadata['length']
+        owner = self.server.auth.key(token) if remaining > 65536 and token and token == self._authorized_token else None
         try:
             while remaining:
+                if owner:
+                    self.server.transfer_priority.before_block(owner)
                 chunk = stream.read(min(65536, remaining))
                 if not chunk: raise OSError('Download snapshot ended early')
                 self.wfile.write(chunk)
