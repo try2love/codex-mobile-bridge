@@ -211,7 +211,8 @@ test('process metadata remains visible and native read-only status stays below c
     await expect(assistant.locator('.who')).toHaveText('CODEX recorded-model high');
     await expect(assistant.locator('.who time')).toHaveCount(0);
     const time=assistant.locator('.message-actions time');await expect(time).toHaveAttribute('datetime',new Date(1700000000000).toISOString());
-    expect(await time.evaluate(node=>node.previousElementSibling?.textContent)).toBe('引用');
+    await expect(assistant.locator('.message-actions > button')).toHaveText(['复制','引用','朗读']);
+    expect(await time.evaluate(node=>node.previousElementSibling?.textContent)).toBe('朗读');
     await expect(fixture.locator('.message.user .who')).toBeHidden();
     for(const activity of await fixture.locator('details.activity').all()){
       await expect(activity.locator('summary')).not.toContainText('recorded-model');await expect(activity.locator('time')).toHaveCount(0);
