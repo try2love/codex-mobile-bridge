@@ -12,10 +12,11 @@ LOG = logging.getLogger(__name__)
 MAX_STREAMS = 8
 WINDOW = 4
 LARGE = 1024 * 1024
+INTERACTIVE_BURST = 4
 
 
 class Writer:
-    """Round robin before encryption. Never reorder or drop encrypted records."""
+    """Prioritize interactive streams before encryption, preserving each stream's FIFO."""
 
     def __init__(self, channel):
         self.channel = channel
@@ -23,7 +24,7 @@ class Writer:
         self.changed = asyncio.Condition()
         self.closed = False
 
-    async def put(self, stream, data):
+    async def put(self, stream, data, *, bulk=False):
         if len(data) > MAX_CHUNK:
             raise ValueError('record too large')
         async with self.changed:
@@ -31,16 +32,23 @@ class Writer:
                 lambda: self.closed or len(self.queues.get(stream, ())) < 8), 10)
             if self.closed:
                 raise ConnectionError('relay closed')
-            self.queues.setdefault(stream, collections.deque()).append(data)
+            self.queues.setdefault(stream, collections.deque()).append((data, bulk))
             self.changed.notify_all()
 
     async def run(self):
+        burst = 0
         try:
             while True:
                 async with self.changed:
                     await self.changed.wait_for(lambda: self.queues)
-                    stream, queue = self.queues.popitem(last=False)
-                    data = queue.popleft()
+                    # Choose among queue heads only. A file can yield to one short
+                    # exchange, but a busy subscription must never stall the file.
+                    prefer_bulk = burst >= INTERACTIVE_BURST
+                    stream = next((key for key, items in self.queues.items() if items[0][1] == prefer_bulk),
+                                  next(iter(self.queues)))
+                    queue = self.queues.pop(stream)
+                    data, bulk = queue.popleft()
+                    burst = 0 if bulk else min(INTERACTIVE_BURST, burst + 1)
                     if queue:
                         self.queues[stream] = queue
                     self.changed.notify_all()
@@ -67,7 +75,7 @@ class Stream:
             dict(value, stream_id=self.identity)))
 
     async def send_body(self, body):
-        await self.session.writer.put(self.identity, b'\1' + struct.pack('!Q', self.identity) + body)
+        await self.session.writer.put(self.identity, b'\1' + struct.pack('!Q', self.identity) + body, bulk=self.large)
 
     async def receive(self, timeout=60):
         return await asyncio.wait_for(self.queue.get(), timeout)

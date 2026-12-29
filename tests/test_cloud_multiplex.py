@@ -4,7 +4,7 @@ import unittest
 import uuid
 from types import SimpleNamespace
 
-from bridge.features.network.cloud_session import Session
+from bridge.features.network.cloud_session import Session, Stream
 
 
 class CloudMultiplex(unittest.IsolatedAsyncioTestCase):
@@ -43,3 +43,45 @@ class CloudMultiplex(unittest.IsolatedAsyncioTestCase):
         finally:
             task.cancel()
             await asyncio.gather(task,return_exceptions=True)
+
+    async def test_interactive_frames_overtake_file_chunks_without_starving_or_reordering_a_stream(self):
+        encrypted, sent = [], []
+        done = asyncio.Event()
+
+        def encrypt(data):
+            encrypted.append(data)
+            return data
+
+        async def record(data):
+            sent.append(data)
+            if len(sent) == 13:
+                done.set()
+
+        channel = SimpleNamespace(owner=SimpleNamespace(large_streams=0), binding='fixture', mobile=None,
+                                  cipher=SimpleNamespace(encrypt=encrypt), record=record)
+        session = Session(channel)
+        bulk, approval, status = [Stream(session, i) for i in (1, 2, 3)]
+        await bulk.promote_large()
+        for i in range(3):
+            await bulk.send_body(bytes([i]))
+        await bulk.send({'kind': 'response_end'})
+        for i in range(8):
+            await approval.send_body(bytes([i]))
+        await status.send_body(b'state')
+        self.assertEqual(encrypted, [])
+        task = asyncio.create_task(session.writer.run())
+        try:
+            await asyncio.wait_for(done.wait(), 2)
+            self.assertEqual(sent, encrypted)
+            ids = [int.from_bytes(data[1:9], 'big') if data[0] else json.loads(data[1:])['stream_id']
+                   for data in sent]
+            self.assertEqual(ids[:2], [2, 3])
+            self.assertEqual(ids[4], 1)
+            for stream, count in ((bulk, 3), (approval, 8)):
+                bodies = [frame[9:] for frame, key in zip(sent, ids) if key == stream.identity and frame[0]]
+                self.assertEqual(bodies, [bytes([i]) for i in range(count)])
+            self.assertEqual(json.loads([frame for frame, key in zip(sent, ids) if key == 1][-1][1:])['kind'],
+                             'response_end')
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)

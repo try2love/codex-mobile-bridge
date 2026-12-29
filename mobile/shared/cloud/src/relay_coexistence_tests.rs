@@ -636,3 +636,44 @@ async fn repeated_handover_cancels_stalled_notice_snapshot_and_retains_source() 
     web::close_profile(profile).await;
     upstream.stop();
 }
+
+#[tokio::test]
+async fn queued_reads_cannot_take_the_last_slot_from_a_message() {
+    use std::time::Duration;
+    let _scope = web::fixture_scope().lock().await;
+    let upstream = MockRelay::start().await;
+    let binding = Uuid::new_v4();
+    *upstream.current.lock().unwrap() = Some(binding);
+    let profile = "read-capacity-fixture";
+    let dir = fixture_root().join(format!("capacity-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let view = call("open", profile, binding, upstream.vault(binding, 'd'), dir.to_str().unwrap()).await;
+    let base = view["entry"].as_str().unwrap().split('#').next().unwrap();
+    // The GET notification route has a separate transport. Exercise real
+    // workbench subscriptions on the same session that carries the send.
+    let subscribe = || client.post(format!("{base}api/updates"))
+        .header("X-CMB-Cloud-View", view["authority"].as_str().unwrap())
+        .json(&json!({"specs":[{"kind":"clients"}]})).send();
+    let mut readers = vec![];
+    for _ in 0..7 {
+        let response = subscribe().await.unwrap();
+        assert_eq!(response.status(), 200);
+        readers.push(response);
+    }
+    let next = subscribe();
+    tokio::pin!(next);
+    assert!(tokio::time::timeout(Duration::from_millis(150), &mut next).await.is_err());
+    let post = client.post(format!("{base}api/send"))
+        .header("X-CMB-Cloud-View", view["authority"].as_str().unwrap())
+        .json(&json!({"text":"synthetic"}));
+    let pending = tokio::spawn(async move { post.send().await.unwrap() });
+    tokio::time::timeout(Duration::from_secs(3), upstream.write_seen.notified()).await.unwrap();
+    assert_eq!(upstream.accepts.load(Ordering::SeqCst), 1);
+    web::network_changed().await;
+    assert_eq!(pending.await.unwrap().status(), 503);
+    assert_eq!(next.await.unwrap().status(), 503);
+    assert_eq!(upstream.writes.load(Ordering::SeqCst), 1);
+    web::close_profile(profile).await;
+    upstream.stop();
+}

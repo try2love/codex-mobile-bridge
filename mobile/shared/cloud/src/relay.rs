@@ -1293,12 +1293,14 @@ impl Relay {
             return Err(BridgeError::TooLarge);
         }
         let session = self.session().await?;
-        let mut channel = session.open(method != Method::GET, Self::interactive_read(&method, path)).await?;
-        if body.len() > 1024 * 1024
+        let bulk = body.len() > 1024 * 1024
             || ["/files/", "/upload", "/download"]
                 .iter()
-                .any(|part| path.contains(part))
-        {
+                .any(|part| path.contains(part));
+        // The shared event subscription uses a POST but has no write to drain.
+        let write = method == Method::POST && path != "/api/updates";
+        let mut channel = session.open(write, bulk, Self::interactive_read(&method, path)).await?;
+        if bulk {
             channel.large()?;
         }
         channel.send(json!({"kind":"request","id":Uuid::new_v4(),"method":method.as_str(),"path":path,

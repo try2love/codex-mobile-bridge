@@ -13,17 +13,58 @@ use tokio::time::Instant;
 use super::*;
 
 type Outgoing = Pin<Box<dyn Stream<Item = (u64, Option<Vec<u8>>)> + Send>>;
+/// Pick the next plaintext record, keeping every stream on exactly one
+/// round-robin queue. The outer select remains fair to inbound data and close.
+#[derive(Default)]
+struct Outbox {
+    interactive: SelectAll<Outgoing>,
+    files: SelectAll<Outgoing>,
+    burst: u8,
+}
+
+impl Outbox {
+    fn is_empty(&self) -> bool {
+        self.interactive.is_empty() && self.files.is_empty()
+    }
+
+    fn push(&mut self, bulk: bool, outgoing: Outgoing) {
+        let queue = if bulk { &mut self.files } else { &mut self.interactive };
+        queue.push(outgoing);
+    }
+
+    async fn next(&mut self) -> Option<(u64, Option<Vec<u8>>)> {
+        let prefer_file = self.burst >= 4;
+        let (first, second) = if prefer_file {
+            (&mut self.files, &mut self.interactive)
+        } else {
+            (&mut self.interactive, &mut self.files)
+        };
+        let (item, file) = tokio::select! {
+            biased;
+            item = first.next(), if !first.is_empty() => (item, prefer_file),
+            item = second.next(), if !second.is_empty() => (item, !prefer_file),
+            else => return None,
+        };
+        if item.is_some() {
+            self.burst = if file { 0 } else { self.burst.saturating_add(1) };
+        }
+        item
+    }
+}
+
 struct Registration {
     id: u64,
     incoming: mpsc::Sender<Vec<u8>>,
     outgoing: mpsc::Receiver<Vec<u8>>,
     interactive: bool,
     write: bool,
+    bulk: bool,
 }
 
 pub(super) struct Session {
     register: mpsc::Sender<Registration>,
     slots: Arc<Semaphore>,
+    reads: Arc<Semaphore>,
     next: AtomicU64,
     pub closed: CancellationToken,
     cancel: mpsc::Sender<u64>,
@@ -46,6 +87,7 @@ pub(super) struct Substream {
     writes: Arc<AtomicUsize>,
     write: bool,
     _slot: OwnedSemaphorePermit,
+    _read_slot: Option<OwnedSemaphorePermit>,
 }
 
 impl Drop for Substream {
@@ -129,6 +171,7 @@ impl Session {
         let session = Arc::new(Self {
             register: tx,
             slots: Arc::new(Semaphore::new(8)),
+            reads: Arc::new(Semaphore::new(7)),
             next: AtomicU64::new(1),
             closed: CancellationToken::new(),
             cancel,
@@ -172,13 +215,25 @@ impl Session {
         });
     }
 
-    pub async fn open(&self, write: bool, interactive: bool) -> Result<Substream> {
+    pub async fn open(&self, write: bool, bulk: bool, interactive: bool) -> Result<Substream> {
         if self.quiesce.is_cancelled() {
             return Err(BridgeError::Cancelled);
         }
-        let permit = tokio::select! {
+        // Reserve one of the existing eight slots for a small user action.
+        // A queued read never holds a shared slot or survives a path change.
+        let admission = async {
+            let read = if !write || bulk {
+                Some(self.reads.clone().acquire_owned().await?)
+            } else {
+                None
+            };
+            self.slots.clone().acquire_owned().await.map(|slot| (slot, read))
+        };
+        let (permit, read_permit) = tokio::select! {
+            biased;
             _ = self.closed.cancelled() => return Err(BridgeError::Network),
-            result = tokio::time::timeout(Duration::from_secs(15), self.slots.clone().acquire_owned()) =>
+            _ = self.quiesce.cancelled() => return Err(BridgeError::Cancelled),
+            result = tokio::time::timeout(Duration::from_secs(15), admission) =>
                 result.map_err(|_| BridgeError::Relay("capacity".into()))?.map_err(|_| BridgeError::Network)?,
         };
         let id = self.next.fetch_add(1, Ordering::Relaxed);
@@ -195,6 +250,7 @@ impl Session {
                 outgoing,
                 interactive,
                 write,
+                bulk,
             })
             .await
             .map_err(|_| BridgeError::Network)?;
@@ -213,6 +269,7 @@ impl Session {
             write,
             writes: self.writes.clone(),
             _slot: permit,
+            _read_slot: read_permit,
         })
     }
 }
@@ -226,7 +283,7 @@ async fn run(
     writes: Arc<AtomicUsize>,
 ) -> Result<()> {
     let mut inputs = HashMap::<u64, mpsc::Sender<Vec<u8>>>::new();
-    let mut outputs = SelectAll::<Outgoing>::new();
+    let mut outputs = Outbox::default();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last = Instant::now();
@@ -262,7 +319,7 @@ async fn run(
                 if item.interactive { interactive.insert(item.id); }
                 inputs.insert(item.id, item.incoming);
                 let id = item.id;
-                outputs.push(Box::pin(futures_util::stream::unfold(Some(item.outgoing), move |state| async move {
+                outputs.push(item.bulk, Box::pin(futures_util::stream::unfold(Some(item.outgoing), move |state| async move {
                     let mut rx = state?;
                     match rx.recv().await {
                         Some(raw) => Some(((id, Some(raw)), Some(rx))),
@@ -329,4 +386,21 @@ async fn run(
             }
         }
     }
+}
+
+#[tokio::test]
+async fn interactive_uplink_has_a_bounded_lead_over_ready_file_chunks() {
+    let mut outputs = Outbox::default();
+    let frames = |id: u64, count: u8| Box::pin(futures_util::stream::iter(
+        (0..count).map(move |n| (id, Some(vec![n]))),
+    )) as Outgoing;
+    outputs.push(true, frames(1, 3));
+    outputs.push(false, frames(2, 8));
+    let mut sent = vec![];
+    while !outputs.is_empty() {
+        if let Some((id, Some(data))) = outputs.next().await {
+            sent.push((id, data[0]));
+        }
+    }
+    assert_eq!(sent, [(2,0),(2,1),(2,2),(2,3),(1,0),(2,4),(2,5),(2,6),(2,7),(1,1),(1,2)]);
 }
