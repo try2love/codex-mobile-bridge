@@ -327,8 +327,10 @@ class Handler(BaseHTTPRequestHandler):
     def workspace_view(self, bridge, thread_id, action, params, query):
         # Only concrete local readers take this option. Never put an index
         # or an observer in the arguments encoded for SSH / WSL.
-        if ('view' not in params or not getattr(bridge, 'local', False) or
-                self.server.auth.config.get('mode') == 'none' or query.get('observe') != ['1']):
+        observer = query.get('observe', [''])[0]
+        if (('view' not in params and action not in ('git-action', 'preview', 'info')) or
+                not getattr(bridge, 'local', False) or self.server.auth.config.get('mode') == 'none'
+                or not re.fullmatch('1|[0-9a-f]{16}', observer)):
             return bridge.workspace(thread_id, action, params)
         provider = getattr(bridge, 'provider', 'codex')
         manager = getattr(bridge, 'manager', self.server.desktop_sessions)
@@ -337,13 +339,24 @@ class Handler(BaseHTTPRequestHandler):
         epoch = getattr(manager, 'binding_epochs', {}).get(provider)
         owner = self.server.auth.key(self.token())
         scope = (owner, provider, entry, thread_id, epoch, id(bridge if provider == 'codex' else manager))
-        reader = WorkspaceRead(self.server.workspace_index, scope)
+        closed = getattr(bridge, 'closed', getattr(manager, 'closed', None))
+
+        def current():
+            if closed and closed.is_set():
+                return False
+            if manager is not None:
+                if (epoch != getattr(manager, 'binding_epochs', {}).get(provider)
+                        or getattr(manager, 'binding_changes', {}).get(provider)):
+                    return False
+                manager.require_enabled(host if host.startswith('codex:') else provider)
+            return True
+
+        reader = WorkspaceRead(self.server.workspace_index, scope, current, observer)
         result = bridge.workspace(thread_id, action, params, reader=reader)
         if (not self.login_session() or not self.server.auth.permitted(self.client()['ip'])
-                or epoch != getattr(manager, 'binding_epochs', {}).get(provider)
-                or getattr(manager, 'binding_changes', {}).get(provider)):
+                or not current()):
             raise PermissionError('客户端状态已变化，请重试')
-        return result
+        return reader.response(result)
 
     def desktop_context(self, provider, query, *, require_enabled=True):
         """Resolve explicit entries once; unknown entries never use defaults."""
@@ -1806,7 +1819,7 @@ class Handler(BaseHTTPRequestHandler):
                         body = self.read_json()
                         if set(body) - {'action', 'version', 'path', 'branch', 'message', 'limit'} or not {'action', 'version'} <= set(body):
                             raise ValueError('Git 操作请求无效')
-                        return self.output(200, bridge.workspace(thread_id, operation, {**body, **hints}))
+                        return self.output(200, self.workspace_view(bridge, thread_id, operation, {**body, **hints}, query))
                     if operation != 'upload': return self.output(405, {'error': '不支持此文件操作'})
                     policy_limit = transfer_settings(self.server.transfer_directory)['clickDownloadMiB'] * 1024 * 1024
                     chunked = 'uploadId' in query
@@ -1840,7 +1853,7 @@ class Handler(BaseHTTPRequestHandler):
                 view = query.get('view', [''])[0]
                 display = {'view': view} if view == '1' or re.fullmatch(r'[0-9a-f]{24}', view) else {}
                 if operation == 'git-history':
-                    return self.output(200, bridge.workspace(thread_id, operation, {**display, 'limit': int(query.get('limit', ['40'])[0]), 'ref': query.get('ref', ['all'])[0]}))
+                    return self.output(200, self.workspace_view(bridge, thread_id, operation, {**display, 'limit': int(query.get('limit', ['40'])[0]), 'ref': query.get('ref', ['all'])[0]}, query))
                 if operation == 'git-commit':
                     options = {'revision': query.get('revision', [''])[0]}
                     if query.get('firstDiff') == ['true']: options['first_diff'] = True
@@ -1867,7 +1880,8 @@ class Handler(BaseHTTPRequestHandler):
                 if operation == 'download':
                     policy = transfer_settings(self.server.transfer_directory)
                     if query.get('info') == ['1']:
-                        return self.output(200, {**bridge.workspace(thread_id, 'info', {**scope, 'path': relative}), **policy, 'locatable': True})
+                        info = self.workspace_view(bridge, thread_id, 'info', {**scope, 'path': relative}, query)
+                        return self.output(200, {**info, **policy, 'locatable': True})
                     preview = query.get('preview') == ['1']
                     if 'preview' in query and (not preview or 'explicit' in query or 'archive' in query):
                         raise ValueError('无效预览下载参数')
@@ -1878,7 +1892,7 @@ class Handler(BaseHTTPRequestHandler):
                         mime = media_type(metadata['name']) if preview else None
                         return self.download_response(metadata, stream, mime or 'application/octet-stream',
                                                       'inline' if mime else 'attachment')
-                result = bridge.workspace(thread_id, operation, {**scope, 'path': relative})
+                result = self.workspace_view(bridge, thread_id, operation, {**scope, 'path': relative}, query)
                 return self.output(200, result)
             visualization_match = re.fullmatch(r"/api/sessions/([0-9a-f-]{36})/visualizations/([a-f0-9]{64})", path)
             if not write and visualization_match:

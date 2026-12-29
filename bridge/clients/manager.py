@@ -5547,13 +5547,23 @@ class DesktopWorkspace:
 
     def workspace(self, sid, action, params, *, reader=None):
         from bridge.features.workspace.workspace import operate
-        # HTTP may resolve this object before waiting for an upload body. Check
-        # again under the same gate used by disabling access before any write.
-        with self.manager.locks[self.provider]:
+        def validate():
             self.manager.require_enabled(self.provider)
             if self.epoch is not None and (self.manager.binding_epochs[self.provider] != self.epoch or self.manager.binding_changes[self.provider]):
                 raise BridgeUnavailable('客户端状态已变化，请重试')
-            return operate(self.root, action, params, history_path=self.history_path, reader=reader)
+
+        # HTTP may resolve this object before waiting for an upload body. Keep
+        # the full write under the same gate used by disabling access.
+        with self.manager.locks[self.provider]:
+            validate()
+            if reader is None or action != 'git-status' or self.epoch is None:
+                return operate(self.root, action, params, history_path=self.history_path, reader=reader)
+        # Only the checked read-only scan can overlap. Revalidate its original
+        # binding before releasing a result, including a joined snapshot.
+        result = operate(self.root, action, params, history_path=self.history_path, reader=reader)
+        with self.manager.locks[self.provider]:
+            validate()
+            return result
 
     def terminal(self, sid, owner, action, params):
         from bridge.app.service import Bridge

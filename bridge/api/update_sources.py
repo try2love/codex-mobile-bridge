@@ -15,6 +15,8 @@ def _catalog_rows(rows):
 
 def source_for(server, spec, owner):
     kind = spec['kind']
+    if kind == 'workspace':
+        return server.workspace_index.subscription(owner, spec['watch'])
     if kind == 'display-preferences':
         store = server.display_preferences
         return store.version, store.wait, 1

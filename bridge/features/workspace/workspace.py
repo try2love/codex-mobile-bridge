@@ -129,6 +129,10 @@ def display_absolute_path(path):
     return path
 
 
+def metadata_stamp(info):
+    return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 def _has_git_component(parts):
     """Reject .git segments regardless of filesystem case sensitivity."""
     return any(part.rstrip(' .').casefold() == '.git' for part in parts)
@@ -202,7 +206,7 @@ class Workspace:
         # existing children, so even hits must stat each match without following.
         def stamp():
             info = os.fstat(fd) if fd is not None else directory.stat()
-            return info.st_dev, info.st_ino, info.st_mode, info.st_mtime_ns, info.st_ctime_ns
+            return metadata_stamp(info)
 
         key = project, directory, hidden
         before = stamp() if reader else None
@@ -220,7 +224,12 @@ class Workspace:
         names = [] if reader and not search else None
         size = 0
         with os.scandir(fd if fd is not None else directory) as entries:
-            for entry in entries:
+            for count, entry in enumerate(entries, 1):
+                if reader and count == DIRECTORY_VIEW_LIMIT + 1:
+                    # Even a very selective search must not place a huge
+                    # parent directory on an automatic refresh cycle.
+                    names = None
+                    reader.large = True
                 name = entry.name
                 if name.startswith('.bridge-upload-') or not hidden and name.startswith('.'): continue
                 if search and search not in name.casefold(): continue
@@ -243,12 +252,15 @@ class Workspace:
         if (not isinstance(search, str) or len(search) > 200 or type(offset) is not int or offset < 0
                 or sort not in ('name-asc', 'name-desc', 'modified-asc', 'modified-desc', 'size-asc', 'size-desc')):
             raise ValueError('目录查询无效')
+        if reader and (_has_git_component(parts) or display_absolute_path(self.root.anchor).startswith('\\\\')):
+            reader = None
         rows = []
         with self.directory(parts) as (directory, fd):
-            for name, info in self._children(directory, fd, hidden, search.casefold(), project_key, reader):
+            for name, info in self._children(directory, fd, hidden, search.casefold(), project_key or str(self.root), reader):
                 kind = 'directory' if stat.S_ISDIR(info.st_mode) else 'file' if stat.S_ISREG(info.st_mode) else 'blocked'
                 if os.name == 'nt' and info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
                     kind = 'blocked'
+                if reader and kind != 'blocked': reader.entry(name, info)
                 rows.append({'name': name, 'path': '/'.join(parts + [name]), 'kind': kind,
                              'size': info.st_size if kind == 'file' else None, 'modified': info.st_mtime})
         field = sort.split('-')[0]
@@ -257,13 +269,14 @@ class Workspace:
         rows.sort(key=lambda item: item['kind'] != 'directory')
         result = {'project': self.root.name, 'path': path, 'entries': rows[offset:offset + 200],
                   'total': len(rows), 'nextOffset': offset + 200 if len(rows) > offset + 200 else None, 'sort': sort}
+        if reader: reader.listing(directory, offset, result['entries'], (project_key, hidden, search, sort))
         if view is None: return result
         # One validator covers every page that can be restored together.
         # Navigation beyond that window remains ordinary 200-row pagination.
         return _view_response(result, view, (str(self.root), project_key, path, hidden, search, sort,
                                              len(rows), rows[:DIRECTORY_VIEW_LIMIT]), allow_match=not offset)
 
-    def info(self, path):
+    def info(self, path, reader=None):
         parts = self.parts(path)
         if not parts: raise ValueError('请选择文件')
         with self.directory(parts[:-1]) as (directory, fd):
@@ -277,6 +290,8 @@ class Workspace:
             with os.fdopen(handle, 'rb') as stream:
                 info = os.fstat(stream.fileno())
                 if not stat.S_ISREG(info.st_mode): raise ValueError('仅支持普通文件')
+                if reader and not _has_git_component(parts):
+                    reader.preview(directory, fd, parts[-1], info)
                 return {'name': parts[-1], 'path': path, 'size': info.st_size, 'kind': 'file',
                         'absolutePath': display_absolute_path(str(self.root.joinpath(*parts)))}
 
@@ -379,7 +394,7 @@ class Workspace:
                     return result
         return None
 
-    def read(self, path, download=False):
+    def read(self, path, download=False, reader=None):
         parts = self.parts(path)
         if not parts: raise ValueError('请选择文件')
         with self.directory(parts[:-1]) as (directory, fd):
@@ -387,6 +402,8 @@ class Workspace:
             with os.fdopen(handle, 'rb') as stream:
                 info = os.fstat(stream.fileno())
                 if not stat.S_ISREG(info.st_mode): raise ValueError('仅支持普通文件')
+                if reader and not _has_git_component(parts):
+                    reader.preview(directory, fd, parts[-1], info)
                 if download and info.st_size > MAX_TRANSFER: raise ValueError('文件超过 20 MB 下载限制')
                 limit = MAX_TRANSFER if download or Path(path).suffix.lower() in IMAGES else MAX_PREVIEW
                 data = stream.read(limit + 1)
@@ -1054,7 +1071,7 @@ class GitWorkspace:
                 if os.name == 'nt': lock.seek(0); msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
                 else: fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
-    def mutate(self, action, version, path='', branch='', message='', limit=None, known_diffs=()):
+    def mutate(self, action, version, path='', branch='', message='', limit=None, known_diffs=(), reader=None):
         if limit is not None and (type(limit) is not int or not 1 <= limit <= GIT_PAGE_SIZE):
             raise ValueError('Git 列表分页参数无效')
         allowed = ('stage', 'unstage', 'stage-all', 'unstage-all', 'commit', 'create-branch', 'switch-branch', 'merge', 'abort-merge')
@@ -1112,6 +1129,8 @@ class GitWorkspace:
                     if branch not in names or branch == state['branch']: raise ValueError('请选择另一个已存在的本地分支')
                     command = ['switch', '--no-guess', branch] if action == 'switch-branch' else ['merge', '--no-edit', '--no-stat', '--no-autostash', 'refs/heads/' + branch]
             code, _, truncated = self.run(command, write=True, message=message if action == 'commit' else None)
+            if reader and not code and not truncated:
+                reader.git(self.workspace.root)
             result = self.status(limit=limit, collapse_untracked=limit is not None, known_diffs=known_diffs)
             if code or truncated:
                 if action == 'merge' and result.get('operation') == 'merge':
@@ -1219,23 +1238,35 @@ def operate(root, action, params, history_path=None, *, reader=None):
             if action == 'git-status':
                 include_branches = options.pop('include_branches', False)
                 result = git.status(**options, reader=reader)
+                if reader: reader.git_page(workspace.root, result)
                 if include_branches and result['available']:
                     result.update(git.branches(state=result))
-            elif action == 'git-history': result = git.history(**options)
+            elif action == 'git-history':
+                if reader: reader.git(workspace.root, history=True)
+                result = git.history(**options)
             else: result = git.branches()
             if view is None or result.get('available') is False: return result
             # A second edit can leave the visible rows identical. Always
             # return the newly checked write version and applicable patches.
             snapshot = {key: value for key, value in result.items() if key not in ('version', 'keptDiffs')}
-            return _view_response(result, view, (str(workspace.root), action, snapshot))
+            page = _view_response(result, view, (str(workspace.root), action, snapshot))
+            if reader and action == 'git-status' and 'branches' in snapshot:
+                snapshot.pop('branches')
+                page['changesView'] = _view_response({}, None, (str(workspace.root), action, snapshot))['viewVersion']
+            return page
         if action == 'git-diff': return GitWorkspace(workspace).diff(**params)
         if action == 'git-commit': return GitWorkspace(workspace).commit_detail(**params)
         if action == 'git-history-diff': return GitWorkspace(workspace).historical_diff(**params)
-        if action == 'git-action': return GitWorkspace(workspace).mutate(**params)
+        if action == 'git-action':
+            # Observe the confirmed page only. Neither of the write checks
+            # nor the resulting state may join another viewer's read.
+            result = GitWorkspace(workspace).mutate(**params, reader=reader)
+            if reader: reader.git_page(workspace.root, result.get('state', {}))
+            return result
         if action == 'list': return workspace.listing(**params, reader=reader)
-        if action == 'info': return workspace.info(params['path'])
+        if action == 'info': return workspace.info(params['path'], reader)
         if action == 'archive-stream': return workspace.archive(**params)
-        if action == 'preview': return workspace.read(params['path'])
+        if action == 'preview': return workspace.read(params['path'], reader=reader)
         if action == 'download': return workspace.read(params['path'], download=True)
         if action == 'download-stream': return workspace.download(**params)
         if action == 'upload': return workspace.upload(**params)

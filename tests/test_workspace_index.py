@@ -56,6 +56,30 @@ class WorkspaceIndexTests(unittest.TestCase):
         self.assertFalse(self.index.names)
         self.page(search='many')
         self.assertFalse(self.index.names)
+        reader = WorkspaceRead(self.index, self.reader.scope, lambda: True)
+        result = operate(self.root, 'list', dict(path='many', search='1000', view='1'), reader=reader)
+        self.assertEqual(result['total'], 1)
+        self.assertNotIn('workspaceWatch', reader.response(result))
+
+    def test_cheap_and_expensive_refresh_windows_are_bounded(self):
+        from bridge.features.workspace.changes import WorkspaceWatch, group
+        from types import SimpleNamespace
+        for seconds, delay, idle in [(0.001, .08, 4), (.4, .8, 12), (10, 2, 30)]:
+            plan = SimpleNamespace(groups=(group(self.root, ()),), cost=seconds)
+            watcher = WorkspaceWatch(lambda: plan)
+            try:
+                self.assertEqual(watcher.probe(), 0)
+                self.assertEqual((watcher.delay, watcher.idle), (delay, idle))
+            finally:
+                watcher.close()
+
+    def test_observation_is_bounded_to_the_sorted_visible_page(self):
+        for i in range(205):
+            (self.root / str(i)).touch()
+        reader = WorkspaceRead(self.index, self.reader.scope, lambda: True)
+        result = operate(self.root, 'list', dict(path='', sort='name-desc', view='1'), reader=reader)
+        self.assertEqual(reader.groups[0][1], tuple(e['name'] for e in result['entries']))
+        self.assertEqual(len(reader.groups[0][1]), 200)
 
     def test_capacity_recent_directories_and_authorization_scope(self):
         for i in range(8):
@@ -131,6 +155,24 @@ class WorkspaceIndexTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '仓库已发生变化'):
             staged.mutate('stage-all', left['version'])
 
+    def test_desktop_status_does_not_block_binding_changes_or_release_a_revoked_read(self):
+        from types import SimpleNamespace
+        from bridge.clients.manager import DesktopWorkspace
+        from bridge.clients.errors import BridgeUnavailable
+        manager = SimpleNamespace(client_lock=threading.RLock(), terminals=None, locks={'claude': threading.Lock()},
+                                  binding_epochs={'claude': 1}, binding_changes={'claude': 0},
+                                  require_enabled=lambda key: None)
+        resource = DesktopWorkspace(manager, 'claude', 'a', str(self.root), epoch=1)
+
+        def scan(*args):
+            self.assertTrue(manager.locks['claude'].acquire(timeout=1))
+            manager.binding_epochs['claude'] += 1
+            manager.locks['claude'].release()
+            return {'available': False}
+        with patch.object(GitWorkspace, 'scan_status', scan):
+            with self.assertRaises(BridgeUnavailable):
+                resource.workspace('a', 'git-status', {'view': '1'}, reader=self.reader)
+
     def test_errors_and_distinct_keys_never_retain_a_failed_future(self):
         index = self.index
         with self.assertRaises(PermissionError):
@@ -149,7 +191,8 @@ class WorkspaceHttpTests(unittest.TestCase):
         from bridge.app.service import Bridge
         tmp = tempfile.TemporaryDirectory(dir=support.ROOT / '.tmp')
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name).resolve()
+        self.root = Path(tmp.name).resolve() / 'project'
+        self.root.mkdir()
         (self.root / 'readme.txt').write_text('one')
         support.HttpTests.setUp(self)
         self.addCleanup(support.HttpTests.tearDown, self)
@@ -204,3 +247,155 @@ class WorkspaceHttpTests(unittest.TestCase):
         manager.binding_epochs[provider] += 1
         self.assertEqual(self.request('GET', url, headers=self.auth)[0], 200)
         self.assertEqual(len(self.server.workspace_index.names), 7)
+
+    def watch(self, tag, auth=None):
+        import test_update_subscriptions as streams
+        import test_terminal_websocket as wire
+        conn, headers = streams.UpdateSubscriptionTests.websocket(self, auth or self.auth)
+        self.assertIn(b'101 Switching Protocols', headers)
+        wire.TerminalSocketTests.send(conn, {'specs': [{'kind': 'workspace', 'watch': tag}]})
+        def read():
+            for _ in range(2):
+                op, value = wire.TerminalSocketTests.receive(conn)
+                self.assertEqual(op, 1)
+                if not value.get('heartbeat'):
+                    return value
+            self.fail('No workspace event')
+        return conn, read
+
+    def test_subscription_only_accepts_opaque_handle_and_one_foreground_view(self):
+        from bridge.api.updates import parse_specs
+        spec = {'kind': 'workspace', 'watch': 'a'*32}
+        self.assertEqual(parse_specs({'specs': [spec]}), [spec])
+        for specs in [[spec, spec], [{**spec, 'path': 'readme'}], [{**spec, 'watch': '../file'}]]:
+            with self.assertRaises(ValueError):
+                parse_specs({'specs': specs})
+
+    def test_change_in_read_to_subscribe_gap_and_another_login(self):
+        _, _, first = self.request('GET', self.url + '&observe=1', headers=self.auth)
+        key = first['workspaceWatch']
+        (self.root / 'readme.txt').write_text('updated during handshake')
+        conn, read = self.watch(key)
+        self.assertEqual(read(), {'changed': [0], 'unavailable': []})
+        # The second viewer must not inherit the active source, even with a known ID.
+        other, rejected = self.watch(key, self.login())
+        self.assertEqual(rejected(), {'changed': [], 'unavailable': [0]})
+        other.close()
+        conn.close()
+
+    def test_native_file_change_does_not_leak_paths_or_require_a_second_initial_request(self):
+        from bridge.features.workspace import changes
+        import test_terminal_websocket as wire
+        from contextlib import contextmanager
+        ready = threading.Event()
+        released = threading.Event()
+        native = changes.file_events
+        @contextmanager
+        def armed(*args, **kwargs):
+            with native(*args, **kwargs) as watch:
+                ready.set()
+                try:
+                    yield watch
+                finally:
+                    released.set()
+        url = self.url + '&observe=1'
+        _, _, first = self.request('GET', url, headers=self.auth)
+        with patch.object(changes, 'file_events', armed):
+            conn, read = self.watch(first['workspaceWatch'])
+            self.assertTrue(ready.wait(2))
+            self.assertEqual(wire.TerminalSocketTests.receive(conn), (1, {'heartbeat': True}))
+            (self.root / 'readme.txt').write_text('two and more')
+            self.assertEqual(read(), {'changed': [0], 'unavailable': []})
+            self.assertTrue(released.wait(2))
+            _, _, fresh = self.request('GET', url, headers=self.auth)
+            self.assertEqual(fresh['workspaceWatch'], first['workspaceWatch'])
+            self.assertNotEqual(fresh['viewVersion'], first['viewVersion'])
+            (self.root / 'new.txt').touch()
+            self.assertEqual(read(), {'changed': [0], 'unavailable': []})
+            conn.close()
+
+    def test_git_observation_detects_changes_without_background_git(self):
+        subprocess.run(['git', 'init', '-q', '-b', 'main'], cwd=self.root, check=True,
+                       env={**os.environ, 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull})
+        url = self.url.split('?')[0] + '/git-status?observe=1&view=1'
+        status, _, first = self.request('GET', url, headers=self.auth)
+        self.assertEqual(status, 200)
+        with patch.object(GitWorkspace, 'run', side_effect=AssertionError('passive Git command')):
+            conn, read = self.watch(first['workspaceWatch'])
+            (self.root / 'readme.txt').write_text('again')
+            self.assertEqual(read(), {'changed': [0], 'unavailable': []})
+            conn.close()
+
+    def observe(self, path):
+        response, _, data = self.request('GET', path, headers=self.auth)
+        self.assertEqual(response, 200)
+        index = self.server.workspace_index
+        key = data['workspaceWatch']
+        owner = index.observers[key].scope[0]
+        read, watch, _ = index.subscription(owner, key)
+        self.addCleanup(watch.close)
+        self.assertEqual(read(), 0)
+        return read, watch, key
+
+    def test_changes_are_relative_to_each_window_and_not_the_last_login_read(self):
+        read, watch, key = self.observe(self.url + '&observe=' + 'a'*16)
+        watch.deadline = watch.next_check = 0
+        self.assertEqual(read(), 0)
+        (self.root / 'readme.txt').write_text('updated in a different window')
+        other, second, ticket = self.observe(self.url + '&observe=' + 'b'*16)
+        self.assertNotEqual(key, ticket)
+        watch.deadline = watch.next_check = 0
+        self.assertEqual(read(), 1)
+        self.assertEqual(read(), 1)
+        second.next_check = 0
+        self.assertEqual(other(), 0)
+
+    def test_file_previews_only_track_the_file_that_was_explicitly_opened(self):
+        from urllib.parse import urlencode
+        url = self.url.split('?')[0] + '/preview?' + urlencode({'scope': 'host', 'path': self.root / 'readme.txt'})
+        self.assertNotIn('workspaceWatch', self.request('GET', url, headers=self.auth)[2])
+        read, watch, _ = self.observe(url + '&observe=1')
+        (self.root / 'other').write_text('ignored')
+        watch.deadline = watch.next_check = 0
+        self.assertEqual(read(), 0)
+        (self.root / 'other').replace(self.root / 'readme.txt')
+        watch.deadline = watch.next_check = 0
+        self.assertEqual(read(), 1)
+        (self.root.parent / 'outside.txt').touch()
+        outside = url.split('?')[0] + '?' + urlencode({
+            'scope': 'host', 'path': self.root.parent / 'outside.txt', 'observe': 1})
+        status, _, result = self.request('GET', outside, headers=self.auth)
+        self.assertEqual(status, 200)
+        self.assertNotIn('workspaceWatch', result)
+
+    def test_watch_renews_only_while_active_and_checks_permission_before_probing(self):
+        read, watch, key = self.observe(self.url + '&observe=1')
+        index = self.server.workspace_index
+        plan = index.observers[key]
+        expires = plan.expires
+        with patch('time.monotonic', return_value=expires - 15):
+            self.assertEqual(read(), 0)
+            self.assertGreater(plan.expires, expires)
+        with patch('time.monotonic', return_value=plan.expires + 1):
+            with self.assertRaises(PermissionError):
+                index.subscription(plan.scope[0], key)
+        with patch.object(plan, 'current', return_value=False), patch('os.stat', side_effect=AssertionError):
+            with self.assertRaises(PermissionError):
+                read()
+
+    def test_git_reuses_a_validated_view_and_observes_nested_visible_files(self):
+        subprocess.run(['git', 'init', '-q', '-b', 'main'], cwd=self.root, check=True,
+                       env={**os.environ, 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull})
+        subfolder = self.root / 'src'
+        subfolder.mkdir()
+        file = subfolder / 'nested.txt'
+        file.write_text('first')
+        url = self.url.split('?')[0] + '/git-status?observe=1&view=1'
+        response = self.request('GET', url + '&includeBranches=true', headers=self.auth)[2]
+        plain = self.request('GET', url, headers=self.auth)[2]
+        self.assertEqual(response['changesView'], plain['viewVersion'])
+        read, watch, key = self.observe(url)
+        self.assertEqual(key, plain['workspaceWatch'])
+        file.write_text('update inside a nested directory')
+        watch.deadline = watch.next_check = 0
+        self.assertEqual(read(), 1)

@@ -21,7 +21,8 @@ def notification_revision(manager):
 
 
 class Source:
-    def __init__(self, factory, finished):
+    def __init__(self, factory, finished, *, quiet=False):
+        self.quiet = quiet
         self.factory = factory
         self.stop = threading.Event()
         self.ready = threading.Event()
@@ -45,7 +46,10 @@ class Source:
                     probe, wait, interval = self.factory()
                     try:
                         previous = probe()
-                        self.publish()
+                        # A workspace has a checked baseline from the read that
+                        # issued its handle. Only announce an actual gap.
+                        if not self.quiet or previous or failures:
+                            self.publish()
                         failures = 0
                         while not self.stop.is_set():
                             if wait is None:
@@ -111,7 +115,7 @@ class UpdateBroker:
 
     @staticmethod
     def _key(spec, owner):
-        return owner if spec['kind'] == 'terminal' else None, json.dumps(spec, sort_keys=True, separators=(',', ':'))
+        return owner if spec['kind'] in ('terminal', 'workspace') else None, json.dumps(spec, sort_keys=True, separators=(',', ':'))
 
     def follow(self, spec, owner, token, listener=None):
         # The socket and first HTTP request race. Only join an already
@@ -178,7 +182,8 @@ class UpdateBroker:
                         if not self.workers.acquire(blocking=False):
                             raise OverflowError('Update source capacity reached')
                         try:
-                            source = Source(lambda spec=spec: factory(spec), self.workers.release)
+                            source = Source(lambda spec=spec: factory(spec), self.workers.release,
+                                            quiet=spec['kind'] == 'workspace')
                             source.thread.start()
                         except Exception:
                             self.workers.release()

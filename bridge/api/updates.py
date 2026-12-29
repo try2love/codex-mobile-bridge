@@ -18,7 +18,7 @@ UUID = re.compile(r'[0-9a-f-]{36}')
 PROVIDERS = {'codex', 'claude', 'deepseek', 'zcode', 'antigravity'}
 KINDS = {
     'clients': set(), 'notifications': set(), 'quota-continuation': set(), 'display-preferences': set(), 'activity': {'hosts'},
-    'list': {'provider', 'entry'},
+    'list': {'provider', 'entry'}, 'workspace': {'watch'},
     **{kind: {'provider', 'entry', 'host', 'id'} for kind in ('session', 'queue', 'agents')},
     'terminal': {'provider', 'entry', 'host', 'id', 'terminal', 'mode'},
 }
@@ -33,6 +33,7 @@ def parse_specs(body):
     if not isinstance(values, list) or not 1 <= len(values) <= 16:
         raise ValueError('Invalid update subscription count')
     following = False
+    workspace = False
     for spec in values:
         kind = spec.get('kind') if isinstance(spec, dict) else None
         extra = set()
@@ -44,6 +45,11 @@ def parse_specs(body):
         if not isinstance(kind, str) or kind not in KINDS or set(spec) != KINDS[kind] | {'kind'} | extra:
             raise ValueError('Invalid update subscription')
         if kind in ('clients', 'notifications', 'quota-continuation', 'display-preferences'):
+            continue
+        if kind == 'workspace':
+            if workspace or not isinstance(spec['watch'], str) or not re.fullmatch('[0-9a-f]{32}', spec['watch']):
+                raise ValueError('Invalid workspace subscription')
+            workspace = True
             continue
         if kind == 'activity':
             groups = spec['hosts']
