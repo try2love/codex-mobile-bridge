@@ -8,7 +8,7 @@ Status: implemented
 
 ## 决策
 
-标记按 `[网关身份, 主机, provider, 目录身份]` 作用域保存，查询和禁用只在当前作用域内生效；确认账号切换时按 provider 清掉该 provider 的所有标记。只有 `role=error` 的上游错误行可以写入标记。每条标记记录失败事件的身份和原始时间，同一事件再次从历史回放时直接跳过，不会延长 TTL；更旧的事件也不会覆盖更新的记录。创建页遇到被禁用的默认或保留选择时不选中它，手工输入同一模型同样在校验和提交路径被拒绝。模型设置成功应用，或新读取的会话出现晚于失败时间的助手回复时，清除该模型的标记。
+标记按 `[网关身份, 主机, provider, 目录身份]` 作用域保存，查询和禁用只在当前作用域内生效；确认账号切换时按 provider 清掉该 provider 的所有标记。只有 `role=error` 的上游错误行可以写入标记。每条标记记录失败事件的身份和原始时间，同一事件再次从历史回放时直接跳过，不会延长 TTL；更旧的事件也不会覆盖更新的记录。创建页遇到被禁用的默认或保留选择时不选中它，手工输入同一模型同样在校验和提交路径被拒绝。会话回复页的模型对话框同样按生效模型 ID 校验：手动输入（`__custom__`）的模型被标记时禁用“应用到此聊天”，不能提交 `/settings`。模型设置成功应用时只按请求发出前捕获的作用域清除标记，并要求仍处于同一 provider/session/generation 且 `currentWrite()` 为真；账号在请求在途期间切换后，旧账号的回执不会清掉新账号的标记。新读取的会话出现晚于失败时间的助手回复时，也清除该模型的标记。
 
 ## 备选方案
 
@@ -16,7 +16,7 @@ Status: implemented
 
 ## 验证
 
-`tests/antigravity-model-picker.test.cjs` 新增用例覆盖账号作用域隔离与账号切换清理、禁用默认模型不被选中且校验拒绝、历史回放不续期、成功回复清除标记，以及普通消息文本不触发标记。`node --test tests/antigravity-model-picker.test.cjs` 14 项通过，`tests/desktop-sessions-ui.test.cjs` 280 项通过。
+`tests/antigravity-model-picker.test.cjs` 新增用例覆盖账号作用域隔离与账号切换清理、禁用默认模型不被选中且校验拒绝、历史回放不续期、成功回复清除标记、普通消息文本不触发标记、回复页手动输入被标记模型时禁止提交，以及设置回执不清除其他账号作用域的标记。`node --test tests/antigravity-model-picker.test.cjs` 16 项通过，`tests/desktop-sessions-ui.test.cjs` 280 项通过。
 
 ## 影响
 
