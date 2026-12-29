@@ -304,8 +304,9 @@ class RemoteStore:
     def question_replies(self, thread_id):
         return self.call('question_replies', {'thread_id': thread_id})
 
-    def history_status(self, thread_id, *, include_usage=False, known_revision=None):
+    def history_status(self, thread_id, *, include_usage=False, known_revision=None, include_turns=False, verify_edge=False):
         return self.call('history_status', {'thread_id': thread_id, 'include_usage': include_usage,
+                                            'include_turns': include_turns, 'verify_edge': verify_edge,
                                             'known_revision': known_revision})
 
     def history(self, thread_id, turn_limit=None, item_limit=None):

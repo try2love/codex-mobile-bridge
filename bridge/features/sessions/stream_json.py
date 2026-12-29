@@ -83,7 +83,7 @@ class JsonReader:
             'text', 'content', 'output', 'input', 'stdout', 'stderr', 'result', 'body',
             'thinking', 'reasoning', 'summary', 'data', 'message', 'response',
             'old_string', 'new_string', 'arguments', 'description', 'code', 'value',
-            'toolOutput', 'tool_output', 'reasoning_content', 'originalFile', 'payload', 'inputText',
+            'toolOutput', 'tool_output', 'reasoning_content', 'originalFile', 'payload', 'inputText', 'last_agent_message',
         }
 
     def child_path(self, path, key):

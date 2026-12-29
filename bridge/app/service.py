@@ -32,6 +32,7 @@ from bridge.clients.errors import TaskStateUnavailable, TaskAuditIncomplete
 from bridge.clients.codex.app_server import AppServerError, AppServerUnavailable, AppServerUnknownResult
 from bridge.clients.codex.cli_session import CliSessions
 from bridge.clients.codex import cli_predictions
+from bridge.features.sessions import integrity
 from bridge.features.sessions.suggestions import SuggestionCache
 from bridge.features.sessions.identity import same_cwd
 from bridge.clients.desktop_app import DesktopApp
@@ -128,6 +129,7 @@ class LiveSession:
         self.history_limit = 2
         self.sync_history_lock = threading.Lock()
         self.sync_history_revision = None
+        self.tail_check = integrity.TailCheck()
         self.remote_revision_pending = False
         self.remote_revision_at = 0
         self.remote_revision = None
@@ -186,6 +188,11 @@ class LiveSession:
         self.tool_images_sequence = -1
 
     def changed(self):
+        if self.tail_check.replies:
+            if not self.connected or self.tail_check.binding[0] != self.prediction_binding():
+                self.tail_check = integrity.TailCheck()
+            else:
+                self.tail_check.retain(self.state or {})
         # Observe short turns that start and finish between maintenance ticks.
         if self.connected and self.state:
             status = self.state.get('threadRuntimeStatus') or {}
@@ -331,6 +338,8 @@ class LiveSession:
             result = normalize_state(source, self.connected,
                                      image_cache=self.tool_image_cache, item_limit=item_limit, process_bodies=process_bodies,
                                      question_answers=self.question_answers(), question_window=self.question_window)
+            if (self.connected and self.tail_check.replies and self.tail_check.binding[0] == self.prediction_binding()):
+                integrity.apply_replies(result['turns'], self.tail_check.replies, source)
             if result['title'] == '未命名聊天' and self.saved_title:
                 result['title'] = self.saved_title
             if self.question_skips:
@@ -5010,6 +5019,11 @@ class Bridge:
         goal_available = self._refresh_session_goal(session)
         with session.condition:
             session.access = self._access(session.origin, session)
+            review = attach and self._review_binding(session)
+        if review:
+            # Older clients read /sessions/:id without a recent-window request.
+            # Share the throttled background source lookup with SSH observers.
+            self._live_revision(session)
         view = session.view()
         if linux_permissions.enabled(self.native_host):
             view["linuxPermissionChecks"] = True
@@ -5487,16 +5501,150 @@ class Bridge:
         threading.Thread(target=refresh, daemon=True, name='ssh-live-revision').start()
         return previous
 
+    def _review_binding(self, session):
+        state = session.state or {}
+        status = state.get('threadRuntimeStatus') or {}
+        owner = session.owner
+        if (not session.connected or not owner or session.activating or session.connecting
+                or session.desktop_stream_error or state.get('id') != session.id
+                or not state.get('cwd') or not state.get('modelProvider') or state.get('requests')
+                or status.get('type') not in ('idle', 'active') or status.get('activeFlags')
+                or (state.get('threadGoal') or {}).get('status') == 'active'):
+            return None
+        if session.runtime == 'cli':
+            if owner != 'cli:' + session.id or session.origin not in ('cli', 'ide'):
+                return None
+            client = self.cli_sessions
+        elif session.runtime == 'desktop' and isinstance(state.get('turnsPagination'), dict):
+            # This request is bounded on the paged hosted protocol only. A
+            # legacy desktop might materialize an unbounded complete history.
+            client = self.ipc
+            if getattr(client, 'native_mode', False) is not True:
+                generation = getattr(client, 'hosted_generation', None)
+                if (getattr(client, 'hosted', False) is not True
+                        or generation and owner != 'desktop-runtime:' + generation
+                        or not owner.startswith('desktop-runtime:') or owner in getattr(client, 'legacy_owners', ())
+                        or getattr(client, 'socket', None) is None):
+                    return None
+        else:
+            return None
+        return session.prediction_binding(), client
+
+    def _review_live_tail(self, session, binding, status):
+        with session.condition:
+            if not binding or self._review_binding(session) != binding or self.closed.is_set():
+                return
+            check = session.tail_check
+            if check.binding != binding:
+                session.tail_check = check = integrity.TailCheck(binding)
+            if check.observe(status):
+                session.changed()
+            if check.pending or time.monotonic() < check.retry_after or session.pending_requests():
+                return
+            issue = integrity.disagreements(session.state, check.hints, check.replies)
+            if not issue:
+                check.checked = None
+                return
+            if check.checked == issue:
+                return
+            revision = check.revision
+            check.pending = True
+            expected = session.id, session.state['modelProvider'], session.state['cwd']
+            owner, client = session.owner, binding[1]
+            desktop = session.runtime == 'desktop'
+            uncertain = check.hints and check.hints[-1].get('status') == 'unknown'
+            sequence = session.sequence
+
+        def current():
+            return (not self.closed.is_set() and session.tail_check is check and check.revision == revision
+                    and self._review_binding(session) == binding and not session.pending_requests())
+
+        def verify():
+            try:
+                with self.lock:
+                    if self.live.get(session.id) is not session:
+                        return
+                with session.condition:
+                    # An oversized record can hide its own completion marker.
+                    # Allow a normal stream to advance before verifying silence.
+                    if uncertain and session.condition.wait_for(
+                            lambda: session.sequence != sequence or check.waiting, timeout=.4):
+                        return
+                    if not current():
+                        return
+                # Only the already joined owner can publish a new native state.
+                # Do not activate, reconnect, call a write path or hold its gate.
+                if desktop:
+                    client.request('thread-follower-load-complete-history', {'conversationId': session.id},
+                                   target=owner, host=self.native_host, timeout=5)
+                else:
+                    client.refresh(session.id)
+                with session.condition:
+                    if not current():
+                        return
+                    # Older paged components update only the latest body. Require
+                    # both the live turn and independent completion evidence.
+                    completed = {h.get('id') for h in check.hints if h.get('status') == 'completed'}
+                    turns = ordered_turns(session.state)[-4:]
+                    # Large bodies can push the preceding completion beyond
+                    # the cheap hint. Verify that turn in the saved window.
+                    if check.partial and not any(h['status'] == 'rollback' for h in check.hints):
+                        known = {h.get('id') for h in check.hints}
+                        completed.update(t.get('turnId') for t in turns if t.get('turnId') not in known)
+                    wanted = {t['turnId'] for t in turns if desktop and t.get('turnId') in issue[2]
+                              and t.get('turnId') in completed and t.get('_itemsComplete') is not True}
+                    if not wanted:
+                        check.checked = issue
+                        return
+                    limit = max(2, len(turns), len(check.hints))
+                    cached = session.history_state if session.sync_history_revision == revision else None
+                saved = cached or self.store.history(session.id, turn_limit=limit, item_limit=40)
+                replies = integrity.saved_replies(saved, expected, wanted)
+                if self.store.history_revision(session.id) != revision:
+                    return
+                with session.condition:
+                    if current():
+                        check.checked = integrity.disagreements(session.state, check.hints, check.replies)
+                        updated = {k: v for k, v in check.replies.items() if k not in wanted}
+                        updated.update(replies)
+                        if updated != check.replies:
+                            check.replies = updated
+                            session.changed()
+            except (IPCError, AppServerError, OSError, RemoteUnavailable, StoreUnavailable, ValueError):
+                # A failed hint is not a disconnect or permission to retry a write.
+                with session.condition:
+                    check.retry_after = time.monotonic() + 2
+            finally:
+                with session.condition:
+                    check.pending = False
+                    if check.waiting and session.tail_check is check:
+                        check.waiting = False
+                        self._review_live_tail(session, binding, {'revision': check.revision})
+                    session.condition.notify_all()
+        threading.Thread(target=verify, daemon=True, name='live-tail-check').start()
+
     def _recent_revision(self, session):
         with session.condition:
             live_usage = context_usage(session.state or {})
             needs_usage = session.connected and (live_usage is None or live_usage['cached'])
             since = session.context_usage_revision
-        if not needs_usage:
+            binding = self._review_binding(session)
+            verify_edge = bool(session.tail_check.replies)
+            if binding and (binding != session.tail_check.binding or session.tail_check.revision != since):
+                since = None
+        if not needs_usage and not binding:
             return self.store.history_revision(session.id)
-        # Read the saved counter in the same request as the rollout revision.
-        # A complete owner timeline need not import message bodies to show it.
-        status = self.store.history_status(session.id, include_usage=True, known_revision=since)
+        # One source lookup even over SSH. A live conversation with unchanged
+        # evidence need not import any message bodies to verify its revision.
+        options = {'include_turns': True, 'verify_edge': verify_edge} if binding else {}
+        try:
+            status = self.store.history_status(session.id, include_usage=needs_usage, known_revision=since, **options)
+        except FileNotFoundError:
+            if binding:
+                self._review_live_tail(session, binding, {'revision': None})
+            raise
+        if binding:
+            self._review_live_tail(session, binding, status)
         usage = context_usage({'latestTokenUsageInfo': status.get('tokenUsage'), 'tokenUsageFromHistory': True})
         with session.condition:
             session.context_usage_revision = status['revision']

@@ -179,7 +179,8 @@ class Timeline:
                            text=_text_slice(parts, 0, preview_limit),
                            truncated=(activity and bool(text)) or size > TEXT_PREVIEW, turnStatus=turn.get('status'),
                            editable=turn.get('actionable', True) and first_user and message.get('kind') == 'userMessage',
-                           forkable=turn.get('actionable', True) and message['role'] == 'assistant' and message.get('phase') != 'commentary' and turn.get('status') == 'completed')
+                           forkable=turn.get('actionable', True) and message.get('forkable', True)
+                           and message['role'] == 'assistant' and message.get('phase') != 'commentary' and turn.get('status') == 'completed')
                 row.update(_activity_parts(message))
                 if message.get('kind') == 'commandExecution' and message.get('_detailSource'):
                     source = message['_detailSource'][0]

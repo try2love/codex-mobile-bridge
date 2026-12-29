@@ -1,5 +1,6 @@
 """Read-only discovery and history for existing Codex chats."""
 import copy
+import hashlib
 import uuid
 import re
 import os
@@ -116,6 +117,32 @@ def _rollout_metadata_tail(path, size):
         raw = stream.read(size - offset)
     # At a bounded start, the first record may already be partial.
     return raw.partition(b'\n')[2] if offset else raw
+
+
+def _tail_events(raw, thread_id):
+    """Read-only hints for a live owner. Never forward stored text over SSH."""
+    result = {}
+    for record in _records(line for line in raw.splitlines() if b'"event_msg"' in line):
+        payload = record.get('payload')
+        if (record.get('type') != 'event_msg' or not isinstance(payload, dict)
+                or payload.get('thread_id', thread_id) != thread_id):
+            continue
+        kind = payload.get('type')
+        if kind == 'thread_rolled_back':
+            result.clear()
+            result[None] = {'status': 'rollback'}
+            continue
+        turn_id = payload.get('turn_id')
+        if not isinstance(turn_id, str) or not turn_id or len(turn_id) > 256:
+            continue
+        status = {'task_started': 'inProgress', 'task_complete': 'completed',
+                  'turn_aborted': 'interrupted'}.get(kind) if isinstance(kind, str) else None
+        if status:
+            hint = {'id': turn_id, 'status': status}
+            if status == 'completed' and isinstance(payload.get('last_agent_message'), str):
+                hint['replyChars'] = len(payload['last_agent_message'])
+            result[turn_id] = hint
+    return list(result.values())[-4:]
 
 
 def _last_recorded_usage(raw, thread_id):
@@ -1200,7 +1227,7 @@ class SessionStore:
             return revision, None
         return revision, self.history(thread_id, turn_limit=turn_limit, item_limit=item_limit)
 
-    def history_status(self, thread_id, *, include_usage=False, known_revision=None):
+    def history_status(self, thread_id, *, include_usage=False, known_revision=None, include_turns=False, verify_edge=False):
         rollout = Path(self.get(thread_id)['rollout_path']).resolve()
         if not self._rollout_in_home(rollout):
             raise ValueError('会话记录路径不在 Codex 数据目录中')
@@ -1212,8 +1239,44 @@ class SessionStore:
                     *(saved['lastTurn'].get(key) for key in ('status', 'started_at', 'completed_at', 'error_json'))]}
         revision = [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
         result = {'revision': revision}
-        if include_usage and revision != known_revision:
-            result['tokenUsage'] = _last_recorded_usage(_rollout_metadata_tail(rollout, stat.st_size), thread_id)
+        if revision != known_revision:
+            raw = None
+            if include_usage:
+                raw = _rollout_metadata_tail(rollout, stat.st_size)
+                result['tokenUsage'] = _last_recorded_usage(raw, thread_id)
+            if include_turns:
+                limit = 64 * 1024
+                if raw is None:
+                    with rollout.open('rb') as stream:
+                        stream.seek(max(0, stat.st_size - limit))
+                        raw = stream.read(min(stat.st_size, limit))
+                # The tail may start inside one record (including a very long
+                # final reply). Never parse a suffix as an independent event.
+                tail = raw[-limit:]
+                partial = stat.st_size > len(tail)
+                if partial:
+                    result['recentPartial'] = True
+                    tail = tail.partition(b'\n')[2]
+                result['recentTurns'] = _tail_events(tail, thread_id)
+                if partial and not result['recentTurns']:
+                    result['recentTurns'] = [{'status': 'unknown'}]
+                # An editor may truncate and rewrite a larger file in place.
+                # Verify the previous edge before reusing a display correction.
+                def edge(end):
+                    start = max(0, end - 256)
+                    offset = stat.st_size - len(raw)
+                    if start >= offset:
+                        chunk = raw[start - offset:end - offset]
+                    else:
+                        with rollout.open('rb') as stream:
+                            stream.seek(start)
+                            chunk = stream.read(end - start)
+                    return hashlib.sha256(chunk).hexdigest()[:24]
+                if verify_edge and isinstance(known_revision, list) and len(known_revision) == 5:
+                    if revision[:2] == known_revision[:2] and 0 <= known_revision[2] < stat.st_size:
+                        result['previousEdge'] = edge(known_revision[2])
+                if verify_edge or any(t['status'] == 'completed' for t in result['recentTurns']):
+                    result['edge'] = edge(stat.st_size)
         return result
 
     def transfer_snapshot(self, thread_id):
@@ -1573,7 +1636,7 @@ class SessionStore:
         if not self._rollout_in_home(resolved):
             raise ValueError("会话记录路径不在 Codex 数据目录中")
         stat = resolved.stat()
-        cache_key = (str(resolved), stat.st_ino, stat.st_size, stat.st_mtime_ns, turn_limit)
+        cache_key = (thread_id, str(resolved), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, turn_limit)
         with self.history_lock:
             cached = self.history_cache.get(cache_key)
             if cached is not None:
@@ -1616,6 +1679,7 @@ class SessionStore:
     @staticmethod
     def _decode_history(thread_id, meta, records, complete, clock_records=None, join_text=None):
         items, turns, current = [], [], None
+        last_rollback = 0
         persisted_user_ids = []
         token_usage = None
         for record in records:
@@ -1623,8 +1687,13 @@ class SessionStore:
             if record.get("type") == "event_msg" and payload.get("type") == "task_started":
                 current = {"turnId": payload.get("turn_id"), "status": "inProgress", "items": [],
                            "startedAt": record.get("timestamp"), "_recordedReplyLabel": {}}
+                if payload.get('thread_id', thread_id) != thread_id:
+                    current['_unverifiedOrigin'] = True
                 turns.append(current)
                 items = current["items"]
+            elif record.get('type') == 'event_msg' and payload.get('type') == 'thread_rolled_back':
+                # Do not use pre-rollback text to fill holes in a live owner.
+                last_rollback = len(turns)
             elif record.get("type") == "event_msg" and payload.get("type") == "token_count":
                 token_usage = _recorded_token_usage(payload) or token_usage
             elif (record.get("type") == "event_msg" and payload.get("type") == "turn_diff"
@@ -1709,7 +1778,9 @@ class SessionStore:
                                     records=records if clock_records is None else clock_records))
         # Rollout parsing already visited these records. Retain the native patch
         # projection once so a later bounded item window need not reopen bodies.
-        for turn in turns:
+        for index, turn in enumerate(turns):
+            if index < last_rollback:
+                turn['_unverifiedOrigin'] = True
             net = 'diff' in turn
             turn['_nativeFileChanges'] = [] if net and not turn['diff'] else native_turn_file_changes(turn)
             turn['_nativeFileChangesBasis'] = 'net' if net else 'recorded'
