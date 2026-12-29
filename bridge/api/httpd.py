@@ -275,11 +275,23 @@ class GatewayServer(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def sync_response(self, mode, options, read, host, thread_id):
+    def sync_response(self, mode, options, read, host, thread_id, *, provider='codex', entry='', location='local'):
         if mode == 'recent':
             frame = options.pop('frame', None)
+            token = options.pop('follow', None)
+            cursor = None
+            if token and not options.get('indexOnly'):
+                spec = dict(kind='session', provider=provider, entry=entry, host=location, id=thread_id)
+                follow = self.server.updates.follow(spec, self.server.auth.key(self.token()), token)
+                if follow:
+                    # Like the notification checkpoint this must precede the
+                    # read: a concurrent change still requires reconciliation.
+                    cursor = follow.cursor(follow.source.state)
             page = self.notification_page(read, host, thread_id)
-            return self.output(200, pack_recent(page, frame, options.get('known')))
+            result = pack_recent(page, frame, options.get('known'))
+            if cursor and result.get('sourceVersion') and not result.get('pending'):
+                result = {**result, 'updateCursor': cursor}
+            return self.output(200, result)
         result = read()
         return self.output(200, pack_body(result, options) if mode == 'body' else result)
 
@@ -770,7 +782,7 @@ class Handler(BaseHTTPRequestHandler):
                                          "instanceId": self.server.instance_id, "cookieName": self.server.auth.cookie_name,
                                          **({'draftIdentity': self.server.auth.draft_identity, 'sessionSync': self.server.auth.session_sync} if session else {'authStatus': self.rejection()}),
                                          **({'displayPreferences': {'version': 1, 'gatewayId': self.server.display_gateway_id, 'sync': True, 'sessionLists': True}} if session else {}),
-                                         **({'updateTopics': sorted(update_api.KINDS)} if session else {}),
+                                         **({'updateTopics': sorted(update_api.KINDS), 'sessionEvents': 1} if session else {}),
                                          **({'enabledClients': self.server.desktop_sessions.navigation_clients() if self.server.desktop_sessions else ['codex']} if session else {}),
                                          **({'listCacheIdentity': hashlib.sha256((self.server.instance_id + '\0' + session['csrf']).encode()).hexdigest()} if session else {}),
                                          **({"computer": {"name": socket.gethostname(), "platform": platform.system()}} if session else {}),
@@ -1118,7 +1130,8 @@ class Handler(BaseHTTPRequestHandler):
                         return self.sync_watch(lambda: manager.history_sync(parts[2], sid, mode, options),
                                                lambda: manager.sync_watch_source(parts[2], sid), options)
                     read = lambda: manager.history_sync(parts[2], sid, mode, options)
-                    return self.sync_response(mode, options, read, notification_host, sid)
+                    return self.sync_response(mode, options, read, notification_host, sid,
+                                              provider=parts[2], entry=query.get('entry', [''])[0])
                 body = self.read_json() if write else ({'section': query.get('section', ['all'])[0],
                                                          'refresh': query.get('refresh') == ['true']}
                                                         if parts[3] == 'catalog' else
@@ -1881,7 +1894,10 @@ class Handler(BaseHTTPRequestHandler):
                         return self.sync_watch(lambda: bridge.timeline_read(thread_id, 'sync', sync_mode=mode, **options),
                                                lambda: bridge.sync_watch_source(thread_id), options)
                     read = lambda: bridge.timeline_read(thread_id, 'sync', sync_mode=mode, **options)
-                    return self.sync_response(mode, options, read, bridge.host, thread_id)
+                    location = query.get('host', ['local'])[0]
+                    entry = location if location.startswith(('wsl:', 'codex:')) else ''
+                    return self.sync_response(mode, options, read, bridge.host, thread_id,
+                                              entry=entry, location=location)
                 if action in ('timeline', 'conversation'):
                     return self.output(200, self.notification_page(
                         lambda: bridge.timeline_read(thread_id, limit=int(query.get('limit', ['20'])[0]), before=query.get('before', [None])[0],

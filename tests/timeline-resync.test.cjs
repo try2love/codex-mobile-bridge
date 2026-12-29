@@ -341,6 +341,26 @@ test('a late preview respects native visibility independently of connectivity',a
  f.document.hidden=false;sync.abort.abort();assert.equal(sync.previewActive(),false);
 });
 
+test('a foreground head suppresses only the exact confirmed first revision, never a write or approval',async()=>{
+ const {ChatTimelineSync}=syncProjection(),pages=[];
+ let ready;
+ const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{
+   host:{},enabled:true,watching:()=>true,recoverConnection:async()=>true,
+   starting:new Promise(resolve=>ready=resolve),ranges:new Map(),
+   read:async()=>({meta:{requests:['approve']}}),mergeRecent:page=>pages.push(page)
+ });
+ const first=sync.readChange({cursor:'stream.1'});
+ sync.value={updateCursor:'stream.1',meta:{requests:[]}};
+ ready();await first;assert.equal(pages.length,0);
+ await sync.readChange({cursor:'stream.2'});
+ assert.deepEqual(pages[0].meta.requests,['approve']);
+ await sync.afterWrite();assert.equal(pages.length,2);
+ await sync.readChange({cursor:'reconnected.1'});assert.equal(pages.length,3);
+ sync.value.meta.loadingHistory=true;
+ await sync.readChange({cursor:'stream.1'});assert.equal(pages.length,4);
+ await sync.readChange();assert.equal(pages.length,5);
+});
+
 test('a slow older range cannot delay either edge of an approval or replace a newer page',async()=>{
  const {ChatTimelineSync}=syncProjection(),requests=[],states=[];
  let release;

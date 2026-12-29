@@ -57,6 +57,7 @@ function carryChatSyncContext(current,previous){
 class ChatTimelineSync {
   constructor({target,initial,host}){
     Object.assign(this,{target,initial,host});
+    this.earlyUpdates=initial?.watch;
     this.abort=host.abort;this.rows=[];this.turns=new Map();this.processes=new Map();this.files=new Map();this.ranges=new Map();
     this.clearRevision=0;this.bodyReads=new Map();this.previewBodies=new Map();
     this.onClear=event=>{
@@ -511,7 +512,7 @@ class ChatTimelineSync {
       this.recent=page.index||[];this.recentRange=page.range;
     }
   }
-  cancelWatch(){this.unlisten?.();this.unlisten=null;this.loop=false;}
+  cancelWatch(){this.earlyUpdates?.cancel();this.earlyUpdates=null;this.unlisten?.();this.unlisten=null;this.loop=false;}
   resume(){
     this.restoreProcesses();
     this.needsRefresh=true;
@@ -535,9 +536,11 @@ class ChatTimelineSync {
   }
   updates(){
     if(this.loop||!this.target?.updates||this.abort.signal.aborted)return;
-    this.unlisten=window.BridgeUpdates?.listen(this.target.updates,()=>this.readChange(),{
-      catchUp:true,active:()=>this.watching(),failed:()=>{if(this.watching())this.host.status(timelineText('重新连接中'));},
-    });
+    const reader={changed:head=>this.readChange(head),catchUp:true,active:()=>this.watching(),
+      failed:()=>{if(this.watching())this.host.status(timelineText('重新连接中'));}};
+    const spec=this.target.follow?{...this.target.updates,follow:this.target.follow}:this.target.updates;
+    this.unlisten=this.earlyUpdates?.take(reader)||window.BridgeUpdates?.listen(spec,reader.changed,reader);
+    this.earlyUpdates=null;
     this.loop=!!this.unlisten;
     if(this.loop&&!this.target.offline&&window.BridgeHotOffline?.refreshReadState&&
        this.host.active()&&this.target.authorized?.()!==false&&!this.active())window.BridgeHotOffline.refreshReadState();
@@ -557,18 +560,25 @@ class ChatTimelineSync {
     const meta=this.value?.session||this.value?.meta;
     return !!meta&&!meta.loadingHistory&&!this.host.cached&&!this.deferred;
   }
-  async readChange(){
+  async readChange(head){
+    if(!this.dirty||this.nextHead)this.nextHead=head;
     this.dirty=true;
     if(this.reading)return;
     this.reading=true;
     try{
       while(this.dirty&&this.watching()&&!this.needsRefill){
         this.dirty=false;
+        const update=this.nextHead;this.nextHead=undefined;
         const write=this.writeRevision;
         try{
           if(this.starting)await this.starting;
           if(!this.watching())return;
           if(write!==this.writeRevision)continue;
+          if(update?.cursor&&this.enabled&&!this.needsRefresh&&!this.deferred&&!this.host.cached&&
+             update.cursor===this.value?.updateCursor&&!(this.value.session||this.value.meta)?.loadingHistory){
+            if(await this.recoverConnection()===false)return false;
+            continue;
+          }
           if(!this.enabled||this.needsRefresh){
             this.needsRefresh=false;await this.start('live');
           }else{

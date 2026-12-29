@@ -27,7 +27,7 @@ def digest(value):
 def parse_query(query):
     mode = query.get('mode', ['recent'])[0]
     fields = {
-        'recent': {'limit', 'turnLimit', 'ifVersion', 'known', 'omitTurn', 'indexOnly', 'heldText', 'frame'},
+        'recent': {'limit', 'turnLimit', 'ifVersion', 'known', 'omitTurn', 'indexOnly', 'heldText', 'frame', 'follow'},
         'older': {'limit', 'before', 'ifVersion', 'known', 'omitTurn', 'indexOnly'},
         'range': {'limit', 'start', 'end', 'ifVersion', 'known', 'omitTurn', 'indexOnly'},
         'process': {'key', 'limit', 'before', 'after', 'ifVersion', 'known', 'indexOnly'},
@@ -71,7 +71,7 @@ def parse_query(query):
                 raise ValueError('无效同步页大小')
             if name == 'turnLimit' and not 1 <= value <= 25:
                 raise ValueError('无效同步回合数')
-        elif not (_VERSION if name in ('version', 'ifVersion', 'frame') else _ITEM).fullmatch(value):
+        elif not (_VERSION if name in ('version', 'ifVersion', 'frame', 'follow') else _ITEM).fullmatch(value):
             if not (name == 'after' and value == 'latest'):
                 raise ValueError('无效同步游标')
         options[name] = value

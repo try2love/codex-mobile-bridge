@@ -14,7 +14,10 @@ window.BridgeUpdates=(()=>{
     clearTimeout(previous?.pollTimer);
     previous?.abort.abort();previous?.socket?.close();
   }
-  function dispatch(listener){
+  function dispatch(listener,head){
+    // A resume or local write always requires a fresh read. Coalesce stream
+    // hints only when they cannot erase that stronger invalidation.
+    if(!listener.dirty||listener.head)listener.head=head;
     listener.dirty=true;
     if(listener.busy||listener.retry)return;
     const current=context;
@@ -23,8 +26,9 @@ window.BridgeUpdates=(()=>{
       try{
         while(listener.dirty&&context===current&&listeners.has(listener)&&visible()&&listener.active()){
           listener.dirty=false;
+          const pending=listener.head;listener.head=undefined;
           let error,retry=false;
-          try{retry=await listener.changed()===false;}catch(value){error=value;retry=![400,401,403,404,405,410,422].includes(value?.status);}
+          try{retry=await listener.changed(pending)===false;}catch(value){error=value;retry=![400,401,403,404,405,410,422].includes(value?.status);}
           if(context!==current||!listeners.has(listener))return;
           if(!visible()||!listener.active()){listener.dirty=true;return;}
           if(error&&!window.BridgePageLifecycle?.cancelled(error))listener.failed?.(error);
@@ -39,18 +43,18 @@ window.BridgeUpdates=(()=>{
       }finally{listener.busy=false;if(context!==current&&listener.dirty&&listeners.has(listener)&&visible()&&listener.active())dispatch(listener);}
     })();
   }
-  function invalidate(listener){
+  function invalidate(listener,head){
     // A newer gateway revision is fresh evidence, not another retry of the
     // failed read. Do not hold it behind an older exponential backoff.
     clearTimeout(listener.retry);listener.retry=null;listener.failures=0;
-    dispatch(listener);
+    dispatch(listener,head);
   }
-  function listen(spec,changed,{active=()=>true,failed,catchUp=false}={}){
-    const listener={key:JSON.stringify(spec),changed,active,failed,catchUp};
-    listeners.add(listener);sync();
+  function listen(spec,changed,{active=()=>true,failed,catchUp=false,immediate=false}={}){
+    const listener={key:JSON.stringify(spec),changed,active,failed,catchUp,follow:!!spec.follow};
+    listeners.add(listener);sync(null,immediate);
     return ()=>{clearTimeout(listener.retry);listeners.delete(listener);sync();};
   }
-  function sync(event){
+  function sync(event,immediate=false){
     const ready=visible(),keys=new Set();
     for(const item of listeners){
       const resume=item.paused;
@@ -61,7 +65,10 @@ window.BridgeUpdates=(()=>{
       // announcing changes that happened while its reader was suspended.
       if((item.catchUp?resume:event?.type==='bridge-page-read-state')&&!context.rejectedSpecs.has(item.key)){
         if(item.catchUp)window.BridgeReadDiagnostics?.record('resume');
-        invalidate(item);
+        // A reload can paint the outgoing document once between beforeunload
+        // and pagehide. Wait for the new foreground stream in that document.
+        if(item.follow&&resume)item.resume=true;
+        else invalidate(item);
       }
     }
     const sorted=[...keys].sort();
@@ -69,17 +76,29 @@ window.BridgeUpdates=(()=>{
     if(key===desired&&(timer||connection?.key===key))return;
     clearTimeout(timer);timer=null;desired=key;
     if(!sorted.length){stop();preferStream=false;return;}
+    if(immediate){stop();void open(key,sorted);return;}
     // Hold the active stream until layout and provider changes settle.
     timer=setTimeout(()=>{stop();void open(key,sorted);},80);
   }
   async function open(key,allKeys){
     const current=context,stream=connection={key,abort:new AbortController()};
+    for(const item of listeners)if(item.resume&&allKeys.includes(item.key)){
+      item.resume=false;
+      if(item.active()&&!current.rejectedSpecs.has(item.key))invalidate(item);
+    }
     const activeKeys=allKeys.filter(value=>!current.rejectedSpecs.has(value));
     // The gateway accepts 16 specs per stream; excess topics use the same
     // scoped polling as undeclared topics until subscriptions are removed.
     const keys=activeKeys.filter(value=>current.topics.has(JSON.parse(value).kind)).slice(0,16);
     const legacy=activeKeys.filter(value=>!keys.includes(value));
-    const body=JSON.stringify({specs:keys.map(value=>JSON.parse(value))});
+    const specs=keys.map(value=>JSON.parse(value));
+    if(current.legacySession)for(const spec of specs)delete spec.follow;
+    const body=JSON.stringify({specs});
+    const downgrade=()=>{
+      if(!specs.some(spec=>spec.follow))return false;
+      current.legacySession=true;reopen=true;
+      return true;
+    };
     const matches=()=>connection===stream&&context===current&&!stream.abort.signal.aborted;
     const poll=pollKeys=>{
       if(!matches()||!visible())return;
@@ -114,7 +133,10 @@ window.BridgeUpdates=(()=>{
       const {changed,unavailable}=event;
       if(!Array.isArray(changed)||!Array.isArray(unavailable))throw Error('Invalid update event');
       if(changed.length)failures=0;
-      for(const index of changed)visit(index,invalidate);
+      for(const index of changed)visit(index,listener=>{
+        const head=specs[index]?.follow&&event.heads?.[index];
+        invalidate(listener,/^[0-9a-f]{16}\.[1-9]\d{0,15}$/.test(head?.cursor)?head:undefined);
+      });
       for(const index of unavailable)visit(index,item=>item.failed?.(Object.assign(Error('Update source unavailable'),{code:'source_unavailable'})));
       pollLegacy();
     };
@@ -210,6 +232,7 @@ window.BridgeUpdates=(()=>{
             throw error;
           }
           if(!received&&error.code===1008){
+            if(downgrade())return;
             clearTimeout(watchdog);stream.socket?.close();stream.socket=null;
             if(keys.length>1){
               const isolated=await isolate(keys,probeWs);
@@ -241,6 +264,7 @@ window.BridgeUpdates=(()=>{
         const value=await response.json().catch(()=>null);
         if(matches()&&(response.status===401||value?.authStatus==='revoked'))current.rejected(value?.authStatus);
       }
+      if(response.status===400&&downgrade())return;
       if(response.status===400&&keys.length>1){
         clearTimeout(watchdog);
         const isolated=await isolate(keys,probeHttp);
@@ -304,17 +328,21 @@ window.BridgeUpdates=(()=>{
     // silent after a network change; do not wait for its watchdog or backoff.
     stop();failures=0;preferStream=false;
     if(visible())for(const listener of listeners){
-      if(listener.active()&&!context.rejectedSpecs.has(listener.key)){listener.paused=false;invalidate(listener);}
+      if(listener.active()&&!context.rejectedSpecs.has(listener.key)){
+        listener.paused=false;
+        if(listener.follow)listener.resume=true;
+        else invalidate(listener);
+      }
     }
     sync();
   });
   window.addEventListener('bridge-page-read-state',sync);
   document.addEventListener('bridge-hot-offline',sync);
   document.addEventListener('visibilitychange',sync);
-  return {listen,sync,bind(csrf,rejected,topics){stop();context={csrf,rejected,topics:new Set(Array.isArray(topics)?topics:legacyTopics),rejectedSpecs:new Set()};failures=0;preferStream=false;unsupported=false;for(const listener of listeners){listener.dirty=false;listener.failures=0;}sync();},
+  return {listen,sync,canFollow:()=>context?.topics.has('session')&&!context.legacySession&&!unsupported,bind(csrf,rejected,topics){stop();context={csrf,rejected,topics:new Set(Array.isArray(topics)?topics:legacyTopics),rejectedSpecs:new Set()};failures=0;preferStream=false;unsupported=false;for(const listener of listeners){listener.resume=listener.dirty=false;listener.head=undefined;listener.failures=0;}sync();},
     suspend(){
       context=null;
-      for(const item of listeners)item.dirty=item.paused=false;
+      for(const item of listeners){item.resume=item.dirty=item.paused=false;item.head=undefined;}
       window.BridgePageLifecycle?.cancelChatReads?.();
       stop();
     }};

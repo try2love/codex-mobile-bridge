@@ -224,7 +224,13 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
       const query=new URLSearchParams({mode,...params});
       for(const [key,value] of known||[])query.append(key,value);
       if(scan)query.set('scan',scan);
-      const value=await target.request(target.url+(target.url.includes('?')?'&':'?')+query,undefined,signal,target.authorized,false,selected);
+      if(mode==='recent'&&target.follow&&window.BridgeUpdates?.canFollow?.())query.set('follow',target.follow);
+      let value;
+      try{value=await target.request(target.url+(target.url.includes('?')?'&':'?')+query,undefined,signal,target.authorized,false,selected);}
+      catch(error){
+        if(error.status!==400||!query.has('follow'))throw error;
+        target.follow=null;continue; // Gateway downgraded during this login.
+      }
       if(value)target.onTransfer?.(new TextEncoder().encode(JSON.stringify(value)).byteLength);
       if(patch){
         if(signal?.aborted||target.authorized?.()===false)return blocked();
@@ -380,6 +386,26 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
   const written=await cache.write(target.scope,mode,params,full,{source,title:target.title,legacyScope:target.legacyScope,validation:known});
   return written?.discarded?note('discarded'):full;
 }
+// Open the foreground subscription alongside cache lookup and renderer load.
+// Retain at most the latest notification until the selected timeline takes it.
+function beginChatUpdates(target,active){
+  const updates=window.BridgeUpdates;
+  if(!target.updates||target.offline||!window.BridgeChatSyncCache?.sessionEvents||
+     !updates?.canFollow?.()||!globalThis.crypto?.getRandomValues||
+     window.BridgeCloudWorkbench||window.BridgeSharedRelay||!active()||!chatSyncForeground())return;
+  const follow=Array.from(crypto.getRandomValues(new Uint8Array(12)),b=>b.toString(16).padStart(2,'0')).join('');
+  target.follow=follow;
+  let consumer,resolve;
+  const ready=new Promise(done=>{resolve=done;});
+  const stop=updates.listen({...target.updates,follow},async head=>{
+    const current=consumer||await ready;
+    if(current?.active())return current.changed(head);
+  },{catchUp:true,immediate:true,active:()=>consumer?consumer.active():active(),failed:error=>consumer?.failed(error)});
+  return {
+    take(reader){consumer=reader;resolve(reader);return stop;},
+    cancel(){if(!consumer){resolve(null);stop();}}
+  };
+}
 function beginSelectedChatSync(target,active){
   const token=target.focusToken=Symbol();
   let removedTurns,cancelled=false;
@@ -395,14 +421,15 @@ function beginSelectedChatSync(target,active){
   // An already authorized tab can read its local preview while loading the renderer.
   const mayPreview=()=>valid()&&chatSyncVisible()&&cache?.active(target.scope)&&cache.epoch===epoch&&
     cache.generation===generation;
+  const watch=beginChatUpdates(target,()=>valid()&&active());
   const preview=target.scope&&active()&&mayPreview()
     ?cache.localPreview(target.scope).catch(()=>null):null;
   const promise=readChatSync(target,'recent',{},'manual',()=>valid()&&active()&&chatSyncForeground(),undefined,preview)
     .then(page=>({page}),error=>({error}));
   return {
-    promise,preview,mayPreview,close,get removedTurns(){return removedTurns;},
+    promise,preview,mayPreview,close,watch,get removedTurns(){return removedTurns;},
     valid,
-    cancel(){cancelled=true;close();window.BridgeSyncPrefetch?.settled(target.scope,token);}
+    cancel(){cancelled=true;watch?.cancel();close();window.BridgeSyncPrefetch?.settled(target.scope,token);}
   };
 }
 async function prefetchChatSync(target){

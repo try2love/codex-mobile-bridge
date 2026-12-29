@@ -32,9 +32,16 @@ def parse_specs(body):
     values = body.get('specs') if isinstance(body, dict) and set(body) == {'specs'} else None
     if not isinstance(values, list) or not 1 <= len(values) <= 16:
         raise ValueError('Invalid update subscription count')
+    following = False
     for spec in values:
         kind = spec.get('kind') if isinstance(spec, dict) else None
-        if not isinstance(kind, str) or kind not in KINDS or set(spec) != KINDS[kind] | {'kind'}:
+        extra = set()
+        if kind == 'session' and 'follow' in spec:
+            if following or not isinstance(spec['follow'], str) or not re.fullmatch('[0-9a-f]{24}', spec['follow']):
+                raise ValueError('Invalid foreground session')
+            extra.add('follow')
+            following = True
+        if not isinstance(kind, str) or kind not in KINDS or set(spec) != KINDS[kind] | {'kind'} | extra:
             raise ValueError('Invalid update subscription')
         if kind in ('clients', 'notifications', 'quota-continuation', 'display-preferences'):
             continue
@@ -133,6 +140,8 @@ def serve(handler, write, auth, *, specs=None):
             handler.end_headers()
             server.release_request_slot()
 
+        follows = {i: server.updates.follow({k: v for k, v in spec.items() if k != 'follow'}, owner, spec['follow'], wake)
+                   for i, spec in enumerate(specs) if 'follow' in spec}
         previous, heartbeat = [0] * len(sources), time.monotonic()
         while not server.updates_closed.is_set() and not server.updates.closed:
             session = server.auth.get(token)
@@ -143,12 +152,14 @@ def serve(handler, write, auth, *, specs=None):
                 break
             wake.clear()
             now = time.monotonic()
-            changed, unavailable = [], []
+            changed, unavailable, heads = [], [], {}
             for index, (_, source) in enumerate(sources):
                 revision, failed = source.state
                 if revision != previous[index]:
                     previous[index] = revision
                     (unavailable if failed else changed).append(index)
+                    if not failed and follows.get(index):
+                        heads[index] = {'cursor': follows[index].cursor((revision, failed))}
             if changed or unavailable:
                 if not ws and not write:
                     if unavailable:
@@ -156,7 +167,10 @@ def serve(handler, write, auth, *, specs=None):
                     handler.wfile.write(b'data: changed\n\n')
                     heartbeat = now + 12
                     continue
-                data = json.dumps({'changed': changed, 'unavailable': unavailable}, separators=(',', ':')).encode('ascii')
+                event = {'changed': changed, 'unavailable': unavailable}
+                if heads:
+                    event['heads'] = heads
+                data = json.dumps(event, separators=(',', ':')).encode('ascii')
                 handler.wfile.write(websocket.frame(1, data) if ws else b'data: ' + data + b'\n\n')
                 heartbeat = now + 12
             elif now >= heartbeat:

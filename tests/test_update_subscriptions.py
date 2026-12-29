@@ -46,6 +46,62 @@ class UpdateSubscriptionTests(unittest.TestCase):
             self.assertIn(f' {result} '.encode(), header.splitlines()[0])
             conn.close()
 
+    def test_first_recent_receipt_precedes_concurrent_approval_and_is_bound_to_one_stream(self):
+        auth = self.login()
+        token = 'd' * 24
+        spec = dict(kind='session', provider='codex', host='local', entry='', id=support.THREAD, follow=token)
+        path = f'/api/sessions/{support.THREAD}/sync?mode=recent&follow={token}'
+        changed = threading.Event()
+        observed = threading.Event()
+
+        def source(_, topic, owner):
+            self.assertNotIn('follow', topic)
+            def probe():
+                if changed.is_set():
+                    observed.set()
+                return changed.is_set()
+            return probe, None, .01
+
+        def read(*args, **kwargs):
+            self.assertNotIn('follow', kwargs)
+            changed.set()
+            self.assertTrue(observed.wait(1))
+            return {'sourceVersion': 'f' * 24, 'index': [], 'meta': {'requests': []}}
+
+        def subscribe():
+            conn, _ = self.websocket(auth)
+            wire.TerminalSocketTests.send(conn, {'specs': [spec]})
+            return conn, wire.TerminalSocketTests.receive(conn)[1]['heads']['0']['cursor']
+
+        self.server.bridge.timeline_read = Mock(side_effect=read)
+        with patch('bridge.api.updates.source_for', source):
+            first, cursor = subscribe()
+            self.assertEqual(self.request('GET', path)[0], 401)
+            reply = self.request('GET', path, headers=auth)[2]
+            self.assertEqual(reply['updateCursor'], cursor)
+            next_cursor = wire.TerminalSocketTests.receive(first)[1]['heads']['0']['cursor']
+            self.assertNotEqual(cursor, next_cursor)
+            self.assertEqual(self.request('GET', path, headers=auth)[2]['updateCursor'], next_cursor)
+            self.assertNotIn('updateCursor', self.request('GET', path, headers=self.login())[2])
+            second, resumed = subscribe()
+            self.assertNotEqual(resumed, next_cursor)
+            first.close()
+            second.close()
+
+    def test_follow_is_one_optional_session_field_only(self):
+        from bridge.api.updates import parse_specs
+        from bridge.features.sessions.sync import parse_query
+        spec = dict(kind='session', provider='antigravity', host='local', entry='', id='test', follow='a' * 24)
+        for invalid in ('', ['x'], True, 'A' * 24, '0' * 23, 'a' * 25):
+            with self.assertRaises(ValueError):
+                parse_specs({'specs': [dict(spec, follow=invalid)]})
+        for specs in ([spec, spec], [dict(kind='notifications', follow='a' * 24)]):
+            with self.assertRaises(ValueError):
+                parse_specs({'specs': specs})
+        for query in (dict(follow=['1']), dict(follow=['a' * 24] * 2), dict(follow=['a' * 24], mode=['older'])):
+            with self.assertRaises(ValueError):
+                parse_query(query)
+
     def test_shared_probes_idle_changes_reconnect_and_revocation(self):
         auth = self.login()
         revision = 0

@@ -481,3 +481,31 @@ test('WebSocket 1008 for one rejected topic isolates it and keeps healthy topics
   assert.equal(counts.clients>=2&&counts.list>=2,true);
   f.updates.suspend();await tick();assert.equal(f.timers.size,0);
 });
+
+test('a selected session opens immediately, discards an outgoing reload and downgrades without losing its watch',async()=>{
+ const sockets=[];
+ class WebSocket {
+  constructor(){sockets.push(this);}
+  send(data){this.spec=JSON.parse(data).specs[0];}
+  close(){}
+  push(value){this.onmessage({data:JSON.stringify({changed:[0],unavailable:[],heads:{0:value}})});}
+ }
+ const f=fixture({WebSocket}),seen=[],spec={kind:'session',id:'one',follow:'a'.repeat(24)};
+ f.updates.bind('csrf',assert.fail,['session']);
+ const stop=f.updates.listen(spec,head=>seen.push(head?.cursor),{immediate:true,catchUp:true});
+ await tick();
+ const first=sockets[0];first.onopen();assert.equal(first.spec.follow,spec.follow);
+ first.push({cursor:'0123456789abcdef.1'});await tick();
+ assert.deepEqual(seen,['0123456789abcdef.1']);
+ f.window.BridgePageLifecycle={canRead:()=>false};f.window.dispatchEvent(new Event('bridge-page-read-state'));
+ f.window.BridgePageLifecycle={canRead:()=>true};f.window.dispatchEvent(new Event('bridge-page-read-state'));
+ f.window.dispatchEvent(new Event('pagehide'));await tick();assert.equal(seen.length,1);
+ f.window.dispatchEvent(new Event('pageshow'));await f.open();
+ assert.equal(seen.length,2);assert.equal(seen.at(-1),undefined);
+ sockets[1].onclose({code:1008});await tick();
+ assert.equal(f.updates.canFollow(),false);sockets[2].onopen();
+ assert.deepEqual(sockets[2].spec,{kind:'session',id:'one'});
+ sockets[2].push({cursor:'0123456789abcdef.1'});await tick();
+ assert.equal(seen.at(-1),undefined);
+ stop();
+});

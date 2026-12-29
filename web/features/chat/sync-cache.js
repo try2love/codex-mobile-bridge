@@ -168,6 +168,7 @@
     }
     async bind(auth){
       const sync=auth?.sessionSync,valid=sync?.version===1&&/^[a-f0-9]{32}$/.test(sync.gatewayId)&&/^[a-f0-9]{64}$/.test(sync.identity);
+      this.sessionEvents=valid&&auth.sessionEvents===1;
       const tag=auth?.listCacheIdentity||'';
       if(this.owner?.gatewayId===sync?.gatewayId&&this.owner?.identity===sync?.identity&&tag===this.login&&valid)return;
       this.generation++;this.verified.clear();this.seeded.clear();this.scopes.clear();this.resident.clear();this.runningScope=null;
