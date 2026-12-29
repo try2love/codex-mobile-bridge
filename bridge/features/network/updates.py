@@ -1,4 +1,5 @@
 """Share passive change probes and keep only the latest revision."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import secrets
 import threading
@@ -75,6 +76,8 @@ class SessionFollow:
         self.listener = listener
         self.source = source
         self.stream = secrets.token_hex(8)
+        self.reader = None
+        self.slow = False
 
     def cursor(self, state):
         revision, failed = state
@@ -90,6 +93,9 @@ class UpdateBroker:
         self.closed = False
         self.joined = threading.Condition(self.lock)
         self.followers = {}
+        # Never let slow native readers queue up or delay other topics.
+        self.readers = ThreadPoolExecutor(max_workers=4, thread_name_prefix='session-update')
+        self.reader_slots = threading.BoundedSemaphore(4)
 
     @staticmethod
     def _key(spec, owner):
@@ -108,6 +114,23 @@ class UpdateBroker:
             follow = self.followers.get(key)
         if follow and not self.closed and follow.source.ready.wait(max(0, deadline - time.monotonic())):
             return follow
+
+    def delta(self, follow, reader, cursor):
+        if follow.slow or not self.reader_slots.acquire(blocking=False):
+            return None
+        try:
+            task = self.readers.submit(reader.prepare, cursor)
+        except RuntimeError:
+            self.reader_slots.release()
+            return None
+        task.add_done_callback(lambda _: self.reader_slots.release())
+        try:
+            return task.result(timeout=.08)
+        except TimeoutError:
+            follow.slow = True
+        except Exception:
+            # The ordinary authorized read remains responsible for errors.
+            return None
 
     def sole_listener_check(self, spec, *, owner):
         """Return a guard only for a single viewer. Recheck before skipping a broadcast."""
@@ -173,6 +196,7 @@ class UpdateBroker:
         with self.lock:
             self.closed = True
             self.followers.clear()
+            self.readers.shutdown(wait=False, cancel_futures=True)
             self.joined.notify_all()
             for source in self.sources.values():
                 source.stop.set()

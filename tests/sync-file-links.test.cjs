@@ -1159,3 +1159,31 @@ test('a discarded gateway window retries once with explicit versions and honors 
  assert.equal(next.rows[0].text,f.row.text);
  assert.equal(next.meta.access.canSend,false);
 });
+
+test('in-stream edits require an unbroken foreground receipt and cannot replace permissions or a different reply',async()=>{
+ const f=await fixture(),tag=n=>String(n).repeat(24),cursor=n=>'0123456789abcdef.'+n;
+ const target={scope:f.scope,follow:tag(1),authorized:()=>true};
+ const row={...f.row,text:'读😀',bodyChars:2,bodyHash:tag(1),version:tag(2),truncated:false,turnStatus:'inProgress'};
+ const page={version:tag(3),sourceVersion:tag(4),frame:tag(5),warm:true,updateCursor:cursor(1),bodySync:1,rows:[row],
+   index:[{key:row.key,turnId:row.turnId,role:row.role,version:row.version,turnStatus:row.turnStatus}],
+   meta:{sequence:1,access:{canSend:false}},files:[],turns:[]};
+ f.cache.write=async()=>null;
+ const recent=()=>f.cache.onlinePage(f.scope,'recent',{},page,f.cache.onlineKnown(f.scope,'recent',{},'manual'));
+ const base=recent(),delta={from:cursor(1),baseFrame:tag(5),baseSource:tag(4),baseVersion:tag(3),
+   frame:tag(6),sourceVersion:tag(7),version:tag(8),sequence:2,meta:{access:{canSend:true}},
+   edit:{key:row.key,turnId:row.turnId,text:'完',bodyBase:row.version,textOffset:2,truncated:false,bodyChars:3,bodyHash:tag(9),
+     version:tag(7),role:'user',attachments:[{path:'invalid'}]}};
+ const apply=(changes={},at=cursor(2))=>f.window.BridgeChatSync.change(target,base,{cursor:at,delta:{...delta,...changes}});
+ for(const k of ['from','baseFrame','baseVersion','baseSource','version','sourceVersion','frame'])assert.equal(apply({[k]:null}),undefined);
+ for(const at of ['another.2',cursor(1),'1123456789abcdef.2'])assert.equal(apply({},at),undefined);
+ for(const change of [{turnId:'other'},{key:'other'},{textOffset:3},{version:row.version},{truncated:true},{bodyTail:1},{bodyChars:4}])
+  assert.equal(apply({edit:{...delta.edit,...change}}),undefined);
+ target.authorized=()=>false;assert.equal(apply(),undefined);target.authorized=()=>true;
+ const next=apply();
+ assert.equal(next.rows[0].text,'读😀完');
+ assert.equal(next.rows[0].role,'assistant');assert.equal(next.rows[0].attachments,undefined);
+ assert.equal(next.meta.sequence,2);assert.equal(next.meta.access.canSend,false);
+ assert.equal(next.updateCursor,cursor(2));assert.equal(apply(),undefined);
+ recent();f.cache.cleared({[f.scope]:['turn']},false);assert.equal(apply(),undefined);
+ recent();f.cache.requireValidation();assert.equal(apply(),undefined);
+});

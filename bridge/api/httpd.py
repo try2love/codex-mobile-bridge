@@ -56,7 +56,7 @@ from bridge.api.mermaid_render import SHELL_PATH as MERMAID_SHELL_PATH, shell_cs
 LOG = logging.getLogger(__name__)
 from bridge.features.endpoints.registry import codex_list_hosts
 from bridge.api.assets import STATIC, FONT_ROUTE, PDF_CMAP_ROUTE, PDF_FONT_ROUTE, VERSION_KEY, served_asset_bytes
-from bridge.api import updates as update_api, cloud_updates
+from bridge.api import updates as update_api, cloud_updates, session_events
 from bridge.features.network.updates import UpdateBroker
 
 
@@ -277,11 +277,11 @@ class GatewayServer(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def sync_response(self, mode, options, read, host, thread_id, *, provider='codex', entry='', location='local'):
+    def sync_response(self, mode, options, target, read, host, thread_id, *, provider='codex', entry='', location='local'):
         if mode == 'recent':
             frame = options.pop('frame', None)
             token = options.pop('follow', None)
-            scope = cursor = None
+            scope = cursor = follow = reader = None
             resume = options.pop('resume', False)
             if token and not options.get('indexOnly'):
                 spec = dict(kind='session', provider=provider, entry=entry, host=location, id=thread_id)
@@ -297,30 +297,23 @@ class Handler(BaseHTTPRequestHandler):
                     # Like the notification checkpoint this must precede the
                     # read: a concurrent change still requires reconciliation.
                     cursor = follow.cursor(follow.source.state)
-            page = self.notification_page(read, host, thread_id)
+                    if cursor and not follow.slow:
+                        reader = session_events.reader(self.server, scope, target, host, read, options)
+                        follow.reader = reader
+            page = self.notification_page(lambda: read(options), host, thread_id)
             result = pack_recent(page, frame, options.get('known'))
             if scope and self.server.recent_windows.remember(scope, page, result.get('frame')):
                 result = {**result, 'warm': True}
             if cursor and result.get('sourceVersion') and not result.get('pending'):
                 result = {**result, 'updateCursor': cursor}
+                if reader and follow.reader is reader:
+                    reader.confirm(page, cursor, result.get('frame'), options.get('prefix', {}))
             return self.output(200, result)
-        result = read()
+        result = read(options)
         return self.output(200, pack_body(result, options) if mode == 'body' else result)
 
     def notification_page(self, read, host, thread_id):
-        # Capture before the history read: a notification arriving during it
-        # has not necessarily been displayed and must stay unread.
-        mobile = self.server.notifications.mobile if self.server.notifications else None
-        checkpoint = mobile.checkpoint() if mobile else None
-        result = read()
-        if checkpoint is None or not thread_id or not isinstance(result, dict) or result.get('pending'):
-            return result
-        bookmark = {**checkpoint, 'host': host, 'threadId': thread_id}
-        if isinstance(result.get('session'), dict):
-            return {**result, 'notificationRead': bookmark}
-        if isinstance(result.get('meta'), dict):
-            return {**result, 'meta': {**result['meta'], 'notificationRead': bookmark}}
-        return result
+        return session_events.notification_page(self.server, read, host, thread_id)
 
     def desktop_context(self, provider, query, *, require_enabled=True):
         """Resolve explicit entries once; unknown entries never use defaults."""
@@ -376,14 +369,14 @@ class Handler(BaseHTTPRequestHandler):
         self.output(401, {'error': '请登录', 'code': 'unauthenticated', 'authStatus': self.rejection()})
         return False
 
-    def record_session_bytes(self, count, data=None):
-        meter = getattr(self, '_session_meter', None)
+    def record_session_bytes(self, count, data=None, *, stream_meter=None):
+        meter = stream_meter or getattr(self, '_session_meter', None)
         if not meter or not count:
             return
         title = method = host_label = ''
         reused_bytes = 0
         if isinstance(data, dict):
-            if urlsplit(self.path).path.endswith('/sync') and type(data.get('reusedBytes')) is int:
+            if (stream_meter or urlsplit(self.path).path.endswith('/sync')) and type(data.get('reusedBytes')) is int:
                 reused_bytes = max(0, data['reusedBytes'])
             for view in (data.get('session'), data.get('meta'), data):
                 if not isinstance(view, dict):
@@ -1141,8 +1134,8 @@ class Handler(BaseHTTPRequestHandler):
                     if mode == 'watch':
                         return self.sync_watch(lambda: manager.history_sync(parts[2], sid, mode, options),
                                                lambda: manager.sync_watch_source(parts[2], sid), options)
-                    read = lambda: manager.history_sync(parts[2], sid, mode, options)
-                    return self.sync_response(mode, options, read, notification_host, sid,
+                    read = lambda params: manager.history_sync(parts[2], sid, mode, params)
+                    return self.sync_response(mode, options, manager, read, notification_host, sid,
                                               provider=parts[2], entry=query.get('entry', [''])[0])
                 body = self.read_json() if write else ({'section': query.get('section', ['all'])[0],
                                                          'refresh': query.get('refresh') == ['true']}
@@ -1905,10 +1898,10 @@ class Handler(BaseHTTPRequestHandler):
                     if mode == 'watch':
                         return self.sync_watch(lambda: bridge.timeline_read(thread_id, 'sync', sync_mode=mode, **options),
                                                lambda: bridge.sync_watch_source(thread_id), options)
-                    read = lambda: bridge.timeline_read(thread_id, 'sync', sync_mode=mode, **options)
+                    read = lambda params: bridge.timeline_read(thread_id, 'sync', sync_mode=mode, **params)
                     location = query.get('host', ['local'])[0]
                     entry = location if location.startswith(('wsl:', 'codex:')) else ''
-                    return self.sync_response(mode, options, read, bridge.host, thread_id,
+                    return self.sync_response(mode, options, bridge, read, bridge.host, thread_id,
                                               entry=entry, location=location)
                 if action in ('timeline', 'conversation'):
                     return self.output(200, self.notification_page(

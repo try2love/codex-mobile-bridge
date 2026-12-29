@@ -399,6 +399,52 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
   const written=await cache.write(target.scope,mode,params,full,{source,title:target.title,legacyScope:target.legacyScope,validation:known});
   return written?.discarded?note('discarded'):full;
 }
+// Reconstruct only a proved assistant edit. All controls come from the
+// preceding authorized page, which the server compared in full. A mismatch
+// (including an evicted body or a skipped frame) falls back to a normal read.
+function applyChatUpdate(target,base,update){
+  const cache=window.BridgeChatSyncCache,delta=update?.delta,edit=delta?.edit,scope=target.scope;
+  if(!edit||!target.follow||!base?.updateCursor||base.updateCursor!==delta.from||
+     base.version!==delta.baseVersion||base.sourceVersion!==delta.baseSource||
+     base.frame!==delta.baseFrame||!cache?.active(scope)||!chatSyncForeground()||
+     target.offline||window.OfflineChatReader?.enabled||target.authorized?.()===false)return;
+  const version=value=>typeof value==='string'&&/^[0-9a-f]{24}$/.test(value);
+  const cursor=/^([0-9a-f]{16})\.([1-9]\d{0,15})$/;
+  const before=cursor.exec(delta.from),after=cursor.exec(update.cursor);
+  if(!before||!after||before[1]!==after[1]||Number(before[2])>=Number(after[2]))return;
+  if(![delta.baseFrame,delta.baseVersion,delta.baseSource,delta.version,delta.sourceVersion,delta.frame,
+       edit.version,edit.bodyHash].every(version)||typeof edit.text!=='string'||typeof edit.truncated!=='boolean'||
+     !Number.isSafeInteger(edit.bodyChars)||edit.bodyChars<0||
+     delta.sequence!==undefined&&!Number.isSafeInteger(delta.sequence))return;
+  const memory=cache.resident.get(scope),frame=memory?.frame;
+  if(frame?.token!==base.frame||memory.bodyEpoch!==cache.epoch||memory.bans.size||
+     !frame.index.every(item=>memory.rows.get(item.key)?.version===item.version))return;
+  const prior=base.rows?.find(row=>row.key===edit.key);
+  if(prior?.role!=='assistant'||prior.turnId!==edit.turnId||!['inProgress','active'].includes(prior.turnStatus)||
+     prior.version===edit.version||prior.version!==memory.rows.get(edit.key)?.version||prior.attachments?.length||prior.interaction||
+     edit.bodyBase!==undefined&&(edit.bodyBase!==prior.version||!edit.textOffset)||
+     edit.bodyTail!==undefined&&(!edit.truncated||typeof edit.bodyTail!=='string'||edit.bodyBase!==prior.version))return;
+  const known=cache.onlineKnown(scope,'recent',{},'live');
+  if(known.skip)return;
+  known.frame=frame;
+  const row={...prior};
+  for(const name of ['bodyBase','bodyTail','baseChars','tailFiles','textOffset','totalChars','textLength','byteLength'])
+    delete row[name];
+  for(const name of ['text','version','truncated','bodyHash','bodyChars','textOffset','bodyBase','bodyTail',
+    'totalChars','textLength','byteLength'])if(edit[name]!==undefined)row[name]=edit[name];
+  const wire={...base,version:delta.version,sourceVersion:delta.sourceVersion,updateCursor:update.cursor,
+    frame:delta.frame,baseFrame:delta.baseFrame,rows:[row],reusedBytes:delta.reusedBytes,notModified:false};
+  if(delta.sequence!==undefined)wire.meta={...base.meta,sequence:delta.sequence};
+  if(!chatRestoreFrame(wire,known)||!chatRestorePrefixes(wire,known))return;
+  if(row.truncated?row.bodyBase!==prior.version||!row.bodyTail||row.baseChars===undefined:
+     row.bodyChars!==chatScalarLength(row.text)||row.bodyTail!==undefined)return;
+  const page=cache.onlinePage(scope,'recent',{},wire,known);
+  if(!page||page.discarded)return;
+  const displayed=!!window.CodexBridgeNativeOffline;
+  void cache.write(scope,'recent',{},displayed?page:wire,{source:'live',title:target.title,validation:known,displayed}).catch(()=>{});
+  return page;
+}
+
 // Open the foreground subscription alongside cache lookup and renderer load.
 // Retain at most the latest notification until the selected timeline takes it.
 function beginChatUpdates(target,active){
@@ -461,4 +507,4 @@ async function prefetchChatSync(target){
   }
   return page;
 }
-window.BridgeChatSync={visible:chatSyncVisible,foreground:chatSyncForeground,scope:chatSyncScope,read:readChatSync,begin:beginSelectedChatSync,prefetch:prefetchChatSync};
+window.BridgeChatSync={visible:chatSyncVisible,foreground:chatSyncForeground,scope:chatSyncScope,read:readChatSync,change:applyChatUpdate,begin:beginSelectedChatSync,prefetch:prefetchChatSync};

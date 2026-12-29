@@ -32,3 +32,28 @@ class RecentWindowTests(unittest.TestCase):
                         dict(params, frame=['wrong']), dict(params, resume=['0']), {'resume': ['1']}):
             with self.assertRaises(ValueError):
                 parse_query(invalid)
+
+
+class ReplyFrameTests(unittest.TestCase):
+    def test_structural_edits_large_events_and_changed_control_are_never_spliced(self):
+        from bridge.features.sessions import sync
+        from bridge.features.sessions.recent import ReplyFrame
+        from test_session_sync import IncrementalBodyTests
+        live = IncrementalBodyTests.live
+        previous = sync.read(live('text'), 'recent')
+        initial = sync.pack_recent(previous, None, {})
+        base = ReplyFrame.capture(previous, 'stream.1', initial['frame'], {})
+        def edit(text='text!'):
+            return sync.read(live(text), 'recent', known=base.known, prefix=base.prefixes)
+        self.assertEqual(base.change(edit(), 'stream.2')[1]['edit']['text'], '!')
+        for key, value in (('requests', [{'id': 'approval'}]), ('draftAccountIdentity', 'changed'),
+                           ('access', {'canApprove': True}), ('status', 'idle'), ('notificationRead', {'revision': 2})):
+            page = edit()
+            page['meta'][key] = value
+            self.assertIsNone(base.change(page, 'stream.2'), key)
+        for key, value in (('files', [{'path': 'file'}]), ('version', None), ('sourceVersion', None)):
+            self.assertIsNone(base.change(dict(edit(), **{key: value}), 'stream.2'), key)
+        page = edit()
+        page['turns'][0]['status'] = 'completed'
+        self.assertIsNone(base.change(page, 'stream.2'))
+        self.assertIsNone(base.change(edit('text' + '🙂' * 1000), 'stream.2'))

@@ -88,6 +88,116 @@ class UpdateSubscriptionTests(unittest.TestCase):
             first.close()
             second.close()
 
+    def test_authorized_foreground_edit_is_shared_by_agents_but_never_by_scope_or_permission_state(self):
+        from bridge.features.sessions import sync
+        from test_session_sync import projection
+        auth = self.login()
+        self.server.bridge.local = True
+        manager = Mock()
+        manager.binding_epochs = dict.fromkeys(('claude', 'zcode', 'deepseek', 'antigravity'), 0)
+        manager.resolve_instance.return_value = manager
+        self.server.desktop_sessions = manager
+        self.server.desktop_uploads = None
+        text, requests, sequence = '', [], 0
+
+        def read(options):
+            timeline = projection([{'id': 'turn', 'status': 'inProgress', 'messages': [
+                {'id': 'in', 'role': 'user', 'text': 'fixture'},
+                {'id': 'out', 'role': 'assistant', 'kind': 'agentMessage', 'text': text}]}],
+                sequence=sequence, requests=requests)
+            return sync.read(timeline, 'recent', **options)
+
+        def codex_read(sid, mode, sync_mode, **params):
+            self.assertEqual((mode, sync_mode), ('sync', 'recent'))
+            return read(params)
+
+        def desktop_read(provider, sid, mode, params):
+            self.assertEqual(mode, 'recent')
+            return {**read(params), 'session': {'id': sid, 'status': 'running', 'requests': requests}}
+
+        self.server.bridge.timeline_read = codex_read
+        manager.history_sync.side_effect = desktop_read
+
+        def push(conn, spec):
+            source = self.server.updates.sources[self.server.updates._key(spec, None)]
+            source.publish()
+            return wire.TerminalSocketTests.receive(conn)[1]['heads']['0']
+
+        with patch('bridge.api.updates.source_for', return_value=(lambda: 0, None, 60)):
+            for target in ('codex', 'antigravity', 'claude', 'deepseek', 'zcode', 'deepseek:cli', 'claude:cli'):
+                with self.subTest(target=target):
+                    provider = target.split(':')[0]
+                    entry = provider + ':' + 'a' * 32 if ':' in target else ''
+                    spec = dict(kind='session', provider=provider, host='local', entry=entry, id=support.THREAD)
+                    token = os.urandom(12).hex()
+                    path = (f'/api/sessions/{support.THREAD}/sync?host=local' if provider == 'codex' else
+                            f'/api/desktop-sessions/{provider}/sync?sessionId={support.THREAD}')
+                    path += ('&entry=' + entry if entry else '') + '&mode=recent&follow=' + token
+                    text, requests, sequence = '私有文本' * 8001, [], 1
+                    conn, _ = self.websocket(auth)
+                    wire.TerminalSocketTests.send(conn, {'specs': [dict(spec, follow=token)]})
+                    first = wire.TerminalSocketTests.receive(conn)[1]['heads']['0']
+                    self.assertNotIn('delta', first)
+                    status, _, page = self.request('GET', path, headers=auth)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(page.get('updateCursor'), first['cursor'])
+                    text += '新增😀'
+                    sequence += 1
+                    head = push(conn, spec)
+                    self.assertIn('delta', head)
+                    self.assertNotIn('私有文本', str(head))
+                    self.assertEqual(head['delta']['from'], page['updateCursor'])
+                    self.assertEqual(head['delta']['baseFrame'], page['frame'])
+                    self.assertEqual(head['delta']['edit']['bodyTail'], '新增😀')
+                    text += '新'
+                    sequence += 1
+                    again = push(conn, spec)
+                    self.assertEqual(again['delta']['from'], head['cursor'])
+                    self.assertEqual(again['delta']['edit']['bodyTail'], '新')
+                    requests = [{'id': 'private-approval'}]
+                    text += 'changed'
+                    control = push(conn, spec)
+                    self.assertEqual(set(control), {'cursor'})
+                    self.assertEqual(self.request('GET', path, headers=auth)[2]['meta']['requests'], requests)
+                    requests = []
+                    self.request('GET', path, headers=auth)
+                    if provider != 'codex':
+                        before = manager.history_sync.call_count
+                        manager.binding_epochs[provider] += 1
+                        text += 'rebound'
+                        self.assertNotIn('delta', push(conn, spec))
+                        self.assertEqual(manager.history_sync.call_count, before)
+                    conn.close()
+
+    def test_revocation_during_a_foreground_projection_never_emits_text(self):
+        from bridge.features.sessions import sync
+        from test_session_sync import IncrementalBodyTests
+        auth = self.login()
+        self.server.bridge.local = True
+        spec = dict(kind='session', provider='codex', host='local', entry='', id=support.THREAD)
+        token = 'c' * 24
+        path = f'/api/sessions/{support.THREAD}/sync?mode=recent&follow={token}'
+        text = 'start'
+
+        def read(_sid, _type, sync_mode, **options):
+            if text != 'start':
+                self.server.auth.logout(auth['Cookie'].split('=', 1)[1])
+            return sync.read(IncrementalBodyTests.live(text), sync_mode, **options)
+
+        self.server.bridge.timeline_read = read
+        with patch('bridge.api.updates.source_for', return_value=(lambda: 0, None, 60)):
+            conn, _ = self.websocket(auth)
+            wire.TerminalSocketTests.send(conn, {'specs': [dict(spec, follow=token)]})
+            wire.TerminalSocketTests.receive(conn)
+            self.assertEqual(self.request('GET', path, headers=auth)[0], 200)
+            text += 'secret'
+            self.server.updates.sources[self.server.updates._key(spec, None)].publish()
+            opcode, data = wire.TerminalSocketTests.receive(conn)
+            if opcode == 1:
+                self.assertEqual(set(data['heads']['0']), {'cursor'})
+                opcode, data = wire.TerminalSocketTests.receive(conn)
+            self.assertEqual((opcode, data), (8, struct.pack('!H', 4401)))
+
     def test_follow_is_one_optional_session_field_only(self):
         from bridge.api.updates import parse_specs
         from bridge.features.sessions.sync import parse_query

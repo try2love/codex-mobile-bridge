@@ -549,6 +549,7 @@ class ChatTimelineSync {
     // Preserve the watch, open processes and scroll anchor. A page requested
     // before the receipt can't restore the old model or an answered approval.
     this.writeRevision=(this.writeRevision||0)+1;
+    if(this.value?.updateCursor)this.value={...this.value,updateCursor:null};
     if(this.watching()&&!this.needsRefill)return this.readChange();
     if(this.needsRefill&&this.watching())return this.latest();
     this.needsRefresh=true;
@@ -583,7 +584,10 @@ class ChatTimelineSync {
             this.needsRefresh=false;await this.start('live');
           }else{
             this.host.readFeedback?.begin('live');
-            const page=await this.read('recent',{},'live');
+            const edit=update?.delta&&!this.deferred&&!this.host.cached&&
+              window.BridgeChatSync.change?.(this.target,this.value,update);
+            if(!edit&&update?.delta)window.BridgeChatSyncCache?.warm?.delete(this.target.scope);
+            const page=edit||await this.read('recent',{},'live');
             if(write!==this.writeRevision)continue;
             // A successful read also refreshes connection metadata and clears
             // transient transport notices when the transcript is unchanged.
