@@ -849,10 +849,10 @@ class GitWorkspace:
                             'subject': subject, 'refs': refs})
         return {'commits': commits[:limit], 'hasMore': len(commits) > limit, 'scope': state['scope']}
 
-    def commit_detail(self, revision):
+    def commit_detail(self, revision, first_diff=False):
+        self.revision(revision)
         context = self.repository_context()
         if not context['available']: raise ValueError(context['message'])
-        self.revision(revision)
         code, raw, truncated = self.run(['show', '-s', '--format=%H%x00%P%x00%an%x00%aI%x00%B', revision, '--'], MAX_PREVIEW)
         if code or truncated: raise ValueError('提交详情不可读取')
         oid, parents, author, date, message = raw.decode('utf-8', 'replace').split('\0', 4)
@@ -870,13 +870,27 @@ class GitWorkspace:
             entries.append({'path': path[len(self.prefix):], 'oldPath': old[len(self.prefix):] if old and old.startswith(self.prefix) else None,
                             'change': change[0], 'oldId': old_id if not old or old.startswith(self.prefix) else '0' * len(old_id),
                             'newId': new_id, 'submodule': old_mode == '160000' or mode == '160000'})
-        return {'id': oid, 'parents': parents, 'author': author, 'date': date, 'message': message.rstrip(), 'entries': entries}
+        detail = {'id': oid, 'parents': parents, 'author': author, 'date': date, 'message': message.rstrip(), 'entries': entries}
+        if first_diff and entries:
+            try:
+                detail['firstDiff'] = self._entry_diff(entries[0])
+            except (ValueError, PermissionError) as error:
+                # A missing blob must not hide the rest of a readable commit.
+                detail['firstDiffError'] = str(error)
+        return detail
 
     def historical_diff(self, revision, path):
         self.workspace.parts(path)
         detail = self.commit_detail(revision)
         entry = next((entry for entry in detail['entries'] if entry['path'] == path), None)
         if not entry: raise ValueError('文件不属于此提交的项目变更')
+        return self._entry_diff(entry)
+
+    def _entry_diff(self, entry):
+        # Both callers select from the server's project-scoped diff-tree. No
+        # client-supplied object ID can authorize reading a blob.
+        path = entry['path']
+        self.workspace.parts(path)
         result = {'path': path, 'oldPath': entry['oldPath'], 'kind': 'diff'}
         if entry['submodule']: return {**result, 'kind': 'submodule'}
         before = b'' if set(entry['oldId']) == {'0'} else self.blob(entry['oldId'])

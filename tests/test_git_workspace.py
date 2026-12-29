@@ -257,6 +257,31 @@ class GitWorkspaceTests(unittest.TestCase):
         with self.assertRaises(ValueError): work.commit_detail('--all')
         self.assertEqual(len(work.branches()['branches']), 2)
 
+    def test_commit_can_include_first_scoped_diff_from_the_same_tree(self):
+        child = self.root / 'sub'; child.mkdir()
+        (child / 'one.txt').write_text('inside\n')
+        (child / 'two.txt').write_text('second\n')
+        self.baseline()
+        revision = self.git('rev-parse', 'HEAD').stdout.decode().strip()
+        git = GitWorkspace(Workspace(child))
+        legacy = git.commit_detail(revision)
+        self.assertNotIn('firstDiff', legacy)
+        with patch.object(git, 'run', wraps=git.run) as run:
+            detail = git.commit_detail(revision, first_diff=True)
+            self.assertEqual(sum(c.args[0][0] == 'diff-tree' for c in run.call_args_list), 1)
+        first = detail.pop('firstDiff')
+        self.assertEqual(legacy, detail)
+        self.assertEqual(first, git.historical_diff(revision, 'one.txt'))
+        self.assertIn('+inside', first['text'])
+        with self.assertRaises(ValueError):
+            git.historical_diff(revision, 'hello.txt')
+        with patch.object(git, 'blob', side_effect=ValueError('unavailable')):
+            self.assertEqual(git.commit_detail(revision, first_diff=True), {**legacy, 'firstDiffError': 'unavailable'})
+        self.git('commit', '--allow-empty', '-qm', 'empty')
+        empty = git.commit_detail(self.git('rev-parse', 'HEAD').stdout.decode().strip(), first_diff=True)
+        self.assertEqual(empty['entries'], [])
+        self.assertNotIn('firstDiff', empty)
+
     def test_history_remains_available_when_worktree_status_exceeds_output_limit(self):
         self.baseline()
         (self.root / 'hello.txt').write_text('second\n')
@@ -352,6 +377,13 @@ class GitHttpTests(unittest.TestCase):
         connection = http.client.HTTPConnection('127.0.0.1', self.port)
         connection.request('GET', '/git-panel.js'); response = connection.getresponse()
         self.assertEqual(response.status, 200); self.assertIn(b'class GitPanel', response.read()); connection.close()
+
+    def test_first_diff_is_opt_in_and_object_ids_are_never_forwarded(self):
+        auth = self.login()
+        revision = 'b' * 40
+        for query, extra in (('', {}), ('&firstDiff=true&oldId=fake&newId=fake', {'first_diff': True})):
+            self.assertEqual(self.request('GET', self.path + 'git-commit?revision=' + revision + query, headers=auth)[0], 200)
+            self.assertEqual(self.calls[-1][1:], ('git-commit', {'revision': revision, **extra}))
 
     def test_status_paging_contract_is_forwarded_without_changing_legacy_calls(self):
         auth = self.login()

@@ -1811,7 +1811,9 @@ class Handler(BaseHTTPRequestHandler):
                 if operation == 'git-history':
                     return self.output(200, bridge.workspace(thread_id, operation, {'limit': int(query.get('limit', ['40'])[0]), 'ref': query.get('ref', ['all'])[0]}))
                 if operation == 'git-commit':
-                    return self.output(200, bridge.workspace(thread_id, operation, {'revision': query.get('revision', [''])[0]}))
+                    options = {'revision': query.get('revision', [''])[0]}
+                    if query.get('firstDiff') == ['true']: options['first_diff'] = True
+                    return self.output(200, bridge.workspace(thread_id, operation, options))
                 if operation == 'git-history-diff':
                     return self.output(200, bridge.workspace(thread_id, operation, {'revision': query.get('revision', [''])[0], 'path': relative}))
                 if operation == 'git-branches': return self.output(200, bridge.workspace(thread_id, operation, {}))

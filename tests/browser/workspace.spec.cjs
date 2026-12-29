@@ -7,7 +7,9 @@ test.beforeEach(async ({page, context, baseURL}) => {
   await context.route('**/*', route => new URL(route.request().url()).origin === baseURL ? route.continue() : route.abort());
   await page.goto('/?case=success');
   await page.waitForFunction(() => document.getElementById('bootstrap-status')?.hidden);
-  await page.evaluate(readFileSync(path.join(__dirname,'../../web/features/workspace/git-panel.js'),'utf8')+'\nwindow.PagedGitPanel=GitPanel;');
+  await page.evaluate(['workbench','floating-panel','git-panel'].map(name=>
+    readFileSync(path.join(__dirname,'../../web/features/workspace',name+'.js'),'utf8')
+  ).join('\n')+'\nwindow.PagedGitPanel=GitPanel;window.FileWorkbench=Workbench;');
   await page.evaluate(() => {
     const node=(tag,cls='',text)=>{const n=document.createElement(tag);n.className=cls;if(text!==undefined)n.textContent=text;return n;};
     const body=node('div');body.id='paged-git-fixture';body.style.cssText='position:fixed;inset:0;background:var(--page);z-index:99999;overflow:auto';document.body.append(body);
@@ -25,6 +27,7 @@ test.beforeEach(async ({page, context, baseURL}) => {
         if(q.get('untrackedPath'))return {...base,counts:{total:10000,staged:0,unstaged:0,untracked:10000,conflict:0},entries:Array.from({length:200},(_,i)=>({path:'bulk/'+String(offset+i)+'.txt',index:'?',worktree:'?',untracked:true})),total:10000,offset,nextOffset:offset+200};
         return {...base,counts:{total:10000,staged:0,unstaged:0,untracked:10000,conflict:0},entries:[{path:'bulk/',index:'?',worktree:'?',untracked:true,directory:true,count:10000}],total:1,offset:0,nextOffset:null};
       }};
+    Object.setPrototypeOf(workbench,FileWorkbench.prototype);
     window.pagedGit=new PagedGitPanel(workbench,session,tab);pagedGit.mode='changes';
   });
 });
@@ -103,8 +106,41 @@ test('commit review covers all staged pages and rejects a stale preview',async({
   expect(await page.evaluate(()=>gitCalls.filter(c=>c.body).length)).toBe(1);
 });
 
+test('history reuses one scoped commit and its file diffs with either gateway generation',async({page})=>{
+  const results=await page.evaluate(async()=>{
+    const panel=pagedGit,results=[];
+    panel.mode='history';
+    for(const modern of [true,false]){
+      const id=(modern?'b':'a').repeat(40), requests=[];
+      const file=path=>({kind:'diff',path,text:'+'+path+'\n'});
+      panel.workbench.url=(_,op,path='')=>'/fixture?op='+op+'&path='+path;
+      panel.workbench.request=async url=>{
+        const q=new URL(url,location.href).searchParams;
+        requests.push(q.get('op'));
+        if(q.get('op')==='git-commit')return {id,message:'title',date:'today',parents:[],
+          entries:['a','b'].map(path=>({path,change:'M'})),...modern&&q.has('firstDiff')?{firstDiff:file('a')}:{}};
+        return file(q.get('path'));
+      };
+      await panel.showCommit({id});
+      const picker=panel.tab.body.querySelector('.wb-history-file');
+      for(const path of ['b','a','b']){picker.value=path;await picker.onchange();}
+      const text=panel.tab.body.querySelector('.wb-git-diff').textContent;
+      panel.tab.body.querySelector('.wb-float-close').click();
+      await panel.showCommit({id});
+      const reopened=panel.tab.body.querySelector('.wb-git-diff').textContent;
+      results.push({requests,text,reopened});
+    }
+    return results;
+  });
+  expect(results[0].requests).toEqual(['git-commit','git-history-diff']);
+  expect(results[1].requests).toEqual(['git-commit','git-history-diff','git-history-diff']);
+  for(const result of results){
+    expect(result.text).toContain('b');
+    expect(result.reopened).toContain('a');
+  }
+});
+
 test('upload follows the viewed host directory even without a project or at a filesystem root',async({page})=>{
-  await page.evaluate(readFileSync(path.join(__dirname,'../../web/features/workspace/workbench.js'),'utf8')+'\nwindow.FileWorkbench=Workbench;');
   await page.evaluate(async()=>{
     const wb=window.fileWorkbench=Object.create(FileWorkbench.prototype),body=document.createElement('div');body.id='file-host-fixture';body.style.cssText='position:fixed;inset:0;background:var(--page);z-index:99999;overflow:auto';document.body.append(body);
     const tab=window.fileTab={id:'files',body},session=window.fileSession={id:'thread',host:'remote:ssh',key:'fixture',directory:'/outside',project:'',search:'',hidden:false,files:[tab]};

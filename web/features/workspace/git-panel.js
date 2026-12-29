@@ -294,14 +294,24 @@ class GitPanel {
     else if (result.hasMore) list.append(this.node('p', 'wb-status', BridgeI18n.t('已显示最近 1,000 条提交')));
     if (this.selectedCommit) { const selected = result.commits.find(c => c.id === this.selectedCommit); if (selected) this.showCommit(selected); }
   }
+  async historyRead(url,signal) {
+    const pool=this.workbench.reads;
+    const saved=pool?.recent(this.session,url,5*60*1000);
+    if(saved)return saved;
+    const value=await this.read(url,signal);
+    if(!signal.aborted&&!value.firstDiffError)pool?.remember(this.session,'history',url,value);
+    return value;
+  }
   async showCommit(commit) {
     this.diffController?.abort(); this.historyDiffController?.abort(); const controller = this.diffController = new AbortController();
     this.selectedCommit = commit.id; this.openDetail(BridgeI18n.t('提交 · ') + commit.id.slice(0, 8));
     for (const row of this.tab.body.querySelectorAll('.wb-history-row')) { row.classList.toggle('selected', row.dataset.commit === commit.id); row.setAttribute('aria-pressed', String(row.dataset.commit === commit.id)); }
     this.detail.replaceChildren(this.node('p', 'wb-status', BridgeI18n.t('正在读取提交…')));
     try {
-      const result = await this.read(this.workbench.url(this.session, 'git-commit') + '&revision=' + commit.id, controller.signal);
+      const url=this.workbench.url(this.session,'git-commit')+'&revision='+encodeURIComponent(commit.id)+'&firstDiff=true';
+      const result=await this.historyRead(url,controller.signal);
       if (controller.signal.aborted) return;
+      if(result.id!==commit.id)throw Error(BridgeI18n.t('提交详情不可读取'));
       const info = this.node('details', 'wb-commit-info'), summary = this.node('summary', '', result.message.split('\n')[0] || commit.id.slice(0, 8));
       info.append(summary, this.workbench.raw(this.node('p', '', result.message)), this.node('small', '', result.author + ' · ' + result.date), this.node('code', '', result.id));
       const parents = this.node('div', 'wb-commit-parents');
@@ -311,18 +321,24 @@ class GitPanel {
       for (const entry of result.entries) { const option = this.node('option', '', entry.change + ' · ' + entry.path); option.value = entry.path; picker.append(option); }
       const label = this.node('p', 'wb-status', result.entries.length + BridgeI18n.t(' 个文件') + (result.parents.length > 1 ? BridgeI18n.t(' · 与第一父提交比较') : ''));
       const diffArea = this.node('div', 'wb-history-diff-area');
-      picker.onchange = () => this.showHistoricalDiff(commit.id, picker.value, diffArea);
+      picker.onchange = () => this.showHistoricalDiff(commit.id,picker.value,diffArea,
+        result.firstDiff?.path===picker.value?result.firstDiff:null);
       this.detail.replaceChildren(info, label);
-      if (result.entries.length) { this.detail.append(picker, diffArea); picker.onchange(); }
+      if (result.entries.length) {
+        this.detail.append(picker, diffArea);
+        if(result.firstDiffError)diffArea.append(this.node('p','wb-status error',result.firstDiffError));
+        else await picker.onchange();
+      }
       else this.detail.append(this.node('p', 'wb-empty', BridgeI18n.t('此提交没有当前项目范围内的文件变更')));
     } catch (error) { if (!controller.signal.aborted) this.detail.replaceChildren(this.node('p', 'wb-status error', error.message)); }
   }
-  async showHistoricalDiff(revision, path, area) {
+  async showHistoricalDiff(revision, path, area, included) {
     this.historyDiffController?.abort(); const controller = this.historyDiffController = new AbortController();
     const header = this.node('div', 'wb-git-diff-head'), content = this.node('div', 'wb-git-diff'); content.tabIndex = 0;
     content.append(this.node('p', 'wb-status', BridgeI18n.t('正在读取差异…'))); area.replaceChildren(header, content);
     try {
-      const result = await this.read(this.workbench.url(this.session, 'git-history-diff', path) + '&revision=' + revision, controller.signal);
+      const url=this.workbench.url(this.session,'git-history-diff',path)+'&revision='+encodeURIComponent(revision);
+      const result=included || await this.historyRead(url,controller.signal);
       if (!controller.signal.aborted) this.renderDiff(result, content, header);
     } catch (error) { if (!controller.signal.aborted) content.replaceChildren(this.node('p', 'wb-status error', error.message)); }
   }
