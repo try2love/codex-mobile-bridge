@@ -30,7 +30,7 @@ class WindowsProcessTests(unittest.TestCase):
             other.mkdir()
             executable = target/'Antigravity.exe'
             executable.write_bytes(b'app')
-            (other/executable.name).hardlink_to(executable)
+            os.link(executable, other/executable.name)
             if os.name == 'nt':
                 import _winapi
                 _winapi.CreateJunction(str(target), str(alias))
