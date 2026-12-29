@@ -12,6 +12,51 @@ from bridge.features.sessions.store import items_array, native_file_changes, nat
 from bridge.features.workspace.paths import file_uri_path
 
 
+def merge_streamed_item(previous, incoming):
+    """Keep deltas when a native replacement omits an already streamed field."""
+    if not isinstance(previous, dict) or not isinstance(incoming, dict):
+        return incoming
+    if previous.get('id') != incoming.get('id') or previous.get('type') != incoming.get('type'):
+        return incoming
+    item = dict(incoming)
+    for field in ('text', 'aggregatedOutput'):
+        prior = previous.get(field)
+        if isinstance(prior, str) and prior and not item.get(field):
+            item[field] = prior
+    if incoming.get('type') == 'reasoning' and not item.get('summary') and not item.get('content'):
+        for field in ('summary', 'content'):
+            prior = previous.get(field)
+            if isinstance(prior, list) and not item.get(field):
+                item[field] = copy.deepcopy(prior)
+    return item
+
+
+def is_reply(item):
+    return (item.get('type') in ('agentMessage', 'assistantMessage')
+            and isinstance(item.get('text'), str) and bool(item['text'].strip()) and not item.get('questions')
+            and item.get('phase') in (None, 'final_answer'))
+
+
+def merge_turn_items(previous, turn, *, completed):
+    """A completion event can carry just the input or just the output."""
+    prior = {item['id']: item for item in previous if item.get('id') is not None}
+    items = []
+    for item in turn['items']:
+        old = prior.get(item.get('id'))
+        if old and item.get('timestamp') is None and old.get('timestamp') is not None:
+            item = {**item, 'timestamp': old['timestamp']}
+        items.append(merge_streamed_item(old, item))
+    if completed:
+        received = {item.get('id') for item in items}
+        if not any(item.get('type') == 'userMessage' for item in items):
+            items = [item for item in previous if item.get('type') == 'userMessage'
+                     and item.get('id') not in received] + items
+        if turn.get('status') == 'completed' and not any(is_reply(item) for item in items):
+            # Preserve observed text only. Never manufacture a request, tool or turn.
+            items.extend(item for item in previous if is_reply(item) and item.get('id') not in received)
+    return items
+
+
 def model_settings(catalog, model, effort, fast_mode=None):
     """Resolve next-turn settings against this provider's exact model row."""
     known = next((row for row in catalog.get('models', []) if row['id'] == model), None)

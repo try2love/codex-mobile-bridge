@@ -15,6 +15,7 @@ from pathlib import Path, PurePosixPath
 
 from bridge.features.sessions.identity import same_cwd
 from bridge.features.sessions.model import codex_compaction_ready, context_usage, resumable_turn
+from bridge.features.sessions.model import merge_streamed_item, merge_turn_items
 from bridge.features.sessions.sleep import record_tool_timing
 from bridge.clients.codex import cli_predictions
 from bridge.clients.codex.composer_predictions import _restricted
@@ -145,6 +146,7 @@ class CliSessions:
         self.turn_revisions = {}
         self.requests = {}
         self.consumed_requests = {}
+        self.read_locks = {}
         self.refreshing = set()
         self.refresh_pending = set()
         self.refresh_cancel = {}
@@ -737,9 +739,25 @@ class CliSessions:
             pass
 
     def refresh(self, thread_id):
+        # An event arriving before the first snapshot queues a catch-up. Do not
+        # let that second read race the first publication or another observer.
+        with self.lock:
+            if thread_id not in self.joined:
+                raise AppServerUnavailable('CLI thread is not joined on this connection')
+            reader = self.read_locks.setdefault(thread_id, threading.Lock())
+        with reader:
+            return self._refresh_joined(thread_id, reader)
+
+    def _read_thread(self, thread_id):
+        result = self.client.request('thread/read', {'threadId': thread_id, 'includeTurns': True},
+                                     replay_safe=True)
+        return result.get('thread') or {}
+
+    def _refresh_joined(self, thread_id, reader):
         with self.lock:
             process = self.client.process
-            if process is None or self.joined.get(thread_id) is not process:
+            if (process is None or self.joined.get(thread_id) is not process
+                    or self.read_locks.get(thread_id) is not reader):
                 raise AppServerUnavailable('CLI thread is not joined on this connection')
             starting = self.states.get(thread_id) or {}
             starting_model = starting.get('latestModel')
@@ -747,11 +765,10 @@ class CliSessions:
             starting_turn_status = {turn.get('turnId'): turn.get('status')
                                     for turn in starting.get('turns', [])}
             starting_revisions = dict(self.turn_revisions.get(thread_id, {}))
-        result = self.client.request('thread/read', {'threadId': thread_id, 'includeTurns': True},
-                                     replay_safe=True)
-        thread = result.get('thread') or {}
+        thread = self._read_thread(thread_id)
         with self.lock:
-            if self.client.process is not process or self.joined.get(thread_id) is not process:
+            if (self.client.process is not process or self.joined.get(thread_id) is not process
+                    or self.read_locks.get(thread_id) is not reader):
                 raise AppServerUnavailable('CLI thread connection changed during read')
             if thread.get('id') != thread_id:
                 raise AppServerUnsupported('CLI thread read returned a different thread')
@@ -1284,25 +1301,6 @@ class CliSessions:
             self._invalidate(thread_id)
             raise AppServerUnavailable('CLI thread identity changed before the operation')
 
-    @staticmethod
-    def _merge_streamed_item(previous, incoming):
-        """Keep deltas when a native replacement omits an already streamed field."""
-        if not isinstance(previous, dict) or not isinstance(incoming, dict):
-            return incoming
-        if previous.get('id') != incoming.get('id') or previous.get('type') != incoming.get('type'):
-            return incoming
-        item = dict(incoming)
-        for field in ('text', 'aggregatedOutput'):
-            prior = previous.get(field)
-            if isinstance(prior, str) and prior and not item.get(field):
-                item[field] = prior
-        if incoming.get('type') == 'reasoning' and not item.get('summary') and not item.get('content'):
-            for field in ('summary', 'content'):
-                prior = previous.get(field)
-                if isinstance(prior, list) and not item.get(field):
-                    item[field] = copy.deepcopy(prior)
-        return item
-
     def _event(self, event, *, publish=True):
         method = event.get('method')
         params = event.get('params') or {}
@@ -1331,12 +1329,13 @@ class CliSessions:
             self._invalidate(thread_id)
             return
         with self.lock:
+            if method == 'serverRequest/resolved':
+                self.requests.get(thread_id, {}).pop(params.get('requestId'), None)
             state = self.states.get(thread_id)
             if state is None:
                 self._queue_refresh(thread_id)
                 return
             if method == 'serverRequest/resolved':
-                self.requests.get(thread_id, {}).pop(params.get('requestId'), None)
                 state['requests'] = list(self.requests.get(thread_id, {}).values())
             elif method == 'thread/settings/updated':
                 settings = params.get('threadSettings') or {}
@@ -1390,6 +1389,9 @@ class CliSessions:
                         row['params'] = {'model': model, 'effort': effort}
                 elif turn.get('model'):
                     row['params'] = {'model': turn['model'], 'effort': turn.get('reasoningEffort')}
+                # A page sampled during generation does not certify the final body.
+                if row.get('_itemsComplete') and row.get('status') == 'inProgress':
+                    row.pop('_itemsComplete')
                 row.update(status=turn.get('status'), error=turn.get('error'))
                 if turn.get('startedAt') is not None:
                     row['turnStartedAtMs'] = turn['startedAt'] * 1000
@@ -1398,16 +1400,7 @@ class CliSessions:
                 row.pop('willRetry', None)
                 state['threadRuntimeStatus'] = {'type': 'active' if method == 'turn/started' else 'idle'}
                 if turn.get('items'):
-                    previous_times = {item.get('id'): item['timestamp'] for item in row['items'] if item.get('timestamp') is not None}
-                    previous_items = {item.get('id'): item for item in row['items'] if item.get('id') is not None}
-                    items = [{**item, 'timestamp': previous_times[item.get('id')]} if item.get('timestamp') is None and item.get('id') in previous_times else item for item in turn['items']]
-                    items = [self._merge_streamed_item(previous_items.get(item.get('id')), item) for item in items]
-                    if method == 'turn/completed':
-                        incoming_ids = {item.get('id') for item in items}
-                        # Completed event items can omit user messages still present in thread/read.
-                        items = [item for item in row['items'] if item.get('type') == 'userMessage'
-                                 and item.get('id') not in incoming_ids] + items
-                    row['items'] = items
+                    row['items'] = merge_turn_items(row['items'], turn, completed=method == 'turn/completed')
                 if method == 'turn/completed':
                     pending = self.requests.get(thread_id, {})
                     for request_id in list(pending):
@@ -1424,7 +1417,7 @@ class CliSessions:
                         if existing.get('id') == item.get('id'):
                             if item.get('timestamp') is None and existing.get('timestamp') is not None:
                                 item = {**item, 'timestamp': existing['timestamp']}
-                            item = self._merge_streamed_item(existing, item)
+                            item = merge_streamed_item(existing, item)
                             items[index] = item
                             break
                     else:
@@ -1532,8 +1525,14 @@ class CliSessions:
                         continue
                     read_retry_delay = .25
                     with self.lock:
+                        if self.refresh_cancel.get(thread_id) is not cancel:
+                            return
                         if thread_id not in self.refresh_pending:
-                            break
+                            # Retire atomically with the last pending check. A new
+                            # event must either run here or start a fresh read.
+                            self.refresh_cancel.pop(thread_id, None)
+                            self.refreshing.discard(thread_id)
+                            return
                         self.refresh_pending.discard(thread_id)
             except AppServerUnavailable:
                 # A timed-out read does not revoke the already joined writer.
@@ -1561,6 +1560,7 @@ class CliSessions:
             self.metadata.clear()
             self.states.clear()
             self.turn_revisions.clear()
+            self.read_locks.clear()
             self.requests.clear()
             self.consumed_requests.clear()
             self.refresh_pending.clear()
@@ -1580,6 +1580,7 @@ class CliSessions:
             self.metadata.pop(thread_id, None)
             self.states.pop(thread_id, None)
             self.turn_revisions.pop(thread_id, None)
+            self.read_locks.pop(thread_id, None)
             self.requests.pop(thread_id, None)
             self.consumed_requests.pop(thread_id, None)
         if notify:

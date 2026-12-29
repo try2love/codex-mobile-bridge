@@ -17,7 +17,8 @@ from functools import partial
 from pathlib import Path
 
 from bridge.features.sessions.create import runtime_environment
-from bridge.features.sessions.model import attachment_prompt, model_settings, normalize_state, normalize_request
+from bridge.features.sessions.model import (attachment_prompt, merge_streamed_item, merge_turn_items,
+                                            model_settings, normalize_state, normalize_request)
 from bridge.features.sessions.sleep import record_tool_timing
 from bridge.features.sessions.tool_images import TOOL_IMAGE_CACHE, public_turns, timeline_turns
 from bridge.features.workspace.uploads import Uploads
@@ -242,8 +243,8 @@ class SideChat:
                 if source.get('startedAt') is not None:
                     turn['turnStartedAtMs'] = source['startedAt'] * 1000
                 if source.get('items'):
-                    previous_times = {item.get('id'): item['timestamp'] for item in turn['items'] if item.get('timestamp') is not None}
-                    turn['items'] = [copy.deepcopy({**item, 'timestamp': previous_times[item.get('id')]} if item.get('timestamp') is None and item.get('id') in previous_times else item) for item in source['items']]
+                    turn['items'] = copy.deepcopy(merge_turn_items(
+                        turn['items'], source, completed=method == 'turn/completed'))
                 self.state['threadRuntimeStatus']['type'] = 'active' if method == 'turn/started' else 'idle'
                 if method == 'turn/completed':
                     self.queue_event.set()
@@ -261,7 +262,7 @@ class SideChat:
                 else:
                     if item.get('timestamp') is None and turn['items'][index].get('timestamp') is not None:
                         item['timestamp'] = turn['items'][index]['timestamp']
-                    turn['items'][index] = item
+                    turn['items'][index] = merge_streamed_item(turn['items'][index], item)
             elif method in ('item/agentMessage/delta', 'item/commandExecution/outputDelta'):
                 turn = self._turn(params['turnId'])
                 item = next((i for i in turn['items'] if i['id'] == params['itemId']), None)
