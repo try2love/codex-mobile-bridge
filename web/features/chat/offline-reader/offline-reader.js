@@ -328,9 +328,20 @@
     const release=()=>URL.revokeObjectURL(url);
     if(!window.BridgeImageViewer?.openOffline(target,{url,name,release}))release();
   }
+  let closing=false;
+  async function closeReader(){
+    if(closing)return;
+    closing=true;
+    try{
+      if(cold&&!historyOnly)await window.BridgeOfflineComposer?.settleLocalWrites?.();
+      await host('close').catch(()=>{});
+    }catch{
+      window.toast?.('离线草稿保存失败');
+    }finally{closing=false;}
+  }
   function back(){
-    if(window.OfflineChatReader.backToList?.())return true;
-    void host('close').catch(()=>{});return true;
+    if(!window.OfflineChatReader.backToList?.())void closeReader();
+    return true;
   }
   function reconnect(){
     if(historyOnly)return Promise.resolve();
@@ -349,7 +360,7 @@
     selected=null;reads.clear();
     void list(true).catch(()=>{});
   }
-  window.OfflineChatReader={receive,request,openArchive,get historyOnly(){return historyOnly;},projectPage,back,reconnect,raster,leaveSession,openAttachment,
+  window.OfflineChatReader={receive,request,openArchive,get historyOnly(){return historyOnly;},projectPage,back,close:closeReader,reconnect,raster,leaveSession,openAttachment,
     composer(action,fields){
       if(historyOnly){
         if(action==='composerRead')return Promise.resolve({revision:0,value:null});

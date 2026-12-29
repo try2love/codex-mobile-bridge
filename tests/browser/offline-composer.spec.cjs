@@ -54,10 +54,16 @@ test('浏览器重开后同一 IndexedDB 草稿保留，两页同时恢复只投
 });
 
 test('手机离线页面输入 A 并待发、B 留作草稿，冷重开与重连均保留 B',async ({page,context}) => {
-  const table = new Map(), posted = await backend(context);
+  const table = new Map(), posted = await backend(context), closedWith = [];
+  let resumeDraft, holdDraft = false;
   await context.route('**/api/activity',r=>r.fulfill({status:503,json:{error:'Activity temporarily unavailable'}}));
-  await context.exposeFunction('composerArchive', event => {
+  await context.exposeFunction('composerArchive', async event => {
     const {sessionId} = event, action = event.type || event.action;
+    if (action === 'close') closedWith.push(table.get(archiveId)?.value.draft?.text);
+    if (holdDraft && action === 'composerWrite' && event.value?.draft?.text === '未发送草稿 B') {
+      holdDraft = false;
+      await new Promise(resolve => { resumeDraft = resolve; });
+    }
     const old = table.get(sessionId) || {revision:0,value:null};
     if (action === 'composerRead') return old;
     if (action === 'composerWrite') {
@@ -105,8 +111,16 @@ test('手机离线页面输入 A 并待发、B 留作草稿，冷重开与重连
   await input.fill('离线消息 A');
   await page.getByRole('button',{name:'存入待发'}).click();
   await expect(page.locator('.offline-outbox:visible')).toContainText('离线消息 A');
+  holdDraft = true;
   await input.fill('未发送草稿 B');
-  await expect.poll(()=>table.get(archiveId)?.value.draft?.text).toBe('未发送草稿 B');
+  await expect.poll(()=>typeof resumeDraft).toBe('function');
+  if (page.viewportSize().width<=1100) await page.evaluate(()=>OfflineChatReader.back());
+  const home=page.locator('#computers-button');
+  await expect(home).toBeVisible();
+  await home.evaluate(button=>{button.click();button.click();});
+  expect(closedWith).toEqual([]);
+  resumeDraft();
+  await expect.poll(()=>closedWith).toEqual(['未发送草稿 B']);
   await openCold();
   await expect(input).toHaveValue('未发送草稿 B');
   await expect(page.locator('.offline-outbox:visible')).toContainText('离线消息 A');
@@ -126,7 +140,12 @@ test('手机离线页面输入 A 并待发、B 留作草稿，冷重开与重连
   expect(table.get(archiveId).value.draft.text).toBe('未发送草稿 B');
 });
 
-for(const failure of [false,true])test('保留记录只读、无网络且能退出'+(failure?'，本机读取失败':'，多 Agent'),async({page,context})=>{
+for(const [mode,title] of [
+  ['history','保留记录只读、无网络且能退出，多 Agent'],
+  ['failure','保留记录只读、无网络且能退出，本机读取失败'],
+  ['saved','冷启动离线电脑可从多 Agent 列表直接返回电脑列表'],
+])test(title,async({page,context})=>{
+  const failure=mode==='failure',saved=mode==='saved';
   const network=[],actions=[];
   await context.route('**/api/**',r=>{network.push(r.request().url());return r.abort();});
   await context.route(url=>url.searchParams.has('archive-test'),async route=>{
@@ -135,19 +154,43 @@ for(const failure of [false,true])test('保留记录只读、无网络且能退�
   });
   await context.exposeFunction('readLocalHistory',event=>{
     actions.push(event.action);
-    if(event.action==='list')return failure?{error:'unavailable'}:{historyOnly:true,composerWritable:true,name:'留存电脑',lang:'zh',sessions:[
+    if(event.action==='list')return failure?{error:'unavailable'}:{historyOnly:!saved,composerWritable:true,name:'留存电脑',lang:'zh',sessions:[
       {id:archiveId,title:'保留记录会话',syncedAt:1795200000000},
       {id:JSON.stringify(['claude','local','second']),title:'另一条会话',syncedAt:1795200000000}]};
+    if(saved&&event.action==='composerRead')return {revision:0,value:null};
+    if(saved&&event.action==='composerWrite')return {error:'unavailable'};
     if(event.action==='session')return {id:event.sessionId,title:'保留记录会话',turns:[],before:null,gaps:false};
     return {};
   });
-  await context.addInitScript(()=>{
-    window.OfflineChatHost={postMessage(raw){const message=JSON.parse(raw);window.readLocalHistory(message).then(r=>window.OfflineChatReader.receive(message.id,r));}};
-  });
+  await context.addInitScript(webkit=>{
+    const postMessage=message=>window.readLocalHistory(message).then(r=>window.OfflineChatReader.receive(message.id,r));
+    if(webkit)window.webkit={messageHandlers:{offlineChat:{postMessage}}};
+    else window.OfflineChatHost={postMessage:raw=>postMessage(JSON.parse(raw))};
+  },saved);
   await page.goto('/?case=session-menu&archive-test=1');
   if(failure){
     await expect(page.locator('#bootstrap-status')).toContainText(/Cannot read offline history|无法读取本机离线记录/);
     await page.locator('#bootstrap-status button').filter({hasText:/Exit offline history|退出离线记录浏览/}).click();
+  }else if(saved){
+    await expect(page.locator('#sessions .session').filter({hasText:'保留记录会话'})).toBeVisible();
+    const home=page.locator('.sidebar-foot').getByRole('button',{name:'返回电脑列表'});
+    await expect(home).toBeVisible();
+    await expect(page.locator('#exit-offline-records')).toHaveCount(0);
+    await page.evaluate(()=>{
+      document.documentElement.classList.add('bridge-mobile');
+      return clientNavigation.choose('claude');
+    });
+    await expect.poll(()=>page.evaluate(()=>desktopSessions.rowsRoot.textContent)).toContain('另一条会话');
+    const current=page.url();
+    await page.evaluate(route=>{
+      void BridgeOfflineComposer.saveDraft(route,{text:'未保存'}).catch(()=>{});
+      document.getElementById('computers-button').click();
+    },route);
+    await expect(page.locator('#toast')).toContainText('离线草稿保存失败');
+    expect(actions).not.toContain('close');
+    await home.click();
+    await expect.poll(()=>actions.filter(a=>a==='close')).toHaveLength(1);
+    expect(page.url()).toBe(current);
   }else{
     const item=page.locator('#sessions .session').filter({hasText:'保留记录会话'});
     await expect(item).toBeVisible();
@@ -162,6 +205,8 @@ for(const failure of [false,true])test('保留记录只读、无网络且能退�
     await page.locator('#exit-offline-records').click();
   }
   await expect.poll(()=>actions.at(-1)).toBe('close');
-  expect(actions.filter(a=>!['list','session','close'].includes(a))).toEqual([]);
+  const allowed=['list','session','close'];
+  if(saved)allowed.push('composerRead','composerWrite');
+  expect(actions.filter(a=>!allowed.includes(a))).toEqual([]);
   expect(network).toEqual([]);
 });

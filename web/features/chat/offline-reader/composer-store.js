@@ -131,8 +131,14 @@
       return visible(value);
     });
   }
+  // Closing a cold reader destroys its WebView. Wait only for edits, never
+  // unrelated reads, a network retry, or delivery of the offline outbox.
+  const localWrites = new Set();
+  async function settleLocalWrites() {
+    while (localWrites.size) await Promise.all(localWrites);
+  }
   function change(id, transform) {
-    return ordered(id, async (epoch, assertCurrent) => {
+    const write = ordered(id, async (epoch, assertCurrent) => {
       let row = await storage('composerRead', {sessionId:id}, epoch);
       for (;;) {
         const token = await binding(id, epoch);
@@ -153,6 +159,12 @@
         }
       }
     });
+    if (cold()) {
+      localWrites.add(write);
+      const done = () => localWrites.delete(write);
+      write.then(done, done);
+    }
+    return write;
   }
   let channel;
   try { channel = new BroadcastChannel('bridge-offline-composer'); } catch { /* Optional across tabs and origins. */ }
@@ -365,7 +377,7 @@
   document.addEventListener('visibilitychange', () => { if (!document.hidden) schedule(0); });
   document.addEventListener('bridge-hot-offline', event => { if (!event.detail?.active) schedule(0); });
   window.BridgeOfflineComposer = {
-    bind, suspend, observe, invalidate, flush, get:route => read(key(route)), peek:route => route ? visible(records.get(key(route))) : null,
+    bind, suspend, observe, invalidate, flush, settleLocalWrites, get:route => read(key(route)), peek:route => route ? visible(records.get(key(route))) : null,
     saveDraft:(route, draft) => mutateRoute(route, record => ({...record, draft:copy(draft || emptyDraft())})),
     saveContext:(route, patch, account) => mutateRoute(route, record => record.account && (!account || record.account === account)
       ? {...record, context:{...record.context, ...copy(patch)}} : null, account),
