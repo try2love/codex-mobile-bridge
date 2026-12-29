@@ -351,7 +351,7 @@ class Claude:
                 if not restart:
                     return self.status()
                 if any(row.get('status') in ('active', 'running', 'waiting') or row.get('requests')
-                       for row in self.call('list').get('sessions', [])):
+                       for row in self.call('list', body={'fresh': True}).get('sessions', [])):
                     raise ValueError('Claude 有任务运行或等待确认，请先结束任务再重启')
                 if self.setup_thread and self.setup_thread.is_alive():
                     self.setup_cancel.set()
@@ -767,7 +767,11 @@ class Claude:
             owned.update(self._cli_session_ids(row.get('nativeId')))
         if not owned:
             return cli_rows
-        return [row for row in cli_rows if row.get('nativeId') not in owned]
+        # Only closed CLI history is a duplicate. A live Bridge-owned CLI process
+        # carries its own gateway ID, pending requests and routing; hiding it behind
+        # the Desktop row would make approvals disappear from lists and notifications.
+        return [row for row in cli_rows
+                if row.get('nativeId') not in owned or row.get('connectionState') != 'closed']
 
     async def _compose_mobile_listing(self):
         cli = await asyncio.to_thread(self.cli.listing)
@@ -868,13 +872,22 @@ class Claude:
     def cli_projects(self, include_remote=True):
         # 扫描 ~/.claude/projects 下的 JSONL 与远程主机 RPC 都不便宜；手机打开「新话题」
         # 和提交新建都会读项目列表，短时缓存一份，避免每次点击都重扫。
+        try:
+            profile = self.cli.profile_resolver() if self.cli else None
+        except Exception:
+            profile = None
+        identity = (include_remote,
+                    profile.get('origin') if isinstance(profile, dict) else None,
+                    str(profile.get('directory') or '') if isinstance(profile, dict) else '',
+                    str(profile.get('binary') or '') if isinstance(profile, dict) else '',
+                    bool(profile.get('managedApi')) if isinstance(profile, dict) else False)
         with self.projects_cache_lock:
             now = time.monotonic()
             cached = self.projects_cache
-            if cached is not None and cached[0] == include_remote and now - self.projects_cache_at < PROJECTS_CACHE_TTL:
+            if cached is not None and cached[0] == identity and now - self.projects_cache_at < PROJECTS_CACHE_TTL:
                 return [dict(row) for row in cached[1]]
             rows = self._cli_projects(include_remote)
-            self.projects_cache = (include_remote, rows)
+            self.projects_cache = (identity, rows)
             self.projects_cache_at = time.monotonic()
             return [dict(row) for row in rows]
 

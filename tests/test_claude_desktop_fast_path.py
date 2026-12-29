@@ -217,9 +217,9 @@ class ClaudeListingDedupe(unittest.IsolatedAsyncioTestCase):
         self.meta.write_text(json.dumps({'cliSessionId': 'cli-current', 'priorCliSessionIds': ['cli-old']}),
                              encoding='utf-8')
         self.adapter.cli.listing = lambda: {'connected': True, 'complete': True, 'sessions': [
-            {'id': 'cli-row-current', 'nativeId': 'cli-current', 'backend': 'cli'},
-            {'id': 'cli-row-old', 'nativeId': 'cli-old', 'backend': 'cli'},
-            {'id': 'cli-row-only', 'nativeId': 'cli-only', 'backend': 'cli'},
+            {'id': 'cli-row-current', 'nativeId': 'cli-current', 'backend': 'cli', 'connectionState': 'closed'},
+            {'id': 'cli-row-old', 'nativeId': 'cli-old', 'backend': 'cli', 'connectionState': 'closed'},
+            {'id': 'cli-row-only', 'nativeId': 'cli-only', 'backend': 'cli', 'connectionState': 'closed'},
         ]}
         self.adapter.remote_cli.listing = lambda: {'connected': True, 'complete': True, 'sessions': []}
 
@@ -249,13 +249,83 @@ class ClaudeListingDedupe(unittest.IsolatedAsyncioTestCase):
         self.meta.write_text(json.dumps({'cliSessionId': 'cli-new', 'priorCliSessionIds': ['cli-current']}),
                              encoding='utf-8')
         self.adapter.cli.listing = lambda: {'connected': True, 'complete': True, 'sessions': [
-            {'id': 'cli-row-new', 'nativeId': 'cli-new', 'backend': 'cli'},
-            {'id': 'cli-row-current', 'nativeId': 'cli-current', 'backend': 'cli'},
-            {'id': 'cli-row-only', 'nativeId': 'cli-only', 'backend': 'cli'},
+            {'id': 'cli-row-new', 'nativeId': 'cli-new', 'backend': 'cli', 'connectionState': 'closed'},
+            {'id': 'cli-row-current', 'nativeId': 'cli-current', 'backend': 'cli', 'connectionState': 'closed'},
+            {'id': 'cli-row-only', 'nativeId': 'cli-only', 'backend': 'cli', 'connectionState': 'closed'},
         ]}
         value = await self.adapter._compose_mobile_listing()
         self.assertEqual([row['id'] for row in value['sessions']],
                          ['desk-one', 'desk-two', 'cli-row-only'])
+
+    async def test_live_cli_owner_is_not_hidden_by_desktop_duplicate(self):
+        for state in ('active', 'awaiting', 'ready'):
+            self.adapter.cli.listing = lambda state=state: {'connected': True, 'complete': True, 'sessions': [
+                {'id': 'cli-row-current', 'nativeId': 'cli-current', 'backend': 'cli',
+                 'connectionState': state, 'requests': [{'id': 'approval-1'}]},
+                {'id': 'cli-row-only', 'nativeId': 'cli-only', 'backend': 'cli', 'connectionState': 'closed'},
+            ]}
+            value = await self.adapter._compose_mobile_listing()
+            self.assertEqual([row['id'] for row in value['sessions']],
+                             ['desk-one', 'desk-two', 'cli-row-current', 'cli-row-only'], state)
+            live = next(row for row in value['sessions'] if row['id'] == 'cli-row-current')
+            self.assertEqual(live['requests'], [{'id': 'approval-1'}])
+
+
+class ClaudeProjectsCache(unittest.IsolatedAsyncioTestCase):
+    """项目列表缓存要跟随当前选中的 Claude CLI profile。"""
+
+    def setUp(self):
+        root = Path(__file__).resolve().parents[1] / '.tmp'
+        root.mkdir(exist_ok=True)
+        self.temporary = tempfile.TemporaryDirectory(dir=root)
+        self.folder = Path(self.temporary.name)
+        self.adapter = Claude(self.folder/'claude', auto_connect=False)
+        self.profile = {'origin': 'profile-a', 'directory': self.folder/'a', 'binary': '/bin/claude',
+                        'managedApi': False}
+        self.adapter.cli.profile_resolver = lambda: self.profile
+        self.adapter.cli._ready = lambda profile: True
+        self.adapter.cli.listing = lambda: {'connected': True, 'sessions': [], 'complete': True}
+        self.dir_a = self.folder/'project-a'
+        self.dir_b = self.folder/'project-b'
+        self.dir_a.mkdir()
+        self.dir_b.mkdir()
+        self.adapter.cli.index = {'sid-a': {'cwd': str(self.dir_a), 'origin': 'profile-a'}}
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def test_switching_cli_profile_does_not_reuse_previous_projects(self):
+        first = self.adapter.cli_projects(include_remote=False)
+        self.assertEqual([row['cwd'] for row in first], [str(self.dir_a)])
+        self.assertEqual(first[0]['origin'], 'profile-a')
+        self.profile = {**self.profile, 'origin': 'profile-b', 'directory': self.folder/'b'}
+        self.adapter.cli.index = {'sid-b': {'cwd': str(self.dir_b), 'origin': 'profile-b'}}
+        second = self.adapter.cli_projects(include_remote=False)
+        self.assertEqual([row['cwd'] for row in second], [str(self.dir_b)])
+        self.assertEqual(second[0]['origin'], 'profile-b')
+
+
+class ClaudeRestartGuard(unittest.IsolatedAsyncioTestCase):
+    """重启前的空闲检查必须请求 fresh 列表，不能看缓存里的旧 idle。"""
+
+    def setUp(self):
+        root = Path(__file__).resolve().parents[1] / '.tmp'
+        root.mkdir(exist_ok=True)
+        self.temporary = tempfile.TemporaryDirectory(dir=root)
+        self.folder = Path(self.temporary.name)
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def test_restart_guard_reads_a_fresh_list(self):
+        import threading
+        adapter = Claude(self.folder/'claude', auto_connect=False)
+        adapter.desktop = Mock(lock=threading.Lock(), unconfirmed_mutations=set(), read=lambda: None)
+        adapter.status = lambda: {'connected': True}
+        adapter.call = Mock(return_value={'sessions': [{'status': 'active'}]})
+        with self.assertRaisesRegex(ValueError, '有任务运行或等待确认'):
+            adapter.connect(restart=True)
+        adapter.call.assert_called_once_with('list', body={'fresh': True})
 
 
 
