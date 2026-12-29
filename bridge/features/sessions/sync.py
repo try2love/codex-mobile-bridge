@@ -27,7 +27,7 @@ def digest(value):
 def parse_query(query):
     mode = query.get('mode', ['recent'])[0]
     fields = {
-        'recent': {'limit', 'turnLimit', 'ifVersion', 'known', 'omitTurn', 'indexOnly', 'heldText', 'frame', 'follow'},
+        'recent': {'limit', 'turnLimit', 'ifVersion', 'known', 'omitTurn', 'indexOnly', 'heldText', 'frame', 'follow', 'resume'},
         'older': {'limit', 'before', 'ifVersion', 'known', 'omitTurn', 'indexOnly'},
         'range': {'limit', 'start', 'end', 'ifVersion', 'known', 'omitTurn', 'indexOnly'},
         'process': {'key', 'limit', 'before', 'after', 'ifVersion', 'known', 'indexOnly'},
@@ -55,6 +55,10 @@ def parse_query(query):
             if value != '1' or not {'fileIndex', 'version'} <= query.keys():
                 raise ValueError('无效同步参数')
             value = 1
+        elif name == 'resume':
+            if value != '1' or not {'frame', 'follow'} <= query.keys() or 'indexOnly' in query:
+                raise ValueError('无效同步窗口')
+            value = True
         elif name == 'indexOnly':
             if value != '1':
                 raise ValueError('无效同步参数')

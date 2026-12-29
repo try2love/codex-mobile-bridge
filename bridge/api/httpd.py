@@ -73,6 +73,7 @@ def _prepared_static(data, content_type, use_gzip):
 
 from bridge.features.sessions.cli_release import CliConnections
 from bridge.app.lifecycle import private_json
+from bridge.features.sessions.recent import RecentWindows
 from bridge.features.sessions.sync import pack_body, pack_recent, parse_query as sync_query, wait_for_watch, SyncCursorChanged
 from bridge.features.sessions.offline_delivery import DeliveryBlocked, request as delivery_request
 from bridge.features.sessions.history_transfer import HistoryTransfer, HistorySources, CHUNK_BYTES as HISTORY_CHUNK_BYTES
@@ -127,6 +128,7 @@ class GatewayServer(ThreadingHTTPServer):
         self.updates_owner = borrowed_updates is None
         self.updates = UpdateBroker() if self.updates_owner else borrowed_updates
         self.updates_closed = threading.Event()
+        self.recent_windows = RecentWindows()
         self.request_slot = threading.local()
         self.access_policy = shared.access_policy if shared is not None else {'localAccess': config.get('localAccess', True)}
         if shared is None:
@@ -279,16 +281,26 @@ class Handler(BaseHTTPRequestHandler):
         if mode == 'recent':
             frame = options.pop('frame', None)
             token = options.pop('follow', None)
-            cursor = None
+            scope = cursor = None
+            resume = options.pop('resume', False)
             if token and not options.get('indexOnly'):
                 spec = dict(kind='session', provider=provider, entry=entry, host=location, id=thread_id)
-                follow = self.server.updates.follow(spec, self.server.auth.key(self.token()), token)
+                owner = self.server.auth.key(self.token())
+                scope = owner, provider, entry, location, thread_id
+                if resume:
+                    restored = self.server.recent_windows.restore(scope, frame, options['known'])
+                    if restored is None:
+                        return self.output(200, {'needKnown': True})
+                    options['known'] = restored
+                follow = self.server.updates.follow(spec, owner, token)
                 if follow:
                     # Like the notification checkpoint this must precede the
                     # read: a concurrent change still requires reconciliation.
                     cursor = follow.cursor(follow.source.state)
             page = self.notification_page(read, host, thread_id)
             result = pack_recent(page, frame, options.get('known'))
+            if scope and self.server.recent_windows.remember(scope, page, result.get('frame')):
+                result = {**result, 'warm': True}
             if cursor and result.get('sourceVersion') and not result.get('pending'):
                 result = {**result, 'updateCursor': cursor}
             return self.output(200, result)

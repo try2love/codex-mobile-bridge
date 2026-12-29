@@ -219,12 +219,21 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
   if(selected)note('read');
   const patch=mode==='body'&&params.fileIndex!==undefined;
   const fetchPage=async known=>{
-    let scan='',restarted=false;
+    let scan='',restarted=false,expanded=false;
     while(!signal?.aborted&&active()&&(!target.authorized||target.authorized())){
       const query=new URLSearchParams({mode,...params});
       for(const [key,value] of known||[])query.append(key,value);
       if(scan)query.set('scan',scan);
-      if(mode==='recent'&&target.follow&&window.BridgeUpdates?.canFollow?.())query.set('follow',target.follow);
+      if(mode==='recent'&&target.follow&&window.BridgeUpdates?.canFollow?.()){
+        query.set('follow',target.follow);
+        if(!expanded&&known?.warm&&known.frame&&query.has('ifVersion')){
+          // The gateway has this exact window's version map. Keep only
+          // explicit validators for the reply prefixes supplied below.
+          const keys=new Set(query.getAll('prefix').map(value=>value.split(':')[0]));
+          query.delete('known');query.set('resume','1');
+          for(const item of known.getAll('known'))if(keys.has(item.split(':')[0]))query.append('known',item);
+        }
+      }
       let value;
       try{value=await target.request(target.url+(target.url.includes('?')?'&':'?')+query,undefined,signal,target.authorized,false,selected);}
       catch(error){
@@ -236,6 +245,9 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
         if(signal?.aborted||target.authorized?.()===false)return blocked();
         if(window.OfflineChatReader?.enabled)throw Error(BridgeI18n.t('此补丁尚未保存在离线记录中'));
         if(!active())return blocked();
+      }
+      if(value?.needKnown&&query.has('resume')){
+        expanded=true;scan='';continue;
       }
       if(!value?.pending)return value;
       note('scan');
@@ -276,7 +288,8 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
     const page=await chatReadWindow(cache,target,params,source,validation,fetchPage,allowed,note);
     if(page!==undefined)return page;
   }
-  const saved=independent&&target.scope&&(mode==='body'||!window.CodexBridgeNativeOffline&&(source==='manual'||mode==='process'&&known.cold))
+  const held=known?.warm&&known.has('ifVersion');
+  const saved=independent&&target.scope&&!held&&(mode==='body'||!window.CodexBridgeNativeOffline&&(source==='manual'||mode==='process'&&known.cold))
     ?await chatSyncSaved(cache,target.scope,mode,params,source,target.legacyScope):null;
   if(saved?.known)known=Object.assign(saved.known,{network:true,revision:known.revision,body:known.body});
   const cached=mode==='body'&&target.scope?(independent?saved?.body||known?.body:await cache?.read(target.scope,mode,params)):null;

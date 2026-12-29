@@ -106,7 +106,7 @@
   const pageKey=(mode,p)=>JSON.stringify([mode,...Object.entries(p||{}).filter(([key])=>!['version','ifVersion','known','omitTurn','turnLimit'].includes(key)).sort()]);
   // The reply being read is one page, regardless of how many transport blocks
   // it takes. Keep its block references only for the active conversation.
-  const runningPage=pageKey('body',{});
+  const runningPage=pageKey('body',{}),recentPage=pageKey('recent',{});
   const running=row=>row?.role==='assistant'&&row.bodyHash&&['inProgress','active'].includes(row.turnStatus);
   const native=()=>window.CodexBridgeNativeOffline;
   const isPhone=()=>!!(native()||typeof BridgeHost!=='undefined'&&BridgeHost.isNativeApp());
@@ -131,7 +131,7 @@
     titles=new Map();
     catalogQueue=new Map();
     constructor(disk){
-      this.disk=disk;this.epoch=0;
+      this.disk=disk;this.epoch=0;this.warm=new Map();
       if(typeof BroadcastChannel==='function'){
         this.channel=new BroadcastChannel('bridge-chat-cache-events');
         this.channel.onmessage=event=>{
@@ -143,7 +143,7 @@
     }
     supported(){return !!this.owner;}
     requireValidation(){
-      this.epoch++;this.verified.clear();this.runningScope=null;
+      this.epoch++;this.warm.clear();this.verified.clear();this.runningScope=null;
       for(const memory of this.resident.values()){
         memory.bodyEpoch=null;delete memory.frame;delete memory.retained;delete memory.nativeReply;
         for(const key of memory.pages.keys())if(JSON.parse(key)[0]==='body')memory.pages.delete(key);
@@ -171,7 +171,7 @@
       this.sessionEvents=valid&&auth.sessionEvents===1;
       const tag=auth?.listCacheIdentity||'';
       if(this.owner?.gatewayId===sync?.gatewayId&&this.owner?.identity===sync?.identity&&tag===this.login&&valid)return;
-      this.generation++;this.verified.clear();this.seeded.clear();this.scopes.clear();this.resident.clear();this.runningScope=null;
+      this.generation++;this.warm.clear();this.verified.clear();this.seeded.clear();this.scopes.clear();this.resident.clear();this.runningScope=null;
       this.deferred.clear();this.titles.clear();this.catalogQueue.clear();this.nativeReady=null;
       this.owner=valid?{gatewayId:sync.gatewayId,identity:sync.identity}:null;this.login=tag;this.name=auth?.computer?.name||'';
       window.BridgeSyncPrefetch?.reset();
@@ -235,9 +235,26 @@
       let memory=this.resident.get(scope);
       if(!memory){
         memory={rows:new Map(),pages:new Map(),bans:new Set(),revision:0};this.resident.set(scope,memory);
-        if(this.resident.size>20)this.resident.delete(this.resident.keys().next().value);
+        if(this.resident.size>20){
+          const victim=[...this.resident.keys()].find(key=>!this.isWarm(key)&&key!==this.runningScope);
+          this.resident.delete(victim);
+        }
       }
       return memory;
+    }
+    isWarm(scope){
+      const view=this.warm.get(scope);
+      if(!view)return false;
+      if(view.until>Date.now()&&view.frame===this.resident.get(scope)?.frame?.token)return true;
+      this.warm.delete(scope);return false;
+    }
+    rememberWindow(scope,frame,index){
+      // Only pin already authorized metadata. No background fetch, owner
+      // lease, CLI process or extra subscription survives a chat switch.
+      this.warm.delete(scope);
+      const recent=[...this.warm.keys()].filter(key=>this.isWarm(key));
+      if(recent.length>=3)this.warm.delete(recent.find(key=>!this.warm.get(key).running)||recent[0]);
+      this.warm.set(scope,{frame,until:Date.now()+295000,running:index.some(row=>['inProgress','active'].includes(row.turnStatus))});
     }
     onlineKnown(scope,mode,params={},source='manual'){
       const out=new URLSearchParams(),memory=this.memory(scope);
@@ -253,7 +270,8 @@
       const page=memory.pages.get(pageKey(mode,params));
       out.cold=!page;
       if(mode==='body'){out.body=page;return out;}
-      let hints=[...memory.rows.values()].slice(-80);
+      out.warm=mode==='recent'&&source!=='prefetch'&&!memory.bans.size&&this.isWarm(scope);
+      let hints=out.warm?memory.frame.index.map(item=>memory.rows.get(item.key)).filter(Boolean):[...memory.rows.values()].slice(-80);
       if(mode==='process'){
         const keys=new Map();
         for(const [key,page] of memory.pages){
@@ -276,8 +294,8 @@
     rememberPage(memory,key,value){
       memory.pages.delete(key);memory.pages.set(key,value);
       if(memory.pages.size>30){
-        const keys=memory.pages.keys(),first=keys.next().value;
-        memory.pages.delete(first===runningPage?keys.next().value:first);
+        const victim=[...memory.pages.keys()].find(name=>name!==runningPage&&name!==recentPage);
+        memory.pages.delete(victim);
       }
     }
     onlinePage(scope,mode,params,wire,validation){
@@ -326,8 +344,10 @@
           ...(row.bodyTail?{tailFiles:row.tailFiles||wire.files||[]}:{})});
       }
       if(wire.bodySync===1)memory.bodyEpoch=this.epoch;
-      if(mode==='recent'&&wire.frame&&kept.length===index.length)
+      if(mode==='recent'&&wire.frame&&kept.length===index.length){
         memory.frame={token:wire.frame,index:index.map(item=>({...item})),turns:wire.turns||[]};
+        if(wire.warm===true&&validation.source!=='prefetch')this.rememberWindow(scope,wire.frame,index);
+      }
       while(memory.rows.size>400)memory.rows.delete(memory.rows.keys().next().value);
       if(validation.source==='manual')for(const row of rows)memory.bans.delete(row.turnId);
       const page={...wire,index:kept,rows,...(mode==='process'?{items:rows}:{})};
@@ -528,7 +548,7 @@
         const memory=this.resident.get(scope);if(!memory)continue;
         memory.revision++;for(const turn of turns)memory.bans.add(turn);
         for(const [key,row] of memory.rows)if(memory.bans.has(row.turnId))memory.rows.delete(key);
-        memory.pages.clear();delete memory.frame;delete memory.retained;delete memory.nativeReply;
+        memory.pages.clear();this.warm.delete(scope);delete memory.frame;delete memory.retained;delete memory.nativeReply;
       }
       const detail={turnsByScope};
       if(broadcast)this.channel?.postMessage(detail);

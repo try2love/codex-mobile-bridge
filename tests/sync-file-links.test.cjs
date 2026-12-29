@@ -1117,3 +1117,45 @@ test('a cold native page cannot send old version hints after its login needs rev
  start.close();assert.equal(result.error,undefined);
  assert.equal(requests,0);assert.equal(result.page,null);
 });
+
+test('warm validators belong to at most three selected chats and never extend the foreground body lease',async()=>{
+ const {cache,row,page,scope}=await fixture();
+ const others=['deepseek','antigravity','zcode'].map(p=>cache.scope(p,'local','chat'));
+ const remember=(id,running=false)=>{
+  const held=cache.onlineKnown(id,'recent',{},'manual');
+  const index=[{...row,turnStatus:running?'inProgress':'completed'}];
+  cache.onlinePage(id,'recent',{},{...page,index,frame:'f'.repeat(24),warm:true},held);
+ };
+ remember(scope,true);others.forEach(id=>remember(id));
+ assert.equal(cache.isWarm(scope),true);
+ assert.equal(cache.isWarm(others[0]),false);
+ assert.equal(cache.warm.size,3);
+ for(let i=0;i<31;i++)cache.onlineKnown(cache.scope('claude','local','other-'+i),'recent',{},'prefetch');
+ assert.ok(cache.isWarm(scope));
+ cache.warm.get(scope).until=Date.now()-1;
+ assert.equal(cache.isWarm(scope),false);
+ cache.cleared({[others[1]]:['turn']},false);
+ assert.equal(cache.isWarm(others[1]),false);
+ cache.requireValidation();assert.equal(cache.warm.size,0);
+});
+
+test('a discarded gateway window retries once with explicit versions and honors current permissions',async()=>{
+ const f=await fixture(),calls=[];
+ f.window.BridgeUpdates={canFollow:()=>true};
+ f.cache.write=async()=>null;
+ const target={scope:f.scope,follow:'a'.repeat(24),url:'/fixture/sync',request:async url=>{
+  const q=new URL(url,'https://fixture').searchParams;
+  calls.push(q);
+  if(calls.length===1)return {...f.page,frame:'f'.repeat(24),warm:true};
+  if(q.get('resume'))return {needKnown:true};
+  return {...f.page,notModified:true,meta:{access:{canSend:false}},rows:[]};
+ }};
+ await f.read(target,'recent',{},'manual',()=>true);
+ const next=await f.read(target,'recent',{},'manual',()=>true);
+ assert.equal(calls.length,3);
+ assert.equal(calls[1].get('resume'),'1');
+ assert.equal(calls[1].has('known'),false);
+ assert.deepEqual(calls[2].getAll('known'),['answer:content']);
+ assert.equal(next.rows[0].text,f.row.text);
+ assert.equal(next.meta.access.canSend,false);
+});
