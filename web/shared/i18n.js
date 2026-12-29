@@ -4590,6 +4590,7 @@ const en={
   "已显示最近 1,000 条提交": "Showing the latest 1,000 commits",
   "提交 · ": "Commit · ",
   "正在读取提交…": "Loading commit…",
+  "提交详情不可读取": "Could not load commit details.",
   "父提交 ": "Parent commit ",
   "提交中的文件": "Files in this commit",
   " 个文件": " files",

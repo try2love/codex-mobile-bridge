@@ -1696,7 +1696,7 @@ function renderState(view){
   applyEntryCapabilities(view);
   const reader=globalThis.window?.OfflineChatReader;
   if(!reader?.enabled&&view.connected&&typeof workbench!=='undefined'&&workbench.current?.id===currentId)
-    workbench.bindWorkspace(view.cwd,view.draftAccountIdentity,draftGateway);
+    workbench.bindWorkspace?.(view.cwd,view.draftAccountIdentity,draftGateway);
   if(!reader?.enabled&&view.connected&&view.draftAccountIdentity&&currentId){
     void window.BridgeOfflineComposer?.observe({provider:'codex',host:currentHost,session:currentId},{
       gateway:draftGateway||window.BridgeChatSyncCache?.owner?.gatewayId,account:view.draftAccountIdentity,canSend:sessionAccess(view.access).canSend,title:view.title,
@@ -2754,8 +2754,7 @@ const accountsPanel=BridgeHost.isLegacySharedRelay()||typeof AccountsPanel==='un
   if(codexActiveAccountId!==undefined&&codexActiveAccountId!==value.activeId){
     const host=codexAccountEntry==='desktop'?'local':codexAccountEntry;
     codexQuota.clear();
-    for(const session of workbench.sessions.values())if(session.host===host)workbench.discardWorkspace(session);
-    if(workbench.current?.host===host)workbench.paint();
+    workbench.discardHost?.(host);
     if(currentHost===host){saveDraft();renderCodexContext(null);window.BridgeOfflineReads?.current?.close();}
     void window.BridgeOfflineComposer?.invalidate?.('codex',host)?.catch(()=>{});
     browserNavigation.invalidate();if(typeof ChatTimeline!=='undefined')ChatTimeline.clearCache?.();

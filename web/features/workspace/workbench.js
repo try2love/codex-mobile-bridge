@@ -345,6 +345,10 @@ class Workbench {
     session.binding=binding;
     if(moved||switched)this.paint();
   }
+  discardHost(host) {
+    for(const session of this.sessions.values())if(session.host===host)this.discardWorkspace(session);
+    if(this.current?.host===host)this.paint();
+  }
   discardWorkspace(session) {
     this.workspaceReads?.clear(session);
     if(this.locateState?.session===session)this.cancelLocate();
