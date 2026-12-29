@@ -680,3 +680,94 @@ test('settings receipt does not clear the model mark of another account scope',a
   await submitting;
   assert.equal(ui.run(`window.BridgeModelAvailability.is('gemini-4-neon',{scope:${JSON.stringify(scopeB)}})`),true);
 });
+
+function variantCatalog(updatedAt=Math.floor(Date.now()/1000)){
+  const catalog=sampleCatalog(updatedAt);
+  catalog.models[0].variants={
+    low:{id:'gemini-4-neon-low',nativeModel:'gemini-4-neon-low',label:'Low'},
+    medium:{id:'gemini-4-neon-medium',nativeModel:'gemini-4-neon-medium',label:'Medium'},
+    high:{id:'gemini-4-neon-high',nativeModel:'gemini-4-neon-high',label:'High'},
+    xhigh:{id:'gemini-4-neon-xhigh',nativeModel:'gemini-4-neon-xhigh',label:'XHigh'},
+  };
+  return catalog;
+}
+
+test('native effort variants are checked against availability marks in both pickers',async()=>{
+  const ui=fixture();
+  const pickerScope=JSON.stringify(['','local','','agy-account-1']);
+  ui.run(`window.BridgeModelAvailability.mark('gemini-4-neon-high',{scope:${JSON.stringify(pickerScope)}})`);
+  const Picker=ui.run('window.BridgeCreationModelPicker'),picker=new Picker({root:ui.document.createElement('section')});
+  await picker.load('agy:app',async()=>variantCatalog());
+  assert.equal(picker.model.querySelector('option[value="gemini-4-neon"]').disabled,false);
+  const highOption=picker.effort.querySelector('option[value="high"]');
+  assert.equal(highOption.disabled,true);
+  assert.match(highOption.textContent,/不可用/);
+  assert.equal(picker.effort.value,'medium');
+  assert.equal(picker.valid(),true);
+  picker.effort.value='high';picker.effort.onchange();
+  assert.equal(picker.valid(),false);
+  assert.throws(()=>picker.selection(),/请先选择新会话的模型与思考强度/);
+  picker.effort.value='low';picker.effort.onchange();
+  assert.equal(picker.valid(),true);
+  assert.equal(picker.selection().effort,'low');
+
+  ui.run('window.BridgeModelAvailability.clearAll()');
+  ui.view.listCacheIdentity='gw';ui.view.listCacheHost='local';
+  const viewScope=JSON.stringify(['gw','local','antigravity','agy-account-1']);
+  ui.run(`window.BridgeModelAvailability.mark('gemini-4-neon-high',{scope:${JSON.stringify(viewScope)}})`);
+  ui.setHandler(async(url,body)=>{
+    if(url.includes('/settings'))return {status:'accepted',model:body.model,effort:body.effort};
+    if(url.includes('/catalog'))return variantCatalog();
+    if(url.includes('/detail'))return {session:{id:'s1',title:'AGY',status:'idle',model:'gemini-4-neon',effort:'high'},capabilities:{send:true,models:true,effort:true,manualModels:true,manualEffort:false},modelCatalogIdentity:'agy-account-1',messages:[]};
+    return {sessions:[{id:'s1',title:'AGY'}]};
+  });
+  await ui.view.choose('antigravity');await ui.view.open('s1');await ui.view.models();
+  const dialog=ui.view.modelDialog;
+  assert.equal(dialog.querySelector('input[value="gemini-4-neon"]').disabled,false);
+  const highChoice=dialog.querySelector('input[value="high"]');
+  assert.equal(highChoice.disabled,true);
+  assert.match(highChoice.parentElement.textContent,/不可用/);
+  assert.equal(dialog.querySelector('button.primary').disabled,true);
+  assert.match(dialog.textContent,/当前模型可能不可用/);
+  const mediumChoice=dialog.querySelector('input[value="medium"]');
+  assert.equal(mediumChoice.disabled,false);
+  mediumChoice.checked=true;mediumChoice.onchange();
+  assert.equal(dialog.querySelector('button.primary').disabled,false);
+  await dialog.querySelector('form').onsubmit({preventDefault(){}});
+  const settings=ui.calls.filter(call=>call.body&&call.url.includes('/settings'));
+  assert.equal(settings.length,1);
+  assert.equal(settings[0].body.model,'gemini-4-neon');
+  assert.equal(settings[0].body.effort,'medium');
+});
+
+test('sync rows reconcile availability and legacy history rendering does not restore cleared marks',async()=>{
+  let now=1_800_000_000_000;
+  const ui=fixture({nowMs:()=>now});
+  ui.view.listCacheIdentity='gw';ui.view.listCacheHost='local';
+  const scope=JSON.stringify(['gw','local','antigravity','agy-account-1']);
+  const isMarked=()=>ui.run(`window.BridgeModelAvailability.is('gemini-4-neon',{scope:${JSON.stringify(scope)}})`);
+  const error={id:'err',role:'error',timestamp:now-60000,text:"There's an issue with the selected model (gemini-4-neon)."};
+  const reply={id:'reply',role:'assistant',timestamp:now-30000,text:'Recovered'};
+  ui.setHandler(async url=>{
+    if(url.includes('/catalog'))return sampleCatalog(Math.floor(now/1000));
+    if(url.includes('/detail'))return {session:{id:'a1',title:'AGY',status:'idle',model:'gemini-4-neon',effort:'medium'},capabilities:{send:true,models:true,effort:true,manualModels:true},modelCatalogIdentity:'agy-account-1',messages:[error]};
+    return {sessions:[{id:'a1',title:'AGY'}]};
+  });
+  await ui.view.choose('antigravity');await ui.view.open('a1');
+  assert.equal(isMarked(),true);
+  ui.setHandler(async url=>{
+    if(url.includes('/catalog'))return sampleCatalog(Math.floor(now/1000));
+    if(url.includes('/detail'))return {session:{id:'a1',title:'AGY',status:'idle',model:'gemini-4-neon',effort:'medium'},capabilities:{send:true,models:true,effort:true,manualModels:true},modelCatalogIdentity:'agy-account-1',messages:[error,reply]};
+    return {sessions:[{id:'a1',title:'AGY'}]};
+  });
+  await ui.view.open('a1');
+  assert.equal(isMarked(),false);
+  ui.run(`window.BridgeModelAvailability.mark('gemini-4-neon',{scope:${JSON.stringify(scope)},at:${error.timestamp}})`);
+  assert.equal(isMarked(),true);
+  ui.view.stopSync();
+  ui.run(`window.syncHosts=[];globalThis.ChatTimelineSync=class{constructor({host}){this.host=host;window.syncHosts.push(host);}updates(){}async start(){}};`);
+  await ui.view.startHistorySync({},null,()=>true,ui.view.generation,ui.view.detailRevision);
+  const host=ui.run('window.syncHosts.at(-1)');
+  host.renderSync({rows:[error,reply],files:[],before:null,hasMore:false,value:{session:{id:'a1',title:'AGY',status:'idle',model:'gemini-4-neon',effort:'medium'},capabilities:{send:true},modelCatalogIdentity:'agy-account-1',connected:true},cached:false,history:false,process:false});
+  assert.equal(isMarked(),false);
+});

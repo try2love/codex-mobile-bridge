@@ -23,6 +23,16 @@ window.BridgeModelAvailability=(()=>{
       value[key]={at:time,event:String(event||'')};write(value);
     },
     is(id,{scope=''}={}){if(!normalize(id))return false;return !!prune()[entryKey(scope,id)];},
+    unavailable(id,{scope='',effort='',variants=null}={}){
+      if(!normalize(id))return false;
+      const value=prune();
+      if(value[entryKey(scope,id)])return true;
+      if(!variants||typeof variants!=='object')return false;
+      const ids=effort?[variants[effort]?.id]:Object.values(variants).map(variant=>variant?.id);
+      const usable=ids.filter(item=>typeof item==='string'&&normalize(item));
+      if(!usable.length)return false;
+      return effort?usable.some(item=>!!value[entryKey(scope,item)]):usable.every(item=>!!value[entryKey(scope,item)]);
+    },
     at(id,{scope=''}={}){if(!normalize(id))return 0;const row=prune()[entryKey(scope,id)];return row&&Number.isFinite(row.at)?row.at:0;},
     clear(id,{scope=''}={}){if(!normalize(id))return;const value=prune(),name=entryKey(scope,id);if(name in value){delete value[name];write(value);}},
     forgetProvider(provider){const value=prune();let changed=false;for(const name of Object.keys(value)){let parsed;try{parsed=JSON.parse(name);}catch(_){continue;}if(Array.isArray(parsed)&&scopeProvider(parsed[0])===provider){delete value[name];changed=true;}}if(changed)write(value);},
@@ -89,7 +99,7 @@ class CreationModelPicker {
   }
   option(label,value){const option=this.node('option',label);option.value=value;return option;}
   availabilityScope(){const ns=this.namespace?.()||[];return JSON.stringify([ns[0]||'',ns[1]||'local',ns[2]||'',this.catalog?.cache?.identity||'']);}
-  unavailable(id){return !!id&&id!=='__manual__'&&window.BridgeModelAvailability?.is?.(id,{scope:this.availabilityScope()})===true;}
+  unavailable(id,effort=''){return !!id&&id!=='__manual__'&&window.BridgeModelAvailability?.unavailable?.(id,{scope:this.availabilityScope(),effort:effort==='__manual__'?'':effort,variants:this.rows?.find(row=>row.id===id)?.variants})===true;}
   modelOption(row){
     const blocked=this.unavailable(row.id),label=row.orchestrator===true?(row.plannerName||row.name||row.id):(row.name||row.id);
     const option=this.option(blocked?label+BridgeI18n.t('（不可用）'):label,row.id);
@@ -118,8 +128,8 @@ class CreationModelPicker {
   renderEffort(){
     const selected=this.rows.find(row=>row.id===this.model.value),levels=selected?.efforts||[],manual=!levels.length&&this.capabilities.manualEffort===true&&selected?.supportsEffort!==false;
     const proposed=this.effortValue==='__manual__'&&!manual?this.manualEffort.value.trim():this.effortValue||selected?.defaultEffort;
-    this.effort.replaceChildren(this.option(levels.length?'请选择思考强度':'沿用原生默认',''),...levels.map(value=>this.option(value,value)),...(manual?[this.option('手动输入思考强度','__manual__')]:[]));
-    this.effort.value=levels.includes(proposed)||proposed==='__manual__'&&manual?proposed:'';
+    this.effort.replaceChildren(this.option(levels.length?'请选择思考强度':'沿用原生默认',''),...levels.map(value=>{const option=this.option(value,value);if(this.unavailable(this.model.value,value)){option.disabled=true;option.textContent=value+BridgeI18n.t('（不可用）');}return option;}),...(manual?[this.option('手动输入思考强度','__manual__')]:[]));
+    this.effort.value=levels.includes(proposed)&&!this.unavailable(this.model.value,proposed)||proposed==='__manual__'&&manual?proposed:'';
     if(!this.effort.value&&manual&&proposed&&proposed===this.catalog?.currentEffort){this.effort.value='__manual__';this.manualEffort.value=proposed;}
     this.effortValue=this.effort.value;this.effortField.hidden=!levels.length&&!manual;
   }
@@ -131,8 +141,8 @@ class CreationModelPicker {
   valid(){
     if(!this.catalog?.cache?.identity||this.capabilities.models===false||!this.model.value)return false;
     if(this.model.value==='__manual__'&&!this.manualModel.value.trim())return false;
-    if(this.unavailable(this.model.value==='__manual__'?this.manualModel.value.trim():this.model.value))return false;
-    const selected=this.rows.find(row=>row.id===this.model.value);
+    const selected=this.rows.find(row=>row.id===this.model.value),modelId=this.model.value==='__manual__'?this.manualModel.value.trim():this.model.value,effort=this.effort.value==='__manual__'?this.manualEffort.value.trim():this.effort.value;
+    if(this.unavailable(modelId,this.model.value==='__manual__'?'':effort))return false;
     if(selected?.efforts?.length&&!this.effort.value)return false;
     return this.effort.value!=='__manual__'||!!this.manualEffort.value.trim();
   }
