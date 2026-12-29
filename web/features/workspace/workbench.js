@@ -175,8 +175,7 @@ class WorkspaceReads {
         if(error?.code==='source_unavailable'||[400,401,403,404,410,422].includes(error?.status))this.stopWatching(tab);
       },
     });
-    // Register first so switching folders never tears down the page stream
-    // just because this is its only visible topic.
+    // Register first so a quick return can retain the previous watch.
     previous?.stop?.();
   }
   invalidateFolder(session,path) {
@@ -1033,7 +1032,7 @@ class Workbench {
       head.append(title, actions);
       tab.fileChanged=()=>{
         // Do not fetch a second copy or replace an active selection unasked.
-        const refresh=this.button('文件已更改，刷新',()=>this.readPreview(session,tab,entry,imageContext,imageComposerScope,refresh));
+        const refresh=this.button('有更新，刷新',()=>this.readPreview(session,tab,entry,imageContext,imageComposerScope,refresh),'文件已更改，刷新');
         refresh.className='wb-preview-refresh';
         title.setAttribute('aria-live','polite');
         title.querySelector('small')?.replaceWith(refresh);

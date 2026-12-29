@@ -445,6 +445,10 @@ test('changed file offers an accessible refresh without refetching or replacing 
   expect(before).toEqual({calls:1,stored:true,scroll:210});
   const reload=page.getByRole('button',{name:'文件已更改，刷新'});
   await expect(reload).toBeVisible();
+  expect(await reload.evaluate(button=>{
+    const range=document.createRange();range.selectNodeContents(button);
+    return range.getClientRects().length;
+  })).toBe(1);
   await expect(page.locator('.wb-preview-head')).toBeInViewport();
   expect(await page.locator('.wb-preview-head').evaluate(n=>n.scrollWidth<=n.clientWidth+1)).toBe(true);
   await reload.click();
