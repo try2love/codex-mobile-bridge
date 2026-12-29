@@ -43,6 +43,21 @@ test('a newer folded summary can end a wait before an already open page catches 
  assert.equal(step.sleep.running,true);
 });
 
+test('only background checks inside a loaded process hide the earlier pager',()=>{
+ const {ChatTimelineSync}=syncProjection();
+ const row={key:'g',kind:'processPage',turnId:'turn'};
+ const group={open:true,loading:{},previous:'first',rows:[{key:'first'},{key:'last'}]};
+ const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{host:{},turns:new Map(),rows:[row],processes:new Map([['g',group]])});
+ const pager=()=>sync.project()[0];
+ assert.ok(pager().pageVisible&&pager().pageLoading);
+ group.previous='last';
+ assert.equal(pager().pageVisible,false);
+ group.loading=null;
+ assert.ok(pager().pageVisible&&!pager().pageLoading);
+ group.error='earlier';
+ assert.ok(pager().pageVisible&&pager().pageError);
+});
+
 test('a recovered original input precedes its running process before and after hydration',()=>{
  const {ChatTimelineSync}=syncProjection(),frames=[];
  const host={renderSync(page){this.cached=page.cached;frames.push(page.rows.map(row=>row.key));}};

@@ -473,6 +473,66 @@ test('running process backfill never pushes the newest commentary away from the 
   expect(Math.abs(refreshed-ready)).toBeLessThanOrEqual(1);
 });
 
+test('refreshing an already visible process keeps commentary and the first step still during backfill',async({page})=>{
+  await mount(page,{cached:false});
+  await page.evaluate(async()=>{
+    const f=readingFixture;f.release();await f.start;
+    const t=f.timeline,s=t.sync;s.clearWindow();
+    const row=(key,role,text,extra={})=>({key,role,text,turnId:'live',version:'1',...extra});
+    const steps=[row('progress','assistant','已经推送修复。',{phase:'commentary',timestamp:new Date().toISOString()}),
+      ...Array.from({length:25},(_,i)=>row('step'+i,'activity','pwd',{kind:'commandExecution'}))];
+    s.read=async(mode,params)=>{
+      if(mode!=='process')throw Error('unexpected read');
+      if(params.before)return new Promise(resolve=>{f.releaseEarlier=()=>{
+        f.releaseEarlier=null;resolve({rows:steps.slice(0,-20)});
+      };});
+      return {rows:steps.slice(-20),previous:steps.at(-20).key};
+    };
+    f.refresh=version=>{
+      const rows=[row('input','user','查看进度'),row('steps','activity','',{kind:'processPage',version})];
+      s.accept({rows,index:rows,files:[],meta:f.page.meta,turns:[{id:'live',status:'inProgress',
+        processes:[{key:'steps',version,processCursor:version}]}]});
+    };
+    f.sample=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>{
+      const step=t.findNode('step0'),body=step.__chatProcessGroup.__body;
+      resolve([t.findNode('progress').querySelector('.message-body').getBoundingClientRect().top,
+        step.getBoundingClientRect().top,body.scrollTop,t.viewport.scrollTop]);
+    })));
+    f.refresh('1');
+  });
+  const pager=page.locator('#messages .chat-process-page[role=status]');
+  await expect(pager).toBeVisible();
+  await page.evaluate(()=>readingFixture.releaseEarlier());
+  await expect(page.locator('#messages [data-key=progress]')).toBeVisible();
+  const before=await page.evaluate(()=>readingFixture.sample());
+  await page.evaluate(()=>readingFixture.refresh('2'));
+  await page.waitForFunction(()=>!!readingFixture.releaseEarlier);
+  const during=await page.evaluate(()=>readingFixture.sample());
+  await expect(pager).not.toBeVisible();
+  const after=await page.evaluate(()=>{readingFixture.releaseEarlier();return readingFixture.sample();});
+  expect(during).toEqual(before);
+  expect(after).toEqual(before);
+  await expect(page.locator('#messages details.activity')).toHaveCount(25);
+});
+
+test('running assistant commentary uses the reply toolbar and reads only its own text',async({page})=>{
+  await mount(page,{cached:false});
+  await page.evaluate(async()=>{
+    const f=readingFixture;f.release();await f.start;
+    f.spoken=[];window.BridgeDeviceReading={play(text){f.spoken.push(text);return ()=>{};}};
+    const rows=[{key:'ask',role:'user',text:'查看进度'},{key:'tool',role:'activity',kind:'commandExecution',text:'pwd'},
+      {key:'update',role:'assistant',phase:'commentary',text:'已经推送修复。',timestamp:new Date().toISOString()}]
+      .map(row=>({...row,turnId:'live',version:'1'}));
+    const s=f.timeline.sync;s.clearWindow();
+    s.accept({rows,index:rows,files:[],meta:f.page.meta,turns:[{id:'live',status:'inProgress'}]});
+  });
+  const actions=page.locator('#messages [data-key=update] .message-actions');
+  for(const item of ['copy','quote','speak','time'])await expect(actions.locator('.message-'+item)).toBeVisible();
+  await expect(page.locator('#messages .message-speak')).toHaveCount(1);
+  await actions.locator('.message-speak').click();
+  await expect.poll(()=>page.evaluate(()=>readingFixture.spoken)).toEqual(['已经推送修复。']);
+});
+
 test('a cache miss has a small initial hint and a quick response never flashes it',async({page})=>{
   await mount(page,{cached:false});const hint=page.locator('#timeline > .chat-reading-feedback');
   await expect(hint.locator('button')).toHaveText('正在加载…');await expect(hint).toHaveClass(/is-visible/);

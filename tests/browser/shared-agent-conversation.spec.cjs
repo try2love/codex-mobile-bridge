@@ -1200,6 +1200,20 @@ async function installLocalReader(page){
   });
 }
 
+for(const provider of ['claude','deepseek','zcode','antigravity'])test(provider+' offers manual reading for progress but never for tool output',async({page})=>{
+  await openAgent(page,provider);
+  await installLocalReader(page);
+  await page.evaluate(()=>{
+    const {view,messages}=agentFixture;
+    const progress={...messages.at(-1),key:'progress',id:'progress',phase:'commentary',text:'已完成检查。'};
+    view.renderMessages([...messages.slice(0,-1),progress]);
+  });
+  const chat=page.locator('[data-agent-fixture]');
+  await expect(chat.locator('.message-speak')).toHaveCount(1);
+  await chat.locator('[data-key=progress] .message-speak').click();
+  await expect.poll(()=>page.evaluate(()=>readerEvents.spoken.map(item=>item.text))).toEqual(['已完成检查。']);
+});
+
 test('reply speaker shares playback, scrubbing, speed and stop across agents',async({page})=>{
   await openAgent(page,'deepseek',{completed:true});
   await installLocalReader(page);
@@ -1326,14 +1340,16 @@ test('automatic reading ignores history, repeated snapshots and reconnects',asyn
   await page.evaluate(()=>{
     const {view,messages}=agentFixture;
     document.getElementById('auto-read-replies').click();
-    window.deliverReply=(sid,running=false)=>{
-      const last={key:sid,id:sid,role:'assistant',text:sid+'。',turnId:sid,turnStatus:running?'inProgress':'completed'};
+    window.deliverReply=(sid,running=false,phase)=>{
+      const last={key:sid,id:sid,role:'assistant',phase,text:sid+'。',turnId:sid,turnStatus:running?'inProgress':'completed'};
       view.state.status=running?'active':'idle';
       view.observeReplies([...messages,{role:'user',key:'question'+sid,turnId:sid},last]);
     };
     view.observeReplies(messages);
     view.observeReplies(messages);
   });
+  expect(await count()).toBe(0);
+  await page.evaluate(()=>{deliverReply('进度',true,'commentary');deliverReply('进度',false,'commentary');});
   expect(await count()).toBe(0);
   await page.evaluate(()=>{deliverReply('新增',true);deliverReply('新增');});
   await expect.poll(count).toBe(1);

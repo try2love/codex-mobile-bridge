@@ -352,7 +352,10 @@ class ChatTimelineSync {
       const filling=group.open&&!group.error&&(group.loading||group.filling)&&!!(group.previous||group.next);
       // A running turn is read newest-first. Keep the pager on the edge
       // being filled so it never displaces the last visible commentary.
-      const earlier=!!group.previous||group.error==='earlier';
+      // A latest-page refresh can point back into rows we still display.
+      // Revalidate those pages without inserting a line above the reader.
+      const refreshing=filling&&group.previous&&group.rows.findIndex(step=>step.key===group.previous)>0;
+      const earlier=!!group.previous&&!refreshing||group.error==='earlier';
       append({...marker,key:'process-earlier:'+row.key,pageDirection:'earlier',pageVisible:earlier,
         pageLoading:!!filling&&earlier,pageError:group.error==='earlier'});
       for(const step of group.rows){
