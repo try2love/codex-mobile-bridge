@@ -287,10 +287,18 @@ def native_file_changes(items):
                 prefix = '+' if kind == 'add' else '-'
                 ending = '\n' if diff.endswith(('\n', '\r')) else '\n\\ No newline at end of file\n'
                 diff = header + '\n' + '\n'.join(prefix + line for line in lines) + ending
-            content_diff = not diff and change.get('type') in ('add', 'delete') and isinstance(change.get('content'), str)
+            content = change.get('content')
+            content_diff = not diff and change.get('type') in ('add', 'delete') and isinstance(content, str)
             if content_diff:
+                # Streaming readers retain only a preview in the str value.
+                # The standalone SSH store receives plain strings.
+                if type(content) is not str:
+                    from bridge.features.sessions.stream_json import StoredString
+                    if isinstance(content, StoredString):
+                        content = content.read(content.size)
+                lines = content.splitlines()
                 prefix = '+' if change['type'] == 'add' else '-'
-                diff = '\n'.join(prefix + line for line in change['content'].splitlines())
+                diff = '\n'.join(prefix + line for line in lines)
             if not isinstance(diff, str):
                 continue
             path = change['path']
@@ -302,8 +310,7 @@ def native_file_changes(items):
             elif not first:
                 entry.pop('_context', None)
             if content_diff:
-                lines = len(change['content'].splitlines())
-                added, removed = (lines, 0) if change['type'] == 'add' else (0, lines)
+                added, removed = (len(lines), 0) if change['type'] == 'add' else (0, len(lines))
             else:
                 added, removed = native_patch_counts(diff)
             entry['added'] += added
