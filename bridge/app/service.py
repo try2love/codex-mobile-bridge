@@ -1837,7 +1837,12 @@ class Bridge:
                     # The native router can wait 10s for discovery clients before
                     # replying no-client-found. Leave response and snapshot time
                     # inside the same absolute operation deadline.
-                    budget = remaining() * workers / max(workers, len(candidates) - submitted) * 2 / 3
+                    available = remaining()
+                    budget = available * workers / max(workers, len(candidates) - submitted) * 2 / 3
+                    if identifiers is not None:
+                        # Attached chats can span batches even in a scoped audit.
+                        # Keep the router's discovery window within the shared deadline.
+                        budget = max(budget, min(11, available))
                     host, sid = candidates[submitted]
                     submitted += 1
                     pending.add(audits.submit(inspect_thread, host, sid, budget))
