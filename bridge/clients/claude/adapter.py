@@ -12,7 +12,7 @@ from pathlib import Path
 
 import bridge.clients.claude.model as model
 from bridge.clients.claude.context import context_fields
-from bridge.clients.claude.history import page as history_page
+from bridge.clients.claude.history import file_stamp, page as history_page
 from bridge.clients.claude.setup import inspect_installation, console_source, developer_mode_enabled, native_action, running_app, claude_data_home, background_running_app
 from bridge.clients.errors import BridgeUnavailable, HistoryPageTooLarge, ResumePreflightBlocked
 from bridge.features.accounts.models import supports_effort, valid_effort
@@ -818,13 +818,21 @@ class Claude:
 
     @staticmethod
     def _local_cursor_native_before(path, sid, value):
-        """Find the Desktop-native boundary UUID for an older local page."""
+        """Find the Desktop-native boundary UUID for an older local page.
+
+        The cursor offset only means something in the exact file version that
+        produced it. Replacement, rollback or compaction changes the file stamp;
+        translating the stale offset would mix two different histories.
+        """
         try:
             cursor = json.loads(base64.urlsafe_b64decode(value + '=' * (-len(value) % 4)))
             if not (isinstance(cursor, list) and len(cursor) == 3 and cursor[0] == sid):
                 return None
+            stamp = file_stamp(path)
+            if cursor[1] != stamp:
+                return None
             offset = cursor[2]
-            if type(offset) is not int or offset < 0:
+            if type(offset) is not int or not 0 <= offset < stamp[2]:
                 return None
             with Path(path).open('rb') as stream:
                 stream.seek(offset)
@@ -875,6 +883,16 @@ class Claude:
                 event = {**event, 'content': blocks}
             normalized.append(event)
         return normalized
+
+    async def _desktop_terminal_events(self, kind, native):
+        """Read only live SDK root results; never use them as display messages."""
+        if 'mobileTerminal' not in self.desktop.capabilities.get(kind, []):
+            return []
+        try:
+            return model.rows(await self.desktop.call(kind, 'mobileTerminal', native))
+        except Exception:
+            # 转写正文仍可读；终端回执拿不到时不要拖垮详情请求。
+            return []
 
     def _desktop_page(self, sid, native, limit, before):
         path = self._desktop_transcript(native)
@@ -1306,6 +1324,11 @@ class Claude:
         if row['id'] != sid:
             raise BridgeUnavailable('桌面返回的会话标识不一致')
         if action == 'detail':
+            terminal_events = []
+            if fast is not None and native_before is None:
+                # SDK root result 只存在于 Desktop 的实时转写，不落 JSONL；
+                # 单独作为只读终端事件源合并进 turns，不参与消息投影。
+                terminal_events = await self._desktop_terminal_events(kind, native)
             if fast is not None:
                 raw = self._normalize_tool_results(fast['events'])
                 context = context_fields(raw)
@@ -1357,7 +1380,8 @@ class Claude:
                 for message in messages:
                     if message['role'] == 'assistant' and message.get('eventId') in anchors:
                         message['forkMessageId'] = message['eventId']
-            return {'connected': True, 'session': row, 'messages': messages, 'turns': model.turns(raw), 'notice': model.transcript_notice(raw),
+            return {'connected': True, 'session': row, 'messages': messages,
+                    'turns': model.turns(raw + terminal_events), 'notice': model.transcript_notice(raw),
                     **({'_nativeSuggestion': source['promptSuggestion']}
                        if source is not None and not native_before and source.get('promptSuggestion')
                        and row['runtimeKnown'] else {}),

@@ -11,6 +11,21 @@ from bridge.clients.claude.adapter import Claude
 from bridge.clients.claude.model import gateway_id
 
 
+def with_terminal(handler):
+    """Answer the read-only terminal-receipt read without touching Desktop."""
+    async def call(kind, method, *args, **kwargs):
+        if method == 'mobileTerminal':
+            return []
+        return await handler(kind, method, *args, **kwargs)
+    return call
+
+
+def error_raiser(message):
+    async def call(*args, **kwargs):
+        raise AssertionError(message)
+    return call
+
+
 def write_transcript(path, count):
     with path.open('w', encoding='utf-8') as out:
         for index in range(count):
@@ -53,8 +68,8 @@ class ClaudeDesktopFastPath(unittest.IsolatedAsyncioTestCase):
         async def call(kind, method, *args):
             raise AssertionError('fast path must not ask Desktop for the transcript')
 
-        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory']},
-                                    call=AsyncMock(side_effect=call))
+        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory', 'mobileTerminal']},
+                                    call=AsyncMock(side_effect=with_terminal(call)))
         first = await self.adapter.dispatch('detail', self.sid, {'historyLimit': 4})
         self.assertEqual([message['text'] for message in first['messages']],
                          [f'message {index}' for index in (8, 9, 10, 11)])
@@ -78,8 +93,8 @@ class ClaudeDesktopFastPath(unittest.IsolatedAsyncioTestCase):
                                     'message': {'role': 'user', 'content': 'from desktop'}}],
                     'history': {'before': None, 'hasMore': False}}
 
-        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory']},
-                                    call=AsyncMock(side_effect=call))
+        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory', 'mobileTerminal']},
+                                    call=AsyncMock(side_effect=with_terminal(call)))
         result = await self.adapter.dispatch('detail', self.sid, {'historyLimit': 40})
         self.assertEqual(result['messages'][0]['text'], 'from desktop')
         self.assertEqual(calls[0][1], 'mobileDetail')
@@ -92,8 +107,8 @@ class ClaudeDesktopFastPath(unittest.IsolatedAsyncioTestCase):
             return {'session': {'sessionId': self.native, 'cwd': str(self.folder), 'turnRunning': False},
                     'transcript': [], 'history': {'before': None, 'hasMore': False}}
 
-        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory']},
-                                    call=AsyncMock(side_effect=call))
+        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory', 'mobileTerminal']},
+                                    call=AsyncMock(side_effect=with_terminal(call)))
         cursor = 'claude.' + __import__('base64').urlsafe_b64encode(json.dumps(
             {'sid': self.sid, 'kind': 'code', 'uuid': 'legacy-desktop-uuid'}).encode()).decode().rstrip('=')
         await self.adapter.dispatch('detail', self.sid, {'historyLimit': 40, 'historyBefore': cursor})
@@ -103,8 +118,8 @@ class ClaudeDesktopFastPath(unittest.IsolatedAsyncioTestCase):
         self.adapter.context_cache[('code', self.native)] = {
             'updated_at': 123.0, 'usage': {'usedTokens': 900, 'contextWindow': 1000},
             'at': time.monotonic()}
-        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory', 'getContextUsageSummary']},
-                                    call=AsyncMock(side_effect=AssertionError('cached usage needs no round trip')))
+        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory', 'mobileTerminal', 'getContextUsageSummary']},
+                                    call=AsyncMock(side_effect=with_terminal(error_raiser('cached usage needs no round trip'))))
         result = await self.adapter.dispatch('detail', self.sid, {'historyLimit': 4})
         self.assertEqual(result['session']['contextUsage'], {'usedTokens': 900, 'contextWindow': 1000})
         self.assertEqual(result['session']['contextUsageStatus'], 'available')
@@ -120,8 +135,8 @@ class ClaudeDesktopFastPath(unittest.IsolatedAsyncioTestCase):
                 return {'usedTokens': 400, 'contextWindow': 1000}
             raise AssertionError(f'fast path must not ask Desktop for {method}')
 
-        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory', 'getContextUsageSummary']},
-                                    call=AsyncMock(side_effect=call), lock=None)
+        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory', 'mobileTerminal', 'getContextUsageSummary']},
+                                    call=AsyncMock(side_effect=with_terminal(call)), lock=None)
         first = await self.adapter.dispatch('detail', self.sid, {'historyLimit': 4})
         # 转写里没有 usage 记录，第一次只能用本地读数（无容量）。
         self.assertIsNone(first['session']['contextUsage'])
@@ -135,8 +150,8 @@ class ClaudeDesktopFastPath(unittest.IsolatedAsyncioTestCase):
         self.adapter.loop = asyncio.get_running_loop()
         stale = time.time() - 3600
         os.utime(self.path, (stale, stale))
-        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory', 'getContextUsageSummary']},
-                                    call=AsyncMock(side_effect=AssertionError('idle sessions have no live context')),
+        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory', 'mobileTerminal', 'getContextUsageSummary']},
+                                    call=AsyncMock(side_effect=with_terminal(error_raiser('idle sessions have no live context'))),
                                     lock=None)
         await self.adapter.dispatch('detail', self.sid, {'historyLimit': 4})
         for _ in range(3):
@@ -151,8 +166,8 @@ class ClaudeDesktopFastPath(unittest.IsolatedAsyncioTestCase):
             methods.append(method)
             return {'usedTokens': 500, 'contextWindow': 1000}
 
-        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory', 'getContextUsageSummary']},
-                                    call=AsyncMock(side_effect=call), lock=None)
+        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory', 'mobileTerminal', 'getContextUsageSummary']},
+                                    call=AsyncMock(side_effect=with_terminal(call)), lock=None)
         self.assertEqual(self.adapter.index[self.sid]['status'], 'idle')
         await self.adapter.dispatch('detail', self.sid, {'historyLimit': 4})
         for _ in range(3):
@@ -173,8 +188,8 @@ class ClaudeDesktopFastPath(unittest.IsolatedAsyncioTestCase):
         meta.write_text(json.dumps({'cliSessionId': 'old-cli'}), encoding='utf-8')
         self.adapter.cli.profile_resolver = lambda: {'origin': 'fixture', 'directory': str(claude_root), 'binary': '/usr/bin/false'}
         self.adapter.discovery['dataHome'] = str(self.folder)
-        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory']},
-                                    call=AsyncMock(side_effect=AssertionError('fast path must not ask Desktop')))
+        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory', 'mobileTerminal']},
+                                    call=AsyncMock(side_effect=with_terminal(error_raiser('fast path must not ask Desktop'))))
         with patch('bridge.clients.claude.adapter.metadata_record_path',
                    side_effect=lambda home, surface, native: str(meta)):
             first = await self.adapter.dispatch('detail', self.sid, {'historyLimit': 4})
@@ -215,8 +230,8 @@ class ClaudeDesktopFastPath(unittest.IsolatedAsyncioTestCase):
             return {'sessionId': self.native, 'cwd': str(self.folder), 'permissionMode': 'default',
                     'lastActivityAt': 123.0, 'turnRunning': False}
 
-        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory']},
-                                    call=AsyncMock(side_effect=call))
+        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory', 'mobileTerminal']},
+                                    call=AsyncMock(side_effect=with_terminal(call)))
         result = await self.adapter.dispatch('detail', self.sid, {'fresh': True})
         self.assertEqual(result['session']['permissionMode'], 'default')
         self.assertEqual(calls[0][1], 'getSession')
@@ -261,8 +276,8 @@ class ClaudeDesktopFastPath(unittest.IsolatedAsyncioTestCase):
         with self.path.open('w', encoding='utf-8') as out:
             for event in events:
                 out.write(json.dumps(event) + '\n')
-        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory']},
-                                    call=AsyncMock(side_effect=AssertionError('fast path must not ask Desktop')))
+        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory', 'mobileTerminal']},
+                                    call=AsyncMock(side_effect=with_terminal(error_raiser('fast path must not ask Desktop'))))
         first = await self.adapter.dispatch('detail', self.sid, {'historyLimit': 2})
         self.assertTrue(first['history']['hasMore'])
         calls = []
@@ -273,8 +288,8 @@ class ClaudeDesktopFastPath(unittest.IsolatedAsyncioTestCase):
                     'transcript': [{'type': 'user', 'uuid': 'old', 'message': {'role': 'user', 'content': 'from desktop'}}],
                     'history': {'before': 'older-boundary', 'hasMore': True}}
 
-        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory']},
-                                    call=AsyncMock(side_effect=call))
+        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory', 'mobileTerminal']},
+                                    call=AsyncMock(side_effect=with_terminal(call)))
         older = await self.adapter.dispatch('detail', self.sid, {
             'historyLimit': 2, 'historyBefore': first['history']['before']})
         self.assertEqual(older['messages'][0]['text'], 'from desktop')
@@ -293,8 +308,8 @@ class ClaudeDesktopFastPath(unittest.IsolatedAsyncioTestCase):
         with self.path.open('w', encoding='utf-8') as out:
             for event in events:
                 out.write(json.dumps(event) + '\n')
-        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory']},
-                                    call=AsyncMock(side_effect=AssertionError('fast path must not ask Desktop')))
+        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory', 'mobileTerminal']},
+                                    call=AsyncMock(side_effect=with_terminal(error_raiser('fast path must not ask Desktop'))))
         result = await self.adapter.dispatch('detail', self.sid, {'historyLimit': 4})
         texts = '\n'.join(message.get('text', '') for message in result['messages'])
         self.assertIn('native-shell-output', texts)
@@ -306,11 +321,83 @@ class ClaudeDesktopFastPath(unittest.IsolatedAsyncioTestCase):
             'updated_at': 100.0, 'usage': {'usedTokens': 900, 'contextWindow': 1000},
             'at': time.monotonic()}
         self.adapter.index[self.sid]['updatedAt'] = 200.0
-        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory', 'getContextUsageSummary']},
-                                    call=AsyncMock(side_effect=AssertionError('stale usage must not be reused')))
+        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory', 'mobileTerminal', 'getContextUsageSummary']},
+                                    call=AsyncMock(side_effect=with_terminal(error_raiser('stale usage must not be reused'))))
         result = await self.adapter.dispatch('detail', self.sid, {'historyLimit': 4})
         self.assertIsNone(result['session']['contextUsage'])
         self.assertEqual(result['session']['contextUsageStatus'], 'unavailable')
+
+    async def test_live_root_result_receipts_survive_the_disk_fast_path(self):
+        calls = []
+
+        async def call(kind, method, *args):
+            calls.append(method)
+            if method == 'mobileTerminal':
+                return [
+                    {'type': 'result', 'uuid': 'live-result-ok', 'subtype': 'success',
+                     'is_error': False, 'num_turns': 2},
+                    {'type': 'result', 'uuid': 'live-result-failed', 'subtype': 'error_max_turns',
+                     'is_error': True},
+                    {'type': 'result', 'uuid': 'sidechain-result', 'subtype': 'success',
+                     'is_error': False, 'num_turns': 1, 'isSidechain': True},
+                ]
+            raise AssertionError(f'fast path must not ask Desktop for {method}')
+
+        self.adapter.desktop = Mock(
+            capabilities={'code': ['mobileDetail', 'mobileHistory', 'mobileTerminal']},
+            call=AsyncMock(side_effect=call))
+        result = await self.adapter.dispatch('detail', self.sid, {'historyLimit': 4})
+        self.assertEqual(calls, ['mobileTerminal'])
+        self.assertEqual(result['turns'], [
+            {'turnId': 'live-result-ok', 'status': 'completed'},
+            {'turnId': 'live-result-failed', 'status': 'failed'},
+        ])
+        # 终端回执只进 turns，不混进消息投影。
+        self.assertNotIn('live-result-ok', [message.get('id') for message in result['messages']])
+
+    async def test_missing_terminal_capability_keeps_native_detail_channel(self):
+        calls = []
+
+        async def call(kind, method, *args):
+            calls.append(method)
+            return {'session': {'sessionId': self.native, 'cwd': str(self.folder), 'turnRunning': False},
+                    'transcript': [{'type': 'user', 'uuid': 'u1',
+                                    'message': {'role': 'user', 'content': 'from desktop'}}],
+                    'history': {'before': None, 'hasMore': False}}
+
+        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory']},
+                                    call=AsyncMock(side_effect=call))
+        result = await self.adapter.dispatch('detail', self.sid, {'historyLimit': 4})
+        self.assertEqual(calls, ['mobileDetail'])
+        self.assertEqual(result['messages'][0]['text'], 'from desktop')
+
+    async def test_stale_cursor_version_is_not_translated_in_replaced_transcript(self):
+        first = await self._detail_with_empty_terminal({'historyLimit': 2})
+        old_before = first['history']['before']
+        self.assertIsNotNone(old_before)
+        # 等长替换：旧游标的偏移在新文件里仍指向一条记录，但属于另一份历史。
+        with self.path.open('w', encoding='utf-8') as out:
+            for index in range(12):
+                out.write(json.dumps({
+                    'type': 'user' if index % 2 == 0 else 'assistant',
+                    'uuid': f'n{index}', 'sessionId': 'native-one',
+                    'message': {'role': 'user' if index % 2 == 0 else 'assistant',
+                                'content': f'history {index}'},
+                }) + '\n')
+        self.assertEqual(self.path.stat().st_size, len(self.path.read_bytes()))
+        with self.assertRaises(ValueError):
+            await self._detail_with_empty_terminal({'historyLimit': 2, 'historyBefore': old_before})
+
+    async def _detail_with_empty_terminal(self, body):
+        async def call(kind, method, *args):
+            if method == 'mobileTerminal':
+                return []
+            raise AssertionError(f'fast path must not ask Desktop for {method}')
+
+        self.adapter.desktop = Mock(
+            capabilities={'code': ['mobileDetail', 'mobileHistory', 'mobileTerminal']},
+            call=AsyncMock(side_effect=call))
+        return await self.adapter.dispatch('detail', self.sid, body)
 
     async def test_measured_usage_is_restored_after_a_restart(self):
         directory = self.adapter.directory
