@@ -14,6 +14,10 @@ Claude Desktop 的 code 会话详情原来每次都要通过渲染进程文件�
 
 **原生终端回执。** SDK 根 `result` 只存在于 Desktop 的实时转写，不写入 JSONL。连接器新增只读 `mobileTerminal` 能力，从 `getTranscript` 中只挑出 `type=result` 行并按现有 `sanitize('getTranscript', …)` 规则过滤字段，不返回正文。快路径只在连接器提供 `mobileTerminal` 能力时启用；旧连接器没有该能力时退回原生 `mobileDetail`，避免静默丢掉完成/失败回执。首屏详情把磁盘事件与终端事件分别投影：消息只来自磁盘页，`turns` 合并两者并按 UUID 去重；旧页请求不额外读取终端事件。`mobileTerminal` 读取失败时正文仍然返回，但 `turns` 为 `null`，与真实的空回执列表区分开，通知扫描会跳过缓存并在下次轮询重试。非快路径的容器转写（`{"messages": [...]}` / `{"transcript": [...]}`）先经 `model.rows` 归一化再拼接终端事件。
 
+**原生输入建议。** Desktop 的 `promptSuggestion` 只随 `getSession` 返回：`getAll` 刻意不带，`model.session()` 也会丢掉。索引缓存命中时若直接跳过 `getSession`，`desktop_suggestions.hint()` 就再也拿不到 ready 的原生候选。快路径对空闲会话（`status=idle` 且没有待处理请求，且不是更早页）补一次 `getSession`，同时用返回的会话行刷新状态；调用失败则继续用索引缓存，不拖垮详情。运行中的会话不需要输入建议，不补这次调用。
+
+**工具结果归一化。** 快路径把顶层 `toolUseResult` 的 `stdout/stderr/output/content` 复制进空的 `tool_result.content` 时用共享 `join_text` 拼接：超过 128 KiB 的记录由流式读取返回 `StoredString`，普通字符串拼接只会留下 1,024 字符预览，丢掉完整正文。
+
 **写前检查。** `fresh: true` 的详情请求绕过 8 秒列表索引缓存，直接向 Desktop 要 `getSession`；权限模式等写前安全判断只信这次原生状态。普通展示详情可以复用索引里的实时状态。
 
 **上下文容量缓存。** `context-usage.json` 按 `kind:native` 保存 `updated_at`、可选 `revision`（`[size, mtime_ns]`）和 `usage`（`usedTokens`、`contextWindow`）。加载时只接受数值类型合法的用量并统一取整；后台补取要求 `usedTokens >= 0`、`contextWindow > 0`，超时 8 秒，同一会话最短刷新间隔 8 秒，只在会话运行或转写 90 秒内有写入时触发。读到的缓存若 `updated_at` 早于会话当前 `updatedAt`，或转写 revision 已变化，就不再复用。缓存最多保留 512 项，超出时优先淘汰没有用量的旧条目；重启恢复的条目 `at` 设为过去时间，不阻塞下一次符合条件的刷新。取不到容量时保留本地最近一次请求输入量，但不冒充有容量的百分比。
@@ -28,4 +32,4 @@ Claude Desktop 的 code 会话详情原来每次都要通过渲染进程文件�
 
 ## 验证
 
-`tests/test_claude_desktop_fast_path.py` 覆盖磁盘快路径与旧页、缺失记录回退、外部游标回退、上下文缓存读取/刷新/过期/重启恢复、压缩后跟随新 `cliSessionId`、符号链接拒绝、超大旧页原生回退、工具结果归一化、实时根结果回执保留与不进入消息、终端来源失败时 `turns` 为 `null` 且恢复后返回真实回执、缺少 `mobileTerminal` 能力时回退原生通道、容器转写回退不报错、稀疏旧页本地读取，以及等长替换文件后旧游标版本校验失败。`tests/claude-history-page.test.cjs` 覆盖连接器 `mobileTerminal` 只返回净化后的根结果。相关 Claude 契约、历史页与上下文用例一并回归。
+`tests/test_claude_desktop_fast_path.py` 覆盖磁盘快路径与旧页、缺失记录回退、外部游标回退、上下文缓存读取/刷新/过期/重启恢复、压缩后跟随新 `cliSessionId`、符号链接拒绝、超大旧页原生回退、工具结果归一化（含超过 128 KiB 的存储文本保留完整正文）、空闲会话补取原生输入建议而运行中会话不补、实时根结果回执保留与不进入消息、终端来源失败时 `turns` 为 `null` 且恢复后返回真实回执、缺少 `mobileTerminal` 能力时回退原生通道、容器转写回退不报错、稀疏旧页本地读取，以及等长替换文件后旧游标版本校验失败。`tests/claude-history-page.test.cjs` 覆盖连接器 `mobileTerminal` 只返回净化后的根结果。相关 Claude 契约、历史页与上下文用例一并回归。

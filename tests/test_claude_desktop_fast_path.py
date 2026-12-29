@@ -164,6 +164,9 @@ class ClaudeDesktopFastPath(unittest.IsolatedAsyncioTestCase):
 
         async def call(kind, method, *args, **kwargs):
             methods.append(method)
+            if method == 'getSession':
+                return {'sessionId': self.native, 'cwd': str(self.folder), 'lastActivityAt': 123.0,
+                        'turnRunning': False}
             return {'usedTokens': 500, 'contextWindow': 1000}
 
         self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory', 'mobileTerminal', 'getContextUsageSummary']},
@@ -172,7 +175,7 @@ class ClaudeDesktopFastPath(unittest.IsolatedAsyncioTestCase):
         await self.adapter.dispatch('detail', self.sid, {'historyLimit': 4})
         for _ in range(3):
             await asyncio.sleep(0)
-        self.assertEqual(methods, ['getContextUsageSummary'])
+        self.assertEqual(methods, ['getSession', 'getContextUsageSummary'])
         self.assertEqual(self.adapter._cached_context_usage('code', self.native),
                          {'usedTokens': 500, 'contextWindow': 1000})
 
@@ -323,6 +326,9 @@ class ClaudeDesktopFastPath(unittest.IsolatedAsyncioTestCase):
 
         async def call(kind, method, *args):
             calls.append(method)
+            if method == 'getSession':
+                return {'sessionId': self.native, 'cwd': str(self.folder), 'lastActivityAt': 123.0,
+                        'turnRunning': False}
             if method == 'mobileTerminal':
                 return [
                     {'type': 'result', 'uuid': 'live-result-ok', 'subtype': 'success',
@@ -338,7 +344,7 @@ class ClaudeDesktopFastPath(unittest.IsolatedAsyncioTestCase):
             capabilities={'code': ['mobileDetail', 'mobileHistory', 'mobileTerminal']},
             call=AsyncMock(side_effect=call))
         result = await self.adapter.dispatch('detail', self.sid, {'historyLimit': 4})
-        self.assertEqual(calls, ['mobileTerminal'])
+        self.assertEqual(calls, ['getSession', 'mobileTerminal'])
         self.assertEqual(result['turns'], [
             {'turnId': 'live-result-ok', 'status': 'completed'},
             {'turnId': 'live-result-failed', 'status': 'failed'},
@@ -425,6 +431,59 @@ class ClaudeDesktopFastPath(unittest.IsolatedAsyncioTestCase):
                          {'usedTokens': 700, 'contextWindow': 1000})
 
 
+
+    async def test_fast_path_keeps_native_prompt_suggestion_for_idle_sessions(self):
+        calls = []
+
+        async def call(kind, method, *args):
+            calls.append(method)
+            if method == 'getSession':
+                return {'sessionId': self.native, 'cwd': str(self.folder), 'lastActivityAt': 123.0,
+                        'turnRunning': False, 'promptSuggestion': 'Run the tests'}
+            raise AssertionError(f'fast path must not ask Desktop for {method}')
+
+        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory', 'mobileTerminal']},
+                                    call=AsyncMock(side_effect=with_terminal(call)))
+        result = await self.adapter.dispatch('detail', self.sid, {'historyLimit': 4})
+        self.assertEqual(result['_nativeSuggestion'], 'Run the tests')
+        self.assertEqual(calls, ['getSession'])
+        # 运行中的会话不需要输入建议，快路径不为此再问 Desktop。
+        calls.clear()
+        self.adapter.index[self.sid]['status'] = 'active'
+        self.adapter.index[self.sid]['requests'] = [{'id': 'r1'}]
+        active = await self.adapter.dispatch('detail', self.sid, {'historyLimit': 4})
+        self.assertNotIn('_nativeSuggestion', active)
+        self.assertEqual(calls, [])
+
+    async def test_long_tool_use_result_output_keeps_full_stored_text(self):
+        output = 'x' * 200_000 + 'END-OF-OUTPUT'
+        events = [
+            {'type': 'assistant', 'uuid': 'a1', 'message': {'role': 'assistant', 'content': [
+                {'type': 'tool_use', 'id': 'tool-1', 'name': 'Bash', 'input': {'command': 'printf long'}}]}},
+            {'type': 'user', 'uuid': 'u1', 'message': {'role': 'user', 'content': [
+                {'type': 'tool_result', 'tool_use_id': 'tool-1', 'content': ''}]},
+             'toolUseResult': {'stdout': output}},
+        ]
+        with self.path.open('w', encoding='utf-8') as out:
+            for event in events:
+                out.write(json.dumps(event) + '\n')
+        self.assertGreater(self.path.stat().st_size, 128 * 1024)
+
+        async def call(kind, method, *args):
+            if method == 'getSession':
+                return {'sessionId': self.native, 'cwd': str(self.folder), 'lastActivityAt': 123.0,
+                        'turnRunning': False}
+            raise AssertionError(f'fast path must not ask Desktop for {method}')
+
+        self.adapter.desktop = Mock(capabilities={'code': ['mobileDetail', 'mobileHistory', 'mobileTerminal']},
+                                    call=AsyncMock(side_effect=with_terminal(call)))
+        result = await self.adapter.dispatch('detail', self.sid, {'historyLimit': 4})
+        from bridge.features.sessions.stream_json import text_length
+        activity = next(message for message in result['messages']
+                        if message.get('role') == 'activity' and message.get('title') == '执行结果')
+        text = activity['text']
+        self.assertEqual(text_length(text), len(output))
+        self.assertEqual(text.slice(len(output) - len('END-OF-OUTPUT'), len(output)), 'END-OF-OUTPUT')
 
 if __name__ == '__main__':
     unittest.main()

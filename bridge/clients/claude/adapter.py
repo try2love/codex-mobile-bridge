@@ -16,7 +16,7 @@ from bridge.clients.claude.history import page as history_page
 from bridge.clients.claude.setup import inspect_installation, console_source, developer_mode_enabled, native_action, running_app, claude_data_home, background_running_app
 from bridge.clients.errors import BridgeUnavailable, HistoryPageTooLarge, ResumePreflightBlocked
 from bridge.features.accounts.models import supports_effort, valid_effort
-from bridge.features.sessions.stream_json import JsonReader, JsonStream
+from bridge.features.sessions.stream_json import JsonReader, JsonStream, join_text
 from bridge.clients.file_mentions import file_mentions
 from bridge.features.sessions.create import ArchiveNotSent
 from bridge.clients.claude.mailbox import FileDesktop, MAX_REQUEST, CONNECTOR_REVISION, workspace_trust_rejection
@@ -825,8 +825,8 @@ class Claude:
                 normalized.append(event)
                 continue
             result = event['toolUseResult']
-            detail = '\n'.join(result[key] for key in ('stdout', 'stderr', 'output', 'content')
-                                if isinstance(result.get(key), str) and result[key])
+            detail = join_text([result[key] for key in ('stdout', 'stderr', 'output', 'content')
+                                if isinstance(result.get(key), str) and result[key]])
             if not detail:
                 normalized.append(event)
                 continue
@@ -1283,6 +1283,15 @@ class Claude:
             cached = self.index.get(sid) if not fresh and time.monotonic() - self.index_at <= 8 else None
             if cached is not None and cached.get('runtimeKnown') and not cached.get('archived'):
                 row = dict(cached)
+                # 原生输入建议只随 Desktop 的 getSession 返回（getAll 刻意不带，
+                # model.session 也会丢掉），索引缓存给不了。空闲会话补一次轻量
+                # getSession，别把原生建议丢掉；失败时继续用索引缓存。
+                if not native_before and row.get('status') == 'idle' and not row.get('requests'):
+                    try:
+                        source = await self.desktop.call(kind, 'getSession', native)
+                        row = model.session(kind, source)
+                    except Exception:
+                        source = None
             else:
                 source = await self.desktop.call(kind, 'getSession', native)
                 row = model.session(kind, source)
