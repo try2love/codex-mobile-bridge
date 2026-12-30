@@ -167,3 +167,33 @@ test('restoring after a viewport resize does not swallow the next real upward re
   f.ui.lastTop=9200;f.viewport.scrollTop=9164;f.emit('scroll');assert.equal(f.ui.following,false);
  }finally{f.ui.dispose();}
 });
+
+test('rehydrated rows keep the selected node across field order changes but still honor file grants and edits',()=>{
+ const {ui}=persistentFixture();ui.sync={};
+ let sequence=0,refreshed=0;
+ const apply=(rows,cached=false,grant='a')=>ui.apply({rows,files:[{id:'file',grant}],sequence:++sequence,meta:{}},false,true,cached);
+ const row={key:'r',role:'assistant',text:'one',version:'1',order:1,turnStatus:'inProgress',attachments:[{id:'a',name:'first'},{id:'b'}]};
+ const adjacent={key:'other',order:2,role:'user',text:'two',version:'2'};
+ apply([row,adjacent]);
+ const selected=ui.nodes.get('r').node;
+ selected.__refreshFileLinks=()=>refreshed++;
+ const reordered={order:3,version:'1',turnStatus:'inProgress',text:'one',role:'assistant',key:'r',attachments:[{name:'first',id:'a'},{id:'b'}]};
+ apply([reordered,adjacent],false,'b');
+ assert.equal(ui.nodes.get('r').node,selected);
+ assert.equal(selected.__chatMessage,reordered);
+ assert.equal(refreshed,1);
+ assert.equal(ui.files.get('file').grant,'b');
+ assert.equal(ui.container.children.at(-1),selected);
+ const finished={...reordered,turnStatus:'completed',turnCompletedAt:10};
+ apply([finished,adjacent],false,'b');
+ assert.equal(ui.nodes.get('r').node,selected);
+ assert.equal(selected.__chatMessage.turnStatus,'completed');
+ assert.equal(ui.rows.get('r').row.turnCompletedAt,10);
+ for(const [edit,cached] of [[{text:'two'},false],[{version:'2'},false],[{status:'queued'},false],[{status:'failed'},false],
+  [{attachments:[...row.attachments].reverse()},false],[{attachments:[{id:'c'},{id:'a',name:'first'}]},false],[{},true],[{},false],[{timestamp:50},true],[{timestamp:60},false]]){
+  const previous=ui.nodes.get('r').node;
+  const changed={...ui.rows.get('r').row,...edit};
+  apply([changed,adjacent],cached,'b');
+  assert.notEqual(ui.nodes.get('r').node,previous,JSON.stringify(edit));
+ }
+});

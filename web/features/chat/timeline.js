@@ -23,6 +23,24 @@ function timelineFilePath(path,cwd){
   return parts.join('/');
 }
 
+// Rehydrating a row can reorder object fields. Compare only the serialized
+// presentation, keeping array positions and the attachment cache flag exact.
+function sameChatPresentation(a,b){
+  const pending=[[a,b]];
+  while(pending.length){
+    const [left,right]=pending.pop();
+    if(left===right)continue;
+    if(!left||!right||typeof left!=='object'||typeof right!=='object'||Array.isArray(left)!==Array.isArray(right))return false;
+    const keys=Object.keys(left);
+    if(keys.length!==Object.keys(right).length)return false;
+    for(const key of keys){
+      if(!Object.hasOwn(right,key))return false;
+      if(left[key]!==right[key])pending.push([left[key],right[key]]);
+    }
+  }
+  return true;
+}
+
 // History and live changes share stable keys, but never share a request queue.
 class ChatTimeline {
   static clearCache(key){if(key)recentTimelinePages.delete(key);else recentTimelinePages.clear();window.BridgeChatHistoryCache?.forget(key);}
@@ -299,8 +317,14 @@ class ChatTimeline {
       this.rows.set(row.key,{row,sequence:page.sequence});
       const {order,turnStatus,turnError,turnStartedAt,turnCompletedAt,turnCompletionKnown,...presentation}=row;
       const stamp=JSON.stringify(this.sync?[presentation,!!cached&&!!row.attachments?.length]:row),old=this.nodes.get(row.key);
-      if(old?.stamp===stamp){old.node.__chatMessage=row;if(filesChanged)old.node.__refreshFileLinks?.();if(!cached&&!history)old.node.__loadReply?.();continue;}
-      if(old&&previous&&previous.row.timestamp!==row.timestamp){
+      if(old?.stamp===stamp||(this.sync&&row.version&&previous?.row.version===row.version&&old?.stamp?.length===stamp.length&&
+         sameChatPresentation(JSON.parse(old.stamp),JSON.parse(stamp)))){
+        old.stamp=stamp;old.node.__chatMessage=row;
+        if(filesChanged)old.node.__refreshFileLinks?.();
+        if(!cached&&!history)old.node.__loadReply?.();
+        continue;
+      }
+      if(old&&previous&&previous.row.timestamp!==row.timestamp&&(!this.sync||!row.attachments?.length||old.cached===!!cached)){
         const {timestamp:priorTime,...before}=previous.row,{timestamp,...after}=row;
         const actions=old.node.querySelector('.message-actions');
         if(actions&&JSON.stringify(before)===JSON.stringify(after)){
@@ -311,7 +335,7 @@ class ChatTimeline {
       }
       const node=this.renderRow(row,undefined,old?.node);node.dataset.key=row.key;
       node.hidden=!this.rowVisible(row);changed=changed||!node.hidden;
-      this.nodes.set(row.key,{node,stamp});
+      this.nodes.set(row.key,{node,stamp,cached:!!cached});
     }
     let ordered=[...this.rows.values()].map(x=>x.row).sort((a,b)=>a.order-b.order);
     if(!this.sync&&!reset&&!history&&!this.busy&&chatShouldSlideHistory(ordered.length,bottom)){
