@@ -35,7 +35,7 @@ test('production subscription, sync transport and API resume after a cancelled n
   let finishBody;f.respond(f.requests[0],new Promise(resolve=>finishBody=resolve));await tick();
   f.window.dispatchEvent(new Event('beforeunload'));
   assert.equal(f.requests[0].options.signal.aborted,true);assert.equal(f.sockets[0].closed,true);
-  await f.frame();assert.equal(f.requests.length,1,'the body is still owned by one reader');
+  await f.frame();await tick();assert.equal(f.requests.length,2,'the obsolete body cannot hold a surviving reader');
   finishBody(f.page(1));await tick();
   assert.deepEqual(f.painted,[0],'the cancelled body cannot update the page after recovery');
   assert.equal(f.requests.length,2,'resume preserves a pending refresh while the old read settles');
@@ -46,9 +46,24 @@ test('production subscription, sync transport and API resume after a cancelled n
 test('rapid route changes keep one read active and eventually render the newest revision',async()=>{
   const f=fixture();await f.open();f.sockets[0].push();await tick();
   for(let i=0;i<5;i++)f.window.dispatchEvent(new Event('bridge-channel-changed'));
-  await tick();assert.equal(f.requests.length,1);
+  await tick();assert.equal(f.requests.length,2);
+  assert.equal(f.requests[0].options.signal.aborted,true);
   f.respond(f.requests[0],f.page(1));await tick();assert.equal(f.requests.length,2);
-  f.respond(f.requests[1],f.page(2));await tick();assert.deepEqual(f.painted,[0,1,2]);f.close();
+  f.respond(f.requests[1],f.page(2));await tick();assert.deepEqual(f.painted,[0,2]);f.close();
+});
+
+test('an ignored abort after HTTP 200 cannot hold a fresh route or deliver stale authentication',async()=>{
+  const f=fixture();await f.open();f.sockets[0].push();await tick();
+  let finish;f.respond(f.requests[0],new Promise(resolve=>finish=resolve),401);await tick();
+  const write=f.window.apiForTest('/api/sessions/fixture/respond',{requestId:'q'});
+  for(let i=0;i<5;i++)f.window.dispatchEvent(new Event('bridge-channel-changed'));
+  await tick();
+  assert.equal(f.requests.length,3);
+  assert.equal(f.requests[1].options.signal,undefined);
+  f.respond(f.requests[2],f.page(2));await tick();assert.deepEqual(f.painted,[0,2]);
+  finish({authStatus:'revoked'});await tick();assert.equal(f.chat.active(),true);
+  f.respond(f.requests[1],{status:'accepted'});assert.equal((await write).status,'accepted');
+  assert.equal(f.requests.length,3);f.close();
 });
 
 test('actual pagehide cannot be undone by native foreground or channel success',async()=>{
@@ -153,7 +168,10 @@ test('a pending body times out, releases its reader and cannot replace the next 
   assert.doesNotMatch(log.summary(),/decoded/);
   const deadline=[...f.timers.values()].find(x=>x.ms===30000);
   assert.ok(deadline);deadline.fn();assert.ok(f.requests[0].options.signal.aborted);
-  finish(f.page(1));await assert.rejects(read,{code:'chat_read_timeout'});
+  let failure;
+  const rejected=read.catch(error=>{failure=error;});
+  await tick();assert.equal(failure?.code,'chat_read_timeout');
+  finish(f.page(1));await rejected;
   assert.match(log.summary(),/timeout recent manual #1/);
   assert.equal(failed,1);assert.deepEqual(f.painted,[0]);
   const retry=f.chat.start();await tick();f.respond(f.requests[1],f.page(2));await retry;

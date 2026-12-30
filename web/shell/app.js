@@ -110,13 +110,14 @@ async function api(path,body,signal,authCurrent,onlineOnly=false,chatRead,{optio
   const trace=selected?globalThis.window?.BridgeReadDiagnostics?.request(chatRead):null;
   const navigation=body===undefined||path==='/api/activity'?globalThis.window?.BridgePageLifecycle?.read(signal,selected):null;
   if(navigation)signal=navigation.signal;
+  const wait=operation=>navigation?.wait?navigation.wait(operation):operation;
   try{
     navigation?.check();
     const options={signal,credentials:'same-origin',cache:'no-store',headers:{}};
     if(body!==undefined){options.method='POST';options.headers={'Content-Type':'application/json','X-CSRF-Token':csrf};options.body=JSON.stringify(body);}
     let response;
     trace?.('fetch');
-    try{response=await fetch(hostUrl(path),options);}
+    try{response=await wait(fetch(hostUrl(path),options));}
     catch(error){
       navigation?.check();
       if(!optional&&!signal?.aborted&&error.name!=='AbortError'){
@@ -134,7 +135,7 @@ async function api(path,body,signal,authCurrent,onlineOnly=false,chatRead,{optio
       if(path==='/api/auth'||!fallback)globalThis.window?.BridgeMobileHandoff?.unreachable();
     }
     let data;
-    try{data=await response.json();}catch(error){navigation?.check();trace?.('decode-failed',response.status);throw Object.assign(error,{status:response.status});}
+    try{data=await wait(response.json());}catch(error){navigation?.check();trace?.('decode-failed',response.status);throw Object.assign(error,{status:response.status});}
     navigation?.check();
     trace?.('decoded',response.status);
     if(path==='/api/auth'&&response.ok&&data?.deviceProof&&globalThis.window?.BridgeDevice){

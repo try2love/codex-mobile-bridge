@@ -30,6 +30,7 @@ window.BridgePageLifecycle=(()=>{
   window.addEventListener('beforeunload',()=>{pause('leaving');survived();});
   window.addEventListener('pagehide',()=>pause('hidden'));
   window.addEventListener('pageshow',()=>{clearFrame();phase='active';publish();});
+  window.addEventListener('bridge-channel-changed',()=>window.BridgePageLifecycle.cancelChatReads());
   for(const name of ['bridge-chat-foreground','bridge-channel-changed','focus'])window.addEventListener(name,survived);
   document.addEventListener('visibilitychange',survived);
   return {
@@ -51,6 +52,25 @@ window.BridgePageLifecycle=(()=>{
       if(chatRead)controller.signal.addEventListener('abort',clear,{once:true});
       return {
         signal:controller.signal,
+        // A native bridge can acknowledge cancellation while leaving either
+        // fetch or the body promise pending. Detach the consumer immediately.
+        wait(operation){
+          if(!chatRead)return operation;
+          const signal=controller.signal;
+          return new Promise((resolve,reject)=>{
+            const cancel=()=>reject(signal.reason);
+            if(signal.aborted)cancel();
+            else signal.addEventListener('abort',cancel,{once:true});
+            Promise.resolve(operation).then(value=>{
+              signal.removeEventListener('abort',cancel);
+              if(signal.aborted)value?.body?.cancel?.()?.catch?.(()=>{});
+              else resolve(value);
+            },error=>{
+              signal.removeEventListener('abort',cancel);
+              reject(error);
+            });
+          });
+        },
         check(){
           if(controller.signal.aborted)throw controller.signal.reason;
           if(revision!==generation)throw cancellation();
