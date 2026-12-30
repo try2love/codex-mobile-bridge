@@ -380,6 +380,132 @@ class ClaudeConnectionProbe(unittest.TestCase):
         finally:
             completed.set(); submitted[0].result(timeout=1)
 
+    def test_read_only_classification_covers_reads_and_access_lookup_only(self):
+        from bridge.clients.claude.adapter import read_only_action
+        for action in ('list', 'detail', 'catalog', 'projects', 'account',
+                       'archive-state', 'record-location', 'image', 'watch-activity'):
+            self.assertTrue(read_only_action(action, {}), action)
+        self.assertTrue(read_only_action('access', {}))
+        self.assertTrue(read_only_action('access', None))
+        self.assertFalse(read_only_action('access', {'mode': 'plan'}))
+        for action in ('send', 'stop', 'settings', 'respond', 'create', 'resume', 'fork',
+                       'archive', 'rename', 'compact', 'work-mode', 'project-trust'):
+            self.assertFalse(read_only_action(action, {}), action)
+
+    def test_pending_read_only_call_is_cancelled_as_soon_as_desktop_disconnects(self):
+        completed = threading.Event()
+        async def dispatch(*args):
+            while not completed.is_set(): await asyncio.sleep(.01)
+        self.reply({'connected': False})
+        future = self.adapter._submit_call(dispatch, read_only=True)
+        try:
+            self.adapter._assert_reconnect_idle()
+            self.assertTrue(future.cancelled())
+            self.assertEqual(self.adapter.pending_calls, set())
+            self.assertEqual(self.adapter.pending_reads, set())
+        finally:
+            completed.set()
+
+    def test_write_call_is_not_preempted_when_read_only_call_is_cancelled(self):
+        completed = threading.Event()
+        async def dispatch(*args):
+            while not completed.is_set(): await asyncio.sleep(.01)
+        self.reply({'connected': False})
+        write = self.adapter._submit_call(dispatch)
+        read = self.adapter._submit_call(dispatch, read_only=True)
+        try:
+            with self.assertRaisesRegex(ValueError, '未确认的请求'):
+                self.adapter._assert_reconnect_idle()
+            self.assertTrue(read.cancelled())
+            self.assertFalse(write.cancelled())
+            self.assertEqual(self.adapter.pending_calls, {write})
+            self.assertEqual(self.adapter.pending_reads, set())
+        finally:
+            completed.set(); write.result(timeout=1)
+
+    def test_cancelled_read_releases_mailbox_lock_before_reconnect(self):
+        held = threading.Event()
+        async def dispatch(*args):
+            async with self.desktop.lock:
+                held.set()
+                await asyncio.sleep(30)
+        self.reply({'connected': False})
+        future = self.adapter._submit_call(dispatch, read_only=True)
+        self.assertTrue(held.wait(2))
+        self.assertTrue(self.desktop.lock.locked())
+        started = time.monotonic()
+        self.adapter._assert_reconnect_idle()
+        self.assertLess(time.monotonic() - started, 1.0)
+        self.assertTrue(future.cancelled())
+        self.assertFalse(self.desktop.lock.locked())
+
+    def test_cancelled_read_call_raises_retryable_error_to_its_caller(self):
+        entered = threading.Event()
+        async def dispatch(*args):
+            entered.set()
+            await asyncio.sleep(30)
+        self.reply({'connected': False})
+        failures = []
+        def invoke():
+            try:
+                self.adapter.call('detail', 'claude-code:fixture', timeout=100)
+            except Exception as exc:
+                failures.append(exc)
+        with patch.object(self.adapter, 'dispatch', side_effect=dispatch):
+            worker = threading.Thread(target=invoke); worker.start()
+            self.assertTrue(entered.wait(2))
+            self.adapter._assert_reconnect_idle()
+            worker.join(2)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(len(failures), 1)
+        self.assertIsInstance(failures[0], BridgeUnavailable)
+        self.assertIn('正在重新连接', str(failures[0]))
+
+    def test_cancelled_desktop_listing_returns_retryable_error(self):
+        entered = threading.Event()
+        async def listing():
+            entered.set()
+            await asyncio.sleep(30)
+        failures = []
+        def invoke():
+            try:
+                self.adapter.desktop_listing()
+            except Exception as exc:
+                failures.append(exc)
+        with patch.object(self.adapter, 'listing', side_effect=listing):
+            worker = threading.Thread(target=invoke); worker.start()
+            self.assertTrue(entered.wait(2))
+            self.reply({'connected': False})
+            self.adapter._assert_reconnect_idle()
+            worker.join(2)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(len(failures), 1)
+        self.assertIsInstance(failures[0], BridgeUnavailable)
+        self.assertIn('正在重新连接', str(failures[0]))
+
+    def test_outer_deadline_never_authorizes_a_pending_mutation_to_be_cancelled(self):
+        completed = threading.Event()
+
+        async def write(*args):
+            while not completed.is_set():
+                await asyncio.sleep(.01)
+
+        try:
+            with patch.object(self.adapter, 'dispatch', side_effect=write):
+                with self.assertRaises(FutureTimeoutError):
+                    self.adapter.call('send', timeout=.02)
+            self.reply({'connected': False})
+            pending, = self.adapter.pending_calls
+            with self.assertRaisesRegex(ValueError, '未确认的请求'):
+                self.adapter._assert_reconnect_idle()
+            self.assertFalse(pending.cancelled())
+            completed.set()
+            pending.result(timeout=1)
+            self.adapter._assert_reconnect_idle()
+            self.assertFalse(self.adapter.pending_calls or self.adapter.pending_reads)
+        finally:
+            completed.set()
+
     def test_disconnected_held_mailbox_blocks_remote_connection_before_native_ui(self):
         self.reply({'connected': False})
         async def occupy(): await self.desktop.lock.acquire()
