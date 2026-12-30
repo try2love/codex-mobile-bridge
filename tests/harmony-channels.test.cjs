@@ -175,9 +175,19 @@ test('Harmony does not force fresh proofs on every foreground catalog tick when 
    if(script.includes('check("network")'))networks++;
    return String(vm.runInContext(script,page));
  }};
- const session=new Session(controller,guard,f.channels,{localNetwork:false},()=>{},()=>{});session.reset(f.address);
+ const network={available:true,localNetwork:false,epoch:'initial'};
+ const session=new Session(controller,guard,f.channels,network,()=>{},()=>{});session.reset(f.address);
  window.prompt=(_,action)=>session.command(action);
+ window.BridgeMobileChannels={bound:()=>window.BridgeChannelLink.check('bound')};
  await session.enroll();await new Promise(setImmediate);
+ assert.equal(networks,0,'enrollment alone is not a network change');
+ // Index forwards a settled NetworkPolicy epoch separately from enrollment.
+ const before=f.calls.length;network.epoch='cellular';
+ assert.equal(JSON.parse(session.menu()).settling,true);
+ session.check('network');await new Promise(setImmediate);
+ assert.equal(JSON.parse(session.menu()).settling,false);
+ assert.equal(networks,1,'forward the real path event to the shared route checker');
+ assert.deepEqual(f.calls.slice(before).map(c=>[c.base,c.path.split('?')[0]]),[[f.address,'/api/connection/prove']]);
  for(let i=1;i<=20;i++){
    now+=30000;window.BridgeChannelLink.activity();
    assert.equal(f.timers.size,1);const [timer,tick]=[...f.timers][0];f.timers.delete(timer);tick();
