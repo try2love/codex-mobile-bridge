@@ -82,9 +82,9 @@ test('a cold selection negotiates after the shared renderer loads without delayi
  }
 });
 
-async function liveProcessFixture(count=1){
+async function liveProcessFixture(count=1,{advance=1,multi=false}={}){
  const {context,window,cache,scope}=await fixture();
- const auth={sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)},listCacheIdentity:'fixture',adaptiveSync:1,processTip:1};
+ const auth={sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)},listCacheIdentity:'fixture',adaptiveSync:1,processTip:1,processTipTail:multi?1:undefined};
  await cache.bind(auth);
  Object.assign(context,{chatTurnStopped:()=>false,chatFinalAnswer:()=>false,queueMicrotask,AbortController});
  vm.runInContext(fs.readFileSync('web/features/chat/timeline-sync.js','utf8'),context);
@@ -95,13 +95,13 @@ async function liveProcessFixture(count=1){
   return {key:id,id,order,turnId,turnStatus:'inProgress',kind:'agentMessage',phase:'commentary',role:'assistant',
     version:hex(order+200),detailCursor:id,text,truncated:false,bodyHash:hex(order+300),bodyChars:text.length};
  };
- const rows=Array.from({length:count+1},(_,i)=>step(i));
+ const rows=Array.from({length:count+advance},(_,i)=>step(i));
  const processPage=mode=>{
-  const added=mode!=='old',inline=mode==='inline',selected=added?rows.slice(-20):rows.slice(0,-1);
+  const added=mode!=='old',inline=mode==='inline',selected=added?rows.slice(-20):rows.slice(0,count);
   const previous=selected[0].order?selected[0].key:null;
   return {version:hex(added?501:500),bodySync:1,previous,hasEarlier:!!previous,next:null,hasMore:false,files:[],deleted:[],
-    index:selected.map(({text,bodyChars,bodyHash,...row})=>row),rows:inline?selected.slice(-1):selected,
-    notModified:false,unchanged:inline?selected.slice(0,-1).map(row=>row.key):[]};
+    index:selected.map(({text,bodyChars,bodyHash,...row})=>row),rows:inline?selected.slice(-advance):selected,
+    notModified:false,unchanged:inline?selected.slice(0,-advance).map(row=>row.key):[]};
  };
  const recent=added=>{
   const descriptor={key,version:added?version:base,processCursor:key};
@@ -134,7 +134,7 @@ async function liveProcessFixture(count=1){
  const run=async mutate=>{
   change=mutate;await sync.readChange();await settle();
  };
- return {sync,host,group,target,window,cache,scope,key,base,version,auth,calls,saved,renders,run,settle,newKey:rows.at(-1).key};
+ return {sync,host,group,target,window,cache,scope,key,base,version,auth,calls,saved,renders,run,settle,rows,newKey:rows.at(-1).key};
 }
 
 test('a confirmed inline append shares one request and preserves the old edge past twenty steps',async()=>{
@@ -215,6 +215,93 @@ test('an overlapping backfill can replace older cached records without invalidat
   assert.equal(calls.length,1,String(kept));
   assert.equal(group.loadedVersion,version);assert.equal(group.previous,null);
   assert.deepEqual(Array.from(group.rows,row=>row.order),Array.from({length:46},(_,i)=>i));
+  sync.dispose();
+ }
+});
+
+test('a negotiated latest window renders new comments before filling any earlier gap',async()=>{
+ for(const [count,advance] of [[1,2],[5,15],[21,2],[92,1],[92,19],[92,20],[92,21],[92,93]]){
+  const {sync,group,key,base,version,calls,renders,saved,settle,rows}=await liveProcessFixture(count,{advance,multi:true});
+  const read=sync.read.bind(sync),gap=advance>20;
+  let release;
+  sync.read=(mode,q,source,signal)=>{
+   if(mode!=='process'||!q.before)return read(mode,q,source,signal);
+   const end=rows.findIndex(row=>row.key===q.before);
+   const page={previous:null,rows:rows.slice(0,end)};
+   return release?Promise.resolve(page):new Promise(resolve=>{release=()=>resolve(page);});
+  };
+  await sync.readChange();
+  assert.deepEqual(calls,[{mode:'recent',tip:key+':'+base+':'+(count-1),adaptive:'1',after:null}],String(advance));
+  assert.equal(group.loadedVersion,version);
+  assert.equal(renders.some(p=>p.rows.some(row=>row.key===rows.at(-1).key)),true);
+  assert.equal(group.previous,gap?rows.at(-20).key:null);
+  assert.equal(!!release,gap);
+  release?.();await settle();
+  assert.equal(group.previous,null);
+  assert.deepEqual(Array.from(group.rows,row=>row.key),rows.map(row=>row.key));
+  assert.equal(saved[1].page.rows.length,Math.min(advance,20));
+  sync.dispose();
+ }
+});
+
+test('a disjoint tail starts at the server cursor even when only the previous 20 rows were retained',async()=>{
+ const {sync,group,key,base,calls,rows,settle}=await liveProcessFixture(92,{advance:93,multi:true});
+ group.rows=group.rows.slice(-20);
+ group.previous=group.rows[0].key;
+ const before=group.previous,read=sync.read.bind(sync),cursors=[];
+ let release,aborted;
+ sync.read=(mode,q,source,signal)=>{
+  if(mode!=='process'||!q.before)return read(mode,q,source,signal);
+  cursors.push(q.before);
+  if(q.before===before){
+   aborted=signal;
+   return new Promise(resolve=>{release=()=>resolve({previous:null,rows:[{...rows[0],text:'obsolete'}]});});
+  }
+  const end=rows.findIndex(row=>row.key===q.before),start=Math.max(0,end-80);
+  return Promise.resolve({previous:start?rows[start].key:null,rows:rows.slice(start,end)});
+ };
+ const older=sync.fillProcess(key);
+ await sync.readChange();
+ assert.equal(calls[0].tip,key+':'+base+':91');
+ assert.equal(calls.length,1);
+ assert.equal(aborted.aborted,true);
+ release();await older;await settle();
+ assert.deepEqual(cursors,[before,rows[165].key,rows[85].key,rows[5].key]);
+ assert.equal(group.previous,null);
+ assert.deepEqual(Array.from(group.rows,row=>row.text),rows.map(row=>row.text));
+ sync.dispose();
+});
+
+test('a live rebind to a one-row gateway withdraws the latest-window hint',async()=>{
+ const {sync,cache,auth,run,calls,key,base}=await liveProcessFixture(1,{advance:2,multi:true});
+ await cache.bind({...auth,processTipTail:undefined});
+ await run();
+ assert.equal(calls[0].tip,key+':'+base);
+ assert.equal(calls[1].after,'latest');
+ sync.dispose();
+});
+
+test('an unnegotiated, malformed or privileged latest window never skips a normal read',async()=>{
+ for(const fault of ['old','duplicate','order','previous','request','attachment','truncated','index','partial','tool','kind','oversize','budget']){
+  const {sync,calls,group,run,key,base}=await liveProcessFixture(1,{advance:3,multi:fault!=='old'});
+  await run(head=>{
+   const page=head.processTip.page,row=page.rows[1];
+   if(fault==='duplicate')page.rows[1]={...page.rows[0]};
+   if(fault==='order')row.order++;
+   if(fault==='previous')page.previous='other';
+   if(fault==='request')head.meta.requests=[{id:'approval'}];
+   if(fault==='attachment')row.attachments=[{id:'link'}];
+   if(fault==='truncated')row.truncated=true;
+   if(fault==='index')page.index[2].id='other';
+   if(fault==='partial')page.rows.shift();
+   if(fault==='tool')row.role='activity';
+   if(fault==='kind')row.kind=page.index[2].kind='commandExecution';
+   if(fault==='oversize'){row.text='a'.repeat(1201);row.bodyChars=1201;}
+   if(fault==='budget')row.title='a'.repeat(32768);
+  });
+  assert.equal(calls[0].tip,key+':'+base+(fault==='old'?'':':0'),fault);
+  assert.equal(calls.length,2,fault);assert.equal(calls[1].after,'latest',fault);
+  assert.deepEqual(Array.from(group.rows,row=>row.text),['Step 0','Step 1','Step 2','Step 3']);
   sync.dispose();
  }
 });

@@ -234,7 +234,7 @@ class ChatTimelineSync {
       (!group.loading&&!group.filling||filling&&group.filling===filling&&group.loading?.backfill)&&
       !group.recovering&&!group.error&&!group.next&&
       group.loadedVersion===base&&group.version===base&&(!group.previous||rows.length>=19);
-    if(current())return {key,turnId,group,base,current};
+    if(current())return {key,turnId,group,base,current,lastOrder:rows.at(-1).order};
   }
   async start(source='manual'){
     const note=label=>window.BridgeReadDiagnostics?.record(label,{source,mode:'recent'});
@@ -539,7 +539,7 @@ class ChatTimelineSync {
     if(!pending&&!range&&!joined&&(history||!this.before||!overlap)){
       this.before=page.before;this.hasMore=!!page.hasMore;
     }
-    // Consume an attested inline step before projecting its new summary.
+    // Consume the verified tail before projecting its new summary.
     // Rejected tips still use the normal asynchronous process read.
     if(tip&&!cached&&!pending)this.refreshRunning(tip);
     if(batch){
@@ -627,8 +627,12 @@ class ChatTimelineSync {
         const joined=status==='inProgress'&&tip?.group===group&&tip.version===group.version&&
           group.loadedVersion===tip.base&&this.watching()&&tip.read({key:group.cursor,after:'latest'});
         if(joined){
-          // The gateway verified the entire prior group and the client
-          // verified one append. Its older cursor and in-flight slice stand.
+          // A disjoint tail introduces a new gap. Fill from its first key
+          // after painting. Contiguous appends keep the existing backfill.
+          if(joined.rows[0].order>group.rows.at(-1).order+1){
+            cancelChatBackfill(group);
+            group.previous=joined.previous;
+          }
           group.rows=mergeChatSyncRows(group.rows,joined.rows);
           group.loadedVersion=group.version;
           if(group.loading?.backfill)group.loading.version=group.version;

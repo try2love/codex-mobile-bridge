@@ -3,6 +3,7 @@ import hashlib
 import re
 import time
 from functools import wraps
+from itertools import islice
 
 from .stream_json import StoredString, text_length
 from .timeline import DETAIL_CHARS, PAGE_BYTES, PROCESS_TEXT_BYTES, assistant_output, encoded, process_version
@@ -54,9 +55,16 @@ def parse_query(query):
             raise ValueError('无效同步参数')
         value = values[0]
         if name == 'tip':
-            if 'adaptive' not in query or not re.fullmatch(r'process-[0-9a-f]{24}:[0-9a-f]{24}', value):
+            match = re.fullmatch(r'(process-[0-9a-f]{24}):([0-9a-f]{24})(?::(0|[1-9][0-9]{0,15}))?', value)
+            if 'adaptive' not in query or not match:
                 raise ValueError('无效同步参数')
-            value = tuple(value.split(':'))
+            key, base, order = match.groups()
+            value = (key, base)
+            if order is not None:
+                order = int(order)
+                if order > 2 ** 53 - 1:
+                    raise ValueError('无效同步参数')
+                value += (order,)
         elif name == 'scan':
             if not re.fullmatch(r'[0-9a-f]{32}', value):
                 raise ValueError('无效同步续页')
@@ -528,7 +536,8 @@ def process(timeline, *, key, before=None, after=None, limit=20, known=None, ifV
     if latest and known and result['previous']:
         # Join only the contiguous prefix immediately preceding this latest page.
         # Check the current projection before allowing any cached body to paint.
-        first = next(i for i, row in enumerate(group) if row['key'] == result['previous'])
+        # A latest page always ends at the group tail, even at the byte limit.
+        first = len(group) - len(rows)
         held = []
         remaining_bytes = PAGE_BYTES - sum(len(encoded(row)) for row in rows)
         while first and known.get(group[first - 1]['key']) == group[first - 1]['version']:
@@ -557,8 +566,8 @@ def process(timeline, *, key, before=None, after=None, limit=20, known=None, ifV
 
 
 def _process_tip(timeline, result, tip):
-    """Only combine a new comment with its currently visible, authorized group."""
-    key, base = tip
+    """Combine only new comments on the authorized, current process page."""
+    key, base = tip[:2]
     index = result.get('index')
     if (not index or index[-1]['key'] != key or index[-1].get('turnStatus') != 'inProgress'
             or index[-1]['version'] == base or timeline.meta.get('requests')
@@ -567,22 +576,47 @@ def _process_tip(timeline, result, tip):
     rows = timeline.process_groups.get(key)
     if not rows or len(rows) < 2:
         return
-    last = rows[-1]
-    if (last['role'] != 'assistant' or last.get('phase') != 'commentary' or not last.get('text')
-            or last.get('truncated') or len(last['text'].encode()) > PROCESS_TEXT_BYTES
-            or last.get('interaction') or last.get('agentEvent')
-            or any(row.get('attachments') or row['key'] in timeline.image_views for row in rows[-20:])
-            or process_version(rows[:-1]) != base):
+    # Legacy hints prove exactly one append. Only a negotiated order names
+    # the end of a possibly longer prefix, relative to this group's start.
+    previous = len(rows) - 1
+    if len(tip) == 3:
+        previous = tip[2] + 1
+        if not 0 < previous < len(rows) or rows[previous - 1]['order'] - rows[0]['order'] != tip[2]:
+            return
+    first = max(0, len(rows) - 20)
+    if any(row.get('attachments') or row['key'] in timeline.image_views for row in rows[first:]):
         return
-    # A validator for the full old group proves the other nineteen entries.
-    # Do not extend the process window with unrelated resident row hints.
-    known = {row['key']: row['version'] for row in rows[-20:-1]}
+    start = max(previous, first)
+    added = len(rows) - start
+    for position in range(start, len(rows)):
+        row = rows[position]
+        if (row['role'] != 'assistant' or row.get('phase') != 'commentary' or not row.get('text')
+                or row.get('truncated') or len(row['text'].encode()) > PROCESS_TEXT_BYTES
+                or row.get('interaction') or row.get('agentEvent')):
+            return
+        if len(tip) == 3 and (row['order'] - rows[0]['order'] != position
+                              or row.get('turnId') != index[-1]['turnId'] or row.get('turnStatus') != 'inProgress'):
+            return
+        if added > 1 and (
+                row.get('kind') not in (None, 'agentMessage', 'assistantMessage', 'text')
+                or row['key'] in timeline.source_attachments or row['key'] in timeline.detail_sources
+                or any(field in row for field in ('requestId', 'interaction', 'agentEvent', 'toolName',
+                       'activityType', 'activityFiles', 'commandActions', 'sleep', 'activityInputLength',
+                       'activityOutputOffset', 'fileSummary'))):
+            return
+    if process_version(islice(rows, previous)) != base:
+        return
+    # Do not let process() grow the latest page with older adjacent hints.
+    # A gap is fetched later using the same previous cursor as an ordinary read.
+    known = {row['key']: row['version'] for row in rows[first:previous]}
     tail = process(timeline, key=key, after='latest', known=known)
-    if (len(tail['rows']) != 1 or tail['rows'][0]['truncated'] or not tail['rows'][0]['text']
-            or len(encoded(tail)) > 16 * 1024):
+    if len(tail['rows']) != added or any(row['truncated'] or not row['text'] for row in tail['rows']):
         return
-    result['processTip'] = {'key': key, 'base': base, 'version': index[-1]['version'],
-                            'page': {**tail, 'bodySync': 1}}
+    wire = {**tail, 'bodySync': 1}
+    payload, limit = (tail, 16 * 1024) if added == 1 else (wire, 32 * 1024)
+    if len(encoded(payload)) > limit:
+        return
+    result['processTip'] = {'key': key, 'base': base, 'version': index[-1]['version'], 'page': wire}
 
 
 def with_file_context(read):

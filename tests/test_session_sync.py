@@ -163,6 +163,106 @@ class TimelineSyncTests(unittest.TestCase):
                            view(count + 1, syncControl={'requests': [{'id': 'approval'}]})):
                 self.assertNotIn('processTip', sync.read(source, mode, **options))
 
+    @staticmethod
+    def _running_comments(count, **meta):
+        return projection([{'id': 'current', 'status': 'inProgress', 'model': 'model', 'effort': 'high',
+                            'startedAt': 1712345678000, 'messages': [
+            {'role': 'user', 'id': 'q', 'kind': 'userMessage', 'text': 'prompt'},
+            *({'role': 'assistant', 'phase': 'commentary', 'kind': 'agentMessage', 'timestamp': 1712345678000 + i,
+               'id': str(i), 'text': f'comment-{i}.'} for i in range(count))]}], **meta)
+
+    def test_ordered_tip_sends_only_the_new_rows_on_the_latest_page_and_keeps_the_gap_cursor(self):
+        for previous, added in ((1, 2), (251, 1), (251, 2), (251, 19), (251, 20), (251, 93)):
+            with self.subTest(previous=previous, added=added):
+                old = self._running_comments(previous)
+                group = old.conversation_rows[-1]
+                key, base = group['key'], group['version']
+                order = sync.read(old, 'process', key=key, after='latest')['index'][-1]['order']
+                self.assertEqual(order, previous - 1)
+                now = self._running_comments(previous + added)
+                legacy = sync.read(now, 'recent', adaptive=True, tip=(key, base))
+                self.assertEqual('processTip' in legacy, added == 1)
+                mode, options = sync.parse_query({'adaptive': ['1'], 'tip': [f'{key}:{base}:{order}']})
+                reply = sync.read(now, mode, **options)
+                bundled = reply.pop('processTip')
+                self.assertEqual(reply, sync.read(now, 'recent', adaptive=True))
+                rows = now.process_groups[key]
+                held = {row['key']: row['version'] for row in rows[max(0, len(rows)-20):previous]}
+                expected = sync.read(now, 'process', key=key, after='latest', known=held)
+                self.assertEqual(bundled, {'key': key, 'base': base, 'version': reply['index'][-1]['version'],
+                                           'page': expected})
+                self.assertEqual(len(expected['index']), min(20, len(rows)))
+                self.assertEqual([row['text'] for row in expected['rows']],
+                                 [f'comment-{i}.' for i in range(max(previous, len(rows)-20), len(rows))])
+                self.assertNotIn(f'comment-{previous-1}.', json.dumps(bundled))
+                if added == 93:
+                    self.assertGreater(len(sync.encoded(expected)), 16 * 1024)
+                    self.assertEqual(expected['previous'], rows[-20]['key'])
+                    earlier = sync.read(now, 'process', key=key, before=expected['previous'], limit=80)
+                    self.assertEqual([r['order'] for r in earlier['rows'][-73:]], list(range(previous, previous+73)))
+
+    def test_ordered_tip_accepts_only_canonical_safe_relative_orders(self):
+        group = self._running_comments(1).conversation_rows[-1]
+        prefix = group['key'] + ':' + group['version']
+        query = {'adaptive': ['1'], 'tip': [prefix + ':0']}
+        for order in (0, 42, 2 ** 53 - 1):
+            _, options = sync.parse_query({**query, 'tip': [f'{prefix}:{order}']})
+            self.assertEqual(options['tip'], (group['key'], group['version'], order))
+        for order in ('', '00', '01', '-1', '+1', '１', '1.0', ' 1', '0:1', str(2 ** 53), '1' * 50):
+            with self.subTest(order=order), self.assertRaises(ValueError):
+                sync.parse_query({**query, 'tip': [prefix + ':' + order]})
+        for invalid in ({'tip': query['tip']}, {**query, 'mode': ['watch']}, {**query, 'tip': query['tip'] * 2}):
+            with self.assertRaises(ValueError):
+                sync.parse_query(invalid)
+
+    def test_ordered_tip_validates_the_entire_base_once_and_rejects_reordered_and_stale_pages(self):
+        group = self._running_comments(30).conversation_rows[-1]
+        key, base = group['key'], group['version']
+        opts = {'adaptive': True, 'tip': (key, base, 29)}
+        now = self._running_comments(123)
+        rows = now.process_groups[key]
+        with patch.object(sync, 'process_version', wraps=sync.process_version) as check:
+            self.assertIn('processTip', sync.read(now, 'recent', **opts))
+            check.assert_called_once()
+        for order in (28, 30, 122, 2 ** 53 - 1):
+            self.assertNotIn('processTip', sync.read(now, 'recent', adaptive=True, tip=(key, base, order)))
+        for i, edit in ((0, {'version': '0' * 24}), (29, {'order': 0}), (110, {'order': 1}),
+                        (111, {'turnId': 'another'}), (112, {'turnStatus': 'completed'})):
+            with self.subTest(position=i), patch.dict(rows[i], edit):
+                self.assertNotIn('processTip', sync.read(now, 'recent', **opts))
+        for override in ({'indexOnly': True}, {'omitTurn': ['current']}, {'turnLimit': 1}, {'adaptive': False},
+                         {'known': {key: '0' * 24}}, {'ifVersion': sync.read(now, 'recent', adaptive=True)['version']}):
+            self.assertNotIn('processTip', sync.read(now, 'recent', **{**opts, **override}))
+        for current in (self._running_comments(29), self._running_comments(30),
+                        self._running_comments(32, requests=[{'id': 'approval'}]),
+                        self._running_comments(32, syncControl={'requests': [{'id': 'approval'}]})):
+            self.assertNotIn('processTip', sync.read(current, 'recent', **opts))
+        # The old two-part hint never depended on a relative order.
+        single = self._running_comments(31)
+        single.process_groups[key][-1]['order'] += 1
+        self.assertIn('processTip', sync.read(single, 'recent', adaptive=True, tip=(key, base)))
+        self.assertNotIn('processTip', sync.read(single, 'recent', **opts))
+
+    def test_ordered_tip_falls_back_for_non_text_steps_and_over_budget_pages(self):
+        group = self._running_comments(2).conversation_rows[-1]
+        key, base = group['key'], group['version']
+        opts = {'adaptive': True, 'tip': (key, base, 1)}
+        now = self._running_comments(22)
+        row = now.process_groups[key][6]
+        for change in ({'role': 'activity'}, {'kind': 'commandExecution'}, {'phase': 'final_answer'},
+                       {'truncated': True}, {'text': ''}, {'text': '好' * 401}, {'interaction': 'response'},
+                       {'toolName': 'tool'}, {'requestId': 'request'}, {'agentEvent': {'event': 'updated'}},
+                       {'attachments': [{'type': 'file'}]}, {'activityInputLength': 0}, {'commandActions': []}):
+            with self.subTest(fields=tuple(change)), patch.dict(row, change):
+                self.assertNotIn('processTip', sync.read(now, 'recent', **opts))
+        for bucket in (now.image_views, now.source_attachments):
+            with patch.dict(bucket, {row['key']: ['hidden']}):
+                self.assertNotIn('processTip', sync.read(now, 'recent', **opts))
+        for step in now.process_groups[key][2:]:
+            step['text'] = now.details[step['key']] = '好' * 400
+        self.assertGreater(len(sync.encoded(sync.read(now, 'process', key=key, after='latest'))), 32 * 1024)
+        self.assertNotIn('processTip', sync.read(now, 'recent', **opts))
+
     def test_live_process_hint_does_not_select_history_or_unverified_changes(self):
         def turn(size, **extra):
             return {'id': 't', 'status': 'inProgress', 'messages': [
@@ -1481,6 +1581,17 @@ class HttpSyncAuthorizationTests(unittest.TestCase):
     tearDown = test_bridge.HttpTests.tearDown
     request = test_bridge.HttpTests.request
     login = test_bridge.HttpTests.login
+
+    def test_process_tail_capability_and_session_tip_require_an_authenticated_login(self):
+        public = self.request('GET', '/api/auth')[2]
+        self.assertNotIn('processTipTail', public)
+        self.assertNotIn('processTip', public)
+        path = f'/api/sessions/{test_bridge.THREAD}/sync?adaptive=1&tip=process-{"a"*24}:{"b"*24}:0'
+        service = self.server.bridge.timeline_read = Mock()
+        self.assertEqual(self.request('GET', path)[0], 401)
+        service.assert_not_called()
+        authorized = self.request('GET', '/api/auth', headers=self.login())[2]
+        self.assertEqual((authorized['processTip'], authorized['processTipTail']), (1, 1))
 
     def test_sync_requires_login_before_disclosing_a_version(self):
         path = f'/api/sessions/{test_bridge.THREAD}/sync?mode=watch&ifVersion={"0" * 24}'

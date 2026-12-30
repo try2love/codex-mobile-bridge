@@ -209,6 +209,7 @@
       // narrower windows again on each connection, including a downgrade.
       this.adaptiveSync=valid&&auth.adaptiveSync===1;
       this.processTip=this.adaptiveSync&&auth.processTip===1;
+      this.processTipTail=this.processTip&&auth.processTipTail===1;
       // The v1 cache namespace predates bounded recent reads. Only the
       // gateways advertising session subscriptions support both.
       this.prefetchTurns=valid&&Array.isArray(auth.updateTopics)&&auth.updateTopics.includes('session');
