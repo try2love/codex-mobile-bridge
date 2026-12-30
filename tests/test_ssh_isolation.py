@@ -131,7 +131,7 @@ class SshIsolationTests(unittest.TestCase):
             return True
         bridge.ipc.activate.side_effect = activate
         self.assertIs(bridge.reconnect_session('fixture', ssh_desktop=True), session)
-        bridge.session.assert_called_with('fixture', background=True, attach=False)
+        bridge.session.assert_called_with('fixture', background=True, attach=False, refresh_questions=True)
         self.assertFalse(bridge.reconnect_pending)
 
     def test_remote_history_skips_unchanged_window_and_keeps_pre_read_revision(self):
