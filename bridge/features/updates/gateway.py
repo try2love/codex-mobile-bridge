@@ -26,7 +26,7 @@ PENDING_TRANSACTION_TIMEOUT = 15*60
 STOP_RETRY_SECONDS = 8
 DATA_FORMAT = 'bridge-data-v1'
 # Only this source family has been reviewed against the pre-format stable app.
-RETURN_STABLE_SOURCE = re.compile(r'2\.2\.2-preview\.\d+')
+RETURN_STABLE_SOURCE = re.compile(r'2\.2\.2-preview\.\d+', re.ASCII)
 CONFIG_FILES = ('config.json', 'desktop.json', 'desktop-appearance.json', 'display-preferences.json', 'auth-sessions.json', 'connection-vault.json',
                 'notifications.json', 'notification-watches.json', 'notification-policies.json',
                 'network-adaptation.json', 'desktop-sessions/settings.json', 'desktop-sessions/settings.user.json',
@@ -40,7 +40,7 @@ ACCOUNT_FILES = ('index.json', 'switch.json', 'shared-daemon-stop.json', 'reset-
 
 
 def version_key(value):
-    match = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?', value) if isinstance(value, str) else None
+    match = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?', value, re.ASCII) if isinstance(value, str) else None
     if not match:
         raise ValueError('更新版本格式无效。')
     pre = match[4]
