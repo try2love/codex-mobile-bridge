@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 import unittest
 import uuid
 from unittest.mock import patch
@@ -363,6 +364,23 @@ class SavedAsyncQuestionTests(unittest.TestCase):
             with session.condition:
                 self.assertTrue(session.condition.wait_for(lambda: bool(session.recorded_question_answers), timeout=2))
             self.assertEqual(session.view()['requests'][0]['params']['questions'], [second])
+
+    def test_answer_timing_separates_native_acceptance_from_storage_and_publish(self):
+        from bridge.features.sessions.request_timing import SessionTiming
+        questions = self.question()
+        self.fixture.state['threadRuntimeStatus'] = {'type': 'active'}
+        self.fixture.state['turns'][-1]['status'] = 'inProgress'
+        self.save('A normal supplemental message')
+        card = self.bridge.session(THREAD).pending_requests()[-1]
+        timing = SessionTiming('respond')
+        try:
+            result = self.bridge.respond(THREAD, card['id'], {'answers': {q['id']: ['Yes'] for q in questions}})
+        finally:
+            timing.finish(timing.started, time.monotonic())
+        self.assertEqual(result['status'], 'accepted')
+        self.assertTrue({'question_check', 'submission', 'owner_reply', 'receipt', 'publish'} <= timing.totals.keys())
+        self.assertNotIn(THREAD, timing.fields())
+        self.assertNotIn('Yes', timing.fields())
 
     def test_recheck_saved_answer_at_write_without_scanning_for_unrelated_controls(self):
         first, second = self.question()

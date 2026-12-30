@@ -15,7 +15,7 @@ test('question cards keep compact choices, optional free text and explicit submi
   await choices.selectOption('__custom__');await card.getByRole('textbox',{name:'输入你的回复'}).fill('先检查横屏');
   await card.getByRole('button',{name:'发送',exact:true}).click();
   expect(await page.evaluate(()=>sent)).toEqual([{requestId:'choice',response:{answers:{layout:['先检查横屏']}}}]);
-  await expect(card.getByRole('button',{name:'发送',exact:true})).toBeDisabled();
+  await expect(card.getByRole('button',{name:'已发送',exact:true})).toBeDisabled();
 });
 test('permission scope and allowed decisions survive the visual redesign',async({page},info)=>{
   await page.evaluate(()=>renderApprovals([{id:'permission',method:'item/commandExecution/requestApproval',supported:true,params:{reason:'运行项目测试',command:'npm test',cwd:'/fixture/project',availableDecisions:['accept','decline','cancel']}},{id:'restricted',method:'item/fileChange/requestApproval',supported:true,params:{reason:'此操作只能在电脑端确认',availableDecisions:['decline']}}]));
@@ -36,6 +36,26 @@ test('submission immediately reads current requests without repeating the decisi
   await reject.click();
   await expect(reject).toBeDisabled();
   expect(await page.evaluate(()=>[sent.length,refreshes])).toEqual([1,1]);
+});
+
+test('a delayed answer shows progress at the send button and still posts only once',async({page})=>{
+  await page.evaluate(()=>{
+    api=(_url,body)=>{sent.push(body);return new Promise(done=>window.releaseAnswer=done);};
+    renderApprovals([{id:'answer',method:'bridge/requestUserInputAsync',supported:true,
+      params:{questions:[{id:'q',question:'A long choice '.repeat(100),options:[]}]}}]);
+  });
+  const card=page.locator('[data-request=answer]'),button=card.locator('button.primary');
+  await card.locator('textarea').fill('yes');
+  await button.click();
+  await expect(button).toHaveText('正在发送…',{timeout:800});
+  await expect(button).toBeDisabled();
+  await expect(button).toBeInViewport();
+  await page.evaluate(()=>{document.querySelector('[data-request=answer] button.primary').click();releaseAnswer({status:'accepted'});});
+  await expect(button).toHaveText('已发送');
+  await expect(button).toBeDisabled();
+  expect(await page.evaluate(()=>sent.length)).toBe(1);
+  await page.evaluate(()=>renderApprovals([]));
+  await expect(card).toHaveCount(0);
 });
 
 test('approval receipts survive reordered fields, temporary removal and a late receipt',async({page})=>{

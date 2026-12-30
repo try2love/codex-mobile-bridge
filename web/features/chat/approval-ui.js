@@ -59,7 +59,7 @@ const ChatApprovalUI=(()=>{
       button.type='button';button.dataset.action='skip-question';button.onclick=skip;actions.append(button);
     }
     if(send){
-      const submit=node('button','primary',BridgeI18n.t('发送'));submit.type='submit';actions.append(submit);
+      const submit=node('button','primary',BridgeI18n.t('发送'));submit.type='submit';submit.dataset.action='send-answer';actions.append(submit);
     }
     return actions;
   }
@@ -127,6 +127,11 @@ const ChatApprovalUI=(()=>{
   function replyState(card,status,check){
     card.replyNotice?.remove();card.replyNotice=null;card.replyStatus=status;
     for(const control of card.querySelectorAll('button,input,select,textarea'))control.disabled=!!status;
+    const send=card.querySelector('[data-action="send-answer"]');
+    if(send){
+      send.textContent=BridgeI18n.t(({sending:'正在发送…',accepted:'已发送',queued:'已排队'})[status]||'发送');
+      send.setAttribute('aria-busy',String(status==='sending'));
+    }
     if(!status)return;
     const message=status==='sending'?'正在发送…':status==='accepted'?'已发送，等待桌面确认…':status==='queued'?'已加入待发送队列':
       status==='ignored'?'这条未确认记录已忽略，请刷新后重新编辑消息。':'发送结果尚未确认，请查看会话后再操作。';

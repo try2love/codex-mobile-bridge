@@ -7006,7 +7006,9 @@ class Bridge:
                            for k, v in self.submissions.items()):
                         raise ValueError('仍有待发送或结果未确认的操作，请先核对')
             if _async_response is not None:
+                session_phase('question_check')
                 self._refresh_question_answers(session, verify=True)
+                session_phase('submission')
             with session.condition:
                 if _resume_turn is not None and (not session.connected or session.activating or session.connecting or
                         session.state is None or session.runtime not in ('desktop', 'cli') or
@@ -7172,6 +7174,7 @@ class Bridge:
                 collaboration = (session.state or {}).get('latestCollaborationMode')
                 if collaboration is not None:
                     request['collaborationMode'] = copy.deepcopy(collaboration)
+        session_phase('owner_reply')
         if entry["mode"] != "steer":
             response = self._call(session, "thread-follower-start-turn", {
                 "turnStart": {"request": request, "context": {"inheritThreadSettings": True, **context}},
@@ -7181,9 +7184,11 @@ class Bridge:
                 "input": request["input"], "clientUserMessageId": submission_id,
                 "restoreMessage": {"request": request, "context": context},
                 "attachments": context['attachments']}, timeout=30)
+        session_phase('receipt')
         with self.submit_lock:
             self.submissions[key]["status"] = "accepted"
             self._save_ledger()
+        session_phase('publish')
         with session.condition:
             session.changed()
         return {"status": "accepted", "id": submission_id, "result": response}
@@ -7403,7 +7408,9 @@ class Bridge:
                 and set(response['answers']) < {q['id'] for q in async_pending['params']['questions']}):
             # An older client can answer a partial card immediately after
             # reconnecting, before this gateway has published its first view.
+            session_phase('question_check')
             self._refresh_question_answers(session, verify=True)
+            session_phase('submission')
             with session.condition:
                 async_pending = next((r for r in session.pending_requests() if r['id'] == request_id
                                       and r['method'] == 'bridge/requestUserInputAsync'), None)
@@ -7486,6 +7493,7 @@ class Bridge:
                 if action == "accept":
                     validate_form(content, params.get("requestedSchema", {}))
                 payload["response"] = {"action": action, "content": content if action == "accept" else None}
+        session_phase('owner_reply')
         return self._call(session, mapping[method], payload)
 
     def assert_detachable(self):

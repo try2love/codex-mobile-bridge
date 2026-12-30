@@ -4051,6 +4051,8 @@ const en={
   "已加入待发送队列": "Added to the send queue",
   "已发送到会话": "Sent to the chat",
   "已发送回应": "Reply sent",
+  "已发送": "Sent",
+  "已排队": "Queued",
   "已发送，等待桌面确认…": "Sent. Waiting for the desktop to confirm…",
   "已启用的连接不能使用相同 HTTPS 地址": "Enabled connections must use different HTTPS addresses",
   "已开启 · ": "Enabled · ",
