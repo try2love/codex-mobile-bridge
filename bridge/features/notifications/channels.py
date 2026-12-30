@@ -649,6 +649,9 @@ class Notifications:
         self.ledger = read_json(self.data_dir/'notification-delivery.json', {})
         self.completions = read_json(self.data_dir/'notification-completions.json', {})
         self.attention = read_json(self.data_dir/'notification-attention.json', {})
+        self.attention_keys = {}
+        self._dirty_state = set()
+        self.attention_prune_at = 0.0
         # Bind legacy ntfy-only records to their existing destination once. A new
         # recipient must not inherit another recipient's delivery or retry state.
         config = settings(self.data_dir)
@@ -764,6 +767,34 @@ class Notifications:
             self.push_worker.join(timeout=2)
         for session in self.attached.values():
             session.watched = False
+
+    def _mark_dirty_locked(self, kind, *, persist=True):
+        dirty = getattr(self, '_dirty_state', None)
+        if dirty is None:
+            dirty = self._dirty_state = set()
+        dirty.add(kind)
+        if persist:
+            self._flush_state_locked()
+
+    def _flush_state_locked(self):
+        paths = {'attention': ('notification-attention.json', lambda: self.attention),
+                 'completions': ('notification-completions.json', lambda: self.completions)}
+        dirty = getattr(self, '_dirty_state', None)
+        for kind in tuple(dirty or ()):
+            name, value = paths[kind]
+            write_json(self.data_dir/name, value())
+            dirty.discard(kind)
+
+    def _attention_parts(self, key):
+        parts = self.attention_keys.get(key)
+        if parts is None:
+            try:
+                host, identifier, target = json.loads(key)
+            except (TypeError, ValueError):
+                return None
+            parts = (host, identifier, target)
+            self.attention_keys[key] = parts
+        return parts
 
     def watches(self):
         return read_json(self.data_dir/'notification-watches.json', [])
@@ -939,10 +970,10 @@ class Notifications:
                 'running': [t['turnId'] for t in turns if t.get('turnId') and t.get('status') == 'inProgress'],
                 'pending': []}
 
-    def _completion_pending(self, row, turns, target):
+    def _completion_pending(self, row, turns, target, *, policy=None, persist=True):
         key = self._completion_key(row['host'], row['id'], target)
         with self.lock:
-            if not self._effective(row)['notifyOnCompletion']:
+            if not (self._effective(row) if policy is None else policy)['notifyOnCompletion']:
                 return []
             previous = self.completions.get(key)
             current = self._completion_baseline(turns)
@@ -978,7 +1009,7 @@ class Notifications:
             current['pending'] = [turn_id for turn_id in current['pending'] if not self.ledger.get(self._delivery_key(row, turn_id, completion=True, target=target), {}).get('delivered')]
             if current != previous:
                 self.completions[key] = current
-                write_json(self.data_dir/'notification-completions.json', self.completions)
+                self._mark_dirty_locked('completions', persist=persist)
             return [self._delivery_key(row, turn_id, completion=True, target=target) for turn_id in current['pending']]
 
     @staticmethod
@@ -988,7 +1019,7 @@ class Notifications:
             identity.append('attention' if completion == 'attention' else 'completion')
         return (target + ':' if target else '') + hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
 
-    def _attention_pending(self, row, turns, target):
+    def _attention_pending(self, row, turns, target, *, policy=None, persist=True):
         """Only explicit new terminal failures require intervention, never idle time.
 
         Keep an episode counter so a resumed native turn can fail again without
@@ -996,14 +1027,14 @@ class Notifications:
         """
         key = self._completion_key(row['host'], row['id'], target)
         with self.lock:
-            if not self._effective(row)['notifyOnRequest']:
+            if not (self._effective(row) if policy is None else policy)['notifyOnRequest']:
                 return []
             turns = [t for t in turns if t.get('turnId')]
             previous = self.attention.get(key)
             if not turns:
                 if previous is None:
                     self.attention[key] = {'anchor': None, 'turns': {}, 'pending': ''}
-                    write_json(self.data_dir/'notification-attention.json', self.attention)
+                    self._mark_dirty_locked('attention', persist=persist)
                 return []
             ordered = self.desktop_provider(row['host']) and all(type(t.get('sequence')) is int for t in turns)
             anchor = next((i for i, t in enumerate(turns) if t['turnId'] == (previous or {}).get('anchor')), None)
@@ -1032,7 +1063,7 @@ class Notifications:
                     'title': row.get('title') or previous.get('title') or '聊天',
                     'sequence': max(t['sequence'] for t in turns),
                 }
-                write_json(self.data_dir/'notification-attention.json', self.attention)
+                self._mark_dirty_locked('attention', persist=persist)
                 return [delivery] if pending else []
             # A truncated/older page is not a recovery or a new failure.
             # A live run is also a safe new baseline when pagination has removed
@@ -1077,7 +1108,7 @@ class Notifications:
                 current['sequence'] = max([t['sequence'] for t in turns] + [(previous or {}).get('sequence', -1)])
             if current != previous:
                 self.attention[key] = current
-                write_json(self.data_dir/'notification-attention.json', self.attention)
+                self._mark_dirty_locked('attention', persist=persist)
             delivery = self._delivery_key(row, pending, completion='attention', target=target)
             return [delivery] if pending and not self.ledger.get(delivery, {}).get('delivered') else []
 
@@ -1162,6 +1193,9 @@ class Notifications:
             current = self._effective(row)
             if not current['notifyOnCompletion' if completed is True else 'notifyOnRequest']:
                 return False
+            # A batched scan defers full-file state writes; persist before the
+            # delivery that depends on them so a crash cannot duplicate an alert.
+            self._flush_state_locked()
             if observation is not None:
                 observed, epoch = observation
                 if self.attached.get((row['host'], row['id'])) is not observed:
@@ -1264,15 +1298,31 @@ class Notifications:
                 self.candidates[key] = row
                 self.dormant.discard(key)
         with self.lock:
+            if not hasattr(self, '_dirty_state'):
+                self._dirty_state = set()
             watches = [r for r in self._selected() if (r['host'], r['id']) not in self.dormant] if targets else []
             changed = False
             policies, legacy_rows = self.policies(), self.watches()
+            prune_attention = time.monotonic() >= self.attention_prune_at
+            if prune_attention:
+                self.attention_prune_at = time.monotonic() + 60
             for key, record in list(self.attention.items()):
-                host, identifier, target = json.loads(key)
+                # Historical baselines without a pending failure only need stale
+                # cleanup; checking every policy on every scan scales with history.
+                if not record.get('pending') and not prune_attention:
+                    continue
+                parts = self._attention_parts(key)
+                if parts is None:
+                    del self.attention[key]
+                    self.attention_keys.pop(key, None)
+                    self._dirty_state.add('attention')
+                    continue
+                host, identifier, target = parts
                 row = {'host': host, 'id': identifier}
                 if target not in targets.values() or not self._effective(row, policies, legacy_rows)['notifyOnRequest']:
                     del self.attention[key]
-                    write_json(self.data_dir/'notification-attention.json', self.attention)
+                    self.attention_keys.pop(key, None)
+                    self._dirty_state.add('attention')
                     continue
                 if record.get('pending'):
                     channel = next(c for c, t in targets.items() if t == target)
@@ -1289,11 +1339,12 @@ class Notifications:
                     continue
                 if target not in targets.values() or not self._effective(row, policies, legacy_rows)['notifyOnCompletion']:
                     del self.completions[key]
-                    write_json(self.data_dir/'notification-completions.json', self.completions)
+                    self._dirty_state.add('completions')
                     continue
                 channel = next(c for c, t in targets.items() if t == target)
                 keys = [self._delivery_key(row, turn, completion=True, target=target) for turn in record['pending']]
                 changed = self._dispatch(config, row, record.get('title') or '聊天', channel, target, keys, True) or changed
+            self._flush_state_locked()
         selected = {(r['host'], r['id']) for r in watches}
         for key in set(self.attached) - selected:
             session = self.attached[key]
@@ -1361,7 +1412,11 @@ class Notifications:
                             self.attached.pop(key, None)
             except Exception:
                 self._status(error='部分关注聊天暂时无法连接，请检查电脑 App 或 SSH 连接。')
-        changed = self._scan_desktops(config, targets) or changed
+        try:
+            changed = self._scan_desktops(config, targets) or changed
+        finally:
+            with self.lock:
+                self._flush_state_locked()
         # Retry failed durable inbox writes after fresh native snapshots have
         # cancelled recovered episodes, including now-dormant subscriptions.
         if 'mobile' in targets:
@@ -1403,12 +1458,14 @@ class Notifications:
             previews = ({t['turnId']: self._answer_preview(t) for t in turns if t.get('turnId')}
                         if config.get('includeAnswer') else {})
             for channel, target in targets.items():
-                keys = self._completion_pending({**item_current, 'title': item_title}, turns, target)
+                current = {**item_current, 'title': item_title}
+                keys = self._completion_pending(current, turns, target, policy=current, persist=False)
                 changed = self._dispatch(config, item_row, item_title, channel, target, keys, True,
                                          answer_previews=previews) or changed
-                keys = self._attention_pending({**item_current, 'title': item_title}, turns, target)
+                keys = self._attention_pending(current, turns, target, policy=current, persist=False)
                 changed = self._dispatch(config, item_row, item_title, channel, target, keys, 'attention') or changed
 
+        policies, legacy_rows = self.policies(), self.watches()
         for row in rows:
             if self.closed.is_set():
                 break
@@ -1419,7 +1476,7 @@ class Notifications:
                 selected = manager.resolve_instance(row['provider'], client) if ':' in client else manager
             except (OSError, ValueError):
                 continue
-            current = self._effective(row)
+            current = self._effective(row, policies, legacy_rows)
             if not (current['notifyOnRequest'] or current['notifyOnCompletion']):
                 continue
             title = row.get('title') or '聊天'

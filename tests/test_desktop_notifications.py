@@ -185,3 +185,55 @@ class DesktopNotificationTests(unittest.TestCase):
         # Cold backfill picks the newest idle chats first (updatedAt 100..95) within the budget of 8 total reads.
         self.assertIn('cold-0', called_ids)
         self.assertNotIn('cold-14', called_ids)
+
+    def test_cached_idle_rows_do_not_reread_policies_per_row(self):
+        self.rows[:] = [{**self.rows[0], 'id': f'idle-{i}', 'updatedAt': 1} for i in range(40)]
+        self.scan()
+        with patch.object(self.manager, 'policies', wraps=self.manager.policies) as policies, \
+             patch.object(self.manager, 'watches', wraps=self.manager.watches) as watches:
+            self.scan()
+        self.assertLessEqual(policies.call_count, 3)
+        self.assertLessEqual(watches.call_count, 3)
+
+    def test_cold_backfill_persists_attention_and_completions_once_per_scan(self):
+        self.rows[:] = [{**self.rows[0], 'id': f'cold-{i}', 'updatedAt': 100 - i} for i in range(8)]
+        writes = []
+        real = write_json
+        with patch('bridge.features.notifications.channels.write_json',
+                   side_effect=lambda path, value: (writes.append(Path(path).name), real(path, value))):
+            self.scan()
+        self.assertEqual(writes.count('notification-attention.json'), 1)
+        self.assertLessEqual(writes.count('notification-completions.json'), 1)
+        attention = __import__('json').loads((self.root/'notification-attention.json').read_text())
+        self.assertEqual(len(attention), 8)
+        completions = __import__('json').loads((self.root/'notification-completions.json').read_text())
+        self.assertEqual(len(completions), 8)
+
+    def test_completion_is_persisted_before_mobile_delivery(self):
+        self.rows[:] = [self.rows[0]]
+        self.scan()
+        self.rows[0]['updatedAt'] = 2
+        self.turns['claude'].append({'turnId': 'new-result-uuid', 'status': 'completed'})
+        seen = []
+        real_append = self.manager.mobile.append
+        def append(*args, **kwargs):
+            seen.append(__import__('json').loads((self.root/'notification-completions.json').read_text()))
+            return real_append(*args, **kwargs)
+        with patch.object(self.manager.mobile, 'append', side_effect=append):
+            events = self.scan()
+        self.assertEqual(len(events), 1)
+        self.assertTrue(any('new-result-uuid' in record.get('pending', []) for record in seen[0].values()))
+
+    def test_stale_attention_prune_writes_the_file_once(self):
+        self.rows[:] = []
+        self.manager.attention = {
+            __import__('json').dumps(['desktop:claude', f'stale-{i}', 'mobile:gone']):
+                {'anchor': None, 'turns': {}, 'pending': ''} for i in range(50)}
+        self.manager.attention_prune_at = 0
+        writes = []
+        real = write_json
+        with patch('bridge.features.notifications.channels.write_json',
+                   side_effect=lambda path, value: (writes.append(Path(path).name), real(path, value))):
+            self.scan()
+        self.assertEqual(writes.count('notification-attention.json'), 1)
+        self.assertEqual(self.manager.attention, {})
