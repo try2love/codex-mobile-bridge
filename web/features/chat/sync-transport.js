@@ -414,9 +414,15 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
     if(known?.skip)return note('skipped');
   }
   if(!active())return blocked();
-  if(mode!=='body'&&known?.network&&known.cold&&source==='manual'&&window.CodexBridgeNativeOffline&&cache.localHints)
-    known=await chatSyncWithin(()=>cache.localHints(target.scope,mode,params,known,preview),
+  // Automatic history reads may reuse local validators too. Never wait
+  // for the phone archive on the foreground after=latest request.
+  const backfill=source==='live'&&mode==='process'&&params.before;
+  if(mode!=='body'&&known?.network&&known.cold&&(source==='manual'||backfill)&&window.CodexBridgeNativeOffline&&cache.localHints){
+    const current=()=>!signal?.aborted&&active()&&scope===target.scope&&target.authorized?.()!==false;
+    known=await chatSyncWithin(()=>cache.localHints(scope,mode,params,known,preview,current),
       preview&&known.nativeBinding?chatArchiveWait:50)||known;
+    if(!current())return blocked();
+  }
   const posting=mode==='recent'&&target.follow&&known?.has('ifVersion')&&!known.bans?.size&&
     window.BridgeUpdates?.beforeRead?.(target.follow);
   const hints=mode!=='body'&&known?.resident&&cache?.resident?.get(target.scope)?.bodyEpoch!==null&&

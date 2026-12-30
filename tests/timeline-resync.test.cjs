@@ -23,7 +23,7 @@ test('history expansion during catch-up restarts bounded resync without clearing
 });
 
 function syncProjection(){
- const context=vm.createContext({queueMicrotask,window:{},document:{hidden:false},navigator:{onLine:true},timelineText:text=>text,chatTurnStopped:status=>['interrupted','failed'].includes(status)});
+ const context=vm.createContext({queueMicrotask,AbortController,window:{},document:{hidden:false},navigator:{onLine:true},timelineText:text=>text,chatTurnStopped:status=>['interrupted','failed'].includes(status)});
  vm.runInContext(fs.readFileSync('web/features/chat/sync-transport.js','utf8'),context);
  vm.runInContext(fs.readFileSync('web/features/chat/timeline-sync.js','utf8'),context);
  return vm.runInContext('({mergeChatSyncRows,carryChatSyncContext,ChatTimelineSync,window,document,navigator})',context);
@@ -679,17 +679,70 @@ test('the latest running process is read before automatic backfill even on wide 
  assert.deepEqual(calls,['current','older']);sync.dispose();
 });
 
+test('automatic backfill batches older live steps without widening the first screen or losing capped rows',async()=>{
+ for(const cap of [80,13]){
+  const {sync}=processScreen(),calls=[],rows=Array.from({length:93},(_,order)=>({key:String(order),order}));
+  const group={turnId:'turn',cursor:'group',version:'v1',rows:[]};
+  sync.turns.set('turn',{status:'inProgress'});sync.processes.set('group',group);
+  sync.read=async(_,query,source)=>{
+   calls.push([source,query.after,query.limit]);
+   const end=Number(query.before??rows.length),start=Math.max(0,end-Math.min(query.limit??20,cap));
+   return {rows:rows.slice(start,end),previous:start?String(start):null,next:null};
+  };
+  sync.refreshRunning();await new Promise(setImmediate);
+  assert.deepEqual(calls[0],['live','latest',undefined]);
+  assert.deepEqual(calls.slice(1),Array(cap===80?1:7).fill(['live',undefined,80]));
+  assert.deepEqual(Array.from(group.rows,r=>r.key),rows.map(r=>r.key));
+  sync.dispose();
+ }
+});
+test('obsolete automatic reads cannot finish after leaving, clearing, removing or folding the group',async()=>{
+ for(const action of ['abort','dispose','clearWindow','invalidate','remove','fold','hidden']){
+  const {sync,host,document,fire}=processScreen();let release,oldSignal;
+  const group={turnId:'turn',cursor:'g',version:'v1',loadedVersion:'v1',runningWindow:true,open:true,rows:[],previous:'before'};
+  sync.turns.set('turn',{status:'inProgress'});sync.processes.set('g',group);
+  sync.read=async(_mode,_query,_source,signal)=>{
+   oldSignal=signal;await new Promise(resolve=>{release=resolve;});return {rows:[{key:'stale'}]};
+  };
+  const pending=sync.fillProcess('g');
+  if(action==='abort')host.abort.abort();
+  if(action==='dispose')sync.dispose();
+  if(action==='clearWindow')sync.clearWindow();
+  if(action==='invalidate')sync.invalidate(['turn']);
+  if(action==='remove')sync.accept({rows:[],index:[]});
+  if(action==='fold')sync.disclosure('turn',false);
+  if(action==='hidden'){document.hidden=true;fire(document,'visibilitychange');}
+  assert.equal(oldSignal.aborted,true,action);
+  release();await pending;
+  assert.equal(group.rows.length,0,action);assert.ok(!group.error);assert.equal(group.previous,'before');
+  sync.dispose();
+ }
+});
+test('an inline live step and its summary are displayed together in one paint',async()=>{
+ const {sync,renders,flush}=processScreen();
+ const row={key:'p',kind:'processPage',turnStatus:'inProgress',turnId:'turn',version:'v2',order:1};
+ const page={rows:[row],index:[row],turns:[{id:'turn',status:'inProgress',processes:[{key:'p',processCursor:'p',version:'v2'}]}]};
+ const group={turnId:'turn',cursor:'p',version:'v1',loadedVersion:'v1',open:true,rows:[{key:'first',order:0}]};
+ sync.processes.set('p',group);
+ sync.tips=new Map([[page,{current:()=>true,group,base:'v1',version:'v2',read:()=>({rows:[{key:'latest',order:1}]})}]]);
+ sync.accept(page);
+ assert.ok(renders[0].rows.some(r=>r.key==='latest'));
+ await new Promise(setImmediate);flush();assert.equal(renders.length,1);sync.dispose();
+});
 test('a running process that advances during earlier paging catches up without another event',async()=>{
  const {sync}=processScreen(),calls=[];let release;
- const group={turnId:'turn',cursor:'group',version:'v1',loadedVersion:'v1',open:true,rows:[],previous:'before'};
+ const group={turnId:'turn',cursor:'group',version:'v1',loadedVersion:'v1',runningWindow:true,open:true,rows:[],previous:'before'};
  sync.turns.set('turn',{status:'inProgress'});sync.processes.set('group',group);
- sync.read=async(mode,query)=>{
+ let oldSignal;
+ sync.read=async(mode,query,source,signal)=>{
   calls.push(query.before||query.after);
-  if(query.before)await new Promise(resolve=>{release=resolve;});
+  if(query.before){oldSignal=signal;await new Promise(resolve=>{release=resolve;});}
   return {rows:[{key:'latest',text:query.before?'stale':'current'}]};
  };
  const pending=sync.fillProcess('group');
- group.version='v2';sync.refreshRunning();release();await pending;
+ group.version='v2';sync.refreshRunning();await new Promise(setImmediate);
+ assert.equal(group.loadedVersion,'v2');assert.equal(oldSignal.aborted,true);
+ release();await pending;
  assert.deepEqual(calls,['before','latest']);assert.equal(group.loadedVersion,'v2');
  assert.equal(group.rows[0].text,'current');sync.dispose();
 });

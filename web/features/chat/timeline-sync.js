@@ -104,6 +104,13 @@ function chatTipRow(page){
   return row;
 }
 
+function cancelChatBackfill(group){
+  const controller=group.loading?.backfill;
+  if(!controller)return;
+  group.loading=null;group.filling=null;
+  controller.abort();
+}
+
 class ChatTimelineSync {
   // New transport code can be paired with an older cached renderer.
   static get adaptiveSync(){return 1;}
@@ -146,15 +153,17 @@ class ChatTimelineSync {
         if(this.rangeCheck&&this.watching()&&!host.following)void this.reconcile();
       });
     });
+    listen(this.abort.signal,'abort',()=>this.cancelBackfills());
     listen(globalThis.document,'visibilitychange',()=>{
-      if(document.hidden){this.dragging=false;this.processFrame=null;}
+      if(document.hidden){this.dragging=false;this.processFrame=null;this.cancelBackfills();}
       else this.restoreProcesses();
     });
   }
   active(){return !this.disposed&&!this.abort.signal.aborted&&!this.pageHidden&&this.host.active()&&window.BridgeChatSync.foreground()&&this.target.authorized?.()!==false;}
   previewActive(){return !this.abort.signal.aborted&&!this.pageHidden&&this.host.active()&&window.BridgeChatSync.visible()&&this.target.authorized?.()!==false;}
+  cancelBackfills(){for(const group of this.processes.values())cancelChatBackfill(group);}
   dispose(){
-    this.disposed=true;this.processQueue?.clear();this.processFrame=null;
+    this.disposed=true;this.cancelBackfills();this.processQueue?.clear();this.processFrame=null;
     for(const remove of this.listeners.splice(0))remove();
     this.initial?.cancel();window.BridgeSyncPrefetch?.settled(this.target.scope,this.target.focusToken);this.cancelWatch();
   }
@@ -166,7 +175,7 @@ class ChatTimelineSync {
     const removed=new Set(turnIds);
     this.rows=this.rows.filter(row=>!removed.has(row.turnId));
     for(const key of removed)this.turns.delete(key);
-    for(const [key,group] of this.processes)if(removed.has(group.turnId))this.processes.delete(key);
+    for(const [key,group] of this.processes)if(removed.has(group.turnId)){cancelChatBackfill(group);this.processes.delete(key);}
     this.ranges.clear();this.deferred=null;this.recent=[];this.recentRange=null;this.version=null;
     this.needsRefill=true;this.hasMore=false;this.before=null;
     this.paint({history:true});this.host.syncNotice?.();
@@ -185,7 +194,7 @@ class ChatTimelineSync {
     finally{this.bodyReads.delete(key);}
   }
   async readPage(mode,params,source,signal,revision){
-    const active=()=>this.active()&&revision===this.clearRevision;
+    const active=()=>!signal?.aborted&&this.active()&&revision===this.clearRevision;
     try{
       const tip=mode==='recent'&&source==='live'&&window.BridgeChatSyncCache?.processTip&&this.offerTip();
       const page=await window.BridgeChatSync.read(this.target,mode,params,source,active,signal,undefined,tip);
@@ -345,7 +354,7 @@ class ChatTimelineSync {
       if(this.active()&&!this.host.pendingRequests&&!window.BridgePageLifecycle?.cancelled(error))this.host.syncNotice?.();
     }
   }
-  clearWindow(){this.cancelHistory();this.processQueue?.clear();this.rows=[];this.turns.clear();this.processes.clear();this.files.clear();this.ranges.clear();this.recentRange=null;this.before=null;this.hasMore=false;}
+  clearWindow(){this.cancelBackfills();this.cancelHistory();this.processQueue?.clear();this.rows=[];this.turns.clear();this.processes.clear();this.files.clear();this.ranges.clear();this.recentRange=null;this.before=null;this.hasMore=false;}
   keepRange(range){if(range?.start&&range?.end)this.ranges.set(range.start,range);}
   // A bounded recent window may contain only the latest question. Show it
   // before asking for history, and never splice an unverified cached prefix.
@@ -491,7 +500,7 @@ class ChatTimelineSync {
     const overlap=input.some(row=>prior.some(previous=>previous.key===row.key));
     this.rows=mergeChatSyncRows(prior,input,{older:history,range});
     const activeKeys=new Set(this.rows.map(row=>row.key));
-    for(const [key,group] of this.processes)if(!activeKeys.has(key))this.processes.delete(key);
+    for(const [key,group] of this.processes)if(!activeKeys.has(key)){cancelChatBackfill(group);this.processes.delete(key);}
     for(const turn of page.turns||[]){
       const previous=this.turns.get(turn.id);
       if(!history||!previous){
@@ -524,6 +533,9 @@ class ChatTimelineSync {
     if(!pending&&!range&&!joined&&(history||!this.before||!overlap)){
       this.before=page.before;this.hasMore=!!page.hasMore;
     }
+    // Consume an attested inline step before projecting its new summary.
+    // Rejected tips still use the normal asynchronous process read.
+    if(tip&&!cached&&!pending)this.refreshRunning(tip);
     if(batch){
       this.replyDirty=true;this.paintProcess();
     }else{
@@ -534,7 +546,7 @@ class ChatTimelineSync {
     if(pending)this.host.readFeedback?.pending?.();
     if(!cached&&!history&&!pending)this.host.readFeedback?.finish();
     if(!cached&&!pending){
-      this.refreshRunning(tip);
+      if(!tip)this.refreshRunning();
       for(const [key,group] of this.processes)if(group.open)this.queueProcess(key,group);
     }
   }
@@ -647,17 +659,25 @@ class ChatTimelineSync {
   }
   async readProcess(key,direction,source='manual',tip){
     const group=this.processes.get(key);
-    if(!group?.cursor||group.loading||group.recovering&&group.error||this.host.cached&&!this.target.offline||!this.active())return;
-    const loading=group.loading={},version=group.version;
+    if(!group?.cursor||group.recovering&&group.error||this.host.cached&&!this.target.offline||!this.active())return;
+    // Only supersede an automatic older page whose version can no longer
+    // be applied. A slow connection must not put it ahead of the live tail.
+    if(source==='live'&&direction==='recent'&&group.loading?.version!==group.version)cancelChatBackfill(group);
+    if(group.loading)return;
+    const version=group.version,backfill=direction==='earlier'&&group.runningWindow&&group.filling&&!this.target.offline;
+    const loading=group.loading={version,backfill:backfill?new AbortController():null};
     const status=this.turns.get(group.turnId)?.status;
     const live=direction==='recent'&&status==='inProgress';
     if(live)this.liveProcessReads=(this.liveProcessReads||0)+1;
     const query={key:group.cursor,...(direction==='earlier'?{before:group.previous}:direction==='later'?{after:group.next}:
       status==='inProgress'||chatTurnStopped(status)&&group.runningWindow?{after:'latest'}:{})};
+    // Leave the latest window small. Earlier pages follow the server's
+    // cursor even when its byte budget or an older gateway returns less.
+    if(backfill)query.limit=80;
     try{
       const joined=live&&tip?.group===group&&tip.version===version&&group.loadedVersion===tip.base&&
         group.open&&this.watching()&&tip.read(query);
-      const page=joined||await this.read('process',query,source);
+      const page=joined||await this.read('process',query,source,loading.backfill?.signal);
       if(!page||!this.active()||group.loading!==loading||group.version!==version||this.processes.get(key)!==group)return;
       const deleted=new Set(page.deleted||[]);
       let incoming=page.rows||[];
@@ -675,7 +695,7 @@ class ChatTimelineSync {
       if(direction==='recent'||direction==='later')group.next=page.next;
       for(const file of page.files||[])this.files.set(file.id,file);
       group.loadedVersion=version;group.runningWindow||=query.after==='latest';group.error=null;
-      this.paintProcess();
+      if(!joined)this.paintProcess();
     }catch(error){
       if(this.active()&&group.loading===loading&&group.version===version&&this.processes.get(key)===group){
         group.error=direction;
@@ -688,8 +708,10 @@ class ChatTimelineSync {
         this.paintProcess();
       }
     }finally{
-      if(group.loading===loading)group.loading=null;
-      if(this.processes.get(key)===group&&group.open&&!group.filling&&!group.error)this.queueProcess(key,group);
+      if(group.loading===loading){
+        group.loading=null;
+        if(this.processes.get(key)===group&&group.open&&!group.filling&&!group.error)this.queueProcess(key,group);
+      }
       if(live&&--this.liveProcessReads===0){
         this.fill?.resume?.();
         this.drainProcesses();
@@ -705,7 +727,8 @@ class ChatTimelineSync {
         const direction=group.loadedVersion!==group.version?'recent':group.previous?'earlier':group.next?'later':null;
         if(!direction||group.error||group.loading)break;
         const version=group.version,before=JSON.stringify([group.loadedVersion,group.previous,group.next]);
-        await this.readProcess(key,direction);
+        const follow=group.runningWindow&&!group.manualOpen&&!this.target.offline;
+        await this.readProcess(key,direction,follow?'live':'manual');
         if(group.version!==version)continue; // An invalidated page did not satisfy the newer live read.
         if(before===JSON.stringify([group.loadedVersion,group.previous,group.next]))break;
       }
@@ -717,7 +740,7 @@ class ChatTimelineSync {
       if(group.turnId!==turnId)continue;
       group.open=open;
       if(manual)group.manualOpen=open;
-      if(!open){group.filling=null;group.manualOpen=false;group.closeRevision=(group.closeRevision||0)+1;this.processQueue?.delete(key);}
+      if(!open){cancelChatBackfill(group);group.filling=null;group.manualOpen=false;group.closeRevision=(group.closeRevision||0)+1;this.processQueue?.delete(key);}
       // Closing a turn preserves its loaded rows, nested disclosures and scroll.
       // Their version is reconciled when the user opens the process again.
       if(open)this.queueProcess(key,group);

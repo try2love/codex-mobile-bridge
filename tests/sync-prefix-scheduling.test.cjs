@@ -138,3 +138,21 @@ test('a cancelled process page cannot populate memory or disk after transport or
    assert.equal(f.cache.memory(f.scope).rows.has(row.key),false);
  }
 });
+
+test('only cold older live process pages consult the phone cache, never the current step',async()=>{
+ const f=await fixture(),local=[],sent=[];
+ f.window.CodexBridgeNativeOffline={};
+ f.cache.localHints=async(scope,mode,params,known)=>{
+   local.push([scope,mode,params.before]);
+   known.append('known','saved:version');return known;
+ };
+ f.target.request=async path=>{
+   sent.push(new URL(path,'https://fixture.invalid').searchParams.getAll('known'));
+   return {version:'ok',index:[],rows:[],files:[]};
+ };
+ for(const q of [{after:'latest'},{before:'step',limit:80},{before:'step',limit:80}]){
+   await f.window.BridgeChatSync.read(f.target,'process',{key:'group',...q},'live',()=>true);
+ }
+ assert.deepEqual(local,[[f.scope,'process','step']]);
+ assert.deepEqual(sent,[[],['saved:version'],[]]);
+});
