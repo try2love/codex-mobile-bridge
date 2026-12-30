@@ -1459,7 +1459,12 @@ async function openChat(id,host="local",{fromList=false}={}){
   const openGeneration=++chatOpenGeneration,routeProvider=clientNavigation.provider;
   if(currentId===id&&currentHost===host&&chatTimeline&&!chatTimeline.abort.signal.aborted){
     chatTimeline.openGeneration=openGeneration;
-    workbench.select(workbench.current?.chatId===workbench.current?.id?'chat':'child:'+id);$('app').classList.add('chat-open');renderChatTitle();window.BridgePresentation?.openChat();browserNavigation.sync();reportVisibleChat();return;
+    workbench.select(workbench.current?.chatId===workbench.current?.id?'chat':'child:'+id);
+    $('app').classList.add('chat-open');
+    // Resume the retained listener before layout and read receipts. The
+    // class observer will see the same selection and reuse its subscription.
+    window.BridgeUpdates?.sync?.();
+    renderChatTitle();window.BridgePresentation?.openChat();browserNavigation.sync();reportVisibleChat();return;
   }
   // The generation already blocks stale renders. Keep the subscription
   // until the new route is resolved and the previous timeline is disposed.

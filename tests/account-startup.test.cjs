@@ -537,13 +537,16 @@ test('a notification for the current Codex chat retains its timeline and draft',
  const ui=await fixture(r=>r(official));
  ui.run(`currentId='11111111-1111-4111-8111-111111111111';currentHost='local';state={connected:true};
   window.selections=[];workbench.select=value=>window.selections.push(value);
+  $('app').classList.add=key=>window.selections.push(key);
+  window.BridgeUpdates={sync(){window.selections.push('subscribe');}};
+  renderChatTitle=()=>window.selections.push('title');
   chatTimeline={abort:new AbortController(),dispose(){throw Error('timeline disposed');}};`);
  ui.nodes.get('message').value='unsent draft';
  ui.nodes.get('chat').hidden=true;
  await ui.run(`openChat('11111111-1111-4111-8111-111111111111','local')`);
 
  assert.equal(ui.nodes.get('message').value,'unsent draft');
- assert.deepEqual(Array.from(ui.run('window.selections')),['chat']);
+ assert.deepEqual(Array.from(ui.run('window.selections')),['chat','chat-open','subscribe','title']);
 });
 
 test('native chat routing rejects login screens and malformed targets',async()=>{
