@@ -50,7 +50,7 @@ export class ChannelSession {
   reset(address: string): void { this.stop(); this.active = address; this.document = address; }
   stop(): void {
     this.enrollmentEpoch++; this.loginPending = false;
-    this.ticket++; this.channels.cancel(); clearTimeout(this.timer); clearTimeout(this.deadline);
+    this.ticket++; this.channels.cancel(); clearTimeout(this.timer); this.timer = -1; clearTimeout(this.deadline);
     this.pending?.lease.rollback(); this.pending = null; this.probing = false; this.enrolling = false;
   }
   private live(ticket: number, generation: number, revision: number, address: string): boolean {
@@ -61,6 +61,8 @@ export class ChannelSession {
   check(reason: string): void {
     if (reason === 'network' || reason === 'foreground') { this.settledNetwork = this.network.epoch; }
     if (!this.guard.foreground || !this.channels.record(this.active) || CloudScope.get(this.active)) { return; }
+    // A retained document can outlive its last timer on the computers screen.
+    if (reason === 'foreground' && this.timer === -1 && !this.enrolling) { this.scheduleCheck(3); }
     if (reason === 'network' || reason === 'foreground') {
       if (!this.network.available) { return; }
       this.ticket++; this.probing = false; clearTimeout(this.deadline);
@@ -71,6 +73,7 @@ export class ChannelSession {
   // Keep the shared 30 s health check independent of route catalog refresh.
   private scheduleCheck(ticks: number): void {
     this.timer = setTimeout(() => {
+      this.timer = -1;
       if (!this.guard.foreground || !this.active || CloudScope.get(this.active)) { return; }
       this.check('tick');
       if (ticks > 1) { this.scheduleCheck(ticks - 1); }
@@ -91,7 +94,7 @@ export class ChannelSession {
     } catch {} finally {
       if (epoch === this.enrollmentEpoch) {
         this.enrolling = false;
-        clearTimeout(this.timer);
+        clearTimeout(this.timer); this.timer = -1;
         const replay = this.loginPending; this.loginPending = false;
         if (this.guard.foreground) {
           if (replay) { this.enroll(); }
@@ -130,7 +133,7 @@ export class ChannelSession {
       return 'started';
     }
     if (/^traffic:[0-9]{1,6}$/.test(value)) { this.times.set(this.active, Math.min(120000, Number(value.slice(8)))); return 'ok'; }
-    if (value === 'unreachable') { this.status('当前信道不可达，可手动切换连接信道'); return 'ok'; }
+    if (value === 'unreachable') { this.status('当前信道暂不可达'); return 'ok'; }
     if (/^(prefer|adaptive|outage|retry):/.test(value)) {
       if (this.channels.mode(d) !== 'manual') {
         try {
@@ -184,7 +187,7 @@ export class ChannelSession {
       if (manual && !chosen) { this.unavailable(); }
       this.probing = false; this.evaluate('window.dispatchEvent(new Event("bridge-channel-sample"))'); } }
   }
-  private unavailable(): void { this.status('当前信道不可达，可手动切换连接信道'); }
+  private unavailable(): void { this.status('所选信道暂不可达'); }
   private async move(d: RouteCatalog, target: string, current: () => boolean, manual: boolean): Promise<void> {
     const lease = await this.channels.stage(d, this.active, target, current); if (!lease) { if (manual && current()) { this.unavailable(); } return; }
     if (!lease.valid()) { lease.rollback(); return; }

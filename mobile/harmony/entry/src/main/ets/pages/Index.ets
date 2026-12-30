@@ -736,7 +736,12 @@ struct Index {
   private network: NetworkPolicy = new NetworkPolicy(() => { this.networkChanged(); });
   private channel: ChannelSession = new ChannelSession(this.controller, this.guard, this.channels, this.network,
     address => { this.channelChanged(address); }, message => {
-      this.animate(() => { this.errorText = message; if (!message && this.webReady) { this.recoveryOpen = false; } });
+      if (!this.guard.foreground || !this.webReady) { return; }
+      if (message) {
+        if (!this.recoveryOpen && !this.errorText) { this.toast(message); }
+        return;
+      }
+      this.animate(() => { this.errorText = ''; this.recoveryOpen = false; });
     });
   private channelChanged(address: string, previous: string = this.activeOrigin): void {
     this.activeOrigin = address;

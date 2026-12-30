@@ -215,3 +215,42 @@ test('Harmony does not force fresh proofs on every foreground catalog tick when 
  session.stop();assert.equal(f.timers.size,0);
  assert.deepEqual(counts,{auth:7,proof:8,networks:1}); // Includes the first root check.
 });
+
+test('returning to a retained Harmony page restarts a missed route check exactly once',async()=>{
+ const f=fixture();await f.channels.init({});
+ const guard=new (load('DocumentGuard',f.c))();guard.navigate(f.address);
+ const Session=load('ChannelSession',f.c),network={available:true,localNetwork:false};
+ const controller={getUrl:()=>f.address,runJavaScript:async s=>f.scripts.push(s)};
+ const session=new Session(controller,guard,f.channels,network,()=>{},()=>{});
+ session.reset(f.address);await session.enroll();
+ const tick=()=>{
+   assert.equal(f.timers.size,1);
+   const [id,fire]=[...f.timers][0];f.timers.delete(id);fire();
+ };
+ guard.foreground=false;tick();assert.equal(f.timers.size,0);
+ guard.foreground=true;session.check('foreground');session.check('foreground');
+ tick();
+ assert.equal(f.scripts.filter(v=>v.includes('check("tick")')).length,1);
+ assert.equal(f.timers.size,1);
+ session.stop();assert.equal(f.timers.size,0);
+});
+
+test('a transient Harmony route outage does not replace a page error or move the chat viewport',async()=>{
+ const f=fixture();await f.channels.init({});await f.channels.enroll(f.address,f.current);
+ const guard=new (load('DocumentGuard',f.c))();guard.navigate(f.address);
+ const source=fs.readFileSync('mobile/harmony/entry/src/main/ets/pages/Index.ets','utf8');
+ const field=source.slice(source.indexOf('  private channel: ChannelSession'),source.indexOf('  private channelChanged('));
+ load('ChannelSession',f.c);
+ vm.runInContext(stripTypeScriptTypes('class Page { '+field+' };globalThis.Page=Page;'),f.c);
+ Object.assign(f.c.Page.prototype,{guard,channels:f.channels,network:{available:true}});
+ const notices=[],page=new f.c.Page();
+ Object.assign(page,{guard,webReady:true,errorText:'',recoveryOpen:false,animate:fn=>fn(),toast:s=>notices.push(s)});
+ page.channel.reset(f.address);
+ assert.equal(page.channel.command('unreachable'),'ok');
+ assert.equal(page.errorText,'');assert.equal(notices.length,1);
+ page.errorText='HTTPS 证书校验失败';page.recoveryOpen=true;
+ page.channel.command('unreachable');page.channel.command('traffic:92');
+ assert.equal(page.errorText,'HTTPS 证书校验失败');assert.equal(page.recoveryOpen,true);
+ guard.foreground=false;page.channel.command('unreachable');
+ assert.equal(notices.length,1);
+});
