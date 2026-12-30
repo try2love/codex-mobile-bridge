@@ -163,7 +163,7 @@ class ChatTimelineSync {
   previewActive(){return !this.abort.signal.aborted&&!this.pageHidden&&this.host.active()&&window.BridgeChatSync.visible()&&this.target.authorized?.()!==false;}
   cancelBackfills(){for(const group of this.processes.values())cancelChatBackfill(group);}
   dispose(){
-    this.disposed=true;this.cancelBackfills();this.processQueue?.clear();this.processFrame=null;
+    this.disposed=true;this.cancelHeadRead?.();this.cancelBackfills();this.processQueue?.clear();this.processFrame=null;
     for(const remove of this.listeners.splice(0))remove();
     this.initial?.cancel();window.BridgeSyncPrefetch?.settled(this.target.scope,this.target.focusToken);this.cancelWatch();
   }
@@ -809,6 +809,7 @@ class ChatTimelineSync {
     // Preserve the watch, open processes and scroll anchor. A page requested
     // before the receipt can't restore the old model or an answered approval.
     this.writeRevision=(this.writeRevision||0)+1;
+    this.cancelHeadRead?.();
     this.cancelHistory();this.deferred=null;
     if(this.value?.updateCursor)this.value={...this.value,updateCursor:null};
     if(this.watching()&&!this.needsRefill)return this.readChange();
@@ -821,6 +822,16 @@ class ChatTimelineSync {
     if(await this.readChange()===false||!this.watching()||this.value===before)return false;
     const meta=this.value?.session||this.value?.meta;
     return !!meta&&!meta.loadingHistory&&!this.host.cached&&!this.deferred;
+  }
+  async readLiveHead(){
+    // A receipt makes a pre-write head obsolete. Release the one reader
+    // even on mobile transports that take time to settle an aborted fetch.
+    const controller=new AbortController();
+    const superseded=new Promise(resolve=>{
+      this.cancelHeadRead=()=>{resolve(null);controller.abort();};
+    });
+    try{return await Promise.race([this.read('recent',{},'live',controller.signal),superseded]);}
+    finally{this.cancelHeadRead=null;}
   }
   async readChange(head){
     if(!this.dirty||this.nextHead)this.nextHead=head;
@@ -848,7 +859,7 @@ class ChatTimelineSync {
             const edit=update?.delta&&!this.deferred&&!this.host.cached&&
               window.BridgeChatSync.change?.(this.target,this.value,update);
             if(!edit&&update?.delta)window.BridgeChatSyncCache?.warm?.delete(this.target.scope);
-            const page=edit||await this.read('recent',{},'live');
+            const page=edit||await this.readLiveHead();
             if(write!==this.writeRevision)continue;
             // A successful read also refreshes connection metadata and clears
             // transient transport notices when the transcript is unchanged.

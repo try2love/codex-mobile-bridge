@@ -377,6 +377,28 @@ test('a foreground head suppresses only the exact confirmed first revision, neve
  await sync.readChange();assert.equal(pages.length,5);
 });
 
+test('a confirmed answer supersedes a slow head without waiting for the older read or replaying a write',async()=>{
+ for(const ignoresAbort of [false,true]){
+  const {sync}=processScreen(),seen=[],calls=[];let finish;
+  sync.enabled=true;sync.recoverConnection=async()=>true;
+  sync.mergeRecent=async page=>seen.push(page.meta.requests.length);
+  sync.read=async(mode,params,source,signal)=>{
+   calls.push({mode,source,signal});
+   if(calls.length===1)return new Promise((resolve,reject)=>{
+    finish=()=>resolve({meta:{requests:['answered']}});
+    if(!ignoresAbort)signal?.addEventListener('abort',()=>reject(signal.reason));
+   });
+   return {meta:{requests:[]}};
+  };
+  const old=sync.readChange();
+  await sync.afterWrite();await new Promise(setImmediate);
+  assert.deepEqual(seen,[0]);assert.equal(calls[0].signal.aborted,true);
+  finish();await old;
+  assert.deepEqual(seen,[0]);assert.deepEqual(calls.map(x=>[x.mode,x.source]),[['recent','live'],['recent','live']]);
+  assert.equal(calls[1].signal.aborted,false);sync.dispose();
+ }
+});
+
 test('a slow older range cannot delay either edge of an approval or replace a newer page',async()=>{
  const {ChatTimelineSync}=syncProjection(),requests=[],states=[];
  let release,checks=0;
