@@ -216,8 +216,8 @@ test('lifecycle cancellation is silent while genuine failures still reach the to
   assert.equal(node.textContent,'read timed out');assert.equal(node.hidden,false);f.close();
 });
 
-test('a path replacement releases only old selected reads, never a new read or a write',async()=>{
-  const f=fixture();f.window.CodexBridgeNativeOffline={};
+for(const switching of [false,true])test('a path replacement releases only old selected reads, never a new read or a write (switching '+switching+')',async()=>{
+  const f=fixture();f.window.CodexBridgeNativeOffline={};f.window.BridgeChannelLink={switching};
   const path=networkEpoch=>f.window.dispatchEvent(Object.assign(new Event('codexbridge-native-offline-state'),
     {detail:{networkEpoch,networkAvailable:true,foreground:true}}));
   path('a');await f.open();
@@ -228,6 +228,11 @@ test('a path replacement releases only old selected reads, never a new read or a
   const [old,action,fresh]=f.requests;
   const recovery=[...f.timers].find(([,x])=>x.ms===450);assert.ok(recovery);
   f.timers.delete(recovery[0]);recovery[1].fn();await tick();
+  if(switching){
+    assert.equal(old.options.signal.aborted,false);
+    const fallback=[...f.timers].find(([,x])=>x.ms===750);assert.ok(fallback);
+    f.timers.delete(fallback[0]);fallback[1].fn();await tick();
+  }
   assert.equal(old.options.signal.aborted,true);
   assert.ok(!action.options.signal?.aborted);
   assert.equal(fresh.options.signal.aborted,false);

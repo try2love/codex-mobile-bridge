@@ -674,6 +674,97 @@ test('a native path change recovers a silent stream even when the gateway addres
   }
 });
 
+test('an automatic handoff taking longer than the path debounce opens only the new subscription',async()=>{
+  const f=recoveryFixture(true,'wifi');await f.open();
+  f.window.BridgeChannelLink={switching:false};
+  f.epoch('cell');
+  // The native host announces connectivity before its route race starts.
+  f.window.BridgeChannelLink.switching=true;
+  await runTimer(f,450);
+  assert.equal(f.streams.length,1);
+  assert.equal(f.streams[0].signal.aborted,false);
+  f.window.dispatchEvent(new Event('bridge-channel-changed'));await tick();
+  assert.equal(f.streams.length,2);
+  assert.equal([...f.timers.values()].some(t=>t.ms===750),false);
+  f.streams[1].send({changed:[0,1],unavailable:[],heads:{1:{cursor:'1234567890abcdef.7'}}});
+  await tick();assert.deepEqual(f.reads,['clients','1234567890abcdef.7']);
+  f.updates.suspend();assert.equal(f.timers.size,0);
+});
+
+test('a stalled handoff has one bounded grace period even if the native path keeps changing',async()=>{
+  const f=recoveryFixture(true,'cell');await f.open();
+  let checks=0;
+  f.window.BridgeChannelLink={get switching(){checks++;return true;}};
+  f.epoch('wifi');await runTimer(f,450);
+  f.epoch('wifi2');f.epoch('wifi3');
+  await runTimer(f,750);
+  assert.equal(checks,1);
+  assert.equal(f.streams.length,2);
+  assert.equal(f.streams[0].signal.aborted,true);
+  assert.equal([...f.timers.values()].some(t=>t.ms===450||t.ms===750),false);
+  f.updates.suspend();
+});
+
+test('rapid path hints while selecting a route keep the original deadline and latest read snapshot',async()=>{
+  const f=recoveryFixture(true,'cell');await f.open();
+  let id=0;const cancelled=[];
+  f.window.BridgeChannelLink={switching:true};
+  f.window.BridgePageLifecycle={canRead:()=>true,pendingChatReads:()=>[++id],cancelChatReads:reads=>cancelled.push(reads)};
+  f.epoch('wifi');
+  const first=[...f.timers].find(([,t])=>t.ms===450)[0];
+  f.epoch('wifi2');f.epoch('wifi3');
+  assert.ok(f.timers.has(first));
+  await runTimer(f,450);
+  f.epoch('wifi4');await runTimer(f,750);
+  assert.deepEqual(cancelled,[[4]]);
+  assert.equal(f.streams.length,2);
+  f.updates.suspend();
+});
+
+for(const retryFirst of [false,true])test('a queued stream retry does not race a route '+(retryFirst?'before':'after')+' the path debounce',async()=>{
+  const f=recoveryFixture(true,'wifi');await f.open();
+  f.window.BridgeChannelLink={switching:true};
+  f.streams[0].close();await tick();
+  const retry=[...f.timers.values()].find(t=>t.ms>=1000&&t.ms<=1500);
+  assert.ok(retry);
+  f.epoch('cell');
+  if(!retryFirst)await runTimer(f,450);
+  await runTimer(f,retry.ms);
+  assert.equal([...f.timers.values()].some(t=>t.ms===80),false);
+  f.window.dispatchEvent(new Event('bridge-channel-changed'));await tick();
+  assert.equal(f.streams.length,2);
+  f.updates.suspend();
+});
+
+test('legacy, manual, relay and cloud paths retain the normal 450ms recovery',async()=>{
+  for(const mode of ['legacy','manual','relay','cloud']){
+    const f=recoveryFixture(true,'wifi');await f.open();
+    if(mode!=='legacy')f.window.BridgeChannelLink={switching:mode!=='manual'};
+    if(mode==='cloud')f.window.BridgeCloudWorkbench=true;
+    if(mode==='relay')f.window.BridgeSharedRelay=true;
+    f.epoch('cell');await runTimer(f,450);
+    assert.equal(f.streams.length,2,mode);
+    assert.equal([...f.timers.values()].some(t=>t.ms===750),false,mode);
+    f.updates.suspend();
+  }
+});
+
+test('a healthy stream, hidden page, offline path or revoked session cancels the handoff wait',async()=>{
+  for(const reason of ['heartbeat','hidden','offline','revoked']){
+    const f=recoveryFixture(true,'wifi');await f.open();
+    f.window.BridgeChannelLink={switching:true};
+    f.epoch('cell');await runTimer(f,450);
+    if(reason==='heartbeat')f.streams[0].send({heartbeat:true});
+    if(reason==='hidden'){f.document.hidden=true;f.document.dispatchEvent(new Event('visibilitychange'));}
+    if(reason==='offline')f.epoch('offline',{networkAvailable:false});
+    if(reason==='revoked')f.updates.suspend();
+    await tick();
+    assert.equal(f.streams.length,1,reason);
+    assert.equal([...f.timers.values()].some(t=>t.ms===750),false,reason);
+    f.updates.suspend();
+  }
+});
+
 test('a native path hint cannot start background, offline or unauthenticated network work',async()=>{
   const f=recoveryFixture(false);await f.open();
   f.epoch('a');f.epoch('b',{networkAvailable:false});f.epoch('c',{foreground:false});
@@ -753,4 +844,92 @@ test('authenticated gateways without advertised topics never receive subscriptio
   assert.deepEqual(subscriptions,[['modern',2]]);
   assert.equal(reads,6);
   f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});
+
+function mobileStream({panel=false,status=200,socket=false}={}){
+  const streams=[],sockets=[];
+  let hints=0;
+  class WebSocket{
+    constructor(){sockets.push(this);}
+    send(){}
+    close(){}
+  }
+  const f=fixture({WebSocket:socket?WebSocket:undefined,async fetch(path,options){
+    if(status!==200)return new Response('{}',{status});
+    return new Response(new ReadableStream({start(c){
+      streams.push({send:text=>c.enqueue(new TextEncoder().encode(text)),close:()=>c.close(),fail:error=>c.error(error)});
+      options.signal.addEventListener('abort',()=>c.close(),{once:true});
+    }}),{headers:{'Content-Type':'text/event-stream'}});
+  }});
+  if(!socket)f.window.BridgeDirect={};
+  f.window.CodexBridgeNativeOffline={networkEpoch:'wifi'};
+  f.window.BridgeChannelLink={};
+  f.window.BridgeMobileHandoff={unreachable(){hints++;}};
+  const kind=panel?'workspace':'list';
+  f.updates.listen({kind},()=>{});
+  f.updates.bind('fixture',()=>{},[kind],1);
+  return {...f,streams,sockets,hints:()=>hints};
+}
+
+test('an established mobile event stream reports EOF, read loss or a stalled heartbeat once without waiting for a network change',async()=>{
+  for(const reason of ['end','network','watchdog']){
+    const f=mobileStream();await f.open();
+    const s=f.streams[0];
+    s.send(reason==='network'?'data: {"changed":[0],"unavailable":[]}\n\n':': heartbeat\n\n');
+    await tick();assert.equal(f.hints(),0);
+    if(reason==='watchdog')await runTimer(f,40000);
+    else if(reason==='network')s.fail(new TypeError('Failed to fetch'));
+    else s.close();
+    await tick();assert.equal(f.hints(),1,reason);
+    const retry=[...f.timers.values()].find(x=>x.ms>=1000&&x.ms<=1500);
+    assert.ok(retry,'keep the existing same-address fallback');
+    await runTimer(f,retry.ms);await f.open();
+    f.streams[1].close();await tick();assert.equal(f.hints(),1,'a failed reopen is not a second established transport');
+    f.updates.suspend();
+  }
+});
+
+test('mobile transport hints ignore cancellation, stale streams, inactive views, alternate access, and unrelated failures',async()=>{
+  for(const reason of ['panel','old','replacement','suspend','background','inactive','offline','cloud','relay',
+                        'legacy','switching','epoch','down','abort','rejected','malformed','empty','opening']){
+    const f=mobileStream({panel:reason==='panel'});await f.open();
+    const s=f.streams[0];
+    if(!['empty','opening'].includes(reason)){s.send('data: {"heartbeat":true}\n\n');await tick();}
+    if(reason==='old')f.updates.bind('another',()=>{},['list'],1);
+    if(reason==='replacement')f.updates.listen({kind:'clients'},()=>{});
+    if(reason==='suspend')f.updates.suspend();
+    if(reason==='background')f.window.BridgeChatForeground=false;
+    if(reason==='inactive')f.window.CodexBridgeNativeOffline.foreground=false;
+    if(reason==='offline')f.window.CodexBridgeNativeOffline.networkAvailable=false;
+    if(reason==='cloud')f.window.BridgeCloudWorkbench=true;
+    if(reason==='relay')f.window.BridgeSharedRelay=true;
+    if(reason==='legacy')delete f.window.BridgeChannelLink;
+    if(reason==='switching')f.window.BridgeChannelLink.switching=true;
+    if(reason==='epoch')f.window.dispatchEvent(Object.assign(new Event('codexbridge-native-offline-state'),
+      {detail:{foreground:true,networkAvailable:true,networkEpoch:'cell'}}));
+    if(reason==='down')f.window.BridgeChannelLink.down=true;
+    if(reason==='abort')s.fail(new DOMException('Aborted','AbortError'));
+    else if(reason==='rejected')s.fail(Object.assign(new TypeError('Rejected'),{status:403}));
+    else if(reason==='opening')await runTimer(f,40000);
+    else if(reason==='malformed')s.send('data: invalid\n\n');
+    else if(!['old','suspend'].includes(reason))s.close();
+    await tick();assert.equal(f.hints(),0,reason);f.updates.suspend();
+  }
+  for(const status of [400,401,403,404,502]){
+    const f=mobileStream({status});await f.open();assert.equal(f.hints(),0,String(status));f.updates.suspend();
+  }
+});
+
+test('mobile socket loss is distinct from a clean close, policy rejection or fallback to HTTP',async()=>{
+  for(const reason of [1000,1001,1006,1008,4401,'upgrade','error']){
+    const f=mobileStream({socket:true});await f.open();
+    const s=f.sockets[0];s.onopen();
+    if(reason!=='upgrade')s.onmessage({data:'{"heartbeat":true}'});
+    if(reason==='error'||reason==='upgrade')s.onerror();
+    else s.onclose({code:reason});
+    await tick();
+    if(reason===4401||reason==='upgrade'){f.streams[0].close();await tick();}
+    assert.equal(f.hints(),Number(reason===1006||reason==='error'),String(reason));
+    f.updates.suspend();
+  }
 });

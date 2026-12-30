@@ -16,9 +16,15 @@ window.BridgeUpdates=(stream=>{
   let context,connection,timer,leaving=false,desired='',failures=0,hidden=false,preferStream=false,unsupported=false;
   const visible=()=>context&&!hidden&&!document.hidden&&window.BridgeChatForeground!==false&&window.BridgePageLifecycle?.canRead()!==false&&
     !window.OfflineChatReader?.enabled&&(window.BridgeHotOffline?.canReadOnline?.()??navigator.onLine!==false);
-  let networkEpoch,pathTimer;
+  let networkEpoch,pathRecovery;
+  const switching=()=>!window.BridgeCloudWorkbench&&!window.BridgeSharedRelay&&window.BridgeChannelLink?.switching===true;
+  const waitingForRoute=()=>pathRecovery&&(pathRecovery.waiting||switching());
+  function cancelPathRecovery(){
+    if(!pathRecovery)return;
+    clearTimeout(pathRecovery.timer);pathRecovery=null;
+  }
   function stop(){
-    clearTimeout(pathTimer);clearTimeout(timer);timer=null;
+    cancelPathRecovery();clearTimeout(timer);timer=null;
     for(const listener of listeners){clearTimeout(listener.retry);listener.retry=null;}
     const previous=connection;connection=null;
     clearTimeout(previous?.pollTimer);clearTimeout(previous?.catchUpTimer);
@@ -158,11 +164,14 @@ window.BridgeUpdates=(stream=>{
     };
     if(missing.size)stream.catchUpTimer=setTimeout(catchUp,1200);
     let watchdog,reader,terminal=false,fallbackOnly=false,reopen=false,received=false;
+    // Losing an established subscription need not change the phone's network.
+    // Let the existing throttled handoff check verify the route. A dropped
+    // stream alone cannot declare an outage or authorize a different address.
     const transportLost=()=>{
       const link=window.BridgeChannelLink,state=window.CodexBridgeNativeOffline;
-      if(!received||passive||leaving||!matches()||key!==desired||!visible()||window.BridgeCloudWorkbench||
-          window.BridgeSharedRelay||state?.foreground===false||state?.networkAvailable===false||
-          !link||link.down||link.switching)return;
+      if(!received||passive||!matches()||key!==desired||leaving||!visible()||pathRecovery||
+         window.BridgeCloudWorkbench||window.BridgeSharedRelay||state?.foreground===false||
+         state?.networkAvailable===false||!link||link.down||link.switching)return;
       window.BridgeMobileHandoff?.unreachable?.();
     };
     stream.abort.signal.addEventListener('abort',()=>clearTimeout(watchdog),{once:true});
@@ -182,7 +191,7 @@ window.BridgeUpdates=(stream=>{
       const event=JSON.parse(text);
       const {changed,unavailable}=event;
       if(event.heartbeat!==true&&(!Array.isArray(changed)||!Array.isArray(unavailable)))throw Error('Invalid update event');
-      clearTimeout(pathTimer);window.BridgeChannelLink?.activity?.();
+      cancelPathRecovery();window.BridgeChannelLink?.activity?.();
       if(event.heartbeat===true){pollLegacy();return;}
       if(changed.length)failures=0;
       for(const index of changed)visit(index,listener=>{
@@ -309,7 +318,8 @@ window.BridgeUpdates=(stream=>{
         }
         if(!matches())return;
       }
-      received=false;watch();
+      received=false;
+      watch();
       const response=await fetch(window.BridgeRelayURL?.(path)||path,{
         method:'POST',cache:'no-store',credentials:'same-origin',redirect:'error',signal:stream.abort.signal,
         headers:{'Content-Type':'application/json','X-CSRF-Token':current.csrf},body,
@@ -343,17 +353,23 @@ window.BridgeUpdates=(stream=>{
       let buffer='';
       while(matches()){
         watch();
-        const {value,done}=await reader.read().catch(error=>{
-          if(!error?.status&&['TypeError','NetworkError'].includes(error?.name))transportLost();
+        let chunk;
+        try{chunk=await reader.read();}
+        catch(error){
+          if(!error?.status&&(error?.name==='TypeError'||error?.name==='NetworkError'))transportLost();
           throw error;
-        });
+        }
         if(!matches())return;
+        const {value,done}=chunk;
         if(done){transportLost();throw Error('Update stream closed');}
         buffer+=decoder.decode(value,{stream:true});
         let end;
         while((end=buffer.indexOf('\n\n'))>=0){
           const line=buffer.slice(0,end);buffer=buffer.slice(end+2);
-          if(line.startsWith(':')){if(line===': heartbeat')received=true;clearTimeout(pathTimer);window.BridgeChannelLink?.activity?.();continue;}
+          if(line.startsWith(':')){
+            if(line===': heartbeat')received=true;
+            cancelPathRecovery();window.BridgeChannelLink?.activity?.();continue;
+          }
           if(!line.startsWith('data: '))throw Error('Invalid update event');
           receive(line.slice(6));received=true;
         }
@@ -372,7 +388,11 @@ window.BridgeUpdates=(stream=>{
         if(context===current&&visible())void open(key,allKeys);
       }else if(connection===stream&&!terminal){
         connection=null;
-        if(visible()&&!timer)timer=setTimeout(()=>{timer=null;sync();},Math.min(30000,1000*2**Math.min(failures++,5))+Math.random()*500);
+        if(visible()&&!timer)timer=setTimeout(()=>{
+          timer=null;
+          // A pending handoff or its bounded fallback will reopen the stream.
+          if(!waitingForRoute())sync();
+        },Math.min(30000,1000*2**Math.min(failures++,5))+Math.random()*500);
       }
     }
   }
@@ -405,15 +425,30 @@ window.BridgeUpdates=(stream=>{
     if(!window.CodexBridgeNativeOffline||typeof epoch!=='string'||!epoch)return;
     const previous=networkEpoch;networkEpoch=epoch;
     if(state.foreground!==true||state.networkAvailable!==true||!visible()){
-      clearTimeout(pathTimer);return;
+      cancelPathRecovery();return;
     }
     if(!previous||previous===epoch||(!connection&&!failures)||unsupported)return;
-    clearTimeout(pathTimer);
     const pending=!passive&&window.BridgePageLifecycle?.pendingChatReads?.();
-    pathTimer=setTimeout(()=>{
-      if(epoch!==networkEpoch||!visible())return;
-      if(pending?.length)window.BridgePageLifecycle.cancelChatReads(pending);
+    // A later path may replace the snapshot, never extend an active handoff.
+    if(waitingForRoute()){pathRecovery.epoch=epoch;pathRecovery.pending=pending;return;}
+    cancelPathRecovery();
+    const attempt=pathRecovery={epoch,pending};
+    const recover=()=>{
+      if(pathRecovery!==attempt)return;
+      cancelPathRecovery();
+      if(attempt.epoch!==networkEpoch||!visible())return;
+      if(attempt.pending?.length)window.BridgePageLifecycle.cancelChatReads(attempt.pending);
       reconnect();
+    };
+    attempt.timer=setTimeout(()=>{
+      if(pathRecovery!==attempt)return;
+      // Native selection can start 400 ms after connectivity returns. Give
+      // an actual candidate one bounded chance to commit before reopening
+      // the old address. A heartbeat or accepted handoff cancels the wait.
+      if(visible()&&switching()){
+        attempt.waiting=true;
+        attempt.timer=setTimeout(recover,750);
+      }else recover();
     },450);
   });
   window.addEventListener('bridge-page-read-state',sync);
