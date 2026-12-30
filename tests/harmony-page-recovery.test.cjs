@@ -85,6 +85,27 @@ test('ArkWeb HTTP failure before page begin survives page end but a new retry cl
  f.page.guard.navigate(f.page.activeOrigin);f.page.navigationBeginning(target);f.page.navigationFinished(target);
  assert.equal(f.page.webReady,true);assert.equal(f.page.navigationFailed,false);assert.equal(f.timers.size,0);
 });
+test('native entry recovery keeps the requested thread, refuses protected links and never loops',async()=>{
+ for(const mode of ['normal','stale','auth','password','pair','tls','cloud','manual','user']){
+  const f=fixture(),next='https://alias.example',p=f.page;
+  let attempts=0,opened=[];
+  p.channels={record:()=>({}),mode:()=>mode==='manual'?'manual':'auto',enabled:()=>[next]};
+  p.channel.first=async()=>{attempts++;return next;};
+  f.context.DirectTransport={direct:()=>false,close:()=>{}};
+  p.loadConnection=(address,target)=>opened.push(target);p.channelChanged=()=>{};
+  if(mode==='password')p.navigationTarget=p.activeOrigin+'/?login=password';
+  if(mode==='pair')p.navigationTarget=p.activeOrigin+'/#pair='+'a'.repeat(43);
+  if(mode==='tls')p.errorText='HTTPS 证书校验失败';
+  if(mode==='cloud')p.cloudConnection={};
+  p.navigationError(p.navigationTarget,'暂时无法连接电脑',mode!=='auth');
+  if(mode==='stale')p.guard.navigate(p.activeOrigin);
+  if(mode==='user')p.recoveryOpen=false;
+  await new Promise(setImmediate);
+  assert.deepEqual(opened,mode==='normal'?[next+'/#chat~local']:[],mode);
+  if(mode==='normal'){await p.retryFailedEntry();assert.equal(attempts,1);}
+ }
+});
+
 test('connection timeout is bound to the current foreground page and does not erase its data',()=>{
  const f=fixture();f.page.webReady=false;f.page.watchConnection();const old=[...f.timers.values()][0];
  f.page.guard.navigate(f.page.activeOrigin);old();assert.equal(f.page.recoveryOpen,false);

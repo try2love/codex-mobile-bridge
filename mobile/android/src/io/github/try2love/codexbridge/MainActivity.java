@@ -122,7 +122,11 @@ public final class MainActivity extends Activity implements SharedPreferences.On
  private final ExecutorService displayStorage=Executors.newSingleThreadExecutor();
  private int channelTicket; private boolean channelSettling; private long lastProbeMs; private String lastProbeNetwork="";
  private android.net.ConnectivityManager.NetworkCallback channelNetwork;
- private final Runnable routeChanged=()->{channelSettling=false;if(this.resumed){offlineBridge.networkChanged();if(offlinePages.showing())offlinePages.networkChanged();else if(this.web==null)checkComputers();else if(offlineBridge.networkAvailable())checkChannels(this.web.getUrl(),false,"network");}};
+ private final Runnable routeChanged=()->{channelSettling=false;if(this.resumed){offlineBridge.networkChanged();if(offlinePages.showing())offlinePages.networkChanged();else if(this.web==null)checkComputers();else if(this.pendingEntryRecovery!=null){
+   this.channelTicket++;
+   if(this.entryFallback!=null)this.homeHandler.removeCallbacks(this.entryFallback);
+   this.entryFallback=null;this.pendingEntryRecovery.run();
+  }else if(offlineBridge.networkAvailable())checkChannels(this.web.getUrl(),false,"network");}};
  private final Runnable channelCatalogTick=new Runnable(){
   public void run(){
    if(!resumed)return;
@@ -154,6 +158,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(channelNetwork);
  }
  private void stopWatchingChannels(){
+  if(entryFallback!=null){homeHandler.removeCallbacks(entryFallback);entryFallback=null;}
   rollbackPeer();cancelChannelJobs();channelTicket++;channelSettling=false;lastProbeNetwork="";homeHandler.removeCallbacks(routeChanged);homeHandler.removeCallbacks(channelCatalogTick);
   if(channelNetwork!=null){getSystemService(android.net.ConnectivityManager.class).unregisterNetworkCallback(channelNetwork);channelNetwork=null;}
  }
@@ -899,7 +904,41 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   if(state!=null&&state.getBoolean("settingsOpen",false)){int offset=state.getInt("settingsScroll",0);root.post(()->{settingsPage=new SettingsPage(this,offset,false);settingsPage.show();});}
  }
  private View connectionError;private boolean navigationFailed;
- void hideConnectionError(){if(connectionError!=null){((ViewGroup)connectionError.getParent()).removeView(connectionError);connectionError=null;}if(chatMenu!=null)chatMenu.setVisibility(View.VISIBLE);}
+ private Runnable pendingEntryRecovery,entryFallback;
+ private void clearEntryRecovery(){
+  if(entryFallback!=null)homeHandler.removeCallbacks(entryFallback);
+  entryFallback=null;pendingEntryRecovery=null;
+ }
+ // A failed main document may never have installed the shared script.
+ // Keep the requested route, but only try peers of this verified binding.
+ private void recoverEntry(String address,String url,java.util.function.BooleanSupplier visible){
+  if(!visible.getAsBoolean()||pageReady||cloudView||!resumed||entryFallback!=null)return;
+  JSONObject d=GatewayChannels.record(prefs,address);
+  List<String> candidates=addresses(address);
+  candidates.removeIf(next->next.equals(address)||(DirectTransport.lan(next)?!onWifi():!DirectTransport.lan(address)));
+  if(d==null||passwordLoginPending||arrivingVia!=null||url.contains("#pair=")||url.contains("login=password")||
+      !offlineBridge.networkAvailable()||!GatewayURL.sameOrigin(url,pageOrigin)||!addresses(address).contains(address)||
+      "manual".equals(prefs.getString(preferenceKey("channel-mode",address),"auto"))||candidates.isEmpty()){
+   pendingEntryRecovery=null;
+   offlinePages.list(address,true,visible,()->{if(d==null)recoverConnection(url);});
+   return;
+  }
+  final int ticket=++channelTicket,document=documentEpoch;
+  String requested=address+url.substring(pageOrigin.length());
+  java.util.function.BooleanSupplier current=()->ticket==channelTicket&&document==documentEpoch&&resumed&&
+    !pageReady&&web!=null&&!offlinePages.showing()&&visible.getAsBoolean()&&!passwordLoginPending&&saved().contains(address)&&
+    !"manual".equals(prefs.getString(preferenceKey("channel-mode",address),"auto"));
+  Runnable fallback=()->{
+   if(!current.getAsBoolean())return;
+   clearEntryRecovery();channelTicket++;offlinePages.list(address,true,visible,()->{});
+  };
+  entryFallback=fallback;homeHandler.postDelayed(fallback,12000);
+  sweep(address,d,candidates,current,(next,ms,select)->{
+   if(!select||!current.getAsBoolean())return;
+   if(!moveChannel(address,d,next,requested,true,current,true,accepted->{if(!accepted)fallback.run();}))fallback.run();
+  },fallback);
+ }
+ void hideConnectionError(){clearEntryRecovery();if(connectionError!=null){((ViewGroup)connectionError.getParent()).removeView(connectionError);connectionError=null;}if(chatMenu!=null)chatMenu.setVisibility(View.VISIBLE);}
  void showConnectionError(String url,boolean automatic){
   if(web==null||connectionError!=null)return;
   if(cloudView){showCloudConnectionError();return;}
@@ -911,11 +950,14 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   add(button(L("重试"),()->{if(ticket==generation&&saved().contains(address))openComputer(address,url.substring(pageOrigin.length()));}),content,12);
   add(button(L("使用密码登录"),()->{if(ticket==generation)passwordLogin(url);}),content,12);
   java.util.function.BooleanSupplier current=()->ticket==generation&&address.equals(origin)&&connectionError==content;
-  add(button(L("离线聊天"),()->offlinePages.list(address,false,current,()->{})),content,12);
+  add(button(L("离线聊天"),()->{clearEntryRecovery();channelTicket++;offlinePages.list(address,false,current,()->{});}),content,12);
   add(button(L("管理这台电脑"),()->{if(ticket==generation)manageComputer(address);}),content,12);
   add(button(L("返回电脑列表"),this::home),content,0);
   ((FrameLayout)web.getParent()).addView(content,new FrameLayout.LayoutParams(-1,-1));
-  if(automatic)offlinePages.list(address,true,current,()->recoverConnection(url));
+  if(automatic){
+   pendingEntryRecovery=()->recoverEntry(address,url,current);
+   pendingEntryRecovery.run();
+  }
  }
  private void showCloudConnectionError(){
   hideEntryProgress();status.setVisibility(View.GONE);if(chatMenu!=null)chatMenu.setVisibility(View.GONE);
@@ -1689,7 +1731,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
  }
  @Override protected void onActivityResult(int code,int result,Intent data){super.onActivityResult(code,result,data);if(code==28){java.util.function.Consumer<String> callback=cloudScanner;cloudScanner=null;if(result==RESULT_OK&&data!=null&&callback!=null)callback.accept(data.getStringExtra("code"));return;}if(code==33){if(result==RESULT_OK&&data!=null){String id=data.getStringExtra("computer");long connected=data.getLongExtra("connectedAt",0);if(id!=null&&DshMobileStore.ids(this).contains(id)&&connected>0)prefs.edit().putLong("recent-connected:dsh:"+id,connected).apply();}if(web==null)home();return;}if(code==OfflinePages.VERIFY_DEVICE){offlinePages.verificationResult(result);return;}if(code==32){saveDownload(result,data);return;}if(code==20&&result==RESULT_OK&&data!=null)choose(data.getStringExtra("code"));if(code==31)selectedFiles(result,data);}
  @Override protected void onSaveInstanceState(Bundle state){state.putString("choosingUpdateFile",choosingUpdateFile);if(pendingSaveResult!=null)state.putBundle("pendingSaveResult",pendingSaveResult);if(settingsPage!=null&&settingsPage.isShowing()&&!settingsPage.isClosing()){state.putBoolean("settingsOpen",true);state.putInt("settingsScroll",settingsPage.scrollPosition());}super.onSaveInstanceState(state);}
- @Override protected void onResume(){super.onResume();resumed=true;offlineBridge.foreground(true);offlinePages.resume();watchChannels();if(ui.dark!=new SettingsUi(SettingsUi.themed(this)).dark)applyTheme();ComputerNotifications.onChange=()->runOnUiThread(this::renderComputerNotifications);checkComputers();MonitorService.setVisible(true);if(!MonitorService.startBackground(this))message(L("后台通知启动失败，请重新打开 App 后再试。"));if(web!=null)web.onResume();registerPushToken();resumeUpdateInstall();root.post(this::maybeAppUpdate);if(settingsPage!=null&&settingsPage.isShowing())settingsPage.refresh();}
+ @Override protected void onResume(){super.onResume();resumed=true;offlineBridge.foreground(true);offlinePages.resume();watchChannels();if(pendingEntryRecovery!=null)pendingEntryRecovery.run();if(ui.dark!=new SettingsUi(SettingsUi.themed(this)).dark)applyTheme();ComputerNotifications.onChange=()->runOnUiThread(this::renderComputerNotifications);checkComputers();MonitorService.setVisible(true);if(!MonitorService.startBackground(this))message(L("后台通知启动失败，请重新打开 App 后再试。"));if(web!=null)web.onResume();registerPushToken();resumeUpdateInstall();root.post(this::maybeAppUpdate);if(settingsPage!=null&&settingsPage.isShowing())settingsPage.refresh();}
  // Keep the live WebView and its drafts/tabs when rotating or resizing the window.
  @Override public void onConfigurationChanged(android.content.res.Configuration config){super.onConfigurationChanged(config);dismissGatewayMenu();if("system".equals(SettingsUi.theme(this))&&ui.dark!=new SettingsUi(SettingsUi.themed(this)).dark)applyTheme();screen.requestApplyInsets();downloadCard.post(downloadCard::place);if(web!=null){web.requestLayout();web.invalidate();}if(settingsPage!=null&&"system".equals(SettingsUi.theme(this)))reopenSettings(settingsPage);}
  @Override protected void onPause(){stopReading();stopWatchingChannels();dismissGatewayMenu();if(routeDiscovery!=null){routeDiscovery.cancel();routeDiscovery=null;}routeAttempted=false;ComputerNotifications.onChange=null;resumed=false;offlinePages.pause();offlineBridge.foreground(false);stopComputerChecks();resetExitGesture();MonitorService.setVisible(false);AppUpdateNotifications.notifyPending(this);if(web!=null)web.onPause();CookieManager.getInstance().flush();super.onPause();}

@@ -121,6 +121,24 @@ test('a newly published candidate cannot relabel a previously saved different co
  const f=fixture();await f.channels.init({});f.prefs.set('route:'+f.other,JSON.stringify({deviceId:'f'.repeat(32),anchor:f.other,endpoints:[f.other]}));
  await f.channels.enroll(f.address,f.current);assert.equal(f.channels.record(f.other).deviceId,'f'.repeat(32));assert.equal(f.channels.record(f.lan),null);
 });
+test('entry recovery respects native network policy, manual routes and revocation during a probe',async()=>{
+ const f=fixture();await f.channels.init({});await f.channels.enroll(f.address,f.current);
+ const guard=new (load('DocumentGuard',f.c))();guard.navigate(f.address);
+ const network={available:true,localNetwork:false,epoch:'one'},d=f.channels.record(f.address);
+ const session=new (load('ChannelSession',f.c))({},guard,f.channels,network,()=>{},()=>{});
+ let probes=0,stages=0;
+ f.channels.probe=async(_d,list,_current,sample)=>{probes++;assert.deepEqual([...list],[f.lan]);sample(f.lan,4);};
+ f.channels.stage=async(_d,_from,_to,current)=>{stages++;return {cookie:'k=v',valid:current,rollback(){}};};
+ const first=()=>session.first(f.address,()=>true,true);
+ assert.equal(await first(),f.address);
+ network.localNetwork=true;f.channels.setMode(d,'manual');assert.equal(await first(),f.address);
+ f.channels.setMode(d,'auto');f.channels.toggle(d,f.lan);assert.equal(await first(),f.address);
+ assert.equal(probes,0);f.channels.toggle(d,f.lan);
+ assert.equal(await first(),f.lan);assert.equal(stages,1);
+ f.channels.probe=async(_d,_list,_current,sample)=>{network.epoch='two';sample(f.lan,4);};
+ assert.equal(await first(),f.address);assert.equal(stages,1);
+});
+
 test('entry never falls back to a disabled origin on failed or revoked transfers',async()=>{
  const f=fixture();await f.channels.init({});await f.channels.enroll(f.address,f.current);
  const Guard=load('DocumentGuard',f.c),guard=new Guard();guard.navigate(f.address);

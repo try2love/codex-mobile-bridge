@@ -211,21 +211,29 @@ export class ChannelSession {
     if (!pending || pending.peer.opened || !pending.lease.valid() || target !== pending.peer.target + '/mobile-channel#' + pending.peer.id) { return null; }
     pending.peer.opened = true; return pending.peer;
   }
-  async first(address: string, current: () => boolean): Promise<string> {
+  async first(address: string, active: () => boolean, recovery: boolean = false): Promise<string> {
     const d = this.channels.record(address); if (!d || CloudScope.get(address)) { return address; }
-    const candidates = this.channels.enabled(d);
+    const epoch = this.network.epoch, revision = this.channels.revision;
+    const current = (): boolean => active() && revision === this.channels.revision && (!recovery || epoch === this.network.epoch);
+    let candidates = this.channels.enabled(d);
     if (this.channels.mode(d) === 'manual') { if (!candidates.includes(address)) { throw new Error('请在信道管理中启用当前地址'); } return address; } if (!candidates.length) { throw new Error('请启用一个连接信道'); }
+    if (recovery) {
+      if (!this.network.available || !candidates.includes(address)) { return address; }
+      candidates = candidates.filter(target => target !== address &&
+        (DirectTransport.lan(target) ? this.network.localNetwork : DirectTransport.lan(address)));
+      if (!candidates.length) { return address; }
+    }
     let chosen = '';
     const winner = await new Promise<string>(resolve => {
       this.channels.probe(d, candidates, () => current() && !chosen, (target, ms) => {
-        if (ms >= 0 && !chosen) { chosen = target; resolve(target); }
+        if (ms >= 0 && !chosen && current() && candidates.includes(target)) { chosen = target; resolve(target); }
       }).then(() => { if (!chosen) { resolve(''); } }).catch(() => { resolve(''); });
     });
     const fallback = (): string => {
       if (!this.channels.enabled(d).includes(address)) { throw new Error('已启用的信道暂不可达'); }
       return address;
     };
-    if (!winner || winner === address || !current()) { return fallback(); }
+    if (!winner || winner === address || !current() || !this.channels.enabled(d).includes(winner)) { return fallback(); }
     const lease = await this.channels.stage(d, address, winner, current);
     if (!lease) { return fallback(); }
     if (lease.valid()) {

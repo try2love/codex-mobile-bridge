@@ -16,7 +16,14 @@ test('initial native connection deadline shows a retry path for a document stall
  const [[deadline,ms]]=f.pending;assert.equal(ms,30000);assert.deepEqual(f.calls,[]);
  deadline();assert.equal(f.scope.connectionDeadline,null);
  assert.deepEqual(f.calls,[['error','https://computer/',true]]);
- assert.match(method(android,'void showConnectionError('),/if\(automatic\)offlinePages\.list\(address,true,current,\(\)->recoverConnection\(url\)\)/);
+ assert.match(method(android,'void showConnectionError('),/if\(automatic\)\{[\s\S]*pendingEntryRecovery=\(\)->recoverEntry\(address,url,current\)/);
+ const retry=method(android,'private void recoverEntry(');
+ assert.match(retry,/offlinePages\.list\(address,true,visible,/);
+ assert.match(retry,/d==null\)recoverConnection\(url\)/);
+ assert.match(retry,/!offlineBridge\.networkAvailable\(\)/);
+ for(const code of [retry,method(ios,'private func recoverFailedEntry(')]){
+  for(const rule of ['channelTicket','manual','pair=','login=password','moveChannel','offline'])assert.ok(code.includes(rule),rule);
+ }
 });
 test('entry watchdog cannot update another computer, and document commit cancels its timer',()=>{
  for(const invalidate of [scope=>scope.generation++,scope=>scope.web={}]){

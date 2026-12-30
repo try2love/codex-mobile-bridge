@@ -1306,7 +1306,10 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         guard networkEpoch != channelSignature else { return }
         channelSignature = networkEpoch
         channelWiFi = network.available && (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet))
-        if web == nil { checkComputers() } else { checkChannels(failure: false, reason: network.available ? "network" : "offline") }
+        if entryRecovery != nil {
+            entryRecovery?.cancel(); entryRecovery = nil; channelTicket += 1
+            if network.available { recoverFailedEntry() } else { offlineList(origin, automatic: true) }
+        } else if web == nil { checkComputers() } else { checkChannels(failure: false, reason: network.available ? "network" : "offline") }
     }
     private func channelRecord(_ address: String) -> [String: Any]? {
         defaults.dictionary(forKey: "channels:" + address)
@@ -1655,7 +1658,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             if (gatewayIdentity(next) != nil && gatewayIdentity(next) != id) ||
                 (retained != nil && retained?.name != root.name) || before.count>1 ||
                 before.contains(where:{!known.contains($0.value)}) || source.map({!known.contains($0.value)})==true {
-                if view==nil,addresses(address).contains(address) {connect(requested,address:address)}
+                if view==nil,!failure,addresses(address).contains(address) {connect(requested,address:address)}
                 routeNotice(MobileStrings.text("此地址的登录绑定已变化，请重新验证"));return
             }
             // Keep the previous login and lifetime on rollback, including when
@@ -1777,6 +1780,58 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private var requestedRoute: URL?
     private var connectionError: UIView?
     private var connectionDeadline: DispatchWorkItem?
+    private var retryEntryWhenActive = false
+    private var entryRecovery: DispatchWorkItem?
+    private func recoverFailedEntry() {
+        guard connectionError != nil, !pageReady, knownConnection(origin), entryRecovery == nil else { return }
+        retryEntryWhenActive = true
+        guard UIApplication.shared.applicationState == .active else { return }
+        retryEntryWhenActive = false
+        let address = origin, screen = generation
+        guard !cloudView, let view = web, let d = channelRecord(address),
+              let requested = requestedRoute, GatewayURL.same(requested, address),
+              requested.fragment?.hasPrefix("pair=") != true, arrivingVia == nil, webNetworkHint != false,
+              requested.query?.contains("login=password") != true, addresses(address).contains(address),
+              defaults.string(forKey: preferenceKey("channel-mode", address)) != "manual" else {
+            offlineList(address, automatic: true)
+            return
+        }
+        let targets = addresses(address).filter {
+            $0 != address && (DirectGatewayProtocol.lan($0) ? channelWiFi : DirectGatewayProtocol.lan(address))
+        }
+        guard !targets.isEmpty else { offlineList(address, automatic: true); return }
+        channelTicket += 1
+        let ticket = channelTicket, document = offlineDocument
+        func current() -> Bool {
+            generation == screen && web === view && ticket == channelTicket && origin == address &&
+                document == offlineDocument && connectionError != nil && !pageReady && offlineReader == nil &&
+                defaults.string(forKey: preferenceKey("channel-mode", address)) != "manual" &&
+                UIApplication.shared.applicationState == .active
+        }
+        func fallback() {
+            guard current() else { return }
+            entryRecovery?.cancel()
+            entryRecovery = nil
+            channelTicket += 1
+            offlineList(address, automatic: true)
+        }
+        // A successful challenge can still fail cookie or binding validation.
+        // Bound that stage too, including a host that never calls back.
+        let deadline = DispatchWorkItem { [weak self] in
+            guard let self, self.generation == screen, self.channelTicket == ticket else { return }
+            self.entryRecovery = nil
+            self.channelTicket += 1
+            self.offlineList(address, automatic: true)
+        }
+        entryRecovery = deadline
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: deadline)
+        sweep(address, d, targets: targets, current: current, sample: { next, _, selected in
+            guard selected, current() else { return }
+            guard let move = self.moveChannel(address, d, to: next, requested: requested,
+                                              view: nil, failure: true, current: current) else { fallback(); return }
+            Task { @MainActor in await move.value; fallback() }
+        }, exhausted: fallback)
+    }
     private var pendingStorage: String?
     private lazy var uu = UURemote(defaults)
     private var uuAvailability = "checking"
@@ -2126,7 +2181,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         let inbox = UIBarButtonItem(image: UIImage(systemName: "bell"), style: .plain, target: self, action: #selector(self.inbox)); inbox.accessibilityLabel = MobileStrings.text("通知")
         navigationItem.rightBarButtonItems = [settings, inbox]
     }
-    private func clear() { replyReader.stop(); DirectGatewayProtocol.close(directBase); directBase = nil; if cloudView { downloads.pause() };pendingRecentConnection=nil;recentDocumentFailed=false;recentAuthenticated=false;cloudPendingFragment=nil;webNetworkHint=nil;cancelOfflineAuthorization();dropOfflineReader();resetOfflineDocument();pendingEntry=nil;routeTraffic.removeAll();uu.scope = ""; uuAvailability = "checking"; hideEntryProgress();pageReady=false;rollbackPeer();for child in Array(peerViews.keys){child.stopLoading();webViewDidClose(child)};cancelChannelJobs();connectionDeadline?.cancel(); connectionDeadline = nil; updateSystemBars(reset: true); connectionError = nil; pendingStorage = nil; nativeMainNavigation = nil; routeDiscovery?.cancel(); routeDiscovery = nil; cancelSync(); finishUpload(nil); if let folder = mediaUploadDirectory { try? FileManager.default.removeItem(at: folder); mediaUploadDirectory = nil }; stopComputerChecks(); computerStates.removeAll();addressLists.removeAll();computerTitles.removeAll();arrivingVia=nil;deferredRoute=nil; computerNotifications.removeAll(); gatewayMenuTop?.isActive = false; gatewayMenuTop = nil; generation += 1; web?.configuration.userContentController.removeScriptMessageHandler(forName: "liveTask"); web?.stopLoading(); web?.navigationDelegate = nil; web?.uiDelegate = nil; web = nil; for v in page.arrangedSubviews where v !== subtitle { page.removeArrangedSubview(v); v.removeFromSuperview() } }
+    private func clear() { entryRecovery?.cancel(); entryRecovery = nil; retryEntryWhenActive = false; replyReader.stop(); DirectGatewayProtocol.close(directBase); directBase = nil; if cloudView { downloads.pause() };pendingRecentConnection=nil;recentDocumentFailed=false;recentAuthenticated=false;cloudPendingFragment=nil;webNetworkHint=nil;cancelOfflineAuthorization();dropOfflineReader();resetOfflineDocument();pendingEntry=nil;routeTraffic.removeAll();uu.scope = ""; uuAvailability = "checking"; hideEntryProgress();pageReady=false;rollbackPeer();for child in Array(peerViews.keys){child.stopLoading();webViewDidClose(child)};cancelChannelJobs();connectionDeadline?.cancel(); connectionDeadline = nil; updateSystemBars(reset: true); connectionError = nil; pendingStorage = nil; nativeMainNavigation = nil; routeDiscovery?.cancel(); routeDiscovery = nil; cancelSync(); finishUpload(nil); if let folder = mediaUploadDirectory { try? FileManager.default.removeItem(at: folder); mediaUploadDirectory = nil }; stopComputerChecks(); computerStates.removeAll();addressLists.removeAll();computerTitles.removeAll();arrivingVia=nil;deferredRoute=nil; computerNotifications.removeAll(); gatewayMenuTop?.isActive = false; gatewayMenuTop = nil; generation += 1; web?.configuration.userContentController.removeScriptMessageHandler(forName: "liveTask"); web?.stopLoading(); web?.navigationDelegate = nil; web?.uiDelegate = nil; web = nil; for v in page.arrangedSubviews where v !== subtitle { page.removeArrangedSubview(v); v.removeFromSuperview() } }
     @objc func home() {
         cloudRevision += 1; cloudRefreshing = false; cloudRows = nil; cloudPage = nil
         if cloudView || cloudOpening { defaults.set(["home": true], forKey: lastCloudKey); retireCloud(); origin = "" }
@@ -2524,7 +2579,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         nativeMainNavigation = request.url.map { (web, generation, $0.absoluteString, .other) }
         web.load(request)
     }
-    private func recoverConnection() { if cloudView { return }; if !checkChannels(failure: true) { recoverLegacy() } }
+    private func recoverConnection() { if cloudView || connectionError != nil && channelRecord(origin) != nil { return }; if !checkChannels(failure: true) { recoverLegacy() } }
     private func recoverLegacy() {
         guard !routeAttempted, UIApplication.shared.applicationState == .active, let requested = requestedRoute,
               let descriptor = defaults.dictionary(forKey: "connection:" + origin) as? [String: String] else { return }
@@ -2722,10 +2777,14 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             subtitle.isHidden = false
             subtitle.text = MobileStrings.text("连接失败，请检查电脑和地址后刷新")
         }
-        showConnectionError(status: nil)
-        recoverConnection()
+        let retryable = failure.domain == NSURLErrorDomain && [
+            NSURLErrorTimedOut, NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost,
+            NSURLErrorNetworkConnectionLost, NSURLErrorDNSLookupFailed, NSURLErrorNotConnectedToInternet
+        ].contains(failure.code)
+        showConnectionError(status: nil, retryable: retryable)
+        if retryable { recoverConnection() }
     }
-    private func showConnectionError(status: Int?) {
+    private func showConnectionError(status: Int?, retryable: Bool = true) {
         guard connectionError == nil, let route = requestedRoute else { return }
         if pageReady, web != nil {
             notifyWebNetwork(false)
@@ -2749,7 +2808,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }, button(MobileStrings.text("管理这台电脑"),symbol:"slider.horizontal.3"){[weak self] in
             if self?.cloudView == true { self?.cloudDirectory() } else { self?.manageComputer(address) }
         }, button(MobileStrings.text("返回电脑列表"), symbol: "desktopcomputer") { [weak self] in self?.home() }]))
-        if knownConnection(address) { offlineList(address, automatic: true) }
+        if retryable { recoverFailedEntry() }
     }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         if webView === offlineReader, let id = readerAccount?.id { closeOfflineReader(id) }
@@ -3411,8 +3470,12 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             DispatchQueue.main.async { apply(allowed) }
         }
     }
-    @objc private func active() { resumeOfflineReader(); pushOfflineState(foreground: true); if let entry=pendingEntry,entry.interrupted,web==nil,UIApplication.shared.applicationState == .active {openComputer(entry.address,entry.url,userInitiated:false)};watchChannels(); computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); checkComputers(); foregroundBaselines.removeAll();sync(); showPendingAppUpdate() }
-    @objc private func inactive() { replyReader.stop(); cloudNetworkRecovery?.cancel(); cloudNetworkRecovery = nil; offlineWiFi = false;pushOfflineState(foreground: false);pendingEntry?.interrupted=true;rollbackPeer();cancelChannelJobs();lastChannelProbe=nil;channelSignature="";channelTicket += 1; channelMonitor?.cancel(); channelMonitor = nil;channelCatalogTimer?.invalidate();channelCatalogTimer=nil; routeDiscovery?.cancel(); routeDiscovery = nil; routeAttempted = false; computerNotifications.values.forEach { $0.alpha = 0.5 }; pauseInbox(); downloads.pause(); stopComputerChecks() }
+    @objc private func active() {
+        if retryEntryWhenActive { recoverFailedEntry() }
+        resumeOfflineReader(); pushOfflineState(foreground: true); if let entry=pendingEntry,entry.interrupted,web==nil,UIApplication.shared.applicationState == .active {openComputer(entry.address,entry.url,userInitiated:false)};watchChannels(); computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); checkComputers(); foregroundBaselines.removeAll();sync(); showPendingAppUpdate() }
+    @objc private func inactive() {
+        if entryRecovery != nil { retryEntryWhenActive = true; entryRecovery?.cancel(); entryRecovery = nil }
+        replyReader.stop(); cloudNetworkRecovery?.cancel(); cloudNetworkRecovery = nil; offlineWiFi = false;pushOfflineState(foreground: false);pendingEntry?.interrupted=true;rollbackPeer();cancelChannelJobs();lastChannelProbe=nil;channelSignature="";channelTicket += 1; channelMonitor?.cancel(); channelMonitor = nil;channelCatalogTimer?.invalidate();channelCatalogTimer=nil; routeDiscovery?.cancel(); routeDiscovery = nil; routeAttempted = false; computerNotifications.values.forEach { $0.alpha = 0.5 }; pauseInbox(); downloads.pause(); stopComputerChecks() }
     private func pauseInbox() {
         // A cloud grant has a snapshot endpoint and a change stream, but no
         // long poll. Keep only a verified, already open stream while finishing.

@@ -143,6 +143,7 @@ struct Index {
   }
   private stopHome(): void { this.homeRevision++; clearTimeout(this.homeTimer); this.homeDirectory.cancel(); this.homeRefreshing = false; }
   private home(): void {
+    this.entryRetryPending = false; this.entryTried = false;
     this.cancelConnectionDeadline(); this.recoveryOpen = false;
     this.webBackRevision++; this.webBackPending = false;
     this.animate(() => { this.inWeb = false; this.settingsOpen = false; }); this.updateForeground(); this.syncTheme(); this.refreshHome();
@@ -427,6 +428,7 @@ struct Index {
       this.connectionDeadline = -1;
       if (generation === this.guard.generation && this.appForeground && this.inWeb && !this.webReady) {
         this.showConnectionRecovery(this.errorText || '暂时无法连接电脑');
+        this.retryFailedEntry().catch(() => {});
       }
     }, 30000);
   }
@@ -437,6 +439,7 @@ struct Index {
   }
   private navigationStarted(target: string): void {
     this.webBackRevision++; this.webBackPending = false;
+    this.entryRetryPending = false;
     this.navigationTarget = target; this.navigationBegun = false; this.webReady = false; this.navigationFailed = false;
     this.animate(() => { this.recoveryOpen = false; this.errorText = ''; });
     this.watchConnection();
@@ -465,13 +468,49 @@ struct Index {
     return GatewayUrl.sameOrigin(target, this.guard.base) && GatewayUrl.sameOrigin(this.navigationTarget, this.guard.base) &&
       GatewayUrl.apiPath(target, this.guard.base) === GatewayUrl.apiPath(this.navigationTarget, this.guard.base);
   }
-  private navigationError(target: string, message: string): void {
+  // The document may never have loaded, so a script request alone cannot
+  // recover. Race only verified alternatives, at most once per failed entry.
+  private entryTried: boolean = false;
+  private entryRetryPending: boolean = false;
+  private async retryFailedEntry(): Promise<void> {
+    const address = this.activeOrigin, page = this.guard.base, requested = this.navigationTarget;
+    if (this.entryTried || this.cloudConnection || this.webReady || !this.inWeb || !this.controllerAttached ||
+      this.errorText === 'HTTPS 证书校验失败' || !requested.startsWith(page + '/') ||
+      !GatewayUrl.sameOrigin(requested, page) || GatewayUrl.apiPath(requested, page) !== '/' ||
+      !/^\/(\?client=[A-Za-z0-9_-]+)?(#(?!pair=|cmb-cloud=).*)?$/.test(requested.slice(page.length))) { return; }
+    const catalog = this.channels.record(address);
+    if (!catalog || this.channels.mode(catalog) === 'manual') { return; }
+    this.entryRetryPending = true;
+    if (!this.appForeground || !this.network.available) { return; }
+    const generation = this.guard.generation, epoch = this.network.epoch, revision = this.channels.revision;
+    const current = (): boolean => this.appForeground && this.inWeb && !this.webReady && !this.cloudConnection &&
+      this.entryRetryPending && this.recoveryOpen && !this.recordsOpen && !this.offlineAccount && !this.managingChannels &&
+      this.activeOrigin === address && this.navigationTarget === requested && this.errorText !== 'HTTPS 证书校验失败' &&
+      generation === this.guard.generation && epoch === this.network.epoch && revision === this.channels.revision;
+    if (!current()) { return; }
+    this.entryTried = true;
+    try {
+      const next = await this.channel.first(address, current, true);
+      if (!current() || address === next || !this.channels.enabled(catalog).includes(next)) { return; }
+      const target = next + requested.slice(page.length);
+      const direct = DirectTransport.direct(next) ? await DeviceBinding.open(next, target) : '';
+      if (!current()) { DirectTransport.close(direct); return; }
+      this.loadConnection(next, target, direct);
+      this.channelChanged(next, address);
+    } finally {
+      if (current()) { this.entryRetryPending = false; }
+    }
+  }
+  private navigationError(target: string, message: string, retryable: boolean = true): void {
     if (!this.navigationMatches(target)) { return; }
     this.navigationFailed = true; this.webReady = false;
-    this.channel.check('error'); this.showConnectionRecovery(this.errorText === 'HTTPS 证书校验失败' ? this.errorText : message);
+    this.showConnectionRecovery(this.errorText === 'HTTPS 证书校验失败' ? this.errorText : message);
+    if (retryable) { this.retryFailedEntry().catch(() => {}); }
+    else { this.entryRetryPending = false; }
   }
   private navigationFinished(target: string): void {
     if (!this.navigationMatches(target) || this.navigationFailed) { return; }
+    this.entryTried = false; this.entryRetryPending = false;
     this.cancelConnectionDeadline(); this.webReady = true; this.navigationTarget = target;
     this.animate(() => { this.errorText = ''; this.recoveryOpen = false; });
     webview.WebCookieManager.saveCookieAsync().catch(() => {});
@@ -521,6 +560,7 @@ struct Index {
     }
   }
   private refreshPage(): void {
+    this.entryTried = false; this.entryRetryPending = false;
     this.closeMenu();
     if (!this.inWeb || !this.appForeground || !this.controllerAttached) { return; }
     if (this.webReady && !this.network.available) { this.offline.publish(); return; }
@@ -642,8 +682,8 @@ struct Index {
     address => { this.channelChanged(address); }, message => {
       this.animate(() => { this.errorText = message; if (!message && this.webReady) { this.recoveryOpen = false; } });
     });
-  private channelChanged(address: string): void {
-    const previous = this.activeOrigin; this.activeOrigin = address;
+  private channelChanged(address: string, previous: string = this.activeOrigin): void {
+    this.activeOrigin = address;
     const record = this.channels.record(address); this.channelRows = record?.endpoints || [];
     if (record) { this.store.merge(address, record.endpoints.filter(alias => this.channels.record(alias)?.deviceId === record.deviceId)).then(() => { this.addresses = this.store.list(); }).catch(() => {}); }
     if (previous !== address) { this.offline.move(previous).catch(() => {}); this.notifications.move(address, DeviceBinding.cookies(address)).catch(() => {}); this.offline.publish(); }
@@ -676,7 +716,10 @@ struct Index {
     }
     this.updateForeground();
     if (foreground && this.inWeb && !this.webReady && !this.recoveryOpen) { this.watchConnection(); }
-    if (foreground) { this.channel.check('foreground'); this.channel.enroll(); }
+    if (foreground && this.entryRetryPending) {
+      if (!this.recoveryOpen) { this.showConnectionRecovery('暂时无法连接电脑'); }
+      this.entryTried = false; this.retryFailedEntry().catch(() => {});
+    } else if (foreground) { this.channel.check('foreground'); this.channel.enroll(); }
     if (foreground && !this.inWeb) { this.refreshHome(); }
   };
   private updateForeground(): void {
@@ -815,7 +858,8 @@ struct Index {
     if (!this.appForeground || !this.network.available) { return; }
     this.networkTimer = setTimeout(() => {
       if (!this.appForeground || !this.network.available) { return; }
-      this.channel.check('network'); this.channel.enroll();
+      if (this.entryRetryPending) { this.entryTried = false; this.retryFailedEntry().catch(() => {}); }
+      else { this.channel.check('network'); this.channel.enroll(); }
       this.cloud.networkChanged(); this.recoverNotifications();
       this.refreshDirectNotifications(); this.refreshCloudNotifications();
       if (this.controllerAttached) { this.offline.publish(); }
@@ -1115,7 +1159,7 @@ struct Index {
       const page = DirectTransport.direct(origin) ? await DeviceBinding.open(origin, target) : '';
       if (!page && !target.includes('#pair=')) { await DeviceBinding.restore(origin, () => this.appForeground && revision === this.cloudRevision); }
       if (!this.appForeground || revision !== this.cloudRevision) { DirectTransport.close(page); return; }
-      this.closeCloud(); this.loadConnection(origin, target, page);
+      this.entryTried = false; this.closeCloud(); this.loadConnection(origin, target, page);
       this.errorText = '';
       this.inWeb = true; this.updateForeground();
     } catch { this.toast('无法打开地址，请检查网关地址和本机存储'); }
@@ -1376,7 +1420,8 @@ struct Index {
             })
             .onHttpErrorReceive(event => {
               if (event?.request.isMainFrame() && event.response.getResponseCode() >= 400) {
-                this.navigationError(event.request.getRequestUrl(), '暂时无法连接电脑');
+                const status = event.response.getResponseCode();
+                this.navigationError(event.request.getRequestUrl(), '暂时无法连接电脑', status === 404 || status === 410 || (status >= 500 && status <= 599));
               }
             })
             .onSslErrorEventReceive((event) => {
