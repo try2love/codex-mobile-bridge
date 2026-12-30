@@ -6,7 +6,7 @@ from functools import wraps
 from itertools import islice
 
 from .stream_json import StoredString, text_length
-from .timeline import DETAIL_CHARS, PAGE_BYTES, PROCESS_TEXT_BYTES, assistant_output, encoded, process_version
+from .timeline import DETAIL_CHARS, PAGE_BYTES, PROCESS_TEXT_BYTES, Timeline, assistant_output, encoded, process_version
 
 _ITEM = re.compile(r'(?:[0-9a-f]{24}-(?:[0-9]+|error)|process-[0-9a-f]{24})\Z')
 _VERSION = re.compile(r'[0-9a-f]{24}\Z')
@@ -213,6 +213,16 @@ def _projected_recent_turn(timeline, sequence, turn_id):
     row = timeline.conversation_rows[head]
     return (row['turnId'] == turn_id
             and len(timeline.rows) - timeline.positions[row['key']] >= RECENT_SCAN_ROWS)
+
+
+def projection_for_read(timeline, view, mode, options):
+    if mode == 'body' and options.get('fileIndex') is None:
+        step = timeline.step_window(view, options['key'])
+        if step is not None:
+            # Rebuild the native key and version as usual without replacing
+            # the conversation's recent window or its watch cursor.
+            return Timeline(timeline.image_cache, track_changes=False), step
+    return timeline, view_for_read(timeline, view, mode, options)
 
 
 def view_for_read(timeline, view, mode, options):

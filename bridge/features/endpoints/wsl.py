@@ -775,10 +775,11 @@ class WslEntry(WslFeatures):
         if sync_mode:
             while not snapshot.get('historyComplete'):
                 with session.condition:
+                    projection = timeline
                     if snapshot['sequence'] >= timeline.sequence:
-                        view = history_sync.view_for_read(timeline, snapshot, sync_mode, options)
-                        timeline.update(view, conversation=True)
-                    expand = history_sync.needs_older(timeline, sync_mode, options)
+                        projection, view = history_sync.projection_for_read(timeline, snapshot, sync_mode, options)
+                        projection.update(view, conversation=True)
+                    expand = history_sync.needs_older(projection, sync_mode, options)
                 if not expand:
                     break
                 loaded_turns = len(snapshot.get('turns', ()))
@@ -794,7 +795,7 @@ class WslEntry(WslFeatures):
         with session.condition:
             if snapshot['sequence'] >= timeline.sequence:
                 if sync_mode:
-                    snapshot = history_sync.view_for_read(timeline, snapshot, sync_mode, options)
+                    timeline, snapshot = history_sync.projection_for_read(timeline, snapshot, sync_mode, options)
                 timeline.update(snapshot, conversation=conversation)
             if sync_mode:
                 timeline.meta['syncSourceComplete'] = bool(timeline.meta.get('historyComplete') and not timeline.meta.get('loadingHistory'))

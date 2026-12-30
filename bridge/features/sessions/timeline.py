@@ -95,6 +95,9 @@ class Timeline:
         self.details = {}
         self.source_chars = 0
         self.detail_sources = {}
+        # Bounded lookup hints for steps that were actually sent. Never retain
+        # an old body or authorize a read from these hints.
+        self.step_locations = OrderedDict()
         self.text_hashes = {}
         self.file_patches = {}
         self.file_contexts = {}
@@ -455,6 +458,20 @@ class Timeline:
                 **({'attachments': row['attachments']} if row.get('attachments') else {}),
                 'offset': offset, 'next': end if end < size else None}
 
+    def step_window(self, view, key):
+        """Resolve a unique native step in the current source, even after a live page refresh."""
+        if key not in self.step_locations or self.sequence == view['sequence'] and key in self.positions:
+            return None
+        turn_id, item_id, kind = self.step_locations[key]
+        turns = [turn for turn in view['turns'] if turn['id'] == turn_id]
+        if len(turns) != 1:
+            return None
+        turn = turns[0]
+        matches = [m for m in turn['messages'] if m.get('id') == item_id and m.get('kind') == kind]
+        if len(matches) != 1 or matches[0].get('_timelineOrdinal') or not matches[0].get('_detailSource'):
+            return None
+        return {**view, 'turns': [dict(turn, messages=matches, error=None, fileChanges=None)]}
+
     def process(self, cursor, after=None, limit=20, *, before=None, sync=False):
         epoch, _, key = cursor.partition('.')
         if epoch != self.epoch or key not in self.process_groups:
@@ -515,6 +532,14 @@ class Timeline:
             if selected and size + cost > PAGE_BYTES:
                 break
             selected.append(entry)
+            if sync and sources and row['role'] == 'activity' and key.endswith('-0'):
+                source = sources[0]
+                item_id = source.get('call_id') if row.get('kind') == 'storedToolEvent' else source.get('id')
+                if isinstance(item_id, str) and item_id:
+                    self.step_locations[key] = (row['turnId'], item_id, row['kind'])
+                    self.step_locations.move_to_end(key)
+                    if len(self.step_locations) > 200:
+                        self.step_locations.popitem(last=False)
             size += cost
         if sync:
             first = end - len(selected) if backward else start

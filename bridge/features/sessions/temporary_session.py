@@ -62,7 +62,7 @@ class TemporarySession:
         with chat.condition:
             view = self._session_view(chat, chat.timeline_view())
             if sync_mode:
-                view = history_sync.view_for_read(timeline, view, sync_mode, options)
+                timeline, view = history_sync.projection_for_read(timeline, view, sync_mode, options)
             # The standard timeline expects preview descriptors, not raw uploads.
             for turn in view['turns']:
                 turn['actionable'] = False

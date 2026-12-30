@@ -684,6 +684,28 @@ class TimelineSyncTests(unittest.TestCase):
         self.assertIn('private', sync.read(timeline, 'body', key=rows[-1]['key'])['text'])
         self.assertEqual(sync.read(timeline, 'process', key=group)['rows'], rows)
 
+    def test_step_hints_never_resolve_ambiguous_or_missing_native_items(self):
+        from bridge.features.sessions.model import normalize_state
+        item = {'type': 'custom_tool_call', 'name': 'exec', 'input': 'a()', 'call_id': 'same'}
+        turn = {'turnId': 't', 'items': [item]}
+        view = normalize_state({'turns': [turn]}, process_bodies=False)
+        timeline = projection(view['turns'])
+        row, = sync.read(timeline, 'process', key=next(iter(timeline.process_groups)))['rows']
+        key = row['key']
+        for turns in ([], view['turns'] * 2,
+                      [dict(view['turns'][0], messages=view['turns'][0]['messages'] * 2)],
+                      [dict(view['turns'][0], messages=[dict(view['turns'][0]['messages'][0], _timelineOrdinal=1)])]):
+            current = dict(view, sequence=2, turns=turns)
+            found, _ = sync.projection_for_read(timeline, current, 'body', {'key': key})
+            self.assertIs(found, timeline)
+        current = dict(view, sequence=2)
+        found, window = sync.projection_for_read(timeline, current, 'body', {'key': key})
+        self.assertIsNot(found, timeline)
+        found.update(window, conversation=True)
+        self.assertEqual(sync.read(found, 'body', key=key)['text'], 'a()')
+        found, _ = sync.projection_for_read(timeline, current, 'body', {'key': key, 'fileIndex': 0})
+        self.assertIs(found, timeline)
+
     def test_lazy_body_version_survives_restart_and_revalidates_chunks(self):
         messages = [{'id': 'tool', 'kind': 'commandExecution', 'role': 'activity', 'text': '',
                      '_detailSource': [{'type': 'commandExecution', 'id': 'tool', 'command': 'echo',
@@ -1200,6 +1222,43 @@ class WslProviderSyncTests(unittest.TestCase):
 class CodexProviderSyncTests(unittest.TestCase):
     setUp = test_bridge.IntegrationTests.setUp
     tearDown = test_bridge.IntegrationTests.tearDown
+
+    def test_single_step_checks_current_source_without_widening_the_live_window(self):
+        from bridge.app.service import LiveSession
+        session = LiveSession(test_bridge.THREAD)
+        old, active = raw_example()[-2:]
+        old['items'][1:1] = [{'type': 'commandExecution', 'id': f'item-{i}',
+                              'command': 'echo', 'aggregatedOutput': f'value {i}'} for i in range(300)]
+        active['status'] = 'inProgress'
+        session.state = {'id': session.id, 'turns': [old, active]}
+        session.connected = True
+        def read(mode, **kw):
+            return self.bridge.timeline_read(session.id, 'sync', sync_mode=mode, **kw)
+        with patch.object(self.bridge, 'session', return_value=session), \
+                patch.object(self.bridge, '_attach', side_effect=AssertionError('passive read')):
+            group = read('recent')['turns'][0]['processes'][0]
+            first = read('process', key=group['key'])['rows'][0]
+            key, version = first['key'], first['version']
+            with session.condition:
+                active['items'][-1]['text'] += ' still streaming'
+                session.changed()
+            read('recent', adaptive=True)
+            window = session.sync_timeline.rows
+            self.assertLess(len(window), 300)
+            self.assertIn('value 0', read('body', key=key, version=version)['text'])
+            self.assertTrue(session.sync_timeline.rows is window, 'reading one step replaced the live window')
+            with session.condition:
+                old['items'][1]['aggregatedOutput'] = 'corrected'
+                session.changed()
+            changed = read('body', key=key, version=version, offset=3)
+            self.assertIn('corrected', changed['text'])
+            self.assertEqual(changed['offset'], 0)
+            self.assertNotEqual(changed['version'], version)
+            with session.condition:
+                del old['items'][1]
+                session.changed()
+            with self.assertRaises(sync.SyncCursorChanged):
+                read('body', key=key, version=version)
 
     def test_native_review_reuses_verified_lines_outside_the_session_lock(self):
         from bridge.app.service import LiveSession
