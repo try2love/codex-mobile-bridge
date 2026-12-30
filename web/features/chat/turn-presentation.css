@@ -17,8 +17,8 @@
 .chat-process-group-region{display:grid;grid-template-rows:1fr;min-width:0;overflow:clip;transition:grid-template-rows .22s ease,opacity .22s}
 .chat-process-group.is-closed .chat-process-group-region{grid-template-rows:0fr;opacity:0}
 .chat-process-group-body{min-height:0;min-width:0;max-block-size:35dvh;overflow:auto;overflow-anchor:none;overscroll-behavior:auto;scrollbar-width:thin}
-.chat-process-group-body>.activity{margin:var(--message-gap) 0 0}
-.chat-process-group-body>.message{margin:var(--message-gap) 0 0}
+.chat-process-group-body>.activity,.chat-process-group-body>.message,.chat-process-group-body>.chat-agent-event{margin:var(--process-gap,var(--message-gap)) 0 0}
+.chat-process-group+.chat-process-group:not(.chat-process-collapsed){margin-top:var(--process-gap,var(--message-gap))}
 .chat-process-group-body>:first-child{margin-top:0}
 .chat-process-group:not(.is-closed) .chat-process-group-toggle:not([hidden]){margin-bottom:var(--message-gap)}
 .chat-process-group.is-prose .chat-process-group-body,.chat-process-group.is-single .chat-process-group-body{block-size:auto;max-height:none;overflow:visible}

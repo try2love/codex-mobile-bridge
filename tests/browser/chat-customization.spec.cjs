@@ -287,6 +287,30 @@ test('workspace entry preserves tabs and reset only changes the selected layout'
 });
 
 
+test('process spacing previews separately from text and persists per layout',async({page},info)=>{
+  const layout=info.project.name.endsWith('narrow')?'narrow':'wide';
+  await page.evaluate(()=>BridgeChatCustomization.open());
+  const dialog=page.locator('.chat-customization'),sample=dialog.locator('.chat-customization-preview');
+  const row=dialog.locator('[data-slider=processGap]'),follow=row.getByRole('checkbox'),slider=row.getByRole('slider');
+  await expect(follow).toBeChecked({timeout:3000});
+  await expect(slider).toBeDisabled();
+  await dialog.getByLabel('阅读间距',{exact:true}).selectOption('relaxed');
+  await expect(slider).toHaveValue('8');
+  const step=sample.locator('[data-key=preview-command]'),first=sample.locator('[data-key=preview-reasoning]');
+  await expect(step).toHaveCSS('margin-top','8px');
+  await follow.uncheck();
+  await slider.fill('0');
+  await expect(step).toHaveCSS('margin-top','0px');
+  await expect(first).toHaveCSS('margin-top','0px');
+  await expect(step.locator(':scope > summary')).toHaveCSS('min-height','28px');
+  expect(await sample.evaluate(n=>getComputedStyle(n).getPropertyValue('--message-gap'))).toBe('8px');
+  await dialog.getByRole('button',{name:'保存',exact:true}).click();
+  await page.reload();await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);
+  const prefs=await page.evaluate(()=>BridgeAppearance.get().chatLayouts);
+  expect(prefs[layout].processGap).toBe(0);
+  expect(prefs[layout==='wide'?'narrow':'wide'].processGap).toBeNull();
+});
+
 test('process controls preview existing content and cancellation restores manual reading state',async({page})=>{
   await page.evaluate(()=>{
     const activity=document.createElement('details');activity.className='activity';activity.open=true;

@@ -275,6 +275,7 @@ const en={
 "跟随正文":"Match message text",
 "跟随外观设置":"Use appearance settings",
 "气泡内边距":"Bubble padding",
+"步骤间距":"Step spacing",
 "消息操作":"Message actions",
 "按钮样式":"Button style",
 "图标":"Icons",
