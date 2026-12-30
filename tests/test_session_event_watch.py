@@ -1,5 +1,7 @@
 """Native hints, file events, shared observers and lost-event fallback."""
+import os
 from pathlib import Path
+import sys
 import tempfile
 import threading
 import time
@@ -217,6 +219,20 @@ class SessionEventTests(unittest.TestCase):
         self.assertNotEqual(probe(), after)
         adapter.record_path.assert_not_called()
         self.manager.call.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS kqueue')
+    def test_mac_runtime_without_event_only_flag_keeps_native_wakes(self):
+        legacy = SimpleNamespace(open=Mock(wraps=os.open), close=os.close,
+                                 O_RDONLY=os.O_RDONLY, O_NONBLOCK=os.O_NONBLOCK, O_NOFOLLOW=os.O_NOFOLLOW)
+        with patch('bridge.platforms.macos.file_events.os', legacy):
+            probe, wait, interval = self.source()
+            self.assertGreater(interval, .2)
+            before = probe()
+            self.path.write_text('next')
+            wait(before, .5)
+            self.assertNotEqual(probe(), before)
+        for call in legacy.open.call_args_list:
+            self.assertEqual(call.args[1], os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
 
     def test_native_record_write_create_and_replace_wake_before_the_safety_poll(self):
         # Creating a sibling also wakes the Windows directory observer. Stage

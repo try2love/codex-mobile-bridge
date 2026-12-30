@@ -1,4 +1,6 @@
 """Narrow foreground reply updates bound to an authorized recent read."""
+from __future__ import annotations
+
 from dataclasses import dataclass
 import threading
 
