@@ -21,6 +21,34 @@
   let nextLanCheck=0, lastProof=-Infinity, lastTraffic=-Infinity, lastReport=-Infinity;
   let knownLan=new Set(), recovery=null, retryLan=0, manualUntil=0, pendingNetwork=false, proofRoute=0, entered=false;
   const foreground=()=>!window.BridgeCloudWorkbench&&!document.hidden&&window.BridgeChatForeground!==false;
+  // Slow traffic starts a parallel proof, never a local verdict that a
+  // gateway is down. Keep the ordinary weak-network proof budget intact.
+  const stallDelay=4000;
+  let earlyProof,probedAt=-Infinity;
+  function tryAlternate(version){
+    const now=performance.now();
+    if(version!==routeVersion||!foreground()||preview||down||now<manualUntil||
+       now-probedAt<stallDelay||recovery&&now<recovery.until)return;
+    const menu=menuState();
+    if(menu?.mode!=='auto'||menu.settling)return;
+    probedAt=now;autoRoute('retry',menu);
+  }
+  function watchRead(path,method,version,signal){
+    if(method!=='GET'&&method!=='HEAD'||signal.aborted)return;
+    const url=new URL(path,location.origin);
+    if(/\/(?:events|poll|changes|updates|stream|watch)$/.test(url.pathname)||
+       url.searchParams.get('mode')==='watch'||['waitMs','wait'].some(k=>Number(url.searchParams.get(k))>0))return;
+    let deadline;
+    const pause=()=>clearTimeout(deadline);
+    const stop=()=>{pause();signal.removeEventListener('abort',stop);};
+    const progress=()=>{
+      clearTimeout(deadline);
+      if(!signal.aborted&&version===routeVersion)deadline=setTimeout(()=>tryAlternate(version),stallDelay);
+    };
+    signal.addEventListener('abort',stop,{once:true});
+    progress();
+    return {progress,pause,stop};
+  }
   function lan(address){
     try{
       const host=new URL(address).hostname;
@@ -192,18 +220,20 @@
   }
   function finish(id,error){
     const call=requests.get(id);if(!call)return;
+    call.watch?.stop();
     requests.delete(id);call.signal?.removeEventListener('abort',call.abort);call.peer.pending--;
     if(error){call.reject(error);try{call.stream?.error(error);}catch{}}
     reap(call.peer);
   }
   function receive(event){
     const m=event.data||{},call=requests.get(m.id);if(!call || call.peer.port!==event.target)return;
+    if(m.type==='head'||m.type==='data')call.watch?.pause();
     if(m.type==='error'){finish(m.id,new TypeError('Gateway connection failed'));return;}
     if(m.type==='head'){
       if(call.peer===current && call.version===routeVersion && m.status>=200 && m.status<300)traffic(call.path,call.started);
       const stream=m.body?new ReadableStream({
         start(controller){call.stream=controller;},
-        pull(){call.peer.port.postMessage({type:'pull',id:m.id});},
+        pull(){call.watch?.progress();call.peer.port.postMessage({type:'pull',id:m.id});},
         cancel(){call.abort();}
       }):null;
       call.resolve(new Response(stream,{status:m.status,headers:m.headers}));
@@ -218,17 +248,38 @@
     if(!current){
       if(method==='POST'){const response=await direct(input,options);if(response.ok&&!response.redirected&&version===routeVersion)traffic(path,started);return response;}
       const abort=new AbortController(), cancel=()=>abort.abort();reads.add(abort);
-      const release=()=>{reads.delete(abort);req.signal.removeEventListener('abort',cancel);};
+      const watch=watchRead(path,method,version,abort.signal);
+      let stopBody;
+      const release=()=>{
+        watch?.stop();reads.delete(abort);req.signal.removeEventListener('abort',cancel);
+        if(abort.signal.aborted)stopBody?.();
+        stopBody=null;
+      };
+      abort.signal.addEventListener('abort',release,{once:true});
       req.signal.addEventListener('abort',cancel,{once:true});if(req.signal.aborted)cancel();
       try{const response=await direct(input,{...options,signal:abort.signal});
-        if(response.ok && !response.redirected && version===routeVersion && !abort.signal.aborted)traffic(path,started);
+        if(abort.signal.aborted){response.body?.cancel().catch(()=>{});throw signalError();}
+        if(response.ok && !response.redirected && version===routeVersion)traffic(path,started);
         if(!response.body){release();return response;}
         // Fetch resolves at the headers. Keep this read cancellable until its
         // body ends, otherwise a half-read old response blocks fresh updates.
         const reader=response.body.getReader();void reader.closed.then(release,release);
         const body=new ReadableStream({
-          async pull(controller){try{const {done,value}=await reader.read();if(done)controller.close();else controller.enqueue(value);}catch(error){controller.error(error);}},
-          cancel(reason){return reader.cancel(reason);}
+          start(controller){
+            stopBody=()=>{
+              controller.error(signalError());
+              reader.cancel().catch(()=>{});
+            };
+          },
+          async pull(controller){
+            watch?.progress();
+            try{
+              const {done,value}=await reader.read();
+              if(!abort.signal.aborted){if(done)controller.close();else controller.enqueue(value);}
+            }catch(error){controller.error(error);}
+            finally{watch?.pause();}
+          },
+          cancel(reason){release();return reader.cancel(reason);}
         });
         const result=new Response(body,{status:response.status,statusText:response.statusText,headers:response.headers});
         for(const key of ['url','redirected','type'])Object.defineProperty(result,key,{value:response[key]});
@@ -238,8 +289,9 @@
     const peer=current,id=++seq,body=method==='POST'?await req.arrayBuffer():null;
     if(req.signal.aborted || peer!==current)throw signalError();
     return new Promise((resolve,reject)=>{
-      const abort=()=>{peer.port.postMessage({type:'abort',id});finish(id,signalError());};
-      requests.set(id,{resolve,reject,abort,peer,method,path,started,version,signal:req.signal});peer.pending++;
+      const abort=()=>{try{peer.port.postMessage({type:'abort',id});}catch{}finish(id,signalError());};
+      const watch=watchRead(path,method,version,req.signal);
+      requests.set(id,{resolve,reject,abort,peer,method,path,started,version,signal:req.signal,watch});peer.pending++;
       req.signal.addEventListener('abort',abort,{once:true});
       try{peer.port.postMessage({type:'fetch',id,path,method,headers:headers(req.headers),body},body?[body]:[]);}
       catch(e){finish(id,e);}
@@ -311,7 +363,7 @@
       if(!foreground()){if(renew||reason==='bound')pendingNetwork=true;return;}
       if(renew){
         pendingNetwork=false;preview?.cancel();stopRecovery();
-        ++routeVersion;samples.clear();nextAdaptive=0;lastProof=lastTraffic=lastEvent=-Infinity;
+        ++routeVersion;probedAt=-Infinity;samples.clear();nextAdaptive=0;lastProof=lastTraffic=lastEvent=-Infinity;
         nextLanCheck=0;confirmAt=0;backoff=3000;lastRace=0;failures=0;
         autoRoute('network');
       }
@@ -327,12 +379,16 @@
       if(reason==='tick' && !failures && performance.now()-Math.max(lastTraffic,lastEvent)<30000 && performance.now()-lastProof<90000){preferLan();return;}
       if(performance.now()<confirmAt)return;
       const id=++cycle;verifying=id;proofTrafficVersion=trafficVersion;proofRoute=routeVersion;
+      clearTimeout(earlyProof);
+      earlyProof=setTimeout(()=>{
+        if(id===verifying&&trafficVersion===proofTrafficVersion)tryAlternate(proofRoute);
+      },stallDelay);
       clearTimeout(timer);timer=setTimeout(()=>this.result(id,false),12000);
-      if(native('verify:'+id)!=='started'){clearTimeout(timer);verifying=0;}
+      if(native('verify:'+id)!=='started'){clearTimeout(timer);clearTimeout(earlyProof);verifying=0;}
     },
     result(id,ok,ms){
       if(!verifying||id!==verifying)return;
-      clearTimeout(timer);verifying=0;
+      clearTimeout(timer);clearTimeout(earlyProof);verifying=0;
       if(proofRoute!==routeVersion){this.check();return;}
       if(!ok && trafficVersion>proofTrafficVersion)return;
       // The WebView's location can be a loopback proxy. Reuse the current
@@ -351,7 +407,10 @@
         }
         preferLan(menu);return;
       }
-      if(++failures===1){confirmAt=performance.now()+1150;timer=setTimeout(()=>this.check(),1200);return;}
+      if(++failures===1){
+        tryAlternate(proofRoute);
+        confirmAt=performance.now()+1150;timer=setTimeout(()=>this.check(),1200);return;
+      }
       const first=!down;if(first)state(true);
       const now=performance.now();if(first || now-lastRace>=backoff){
         lastRace=now;autoRoute(first?'outage':'retry');backoff=Math.min(60000,backoff*2);
@@ -374,7 +433,7 @@
         if(window.BridgeDirect)window.BridgeDirect.select(nonce);
         stopRecovery();entered=true;
         detach();const prev=current;current=peer.port?peer:null;preview=null;activeAddress=target=next;
-        ++routeVersion;lastSwitch=performance.now();lastEvent=-Infinity;lastReport=-Infinity;
+        ++routeVersion;clearTimeout(earlyProof);probedAt=-Infinity;lastSwitch=performance.now();lastEvent=-Infinity;lastReport=-Infinity;
         ++cycle;verifying=0;clearTimeout(timer);failures=0;backoff=3000;lastRace=0;lastTraffic=-Infinity;lastProof=performance.now();nextLanCheck=0;
         for(const a of reads)a.abort();
         for(const c of [...requests.values()])if(c.peer===prev && c.method!=='POST')c.abort();

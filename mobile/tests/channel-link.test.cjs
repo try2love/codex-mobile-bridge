@@ -26,6 +26,48 @@ function fixture(menu={current:pub,rows:[{url:pub}],mode:'auto',localNetwork:fal
   return {link:window.BridgeChannelLink, window, document, calls, advance, context};
 }
 
+test('a silent route probes a verified candidate before a full proof timeout without declaring loss',()=>{
+  for(const mode of ['auto','manual']){
+    const f=fixture({current:lan,localNetwork:true,mode,rows:[lan,pub].map(url=>({url}))});
+    f.link.check();f.advance(4000);
+    assert.equal(f.calls.includes('retry:'+JSON.stringify([pub])),mode==='auto');
+    assert.equal(f.link.down,false);assert.equal(f.link.address,lan);
+    f.link.result(1,true);f.advance(12000);assert.equal(f.link.down,false);
+  }
+});
+test('a stalled direct response is monitored through the body, never a write or a long poll',async()=>{
+  for(const [path,method,expected] of [
+    ['/api/sessions/t/sync?mode=recent','GET',true],['/api/sessions/t/sync?mode=body','HEAD',true],
+    ['/api/sessions/t/sync?mode=watch','GET',false],['/api/updates','GET',false],
+    ['/api/mobile/events?wait=30','GET',false],['/api/terminal/read?waitMs=10000','GET',false],
+    ['/api/sessions/t/respond','POST',false]]){
+    const f=handoverFixture(lan);
+    let end;
+    f.window.BridgeDirect.send=()=>new Promise(resolve=>end=resolve);
+    const pending=f.window.fetch(lan+path,{method});
+    let stream;
+    if(method==='GET')end(new Response(new ReadableStream({start(controller){stream=controller;}})));
+    await new Promise(setImmediate);f.advance(4000);
+    assert.equal(f.calls.filter(call=>call.startsWith('retry:')).length,Number(expected),path);
+    assert.equal(f.link.down,false);
+    if(stream)stream.close();else end(new Response(null));
+    await (await pending).text();
+  }
+});
+test('stalls are coalesced, background and canceled operations never start a race',async()=>{
+  for(const mode of ['active','hidden','cancel','complete']){
+    const f=handoverFixture(lan),abort=new AbortController(),pending=[];
+    let ends=[];
+    f.window.BridgeDirect.send=()=>new Promise(resolve=>ends.push(()=>resolve(new Response(null))));
+    for(let i=0;i<6;i++)pending.push(f.window.fetch(lan+'/api/sessions',{signal:abort.signal}));
+    if(mode==='hidden')f.document.hidden=true;
+    if(mode==='cancel')abort.abort();
+    if(mode==='complete'){ends.forEach(end=>end());await Promise.all(pending);}
+    f.advance(4100);
+    assert.equal(f.calls.filter(call=>call.startsWith('retry:')).length,mode==='active'?1:0,mode);
+    ends.forEach(end=>end());await Promise.allSettled(pending);
+  }
+});
 test('ordinary checks verify the current route and debounce an unconfirmed failure', () => {
   const {link,calls,advance} = fixture();
   link.check();link.check();link.result(1,true);
@@ -99,6 +141,40 @@ test('early network candidates respect manual mode, local availability, public-r
     assert.equal(link.down,false);
     if(hidden)assert.equal(calls.length,0);
   }
+});
+
+test('a stalled peer is covered before headers and during body reads without redirecting writes',async()=>{
+  for(const stage of ['headers','body','write']){
+    const f=qualityFixture(lan),popup={},posted=[],original=f.window.prompt;
+    const port={postMessage:m=>posted.push(m),close:()=>{}};
+    f.window.open=()=>popup;
+    f.window.prompt=(key,action)=>action==='ready:away'?'accepted':original(key,action);
+    f.link.start();f.link.prepare(pub,'away','mobile');
+    f.menu.current=pub;
+    f.window.dispatchEvent(Object.assign(new Event('message'),{origin:pub,source:popup,
+      data:{kind:'bridge-route-ready',nonce:'away',csrf:'fixture-csrf'},ports:[port]}));
+    assert.equal(f.link.address,pub);
+    const signal=new AbortController();
+    const answer=f.window.fetch(lan+'/api/sessions',{signal:signal.signal,method:stage==='write'?'POST':'GET'})
+      .then(r=>r.text()).catch(e=>e.name);
+    await new Promise(setImmediate);
+    const id=posted[0].id;
+    if(stage==='body')port.onmessage({target:port,data:{type:'head',id,status:200,headers:[],body:true}});
+    await new Promise(setImmediate);f.advance(4000);
+    assert.equal(f.calls.includes('retry:'+JSON.stringify([lan])),stage!=='write',stage);
+    signal.abort();assert.equal(await answer,'AbortError');
+    assert.equal(posted.filter(m=>m.type==='fetch').length,1);
+  }
+});
+test('non-cooperative readers cannot deliver a stale body after a verified move',async()=>{
+  const f=handoverFixture(lan),send=f.window.BridgeDirect.send;
+  let cancelled=0;
+  f.window.BridgeDirect.send=(path,options,nonce)=>nonce?send():Promise.resolve(new Response(
+    new ReadableStream({cancel(){cancelled++;}})));
+  const r=await f.window.fetch(lan+'/api/sessions');
+  const outcome=r.text().catch(e=>e.name);
+  await f.move(pub);
+  assert.equal(await outcome,'AbortError');assert.equal(cancelled,1);
 });
 
 test('a verified handoff cancels a direct read even after its headers arrived',async()=>{
