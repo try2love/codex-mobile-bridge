@@ -984,7 +984,7 @@ class ChatTimelineSync {
           if(!this.watching())return;
           if(window.BridgePageLifecycle?.cancelled(error))return false;
           if(this.unavailable(error)){this.host.syncUnavailable?.();return;}
-          this.host.status(timelineText('重新连接中'));
+          this.host.status?.(timelineText('重新连接中'));
           this.host.readFeedback?.fail();
           return false;
         }
