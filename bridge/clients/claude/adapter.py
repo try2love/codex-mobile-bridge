@@ -5,6 +5,7 @@ from concurrent.futures import CancelledError as FutureCancelledError
 import json
 import re
 import secrets
+import subprocess
 import sys
 import tempfile
 import threading
@@ -144,6 +145,8 @@ class Claude:
         self.pending_reads = set()
         self.reconnecting = False
         self.connection_probe_failed = False
+        self.renderer_owner = None
+        self.probe_after = 0
         discovery_path = self.directory/'discovery.json'
         if discovery_path.exists():
             try:
@@ -386,11 +389,13 @@ class Claude:
         old_monitor = None
         background_monitor = False
         with self.setup_lock:
+            if self.desktop and self.desktop.connected:
+                self._renderer_current(self.desktop)
             if existing_only or self.desktop or self.pending_calls:
                 self._assert_reconnect_idle()
             if self.setup_cancel.is_set() and self.setup_thread:
                 old_monitor = self.setup_thread
-            if self.status()['connected']:
+            if self.status(recover=False)['connected']:
                 if not restart:
                     return self.status()
                 if any(row.get('status') in ('active', 'running', 'waiting') or row.get('requests')
@@ -496,8 +501,8 @@ class Claude:
             if sys.platform == 'darwin' and not foreground:
                 if cancel.is_set() or cancel is not self.setup_cancel:
                     return
-                if self.desktop and self.desktop.connected:
-                    if force_console:
+                if self.desktop and self.desktop.connected and self._renderer_current(self.desktop):
+                    if force_console or self.connection_probe_failed:
                         try:
                             self.check_connection(_reconnect_probe=True)
                         except BridgeUnavailable:
@@ -512,7 +517,8 @@ class Claude:
                 # Only the current renderer revision can recover without UI.
                 # Older injectors may follow the generation, but connected
                 # stays false until native setup loads this runtime's source.
-                if self.desktop and self.desktop.connected and not restart and not force_console:
+                if (self.desktop and self.desktop.connected and not restart and not force_console
+                        and self._renderer_current(self.desktop) and not self.connection_probe_failed):
                     self._attempt_state(cancel, 'connected', '桌面连接可用')
                     return
                 if existing_only:
@@ -694,9 +700,68 @@ class Claude:
                 private_json(self.directory/'discovery.json', self.discovery)
             return self.status()
 
-    def status(self):
-        connected = bool(self.desktop and self.desktop.connected and not self.setup_cancel.is_set()
-                         and not self.connection_probe_failed)
+    def _renderer_current(self, desktop):
+        # This fence can reject stale evidence, never grant access on its own.
+        if sys.platform != 'darwin' or self.native_descriptor is None:
+            return True
+        from bridge.clients.lifecycle import desktop_owner
+        previous = self.renderer_owner
+        try:
+            owner = desktop_owner(self.native_descriptor(), previous)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            # Ambiguous profiles cannot authorize dispatch or retire a write.
+            return False
+        self.renderer_owner = owner
+        desktop.resume_after = max(desktop.resume_after, owner[1] if owner else time.time())
+        if not owner or not desktop.connected or previous and previous != owner:
+            self.connection_probe_failed = True
+        return bool(owner and desktop.connected)
+
+    def _observe_connection(self, *, recover):
+        desktop = self.desktop
+        if not desktop or self.setup_cancel.is_set() or not desktop.connected:
+            return False
+        if sys.platform != 'darwin' or self.native_descriptor is None:
+            return not self.connection_probe_failed
+        # status() is also called on the RPC event loop. Never make it wait
+        # for a setup owner which may itself be waiting for the same loop.
+        if not self.setup_lock.acquire(blocking=False):
+            return False
+        try:
+            if desktop is not self.desktop or self.setup_cancel.is_set() or not self._renderer_current(desktop):
+                return False
+            if not self.connection_probe_failed:
+                return True
+            if (not recover or self.discovery.get('autoConnect') is not True or self.reconnecting
+                    or self.setup_thread and self.setup_thread.is_alive() or desktop.lock.locked()
+                    or desktop.unconfirmed_mutations or desktop.read().get('timestamp', 0) <= self.probe_after):
+                return False
+            self._prune_calls()
+            if not self.pending_calls:
+                self.reconnecting = True
+                self.setup_mode = 'probe'
+                self.setup_thread = threading.Thread(target=self._recover_renderer,
+                                                     args=(desktop, self.setup_cancel), daemon=True)
+                self.setup_thread.start()
+            return False
+        finally:
+            self.setup_lock.release()
+
+    def _recover_renderer(self, desktop, cancel):
+        try:
+            with self.setup_lock:
+                if (self.desktop is not desktop or cancel is not self.setup_cancel or cancel.is_set()
+                        or desktop.unconfirmed_mutations or not self._renderer_current(desktop)):
+                    return
+            self.check_connection(_reconnect_probe=True)
+        except BridgeUnavailable:
+            pass
+        finally:
+            with self.setup_lock:
+                self.reconnecting = False
+
+    def status(self, *, recover=True):
+        connected = self._observe_connection(recover=recover)
         result = {**self.discovery, 'connected': connected, 'configured': connected,
                   'capabilities': self.desktop.capabilities if self.desktop else {}}
         if connected:
@@ -730,7 +795,7 @@ class Claude:
 
     def desktop_listing(self):
         """Read Desktop sessions without scanning Claude Code CLI history."""
-        if self.loop is None or self.desktop is None or not self.desktop.connected or self.setup_cancel.is_set():
+        if self.loop is None or not self._observe_connection(recover=True):
             raise BridgeUnavailable('Claude Desktop 未连接')
         future = self._submit_call(lambda: self.listing(), read_only=True)
         return self._call_result(future, 100)
@@ -1261,6 +1326,8 @@ class Claude:
         if self.loop is None or self.desktop is None:
             raise BridgeUnavailable(self.status()['reason'])
         desktop = self.desktop
+        owner = self.renderer_owner
+        cancel = self.setup_cancel
         async def probe():
             if self.desktop is not desktop or self.setup_cancel.is_set():
                 raise BridgeUnavailable('Claude Desktop 文件桥接已断开；操作结果可能不确定')
@@ -1278,12 +1345,19 @@ class Claude:
         future = self._submit_call(probe, _reconnect_probe=_reconnect_probe, read_only=True)
         try:
             self._call_result(future, 5)
-            self.connection_probe_failed = False
+            with self.setup_lock:
+                if (self.desktop is not desktop or cancel is not self.setup_cancel or cancel.is_set()
+                        or not self._renderer_current(desktop) or owner and owner != self.renderer_owner):
+                    raise BridgeUnavailable('Claude 连接已变化')
+                self.connection_probe_failed = False
         except Exception as exc:
             # A timed-out probe may still be writing via to_thread. Keep its
             # future and mailbox lock until that writer and its bounded RPC
             # finish, so a late read cannot overwrite the next request.
-            self.connection_probe_failed = True
+            with self.setup_lock:
+                if self.desktop is desktop and self.setup_cancel is cancel:
+                    self.connection_probe_failed = True
+                    self.probe_after = time.time()
             raise BridgeUnavailable('Claude 桌面连接暂未响应，请检查电脑端状态后重试；未重启客户端') from exc
 
     def close(self):

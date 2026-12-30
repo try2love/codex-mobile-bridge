@@ -8,6 +8,22 @@ from pathlib import Path
 from bridge.platforms.posix.desktop import terminate
 
 
+def process_started_at(pid, executable):
+    """Time of birth for this user's exact running image, including PID reuse."""
+    from bridge.platforms.macos.force_exit import Native
+    try:
+        info = Native().identity(pid)
+    except ProcessLookupError:
+        return None
+    if (info['pid'] != pid or info['uid'] != os.getuid() or info['ruid'] != os.getuid()
+            or info['zombie'] or info['image'] != str(Path(executable).resolve())):
+        return None
+    sec, usec = info['started']
+    if sec > 0 and 0 <= usec < 1_000_000:
+        return sec + usec / 1_000_000
+    raise ValueError('进程启动时间无法确认')
+
+
 def _process_rows():
     output = subprocess.run(['ps', '-ww', '-u', str(os.getuid()), '-o', 'pid=,comm='],
                             capture_output=True, text=True, encoding='utf-8', check=True, timeout=10,

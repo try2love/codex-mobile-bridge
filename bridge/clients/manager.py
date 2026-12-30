@@ -3734,7 +3734,7 @@ class DesktopSessions:
             return self.toggle_client({'provider': 'claude', 'enabled': True})
         from bridge.clients.lifecycle import inspect_client, launch_client
         with self.client_lock, self._changing('claude'):
-            if not restart and self.adapters['claude'].status().get('connected') is True:
+            if not restart and self.adapters['claude'].status(recover=False).get('connected') is True:
                 return self.clients(refresh=True)
             descriptor = self._descriptor('claude')
             if restart:
@@ -3763,7 +3763,7 @@ class DesktopSessions:
             if not self.config.get('enabled', {}).get('claude', False):
                 raise ValueError('Claude Desktop 接入已关闭，请先开启原电脑接入')
             adapter = self.adapters['claude']
-            if adapter.status().get('connected'):
+            if adapter.status(recover=False).get('connected'):
                 try:
                     adapter.check_connection()
                 except BridgeUnavailable:

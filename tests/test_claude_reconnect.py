@@ -30,6 +30,112 @@ class ClaudeConnectionProbe(unittest.TestCase):
             'generation': self.desktop.generation, 'timestamp': time.time(), 'connected': True,
             'connectorRevision': CONNECTOR_REVISION, 'surfaces': {'code': ['mobileList', 'getAll']}, **value}))
 
+    def watch_owner(self):
+        def patched(mock):
+            self.addCleanup(mock.stop)
+            return mock.start()
+        self.adapter.discovery = {'autoConnect': True, 'installed': True, 'automaticConnection': 'native-console'}
+        self.adapter.native_descriptor = lambda: {'id': 'claude', 'installed': True,
+            'executable': '/fixture/Claude', 'dataDirectory': '/fixture/profile'}
+        patched(patch('bridge.clients.claude.adapter.sys.platform', 'darwin'))
+        self.inspect = patched(patch('bridge.clients.lifecycle.inspect_client',
+            return_value={'running': True, 'unknown': False, 'mainPids': [17]}))
+        self.birth = patched(patch('bridge.platforms.macos.desktop.process_started_at',
+                                             return_value=time.time() - 30))
+        self.native = patched(patch('bridge.clients.claude.adapter.native_action'))
+
+    def test_new_process_with_same_pid_cannot_inherit_signed_heartbeat_or_clear_write(self):
+        self.watch_owner()
+        self.reply({'timestamp': time.time() - 9, 'seq': 0})
+        generation = self.desktop.generation
+        self.assertTrue(self.adapter.status()['connected'])
+        self.assertTrue(self.adapter.status()['connected'])
+        self.inspect.assert_called_once()
+        self.desktop.unconfirmed_mutations.add(17)
+        self.birth.return_value = time.time() - 1
+        self.assertFalse(self.adapter.status()['connected'])
+        self.assertFalse(self.desktop.connected)
+        self.reply({'seq': 0})
+        self.assertFalse(self.adapter.status()['connected'])
+        self.assertEqual(self.desktop.unconfirmed_mutations, {17})
+        self.assertEqual(self.desktop.generation, generation)
+        with self.assertRaisesRegex(ValueError, '未确认'):
+            self.adapter.reconnect()
+        self.native.assert_not_called()
+
+    def test_recycled_pid_during_read_does_not_authorize_the_successor(self):
+        self.watch_owner()
+        self.assertTrue(self.adapter.status()['connected'])
+        async def delayed(*args, **kwargs):
+            self.birth.return_value = time.time() - 1
+            self.reply({'seq': 1, 'done': True, 'result': []})
+        with patch.object(self.desktop, 'call', side_effect=delayed):
+            with self.assertRaises(BridgeUnavailable):
+                self.adapter.check_connection()
+        self.assertFalse(self.adapter.status()['connected'])
+        self.assertIsNone(self.adapter.setup_thread)
+        self.native.assert_not_called()
+
+    def test_absent_owner_fences_old_read_and_ambiguous_inventory_never_replays(self):
+        self.watch_owner()
+        self.inspect.return_value = {'running': False, 'mainPids': [], 'unknown': False}
+        self.assertFalse(self.adapter.status()['connected'])
+        self.assertFalse(self.desktop.connected)
+        self.inspect.return_value = {'running': True, 'mainPids': [2, 3], 'unknown': True}
+        self.reply({'seq': 0})
+        self.assertFalse(self.adapter.status()['connected'])
+        self.assertIsNone(self.adapter.setup_thread)
+        self.native.assert_not_called()
+
+    def test_new_owner_requires_one_signed_reply_and_never_takes_focus(self):
+        self.watch_owner()
+        self.reply({'timestamp': time.time() - 9})
+        self.birth.return_value = time.time() - 1
+        self.assertFalse(self.adapter.status()['connected'])
+        self.reply({'seq': 0})
+        self.assertFalse(self.adapter.status()['connected'])
+        deadline = time.monotonic() + 1
+        while time.monotonic() < deadline:
+            packet = json.loads((self.adapter.directory/'request.json').read_text())
+            request = json.loads(packet['payload'])
+            if request['type'] == 'request':
+                break
+            time.sleep(.01)
+        self.assertEqual(request.get('method'), 'mobileList')
+        self.assertFalse(self.adapter.status()['connected'])
+        self.reply({'seq': request['seq'], 'done': True, 'result': {}})
+        self.adapter.setup_thread.join(2)
+        self.assertTrue(self.adapter.status()['connected'])
+        self.assertEqual(self.desktop.seq, 1)
+        self.native.assert_not_called()
+
+    def test_expired_heartbeat_same_process_and_manual_setup_cannot_trigger_automatic_ui(self):
+        self.watch_owner()
+        self.assertTrue(self.adapter.status()['connected'])
+        self.reply({'timestamp': time.time() - 25})
+        self.assertFalse(self.adapter.status()['connected'])
+        self.reply({'seq': 0})
+        self.adapter.connection_probe_failed = True
+        with patch.object(self.adapter, 'setup_thread', threading.current_thread()):
+            self.assertFalse(self.adapter.status()['connected'])
+        self.adapter.cancel()
+        self.assertFalse(self.adapter.status()['connected'])
+        self.assertIsNone(self.adapter.setup_thread)
+        self.native.assert_not_called()
+
+    def test_same_pid_with_other_image_or_user_is_not_the_desktop_owner(self):
+        from bridge.platforms.macos.desktop import process_started_at
+        from bridge.platforms.macos import force_exit
+        import os
+        executable = Path(self.temp.name).resolve()/'Claude'
+        with patch.object(force_exit, 'Native') as native, patch.object(os, 'getuid', create=True, return_value=6):
+            info = dict(pid=42, uid=6, ruid=6, image=str(executable), zombie=False, started=(391, 500000))
+            native.return_value.identity.return_value = info
+            self.assertEqual(process_started_at(42, executable), 391.5)
+            for key, mismatch in [('uid', 1), ('pid', 1), ('ruid', 1), ('image', '/foreign'), ('zombie', True)]:
+                native.return_value.identity.return_value = {**info, key: mismatch}
+                self.assertIsNone(process_started_at(42, executable))
+
     def test_current_connector_must_answer_a_real_signed_read(self):
         self.adapter.connection_probe_failed = True
         seen = []
