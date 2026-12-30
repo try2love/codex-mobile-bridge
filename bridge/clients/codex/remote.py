@@ -297,9 +297,10 @@ class RemoteStore:
     def history_revision(self, thread_id):
         return self.call('history_revision', {'thread_id': thread_id})
 
-    def history_if_changed(self, thread_id, known_revision, turn_limit, item_limit):
+    def history_if_changed(self, thread_id, known_revision, turn_limit, item_limit, recent_bytes=None):
         return self.call('history_if_changed', dict(thread_id=thread_id, known_revision=known_revision,
-                                                     turn_limit=turn_limit, item_limit=item_limit))
+                                                    turn_limit=turn_limit, item_limit=item_limit,
+                                                    recent_bytes=recent_bytes))
 
     def question_replies(self, thread_id):
         return self.call('question_replies', {'thread_id': thread_id})

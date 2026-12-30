@@ -1269,12 +1269,22 @@ class SessionStore:
     def history_revision(self, thread_id):
         return self.history_status(thread_id)['revision']
 
-    def history_if_changed(self, thread_id, known_revision, turn_limit, item_limit):
+    @staticmethod
+    def initial_turn_limit(revision, turn_limit, recent_bytes):
+        # A large rollout may have one very expensive preceding turn. Read
+        # the current turn first and let the timeline request older turns.
+        if (recent_bytes and isinstance(revision, list) and len(revision) == 5
+                and type(revision[2]) is int and revision[2] >= recent_bytes):
+            return 1
+        return turn_limit
+
+    def history_if_changed(self, thread_id, known_revision, turn_limit, item_limit, recent_bytes=None):
         """One remote round trip. Keep the pre-read revision so a concurrent append stays visible."""
         revision = self.history_revision(thread_id)
         if known_revision is not None and revision == known_revision:
             return revision, None
-        return revision, self.history(thread_id, turn_limit=turn_limit, item_limit=item_limit)
+        limit = SessionStore.initial_turn_limit(revision, turn_limit, recent_bytes)
+        return revision, self.history(thread_id, turn_limit=limit, item_limit=item_limit)
 
     def history_status(self, thread_id, *, include_usage=False, known_revision=None, include_turns=False, verify_edge=False):
         rollout = Path(self.get(thread_id)['rollout_path']).resolve()

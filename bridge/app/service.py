@@ -133,6 +133,7 @@ class LiveSession:
         self.remote_revision_at = 0
         self.remote_revision = None
         self.sync_history_item_limit, self.sync_history_turn_limit = 40, 2
+        self.sync_recent_item_limit = self.sync_history_item_limit
         self.timeline_limit = 40
         self.timeline_source = None
         self.timeline_source_limit = None
@@ -5855,6 +5856,8 @@ class Bridge:
     def _sync_history_source(self, session, mode, options):
         # History synchronization is passive. Use the already established owner
         # or bounded persistent history; explicit control reconnect is separate.
+        adaptive = mode == 'recent' and options.get('adaptive') and not options.get('turnLimit')
+        recent_bytes = history_sync.RECENT_SCAN_BYTES if adaptive else None
         with session.condition:
             refresh = not session.connected and (not session.history_state or mode in ('watch', 'recent'))
             saved_limit = max(session.history_limit, session.sync_history_turn_limit)
@@ -5862,12 +5865,14 @@ class Bridge:
             revision = session.sync_history_revision
             remote_recent = mode == 'recent' and refresh and isinstance(self.store, RemoteStore)
             known_revision = revision if session.history_state else None
+            if adaptive and (refresh or not session.history_state):
+                item_limit = session.sync_recent_item_limit
         initial_history = None
         if mode in ('watch', 'recent') or refresh:
             try:
                 if remote_recent:
                     revision, initial_history = self.store.history_if_changed(
-                        session.id, known_revision, saved_limit, item_limit)
+                        session.id, known_revision, saved_limit, item_limit, recent_bytes)
                 else:
                     revision = self._recent_revision(session) if mode == 'recent' else self.store.history_revision(session.id)
             except FileNotFoundError:
@@ -5885,6 +5890,9 @@ class Bridge:
                 if mode == 'recent' and session.connected and session.sync_history_revision != revision:
                     live = session.timeline_view(True, sync_history=True)
                     refresh = not live.get('turns') and not live.get('historyComplete')
+                if refresh and adaptive:
+                    saved_limit = SessionStore.initial_turn_limit(revision, saved_limit, recent_bytes)
+                    item_limit = session.sync_recent_item_limit
         if mode == 'watch':
             return revision
         expanding = False
@@ -5902,6 +5910,8 @@ class Bridge:
                 with session.condition:
                     session.sync_history_turn_limit = max(session.sync_history_turn_limit, saved_limit)
                     session.sync_history_item_limit = max(session.sync_history_item_limit, item_limit)
+                    if adaptive and saved.get('historyReadSource') in ('native-index', 'native-index-retained'):
+                        session.sync_recent_item_limit = item_limit
                     if session.history_state != saved:
                         session.set_history(saved)
                     elif expanding:

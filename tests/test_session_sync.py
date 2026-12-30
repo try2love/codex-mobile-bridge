@@ -1140,6 +1140,10 @@ class CodexProviderSyncTests(unittest.TestCase):
             self.assertEqual(sum(sync.primary(row) for row in first['rows']), 20)
             self.assertEqual(first['rows'], second['rows'])
             self.assertEqual([call.args[1]['known_revision'] for call in transport.call_args_list], [None, ['v1']])
+            self.assertIsNone(transport.call_args.args[1]['recent_bytes'])
+            self.bridge.timeline_read(session.id, 'sync', sync_mode='recent', adaptive=True)
+            self.assertEqual(transport.call_count, 3)
+            self.assertEqual(transport.call_args.args[1]['recent_bytes'], sync.RECENT_SCAN_BYTES)
             attach.assert_not_called()
 
     def test_connected_recent_reads_latest_recorded_usage_without_loading_history(self):
@@ -1227,6 +1231,38 @@ class CodexProviderSyncTests(unittest.TestCase):
             self.assertEqual(history.call_count, 2)
             self.assertEqual(sum(sync.primary(r) for r in older['rows']), 100)
             self.assertEqual(older['rows'][-1]['text'], 'answer-63')
+
+    def test_large_rollout_fallback_starts_with_one_complete_turn_after_paging(self):
+        from bridge.app.service import LiveSession
+        session = LiveSession(test_bridge.THREAD)
+        turns = raw_example()[-3:]
+        turns[-1]['items'][1:1] = [
+            {'id': f'step-{i}', 'type': 'commandExecution', 'command': 'echo'} for i in range(160)]
+        revision = [1, 2, sync.RECENT_SCAN_BYTES + 1, 3, 4]
+        reads = []
+        def history(thread, *, turn_limit, item_limit):
+            reads.append((turn_limit, item_limit))
+            return {'id': thread, 'turns': copy.deepcopy(turns[-turn_limit:]),
+                    'turnsPagination': {'hasLoadedOldest': turn_limit >= len(turns)}}
+        def recent(**kwargs):
+            return self.bridge.timeline_read(session.id, 'sync', sync_mode='recent', adaptive=True, **kwargs)
+        with patch.object(self.bridge, 'session', return_value=session), \
+                patch.object(self.bridge.store, 'history_revision', side_effect=lambda *_: revision[:]), \
+                patch.object(self.bridge.store, 'history', side_effect=history):
+            first = recent()
+            self.assertTrue(first['hasMore'])
+            self.assertEqual(reads, [(1, 40)])
+            old = self.bridge.timeline_read(session.id, 'sync', sync_mode='older', before=first['before'])
+            self.assertEqual(old['rows'][-1]['text'], 'answer-63')
+            self.assertTrue(recent(ifVersion=first['version'])['notModified'])
+            self.assertEqual(len(reads), 2)
+            session.sync_history_item_limit = 8960
+            revision[2] += 1
+            turns[-1]['items'][-1]['text'] = 'more'
+            latest = recent(known={row['key']: row['version'] for row in first['index']})
+            self.assertEqual([row['text'] for row in latest['rows']], ['more'])
+            self.assertEqual(reads[-1], (1, 40))
+            self.assertEqual(len(recent(turnLimit=2)['turns']), 2)
 
     def test_growing_item_index_never_multiplies_rollout_turn_budget(self):
         calls = []
