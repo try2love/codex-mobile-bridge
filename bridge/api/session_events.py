@@ -82,7 +82,7 @@ class ReplyReader:
 
 def reader(server, scope, target, host, read, options):
     if (scope[3] != 'local' or server.auth.config.get('mode') == 'none' or
-            set(options) - {'ifVersion', 'known', 'prefix', 'adaptive'}):
+            set(options) - {'ifVersion', 'known', 'prefix', 'adaptive', 'tip'}):
         return None
     epoch = getattr(target, 'binding_epochs', {}).get(scope[1])
     return ReplyReader(View(server, scope, target, epoch, host, read, options.get('adaptive', False)))

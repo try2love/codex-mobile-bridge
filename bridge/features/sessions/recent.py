@@ -95,7 +95,7 @@ class ReplyFrame:
         index = page.get('index')
         if (not cursor or not frame or not index or len(index) > 100 or
                 not page.get('version') or not page.get('sourceVersion') or page.get('reset') or
-                page.get('requests') or page.get('deleted') or page.get('pending')):
+                page.get('requests') or page.get('deleted') or page.get('pending') or page.get('processTip')):
             return None
         running = [row['key'] for row in index if row.get('role') == 'assistant'
                    and row.get('turnStatus') in ('active', 'inProgress')]

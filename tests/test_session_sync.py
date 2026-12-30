@@ -134,6 +134,61 @@ class IncrementalBodyTests(unittest.TestCase):
 
 
 class TimelineSyncTests(unittest.TestCase):
+    def test_live_comment_can_travel_with_the_authorized_head_without_old_bodies(self):
+        def view(count, **meta):
+            return projection([{'id': 'active', 'status': 'inProgress', 'messages': [
+                {'role': 'user', 'id': 'q', 'kind': 'userMessage', 'text': 'prompt'},
+                *({'role': 'assistant', 'phase': 'commentary', 'kind': 'agentMessage',
+                   'id': str(i), 'text': f'update-{i}.'} for i in range(count))]}], **meta)
+        for count in (1, 19, 20, 100):
+            previous = sync.read(view(count), 'recent', adaptive=True)
+            last = previous['index'][-1]
+            key, base = last['key'], last['version']
+            mode, options = sync.parse_query({'adaptive': ['1'], 'tip': [key + ':' + base]})
+            now = view(count + 1)
+            current = sync.read(now, mode, **options)
+            result = current.pop('processTip')
+            self.assertEqual(current, sync.read(now, 'recent', adaptive=True))
+            self.assertEqual((result['key'], result['base'], result['version']), (key, base, current['index'][-1]['version']))
+            known = {r['key']: r['version'] for r in now.process_groups[key][-20:-1]}
+            expected = sync.read(now, 'process', key=key, after='latest', known=known)
+            self.assertEqual(result['page'], expected)
+            self.assertEqual([r['text'] for r in expected['rows']], [f'update-{count}.'])
+            self.assertNotIn(f'update-{count-1}.', json.dumps(result))
+            self.assertTrue(sync.pack_recent({**current, 'processTip': result}, None, {})['processTip'])
+            with_tip = sync.reference_rows(now, {**current, 'processTip': result})
+            self.assertIn(f'update-{count}.', [r['text'] for r in with_tip])
+            for source in (view(count), view(count - 1), view(count + 2),
+                           view(count + 1, requests=[{'id': 'approval'}]),
+                           view(count + 1, syncControl={'requests': [{'id': 'approval'}]})):
+                self.assertNotIn('processTip', sync.read(source, mode, **options))
+
+    def test_live_process_hint_does_not_select_history_or_unverified_changes(self):
+        def turn(size, **extra):
+            return {'id': 't', 'status': 'inProgress', 'messages': [
+                {'role': 'user', 'id': 'u', 'kind': 'userMessage', 'text': 'q'},
+                *({'role': 'assistant', 'phase': 'commentary', 'kind': 'agentMessage',
+                   'id': str(i), 'text': 'x', **(extra if i == size-1 else {})} for i in range(size))]}
+        group = sync.read(projection([turn(1)]), 'recent')['index'][-1]
+        key, base = group['key'], group['version']
+        hint = {'adaptive': ['1'], 'tip': [key + ':' + base]}
+        mode, options = sync.parse_query(hint)
+        source = projection([turn(2)])
+        for query in ({'tip': hint['tip']}, {**hint, 'tip': ['bad']}, {**hint, 'mode': ['watch']},
+                      {**hint, 'tip': hint['tip'] * 2}):
+            with self.assertRaises(ValueError):
+                sync.parse_query(query)
+        for opts in ({'indexOnly': True}, {'omitTurn': ['t']}, {'turnLimit': 1},
+                     {'known': {key: source.conversation_rows[-1]['version']}},
+                     {'tip': (key, '0' * 24)}, {'tip': ('process-' + '0' * 24, base)}):
+            self.assertNotIn('processTip', sync.read(source, mode, **{**options, **opts}))
+        edited = turn(2)
+        edited['messages'][1]['text'] = 'replaced'
+        for turns in ([edited], [turn(2), {**turn(1), 'id': 'later'}], [{**turn(2), 'status': 'completed'}],
+                      [turn(2, attachments=[{'path': '/private', 'type': 'file'}])],
+                      [turn(2, text='字' * 401)], [turn(2, phase='final_answer')], [turn(2, role='activity')]):
+            self.assertNotIn('processTip', sync.read(projection(turns), mode, **options))
+
     def test_sync_only_projection_keeps_row_versions_without_legacy_diffs(self):
         legacy, current = Timeline(), Timeline(track_changes=False)
         turns = example_turns()[-3:]

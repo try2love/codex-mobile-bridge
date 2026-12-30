@@ -14,6 +14,7 @@ from bridge.features.sessions.review_context import ReviewCache
 
 PAGE_BYTES = 192 * 1024
 TEXT_PREVIEW = 8000
+PROCESS_TEXT_BYTES = 1200
 DETAIL_CHARS = 16000
 
 
@@ -316,10 +317,7 @@ class Timeline:
                 self.conversation_rows[-1]['sleep'] = row['sleep']
         for row in self.conversation_rows:
             if row.get('processCursor'):
-                entries = [(r['key'], r['version'], r.get('status'), r.get('title'), r.get('toolName'),
-                            r.get('timestamp'), r.get('model'), r.get('effort'))
-                           for r in self.process_groups[row['key']]]
-                row['version'] = hashlib.sha256(encoded(entries)).hexdigest()[:24]
+                row['version'] = process_version(self.process_groups[row['key']])
         self.conversation_positions = {row['key']: i for i, row in enumerate(self.conversation_rows)}
         self.meta = {k: v for k, v in view.items() if k != 'turns'}
         self.meta['latestUserTurnId'] = next((t['id'] for t in reversed(view['turns'])
@@ -470,7 +468,7 @@ class Timeline:
                 elif sources and row.get('kind') == 'commandExecution':
                     text = sources[0].get('command') or ''
                 plain = row['role'] in ('assistant', 'reasoning', 'user') or row.get('kind') in ('step', 'reasoning', 'todo/write', 'plan')
-                cap = 1200 if plain else 180
+                cap = PROCESS_TEXT_BYTES if plain else 180
                 preview = text.encode()[:cap].decode(errors='ignore') if isinstance(text, str) else ''
                 # Opaque tool bodies, image evidence and large payloads remain
                 # on the item detail route. Do not forward unresolved paths.
@@ -519,6 +517,12 @@ def process_row(row):
     return (row.get('role') in ('activity', 'reasoning') or row.get('kind') == 'reasoning'
             or row.get('role') == 'user' and row.get('interaction') == 'response'
             or row.get('role') == 'assistant' and row.get('phase') == 'commentary')
+
+
+def process_version(rows):
+    entries = [(r['key'], r['version'], r.get('status'), r.get('title'), r.get('toolName'),
+                r.get('timestamp'), r.get('model'), r.get('effort')) for r in rows]
+    return hashlib.sha256(encoded(entries)).hexdigest()[:24]
 
 
 def process_key(row, boundary):

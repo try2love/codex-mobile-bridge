@@ -5,7 +5,7 @@ import time
 from functools import wraps
 
 from .stream_json import StoredString, text_length
-from .timeline import DETAIL_CHARS, PAGE_BYTES, assistant_output, encoded
+from .timeline import DETAIL_CHARS, PAGE_BYTES, PROCESS_TEXT_BYTES, assistant_output, encoded, process_version
 
 _ITEM = re.compile(r'(?:[0-9a-f]{24}-(?:[0-9]+|error)|process-[0-9a-f]{24})\Z')
 _VERSION = re.compile(r'[0-9a-f]{24}\Z')
@@ -31,7 +31,8 @@ def digest(value):
 def parse_query(query):
     mode = query.get('mode', ['recent'])[0]
     fields = {
-        'recent': {'limit', 'turnLimit', 'ifVersion', 'known', 'omitTurn', 'indexOnly', 'heldText', 'frame', 'follow', 'resume', 'adaptive'},
+        'recent': {'limit', 'turnLimit', 'ifVersion', 'known', 'omitTurn', 'indexOnly', 'heldText', 'frame', 'follow',
+                   'resume', 'adaptive', 'tip'},
         'older': {'limit', 'before', 'ifVersion', 'known', 'omitTurn', 'indexOnly'},
         'range': {'limit', 'start', 'end', 'ifVersion', 'known', 'omitTurn', 'indexOnly'},
         'process': {'key', 'limit', 'before', 'after', 'ifVersion', 'known', 'indexOnly'},
@@ -52,7 +53,11 @@ def parse_query(query):
         if len(values) != 1 or not values[0]:
             raise ValueError('无效同步参数')
         value = values[0]
-        if name == 'scan':
+        if name == 'tip':
+            if 'adaptive' not in query or not re.fullmatch(r'process-[0-9a-f]{24}:[0-9a-f]{24}', value):
+                raise ValueError('无效同步参数')
+            value = tuple(value.split(':'))
+        elif name == 'scan':
             if not re.fullmatch(r'[0-9a-f]{32}', value):
                 raise ValueError('无效同步续页')
         elif name == 'fileContext':
@@ -478,6 +483,8 @@ def reference_rows(timeline, result):
     """File metadata follows the authorized page, including reused text rows."""
     rows = [timeline.rows[timeline.positions[item['key']]] for item in result['index']
             if item['key'] in timeline.positions]
+    if 'processTip' in result:
+        rows.extend(timeline.rows[timeline.positions[item['key']]] for item in result['processTip']['page']['index'])
     # Resolve links that span the join without scanning the entire reply.
     for row in result.get('rows', ()):
         if row.get('bodyTail'):
@@ -532,6 +539,35 @@ def process(timeline, *, key, before=None, after=None, limit=20, known=None, ifV
     return {**_reply_prefixes(timeline, page, known, prefix),
             **({'indexOnly': True} if indexOnly else {}), 'previous': result['previous'], 'next': result['next'], 'hasEarlier': bool(result['previous']),
             'hasMore': bool(result['next']), 'deleted': deleted, 'files': []}
+
+
+def _process_tip(timeline, result, tip):
+    """Only combine a new comment with its currently visible, authorized group."""
+    key, base = tip
+    index = result.get('index')
+    if (not index or index[-1]['key'] != key or index[-1].get('turnStatus') != 'inProgress'
+            or index[-1]['version'] == base or timeline.meta.get('requests')
+            or (timeline.meta.get('syncControl') or {}).get('requests')):
+        return
+    rows = timeline.process_groups.get(key)
+    if not rows or len(rows) < 2:
+        return
+    last = rows[-1]
+    if (last['role'] != 'assistant' or last.get('phase') != 'commentary' or not last.get('text')
+            or last.get('truncated') or len(last['text'].encode()) > PROCESS_TEXT_BYTES
+            or last.get('interaction') or last.get('agentEvent')
+            or any(row.get('attachments') or row['key'] in timeline.image_views for row in rows[-20:])
+            or process_version(rows[:-1]) != base):
+        return
+    # A validator for the full old group proves the other nineteen entries.
+    # Do not extend the process window with unrelated resident row hints.
+    known = {row['key']: row['version'] for row in rows[-20:-1]}
+    tail = process(timeline, key=key, after='latest', known=known)
+    if (len(tail['rows']) != 1 or tail['rows'][0]['truncated'] or not tail['rows'][0]['text']
+            or len(encoded(tail)) > 16 * 1024):
+        return
+    result['processTip'] = {'key': key, 'base': base, 'version': index[-1]['version'],
+                            'page': {**tail, 'bodySync': 1}}
 
 
 def with_file_context(read):
@@ -652,10 +688,15 @@ def read(timeline, mode, **options):
         return body(timeline, **options)
     if mode == 'watch':
         return watch(timeline, **options)
+    tip = options.pop('tip', None)
     result = page(timeline, mode, **options)
     result['bodySync'] = 1
     if mode == 'recent':
         result['sourceVersion'] = watch(timeline, adaptive=options.get('adaptive', False))['version']
+        if (tip and options.get('adaptive') and not options.get('turnLimit') and not options.get('indexOnly')
+                and not options.get('omitTurn') and not result.get('notModified')
+                and (options.get('known') or {}).get(tip[0], tip[1]) == tip[1]):
+            _process_tip(timeline, result, tip)
     return result
 
 
