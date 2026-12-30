@@ -223,6 +223,7 @@ for(const switching of [false,true])test('a path replacement releases only old s
   path('a');await f.open();
   const api=f.window.apiForTest;
   const stalled=api('/api/sessions/stale/sync',undefined,undefined,undefined,false,'recent');
+  const cancelled=assert.rejects(stalled,{code:'page_read_cancelled'});
   const write=api('/api/sessions/id/stop',{});path('b');
   const newer=api('/api/sessions/current/sync',undefined,undefined,undefined,false,'recent');
   const [old,action,fresh]=f.requests;
@@ -237,7 +238,7 @@ for(const switching of [false,true])test('a path replacement releases only old s
   assert.ok(!action.options.signal?.aborted);
   assert.equal(fresh.options.signal.aborted,false);
   f.respond(old,{});f.respond(fresh,{});f.respond(action,{});
-  await assert.rejects(stalled,{code:'page_read_cancelled'});
+  await cancelled;
   await Promise.all([newer,write]);
   assert.equal(f.requests.filter(r=>r.url.endsWith('/stop')).length,1);
   f.close();
