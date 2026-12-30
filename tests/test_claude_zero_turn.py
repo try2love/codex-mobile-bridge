@@ -18,6 +18,9 @@ class FirstConnection(unittest.TestCase):
     def test_definite_staging_failure_recovers_without_a_session_or_model(self):
         self.check_first_connection(first_save='reject')
 
+    def test_empty_native_stage_receipt_retries_without_reusing_a_session(self):
+        self.check_first_connection(first_save='no-path')
+
     def check_first_connection(self, first_save=''):
         with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as temp:
             root = Path(temp)
