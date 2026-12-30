@@ -1463,6 +1463,7 @@ async function openChat(id,host="local",{fromList=false}={}){
     chatTimeline.openGeneration=openGeneration;
     workbench.select(workbench.current?.chatId===workbench.current?.id?'chat':'child:'+id);
     $('app').classList.add('chat-open');
+    syncCodexOfflineComposer();
     // Resume the retained listener before layout and read receipts. The
     // class observer will see the same selection and reuse its subscription.
     window.BridgeUpdates?.sync?.();

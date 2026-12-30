@@ -1392,6 +1392,24 @@ test.describe('touch composer controls', () => {
   }
 });
 
+test('a retained Codex chat restores the draft editor when reopened from the offline list', async ({ page }) => {
+  await page.evaluate(async () => {
+    currentId = 'offline-return';
+    currentHost = 'local';
+    clientNavigation.provider = 'codex';
+    chatTimeline = { abort: new AbortController() };
+    workbench.select = () => {};
+    loadList = async () => {};
+    document.getElementById('back').click();
+    OfflineChatReader.enableHot(async () => ({ sessions: [] }));
+    await openChat(currentId, currentHost);
+  });
+  await expect(page.locator('#message')).toBeVisible();
+  await expect(page.locator('#message')).toBeEditable();
+  await expect(page.locator('#message')).toHaveValue('保留草稿与光标');
+  await expect(page.locator('#composer')).toHaveAttribute('data-offline-composer', '');
+});
+
 test('reconnecting clears only the offline draft read warning', async ({ page }) => {
   const warnings = await page.evaluate(async () => {
     const toolbar = __toolbarTest.main, store = window.BridgeOfflineComposer;
