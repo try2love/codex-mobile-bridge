@@ -2145,7 +2145,7 @@ class DesktopSessions:
                     if newest.get('_turnStream'):
                         # Even a wholly unresolved tail must wake a watcher on an edit.
                         watch_timeline.meta['syncSourceRevision'] = tail[0]
-                    watch_version = history_sync.watch(watch_timeline)['version']
+                    watch_version = history_sync.watch(watch_timeline, adaptive=options.get('adaptive', False))['version']
                     if mode == 'watch':
                         timeline = watch_timeline
 
@@ -2184,7 +2184,7 @@ class DesktopSessions:
                                     raise
                                 candidate = DesktopSessions._project_history(batches, newest, True, False)
                                 candidate.meta['syncPageUnavailable'] = True
-                                if history_sync.large_recent_start(candidate) is None:
+                                if history_sync.large_recent_start(candidate, adaptive=options.get('adaptive', False)) is None:
                                     raise
                                 timeline = candidate
                                 break

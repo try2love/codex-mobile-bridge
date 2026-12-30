@@ -178,7 +178,7 @@ class UpdateSubscriptionTests(unittest.TestCase):
         broker = self.server.updates
         token = 'a' * 24
         spec = dict(kind='session', provider='codex', host='local', entry='', id=support.THREAD)
-        path = f'/api/sessions/{support.THREAD}/sync?mode=recent&follow={token}'
+        path = f'/api/sessions/{support.THREAD}/sync?mode=recent&follow={token}&adaptive=1'
         text = 'initial'
         blocked = threading.Event()
         release = threading.Event()
@@ -193,6 +193,7 @@ class UpdateSubscriptionTests(unittest.TestCase):
 
         def read(sid, kind, sync_mode, **options):
             self.assertEqual((sid, kind, sync_mode), (support.THREAD, 'sync', 'recent'))
+            self.assertIs(options.get('adaptive'), True)
             page = sync.read(IncrementalBodyTests.live(text), sync_mode, **options)
             if options.get('known') and not blocked.is_set():
                 blocked.set()

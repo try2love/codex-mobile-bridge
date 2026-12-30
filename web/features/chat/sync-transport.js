@@ -223,10 +223,12 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
   const blocked=()=>note(signal?.aborted?'cancelled':target.authorized?.()===false?'unauthorized':'inactive');
   if(selected)note('read');
   const patch=mode==='body'&&params.fileIndex!==undefined;
+  const cache=window.BridgeChatSyncCache;
   const fetchPage=async known=>{
     let scan='',restarted=false,expanded=false;
     while(!signal?.aborted&&active()&&(!target.authorized||target.authorized())){
       const query=new URLSearchParams({mode,...params});
+      if((mode==='recent'||mode==='watch')&&cache?.adaptiveSync)query.set('adaptive','1');
       for(const [key,value] of known||[])query.append(key,value);
       if(scan)query.set('scan',scan);
       if(mode==='recent'&&target.follow&&window.BridgeUpdates?.canFollow?.()){
@@ -242,6 +244,9 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
       let value;
       try{value=await target.request(target.url+(target.url.includes('?')?'&':'?')+query,undefined,signal,target.authorized,false,selected);}
       catch(error){
+        if(error.status===400&&query.has('adaptive')){
+          cache.adaptiveSync=false;scan='';continue;
+        }
         if(error.status!==400||!query.has('follow'))throw error;
         target.follow=null;continue; // Gateway downgraded during this login.
       }
@@ -269,12 +274,7 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
     note('offline-read');
     return reader.request(target.url+(target.url.includes('?')?'&':'?')+query);
   }
-  if(mode==='watch'){
-    if(signal?.aborted||!active()||target.authorized&&!target.authorized())return null;
-    const query=new URLSearchParams({mode,...params});
-    return target.request(target.url+(target.url.includes('?')?'&':'?')+query,undefined,signal,target.authorized);
-  }
-  const cache=window.BridgeChatSyncCache;
+  if(mode==='watch')return fetchPage();
   // File patches have their own cursor and storage. Keep normal body lookups,
   // validators and background prefetch away from this explicitly viewed file.
   if(patch){

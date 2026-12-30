@@ -172,6 +172,9 @@
     async bind(auth){
       const sync=auth?.sessionSync,valid=sync?.version===1&&/^[a-f0-9]{32}$/.test(sync.gatewayId)&&/^[a-f0-9]{64}$/.test(sync.identity);
       this.sessionEvents=valid&&auth.sessionEvents===1;
+      // Old pages defer controls together with disjoint history. Negotiate
+      // narrower windows again on each connection, including a downgrade.
+      this.adaptiveSync=valid&&auth.adaptiveSync===1;
       // The v1 cache namespace predates bounded recent reads. Only the
       // gateways advertising session subscriptions support both.
       this.prefetchTurns=valid&&Array.isArray(auth.updateTopics)&&auth.updateTopics.includes('session');

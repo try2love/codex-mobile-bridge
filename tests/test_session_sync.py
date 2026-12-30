@@ -150,6 +150,23 @@ class TimelineSyncTests(unittest.TestCase):
         self.assertEqual(len(legacy.changes(2, legacy.epoch, None)['rows']), 1)
         self.assertTrue(current.changes(2, current.epoch, None, paged=True)['reset'])
 
+    def test_narrower_windows_require_a_client_that_updates_controls_across_gaps(self):
+        turns = example_turns()[-2:]
+        turns[0]['messages'][1:1] = [
+            {'role': 'activity', 'kind': 'commandExecution', 'text': 'step', 'id': str(i)} for i in range(150)]
+        timeline = projection(turns)
+        legacy = sync.read(timeline, 'recent')
+        self.assertEqual(len(legacy['turns']), 2)
+        self.assertFalse(legacy['hasMore'])
+        mode, options = sync.parse_query({'mode': ['recent'], 'adaptive': ['1']})
+        recent = sync.read(timeline, mode, **options)
+        self.assertEqual([t['id'] for t in recent['turns']], ['turn-64'])
+        self.assertTrue(recent['hasMore'])
+        self.assertTrue(sync.read(timeline, 'watch', adaptive=True, ifVersion=recent['sourceVersion'])['notModified'])
+        for query in ({'adaptive': ['0']}, {'mode': ['older'], 'adaptive': ['1']}, {'adaptive': ['1', '1']}):
+            with self.assertRaises(ValueError):
+                sync.parse_query(query)
+
     def test_only_aligned_native_turns_can_supply_the_recent_window(self):
         orphan = {'role': 'user', 'id': 'orphan', 'text': 'a supplement'}
         start = {'_turnBoundary': 'start', 'turnId': 't', 'time': 123}
@@ -634,7 +651,7 @@ class DesktopProviderSyncTests(unittest.TestCase):
         for provider in ('claude', 'deepseek', 'zcode', 'antigravity'):
             with self.subTest(provider=provider):
                 manager = self.manager(provider, messages, revision='same')
-                recent = self.resume(manager, provider, 'recent')
+                recent = self.resume(manager, provider, 'recent', adaptive=True)
                 self.assertTrue(recent['hasMore'])
                 self.assertEqual([r['text'] for r in recent['rows'] if sync.primary(r)], ['latest', 'last'])
                 self.assertEqual(recent['before'], recent['rows'][0]['key'])
@@ -642,12 +659,12 @@ class DesktopProviderSyncTests(unittest.TestCase):
                 self.assertEqual([r['text'] for r in older['rows'] if sync.primary(r)], ['first', 'previous'])
                 self.assertFalse(older['hasMore'])
                 before = manager.call.call_count
-                again = self.resume(manager, provider, 'recent', ifVersion=recent['version'])
+                again = self.resume(manager, provider, 'recent', adaptive=True, ifVersion=recent['version'])
                 self.assertEqual(manager.call.call_count - before, 1)
                 self.assertTrue(again['notModified'])
                 self.assertEqual(again['rows'], [])
                 self.assertEqual(again['before'], recent['before'])
-                self.assertTrue(self.resume(manager, provider, 'watch', ifVersion=again['sourceVersion'])['notModified'])
+                self.assertTrue(self.resume(manager, provider, 'watch', adaptive=True, ifVersion=again['sourceVersion'])['notModified'])
 
     def test_native_events_join_before_assigning_supplements_or_publishing_a_large_tail(self):
         import io
@@ -1146,7 +1163,7 @@ class CodexProviderSyncTests(unittest.TestCase):
         def read(mode, **options):
             return self.bridge.timeline_read(test_bridge.THREAD, 'sync', sync_mode=mode, **options)
         with patch.object(self.bridge.store, 'history', side_effect=[saved, {'id': test_bridge.THREAD, 'turns': turns}]) as history:
-            recent = read('recent')
+            recent = read('recent', adaptive=True)
             self.assertEqual(history.call_count, 1)
             self.assertTrue(recent['hasMore'])
             self.assertEqual([r['text'] for r in recent['rows'] if sync.primary(r)], ['question-64', 'answer-64'])
@@ -1208,6 +1225,8 @@ class CodexProviderSyncTests(unittest.TestCase):
             session.connected = True
             session.changed()
         def read(mode, **kw):
+            if mode in ('recent', 'watch'):
+                kw['adaptive'] = True
             return self.bridge.timeline_read(session.id, 'sync', sync_mode=mode, **kw)
         with patch.object(self.bridge, 'session', return_value=session), patch.object(self.bridge, '_refresh_async'), \
                 patch.object(self.bridge.store, 'history', return_value=saved) as source:

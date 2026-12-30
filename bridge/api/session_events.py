@@ -28,6 +28,7 @@ class View:
     epoch: int | None
     host: str
     read: object
+    adaptive: bool = False
 
     def current(self):
         _, provider, entry, host, sid = self.scope
@@ -52,6 +53,8 @@ class View:
         # Reuse the exact, already resolved, passive HTTP reader. A stream can
         # neither name a route to invoke nor supply arguments to the reader.
         options = {'known': base.known, 'prefix': base.prefixes}
+        if self.adaptive:
+            options['adaptive'] = True
         page = notification_page(self.server, lambda: self.read(options), self.host, self.scope[-1])
         change = base.change(page, cursor)
         if change and self.current():
@@ -79,7 +82,7 @@ class ReplyReader:
 
 def reader(server, scope, target, host, read, options):
     if (scope[3] != 'local' or server.auth.config.get('mode') == 'none' or
-            set(options) - {'ifVersion', 'known', 'prefix'}):
+            set(options) - {'ifVersion', 'known', 'prefix', 'adaptive'}):
         return None
     epoch = getattr(target, 'binding_epochs', {}).get(scope[1])
-    return ReplyReader(View(server, scope, target, epoch, host, read))
+    return ReplyReader(View(server, scope, target, epoch, host, read, options.get('adaptive', False)))

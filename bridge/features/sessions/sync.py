@@ -31,12 +31,12 @@ def digest(value):
 def parse_query(query):
     mode = query.get('mode', ['recent'])[0]
     fields = {
-        'recent': {'limit', 'turnLimit', 'ifVersion', 'known', 'omitTurn', 'indexOnly', 'heldText', 'frame', 'follow', 'resume'},
+        'recent': {'limit', 'turnLimit', 'ifVersion', 'known', 'omitTurn', 'indexOnly', 'heldText', 'frame', 'follow', 'resume', 'adaptive'},
         'older': {'limit', 'before', 'ifVersion', 'known', 'omitTurn', 'indexOnly'},
         'range': {'limit', 'start', 'end', 'ifVersion', 'known', 'omitTurn', 'indexOnly'},
         'process': {'key', 'limit', 'before', 'after', 'ifVersion', 'known', 'indexOnly'},
         'body': {'key', 'offset', 'version', 'ifVersion', 'fileIndex', 'fileContext', 'blocks', 'reuse'},
-        'watch': {'ifVersion', 'waitMs'},
+        'watch': {'ifVersion', 'waitMs', 'adaptive'},
     }
     if mode in ('recent', 'older', 'range', 'process'):
         fields[mode].add('prefix')
@@ -63,7 +63,7 @@ def parse_query(query):
             if value != '1' or not {'frame', 'follow'} <= query.keys() or 'indexOnly' in query:
                 raise ValueError('无效同步窗口')
             value = True
-        elif name == 'indexOnly':
+        elif name in ('indexOnly', 'adaptive'):
             if value != '1':
                 raise ValueError('无效同步参数')
             value = True
@@ -196,7 +196,7 @@ def view_for_read(timeline, view, mode, options):
         if not (timeline.meta.get('syncWindow') and timeline.sequence == view['sequence']
                 and not needs_older(timeline, mode, options)):
             return view
-    elif mode not in ('recent', 'watch') or options.get('turnLimit'):
+    elif mode not in ('recent', 'watch') or not options.get('adaptive') or options.get('turnLimit'):
         return view
     turns = view['turns']
     remaining = RECENT_SCAN_ROWS
@@ -217,15 +217,14 @@ def view_for_read(timeline, view, mode, options):
     return view
 
 
-def large_recent_start(timeline):
+def large_recent_start(timeline, *, adaptive=False):
     """Prefer a stable tail to scanning more history to fill the recent quota."""
     # Text length is a lower bound on UTF-8 bytes for sources without offsets.
-    if (len(timeline.rows) < RECENT_SCAN_ROWS and not timeline.meta.get('syncWindow')
-            and not timeline.meta.get('syncPageUnavailable') and
-            max(timeline.source_chars, timeline.meta.get('syncScanBytes', 0)) < RECENT_SCAN_BYTES):
+    dense = adaptive and (len(timeline.rows) >= RECENT_SCAN_ROWS or timeline.meta.get('syncWindow'))
+    if (not dense and not timeline.meta.get('syncPageUnavailable')
+            and max(timeline.source_chars, timeline.meta.get('syncScanBytes', 0)) < RECENT_SCAN_BYTES):
         return None
-    if not (timeline.window_more or timeline.meta.get('historyComplete') is False
-            or len(timeline.rows) > RECENT_SCAN_ROWS):
+    if not (timeline.window_more or timeline.meta.get('historyComplete') is False or dense):
         return None
     source = timeline.conversation_rows
     start = None
@@ -239,13 +238,13 @@ def large_recent_start(timeline):
             continue
         if (row['key'] in timeline.initial_users and row.get('kind') != 'steeringUserMessage'
                 and row.get('interaction') not in ('response', 'steer', 'supplement')):
-            if len(timeline.rows) - timeline.positions[row['key']] > RECENT_SCAN_ROWS:
+            if adaptive and len(timeline.rows) - timeline.positions[row['key']] > RECENT_SCAN_ROWS:
                 return i if start is None else start
             start = i
     return start
 
 
-def select_page(timeline, mode, limit=20, before=None, start=None, end=None, turnLimit=None):
+def select_page(timeline, mode, limit=20, before=None, start=None, end=None, turnLimit=None, adaptive=False):
     """Return a contiguous projection, including the initial input of a cut turn."""
     source = timeline.conversation_rows
     positions = timeline.conversation_positions
@@ -270,7 +269,7 @@ def select_page(timeline, mode, limit=20, before=None, start=None, end=None, tur
         recent_turns = set(list(dict.fromkeys(row['turnId'] for row in source[:stop]))[-turnLimit:])
         first = next((i for i, row in enumerate(source[:stop]) if row['turnId'] in recent_turns), 0)
     elif mode == 'recent':
-        first = max(first, large_recent_start(timeline) or 0)
+        first = max(first, large_recent_start(timeline, adaptive=adaptive) or 0)
     if not before and first:
         first_turn = source[first]['turnId']
         initial = next((i for i, row in enumerate(source[:first])
@@ -629,7 +628,7 @@ def wait_for_watch(read, wait_ms, source=None):
             wait.close()
 
 
-def watch(timeline, *, ifVersion=None):
+def watch(timeline, *, ifVersion=None, adaptive=False):
     control = timeline.meta.get('syncControl', {key: timeline.meta.get(key) for key in
         ('status', 'connected', 'connecting', 'requests', 'goal', 'access', 'permissionMode', *CONTEXT_FIELDS)})
     if 'composerPrediction' in timeline.meta:
@@ -637,7 +636,7 @@ def watch(timeline, *, ifVersion=None):
     # Prefetch may deliberately include extra turns. It must return the
     # same watch version as a normal recent read of the same head.
     first = max(0, len(timeline.rows) - 20)
-    start = large_recent_start(timeline) if len(timeline.rows) > RECENT_SCAN_ROWS else None
+    start = large_recent_start(timeline, adaptive=True) if adaptive and len(timeline.rows) > RECENT_SCAN_ROWS else None
     if start:
         first = max(first, timeline.positions[timeline.conversation_rows[start]['key']])
     version = digest([timeline.meta.get('syncSourceRevision'), control,
@@ -656,7 +655,7 @@ def read(timeline, mode, **options):
     result = page(timeline, mode, **options)
     result['bodySync'] = 1
     if mode == 'recent':
-        result['sourceVersion'] = watch(timeline)['version']
+        result['sourceVersion'] = watch(timeline, adaptive=options.get('adaptive', False))['version']
     return result
 
 
@@ -685,7 +684,7 @@ def needs_older(timeline, mode, options):
         turns = list(dict.fromkeys(row['turnId'] for row in source))
         return len(turns) < options['turnLimit'] or (
             len(turns) == options['turnLimit'] and bool(timeline.meta.get('syncPartialHead')))
-    if mode == 'recent' and large_recent_start(timeline) is not None:
+    if mode == 'recent' and large_recent_start(timeline, adaptive=options.get('adaptive', False)) is not None:
         return False
     anchors = [row for row in source[:stop] if primary(row)]
     if len(anchors) < limit:

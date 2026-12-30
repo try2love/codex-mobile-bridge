@@ -16,6 +16,26 @@ async function fixture(){
  return {window:context.window,document:context.document,navigator:context.navigator,cache,scope,row,files,page,read:context.window.BridgeChatSync.read};
 }
 
+test('only negotiated recent and watch reads request adaptive windows, including a gateway downgrade',async()=>{
+ const {cache,read,page}=await fixture(),queries=[];
+ const target={url:'/sync',request:async path=>{
+   const query=new URL(path,'https://test.invalid').searchParams;
+   queries.push([query.get('mode'),query.get('adaptive')]);
+   if(query.has('adaptive')&&queries.length===5)throw Object.assign(Error('old gateway'),{status:400});
+   return query.get('mode')==='watch'?{version:'tail'}:page;
+ }};
+ await read(target,'recent');
+ const auth={sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)},listCacheIdentity:'fixture'};
+ await cache.bind({...auth,adaptiveSync:1});
+ for(const mode of ['recent','watch','older','recent','watch'])await read(target,mode);
+ assert.deepEqual(queries,[['recent',null],['recent','1'],['watch','1'],['older',null],
+   ['recent','1'],['recent',null],['watch',null]]);
+ await cache.bind({...auth,adaptiveSync:1});
+ await cache.bind(auth);
+ await read(target,'recent');
+ assert.deepEqual(queries.at(-1),['recent',null]);
+});
+
 test('a reused turn can finish without resending its text or keeping a stale wait',async()=>{
  const {cache,scope,row}=await fixture();
  const index={key:row.key,turnId:row.turnId,role:row.role,version:row.version,order:0};
