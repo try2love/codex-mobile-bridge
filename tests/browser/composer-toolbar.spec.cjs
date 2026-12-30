@@ -1392,6 +1392,32 @@ test.describe('touch composer controls', () => {
   }
 });
 
+test('reconnecting clears only the offline draft read warning', async ({ page }) => {
+  const warnings = await page.evaluate(async () => {
+    const toolbar = __toolbarTest.main, store = window.BridgeOfflineComposer;
+    const route = { provider: 'codex', host: 'local', session: 'draft-recovery' };
+    const draft = { read: () => ({ text: toolbar.input.value }) };
+    const warning = () => toolbar.status.hidden ? '' : toolbar.status.textContent;
+    store.get = async () => { throw Error('archive unavailable'); };
+    store.saveDraft = async () => { throw Error('write failed'); };
+    const open = () => toolbar.setOfflineRoute(route, true, draft);
+    const reconnect = () => toolbar.setOfflineRoute(route, false, draft);
+    open();
+    await new Promise(resolve => queueMicrotask(resolve));
+    const reading = warning();
+    reconnect();
+    const connected = warning();
+    open();
+    await new Promise(resolve => queueMicrotask(resolve));
+    toolbar.saveOfflineDraft();
+    await Promise.resolve();
+    reconnect();
+    return [reading, connected, warning()];
+  });
+  expect(warnings).toEqual(['离线草稿暂不可用', '', '离线草稿保存失败']);
+  await expect(page.locator('#message')).toHaveValue('保留草稿与光标');
+});
+
 for (const provider of ['codex', 'claude']) {
   test(`the ${provider} input survives browser disconnection and keeps draft B apart from outbox A`, async ({ page }) => {
     await page.route('**/api/__offline-probe', route => route.fulfill({ status: 503 }));

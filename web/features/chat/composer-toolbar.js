@@ -249,6 +249,10 @@ class ComposerToolbar {
     const key = route ? JSON.stringify(route) : '';
     const previous = this.offlineRoute;
     if (previous?.key === key && previous.offline === offline && previous.account === account && previous.writable === writable) return;
+    if (previous && this.statusRoute === previous) {
+      this.status.hidden = true;
+      this.statusRoute = null;
+    }
     this.outboxEditor?.close();
     const current = this.offlineRoute = route && feature && writable ? { key, route, offline, draft, account, writable, revision: 0 } : null;
     this.form.toggleAttribute('data-offline-composer', !!route && offline);
@@ -270,7 +274,7 @@ class ComposerToolbar {
       this.renderOutbox();
       this.requestSync();
     }).catch(() => {
-      if (this.offlineRoute === current && offline) this.showError(new Error('离线草稿暂不可用'));
+      if (this.offlineRoute === current && offline && !current.revision) this.showError(new Error('离线草稿暂不可用'), current);
     });
   }
 
@@ -489,7 +493,8 @@ class ComposerToolbar {
       ComposerUI.attribute(control, 'title', label);
     }
   }
-  showError(error) {
+  showError(error, route = null) {
+    this.statusRoute = route;
     this.status.textContent = ComposerUI.t(error.message);
     this.status.hidden = false;
     this.setCollapsed(false);
