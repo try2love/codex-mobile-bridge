@@ -3277,7 +3277,7 @@ class DesktopSessions:
         20-second heartbeat window after a restart is not a silent no-op. Any
         inspection failure keeps the current state; the watcher retries.
         """
-        if sys.platform != 'darwin' or self.instance is not None:
+        if sys.platform != 'darwin' or getattr(self, 'instance', None) is not None:
             return False
         adapter = adapter if adapter is not None else self.adapters.get('claude')
         if adapter is None or adapter.status().get('connected') is not True:
