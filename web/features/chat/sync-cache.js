@@ -104,9 +104,42 @@
   };
   const dayOf=stamp=>{if(!stamp)return '日期未知';const d=new Date(stamp);return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');};
   const pageKey=(mode,p)=>JSON.stringify([mode,...Object.entries(p||{}).filter(([key])=>!['version','ifVersion','known','omitTurn','turnLimit'].includes(key)).sort()]);
+  // Step order is local to a process. Only the latest reader can join
+  // additional contiguous rows preceding its window on the gateway.
+  const processLimit=params=>params.after==='latest'?100:Math.min(params.limit||20,100);
+  function processKeys(params,pages,page){
+    const steps=new Map();
+    for(const [key,value] of pages){
+      const [mode,...pairs]=JSON.parse(key);
+      if(mode!=='process'||Object.fromEntries(pairs).key!==params.key)continue;
+      for(const item of value.index||[])steps.set(item.key,item.order);
+    }
+    const latest=params.after==='latest',backward=latest||!!params.before;
+    const cursor=params.before||(!latest&&params.after),limit=processLimit(params);
+    const edge=cursor?steps.get(cursor):-1,direction=backward?-1:1;
+    if(edge===undefined){
+      const keys=(page?.index||[]).map(item=>item.key);
+      return backward?keys.reverse():keys;
+    }
+    return [...steps].filter(([,order])=>latest||direction*(order-edge)>0&&Math.abs(order-edge)<=limit)
+      .sort((a,b)=>direction*(a[1]-b[1])).slice(0,limit).map(([key])=>key);
+  }
+  function processHints(out,params,rows){
+    const held=new Set(out.getAll('known').map(value=>value.split(':')[0]));
+    const extra=out.toString();
+    let size=new URLSearchParams({mode:'process',...params}).toString().length+(extra?extra.length+1:0);
+    for(const row of rows){
+      if(!row||!row.version||row.textRef||held.has(row.key)||out.bans?.has(row.turnId))continue;
+      const value=row.key+':'+row.version;
+      size+=1+new URLSearchParams({known:value}).toString().length;
+      if(size>6500||held.size===100)break;
+      out.append('known',value);held.add(row.key);
+    }
+  }
   // The reply being read is one page, regardless of how many transport blocks
   // it takes. Keep its block references only for the active conversation.
   const runningPage=pageKey('body',{}),recentPage=pageKey('recent',{});
+  const processHeader=(memory,key)=>memory?.rows.get(key)||memory?.pages.get(recentPage)?.index.find(item=>item.key===key);
   const running=row=>row?.role==='assistant'&&row.bodyHash&&['inProgress','active'].includes(row.turnStatus);
   const native=()=>window.CodexBridgeNativeOffline;
   const isPhone=()=>!!(native()||typeof BridgeHost!=='undefined'&&BridgeHost.isNativeApp());
@@ -276,7 +309,13 @@
         if(previous){previous.pages.delete(runningPage);delete previous.nativeReply;}
         this.runningScope=scope;
       }
-      if(source!=='manual')for(const turn of memory.bans)out.append('omitTurn',turn);
+      if(mode==='process')for(const turn of this.nativeState?.tombstones?.[this.scopes.get(scope)?.sessionId]||[])out.bans.add(turn);
+      if(mode==='process'&&out.bans.size){
+        const group=processHeader(memory,params.key);
+        if(!group||out.bans.has(group.turnId)){out.skip=true;return out;}
+      }
+      if(source!=='manual'&&['recent','older','range'].includes(mode))
+        for(const turn of memory.bans)out.append('omitTurn',turn);
       const page=memory.pages.get(pageKey(mode,params));
       out.cold=!page;
       if(mode==='body'){out.body=page;return out;}
@@ -293,21 +332,19 @@
         for(const row of pending.rows)if(!row.textRef)out.resident.set(row.key,safeRow(row));
         hints=[...out.resident.values()];out.prefetched=!!hints.length;out.cold=!out.prefetched;
       }
+      if(page?.version&&!out.bans.size&&page.index?.every(row=>{
+        const held=memory.rows.get(row.key);
+        return held?.version===row.version&&!held?.textRef;
+      }))out.set('ifVersion',page.version);
       if(mode==='process'){
-        const keys=new Map();
-        for(const [key,page] of memory.pages){
-          const [name,...pairs]=JSON.parse(key);
-          if(name==='process'&&Object.fromEntries(pairs).key===params.key)
-            for(const row of page.index||[])keys.set(row.key,row.order);
-        }
-        const direction=params.after==='latest'?-1:1;
-        hints=[...keys].sort((a,b)=>direction*(a[1]-b[1])).slice(0,100).map(([key])=>memory.rows.get(key)).filter(Boolean);
+        const rows=processKeys(params,memory.pages,page).map(key=>memory.rows.get(key));
+        processHints(out,params,rows);
+        return out;
       }
       for(const row of hints){
         if(source!=='manual'&&memory.bans.has(row.turnId))continue;
         out.append('known',row.key+':'+row.version);
       }
-      if(page?.version&&!memory.bans.size&&page.index?.every(row=>memory.rows.get(row.key)?.version===row.version))out.set('ifVersion',page.version);
       // The next response may send a complete page if the resident hints exceed the URL budget.
       if(out.toString().length>6500){out.delete('known');out.delete('ifVersion');out.delete('omitTurn');}
       return out;
@@ -416,9 +453,45 @@
       return null;
     }
 
-    async localHints(scope,mode,params,known,preview){
+    async localProcessHints(scope,params,known,current){
+      const limit=processLimit(params);
+      if(known.getAll('known').length>=limit)return null;
+      const deadline=Date.now()+50;
+      const valid=()=>Date.now()<=deadline&&current()&&this.active(scope)&&known.epoch===this.epoch&&
+        known.generation===this.generation&&known.revision===this.resident.get(scope)?.revision&&
+        known.clearRevision===this.nativeState?.clearRevision;
+      // A wider backfill can reuse up to four adjacent, older 20-step pages.
+      // Follow only the saved previous cursors, never scan the entire archive.
+      const entries=[];
+      let request=params;
+      for(let i=0;i<4&&entries.length<limit&&valid();i++){
+        const keys=[pageKey('process',request)];
+        if(request.limit){
+          const {limit,...previous}=request;
+          keys.push(pageKey('process',previous));
+        }
+        const page=(await this.disk.get(scope,'page',keys)).find(Boolean);
+        if(!page?.index?.length)break;
+        entries.push(...(params.before||params.after==='latest'?[...page.index].reverse():page.index));
+        if(!params.before||!params.limit||!page.previous||page.previous===request.before)break;
+        request={key:params.key,before:page.previous};
+      }
+      if(!entries.length||!valid())return null;
+      const keys=entries.slice(0,limit).map(item=>item.key).filter(key=>!known.resident.has(key));
+      if(!keys.length)return null;
+      const rows=await this.disk.get(scope,'row',keys);
+      if(!valid())return null;
+      const resident=new Map(known.resident);
+      for(const row of rows)if(row&&!known.bans.has(row.turnId))resident.set(row.key,row);
+      const hints=Object.assign(new URLSearchParams(known),known,{resident});
+      processHints(hints,params,entries.slice(0,limit).map(item=>resident.get(item.key)));
+      return hints;
+    }
+
+    async localHints(scope,mode,params,known,preview,current=()=>true){
       // A cold WebView may have persistent rows even when the native port is
       // still starting. Only advertise their versions, never grant local access.
+      if(mode==='process')return this.localProcessHints(scope,params,known,current);
       const page=(await this.disk.get(scope,'page',[pageKey(mode,params)]))[0];
       const rows=page?.index?.length?await this.disk.get(scope,'row',page.index.slice(-80).map(item=>item.key)):
         mode==='recent'?(await preview)?.rows?.slice(-80).filter(row=>/^[0-9a-f]{24}-\d+$/.test(row.key)&&
@@ -692,16 +765,20 @@
       }
       out.revision=rev||0;out.clearRevision=state?.clearRevision;
       out.bans=new Set([...(removed||[]),...(state?.tombstones?.[this.scopes.get(scope)?.sessionId]||[])]);
-      if(isPhone()&&!state){out.skip=source==='prefetch';return out;}
-      if(source==='prefetch'&&isPhone()&&!state?.allowPrefetch){out.skip=true;return out;}
-      if(source!=='manual'&&out.bans.size){
-        if(['recent','older','range'].includes(mode)){
-          if(out.bans.size>100){out.probe=true;out.append('indexOnly','1');}
-          else for(const turn of out.bans)out.append('omitTurn',turn);
-        }else if(mode==='process'){
-          const [group]=await this.disk.get(scope,'row',[params.key]);
+      if(mode==='process'){
+        out.process=params;
+        const memory=this.resident.get(scope);
+        for(const turn of memory?.bans||[])out.bans.add(turn);
+        if(out.bans.size){
+          const group=processHeader(memory,params.key)||(await this.disk.get(scope,'row',[params.key]))[0];
           if(!group||out.bans.has(group.turnId)){out.skip=true;return out;}
         }
+      }
+      if(isPhone()&&!state){out.skip=source==='prefetch';return out;}
+      if(source==='prefetch'&&isPhone()&&!state?.allowPrefetch){out.skip=true;return out;}
+      if(source!=='manual'&&out.bans.size&&['recent','older','range'].includes(mode)){
+        if(out.bans.size>100){out.probe=true;out.append('indexOnly','1');}
+        else for(const turn of out.bans)out.append('omitTurn',turn);
       }
       if(mode==='recent'&&source==='manual'){
         out.held=this.scopes.get(scope)?.held;
@@ -722,34 +799,22 @@
         const a=anchors.find(row=>row.key===params.start),b=anchors.find(row=>row.key===params.end);
         if(a&&b)keys=anchors.filter(row=>row.order>=a.order&&row.order<=b.order).map(row=>row.key);
       }else if(mode==='process'){
-        const pages=await this.disk.list('page',scope),group=new Map();
-        for(const [key,value] of this.resident.get(scope)?.pages||[])pages.push({key,value});
-        for(const r of pages){
-          const [name,...pairs]=JSON.parse(r.key);
-          if(name==='process'&&Object.fromEntries(pairs).key===params.key){
-            for(const row of r.value.index)group.set(row.key,row.order);
-          }
-        }
-        if(!params.before&&(!params.after||params.after==='latest')){
-          // The opening direction determines which known keys fit in the cap.
-          const direction=params.after==='latest'?-1:1;
-          keys=[...group].sort((a,b)=>direction*(a[1]-b[1])).map(([key])=>key);
-        }else{
-          keys.push(...group.keys());
-          if(!page&&group.size>100){
-            out.probe=true;out.lookup=scope;out.set('indexOnly','1');
-            return out;
-          }
-        }
+        const pages=(await this.disk.list('page',scope)).map(({key,value})=>[key,value]);
+        pages.push(...(this.resident.get(scope)?.pages||[]));
+        keys=processKeys(params,pages,page);
       }else if(mode!=='range')keys.push(...(hot||[]));
       keys=[...new Set(keys)];
       // Primary messages and individual steps carry text. Group headers carry only an index.
       keys=[...keys.filter(key=>!key.startsWith('process-')),...keys.filter(key=>key.startsWith('process-'))].slice(0,100);
       const rows=await this.disk.get(scope,'row',keys),versions=new Map();
+      if(mode==='process'){
+        const memory=this.resident.get(scope);
+        for(let i=0;i<keys.length;i++)rows[i]=memory?.rows.get(keys[i])||rows[i];
+      }
       out.resident=new Map(rows.filter(Boolean).map(row=>[row.key,row]));
       for(const row of rows){
         if(!row||out.bans.has(row.turnId))continue;
-        versions.set(row.key,row.version);out.append('known',row.key+':'+row.version);
+        versions.set(row.key,row.version);if(mode!=='process')out.append('known',row.key+':'+row.version);
       }
       if(page?.version&&!out.bans.size){
         const overflow=page.index.filter(item=>!versions.has(item.key));
@@ -757,13 +822,16 @@
         for(const row of extra)if(row){versions.set(row.key,row.version);out.resident.set(row.key,row);}
         if(page.index.every(item=>versions.get(item.key)===item.version))out.set('ifVersion',page.version);
       }
-      if(out.toString().length>6500&&['recent','older','range','process'].includes(mode)){
+      if(mode==='process')processHints(out,params,rows);
+      else if(out.toString().length>6500&&['recent','older','range'].includes(mode)){
         out.probe=true;out.lookup=scope;out.delete('omitTurn');out.delete('known');out.delete('ifVersion');
         out.set('indexOnly','1');
       }
       return out;
     }
     async afterProbe(known,page){
+      if(known.process&&page.index?.some(item=>known.bans.has(item.turnId)))
+        return Object.assign(new URLSearchParams(),{skip:true});
       const scope=known.scope;
       if(scope){
         if(!this.active(scope)||known.generation!==this.generation||known.epoch!==this.epoch)return null;
@@ -785,7 +853,7 @@
       const out=new URLSearchParams(known);
       out.delete('indexOnly');out.delete('ifVersion');
       for(const turn of new Set((page.index||[]).map(row=>row.turnId))){
-        if(known.source!=='manual'&&known.bans.has(turn))out.append('omitTurn',turn);
+        if(!known.process&&known.source!=='manual'&&known.bans.has(turn))out.append('omitTurn',turn);
       }
       if(scope||known.lookup){
         out.delete('known');
@@ -811,11 +879,15 @@
           const same=row.version===ordered[i].version;
           if(same)held++;
           // A growing answer changed version, but its prefix may still match.
-          if((same||known.restoring&&row.bodyHash&&row.turnId===ordered[i].turnId)&&offered++<100)
+          if(!known.process&&(same||known.restoring&&row.bodyHash&&row.turnId===ordered[i].turnId)&&offered++<100)
             out.append('known',row.key+':'+row.version);
         }
         // Only claim a complete page after validating every stored row.
         if(held===page.index.length&&held&&!known.bans.size)out.set('ifVersion',page.version);
+        if(known.process){
+          const matched=rows.filter((row,i)=>row&&row.key===ordered[i].key&&row.version===ordered[i].version&&!known.bans.has(row.turnId));
+          processHints(out,known.process,known.process.before||known.process.after==='latest'?matched.reverse():matched);
+        }
       }
       Object.assign(out,{generation:known.generation,epoch:known.epoch,revision:known.revision,clearRevision:known.clearRevision,bans:known.bans,held:known.held});
       return out;

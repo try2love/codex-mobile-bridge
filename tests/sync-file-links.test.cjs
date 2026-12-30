@@ -86,7 +86,7 @@ async function liveProcessFixture(count=1){
  const {context,window,cache,scope}=await fixture();
  const auth={sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)},listCacheIdentity:'fixture',adaptiveSync:1,processTip:1};
  await cache.bind(auth);
- Object.assign(context,{chatTurnStopped:()=>false,chatFinalAnswer:()=>false,queueMicrotask});
+ Object.assign(context,{chatTurnStopped:()=>false,chatFinalAnswer:()=>false,queueMicrotask,AbortController});
  vm.runInContext(fs.readFileSync('web/features/chat/timeline-sync.js','utf8'),context);
  const Type=vm.runInContext('ChatTimelineSync',context);
  const hex=n=>n.toString(16).padStart(24,'0'),key='process-'+hex(70),base=hex(71),version=hex(72),turnId='turn';
@@ -844,6 +844,139 @@ test('resident process hints exclude messages and other process groups',async()=
  assert.deepEqual(Array.from(known.getAll('known')),['step-one:v']);
 });
 
+test('process validators follow the requested edge across pages, limits and pending writes',async()=>{
+ const {cache,scope}=await fixture(),key='group';
+ const rows=Array.from({length:240},(_,order)=>({key:'k'+order,version:'v'+order,turnId:'turn',order,text:String(order)}));
+ for(let i=0;i<240;i+=80){
+  const params={key,limit:80,...(i?{after:rows[i-1].key}:{})},items=rows.slice(i,i+80);
+  const page={version:'page'+i,rows:items,index:items};
+  cache.onlinePage(scope,'process',params,page,cache.onlineKnown(scope,'process',params));
+  await cache.write(scope,'process',params,page);
+ }
+ for(const [range,start,step,count] of [[{},0,1,20],[{before:'k173',limit:60},172,-1,60],
+    [{after:'k108',limit:80},109,1,80],[{after:'latest'},239,-1,100],[{before:'k3'},2,-1,3]]){
+  const params={key,...range},expected=Array.from({length:count},(_,i)=>{const n=start+i*step;return 'k'+n+':v'+n;});
+  for(const hints of [cache.onlineKnown(scope,'process',params,'live'),await cache.known(scope,'process',params)]){
+   assert.deepEqual(hints.getAll('known'),expected);assert(!hints.has('indexOnly'));
+  }
+ }
+ const tail={key:'tail'},last=rows.slice(-20);
+ cache.onlinePage(scope,'process',{...tail,after:'latest'},{index:last,rows:last},cache.onlineKnown(scope,'process',tail));
+ assert.deepEqual(cache.onlineKnown(scope,'process',tail).getAll('known'),[]);
+ const initial={key,limit:80};
+ assert.equal(cache.onlineKnown(scope,'process',initial).get('ifVersion'),'page0');
+ cache.memory(scope).rows.get('k15').version='edited';
+ for(const hints of [cache.onlineKnown(scope,'process',initial),await cache.known(scope,'process',initial)]){
+  assert(!hints.has('ifVersion'));assert(hints.getAll('known').includes('k15:edited'));
+ }
+ const other={key:'other'},step={...rows[150],key:'different'};
+ cache.onlinePage(scope,'process',other,{index:[step],rows:[step]},cache.onlineKnown(scope,'process',other));
+ const params={key,before:step.key};
+ assert.deepEqual(cache.onlineKnown(scope,'process',params).getAll('known'),[]);
+});
+
+test('process hint budget retains the nearest resident versions instead of dropping a full window',async()=>{
+ const {cache,scope}=await fixture(),params={key:'process-'+'d'.repeat(24),after:'latest'};
+ const rows=Array.from({length:100},(_,order)=>({key:'a'.repeat(24)+'-'+(100000000+order),version:'b'.repeat(24),order,turnId:'turn',text:'held'}));
+ const page={index:rows,rows,version:'c'.repeat(24)};
+ cache.onlinePage(scope,'process',params,page,cache.onlineKnown(scope,'process',params));
+ await cache.write(scope,'process',params,page);
+ for(const hints of [cache.onlineKnown(scope,'process',params,'live'),await cache.known(scope,'process',params)]){
+  const validators=hints.getAll('known');
+  assert(validators.length>=90&&validators.length<100);
+  assert.deepEqual(validators,rows.slice().reverse().slice(0,validators.length).map(row=>row.key+':'+row.version));
+  assert.equal(hints.get('ifVersion'),page.version);assert(!hints.has('indexOnly'));
+  const query=new URLSearchParams({mode:'process',...params});
+  for(const [name,value]of hints)query.append(name,value);
+  assert(query.toString().length<=6500);
+ }
+});
+
+test('a wider process read follows only the previous saved cursor, up to four pages in this scope',async()=>{
+ const {cache,scope}=await fixture(),key='active',params={key,before:'k100',limit:80};
+ const rows=Array.from({length:100},(_,order)=>({key:'k'+order,version:'v'+order,turnId:'turn',order,text:String(order)}));
+ for(let i=0;i<100;i+=20){
+  const items=rows.slice(i,i+20),page={version:'p'+i,index:items,rows:items,previous:items[0].key};
+  await cache.write(scope,'process',{key,before:'k'+(i+20)},page);
+  await cache.write(scope,'process',{key:'other',before:'k'+(i+20)},{...page,index:[{...items[0],key:'different'}]});
+ }
+ cache.resident.clear();
+ const get=cache.disk.get.bind(cache.disk),lookups=[];
+ cache.disk.get=async (s,kind,keys)=>{assert.equal(s,scope);if(kind==='page')lookups.push(keys);return get(s,kind,keys);};
+ const known=cache.onlineKnown(scope,'process',params,'live');
+ const hints=await cache.localHints(scope,'process',params,known);
+ assert.deepEqual(hints.getAll('known'),rows.slice(20).reverse().map(row=>row.key+':'+row.version));
+ assert.equal(lookups.length,4);assert(!hints.has('ifVersion'));assert(!hints.has('omitTurn'));
+ const partial=await cache.localHints(scope,'process',{...params,limit:60},known);
+ assert.deepEqual(partial.getAll('known'),hints.getAll('known').slice(0,60));
+ lookups.length=0;
+ assert.equal(await cache.localHints(scope,'process',params,hints),null);
+ assert.equal(lookups.length,0);
+});
+
+test('cold process hints stop on cancellation, revocation, clearing or a changed cache epoch',async()=>{
+ for(const action of ['cancel','revoke','clear','epoch']){
+  const {cache,scope}=await fixture(),params={key:'group',before:'k20',limit:80};
+  const step={key:'k19',version:'v',turnId:'turn',order:19,text:'saved'};
+  await cache.write(scope,'process',{key:'group',before:'k20'},{version:'held',previous:step.key,rows:[step],index:[step]});
+  cache.resident.clear();
+  const known=cache.onlineKnown(scope,'process',params,'live'),get=cache.disk.get.bind(cache.disk);
+  let active=true,reads=0;
+  cache.disk.get=async (...args)=>{
+   const result=await get(...args);reads++;
+   if(action==='cancel')active=false;
+   if(action==='revoke')await cache.suspend('logout');
+   if(action==='clear')cache.cleared({[scope]:['turn']},false);
+   if(action==='epoch')cache.requireValidation();
+   return result;
+  };
+  assert.equal(await cache.localHints(scope,'process',params,known,null,()=>active),null,action);
+  assert.equal(reads,1,action);
+ }
+});
+
+test('process tombstones stop native archive probes before a removed step can be read',async()=>{
+ const {cache,scope,window}=await fixture(),params={key:'group',after:'latest'};
+ const header={key:params.key,turnId:'gone',version:'v',role:'activity'};
+ cache.onlinePage(scope,'recent',{}, {index:[header],rows:[header]},cache.onlineKnown(scope,'recent'));
+ const calls=[],session=cache.scopes.get(scope).sessionId;
+ const state=cache.nativeState={clearRevision:'4',tombstones:{[session]:['gone']}};
+ window.CodexBridgeNativeOffline={request:async event=>{calls.push(event.type);return state;}};
+ assert.equal(cache.onlineKnown(scope,'process',params,'live').skip,true);
+ const known=Object.assign(new URLSearchParams({indexOnly:'1'}),{process:params,scope,bans:new Set(['gone']),
+   source:'live',generation:cache.generation,epoch:cache.epoch,revision:0,clearRevision:state.clearRevision});
+ const held=await cache.afterProbe(known,{index:[{key:'step',turnId:'gone',version:'v'}]});
+ assert.equal(held?.skip,true);assert(!held.has('omitTurn'));assert.deepEqual(calls,[]);
+});
+
+test('cleared process groups stay hidden without sending unsupported turn filters for other groups',async()=>{
+ const {cache,scope,read}=await fixture();
+ const header={key:'active',version:'v',turnId:'current',kind:'processPage',order:1};
+ const page={version:'page',index:[header],rows:[header]};
+ cache.onlinePage(scope,'recent',{},page,cache.onlineKnown(scope,'recent'));
+ await cache.write(scope,'recent',{},page);
+ cache.cleared({[scope]:['other']},false);
+ const params={key:'active',after:'latest'},queries=[];
+ const step={key:'child',turnId:'current',version:'step',order:0,text:'live'};
+ const target={scope,url:'/sync',request:async path=>{
+  queries.push(new URL(path,'https://test.invalid').searchParams);
+  return {index:[step],rows:[step],version:'current-page'};
+ }};
+ const value=await read(target,'process',params,'live');
+ assert.equal(value.rows[0].text,'live');assert.equal(queries.length,1);
+ assert(!queries[0].has('omitTurn'));
+ assert(!cache.onlineKnown(scope,'process',params,'live').has('omitTurn'));
+ assert.equal(cache.onlineKnown(scope,'recent',{},'live').get('omitTurn'),'other');
+ cache.onlinePage(scope,'recent',{},page,cache.onlineKnown(scope,'recent',{},'live'));
+ cache.memory(scope).rows.delete(header.key); // The 400-row resident cap can evict the group header.
+ const valid=cache.onlineKnown(scope,'process',params,'live');
+ assert(!valid.skip);
+ cache.cleared({[scope]:['current']},false);
+ assert.equal(cache.onlinePage(scope,'process',params,{index:[step],rows:[step]},valid).discarded,true);
+ assert.equal(await read(target,'process',params,'live'),null);
+ assert.equal(queries.length,1);assert(cache.memory(scope).bans.has('current'));
+});
+
 test('a browser index probe reuses displayed versions before their disk commit finishes',async()=>{
  const f=await fixture(),row={...f.row,version:'fresh',text:'fresh'};
  const page={...f.page,version:'fresh-page',rows:[row],index:[row]};
@@ -861,7 +994,8 @@ test('process lookup includes page manifests whose persistence is still pending'
  const fresh=Array.from({length:20},(_,i)=>({key:'new-'+i,version:'v',turnId:'turn',order:100+i,text:String(i)}));
  f.cache.onlinePage(f.scope,'process',params,{version:'fresh',rows:fresh,index:fresh},f.cache.onlineKnown(f.scope,'process',params));
  const known=await f.cache.known(f.scope,'process',{key:'group',before:'new-0'},'manual');
- assert.equal(known.probe,true);assert.equal(known.get('indexOnly'),'1');
+ assert(!known.has('indexOnly'));
+ assert.deepEqual(known.getAll('known'),rows.slice(-20).reverse().map(row=>row.key+':v'));
 });
 
 test('turn patch reads follow desktop history scans without changing the file or touching the body cache',async()=>{
