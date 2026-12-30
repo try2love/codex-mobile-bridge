@@ -598,6 +598,8 @@ if(window.OfflineChatReader){
   $('reconnect').addEventListener('click',event=>{if(offlineReader.enabled){event.preventDefault();event.stopImmediatePropagation();void offlineReader.reconnect();}},true);
   offlineReader.capture=()=>{
     const timeline=isCodexClient(clientNavigation.provider)?chatTimeline:desktopSessions.syncTimeline;
+    // Restoring the first visible row would push the tail down as missing steps arrive.
+    if(timeline?.following&&timeline.atBottom?.())return null;
     const anchor=timeline?.capture();
     if(!anchor)return null;
     const matches=item=>item&&(item.key===anchor.key||item.id!=null&&String(item.id)===anchor.key);

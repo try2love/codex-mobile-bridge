@@ -254,6 +254,15 @@ for(const eol of ['\n','\r\n'])test(`offlineReader.capture handles Codex and syn
  assert.deepEqual({...offlineReader.capture()},{key:'agy-a',offset:12,turnId:'turn-a',questionKey:'agy-q'});
  desktopAnchor={key:'agy-step',offset:4};
  assert.deepEqual({...offlineReader.capture()},{key:'agy-step',offset:4,turnId:'turn-a',questionKey:'agy-q'});
+ const desktop=context.desktopSessions.syncTimeline;
+ Object.assign(desktop,{following:true,atBottom:()=>true});
+ assert.equal(offlineReader.capture(),null,'the latest view should follow new replies on reconnect');
+ desktop.following=false;
+ assert.equal(offlineReader.capture().key,'agy-step','keep a deliberately opened step near the end');
  context.clientNavigation.provider='codex';
  assert.deepEqual({...offlineReader.capture()},{key:'codex-a',offset:5,turnId:'turn-c',questionKey:'codex-q'});
+ Object.assign(context.chatTimeline,{following:true,atBottom:()=>false});
+ assert.equal(offlineReader.capture().key,'codex-a','preserve a scrolled reader during layout changes');
+ context.chatTimeline.atBottom=()=>true;
+ assert.equal(offlineReader.capture(),null,'an expanded live timeline must not move the latest reply off screen');
 });
