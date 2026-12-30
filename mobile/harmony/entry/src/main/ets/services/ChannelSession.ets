@@ -38,10 +38,11 @@ export class ChannelSession {
   private guard: DocumentGuard;
   private channels: GatewayChannels;
   private network: NetworkPolicy;
+  private settledNetwork: string;
   private source: string = '';
   constructor(controller: webview.WebviewController, guard: DocumentGuard, channels: GatewayChannels, network: NetworkPolicy,
     changed: (address: string) => void, status: (message: string) => void) {
-    this.controller = controller; this.guard = guard; this.channels = channels; this.network = network; this.changed = changed; this.status = status;
+    this.controller = controller; this.guard = guard; this.channels = channels; this.network = network; this.settledNetwork = network.epoch; this.changed = changed; this.status = status;
   }
   init(context: common.Context): void {
     this.source = util.TextDecoder.create('utf-8', { ignoreBOM: true }).decodeToString(context.resourceManager.getRawFileContentSync('generated/channel-link.js'));
@@ -58,6 +59,7 @@ export class ChannelSession {
   }
   private evaluate(source: string): void { this.controller.runJavaScript(source).catch(() => {}); }
   check(reason: string): void {
+    if (reason === 'network' || reason === 'foreground') { this.settledNetwork = this.network.epoch; }
     if (!this.guard.foreground || !this.channels.record(this.active) || CloudScope.get(this.active)) { return; }
     if (reason === 'network' || reason === 'foreground') {
       if (!this.network.available) { return; }
@@ -101,7 +103,7 @@ export class ChannelSession {
   menu(): string {
     const d = this.channels.record(this.active); if (!d) { return '{}'; }
     const rows: ChannelSample[] = this.channels.enabled(d).map((address: string): ChannelSample => { return { url: address, ms: this.times.get(address) ?? -1 }; });
-    return JSON.stringify({ rows, current: this.active, mode: this.channels.mode(d), localNetwork: this.network.localNetwork, probing: this.probing });
+    return JSON.stringify({ rows, current: this.active, mode: this.channels.mode(d), localNetwork: this.network.localNetwork, settling: this.network.epoch !== this.settledNetwork, probing: this.probing });
   }
   command(value: string): string | null {
     if (value === 'authenticated' && this.guard.foreground && this.active && !CloudScope.get(this.active)) {
@@ -163,16 +165,18 @@ export class ChannelSession {
     try {
       await this.channels.probe(d, targets, current, (target, ms) => {
         this.times.set(target, ms); this.evaluate('window.dispatchEvent(new Event("bridge-channel-sample"))');
-        const select = !inspect && !chosen && ms >= 0 && target !== address;
-        if (select) { chosen = true; }
+        const select = !inspect && !chosen && ms >= 0 && target !== address &&
+          (manual || (d.race?.select ?? 'firstVerified') === 'firstVerified');
         if (compare) {
           const script = 'window.BridgeChannelLink?.sample(' + JSON.stringify(target) + ',' + ms + ')';
           this.controller.runJavaScript(script).then((accepted: string) => {
-            if (select && accepted === 'true' && current() && this.network.localNetwork) {
+            if (!chosen && select && accepted === 'true' && current() && this.network.localNetwork) {
+              chosen = true;
               this.move(d, target, current, false).catch(() => {});
             }
           }).catch(() => {});
         } else if (select) {
+          chosen = true;
           this.move(d, target, current, manual).catch(() => { if (manual && current()) { this.unavailable(); } });
         }
       });

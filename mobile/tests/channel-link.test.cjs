@@ -430,3 +430,77 @@ test('preferred LAN still requires the authenticated device and the same session
     assert.ok(f.calls.includes('failed:home'));
   }
 });
+
+test('a pending network notification coalesces entry and foreground traffic into one verified LAN attempt',async()=>{
+  const f=handoverFixture(pub);
+  f.menu.settling=true;
+  f.document.dispatchEvent(new Event('bridge-authenticated'));
+  f.advance(75);await (await f.window.fetch(pub+'/api/sessions')).json();
+  assert.deepEqual(f.preferences(),[]);
+  f.advance(325);f.menu.settling=false;f.link.check('network');f.link.result(1,true,60);
+  assert.deepEqual(f.preferences(),['prefer:'+JSON.stringify([lan])]);
+  assert.equal(f.link.sample(lan,18),true);
+  await f.move(lan);
+  assert.deepEqual(f.commits,['home']);
+});
+
+test('a slow verified LAN leaves the current recovery open for another fast one, with no duplicate race',async()=>{
+  const f=handoverFixture(lan),later='https://192.168.1.21:8788';
+  await f.move(pub);f.menu.rows.push({url:later});
+  f.advance(5000);f.link.check('network');f.link.result(2,true,80);
+  assert.equal(f.link.sample(lan,330),false);
+  assert.equal(f.link.sample(later,20),true);
+  f.advance(4000);assert.equal(f.preferences().length,1);
+  const g=handoverFixture(pub);g.menu.rows.push({url:later});
+  g.link.check('network');g.link.result(1,true,80);
+  assert.equal(g.link.sample(lan,330),false);
+  assert.equal(g.link.sample(later,-1),false);
+  g.advance(4000);assert.equal(g.preferences().length,1,'a slow proof is not a total failure');
+});
+
+test('a refreshed verified catalog probes only new LAN routes, including after an empty catalog',()=>{
+  const f=handoverFixture(pub),later='https://192.168.1.21:8788';
+  f.menu.rows=[{url:pub}];f.link.check('network');f.link.result(1,true,60);
+  f.advance(600);f.menu.rows.push({url:lan});
+  f.link.check('bound');
+  assert.deepEqual(f.preferences(),['prefer:'+JSON.stringify([lan])]);
+  f.link.sample(lan,420);
+  f.menu.rows.reverse();f.menu.rows.push({url:other});
+  f.link.check('bound');f.link.check('bound');
+  assert.equal(f.preferences().length,1);
+  f.menu.rows.push({url:later});f.link.check('bound');
+  assert.deepEqual(f.preferences(),[lan,later].map(url=>'prefer:'+JSON.stringify([url])));
+  assert.equal(f.link.sample(later,123),true);
+  f.advance(30000);f.link.check('tick');f.link.result(2,true,60);
+  assert.equal(f.preferences().length,2);
+});
+
+test('catalog additions never revive disabled, cellular, cloud or background probes',()=>{
+  for(const change of [f=>f.menu.mode='manual',f=>f.menu.localNetwork=false,
+                       f=>f.document.hidden=true,f=>f.window.BridgeCloudWorkbench=true]){
+    const f=handoverFixture(pub);
+    f.menu.rows=[{url:pub}];f.link.check('network');f.link.result(1,true,60);
+    f.menu.rows.push({url:lan});change(f);f.link.check('bound');
+    assert.deepEqual(f.preferences(),[]);
+  }
+});
+
+test('catalog changes do not interrupt pending proofs and retry only the new addresses',()=>{
+  const f=handoverFixture(pub),later='https://10.0.1.9:8788';
+  f.link.check('network');f.link.result(1,true,90);
+  f.menu.rows.push({url:later});f.link.check('bound');f.link.check('bound');
+  assert.equal(f.preferences().length,1,'do not invalidate the original ticket');
+  f.link.sample(lan,340);f.advance(1);
+  assert.deepEqual(f.preferences(),[lan,later].map(url=>'prefer:'+JSON.stringify([url])));
+  f.link.sample(later,-1);f.advance(4000);
+  assert.deepEqual(f.preferences(),[lan,later,later].map(url=>'prefer:'+JSON.stringify([url])));
+});
+
+test('a winner based on a large measured gain cancels a queued catalog probe',()=>{
+  const f=handoverFixture(pub);
+  f.link.check('network');f.link.result(1,true,1000);
+  f.menu.rows.push({url:'https://10.0.2.3:8788'});f.link.check('bound');
+  assert.equal(f.link.sample(lan,330),true);
+  f.advance(1);
+  assert.equal(f.preferences().length,1,'an accepted peer retains the native ticket while being staged');
+});

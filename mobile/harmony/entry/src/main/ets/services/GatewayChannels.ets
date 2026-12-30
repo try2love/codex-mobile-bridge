@@ -9,7 +9,7 @@ import { GatewayUrl } from './GatewayUrl';
 import { DirectTransport } from './DirectTransport';
 import { CloudScope } from './CloudScope';
 
-interface RacePolicy { parallel?: number; }
+interface RacePolicy { parallel?: number; select?: string; }
 export interface RouteCatalog { deviceId: string; endpoints: string[]; anchor: string; race?: RacePolicy; unbound?: string[]; renewal?: string; }
 interface RouteAuth { authenticated?: boolean; trustedDevice?: boolean; cookieName?: string; csrf?: string; mobileRoutes?: RouteCatalog; }
 interface RouteProof { deviceId?: string; proof?: string; }

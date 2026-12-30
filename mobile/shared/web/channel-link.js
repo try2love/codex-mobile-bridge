@@ -19,7 +19,7 @@
   const native = action => window.prompt('codexbridge-channels:__BRIDGE_CLIPBOARD_TOKEN__',action);
   let confirmAt=0, trafficVersion=0, proofTrafficVersion=0;
   let nextLanCheck=0, lastProof=-Infinity, lastTraffic=-Infinity, lastReport=-Infinity;
-  let recovery=null, retryLan=0, pendingNetwork=false, proofRoute=0, entered=false;
+  let knownLan=new Set(), recovery=null, retryLan=0, pendingNetwork=false, proofRoute=0, entered=false;
   const foreground=()=>!window.BridgeCloudWorkbench&&!document.hidden&&window.BridgeChatForeground!==false;
   function lan(address){
     try{
@@ -57,31 +57,8 @@
   function stopRecovery(){
     recovery=null;clearTimeout(retryLan);
   }
-  function sample(url,ms){
-    if(!foreground())return false;
-    const menu=menuState();
-    if(!menu?.rows.some(row=>row.url===url)||menu.mode!=='auto'||preview||url===menu.current||!menu.localNetwork)return false;
-    const candidate=measure(url,ms);
-    const success=Number.isFinite(ms)&&ms>=0&&ms<=120000;
-    // A network can be announced before it has a working route. Allow one
-    // retry after *all* local proofs failed, never a second polling loop.
-    if(recovery?.pending.delete(url)){
-      const attempt=recovery;
-      if(success||!attempt.pending.size){
-        recovery=null;
-        if(!success&&attempt.retry){
-          // Let the native three-second duplicate-scan guard expire.
-          retryLan=setTimeout(()=>{
-            if(foreground()&&!preview&&!down)autoRoute('prefer',menuState(),'retry');
-          },3200);
-        }
-      }
-      // Only native proof timings qualify. The handoff still checks the
-      // current binding, device identity, CSRF and the native ticket.
-      // Keep slow (orange in the picker) paths on the normal quality gate.
-      if(success&&ms<300)return true;
-    }
-    if(!candidate||!success||performance.now()-lastSwitch<30000)return false;
+  function improves(menu,url,candidate){
+    if(!candidate||performance.now()-lastSwitch<30000)return false;
     const current=measure(menu.current);
     if(lan(menu.current)){
       // A recovered LAN must win over a late public probe. Actual loss
@@ -90,9 +67,41 @@
     }
     return lan(url)&&candidate.cost<=Math.max(80,(current?.cost??0)*0.8);
   }
-  function autoRoute(reason,menu=menuState(),restore){
+  function sample(url,ms){
+    if(!foreground())return false;
+    const menu=menuState();
+    if(!menu?.rows.some(row=>row.url===url)||menu.mode!=='auto'||menu.settling||preview||url===menu.current||!menu.localNetwork)return false;
+    const candidate=measure(url,ms);
+    const success=Number.isFinite(ms)&&ms>=0&&ms<=120000;
+    const better=success&&improves(menu,url,candidate);
+    // A network can be announced before it has a working route. Allow one
+    // retry after *all* local proofs failed, never a second polling loop.
+    if(recovery?.pending.delete(url)){
+      const attempt=recovery;
+      // The first proof can be slow. Keep the other candidates in this
+      // race until one qualifies. A slow reply is not a total outage.
+      if(success&&(ms<300||better)){recovery=null;return true;}
+      if(success)attempt.reachable=true;
+      if(!attempt.pending.size){
+        recovery=null;
+        if(attempt.catalog||(!attempt.reachable&&attempt.retry)){
+          // New routes need no cooldown. A failed sweep must wait for the
+          // native three-second duplicate guard before trying once more.
+          retryLan=setTimeout(()=>{
+            if(foreground()&&!preview&&!down)autoRoute('prefer',menuState(),attempt.catalog?'catalog':'retry',attempt.retry);
+          },attempt.catalog?0:3200);
+        }
+      }
+    }
+    return better;
+  }
+  function autoRoute(reason,menu=menuState(),restore,retryTargets){
     if(!menu||!foreground())return;
+    // Do not stage a candidate that the pending native network event
+    // would invalidate, or consume its three-second duplicate guard.
+    if(menu.settling&&!down){nextLanCheck=performance.now()+1000;return;}
     entered=true;
+    if(lan(menu.current))knownLan=new Set(menu.rows.map(row=>row.url).filter(lan));
     if(reason==='network'){
       // A lost local network is enough to try a verified public candidate;
       // it is not proof that the gateway is offline. Keep slow confirmation.
@@ -106,13 +115,28 @@
       // Only a performance-driven switch needs to finish its dwell. A new
       // path must not spend the 90 s budget on a probe that never started.
       if(!restore&&performance.now()-lastSwitch<30000){nextLanCheck=lastSwitch+30000;return;}
-      nextLanCheck=performance.now()+90000;
     }
-    const targets=menu.mode==='manual'?[]:menu.rows.map(row=>row.url).filter(url=>
+    let targets=menu.mode==='manual'?[]:menu.rows.map(row=>row.url).filter(url=>
       url!==menu.current && (lan(url)?menu.localNetwork:!prefer&&lan(menu.current)));
+    if(prefer){
+      const available=new Set(targets);
+      if(restore==='retry')targets=targets.filter(url=>retryTargets.includes(url));
+      if(restore==='catalog'){
+        targets=targets.filter(url=>!knownLan.has(url));
+        if(recovery){
+          for(const url of recovery.pending)if(!available.has(url))recovery.pending.delete(url);
+          if(!recovery.pending.size)recovery=null;
+        }
+        if(!targets.length){knownLan=available;return;}
+        // A new native race invalidates the previous ticket. Let eligible
+        // probes finish before trying additions to the verified catalog.
+        if(recovery){recovery.catalog=true;return;}
+      }
+      knownLan=available;nextLanCheck=performance.now()+90000;
+    }
     stopRecovery();
     if(targets.length){
-      if(prefer&&restore)recovery={pending:new Set(targets),retry:restore!=='retry'};
+      if(prefer&&restore)recovery={pending:new Set(targets),retry:restore==='retry'?null:targets};
       native(reason+':'+JSON.stringify(targets));
     }
     else if(first)native('unreachable');
@@ -271,6 +295,7 @@
         // First verified public entry may win the cold-start race. Restore
         // LAN in place as soon as the authenticated document is ready.
         if(!entered){nextLanCheck=0;preferLan(undefined,true);}
+        else if(!down&&!lan(activeAddress||target))autoRoute('prefer',menuState(),'catalog');
         return;
       }
       if(verifying)return;

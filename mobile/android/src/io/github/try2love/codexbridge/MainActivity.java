@@ -120,9 +120,9 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   });
  }
  private final ExecutorService displayStorage=Executors.newSingleThreadExecutor();
- private int channelTicket; private long lastProbeMs; private String lastProbeNetwork="";
+ private int channelTicket; private boolean channelSettling; private long lastProbeMs; private String lastProbeNetwork="";
  private android.net.ConnectivityManager.NetworkCallback channelNetwork;
- private final Runnable routeChanged=()->{if(this.resumed){offlineBridge.networkChanged();if(offlinePages.showing())offlinePages.networkChanged();else if(this.web==null)checkComputers();else if(offlineBridge.networkAvailable())checkChannels(this.web.getUrl(),false,"network");}};
+ private final Runnable routeChanged=()->{channelSettling=false;if(this.resumed){offlineBridge.networkChanged();if(offlinePages.showing())offlinePages.networkChanged();else if(this.web==null)checkComputers();else if(offlineBridge.networkAvailable())checkChannels(this.web.getUrl(),false,"network");}};
  private final Runnable channelCatalogTick=new Runnable(){
   public void run(){
    if(!resumed)return;
@@ -142,7 +142,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
      // visible. Ignore repeated signal-strength updates on the same path.
      String current=getSystemService(android.net.ConnectivityManager.class).getActiveNetwork()+"|"+offlineBridge.networkAvailable()+"|"+onWifi();
      if(current.equals(path))return;
-     path=current;
+     path=current;channelSettling=true;
      if(pageReady&&!cloudView){channelTicket++;lastProbeNetwork="";endPeerWindow();rollbackPeer();}
      homeHandler.removeCallbacks(routeChanged);homeHandler.postDelayed(routeChanged,400);
     });
@@ -154,7 +154,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(channelNetwork);
  }
  private void stopWatchingChannels(){
-  rollbackPeer();cancelChannelJobs();channelTicket++;lastProbeNetwork="";homeHandler.removeCallbacks(routeChanged);homeHandler.removeCallbacks(channelCatalogTick);
+  rollbackPeer();cancelChannelJobs();channelTicket++;channelSettling=false;lastProbeNetwork="";homeHandler.removeCallbacks(routeChanged);homeHandler.removeCallbacks(channelCatalogTick);
   if(channelNetwork!=null){getSystemService(android.net.ConnectivityManager.class).unregisterNetworkCallback(channelNetwork);channelNetwork=null;}
  }
  private boolean onWifi(){
@@ -221,7 +221,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
  private JSONObject channelMenu(){
   JSONObject d=GatewayChannels.record(prefs,origin),out=new JSONObject();if(d==null)return out;
   try{JSONArray rows=new JSONArray();for(String url:addresses(origin))rows.put(new JSONObject().put("url",url).put("ms",times(d).getOrDefault(url,-1L)));
-   out.put("localNetwork",onWifi()).put("probing",inspectionGeneration==generation).put("current",origin).put("rows",rows).put("mode",prefs.getString(preferenceKey("channel-mode",origin),"auto"));
+   out.put("localNetwork",onWifi()).put("settling",channelSettling).put("probing",inspectionGeneration==generation).put("current",origin).put("rows",rows).put("mode",prefs.getString(preferenceKey("channel-mode",origin),"auto"));
   }catch(Exception ignored){}return out;
  }
  private void changedChannel(String next){android.widget.Toast.makeText(this,L("已切换连接信道")+" · "+next,android.widget.Toast.LENGTH_SHORT).show();}
@@ -238,7 +238,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
     if(previous.toString().equals(next.toString()))return;
     prefs.edit().putString("channels:"+active,next.toString()).apply();paintAddresses(active);
     TextView title=computerTitles.get(active);if(title!=null)title.setText(computerName(active));
-    if(web!=null&&active.equals(origin))web.evaluateJavascript("window.dispatchEvent(new Event('bridge-channel-sample'))",null);
+    if(web!=null&&active.equals(origin))web.evaluateJavascript("window.BridgeMobileChannels?.bound();window.dispatchEvent(new Event('bridge-channel-sample'))",null);
    });
   }catch(Exception ignored){}});
  }
@@ -249,6 +249,9 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   sweep(address,d,targets,current,sample,exhausted,()->{});
  }
  private void sweep(String address,JSONObject d,List<String> targets,java.util.function.BooleanSupplier current,ChannelSample sample,Runnable exhausted,Runnable finished){
+  sweep(address,d,targets,current,false,sample,exhausted,finished);
+ }
+ private void sweep(String address,JSONObject d,List<String> targets,java.util.function.BooleanSupplier current,boolean compare,ChannelSample sample,Runnable exhausted,Runnable finished){
   DeviceBinding.Credential primary=DeviceBinding.load(this,GatewayChannels.vault(d.optString("deviceId")));
   if(primary==null){exhausted.run();finished.run();return;}
   boolean[] any={false};
@@ -264,7 +267,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
     boolean first=ms>=0&&!any[0];
     if(first){any[0]=true;refreshRoutes(address,d,url,primary);}
     JSONObject policy=d.optJSONObject("race");
-    sample.accept(url,ms,first&&(policy==null||"firstVerified".equals(policy.optString("select"))));
+    sample.accept(url,ms,(first||compare&&ms>=0)&&(policy==null||"firstVerified".equals(policy.optString("select"))));
    }));
   }catch(Exception ignored){}finally{runOnUiThread(()->{if(current.getAsBoolean()&&!any[0])exhausted.run();finished.run();});}}));
  }
@@ -284,8 +287,8 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   String key=preferenceKey("channel-mode",origin);
   if(cmd.equals("mode:auto")||cmd.equals("mode:manual")){endPeerWindow();rollbackPeer();channelTicket++;lastProbeNetwork="";prefs.edit().putString(key,cmd.substring(5)).apply();return channelMenu().toString();}
   if(cmd.startsWith("verify:")&&cmd.substring(7).matches("[0-9]{1,12}")){
-   String address=origin,id=cmd.substring(7);WebView page=web;
-   java.util.function.BooleanSupplier valid=()->resumed&&web==page&&address.equals(origin);
+   String address=origin,id=cmd.substring(7);WebView page=web;int document=documentEpoch;
+   java.util.function.BooleanSupplier valid=()->resumed&&web==page&&document==documentEpoch&&address.equals(origin);
    sweep(address,d,Collections.singletonList(address),valid,(u,ms,first)->{if(ms>=0)page.evaluateJavascript("window.BridgeChannelLink?.result("+id+",true,"+ms+")",null);},
     ()->page.evaluateJavascript("window.BridgeChannelLink?.result("+id+",false)",null));return "started";
   }
@@ -327,19 +330,21 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   if(targets.isEmpty()){if(notifyFailure)channelUnavailable();return false;}
   if(inspect && inspectionGeneration==generation)return true;
   if(inspect)inspectionGeneration=generation;
-  String net=address+"|"+getSystemService(android.net.ConnectivityManager.class).getActiveNetwork();
+  String net=address+"|"+getSystemService(android.net.ConnectivityManager.class).getActiveNetwork()+"|"+documentEpoch+"|"+targets;
   long now=android.os.SystemClock.elapsedRealtime();
   if(!inspect&&!notifyFailure&&forced==null&&net.equals(lastProbeNetwork)&&now-lastProbeMs<3000)return true;
   if(!inspect){lastProbeNetwork=net;lastProbeMs=now;}
   final int ticket=inspect?channelTicket:++channelTicket,screen=generation;
+  boolean compare=!failure&&allowed!=null;boolean[] chosen={false};
   java.util.function.BooleanSupplier current=()->ticket==channelTicket&&screen==generation&&resumed&&origin.equals(address)&&web!=null;
-  sweep(address,d,forced==null?targets:Collections.singletonList(forced),current,(url,ms,select)->{
+  sweep(address,d,forced==null?targets:Collections.singletonList(forced),current,compare,(url,ms,select)->{
    web.evaluateJavascript("window.dispatchEvent(new Event('bridge-channel-sample'))",null);
-   if(!failure&&allowed!=null){
+   if(compare){
     String script="window.BridgeChannelLink?.sample("+JSONObject.quote(url)+","+ms+")";
     web.evaluateJavascript(script,accepted->{
-     if(select&&"true".equals(accepted)&&current.getAsBoolean()&&onWifi())
-      moveChannel(address,d,url,requested,false,current,false);
+     if(!chosen[0]&&select&&"true".equals(accepted)&&current.getAsBoolean()&&onWifi()){
+      chosen[0]=true;moveChannel(address,d,url,requested,false,current,false);
+     }
     });
     return;
    }

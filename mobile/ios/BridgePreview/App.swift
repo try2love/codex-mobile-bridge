@@ -1311,7 +1311,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private func channelRecord(_ address: String) -> [String: Any]? {
         defaults.dictionary(forKey: "channels:" + address)
     }
-    private var lastChannelProbe: (key: String, time: TimeInterval)?
+    private var lastChannelProbe: (key: [String], time: TimeInterval)?
     private func clearChannels(_ address: String) {
         uu.remove(channelRecord(address)?["deviceId"] as? String ?? UURemote.device(cookieName(address)))
         defaults.removeObject(forKey:preferenceKey("disabled-channels",address));defaults.removeObject(forKey:preferenceKey("channel-mode",address))
@@ -1469,12 +1469,12 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             guard !(NSDictionary(dictionary:updated).isEqual(to:channelRecord(active) ?? [:])) else{return}
             defaults.set(updated,forKey:"channels:"+active);paintAddresses(active)
             computerTitles[active]?.setTitle(computerName(active),for:.normal)
-            if active==origin {web?.evaluateJavaScript("window.dispatchEvent(new Event('bridge-channel-sample'))",completionHandler:nil)}
+            if active==origin {web?.evaluateJavaScript("window.BridgeMobileChannels?.bound();window.dispatchEvent(new Event('bridge-channel-sample'))",completionHandler:nil)}
         }
     }
     private var channelJobs=[UUID:Task<Void,Never>]()
     private func cancelChannelJobs(){inspectionGeneration=nil;channelJobs.values.forEach{$0.cancel()};channelJobs.removeAll()}
-    private func sweep(_ address:String,_ d:[String:Any],targets:[String],current:@escaping ()->Bool,
+    private func sweep(_ address:String,_ d:[String:Any],targets:[String],compare:Bool=false,current:@escaping ()->Bool,
                        sample:@escaping (String,Int?,Bool)->Void,exhausted:@escaping ()->Void,finished:@escaping ()->Void={}){
         guard let id=d["deviceId"] as? String,let root=DeviceBinding.load(GatewayChannels.vault(id)) else{exhausted();finished();return}
         let job=UUID()
@@ -1489,7 +1489,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 let first=ms != nil && !any
                 if first {any=true;self.refreshRoutes(address,d,via:url,root:root)}
                 let rule=(d["race"] as? [String:Any])?["select"] as? String ?? "firstVerified"
-                sample(url,ms,first && rule=="firstVerified")
+                sample(url,ms,(first || (compare && ms != nil)) && rule=="firstVerified")
             }
             if current() && !any {exhausted()}
         }
@@ -1513,7 +1513,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         let address=origin,key=preferenceKey("channel-mode",address)
         if ["mode:auto","mode:manual"].contains(cmd){channelTicket+=1;lastChannelProbe=nil;rollbackPeer();defaults.set(String(cmd.dropFirst(5)),forKey:key);return channelMenu()}
         if cmd.hasPrefix("verify:"),let id=Int(cmd.dropFirst(7)),id>0 {
-            func valid()->Bool {web===page && origin==address && UIApplication.shared.applicationState == .active}
+            let document=offlineDocument
+            func valid()->Bool {web===page && document==offlineDocument && origin==address && UIApplication.shared.applicationState == .active}
             func result(_ ms:Int?){page.evaluateJavaScript("window.BridgeChannelLink?.result(\(id),\(ms != nil),\(ms ?? -1))",completionHandler:nil)}
             sweep(address,d,targets:[address],current:valid,sample:{_,ms,_ in if let ms{result(ms)}},exhausted:{result(nil)})
             return "started"
@@ -1548,19 +1549,23 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         if let forced,!targets.contains(forced){return false}
         if inspect,inspectionGeneration==generation{return true}
         if inspect{inspectionGeneration=generation}
-        let now=ProcessInfo.processInfo.systemUptime,key=address+"|"+String(channelWiFi)
+        let now=ProcessInfo.processInfo.systemUptime
+        let key=[address,String(channelWiFi),String(offlineDocument)] + targets
         if !inspect,!notifyFailure,forced==nil,let last=lastChannelProbe,last.key==key,now-last.time<3 {return true}
         if !inspect {lastChannelProbe=(key,now);channelTicket+=1}
-        let ticket=channelTicket,screen=generation
-        func current()->Bool { channelTicket==ticket && generation==screen && web===view && saved.contains(address) && UIApplication.shared.applicationState == .active }
-        sweep(address,d,targets:forced.map{[$0]} ?? targets,current:current,sample:{url,ms,select in
+        let ticket=channelTicket,screen=generation,document=offlineDocument
+        let compare = !failure && allowed != nil
+        var chosen=false
+        func current()->Bool { channelTicket==ticket && generation==screen && document==offlineDocument && web===view && saved.contains(address) && UIApplication.shared.applicationState == .active }
+        sweep(address,d,targets:forced.map{[$0]} ?? targets,compare:compare,current:current,sample:{url,ms,select in
             view.evaluateJavaScript("window.dispatchEvent(new Event('bridge-channel-sample'))",completionHandler:nil)
-            if !failure,allowed != nil{
+            if compare{
                 guard let encoded=try? JSONEncoder().encode(url) else{return}
                 let script="window.BridgeChannelLink?.sample(\(String(decoding:encoded,as:UTF8.self)),\(ms ?? -1))"
                 view.evaluateJavaScript(script){value,_ in
-                    guard select,value as? Bool==true,current(),self.channelWiFi,
+                    guard !chosen,select,value as? Bool==true,current(),self.channelWiFi,
                           let requested=view.url ?? self.requestedRoute else{return}
+                    chosen=true
                     self.moveChannel(address,d,to:url,requested:requested,view:view,failure:false,current:current)
                 }
                 return
