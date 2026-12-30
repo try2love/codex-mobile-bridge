@@ -1054,10 +1054,15 @@ class SessionStore:
             message_filter = ("AND item_type IN ('UserMessage','userMessage','steeringUserMessage') "
                               "AND instr(item_json, 'send_user_message_question_reply') > 0 ")
         filter_args = ()
+        order = 'rollout_ordinal DESC'
         if file_changes is not None:
             if not file_changes:
                 return []
             filter_args = tuple(file_changes)
+            # Patch evidence is grouped by turn, never paged across turns.
+            # Global ordering makes SQLite walk the entire thread for a few
+            # completed turns even when the per-turn index is available.
+            order = 'turn_id DESC, rollout_ordinal DESC'
             message_filter = ("AND item_type IN ('FileChange','fileChange') AND turn_id IN ("
                               + ','.join('?' for _ in filter_args) + ') ')
         segment = thread_id
@@ -1088,7 +1093,7 @@ class SessionStore:
             clause = '' if end is None else 'AND rollout_ordinal < ? AND COALESCE(updated_at_ordinal, rollout_ordinal) < ? '
             args = (segment,) if end is None else (segment, end, end)
             rows.extend(conn.execute('SELECT ' + ', '.join(fields) + ' FROM thread_items WHERE thread_id=? '
-                                     + clause + message_filter + 'ORDER BY rollout_ordinal DESC LIMIT ?',
+                                     + clause + message_filter + 'ORDER BY ' + order + ' LIMIT ?',
                                      (*args, *filter_args, limit - len(rows) if limit is not None else -1)))
             if (limit is not None and len(rows) >= limit) or not header.get('history_base'):
                 return rows

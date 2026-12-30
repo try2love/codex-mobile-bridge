@@ -94,6 +94,29 @@ class StoreHistoryPathTests(unittest.TestCase):
         with patch.object(Path, 'samefile', side_effect=AssertionError('unneeded fallback')):
             self.assert_readable()
 
+    def test_indexed_patch_check_visits_only_selected_turns_in_native_order(self):
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.row_factory = sqlite3.Row
+            db.execute('CREATE TABLE thread_items(thread_id TEXT,turn_id TEXT,rollout_ordinal INTEGER,item_type TEXT,item_json TEXT)')
+            db.execute('CREATE INDEX recent ON thread_items(thread_id,rollout_ordinal)')
+            db.execute('CREATE INDEX per_turn ON thread_items(thread_id,turn_id,rollout_ordinal)')
+            db.execute('CREATE TABLE thread_history_projection_state(thread_id,next_rollout_byte_offset)')
+            size = self.rollout.stat().st_size
+            db.execute('INSERT INTO thread_history_projection_state VALUES(?,?)', ('thread', size))
+            for i, turn in enumerate(['one', 'two', 'three', 'four']):
+                db.executemany('INSERT INTO thread_items VALUES(?,?,?,?,?)',
+                    [('thread', turn, 2*i+j, 'fileChange', str(j)) for j in range(2)])
+            db.executemany('INSERT INTO thread_items VALUES(?,?,?,?,?)',
+                (('thread', 'unrelated', i, 'commandExecution', '') for i in range(10, 10010)))
+            steps = []
+            db.set_progress_handler(lambda: steps.append(1), 1000)
+            rows = self.store._index_tail(db, self.rollout, 'thread', size, None,
+                                          file_changes=['two', 'one', 'four', 'three'])
+            self.assertEqual(len(rows), 8)
+            for turn in ['one', 'two', 'three', 'four']:
+                self.assertEqual([r['item_json'] for r in rows if r['turn_id'] == turn], ['1', '0'])
+            self.assertLess(len(steps), 10, 'checking four turns scanned unrelated command history')
+
     def test_native_index_recovers_complete_patch_evidence_outside_the_body_window(self):
         from bridge.app.service import LiveSession
         from bridge.features.sessions import sync
