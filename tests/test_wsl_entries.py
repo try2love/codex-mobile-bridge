@@ -308,6 +308,63 @@ class Runtime:
 
 
 class WslSessionTests(unittest.TestCase):
+    def test_terminal_cli_error_can_only_detach_after_verified_end_on_original_connection(self):
+        key = self.identifier
+        session = self.entry.session(key, attach=False)
+        session.connected = True
+        self.entry.subscriptions[key] = self.entry.generation
+        self.entry.subscription_tokens[key] = 'original'
+        self.entry.cli_origins[key] = 'cli'
+        thread = {'id': key, 'status': {'type': 'systemError'}}
+        turn = {'id': 'network-failure', 'status': 'failed'}
+        writes = []
+        def request(method, params):
+            self.assertEqual(params['threadId'], key)
+            if method == 'thread/read':
+                return {'thread': thread}
+            if method == 'thread/turns/list':
+                return {'data': [turn]}
+            if method == 'thread/backgroundTerminals/list':
+                return {'data': []}
+            if method == 'thread/goal/get':
+                return {'goal': None}
+            self.assertEqual(method, 'thread/unsubscribe')
+            writes.append(method)
+            return {'status': 'unsubscribed'}
+        with patch.object(self.entry.server, 'request', side_effect=request):
+            release = self.entry.cli_connections()[0]['_release']
+            with self.assertRaises(ValueError):
+                release(False)
+            turn['completedAt'] = 1794332820
+            session.state['requests'] = [{'id': 7}]
+            self.assertEqual(release(False)['status'], 'waiting')
+            self.assertTrue(session.connected)
+            self.assertFalse(writes)
+            session.state['requests'].clear()
+            self.assertEqual(release(False)['status'], 'detached')
+            self.assertEqual(writes, ['thread/unsubscribe'])
+            self.assertTrue(self.entry.released_cli.contains(key))
+            self.assertFalse(session.connected)
+            self.assertNotIn(key, self.entry.subscriptions)
+
+    def test_late_unsubscribe_cannot_disconnect_new_generation(self):
+        key = self.identifier
+        session = self.entry.session(key, attach=False)
+        session.connected = True
+        self.entry.subscriptions[key] = self.entry.generation
+        self.entry.subscription_tokens[key] = 'first'
+        def request(method, params):
+            if method == 'thread/read':
+                return {'thread': {'id': key, 'status': {'type': 'notLoaded'}}}
+            self.assertEqual(method, 'thread/unsubscribe')
+            self.entry.subscription_tokens[key] = 'replacement'
+            return {'status': 'unsubscribed'}
+        with patch.object(self.entry.server, 'request', side_effect=request):
+            self.assertEqual(self.entry.release_connection(key, 'first')['status'], 'detached')
+        self.assertEqual(self.entry.subscription_tokens[key], 'replacement')
+        self.assertFalse(self.entry.released_cli.contains(key))
+        self.assertTrue(session.connected)
+
     def test_cli_scope_listing_is_cached_and_failed_control_keeps_old_release(self):
         session = self.entry.session(self.identifier, attach=False)
         self.entry.subscriptions[self.identifier] = self.entry.generation

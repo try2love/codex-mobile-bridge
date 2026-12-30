@@ -242,7 +242,7 @@ class CliSessions:
                     raise ReleaseNotSent('目标状态未确认')
                 return response
             try:
-                result = release_thread(request, identifier, allow_terminal_error=True)
+                result = release_thread(request, identifier)
             except ReleaseNotSent:
                 return False
             except Exception as error:
@@ -271,11 +271,14 @@ class CliSessions:
                     if (process is None or self.client.process is not process or self.joined.get(identifier) is not process
                             or self.metadata.get(identifier, {}).get('connectionToken') != token):
                         raise AppServerUnavailable('原 CLI 连接已变化；未操作新的连接')
-                return self.client.request(method, params, replay_safe=method in (
+                return self.client.request(method, params, expected_process=process, replay_safe=method in (
                     'thread/read', 'thread/backgroundTerminals/list', 'thread/goal/get', 'thread/turns/list'))
+            def pending():
+                with self.lock:
+                    return bool(self.requests.get(identifier))
             cleanup_only = self.metadata.get(identifier, {}).get('cleanupOnly')
             result = unsubscribe_thread(request, identifier) if cleanup_only else release_thread(
-                request, identifier, stop, allow_terminal_error=True)
+                request, identifier, stop, pending=pending)
             if cleanup_only:
                 result['notice'] = '已撤销待核对接入的订阅；未停止其他执行器的任务。' + result.get('notice', '')
             if result['status'] in ('released', 'detached'):

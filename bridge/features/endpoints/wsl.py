@@ -1061,8 +1061,15 @@ class WslEntry(WslFeatures):
                 if not stop:
                     return {'status': 'waiting'}
                 raise ValueError('此会话还有待处理的发送记录，请先在发送管理中处理')
-            result = release_thread(request, identifier, stop)
+            def pending():
+                with session.condition:
+                    return bool(session.state.get('requests'))
+            result = release_thread(request, identifier, stop, pending=pending)
             if result['status'] in ('released', 'detached'):
+                # A late acknowledgement belongs to the old subscription only.
+                if (self.server is not runtime or self.generation != generation
+                        or self.subscription_tokens.get(identifier) != token):
+                    return result
                 self.released_cli.set(identifier, True)
                 self.subscriptions.pop(identifier, None)
                 self.subscription_tokens.pop(identifier, None)

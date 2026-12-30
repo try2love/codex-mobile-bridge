@@ -63,7 +63,10 @@ def unsubscribe_thread(request, identifier):
     return {**verified, 'unsubscribed': True}
 
 
-def release_thread(request, identifier, stop=False, *, allow_terminal_error=False):
+def release_thread(request, identifier, stop=False, *, pending=None):
+    """Check the original CLI subscription, including events omitted by thread/read."""
+    def awaiting_reply():
+        return pending is not None and pending()
     original_request, mutated = request, False
     def request(method, params):
         nonlocal mutated
@@ -82,8 +85,6 @@ def release_thread(request, identifier, stop=False, *, allow_terminal_error=Fals
         if thread.get('id') != identifier or status not in ('idle', 'active', 'notLoaded', 'systemError'):
             raise ReleaseNotSent('无法确认原 CLI 会话状态，未释放连接')
         if status == 'systemError':
-            if not allow_terminal_error:
-                raise ReleaseNotSent('当前 CLI 会话的错误终态尚未核验，未释放连接')
             try:
                 check_terminal_system_error(request, thread)
             except ValueError as error:
@@ -91,6 +92,8 @@ def release_thread(request, identifier, stop=False, *, allow_terminal_error=Fals
         return thread, status
 
     thread, status = state()
+    if awaiting_reply() and (not stop or status != 'active'):
+        return {'status': 'waiting'}
     if status != 'notLoaded':
         tasks = request('thread/backgroundTerminals/list', {'threadId': identifier, 'limit': 1})
         if not isinstance(tasks.get('data'), list):
@@ -122,4 +125,8 @@ def release_thread(request, identifier, stop=False, *, allow_terminal_error=Fals
                 if not mutated:
                     error.release_result = {'status': 'failed', 'notSent': True, 'error': str(error)}
                 raise
+    # A native thread can have no requests field at all. Include signed
+    # notifications received during the above reads before retiring the writer.
+    if awaiting_reply():
+        return {'status': 'waiting'}
     return unsubscribe_thread(request, identifier)
