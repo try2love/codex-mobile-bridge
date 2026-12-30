@@ -12,7 +12,7 @@ test(provider+(large?' shows a bounded recent page after prefetch and opens olde
   try{
     const origin=await new Promise((resolve,reject)=>{lines.once('line',resolve);server.once('error',reject);});
     const gate=new Promise(resolve=>{release=resolve;});let hold=false,held=0;
-    const pages=[];
+    const pages=[],olderPages=[];
     await context.route('**/*',async route=>{
       const url=new URL(route.request().url());
       if(url.origin!==origin)return route.abort();
@@ -21,6 +21,7 @@ test(provider+(large?' shows a bounded recent page after prefetch and opens olde
     });
     page.on('response',response=>{
       const url=new URL(response.url());
+      if(url.pathname.endsWith('/sync')&&url.searchParams.get('mode')==='older')olderPages.push(response);
       if(url.pathname.endsWith('/sync')&&url.searchParams.get('turnLimit')==='2'&&
         (provider==='codex'?!url.pathname.includes('/desktop-sessions/'):url.pathname.includes('/'+provider+'/')))pages.push(response);
     });
@@ -73,12 +74,13 @@ test(provider+(large?' shows a bounded recent page after prefetch and opens olde
       const button=page.locator(codex?'#older':'.ds-history-older');
       await expect(button).toHaveText('查看更早内容');
       await expect(chat).not.toContainText('Question 80');
-      const older=page.waitForResponse(response=>{
-        const url=new URL(response.url());
-        return url.pathname.endsWith('/sync')&&url.searchParams.get('mode')==='older'&&url.searchParams.get('before')===recent.before;
+      // The next page may already be prefetched before the button becomes visible.
+      const older=()=>olderPages.find(page=>{
+        const url=new URL(page.url());
+        return url.pathname===new URL(response.url()).pathname&&url.searchParams.get('before')===recent.before;
       });
       await button.click();
-      expect((await older).status()).toBe(200);
+      await expect.poll(()=>older()?.status()).toBe(200);
       await expect(chat).toContainText('Question 60');
       await expect(chat.locator('.message.user').filter({hasText:'Question 89'})).toHaveCount(1);
       await expect(chat.locator('.message.assistant').filter({hasText:'Answer 89'})).toHaveCount(1);
