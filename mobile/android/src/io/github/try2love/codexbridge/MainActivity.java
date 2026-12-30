@@ -403,7 +403,10 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   add(button(L("使用密码登录"),()->passwordLogin(address+suffix)),panel,12);
   add(button(L("重试"),()->openComputer(address,suffix,userRequested)),panel,12);
   add(button(L("返回电脑列表"),this::home),panel,0);
-  java.util.function.BooleanSupplier current=()->generation==screen&&resumed&&web==null&&origin.equals(address);
+  java.util.function.BooleanSupplier visible=()->generation==screen&&resumed&&web==null&&origin.equals(address);
+  java.util.function.BooleanSupplier current=()->visible.getAsBoolean()&&!offlinePages.showing();
+  // Pausing cancels the probe pool. Only restart the same unfinished selection.
+  pendingEntryRecovery=()->{if(current.getAsBoolean()&&entryProgress==panel&&saved().contains(address))openComputer(address,suffix,userRequested);};
   DeviceBinding.Credential probedRoot=DeviceBinding.load(this,GatewayChannels.vault(d.optString("deviceId")));
   java.util.function.BooleanSupplier bindingUnchanged=()->{
    DeviceBinding.Credential live=DeviceBinding.load(this,GatewayChannels.vault(d.optString("deviceId")));
@@ -425,11 +428,17 @@ public final class MainActivity extends Activity implements SharedPreferences.On
     moved[0]=false;loginRequired.add(url);render.run();
    }
   }};
+  if(targets.contains(address)&&"/".equals(suffix)&&saved().contains(address)){
+   final int opening=directOpening;
+   watchSavedArchive(address,()->current.getAsBoolean()&&!moved[0]&&entryProgress==panel&&directOpening==opening&&
+     gatewayPopup==null&&saved().contains(address)&&bindingUnchanged.getAsBoolean()&&addresses(address).contains(address),
+     ()->offlinePages.list(address,true,visible,()->{}));
+  }
   sweep(address,d,targets,current,(url,ms,select)->{
    progress.put(url,ms);render.run();
    if(ms>=0&&!attempted.contains(url)&&!verified.contains(url))verified.addLast(url);
    advance.run();
-  },()->{offlinePages.list(address,true,current,()->{if(targets.contains(address))connect(address+suffix);});},()->{
+  },()->{offlinePages.list(address,true,visible,()->{if(current.getAsBoolean()&&targets.contains(address))connect(address+suffix);});},()->{
    if(current.getAsBoolean()){for(String url:targets)progress.putIfAbsent(url,-1L);render.run();}
   });
  }
@@ -986,20 +995,22 @@ public final class MainActivity extends Activity implements SharedPreferences.On
    connectionDeadline=null;showConnectionError(url,true);
   };homeHandler.postDelayed(connectionDeadline,30000);
  }
+ void watchSavedArchive(String address,java.util.function.BooleanSupplier pending,Runnable show){
+  homeHandler.postDelayed(()->{
+   if(!pending.getAsBoolean())return;
+   offlinePages.whenReadable(address,()->{if(pending.getAsBoolean())show.run();});
+  },4000);
+ }
  void watchSavedEntry(String address,String url,WebView view,int ticket){
   final Runnable deadline=connectionDeadline;
   java.util.function.BooleanSupplier pending=()->ticket==generation&&resumed&&web==view&&!pageReady&&!navigationFailed&&
     connectionDeadline==deadline&&connectionError==null&&address.equals(origin)&&saved().contains(address)&&
     !offlinePages.showing()&&!passwordLoginPending&&!cloudView;
-  homeHandler.postDelayed(()->{
-   if(!pending.getAsBoolean())return;
-   offlinePages.whenReadable(address,()->{
-    if(!pending.getAsBoolean())return;
-    cancelConnectionDeadline();
-    navigationFailed=true;view.stopLoading();
-    showConnectionError(url,true);
-   });
-  },4000);
+  watchSavedArchive(address,pending,()->{
+   cancelConnectionDeadline();
+   navigationFailed=true;view.stopLoading();
+   showConnectionError(url,true);
+  });
  }
  void clear(){stopReading();directOpening++;DirectTransport.close(directBase);directBase=null;if(cloudDownloadGrant!=null){cloudDownloadGrant.close();if(downloadTask!=null&&downloadTask.requestHeaders==cloudDownloadGrant)cancelDownload();cloudDownloadGrant=null;}cloudView=false;cloudProfile="";cloudBinding="";cloudArchiveOrigin="";cloudNotificationTarget=null;offlinePages.close();offlineBridge.detach();hideConnectionError();navigationFailed=false;routeTraffic.clear();if(uu!=null)uu.scope="";uuAvailability="checking";hideEntryProgress();pageReady=false;passwordLoginPending=false;rollbackPeer();for(WebView peer:new ArrayList<>(peerViews))closePeer(peer);cancelChannelJobs();dismissGatewayMenu();cancelConnectionDeadline();if(connectionTask!=null){connectionTask.cancel(true);connectionTask=null;}if(preparingUpdate!=null){preparingUpdate.cancel();preparingUpdate=null;}pendingStorage=null;if(routeDiscovery!=null){routeDiscovery.cancel();routeDiscovery=null;}if(files!=null){files.onReceiveValue(null);files=null;fileView=null;}stopComputerChecks();homeStates.clear();addressLists.clear();computerTitles.clear();arrivingVia=null;deferredRoute=null;homeNotifications.clear();resetExitGesture();generation++;if(web!=null){web.stopLoading();web.destroy();web=null;}systemBars.update(pageColor(),pageColor());while(root.getChildCount()>2)root.removeViewAt(2);}
  void home(){userConnectionRequested=false;if(cloud!=null){if(cloudView||cloud.isOpening())cloud.rememberHome();cloud.leave();if(cloudView)cloud.closeView();}clear();header(false);status.setVisibility(View.GONE);ScrollView scroll=new ScrollView(ui.context);scroll.setFillViewport(true);LinearLayout content=column();content.setPadding(dp(20),dp(16),dp(20),dp(24));scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));

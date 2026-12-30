@@ -427,6 +427,34 @@ struct Index {
   private savedHome(): boolean {
     return !this.cloudConnection && this.navigationTarget === this.guard.base + '/' && this.addresses.includes(this.activeOrigin);
   }
+  private async entryChannel(address: string, target: string): Promise<string> {
+    const generation = this.guard.generation, revision = this.channels.revision;
+    let pending = true;
+    const active = (): boolean => pending && this.appForeground && this.opening;
+    const selection = this.channel.first(address, active);
+    const record = this.channels.record(address);
+    // Leave a warm WebView (and its unsent input) in charge of its own recovery.
+    const cold = (): boolean => active() && !this.webUrl && !this.inWeb && !this.cloudConnection && !this.offlineAccount &&
+      !this.addressOpen && !this.settingsOpen && !this.recordsOpen && !this.managingChannels && !this.managedComputer &&
+      this.guard.generation === generation && this.channels.revision === revision && this.addresses.includes(address);
+    if (target !== address + '/' || !record || !this.channels.enabled(record).includes(address) || !cold()) { return selection; }
+    let timer = -1;
+    const cached = new Promise<string>(resolve => {
+      timer = setTimeout(() => {
+        if (!cold()) { return; }
+        this.archive.serial(() => this.archive.readable(address)).then(value => {
+          const account = value as ArchiveAccount | null;
+          if (!account || account.status !== 'valid' || !cold() || !this.channels.enabled(record).includes(address)) { return; }
+          pending = false;
+          this.activeOrigin = address; this.inWeb = true;
+          this.offlineAccount = account; this.updateForeground();
+          resolve('');
+        }).catch(() => {});
+      }, 4000);
+    });
+    try { return await Promise.race<string>([selection, cached]); }
+    finally { pending = false; clearTimeout(timer); }
+  }
   private async cachedEntry(generation: number, address: string, current: () => boolean): Promise<void> {
     const pending = (): boolean => generation === this.guard.generation && address === this.activeOrigin && this.savedHome() &&
       this.appForeground && this.inWeb && !this.webReady && !this.offlineAccount && !this.recordsOpen && !this.managingChannels &&
@@ -1151,7 +1179,7 @@ struct Index {
       }
       if (!target.includes('#pair=')) {
         let selected: string;
-        try { selected = await this.channel.first(origin, () => this.appForeground && this.opening); }
+        try { selected = await this.entryChannel(origin, target); }
         catch (error) {
           if (!this.appForeground) { return; }
           const record = this.channels.record(origin);
@@ -1160,7 +1188,7 @@ struct Index {
           this.animate(() => { this.managingChannels = origin; });
           this.toast((error as Error).message); return;
         }
-        if (!this.appForeground) { return; }
+        if (!selected || !this.appForeground || !this.opening) { return; }
         target = selected + target.slice(origin.length); origin = selected;
       }
       if (this.webUrl && (this.inWeb && origin !== this.activeOrigin || target.includes('#pair='))) {

@@ -133,6 +133,35 @@ test('a stalled saved home can open only the current readable archive before the
   if(['same','manual'].includes(change))assert.equal(p.webReady,false);
  }
 });
+test('route discovery yields a cold saved home to the archive without applying a late channel',async()=>{
+ for(const change of ['same','empty','password','pair','foreground','other','expired','disabled','unsaved','newer','ready','stale','warm','thread']){
+  const f=fixture(),p=f.page,base=p.activeOrigin,account={id:23,status:change==='expired'?'expired':'valid'};
+  const url=base+'/'+({password:'?login=password',pair:'#pair=token',thread:'#thread~local'}[change]||'');
+  let finish,release,active;
+  p.webUrl=change==='warm'?base+'/':'';p.inWeb=false;p.opening=true;p.webReady=false;
+  p.updateForeground=()=>{};p.offlineAccount=null;p.addresses=change==='unsaved'?[]:[base];
+  p.archive={serial:fn=>fn(),readable:addr=>new Promise(resolve=>{assert.equal(addr,base);release=()=>resolve(change==='empty'?null:account);})};
+  p.channels={revision:4,record:()=>({deviceId:'test'}),enabled:()=>change==='disabled'?[]:[base],mode:()=> 'auto'};
+  p.channel={first:(addr,current)=>new Promise(resolve=>{active=current;finish=()=>resolve(addr);})};
+  const pending=p.entryChannel(base,url);
+  const timer=[...f.timers.values()][0];
+  if(change==='ready')finish();
+  await new Promise(setImmediate);
+  timer?.();await new Promise(setImmediate);
+  if(change==='newer')p.channels.revision++;
+  if(change==='foreground')p.appForeground=false;
+  if(change==='other')p.guard.navigate('https://other.example');
+  if(change==='stale')p.opening=false;
+  release?.();await new Promise(setImmediate);
+  if(change==='same'){
+   assert.equal(active(),false);assert.equal(p.offlineAccount,account);assert.equal(p.inWeb,true);
+  }
+  finish();
+  assert.equal(await pending,change==='same'?'':base,change);
+  assert.equal(p.offlineAccount===account,change==='same',change);
+  assert.equal(f.timers.size,0);
+ }
+});
 test('Harmony offline routes honor provider instances and reject fabricated cross-provider targets',()=>{
  const f=fixture(),g=f.context.GatewayUrl,base=f.page.activeOrigin,id='00000000-0000-4000-8000-000000000073';
  const target=(...parts)=>g.offlineTarget(base,JSON.stringify(parts));

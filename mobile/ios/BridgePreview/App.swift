@@ -1610,6 +1610,14 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             self.cancelChannelJobs();self.showConnectionError(status:nil)
         }
         connectionDeadline=deadline;DispatchQueue.main.asyncAfter(deadline:.now()+10,execute:deadline)
+        if targets.contains(address), url.absoluteString == address + "/" {
+            let revision = bindingRevision
+            watchSavedArchive(address, deadline: deadline) { [weak self] in
+                guard let self else { return false }
+                return self.web == nil && self.bindingRevision == revision && self.requestedRoute == url &&
+                    self.channelEnabled(address) && self.entryProgress === container
+            }
+        }
         render()
         sweep(address,d,targets:targets,current:current,sample:{next,ms,select in
             progress[next]=ms.map{"\($0) ms"} ?? "○";render()
@@ -2640,6 +2648,22 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             }
         } else { finish() }
     }
+    // Both route selection and a pending document can stall while the network stays up.
+    private func watchSavedArchive(_ address: String, deadline: DispatchWorkItem, pending: @escaping () -> Bool) {
+        let ticket = generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+            guard let self, ticket == self.generation, self.connectionDeadline === deadline, self.offlineForeground,
+                  self.connectionError == nil, self.saved.contains(address), self.origin == address, pending() else { return }
+            self.loadOffline({ archive -> Bool in
+                guard let account = try archive.account(address: address), account.status == "valid", !account.locked else { return false }
+                return try archive.hasContent(account)
+            }) { readable in
+                guard readable, ticket == self.generation, self.connectionDeadline === deadline, self.connectionError == nil,
+                      self.origin == address, self.saved.contains(address), self.presentedViewController == nil, pending() else { return }
+                deadline.perform()
+            }
+        }
+    }
     private func connect(_ url: URL, address: String, cloud: CloudConnection? = nil, userInitiated: Bool = false) {
         if cloud == nil, CloudConnection.isArchiveOrigin(address) || cloudArchives[address] != nil { openSaved(address, userInitiated: userInitiated); return }
         if cloud == nil,saved.contains(address),!channelEnabled(address){openComputer(address,url,userInitiated:userInitiated);return}
@@ -2690,21 +2714,9 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
         connectionDeadline = deadline; DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: deadline)
         if savedHome {
-            // An unresponsive HTTP server does not trigger a network path change.
-            // Retain the normal navigation deadline until a readable archive is proven.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self, weak web] in
-                guard let self, let web, ticket == self.generation, self.web === web,
-                      self.connectionDeadline === deadline, self.offlineForeground, !self.pageReady,
-                      self.connectionError == nil, self.requestedRoute == url else { return }
-                self.loadOffline({ archive -> Bool in
-                    guard let account = try archive.account(address: address), account.status == "valid", !account.locked else { return false }
-                    return try archive.hasContent(account)
-                }) { readable in
-                    guard readable, ticket == self.generation, self.web === web, self.connectionDeadline === deadline,
-                          self.connectionError == nil, !self.pageReady, self.origin == address, self.saved.contains(address),
-                          self.requestedRoute == url, self.presentedViewController == nil else { return }
-                    deadline.perform()
-                }
+            watchSavedArchive(address, deadline: deadline) { [weak self, weak web] in
+                guard let self, let web else { return false }
+                return self.web === web && !self.pageReady && self.requestedRoute == url
             }
         }
         web.scrollView.pinchGestureRecognizer?.isEnabled = false
