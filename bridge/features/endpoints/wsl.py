@@ -776,7 +776,8 @@ class WslEntry(WslFeatures):
             while not snapshot.get('historyComplete'):
                 with session.condition:
                     if snapshot['sequence'] >= timeline.sequence:
-                        timeline.update(snapshot, conversation=True)
+                        view = history_sync.view_for_read(timeline, snapshot, sync_mode, options)
+                        timeline.update(view, conversation=True)
                     expand = history_sync.needs_older(timeline, sync_mode, options)
                 if not expand:
                     break
@@ -792,9 +793,11 @@ class WslEntry(WslFeatures):
                     break
         with session.condition:
             if snapshot['sequence'] >= timeline.sequence:
+                if sync_mode:
+                    snapshot = history_sync.view_for_read(timeline, snapshot, sync_mode, options)
                 timeline.update(snapshot, conversation=conversation)
             if sync_mode:
-                timeline.meta['syncSourceComplete'] = bool(snapshot.get('historyComplete') and not snapshot.get('loadingHistory'))
+                timeline.meta['syncSourceComplete'] = bool(timeline.meta.get('historyComplete') and not timeline.meta.get('loadingHistory'))
                 timeline.meta['syncSourceRevision'] = history_sync.digest(session.sync_source_revision)
                 result = history_sync.read(timeline, sync_mode, **options)
                 if sync_mode == 'process' or not history_sync.needs_file_references(sync_mode, result):

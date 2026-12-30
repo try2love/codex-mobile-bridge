@@ -188,24 +188,61 @@ def join_turn_events(rows, *, more):
     return result
 
 
+def view_for_read(timeline, view, mode, options):
+    """Keep a backfilled history page out of the next live projection."""
+    if mode in ('process', 'body'):
+        # Detail reads can reuse the exact verified window, but a key outside
+        # that window must still be looked up in the full source.
+        if not (timeline.meta.get('syncWindow') and timeline.sequence == view['sequence']
+                and not needs_older(timeline, mode, options)):
+            return view
+    elif mode not in ('recent', 'watch') or options.get('turnLimit'):
+        return view
+    turns = view['turns']
+    remaining = RECENT_SCAN_ROWS
+    start = None
+    for i in range(len(turns) - 1, -1, -1):
+        turn = turns[i]
+        messages = turn['messages']
+        if start is not None and len(messages) > remaining:
+            return {**view, 'turns': turns[start:], 'syncWindow': True, 'historyComplete': False}
+        remaining -= len(messages)
+        if turn.get('itemsComplete') is False:
+            break
+        user = next((m for m in messages if m['role'] == 'user'), None)
+        if (user and user.get('_firstUser', True) and user.get('kind') != 'steeringUserMessage'
+                and user.get('interaction') not in ('response', 'steer', 'supplement')
+                and user.get('requestId') not in (view.get('goalActivationIds') or ())):
+            start = i
+    return view
+
+
 def large_recent_start(timeline):
     """Prefer a stable tail to scanning more history to fill the recent quota."""
     # Text length is a lower bound on UTF-8 bytes for sources without offsets.
-    if (len(timeline.rows) < RECENT_SCAN_ROWS and not timeline.meta.get('syncPageUnavailable') and
+    if (len(timeline.rows) < RECENT_SCAN_ROWS and not timeline.meta.get('syncWindow')
+            and not timeline.meta.get('syncPageUnavailable') and
             max(timeline.source_chars, timeline.meta.get('syncScanBytes', 0)) < RECENT_SCAN_BYTES):
         return None
-    if not (timeline.window_more or timeline.meta.get('historyComplete') is False):
+    if not (timeline.window_more or timeline.meta.get('historyComplete') is False
+            or len(timeline.rows) > RECENT_SCAN_ROWS):
         return None
     source = timeline.conversation_rows
-    for i, row in enumerate(source):
+    start = None
+    # The same authorized projection may now include an earlier page. Keep
+    # the initial input of the current turn, however long that turn has grown.
+    for i in range(len(source) - 1, -1, -1):
+        row = source[i]
         # A partial first turn can gain an earlier prompt, a different turn ID
         # or a different process key on the next read. Never publish that gap.
         if timeline.meta.get('syncPartialHead') and row['turnId'] == source[0]['turnId']:
             continue
         if (row['key'] in timeline.initial_users and row.get('kind') != 'steeringUserMessage'
                 and row.get('interaction') not in ('response', 'steer', 'supplement')):
-            return i
-    return None
+            if len(timeline.rows) - timeline.positions[row['key']] > RECENT_SCAN_ROWS:
+                return i if start is None else start
+            start = i
+    return start
 
 
 def select_page(timeline, mode, limit=20, before=None, start=None, end=None, turnLimit=None):
@@ -597,9 +634,15 @@ def watch(timeline, *, ifVersion=None):
         ('status', 'connected', 'connecting', 'requests', 'goal', 'access', 'permissionMode', *CONTEXT_FIELDS)})
     if 'composerPrediction' in timeline.meta:
         control = {**control, 'composerPrediction': timeline.meta['composerPrediction']}
+    # Prefetch may deliberately include extra turns. It must return the
+    # same watch version as a normal recent read of the same head.
+    first = max(0, len(timeline.rows) - 20)
+    start = large_recent_start(timeline) if len(timeline.rows) > RECENT_SCAN_ROWS else None
+    if start:
+        first = max(first, timeline.positions[timeline.conversation_rows[start]['key']])
     version = digest([timeline.meta.get('syncSourceRevision'), control,
                       [(row['key'], row['version'], row.get('turnStatus'), row.get('status'), row.get('timestamp'), row.get('model'), row.get('effort'))
-                       for row in timeline.rows[-20:]]])
+                       for row in timeline.rows[first:]]])
     return {'version': version, 'notModified': version == ifVersion}
 
 

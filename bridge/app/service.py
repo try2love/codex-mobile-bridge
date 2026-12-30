@@ -5902,6 +5902,7 @@ class Bridge:
                     session.sync_history_revision = revision
             with session.condition:
                 view = session.timeline_view(True, sync_history=True)
+                view = history_sync.view_for_read(session.sync_timeline, view, mode, options)
                 partial_head = bool(view.get('turns') and view['turns'][0].get('itemsComplete') is False)
                 if view.get('historyComplete') and not partial_head:
                     break
@@ -5988,6 +5989,8 @@ class Bridge:
             projection = session.sync_timeline if sync_mode else session.timeline
             authoritative_view = self._overlay_native_goal(session, thread_id, session.timeline_view(conversation, sync_history=bool(sync_mode)))
             authoritative_view['access'] = dict(session.access)
+            if sync_mode:
+                authoritative_view = history_sync.view_for_read(projection, authoritative_view, sync_mode, options)
             projection.update(authoritative_view, limit=None if sync_mode else session.timeline_limit, conversation=conversation)
             if sync_mode:
                 projection.meta['syncPartialHead'] = bool(authoritative_view.get('turns') and

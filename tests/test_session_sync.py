@@ -472,7 +472,7 @@ class TimelineSyncTests(unittest.TestCase):
 
 
 class DesktopProviderSyncTests(unittest.TestCase):
-    def manager(self, provider, messages):
+    def manager(self, provider, messages, *, revision=None):
         def detail(family, action, sid, options):
             self.assertEqual((family, action, sid), (provider, 'detail', 'chat'))
             limit = options['historyLimit']
@@ -480,7 +480,7 @@ class DesktopProviderSyncTests(unittest.TestCase):
             end = int(options.get('historyBefore', len(messages)))
             start = max(0, end - limit)
             return {'connected': True, 'session': {'id': 'chat', 'status': 'idle'}, 'messages': copy.deepcopy(messages[start:end]),
-                    'history': {'before': str(start) if start else None, 'hasMore': start > 0}}
+                    'history': {'before': str(start) if start else None, 'hasMore': start > 0, 'revision': revision}}
         return SimpleNamespace(read_lock=threading.Lock(), binding_epochs={provider: 1}, history_scans=OrderedDict(),
                                call=Mock(side_effect=detail), require_enabled=Mock())
 
@@ -617,7 +617,7 @@ class DesktopProviderSyncTests(unittest.TestCase):
                     {'id': 'a1', 'role': 'assistant', 'text': 'last'}]
         for provider in ('claude', 'deepseek', 'zcode', 'antigravity'):
             with self.subTest(provider=provider):
-                manager = self.manager(provider, messages)
+                manager = self.manager(provider, messages, revision='same')
                 recent = self.resume(manager, provider, 'recent')
                 self.assertTrue(recent['hasMore'])
                 self.assertEqual([r['text'] for r in recent['rows'] if sync.primary(r)], ['latest', 'last'])
@@ -625,6 +625,13 @@ class DesktopProviderSyncTests(unittest.TestCase):
                 older = self.resume(manager, provider, 'older', before=recent['before'])
                 self.assertEqual([r['text'] for r in older['rows'] if sync.primary(r)], ['first', 'previous'])
                 self.assertFalse(older['hasMore'])
+                before = manager.call.call_count
+                again = self.resume(manager, provider, 'recent', ifVersion=recent['version'])
+                self.assertEqual(manager.call.call_count - before, 1)
+                self.assertTrue(again['notModified'])
+                self.assertEqual(again['rows'], [])
+                self.assertEqual(again['before'], recent['before'])
+                self.assertTrue(self.resume(manager, provider, 'watch', ifVersion=again['sourceVersion'])['notModified'])
 
     def test_native_events_join_before_assigning_supplements_or_publishing_a_large_tail(self):
         import io
@@ -1146,6 +1153,48 @@ class CodexProviderSyncTests(unittest.TestCase):
         self.assertEqual(sum(sync.primary(row) for row in result['rows']), 20)
         self.assertEqual([n for n, _ in calls], [2, 2, 2])
         self.assertGreater(calls[2][1], calls[1][1])
+
+    def test_paging_back_through_a_tool_loop_does_not_widen_future_live_reads(self):
+        from bridge.app.service import LiveSession
+        session = LiveSession(test_bridge.THREAD)
+        turns = raw_example()[-5:]
+        turns[-2]['items'][1:1] = [
+            {'id': f'old-{i}', 'type': 'commandExecution', 'command': 'echo'} for i in range(1800)]
+        turns[-1]['status'] = 'inProgress'
+        saved = {'id': session.id, 'turns': turns, 'turnsPagination': {'hasLoadedOldest': True}}
+        partial = {**turns[-2], '_itemsComplete': False, 'items': turns[-2]['items'][-160:]}
+        with session.condition:
+            session.set_history({**saved, 'turns': [partial, turns[-1]], 'turnsPagination': {'hasLoadedOldest': False}})
+            session.state = {**saved, 'turns': [copy.deepcopy(turns[-1])], 'turnsPagination': {'hasLoadedOldest': False}}
+            session.connected = True
+            session.changed()
+        def read(mode, **kw):
+            return self.bridge.timeline_read(session.id, 'sync', sync_mode=mode, **kw)
+        with patch.object(self.bridge, 'session', return_value=session), patch.object(self.bridge, '_refresh_async'), \
+                patch.object(self.bridge.store, 'history', return_value=saved) as source:
+            initial = read('recent')
+            known = {r['key']: r['version'] for r in initial['index']}
+            older = read('older', before=initial['before'])
+            self.assertEqual(older['rows'][-1]['text'], 'answer-63')
+            self.assertEqual(source.call_count, 1)
+            self.assertTrue(read('recent', ifVersion=initial['version'])['notModified'])
+            with session.condition:
+                session.state['turns'][-1]['items'][-1]['text'] += ' more'
+                session.changed()
+            update = read('recent', known=known)
+            self.assertEqual([r['text'] for r in update['rows']], ['answer-64 more'])
+            self.assertEqual(update['before'], initial['before'])
+            self.assertEqual(update['deleted'], [])
+            self.assertTrue(read('watch', ifVersion=update['sourceVersion'])['notModified'])
+            self.assertLess(len(session.sync_timeline.rows), 1800)
+            previous = older['turns'][-1]['processes'][0]
+            self.assertEqual(len(read('process', key=previous['key'], limit=5)['rows']), 5)
+            self.assertEqual(read('body', key=older['rows'][-1]['detailCursor'])['text'], 'answer-63')
+            self.assertTrue(read('recent', ifVersion=update['version'])['notModified'])
+            prefetch = read('recent', turnLimit=2)
+            self.assertEqual(len(prefetch['turns']), 2)
+            self.assertTrue(read('watch', ifVersion=prefetch['sourceVersion'])['notModified'])
+            self.assertEqual(source.call_count, 1)
 
     def test_complete_saved_turn_with_unmatched_native_tool_does_not_scan_unrelated_turns(self):
         from bridge.app.service import LiveSession

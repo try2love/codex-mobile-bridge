@@ -97,7 +97,8 @@ class Timeline:
         self.window_more = False
 
     def update(self, view, limit=None, conversation=False, *, retain_attachments=False):
-        if self.sequence == view['sequence'] and self.limit == limit and self.conversation == conversation:
+        if (self.sequence == view['sequence'] and self.limit == limit and self.conversation == conversation
+                and self.meta.get('syncWindow') == view.get('syncWindow')):
             return
         activation_ids = set(view.get('goalActivationIds') or ())
         entries = []
