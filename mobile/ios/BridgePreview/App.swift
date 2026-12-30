@@ -1301,11 +1301,12 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 reader.evaluateJavaScript("window.OfflineChatReader?.reconnect()")
             }
         }
-        let signature = network.interfaces.joined(separator: "|")
-        guard signature != channelSignature else { return }
-        channelSignature = signature
+        // Rejoining Wi-Fi can reuse the same interface after its gateway
+        // or reachability changed. Ignore metadata-only path callbacks.
+        guard networkEpoch != channelSignature else { return }
+        channelSignature = networkEpoch
         channelWiFi = network.available && (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet))
-        if web == nil { checkComputers() } else { checkChannels(failure: false, reason: "network") }
+        if web == nil { checkComputers() } else { checkChannels(failure: false, reason: network.available ? "network" : "offline") }
     }
     private func channelRecord(_ address: String) -> [String: Any]? {
         defaults.dictionary(forKey: "channels:" + address)
@@ -1494,7 +1495,11 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
     }
     @discardableResult private func checkChannels(failure:Bool,forced:String?=nil,inspect:Bool=false,reason:String="signal")->Bool{
-        guard channelRecord(origin) != nil,let web else{return false}
+        guard !cloudView,channelRecord(origin) != nil,let web else{return false}
+        if reason=="network" || reason=="offline" {
+            channelTicket+=1;lastChannelProbe=nil;rollbackPeer()
+            if reason=="offline" {return true}
+        }
         if forced != nil || inspect {return raceChannels(failure:failure,forced:forced,inspect:inspect)}
         if pageReady {web.evaluateJavaScript("window.BridgeChannelLink?.check('\(reason)')",completionHandler:nil)}
         else if failure,defaults.string(forKey:preferenceKey("channel-mode",origin)) != "manual" {
@@ -1506,7 +1511,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private func channelCommand(_ cmd:String)->String? {
         guard let d=channelRecord(origin),let page=web else{return nil}
         let address=origin,key=preferenceKey("channel-mode",address)
-        if ["mode:auto","mode:manual"].contains(cmd){channelTicket+=1;defaults.set(String(cmd.dropFirst(5)),forKey:key);return channelMenu()}
+        if ["mode:auto","mode:manual"].contains(cmd){channelTicket+=1;lastChannelProbe=nil;rollbackPeer();defaults.set(String(cmd.dropFirst(5)),forKey:key);return channelMenu()}
         if cmd.hasPrefix("verify:"),let id=Int(cmd.dropFirst(7)),id>0 {
             func valid()->Bool {web===page && origin==address && UIApplication.shared.applicationState == .active}
             func result(_ ms:Int?){page.evaluateJavaScript("window.BridgeChannelLink?.result(\(id),\(ms != nil),\(ms ?? -1))",completionHandler:nil)}

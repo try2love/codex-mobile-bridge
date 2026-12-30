@@ -19,6 +19,8 @@
   const native = action => window.prompt('codexbridge-channels:__BRIDGE_CLIPBOARD_TOKEN__',action);
   let confirmAt=0, trafficVersion=0, proofTrafficVersion=0;
   let nextLanCheck=0, lastProof=-Infinity, lastTraffic=-Infinity, lastReport=-Infinity;
+  let recovery=null, retryLan=0, pendingNetwork=false, proofRoute=0, entered=false;
+  const foreground=()=>!window.BridgeCloudWorkbench&&!document.hidden&&window.BridgeChatForeground!==false;
   function lan(address){
     try{
       const host=new URL(address).hostname;
@@ -52,13 +54,34 @@
     const slow=last.ms>=800&&previous?.ms>=800&&last.at-previous.at>=15000;
     return {cost,slow};
   }
+  function stopRecovery(){
+    recovery=null;clearTimeout(retryLan);
+  }
   function sample(url,ms){
-    if(window.BridgeCloudWorkbench||document.hidden||window.BridgeChatForeground===false)return false;
+    if(!foreground())return false;
     const menu=menuState();
-    if(!menu?.rows.some(row=>row.url===url))return false;
+    if(!menu?.rows.some(row=>row.url===url)||menu.mode!=='auto'||preview||url===menu.current||!menu.localNetwork)return false;
     const candidate=measure(url,ms);
-    if(!candidate||!Number.isFinite(ms)||ms<0||ms>120000||menu.mode!=='auto'||preview||url===menu.current||
-       performance.now()-lastSwitch<30000||!menu.localNetwork)return false;
+    const success=Number.isFinite(ms)&&ms>=0&&ms<=120000;
+    // A network can be announced before it has a working route. Allow one
+    // retry after *all* local proofs failed, never a second polling loop.
+    if(recovery?.pending.delete(url)){
+      const attempt=recovery;
+      if(success||!attempt.pending.size){
+        recovery=null;
+        if(!success&&attempt.retry){
+          // Let the native three-second duplicate-scan guard expire.
+          retryLan=setTimeout(()=>{
+            if(foreground()&&!preview&&!down)autoRoute('prefer',menuState(),'retry');
+          },3200);
+        }
+      }
+      // Only native proof timings qualify. The handoff still checks the
+      // current binding, device identity, CSRF and the native ticket.
+      // Keep slow (orange in the picker) paths on the normal quality gate.
+      if(success&&ms<300)return true;
+    }
+    if(!candidate||!success||performance.now()-lastSwitch<30000)return false;
     const current=measure(menu.current);
     if(lan(menu.current)){
       // A recovered LAN must win over a late public probe. Actual loss
@@ -67,26 +90,40 @@
     }
     return lan(url)&&candidate.cost<=Math.max(80,(current?.cost??0)*0.8);
   }
-  function autoRoute(reason,menu=menuState()){
-    if(!menu||window.BridgeChatForeground===false||document.hidden)return;
+  function autoRoute(reason,menu=menuState(),restore){
+    if(!menu||!foreground())return;
+    entered=true;
     if(reason==='network'){
       // A lost local network is enough to try a verified public candidate;
       // it is not proof that the gateway is offline. Keep slow confirmation.
       if(menu.localNetwork&&lan(menu.current))return;
       reason=menu.localNetwork?'prefer':'retry';
-      if(reason==='prefer')nextLanCheck=performance.now()+90000;
+      restore='network';
     }
     const first=reason==='outage',prefer=reason==='prefer';
-    if(prefer&&(lan(menu.current)||performance.now()-lastSwitch<30000))return;
+    if(prefer){
+      if(lan(menu.current))return;
+      // Only a performance-driven switch needs to finish its dwell. A new
+      // path must not spend the 90 s budget on a probe that never started.
+      if(!restore&&performance.now()-lastSwitch<30000){nextLanCheck=lastSwitch+30000;return;}
+      nextLanCheck=performance.now()+90000;
+    }
     const targets=menu.mode==='manual'?[]:menu.rows.map(row=>row.url).filter(url=>
       url!==menu.current && (lan(url)?menu.localNetwork:!prefer&&lan(menu.current)));
-    if(targets.length)native(reason+':'+JSON.stringify(targets));
+    stopRecovery();
+    if(targets.length){
+      if(prefer&&restore)recovery={pending:new Set(targets),retry:restore!=='retry'};
+      native(reason+':'+JSON.stringify(targets));
+    }
     else if(first)native('unreachable');
   }
-  function preferLan(menu){
-    if(performance.now()<nextLanCheck || down || preview || lan(activeAddress||target))return;
-    nextLanCheck=performance.now()+90000;
-    autoRoute('prefer',menu);
+  function preferLan(menu,entry=false){
+    if(!foreground()||performance.now()<nextLanCheck||down||preview||lan(activeAddress||target))return;
+    menu??=menuState();
+    // Legacy and newly paired views may have no route catalog. Do not
+    // invoke the native prompt on each response while waiting for binding.
+    if(!menu){nextLanCheck=performance.now()+90000;return;}
+    autoRoute('prefer',menu,entry?'entry':null);
   }
   function state(lost){
     down=lost;document.documentElement.classList.toggle('bridge-route-down',lost);
@@ -100,7 +137,7 @@
     if(!verifying)clearTimeout(timer);
     if(down)state(false);
     if(recovered||now-lastReport>=30000){lastReport=now;native('traffic:'+Math.min(120000,Math.max(0,Math.round(now-started))));}
-    preferLan();
+    preferLan(undefined,!entered);
   }
   function reap(peer) {
     if(!peer || peer===current || peer===preview || peer.pending)return;
@@ -116,7 +153,7 @@
     const m=event.data||{},call=requests.get(m.id);if(!call || call.peer.port!==event.target)return;
     if(m.type==='error'){finish(m.id,new TypeError('Gateway connection failed'));return;}
     if(m.type==='head'){
-      if(call.peer===current && m.status>=200 && m.status<300)traffic(call.path,call.started);
+      if(call.peer===current && call.version===routeVersion && m.status>=200 && m.status<300)traffic(call.path,call.started);
       const stream=m.body?new ReadableStream({
         start(controller){call.stream=controller;},
         pull(){call.peer.port.postMessage({type:'pull',id:m.id});},
@@ -155,7 +192,7 @@
     if(req.signal.aborted || peer!==current)throw signalError();
     return new Promise((resolve,reject)=>{
       const abort=()=>{peer.port.postMessage({type:'abort',id});finish(id,signalError());};
-      requests.set(id,{resolve,reject,abort,peer,method,path,started,signal:req.signal});peer.pending++;
+      requests.set(id,{resolve,reject,abort,peer,method,path,started,version,signal:req.signal});peer.pending++;
       req.signal.addEventListener('abort',abort,{once:true});
       try{peer.port.postMessage({type:'fetch',id,path,method,headers:headers(req.headers),body},body?[body]:[]);}
       catch(e){finish(id,e);}
@@ -202,6 +239,11 @@
       // ArkWeb injects this script before the cloud host establishes its authenticated fetch.
       if(window.BridgeCloudWorkbench||window.fetch===routed)return;
       window.fetch=routed;
+      const resume=()=>{if(pendingNetwork&&foreground())this.check('network');};
+      window.addEventListener('bridge-chat-foreground',resume);
+      document.addEventListener('visibilitychange',resume);
+      document.addEventListener('bridge-authenticated',()=>this.check('bound'));
+      if(typeof csrf==='string'&&csrf&&document.getElementById?.('app')?.hidden===false)this.check('bound');
       document.addEventListener('error', event=>{
         const img=event.target;
         if(!current||!(img instanceof HTMLImageElement)||!api(img.src))return;
@@ -215,21 +257,33 @@
       },true);
     },
     check(reason){
-      if(window.BridgeCloudWorkbench || document.hidden || window.BridgeChatForeground===false || preview)return;
-      if(reason==='network'){
-        nextLanCheck=0;confirmAt=0;backoff=3000;lastRace=0;
+      if(window.BridgeCloudWorkbench)return;
+      const renew=reason==='network'||reason==='foreground';
+      if(!foreground()){if(renew||reason==='bound')pendingNetwork=true;return;}
+      if(renew){
+        pendingNetwork=false;preview?.cancel();stopRecovery();
+        ++routeVersion;samples.clear();nextAdaptive=0;lastProof=lastTraffic=lastEvent=-Infinity;
+        nextLanCheck=0;confirmAt=0;backoff=3000;lastRace=0;failures=0;
         autoRoute('network');
+      }
+      if(preview)return;
+      if(reason==='bound'){
+        // First verified public entry may win the cold-start race. Restore
+        // LAN in place as soon as the authenticated document is ready.
+        if(!entered){nextLanCheck=0;preferLan(undefined,true);}
+        return;
       }
       if(verifying)return;
       if(reason==='tick' && !failures && performance.now()-Math.max(lastTraffic,lastEvent)<30000 && performance.now()-lastProof<90000){preferLan();return;}
       if(performance.now()<confirmAt)return;
-      const id=++cycle;verifying=id;proofTrafficVersion=trafficVersion;
+      const id=++cycle;verifying=id;proofTrafficVersion=trafficVersion;proofRoute=routeVersion;
       clearTimeout(timer);timer=setTimeout(()=>this.result(id,false),12000);
       if(native('verify:'+id)!=='started'){clearTimeout(timer);verifying=0;}
     },
     result(id,ok,ms){
       if(!verifying||id!==verifying)return;
       clearTimeout(timer);verifying=0;
+      if(proofRoute!==routeVersion){this.check();return;}
       if(!ok && trafficVersion>proofTrafficVersion)return;
       // The WebView's location can be a loopback proxy. Reuse the current
       // menu identity until the native host confirms another route.
@@ -265,6 +319,7 @@
         if(preview!==peer)return;
         if(native('ready:'+nonce)!=='accepted'){reject();return;}
         if(window.BridgeDirect)window.BridgeDirect.select(nonce);
+        stopRecovery();entered=true;
         detach();const prev=current;current=peer.port?peer:null;preview=null;activeAddress=target=next;
         ++routeVersion;lastSwitch=performance.now();lastEvent=-Infinity;lastReport=-Infinity;
         ++cycle;verifying=0;clearTimeout(timer);failures=0;backoff=3000;lastRace=0;lastTraffic=-Infinity;lastProof=performance.now();nextLanCheck=0;

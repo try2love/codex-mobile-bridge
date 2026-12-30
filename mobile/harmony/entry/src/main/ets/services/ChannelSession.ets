@@ -59,6 +59,11 @@ export class ChannelSession {
   private evaluate(source: string): void { this.controller.runJavaScript(source).catch(() => {}); }
   check(reason: string): void {
     if (!this.guard.foreground || !this.channels.record(this.active) || CloudScope.get(this.active)) { return; }
+    if (reason === 'network' || reason === 'foreground') {
+      if (!this.network.available) { return; }
+      this.ticket++; this.probing = false; clearTimeout(this.deadline);
+      this.pending?.lease.rollback(); this.pending = null;
+    }
     this.evaluate('window.BridgeChannelLink?.check(' + JSON.stringify(reason) + ')');
   }
   // Keep the shared 30 s health check independent of route catalog refresh.
@@ -67,13 +72,12 @@ export class ChannelSession {
       if (!this.guard.foreground || !this.active || CloudScope.get(this.active)) { return; }
       this.check('tick');
       if (ticks > 1) { this.scheduleCheck(ticks - 1); }
-      else { this.enroll(true); }
+      else { this.enroll(); }
     }, 30000);
   }
-  async enroll(periodic: boolean = false): Promise<void> {
+  async enroll(): Promise<void> {
     if (this.enrolling || !this.guard.foreground || !this.active || CloudScope.get(this.active)) { return; }
     const epoch = this.enrollmentEpoch;
-    const known = periodic && !!this.channels.record(this.active);
     this.enrolling = true;
     const address = this.active, ticket = this.ticket, generation = this.guard.generation, revision = this.channels.revision;
     const current = (): boolean => this.live(ticket, generation, revision, address);
@@ -81,7 +85,6 @@ export class ChannelSession {
       const d = await this.channels.enroll(address, current);
       if (d && current()) {
         this.changed(address); this.evaluate('window.BridgeMobileChannels?.bound();window.dispatchEvent(new Event("bridge-channel-sample"))');
-        if (!known) { this.check('network'); }
       }
     } catch {} finally {
       if (epoch === this.enrollmentEpoch) {
@@ -154,7 +157,8 @@ export class ChannelSession {
   private async race(d: RouteCatalog, targets: string[], inspect: boolean, manual: boolean = false, compare: boolean = false): Promise<void> {
     if (this.pending || !targets.length || (inspect && this.probing)) { return; }
     const ticket = inspect ? this.ticket : ++this.ticket, address = this.active, generation = this.guard.generation, revision = this.channels.revision;
-    const current = (): boolean => this.live(ticket, generation, revision, address);
+    const path = this.network.epoch;
+    const current = (): boolean => path === this.network.epoch && this.live(ticket, generation, revision, address);
     this.probing = inspect; let chosen = false;
     try {
       await this.channels.probe(d, targets, current, (target, ms) => {

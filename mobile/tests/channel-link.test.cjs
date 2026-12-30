@@ -264,3 +264,169 @@ test('a moderate LAN sample cannot claim a relative gain without a fresh public 
   assert.equal(f.link.sample(lan,135),false);
   assert.equal(qualityFixture().link.sample(lan,80),true);
 });
+
+function handoverFixture(current=lan) {
+  const f=qualityFixture(current), prompt=f.window.prompt, commits=[];
+  const reply={authenticated:true,trustedDevice:true,csrf:'fixture-csrf',mobileRoutes:{deviceId:'mobile'}};
+  f.window.prompt=(key,action)=>action.startsWith('ready:')?'accepted':prompt(key,action);
+  f.window.BridgeDirect={
+    send:async()=>new Response(JSON.stringify(reply)),
+    select:nonce=>{commits.push(nonce);f.menu.current=nonce==='home'?lan:pub;}
+  };
+  f.window.BridgeRelayPath=path=>path;
+  const move=async url=>{f.link.prepare(url,url===lan?'home':'away','mobile');await new Promise(setImmediate);};
+  const preferences=()=>f.calls.filter(c=>c.startsWith('prefer:'));
+  f.link.start();
+  return {...f,commits,move,preferences};
+}
+
+test('a real network return bypasses performance dwell and old failure samples in both directions',async()=>{
+  const f=handoverFixture();
+  f.link.sample(lan,-1);
+  f.menu.localNetwork=false;f.link.check('network');
+  assert.ok(f.calls.includes('retry:'+JSON.stringify([pub,other])));
+  await f.move(pub);
+  f.advance(5000);
+  f.menu.localNetwork=true;f.link.check('network');
+  assert.deepEqual(f.preferences(),['prefer:'+JSON.stringify([lan])]);
+  assert.equal(f.link.sample(lan,125),true,'a verified healthy LAN should regain priority even before a public timing arrives');
+  await f.move(lan);
+  f.advance(30000);f.link.check('tick');
+  assert.deepEqual(f.commits,['away','home']);
+  assert.equal(f.link.address,lan);
+  assert.equal(f.preferences().length,1);
+  assert.equal(f.link.sample(pub,1),false,'late public results cannot switch back');
+});
+
+test('a delayed Wi-Fi route gets just one quick retry without pinning a failed sample for three minutes',()=>{
+  const f=handoverFixture(pub);
+  f.link.check('network');f.link.result(1,true,85);
+  assert.equal(f.link.sample(lan,-1),false);
+  f.advance(4000);
+  assert.equal(f.preferences().length,2);
+  assert.equal(f.link.sample(lan,23),true);
+  const g=handoverFixture(pub);
+  g.link.check('network');g.link.result(1,true,25);
+  g.link.sample(lan,-1);g.advance(4000);g.link.sample(lan,-1);
+  for(let i=0;i<2;i++){g.advance(30000);g.link.activity();g.link.check('tick');}
+  assert.equal(g.link.down,false);
+  assert.equal(g.preferences().length,2);
+  assert.equal(g.link.address,pub);
+});
+
+test('recovery probes stay bounded, reject slow LAN and respect a disabled route or background before retry',()=>{
+  for(const change of [f=>f.menu.mode='manual',f=>f.menu.rows=[{url:pub}],f=>f.menu.localNetwork=false,
+                       f=>f.document.hidden=true,f=>f.window.BridgeChatForeground=false,f=>f.window.BridgeCloudWorkbench=true]){
+    const f=handoverFixture(pub);
+    f.link.check('network');f.link.result(1,true,47);
+    f.link.sample(lan,-1);change(f);f.advance(4000);
+    assert.equal(f.preferences().length,1);
+    assert.equal(f.link.sample(lan,15),false);
+  }
+  const f=handoverFixture(pub);
+  f.link.check('network');f.link.result(1,true,47);
+  assert.equal(f.link.sample(lan,1100),false);
+  f.advance(4000);
+  assert.equal(f.preferences().length,1);
+});
+
+test('cold entry checks LAN once after authentication and foreground rechecks without waiting for the idle interval',()=>{
+  const f=handoverFixture(pub);
+  for(let i=0;i<3;i++)f.document.dispatchEvent(new Event('bridge-authenticated'));
+  assert.equal(f.preferences().length,1);
+  assert.equal(f.calls.filter(c=>c.startsWith('verify:')).length,0,'entry already verified its active route');
+  f.link.sample(lan,-1);
+  f.document.hidden=true;f.advance(5000);
+  f.link.check('network');
+  assert.equal(f.preferences().length,1);
+  f.document.hidden=false;f.document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(f.preferences().length,2);
+  assert.equal(f.link.sample(lan,5),true);
+});
+
+test('foreground renewal does not inherit a failed attempt or a suspended peer from the previous network',async()=>{
+  const f=handoverFixture(pub);
+  f.link.check('network');f.link.result(1,true,85);
+  f.link.sample(lan,-1);
+  let complete;
+  f.window.BridgeDirect.send=()=>new Promise(resolve=>complete=resolve);
+  await f.move(lan);
+  f.advance(1000);f.link.check('foreground');
+  assert.equal(f.preferences().length,2);
+  complete(new Response(JSON.stringify({authenticated:true,trustedDevice:true,csrf:'fixture-csrf',mobileRoutes:{deviceId:'mobile'}})));
+  await new Promise(setImmediate);
+  assert.equal(f.commits.length,0,'the previous foreground cannot commit a candidate');
+  assert.equal(f.link.sample(lan,17),true);
+});
+
+test('a failed verification from an obsolete path is not a failure of this network',()=>{
+  const f=handoverFixture(lan);
+  f.link.check();f.link.check('network');
+  assert.deepEqual(f.calls,['verify:1']);
+  f.link.result(1,false);
+  assert.deepEqual(f.calls,['verify:1','verify:2']);
+  f.link.result(2,false);assert.equal(f.link.down,false);
+  f.advance(1200);f.link.result(3,true,20);
+  assert.equal(f.link.down,false);
+});
+
+test('legacy startup without a catalog throttles bridge reads, then a fresh binding immediately checks local reachability',async()=>{
+  const f=handoverFixture(pub);
+  let reads=0,bound=false;
+  const prompt=f.window.prompt;
+  f.window.prompt=(key,command)=>{
+    if(command==='read'){++reads;if(!bound)return '{}';}
+    return prompt(key,command);
+  };
+  for(let n=0;n<50;n++)await (await f.window.fetch(pub+'/api/sessions')).json();
+  assert.equal(reads,1);
+  assert.equal(f.preferences().length,0);
+  bound=true;
+  f.link.check('bound');
+  assert.equal(f.preferences().length,1);
+  for(let n=0;n<50;n++)await (await f.window.fetch(pub+'/api/sessions')).json();
+  assert.equal(reads,2);
+  assert.equal(f.preferences().length,1);
+});
+
+test('a local proof that is still pending does not trigger an early duplicate sweep',()=>{
+  const f=handoverFixture(pub);
+  const another='https://10.0.0.2:8788';
+  f.menu.rows.push({url:another});
+  f.link.check('network');f.link.result(1,true,100);
+  f.link.sample(lan,-1);
+  f.advance(6000);
+  assert.equal(f.preferences().length,1);
+  assert.equal(f.link.sample(another,90),true);
+  f.advance(6000);
+  assert.equal(f.preferences().length,1);
+});
+
+test('an obsolete same-address request completes without healing the replacement network',async()=>{
+  const f=handoverFixture(pub);
+  let finish,posts=0;
+  f.window.BridgeDirect.send=()=>{++posts;return new Promise(resolve=>finish=resolve);};
+  const write=f.window.fetch(pub+'/api/send',{method:'POST',body:'one'});
+  f.menu.localNetwork=false;f.link.check('network');
+  f.link.result(1,false);f.advance(1200);f.link.result(2,false);
+  assert.equal(f.link.down,true);
+  finish(new Response('ok'));
+  assert.equal(await (await write).text(),'ok');
+  assert.equal(f.link.down,true);
+  assert.equal(posts,1);
+});
+
+test('preferred LAN still requires the authenticated device and the same session before commit',async()=>{
+  for(const override of [{authenticated:false},{trustedDevice:false},{csrf:'other'},{mobileRoutes:{deviceId:'different'}}]){
+    const f=handoverFixture(pub);
+    f.link.check('network');
+    assert.equal(f.link.sample(lan,12),true);
+    f.window.BridgeDirect.send=async()=>new Response(JSON.stringify({
+      authenticated:true,trustedDevice:true,csrf:'fixture-csrf',mobileRoutes:{deviceId:'mobile'},...override
+    }));
+    await f.move(lan);
+    assert.deepEqual(f.commits,[]);
+    assert.equal(f.link.address,pub);
+    assert.ok(f.calls.includes('failed:home'));
+  }
+});

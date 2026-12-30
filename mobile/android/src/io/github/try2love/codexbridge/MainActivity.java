@@ -133,9 +133,23 @@ public final class MainActivity extends Activity implements SharedPreferences.On
  private void watchChannels(){
   if(channelNetwork!=null)return;homeHandler.postDelayed(channelCatalogTick,30000);
   channelNetwork=new android.net.ConnectivityManager.NetworkCallback(){
-   @Override public void onLost(android.net.Network n){homeHandler.post(()->offlineBridge.networkChanged());homeHandler.removeCallbacks(routeChanged);homeHandler.postDelayed(routeChanged,400);}
-   @Override public void onCapabilitiesChanged(android.net.Network n,android.net.NetworkCapabilities c){homeHandler.post(()->offlineBridge.networkChanged());}
-   @Override public void onAvailable(android.net.Network n){homeHandler.removeCallbacks(routeChanged);homeHandler.postDelayed(routeChanged,400);}
+   private String path;
+   private void changed(){
+    homeHandler.post(()->{
+     if(channelNetwork!=this||!resumed)return;
+     offlineBridge.networkChanged();
+     // The new default may be announced before its Wi-Fi transport is
+     // visible. Ignore repeated signal-strength updates on the same path.
+     String current=getSystemService(android.net.ConnectivityManager.class).getActiveNetwork()+"|"+offlineBridge.networkAvailable()+"|"+onWifi();
+     if(current.equals(path))return;
+     path=current;
+     if(pageReady&&!cloudView){channelTicket++;lastProbeNetwork="";endPeerWindow();rollbackPeer();}
+     homeHandler.removeCallbacks(routeChanged);homeHandler.postDelayed(routeChanged,400);
+    });
+   }
+   @Override public void onLost(android.net.Network n){changed();}
+   @Override public void onCapabilitiesChanged(android.net.Network n,android.net.NetworkCapabilities c){changed();}
+   @Override public void onAvailable(android.net.Network n){changed();}
   };
   getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(channelNetwork);
  }
@@ -268,7 +282,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
  private String channelCommand(String cmd){
   JSONObject d=GatewayChannels.record(prefs,origin);if(d==null||cmd==null)return null;
   String key=preferenceKey("channel-mode",origin);
-  if(cmd.equals("mode:auto")||cmd.equals("mode:manual")){endPeerWindow();rollbackPeer();channelTicket++;prefs.edit().putString(key,cmd.substring(5)).apply();return channelMenu().toString();}
+  if(cmd.equals("mode:auto")||cmd.equals("mode:manual")){endPeerWindow();rollbackPeer();channelTicket++;lastProbeNetwork="";prefs.edit().putString(key,cmd.substring(5)).apply();return channelMenu().toString();}
   if(cmd.startsWith("verify:")&&cmd.substring(7).matches("[0-9]{1,12}")){
    String address=origin,id=cmd.substring(7);WebView page=web;
    java.util.function.BooleanSupplier valid=()->resumed&&web==page&&address.equals(origin);

@@ -268,7 +268,11 @@
   let bound = '__BRIDGE_ROUTE_BOUND__' === 'yes';
   window.BridgeChannelLink?.start();
   window.BridgeMobileChannels = {
-    bound() { bound = true; if (typeof Event === 'function') document.dispatchEvent(new Event('bridge-computer')); },
+    bound() {
+      bound = true;
+      window.BridgeChannelLink?.check?.('bound');
+      if (typeof Event === 'function') document.dispatchEvent(new Event('bridge-computer'));
+    },
     mount(dialog) {
       const section=document.createElement('section');section.className='channel-picker-section';
       const en=document.documentElement.lang.startsWith('en');
