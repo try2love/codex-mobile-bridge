@@ -54,22 +54,43 @@ async function chatTextHash(text){
   const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)));
   return [...hash.subarray(0,12)].map(b=>b.toString(16).padStart(2,'0')).join('');
 }
+// A proof follows one resident row, never a lookup by arbitrary text. The
+// gateway still checks the hash and supplies fresh permissions on every read.
+const chatPrefixProofs=new WeakMap();
 async function chatPrefixHints(known,cache,scope){
-  if(!known?.resident||known.probe||!globalThis.crypto?.subtle)return;
+  if(!known?.resident||known.probe||!globalThis.crypto?.subtle||known.toString().length>6300)return;
   const candidates=known.getAll('known').map(pair=>known.resident.get(pair.split(':')[0]))
     .filter(row=>row?.bodyHash&&row.text&&row.bodyChars&&!known.bans?.has(row.turnId))
     .sort((a,b)=>Number(['inProgress','active'].includes(a.turnStatus))-Number(['inProgress','active'].includes(b.turnStatus)));
-  for(const row of candidates.slice(-4)){
+  const {generation,epoch,revision,clearRevision}=known;
+  const hints=await Promise.all(candidates.slice(-4).map(async row=>{
+    const {key,version,turnId,text}=row,prior=chatPrefixProofs.get(row);
+    const match=prior&&prior.scope===scope&&prior.generation===generation&&prior.epoch===epoch&&
+      prior.revision===revision&&prior.clearRevision===clearRevision&&prior.key===key&&
+      prior.version===version&&prior.turnId===turnId&&prior.text===text;
+    const count=match?prior.count:chatScalarLength(text);
+    if(count>chatBodyChars||count>row.bodyChars||!Number.isSafeInteger(row.bodyChars)||!/^[0-9a-f]{24}$/.test(row.bodyHash))return;
+    if(match)return prior;
+    // Optional hashes share the subscribe window. A stalled one cannot hold its neighbours.
+    const hash=await chatSyncWithin(()=>chatTextHash(text),120);
+    if(hash)return {scope,generation,epoch,revision,clearRevision,key,version,turnId,text,count,hash};
+  }));
+  // Preserve selection order and URL budget regardless of digest completion order.
+  const offered=[];
+  for(const proof of hints){
+    if(!proof)continue;
     if(known.toString().length>6300)break;
-    const count=chatScalarLength(row.text);
-    if(count>chatBodyChars||count>row.bodyChars||!Number.isSafeInteger(row.bodyChars)||!/^[0-9a-f]{24}$/.test(row.bodyHash))continue;
-    const hint=[row.key,count,await chatTextHash(row.text),row.bodyChars,row.bodyHash];
+    const row=known.resident.get(proof.key);
+    if(!row||row.version!==proof.version||row.turnId!==proof.turnId||row.text!==proof.text)continue;
+    const hint=[row.key,proof.count,proof.hash,row.bodyChars,row.bodyHash];
     const offset=Math.floor((row.bodyChars-1)/chatBodyChars)*chatBodyChars;
     const last=cache.residentBody(scope,row.key,offset);
     if(row.truncated&&last?.version===row.version&&last.next===null&&!last.attachments&&
        chatScalarLength(last.text)===row.bodyChars-offset)hint.push(1);
     known.append('prefix',hint.join(':'));
+    if(known.network)offered.push(proof);
   }
+  return offered;
 }
 function chatRestoreFrame(wire,known){
   if(!wire.baseFrame)return true;
@@ -267,7 +288,7 @@ function chatTipPage(target,offer,tip,known,params,active){
   return resolved;
 }
 async function readChatSync(target,mode,params={},source='manual',active=chatSyncForeground,signal,preview,offer){
-  const reader=window.OfflineChatReader;
+  const reader=window.OfflineChatReader,scope=target.scope;
   const selected=source!=='prefetch'&&mode!=='watch'?{mode,source}:undefined;
   const note=label=>{if(selected)window.BridgeReadDiagnostics?.record(label,selected);return null;};
   const blocked=()=>note(signal?.aborted?'cancelled':target.authorized?.()===false?'unauthorized':'inactive');
@@ -321,6 +342,7 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
         if(error.status!==400||!query.has('follow'))throw error;
         target.follow=null;continue; // Gateway downgraded during this login.
       }
+      if(signal?.aborted||scope!==target.scope)return blocked();
       if(value)target.onTransfer?.(new TextEncoder().encode(JSON.stringify(value)).byteLength);
       if(value?.processTip!==undefined){
         const {processTip,...recent}=value;
@@ -395,13 +417,15 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
   if(mode!=='body'&&known?.network&&known.cold&&source==='manual'&&window.CodexBridgeNativeOffline&&cache.localHints)
     known=await chatSyncWithin(()=>cache.localHints(target.scope,mode,params,known,preview),
       preview&&known.nativeBinding?chatArchiveWait:50)||known;
-  if(mode==='recent'&&target.follow&&known?.has('ifVersion')&&!known.bans?.size)
-    await window.BridgeUpdates?.beforeRead?.(target.follow);
+  const posting=mode==='recent'&&target.follow&&known?.has('ifVersion')&&!known.bans?.size&&
+    window.BridgeUpdates?.beforeRead?.(target.follow);
+  const hints=mode!=='body'&&known?.resident&&cache?.resident?.get(target.scope)?.bodyEpoch!==null&&
+    [...known.resident.values()].some(row=>row.bodyHash)&&chatPrefixHints(known,cache,target.scope);
+  const [,offered]=posting||hints?await Promise.all([posting,hints]):[];
   if(mode!=='body'&&known?.resident){
-    if(cache?.resident?.get(target.scope)?.bodyEpoch!==null&&[...known.resident.values()].some(row=>row.bodyHash))
-      await chatPrefixHints(known,cache,target.scope);
-    if(known.generation!==cache.generation||known.epoch!==cache.epoch||!cache.active(target.scope)||
-       known.network&&known.revision!==cache.memory(target.scope).revision)return note('discarded');
+    if(scope!==target.scope||known.generation!==cache.generation||known.epoch!==cache.epoch||!cache.active(target.scope)||
+       known.network&&(known.revision!==cache.resident.get(target.scope)?.revision||
+         known.clearRevision!==undefined&&known.clearRevision!==cache.nativeState?.clearRevision))return note('discarded');
   }
   if(mode==='recent'&&known?.network&&!known.probe&&!known.bans?.size){
     const frame=cache?.resident?.get(target.scope)?.frame;
@@ -456,6 +480,7 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
       if(!wire)return null;
     }
   }
+  if(signal?.aborted||scope!==target.scope)return blocked();
   if(target.authorized&&!target.authorized())return note('unauthorized');
   // Owner/history discovery is not an authoritative empty conversation. Keep
   // the previous first screen in memory and on disk until real history arrives.
@@ -466,14 +491,21 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
     if(page?.discarded)return note('discarded');
     if(!page&&!window.CodexBridgeNativeOffline){
       const hydrated=await chatSyncWithin(()=>cache.hydrateOnline(target.scope,wire,known));
+      if(signal?.aborted||scope!==target.scope||!active()||target.authorized&&!target.authorized())return blocked();
       if(hydrated){known=hydrated;page=cache.onlinePage(target.scope,mode,params,wire,known);}
       if(page?.discarded)return note('discarded');
     }
     if(!page){
       wire=await fetchPage();
-      if(!wire||!active()||target.authorized?.()===false)return null;
+      if(!wire||signal?.aborted||!active()||target.authorized?.()===false)return null;
       page=cache.onlinePage(target.scope,mode,params,wire,known);
       if(page?.discarded)return note('discarded');
+    }
+    // onlinePage replaces even unchanged rows with sanitized copies. Keep
+    // their proofs weakly attached only while that exact content survives.
+    for(const proof of offered||[]){
+      const row=cache.resident.get(scope)?.rows.get(proof.key);
+      if(row&&row.version===proof.version&&row.turnId===proof.turnId&&row.text===proof.text)chatPrefixProofs.set(row,proof);
     }
     // Persistence is a separate lane. It cannot delay an authenticated response.
     // Persist the same resolved rows that were accepted for display. A delta or
