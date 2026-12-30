@@ -134,7 +134,7 @@ async function liveProcessFixture(count=1){
  const run=async mutate=>{
   change=mutate;await sync.readChange();await settle();
  };
- return {sync,host,group,target,window,cache,scope,key,base,version,auth,calls,saved,renders,run,newKey:rows.at(-1).key};
+ return {sync,host,group,target,window,cache,scope,key,base,version,auth,calls,saved,renders,run,settle,newKey:rows.at(-1).key};
 }
 
 test('a confirmed inline append shares one request and preserves the old edge past twenty steps',async()=>{
@@ -151,6 +151,41 @@ test('a confirmed inline append shares one request and preserves the old edge pa
   assert.equal(!!saved[1].page.previous,count>=20);
   assert.equal('processTip' in sync.value,false);assert.equal(saved.some(e=>'processTip' in e.page),false);
   assert.equal(cache.memory(scope).rows.get(group.rows.at(-1).key).version,group.rows.at(-1).version);
+  sync.dispose();
+ }
+});
+
+test('an authenticated append can overlap an unchanged automatic earlier page in either order',async()=>{
+ for(const order of ['recent-first','earlier-first','edited']){
+  const {sync,target,key,base,version,group,calls,settle}=await liveProcessFixture(21);
+  const first=group.rows[0],read=sync.read.bind(sync),request=target.request;
+  group.rows=group.rows.slice(1);group.previous=group.rows[0].key;
+  let release,signal,backfills=0;
+  sync.read=(mode,q,source,abort)=>{
+   if(mode!=='process'||!q.before)return read(mode,q,source,abort);
+   signal=abort;backfills++;
+   const page={previous:null,rows:[first]};
+   return backfills===1?new Promise(resolve=>{release=()=>resolve(page);}):Promise.resolve(page);
+  };
+  const older=sync.fillProcess(key);
+  target.request=async(...args)=>{
+   const page=await request(...args);
+   if(page.processTip&&order!=='recent-first'){
+    release();await older;
+    if(order==='edited')group.rows[1]={...group.rows[1],text:'modified earlier'};
+   }
+   return page;
+  };
+  await sync.readChange();
+  if(order!=='recent-first')await settle();
+  assert.equal(calls[0].tip,key+':'+base,order);
+  assert.equal(calls.length,order==='edited'?2:1,order);
+  assert.equal(group.loadedVersion,version);assert.equal(group.rows.at(-1).text,'Step 21');
+  if(order==='recent-first'){assert.equal(signal.aborted,false);release();await older;}
+  if(order!=='edited'){
+   assert.equal(backfills,1);assert.equal(group.previous,null);
+   assert.deepEqual(Array.from(group.rows,row=>row.order),Array.from({length:22},(_,i)=>i));
+  }
   sync.dispose();
  }
 });
