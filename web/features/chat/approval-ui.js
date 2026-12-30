@@ -126,11 +126,12 @@ const ChatApprovalUI=(()=>{
 
   function replyState(card,status,check){
     card.replyNotice?.remove();card.replyNotice=null;card.replyStatus=status;
-    for(const control of card.querySelectorAll('button,input,select,textarea'))control.disabled=!!status;
-    const send=card.querySelector('[data-action="send-answer"]');
-    if(send){
-      send.textContent=BridgeI18n.t(({sending:'正在发送…',accepted:'已发送',queued:'已排队'})[status]||'发送');
-      send.setAttribute('aria-busy',String(status==='sending'));
+    for(const control of card.querySelectorAll('button,input,select,textarea')){
+      control.disabled=!!status;
+      if(control.dataset.action==='send-answer'){
+        control.textContent=BridgeI18n.t(({sending:'正在发送…',accepted:'已发送',queued:'已排队'})[status]||'发送');
+        control.setAttribute('aria-busy',String(status==='sending'));
+      }
     }
     if(!status)return;
     const message=status==='sending'?'正在发送…':status==='accepted'?'已发送，等待桌面确认…':status==='queued'?'已加入待发送队列':
