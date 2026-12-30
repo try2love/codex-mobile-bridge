@@ -971,6 +971,40 @@ test('a running turn without a final answer keeps its shaded locator through rec
   await expect(page.locator('#messages .chat-turn-completion')).toContainText('2 分钟 10 秒');
 });
 
+test('a saved script previews its input immediately and shares one delayed detail read',async({page})=>{
+  await mount(page,{cached:false});
+  await page.evaluate(async()=>{
+    const f=readingFixture;
+    f.release();await f.start;
+    const sync=f.timeline.sync;
+    sync.clearWindow();
+    const input='// @exec: {"yield_time_ms": 10}\nconst plan = read();';
+    const rows=[{key:'q',role:'user',text:'检查文件',turnId:'t',version:'q'},
+      {key:'script',role:'activity',kind:'storedToolEvent',title:'exec',text:input,truncated:true,
+       activityInputLength:input.length,activityOutputOffset:input.length+2,detailCursor:'script',turnId:'t',version:'v'}];
+    f.reads=0;
+    sync.read=async(mode,params)=>{
+      if(mode!=='body'||params.key!=='script')throw Error('unexpected request');
+      f.reads++;
+      return new Promise(done=>{f.done=()=>done({key:'script',version:'v',offset:0,next:null,
+        activityInputLength:input.length,activityOutputOffset:input.length+2,text:input+'\n\nFILE_RESULT'});});
+    };
+    sync.accept({rows,index:rows,turns:[{id:'t',status:'inProgress'}],meta:{connected:true,requests:[]},files:[]});
+  });
+  const activity=page.locator('details.activity').filter({hasText:'exec const plan'});
+  const heading=activity.locator(':scope > summary');
+  await expect(heading).toHaveText('exec const plan = read();');
+  expect(await page.evaluate(()=>readingFixture.reads)).toBe(0);
+  await heading.click();
+  await expect(activity.locator('[data-part=input]')).toContainText('const plan');
+  await expect(activity).not.toContainText('FILE_RESULT');
+  await page.evaluate(()=>readingFixture.done());
+  await expect(activity.locator('[data-part=output]')).toContainText('FILE_RESULT');
+  await heading.click();await heading.click();
+  await expect(heading).toHaveText('exec const plan = read();');
+  expect(await page.evaluate(()=>readingFixture.reads)).toBe(1);
+});
+
 test('earlier process pages keep the same visible step and defer closed command details',async({page})=>{
   await mount(page,{cached:false});
   await page.evaluate(async()=>{readingFixture.release();await readingFixture.start;});
