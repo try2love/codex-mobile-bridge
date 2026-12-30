@@ -1,5 +1,5 @@
 """Share passive change probes and keep only the latest revision."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 import json
 import secrets
 import threading
@@ -139,7 +139,8 @@ class UpdateBroker:
         task.add_done_callback(lambda _: self.reader_slots.release())
         try:
             result = task.result(timeout=.08)
-        except TimeoutError:
+        # Python 3.10 distinguishes Future.result timeouts from native read timeouts.
+        except (FutureTimeoutError, TimeoutError):
             follow.back_off(task)
             return None
         except Exception:

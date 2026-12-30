@@ -418,7 +418,7 @@ class UpdateSubscriptionTests(unittest.TestCase):
 
 class BrokerTests(unittest.TestCase):
     def test_sustained_timeouts_throttle_only_new_events_and_reset_on_success(self):
-        from concurrent.futures import Future
+        from concurrent.futures import Future, TimeoutError as FutureTimeoutError
         from bridge.features.network.updates import SessionFollow
 
         broker = UpdateBroker()
@@ -432,7 +432,7 @@ class BrokerTests(unittest.TestCase):
             def timeout(delay):
                 nonlocal now
                 pending = submit.return_value = Future()
-                with patch.object(pending, 'result', side_effect=TimeoutError):
+                with patch.object(pending, 'result', side_effect=FutureTimeoutError):
                     self.assertIsNone(broker.delta(follow, reader, 'slow'))
                 submit.assert_called_once_with(reader.prepare, 'slow')
                 submit.reset_mock()
