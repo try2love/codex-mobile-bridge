@@ -94,7 +94,19 @@ function runningTailAdvanced(before,page){
   return changed;
 }
 
+function chatTipRow(page){
+  const row=page?.index?.at(-1),turn=page?.turns?.at(-1),descriptor=turn?.processes?.at(-1);
+  if(!row?.turnId||!descriptor||row.kind!=='processPage'||row.turnStatus!=='inProgress'||row.sleep?.running||
+     turn?.id!==row.turnId||turn?.status!=='inProgress'||descriptor?.key!==row.key||
+     descriptor?.version!==row.version||descriptor.processCursor!==row.key||descriptor.sleep?.running||
+     page.reset||page.deleted?.length||page.connected===false||[page,page.meta,page.session].some(state=>
+       state?.requests?.length||state?.status==='waiting'||state?.loadingHistory))return;
+  return row;
+}
+
 class ChatTimelineSync {
+  // New transport code can be paired with an older cached renderer.
+  static get adaptiveSync(){return 1;}
   constructor({target,initial,host}){
     Object.assign(this,{target,initial,host});
     this.earlyUpdates=initial?.watch;
@@ -175,8 +187,10 @@ class ChatTimelineSync {
   async readPage(mode,params,source,signal,revision){
     const active=()=>this.active()&&revision===this.clearRevision;
     try{
-      const page=await window.BridgeChatSync.read(this.target,mode,params,source,active,signal);
+      const tip=mode==='recent'&&source==='live'&&window.BridgeChatSyncCache?.processTip&&this.offerTip();
+      const page=await window.BridgeChatSync.read(this.target,mode,params,source,active,signal,undefined,tip);
       if(revision!==this.clearRevision)return null;
+      if(page&&tip?.read)(this.tips??=new WeakMap()).set(page,tip);
       if(mode==='body'&&page&&page.version!==params.version&&this.active())
         throw Object.assign(Error(timelineText('消息内容已变化，请重试')),{code:'sync_cursor_changed'});
       return page;
@@ -191,6 +205,21 @@ class ChatTimelineSync {
       }
       throw error;
     }
+  }
+  offerTip(){
+    const row=chatTipRow(this.value);
+    if(!row)return;
+    const {key,turnId,version:base}=row,group=this.processes.get(key),rows=group?.rows,write=this.writeRevision;
+    if(!rows?.length)return;
+    const closed=group.closeRevision;
+    const current=()=>this.watching()&&!this.host.cached&&!this.deferred&&!this.needsRefill&&
+      this.host.following!==false&&this.host.showProcess!==false&&this.host.viewport?.clientHeight!==0&&
+      !this.host.pendingRequests&&this.acceptedWrite===write&&write===this.writeRevision&&
+      this.value?.index?.at(-1)===row&&this.processes.get(key)===group&&group.rows===rows&&
+      group.turnId===turnId&&group.cursor===key&&group.open&&group.closeRevision===closed&&group.runningWindow&&
+      !group.loading&&!group.filling&&!group.recovering&&!group.error&&!group.next&&
+      group.loadedVersion===base&&group.version===base&&(!group.previous||rows.length>=19);
+    if(current())return {key,turnId,group,base,current};
   }
   async start(source='manual'){
     const note=label=>window.BridgeReadDiagnostics?.record(label,{source,mode:'recent'});
@@ -418,6 +447,9 @@ class ChatTimelineSync {
     }
   }
   accept(page,{cached=false,history=false,range=false,joined=false,openProcesses,batch=false,controlsOnly=false}={}){
+    const offer=this.tips?.get(page);
+    const tip=offer&&offer.current()&&chatTipRow(page)?.version===offer.version?offer:null;
+    if(offer)this.tips.delete(page);
     const pending=!cached&&!history&&page.index?.length===0&&(page.session||page.meta)?.loadingHistory;
     if(cached&&!history){
       const current=this.value?.session||this.value?.meta;
@@ -502,7 +534,7 @@ class ChatTimelineSync {
     if(pending)this.host.readFeedback?.pending?.();
     if(!cached&&!history&&!pending)this.host.readFeedback?.finish();
     if(!cached&&!pending){
-      this.refreshRunning();
+      this.refreshRunning(tip);
       for(const [key,group] of this.processes)if(group.open)this.queueProcess(key,group);
     }
   }
@@ -566,7 +598,7 @@ class ChatTimelineSync {
     this.host.renderSync({rows:this.project(options.cached),files:[...this.files.values()],before:this.before,hasMore:this.hasMore,value:this.value,...options});
     if(reply)window.BridgeReadDiagnostics?.record('render');
   }
-  refreshRunning(){
+  refreshRunning(tip){
     const background=[];
     for(const [key,group] of this.processes){
       const turn=this.turns.get(group.turnId),status=turn?.completionKnown===false&&turn.status==='completed'?undefined:turn?.status;
@@ -574,7 +606,7 @@ class ChatTimelineSync {
       if(group.open===false&&(status==='inProgress'||status==='completed'||chatTurnStopped(status)))continue;
       if(status==='inProgress')group.open=true;
       if((status==='inProgress'||chatTurnStopped(status)&&group.runningWindow)&&group.loadedVersion!==group.version){
-        this.readProcess(key,'recent',this.target.offline?'manual':'live');
+        this.readProcess(key,'recent',this.target.offline?'manual':'live',tip);
       }else if(status!=='inProgress'&&!group.loadedVersion&&(!this.host.compact||status!=='completed'||!this.rows.some(row=>
         row.turnId===group.turnId&&chatFinalAnswer(row)))){
         background.push([key,group]);
@@ -613,7 +645,7 @@ class ChatTimelineSync {
       Promise.resolve(pending).finally(()=>{this.backgroundReads--;this.drainProcesses();});
     }
   }
-  async readProcess(key,direction,source='manual'){
+  async readProcess(key,direction,source='manual',tip){
     const group=this.processes.get(key);
     if(!group?.cursor||group.loading||group.recovering&&group.error||this.host.cached&&!this.target.offline||!this.active())return;
     const loading=group.loading={},version=group.version;
@@ -623,7 +655,9 @@ class ChatTimelineSync {
     const query={key:group.cursor,...(direction==='earlier'?{before:group.previous}:direction==='later'?{after:group.next}:
       status==='inProgress'||chatTurnStopped(status)&&group.runningWindow?{after:'latest'}:{})};
     try{
-      const page=await this.read('process',query,source);
+      const joined=live&&tip?.group===group&&tip.version===version&&group.loadedVersion===tip.base&&
+        group.open&&this.watching()&&tip.read(query);
+      const page=joined||await this.read('process',query,source);
       if(!page||!this.active()||group.loading!==loading||group.version!==version||this.processes.get(key)!==group)return;
       const deleted=new Set(page.deleted||[]);
       let incoming=page.rows||[];
@@ -635,7 +669,9 @@ class ChatTimelineSync {
         });
       }
       group.rows=mergeChatSyncRows(group.rows.filter(row=>!deleted.has(row.key)),incoming,{older:direction==='earlier'});
-      if(direction==='recent'||direction==='earlier')group.previous=page.previous;
+      // The joined tail attests a single append to the entire loaded base.
+      // Its own page cursor must not reopen earlier steps we already hold.
+      if(!joined&&(direction==='recent'||direction==='earlier'))group.previous=page.previous;
       if(direction==='recent'||direction==='later')group.next=page.next;
       for(const file of page.files||[])this.files.set(file.id,file);
       group.loadedVersion=version;group.runningWindow||=query.after==='latest';group.error=null;
@@ -681,7 +717,7 @@ class ChatTimelineSync {
       if(group.turnId!==turnId)continue;
       group.open=open;
       if(manual)group.manualOpen=open;
-      if(!open){group.filling=null;group.manualOpen=false;this.processQueue?.delete(key);}
+      if(!open){group.filling=null;group.manualOpen=false;group.closeRevision=(group.closeRevision||0)+1;this.processQueue?.delete(key);}
       // Closing a turn preserves its loaded rows, nested disclosures and scroll.
       // Their version is reconciled when the user opens the process again.
       if(open)this.queueProcess(key,group);

@@ -13,11 +13,12 @@ async function fixture(){
  const files=[{id:'file',reference:'/audit/report.md',references:[],scope:'host',path:'/audit/report.md'}];
  const page={version:'page',rows:[row],index:[row],files,meta:{},turns:[]};
  await cache.write(scope,'recent',{},page);
- return {window:context.window,document:context.document,navigator:context.navigator,cache,scope,row,files,page,read:context.window.BridgeChatSync.read};
+ return {context,window:context.window,document:context.document,navigator:context.navigator,cache,scope,row,files,page,read:context.window.BridgeChatSync.read};
 }
 
 test('only negotiated recent and watch reads request adaptive windows, including a gateway downgrade',async()=>{
- const {cache,read,page}=await fixture(),queries=[];
+ const {context,cache,read,page}=await fixture(),queries=[];
+ context.ChatTimelineSync={adaptiveSync:1};
  const target={url:'/sync',request:async path=>{
    const query=new URL(path,'https://test.invalid').searchParams;
    queries.push([query.get('mode'),query.get('adaptive')]);
@@ -34,6 +35,239 @@ test('only negotiated recent and watch reads request adaptive windows, including
  await cache.bind(auth);
  await read(target,'recent');
  assert.deepEqual(queries.at(-1),['recent',null]);
+});
+
+test('a new transport must also see the approval-aware timeline before negotiating a narrower page',async()=>{
+ const {context,cache,read,page}=await fixture(),queries=[];
+ await cache.bind({sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)},adaptiveSync:1,processTip:1});
+ const target={url:'/sync',request:async path=>{
+  const q=new URL(path,'https://test.invalid').searchParams;queries.push([q.get('adaptive'),q.get('tip')]);return page;
+ }};
+ await read(target,'recent');
+ context.ChatTimelineSync=class {};
+ await read(target,'watch');
+ context.ChatTimelineSync.adaptiveSync=true;
+ await read(target,'recent');
+ context.ChatTimelineSync.adaptiveSync=1;
+ await read(target,'recent');
+ assert.deepEqual(queries,[[null,null],[null,null],[null,null],['1',null]]);
+});
+
+test('a cold selection negotiates after the shared renderer loads without delaying preview or reusing a stale login',async()=>{
+ for(const state of ['new','legacy','cancel','change','clear','offline','error']){
+  const {context,window,cache,scope,page}=await fixture(),queries=[];
+  const auth={sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)},adaptiveSync:1,listCacheIdentity:'fixture'};
+  await cache.bind(auth);
+  const target={scope,url:'/sync',request:async path=>{
+   queries.push(new URL(path,'https://test.invalid').searchParams.get('adaptive'));return page;
+  }};
+  let preview=false,loads=0;
+  cache.localPreview=async()=>{preview=true;return page;};
+  window.BridgeFeatures={load:async name=>{
+   loads++;assert.equal(name,'chat');assert.equal(preview,true);assert.deepEqual(queries,[]);
+   await Promise.resolve();
+   if(state==='cancel')selected.cancel();
+   if(state==='change')await cache.bind({...auth,sessionSync:{...auth.sessionSync,identity:'c'.repeat(64)}});
+   if(state==='clear')cache.memory(scope).revision++;
+   if(state==='offline')window.OfflineChatReader={enabled:true};
+   if(state==='error')throw Error('resource timeout');
+   context.ChatTimelineSync=state==='legacy'?class {}:{adaptiveSync:1};
+  }};
+  const selected=window.BridgeChatSync.begin(target,()=>true);
+  const result=await selected.promise;
+  assert.equal(loads,1,state);
+  assert.equal(result.error,undefined,state);
+  assert.deepEqual(queries,state==='new'?['1']:['legacy','error'].includes(state)?[null]:[],state);
+  selected.cancel();
+ }
+});
+
+async function liveProcessFixture(count=1){
+ const {context,window,cache,scope}=await fixture();
+ const auth={sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)},listCacheIdentity:'fixture',adaptiveSync:1,processTip:1};
+ await cache.bind(auth);
+ Object.assign(context,{chatTurnStopped:()=>false,chatFinalAnswer:()=>false,queueMicrotask});
+ vm.runInContext(fs.readFileSync('web/features/chat/timeline-sync.js','utf8'),context);
+ const Type=vm.runInContext('ChatTimelineSync',context);
+ const hex=n=>n.toString(16).padStart(24,'0'),key='process-'+hex(70),base=hex(71),version=hex(72),turnId='turn';
+ const step=order=>{
+  const id=hex(order+100)+'-0',text='Step '+order;
+  return {key:id,id,order,turnId,turnStatus:'inProgress',kind:'agentMessage',phase:'commentary',role:'assistant',
+    version:hex(order+200),detailCursor:id,text,truncated:false,bodyHash:hex(order+300),bodyChars:text.length};
+ };
+ const rows=Array.from({length:count+1},(_,i)=>step(i));
+ const processPage=mode=>{
+  const added=mode!=='old',inline=mode==='inline',selected=added?rows.slice(-20):rows.slice(0,-1);
+  const previous=selected[0].order?selected[0].key:null;
+  return {version:hex(added?501:500),bodySync:1,previous,hasEarlier:!!previous,next:null,hasMore:false,files:[],deleted:[],
+    index:selected.map(({text,bodyChars,bodyHash,...row})=>row),rows:inline?selected.slice(-1):selected,
+    notModified:false,unchanged:inline?selected.slice(0,-1).map(row=>row.key):[]};
+ };
+ const recent=added=>{
+  const descriptor={key,version:added?version:base,processCursor:key};
+  const row={...descriptor,turnId,turnStatus:'inProgress',order:0,role:'activity',kind:'processPage'};
+  return {version:hex(added?3:2),frame:hex(added?8:7),bodySync:1,rows:[row],index:[row],files:[],meta:{requests:[]},
+    turns:[{id:turnId,status:'inProgress',processes:[descriptor]}]};
+ };
+ const calls=[],saved=[],renders=[];
+ const persist=cache.write.bind(cache);
+ cache.write=(scope,mode,params,page,options)=>{saved.push({mode,params,page});return persist(scope,mode,params,page,options);};
+ let live=false,change;
+ const target={scope,url:'/sync',follow:'session',request:async path=>{
+  const q=new URL(path,'https://test.invalid').searchParams,mode=q.get('mode');
+  calls.push({mode,tip:q.get('tip'),adaptive:q.get('adaptive'),after:q.get('after')});
+  if(mode==='process')return processPage(live?'fallback':'old');
+  assert.equal(mode,'recent');if(!live)return recent(false);
+  const page=recent(true);
+  page.processTip={key,base,version,page:structuredClone(processPage('inline'))};
+  await change?.(page,q);return page;
+ }};
+ const host={active:()=>true,abort:new AbortController(),following:true,renderSync:page=>renders.push(page),status:message=>assert.fail(message)};
+ const sync=new Type({host,target});
+ const pending=[],process=sync.readProcess.bind(sync);
+ sync.readProcess=(...args)=>{const task=process(...args);pending.push(task);return task;};
+ const settle=async()=>{while(pending.length)await Promise.all(pending.splice(0));await cache.pending.get(scope);};
+ await sync.start();await settle();
+ const group=sync.processes.get(key);
+ assert.equal(group.loadedVersion,base);assert.equal(group.rows.length,count);
+ saved.length=0;calls.length=0;renders.length=0;live=true;
+ const run=async mutate=>{
+  change=mutate;await sync.readChange();await settle();
+ };
+ return {sync,host,group,target,window,cache,scope,key,base,version,auth,calls,saved,renders,run,newKey:rows.at(-1).key};
+}
+
+test('a confirmed inline append shares one request and preserves the old edge past twenty steps',async()=>{
+ for(const count of [1,19,20,63]){
+  const {sync,cache,scope,key,base,version,group,calls,saved,renders,run}=await liveProcessFixture(count);
+  await run();
+  assert.deepEqual(calls,[{mode:'recent',tip:key+':'+base,adaptive:'1',after:null}],String(count));
+  assert.equal(group.rows.length,count+1);assert.equal(group.previous,null);assert.equal(group.loadedVersion,version);
+  assert.equal(group.rows.at(-1).text,'Step '+count);
+  assert.equal(renders.some(p=>p.rows.some(r=>r.text==='Step '+count)),true);
+  assert.deepEqual(saved.map(entry=>entry.mode),['recent','process']);
+  assert.equal(saved[1].params.after,'latest');assert.equal(saved[1].page.rows.length,1);
+  assert.equal(saved[1].page.index.length,Math.min(count+1,20));
+  assert.equal(!!saved[1].page.previous,count>=20);
+  assert.equal('processTip' in sync.value,false);assert.equal(saved.some(e=>'processTip' in e.page),false);
+  assert.equal(cache.memory(scope).rows.get(group.rows.at(-1).key).version,group.rows.at(-1).version);
+  sync.dispose();
+ }
+});
+
+test('stale, malformed, privileged or oversized inline tails always fall back to an ordinary process read',async()=>{
+ for(const fault of ['group','version','base','previous','order','repeat','missing','stale','turn','next','body','utf8','approval',
+  'attachment','files','interaction','agentEvent','truncated','deleted','phase','controls','too-large','account','reopen','edit']){
+  const {sync,run,calls,group,saved}=await liveProcessFixture(2);
+  await run(head=>{
+   const tip=head.processTip,part=tip.page,row=part.rows[0],index=part.index;
+   if(fault==='group')tip.key+='0';
+   if(fault==='version')tip.version=tip.base;
+   if(fault==='base')tip.base=tip.version;
+   if(fault==='previous')part.previous='unrelated';
+   if(fault==='order')index.reverse();
+   if(fault==='repeat')row.key=index.at(-1).key=index[0].key;
+   if(fault==='missing')part.unchanged.pop();
+   if(fault==='stale')index[0].version='old';
+   if(fault==='turn')index.at(-1).turnId=row.turnId='other';
+   if(fault==='next')part.next='later';
+   if(fault==='body')row.bodyChars++;
+   if(fault==='utf8'){row.text='中'.repeat(401);row.bodyChars=401;}
+   if(fault==='approval')head.meta.requests=[{id:'approve'}];
+   if(fault==='attachment')row.attachments=[{id:'grant'}];
+   if(fault==='files')part.files.push({id:'grant'});
+   if(fault==='interaction')row.interaction='response';
+   if(fault==='agentEvent')row.agentEvent={};
+   if(fault==='truncated')row.truncated=true;
+   if(fault==='deleted')part.deleted.push(index[0].key);
+   if(fault==='phase')index.at(-1).phase=row.phase='final_answer';
+   if(fault==='controls')row.commandActions=['action'];
+   if(fault==='too-large')part.padding='z'.repeat(16400);
+   if(fault==='account')head.draftAccountIdentity='another';
+   if(fault==='edit')index[0].interaction='response';
+   if(fault==='reopen'){sync.disclosure('turn',false);sync.disclosure('turn',true);}
+  });
+  assert.deepEqual(calls.map(c=>c.mode),['recent','process'],fault);
+  assert.equal(calls[1].after,'latest',fault);assert.equal(saved.some(e=>'processTip' in e.page),false);
+  assert.equal(sync.rows.some(row=>row.text==='中'.repeat(401)),false);
+  if(fault!=='account')assert.equal(group.rows.at(-1).text,'Step 2',fault);
+  sync.dispose();
+ }
+});
+
+test('a 400 retries without a tip, independently of the adaptive window, until capabilities are rebound',async()=>{
+ const {sync,cache,calls,auth,run}=await liveProcessFixture();
+ await run((_,q)=>{if(q.has('tip'))throw Object.assign(Error('old gateway'),{status:400});});
+ assert.deepEqual(calls.map(c=>[c.mode,!!c.tip,c.adaptive]),[['recent',true,'1'],['recent',false,'1'],['process',false,null]]);
+ assert.equal(cache.processTip,false);await cache.bind(auth);assert.equal(cache.processTip,true);sync.dispose();
+});
+
+test('a stale 400 never disables a newer login or replays a cleared request',async()=>{
+ for(const action of ['tip','adaptive','clear']){
+  const {sync,host,cache,scope,auth,run,calls}=await liveProcessFixture();
+  if(action==='adaptive')host.following=false;
+  await run(async(_,query)=>{
+   assert.equal(query.has('tip'),action!=='adaptive');
+   if(action==='clear')cache.memory(scope).revision++;
+   else await cache.bind({...auth,listCacheIdentity:'another login'});
+   throw Object.assign(Error('old gateway'),{status:400});
+  });
+  assert.equal(calls.length,1,action);
+  assert.equal(cache.processTip,true,action);
+  assert.equal(cache.adaptiveSync,true,action);
+  sync.dispose();
+ }
+});
+
+test('only the visible, current, fully loaded process advertises a live tail',async()=>{
+ for(const state of ['manual','closed','cached','detached','approval','sleep','history','hidden','error','partial','busy',
+  'stale','omitted','downgrade','oldAuth','beforeWrite']){
+  const {run,sync,cache,host,group,scope,calls,auth}=await liveProcessFixture();
+  if(state==='closed')group.open=false;
+  if(state==='cached')host.cached=true;
+  if(state==='detached')sync.value.connected=false;
+  if(state==='approval')sync.value.meta.requests=[{id:'approval'}];
+  if(state==='sleep')sync.value.index.at(-1).sleep={running:true};
+  if(state==='history')host.following=false;
+  if(state==='hidden')host.showProcess=false;
+  if(state==='error')group.error='earlier';
+  if(state==='partial')group.next='later';
+  if(state==='busy')group.loading={};
+  if(state==='stale')group.loadedVersion='old';
+  if(state==='omitted')cache.memory(scope).bans.add('turn');
+  if(state==='downgrade')await cache.bind({...auth,processTip:0});
+  if(state==='oldAuth')await cache.bind({...auth,adaptiveSync:0});
+  if(state==='beforeWrite')sync.writeRevision=1;
+  if(state==='manual')await sync.read('recent',{},'manual');else await run();
+  assert.equal(calls[0].tip,null,state);
+  assert.equal('processTip' in sync.value,false,state);
+  sync.dispose();
+ }
+});
+
+test('a late append cannot cross collapse, logout, cache cleanup, user change, write or offline transition',async()=>{
+ for(const action of ['collapse','revoke','offline','logout','switch','clear','write','dispose']){
+  const {sync,cache,scope,calls,run,window,target,auth,group,saved,key,newKey}=await liveProcessFixture();
+  await run(async(_,query)=>{
+   assert.equal(query.has('tip'),true,action);
+   if(action==='collapse')sync.disclosure('turn',false);
+   if(action==='revoke')target.authorized=()=>false;
+   if(action==='offline')window.OfflineChatReader={enabled:true};
+   if(action==='logout')await cache.bind(null);
+   if(action==='switch')await cache.bind({...auth,sessionSync:{...auth.sessionSync,identity:'c'.repeat(64)}});
+   if(action==='clear')cache.memory(scope).revision++;
+   if(action==='write')sync.writeRevision=1;
+   if(action==='dispose')sync.dispose();
+  });
+  assert.equal(calls.length,1,action);assert.equal(group.rows.length,1,action);
+  assert.equal(saved.some(s=>s.mode==='process'),false,action);
+  assert.ok(!cache.resident.get(scope)?.rows.has(newKey),action);
+  if(action==='collapse'){
+   await sync.readProcess(key,'recent','manual');
+   assert.equal(calls[1].mode,'process');
+  }
+  sync.dispose();
+ }
 });
 
 test('a reused turn can finish without resending its text or keeping a stale wait',async()=>{

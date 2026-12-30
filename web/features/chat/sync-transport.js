@@ -216,7 +216,57 @@ async function chatReadWindow(cache,target,params,source,known,fetchPage,allowed
   }
   return valid()?value:null;
 }
-async function readChatSync(target,mode,params={},source='manual',active=chatSyncForeground,signal,preview){
+const chatTipVersion=value=>typeof value==='string'&&/^[a-f0-9]{24}$/.test(value);
+const chatTipFields=new Set(('key version id role kind turnId turnStatus order status title text timestamp phase truncated '+
+  'detailCursor model effort turnStartedAt turnCompletedAt turnCompletionKnown hasDetail bodyChars bodyHash').split(' '));
+function chatTipAllowed(cache,scope,known,offer){
+  if(!cache?.processTip||!known?.network||known.source!=='live'||known.probe||known.bans?.size||
+     !offer?.current?.()||!/^process-[a-f0-9]{24}$/.test(offer.key)||!chatTipVersion(offer.base))return false;
+  const memory=cache.resident.get(scope);
+  return cache.active(scope)&&cache.generation===known.generation&&cache.epoch===known.epoch&&
+    memory?.revision===known.revision&&cache.nativeState?.clearRevision===known.clearRevision&&
+    known.resident.get(offer.key)?.version===offer.base&&offer.group.rows.slice(-19).every(row=>
+      !row.attachments?.length&&known.resident.get(row.key)?.version===row.version);
+}
+
+// An inline process page is optional. Only the same open group may consume
+// it; any mismatch leaves the ordinary after=latest read in charge.
+function chatTipPage(target,offer,tip,known,params,active){
+  const {scope}=target,cache=window.BridgeChatSyncCache,memory=cache?.resident.get(scope);
+  if(!active()||target.authorized?.()===false||target.offline||window.OfflineChatReader?.enabled||
+     !cache?.processTip||!cache.active(scope)||known.generation!==cache.generation||known.epoch!==cache.epoch||
+     memory?.revision!==known.revision||memory.bans.size||known.clearRevision!==cache.nativeState?.clearRevision||
+     params.key!==tip.key||params.after!=='latest'||memory.rows.get(tip.key)?.version!==tip.version)return;
+  const page=tip.page,index=page?.index,rows=offer.group.rows,tail=rows.slice(-19);
+  if(page?.bodySync!==1||page.notModified!==false||page.next!==null||page.hasMore!==false||
+     !Array.isArray(page.files)||page.files.length||!Array.isArray(page.deleted)||page.deleted.length||
+     !Array.isArray(index)||index.length!==tail.length+1||!Array.isArray(page.rows)||page.rows.length!==1||
+     !Array.isArray(page.unchanged)||page.unchanged.length!==tail.length||!chatTipVersion(page.version))return;
+  const previous=rows.length>19||offer.group.previous?tail[0].key:null;
+  if(page.previous!==previous||page.hasEarlier!==!!previous)return;
+  for(let i=0;i<tail.length;i++){
+    const item=index[i],old=tail[i];
+    if(item?.key!==old.key||item.version!==old.version||item.turnId!==offer.turnId||item.order!==old.order||
+       item.role!==old.role||item.kind!==old.kind||item.attachments||item.text!==undefined||
+       Object.keys(item).some(k=>item[k]!==old[k]&&JSON.stringify(item[k])!==JSON.stringify(old[k]))||
+       page.unchanged[i]!==old.key||memory.rows.get(old.key)?.version!==old.version)return;
+  }
+  const row=page.rows[0],last=index.at(-1);
+  if(row?.role!=='assistant'||row.turnId!==offer.turnId||row.turnStatus!=='inProgress'||row.phase!=='commentary'||
+     row.truncated!==false||Object.keys(row).some(k=>!chatTipFields.has(k))||row.order!==tail.at(-1).order+1||
+     typeof row.key!=='string'||!/^[0-9a-f]{24}-[0-9]+$/.test(row.key)||row.id!==row.key||row.detailCursor!==row.key||
+     known.resident.has(row.key)||!chatTipVersion(row.version)||
+     !last||last.key!==row.key||last.version!==row.version||Object.keys(last).some(key=>last[key]!==row[key])||
+     typeof row.text!=='string'||!row.text||row.text.length>1200||row.bodyChars!==chatScalarLength(row.text)||
+     !chatTipVersion(row.bodyHash)||new TextEncoder().encode(row.text).length>1200||
+     new TextEncoder().encode(JSON.stringify(page)).length>16384)return;
+  const resolved=cache.onlinePage(scope,'process',params,page,known);
+  if(!resolved||resolved.discarded)return;
+  const displayed=!!window.CodexBridgeNativeOffline;
+  void cache.write(scope,'process',params,displayed?resolved:page,{source:'live',title:target.title,validation:known,displayed}).catch(()=>{});
+  return resolved;
+}
+async function readChatSync(target,mode,params={},source='manual',active=chatSyncForeground,signal,preview,offer){
   const reader=window.OfflineChatReader;
   const selected=source!=='prefetch'&&mode!=='watch'?{mode,source}:undefined;
   const note=label=>{if(selected)window.BridgeReadDiagnostics?.record(label,selected);return null;};
@@ -224,11 +274,27 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
   if(selected)note('read');
   const patch=mode==='body'&&params.fileIndex!==undefined;
   const cache=window.BridgeChatSyncCache;
+  let bundled;
   const fetchPage=async known=>{
+    const generation=cache?.generation,epoch=cache?.epoch;
+    const current=()=>cache?.generation===generation&&cache?.epoch===epoch&&
+      (!known?.network||cache.resident.get(target.scope)?.revision===known.revision);
+    let rendererReady=true;
+    // Selection already starts the shared, time-bounded chat loader, local
+    // preview and subscription in parallel. Only a cold foreground request
+    // needs to wait for the renderer to confirm support for narrower pages.
+    if(mode==='recent'&&source==='manual'&&target.focusToken&&cache?.adaptiveSync&&
+       typeof ChatTimelineSync==='undefined'&&window.BridgeFeatures?.load){
+      try{await window.BridgeFeatures.load('chat');}catch{rendererReady=false;}
+      if(!current()||window.OfflineChatReader?.enabled)return blocked();
+    }
     let scan='',restarted=false,expanded=false;
     while(!signal?.aborted&&active()&&(!target.authorized||target.authorized())){
       const query=new URLSearchParams({mode,...params});
-      if((mode==='recent'||mode==='watch')&&cache?.adaptiveSync)query.set('adaptive','1');
+      if((mode==='recent'||mode==='watch')&&rendererReady&&cache?.adaptiveSync&&
+         typeof ChatTimelineSync!=='undefined'&&ChatTimelineSync.adaptiveSync===1)query.set('adaptive','1');
+      if(query.has('adaptive')&&mode==='recent'&&source==='live'&&chatTipAllowed(cache,target.scope,known,offer))
+        query.set('tip',offer.key+':'+offer.base);
       for(const [key,value] of known||[])query.append(key,value);
       if(scan)query.set('scan',scan);
       if(mode==='recent'&&target.follow&&window.BridgeUpdates?.canFollow?.()){
@@ -244,6 +310,11 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
       let value;
       try{value=await target.request(target.url+(target.url.includes('?')?'&':'?')+query,undefined,signal,target.authorized,false,selected);}
       catch(error){
+        if(error.status===400&&(!current()||!active()||target.authorized?.()===false||
+           signal?.aborted||window.OfflineChatReader?.enabled))return blocked();
+        if(error.status===400&&query.has('tip')){
+          cache.processTip=false;scan='';continue;
+        }
         if(error.status===400&&query.has('adaptive')){
           cache.adaptiveSync=false;scan='';continue;
         }
@@ -251,6 +322,11 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
         target.follow=null;continue; // Gateway downgraded during this login.
       }
       if(value)target.onTransfer?.(new TextEncoder().encode(JSON.stringify(value)).byteLength);
+      if(value?.processTip!==undefined){
+        const {processTip,...recent}=value;
+        value=recent;
+        if(query.has('tip'))bundled={recent,processTip};
+      }
       if(patch){
         if(signal?.aborted||target.authorized?.()===false)return blocked();
         if(window.OfflineChatReader?.enabled)throw Error(BridgeI18n.t('此补丁尚未保存在离线记录中'));
@@ -404,6 +480,15 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
     // not-modified reply alone cannot repair a missing native first page.
     const displayed=!!(page&&window.CodexBridgeNativeOffline);
     void cache.write(target.scope,mode,params,displayed?page:wire,{source,title:target.title,validation:known,displayed}).catch(()=>{});
+    const tip=bundled?.processTip;
+    if(page&&offer&&tip&&bundled.recent===wire&&tip.key===offer.key&&tip.base===offer.base&&
+       tip.version!==offer.base&&chatTipVersion(tip.version)&&chatTipAllowed(cache,target.scope,known,offer)){
+      offer.version=tip.version;
+      offer.read=query=>{
+        try{return chatTipPage(target,offer,tip,known,query,active);}
+        catch{return null;} // The optional read never suppresses a normal process request.
+      };
+    }
     return page||wire;
   }
   const page=await cache.write(target.scope,mode,params,wire,{
