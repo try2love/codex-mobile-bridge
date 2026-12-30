@@ -139,6 +139,47 @@ class AppServerTests(unittest.TestCase):
         self.assertEqual(self.client.request('thread/read', {'threadId': 'thread-a'},
                                              replay_safe=True), {'ok': True})
 
+    def test_loaded_lookup_stops_at_the_matching_page_but_inventory_is_complete(self):
+        self.client.connect()
+        process = self.processes[0]
+        def pages(params):
+            page = int(params['cursor'] or '1')
+            return {'data': ['thread-' + str(page)], 'nextCursor': str(page + 1) if page < 4 else None}
+        process.results['thread/loaded/list'] = pages
+        for thread_id, expected, count in [('thread-1', True, 1), ('thread-2', True, 2), ('absent', False, 4)]:
+            with self.subTest(thread_id=thread_id):
+                start = len(process.seen)
+                self.assertIs(self.client.is_loaded(thread_id), expected)
+                self.assertEqual([m['params'] for m in process.seen[start:] if m['method'] != 'initialized'],
+                                 [{'limit': 200, 'cursor': c} for c in [None, '2', '3', '4'][:count]])
+
+        # The Linux lifecycle probe borrows this one method for account checks.
+        class Probe:
+            loaded_threads = CodexAppServer.loaded_threads
+            connect = self.client.connect
+            request = self.client.request
+        self.assertEqual(Probe().loaded_threads(limit=1), ['thread-1', 'thread-2', 'thread-3', 'thread-4'])
+        self.assertEqual([m['params']['limit'] for m in process.seen[-4:]], [1] * 4)
+
+    def test_loaded_lookup_checks_each_page_and_preserves_legacy_end_and_read_timeout(self):
+        self.client.connect()
+        process = self.processes[0]
+        method = 'thread/loaded/list'
+        process.results[method] = {'data': ['thread-a']}
+        self.assertTrue(self.client.is_loaded('thread-a'))
+        self.assertFalse(self.client.is_loaded('thread-b'))
+        process.results[method] = lambda p: {'data': 'thread-a'} if p['cursor'] else {'data': [], 'nextCursor': 'next'}
+        with self.assertRaisesRegex(AppServerUnsupported, 'Unexpected loaded thread'):
+            self.client.is_loaded('thread-a')
+        process.results[method] = lambda p: {'data': ['thread-a'] if p['cursor'] else [], 'nextCursor': 'same'}
+        with self.assertRaisesRegex(AppServerUnsupported, 'Repeated loaded thread cursor'):
+            self.client.is_loaded('thread-a')
+        process.drop.add(method)
+        start = len(process.seen)
+        with self.assertRaises(AppServerReadTimeout):
+            self.client.is_loaded('thread-a', timeout=.02)
+        self.assertEqual([m['method'] for m in process.seen[start:]], [method])
+
     def test_bound_request_does_not_cross_proxy_generations(self):
         self.client.connect()
         old = self.client.process

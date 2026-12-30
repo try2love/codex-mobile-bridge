@@ -78,6 +78,25 @@ class _WebSocket(WebSocket):
         return FrameReader(self.message_stream(), None, 1024 * 1024, native_rpc=True).read()
 
 
+def _loaded_thread_pages(client, limit=200, *, timeout):
+    # The Linux lifecycle probe also borrows loaded_threads on a read-only
+    # transport. Keep pagination independent of the concrete CLI client.
+    client.connect()
+    cursor, seen = None, set()
+    while True:
+        result = client.request('thread/loaded/list', {'limit': limit, 'cursor': cursor},
+                                replay_safe=True, timeout=timeout)
+        if not isinstance(result, dict) or not isinstance(result.get('data'), list):
+            raise AppServerUnsupported('Unexpected loaded thread list response')
+        cursor = result.get('nextCursor')
+        if cursor and cursor in seen:
+            raise AppServerUnsupported('Repeated loaded thread cursor')
+        yield result['data']
+        if not cursor:
+            return
+        seen.add(cursor)
+
+
 class CodexAppServer:
     MAX_LINE = 64 * 1024 * 1024
 
@@ -202,25 +221,10 @@ class CodexAppServer:
 
     def loaded_threads(self, limit=200, *, timeout=15):
         """List IDs loaded in this runtime; loading does not establish ownership."""
-        self.connect()
-        ids = []
-        cursor = None
-        seen = set()
-        while True:
-            result = self.request('thread/loaded/list', {'limit': limit, 'cursor': cursor},
-                                  replay_safe=True, timeout=timeout)
-            if not isinstance(result, dict) or not isinstance(result.get('data'), list):
-                raise AppServerUnsupported('Unexpected loaded thread list response')
-            ids.extend(result['data'])
-            cursor = result.get('nextCursor')
-            if not cursor:
-                return ids
-            if cursor in seen:
-                raise AppServerUnsupported('Repeated loaded thread cursor')
-            seen.add(cursor)
+        return [identifier for page in _loaded_thread_pages(self, limit, timeout=timeout) for identifier in page]
 
     def is_loaded(self, thread_id, *, timeout=15):
-        return thread_id in self.loaded_threads(timeout=timeout)
+        return any(thread_id in page for page in _loaded_thread_pages(self, timeout=timeout))
 
     def respond(self, request_id, result=None, error=None):
         """Return a decision to a server request only after the caller authorizes it."""
