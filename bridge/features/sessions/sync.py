@@ -11,6 +11,10 @@ _ITEM = re.compile(r'(?:[0-9a-f]{24}-(?:[0-9]+|error)|process-[0-9a-f]{24})\Z')
 _VERSION = re.compile(r'[0-9a-f]{24}\Z')
 _RUNNING = {'inProgress', 'active'}
 RECENT_SCAN_BYTES = 16 * 1024 * 1024
+# Commands and reasoning cost a projection each even when a single collapsed
+# process represents hundreds of them. Only the default first page may stop
+# at this point, and only when an intact turn boundary is already available.
+RECENT_SCAN_ROWS = 128
 CONTEXT_FIELDS = ('contextUsage', 'contextUsageStatus', 'lastPromptContextUsage')
 
 
@@ -187,7 +191,7 @@ def join_turn_events(rows, *, more):
 def large_recent_start(timeline):
     """Prefer a stable tail to scanning more history to fill the recent quota."""
     # Text length is a lower bound on UTF-8 bytes for sources without offsets.
-    if (not timeline.meta.get('syncPageUnavailable') and
+    if (len(timeline.rows) < RECENT_SCAN_ROWS and not timeline.meta.get('syncPageUnavailable') and
             max(timeline.source_chars, timeline.meta.get('syncScanBytes', 0)) < RECENT_SCAN_BYTES):
         return None
     if not (timeline.window_more or timeline.meta.get('historyComplete') is False):

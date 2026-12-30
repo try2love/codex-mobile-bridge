@@ -609,6 +609,23 @@ class DesktopProviderSyncTests(unittest.TestCase):
                 self.assertEqual(len(prefetch['turns']), 2)
                 self.assertFalse(prefetch['hasMore'])
 
+    def test_many_short_steps_can_page_without_scanning_to_twenty_answers(self):
+        messages = [{'id': 'q0', 'role': 'user', 'text': 'first'},
+                    *({'id': f'tool-{i}', 'role': 'activity', 'text': 'line'} for i in range(500)),
+                    {'id': 'a0', 'role': 'assistant', 'text': 'previous'},
+                    {'id': 'q1', 'role': 'user', 'text': 'latest'},
+                    {'id': 'a1', 'role': 'assistant', 'text': 'last'}]
+        for provider in ('claude', 'deepseek', 'zcode', 'antigravity'):
+            with self.subTest(provider=provider):
+                manager = self.manager(provider, messages)
+                recent = self.resume(manager, provider, 'recent')
+                self.assertTrue(recent['hasMore'])
+                self.assertEqual([r['text'] for r in recent['rows'] if sync.primary(r)], ['latest', 'last'])
+                self.assertEqual(recent['before'], recent['rows'][0]['key'])
+                older = self.resume(manager, provider, 'older', before=recent['before'])
+                self.assertEqual([r['text'] for r in older['rows'] if sync.primary(r)], ['first', 'previous'])
+                self.assertFalse(older['hasMore'])
+
     def test_native_events_join_before_assigning_supplements_or_publishing_a_large_tail(self):
         import io
         import tempfile
@@ -1095,6 +1112,26 @@ class CodexProviderSyncTests(unittest.TestCase):
             self.assertEqual(history.call_count, 2)
             self.assertEqual(sum(sync.primary(r) for r in older['rows']), 100)
             self.assertEqual(older['rows'][-1]['text'], 'answer-62')
+
+    def test_dense_activity_uses_complete_recent_input_and_preserves_an_explicit_history_page(self):
+        turns = raw_example()
+        turns[-2]['items'][1:1] = [
+            {'id': f'tool-step-{i}', 'type': 'commandExecution', 'command': 'echo'} for i in range(300)]
+        previous = {**turns[-2], '_itemsComplete': False, 'items': turns[-2]['items'][1:]}
+        saved = {'id': test_bridge.THREAD, 'turns': [previous, turns[-1]],
+                 'turnsPagination': {'hasLoadedOldest': False}, 'historyReadSource': 'native-index'}
+        def read(mode, **options):
+            return self.bridge.timeline_read(test_bridge.THREAD, 'sync', sync_mode=mode, **options)
+        with patch.object(self.bridge.store, 'history', side_effect=[saved, {'id': test_bridge.THREAD, 'turns': turns}]) as history:
+            recent = read('recent')
+            self.assertEqual(history.call_count, 1)
+            self.assertTrue(recent['hasMore'])
+            self.assertEqual([r['text'] for r in recent['rows'] if sync.primary(r)], ['question-64', 'answer-64'])
+            self.assertEqual(recent['before'], recent['rows'][0]['key'])
+            older = read('older', before=recent['before'], limit=100)
+            self.assertEqual(history.call_count, 2)
+            self.assertEqual(sum(sync.primary(r) for r in older['rows']), 100)
+            self.assertEqual(older['rows'][-1]['text'], 'answer-63')
 
     def test_growing_item_index_never_multiplies_rollout_turn_budget(self):
         calls = []
