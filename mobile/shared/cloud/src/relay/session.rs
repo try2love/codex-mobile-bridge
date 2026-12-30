@@ -17,6 +17,7 @@ struct Registration {
     id: u64,
     incoming: mpsc::Sender<Vec<u8>>,
     outgoing: mpsc::Receiver<Vec<u8>>,
+    interactive: bool,
     write: bool,
 }
 
@@ -171,7 +172,7 @@ impl Session {
         });
     }
 
-    pub async fn open(&self, write: bool) -> Result<Substream> {
+    pub async fn open(&self, write: bool, interactive: bool) -> Result<Substream> {
         if self.quiesce.is_cancelled() {
             return Err(BridgeError::Cancelled);
         }
@@ -192,6 +193,7 @@ impl Session {
                 id,
                 incoming,
                 outgoing,
+                interactive,
                 write,
             })
             .await
@@ -231,6 +233,7 @@ async fn run(
     let mut ping: Option<(String, Instant)> = None;
     let mut writable = true;
     let mut write_ids = std::collections::HashSet::new();
+    let mut interactive = std::collections::HashSet::new();
     let mut draining: Option<Instant> = None;
     loop {
         tokio::select! {
@@ -247,6 +250,7 @@ async fn run(
                 if writes.load(Ordering::Acquire)==0 { return Ok(()); }
             }
             Some(id) = cancelled.recv() => {
+                interactive.remove(&id);
                 inputs.remove(&id);
                 channel.send(json!({"kind":"cancel","stream_id":id})).await?;
             }
@@ -255,6 +259,7 @@ async fn run(
                 if item.incoming.is_closed() { continue; }
                 if draining.is_some() { continue; }
                 if item.write { write_ids.insert(item.id); }
+                if item.interactive { interactive.insert(item.id); }
                 inputs.insert(item.id, item.incoming);
                 let id = item.id;
                 outputs.push(Box::pin(futures_util::stream::unfold(Some(item.outgoing), move |state| async move {
@@ -304,13 +309,18 @@ async fn run(
                     if let Some(data) = data {
                         if !inputs.contains_key(&id) { continue; }
                         if channel.send_data(&data).await.is_err() { writable = false; }
-                    } else { inputs.remove(&id); write_ids.remove(&id); }
+                    } else { inputs.remove(&id); write_ids.remove(&id); interactive.remove(&id); }
                 }
             }
             _ = tick.tick() => {
                 if draining.is_some_and(|at| writes.load(Ordering::Acquire)==0 || at.elapsed()>=Duration::from_secs(60)) { return Ok(()); }
                 if ping.as_ref().is_some_and(|(_,at)| at.elapsed() >= Duration::from_secs(10)) { return Err(BridgeError::Network); }
-                if last.elapsed() >= Duration::from_secs(20) && ping.is_none() {
+                // Probe a silent connection early while an interactive read is
+                // outstanding. Any authenticated frame proves the link is alive.
+                // Reuse one ping and the existing grace period for every stream.
+                let awaiting_read = interactive.iter().any(|id| inputs.contains_key(id));
+                let idle = if awaiting_read { 4 } else { 20 };
+                if last.elapsed() >= Duration::from_secs(idle) && ping.is_none() {
                     if !writable { return Err(BridgeError::Network); }
                     let id = Uuid::new_v4().to_string();
                     channel.send(json!({"kind":"ping","stream_id":0,"id":id})).await?;

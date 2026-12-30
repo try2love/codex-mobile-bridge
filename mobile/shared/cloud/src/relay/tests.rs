@@ -2,6 +2,18 @@ use super::*;
 use std::io::{Read, Write};
 
 #[test]
+fn only_interactive_transcripts_advance_transport_probes() {
+    for path in ["/api/sessions/t/sync?mode=recent", "/api/desktop-sessions/other/sync?mode=body", "/api/sessions/t/timeline"] {
+        assert!(Relay::interactive_read(&Method::GET, path));
+        assert!(!Relay::interactive_read(&Method::POST, path));
+    }
+    for path in ["/api/updates", "/api/sessions/t/sync?mode=watch", "/api/sessions/t/events",
+        "/api/sessions/t/sync?mode=recent&wait=12", "/api/sessions/t/detail?waitMs=1000"] {
+        assert!(!Relay::interactive_read(&Method::GET, path));
+    }
+}
+
+#[test]
 fn only_complete_bounded_authenticated_objects_authorize_probes() {
     let ok = br#"{"authenticated":true}"#;
     assert!(authenticated_workbench_body(ok));
