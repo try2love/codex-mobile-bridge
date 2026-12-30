@@ -1,5 +1,8 @@
 """Reconcile late owner snapshots without substituting a saved control state."""
+from typing import NamedTuple, Optional
+
 from .model import is_reply, items_array, normalize_state, ordered_turns
+from .store import HISTORY_TURN_LIMIT
 
 
 class TailCheck:
@@ -16,6 +19,14 @@ class TailCheck:
         self.checked = None
         self.retry_after = 0
         self.replies = {}
+        self.unverified = 0
+
+    def checked_state(self, state):
+        self.checked = disagreements(state, self.hints, self.replies, partial=self.partial)
+        previous = self.unverified
+        # Missing length alone is a reason to check, not a visible failure.
+        self.unverified = len(self.checked.gaps) + len(self.checked.short) if self.checked else 0
+        return previous != self.unverified
 
     def observe(self, status):
         revision = status['revision']
@@ -50,7 +61,29 @@ class TailCheck:
             self.replies = {tid: pair for tid, pair in self.replies.items() if tid in ids}
 
 
-def disagreements(state, recent, recovered=()):
+def observed_turns(state):
+    return ordered_turns(state)[-HISTORY_TURN_LIMIT:]
+
+
+def recovery_depth(turns, hints, wanted):
+    """Stop at the earliest matching turn even if the observed windows differ."""
+    depth = 2
+    for rows, key in ((turns, 'turnId'), (hints, 'id')):
+        for offset, row in enumerate(reversed(rows), 1):
+            if row.get(key) in wanted:
+                depth = max(depth, offset)
+    return depth
+
+
+class Disagreement(NamedTuple):
+    last: Optional[str]
+    status: str
+    turns: tuple
+    gaps: tuple
+    short: tuple
+
+
+def disagreements(state, recent, recovered=(), *, partial=False):
     """Return a native refresh reason and the observed turns worth checking.
 
     Saved progress can prompt a read. It never determines whether a session is
@@ -58,11 +91,11 @@ def disagreements(state, recent, recovered=()):
     """
     status = state.get('threadRuntimeStatus') or {}
     active = status.get('type') == 'active'
-    turns = ordered_turns(state)[-40:]
+    turns = observed_turns(state)
     current = {t.get('turnId'): t for t in turns}
     last = turns[-1].get('turnId') if turns else None
     hints = {h['id']: h for h in recent if h.get('id')}
-    uncertain = []
+    uncertain, gaps, short = [], [], []
     mismatch = False
     if recent:
         tip = recent[-1]
@@ -70,6 +103,11 @@ def disagreements(state, recent, recovered=()):
         # a completely unseen ID once, never append a turn from that hint.
         mismatch = tip.get('status') in ('rollback', 'unknown') or (
             tip.get('id') not in current and (not active or last in hints))
+        # An unseen ID bracketed by two live anchors warrants a native
+        # recheck. It never grants permission to add a discarded turn.
+        anchors = [i for i, tid in enumerate(hints) if tid in current]
+        if len(anchors) > 1 and not any(h.get('status') == 'rollback' for h in recent):
+            gaps = [tid for tid in list(hints)[anchors[0]:anchors[-1]] if tid not in current]
     for turn in turns:
         tid = turn.get('turnId')
         if not tid or tid == 'history':
@@ -82,16 +120,22 @@ def disagreements(state, recent, recovered=()):
         elif turn.get('status') == 'completed':
             if tid == last and active and hint.get('status') == 'completed':
                 mismatch = True
-            if tid in recovered or (tid != last and not hint and turn.get('_itemsComplete') is True):
+            if tid in recovered or turn.get('_itemsComplete') is True:
                 continue
             items = items_array(turn.get('items'))
             reply = next((i for i in reversed(items) if is_reply(i)), None)
-            if hint.get('replyChars', 0) > (len(reply['text']) if reply else 0):
+            text = reply['text'] if reply else ''
+            if partial and not hint and (tid != last or reply):
                 uncertain.append(tid)
-            elif (not reply and turn.get('_itemsComplete') is not True and 'replyChars' not in hint
-                  and (not items or all(i.get('type') == 'userMessage' for i in items))):
+            elif hint.get('replyChars', 0) > getattr(text, 'chars', len(text)):
                 uncertain.append(tid)
-    return (last, status['type'], tuple(uncertain)) if mismatch or uncertain else None
+                short.append((tid, getattr(text, 'chars', len(text))))
+            elif (not reply and 'replyChars' not in hint and (hint.get('status') == 'completed'
+                  or not items or all(i.get('type') == 'userMessage' for i in items))):
+                uncertain.append(tid)
+    if mismatch or uncertain or gaps:
+        return Disagreement(last, status['type'], tuple(uncertain), tuple(gaps), tuple(short))
+    return None
 
 
 def saved_replies(saved, expected, wanted):
@@ -121,8 +165,9 @@ def saved_replies(saved, expected, wanted):
 
 def apply_replies(turns, replies, raw):
     """Overlay presentation text only; never edit the patch base or re-add removed turns."""
+    used = set()
     if not replies:
-        return
+        return used
     present = {t['turnId']: t for t in ordered_turns(raw) if t.get('turnId') in replies}
     for turn in turns:
         tid = turn['id']
@@ -147,9 +192,21 @@ def apply_replies(turns, replies, raw):
                     and answer['text'].startswith(existing.get('text') or '')):
                 existing['text'] = answer['text']
                 existing['forkable'] = False
+                used.add(tid)
         elif not any(m.get('id') == answer.get('id') for m in messages):
             if not inputs:
                 # Do not grant edit authority from an old persisted input.
                 turn['actionable'] = False
                 messages.append(dict(prompt))
             messages.append(dict(answer, forkable=False))
+            used.add(tid)
+    return used
+
+
+def applicable_replies(state, replies):
+    rows = [t for t in observed_turns(state) if t.get('turnId') in replies]
+    if not rows:
+        return {}
+    preview = normalize_state({'id': state['id'], 'turns': rows}, False, process_bodies=False)['turns']
+    used = apply_replies(preview, replies, state)
+    return {k: replies[k] for k in used}

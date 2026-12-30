@@ -21,6 +21,7 @@ import uuid
 from pathlib import Path
 
 from bridge.features.sessions.model import is_reply, prediction_turn, retain_async_question_answers
+from bridge.features.sessions.store import HISTORY_TURN_LIMIT
 
 from .app_server import (AppServerError, AppServerRequestNotSent, AppServerUnavailable, AppServerUnsupported,
                          AppServerUnknownResult, response_result)
@@ -39,8 +40,7 @@ CONTROL_METHODS = frozenset(('thread/loaded/list', 'thread/turns/list', 'thread/
     'thread/revert', 'thread/rollback', 'thread/sample'))
 
 
-HISTORY_TURN_LIMIT = 40
-REPLY_CHECK_TURNS = 4
+REPLY_CHECK_BUDGET = 4
 
 
 def _turn_page(client, thread_id, header, timeout):
@@ -250,17 +250,20 @@ class HostedSessions(CliSessions):
             prior = {t['turnId']: t for t in (self.states.get(thread_id) or {}).get('turns', [])}
             oldest = max((i for i, header in enumerate(headers) if header['id'] in prior), default=0)
             missing = []
+            unconfirmed = []
             # A hole between two observed turns can represent an entire missed
             # turn. Never page further back than the last confirmed anchor.
-            # Only recheck an existing reply near the live edge. Some owners
-            # routinely omit all completed items, even after a full reply.
-            for age, header in enumerate(headers[1:oldest + 1], 1):
+            for header in headers[1:oldest + 1]:
                 old = prior.get(header['id'])
                 if old is None or (header.get('status') == 'completed' and (
                         old.get('status') == 'inProgress' or
-                        (age <= REPLY_CHECK_TURNS and old.get('_unconfirmedReply')) or
                         '_itemsComplete' not in old and not any(map(is_reply, old['items'])))):
                     missing.append(header)
+                elif header.get('status') == 'completed' and old.get('_unconfirmedReply'):
+                    unconfirmed.append(header)
+            # Limit optional reads per refresh, not how long a streamed prefix
+            # remains eligible. Confirm the oldest before it leaves the window.
+            missing.extend(reversed(unconfirmed[-REPLY_CHECK_BUDGET:]))
         if missing:
             thread['_recovered'] = repaired = {}
             deadline, remaining = time.monotonic() + 3, MAX_LINE

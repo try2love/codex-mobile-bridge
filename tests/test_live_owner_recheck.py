@@ -99,6 +99,23 @@ class LiveOwnerRecheckTests(unittest.TestCase):
         self.assertEqual(self.texts(page['rows']), expected)
         self.assertTrue(self.recent(ifVersion=page['version'])['notModified'])
 
+    def test_older_partial_and_tool_only_turns_without_completion_text(self):
+        for name in 'CDEFGH':
+            self.write(name)
+        rows = [json.loads(line) for line in self.path.read_text().splitlines()]
+        for row in rows:
+            row['payload'].pop('last_agent_message', None)
+        self.path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+        first = turn('A', answer=False)
+        first['items'].append({'type': 'commandExecution', 'id': 'cmd', 'status': 'completed', 'command': 'pwd'})
+        second = turn('B')
+        second['items'][-1]['text'] = 'ans'
+        self.publish(first, second, *(turn(k) for k in 'CDEFGH'))
+        self.b.ipc.request.side_effect = lambda *a, **kw: None
+        self.check_visible([msg for k in 'ABCDEFGH' for msg in ('ask-' + k, 'answer-' + k)])
+        self.assertEqual(self.history.call_count, 1)
+        self.assertEqual(self.s.state['turns'][:2], [first, second])
+
     def test_installed_paged_owner_repairs_two_turns_without_reconnecting_or_mutating_patch_base(self):
         self.check_visible(['ask-A', 'answer-A', 'ask-B', 'answer-B'])
         self.assertEqual(self.s.state['turns'][0], turn('A', answer=False))
@@ -117,6 +134,74 @@ class LiveOwnerRecheckTests(unittest.TestCase):
         self.check_visible(['ask-A', 'answer-A', 'ask-B', 'answer-B'])
         self.b.ipc.request.assert_called_once()
         self.history.assert_not_called()
+
+    def test_middle_turn_hole_requires_a_native_read_not_a_saved_insertion(self):
+        self.write('C')
+        self.publish(turn('A'), turn('C'))
+        self.b.ipc.request.side_effect = lambda *a, **k: self.publish(turn('A'), turn('B'), turn('C'))
+        self.check_visible(['ask-A', 'answer-A', 'ask-B', 'answer-B', 'ask-C', 'answer-C'])
+        self.b.ipc.request.assert_called_once()
+        self.history.assert_not_called()
+
+    def test_unverified_gap_is_reported_without_granting_control_or_appending_turns(self):
+        self.write('C')
+        self.publish(turn('A'), turn('C'))
+        self.b.ipc.request.side_effect = lambda *a, **k: None
+        self.wait_review()
+        page = self.recent()
+        self.assertEqual(page['meta']['unverifiedHistoryCount'], 1)
+        self.assertTrue(page['meta']['connected'])
+        self.assertEqual(self.texts(page['rows']), ['ask-A', 'answer-A', 'ask-C', 'answer-C'])
+        self.b.ipc.request.assert_called_once()
+        self.publish(turn('A'), turn('B'), turn('C'))
+        self.wait_review()
+        self.assertNotIn('unverifiedHistoryCount', self.recent()['meta'])
+
+    def test_saved_item_from_another_thread_is_not_evidence(self):
+        rows = [json.loads(line) for line in self.path.read_text().splitlines()]
+        rows[2]['payload']['thread_id'] = 'another'
+        self.path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+        self.wait_review()
+        self.assertNotIn('answer-A', self.texts(self.recent()['rows']))
+        self.assertEqual(self.s.view()['unverifiedHistoryCount'], 1)
+
+    def test_dense_index_and_cached_tail_cannot_hide_older_missing_reply(self):
+        self.path.write_text('')
+        keys = [str(i) for i in range(120)]
+        for k in keys:
+            self.write(k)
+        saved = self.history('t', turn_limit=120)
+        self.s.sync_history_revision = self.store.history_revision('t')
+        self.s.history_state = {**saved, 'turns': saved['turns'][-3:]}
+        self.s.state['turnsPagination']['hasLoadedOldest'] = False
+        self.publish(*(turn(k, answer=k != '80') for k in keys[-40:]))
+        self.b.ipc.request.side_effect = lambda *a, **k: None
+        indexed = {**saved, 'turns': saved['turns'][-20:], 'historyReadSource': 'native-index',
+                   'turnsPagination': {'hasLoadedOldest': False}}
+        self.history.reset_mock()
+        with patch.object(self.store, '_indexed_history', return_value=indexed):
+            self.wait_review()
+        self.assertEqual(self.history.call_count, 2)
+        self.assertEqual(self.history.call_args.kwargs['turn_limit'], 40)
+        self.s.history_state = saved
+        view = self.s.view(sync_history=True)
+        self.assertEqual(self.texts([m for t in view['turns'] for m in t['messages']]),
+                         [msg for k in keys for msg in ('ask-' + k, 'answer-' + k)])
+        self.wait_review()
+        self.b.ipc.request.assert_called_once()
+
+    def test_large_old_prefix_missing_even_the_completion_hint(self):
+        self.path.write_text(self.path.read_text().replace('answer-A', 'answer-A' + 'z' * 70000))
+        first = turn('A')
+        first['items'][-1]['text'] = 'ans'
+        self.publish(first, turn('B'))
+        self.b.ipc.request.side_effect = lambda *a, **k: None
+        self.wait_review()
+        self.assertIn('A', self.s.tail_check.replies)
+        self.assertEqual(len(self.s.tail_check.replies['A'][1]['text']), 70008)
+        self.wait_review()
+        self.b.ipc.request.assert_called_once()
+        self.history.assert_called_once()
 
     def test_delayed_persistence_does_not_republish_unchanged_bodies(self):
         self.publish(turn('A'), turn('B'))

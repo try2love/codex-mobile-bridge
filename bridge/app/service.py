@@ -416,6 +416,9 @@ class LiveSession:
                     result['turns'][index] = {**turn, 'fileChanges': changes, 'fileChangesBasis': basis}
             result["sequence"] = self.sequence
             result["connectionError"] = self.error
+            if (self.connected and self.tail_check.unverified and self.tail_check.binding
+                    and self.tail_check.binding[0] == self.prediction_binding()):
+                result['unverifiedHistoryCount'] = self.tail_check.unverified
             result['attachedParent'] = self.attached_parent
             result["rebuildRecommended"] = self.rebuild_recommended and not self.connected
             result["desktopRestartRecommended"] = self.desktop_restart_recommended and not self.connected
@@ -5541,9 +5544,12 @@ class Bridge:
                 session.changed()
             if check.pending or time.monotonic() < check.retry_after or session.pending_requests():
                 return
-            issue = integrity.disagreements(session.state, check.hints, check.replies)
+            issue = integrity.disagreements(session.state, check.hints, check.replies, partial=check.partial)
             if not issue:
                 check.checked = None
+                if check.unverified:
+                    check.unverified = 0
+                    session.changed()
                 return
             if check.checked == issue:
                 return
@@ -5585,30 +5591,39 @@ class Bridge:
                     # Older paged components update only the latest body. Require
                     # both the live turn and independent completion evidence.
                     completed = {h.get('id') for h in check.hints if h.get('status') == 'completed'}
-                    turns = ordered_turns(session.state)[-4:]
+                    turns = integrity.observed_turns(session.state)
                     # Large bodies can push the preceding completion beyond
                     # the cheap hint. Verify that turn in the saved window.
                     if check.partial and not any(h['status'] == 'rollback' for h in check.hints):
                         known = {h.get('id') for h in check.hints}
                         completed.update(t.get('turnId') for t in turns if t.get('turnId') not in known)
-                    wanted = {t['turnId'] for t in turns if desktop and t.get('turnId') in issue[2]
+                    wanted = {t['turnId'] for t in turns if desktop and t.get('turnId') in issue.turns
                               and t.get('turnId') in completed and t.get('_itemsComplete') is not True}
                     if not wanted:
-                        check.checked = issue
+                        if check.checked_state(session.state):
+                            session.changed()
                         return
-                    limit = max(2, len(turns), len(check.hints))
+                    limit = integrity.recovery_depth(turns, check.hints, wanted)
                     cached = session.history_state if session.sync_history_revision == revision else None
-                saved = cached or self.store.history(session.id, turn_limit=limit, item_limit=40)
-                replies = integrity.saved_replies(saved, expected, wanted)
+                replies = integrity.saved_replies(cached, expected, wanted)
+                if not wanted.issubset(replies):
+                    saved = self.store.history(session.id, turn_limit=limit, item_limit=integrity.HISTORY_TURN_LIMIT)
+                    replies.update(integrity.saved_replies(saved, expected, wanted))
+                    # A dense tool run can push a complete answer out of the
+                    # item index even while it is inside the native turn window.
+                    if (saved and not wanted.issubset(replies) and saved.get('historyReadSource') == 'native-index'
+                            and not (saved.get('turnsPagination') or {}).get('hasLoadedOldest')):
+                        saved = self.store.history(session.id, turn_limit=limit)
+                        replies.update(integrity.saved_replies(saved, expected, wanted))
                 if self.store.history_revision(session.id) != revision:
                     return
                 with session.condition:
                     if current():
-                        check.checked = integrity.disagreements(session.state, check.hints, check.replies)
                         updated = {k: v for k, v in check.replies.items() if k not in wanted}
-                        updated.update(replies)
-                        if updated != check.replies:
-                            check.replies = updated
+                        updated.update(integrity.applicable_replies(session.state, replies))
+                        changed = updated != check.replies
+                        check.replies = updated
+                        if check.checked_state(session.state) or changed:
                             session.changed()
             except (IPCError, AppServerError, OSError, RemoteUnavailable, StoreUnavailable, ValueError):
                 # A failed hint is not a disconnect or permission to retry a write.

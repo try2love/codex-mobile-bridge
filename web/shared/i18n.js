@@ -22,6 +22,7 @@ const en={
   "新版接入组件尚未完成握手，请检查 Codex 连接": "The new connector has not connected yet. Check Codex.",
   "有待核对的聊天操作，请处理后再更新接入组件": "Resolve pending chat operations before updating the connector.",
   "接入组件待更新，请初始化连接": "Connector update pending. Initialize the connection.",
+  "部分回复尚未核实，请在电脑端核对原会话。": "Some replies are unverified. Check the original chat on your computer.",
   "原生指令已变化，请重新选择": "The native command changed. Select it again.",
   "无法核对技能，请重试或从加号中选择技能": "Could not check skills. Retry or choose a skill from the + menu.",
   "持续执行，直到完成指定目标": "Run until the specified goal is complete",

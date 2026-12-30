@@ -146,17 +146,29 @@ class OwnerRepairTests(unittest.TestCase):
         h = self.host
         h.sessions.retain('t', 'one')
         current = 'A'
+        expected = []
         for i in range(39):
             h.turns[-1] = header(current)
             h.items.append({'turnId': current, 'item': reply(current)})
-            self.event('item/completed', turnId=current, item=reply(current))
+            expected.append(reply(current)['text'])
+            item = reply(current)
+            if i in (0, 14, 38):
+                item['text'] = 'ans'
+            self.event('item/completed', turnId=current, item=item)
             self.event('turn/completed', turn=header(current))
             current = 'next-' + str(i)
             h.turns.append(header(current, 'inProgress'))
             self.event('turn/started', turn=header(current, 'inProgress'))
-        self.assertEqual(len(arrived(h.sessions.refresh('t'))), 39)
+        visible = arrived(h.sessions.refresh('t'))
+        self.assertEqual(len(visible), 39)
+        self.assertEqual(visible[0], expected[0])
         checks = len(self.reads())
         self.assertLessEqual(checks, 6)  # Initial, latest, at most four unconfirmed.
+        for _ in range(10):
+            visible = arrived(h.sessions.refresh('t'))
+            self.assertLessEqual(len(self.reads()) - checks, 5)
+            checks = len(self.reads())
+        self.assertEqual(visible, expected)
         h.sessions.refresh('t')
         self.assertEqual(len(self.reads()), checks + 1)
 

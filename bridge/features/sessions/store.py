@@ -16,6 +16,7 @@ from contextlib import closing, contextmanager, ExitStack
 from pathlib import Path
 
 ROLLOUT_TIME_BYTES = 2 * 1024 * 1024
+HISTORY_TURN_LIMIT = 40
 
 
 def reverse_jsonl_lines(stream, end, max_bytes=None):
@@ -122,13 +123,28 @@ def _rollout_metadata_tail(path, size):
 def _tail_events(raw, thread_id):
     """Read-only hints for a live owner. Never forward stored text over SSH."""
     result = {}
-    for record in _records(line for line in raw.splitlines() if b'"event_msg"' in line):
+    active = reply_chars = None
+    for record in _records(line for line in raw.splitlines() if b'"event_msg"' in line or b'"assistant"' in line
+                           or b'"agent_message"' in line or b'"agentMessage"' in line):
         payload = record.get('payload')
-        if (record.get('type') != 'event_msg' or not isinstance(payload, dict)
-                or payload.get('thread_id', thread_id) != thread_id):
+        if not isinstance(payload, dict) or payload.get('thread_id', thread_id) != thread_id:
             continue
         kind = payload.get('type')
+        if record.get('type') == 'response_item':
+            if (active and kind == 'message' and payload.get('role') == 'assistant'
+                    and payload.get('turn_id', active) == active and payload.get('phase') in (None, 'final_answer')
+                    and isinstance(payload.get('content'), list)):
+                texts = [c['text'] for c in payload['content'] if isinstance(c, dict)
+                         and c.get('type') in (None, 'output_text', 'text') and isinstance(c.get('text'), str)]
+                reply_chars = len('\n'.join(texts))
+            elif (active and kind in ('agent_message', 'agentMessage') and payload.get('turn_id', active) == active
+                  and payload.get('phase') in (None, 'final_answer') and isinstance(payload.get('text'), str)):
+                reply_chars = len(payload['text'])
+            continue
+        if record.get('type') != 'event_msg':
+            continue
         if kind == 'thread_rolled_back':
+            active = reply_chars = None
             result.clear()
             result[None] = {'status': 'rollback'}
             continue
@@ -139,10 +155,14 @@ def _tail_events(raw, thread_id):
                   'turn_aborted': 'interrupted'}.get(kind) if isinstance(kind, str) else None
         if status:
             hint = {'id': turn_id, 'status': status}
-            if status == 'completed' and isinstance(payload.get('last_agent_message'), str):
+            if status == 'completed' and isinstance(payload.get('last_agent_message'), str) and payload['last_agent_message']:
                 hint['replyChars'] = len(payload['last_agent_message'])
+            elif status == 'completed' and turn_id == active and reply_chars:
+                hint['replyChars'] = reply_chars
+            active = turn_id if status == 'inProgress' else None
+            reply_chars = None
             result[turn_id] = hint
-    return list(result.values())[-4:]
+    return list(result.values())[-HISTORY_TURN_LIMIT:]
 
 
 def _last_recorded_usage(raw, thread_id):
@@ -1275,7 +1295,7 @@ class SessionStore:
                 if verify_edge and isinstance(known_revision, list) and len(known_revision) == 5:
                     if revision[:2] == known_revision[:2] and 0 <= known_revision[2] < stat.st_size:
                         result['previousEdge'] = edge(known_revision[2])
-                if verify_edge or any(t['status'] == 'completed' for t in result['recentTurns']):
+                if verify_edge or partial or any(t['status'] == 'completed' for t in result['recentTurns']):
                     result['edge'] = edge(stat.st_size)
         return result
 
@@ -1748,6 +1768,9 @@ class SessionStore:
                     current = {"turnId": "history", "status": "completed", "items": []}
                     turns.append(current)
                     items = current["items"]
+                if (payload.get('thread_id', thread_id) != thread_id
+                        or payload.get('turn_id', current['turnId']) != current['turnId']):
+                    current['_unverifiedOrigin'] = True
                 if payload.get("type") == "message" and payload.get("role") in ("user", "assistant"):
                     role = payload["role"]
                     native_id = payload.get('id')
