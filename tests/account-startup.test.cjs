@@ -88,6 +88,43 @@ test('opening, refreshing and logging out never read the old current-account end
  await ui.run('accountsPanel.refresh()');ui.run('showLogin()');
  assert.equal(ui.requests.some(url=>url==='/api/account'||url==='/api/account?cached=1'),false);
 });
+test('async answer receipts distinguish unknown or ignored from sent and recheck without another POST',async()=>{
+ for(const status of ['unknown','ignored','accepted']){
+  const ui=await fixture(r=>r(official));
+  ui.run(`currentId='11111111-1111-4111-8111-111111111111';currentHost='local';
+   window.sends=0; window.reads=0; window.confirmed=0;
+   api=async()=>{window.sends++;return {status:'${status}',duplicate:true};};
+   chatTimeline={sync:{afterWrite(){window.confirmed++;},readChange(){window.reads++;}}};
+   const oldQuestion=ChatApprovalUI.question;
+   ChatApprovalUI.question=q=>Object.assign(oldQuestion(q),{answer:()=> 'yes'});
+   renderApprovals([{id:'ask',method:'bridge/requestUserInputAsync',supported:true,params:{questions:[{id:'q',question:'Choose'}]}}]);`);
+  const all=n=>[n,...n.children.flatMap(all)],card=ui.nodes.get('approvals').children[0];
+  const submit=async()=>{all(card).find(n=>n.tagName==='FORM').onsubmit({preventDefault(){}});await new Promise(setImmediate);};
+  await submit();await submit();
+  assert.equal(ui.run('window.sends'),1);assert.equal(ui.run('window.confirmed'),1);
+  assert.equal(ui.run("submittedRequestIds.has('ask')"),status==='accepted');
+  const notice=all(card).map(n=>n.textContent).join(' ');
+  if(status==='accepted'){assert.match(notice,/等待桌面确认/);continue;}
+  assert.doesNotMatch(notice,/已发送/);assert.match(notice,status==='ignored'?/已忽略/:/尚未确认/);
+  await all(card).find(n=>n.dataset.action==='check-reply').onclick();
+  assert.equal(ui.run('window.reads'),1);assert.equal(ui.run('window.sends'),1);
+  await submit();assert.equal(ui.run('window.sends'),2);
+ }
+});
+test('an old answer receipt cannot lock the replacement card with the same ID',async()=>{
+ const ui=await fixture(r=>r(official));
+ ui.run(`currentId='11111111-1111-4111-8111-111111111111';currentHost='local';
+  api=()=>new Promise(resolve=>{window.finish=resolve;});
+  const buildQuestion=ChatApprovalUI.question;
+  ChatApprovalUI.question=q=>Object.assign(buildQuestion(q),{answer:()=> 'yes'});
+  const question=text=>[{id:'same',method:'bridge/requestUserInputAsync',supported:true,params:{questions:[{id:'q',question:text}]}}];
+  renderApprovals(question('First')); `);
+ ui.nodes.get('approvals').children[0].children.find(n=>n.tagName==='FORM').onsubmit({preventDefault(){}});
+ ui.run("renderApprovals(question('Second'));window.finish({status:'accepted'});");
+ await new Promise(setImmediate);
+ assert.equal(ui.run("submittedRequestIds.has('same')"),false);
+ assert.equal(ui.nodes.get('approvals').children[0].replyStatus,null);
+});
 test('computer approval buttons send precisely the selected persistence and retain their original chat',async()=>{
  const ui=await fixture(r=>r(official));
  for(const [label,persist] of [['始终允许','always'],['允许此对话','session'],['拒绝',undefined]]){

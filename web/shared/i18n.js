@@ -3697,6 +3697,8 @@ const en={
   "继续修改": "Revise plan",
   "请填写修改意见": "Enter the requested changes",
   "发送结果尚未确认，请查看会话后再操作。": "Delivery is unconfirmed. Check the conversation before taking another action.",
+  "会话已变化，请刷新后再回答": "The conversation has changed. Refresh before answering.",
+  "暂时无法核对问题状态，请刷新后再试": "Couldn’t verify whether the question is still open. Refresh and try again.",
   "未知工作模式": "Unknown work mode",
   "补充当前任务时不能切换工作模式": "Cannot change mode while steering the current turn",
   "目标需在当前任务结束后直接发送，且不超过 4000 字": "Send the goal directly after the current turn ends, using at most 4,000 characters",

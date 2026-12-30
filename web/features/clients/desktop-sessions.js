@@ -688,7 +688,7 @@ class DesktopSessionsView {
     this.readFeedback?.contentChanged();
     if(!cached&&!this.syncTimeline&&(value.loadingHistory||value.session.loadingHistory))this.readFeedback?.pending?.();
     if(!cached&&!this.syncTimeline&&!value.loadingHistory&&!value.session.loadingHistory)this.readFeedback?.finish();
-    const requests=this.canMutate()?this.state.requests||[]:[],stamp=JSON.stringify([requests,BridgeI18n.language()]);if(stamp!==this.requestStamp){this.renderRequests(requests);this.requestStamp=stamp;}
+    const requests=this.canMutate()?this.state.requests||[]:[],stamp=JSON.stringify([requests,BridgeI18n.language(),this.writeScope()]);if(stamp!==this.requestStamp){this.renderRequests(requests);this.requestStamp=stamp;}
     const parent=this.state.sideChatParent?.id;
     this.label(this.back,parent?'返回主聊天':'返回聊天列表');
     if(!cached&&parent&&parent!==this.sid&&this.workbench.current?.id!==parent){
@@ -1220,10 +1220,12 @@ class DesktopSessionsView {
   renderRequests(requests){
     const previous=new Map([...this.requests.children].map(form=>[form.dataset.requestKey,form])),forms=[];
     for(const request of requests){
-      const sid=this.sid,generation=this.generation,key=JSON.stringify([this.provider,sid,request.id]),stamp=JSON.stringify([request,BridgeI18n.language()]),prior=previous.get(key);
-      if(prior?.__requestStamp===stamp){forms.push(prior);continue;}
+      const generation=this.generation,scope=this.writeScope(),key=JSON.stringify([this.provider,this.sid,request.id]);
+      const identity=JSON.stringify(request),language=BridgeI18n.language(),old=previous.get(key),prior=old?.requestScope===scope?old:null;
+      if(prior?.requestIdentity===identity&&prior.requestLanguage===language){forms.push(prior);continue;}
       const saved=new Map((prior?.answerInputs||[]).map(({key,field})=>[key,field.snapshot()]));
-      const form=this.node('form','approval'),inputs=[];form.dataset.requestKey=key;form.__requestStamp=stamp;form.answerInputs=inputs;
+      const form=this.node('form','approval'),inputs=[];form.dataset.requestKey=key;form.answerInputs=inputs;
+      form.requestScope=scope;form.requestIdentity=identity;form.requestLanguage=language;
       ChatApprovalUI.heading(form,request.needsInput?'问题':request.tool||'等待确认',!!request.needsInput);
       const questions=request.input?.questions||[];
       if(request.needsInput){
@@ -1233,11 +1235,22 @@ class DesktopSessionsView {
         }
       }else form.append(this.node('pre','',JSON.stringify(request.input||{},null,2)));
       let actions=this.node('div','actions ds-request-actions');
-      const current=()=>this.freshDetail&&sid===this.sid&&generation===this.generation&&form.parentElement===this.requests;
-      const respond=body=>{
-        if(!current()||this.busy)return;
-        const buttons=form.querySelectorAll('button');for(const button of buttons)button.disabled=true;
-        return this.mutate('respond',{requestId:request.id,...body}).finally(()=>{for(const button of buttons)button.disabled=false;});
+      const mounted=()=>scope===this.writeScope()&&form.parentElement===this.requests;
+      const current=()=>this.freshDetail&&mounted();
+      const check=async()=>{
+        if(!mounted()||this.busy)return false;
+        const sync=this.syncTimeline?.sync;
+        if(sync?.watching?.()===false||sync?.reading)return false;
+        const result=sync?await sync.readChange():await this.detail(generation,{refresh:true});
+        return result!==false&&sync?.watching?.()!==false&&current()&&this.canMutate();
+      };
+      const respond=async body=>{
+        if(!current()||this.busy||form.replyStatus)return;
+        ChatApprovalUI.replyState(form,'sending');
+        const result=await this.mutate('respond',{requestId:request.id,...body});
+        if(scope!==this.writeScope())return;
+        const target=[...this.requests.children].find(n=>n.dataset.requestKey===key&&n.requestIdentity===identity);
+        if(target?.replyStatus==='sending')target.setReplyState(result?.status==='ready'?'accepted':result?.status||null);
       };
       if(Array.isArray(request.decisions)){
         for(const choice of request.decisions){const button=this.button(choice.label,()=>respond({decision:choice.id}));button.className=choice.id==='accept'||choice.id==='accept_once'?'primary':'secondary';actions.append(button);}
@@ -1260,13 +1273,20 @@ class DesktopSessionsView {
           return respond({decision:'accept',answers});
         };
       }
-      form.append(actions);forms.push(form);
+      form.append(actions);
+      form.setReplyState=status=>ChatApprovalUI.replyState(form,status,check);
+      if(prior?.replyStatus&&prior.requestIdentity===identity)form.setReplyState(prior.replyStatus);
+      forms.push(form);
     }
     // Keep unchanged cards mounted so polling cannot take focus or discard drafts.
     syncChatMessageNodes(this.requests,forms);
   }
   requestId(){if(typeof uuid==='function')return uuid();if(typeof crypto.randomUUID==='function')return crypto.randomUUID();const bytes=crypto.getRandomValues(new Uint8Array(16));bytes[6]=(bytes[6]&15)|64;bytes[8]=(bytes[8]&63)|128;const h=[...bytes].map(x=>x.toString(16).padStart(2,'0')).join('');return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);}
-  pendingKey(action,body,sessionId,provider=this.provider,account=''){if(action==='create'&&window.BridgeCreationModelPicker)body=window.BridgeCreationModelPicker.intent(body);return provider+':'+sessionId+':'+action+':'+JSON.stringify(body)+(action==='send'?':'+this.draftGateway+':'+account:'');}
+  pendingKey(action,body,sessionId,provider=this.provider,account=''){
+    if(action==='create'&&window.BridgeCreationModelPicker)body=window.BridgeCreationModelPicker.intent(body);
+    const context=action==='respond'?JSON.stringify([this.draftGateway,this.draftScope?.account||'']):action==='send'?':'+this.draftGateway+':'+account:'';
+    return provider+':'+sessionId+':'+action+':'+JSON.stringify(body)+context;
+  }
   async mutate(action,body,sessionId=action==='create'?null:this.sid,requestId=null,draftScope=null){
     const stopping=action==='stop'||action==='stop-task';
     if(this.stopping||!stopping&&this.busy||sessionId&&(!(action==='resume'?this.canResume():action==='stop'?this.canStop():action==='stop-task'?this.canMutate(true):this.canMutate())||sessionId!==this.sid))return null;
@@ -1278,6 +1298,7 @@ class DesktopSessionsView {
       const id=requestId||this.pending.get(key)||this.requestId();
       if(action==='send'||!requestId)this.pending.set(key,id);
       const result=await this.request(this.path(action,null,provider),{...body,id,sessionId});
+      if(action==='respond'&&['unknown','uncertain','ignored'].includes(result?.status))return result;
       if(result.status==='blocked'){
         if(action==='send'){
           // Only the gateway receipt for this exact write can retire its saved send ID.
@@ -1292,7 +1313,11 @@ class DesktopSessionsView {
       }
       if(!['accepted','queued','ready'].includes(result.status)){if(action==='send'&&['unknown','uncertain'].includes(result.status)&&write.scope===this.writeScope())this.manageMessages.hidden=false;throw Error(result.message||'结果待核对，请检查桌面原会话');}this.pending.delete(key);if(action==='access'&&result.mode&&!result.approvalOnly&&provider===this.provider&&sessionId===this.sid&&generation===this.generation&&currentWrite()&&this.state){this.state.permissionMode=result.mode;const option=result.options?.find(row=>(row.value??row.id)===result.mode);this.state.permissionLabel=result.label||option?.label||option?.name||null;}return result;
     }
-    catch(error){if(action!=='send'||this.sendingHere()){if(generation===this.generation&&provider===this.provider&&sessionId===this.sid)this.error.textContent=BridgeI18n.t(error.message);this.notify(BridgeI18n.t(error.message));}return null;}
+    catch(error){
+      if(action==='respond'&&ChatApprovalUI.uncertain(error))return {status:'unknown'};
+      if(action!=='send'||this.sendingHere()){if(generation===this.generation&&provider===this.provider&&sessionId===this.sid)this.error.textContent=BridgeI18n.t(error.message);this.notify(BridgeI18n.t(error.message));}
+      return null;
+    }
     finally{
       const current=currentWrite();
       if(current)this.invalidateReads(provider,{keepChat});

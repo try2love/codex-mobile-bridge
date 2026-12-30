@@ -81,5 +81,34 @@ const ChatApprovalUI=(()=>{
     return field;
   }
 
-  return {heading,question,questionActions};
+  function replyState(card,status,check){
+    card.replyNotice?.remove();card.replyNotice=null;card.replyStatus=status;
+    for(const control of card.querySelectorAll('button,input,select,textarea'))control.disabled=!!status;
+    if(!status)return;
+    const message=status==='sending'?'正在发送…':status==='accepted'?'已发送，等待桌面确认…':status==='queued'?'已加入待发送队列':
+      status==='ignored'?'这条未确认记录已忽略，请刷新后重新编辑消息。':'发送结果尚未确认，请查看会话后再操作。';
+    const notice=node('p','muted',BridgeI18n.t(message));
+    notice.setAttribute('role','status');card.replyNotice=notice;card.append(notice);
+    if(status==='accepted'||status==='sending'||status==='queued')return;
+    const button=node('button','plain',BridgeI18n.t('核对结果'));
+    const error=node('span','error');
+    button.type='button';button.dataset.action='check-reply';notice.append(button,error);
+    button.onclick=async()=>{
+      if(button.disabled||notice!==card.replyNotice)return;
+      button.disabled=true;button.textContent=BridgeI18n.t('正在核对结果');error.textContent='';
+      try{
+        // A check only reads current requests. An unchanged card can be
+        // edited again, but only a new user action may submit the form.
+        if(await check().catch(()=>false)&&notice===card.replyNotice)replyState(card,null);
+      }finally{
+        if(notice===card.replyNotice)error.textContent=BridgeI18n.t('查询失败，请稍后重试');
+        button.disabled=false;button.textContent=BridgeI18n.t('核对结果');
+      }
+    };
+  }
+  function uncertain(error){
+    return ['TypeError','AbortError','SyntaxError'].includes(error?.name)||error?.code==='device_proof_changed'||
+      error?.status===408||error?.status>=500;
+  }
+  return {heading,question,questionActions,replyState,uncertain};
 })();

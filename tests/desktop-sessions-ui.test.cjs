@@ -2754,6 +2754,61 @@ test('antigravity liveProgressStrip renders active focus and steps checklist, pr
  assert.equal(view.liveProgressStrip.hidden,true);
 });
 
+test('accepted question waits for native removal without allowing a second write during sync',async()=>{
+ const ui=await opened(),view=ui.view,question={id:'wait',needsInput:true,input:{questions:[{id:'q',question:'Choose'}]}};
+ let writes=0,release;
+ view.refresh=async()=>{};
+ ui.setHandler(()=>{writes++;return new Promise(resolve=>{release=resolve;});});
+ view.renderRequests([question]);
+ const form=view.requests.querySelector('form'),send=form.querySelector('.primary'),submit=()=>form.onsubmit({preventDefault(){}});
+ form.querySelector('textarea').value='yes';
+ const first=submit();assert.equal(send.disabled,true);assert.match(form.textContent,/正在发送/);
+ release({status:'accepted'});await first;
+ assert.equal(send.disabled,true);assert.match(form.textContent,/等待桌面确认/);
+ view.freshDetail=true;view.renderRequests([question]);await submit();assert.equal(writes,1);
+ view.renderRequests([]);assert.equal(view.requests.children.length,0);
+});
+test('uncertain native question rechecks without resending and keeps the operation ID on explicit retry',async()=>{
+ const ui=await opened(),view=ui.view,question={id:'ask',needsInput:true,input:{questions:[{id:'q',question:'Choose'}]}};
+ let checks=0;
+ view.refresh=async()=>{};
+ view.detail=async()=>{checks++;view.freshDetail=true;view.renderRequests([question]);};
+ ui.setHandler(async()=>({status:'unknown'}));
+ view.renderRequests([question]);
+ const form=view.requests.querySelector('form'),send=form.querySelector('.primary'),submit=()=>form.onsubmit({preventDefault(){}});
+ form.querySelector('textarea').value='yes';await submit();assert.equal(send.disabled,true);
+ assert.match(form.textContent,/尚未确认/);assert.doesNotMatch(form.textContent,/已发送/);
+ await submit();await form.querySelector('[data-action=check-reply]').click();
+ assert.equal(checks,1);assert.equal(send.disabled,false);assert.equal(form.querySelector('textarea').value,'yes');
+ assert.equal(ui.calls.filter(c=>c.body).length,1);await submit();
+ const ids=ui.calls.filter(c=>c.body).map(c=>c.body.id);assert.equal(ids.length,2);assert.equal(ids[0],ids[1]);
+});
+test('native approval keeps its receipt across translation and retires it on account change',async()=>{
+ const ui=await opened(),view=ui.view,request={id:'approval',tool:'Write',input:{}};
+ let release;
+ view.refresh=async()=>{};view.state.requests=[request];view.syncTimeline={syncTarget:{},sync:{enabled:true,afterWrite(){}}};
+ ui.setHandler(()=>new Promise(resolve=>{release=resolve;}));
+ view.renderRequests([request]);
+ const decision=view.requests.querySelector('form').onsubmit({preventDefault(){}});
+ ui.run("BridgeI18n.setLanguage('en')");
+ release({status:'accepted'});await decision;
+ assert.match(view.requests.textContent,/Waiting for the desktop/);
+ assert.equal(view.requests.querySelector('.primary').disabled,true);
+ view.draftScope={account:'other'};view.renderRequests([request]);
+ assert.equal(view.requests.querySelector('.primary').disabled,false);
+});
+test('a lost native reply and failed status check do not authorize a second write',async()=>{
+ const ui=await opened(),view=ui.view,request={id:'ask',tool:'Write',input:{}};
+ let checks=0;
+ view.refresh=async()=>{};view.syncTimeline={sync:{enabled:true,afterWrite(){},readChange:async()=>{checks++;return false;}}};
+ ui.setHandler(async()=>{throw new TypeError('transport closed');});
+ view.renderRequests([request]);
+ const form=view.requests.querySelector('form'),submit=()=>form.onsubmit({preventDefault(){}});
+ await submit();const check=form.querySelector('[data-action=check-reply]');
+ await check.click();assert.match(form.textContent,/查询失败/);await submit();
+ assert.equal(ui.calls.filter(c=>c.body).length,1);
+ view.renderRequests([]);await check.click();assert.equal(checks,1);
+});
 test('single native skip only submits that question and an expired card cannot respond',async()=>{
  const ui=await opened(),view=ui.view;
  const request={id:'pending',needsInput:true,canCancel:true,cancelLabel:'取消',exclusiveWriteIn:true,
