@@ -14,15 +14,16 @@ function fixture(menu={current:pub,rows:[{url:pub}],mode:'auto',localNetwork:fal
   window.fetch = fetcher;
   window.prompt = (_, action) => {if(action==='read')return JSON.stringify(menu);calls.push(action); return action.startsWith('verify:') ? 'started' : 'ok';};
   let serial = 0;
-  vm.runInNewContext(source, {window, document, location:new URL(menu.current),
+  const context=vm.createContext({window, document, location:new URL(menu.current),
     performance:{now:()=>now}, setTimeout:(fn,ms)=>{timers.set(++serial,{fn,at:now+ms});return serial;},
     clearTimeout:id=>timers.delete(id), URL, Request, Response, Headers, Event, DOMException, AbortController, ReadableStream,
     csrf:'fixture-csrf'});
+  vm.runInContext(source,context);
   function advance(ms) {
     now += ms;
     for (const [id, t] of timers) if (now>=t.at) {timers.delete(id);t.fn();}
   }
-  return {link:window.BridgeChannelLink, window, document, calls, advance};
+  return {link:window.BridgeChannelLink, window, document, calls, advance, context};
 }
 
 test('ordinary checks verify the current route and debounce an unconfirmed failure', () => {
@@ -582,4 +583,69 @@ test('a missing original probe cannot strand catalog additions for the idle inte
   assert.equal(f.preferences().length,1);
   f.advance(11001);
   assert.deepEqual(f.preferences(),[lan,late].map(url=>'prefer:'+JSON.stringify([url])));
+});
+
+function mobileFailures(){
+  const f=handoverFixture(),prompt=f.window.prompt,signals=[];
+  f.window.prompt=(key,action)=>{
+    if(!key.startsWith('codexbridge-channel-failure:'))return prompt(key,action);
+    signals.push(f.link.address);f.link.check('signal');return '';
+  };
+  const ui=fs.readFileSync(require.resolve('../shared/web/mobile-ui.js'),'utf8').split('// Only a proven route')[1];
+  vm.runInContext(ui.slice(ui.indexOf('(() =>')),f.context);
+  return {...f,signals,lost:f.window.BridgeMobileHandoff.unreachable};
+}
+
+test('a second established stream dropping 12.56 seconds later verifies the newly committed route immediately',async()=>{
+  const f=mobileFailures(),tick=()=>new Promise(setImmediate);
+  let stream;
+  Object.assign(f.context,{navigator:{onLine:true},TextDecoder,fetch:async()=>new Response(
+    new ReadableStream({start(c){stream=c;}}),{headers:{'Content-Type':'text/event-stream'}})});
+  vm.runInContext(fs.readFileSync(require.resolve('../../web/shared/updates.js'),'utf8'),f.context);
+  const updates=f.window.BridgeUpdates;
+  updates.listen({kind:'list'},()=>{});updates.bind('fixture-csrf',()=>assert.fail('binding lost'),['list'],1);
+  f.advance(80);await tick();
+  const cut=async()=>{
+    stream.enqueue(new TextEncoder().encode(': heartbeat\n\n'));await tick();
+    stream.close();await tick();
+  };
+  await cut();assert.deepEqual(f.signals,[lan]);
+  f.link.result(1,false);f.advance(1200);f.link.result(2,false);
+  assert.ok(f.link.down);
+  f.advance(2170);await f.move(pub);
+  assert.equal(f.link.address,pub);
+  f.advance(9190);await cut();
+  assert.deepEqual(f.signals,[lan,pub]);
+  assert.equal(f.calls.at(-1),'verify:4');
+  f.lost();f.lost();assert.equal(f.signals.length,2,'coalesce other errors on the new address');
+  f.link.result(4,false);assert.equal(f.link.down,false,'one failure cannot switch routes');
+  f.advance(1200);f.link.result(5,false);
+  assert.equal(f.calls.at(-1),'outage:'+JSON.stringify([lan]));
+  await f.move(lan);assert.deepEqual(f.commits,['away','home']);
+  // A late concurrent error after returning to a healthy route can only
+  // request a check. It cannot send traffic back to the previous address.
+  f.lost();f.link.result(7,true,20);
+  for(let i=0;i<20;i++){f.advance(700);f.lost();}
+  assert.deepEqual(f.signals,[lan,pub,lan]);
+  assert.equal(f.calls.filter(cmd=>cmd.startsWith('outage:')).length,2);
+  assert.deepEqual(f.commits,['away','home']);
+  updates.suspend();
+});
+
+test('stale events and failed authorization cannot reset the same-route signal guard',async()=>{
+  const f=mobileFailures();
+  f.lost();f.link.result(1,true,40);
+  f.window.dispatchEvent(new Event('bridge-channel-changed'));
+  f.window.BridgeDirect.send=async()=>new Response(JSON.stringify({
+    authenticated:true,trustedDevice:true,csrf:'wrong',mobileRoutes:{deviceId:'mobile'}
+  }));
+  await f.move(pub);
+  assert.equal(f.link.address,lan);assert.deepEqual(f.commits,[]);
+  f.advance(14999);f.lost();assert.deepEqual(f.signals,[lan]);
+  f.advance(1);f.document.hidden=true;f.lost();
+  f.document.hidden=false;f.window.BridgeChatForeground=false;f.lost();
+  assert.deepEqual(f.signals,[lan]);
+  f.window.BridgeChatForeground=true;f.lost();
+  assert.deepEqual(f.signals,[lan,lan]);
+  assert.equal(f.calls.at(-1),'verify:2');
 });

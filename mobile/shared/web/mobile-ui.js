@@ -384,7 +384,7 @@
   function viewport() {
     return [...document.querySelectorAll('#timeline,.ds-messages,#sessions,.ds-session-list,.ds-list')].find(n => n.clientHeight && n.scrollHeight > n.clientHeight);
   }
-  let lastFailure = -Infinity, settleTimer;
+  let lastFailure = -Infinity, failedAddress, settleTimer;
   const writing = () => (typeof sending !== 'undefined' && sending) || (typeof approvalBusy !== 'undefined' && approvalBusy) ||
       (typeof desktopSessions !== 'undefined' && desktopSessions.busy);
   function waitForWrite() {
@@ -394,8 +394,13 @@
   }
   window.BridgeMobileHandoff = {
     unreachable() {
-      if (document.hidden || performance.now() - lastFailure < 15000) return;
-      lastFailure = performance.now();
+      if (document.hidden || window.BridgeChatForeground === false) return;
+      // The document survives a handoff. Only a committed peer changes this
+      // address; a probe or a menu refresh must not reset the failure guard.
+      const address = window.BridgeChannelLink?.address, now = performance.now();
+      if (address === failedAddress && now - lastFailure < 15000) return;
+      failedAddress = address;
+      lastFailure = now;
       window.prompt('codexbridge-channel-failure:__BRIDGE_CLIPBOARD_TOKEN__', '');
     },
     capture() {
