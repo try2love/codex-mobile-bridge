@@ -1247,6 +1247,7 @@ class CodexProviderSyncTests(unittest.TestCase):
         def recent(**kwargs):
             return self.bridge.timeline_read(session.id, 'sync', sync_mode='recent', adaptive=True, **kwargs)
         with patch.object(self.bridge, 'session', return_value=session), \
+                patch.object(self.bridge, '_refresh_async'), \
                 patch.object(self.bridge.store, 'history_revision', side_effect=lambda *_: revision[:]), \
                 patch.object(self.bridge.store, 'history', side_effect=history):
             first = recent()
@@ -1254,12 +1255,22 @@ class CodexProviderSyncTests(unittest.TestCase):
             self.assertEqual(reads, [(1, 40)])
             old = self.bridge.timeline_read(session.id, 'sync', sync_mode='older', before=first['before'])
             self.assertEqual(old['rows'][-1]['text'], 'answer-63')
+            projected = session.sync_timeline.rows
+            self.assertTrue(any(r['text'] == 'answer-63' for r in projected))
             self.assertTrue(recent(ifVersion=first['version'])['notModified'])
+            self.assertIs(session.sync_timeline.rows, projected)
+            self.assertEqual(recent()['index'], first['index'])
+            watch = self.bridge.timeline_read(session.id, 'sync', sync_mode='watch', adaptive=True,
+                                              ifVersion=first['sourceVersion'])
+            self.assertTrue(watch['notModified'])
+            self.assertIs(session.sync_timeline.rows, projected)
             self.assertEqual(len(reads), 2)
             session.sync_history_item_limit = 8960
             revision[2] += 1
             turns[-1]['items'][-1]['text'] = 'more'
             latest = recent(known={row['key']: row['version'] for row in first['index']})
+            self.assertIsNot(session.sync_timeline.rows, projected)
+            self.assertFalse(any(r['text'] == 'answer-63' for r in session.sync_timeline.rows))
             self.assertEqual([row['text'] for row in latest['rows']], ['more'])
             self.assertEqual(reads[-1], (1, 40))
             self.assertEqual(len(recent(turnLimit=2)['turns']), 2)

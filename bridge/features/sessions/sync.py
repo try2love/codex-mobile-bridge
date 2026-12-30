@@ -193,6 +193,20 @@ def join_turn_events(rows, *, more):
     return result
 
 
+def _projected_recent_turn(timeline, sequence, turn_id):
+    # Paging may already have projected this exact sequence in full. Reuse
+    # a dense tail only when the page starts at the same original input.
+    if (timeline.sequence != sequence or not timeline.conversation or timeline.limit is not None
+            or timeline.meta.get('syncWindow')):
+        return False
+    head = large_recent_start(timeline, adaptive=True)
+    if head is None:
+        return False
+    row = timeline.conversation_rows[head]
+    return (row['turnId'] == turn_id
+            and len(timeline.rows) - timeline.positions[row['key']] >= RECENT_SCAN_ROWS)
+
+
 def view_for_read(timeline, view, mode, options):
     """Keep a backfilled history page out of the next live projection."""
     if mode in ('process', 'body'):
@@ -210,6 +224,8 @@ def view_for_read(timeline, view, mode, options):
         turn = turns[i]
         messages = turn['messages']
         if start is not None and len(messages) > remaining:
+            if _projected_recent_turn(timeline, view['sequence'], turns[start]['id']):
+                return view
             return {**view, 'turns': turns[start:], 'syncWindow': True, 'historyComplete': False}
         remaining -= len(messages)
         if turn.get('itemsComplete') is False:
@@ -447,13 +463,12 @@ def page(timeline, mode, *, known=None, ifVersion=None, omitTurn=(), indexOnly=F
     # matched range the caller's known keys are the previously observed members.
     # A collapsed conversation projection omits process children that remain
     # present in the flat source. Absence must be checked against both views.
-    present = timeline.conversation_positions.keys() | timeline.positions.keys()
-    deleted = sorted(set(known or ()) - present) if coverage['complete'] else []
+    candidates = set(known or ()) if coverage['complete'] else set()
     # Orders are relative to the loaded source, so prepending older records
     # may shift them even though the contents of this interval stay identical.
     if mode == 'range' and not selected and timeline.meta.get('syncSourceComplete'):
-        deleted = sorted(key for key in {*list(known or ()), options['start'], options['end']}
-                         if key not in present)
+        candidates = {*list(known or ()), options['start'], options['end']}
+    deleted = sorted(k for k in candidates if k not in timeline.conversation_positions and k not in timeline.positions)
     version = digest([[{k: v for k, v in item.items() if k != 'order'} for item in index],
                       list(turns), before, has_more, coverage])
     result = _conditional(index, [] if indexOnly else rows, version, known, ifVersion)
