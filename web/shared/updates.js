@@ -90,9 +90,17 @@ window.BridgeUpdates=(()=>{
     const pollLegacy=()=>{if(legacy.length&&!stream.pollTimer)poll(legacy);};
     if(unsupported){if(activeKeys.length)poll(activeKeys);return;}
     if(!keys.length){if(legacy.length)poll(legacy);return;}
-    let watchdog,reader,terminal=false,fallbackOnly=false,reopen=false;
+    let watchdog,reader,terminal=false,fallbackOnly=false,reopen=false,received=false;
+    const transportLost=()=>{
+      const link=window.BridgeChannelLink,state=window.CodexBridgeNativeOffline;
+      if(!received||!matches()||key!==desired||!visible()||window.BridgeCloudWorkbench||
+          window.BridgeSharedRelay||state?.foreground===false||state?.networkAvailable===false||
+          !link||link.down||link.switching)return;
+      window.BridgeMobileHandoff?.unreachable?.();
+    };
     stream.abort.signal.addEventListener('abort',()=>clearTimeout(watchdog),{once:true});
     const watch=()=>{clearTimeout(watchdog);watchdog=setTimeout(()=>{
+      transportLost();
       stream.abort.abort('timeout');stream.socket?.close();
     },40000);};
     const visit=(index,call)=>{
@@ -176,7 +184,6 @@ window.BridgeUpdates=(()=>{
           !window.BridgeChannelLink?.alternate&&!preferStream&&typeof WebSocket==='function'){
         // The ordinary gateway gives the browser an upgrade; proxies that
         // cannot upgrade can deliver the same invalidations as a stream.
-        let received=false;
         try{
           const address=new URL(path,location.href);
           address.protocol=address.protocol==='https:'?'wss:':'ws:';
@@ -193,12 +200,15 @@ window.BridgeUpdates=(()=>{
               catch(error){reject(error);socket.close();}
             };
             socket.onclose=event=>reject(Object.assign(Error('Update socket closed'),{code:event.code}));
-            socket.onerror=()=>reject(Error('Update socket unavailable'));
+            socket.onerror=()=>reject(Object.assign(Error('Update socket unavailable'),{socketError:true}));
             stream.abort.signal.addEventListener('abort',resolve,{once:true});
           });
         }catch(error){
           if(!matches())return;
-          if(received&&error.code!==4401)throw error;
+          if(received&&error.code!==4401){
+            if(error.code===1006||error.socketError)transportLost();
+            throw error;
+          }
           if(!received&&error.code===1008){
             clearTimeout(watchdog);stream.socket?.close();stream.socket=null;
             if(keys.length>1){
@@ -217,7 +227,7 @@ window.BridgeUpdates=(()=>{
         }
         if(!matches())return;
       }
-      watch();
+      received=false;watch();
       const response=await fetch(window.BridgeRelayURL?.(path)||path,{
         method:'POST',cache:'no-store',credentials:'same-origin',redirect:'error',signal:stream.abort.signal,
         headers:{'Content-Type':'application/json','X-CSRF-Token':current.csrf},body,
@@ -249,16 +259,20 @@ window.BridgeUpdates=(()=>{
       const decoder=new TextDecoder();
       let buffer='';
       while(matches()){
-        watch();const {value,done}=await reader.read();
-        if(done)throw Error('Update stream closed');
+        watch();
+        const {value,done}=await reader.read().catch(error=>{
+          if(!error?.status&&['TypeError','NetworkError'].includes(error?.name))transportLost();
+          throw error;
+        });
         if(!matches())return;
+        if(done){transportLost();throw Error('Update stream closed');}
         buffer+=decoder.decode(value,{stream:true});
         let end;
         while((end=buffer.indexOf('\n\n'))>=0){
           const line=buffer.slice(0,end);buffer=buffer.slice(end+2);
-          if(line.startsWith(':'))continue;
+          if(line.startsWith(':')){received=true;continue;}
           if(!line.startsWith('data: '))throw Error('Invalid update event');
-          receive(line.slice(6));
+          receive(line.slice(6));received=true;
         }
         if(buffer.length>4096)throw Error('Update frame too large');
       }
