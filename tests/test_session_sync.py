@@ -134,6 +134,22 @@ class IncrementalBodyTests(unittest.TestCase):
 
 
 class TimelineSyncTests(unittest.TestCase):
+    def test_sync_only_projection_keeps_row_versions_without_legacy_diffs(self):
+        legacy, current = Timeline(), Timeline(track_changes=False)
+        turns = example_turns()[-3:]
+        for n in range(1, 4):
+            turns[-1]['messages'][-1]['text'] += ' more'
+            view = {'sequence': n, 'turns': turns}
+            for timeline in (legacy, current):
+                timeline.update(view, conversation=True)
+            before, after = (sync.read(t, 'recent') for t in (legacy, current))
+            self.assertEqual(before, after)
+            self.assertTrue(sync.read(current, 'watch', ifVersion=before['sourceVersion'])['notModified'])
+        self.assertFalse(current.versions)
+        self.assertEqual(len(legacy.versions), 3)
+        self.assertEqual(len(legacy.changes(2, legacy.epoch, None)['rows']), 1)
+        self.assertTrue(current.changes(2, current.epoch, None, paged=True)['reset'])
+
     def test_only_aligned_native_turns_can_supply_the_recent_window(self):
         orphan = {'role': 'user', 'id': 'orphan', 'text': 'a supplement'}
         start = {'_turnBoundary': 'start', 'turnId': 't', 'time': 123}
@@ -1153,6 +1169,29 @@ class CodexProviderSyncTests(unittest.TestCase):
         self.assertEqual(sum(sync.primary(row) for row in result['rows']), 20)
         self.assertEqual([n for n, _ in calls], [2, 2, 2])
         self.assertGreater(calls[2][1], calls[1][1])
+
+    def test_saved_prefix_is_reused_only_until_history_is_replaced(self):
+        from bridge.app.service import LiveSession, normalize_state
+        session = LiveSession(test_bridge.THREAD)
+        turns = raw_example()[-2:]
+        previous = {'id': session.id, 'turns': turns}
+        with session.condition:
+            session.set_history(previous)
+            session.state = {'id': session.id, 'turns': [copy.deepcopy(turns[-1])],
+                             'turnsPagination': {'hasLoadedOldest': False}}
+            session.connected = True
+            with patch('bridge.app.service.normalize_state', wraps=normalize_state) as normalize:
+                for suffix in ['1', '2', '3']:
+                    session.state['turns'][0]['items'][-1]['text'] = suffix
+                    session.changed()
+                    view = session.timeline_view(True, sync_history=True)
+                    self.assertEqual([t['messages'][-1]['text'] for t in view['turns']], ['answer-63', suffix])
+                self.assertEqual(sum(call.args[0] is previous for call in normalize.call_args_list), 1)
+            revised = copy.deepcopy(previous)
+            revised['turns'][0]['items'][-1]['text'] = 'edited'
+            session.set_history(revised)
+            view = session.timeline_view(True, sync_history=True)
+            self.assertEqual([t['messages'][-1]['text'] for t in view['turns']], ['edited', '3'])
 
     def test_paging_back_through_a_tool_loop_does_not_widen_future_live_reads(self):
         from bridge.app.service import LiveSession

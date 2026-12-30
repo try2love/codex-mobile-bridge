@@ -84,7 +84,7 @@ class Session:
         self.turn_updates = {}
         self.snapshot_binding = None
         self.timeline = Timeline()
-        self.sync_timeline = Timeline()
+        self.sync_timeline = Timeline(track_changes=False)
         self.sequence = 0
         self.state = {'id': identifier, 'turns': [], 'threadRuntimeStatus': {'type': 'notLoaded'}}
         self.connected = False

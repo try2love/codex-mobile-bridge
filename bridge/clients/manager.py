@@ -2013,7 +2013,7 @@ class DesktopSessions:
         anchored = (newest.get('_turnStream') or
                     messages and not messages[0].get('turnId') and messages[0].get('id')
                     and turns[0]['id'] == 'user:' + str(messages[0]['id']))
-        timeline = Timeline()
+        timeline = Timeline(track_changes=False)
         timeline.update({'sequence': len(batches) - 1, 'turns': turns,
                          'historyWindowMore': more, 'syncSourceComplete': complete,
                          'syncPartialHead': not complete and not anchored,

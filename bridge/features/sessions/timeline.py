@@ -66,7 +66,7 @@ def _activity_parts(message):
 
 
 class Timeline:
-    def __init__(self, image_cache=None):
+    def __init__(self, image_cache=None, *, track_changes=True):
         self.image_cache = image_cache
         self.epoch = uuid.uuid4().hex
         self.sequence = -1
@@ -87,6 +87,7 @@ class Timeline:
         self.conversation_positions = {}
         self.process_groups = {}
         self.positions = {}
+        self.track_changes = track_changes
         self.versions = OrderedDict()
         self.meta = {}
         self.limit = None
@@ -325,9 +326,12 @@ class Timeline:
                                               if any(m['role'] == 'user'
                                                      and (not m.get('requestId') or m['requestId'] not in activation_ids)
                                                      for m in t['messages'])), None)
-        self.versions[self.sequence] = {row['key']: hashlib.sha256(encoded(row)).digest() for row in rows + self.conversation_rows}
-        while len(self.versions) > 16:
-            self.versions.popitem(last=False)
+        # /sync compares the caller's per-row versions. Its private timeline
+        # never serves /changes and does not need a second full diff history.
+        if self.track_changes:
+            self.versions[self.sequence] = {row['key']: hashlib.sha256(encoded(row)).digest() for row in rows + self.conversation_rows}
+            while len(self.versions) > 16:
+                self.versions.popitem(last=False)
 
     def cursor(self, key):
         return self.epoch + '.' + key
@@ -363,7 +367,7 @@ class Timeline:
         positions = self.conversation_positions if projection == 'conversation' else self.positions
         position_of = lambda cursor: positions.get(cursor.partition('.')[2]) if cursor and cursor.partition('.')[0] == self.epoch else None
         first = position_of(start) if start else None
-        if epoch != self.epoch or (not paged and after not in self.versions) or (start and first is None):
+        if not self.track_changes or epoch != self.epoch or (not paged and after not in self.versions) or (start and first is None):
             return {**self.page(projection=projection), 'reset': True}
         previous, current = self.versions.get(after, {}), self.versions[self.sequence]
         rows = [row for row in source[first or 0:]

@@ -115,6 +115,7 @@ class LiveSession:
         self.discovering = False
         self.state = None
         self.history_state = None
+        self.sync_saved_prefix = None
         self.saved_view = None
         self.saved_metadata = None
         self.recorded_context_usage = None
@@ -181,7 +182,7 @@ class LiveSession:
         self.timeline = Timeline()
         self.tool_image_cache = image_cache if image_cache is not None else TOOL_IMAGE_CACHE
         self.timeline.image_cache = self.tool_image_cache
-        self.sync_timeline = Timeline(self.tool_image_cache)
+        self.sync_timeline = Timeline(self.tool_image_cache, track_changes=False)
         self.tool_images = {}
         self.tool_images_sequence = -1
 
@@ -310,6 +311,7 @@ class LiveSession:
 
     def set_history(self, state):
         self.history_state = state
+        self.sync_saved_prefix = None
         self.saved_view = normalize_state(state, False, image_cache=self.tool_image_cache, item_limit=self.timeline_limit)
         # Native message clocks and turn labels have their own bounded query;
         # a smaller body window must not discard metadata for already visible rows.
@@ -417,14 +419,21 @@ class LiveSession:
             saved_prefix = self.saved_view
             if sync_history and self.connected and self.history_state and (not result['historyComplete']
                     or any(turn.get('itemsComplete') is False for turn in result['turns'])):
-                saved_prefix = normalize_state(self.history_state, False, image_cache=self.tool_image_cache, process_bodies=False)
+                # Owner updates replace the mutable tail, not the saved input.
+                # Keep only this snapshot's lazy tool references until set_history.
+                if self.sync_saved_prefix is None:
+                    self.sync_saved_prefix = normalize_state(self.history_state, False,
+                                                             image_cache=self.tool_image_cache, process_bodies=False)
+                saved_prefix = self.sync_saved_prefix
                 prepend_saved_process(result['turns'], saved_prefix['turns'])
             if saved_prefix and (not result['historyComplete'] or self.origin in ('cli', 'ide') and self.runtime == 'desktop'):
                 saved = saved_prefix['turns']
                 turns = result['turns']
                 first = next((i for i, turn in enumerate(saved) if turns and turn['id'] == turns[0]['id']), None)
                 if not turns or first is not None:
-                    result['turns'] = saved[:first] + turns if turns else saved
+                    # Never write presentation-only file evidence back into
+                    # either saved projection, even when the owner has no rows.
+                    result['turns'] = [dict(turn) for turn in saved[:first]] + turns
                     result['historyComplete'] = saved_prefix['historyComplete']
             result["savedHistoryMore"] = bool(self.saved_view and not result["historyComplete"] and not self.saved_view["historyComplete"])
             for index, turn in enumerate(result['turns']):
