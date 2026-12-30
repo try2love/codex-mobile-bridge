@@ -73,6 +73,27 @@ function chatOnlyReplyText(before,page){
   return controls(before)===controls(page);
 }
 
+// A shorter first page can leave earlier turns in a retained range. Only
+// coalesce its checks when a live reply or process actually advanced. A
+// notification with an unchanged tail may describe an edit to an older turn.
+function runningTailAdvanced(before,page){
+  const prior=before?.index,next=page.index,last=prior?.at(-1);
+  if(!last?.turnId||!['inProgress','active'].includes(last.turnStatus)||!next?.length||
+     page.reset||page.deleted?.length||page.requests?.length||page.meta?.requests?.length||page.session?.requests?.length||
+     before.draftAccountIdentity!==page.draftAccountIdentity)return false;
+  const offset=prior.findIndex(row=>row.key===next[0].key);
+  if(offset<0||prior.length-offset>next.length||offset&&(!page.hasMore||prior[offset-1].turnId===last.turnId))return false;
+  let changed=false;
+  for(let i=0;i<next.length;i++){
+    const row=next[i],old=prior[i+offset];
+    if(old&&(old.key!==row.key||old.turnId!==row.turnId||old.turnStatus!==row.turnStatus||old.role!==row.role))return false;
+    if(old&&old.version===row.version)continue;
+    if(row.turnId!==last.turnId||row.turnStatus!==last.turnStatus||row.role!=='assistant'&&row.kind!=='processPage')return false;
+    changed=true;
+  }
+  return changed;
+}
+
 class ChatTimelineSync {
   constructor({target,initial,host}){
     Object.assign(this,{target,initial,host});
@@ -104,6 +125,15 @@ class ChatTimelineSync {
     listen(window,'pointercancel',release);
     listen(window,'blur',release);
     listen(window,'pointermove',event=>{if(event.buttons===0)release();});
+    listen(host.viewport,'scroll',()=>{
+      if(!this.rangeCheck||this.checkScroll)return;
+      // Let the host distinguish a real scroll from a viewport being restored.
+      this.checkScroll=true;
+      window.requestAnimationFrame(()=>{
+        this.checkScroll=false;
+        if(this.rangeCheck&&this.watching()&&!host.following)void this.reconcile();
+      });
+    });
     listen(globalThis.document,'visibilitychange',()=>{
       if(document.hidden){this.dragging=false;this.processFrame=null;}
       else this.restoreProcesses();
@@ -119,6 +149,7 @@ class ChatTimelineSync {
   unavailable(error){return [404,405,501].includes(error.status);}
   invalidate(turnIds){
     this.clearRevision++;this.replyDirty=false;
+    this.cancelHistory();
     this.previewBodies?.clear();
     const removed=new Set(turnIds);
     this.rows=this.rows.filter(row=>!removed.has(row.turnId));
@@ -229,54 +260,164 @@ class ChatTimelineSync {
   async mergeRecent(page,source,verifiedEdit=false){
     const write=this.writeRevision;
     const index=page.index||[],recent=this.recent||[];
-    const overlaps=(left,right)=>left.some(row=>right.some(other=>other.key===row.key));
-    let joined=false,openProcesses;
-    if(this.host.cached&&(index.length||!(page.session||page.meta)?.loadingHistory)){
-      // Keep a disclosure made on the cached first screen, never its cursors or rows.
+    const keys=new Set(index.map(row=>row.key));
+    const changedAccount=this.value&&this.value.draftAccountIdentity!==page.draftAccountIdentity;
+    const fresh=this.host.cached&&(index.length||!(page.session||page.meta)?.loadingHistory);
+    // A rollback can make a previously paged turn the current one again.
+    const gap=!this.host.cached&&recent.length&&index.length&&!recent.some(row=>keys.has(row.key))&&
+      !this.rows.some(row=>keys.has(row.key));
+    if(page.reset||page.deleted?.length)this.cancelHistory();
+    let openProcesses,held;
+    if(changedAccount){
+      this.previewBodies?.clear();this.previewContext=null;this.deferred=null;this.value=null;
+      this.clearWindow();this.recent=[];
+    }else if(fresh||gap&&this.host.following){
+      // A cached first screen contributes only disclosure choices, never its rows.
       openProcesses=new Map([...this.processes].filter(([,group])=>group.open)
         .map(([key,group])=>[key,{turnId:group.turnId,manualOpen:!!group.manualOpen}]));
-      this.clearWindow();this.recent=[];this.recentRange=null;
+      if(!fresh&&!page.reset&&!page.deleted?.length)held=new Map(this.processes);
+      this.clearWindow();this.recent=[];this.deferred=null;
+    }else if(gap){
+      // Keep the reader's anchor, never the old approval or send controls.
+      this.deferred=page;
+      this.accept(page,{controlsOnly:true});
+      if(page.before)void this.joinHistory(page.before,source);
+      else if(!this.host.pendingRequests)this.host.syncNotice?.();
+      return;
     }
-    else if(recent.length&&index.length&&!overlaps(recent,index)&&page.before){
-      const bridge=await this.read('older',{before:page.before,limit:21},source);
-      if(!this.active()||write!==this.writeRevision)return;
-      if(bridge&&overlaps(recent,bridge.index||[])){
-        this.accept(bridge,{history:true,range:true});this.keepRange(bridge.range);joined=true;
-      }else if(this.host.following||this.host.cached){this.clearWindow();}
-      else{this.deferred=page;this.host.syncNotice?.();return;}
-    }
-    if(this.recentRange&&recent.some(row=>!index.some(other=>other.key===row.key)))this.keepRange(this.recentRange);
-    const batch=source==='live'&&!joined&&!openProcesses&&!this.host.cached&&!this.deferred&&write===this.acceptedWrite&&
+    if(this.recentRange&&recent.some(row=>!keys.has(row.key)))this.keepRange(this.recentRange);
+    const batch=source==='live'&&!openProcesses&&!this.host.cached&&!this.deferred&&write===this.acceptedWrite&&
       (verifiedEdit||chatOnlyReplyText(this.value,page));
-    this.acceptedWrite=write;
-    this.accept(page,{joined,openProcesses,batch});this.recent=index;this.recentRange=page.range;
+    this.acceptedWrite=write;this.deferred=null;this.joining=null;
+    this.accept(page,{openProcesses,batch});this.recent=index;this.recentRange=page.range;
+    if(index.length&&(!recent.length||fresh||gap||changedAccount))this.fillViewport(held);
   }
-  clearWindow(){this.processQueue?.clear();this.rows=[];this.turns.clear();this.processes.clear();this.files.clear();this.ranges.clear();this.recentRange=null;this.before=null;this.hasMore=false;}
+  async joinHistory(before,source){
+    if(this.joining?.before===before)return;
+    const ticket=this.joining={before},write=this.writeRevision;
+    try{
+      const bridge=await this.read('older',{before,limit:21},source),page=this.deferred;
+      if(this.joining!==ticket)return;
+      if(!bridge||!this.active()||page?.before!==before||write!==this.writeRevision||
+         source==='live'&&!this.watching()||bridge.draftAccountIdentity&&bridge.draftAccountIdentity!==page.draftAccountIdentity){
+        this.joining=null;return;
+      }
+      const keys=new Set(bridge.index?.map(row=>row.key));
+      if(!this.rows.some(row=>keys.has(row.key))){
+        if(!this.host.pendingRequests)this.host.syncNotice?.();
+        return;
+      }
+      this.deferred=null;this.joining=null;
+      this.accept(bridge,{history:true,range:true});this.keepRange(bridge.range);this.keepRange(this.recentRange);
+      this.accept(page,{joined:true});this.recent=page.index;this.recentRange=page.range;
+    }catch(error){
+      if(this.joining!==ticket)return;
+      this.joining=null;
+      if(this.active()&&!this.host.pendingRequests&&!window.BridgePageLifecycle?.cancelled(error))this.host.syncNotice?.();
+    }
+  }
+  clearWindow(){this.cancelHistory();this.processQueue?.clear();this.rows=[];this.turns.clear();this.processes.clear();this.files.clear();this.ranges.clear();this.recentRange=null;this.before=null;this.hasMore=false;}
   keepRange(range){if(range?.start&&range?.end)this.ranges.set(range.start,range);}
-  async readOlder(before,limit){
-    const page=await this.read('older',{before,limit});
-    if(!page||!this.active())return;
-    this.accept(page,{history:true});this.keepRange(page.range);
+  // A bounded recent window may contain only the latest question. Show it
+  // before asking for history, and never splice an unverified cached prefix.
+  fillViewport(held){
+    const {viewport}=this.host;
+    if(!this.before||!this.hasMore||!this.host.following||!viewport?.clientHeight||!this.watching()||!window.requestAnimationFrame)return;
+    const fill=this.fill={before:this.before};
+    const run=async()=>{
+      if(this.fill!==fill)return;
+      if(this.liveProcessReads){fill.resume=()=>{fill.resume=null;window.requestAnimationFrame(run);};return;}
+      if(this.processFrame){window.requestAnimationFrame(run);return;}
+      try{
+        // Fit short bubbles too, but never walk all history when rows are hidden.
+        for(let n=0;n<3;n++){
+          if(this.fill!==fill||this.older||!this.hasMore||!fill.before||this.before!==fill.before||
+             !this.watching()||!this.host.following||this.host.cached||!viewport.clientHeight||
+             viewport.scrollHeight>viewport.clientHeight+1)return;
+          // Keep the last line at the same edge when the verified prefix arrives.
+          if(viewport.style&&!viewport.style.alignContent){
+            viewport.style.alignContent='safe end';
+            fill.restore=()=>{if(viewport.style.alignContent==='safe end')viewport.style.alignContent='';};
+          }
+          await this.readOlder(fill.before,6,'live',held);
+          if(this.before===fill.before||this.liveProcessReads)return;
+          fill.before=this.before;
+        }
+      }catch(error){
+        if(this.fill===fill&&this.watching()&&!window.BridgePageLifecycle?.cancelled(error))this.host.syncNotice?.();
+      }finally{
+        if(this.fill===fill){fill.restore?.();this.fill=null;}
+      }
+    };
+    window.requestAnimationFrame(run);
   }
-  async reconcile(){
+  async readOlder(before,limit,source='manual',held){
+    const write=this.writeRevision;
+    if(this.older&&this.older.before===before&&this.older.write===write)return this.older.request;
+    const token=this.older={before,write};
+    token.request=(async()=>{
+      const page=await this.read('older',{before,limit},source);
+      if(!page||!this.active()||this.older!==token||this.before!==before||write!==this.writeRevision||
+         source==='live'&&!this.watching()||page.draftAccountIdentity&&page.draftAccountIdentity!==this.value?.draftAccountIdentity)return;
+      // A fresh history page authenticates the exact process version. Reuse
+      // only complete text groups, never attachment grants or tool actions.
+      if(held&&!page.reset&&!page.deleted?.length)for(const turn of page.turns||[])for(const item of turn.processes||[]){
+        const old=held.get(item.key);
+        if(!item.version||old?.turnId!==turn.id||old.loadedVersion!==item.version||old.loading||old.previous||old.next||
+           this.processes.has(item.key)||!old.rows.every(row=>row.role==='assistant'&&!row.attachments?.length&&
+             !row.files?.length&&!row.source&&!row.interaction&&!row.toolName&&!row.activityType))continue;
+        this.processes.set(item.key,{rows:old.rows,turnId:turn.id,loadedVersion:item.version,open:old.open,manualOpen:old.manualOpen});
+      }
+      this.accept(page,{history:true});this.keepRange(page.range);
+    })();
+    try{return await token.request;}
+    finally{if(this.older===token)this.older=null;}
+  }
+  cancelHistory(){
+    this.fill?.restore?.();this.fill=null;this.older=null;this.joining=null;this.cancelRangeCheck();
+  }
+  cancelRangeCheck(){
+    if(this.rangeCheck)window.clearTimeout(this.rangeCheck.timer);
+    this.rangeCheck=null;this.recheck=false;
+  }
+  async reconcile(defer=false){
     // A previously opened history range must not hold the update listener
     // while an approval arrives. Keep just one reader and discard stale pages.
-    if(this.reconciling||!this.ranges.size)return;
+    if(!this.ranges.size)return;
+    if(defer&&this.host.following&&!this.recheck){
+      const now=window.performance.now();
+      const check=this.rangeCheck??={deadline:now+5000};
+      window.clearTimeout(check.timer);
+      if(now<check.deadline){
+        check.timer=window.setTimeout(()=>{
+          if(this.reading){check.timer=null;return;}
+          void this.reconcile();
+        },Math.min(1200,check.deadline-now));
+        return;
+      }
+    }
+    this.cancelRangeCheck();
+    if(!this.watching())return;
+    if(this.reconciling){this.recheck=true;return;}
     this.reconciling=true;
     try{
       for(const [key,range] of this.ranges){
-        const recent=this.recent;
+        if(this.recheck||this.rangeCheck)break;
+        const recent=this.recent,write=this.writeRevision;
         const page=await this.read('range',{start:range.start,end:range.end,limit:100},'live');
         if(!page||!this.watching())return;
-        if(this.ranges.get(key)!==range||this.recent!==recent)continue;
+        if(this.ranges.get(key)!==range||this.recent!==recent||this.writeRevision!==write)continue;
         this.accept(page,{history:true,range:true});
         if(page.reset)this.ranges.delete(key);
       }
     }catch(error){
       if(this.watching()&&!window.BridgePageLifecycle?.cancelled(error))this.host.syncNotice?.();
-    }finally{this.reconciling=false;}
+    }finally{
+      this.reconciling=false;
+      if(this.recheck)void this.reconcile();
+    }
   }
-  accept(page,{cached=false,history=false,range=false,joined=false,openProcesses,batch=false}={}){
+  accept(page,{cached=false,history=false,range=false,joined=false,openProcesses,batch=false,controlsOnly=false}={}){
     const pending=!cached&&!history&&page.index?.length===0&&(page.session||page.meta)?.loadingHistory;
     if(cached&&!history){
       const current=this.value?.session||this.value?.meta;
@@ -287,6 +428,7 @@ class ChatTimelineSync {
       }
     }
     if(!cached&&!history){
+      if(this.host.pendingRequests&&!this.host.following&&!page.meta?.requests?.length)this.host.syncNotice?.();
       const field=page.session?'session':'meta';
       const meta=page[field]||{};
       const account=page.draftAccountIdentity;
@@ -295,6 +437,9 @@ class ChatTimelineSync {
       const previousAccount=this.value?.draftAccountIdentity;
       this.value={...page,[field]:carryChatSyncContext(meta,account&&previousAccount&&account!==previousAccount?null:context)};
       this.version=page.sourceVersion||this.version;
+    }
+    if(controlsOnly){
+      this.paint({cached:false});this.host.readFeedback?.finish();return;
     }
     const deleted=new Set(page.deleted||[]);
     // A local archive has its own range cursors. Its rows may still have the
@@ -321,7 +466,9 @@ class ChatTimelineSync {
         const unknown=turn.completionKnown===false||input.some(row=>row.turnId===turn.id&&row.turnCompletionKnown===false);
         // Reconcile retained process pages too. A previously open step can
         // still carry the old turn flag when only the head was refreshed.
-        this.turns.set(turn.id,{...previous,...turn,startedAt:turn.startedAt,completedAt:turn.completedAt,
+        // Older connectors can spell the same running state "active".
+        this.turns.set(turn.id,{...previous,...turn,...(turn.status==='active'?{status:'inProgress'}:{}),
+          startedAt:turn.startedAt,completedAt:turn.completedAt,
           completionKnown:unknown?false:turn.completionKnown??(turn.status==='completed'?true:undefined)});
       }
       for(const descriptor of turn.processes||[]){
@@ -420,6 +567,7 @@ class ChatTimelineSync {
     if(reply)window.BridgeReadDiagnostics?.record('render');
   }
   refreshRunning(){
+    const background=[];
     for(const [key,group] of this.processes){
       const turn=this.turns.get(group.turnId),status=turn?.completionKnown===false&&turn.status==='completed'?undefined:turn?.status;
       // A disclosure from the rendered turn wins over the live-page default.
@@ -429,9 +577,10 @@ class ChatTimelineSync {
         this.readProcess(key,'recent',this.target.offline?'manual':'live');
       }else if(status!=='inProgress'&&!group.loadedVersion&&(!this.host.compact||status!=='completed'||!this.rows.some(row=>
         row.turnId===group.turnId&&chatFinalAnswer(row)))){
-        this.queueProcess(key,group);
+        background.push([key,group]);
       }
     }
+    for(const [key,group] of background)this.queueProcess(key,group);
   }
   queueProcess(key,group){
     if(group.open===false||group.error||group.filling||group.loading)return;
@@ -454,7 +603,7 @@ class ChatTimelineSync {
     this.drainProcesses();
   }
   drainProcesses(){
-    if(!this.active())return;
+    if(this.liveProcessReads||!this.active())return;
     while(this.processQueue?.size&&(this.backgroundReads||0)<2){
       const [key,group]=this.processQueue.entries().next().value;
       this.processQueue.delete(key);
@@ -469,6 +618,8 @@ class ChatTimelineSync {
     if(!group?.cursor||group.loading||group.recovering&&group.error||this.host.cached&&!this.target.offline||!this.active())return;
     const loading=group.loading={},version=group.version;
     const status=this.turns.get(group.turnId)?.status;
+    const live=direction==='recent'&&status==='inProgress';
+    if(live)this.liveProcessReads=(this.liveProcessReads||0)+1;
     const query={key:group.cursor,...(direction==='earlier'?{before:group.previous}:direction==='later'?{after:group.next}:
       status==='inProgress'||chatTurnStopped(status)&&group.runningWindow?{after:'latest'}:{})};
     try{
@@ -490,7 +641,7 @@ class ChatTimelineSync {
       group.loadedVersion=version;group.runningWindow||=query.after==='latest';group.error=null;
       this.paintProcess();
     }catch(error){
-      if(this.active()&&group.loading===loading){
+      if(this.active()&&group.loading===loading&&group.version===version&&this.processes.get(key)===group){
         group.error=direction;
         if(error.code==='sync_cursor_changed'){
           group.previous=null;group.next=null;group.loadedVersion=null;group.recovering=true;
@@ -503,6 +654,10 @@ class ChatTimelineSync {
     }finally{
       if(group.loading===loading)group.loading=null;
       if(this.processes.get(key)===group&&group.open&&!group.filling&&!group.error)this.queueProcess(key,group);
+      if(live&&--this.liveProcessReads===0){
+        this.fill?.resume?.();
+        this.drainProcesses();
+      }
     }
   }
   async fillProcess(key){
@@ -513,8 +668,9 @@ class ChatTimelineSync {
       while(group.open&&group.filling===filling&&this.processes.get(key)===group&&this.active()&&(!this.host.cached||this.target.offline)){
         const direction=group.loadedVersion!==group.version?'recent':group.previous?'earlier':group.next?'later':null;
         if(!direction||group.error||group.loading)break;
-        const before=JSON.stringify([group.loadedVersion,group.previous,group.next]);
+        const version=group.version,before=JSON.stringify([group.loadedVersion,group.previous,group.next]);
         await this.readProcess(key,direction);
+        if(group.version!==version)continue; // An invalidated page did not satisfy the newer live read.
         if(before===JSON.stringify([group.loadedVersion,group.previous,group.next]))break;
       }
     }finally{if(group.filling===filling)group.filling=null;}
@@ -536,12 +692,13 @@ class ChatTimelineSync {
       this.needsRefill=false;
       this.start('manual').catch(error=>{if(this.active()){this.needsRefill=true;this.host.syncNotice?.();if(!window.BridgePageLifecycle?.cancelled(error))this.host.status(error.message);}});
     }
-    if(this.deferred){
+    if(this.deferred&&this.active()){
       const page=this.deferred;this.deferred=null;this.clearWindow();this.accept(page);
       this.recent=page.index||[];this.recentRange=page.range;
+      this.fillViewport();
     }
   }
-  cancelWatch(){this.earlyUpdates?.cancel();this.earlyUpdates=null;this.unlisten?.();this.unlisten=null;this.loop=false;}
+  cancelWatch(){this.cancelHistory();this.earlyUpdates?.cancel();this.earlyUpdates=null;this.unlisten?.();this.unlisten=null;this.loop=false;}
   prepareRecovery(){
     if(!this.loop&&!this.earlyUpdates)this.earlyUpdates=window.BridgeChatSync.watch?.(this.target,()=>this.watching());
   }
@@ -593,6 +750,7 @@ class ChatTimelineSync {
     // Preserve the watch, open processes and scroll anchor. A page requested
     // before the receipt can't restore the old model or an answered approval.
     this.writeRevision=(this.writeRevision||0)+1;
+    this.cancelHistory();this.deferred=null;
     if(this.value?.updateCursor)this.value={...this.value,updateCursor:null};
     if(this.watching()&&!this.needsRefill)return this.readChange();
     if(this.needsRefill&&this.watching())return this.latest();
@@ -623,6 +781,7 @@ class ChatTimelineSync {
             if(await this.recoverConnection()===false)return false;
             continue;
           }
+          let deferHistory=false;
           if(!this.enabled||this.needsRefresh){
             this.needsRefresh=false;await this.start('live');
           }else{
@@ -634,12 +793,15 @@ class ChatTimelineSync {
             if(write!==this.writeRevision)continue;
             // A successful read also refreshes connection metadata and clears
             // transient transport notices when the transcript is unchanged.
-            if(page&&this.watching())await this.mergeRecent(page,'live',!!edit);
+            if(page&&this.watching()){
+              deferHistory=!this.host.cached&&!this.deferred&&this.acceptedWrite===write&&runningTailAdvanced(this.value,page);
+              await this.mergeRecent(page,'live',!!edit);
+            }
             else if(!page&&this.watching())this.host.readFeedback?.fail();
           }
           if(this.watching()){
             if(await this.recoverConnection()===false)return false;
-            void this.reconcile();
+            void this.reconcile(deferHistory);
           }
         }catch(error){
           if(write!==this.writeRevision)continue;
@@ -651,6 +813,9 @@ class ChatTimelineSync {
           return false;
         }
       }
-    }finally{this.reading=false;}
+    }finally{
+      this.reading=false;
+      if(this.rangeCheck?.timer===null)void this.reconcile();
+    }
   }
 }

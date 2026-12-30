@@ -379,24 +379,25 @@ test('a foreground head suppresses only the exact confirmed first revision, neve
 
 test('a slow older range cannot delay either edge of an approval or replace a newer page',async()=>{
  const {ChatTimelineSync}=syncProjection(),requests=[],states=[];
- let release;
+ let release,checks=0;
  const older=new Promise(resolve=>{release=resolve;});
  const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{
    host:{},enabled:true,watching:()=>true,recoverConnection:async()=>true,
    ranges:new Map([['a',{start:'a',end:'b'}]]),
-   async read(mode){requests.push(mode);return mode==='range'?older:{requests:states.length?[]:['approval']};},
+   async read(mode){requests.push(mode);return mode==='range'?(++checks===1?older:{revision:'fresh'}):{requests:states.length?[]:['approval']};},
    mergeRecent(page){states.push(page.requests);this.recent=[];},
-   accept(){states.push('stale');}
+   accept(page){states.push(page.revision);}
  });
  const first=sync.readChange();
  await new Promise(setImmediate);
  const second=sync.readChange();
  await new Promise(setImmediate);
- release({rows:[]});
+ assert.deepEqual(states,[['approval'],[]]);assert.equal(checks,1);
+ release({revision:'stale'});
  await Promise.all([first,second]);
  await new Promise(setImmediate);
- assert.deepEqual(states,[['approval'],[]]);
- assert.deepEqual(requests,['recent','range','recent']);
+ assert.deepEqual(states,[['approval'],[],'fresh']);
+ assert.deepEqual(requests,['recent','range','recent','range']);
 });
 
 test('process pages paint together without delaying or replaying a request update',async()=>{
@@ -566,6 +567,315 @@ test('approvals, permission changes, completion and writes overtake streaming te
   await sync.mergeRecent(livePage(3,meta,type==='completed'?'completed':'inProgress'),'live');
   assert.equal(renders.length,2,type);assert.equal(renders.at(-1).rows[0].text,'part 3');
   fire(window,'pointerup');flush();assert.equal(renders.length,2,type);
+  sync.dispose();
+ }
+});
+
+async function retainedHistory(){
+ const ui=processScreen(),{sync,host,window}=ui,requests=[],timers=new Map();
+ let now=0,id=0,latest;
+ window.performance={now:()=>now};
+ window.setTimeout=(call,ms)=>{timers.set(++id,{call,at:now+ms});return id;};
+ window.clearTimeout=token=>timers.delete(token);
+ const tick=async ms=>{
+  now+=ms;
+  for(const [token,job] of timers)if(job.at<=now){timers.delete(token);job.call();}
+  await new Promise(setImmediate);
+ };
+ const old={key:'old',turnId:'old-turn',role:'assistant',turnStatus:'completed',version:'a',text:'history'};
+ const question={key:'q',turnId:'t',role:'user',turnStatus:'inProgress',version:'q1',text:'current'};
+ const page=(n,status='inProgress')=>{
+  const value=livePage(n,{},status);
+  value.rows.unshift({...question,turnStatus:status});
+  return {...value,index:value.rows,before:'q',hasMore:true,range:{start:'q',end:'reply'}};
+ };
+ const original=page(1);original.rows.unshift(old);original.range.start='old';
+ host.following=true;sync.enabled=true;
+ await sync.mergeRecent(original,'manual');
+ sync.read=async mode=>{
+  requests.push(mode);
+  return mode==='recent'?latest:{rows:[{...old,version:'b',text:'repaired history'}]};
+ };
+ const change=async (n,adjust=value=>value)=>{
+  latest=adjust(page(n));await sync.readChange();await new Promise(setImmediate);
+ };
+ return {...ui,timers,requests,change,tick,page};
+}
+
+test('shrinking to a running turn queues one bounded history check without delaying the latest text',async()=>{
+ const {sync,requests,change,tick,timers}=await retainedHistory();
+ await change(2);
+ assert.deepEqual(requests,['recent']);assert.equal(sync.rows.at(-1).text,'part 2');assert.equal(sync.hasMore,true);
+ for(let n=3;n<12;n++){await tick(500);await change(n);assert.equal(timers.size,1);}
+ assert.equal(requests.includes('range'),false);
+ await tick(500);
+ assert.equal(requests.filter(m=>m==='range').length,1);
+ assert.equal(sync.rows[0].text,'repaired history');assert.equal(sync.rows.at(-1).text,'part 11');
+ await tick(10000);assert.equal(timers.size,0);assert.equal(requests.at(-1),'range');
+ sync.dispose();
+});
+
+test('a layout clamp while reopening a following viewport does not flush the history queue',async()=>{
+ const {sync,host,requests,change,fire,viewport,flush}=await retainedHistory();
+ await change(2);
+ host.atBottom=()=>false;fire(viewport,'scroll');host.atBottom=()=>true;flush();
+ assert.deepEqual(requests,['recent']);sync.dispose();
+});
+
+test('a history range started before a write cannot overwrite its result',async()=>{
+ const {sync,change}=await retainedHistory();await change(2);
+ let release;
+ sync.read=()=>new Promise(resolve=>release=resolve);
+ const old=sync.reconcile();
+ sync.writeRevision=1;
+ release({rows:[{key:'old',text:'late response',turnId:'old-turn'}]});
+ await old;assert.equal(sync.rows[0].text,'history');sync.dispose();
+});
+
+test('scrolling back, completion, edits and writes flush a deferred history check immediately',async()=>{
+ for(const reason of ['scroll','complete','delete','reset','edit','approval','write','reconnect','no-progress']){
+  const {sync,requests,change,tick,timers,host,fire,viewport,flush,page}=await retainedHistory();
+  await change(2);assert.equal(requests.includes('range'),false,reason);
+  if(reason==='scroll'){host.following=false;fire(viewport,'scroll');flush();}
+  else if(reason==='write')await sync.afterWrite();
+  else if(reason==='reconnect'){sync.loop=true;sync.value.updateCursor='a.1';sync.resume('a.1');}
+  else await change(3,next=>{
+   if(reason==='complete')return page(3,'completed');
+   if(reason==='delete')next.deleted=['deleted-key'];
+   if(reason==='reset')next.reset=true;
+   if(reason==='edit')next.index[0].version='q2';
+   if(reason==='approval')next.meta.requests=['approve'];
+   if(reason==='no-progress')return page(2);
+   return next;
+  });
+  await new Promise(setImmediate);
+  assert.equal(requests.filter(m=>m==='range').length,1,reason);
+  assert.equal(timers.size,0,reason);await tick(10000);
+  assert.equal(requests.filter(m=>m==='range').length,1,reason);sync.dispose();
+ }
+});
+
+test('queued checks never borrow a new authorization, a cleared cache or a hidden reader',async()=>{
+ for(const reason of ['dispose','clear','revoked','hidden']){
+  const {sync,requests,change,tick,document}=await retainedHistory();
+  await change(2);
+  if(reason==='dispose')sync.dispose();
+  if(reason==='clear')sync.invalidate(['old-turn']);
+  if(reason==='revoked')sync.target.authorized=()=>false;
+  if(reason==='hidden')document.hidden=true;
+  await tick(10000);
+  assert.deepEqual(requests,['recent'],reason);sync.dispose();
+ }
+});
+
+test('the latest running process is read before automatic backfill even on wide layouts',async()=>{
+ const {sync,host}=processScreen(),calls=[];let release;
+ host.compact=false;
+ const turns=['older','current'].map((id,i)=>({id,status:i?'active':'completed',processes:[{key:id,version:'v1',processCursor:id}]}));
+ const rows=turns.map(({id})=>({key:id,turnId:id,kind:'processPage',role:'activity'}));
+ sync.read=async(mode,params)=>{calls.push(params.key);if(params.key==='current')await new Promise(resolve=>{release=resolve;});return {rows:[]};};
+ sync.accept({turns,rows,index:rows});
+ assert.deepEqual(calls,['current']);release();await new Promise(setImmediate);
+ assert.deepEqual(calls,['current','older']);sync.dispose();
+});
+
+test('a running process that advances during earlier paging catches up without another event',async()=>{
+ const {sync}=processScreen(),calls=[];let release;
+ const group={turnId:'turn',cursor:'group',version:'v1',loadedVersion:'v1',open:true,rows:[],previous:'before'};
+ sync.turns.set('turn',{status:'inProgress'});sync.processes.set('group',group);
+ sync.read=async(mode,query)=>{
+  calls.push(query.before||query.after);
+  if(query.before)await new Promise(resolve=>{release=resolve;});
+  return {rows:[{key:'latest',text:query.before?'stale':'current'}]};
+ };
+ const pending=sync.fillProcess('group');
+ group.version='v2';sync.refreshRunning();release();await pending;
+ assert.deepEqual(calls,['before','latest']);assert.equal(group.loadedVersion,'v2');
+ assert.equal(group.rows[0].text,'current');sync.dispose();
+});
+
+async function separateTurn({cold=false,following=true,height=400,setup}={}){
+ const ui=processScreen(),{sync,host,viewport,flush}=ui,reads=[],notes=[];
+ Object.assign(viewport,{clientHeight:400,scrollHeight:height,style:{alignContent:''}});
+ Object.assign(host,{following,syncNotice:()=>notes.push('gap')});
+ const page=(id,more=true)=>{
+  const rows=[{key:id,turnId:id,role:'user',version:'1',text:id}];
+  return {rows,index:rows,draftAccountIdentity:'a',before:id,range:{start:id,end:id},hasMore:more};
+ };
+ if(!cold){
+  const previous=page('previous');previous.hasMore=false;
+  await sync.mergeRecent(previous,'manual');flush();
+  setup?.(sync);
+ }
+ let release;
+ const pending=new Promise(resolve=>release=resolve);
+ sync.read=async(mode,params)=>{reads.push([mode,params.before]);return pending;};
+ const latest=page('latest');
+ const opening=sync.mergeRecent(latest,'live');
+ await new Promise(setImmediate);
+ return {...ui,reads,notes,opening,release,page,latest};
+}
+
+test('a disjoint recent turn paints immediately, shares one older read and stays current during backfill',async()=>{
+ const {sync,renders,flush,opening,reads,release,page,viewport}=await separateTurn();
+ assert.equal(renders.at(-1).rows.at(-1).key,'latest');
+ assert.equal(sync.rows.length,1);
+ flush();
+ assert.deepEqual(reads,[['older','latest']]);
+ const manual=sync.readOlder('latest',100);
+ const live=page('latest');live.rows.push({key:'tail',role:'assistant',turnId:'latest',version:'1'});
+ await sync.mergeRecent(live,'live');flush();
+ viewport.scrollHeight=600;release(page('previous'));
+ await Promise.all([opening,manual]);await new Promise(setImmediate);
+ assert.equal(reads.length,1);assert.equal(sync.before,'previous');
+ assert.deepEqual(Array.from(sync.rows,row=>row.key),['previous','latest','tail']);
+ assert.equal(viewport.style.alignContent,'');sync.dispose();
+});
+
+test('history cannot be spliced across a write, account switch, revocation, reset or disposal',async()=>{
+ for(const action of ['write','account','revoke','clear','reset','dispose','background']){
+  const {sync,flush,host,opening,release,page,reads,viewport}=await separateTurn();
+  flush();assert.equal(reads.length,1);
+  if(action==='write')sync.writeRevision=1;
+  if(action==='account')await sync.mergeRecent({...page('latest'),draftAccountIdentity:'b'},'live');
+  if(action==='revoke')sync.target.authorized=()=>false;
+  if(action==='clear')sync.invalidate(['previous']);
+  if(action==='reset')await sync.mergeRecent({...page('latest'),reset:true},'live');
+  if(action==='dispose')sync.dispose();
+  if(action==='background')host.active=()=>false;
+  release(page('previous'));await opening;await new Promise(setImmediate);
+  assert.equal(sync.rows.some(row=>row.key==='previous'),false,action);
+  assert.equal(viewport.style.alignContent,'',action);
+  sync.dispose();
+ }
+});
+
+test('a reader away from the bottom keeps the original window until a gap is confirmed',async()=>{
+ for(const linked of [false,true]){
+  const {sync,host,flush,opening,reads,release,page,notes}=await separateTurn({following:false});
+  flush();assert.equal(reads.length,1);assert.equal(sync.rows.at(-1).key,'previous');
+  release(page(linked?'previous':'intermediate'));await opening;await new Promise(setImmediate);flush();
+  assert.equal(host.following,false);assert.equal(sync.rows[0].key,'previous');
+  assert.equal(sync.rows.at(-1).key,linked?'latest':'previous');
+  assert.equal(!!sync.deferred,!linked);assert.equal(notes.length,linked?0:1);
+  sync.dispose();
+ }
+});
+
+test('rollback to an already loaded older turn immediately replaces controls and rechecks the removed turn',async()=>{
+ for(const field of ['session','meta'])for(const pending of [false,true]){
+  const {sync,host,renders}=processScreen(),reads=[];
+  host.following=false;
+  const page=(id,request)=>{
+   const rows=[{key:id,turnId:id,version:'1',role:'user'}];
+   return {rows,index:rows,before:id,range:{start:id,end:id},hasMore:true,[field]:{requests:request?[{id:'approve'}]:[]}};
+  };
+  await sync.mergeRecent(page('t3',!pending),'manual');
+  sync.accept(page('t2',false),{history:true});
+  sync.read=async mode=>{reads.push(mode);return {deleted:['t3'],reset:true,rows:[]};};
+  await sync.mergeRecent(page('t2',pending),'live');
+  assert.equal(renders.at(-1).value[field].requests.length,Number(pending));
+  assert.equal(!!sync.deferred,false);assert.equal(reads.length,0);
+  await sync.reconcile();
+  assert.deepEqual(Array.from(sync.rows,row=>row.key),['t2']);assert.deepEqual(reads,['range']);
+  assert.equal(host.following,false);sync.dispose();
+ }
+});
+
+test('while a disjoint history bridge is pending, approvals can appear and disappear without moving the reader',async()=>{
+ const {sync,host,opening,reads,release,renders,notes,page}=await separateTurn({following:false});
+ const turn=requests=>({...page('latest'),meta:{requests}});
+ const active=sync.mergeRecent(turn([{id:'new'}]),'live');
+ await new Promise(setImmediate);
+ assert.equal(renders.at(-1).value.meta.requests[0].id,'new');assert.equal(sync.rows.at(-1).key,'previous');
+ host.pendingRequests=true;
+ const closed=sync.mergeRecent(turn([]),'live');
+ await new Promise(setImmediate);
+ assert.equal(renders.at(-1).value.meta.requests.length,0);assert.equal(reads.length,1);assert.equal(notes.length,1);
+ release(page('unrelated'));await Promise.all([opening,active,closed]);await new Promise(setImmediate);
+ assert.equal(host.following,false);assert.equal(sync.rows.at(-1).key,'previous');
+ host.following=true;sync.latest();
+ assert.equal(sync.rows.at(-1).key,'latest');assert.equal(renders.at(-1).value.meta.requests.length,0);sync.dispose();
+});
+
+test('a history bridge cannot reinstate a deferred approval after a write or revocation',async()=>{
+ for(const action of ['write','revoked','other-account']){
+  const {sync,host,opening,reads,release,page}=await separateTurn({following:false});await opening;
+  await sync.mergeRecent({...page('latest'),meta:{requests:[{id:'approve'}]}},'live');
+  assert.equal(reads.length,1);
+  if(action==='revoked')sync.target.authorized=()=>false;
+  if(action==='write'){host.active=()=>false;sync.afterWrite();host.active=()=>true;}
+  const bridge=page('previous');if(action==='other-account')bridge.draftAccountIdentity='other';
+  release(bridge);await new Promise(setImmediate);
+  if(action!=='other-account')sync.latest();
+  assert.equal(sync.rows.at(-1).key,'previous',action);sync.dispose();
+ }
+});
+
+test('only a visible underfilled online first screen requests history, sharing manual reads',async()=>{
+ for(const mode of ['short','overflow','hidden','offline','revoked','scroll','manual']){
+  const {sync,host,viewport,opening,reads,flush,release,page}=await separateTurn({cold:true,height:mode==='overflow'?900:400});
+  await opening;assert.equal(reads.length,0,mode);
+  if(mode==='hidden')viewport.clientHeight=0;
+  if(mode==='offline')sync.target.offline=true;
+  if(mode==='revoked')sync.target.authorized=()=>false;
+  if(mode==='scroll')host.following=false;
+  if(mode==='manual')void sync.readOlder('latest',100);
+  flush();assert.equal(reads.length,['short','manual'].includes(mode)?1:0,mode);
+  viewport.scrollHeight=600;release(page('older'));await new Promise(setImmediate);flush();flush();
+  assert.equal(sync.rows.length,reads.length+1,mode);
+  assert.equal(sync.hasMore,true);sync.dispose();
+ }
+});
+
+test('short bubbles fill just the visible area, with no loop on hidden rows or an unchanged cursor',async()=>{
+ for(const [mode,count] of [['short',2],['stuck',1],['hidden-rows',3],['finished',1]]){
+  const {sync,opening,viewport,flush,page}=await separateTurn({cold:true});await opening;
+  const cursors=[];
+  sync.read=async(modeName,params)=>{
+   assert.equal(modeName,'older');cursors.push(params.before);
+   if(mode==='short'&&cursors.length===2)viewport.scrollHeight=520;
+   return page(mode==='stuck'?params.before:'previous-'+cursors.length,mode!=='finished');
+  };
+  flush();await new Promise(setImmediate);flush();
+  assert.equal(cursors.length,count,mode);assert.equal(new Set(cursors).size,count,mode);
+  assert.equal(viewport.style.alignContent,'');sync.dispose();
+ }
+});
+
+test('a live process returned before the next frame gets to fill the screen before history is measured',async()=>{
+ const {sync,host,viewport,flush}=processScreen(),reads=[];
+ Object.assign(viewport,{clientHeight:400,scrollHeight:400});host.following=true;
+ host.renderSync=({process})=>{if(process)viewport.scrollHeight=1500;};
+ const rows=[{key:'q',role:'user',turnId:'t'},{key:'p',role:'activity',kind:'processPage',turnId:'t'}];
+ const turns=[{id:'t',status:'inProgress',processes:[{key:'p',version:'v1',processCursor:'p'}]}];
+ sync.read=async mode=>{reads.push(mode);return {rows:[{key:'step',role:'assistant',turnId:'t',text:'long'}]};};
+ await sync.mergeRecent({rows,index:rows,turns,before:'q',hasMore:true},'manual');
+ await new Promise(setImmediate);flush();flush();
+ assert.equal(viewport.scrollHeight,1500);
+ assert.deepEqual(reads,['process']);sync.dispose();
+});
+
+test('only a matching, complete text process can follow an authorized history page without another read',async()=>{
+ for(const mode of ['unchanged','changed','attachment','partial','interaction','tool','other-turn']){
+  const row={key:'step',role:'assistant',text:'previous commentary'};
+  if(mode==='attachment')row.attachments=[{id:'file'}];
+  if(mode==='interaction')row.interaction='response';
+  if(mode==='tool')row.role='activity';
+  const {sync,opening,viewport,flush,release,page}=await separateTurn({setup:s=>{
+   s.files.set('other',{id:'other'});
+   s.processes.set('group',{turnId:mode==='other-turn'?'other':'previous',rows:[row],version:'p1',loadedVersion:'p1',
+     cursor:'group',open:true,previous:mode==='partial'?'older':null});
+  }});
+  await opening;flush();viewport.scrollHeight=600;
+  const older=page('previous');
+  older.rows.push({key:'group',kind:'processPage',turnId:'previous',role:'activity'});
+  older.turns=[{id:'previous',status:'completed',processes:[{key:'group',version:mode==='changed'?'p2':'p1',processCursor:'group'}]}];
+  const reads=[];
+  sync.read=async op=>{reads.push(op);return {rows:[]};};
+  release(older);await new Promise(setImmediate);
+  assert.deepEqual(reads,mode==='unchanged'?[]:['process'],mode);
+  assert.equal(sync.files.size,0,mode);assert.equal(sync.processes.get('group').rows.length,mode==='unchanged'?1:0,mode);
   sync.dispose();
  }
 });
