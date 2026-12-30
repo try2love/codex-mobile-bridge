@@ -29,7 +29,7 @@ try{
   assert.deepEqual(session.contextUsage,{usedTokens:120,contextWindow:1000,pressureTokens:100,estimated:true});
   delete row.projections.values.contextPressure;delete row.projections.values.permissions;
   const initialStatus=await(await request('status')).json();assert.equal(initialStatus.configured,false);assert.equal(initialStatus.bridgeRevision,13);
-  assert.equal(initialStatus.sessionEvents,true);
+  assert.equal(initialStatus.sessionEvents,true);assert.equal(initialStatus.transcriptEvents,true);
   const watch=async(cursor,waitMs=0)=>{
     const response=await request('watch-session',{cursor,waitMs});
     assert.equal(response.status,200);
@@ -46,6 +46,11 @@ try{
   assert.notEqual(nextCursor,startCursor);
   handlers.get('session/event')({id:row.sessionId},{type:'turn/end',data:{private:'redacted'}});
   assert.notEqual(await watch(nextCursor),nextCursor);
+  for(const type of ['user/message','assistant/message','tool/call','tool/result','todo/write','turn/start','compaction/end']){
+    const before=await watch();
+    handlers.get('session/event')({id:'other'},{type});assert.equal(await watch(before),before);
+    handlers.get('session/event')({id:row.sessionId},{type});assert.notEqual(await watch(before),before,type);
+  }
   const current=await watch(),getAgent=ctx.agents.get;
   ctx.agents.get=()=>({status:'running'});
   const missed=await watch(current,10);

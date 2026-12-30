@@ -1863,7 +1863,14 @@ class DesktopSessions:
                     self.require_enabled(provider)
                     current()
                     record = getattr(native, 'record_path', None)
-                    return epoch, history_sync.watch_file(Path(record)) if record else None, native.revision
+                    stamp = history_sync.watch_file(Path(record)) if record else None
+                    # An older connector may report status only and have no
+                    # record. Keep its fast native wake, but also compare the
+                    # existing tail digest while there is a foreground reader.
+                    if getattr(native, 'check_history', False) is True and stamp is None:
+                        stamp = self.history_sync(provider, sid, 'watch', {}).get('version')
+                        current()
+                    return epoch, stamp, native.revision
 
                 return native_probe, native, native.interval
         try:

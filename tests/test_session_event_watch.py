@@ -148,6 +148,25 @@ class SessionEventTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             probe()
 
+    def test_native_hint_uses_shared_fallback_only_without_transcript_events_or_a_record(self):
+        adapter = DeepSeek(self.path.parent, self.path.parent)
+        status = {'sessionEvents': True}
+        adapter.call = lambda action, *args: status if action == 'status' else {'cursor': 'idle'}
+        self.manager.adapters = {'deepseek': adapter}
+        self.manager.binding_epochs = {'deepseek': 1}
+        digest = self.manager.history_sync = Mock(side_effect=[{'version': 'first'}, {'version': 'todo'}])
+        probe, wait, _ = DesktopSessions.sync_watch_source(self.manager, 'deepseek', 'one')
+        old = probe()
+        wait(old, .01)
+        self.assertNotEqual(probe(), old)
+        digest.assert_called_with('deepseek', 'one', 'watch', {})
+        status['transcriptEvents'] = True
+        probe, wait, _ = DesktopSessions.sync_watch_source(self.manager, 'deepseek', 'one')
+        before = probe()
+        wait(before, .01)
+        self.assertEqual(probe(), before)
+        self.assertEqual(digest.call_count, 2)
+
     def test_harness_record_unavailable_preserves_native_wait(self):
         adapter = DeepSeek(self.path.parent, self.path.parent)
         cursor = 'first'

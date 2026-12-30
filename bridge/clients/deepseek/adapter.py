@@ -42,11 +42,13 @@ class _SessionWatch:
     """One authenticated, owner-bound wait shared by every viewer of this chat."""
     interval = 3
 
-    def __init__(self, adapter, sid, *, locate_record):
+    def __init__(self, adapter, sid, *, locate_record, transcript_events):
         self.adapter = adapter
         self.sid = sid
         self.revision = 0
         self.record_path = None
+        self.transcript_events = transcript_events
+        self.check_history = not transcript_events and not locate_record
         self.next_lookup = 0 if locate_record else None
         self.cursor = self._read(0)
 
@@ -66,6 +68,8 @@ class _SessionWatch:
                 pass
             if self.record_path:
                 self.next_lookup = None
+            if wait_ms:
+                self.check_history = not self.transcript_events and not self.record_path
         return cursor
 
     def __call__(self, previous, timeout):
@@ -282,7 +286,8 @@ class DeepSeek:
     def native_watch(self, sid):
         status = self.call('status')
         if status.get('sessionEvents') is True and not status.get('updateRequired'):
-            return _SessionWatch(self, sid, locate_record=status.get('recordLocation') is True)
+            return _SessionWatch(self, sid, locate_record=status.get('recordLocation') is True,
+                                 transcript_events=status.get('transcriptEvents') is True)
 
     def record_path(self, sid):
         if self.call('status').get('recordLocation') is not True:

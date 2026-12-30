@@ -27,6 +27,8 @@ export async function readHistoryPage(controller,row,body={},signal=new AbortCon
   if(!Array.isArray(rows)||typeof page.hasMore!=='boolean'||page.hasMore&&(!Number.isSafeInteger(boundary)||cursor&&boundary>=cursor.before))throw Error('历史分页响应无效');
   return {rows,seq,history:{before:page.hasMore?Buffer.from(JSON.stringify({sid:row.sessionId,seq,before:boundary})).toString('base64url'):null,hasMore:page.hasMore}};
 }
+// A projected row can change an idle session without a status transition.
+const transcriptEvents=new Set(['user/message','assistant/message','tool/call','tool/result','todo/write','turn/start','turn/end']);
 // Retain only display metadata from request headers; never forward the header itself.
 export async function historyRecords(ctx,rows,signal=new AbortController().signal){
   let selection;
@@ -43,7 +45,7 @@ export async function historyRecords(ctx,rows,signal=new AbortController().signa
   for(const row of rows){
     const event=row.event;
     if(event.type==='request/header'){selection=event.data?.header?.config;continue;}
-    if(!['user/message','assistant/message','tool/call','tool/result','todo/write','turn/start','turn/end'].includes(event.type))continue;
+    if(!transcriptEvents.has(event.type))continue;
     if(event.type==='assistant/message'&&selection){
       const modelSelection={};for(const key of ['provider','model','reasoningEffort'])if(typeof selection[key]==='string')modelSelection[key]=selection[key];
       result.push({...row,event:{...event,data:{...event.data,modelSelection}}});
@@ -91,7 +93,7 @@ export async function apply(ctx,config){
   }
   ctx.on('agent/status',event=>changed(event?.agent?.id),{global:true});
   ctx.on('session/event',(session,event)=>{
-    if(['turn/start','turn/end','user/message','assistant/message','tool/call','tool/result','compaction/end'].includes(event?.type))changed(session?.id);
+    if(transcriptEvents.has(event?.type)||event?.type==='compaction/end')changed(session?.id);
   },{global:true});
   function watchSession(sid,{cursor,waitMs=0},response){
     if(typeof sid!=='string'||!sid||sid.length>1024||!Number.isInteger(waitMs)||waitMs<0||waitMs>10000)throw Error('会话订阅参数无效');
@@ -312,7 +314,7 @@ export async function apply(ctx,config){
       const identity={connected:true,bridgeRevision:revision,...plugin?{plugin}:{}};
       // Authenticate commands without reloading the model catalog on every watch.
       if(plugin&&revision===manualProtocol.preferredRevision&&body.identityOnly===true)return identity;
-      return {...identity,projectDirectories:true,createModels:true,sessionEvents:true,
+      return {...identity,projectDirectories:true,createModels:true,sessionEvents:true,transcriptEvents:true,
         recordLocation:typeof ctx.get?.('sessionPersistence')?.stat==='function',
         nativeQuit:!plugin&&typeof ctx.get?.('appExit')==='function',
         configured:(await account()).status==='configured'};
