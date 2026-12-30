@@ -85,6 +85,19 @@ test('readChange falls back to plain recent reads when the gateway rejects waitM
  assert.equal(f.sync.waitPoll,false);
 });
 
+test('readChange retries a transient history-change 400 without disabling long-poll',async()=>{
+ const f=await longPollFixture();
+ f.sync.respond=step=>{
+  if(step===1)throw Object.assign(Error('Claude 历史已变化，请重新加载最近记录'),{status:400});
+  f.state.stop=true;return null;
+ };
+ await f.sync.readChange();
+ assert.equal(f.calls.length,2);
+ assert.equal(f.calls[0].params.waitMs,8000);
+ assert.equal(f.calls[1].params.waitMs,8000);
+ assert.equal(f.sync.waitPoll,undefined);
+});
+
 test('compact metadata refresh updates the session without rebuilding rows',async()=>{
  const f=await fixture(),painted=[];
  const sync=Object.assign(Object.create(f.ChatTimelineSync.prototype),{rows:[{key:'a',version:'v1'}],turns:new Map(),processes:new Map(),files:new Map(),ranges:new Map(),

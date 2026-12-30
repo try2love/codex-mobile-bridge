@@ -2412,12 +2412,31 @@ class Handler(BaseHTTPRequestHandler):
         try:
             before = probe()
             deadline = time.monotonic() + wait_ms / 1000
-            value = read()
+
+            def read_changed():
+                # 活跃会话的转写边写边读：游标失效会抛 ValueError，稍等重读；仍失败返回 None。
+                for attempt in range(3):
+                    try:
+                        return read()
+                    except ValueError:
+                        if attempt == 2:
+                            return None
+                        time.sleep(0.05)
+                return None
+
+            value = read_changed()
+            if value is None:
+                # 活跃会话的转写边写边读：游标失效会抛 ValueError。不把并发变化当 400 抛给客户端，
+                # 按「这次没变化」回紧凑响应，客户端马上再挂下一轮。
+                if not self.authorized():
+                    return None
+                return {'version': if_version, 'notModified': True, 'waitSupported': True, 'waited': True}
+
             while value.get('version') == if_version and (remaining := deadline - time.monotonic()) > 0:
                 wait(before, min(remaining, interval))
                 after = probe()
                 if after is None or after != before:
-                    value = read()
+                    value = read_changed() or value
                 before = after
         finally:
             if hasattr(wait, 'close'):

@@ -1833,6 +1833,112 @@ class HttpSyncAuthorizationTests(unittest.TestCase):
         manager.require_enabled.assert_called_once_with('claude')
         manager.history_sync.assert_not_called()
 
+    def test_desktop_recent_wait_wakes_on_change_and_compacts_unchanged_pages(self):
+        condition = threading.Condition()
+        marker = [0]
+        seen = threading.Event()
+
+        def wait(previous, delay):
+            with condition:
+                condition.wait_for(lambda: marker[0] != previous, delay)
+
+        def page(*args, **kwargs):
+            seen.set()
+            changed = marker[0] != 0
+            return {'version': '2' * 24 if changed else '1' * 24, 'sourceVersion': 'a' * 24,
+                    'notModified': not changed, 'index': [{'key': 'k', 'version': 'v'}], 'rows': [],
+                    'turns': [], 'session': {'id': 'chat', 'title': 'T'}, 'meta': {'status': 'idle'},
+                    'connected': True, 'files': [{'id': 'f'}]}
+
+        manager = self.server.desktop_sessions = Mock()
+        manager.history_sync.side_effect = page
+        manager.sync_watch_source.return_value = (lambda: marker[0], wait, .01)
+        base = '/api/desktop-sessions/claude/sync?sessionId=chat&mode=recent&ifVersion=' + '1' * 24
+        headers = self.login()
+        # 到期没变化：紧凑响应只带会话元数据，不重发索引、回合与文件。
+        status, _, body = self.request('GET', base + '&waitMs=60', headers=headers)
+        self.assertEqual(status, 200)
+        self.assertTrue(body['notModified'] and body['waited'] and body['waitSupported'])
+        self.assertEqual(body['version'], '1' * 24)
+        self.assertEqual(body['session'], {'id': 'chat', 'title': 'T'})
+        self.assertNotIn('index', body)
+        self.assertNotIn('turns', body)
+        self.assertNotIn('files', body)
+        # 等待期间源变化：直接返回完整新页，不再等推送帧再发一次请求。
+        seen.clear()
+        response = []
+        poller = threading.Thread(target=lambda: response.append(
+            self.request('GET', base + '&waitMs=4000', headers=headers, timeout=10)))
+        poller.start()
+        self.assertTrue(seen.wait(2))
+        with condition:
+            marker[0] = 1
+            condition.notify_all()
+        start = time.monotonic()
+        poller.join(3)
+        self.assertFalse(poller.is_alive())
+        self.assertLess(time.monotonic() - start, 1)
+        status, _, body = response[0]
+        self.assertEqual(status, 200)
+        self.assertEqual(body['version'], '2' * 24)
+        self.assertFalse(body['notModified'])
+        self.assertTrue(body['waited'])
+        self.assertEqual(body['index'], [{'key': 'k', 'version': 'v'}])
+
+    def test_desktop_recent_wait_retries_a_transient_history_change(self):
+        marker = [0]
+        condition = threading.Condition()
+        seen = threading.Event()
+        attempts = []
+
+        def wait(previous, delay):
+            with condition:
+                condition.wait_for(lambda: marker[0] != previous, delay)
+
+        def page(*args, **kwargs):
+            attempts.append(1)
+            if len(attempts) == 1:
+                seen.set()
+                return {'version': '1' * 24, 'sourceVersion': 'a' * 24, 'index': [], 'turns': [],
+                        'session': {'id': 'chat'}, 'meta': {}, 'connected': True}
+            if len(attempts) == 2:
+                raise ValueError('Claude 历史已变化，请重新加载最近记录')
+            return {'version': '2' * 24, 'sourceVersion': 'b' * 24, 'index': [{'key': 'k'}], 'turns': [],
+                    'session': {'id': 'chat'}, 'meta': {}, 'connected': True}
+
+        manager = self.server.desktop_sessions = Mock()
+        manager.history_sync.side_effect = page
+        manager.sync_watch_source.return_value = (lambda: marker[0], wait, .01)
+        base = '/api/desktop-sessions/claude/sync?sessionId=chat&mode=recent&ifVersion=' + '1' * 24
+        headers = self.login()
+        response = []
+        poller = threading.Thread(target=lambda: response.append(
+            self.request('GET', base + '&waitMs=4000', headers=headers, timeout=10)))
+        poller.start()
+        self.assertTrue(seen.wait(2))
+        with condition:
+            marker[0] = 1
+            condition.notify_all()
+        poller.join(3)
+        self.assertFalse(poller.is_alive())
+        status, _, body = response[0]
+        self.assertEqual(status, 200)
+        self.assertEqual(body['version'], '2' * 24)
+        self.assertTrue(body['waited'])
+        self.assertEqual(len(attempts), 3)
+
+    def test_desktop_recent_wait_degrades_to_compact_when_history_keeps_changing(self):
+        manager = self.server.desktop_sessions = Mock()
+        manager.history_sync.side_effect = ValueError('Claude 历史已变化，请重新加载最近记录')
+        manager.sync_watch_source.return_value = (lambda: 0, lambda old, delay: None, .01)
+        base = '/api/desktop-sessions/claude/sync?sessionId=chat&mode=recent&ifVersion=' + '1' * 24
+        headers = self.login()
+        status, _, body = self.request('GET', base + '&waitMs=4000', headers=headers)
+        self.assertEqual(status, 200)
+        self.assertTrue(body['notModified'] and body['waited'] and body['waitSupported'])
+        self.assertEqual(body['version'], '1' * 24)
+        self.assertEqual(manager.history_sync.call_count, 3)
+
 
 class SyncAuthorizationTests(unittest.TestCase):
     def test_relay_only_allows_read_operations_for_supported_routes(self):

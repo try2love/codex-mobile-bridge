@@ -939,15 +939,19 @@ class ChatTimelineSync {
             const edit=update?.delta&&!this.deferred&&!this.host.cached&&
               window.BridgeChatSync.change?.(this.target,this.value,update);
             if(!edit&&update?.delta)window.BridgeChatSyncCache?.warm?.delete(this.target.scope);
-            let page=edit;
+            let page=edit,transient=0;
             if(!page){
               for(;;){
                 // 带 waitMs 的长轮询：服务端盯转写文件，变化时直接把新页放在响应里，省掉「推送帧 + 再 GET」一次往返。
                 const params=this.waitPoll===false?{}:{waitMs:8000};
                 try{page=await this.readLiveHead(params);break;}
                 catch(error){
-                  // 旧网关不认识 recent 的 waitMs：退回推送帧驱动的普通读取。
-                  if(params.waitMs&&error?.status===400&&this.watching()){this.waitPoll=false;continue;}
+                  if(params.waitMs&&error?.status===400&&this.watching()){
+                    // 旧网关不认识 recent 的 waitMs：退回推送帧驱动的普通读取。
+                    if(/无效同步参数|无效参数/.test(error.message||'')){this.waitPoll=false;continue;}
+                    // 活跃会话读取期间转写又变了：稍等重读，不关掉长轮询。
+                    if(++transient<=3){await new Promise(resolve=>setTimeout(resolve,150));continue;}
+                  }
                   throw error;
                 }
               }
