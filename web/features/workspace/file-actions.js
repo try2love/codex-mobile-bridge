@@ -45,52 +45,55 @@ window.BridgeFileActions = (() => {
   function pickReference(workbench){
     const session=workbench.current,input=workbench.composer;
     if(!session||!input||input.disabled||input.readOnly)return;
-    const box=dialog(t('引用宿主机文件')),toolbar=node('div',undefined,'wb-toolbar'),up=node('button',t('上一级'),'plain'),folder=node('button',t('引用此文件夹'),'plain'),location=node('p','','wb-path'),form=node('form',undefined,'wb-search'),search=node('input'),submit=node('button',t('搜索'),'plain'),status=node('p','','muted'),list=node('div',undefined,'wb-file-list'),more=node('button',t('加载更多'),'plain');
-    box.classList.add('host-file-picker');
+    const box=dialog(t('引用宿主机文件')),folder=node('button',t('引用此文件夹'),'wb-reference-folder');
+    const footer=node('div',undefined,'wb-reference-footer'),status=node('p','','wb-status'),list=node('div',undefined,'wb-file-list'),more=node('button',t('加载更多'),'wb-load-more');
+    box.classList.add('host-file-picker');box.setAttribute('aria-label',t('引用宿主机文件'));
     folder.hidden=session.capabilities?.referenceDelivery==='attachment';
-    const pathForm=node('form',undefined,'wb-search'),pathInput=node('input'),openPath=node('button',t('打开'),'plain');
-    pathInput.type='text';pathInput.setAttribute('aria-label',t('文件或文件夹的完整路径'));pathInput.placeholder=t('文件或文件夹的完整路径');openPath.type='submit';pathForm.append(pathInput,openPath);
-    up.type=folder.type=more.type='button';search.type='search';search.placeholder=t('搜索当前目录');search.setAttribute('aria-label',t('搜索当前目录'));submit.type='submit';form.append(search,submit);toolbar.append(up,folder);box.append(location,pathForm,toolbar,form,status,list);list.append(more);
-    let path='',parent=null,ticket=0,busy=false,next=null;
+    folder.type=more.type='button';folder.prepend(window.BridgeUIIcons.create('files'));
+    let path='',parent=null,query='',next=null,loading,loaded=false;
     const current=()=>box.open&&session===workbench.current&&!input.disabled&&!input.readOnly;
-    const controls=()=>{up.disabled=busy||parent==null;folder.disabled=busy||!path;more.disabled=busy;submit.disabled=openPath.disabled=busy;};
-    async function select(entry){
-      if(busy||!current())return;busy=true;controls();
-      try{const info=await read(workbench,session,workbench.url(session,'info',entry.path,'host'));
+    const controls=()=>{folder.disabled=!!loading||!loaded||!path;more.disabled=!!loading;};
+    function enter(target){tools.setValue('');navigate(target,'');}
+    const tools=workbench.fileNavigation(session,{
+      onUp:()=>enter(parent),onDirectory:enter,onSearch:value=>navigate(path,value),
+      onFile:async info=>{
         if(await addReference(workbench,session,info,box)){box.close();workbench.notify(t('已加入草稿，尚未发送'));}
-      }catch(error){if(current())status.textContent=t(error.message);}
-      finally{busy=false;controls();}
-    }
-    async function navigate(target,append=false){
-      if(busy||!current())return;
-      const generation=++ticket;busy=true;path=target;controls();status.textContent=t('正在读取目录…');if(!append){list.replaceChildren(more);list.scrollTop=0;}
+      },
+      onError:message=>{status.textContent=message;},
+    });
+    status.setAttribute('role','status');footer.append(status,folder);list.append(more);
+    box.append(tools.toolbar,list,footer);
+    async function navigate(target,value,append=false){
+      if(!current())return;
+      loading?.abort();
+      const controller=loading=new AbortController();
+      controls();status.textContent=t('正在读取目录…');
+      if(!append){
+        loaded=false;
+        if(target!==path){path=target;parent=workbench.directoryParent(path);tools.location(path,parent);}
+        list.replaceChildren(more);more.hidden=true;list.scrollTop=0;
+      }
       try{
-        const result=await read(workbench,session,workbench.url(session,'',path,'host')+'&hidden=false&search='+encodeURIComponent(search.value||'')+'&offset='+(append?next:0));
-        if(!current()||generation!==ticket)return;
-        path=result.path??path;parent=result.parentPath??null;
-        pathInput.value=path||result.project;
-        location.textContent=path||result.project;status.textContent=result.entries.length?'':t('当前目录没有匹配的文件');
+        const url=workbench.url(session,'',target,'host')+'&hidden=false&search='+encodeURIComponent(value)+'&offset='+(append?next:0);
+        const result=await workbench.reads.read(session,url,controller.signal);
+        if(!current()||controller.signal.aborted)return;
+        path=result.path??target;parent=result.parentPath??null;query=value;loaded=true;
+        tools.location(path||result.project,parent);
+        if(result.entries.length)status.replaceChildren(...workbench.fileCount(result.total??result.entries.length));
+        else status.textContent=t('当前目录没有匹配的文件');
         for(const entry of result.entries){
-          const row=node('button',undefined,'wb-file');row.type='button';row.disabled=entry.kind==='blocked';row.dataset.path=entry.path;
-          row.append(workbench.fileIcon(entry),node('span',entry.name,'wb-file-name'),node('span',entry.kind==='directory'?t('文件夹'):workbench.size(entry.size||0),'wb-file-meta'));
-          row.onclick=()=>{if(entry.kind==='directory'){search.value='';navigate(entry.path);}else select(entry);};list.insertBefore(row,more);
+          const row=workbench.fileRow(entry,()=>entry.kind==='directory'?enter(entry.path):tools.resolve(entry.path),true);
+          list.insertBefore(row,more);
         }
-        next=result.nextOffset;more.hidden=next===null;
-      }catch(error){if(current())status.textContent=t(error.message);}
-      finally{busy=false;controls();}
+        next=result.nextOffset;more.hidden=next==null;
+      }catch(error){
+        if(current()&&!controller.signal.aborted)status.textContent=t(error.message);
+      }
+      finally{if(loading===controller){loading=null;controls();}}
     }
-    up.onclick=()=>{search.value='';navigate(parent);};folder.onclick=()=>select({path});more.onclick=()=>navigate(path,true);form.onsubmit=event=>{event.preventDefault();navigate(path);};
-    pathForm.onsubmit=async event=>{
-      event.preventDefault();if(busy||!current())return;busy=true;controls();
-      try{
-        const info=await read(workbench,session,workbench.url(session,'info',pathInput.value.trim(),'host'));
-        if(!current())return;
-        if(info.kind==='directory'){busy=false;search.value='';await navigate(info.path);}
-        else if(await addReference(workbench,session,info,box)){box.close();workbench.notify(t('已加入草稿，尚未发送'));}
-      }catch(error){if(current())status.textContent=t(error.message);}
-      finally{busy=false;controls();}
-    };
-    box.addEventListener('close',()=>ticket++);box.showModal();navigate('');
+    folder.onclick=()=>tools.resolve(path,true);more.onclick=()=>navigate(path,query,true);
+    box.addEventListener('close',()=>{tools.cancel();loading?.abort();});
+    box.showModal();box.focus();navigate('','');
   }
   function menu(workbench,session,entry){
     if(session!==workbench.current)return;

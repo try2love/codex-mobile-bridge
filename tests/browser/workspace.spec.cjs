@@ -358,7 +358,14 @@ test('upload follows the viewed host directory even without a project or at a fi
     {query:{host:'remote:ssh',path:'/outside/test.txt',scope:'host'},name:'test.txt'},
     {query:{host:'remote:ssh',path:'/test.txt',scope:'host'},name:'test.txt'}]);
   await expect(root.getByLabel('文件排序')).toHaveValue('name-asc');
-  expect(await root.locator('.wb-file-summary').evaluate(n=>n.children[0].classList.contains('wb-status')&&n.children[1].tagName==='SELECT'&&n.children[2].tagName==='BUTTON')).toBe(true);
+  await root.getByRole('button',{name:'文件选项'}).click();
+  const hidden=page.getByRole('checkbox',{name:'显示隐藏文件'});
+  await expect(hidden).not.toBeChecked();
+  await hidden.click();
+  await expect.poll(()=>page.evaluate(()=>fileWorkbench.listQueries.at(-1).hidden)).toBe('true');
+  await root.getByRole('button',{name:'文件选项'}).click();
+  await expect(hidden).toBeChecked();
+  await page.getByRole('button',{name:'刷新目录'}).click();
   for(const sort of ['name-asc','name-desc','modified-asc','modified-desc','size-asc','size-desc']){
     await root.getByLabel('文件排序').selectOption(sort);
     await expect(root.getByLabel('文件排序')).toHaveValue(sort);
@@ -381,6 +388,76 @@ test('both session lists display last user input as HH:mm MM/dd even today',asyn
   });
   expect(result.codex).toBe(result.expected);expect(result.native).toBe(result.expected);
   expect(result.afterOutput).toBe(result.expected);expect(result.missing).toBe('');
+});
+
+test('file controls follow language without translating file names',async({page})=>{
+  await page.evaluate(()=>BridgeFeatures.load('chat'));
+  await page.evaluate(readFileSync(path.join(__dirname,'workbench-settings-ui.browser.js'),'utf8')+'\nrunWorkbenchFileLanguageTests()');
+});
+
+test('one field filters names and only resolves submitted host paths in either file view',async({page},testInfo)=>{
+  await page.evaluate(async()=>{
+    await BridgeFeatures.load('chat');
+    document.documentElement.dataset.theme='light';
+    const body=document.createElement('div');body.className='wb-browser';
+    body.style.cssText='position:fixed;inset:0;z-index:100000;background:var(--page)';document.body.append(body);
+    const tab={id:'files',body},session={id:'fixture',key:'file',host:'local',directory:'',search:'',hidden:false,active:'files',files:[tab]};
+    const wb=window.hostBrowser=Object.assign(Object.create(FileWorkbench.prototype),{
+      current:session,composer:document.createElement('textarea'),sessions:new Map([[session.key,session]]),
+      refreshThumbnails(){},canSplit:()=>false,notify(){},opened:[],refs:[],queries:[],
+      preview(_,info){this.opened.push(info.path);},referenceFile(_,info){this.refs.push(info.path);return true;},
+      async request(url){
+        const q=new URL(url,location.href).searchParams,path=q.get('path')||'/本地文稿/想法';
+        if(q.get('scope')!=='host')throw Error('host scope missing');
+        this.queries.push([path,q.get('search')]);
+        if(url.includes('/info?')){
+          if(path==='/slow.md')await new Promise(done=>this.finish=done);
+          return {path,name:path.split('/').pop(),kind:path.endsWith('.md')?'file':'directory'};
+        }
+        const names=['agent-bridge-connectors','chat-activity-fold','codex-mobile-bridge','codex-mobile-bridge-v2.1.6-handbook','dsh-codex-mobile-bridge','项目说明.md','AGENTS.md','aoci.code.txt','aoci.meta.txt','aoci.txt','README.md','a'.repeat(80)+'.json'];
+        const entries=names.map((name,i)=>({name,path:path+'/'+name,kind:i<5?'directory':'file',size:7168})).filter(e=>e.name.includes(q.get('search')));
+        return {project:'/本地文稿/想法',path,parentPath:this.directoryParent(path),entries,total:entries.length,nextOffset:null};
+      },
+    });
+    await wb.directory(session,tab,'');
+  });
+  for(const pick of [false,true]){
+    if(pick)await page.evaluate(()=>BridgeFileActions.pickReference(hostBrowser));
+    const root=page.locator(pick?'.host-file-picker':'.wb-browser');
+    const input=root.getByRole('searchbox'),rows=root.locator('.wb-file');
+    await expect(rows).toHaveCount(12);await expect(root.locator('input')).toHaveCount(1);
+    await expect(root.locator('.wb-up')).toHaveText('本地文稿');
+    await expect(root.locator('.wb-path')).toHaveText('想法');
+    expect(await root.evaluate(n=>[n,...n.querySelectorAll('.wb-file-tools,.wb-file-list,.wb-file')].every(e=>e.scrollWidth<=e.clientWidth+1))).toBe(true);
+    await page.screenshot({path:testInfo.outputPath(pick?'reference.png':'files.png')});
+    await input.evaluate(el=>{el.value='拼';el.dispatchEvent(new InputEvent('input',{isComposing:true}));});
+    await page.waitForTimeout(320);
+    await expect(rows).toHaveCount(12);
+    expect(await page.evaluate(()=>hostBrowser.queries.some(([,q])=>q==='拼'))).toBe(false);
+    await input.fill('项目');await expect(rows).toHaveCount(1);await expect(input).toBeFocused();
+    await expect(rows).toHaveText(/项目说明\.md/);
+    await root.getByLabel('清空搜索').click();await expect(rows).toHaveCount(12);
+    await rows.first().click();await expect(root.locator('.wb-path')).toHaveText('agent-bridge-connectors');
+    await root.getByLabel('上一级目录').click();await expect(root.locator('.wb-path')).toHaveText('想法');
+    await root.locator('.wb-path').click();await expect(input).toHaveValue('/本地文稿/想法');
+    await page.evaluate(()=>{hostBrowser.queries=[];});
+    await input.fill('/slow.md');await input.press('Enter');
+    await expect.poll(()=>page.evaluate(()=>!!hostBrowser.finish)).toBe(true);
+    await input.fill('C:\\Users\\示例');await expect(root.getByRole('button',{name:'前往'})).toBeVisible();
+    await page.waitForTimeout(320);
+    expect(await page.evaluate(()=>hostBrowser.queries.some(([path,q])=>path.startsWith('C:')||q?.startsWith('C:')))).toBe(false);
+    await page.evaluate(()=>{hostBrowser.finish();delete hostBrowser.finish;});
+    await root.getByRole('button',{name:'前往'}).click();await expect(root.locator('.wb-path')).toHaveText('示例');
+    await expect(input).toHaveValue('');
+    await input.fill('\\\\host\\share\\readme.md');
+    await input.press('Enter');
+    await expect.poll(()=>page.evaluate(()=>[hostBrowser.opened,hostBrowser.refs])).toEqual([['\\\\host\\share\\readme.md'],pick?['\\\\host\\share\\readme.md']:[]]);
+    if(!pick){
+      await root.getByLabel('文件选项').click();await page.getByText('返回项目文件夹',{exact:true}).click();
+      await root.getByLabel('查看目录层级与完整路径').click();
+      await expect(page.locator('.wb-full-path')).toHaveText('/本地文稿/想法');await page.keyboard.press('Escape');
+    }
+  }
 });
 
 test('folder hints retain search, address and scroll while sorting a full page needs no read',async({page})=>{
@@ -409,12 +486,13 @@ test('folder hints retain search, address and scroll while sorting a full page n
     const filtered=tab.list.children.length;
     search.value='';search.form.onsubmit({preventDefault(){}});
     const reads=count;
-    search.value='still typing';path.value='/unsubmitted';search.focus();
+    path.click();if(search.value!=='/demo')throw Error('missing full path');
+    search.value='/unsubmitted';search.focus();
     tab.list.scrollTop=350;
     await hint();
-    return {first,filtered,reads,count,focus:document.activeElement===search,search:search.value,path:path.value,scroll:tab.list.scrollTop};
+    return {first,filtered,reads,count,focus:document.activeElement===search,search:search.value,path:path.title,scroll:tab.list.scrollTop};
   });
-  expect(result).toEqual({first:'/demo/79',filtered:1,reads:1,count:2,focus:true,search:'still typing',path:'/unsubmitted',scroll:350});
+  expect(result).toEqual({first:'/demo/79',filtered:1,reads:1,count:2,focus:true,search:'/unsubmitted',path:'/demo',scroll:350});
 });
 
 test('changed file offers an accessible refresh without refetching or replacing the visible text',async({page})=>{

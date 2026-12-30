@@ -13,6 +13,7 @@ window.runHostFileReferenceChecks=async()=>{
    if(url.includes('/files/'))return {name:'inside.txt',path:'inside.txt',size:4,clickDownloadMiB:1,locatable:true,kind:'file'};
    return {project:'fixture',path,entries:path?[{kind:'file',path:'folder/inside.txt',name:'inside.txt',size:4}]:[{kind:'directory',path:'folder',name:'folder'},...Array.from({length:60},(_,i)=>({kind:'file',name:'file-'+i+'.txt',path:'file-'+i+'.txt',size:4}))],nextOffset:null};
   },referenceFile:Workbench.prototype.referenceFile,locate:async(s,path)=>located.push(path)};
+ Object.setPrototypeOf(workspace,Workbench.prototype);
  BridgeFileActions.register(chat,workspace);
  const panel=new ChatAttachments({root,button,input,upload:()=>{throw Error('Unexpected upload');},onChange:()=>{},chooseReference:()=>BridgeFileActions.pickReference(workspace)});panel.open('local|fixture');workspace.attachReference=info=>panel.addReference(info);
  const find=text=>[...document.querySelectorAll('dialog[open] button')].find(n=>n.textContent===text);
@@ -33,11 +34,11 @@ window.runHostFileReferenceChecks=async()=>{
     if(url.includes('/info'))return {path,absolutePath:path,projectPath:null,name:path.split('/').at(-1),kind:path.endsWith('.txt')?'file':'directory',size:4};
     return {project:'/project',path,parentPath:path==='/'?null:'/',entries:path==='/'?[{name:'outside',path:'/outside',kind:'directory'}]:[],nextOffset:null};
   };
-  button.click();find('引用宿主机文件').click();await tick();find('上一级').click();await tick();
+  button.click();find('引用宿主机文件').click();await tick();document.querySelector('dialog[open] .wb-up').click();await tick();
   document.querySelector('dialog[open] [data-path="/outside"]').click();await tick();find('引用此文件夹').click();await tick();
   check(panel.references().some(ref=>ref.scope==='host'&&ref.absolutePath==='/outside'),'picker can reference a folder outside the current project');
   button.click();find('引用宿主机文件').click();await tick();
-  const pathInput=document.querySelector('dialog[open] input[type="text"]');pathInput.value='/outside/outside.txt';pathInput.form.requestSubmit();await tick();
+  const pathInput=document.querySelector('dialog[open] input[type="search"]');pathInput.value='/outside/outside.txt';pathInput.form.requestSubmit();await tick();
   check(panel.references().some(ref=>ref.scope==='host'&&ref.absolutePath==='/outside/outside.txt'),'an explicit host file path becomes a reference without upload');
   const hostRow=document.createElement('button');chat.append(hostRow);
   BridgeFileActions.bindRow(hostRow,workspace,session,{name:'another.txt',path:'/outside/another.txt',kind:'file',projectPath:null});

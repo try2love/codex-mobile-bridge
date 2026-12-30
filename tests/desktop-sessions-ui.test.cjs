@@ -703,7 +703,7 @@ test('locating a fully visible row deep in an existing directory preserves its n
  Object.assign(list,{clientHeight:200,scrollHeight:1800,scrollTop:1180});list.getBoundingClientRect=()=>({top:100,bottom:300});row.getBoundingClientRect=()=>({top:155,bottom:205});
  await wb.locate(session,row.dataset.path);
  assert.equal(ui.calls.length,calls);assert.equal(tab.list,list);assert.equal(list.children[22],row);assert.equal(list.scrollTop,1180);
- assert.equal(session.hidden,false);assert.equal([...tab.body.querySelectorAll('input')].find(input=>input.type==='checkbox').checked,false);
+ assert.equal(session.hidden,false);assert.equal(tab.body.querySelectorAll('input').length,1);
  assert.equal(ui.document.activeElement,row);assert.equal(row.classList.contains('wb-locate-highlight'),true);
  assert.equal(list.onwheel,null);assert.equal(list.ontouchstart,null);assert.equal(list.onpointerdown,null);
 });
@@ -729,7 +729,7 @@ test('manual input cancels locate motion and old pagination cannot displace a ne
  await wb.locate(session,'/project/src/new.txt');const tab=session.files.find(t=>t.id==='files'),newRow=tab.list.children[0];
  oldPage({project:'/old',total:2,entries:[{name:'old.txt',path:'/project/src/old.txt',kind:'file',size:1}],nextOffset:null});await stale;
  assert.equal(tab.list.children.length,1);assert.equal(tab.list.children[0],newRow);assert.equal(ui.document.activeElement,newRow);
- const node=wb.node.bind(wb);wb.node=(tag,cls,text)=>{const result=node(tag,cls,text);if(cls==='wb-file-list'){Object.assign(result,{clientHeight:200,scrollHeight:1000});result.getBoundingClientRect=()=>({top:100,bottom:300});}return result;};
+ Object.assign(tab.list,{clientHeight:200,scrollHeight:1000});tab.list.getBoundingClientRect=()=>({top:100,bottom:300});
  const original=wb.button.bind(wb);wb.button=(text,action,title)=>{const row=original(text,action,title);if(title==='moving.txt')row.getBoundingClientRect=()=>({top:700,bottom:750});return row;};
  hostPages(ui,async()=>({project:'/project',total:1,entries:[{name:'moving.txt',path:'/project/other/moving.txt',kind:'file',size:1}],nextOffset:null}));
  const locating=wb.locate(session,'/project/other/moving.txt');await locating;const list=tab.list;
