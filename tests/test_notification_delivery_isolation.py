@@ -203,6 +203,7 @@ class DeliveryIsolation(unittest.TestCase):
                         'dataDirectoryExplicit': True}}
                     stack.enter_context(patch.object(desktop._account_store('claude'), '_current',
                                                     return_value=('official', 'fixture-account', None)))
+                    adapter.native_descriptor = None  # Synthetic connector, no system process or discovery.
                     adapter.desktop = Mock(connected=True, capabilities={'code': ['getAll', 'mobileList', 'mobileDetail']})
                     async def native_call(kind, method, *args, **kwargs):
                         if method == 'mobileList':

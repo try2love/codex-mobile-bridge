@@ -51,6 +51,7 @@ class Adapters(unittest.TestCase):
         raw = {'sessionId': 'composer-native', 'cwd': str(self.root), 'turnRunning': False}
         row = session('code', raw)
         adapter.index[row['id']] = row
+        adapter.native_descriptor = None  # Synthetic connector, no system process or discovery.
         adapter.desktop = Mock(connected=True, capabilities={'code': ['mobileDetail', 'sendMessage']})
         adapter.desktop.call = AsyncMock(return_value={'session': raw, 'transcript': []})
         native = lambda action, sid=None, body=None, **kwargs: asyncio.run(adapter.dispatch(action, sid, body or {}))

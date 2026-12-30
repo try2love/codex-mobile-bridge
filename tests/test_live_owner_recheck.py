@@ -172,7 +172,8 @@ class LiveOwnerRecheckTests(unittest.TestCase):
             self.write(k)
         saved = self.history('t', turn_limit=120)
         self.s.sync_history_revision = self.store.history_revision('t')
-        self.s.history_state = {**saved, 'turns': saved['turns'][-3:]}
+        with self.s.condition:
+            self.s.set_history({**saved, 'turns': saved['turns'][-3:]})
         self.s.state['turnsPagination']['hasLoadedOldest'] = False
         self.publish(*(turn(k, answer=k != '80') for k in keys[-40:]))
         self.b.ipc.request.side_effect = lambda *a, **k: None
@@ -183,7 +184,9 @@ class LiveOwnerRecheckTests(unittest.TestCase):
             self.wait_review()
         self.assertEqual(self.history.call_count, 2)
         self.assertEqual(self.history.call_args.kwargs['turn_limit'], 40)
-        self.s.history_state = saved
+        with self.s.condition:
+            self.s.set_history(saved)
+        self.assertIsNone(self.s.sync_saved_prefix)
         view = self.s.view(sync_history=True)
         self.assertEqual(self.texts([m for t in view['turns'] for m in t['messages']]),
                          [msg for k in keys for msg in ('ask-' + k, 'answer-' + k)])
