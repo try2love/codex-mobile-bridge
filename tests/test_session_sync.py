@@ -638,6 +638,52 @@ class TimelineSyncTests(unittest.TestCase):
         self.assertLessEqual(len(page['rows'][1]['text'].encode()), 180)
         self.assertEqual(sync.read(timeline, 'body', key=page['rows'][1]['key'])['text'], 'output ' * 1000)
 
+    def test_saved_tool_previews_are_bounded_stable_inputs_not_results(self):
+        from bridge.features.sessions.model import normalize_state
+        from bridge.features.sessions.stream_json import keep_text
+        script = 'const 进度 = "🚀";\n' + '细节' * 70000
+        items = [
+            {'type': 'custom_tool_call', 'call_id': 'script', 'name': 'exec', 'input': keep_text(script)},
+            {'type': 'custom_tool_call_output', 'call_id': 'script', 'output': 'private output'},
+            {'type': 'function_call', 'call_id': 'call', 'name': 'other', 'arguments': 'short input'},
+            {'type': 'function_call_output', 'call_id': 'call', 'output': 'private output'},
+            {'type': 'custom_tool_call', 'call_id': 'empty', 'name': 'empty', 'input': ''},
+            {'type': 'custom_tool_call_output', 'call_id': 'empty', 'output': 'private output'},
+        ]
+        state = {'turns': [{'turnId': 't', 'status': 'completed', 'items': items}]}
+        for lazy in (True, False):
+            with self.subTest(lazy=lazy):
+                timeline = projection(normalize_state(state, process_bodies=not lazy)['turns'])
+                recent = sync.read(timeline, 'recent')
+                self.assertNotIn('short input', json.dumps(recent))
+                group = recent['turns'][0]['processes'][0]['key']
+                rows = sync.read(timeline, 'process', key=group)['rows']
+                self.assertEqual([r['text'] for r in rows],
+                                 [script.encode()[:180].decode(errors='ignore'), 'short input', ''])
+                self.assertTrue(all(r['truncated'] for r in rows))
+                self.assertNotIn('private output', json.dumps(rows))
+                self.assertEqual([r['activityInputLength'] for r in rows], [len(script), 11, 0])
+                self.assertNotIn('short input', json.dumps(sync.read(timeline, 'process', key=group, indexOnly=True)))
+                for row, original in zip(rows, [script, 'short input', '']):
+                    detail = sync.read(timeline, 'body', key=row['key'], version=row['version'])
+                    self.assertEqual(detail['text'], (original + '\n\nprivate output')[:16000])
+                    self.assertEqual(detail['activityInputLength'], len(original))
+                self.assertEqual(sync.read(timeline, 'process', key=group)['rows'], rows)
+
+    def test_small_unpaired_input_is_complete_and_a_structured_result_stays_private(self):
+        from bridge.features.sessions.model import normalize_state
+        state = {'turns': [{'turnId': 't', 'items': [
+            {'type': 'custom_tool_call', 'call_id': 'running', 'name': 'exec', 'input': 'start()'},
+            {'type': 'custom_tool_call', 'call_id': 'done', 'name': 'exec', 'input': 'next()'},
+            {'type': 'custom_tool_call_output', 'call_id': 'done', 'output': [{'type': 'output_text', 'text': 'private'}]},
+        ]}]}
+        timeline = projection(normalize_state(state, process_bodies=False)['turns'])
+        group = next(iter(timeline.process_groups))
+        rows = sync.read(timeline, 'process', key=group)['rows']
+        self.assertEqual([(r['text'], r['truncated']) for r in rows], [('start()', False), ('next()', True)])
+        self.assertIn('private', sync.read(timeline, 'body', key=rows[-1]['key'])['text'])
+        self.assertEqual(sync.read(timeline, 'process', key=group)['rows'], rows)
+
     def test_lazy_body_version_survives_restart_and_revalidates_chunks(self):
         messages = [{'id': 'tool', 'kind': 'commandExecution', 'role': 'activity', 'text': '',
                      '_detailSource': [{'type': 'commandExecution', 'id': 'tool', 'command': 'echo',

@@ -582,7 +582,12 @@ function chatActivityLabel(row){
   if(chatActivityKind(row)==='reasoning')return t('思考摘要');
   const sleep=row.sleep&&chatSleepLabel(row);
   if(sleep)return sleep;
-  const text=(row.text||'').split('\n')[0];
+  let text=row.text||'';
+  if(row.kind==='storedToolEvent'){
+    // Cached rows may already contain the output. Only summarize the input.
+    const input=Array.from(text.slice(0,360)).slice(0,row.activityInputLength).join('');
+    text=input.split('\n').map(line=>line.trim()).find(line=>line&&!line.startsWith('// @exec:'))||'';
+  }else text=text.split('\n',1)[0];
   if(row.activityFiles?.length)return t('已编辑')+' '+row.activityFiles.map(file=>file.path).join('、');
   if(row.kind==='commandExecution'&&text)return t('已运行')+' '+text;
   if(['fileChange','FileChange'].includes(row.kind)&&text)return t('已编辑')+' '+text;

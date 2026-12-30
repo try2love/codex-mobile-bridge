@@ -45,6 +45,16 @@ test('only a verified live turn measures elapsed time from its native start',()=
  assert.equal(label({status:'completed',start,end:start+4000},{live:true,now:start+125000}),'已完成，用时 4 秒');
 });
 
+test('saved script labels use the first input line and never pick up tool output',()=>{
+ const context=vm.createContext({BridgeI18n:{t:s=>s}});
+ vm.runInContext(fs.readFileSync('web/features/chat/activity.js','utf8'),context);
+ const label=(text,activityInputLength)=>context.chatActivityLabel({role:'activity',kind:'storedToolEvent',title:'exec',text,activityInputLength});
+ assert.equal(label('\n// @exec: {"yield_time_ms": 1000}\n  const file = "test";\nnext()'),'exec const file = "test";');
+ assert.equal(label('  \n\noutput',2),'exec');
+ assert.equal(label('\n\noutput',0),'exec');
+ assert.equal(label('line 1\nline 2'),'exec line 1');
+});
+
 test('sleep labels separate planned duration, estimated remaining and native receipts',()=>{
  const context=vm.createContext({Date,BridgeI18n:{t:s=>s}});
  vm.runInContext(fs.readFileSync('web/features/chat/activity.js','utf8'),context);

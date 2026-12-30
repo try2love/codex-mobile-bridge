@@ -66,6 +66,24 @@ def _activity_parts(message):
             'activityOutputOffset': length + (2 if message.get('output') else 0)}
 
 
+def _tool_preview(message, cap):
+    """Keep saved and live headings independent of whether the result was opened."""
+    sources = message.get('_detailSource')
+    value = message.get('text', '')
+    if sources:
+        value = sources[0].get('arguments', sources[0].get('input', ''))
+    if not isinstance(value, str):
+        return {'text': '', 'truncated': True}
+    preview = value[:cap].encode(errors='replace')[:cap].decode(errors='ignore')
+    fields = {}
+    if sources and len(sources) > 1:
+        output = sources[-1].get('output', '')
+        # Structured results will become JSON when the detail is requested.
+        fields = _activity_parts({'text': value, 'output': not isinstance(output, str) or output})
+    truncated = bool(fields or 'output' in message or text_length(value) > len(preview) or message.get('attachments'))
+    return dict(fields, text=preview, truncated=truncated)
+
+
 class Timeline:
     def __init__(self, image_cache=None, *, track_changes=True):
         self.image_cache = image_cache
@@ -178,6 +196,10 @@ class Timeline:
                 activity_metadata = {field: message[field] for field in ('toolName', 'activityType', 'commandActions', 'sleep') if field in message}
                 if activity_metadata:
                     version_fields.append(activity_metadata)
+                tool_preview = _tool_preview(message, preview_limit) if message.get('kind') == 'storedToolEvent' else None
+                if tool_preview:
+                    # Refresh process pages cached when only a tool name was sent.
+                    version_fields.append(tool_preview['text'])
                 contexts = message.get('_fileContexts')
                 if contexts and any(contexts):
                     version_fields.append(content_identity(contexts))
@@ -188,7 +210,7 @@ class Timeline:
                 row = {k: message[k] for k in ('role', 'kind', 'status', 'title', 'phase', 'requestId', 'interaction', 'activityFiles', 'agentEvent', 'forkMessageId', 'editMessageId', 'revertStepIndex', 'revertMessageId') if k in message}
                 row.update(activity_metadata)
                 row.update(key=key, turnId=turn['id'], order=len(rows), version=version,
-                           text=_text_slice(parts, 0, preview_limit),
+                           text=tool_preview['text'] if tool_preview else _text_slice(parts, 0, preview_limit),
                            truncated=(activity and bool(text)) or size > TEXT_PREVIEW, turnStatus=turn.get('status'),
                            editable=turn.get('actionable', True) and first_user and message.get('kind') == 'userMessage',
                            forkable=turn.get('actionable', True) and message.get('forkable', True)
@@ -239,6 +261,8 @@ class Timeline:
                     source_chars += sum(text_length(value) for item in detail_sources[key]
                                         for value in item.values() if isinstance(value, (str, StoredString)))
                     row['truncated'] = True
+                if tool_preview:
+                    row.update(tool_preview)
             else:
                 key = hashlib.sha256(encoded([turn['id'], 'error'])).hexdigest()[:24] + '-error'
                 error = turn['error']
@@ -469,12 +493,14 @@ class Timeline:
                     text = sources[0].get('command') or ''
                 plain = row['role'] in ('assistant', 'reasoning', 'user') or row.get('kind') in ('step', 'reasoning', 'todo/write', 'plan')
                 cap = PROCESS_TEXT_BYTES if plain else 180
-                preview = text.encode()[:cap].decode(errors='ignore') if isinstance(text, str) else ''
+                preview = text[:cap].encode()[:cap].decode(errors='ignore') if isinstance(text, str) else ''
                 # Opaque tool bodies, image evidence and large payloads remain
                 # on the item detail route. Do not forward unresolved paths.
                 complete_summary = sources and row.get('kind') == 'reasoning' and text == preview and bool(text)
-                entry.update(order=row['order'] - rows[0]['order'], text=preview,
-                             truncated=bool(preview != text or sources and not complete_summary or row.get('attachments')),
+                truncated = bool(preview != text or sources and not complete_summary or row.get('attachments'))
+                if row.get('kind') == 'storedToolEvent':
+                    preview, truncated = row['text'], row['truncated']
+                entry.update(order=row['order'] - rows[0]['order'], text=preview, truncated=truncated,
                              **({field: row[field] for field in ('phase', 'turnStartedAt', 'turnCompletedAt', 'turnCompletionKnown', 'model', 'effort') if field in row}))
                 if assistant_output(row):
                     entry.update(model=row.get('model'), effort=row.get('effort'))
