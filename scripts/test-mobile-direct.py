@@ -8,6 +8,7 @@ import http.client
 import ipaddress
 import json
 import secrets
+import socket
 import sys
 import tempfile
 import threading
@@ -82,6 +83,15 @@ def main():
             assert res.getheader('Set-Cookie') is None
         return json.loads(raw)
 
+    def document(base, path='/', expect=200):
+        addr = urlsplit(base)
+        with contextlib.closing(http.client.HTTPConnection(addr.hostname, addr.port, timeout=10)) as conn:
+            conn.request('GET', addr.path + path)
+            response = conn.getresponse()
+            assert response.status == expect, (path, response.status, expect)
+            if expect == 200:
+                assert b'/cmb-cloud-host.js' in response.read()
+
     # No saved installation, certificate, server port or account is used.
     (ROOT / '.tmp').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / '.tmp') as tmp, contextlib.ExitStack() as stack:
@@ -133,12 +143,27 @@ def main():
         assert cookie.startswith('codex_mobile_session_')
         name, root = cookie.split('=')
         assert name in json.loads(state)['lan_anchors']
+        # Keep the local port reserved but not listening. Only a saved home
+        # should ask the native reader to recover a failed main document.
+        with socket.socket() as offline:
+            offline.bind((addr, 0))
+            down = 'https://%s:%d' % offline.getsockname()
+            saved = action('directOpen', origin=down, cookie=cookie)['base']
+            document(saved, expect=503)
+            document(saved, '/?login=password')
+            action('directClose', base=saved)
+            for credentials in ({}, {'secret': secrets.token_urlsafe(32)}):
+                fresh = action('directOpen', origin=down, **credentials)['base']
+                document(fresh)
+                action('directClose', base=fresh)
+        print('Offline saved home, initial entry and explicit login')
         send(base, view=False, expect=403)
         # The session credential is never accepted as a replacement server CA.
         identity, context = server.lan_identity, server.lan_tls
         server.lan_identity = LanIdentity(None)
         server.lan_tls = server.lan_identity.listener(addr)
         changed = action('directOpen', origin=origin, cookie=cookie)['base']
+        document(changed)
         send(changed, expect=502)
         action('directClose', base=changed)
         server.lan_identity, server.lan_tls = identity, context
@@ -165,6 +190,7 @@ def main():
         print('Roam to second TLS listener with same identity')
         action('directClose', base=base)
         reopened = action('directOpen', origin=origin2, cookie=scoped)['base']
+        document(reopened)
         assert send(reopened, '/cmb-cloud-state') == {}
         send(reopened, '/cmb-cloud-state', draft, expect=403)
         assert send(reopened)['authenticated']
