@@ -43,6 +43,20 @@ test('a newer folded summary can end a wait before an already open page catches 
  assert.equal(step.sleep.running,true);
 });
 
+test('a manual receipt check needs an actual fresh authorized head',async()=>{
+ const {ChatTimelineSync}=syncProjection();
+ const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{
+  watching:()=>true,host:{},value:{meta:{connected:true}},readChange:async()=>{}
+ });
+ assert.equal(await sync.recheckRequests(),false);
+ sync.readChange=async()=>{sync.value={meta:{loadingHistory:true}};};
+ assert.equal(await sync.recheckRequests(),false);
+ sync.readChange=async()=>{sync.value={meta:{connected:true}};};
+ assert.equal(await sync.recheckRequests(),true);
+ sync.needsRefill=true;
+ assert.equal(await sync.recheckRequests(),false);
+});
+
 test('only background checks inside a loaded process hide the earlier pager',()=>{
  const {ChatTimelineSync}=syncProjection();
  const row={key:'g',kind:'processPage',turnId:'turn'};

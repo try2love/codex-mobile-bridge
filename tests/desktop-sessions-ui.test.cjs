@@ -2768,6 +2768,25 @@ test('accepted question waits for native removal without allowing a second write
  view.freshDetail=true;view.renderRequests([question]);await submit();assert.equal(writes,1);
  view.renderRequests([]);assert.equal(view.requests.children.length,0);
 });
+test('a native approval receipt belongs to the question across teardown, reentry and reordered fields',async()=>{
+ const ui=await opened(),view=ui.view;
+ const ask={id:'repeat',needsInput:true,input:{questions:[{id:'q',question:'First'}]}};
+ const sorted={input:{questions:[{question:'First',id:'q'}]},needsInput:true,id:'repeat'};
+ let release,writes=0;
+ view.refresh=async()=>{};
+ ui.setHandler(()=>{writes++;return new Promise(resolve=>{release=resolve;});});
+ view.renderRequests([ask]);
+ const form=()=>view.requests.querySelector('form'),first=form();
+ first.querySelector('textarea').value='my reply';
+ const sending=first.onsubmit({preventDefault(){}});
+ view.renderRequests([sorted]);assert.equal(form(),first);
+ view.renderRequests([]);view.generation++;view.freshDetail=true;
+ view.renderRequests([ask]);assert.equal(form().replyStatus,'sending');
+ release({status:'accepted'});await sending;
+ assert.equal(form().replyStatus,'accepted');assert.equal(writes,1);
+ view.renderRequests([{...ask,input:{questions:[{id:'q',question:'Next'}]}}],true);
+ assert.equal(form().querySelector('textarea').value,'');assert.equal(form().replyStatus,null);
+});
 test('uncertain native question rechecks without resending and keeps the operation ID on explicit retry',async()=>{
  const ui=await opened(),view=ui.view,question={id:'ask',needsInput:true,input:{questions:[{id:'q',question:'Choose'}]}};
  let checks=0;

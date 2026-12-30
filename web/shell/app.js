@@ -24,7 +24,7 @@ let listHostIds=[];
 let sourceFilterStamp='';
 let chatTimeline=null,reconnectFailure=null;
 const dismissedHostFaults=new Map();
-const submittedRequestIds=new Set();
+let codexReceipts;
 const sessionActivity=new SessionActivity();
 const recentInteractions=new Map();
 function bumpRecency(id,host,at=Date.now()){
@@ -441,7 +441,7 @@ function confirmPhone(auth){
   schedule();
 }
 function clearQuoteComposer(){if(typeof codexQuotes!=='undefined')codexQuotes?.reset();}
-function showLogin(passwordless=false,status){window.BridgeOfflineComposer?.suspend();sessionPins.suspend();renderCodexContext(null);clearQuoteComposer();if(typeof ChatTimeline!=='undefined')ChatTimeline.clearCache?.();else window.BridgeChatHistoryCache?.forget();draftGateway='';codexDraftScope=null;clearCodexProvisionalDrafts();codexActiveAccountId=undefined;window.BridgeDownloads?.clear();$('mobile-binding-status').hidden=true;if(typeof codexCliAccessPanel!=='undefined')codexCliAccessPanel?.clear();claudeCliAccessPanel?.clear();if(window.BridgeCloudWeb){location.replace('/');return;}if(window.BridgeSharedRelay){location.replace((window.BridgeRelayBase||'')+'/relay/');return;}desktopSessions.clear();clientNavigation.clear?.();modelCatalogGeneration++;modelCatalogs.clear();catalogData.models=null;catalogResults.models=null;catalogTasks.models=null;workbench.reset();if(typeof accountsPanel!=='undefined')accountsPanel?.clear();chatTimeline?.dispose();chatTimeline=null;document.querySelectorAll('dialog[open]').forEach(d=>d.close());$('app').hidden=true;$('login').hidden=false;$('credentials').hidden=passwordless;$('noauth').hidden=!passwordless;$('username').required=!passwordless;$('password').value='';$('remember-login').parentElement.hidden=passwordless||BridgeHost.isNativeApp();$('login-attempts').hidden=passwordless;renderLoginStatus(status);if(window.BridgeBootstrap)window.BridgeBootstrap.ready();else $('bootstrap-status').hidden=true;}
+function showLogin(passwordless=false,status){codexReceipts?.clear();approvalStamp='';window.BridgeOfflineComposer?.suspend();sessionPins.suspend();renderCodexContext(null);clearQuoteComposer();if(typeof ChatTimeline!=='undefined')ChatTimeline.clearCache?.();else window.BridgeChatHistoryCache?.forget();draftGateway='';codexDraftScope=null;clearCodexProvisionalDrafts();codexActiveAccountId=undefined;window.BridgeDownloads?.clear();$('mobile-binding-status').hidden=true;if(typeof codexCliAccessPanel!=='undefined')codexCliAccessPanel?.clear();claudeCliAccessPanel?.clear();if(window.BridgeCloudWeb){location.replace('/');return;}if(window.BridgeSharedRelay){location.replace((window.BridgeRelayBase||'')+'/relay/');return;}desktopSessions.clear();clientNavigation.clear?.();modelCatalogGeneration++;modelCatalogs.clear();catalogData.models=null;catalogResults.models=null;catalogTasks.models=null;workbench.reset();if(typeof accountsPanel!=='undefined')accountsPanel?.clear();chatTimeline?.dispose();chatTimeline=null;document.querySelectorAll('dialog[open]').forEach(d=>d.close());$('app').hidden=true;$('login').hidden=false;$('credentials').hidden=passwordless;$('noauth').hidden=!passwordless;$('username').required=!passwordless;$('password').value='';$('remember-login').parentElement.hidden=passwordless||BridgeHost.isNativeApp();$('login-attempts').hidden=passwordless;renderLoginStatus(status);if(window.BridgeBootstrap)window.BridgeBootstrap.ready();else $('bootstrap-status').hidden=true;}
 async function start(pairingToken=null){
   if(window.OfflineChatReader?.cold){
     const archive=await window.OfflineChatReader.openArchive();
@@ -1485,7 +1485,7 @@ async function openChat(id,host="local",{fromList=false}={}){
     return;
   }
   if(openGeneration!==chatOpenGeneration||clientNavigation.provider!==routeProvider)return;
-  messageActions.dialog.close();workbench.open(id,host,route);saveDraft();chatTimeline?.dispose();codexQuotes?.reset();currentId=id;currentHost=host;refreshEntryAccounts();codexDraftScope=null;codexDraftTouched=false;state=null;catalogStarted=false;workbench.current.access=sessionAccess(listRows.find(row=>row.id===id&&row.host===host)?.access);contextUsageControl.update(null);workModes.open(chatKey(id,host));attachments.open(chatKey(id,host));modelCatalogGeneration++;catalogData={models:null,skills:null};catalogResults={models:null,skills:null};catalogTasks={models:null,skills:null};skillIndex=new Map();skillTotal=0;skillPages=[];skillQuery={q:'',offset:0,limit:200};invalidSkills=new Set();skillRequest++;modelRequest++;modelTarget=null;fastModeControl.reset();$('model-dialog').close();notificationState={available:false,watching:false,notifyOnCompletion:false};notificationRequest++;$('notify-dialog').close();try{selectedSkills=new Set(JSON.parse(!draftGateway?sessionStorage.getItem('skills:'+chatKey(id,host))||'[]':'[]'));}catch{selectedSkills=new Set();}renderSkillPills();approvalStamp='';submittedRequestIds.clear();$('messages').replaceChildren();$('approvals').replaceChildren();$('queued').replaceChildren();$('message').value=!draftGateway?sessionStorage.getItem('draft:'+chatKey(id,host))||'':'';$('send-error').textContent='';renderChatTitle();$('status').textContent=t('连接中');$('welcome').hidden=true;$('chat').hidden=false;$('app').classList.add('chat-open');$('send').disabled=true;if(!browserNavigation.sync({provider:'codex',id,host}))history.replaceState(null,'','#'+id+'~'+encodeURIComponent(host));document.querySelectorAll('.session').forEach(n=>n.classList.toggle('selected',n.dataset.id===id&&n.dataset.host===host));const opening=workbench.current;
+  messageActions.dialog.close();workbench.open(id,host,route);saveDraft();chatTimeline?.dispose();codexQuotes?.reset();currentId=id;currentHost=host;refreshEntryAccounts();codexDraftScope=null;codexDraftTouched=false;state=null;catalogStarted=false;workbench.current.access=sessionAccess(listRows.find(row=>row.id===id&&row.host===host)?.access);contextUsageControl.update(null);workModes.open(chatKey(id,host));attachments.open(chatKey(id,host));modelCatalogGeneration++;catalogData={models:null,skills:null};catalogResults={models:null,skills:null};catalogTasks={models:null,skills:null};skillIndex=new Map();skillTotal=0;skillPages=[];skillQuery={q:'',offset:0,limit:200};invalidSkills=new Set();skillRequest++;modelRequest++;modelTarget=null;fastModeControl.reset();$('model-dialog').close();notificationState={available:false,watching:false,notifyOnCompletion:false};notificationRequest++;$('notify-dialog').close();try{selectedSkills=new Set(JSON.parse(!draftGateway?sessionStorage.getItem('skills:'+chatKey(id,host))||'[]':'[]'));}catch{selectedSkills=new Set();}renderSkillPills();approvalStamp='';$('messages').replaceChildren();$('approvals').replaceChildren();$('queued').replaceChildren();$('message').value=!draftGateway?sessionStorage.getItem('draft:'+chatKey(id,host))||'':'';$('send-error').textContent='';renderChatTitle();$('status').textContent=t('连接中');$('welcome').hidden=true;$('chat').hidden=false;$('app').classList.add('chat-open');$('send').disabled=true;if(!browserNavigation.sync({provider:'codex',id,host}))history.replaceState(null,'','#'+id+'~'+encodeURIComponent(host));document.querySelectorAll('.session').forEach(n=>n.classList.toggle('selected',n.dataset.id===id&&n.dataset.host===host));const opening=workbench.current;
 const pending=chatOpenPending={id,host,generation:openGeneration};
 let timeline;
 const active=()=>!$('app').hidden&&$('app').classList.contains('chat-open')&&clientNavigation.provider===routeProvider&&
@@ -1727,7 +1727,7 @@ function renderState(view){
   workbench.current.access=access;
   // Parent workspace identity is resolved before opening the native child route.
   chatTimeline?.refreshActions();
-  renderApprovals(access.canApprove?view.requests:[]);renderQueue(view.submissions||[]);
+  renderApprovals(access.canApprove?view.requests:[],!!(view.connected&&access.canApprove));renderQueue(view.submissions||[]);
   if(typeof composerToolbar!=='undefined')composerToolbar?.prediction?.sync();
   if(typeof composerCommands!=='undefined')composerCommands.refresh();
 }
@@ -1743,49 +1743,121 @@ async function respondToRequest(id,host,requestId,response){
   }
   return result;
 }
-function renderApprovals(requests){const stamp=JSON.stringify([BridgeI18n.language(),requests]);if(stamp===approvalStamp)return;approvalStamp=stamp;const container=$('approvals'),previous=new Map([...container.children].map(card=>[card.dataset.request,card])),kept=new Set();let position=0;for(const request of requests){const old=previous.get(String(request.id)),requestStamp=JSON.stringify([BridgeI18n.language(),request]),mount=card=>{card.approvalRequest=request;card.requestStamp=requestStamp;kept.add(card);const before=container.children[position++];if(before!==card)container.insertBefore(card,before||null);};if(old?.requestStamp===requestStamp){mount(old);continue;}if(request.method==='bridge/requestUserInputAsync'&&request.supported){mount(renderAsyncApproval(request,old));continue;}if(request.supported&&request.params?.computerUse){mount(renderComputerApproval(request));continue;}if(request.method==='item/plan/requestImplementation'&&request.supported){mount(renderPlanApproval(request));continue;}const card=el('section','approval');card.dataset.request=String(request.id);const params=request.params||{}, method=request.method;const heading=method.includes('requestUserInput')?t('Codex 需要你的回复'):method.includes('fileChange')?t('允许修改文件？'):method.includes('commandExecution')?t('允许运行此命令？'):method.includes('permissions')?t('允许本轮权限？'):t('待确认请求');ChatApprovalUI.heading(card,method.includes('requestUserInput')?'问题':heading,method.includes('requestUserInput'));const controls={};if(!request.supported){card.append(el('p','',params.message||t('请在桌面 App 处理此请求')));mount(card);continue;}if(params.reason)card.append(el('p','',params.reason));if(params.command)card.append(el('pre','',jsonPretty(params.command)));if(params.cwd)card.append(el('p','muted',params.cwd));for(const key of ['changes','grantRoot','permissions','networkApprovalContext'])if(params[key])card.append(el('pre','',jsonPretty(params[key])));const form=el('form');if(method.includes('requestUserInput')){for(const question of params.questions||[]){const field=ChatApprovalUI.question(question);form.append(field);controls[question.id]=field.answer;}}else if(method==='mcpServer/elicitation/request'){if(params.message)form.append(el('p','',params.message));const schema=params.requestedSchema||{};for(const [key,field] of Object.entries(schema.properties||{})){const label=el('label','',field.title||key);let input;if(field.enum){input=el('select');input.append(new Option(t('请选择…'),''));for(const [i,value] of field.enum.entries())input.append(new Option(field.enumNames?.[i]||String(value),String(value)));}else{input=el('input');input.type=field.type==='boolean'?'checkbox':['number','integer'].includes(field.type)?'number':'text';if(input.type==='number')input.step=field.type==='integer'?'1':'any';}input.required=(schema.required||[]).includes(key)&&input.type!=='checkbox';if(field.description)label.append(el('p','muted',field.description));label.append(input);form.append(label);controls[key]=()=>input.type==='checkbox'?input.checked:input.value===''?undefined:['number','integer'].includes(field.type)?Number(input.value):input.value;}}const actions=el('div','actions'),error=el('p','error');async function submit(response){const id=currentId,host=currentHost;approvalBusy++;setLanguageBusy();const buttons=card.querySelectorAll('button');buttons.forEach(b=>b.disabled=true);error.textContent='';try{await respondToRequest(id,host,request.id,response);if(id!==currentId||host!==currentHost)return;submittedRequestIds.add(request.id);bumpRecency(id,host);toast('已发送回应');card.append(el('p','muted',t('已发送，等待桌面确认…')));}catch(e){error.textContent=t(e.message);buttons.forEach(b=>b.disabled=false);}finally{approvalBusy--;setLanguageBusy();}}const isInput=method.includes('requestUserInput'),isMcp=method==='mcpServer/elicitation/request';const yes=el('button','primary',isInput?t('发送'):t('本次允许'));yes.type='submit';const available=params.availableDecisions;const canAccept=!available||available.includes('accept');if(isInput||isMcp||canAccept)actions.append(yes);if(!isInput){const no=el('button','secondary',t('拒绝'));no.type='button';no.onclick=()=>submit(isMcp?{action:'decline'}:{decision:'decline'});if(!available||available.includes('decline'))actions.append(no);if(method.includes('commandExecution')||method.includes('fileChange')||isMcp){const cancel=el('button','secondary',t('取消'));cancel.type='button';cancel.onclick=()=>submit(isMcp?{action:'cancel'}:{decision:'cancel'});if(!available||available.includes('cancel'))actions.append(cancel);}}form.onsubmit=event=>{event.preventDefault();if(isInput){const answers={};for(const [key,get] of Object.entries(controls)){const value=get();if(!value.trim()){error.textContent=t('请回答所有问题');return;}answers[key]=[value];}submit({answers});}else if(isMcp){const content={};for(const [key,get] of Object.entries(controls)){const value=get();if(value!==undefined)content[key]=value;}submit({action:'accept',content});}else submit({decision:'accept'});};form.append(actions,error);card.append(form);if(submittedRequestIds.has(request.id)){card.querySelectorAll('button').forEach(button=>button.disabled=true);card.append(el('p','muted',t('已发送，等待桌面确认…')));}mount(card);}for(const card of [...container.children])if(!kept.has(card))card.remove();}
-function renderAsyncApproval(request, previous){
-  const id=currentId,host=currentHost,card=el('section','approval'),form=el('form'),error=el('p','error');
-  card.dataset.request=String(request.id);ChatApprovalUI.heading(card,'问题',true);
-  const controls={},fields=new Map([...(previous?.querySelectorAll('[data-question]')||[])].map(node=>[node.dataset.question,node]));
-  const timeline=chatTimeline,current=()=>id===currentId&&host===currentHost&&timeline===chatTimeline&&card.parentElement===$('approvals');
-  async function check(){
+function approvalScope(){
+  return JSON.stringify([draftGateway,listIdentity,'codex',currentHost,currentId,state?.draftAccountIdentity||codexDraftScope?.account||'']);
+}
+function bindApproval(card,request){
+  const id=currentId,host=currentHost,scope=approvalScope();
+  const current=()=>scope===approvalScope()&&card.parentElement===$('approvals');
+  const check=async()=>{
+    const timeline=chatTimeline;
     if(!current()||!timeline||timeline.sync?.watching?.()===false||timeline.sync?.reading)return false;
-    const result=timeline.sync?await timeline.sync.readChange():await timeline.start();
-    return result!==false&&timeline.sync?.watching?.()!==false&&current();
-  }
-  async function submit(response){
-    if(!current()||card.replyStatus)return;
-    ChatApprovalUI.replyState(card,'sending');error.textContent='';approvalBusy++;setLanguageBusy();
+    const result=timeline.sync?await (timeline.sync.recheckRequests?.()??timeline.sync.readChange()):await timeline.start();
+    return result!==false&&timeline===chatTimeline&&timeline.sync?.watching?.()!==false&&current();
+  };
+  (codexReceipts??=new ChatApprovalUI.Receipts()).bind(card,scope,ChatApprovalUI.identity(request),check);
+  card.answerRequest=async response=>{
+    if(card.wasMounted&&card.parentElement!==$('approvals'))return;
+    const token=codexReceipts.begin(card);
+    if(!token)return;
+    const finish=status=>codexReceipts.finish(token,status,$('approvals'));
+    const error=card.querySelector('.error');
+    if(error)error.textContent='';
+    approvalBusy++;setLanguageBusy();
     try{
       const result=await respondToRequest(id,host,request.id,response);
-      if(!current())return;
+      if(['ignored','unknown','uncertain'].includes(result?.status)){finish(result.status);return;}
       if(response.action==='skip'){
-        if(result.status!=='skipped')throw Error('跳过结果尚未确认，请刷新后重试');
-        // A late receipt must not replace newer SSE state or another card's result.
+        if(result?.status!=='skipped'){finish('unknown');return;}
+        const mounted=finish(null);
+        if(!mounted||scope!==approvalScope())return;
         const remaining=[...$('approvals').children].flatMap(node=>{
-          const current=node.approvalRequest;if(!current)return [];
-          if(current.id!==request.id)return [current];
-          const questions=current.params.questions.filter(question=>question.id!==response.questionId);
-          return questions.length?[{...current,params:{...current.params,questions}}]:[];
+          const row=node.approvalRequest;
+          if(!row)return [];
+          if(node!==mounted)return [row];
+          const questions=row.params.questions.filter(q=>q.id!==response.questionId);
+          return questions.length?[{...row,params:{...row.params,questions}}]:[];
         });
-        renderApprovals(remaining);toast('已在远程跳过');
-      }else if(result?.status==='ignored'||result?.status==='unknown'||result?.status==='uncertain'){
-        ChatApprovalUI.replyState(card,result.status,check);
-      }else if(!result||result.ok===false||result.status&&result.status!=='accepted'){
+        renderApprovals(remaining);toast('已在远程跳过');return;
+      }
+      if(!result||result.ok===false||result.status&&!['accepted','queued','ready'].includes(result.status))
         throw Error(result?.message||'发送失败');
-      }else{
-        submittedRequestIds.add(request.id);bumpRecency(id,host);toast('已发送回应');
-        ChatApprovalUI.replyState(card,'accepted');
+      const status=result.status==='queued'?'queued':'accepted';
+      const mounted=finish(status);
+      if(mounted&&scope===approvalScope()){
+        bumpRecency(id,host);toast(status==='accepted'?'已发送回应':'已加入待发送队列');
+        mounted.accepted?.(response);
       }
     }catch(e){
-      if(!current())return;
-      if(ChatApprovalUI.uncertain(e))ChatApprovalUI.replyState(card,'unknown',check);
-      else{error.textContent=t(e.message);ChatApprovalUI.replyState(card,null);}
+      if(ChatApprovalUI.uncertain(e)){finish('unknown');return;}
+      const target=finish(null)?.querySelector('.error');
+      if(target)target.textContent=t(e.message);
     }finally{approvalBusy--;setLanguageBusy();}
+  };
+  return card;
+}
+function renderApprovals(requests,authoritative=true){
+  const scope=approvalScope(),language=BridgeI18n.language();
+  const stamp=ChatApprovalUI.identity([scope,language,requests,authoritative]);
+  if(stamp===approvalStamp)return;
+  approvalStamp=stamp;
+  if(authoritative)codexReceipts?.reconcile(scope,new Set(requests.map(ChatApprovalUI.identity)));
+  const container=$('approvals'),previous=new Map([...container.children].map(card=>[card.dataset.request,card])),kept=new Set();
+  let position=0;
+  for(const request of requests){
+    const old=previous.get(String(request.id)),requestStamp=ChatApprovalUI.identity([scope,language,request]);
+    const mount=card=>{
+      card.approvalRequest=request;card.requestStamp=requestStamp;card.wasMounted=true;kept.add(card);
+      const before=container.children[position++];
+      if(before!==card)container.insertBefore(card,before||null);
+    };
+    if(old?.requestStamp===requestStamp){mount(old);continue;}
+    if(request.method==='bridge/requestUserInputAsync'&&request.supported){
+      mount(renderAsyncApproval(request,old?.receiptScope===scope?old:null));continue;
+    }
+    if(request.supported&&request.params?.computerUse){mount(renderComputerApproval(request));continue;}
+    if(request.method==='item/plan/requestImplementation'&&request.supported){mount(renderPlanApproval(request));continue;}
+    const card=el('section','approval');card.dataset.request=String(request.id);
+    const params=request.params||{}, method=request.method;
+    const heading=method.includes('requestUserInput')?t('Codex 需要你的回复'):method.includes('fileChange')?t('允许修改文件？'):method.includes('commandExecution')?t('允许运行此命令？'):method.includes('permissions')?t('允许本轮权限？'):t('待确认请求');ChatApprovalUI.heading(card,method.includes('requestUserInput')?'问题':heading,method.includes('requestUserInput'));
+    const controls={};
+    if(!request.supported){card.append(el('p','',params.message||t('请在桌面 App 处理此请求')));mount(card);continue;}if(params.reason)card.append(el('p','',params.reason));
+    if(params.command)card.append(el('pre','',jsonPretty(params.command)));
+    if(params.cwd)card.append(el('p','muted',params.cwd));for(const key of ['changes','grantRoot','permissions','networkApprovalContext'])if(params[key])card.append(el('pre','',jsonPretty(params[key])));
+    const form=el('form');
+    if(method.includes('requestUserInput')){for(const question of params.questions||[]){const field=ChatApprovalUI.question(question);form.append(field);controls[question.id]=field.answer;}}
+    else if(method==='mcpServer/elicitation/request'){if(params.message)form.append(el('p','',params.message));
+    const schema=params.requestedSchema||{};for(const [key,field] of Object.entries(schema.properties||{})){const label=el('label','',field.title||key);let input;
+    if(field.enum){input=el('select');input.append(new Option(t('请选择…'),''));for(const [i,value] of field.enum.entries())input.append(new Option(field.enumNames?.[i]||String(value),String(value)));}else{input=el('input');input.type=field.type==='boolean'?'checkbox':['number','integer'].includes(field.type)?'number':'text';
+    if(input.type==='number')input.step=field.type==='integer'?'1':'any';}input.required=(schema.required||[]).includes(key)&&input.type!=='checkbox';
+    if(field.description)label.append(el('p','muted',field.description));label.append(input);form.append(label);controls[key]=()=>input.type==='checkbox'?input.checked:input.value===''?undefined:['number','integer'].includes(field.type)?Number(input.value):input.value;}}const actions=el('div','actions'),error=el('p','error');
+    const submit=response=>card.answerRequest(response);
+    const isInput=method.includes('requestUserInput'),isMcp=method==='mcpServer/elicitation/request';
+    const yes=el('button','primary',isInput?t('发送'):t('本次允许'));yes.type='submit';
+    const available=params.availableDecisions;
+    const canAccept=!available||available.includes('accept');
+    if(isInput||isMcp||canAccept)actions.append(yes);
+    if(!isInput){const no=el('button','secondary',t('拒绝'));no.type='button';no.onclick=()=>submit(isMcp?{action:'decline'}:{decision:'decline'});
+    if(!available||available.includes('decline'))actions.append(no);
+    if(method.includes('commandExecution')||method.includes('fileChange')||isMcp){const cancel=el('button','secondary',t('取消'));cancel.type='button';cancel.onclick=()=>submit(isMcp?{action:'cancel'}:{decision:'cancel'});
+    if(!available||available.includes('cancel'))actions.append(cancel);}}form.onsubmit=event=>{event.preventDefault();
+    if(isInput){const answers={};for(const [key,get] of Object.entries(controls)){const value=get();
+    if(!value.trim()){error.textContent=t('请回答所有问题');return;}answers[key]=[value];}submit({answers});}
+    else if(isMcp){const content={};for(const [key,get] of Object.entries(controls)){const value=get();
+    if(value!==undefined)content[key]=value;}submit({action:'accept',content});}else submit({decision:'accept'});};form.append(actions,error);card.append(form);
+    mount(bindApproval(card,request));
   }
+  for(const card of [...container.children])if(!kept.has(card))card.remove();
+}
+function renderAsyncApproval(request, previous){
+  const card=el('section','approval'),form=el('form'),error=el('p','error');
+  card.dataset.request=String(request.id);ChatApprovalUI.heading(card,'问题',true);
+  const controls={},fields=new Map([...(previous?.querySelectorAll('[data-question]')||[])].map(node=>[node.dataset.question,node]));
+  const submit=response=>card.answerRequest(response);
   for(const question of request.params.questions){
-    const field=fields.get(question.id)||ChatApprovalUI.question(question);
+    const prior=fields.get(String(question.id)),signature=ChatApprovalUI.identity(question);
+    const field=prior?.questionIdentity===signature?prior:ChatApprovalUI.question(question);
+    field.questionIdentity=signature;
     field.querySelector('.actions')?.remove();
     field.append(ChatApprovalUI.questionActions({skip:()=>submit({action:'skip',questionId:question.id}),send:request.params.questions.length===1}));
     const select=field.querySelector('select');
@@ -1807,64 +1879,48 @@ function renderAsyncApproval(request, previous){
   };
   if(!singleQuestion)form.append(ChatApprovalUI.questionActions());
   form.append(error);card.append(form);
-  const same=previous&&JSON.stringify(previous.approvalRequest)===JSON.stringify(request);
-  if(!same)submittedRequestIds.delete(request.id);
-  const prior=same?previous.replyStatus:null;
-  ChatApprovalUI.replyState(card,submittedRequestIds.has(request.id)?'accepted':prior,check);
-  return card;
+  return bindApproval(card,request);
 }
 
 function renderComputerApproval(request){
-  const id=currentId,host=currentHost,card=el('section','approval'),computer=request.params.computerUse;
+  const card=el('section','approval'),computer=request.params.computerUse;
   card.dataset.request=String(request.id);ChatApprovalUI.heading(card,'允许使用电脑应用？');card.append(el('p','',computer.app));
   if(request.params.message)card.append(el('p','',request.params.message));
   const actions=el('div','actions'),error=el('p','error');card.append(actions,error);
-  let busy=submittedRequestIds.has(request.id);
-  async function submit(response){
-    if(busy)return;busy=true;approvalBusy++;setLanguageBusy();actions.querySelectorAll('button').forEach(b=>b.disabled=true);error.textContent='';
-    try{await respondToRequest(id,host,request.id,response);bumpRecency(id,host);if(id===currentId&&host===currentHost)submittedRequestIds.add(request.id);card.append(el('p','muted',t('已发送，等待桌面确认…')));}
-    catch(e){error.textContent=t(e.message);busy=false;actions.querySelectorAll('button').forEach(b=>b.disabled=false);}
-    finally{approvalBusy--;setLanguageBusy();}
-  }
-  function choice(label,response,primary=false){const button=el('button',primary?'primary':'secondary',t(label));button.type='button';button.disabled=busy;button.onclick=()=>submit(response);actions.append(button);}
+  function choice(label,response,primary=false){const button=el('button',primary?'primary':'secondary',t(label));button.type='button';button.onclick=()=>card.answerRequest(response);actions.append(button);}
   if(computer.persistModes.includes('always'))choice('始终允许',{action:'accept',persist:'always'});
   choice('拒绝',{action:'decline'});
   if(computer.persistModes.includes('session'))choice('允许此对话',{action:'accept',persist:'session'},true);
   else choice('本次允许',{action:'accept'},true);
-  return card;
+  return bindApproval(card,request);
 }
 function renderPlanApproval(request){
-  const id=currentId,host=currentHost,key=chatKey(id,host),card=el('section','approval plan-approval');
+  const key=chatKey(currentId,currentHost),card=el('section','approval plan-approval');
   card.dataset.request=String(request.id);ChatApprovalUI.heading(card,'计划已就绪');
   const details=el('details'),summary=el('summary','',t('查看计划')),content=el('div','plan-content');
   renderMarkdown(content,request.params.planContent||'',[],()=>null);details.append(summary,content);card.append(details);
   const label=el('label','',t('修改意见（可选）')),input=el('textarea');input.rows=2;input.maxLength=20000;label.append(input);card.append(label);
   const actions=el('div','actions'),yes=el('button','primary',t('按照当前规划结果执行')),revise=el('button','secondary',t('按照修改意见继续规划')),error=el('p','error');
   yes.type=revise.type='button';actions.append(yes,revise);card.append(actions,error);
-  let busy=submittedRequestIds.has(request.id);
   function updateActions(){
     const hasFeedback=!!input.value.trim();
-    yes.disabled=busy||hasFeedback;revise.disabled=busy||!hasFeedback;
+    yes.disabled=!!card.replyStatus||hasFeedback;revise.disabled=!!card.replyStatus||!hasFeedback;
     yes.className=hasFeedback?'secondary':'primary';revise.className=hasFeedback?'primary':'secondary';
   }
-  input.oninput=updateActions;updateActions();
+  card.updateActions=updateActions;input.oninput=updateActions;updateActions();
   async function submit(action){
-    if(busy)return;
+    if(card.replyStatus)return;
     if(action==='implement'&&input.value.trim()){updateActions();return;}
     if(action==='revise'&&!input.value.trim()){error.textContent=t('请填写修改意见');return;}
     const response=action==='implement'?{action}:{action,text:input.value};
-    busy=true;approvalBusy++;setLanguageBusy();yes.disabled=revise.disabled=true;error.textContent='';
-    try{
-      const result=await respondToRequest(id,host,request.id,response);
-      if(currentId!==id||currentHost!==host)return;
-      bumpRecency(id,host);submittedRequestIds.add(request.id);
-      if(result.status==='unknown'){error.textContent=t('发送结果尚未确认，请查看会话后再操作。');return;}
-      workModes.selection=action==='implement'?'default':'plan';sessionStorage.setItem('work-mode:'+key,workModes.selection);workModes.render();
-      card.append(el('p','muted',t('已发送，等待桌面确认…')));
-    }catch(e){if(currentId===id&&currentHost===host){error.textContent=t(e.message);busy=false;updateActions();}}
-    finally{approvalBusy--;setLanguageBusy();}
+    return card.answerRequest(response);
   }
-  yes.onclick=()=>submit('implement');revise.onclick=()=>submit('revise');return card;
+  card.accepted=({action})=>{
+    workModes.selection=action==='implement'?'default':'plan';
+    sessionStorage.setItem('work-mode:'+key,workModes.selection);workModes.render();
+  };
+  yes.onclick=()=>submit('implement');revise.onclick=()=>submit('revise');
+  return bindApproval(card,request);
 }
 async function ignoreSubmission(value){
   const scope=currentId===value.threadId&&currentHost===value.host?codexDraftScope:null;

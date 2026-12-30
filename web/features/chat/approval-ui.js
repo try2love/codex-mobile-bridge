@@ -1,8 +1,51 @@
 'use strict';
 
-// Presentation only. Request IDs, decision scopes, submission and replay guards
-// stay with the owning chat controller.
+// Controllers supply the authenticated chat scope and perform all writes.
 const ChatApprovalUI=(()=>{
+  // Ignore object insertion order only. Question order, choices, permissions,
+  // and the type of the native request ID are all part of the decision.
+  const identity=value=>JSON.stringify(value,(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)
+    ?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v);
+  class Receipts{
+    constructor(){this.records=new Map();}
+    clear(){this.records.clear();}
+    reconcile(scope,identities){
+      for(const [key,record] of this.records){
+        if(record.scope===scope&&!identities.has(record.identity))this.records.delete(key);
+      }
+    }
+    bind(card,scope,identity,check){
+      card.receiptKey=JSON.stringify([scope,identity]);
+      card.receiptScope=scope;card.requestIdentity=identity;
+      card.setReplyState=status=>{
+        replyState(card,status,async()=>{
+          const token=this.records.get(card.receiptKey);
+          if(!token||!await check()||token!==this.records.get(card.receiptKey))return false;
+          this.records.delete(card.receiptKey);
+          return true;
+        });
+        card.updateActions?.();
+      };
+      const status=this.records.get(card.receiptKey)?.status;
+      if(status)card.setReplyState(status);
+      else card.replyStatus=null;
+    }
+    begin(card){
+      if(card.replyStatus||this.records.has(card.receiptKey))return null;
+      const token={scope:card.receiptScope,identity:card.requestIdentity,key:card.receiptKey,status:'sending'};
+      this.records.set(token.key,token);
+      card.setReplyState('sending');
+      return token;
+    }
+    finish(token,status,container){
+      if(this.records.get(token.key)!==token)return null;
+      if(status)token.status=status;
+      else this.records.delete(token.key);
+      const card=[...container.children].find(n=>n.receiptKey===token.key);
+      card?.setReplyState(status);
+      return card;
+    }
+  }
   const node=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n;};
   function heading(card,label,question=false){
     const head=node('h3','approval-heading'),icon=window.BridgeProcessIcons.create(question?'question':'permission');
@@ -99,7 +142,7 @@ const ChatApprovalUI=(()=>{
       try{
         // A check only reads current requests. An unchanged card can be
         // edited again, but only a new user action may submit the form.
-        if(await check().catch(()=>false)&&notice===card.replyNotice)replyState(card,null);
+        if(await check().catch(()=>false)&&notice===card.replyNotice)card.setReplyState(null);
       }finally{
         if(notice===card.replyNotice)error.textContent=BridgeI18n.t('查询失败，请稍后重试');
         button.disabled=false;button.textContent=BridgeI18n.t('核对结果');
@@ -110,5 +153,5 @@ const ChatApprovalUI=(()=>{
     return ['TypeError','AbortError','SyntaxError'].includes(error?.name)||error?.code==='device_proof_changed'||
       error?.status===408||error?.status>=500;
   }
-  return {heading,question,questionActions,replyState,uncertain};
+  return {heading,question,questionActions,replyState,uncertain,identity,Receipts};
 })();

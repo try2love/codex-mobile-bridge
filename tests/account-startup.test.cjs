@@ -102,7 +102,7 @@ test('async answer receipts distinguish unknown or ignored from sent and recheck
   const submit=async()=>{all(card).find(n=>n.tagName==='FORM').onsubmit({preventDefault(){}});await new Promise(setImmediate);};
   await submit();await submit();
   assert.equal(ui.run('window.sends'),1);assert.equal(ui.run('window.confirmed'),1);
-  assert.equal(ui.run("submittedRequestIds.has('ask')"),status==='accepted');
+  assert.equal(card.replyStatus==='accepted',status==='accepted');
   const notice=all(card).map(n=>n.textContent).join(' ');
   if(status==='accepted'){assert.match(notice,/等待桌面确认/);continue;}
   assert.doesNotMatch(notice,/已发送/);assert.match(notice,status==='ignored'?/已忽略/:/尚未确认/);
@@ -122,13 +122,13 @@ test('an old answer receipt cannot lock the replacement card with the same ID',a
  ui.nodes.get('approvals').children[0].children.find(n=>n.tagName==='FORM').onsubmit({preventDefault(){}});
  ui.run("renderApprovals(question('Second'));window.finish({status:'accepted'});");
  await new Promise(setImmediate);
- assert.equal(ui.run("submittedRequestIds.has('same')"),false);
+ assert.equal(ui.run("codexReceipts.records.size"),0);
  assert.equal(ui.nodes.get('approvals').children[0].replyStatus,null);
 });
 test('computer approval buttons send precisely the selected persistence and retain their original chat',async()=>{
  const ui=await fixture(r=>r(official));
  for(const [label,persist] of [['始终允许','always'],['允许此对话','session'],['拒绝',undefined]]){
-  ui.run("currentId='11111111-1111-4111-8111-111111111111';currentHost='local';submittedRequestIds.clear();renderApprovals([{id:'computer-'+Math.random(),method:'mcpServer/elicitation/request',supported:true,params:{computerUse:{app:'Fixture app',persistModes:['session','always']}}}])");
+  ui.run("currentId='11111111-1111-4111-8111-111111111111';currentHost='local';renderApprovals([{id:'computer-'+Math.random(),method:'mcpServer/elicitation/request',supported:true,params:{computerUse:{app:'Fixture app',persistModes:['session','always']}}}])");
   const all=n=>[n,...n.children.flatMap(all)],card=ui.nodes.get('approvals');
   assert.equal(all(card).some(n=>n.textContent==='本次允许'),false);
   const button=all(card).find(n=>n.textContent===label);assert.ok(button);

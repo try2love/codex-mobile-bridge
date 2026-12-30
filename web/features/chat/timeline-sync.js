@@ -550,6 +550,13 @@ class ChatTimelineSync {
     if(this.needsRefill&&this.watching())return this.latest();
     this.needsRefresh=true;
   }
+  async recheckRequests(){
+    if(!this.watching()||this.reading||this.needsRefill)return false;
+    const before=this.value;
+    if(await this.readChange()===false||!this.watching()||this.value===before)return false;
+    const meta=this.value?.session||this.value?.meta;
+    return !!meta&&!meta.loadingHistory&&!this.host.cached&&!this.deferred;
+  }
   async readChange(){
     this.dirty=true;
     if(this.reading)return;

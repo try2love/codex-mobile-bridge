@@ -6,6 +6,7 @@ class DesktopSessionsView {
     this.readTasks=new Map();this.readEpoch=0;this.providerReadEpochs=new Map();this.listPrefetchAt=new Map();this.detailCacheSizes=new Map();this.detailCacheBytes=0;this.modelDialog=null;this.pendingWrites=new Set();this.busy=false;this.stopping=false;this.queued=[];this.queuedStamp='';this.statusKey='';this.mermaidScope=window.BridgeMermaidCards?.createScope();
     this.listCacheIdentity='';this.listCacheHost='';this.modelCatalogs=new Map();this.quotaHistory=QuotaDisplay.cache();this.nativeCommands=new Map();this.nativeCommandsLoading=new Map();
     this.liveVisits=new Map();
+    this.approvalReceipts=new ChatApprovalUI.Receipts();
     this.container=this.node('section','desktop-sessions');root.append(this.container);this.container.hidden=true;
     this.list=this.node('aside','ds-list');this.main=this.node('main','ds-main');this.container.append(this.list,this.main);
     this.search=this.node('input','search');this.search.placeholder=BridgeI18n.t('搜索');this.label(this.search,'搜索聊天或项目');this.search.oninput=()=>this.renderList();
@@ -373,7 +374,7 @@ class DesktopSessionsView {
     if(provider!==this.provider)return;
     this.rows=[];this.listStamp='';this.lastMessages=[];this.requestStamp='';this.resetMessageRows();this.messageList.replaceChildren();this.requests.replaceChildren();this.showSelection(false);this.renderList();this.updateComposer();await this.refresh();
   }
-  clear(){this.stopSync();this.liveVisits.clear();this.quotaSnapshot=null;this.quotaHistory.clear();this.modelCatalogs.clear();this.nativeCommands.clear();this.nativeCommandsLoading.clear();this.forgetResumes();this.sendingTarget=null;this.queued=[];this.renderQueuedStrip();this.quotes?.reset();this.resetMermaidScope();this.modelDialog?.close();this.quotaDialog?.close();this.listSync.reset();this.readEpoch++;this.readTasks.clear();this.providerReadEpochs.clear();this.listPrefetchAt.clear();this.detailCacheSizes.clear();this.detailCacheBytes=0;this.clientStates=[];this.workbench.reset();this.generation++;this.detailRevision++;this.provider='codex';this.previewOnly=false;this.watchList();this.select.value='codex';this.select.hidden=true;this.container.hidden=true;this.root.classList.remove('desktop-mode');this.sid=null;this.state=null;this.showSelection(false);this.drafts.clear();this.provisionalDrafts.clear();for(let i=sessionStorage.length-1;i>=0;i--){const key=sessionStorage.key(i);if(key?.startsWith('desktop-draft:'))sessionStorage.removeItem(key);}this.accountDrafts.clear();this.skillSelections.clear();this.providerViews.clear();this.listCacheIdentity='';this.listCacheHost='';this.draftGateway='';this.draftScope=null;this.detailCache.clear();this.historyMessages=[];this.historyPage=null;this.historyRetry=false;this.historyBusy=false;this.activity.clear();this.freshDetail=false;this.rows=[];this.listStamp='';this.rowsRoot.replaceChildren();this.lastMessages=[];this.requestStamp='';this.pending.clear();this.attachments.reset();this.messageList.replaceChildren();this.requests.replaceChildren();this.resetMessageRows();this.renderLiveProgress();}
+  clear(){this.approvalReceipts.clear();this.stopSync();this.liveVisits.clear();this.quotaSnapshot=null;this.quotaHistory.clear();this.modelCatalogs.clear();this.nativeCommands.clear();this.nativeCommandsLoading.clear();this.forgetResumes();this.sendingTarget=null;this.queued=[];this.renderQueuedStrip();this.quotes?.reset();this.resetMermaidScope();this.modelDialog?.close();this.quotaDialog?.close();this.listSync.reset();this.readEpoch++;this.readTasks.clear();this.providerReadEpochs.clear();this.listPrefetchAt.clear();this.detailCacheSizes.clear();this.detailCacheBytes=0;this.clientStates=[];this.workbench.reset();this.generation++;this.detailRevision++;this.provider='codex';this.previewOnly=false;this.watchList();this.select.value='codex';this.select.hidden=true;this.container.hidden=true;this.root.classList.remove('desktop-mode');this.sid=null;this.state=null;this.showSelection(false);this.drafts.clear();this.provisionalDrafts.clear();for(let i=sessionStorage.length-1;i>=0;i--){const key=sessionStorage.key(i);if(key?.startsWith('desktop-draft:'))sessionStorage.removeItem(key);}this.accountDrafts.clear();this.skillSelections.clear();this.providerViews.clear();this.listCacheIdentity='';this.listCacheHost='';this.draftGateway='';this.draftScope=null;this.detailCache.clear();this.historyMessages=[];this.historyPage=null;this.historyRetry=false;this.historyBusy=false;this.activity.clear();this.freshDetail=false;this.rows=[];this.listStamp='';this.rowsRoot.replaceChildren();this.lastMessages=[];this.requestStamp='';this.pending.clear();this.attachments.reset();this.messageList.replaceChildren();this.requests.replaceChildren();this.resetMessageRows();this.renderLiveProgress();}
   async refresh(){
     const generation=this.generation,provider=this.provider;if(this.previewOnly||provider==='codex'||document.hidden||this.root.hidden)return;
     if(this.resumeAttempt){if(!this.resumeAttempt.timer&&!this.resumeAttempt.controller)this.checkResume(this.resumeAttempt);return;}
@@ -688,7 +689,9 @@ class DesktopSessionsView {
     this.readFeedback?.contentChanged();
     if(!cached&&!this.syncTimeline&&(value.loadingHistory||value.session.loadingHistory))this.readFeedback?.pending?.();
     if(!cached&&!this.syncTimeline&&!value.loadingHistory&&!value.session.loadingHistory)this.readFeedback?.finish();
-    const requests=this.canMutate()?this.state.requests||[]:[],stamp=JSON.stringify([requests,BridgeI18n.language(),this.writeScope()]);if(stamp!==this.requestStamp){this.renderRequests(requests);this.requestStamp=stamp;}
+    const actionable=this.canMutate(),requests=actionable?this.state.requests||[]:[];
+    const stamp=ChatApprovalUI.identity([requests,BridgeI18n.language(),this.writeScope(),actionable]);
+    if(stamp!==this.requestStamp){this.renderRequests(requests,actionable);this.requestStamp=stamp;}
     const parent=this.state.sideChatParent?.id;
     this.label(this.back,parent?'返回主聊天':'返回聊天列表');
     if(!cached&&parent&&parent!==this.sid&&this.workbench.current?.id!==parent){
@@ -1217,13 +1220,17 @@ class DesktopSessionsView {
       await this.open(result.result.id);
     }
   }
-  renderRequests(requests){
+  renderRequests(requests,authoritative=false){
+    const receipts=this.approvalReceipts;
+    const owner=JSON.stringify([this.draftGateway,this.listCacheIdentity,this.provider,this.sid,this.draftScope?.account||'']);
+    if(authoritative)receipts.reconcile(owner,new Set(requests.map(ChatApprovalUI.identity)));
     const previous=new Map([...this.requests.children].map(form=>[form.dataset.requestKey,form])),forms=[];
     for(const request of requests){
       const generation=this.generation,scope=this.writeScope(),key=JSON.stringify([this.provider,this.sid,request.id]);
-      const identity=JSON.stringify(request),language=BridgeI18n.language(),old=previous.get(key),prior=old?.requestScope===scope?old:null;
+      const identity=ChatApprovalUI.identity(request),language=BridgeI18n.language(),old=previous.get(key);
+      const prior=old?.requestScope===scope&&old.receiptScope===owner?old:null;
       if(prior?.requestIdentity===identity&&prior.requestLanguage===language){forms.push(prior);continue;}
-      const saved=new Map((prior?.answerInputs||[]).map(({key,field})=>[key,field.snapshot()]));
+      const saved=new Map((prior?.requestIdentity===identity?prior.answerInputs:[]).map(({key,field})=>[key,field.snapshot()]));
       const form=this.node('form','approval'),inputs=[];form.dataset.requestKey=key;form.answerInputs=inputs;
       form.requestScope=scope;form.requestIdentity=identity;form.requestLanguage=language;
       ChatApprovalUI.heading(form,request.needsInput?'问题':request.tool||'等待确认',!!request.needsInput);
@@ -1241,16 +1248,15 @@ class DesktopSessionsView {
         if(!mounted()||this.busy)return false;
         const sync=this.syncTimeline?.sync;
         if(sync?.watching?.()===false||sync?.reading)return false;
-        const result=sync?await sync.readChange():await this.detail(generation,{refresh:true});
+        const result=sync?await (sync.recheckRequests?.()??sync.readChange()):await this.detail(generation,{refresh:true});
         return result!==false&&sync?.watching?.()!==false&&current()&&this.canMutate();
       };
       const respond=async body=>{
         if(!current()||this.busy||form.replyStatus)return;
-        ChatApprovalUI.replyState(form,'sending');
+        const token=receipts.begin(form);
+        if(!token)return;
         const result=await this.mutate('respond',{requestId:request.id,...body});
-        if(scope!==this.writeScope())return;
-        const target=[...this.requests.children].find(n=>n.dataset.requestKey===key&&n.requestIdentity===identity);
-        if(target?.replyStatus==='sending')target.setReplyState(result?.status==='ready'?'accepted':result?.status||null);
+        receipts.finish(token,result?.status==='ready'?'accepted':result?.status||null,this.requests);
       };
       if(Array.isArray(request.decisions)){
         for(const choice of request.decisions){const button=this.button(choice.label,()=>respond({decision:choice.id}));button.className=choice.id==='accept'||choice.id==='accept_once'?'primary':'secondary';actions.append(button);}
@@ -1274,8 +1280,7 @@ class DesktopSessionsView {
         };
       }
       form.append(actions);
-      form.setReplyState=status=>ChatApprovalUI.replyState(form,status,check);
-      if(prior?.replyStatus&&prior.requestIdentity===identity)form.setReplyState(prior.replyStatus);
+      receipts.bind(form,owner,identity,check);
       forms.push(form);
     }
     // Keep unchanged cards mounted so polling cannot take focus or discard drafts.

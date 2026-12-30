@@ -600,7 +600,7 @@ test('answering one pending card leaves the other independently answerable', asy
       return {beforeSnapshot, afterSnapshot, sent};
     } finally {
       api = originalApi;currentId = originalId;currentHost = originalHost;
-      cards.forEach(card => submittedRequestIds.delete(card.id));renderApprovals([]);
+      renderApprovals([]);
     }
   });
   expect(result.beforeSnapshot).toEqual({count: 2, secondEnabled: true});
@@ -637,7 +637,7 @@ test('skipping one async question preserves other drafts and never submits them'
       return {afterSkip,sent};
     }finally{
       api=originalApi;currentId=originalId;currentHost=originalHost;
-      cards.forEach(card=>submittedRequestIds.delete(card.id));renderApprovals([]);
+      renderApprovals([]);
     }
   });
   expect(result.afterSkip).toEqual({drafts:['retain same card','retain other card'],sameNodes:true,count:1});
