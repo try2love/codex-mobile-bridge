@@ -169,6 +169,78 @@ class UpdateSubscriptionTests(unittest.TestCase):
                         self.assertEqual(manager.history_sync.call_count, before)
                     conn.close()
 
+    def test_slow_reply_recovers_from_the_latest_authorized_read_without_reconnecting(self):
+        from bridge.features.sessions import sync
+        from test_session_sync import IncrementalBodyTests
+
+        auth, other = self.login(), self.login()
+        self.server.bridge.local = True
+        broker = self.server.updates
+        token = 'a' * 24
+        spec = dict(kind='session', provider='codex', host='local', entry='', id=support.THREAD)
+        path = f'/api/sessions/{support.THREAD}/sync?mode=recent&follow={token}'
+        text = 'initial'
+        blocked = threading.Event()
+        release = threading.Event()
+        self.addCleanup(release.set)
+        tasks = []
+        submit = broker.readers.submit
+
+        def track(*args):
+            task = submit(*args)
+            tasks.append(task)
+            return task
+
+        def read(sid, kind, sync_mode, **options):
+            self.assertEqual((sid, kind, sync_mode), (support.THREAD, 'sync', 'recent'))
+            page = sync.read(IncrementalBodyTests.live(text), sync_mode, **options)
+            if options.get('known') and not blocked.is_set():
+                blocked.set()
+                release.wait(5)
+            return page
+
+        def head(conn):
+            return wire.TerminalSocketTests.receive(conn)[1]['heads']['0']
+
+        def subscribe(headers):
+            conn, _ = self.websocket(headers)
+            wire.TerminalSocketTests.send(conn, {'specs': [dict(spec, follow=token)]})
+            cursor = head(conn)['cursor']
+            self.assertEqual(self.request('GET', path, headers=headers)[2]['updateCursor'], cursor)
+            return conn
+
+        self.server.bridge.timeline_read = read
+        with patch('bridge.api.updates.source_for', return_value=(lambda: 0, None, 60)), \
+                patch('bridge.features.network.updates.time') as clock, patch.object(broker.readers, 'submit', track):
+            clock.monotonic.return_value = 1
+            first = subscribe(auth)
+            source = broker.sources[broker._key(spec, None)]
+            text += ' slow'
+            source.publish()
+            self.assertEqual(set(head(first)), {'cursor'})
+            self.assertTrue(blocked.wait(1))
+            second = subscribe(other)
+            self.request('GET', path, headers=auth)
+            clock.monotonic.return_value = 60
+            text += ' next'
+            source.publish()
+            self.assertEqual(set(head(first)), {'cursor'})
+            self.assertIn('delta', head(second))
+            self.assertEqual(len(tasks), 2, 'a blocked worker must not fan out on its stream')
+            latest = self.request('GET', path, headers=auth)[2]
+            finished = threading.Event()
+            tasks[0].add_done_callback(lambda _: finished.set())
+            release.set()
+            self.assertTrue(finished.wait(2))
+            clock.monotonic.return_value = 62
+            text += ' healthy'
+            source.publish()
+            delta = head(first)['delta']
+            self.assertEqual(delta['from'], latest['updateCursor'])
+            self.assertEqual(delta['baseFrame'], latest['frame'])
+            self.assertIn('healthy', str(delta['edit']))
+            self.assertNotEqual(head(second)['delta']['from'], delta['from'])
+
     def test_revocation_during_a_foreground_projection_never_emits_text(self):
         from bridge.features.sessions import sync
         from test_session_sync import IncrementalBodyTests
@@ -344,6 +416,46 @@ class UpdateSubscriptionTests(unittest.TestCase):
 
 
 class BrokerTests(unittest.TestCase):
+    def test_sustained_timeouts_throttle_only_new_events_and_reset_on_success(self):
+        from concurrent.futures import Future
+        from bridge.features.network.updates import SessionFollow
+
+        broker = UpdateBroker()
+        self.addCleanup(broker.close)
+        follow = SessionFollow(None, None)
+        reader = Mock()
+        with patch.object(broker.readers, 'submit') as submit, patch('bridge.features.network.updates.time') as clock:
+            now = 10
+            clock.monotonic.return_value = now
+
+            def timeout(delay):
+                nonlocal now
+                pending = submit.return_value = Future()
+                with patch.object(pending, 'result', side_effect=TimeoutError):
+                    self.assertIsNone(broker.delta(follow, reader, 'slow'))
+                submit.assert_called_once_with(reader.prepare, 'slow')
+                submit.reset_mock()
+                now += 60
+                clock.monotonic.return_value = now
+                self.assertIsNone(broker.delta(follow, reader, 'still occupied'))
+                pending.set_result('stale')
+                now += delay
+                clock.monotonic.return_value = now - .01
+                for _ in range(40):
+                    self.assertIsNone(broker.delta(follow, reader, 'busy'))
+                clock.monotonic.return_value = now
+                submit.assert_not_called()
+
+            for delay in (1, 2, 4, 8, 16, 30, 30):
+                timeout(delay)
+            ready = submit.return_value = Future()
+            ready.set_result('healthy')
+            self.assertEqual(broker.delta(follow, reader, 'recovered'), 'healthy')
+            submit.reset_mock()
+            timeout(1)
+            submit.return_value = ready
+            self.assertEqual(broker.delta(follow, reader, 'again'), 'healthy')
+
     def test_direct_response_requires_the_same_single_session_viewer(self):
         broker = UpdateBroker()
         self.addCleanup(broker.close)

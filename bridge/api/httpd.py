@@ -304,7 +304,7 @@ class Handler(BaseHTTPRequestHandler):
                     # Like the notification checkpoint this must precede the
                     # read: a concurrent change still requires reconciliation.
                     cursor = follow.cursor(follow.source.state)
-                    if cursor and not follow.slow:
+                    if cursor:
                         reader = session_events.reader(self.server, scope, target, host, read, options)
                         follow.reader = reader
             page = self.notification_page(lambda: read(options), host, thread_id)

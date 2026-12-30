@@ -77,7 +77,19 @@ class SessionFollow:
         self.source = source
         self.stream = secrets.token_hex(8)
         self.reader = None
-        self.slow = False
+        self.retry_at = 0
+        self.retry_delay = 0
+
+    def back_off(self, task):
+        # A timed-out projection may still occupy a worker. Discard its result
+        # and allow only a later foreground change to try the latest receipt.
+        self.retry_at = None
+        self.retry_delay = min(30, max(1, self.retry_delay * 2))
+
+        def finished(_):
+            self.retry_at = time.monotonic() + self.retry_delay
+
+        task.add_done_callback(finished)
 
     def cursor(self, state):
         revision, failed = state
@@ -116,7 +128,8 @@ class UpdateBroker:
             return follow
 
     def delta(self, follow, reader, cursor):
-        if follow.slow or not self.reader_slots.acquire(blocking=False):
+        retry_at = follow.retry_at
+        if retry_at is None or retry_at > time.monotonic() or not self.reader_slots.acquire(blocking=False):
             return None
         try:
             task = self.readers.submit(reader.prepare, cursor)
@@ -125,12 +138,16 @@ class UpdateBroker:
             return None
         task.add_done_callback(lambda _: self.reader_slots.release())
         try:
-            return task.result(timeout=.08)
+            result = task.result(timeout=.08)
         except TimeoutError:
-            follow.slow = True
+            follow.back_off(task)
+            return None
         except Exception:
             # The ordinary authorized read remains responsible for errors.
             return None
+
+        follow.retry_delay = 0
+        return result
 
     def sole_listener_check(self, spec, *, owner):
         """Return a guard only for a single viewer. Recheck before skipping a broadcast."""
