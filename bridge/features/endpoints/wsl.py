@@ -25,8 +25,7 @@ from bridge.features.accounts.draft_identity import draft_identity
 from bridge.features.accounts.models import valid_effort, valid_model_id
 from bridge.features.sessions.model import (
     normalize_state, normalize_request, computer_use_approval, context_usage, codex_compaction_ready,
-    model_settings, is_reply, merge_streamed_item, merge_turn_items, note_turn_status)
-from bridge.features.sessions.sleep import record_tool_timing
+    model_settings, is_reply, merge_streamed_item, merge_turn_items, native_item_event, note_turn_status)
 from bridge.features.sessions.timeline import Timeline
 from bridge.features.sessions.tool_images import public_turns, timeline_turns
 from bridge.features.sessions import sync as history_sync
@@ -159,7 +158,7 @@ class Session:
         else:
             index = next((i for i in range(len(items) - 1, -1, -1) if items[i].get('id') == key), None)
             if not delta:
-                record_tool_timing(turn, method, params)
+                item = native_item_event(turn, method, params)
                 if index is None:
                     items.append(dict(item))
                 else:
@@ -187,8 +186,9 @@ class Session:
                     'items': merge_turn_items(turn.get('items', []), observed, completed=True)}
             elif (previous and binding == self.snapshot_binding
                     and previous.get('turnStartedAtMs') == turn.get('turnStartedAtMs')):
-                if previous.get('_sleepTimings'):
-                    turn['_sleepTimings'] = previous['_sleepTimings']
+                for field in ('_sleepTimings', '_compactingItem'):
+                    if previous.get(field):
+                        turn[field] = previous[field]
                 if (key in self.turn_updates and previous.get('status') == 'completed'
                         and turn.get('status') == 'completed' and isinstance(turn.get('items'), list)):
                     if any(is_reply(item) for item in turn['items']):

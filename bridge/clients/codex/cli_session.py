@@ -15,8 +15,7 @@ from pathlib import Path, PurePosixPath
 
 from bridge.features.sessions.identity import same_cwd
 from bridge.features.sessions.model import codex_compaction_ready, context_usage, resumable_turn
-from bridge.features.sessions.model import is_reply, merge_streamed_item, merge_turn_items, note_turn_status
-from bridge.features.sessions.sleep import record_tool_timing
+from bridge.features.sessions.model import is_reply, merge_streamed_item, merge_turn_items, native_item_event, note_turn_status
 from bridge.clients.codex import cli_predictions
 from bridge.clients.codex.composer_predictions import _restricted
 from bridge.clients.codex.app_server import (
@@ -809,8 +808,10 @@ class CliSessions:
                     if not (turn.get('params') or {}).get('model') and (prior.get('params') or {}).get('model'):
                         turn['params'] = copy.deepcopy(prior['params'])
                     # thread/read can omit the item event envelope.
-                    if prior.get('_sleepTimings') and prior.get('turnStartedAtMs') == turn.get('turnStartedAtMs'):
-                        turn['_sleepTimings'] = copy.deepcopy(prior['_sleepTimings'])
+                    if prior.get('turnStartedAtMs') == turn.get('turnStartedAtMs'):
+                        for field in ('_sleepTimings', '_compactingItem'):
+                            if prior.get(field):
+                                turn[field] = copy.deepcopy(prior[field])
                 for turn_id, prior in previous_turns.items():
                     if turn_id in updated_turns and turn_id not in read_turn_ids:
                         state['turns'].append(copy.deepcopy(prior))
@@ -1424,8 +1425,7 @@ class CliSessions:
             elif method in ('item/started', 'item/completed'):
                 turn = next((item for item in state['turns'] if item['turnId'] == params.get('turnId')), None)
                 if turn and isinstance(params.get('item'), dict):
-                    item = params['item']
-                    record_tool_timing(turn, method, params)
+                    item = native_item_event(turn, method, params)
                     items = turn['items']
                     for index, existing in enumerate(items):
                         if existing.get('id') == item.get('id'):

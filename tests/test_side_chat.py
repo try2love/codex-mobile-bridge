@@ -66,6 +66,14 @@ class SideChatTests(unittest.TestCase):
         rows = self.chat.view()['turns'][0]['messages']
         self.assertEqual([row.get('timestamp') for row in rows], [stamp, stamp + 1000])
 
+    def test_side_chat_forwards_compaction_start_and_completion(self):
+        self.runtime.emit('turn/started', turn={'id': 't', 'status': 'inProgress'})
+        item = {'id': 'c', 'type': 'contextCompaction'}
+        self.runtime.emit('item/started', turnId='t', item=item)
+        self.assertTrue(self.chat.view().get('contextCompacting'))
+        self.runtime.emit('item/completed', turnId='t', item=item)
+        self.assertFalse(self.chat.view().get('contextCompacting'))
+
     def test_sleep_timing_survives_completion_and_snapshot_replacement(self):
         stamp = 1794211440000
         item = {'id': 'sleep', 'type': 'sleep', 'durationMs': 60000}

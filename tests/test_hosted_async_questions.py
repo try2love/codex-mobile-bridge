@@ -50,6 +50,23 @@ class HostedAsyncQuestionTests(unittest.TestCase):
     def requests(self, state=None):
         return normalize_state(state or self.sessions.states['t'])['requests']
 
+    def test_compaction_and_answer_receipts_have_independent_lifetimes(self):
+        question = self.question_history()[0]
+        self.start_answer_turn()
+        compact = {'id': 'compact', 'type': 'contextCompaction'}
+        self.sessions.native_event({'method': 'item/started', 'params': {
+            'threadId': 't', 'turnId': 'reply-turn', 'item': compact}})
+        def view():
+            return normalize_state(self.sessions.states['t'], process_bodies=False)
+        self.assertTrue(view().get('contextCompacting'))
+        self.assertEqual(view()['requests'][0]['params']['questions'], [question])
+        self.item({'type': 'steeringUserMessage', 'id': 'answer', 'status': 'accepted', 'input': self.reply(question)})
+        self.assertFalse(view()['requests'])
+        self.assertTrue(view().get('contextCompacting'))
+        self.item(compact)
+        self.assertFalse(view().get('contextCompacting'))
+        self.assertFalse(view()['requests'])
+
     def test_answer_at_first_item_of_165_does_not_revive_old_question(self):
         question = self.question_history()[0]
         self.start_answer_turn()

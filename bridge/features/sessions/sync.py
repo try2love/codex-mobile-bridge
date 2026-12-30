@@ -725,7 +725,7 @@ def wait_for_watch(read, wait_ms, source=None):
 
 def watch(timeline, *, ifVersion=None, adaptive=False):
     control = timeline.meta.get('syncControl', {key: timeline.meta.get(key) for key in
-        ('status', 'connected', 'connecting', 'requests', 'goal', 'access', 'permissionMode', *CONTEXT_FIELDS)})
+        ('status', 'connected', 'connecting', 'contextCompacting', 'requests', 'goal', 'access', 'permissionMode', *CONTEXT_FIELDS)})
     if 'composerPrediction' in timeline.meta:
         control = {**control, 'composerPrediction': timeline.meta['composerPrediction']}
     # Prefetch may deliberately include extra turns. It must return the

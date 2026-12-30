@@ -720,6 +720,8 @@ const en={
   "预计用时 {time}": "Est. elapsed {time}",
   "思考与执行": "Thoughts and actions",
   "已整理上下文": "Context compacted",
+  "上下文压缩": "Context compaction",
+  "正在压缩上下文": "Compacting context",
   "上下文已自动压缩": "Context automatically compacted",
   "上下文已压缩": "Context compacted",
   "复制命令": "Copy command",

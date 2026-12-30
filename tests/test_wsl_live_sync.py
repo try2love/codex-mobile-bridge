@@ -177,6 +177,21 @@ class WslLiveSyncTests(unittest.TestCase):
         self.assertEqual([r['id'] for r in self.session.state.get('requests', [])], ['pending'])
         self.assertIsNone(self.session.sync_source_revision)
 
+    def test_compaction_event_stops_without_ending_the_task(self):
+        self.subscribe()
+        self.runtime.thread['status'] = {'type': 'active'}
+        self.runtime.turns = [turn('A', 'inProgress', prompt('A'))]
+        self.entry._refresh(self.session)
+        item = {'type': 'contextCompaction', 'id': 'compact'}
+        self.event('item/started', turnId='A', item=item)
+        self.assertTrue(self.session.view().get('contextCompacting'))
+        self.runtime.turns = [turn('A', 'inProgress', prompt('A'), item)]
+        self.entry._refresh(self.session)
+        self.assertTrue(self.session.view().get('contextCompacting'))
+        self.event('item/completed', turnId='A', item=item)
+        self.assertFalse(self.session.view().get('contextCompacting'))
+        self.assertEqual(self.session.view()['status'], 'active')
+
     def test_late_end_preserves_native_status_when_the_next_approval_arrived_first(self):
         self.subscribe()
         self.entry._refresh(self.session)

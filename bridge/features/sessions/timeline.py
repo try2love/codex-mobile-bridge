@@ -199,6 +199,8 @@ class Timeline:
                 activity_metadata = {field: message[field] for field in ('toolName', 'activityType', 'commandActions', 'sleep') if field in message}
                 if activity_metadata:
                     version_fields.append(activity_metadata)
+                if message.get('kind') == 'contextCompaction':
+                    version_fields.append(message.get('title'))
                 tool_preview = _tool_preview(message, preview_limit) if message.get('kind') == 'storedToolEvent' else None
                 if tool_preview:
                     # Refresh process pages cached when only a tool name was sent.

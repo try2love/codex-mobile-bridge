@@ -91,6 +91,42 @@ class TurnEvidenceTests(unittest.TestCase):
             event = view['turns'][0]['messages'][0]['agentEvent']
             self.assertEqual(event['agents'][0]['status'], 'running')
 
+    def test_only_live_compaction_changes_the_progress_and_finished_row_version(self):
+        from bridge.features.sessions.sync import read
+        item = {'type': 'contextCompaction', 'id': 'c'}
+        turn = {'turnId': 't', 'status': 'inProgress', 'items': [item]}
+        state = {'threadRuntimeStatus': {'type': 'active'}, 'turns': [turn]}
+        for source in ('automatic', 'manual'):
+            item.update(source=source, completed=False)
+            timeline = Timeline()
+            view = normalize_state(state, process_bodies=False)
+            self.assertTrue(view.get('contextCompacting'))
+            self.assertFalse(normalize_state(state, connected=False).get('contextCompacting'))
+            timeline.update(dict(view, sequence=1), conversation=True)
+            first = read(timeline, 'recent')
+            row, = first['rows']
+            self.assertEqual(row['title'], '正在压缩上下文')
+            item['completed'] = True
+            timeline.update(dict(normalize_state(state), sequence=2), conversation=True)
+            page = read(timeline, 'recent', known={row['key']: row['version']})
+            self.assertFalse(page['meta'].get('contextCompacting'))
+            self.assertNotEqual(first['sourceVersion'], page['sourceVersion'])
+            self.assertEqual(page['rows'][0]['title'], '已整理上下文')
+        del item['completed']
+        self.assertFalse(normalize_state(state).get('contextCompacting'))
+        item.update(completed=False, completedAtMs=1700000000000)
+        self.assertFalse(normalize_state(state).get('contextCompacting'))
+        del item['completedAtMs']
+        turn['items'].append({'type': 'contextCompaction', 'id': 'end', 'completed': True})
+        self.assertFalse(normalize_state(state).get('contextCompacting'))
+        turn['items'].pop()
+        item['completed'] = False
+        turn['status'] = 'interrupted'
+        self.assertFalse(normalize_state(state).get('contextCompacting'))
+        turn['status'] = 'inProgress'
+        state['turns'].append({'turnId': 'new', 'status': 'inProgress', 'items': []})
+        self.assertFalse(normalize_state(state).get('contextCompacting'))
+
     def test_native_agent_lifecycle_and_compaction_stay_outside_process_pages(self):
         items = [{'type': 'subAgentActivity', 'id': str(i), 'kind': event,
                   'agentThreadId': 'child', 'agentPath': '/root/review'}

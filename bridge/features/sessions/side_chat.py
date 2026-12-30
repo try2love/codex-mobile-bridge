@@ -18,8 +18,7 @@ from pathlib import Path
 
 from bridge.features.sessions.create import runtime_environment
 from bridge.features.sessions.model import (attachment_prompt, merge_streamed_item, merge_turn_items, note_turn_status,
-                                            model_settings, normalize_state, normalize_request)
-from bridge.features.sessions.sleep import record_tool_timing
+                                            model_settings, native_item_event, normalize_state, normalize_request)
 from bridge.features.sessions.tool_images import TOOL_IMAGE_CACHE, public_turns, timeline_turns
 from bridge.features.workspace.uploads import Uploads
 from bridge.features.workspace.workspace import Workspace
@@ -253,8 +252,7 @@ class SideChat:
                 note_turn_status(self.state, turn, started=method == 'turn/started')
             elif method in ('item/started', 'item/completed'):
                 turn = self._turn(params['turnId'])
-                record_tool_timing(turn, method, params)
-                item = copy.deepcopy(params['item'])
+                item = copy.deepcopy(native_item_event(turn, method, params))
                 index = next((i for i, x in enumerate(turn['items']) if x['id'] == item['id']), None)
                 if index is None:
                     if item.get('timestamp') is None and item.get('type') in ('userMessage', 'agentMessage'):

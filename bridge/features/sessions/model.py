@@ -6,10 +6,22 @@ from pathlib import Path
 import ntpath
 from bridge.features.accounts.models import supports_effort
 from bridge.features.sessions.stream_json import StoredString, join_text, json_body, keep_text
-from bridge.features.sessions.sleep import native_sleep, project_tool_sleep
+from bridge.features.sessions.sleep import native_sleep, project_tool_sleep, record_tool_timing
 from bridge.features.sessions.tool_images import extract_tool_images, generated_image_content
 from bridge.features.sessions.store import items_array, native_file_changes, native_turn_file_changes, native_patch_counts
 from bridge.features.workspace.paths import file_uri_path
+
+
+def native_item_event(turn, method, params):
+    """Keep native progress evidence that only lives on the event envelope."""
+    record_tool_timing(turn, method, params)
+    item = params['item']
+    if item.get('type') == 'contextCompaction' and item.get('id'):
+        if method == 'item/started':
+            turn['_compactingItem'] = item['id']
+        elif turn.get('_compactingItem') == item['id']:
+            turn.pop('_compactingItem')
+    return item
 
 
 def merge_streamed_item(previous, incoming):
@@ -68,6 +80,7 @@ def merge_turn_items(previous, turn, *, completed):
 
 
 def note_turn_status(state, turn, *, started):
+    turn.pop('_compactingItem', None)
     # A delayed completion for a previous turn must not clear a more recent
     # turn's running status or the flags on a pending native request.
     if turn is state['turns'][-1] and not state.get('requests'):
@@ -634,6 +647,7 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
     skip = max(0, sum(counts) - item_limit) if item_limit is not None else 0
     window_more = skip > 0
     result = []
+    compacting = None
     for ordinal, turn in enumerate(turns):
         started_at = turn.get('turnStartedAtMs') or turn.get('startedAt')
         completed_at = turn.get('turnCompletedAtMs') or turn.get('completedAt')
@@ -712,6 +726,18 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
                 message = normalize_item(item, image_cache=image_cache, include_body=process_bodies,
                                          retain_transfer_attachments=retain_transfer_attachments,
                                          turn=turn, last=item is tail and ordinal == len(turns) - 1)
+            if kind == 'contextCompaction':
+                # Desktop includes completed=false. The app-server sends only
+                # an item id in the snapshot, with start/end in live events.
+                compacting = None
+                if item.get('completed') is not True and item.get('completedAtMs') is None and (
+                        item.get('completed') is False or item.get('status') in ('inProgress', 'running')
+                        or item.get('id') and item['id'] == turn.get('_compactingItem')):
+                    message['title'] = '上下文压缩'
+                    if (connected and ordinal == len(turns) - 1 and not completed_at
+                            and state.get('threadRuntimeStatus', {}).get('type') == 'active'
+                            and turn.get('status') == 'inProgress' and item.get('status') in (None, 'inProgress', 'running')):
+                        compacting = message
             if (kind in ('agentMessage', 'assistantMessage') and message.get('role') == 'assistant'
                     and not str(message.get('text') or '').strip() and not message.get('attachments')):
                 # Codex can persist whitespace-only assistant items around a
@@ -766,12 +792,15 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
                        "fileChanges": native_turn_file_changes(turn) if file_changes_complete else [],
                        "_fileChangesComplete": file_changes_complete,
                        "fileChangesBasis": turn.get('_nativeFileChangesBasis') or ('net' if isinstance(turn.get('diff'), str) and turn['diff'].startswith('diff --git ') else 'recorded')})
+    if compacting:
+        compacting.update(status='inProgress', title='正在压缩上下文')
     history = state.get("turnHistory", {}).get("history", {})
     settings = state.get('latestThreadSettings') or {}
     tier = settings if 'serviceTier' in settings else (turns[-1].get('params') or {}) if turns else {}
     return {"id": state.get("id", state.get("sessionId")), "title": state.get("title") or "未命名聊天",
             "cwd": state.get("cwd"), "model": state.get("latestModel"), "provider": state.get("modelProvider"), "effort": state.get("latestReasoningEffort") or (state.get("latestThreadSettings") or {}).get("effort"),
             "connected": connected, "status": state.get("threadRuntimeStatus", {}).get("type", "idle"),
+            **({'contextCompacting': True} if compacting else {}),
             "permissionMode": permission_mode(state),
             "contextUsage": context_usage(state),
             **{key: state[key] for key in ('contextUsageStatus', 'lastPromptContextUsage') if key in state},
