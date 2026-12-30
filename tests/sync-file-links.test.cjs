@@ -172,7 +172,7 @@ test('an authenticated append can overlap an unchanged automatic earlier page in
    const page=await request(...args);
    if(page.processTip&&order!=='recent-first'){
     release();await older;
-    if(order==='edited')group.rows[1]={...group.rows[1],text:'modified earlier'};
+    if(order==='edited')group.rows[2]={...group.rows[2],text:'modified earlier'};
    }
    return page;
   };
@@ -186,6 +186,35 @@ test('an authenticated append can overlap an unchanged automatic earlier page in
    assert.equal(backfills,1);assert.equal(group.previous,null);
    assert.deepEqual(Array.from(group.rows,row=>row.order),Array.from({length:22},(_,i)=>i));
   }
+  sync.dispose();
+ }
+});
+
+test('an overlapping backfill can replace older cached records without invalidating a live append',async()=>{
+ for(const kept of [12,25]){
+  const {sync,target,key,version,group,calls,settle}=await liveProcessFixture(45);
+  const full=group.rows,request=target.request,read=sync.read.bind(sync);
+  group.rows=[...full.slice(0,kept),...full.slice(-20)];group.previous=full[25].key;
+  let release;
+  sync.read=(mode,q,source,abort)=>{
+   if(mode!=='process'||!q.before)return read(mode,q,source,abort);
+   const page={previous:null,rows:full.slice(0,25).map(row=>({...row}))};
+   return release?Promise.resolve(page):new Promise(resolve=>{release=()=>resolve(page);});
+  };
+  const older=sync.fillProcess(key);
+  target.request=async(...args)=>{
+   const page=await request(...args);
+   if(page.processTip){
+    release();await older;
+    assert.notEqual(group.rows[0],full[0]);
+    assert.equal(group.rows.length,45);
+   }
+   return page;
+  };
+  await sync.readChange();await settle();
+  assert.equal(calls.length,1,String(kept));
+  assert.equal(group.loadedVersion,version);assert.equal(group.previous,null);
+  assert.deepEqual(Array.from(group.rows,row=>row.order),Array.from({length:46},(_,i)=>i));
   sync.dispose();
  }
 });

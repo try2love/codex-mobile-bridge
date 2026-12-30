@@ -221,10 +221,11 @@ class ChatTimelineSync {
     const {key,turnId,version:base}=row,group=this.processes.get(key),rows=group?.rows,write=this.writeRevision;
     if(!rows?.length)return;
     const closed=group.closeRevision,filling=group.filling;
-    // While the head is in flight the same automatic reader can prepend
-    // older pages. Every step we offered must still be the identical suffix.
-    const unchanged=()=>group.rows===rows||filling&&group.rows.length>rows.length&&
-      rows.every((step,i)=>group.rows.at(i-rows.length)===step);
+    // A backfill can replace overlapping cached pages even at the same length.
+    // Only the 19 records offered for the 20-row append must stay identical.
+    const tail=rows.slice(-19);
+    const unchanged=()=>(group.rows===rows||filling&&group.rows.length>=rows.length)&&
+      tail.every((step,i)=>group.rows.at(i-tail.length)===step);
     const current=()=>this.watching()&&!this.host.cached&&!this.deferred&&!this.needsRefill&&
       this.host.following!==false&&this.host.showProcess!==false&&this.host.viewport?.clientHeight!==0&&
       !this.host.pendingRequests&&this.acceptedWrite===write&&write===this.writeRevision&&
