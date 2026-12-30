@@ -273,6 +273,23 @@ class SavedAsyncQuestionTests(unittest.TestCase):
         with patch('bridge.clients.codex.remote.ssh_read', side_effect=read):
             self.assertEqual(RemoteStore('fixture').question_replies(THREAD), self.bridge.store.question_replies(THREAD))
 
+    def test_ssh_answer_verifies_saved_evidence_even_during_background_cooldown(self):
+        self.question()
+        self.save()
+        session = self.bridge.session(THREAD)
+        replies = self.bridge.store.question_replies(THREAD)
+        remote = object.__new__(Bridge)
+        remote.store = RemoteStore('fixture')
+        session.recorded_question_answers = {}
+        session.question_retry_at = float('inf')
+        with patch.object(remote.store, 'question_replies', return_value=replies) as lookup:
+            remote._refresh_question_answers(session, verify=True)
+            lookup.assert_called_once_with(THREAD)
+            self.assertEqual(len(session.pending_requests()[0]['params']['questions']), 1)
+        with patch.object(remote.store, 'question_replies', side_effect=ValueError('unavailable')):
+            with self.assertRaisesRegex(ValueError, '^暂时无法核对问题状态'):
+                remote._refresh_question_answers(session, verify=True)
+
     def test_slow_ssh_reply_read_is_background_single_flight(self):
         self.question()
         self.save()
@@ -300,6 +317,135 @@ class SavedAsyncQuestionTests(unittest.TestCase):
                 self.assertTrue(session.condition.wait_for(lambda: bool(session.recorded_question_answers), timeout=2))
             remote_bridge._refresh_question_answers(session)
             self.assertEqual(query.call_count, 1)
+
+    def test_local_question_scan_does_not_hold_the_store_cache_lock(self):
+        self.question()
+        self.save()
+        store = self.bridge.store
+        scan = store._rollout_question_replies
+        def check(*args):
+            self.assertTrue(store.question_lock.acquire(blocking=False))
+            store.question_lock.release()
+            return scan(*args)
+        with patch.object(store, '_rollout_question_replies', side_effect=check):
+            self.assertTrue(store.question_replies(THREAD))
+
+    def test_progressive_read_holds_only_unverified_old_cards_not_pending_work(self):
+        first, second = self.question()
+        self.save()
+        session = self.bridge.session(THREAD, attach=False, background=True)
+        self.bridge._attach(session)
+        self.assertTrue(session.timeline_view(True)['requests'])
+        replies = self.bridge.store.question_replies(THREAD)
+        started, release, done = threading.Event(), threading.Event(), threading.Event()
+        def read(thread_id):
+            started.set()
+            release.wait(3)
+            return replies
+        def fetch():
+            self.bridge.session(THREAD, attach=False, background=True)
+            done.set()
+        with patch.object(self.bridge.store, 'question_replies', side_effect=read) as query:
+            worker = threading.Thread(target=fetch)
+            worker.start()
+            try:
+                self.assertTrue(started.wait(2))
+                self.assertTrue(done.wait(.5), 'a history read blocked the foreground')
+                self.assertEqual(session.view()['requests'], [])
+                self.assertEqual(session.timeline_view(True)['requests'], [])
+                self.assertEqual(session.pending_requests()[0]['params']['questions'], [first, second])
+                self.assertTrue(session.has_work())
+                self.bridge.session(THREAD, attach=False, background=True)
+                self.assertEqual(query.call_count, 1)
+            finally:
+                release.set()
+                worker.join(2)
+            with session.condition:
+                self.assertTrue(session.condition.wait_for(lambda: bool(session.recorded_question_answers), timeout=2))
+            self.assertEqual(session.view()['requests'][0]['params']['questions'], [second])
+
+    def test_recheck_saved_answer_at_write_without_scanning_for_unrelated_controls(self):
+        first, second = self.question()
+        self.fixture.state['threadRuntimeStatus'] = {'type': 'active'}
+        self.fixture.state['turns'][-1]['status'] = 'inProgress'
+        self.fixture.state['requests'] = [{'id': 'approval', 'method': 'item/commandExecution/requestApproval',
+                                            'params': {'command': 'echo test', 'cwd': '/workspace'}}]
+        self.save('A normal supplemental message')
+        session = self.bridge.session(THREAD)
+        card = session.pending_requests()[-1]
+        self.save()
+        store = self.bridge.store
+        with patch.object(store, 'question_replies', wraps=store.question_replies) as query:
+            self.bridge.respond(THREAD, 'approval', {'decision': 'accept'})
+            self.bridge.send(THREAD, 'extra', str(uuid.uuid4()), 'steer')
+            query.assert_not_called()
+            calls = len(self.fixture.requests)
+            with self.assertRaises(ValueError):
+                self.bridge.respond(THREAD, card['id'], {'answers': {q['id']: ['Yes'] for q in (first, second)}})
+            self.assertEqual(len(self.fixture.requests), calls)
+            query.assert_called_once_with(THREAD)
+            self.bridge.respond(THREAD, card['id'], {'answers': {second['id']: ['Yes']}})
+            self.assertEqual(query.call_count, 2)
+            self.assertEqual(self.fixture.requests[-1]['method'], 'thread-follower-steer-turn')
+
+    def test_late_old_read_cannot_hide_a_fresh_card_or_replace_reconnected_evidence(self):
+        questions = self.question()
+        self.fixture.state['threadRuntimeStatus'] = {'type': 'active'}
+        self.fixture.state['turns'] = [dict(self.fixture.state['turns'][0], status='inProgress', _itemsComplete=True)]
+        self.save()
+        session = self.bridge.session(THREAD, attach=False, background=True)
+        self.bridge._attach(session)
+        old = session.question_read_lock
+        replies = self.bridge.store.question_replies(THREAD)
+        replies[0]['turnId'] = 'question'
+        started, release = threading.Event(), threading.Event()
+        def read(thread_id):
+            started.set()
+            release.wait(3)
+            return replies
+        with patch.object(self.bridge.store, 'question_replies', side_effect=read):
+            try:
+                self.bridge.session(THREAD, attach=False, background=True)
+                self.assertTrue(started.wait(2))
+                self.assertEqual(session.view()['requests'][0]['params']['questions'], questions)
+                self.bridge._invalidate(session, 'disconnected')
+                self.bridge._attach(session)
+                self.assertIsNot(session.question_read_lock, old)
+            finally:
+                release.set()
+            with old:
+                self.assertFalse(session.recorded_question_answers)
+        self.assertEqual(session.view()['requests'][0]['params']['questions'], questions)
+
+    def test_unstable_history_cannot_revive_an_answer_or_authorize_a_write(self):
+        questions = self.question()
+        self.save()
+        session = self.bridge.session(THREAD)
+        request = session.pending_requests()[0]
+        with patch.object(self.bridge.store, 'question_replies', side_effect=ValueError('/private/rollout')):
+            self.assertEqual(self.bridge.view(THREAD)['requests'][0]['params']['questions'], questions[1:])
+            with self.assertRaisesRegex(ValueError, '^暂时无法核对问题状态，请刷新后再试$'):
+                self.bridge.respond(THREAD, request['id'], {'answers': {questions[1]['id']: ['Yes']}})
+        self.assertFalse(self.bridge.submissions)
+
+    def test_reply_reader_preserves_split_markers_and_skips_oversized_tool_continuations(self):
+        questions = self.question()
+        path = self.save()
+        meta, started, answer, _ = path.read_bytes().split(b'\n', 3)
+        with path.open('wb') as stream:
+            stream.write(meta + b'\n')
+            for entry, marker in [(started, b'task_started'), (answer, b'send_user_message_question_reply')]:
+                pad = 1024 * 1024 - entry.index(marker) - 3
+                stream.write(b' ' * (pad - 1) + b'\n' + entry + b'\n')
+            stream.write(b'x' * (2 * 1024 * 1024) + answer.replace(b',0]', b',1]') + b'\n')
+        self.assertEqual(self.bridge.view(THREAD)['requests'][0]['params']['questions'], questions[1:])
+
+    def test_legacy_partial_card_can_be_answered_before_first_gateway_view(self):
+        first, second = self.question()
+        self.save()
+        card = async_requests(self.fixture.state)[0]
+        self.bridge.respond(THREAD, card['id'], {'answers': {second['id']: ['Yes']}})
+        self.assertEqual(self.fixture.requests[-1]['method'], 'thread-follower-start-turn')
 
 
 if __name__ == '__main__':

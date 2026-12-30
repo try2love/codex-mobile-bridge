@@ -1146,30 +1146,35 @@ class SessionStore:
         stamps = tuple(Path(segment[0]).stat().st_ctime_ns for segment in segments)
         index_stamps = self._question_index_stamp()
         key = (thread_id, tuple(tuple(segment) for segment in segments), stamps, index_stamps)
-        with self.question_lock:
-            # On supported Windows Python versions ctime is creation time, not
-            # content-change time. Re-read candidates there after an edit.
-            cacheable = sys.platform != 'win32'
-            if cacheable and key in self.question_cache:
-                self.question_cache.move_to_end(key)
-                return copy.deepcopy(self.question_cache[key])
-            turns = self._indexed_question_replies(thread_id, segments[-1])
-            if turns is None:
-                turns = self._rollout_question_replies(thread_id, segments)
-            # A changed source cannot publish answers from an abandoned branch.
-            try:
-                current = self.transfer_snapshot(thread_id)
-            except sqlite3.Error as exc:
-                raise StoreUnavailable('Native question reply index is unavailable') from exc
-            if (current.get('segments') != segments or
-                    tuple(Path(segment[0]).stat().st_ctime_ns for segment in segments) != stamps or
-                    self._question_index_stamp() != index_stamps):
-                raise ValueError('Question reply source changed during read')
-            if cacheable:
+        # Windows ctime can be creation time. Never trust it after an edit.
+        # Serialize only the shared LRU, never unrelated sessions' disk reads.
+        cacheable = sys.platform != 'win32'
+        if cacheable:
+            with self.question_lock:
+                cached = self.question_cache.get(key)
+                if cached is not None:
+                    self.question_cache.move_to_end(key)
+            if cached is not None:
+                return copy.deepcopy(cached)
+        turns = self._indexed_question_replies(thread_id, segments[-1])
+        if turns is None:
+            turns = self._rollout_question_replies(thread_id, segments)
+        # A changed source cannot publish answers from an abandoned branch.
+        try:
+            current = self.transfer_snapshot(thread_id)
+        except sqlite3.Error as exc:
+            raise StoreUnavailable('Native question reply index is unavailable') from exc
+        if (current.get('segments') != segments or
+                tuple(Path(segment[0]).stat().st_ctime_ns for segment in segments) != stamps or
+                self._question_index_stamp() != index_stamps):
+            raise ValueError('Question reply source changed during read')
+        if cacheable:
+            with self.question_lock:
                 self.question_cache[key] = turns
-            while len(self.question_cache) > 8:
-                self.question_cache.popitem(last=False)
+                while len(self.question_cache) > 8:
+                    self.question_cache.popitem(last=False)
             return copy.deepcopy(turns)
+        return turns
 
     def _question_index_stamp(self):
         result = []
@@ -1213,6 +1218,34 @@ class SessionStore:
             return None
 
     @staticmethod
+    def _question_records(stream, remaining):
+        # Screen whole blocks in C. Restart at an unfinished line so a marker
+        # split over the boundary cannot lose a turn or an accepted answer.
+        while remaining:
+            block = stream.read(min(remaining, 1024 * 1024))
+            if not block:
+                raise ValueError('Question reply source changed during read')
+            end = block.rfind(b'\n') + 1
+            if not end:
+                # Same oversized tool-row policy as the line reader. Never
+                # interpret a continuation containing quoted JSON as a record.
+                remaining -= len(block)
+                while remaining:
+                    tail = stream.readline(min(remaining, 1024 * 1024))
+                    if not tail:
+                        raise ValueError('Question reply source changed during read')
+                    remaining -= len(tail)
+                    if tail.endswith(b'\n'):
+                        break
+                continue
+            remaining -= end
+            if end < len(block):
+                stream.seek(end - len(block), 1)
+            if b'"task_started"' in block or b'send_user_message_question_reply' in block:
+                yield from _records(line for line in block[:end].split(b'\n')
+                                    if b'"task_started"' in line or b'send_user_message_question_reply' in line)
+
+    @staticmethod
     def _rollout_question_replies(thread_id, segments):
         turns, current = {}, None
         for name, dev, ino, size, modified, end in segments:
@@ -1221,16 +1254,7 @@ class SessionStore:
                 stamp = os.fstat(stream.fileno())
                 if (stamp.st_dev, stamp.st_ino) != (dev, ino) or stamp.st_size < size:
                     raise ValueError('Question reply source changed during read')
-                while stream.tell() < end:
-                    line = stream.readline(min(end - stream.tell(), 1024 * 1024))
-                    if not line.endswith(b'\n'):
-                        # Large tool outputs are irrelevant to accepted replies.
-                        while line and not line.endswith(b'\n') and stream.tell() < end:
-                            line = stream.readline(min(end - stream.tell(), 1024 * 1024))
-                        continue
-                    if b'"task_started"' not in line and b'send_user_message_question_reply' not in line:
-                        continue
-                    record = next(_records([line]), {})
+                for record in SessionStore._question_records(stream, end):
                     payload = record.get('payload') or {}
                     if not isinstance(payload, dict):
                         continue

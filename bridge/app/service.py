@@ -40,7 +40,7 @@ from bridge.clients.desktop_app import DesktopApp
 from bridge.clients.codex.transport import ipc_endpoint
 from bridge.clients.codex.native_queue import read_native_queue
 from bridge.clients.codex.prediction_options import PredictionOptions, valid_suggestion, CHANGED as PREDICTION_CHANGED
-from bridge.features.sessions.model import apply_patches, attachment_prompt, computer_use_approval, context_usage, items_array, normalize_state, normalize_request, ordered_turns, visible_window_item, pending_requests, prediction_turn, async_requests, async_question_answers, observe_async_questions, request_id, resumable_turn, user_display_text, merge_saved_message_times, prepend_saved_process
+from bridge.features.sessions.model import apply_patches, attachment_prompt, computer_use_approval, context_usage, items_array, normalize_state, normalize_request, ordered_turns, visible_window_item, pending_requests, prediction_turn, async_requests, async_question_answers, observe_async_questions, request_id, resumable_turn, user_display_text, merge_saved_message_times, prepend_saved_process, turn_items_complete
 from bridge.features.sessions.store import SessionStore, StoreUnavailable, persisted_submission_ids
 from bridge.features.workspace.files import artifact_paths, referenced_model_images, host_file_links, visualization_files, visualization_paths
 from bridge.features.workspace.visualize import identifier as visualization_id, read_source as read_visualization
@@ -119,10 +119,7 @@ class LiveSession:
         self.saved_metadata = None
         self.recorded_context_usage = None
         self.context_usage_revision = None
-        self.recorded_question_answers = {}
-        self.question_window = {}
-        self.question_read_lock = threading.Lock()
-        self.question_retry_at = 0
+        self.reset_question_checks()
         self.saved_title = None
         self.next_title_read = 0
         self.saved_file_changes = {}
@@ -333,6 +330,17 @@ class LiveSession:
         requests = pending_requests(self.state or {}, question_answers=self.question_answers(), question_window=self.question_window)
         return self.question_skips.project(self.id, requests) if self.question_skips else requests
 
+    def reset_question_checks(self):
+        # Retire the old reader with its owner, including disconnect/rejoin
+        # under an identical owner ID. Late reads hold the retired lock.
+        self.question_read_lock = threading.Lock()
+        self.question_window = {}
+        self.recorded_question_answers = {}
+        self.question_checked = set()
+        self.question_verifying = set()
+        self.question_retry_at = 0
+        self.question_revision = None
+
     def question_answers(self):
         # A rollback removing a native turn immediately removes its evidence.
         return {answer for turn in ordered_turns(self.state or {})
@@ -348,7 +356,8 @@ class LiveSession:
             source = (self.state if self.connected else self.history_state or self.state) or {"id": self.id}
             result = normalize_state(source, self.connected,
                                      image_cache=self.tool_image_cache, item_limit=item_limit, process_bodies=process_bodies,
-                                     question_answers=self.question_answers(), question_window=self.question_window)
+                                     question_answers=self.question_answers() | self.question_verifying,
+                                     question_window=self.question_window)
             if (self.connected and self.tail_check.replies and self.tail_check.binding[0] == self.prediction_binding()):
                 integrity.apply_replies(result['turns'], self.tail_check.replies, source)
             if result['title'] == '未命名聊天' and self.saved_title:
@@ -2936,6 +2945,8 @@ class Bridge:
                     not session.native_attaching and not (session.runtime == 'cli' and session.connected)):
                 return
             newly_connected = not session.connected or session.runtime != 'cli'
+            if newly_connected:
+                session.reset_question_checks()
             session.question_window = {}
             session.state = state
             if state.get('modelProvider'):
@@ -3800,7 +3811,7 @@ class Bridge:
         self.store.get(thread_id)
         return self.uploads.preview(thread_id, identifier, variant)
 
-    def session(self, thread_id, attach=True, background=False, force=False):
+    def session(self, thread_id, attach=True, background=False, force=False, *, refresh_questions=True):
         uuid.UUID(thread_id)
         with self.lock:
             session = self.live.get(thread_id)
@@ -3813,7 +3824,8 @@ class Bridge:
             if attach:
                 self._refresh_async(session, force)
                 self._refresh_saved_async(session)
-            self._refresh_question_answers(session)
+            if refresh_questions:
+                self._refresh_question_answers(session, background=True)
             return session
         if attach and not session.connected:
             self._attach(session)
@@ -3823,40 +3835,85 @@ class Bridge:
                 if (session.state is None and session.history_state is None) or session.activity_only or (session.origin in ('cli', 'ide') and session.runtime == 'desktop' and session.saved_view is None):
                     session.set_history(fallback)
                     session.activity_only = False
-        self._refresh_question_answers(session)
+        if refresh_questions:
+            self._refresh_question_answers(session)
         return session
 
-    def _refresh_question_answers(self, session):
+    def _refresh_question_answers(self, session, *, background=False, maintenance=False, verify=False):
         # Old running hosts cannot be upgraded without interrupting their App.
         # Reconcile their bounded question window against native saved replies;
         # never mutate the revisioned stream or replay an answer.
         with session.condition:
-            if not session.connected or not async_requests(session.state or {}, question_window=session.question_window):
+            if not session.connected:
+                if verify:
+                    raise ValueError('请先连接原会话')
                 return
+            requests = async_requests(session.state or {}, question_window=session.question_window)
+            if not requests:
+                return
+            ids = {q['id'] for request in requests for q in request['params']['questions']}
             remote = isinstance(self.store, RemoteStore)
-            if remote and time.monotonic() < session.question_retry_at:
+            # A write must recheck the native evidence even during an SSH
+            # read cooldown. Only presentation reads may finish asynchronously.
+            background = not verify and (background or maintenance or remote)
+            if background and time.monotonic() < session.question_retry_at and (remote or ids == session.question_checked):
                 return
-        if not session.question_read_lock.acquire(blocking=False):
+            turns = ordered_turns(session.state)
+            binding = session.prediction_binding(), tuple(turn.get('turnId') for turn in turns)
+            revision = binding, session.revision
+            if maintenance and not remote and revision == session.question_revision and ids == session.question_checked:
+                return
+            guard = session.question_read_lock
+        if not guard.acquire(blocking=not background):
             return
+        if background and not remote:
+            with session.condition:
+                if guard is not session.question_read_lock:
+                    guard.release()
+                    return
+                # Hold unverified historical cards only in the presentation.
+                # has_work() and control checks must still see every pending card.
+                fresh = set()
+                if (turns[-1].get('status') == 'inProgress' and turns[-1].get('_itemsComplete') is True
+                        and turn_items_complete(turns[-1])):
+                    fresh = {q['id'] for request in async_requests({'turns': [turns[-1]]})
+                             for q in request['params']['questions']}
+                session.question_verifying = ids - session.question_checked - fresh
+                if session.question_verifying and session.timeline_source is not None:
+                    session.changed()
         def read():
             try:
                 try:
                     saved = self.store.question_replies(session.id)
                     answers = {turn['turnId']: async_question_answers(turn) for turn in saved}
                 except (OSError, ValueError, KeyError, RemoteUnavailable, StoreUnavailable):
-                    # Unavailable or changed native history does not prove an answer.
-                    answers = {}
+                    answers = None
                 with session.condition:
-                    if session.recorded_question_answers != answers:
-                        session.recorded_question_answers = answers
-                        session.changed()
-            finally:
-                with session.condition:
+                    current = session.prediction_binding(), tuple(turn.get('turnId') for turn in ordered_turns(session.state or {}))
+                    if guard is not session.question_read_lock or not session.connected or current != binding:
+                        if guard is session.question_read_lock and session.question_verifying:
+                            session.question_verifying = set()
+                            session.changed()
+                        if verify:
+                            raise ValueError('会话已变化，请刷新后再回答')
+                        return
+                    # Failed reads cannot discard accepted replies. A successful
+                    # read, including an empty one after rollback, replaces them.
                     session.question_retry_at = time.monotonic() + 3
-                session.question_read_lock.release()
-        if remote:
-            # SSH persistence reads must not delay the chat response or the
-            # maintenance of unrelated local sessions during a network timeout.
+                    session.question_checked = ids
+                    session.question_revision = revision if answers is not None else None
+                    changed = bool(session.question_verifying)
+                    session.question_verifying = set()
+                    if answers is not None and session.recorded_question_answers != answers:
+                        session.recorded_question_answers = answers
+                        changed = True
+                    if changed:
+                        session.changed()
+                    if verify and answers is None:
+                        raise ValueError('暂时无法核对问题状态，请刷新后再试')
+            finally:
+                guard.release()
+        if background:
             threading.Thread(target=read, daemon=True, name='saved-question-replies').start()
         else:
             read()
@@ -4402,9 +4459,9 @@ class Bridge:
             if (plan and plan['before']['id'] == thread_id and record.get('phase') == 'complete'
                     and record.get('providerPhase') == 'authorized'):
                 return self._activate_cli_recovery(thread_id, plan)
-        session = (self.session(thread_id, background=True, attach=False)
-                   if _ssh_desktop or _transport_rebuilt or _joined_probe is not None else
-                   self.session(thread_id, background=True))
+        session = self.session(thread_id, background=True,
+                               attach=not (_ssh_desktop or _transport_rebuilt or _joined_probe is not None),
+                               refresh_questions=allow_ide_resume)
         with session.condition:
             if _joined_probe is not None and _joined_probe != (session, session.connection_epoch):
                 raise IPCError('会话连接已变化，请重新连接。')
@@ -4753,7 +4810,9 @@ class Bridge:
                         reason = 'owner_identity_mismatch'
                         raise ValueError("Desktop owner identity mismatch")
                 newly_connected = not session.connected or session.runtime != 'desktop'
-                session.question_window = observe_async_questions(state, {} if newly_connected else session.question_window)
+                if newly_connected:
+                    session.reset_question_checks()
+                session.question_window = observe_async_questions(state, session.question_window)
                 session.state = state
                 session.composer_prediction = self._prediction_hint(session, params) if params.get('composerPrediction') else None
                 generation = getattr(self.ipc, 'hosted_generation', None)
@@ -4811,7 +4870,7 @@ class Bridge:
             session.connected = False
             session.composer_prediction = None
             session.connection_epoch += 1
-            session.question_window = {}
+            session.reset_question_checks()
             if reason in ('desktop_ipc_disconnected', 'desktop_client_disconnected'):
                 # The old route's successful read is no longer a reason to
                 # delay recovery. Allow two ordinary maintenance passes while
@@ -4874,7 +4933,7 @@ class Bridge:
 
     def _maintain_session(self, session):
         if session.viewers > 0 or session.watched:
-            self._refresh_question_answers(session)
+            self._refresh_question_answers(session, maintenance=True)
         # Desktop's automatic naming can update the local index without
         # publishing another conversation patch. Only read the open chat.
         with session.condition:
@@ -6924,6 +6983,8 @@ class Bridge:
                     if any(k.startswith(thread_id + ':') and v['status'] in ('queued', 'unknown')
                            for k, v in self.submissions.items()):
                         raise ValueError('仍有待发送或结果未确认的操作，请先核对')
+            if _async_response is not None:
+                self._refresh_question_answers(session, verify=True)
             with session.condition:
                 if _resume_turn is not None and (not session.connected or session.activating or session.connecting or
                         session.state is None or session.runtime not in ('desktop', 'cli') or
@@ -7273,17 +7334,19 @@ class Bridge:
             raise ValueError('跳过问题的请求无效')
         question_id = response['questionId']
         # This only changes gateway presentation; it never activates a native owner.
-        session = self.session(thread_id, attach=False)
-        with session.action_lock, session.condition:
+        session = self.session(thread_id, attach=False, refresh_questions=False)
+        with session.action_lock:
             if not self.question_skips.contains(thread_id, request_id, question_id):
-                if not session.connected:
-                    raise ValueError('请先连接原会话')
-                pending = next((r for r in async_requests(session.state, question_answers=session.question_answers(), question_window=session.question_window)
-                                if r['id'] == request_id), None)
-                if not pending or question_id not in {q['id'] for q in pending['params']['questions']}:
-                    raise ValueError('此请求已处理或已过期')
-                self.question_skips.skip(thread_id, request_id, question_id)
-                session.changed()
+                self._refresh_question_answers(session, verify=True)
+                with session.condition:
+                    if not session.connected:
+                        raise ValueError('请先连接原会话')
+                    pending = next((r for r in async_requests(session.state, question_answers=session.question_answers(), question_window=session.question_window)
+                                    if r['id'] == request_id), None)
+                    if not pending or question_id not in {q['id'] for q in pending['params']['questions']}:
+                        raise ValueError('此请求已处理或已过期')
+                    self.question_skips.skip(thread_id, request_id, question_id)
+                    session.changed()
             return {'status': 'skipped', 'questionId': question_id}
 
     @staticmethod
@@ -7313,6 +7376,15 @@ class Bridge:
         with session.condition:
             async_pending = next((r for r in session.pending_requests() if r["id"] == request_id and r["method"] == "bridge/requestUserInputAsync"), None)
             active = (session.state or {}).get("threadRuntimeStatus", {}).get("type") == "active"
+            cold = not session.question_checked
+        if (async_pending and cold and isinstance(response.get('answers'), dict)
+                and set(response['answers']) < {q['id'] for q in async_pending['params']['questions']}):
+            # An older client can answer a partial card immediately after
+            # reconnecting, before this gateway has published its first view.
+            self._refresh_question_answers(session, verify=True)
+            with session.condition:
+                async_pending = next((r for r in session.pending_requests() if r['id'] == request_id
+                                      and r['method'] == 'bridge/requestUserInputAsync'), None)
         if async_pending:
             text = self._async_reply_text(async_pending, response)
             submission = str(uuid.uuid5(uuid.UUID(thread_id), request_id + text))
