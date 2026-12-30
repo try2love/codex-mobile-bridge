@@ -260,6 +260,7 @@
   }
   // The native shell only accepts published addresses and verifies the chosen peer again.
   function channelState(action = 'read') {
+    if(action==='mode:manual'||action.startsWith('pick:'))window.BridgeChannelLink?.check?.('manual');
     try {
       const raw = window.prompt('codexbridge-channels:__BRIDGE_CLIPBOARD_TOKEN__', action);
       return raw ? JSON.parse(raw) : {};

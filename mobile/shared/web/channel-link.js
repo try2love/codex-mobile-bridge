@@ -19,7 +19,7 @@
   const native = action => window.prompt('codexbridge-channels:__BRIDGE_CLIPBOARD_TOKEN__',action);
   let confirmAt=0, trafficVersion=0, proofTrafficVersion=0;
   let nextLanCheck=0, lastProof=-Infinity, lastTraffic=-Infinity, lastReport=-Infinity;
-  let knownLan=new Set(), recovery=null, retryLan=0, pendingNetwork=false, proofRoute=0, entered=false;
+  let knownLan=new Set(), recovery=null, retryLan=0, manualUntil=0, pendingNetwork=false, proofRoute=0, entered=false;
   const foreground=()=>!window.BridgeCloudWorkbench&&!document.hidden&&window.BridgeChatForeground!==false;
   function lan(address){
     try{
@@ -29,7 +29,7 @@
   }
   // Only native challenge timings are comparable. The duration of a file
   // transfer or a busy provider's response is not a network measurement.
-  const samples=new Map();
+  const samples=new Map(), retries=new Set();
   let activeAddress,routeVersion=0,lastSwitch=-Infinity,nextAdaptive=0,lastEvent=-Infinity;
   function menuState(){
     try{
@@ -55,7 +55,24 @@
     return {cost,slow};
   }
   function stopRecovery(){
+    recovery=null;manualUntil=0;retries.clear();clearTimeout(retryLan);
+  }
+  function retryFailed(){
+    if(!retries.size)return;
+    // Wait out the native duplicate guard. A new catalog may add its own
+    // failures; retry the union just once, intersected with live routes.
+    retryLan=setTimeout(()=>{
+      if(foreground()&&!preview&&!down)autoRoute('prefer',menuState(),'retry');
+    },3200);
+  }
+  function finishAttempt(attempt){
+    if(attempt!==recovery)return;
     recovery=null;clearTimeout(retryLan);
+    if(!attempt.catalog){retryFailed();return;}
+    retryLan=setTimeout(()=>{
+      if(foreground()&&!preview&&!down)autoRoute('prefer',menuState(),'catalog');
+      if(!recovery)retryFailed();
+    },0);
   }
   function improves(menu,url,candidate){
     if(!candidate||performance.now()-lastSwitch<30000)return false;
@@ -68,9 +85,9 @@
     return lan(url)&&candidate.cost<=Math.max(80,(current?.cost??0)*0.8);
   }
   function sample(url,ms){
-    if(!foreground())return false;
+    if(!foreground()||performance.now()<manualUntil)return false;
     const menu=menuState();
-    if(!menu?.rows.some(row=>row.url===url)||menu.mode!=='auto'||menu.settling||preview||url===menu.current||!menu.localNetwork)return false;
+    if(!menu?.rows.some(row=>row.url===url)||menu.mode!=='auto'||menu.settling||preview||recovery?.winner||url===menu.current||!menu.localNetwork)return false;
     const candidate=measure(url,ms);
     const success=Number.isFinite(ms)&&ms>=0&&ms<=120000;
     const better=success&&improves(menu,url,candidate);
@@ -80,23 +97,23 @@
       const attempt=recovery;
       // The first proof can be slow. Keep the other candidates in this
       // race until one qualifies. A slow reply is not a total outage.
-      if(success&&(ms<300||better)){recovery=null;return true;}
+      if(better||(attempt.restore&&success&&ms<300)){
+        // Native cookie validation and peer creation happen before prepare.
+        // Preserve their ticket across catalog refreshes, but only briefly.
+        clearTimeout(retryLan);attempt.pending=new Set([url]);attempt.winner=url;attempt.until=performance.now()+5000;
+        retryLan=setTimeout(()=>finishAttempt(attempt),5000);
+        return true;
+      }
       if(success)attempt.reachable=true;
       if(!attempt.pending.size){
-        recovery=null;
-        if(attempt.catalog||(!attempt.reachable&&attempt.retry)){
-          // New routes need no cooldown. A failed sweep must wait for the
-          // native three-second duplicate guard before trying once more.
-          retryLan=setTimeout(()=>{
-            if(foreground()&&!preview&&!down)autoRoute('prefer',menuState(),attempt.catalog?'catalog':'retry',attempt.retry);
-          },attempt.catalog?0:3200);
-        }
+        if(!attempt.reachable&&attempt.retry)for(const failed of attempt.retry)retries.add(failed);
+        finishAttempt(attempt);
       }
     }
     return better;
   }
-  function autoRoute(reason,menu=menuState(),restore,retryTargets){
-    if(!menu||!foreground())return;
+  function autoRoute(reason,menu=menuState(),restore){
+    if(!menu||!foreground()||performance.now()<manualUntil)return;
     // Do not stage a candidate that the pending native network event
     // would invalidate, or consume its three-second duplicate guard.
     if(menu.settling&&!down){nextLanCheck=performance.now()+1000;return;}
@@ -120,29 +137,35 @@
       url!==menu.current && (lan(url)?menu.localNetwork:!prefer&&lan(menu.current)));
     if(prefer){
       const available=new Set(targets);
-      if(restore==='retry')targets=targets.filter(url=>retryTargets.includes(url));
+      if(restore==='retry')targets=targets.filter(url=>retries.has(url));
       if(restore==='catalog'){
         targets=targets.filter(url=>!knownLan.has(url));
         if(recovery){
           for(const url of recovery.pending)if(!available.has(url))recovery.pending.delete(url);
-          if(!recovery.pending.size)recovery=null;
+          if(!recovery.pending.size||performance.now()>=recovery.until)recovery=null;
         }
         if(!targets.length){knownLan=available;return;}
         // A new native race invalidates the previous ticket. Let eligible
         // probes finish before trying additions to the verified catalog.
-        if(recovery){recovery.catalog=true;return;}
+        if(recovery){
+          const attempt=recovery;
+          if(!attempt.winner&&!attempt.catalog)retryLan=setTimeout(()=>finishAttempt(attempt),attempt.until-performance.now());
+          attempt.catalog=true;return;
+        }
       }
       knownLan=available;nextLanCheck=performance.now()+90000;
     }
-    stopRecovery();
+    if(restore==='catalog')clearTimeout(retryLan);else stopRecovery();
     if(targets.length){
-      if(prefer&&restore)recovery={pending:new Set(targets),retry:restore==='retry'?null:targets};
+      const recoveryProbe=prefer&&!!restore;
+      recovery={pending:new Set(targets),until:performance.now()+12000,restore:recoveryProbe,
+        retry:recoveryProbe&&restore!=='retry'?targets:null};
       native(reason+':'+JSON.stringify(targets));
     }
     else if(first)native('unreachable');
   }
   function preferLan(menu,entry=false){
-    if(!foreground()||performance.now()<nextLanCheck||down||preview||lan(activeAddress||target))return;
+    if(!foreground()||performance.now()<Math.max(nextLanCheck,manualUntil)||down||preview||lan(activeAddress||target))return;
     menu??=menuState();
     // Legacy and newly paired views may have no route catalog. Do not
     // invoke the native prompt on each response while waiting for binding.
@@ -259,6 +282,7 @@
     get address(){return target;},
     get alternate(){return !!current;},
     get down(){return down;},
+    get switching(){return !!recovery&&foreground()&&performance.now()<recovery.until;},
     start(){
       // ArkWeb injects this script before the cloud host establishes its authenticated fetch.
       if(window.BridgeCloudWorkbench||window.fetch===routed)return;
@@ -282,6 +306,7 @@
     },
     check(reason){
       if(window.BridgeCloudWorkbench)return;
+      if(reason==='manual'){preview?.cancel();stopRecovery();manualUntil=performance.now()+12000;return;}
       const renew=reason==='network'||reason==='foreground';
       if(!foreground()){if(renew||reason==='bound')pendingNetwork=true;return;}
       if(renew){
@@ -290,7 +315,7 @@
         nextLanCheck=0;confirmAt=0;backoff=3000;lastRace=0;failures=0;
         autoRoute('network');
       }
-      if(preview)return;
+      if(preview){if(reason==='bound'&&recovery)recovery.catalog=true;return;}
       if(reason==='bound'){
         // First verified public entry may win the cold-start race. Restore
         // LAN in place as soon as the authenticated document is ready.
@@ -336,10 +361,13 @@
     prepare(next,nonce,device){
       if(window.BridgeCloudWorkbench)return;
       if(preview){preview.cancel();preview=null;}
+      if(recovery?.pending.has(next)){
+        clearTimeout(retryLan);recovery.until=performance.now()+10000;
+      }else stopRecovery();
       const peer={pending:0,next,nonce};preview=peer;peers.add(peer);
       const matches=a=>typeof csrf!=='undefined'&&csrf&&a.csrf===csrf;
       let deadline;const detach=()=>{clearTimeout(deadline);window.removeEventListener('message',ready);};
-      const reject=()=>{if(preview!==peer)return;detach();preview=null;reap(peer);native('failed:'+nonce);};
+      const reject=()=>{if(preview!==peer)return;detach();preview=null;reap(peer);native('failed:'+nonce);if(recovery)finishAttempt(recovery);};
       const commit=()=>{
         if(preview!==peer)return;
         if(native('ready:'+nonce)!=='accepted'){reject();return;}

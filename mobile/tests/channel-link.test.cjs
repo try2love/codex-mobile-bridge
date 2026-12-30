@@ -504,3 +504,82 @@ test('a winner based on a large measured gain cancels a queued catalog probe',()
   f.advance(1);
   assert.equal(f.preferences().length,1,'an accepted peer retains the native ticket while being staged');
 });
+
+test('catalog refresh preserves the approved candidate until the native peer starts or staging expires',async()=>{
+  const late='https://10.0.0.2:8788';
+  for(const finish of ['commit','timeout','network','manual','reject']){
+    const f=handoverFixture(pub);
+    f.link.check('network');f.link.result(1,true,60);
+    assert.equal(f.link.sample(lan,20),true);
+    f.menu.rows.push({url:late});f.link.check('bound');
+    f.advance(3000);f.link.check('bound');
+    assert.equal(f.preferences().length,1,'a catalog must not invalidate the approved ticket');
+    if(finish==='commit')await f.move(lan);
+    if(finish==='network'){f.link.check('network');assert.equal(f.preferences().length,2);}
+    if(finish==='manual')f.menu.mode='manual';
+    if(finish==='reject'){
+      f.window.BridgeDirect.send=async()=>new Response('{"authenticated":false}');
+      await f.move(lan);f.advance(1);
+      assert.equal(f.preferences().length,2,'a rejected peer frees the slot promptly');
+    }
+    f.advance(3000);
+    const targets=finish==='network'?[lan,late]:['timeout','reject'].includes(finish)?[late]:null;
+    assert.deepEqual(f.preferences(),[[lan],...targets?[targets]:[]].map(set=>'prefer:'+JSON.stringify(set)),finish);
+  }
+});
+
+test('one retry includes the previously failed LAN if a catalog update arrived during the delay',()=>{
+  const late='https://10.0.0.2:8788';
+  for(const retain of [true,false]){
+    const f=handoverFixture(pub);
+    f.link.check('network');f.link.result(1,true,60);f.link.sample(lan,-1);
+    f.menu.rows.push({url:late});f.link.check('bound');
+    f.link.sample(late,-1);
+    if(!retain)f.menu.rows=f.menu.rows.filter(row=>row.url!==lan);
+    f.advance(3300);
+    assert.deepEqual(f.preferences(),[[lan],[late],retain?[lan,late]:[late]].map(set=>'prefer:'+JSON.stringify(set)));
+    f.link.sample(lan,-1);f.link.sample(late,-1);
+    f.advance(10000);
+    assert.equal(f.preferences().length,3);
+  }
+});
+
+test('the switching hint covers only active automatic candidates and never reads the native menu',async()=>{
+  const f=handoverFixture(lan);
+  assert.equal(f.link.switching,false);
+  f.menu.localNetwork=false;f.link.check('network');
+  assert.equal(f.link.switching,true,'Wi-Fi loss has enabled public alternatives');
+  await f.move(pub);assert.equal(f.link.switching,false);
+  f.menu.localNetwork=true;f.link.check('network');
+  assert.equal(f.link.switching,true);
+  f.link.sample(lan,12);assert.equal(f.link.switching,true);
+  const prompt=f.window.prompt;f.window.prompt=()=>assert.fail('reading a hint must not perform a native prompt');
+  f.document.hidden=true;assert.equal(f.link.switching,false);
+  f.document.hidden=false;assert.equal(f.link.switching,true);
+  f.window.prompt=prompt;f.link.check('manual');assert.equal(f.link.switching,false);
+  f.menu.mode='manual';f.link.check('network');assert.equal(f.link.switching,false);
+  f.menu.mode='auto';f.menu.rows=[{url:pub}];f.link.check('network');assert.equal(f.link.switching,false);
+  f.menu.rows.push({url:lan});f.link.check('bound');assert.equal(f.link.switching,true);
+  f.link.sample(lan,-1);assert.equal(f.link.switching,false,'no automatic handoff while waiting for a retry');
+  f.advance(3300);assert.equal(f.link.switching,true);
+  f.advance(13000);assert.equal(f.link.switching,false,'lost callbacks cannot hold up live updates forever');
+});
+
+test('a user pick reserves priority over automatic catalog races without reporting automatic switching',async()=>{
+  const f=handoverFixture(pub);
+  f.link.check('network');f.link.result(1,true,45);f.link.sample(lan,15);
+  f.link.check('manual');f.menu.rows.push({url:'https://10.0.0.8:8788'});f.link.check('bound');
+  assert.equal(f.link.switching,false);assert.equal(f.preferences().length,1);
+  f.link.check('network');
+  assert.equal(f.preferences().length,2,'a new network always takes precedence over the old path');
+});
+
+test('a missing original probe cannot strand catalog additions for the idle interval',()=>{
+  const f=handoverFixture(pub),late='https://10.0.0.2:8788';
+  f.link.check('network');f.link.result(1,true,50);
+  f.menu.rows.push({url:late});f.link.check('bound');
+  f.advance(1000);f.link.check('bound');
+  assert.equal(f.preferences().length,1);
+  f.advance(11001);
+  assert.deepEqual(f.preferences(),[lan,late].map(url=>'prefer:'+JSON.stringify([url])));
+});
