@@ -70,17 +70,19 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   root.setVisibility(View.VISIBLE);
  }
  void reconnectOffline(String address,String gateway,String identity,String session,JSONObject anchor,
-                       java.util.function.BooleanSupplier current,java.util.function.Consumer<String> failure){
+                       java.util.function.BooleanSupplier current,java.util.function.BiConsumer<Runnable,Runnable> confirm,
+                       java.util.function.Consumer<String> failure){
   if(!resumed||!saved().contains(address)||!current.getAsBoolean()){failure.accept(L("暂时无法连接电脑"));return;}
   final int ticket=generation;
   List<String> candidates=new ArrayList<>();
   List<String> enabled=addresses(address);
   if(enabled.contains(address))candidates.add(address);
-  for(String route:enabled)if(!route.equals(address)&&saved().contains(route))candidates.add(route);
+  if(!"manual".equals(prefs.getString(preferenceKey("channel-mode",address),"auto")))
+   for(String route:enabled)if(!route.equals(address)&&saved().contains(route))candidates.add(route);
   worker.execute(()->{
    for(String route:candidates)try{
     CookieManager cookies=CookieManager.getInstance();
-    String snapshot=cookies.getCookie(route+"/");
+    String snapshot=cookies.getCookie(DirectTransport.secure(route)+"/");
     String before=EventClient.sessionCookie(snapshot,route);
     if(before.isEmpty())continue;
     EventClient.OfflineVerification authResult=EventClient.verifyOffline(route,"/api/auth",snapshot);
@@ -90,7 +92,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
      continue;
     }
     JSONObject auth=authResult.value;
-    String after=EventClient.sessionCookie(cookies.getCookie(route+"/"),route);
+    String after=EventClient.sessionCookie(cookies.getCookie(DirectTransport.secure(route)+"/"),route);
     if(!before.equals(after))continue;
     JSONObject scope=auth.optJSONObject("sessionSync");
     if(!auth.optBoolean("authenticated"))continue;
@@ -111,8 +113,14 @@ public final class MainActivity extends Activity implements SharedPreferences.On
     final String destination=requested;
     runOnUiThread(()->{
      if(ticket!=generation||!current.getAsBoolean()||!saved().contains(route)){failure.accept(L("暂时无法连接电脑"));return;}
-     if(!after.equals(EventClient.sessionCookie(CookieManager.getInstance().getCookie(route+"/"),route))){failure.accept(L("登录状态需要验证。请使用原账号重新连接并打开要恢复的会话。"));return;}
-     connect(destination,anchor);
+     confirm.accept(()->{
+      if(ticket!=generation||!current.getAsBoolean()||!saved().contains(route)||!addresses(address).contains(route)||
+         !address.equals(route)&&"manual".equals(prefs.getString(preferenceKey("channel-mode",address),"auto"))){
+       failure.accept(L("暂时无法连接电脑"));return;
+      }
+      if(!after.equals(EventClient.sessionCookie(CookieManager.getInstance().getCookie(DirectTransport.secure(route)+"/"),route))){failure.accept(L("登录状态需要验证。请使用原账号重新连接并打开要恢复的会话。"));return;}
+      connect(destination,anchor);
+     },()->failure.accept(L("暂时无法连接电脑")));
     });
     return;
    }catch(Exception ignored){}
@@ -130,7 +138,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
  private final Runnable channelCatalogTick=new Runnable(){
   public void run(){
    if(!resumed)return;
-   if(offlinePages.showing())offlinePages.networkChanged();else if(web!=null&&offlineBridge.networkAvailable())checkChannels(web.getUrl(),false,"tick");
+   if(!offlinePages.showing()&&web!=null&&offlineBridge.networkAvailable())checkChannels(web.getUrl(),false,"tick");
    homeHandler.postDelayed(this,30000);
   }
  };
@@ -796,13 +804,13 @@ public final class MainActivity extends Activity implements SharedPreferences.On
     }
    }
    final boolean restore=recover;runOnUiThread(()->{
-    if(ticket!=generation||web!=current||!address.equals(origin)||!saved().contains(address))return;
+    if(ticket!=generation||web!=current||!address.equals(origin)||!saved().contains(address)||connectionError!=null||offlinePages.showing())return;
     DeviceBinding.Credential latest=DeviceBinding.load(this,address);
     if(!restore||latest==null||!latest.cookie().equals(saved.cookie())||!before.equals(EventClient.sessionCookie(CookieManager.getInstance().getCookie(DirectTransport.secure(address)+"/"),address))){current.loadUrl(url);return;}
     EventClient.setName(address,saved.name);
     CookieManager.getInstance().setCookie(address+"/",saved.cookie()+"; Path="+GatewayURL.cookiePath(address)+"; HttpOnly; SameSite=Strict; Max-Age=34560000"+(address.startsWith("https://")?"; Secure":""),ok->{
      DeviceBinding.Credential retained=DeviceBinding.load(this,address);
-     if(ticket!=generation||web!=current||!address.equals(origin)||!saved().contains(address)||retained==null||!retained.cookie().equals(saved.cookie())){if(ok&&CookieManager.getInstance().getCookie(DirectTransport.secure(address)+"/")!=null&&CookieManager.getInstance().getCookie(DirectTransport.secure(address)+"/").contains(saved.cookie()))CookieManager.getInstance().setCookie(address+"/",saved.name+"=; Path="+GatewayURL.cookiePath(address)+"; Max-Age=0");return;}
+     if(ticket!=generation||web!=current||!address.equals(origin)||!saved().contains(address)||connectionError!=null||offlinePages.showing()||retained==null||!retained.cookie().equals(saved.cookie())){if(ok&&CookieManager.getInstance().getCookie(DirectTransport.secure(address)+"/")!=null&&CookieManager.getInstance().getCookie(DirectTransport.secure(address)+"/").contains(saved.cookie()))CookieManager.getInstance().setCookie(address+"/",saved.name+"=; Path="+GatewayURL.cookiePath(address)+"; Max-Age=0");return;}
      if(ok){prefs.edit().putString("cookieName:"+address,saved.name).apply();CookieManager.getInstance().flush();MonitorService.bindingsChanged();}
      current.loadUrl(url);
     });
@@ -977,6 +985,21 @@ public final class MainActivity extends Activity implements SharedPreferences.On
    if(ticket!=generation||web!=current)return;
    connectionDeadline=null;showConnectionError(url,true);
   };homeHandler.postDelayed(connectionDeadline,30000);
+ }
+ void watchSavedEntry(String address,String url,WebView view,int ticket){
+  final Runnable deadline=connectionDeadline;
+  java.util.function.BooleanSupplier pending=()->ticket==generation&&resumed&&web==view&&!pageReady&&!navigationFailed&&
+    connectionDeadline==deadline&&connectionError==null&&address.equals(origin)&&saved().contains(address)&&
+    !offlinePages.showing()&&!passwordLoginPending&&!cloudView;
+  homeHandler.postDelayed(()->{
+   if(!pending.getAsBoolean())return;
+   offlinePages.whenReadable(address,()->{
+    if(!pending.getAsBoolean())return;
+    cancelConnectionDeadline();
+    navigationFailed=true;view.stopLoading();
+    showConnectionError(url,true);
+   });
+  },4000);
  }
  void clear(){stopReading();directOpening++;DirectTransport.close(directBase);directBase=null;if(cloudDownloadGrant!=null){cloudDownloadGrant.close();if(downloadTask!=null&&downloadTask.requestHeaders==cloudDownloadGrant)cancelDownload();cloudDownloadGrant=null;}cloudView=false;cloudProfile="";cloudBinding="";cloudArchiveOrigin="";cloudNotificationTarget=null;offlinePages.close();offlineBridge.detach();hideConnectionError();navigationFailed=false;routeTraffic.clear();if(uu!=null)uu.scope="";uuAvailability="checking";hideEntryProgress();pageReady=false;passwordLoginPending=false;rollbackPeer();for(WebView peer:new ArrayList<>(peerViews))closePeer(peer);cancelChannelJobs();dismissGatewayMenu();cancelConnectionDeadline();if(connectionTask!=null){connectionTask.cancel(true);connectionTask=null;}if(preparingUpdate!=null){preparingUpdate.cancel();preparingUpdate=null;}pendingStorage=null;if(routeDiscovery!=null){routeDiscovery.cancel();routeDiscovery=null;}if(files!=null){files.onReceiveValue(null);files=null;fileView=null;}stopComputerChecks();homeStates.clear();addressLists.clear();computerTitles.clear();arrivingVia=null;deferredRoute=null;homeNotifications.clear();resetExitGesture();generation++;if(web!=null){web.stopLoading();web.destroy();web=null;}systemBars.update(pageColor(),pageColor());while(root.getChildCount()>2)root.removeViewAt(2);}
  void home(){userConnectionRequested=false;if(cloud!=null){if(cloudView||cloud.isOpening())cloud.rememberHome();cloud.leave();if(cloudView)cloud.closeView();}clear();header(false);status.setVisibility(View.GONE);ScrollView scroll=new ScrollView(ui.context);scroll.setFillViewport(true);LinearLayout content=column();content.setPadding(dp(20),dp(16),dp(20),dp(24));scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
@@ -1171,7 +1194,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   else if(provider!=null&&provider.matches("codex|claude|deepseek|zcode|antigravity"))target=base+"/?client="+provider+"#cmb-cloud="+authority;
   openDocument(target,target,base,name,profile,archiveOrigin,grant,null);cloudBinding=binding;
  }catch(Exception invalid){if(cloud!=null)cloud.closeView();home();message(invalid.getMessage());}}
- private void openDocument(String url,String targetUrl,String base,String cloudName,String profile,String archiveOrigin,CloudDownloadGrant grant,String local){try{String offlineTarget=url.equals(targetUrl)?null:url;clear();header(true);status.setVisibility(View.VISIBLE);origin=base;directBase=local;pageOrigin=local==null?base:local;passwordLoginPending="login=password".equals(new java.net.URI(url).getRawQuery());cloudView=grant!=null;cloudProfile=cloudView?profile:"";cloudArchiveOrigin=cloudView?archiveOrigin:"";cloudDownloadGrant=grant;if(!cloudView){Set<String> saved=saved();saved.add(origin);prefs.edit().putStringSet("origins",saved).putString("active",origin).apply();}status.setText(L("正在连接 · ")+(cloudView?cloudName:computerName(origin)));
+ private void openDocument(String url,String targetUrl,String base,String cloudName,String profile,String archiveOrigin,CloudDownloadGrant grant,String local){try{boolean savedHome=grant==null&&saved().contains(base)&&url.equals((local==null?base:local)+"/");String offlineTarget=url.equals(targetUrl)?null:url;clear();header(true);status.setVisibility(View.VISIBLE);origin=base;directBase=local;pageOrigin=local==null?base:local;passwordLoginPending="login=password".equals(new java.net.URI(url).getRawQuery());cloudView=grant!=null;cloudProfile=cloudView?profile:"";cloudArchiveOrigin=cloudView?archiveOrigin:"";cloudDownloadGrant=grant;if(!cloudView){Set<String> saved=saved();saved.add(origin);prefs.edit().putStringSet("origins",saved).putString("active",origin).apply();}status.setText(L("正在连接 · ")+(cloudView?cloudName:computerName(origin)));
   FrameLayout viewport=new FrameLayout(this);root.addView(viewport,new LinearLayout.LayoutParams(-1,0,1));web=new WebView(ui.context);web.setBackgroundColor(pageColor());viewport.addView(web,new FrameLayout.LayoutParams(-1,-1));ImageButton menu=icon("ic_more",L("电脑与聊天选项"),()->{});chatMenu=menu;menu.setOnClickListener(v->gatewayMenu(v));FrameLayout.LayoutParams menuPosition=new FrameLayout.LayoutParams(dp(48),dp(48),Gravity.TOP|Gravity.END);menuPosition.topMargin=dp(4);menuPosition.setMarginEnd(dp(8));viewport.addView(menu,menuPosition);final String clipboardToken=UUID.randomUUID().toString();final String appearance=MobileWebScripts.appearance(getAssets()).replace("__BRIDGE_CLIPBOARD_TOKEN__",clipboardToken).replace("__BRIDGE_ROUTE_BOUND__",GatewayChannels.record(prefs,origin)==null?"no":"yes").replace("'__BRIDGE_CONNECTION_NAME__'",JSONObject.quote(cloudView?cloudName:computerName(origin))).replace("'__BRIDGE_NATIVE_LANGUAGE__'",JSONObject.quote(prefs.getString("language",java.util.Locale.getDefault().getLanguage()).startsWith("en")?"en":"zh"));WebSettings s=web.getSettings();s.setJavaScriptEnabled(true);s.setDomStorageEnabled(true);s.setAllowFileAccess(false);s.setAllowContentAccess(true);s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);s.setSupportMultipleWindows(false);s.setUserAgentString(s.getUserAgentString()+" "+mobileUserAgent());CookieManager.getInstance().setAcceptThirdPartyCookies(web,false);
   // Keep the WebView glyph size aligned with the terminal's 6px lower bound.
   s.setMinimumFontSize(6);s.setMinimumLogicalFontSize(6);
@@ -1342,7 +1365,9 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   // Only legacy pages lack a view grant. Download callbacks expose no initiating frame.
   WebView downloadView=web;
   web.setDownloadListener((target,agent,disposition,mime,length)->{if(web==downloadView&&!cloudView&&directBase==null)downloadArtifact(target);});
-  watchConnection(url,web,generation);if(directBase!=null||cloudView||passwordLoginPending)web.loadUrl(url);else loadWithRecovery(base,url,web,generation);monitor();
+  watchConnection(url,web,generation);
+  if(savedHome)watchSavedEntry(base,url,web,generation);
+  if(directBase!=null||cloudView||passwordLoginPending)web.loadUrl(url);else loadWithRecovery(base,url,web,generation);monitor();
  }catch(Exception e){message(e.getMessage());}}
  void renderDownload(){downloadCard.render(downloadTask,savingDownload||choosingDownload!=null,openingDownload,updateSession!=null);}
  void downloadArtifact(String target){

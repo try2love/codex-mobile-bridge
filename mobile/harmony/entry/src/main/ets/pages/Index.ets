@@ -420,13 +420,36 @@ struct Index {
       }
     } finally { if (revision === this.webBackRevision) { this.webBackPending = false; } }
   }
-  private cancelConnectionDeadline(): void { clearTimeout(this.connectionDeadline); this.connectionDeadline = -1; }
+  private cancelConnectionDeadline(): void {
+    clearTimeout(this.connectionDeadline); this.connectionDeadline = -1;
+    clearTimeout(this.archiveDeadline); this.archiveDeadline = -1;
+  }
+  private savedHome(): boolean {
+    return !this.cloudConnection && this.navigationTarget === this.guard.base + '/' && this.addresses.includes(this.activeOrigin);
+  }
+  private async cachedEntry(generation: number, address: string, current: () => boolean): Promise<void> {
+    const pending = (): boolean => generation === this.guard.generation && address === this.activeOrigin && this.savedHome() &&
+      this.appForeground && this.inWeb && !this.webReady && !this.offlineAccount && !this.recordsOpen && !this.managingChannels &&
+      this.errorText !== 'HTTPS 证书校验失败' && current();
+    if (!pending()) { return; }
+    const account = await this.archive.serial(() => this.archive.readable(address)) as ArchiveAccount | null;
+    if (!account || account.status !== 'valid' || !pending()) { return; }
+    this.cancelConnectionDeadline();
+    this.entryRetryPending = false;
+    this.offlineAccount = account; this.updateForeground();
+  }
   private watchConnection(): void {
     this.cancelConnectionDeadline();
-    const generation = this.guard.generation;
+    const generation = this.guard.generation, address = this.activeOrigin;
+    if (this.savedHome()) {
+      const timer = setTimeout(() => {
+        this.cachedEntry(generation, address, () => this.archiveDeadline === timer && !this.recoveryOpen && !this.navigationFailed).catch(() => {});
+      }, 4000);
+      this.archiveDeadline = timer;
+    }
     this.connectionDeadline = setTimeout(() => {
       this.connectionDeadline = -1;
-      if (generation === this.guard.generation && this.appForeground && this.inWeb && !this.webReady) {
+      if (generation === this.guard.generation && this.appForeground && this.inWeb && !this.webReady && !this.offlineAccount) {
         this.showConnectionRecovery(this.errorText || '暂时无法连接电脑');
         this.retryFailedEntry().catch(() => {});
       }
@@ -505,7 +528,11 @@ struct Index {
     if (!this.navigationMatches(target)) { return; }
     this.navigationFailed = true; this.webReady = false;
     this.showConnectionRecovery(this.errorText === 'HTTPS 证书校验失败' ? this.errorText : message);
-    if (retryable) { this.retryFailedEntry().catch(() => {}); }
+    if (retryable) {
+      const generation = this.guard.generation, address = this.activeOrigin, revision = this.webBackRevision;
+      this.retryFailedEntry().catch(() => {}).then(() =>
+        this.cachedEntry(generation, address, () => this.recoveryOpen && this.navigationFailed && this.webBackRevision === revision)).catch(() => {});
+    }
     else { this.entryRetryPending = false; }
   }
   private navigationFinished(target: string): void {
@@ -657,6 +684,7 @@ struct Index {
   private navigationBegun: boolean = false;
   private navigationTarget: string = '';
   private connectionDeadline: number = -1;
+  private archiveDeadline: number = -1;
   @State scripts: ScriptItem[] = [];
   @State settingsOpen: boolean = false;
   @State renaming: string = '';
@@ -715,7 +743,7 @@ struct Index {
       this.stopHome(); this.channel.stop(); this.downloads.pause(); this.updater.cancel(); clearTimeout(this.networkTimer); this.network.stop();
     }
     this.updateForeground();
-    if (foreground && this.inWeb && !this.webReady && !this.recoveryOpen) { this.watchConnection(); }
+    if (foreground && this.inWeb && !this.webReady && !this.recoveryOpen && !this.offlineAccount) { this.watchConnection(); }
     if (foreground && this.entryRetryPending) {
       if (!this.recoveryOpen) { this.showConnectionRecovery('暂时无法连接电脑'); }
       this.entryTried = false; this.retryFailedEntry().catch(() => {});
@@ -1244,6 +1272,39 @@ struct Index {
   private async clearRecords(account: ArchiveAccount): Promise<void> {
     this.cacheInitial = account.id; this.animate(() => { this.cacheOpen = true; });
   }
+  private async resumeOffline(session: string, anchor: ArchiveObject | null, accept: () => Promise<boolean>): Promise<boolean> {
+    const account = this.offlineAccount, address = this.activeOrigin, generation = this.guard.generation;
+    if (!account || account.status !== 'valid' || this.cloudConnection || this.recordsOpen || session.length > 4096) { return false; }
+    const cookie = DeviceBinding.cookies(address), revision = this.channels.revision;
+    const current = (): boolean => this.inWeb && this.appForeground && !this.cloudConnection && !this.recordsOpen &&
+      this.offlineAccount === account && this.activeOrigin === address && generation === this.guard.generation &&
+      revision === this.channels.revision && !!cookie && DeviceBinding.cookies(address) === cookie && this.addresses.includes(address);
+    const record = this.channels.record(address);
+    if (!current() || (record && !this.channels.enabled(record).includes(address))) { return false; }
+    const http = new GatewayHttp(4000);
+    const auth = await http.json(address, '/api/auth', cookie) as ArchiveObject, scope = auth['sessionSync'] as ArchiveObject;
+    if (!current() || auth['authenticated'] !== true || scope?.['version'] !== 1 ||
+      scope['gatewayId'] !== account.gateway || scope['identity'] !== account.identity) { return false; }
+    let target = address + '/';
+    if (session) {
+      const route = GatewayUrl.offlineTarget(address, session);
+      const proof = await http.json(address, route[1], cookie) as ArchiveObject;
+      if (!current() || !Array.isArray(proof['index']) || proof['authenticated'] === false) { return false; }
+      target = GatewayUrl.withAnchor(route[0], anchor);
+    }
+    const linked = await this.archive.serial(() => this.archive.forAddress(address)) as ArchiveAccount | null;
+    if (!linked || linked.id !== account.id || linked.status !== 'valid' || linked.epoch !== account.epoch ||
+      linked.identity !== account.identity || linked.gateway !== account.gateway || !current()) { return false; }
+    const direct = DirectTransport.direct(address) ? await DeviceBinding.open(address, target) : '';
+    let resume = false;
+    try { resume = current() && await accept() && current(); }
+    finally { if (!resume) { DirectTransport.close(direct); } }
+    if (!resume) { return false; }
+    this.entryTried = false;
+    this.loadConnection(address, target, direct);
+    this.offlineAccount = null; this.updateForeground();
+    return true;
+  }
   private async reconnectOffline(): Promise<void> {
     const account = this.offlineAccount; if (!account) { return; }
     const routes = await this.archive.serial(() => this.archive.db.rows('SELECT address FROM routes WHERE account=?', [account.id])) as Object[][];
@@ -1728,9 +1789,10 @@ struct Index {
       }
       if (this.offlineAccount) {
         OfflinePage({ archive: this.archive, account: this.offlineAccount, historyOnly: this.recordsOpen, transfers: this.transfer, prefs: this.prefs,
+          resumeOnline: !this.recordsOpen && !this.cloudConnection && this.offlineAccount.status === 'valid',
+          onResumeOnline: (session: string, anchor: ArchiveObject | null, accept: () => Promise<boolean>) => this.resumeOffline(session, anchor, accept),
           onClose: () => {
-            this.offlineAccount = null;
-            if (this.recordsOpen) { this.recordsOpen = false; this.home(); } else { this.updateForeground(); }
+            this.offlineAccount = null; this.recordsOpen = false; this.home();
           },
           onReconnect: () => { this.reconnectOffline().catch(() => { this.toast('无法重新连接电脑'); }); }
         })

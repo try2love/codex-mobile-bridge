@@ -24,6 +24,8 @@ export struct OfflinePage {
   historyOnly: boolean = false;
   onClose: () => void = () => {};
   onReconnect: () => void = () => {};
+  resumeOnline: boolean = false;
+  onResumeOnline: (session: string, anchor: ArchiveObject | null, accept: () => Promise<boolean>) => Promise<boolean> = async () => false;
   @State error: string = '';
   @State scripts: ScriptItem[] = [];
   private controller: webview.WebviewController = new webview.WebviewController();
@@ -75,7 +77,18 @@ export struct OfflinePage {
       const action = event['action'] as string;
       if (action === 'close') { this.onClose(); return; }
       if (this.historyOnly && (action === 'reconnect' || OfflineArchive.composerAction(action))) { throw new Error('只读'); }
-      if (action === 'reconnect') { this.onReconnect(); return; }
+      if (action === 'reconnect') {
+        if (!this.resumeOnline) { this.onReconnect(); return; }
+        const accept = async (): Promise<boolean> => {
+          if (generation !== this.generation || !this.foreground || !OfflineShell.contains(this.controller.getUrl())) { return false; }
+          const allowed = await this.controller.runJavaScript('window.OfflineChatReader?.resumeAllowed(' + JSON.stringify(id) + ')');
+          return generation === this.generation && this.foreground && allowed === 'true';
+        };
+        if (!await this.onResumeOnline(event['sessionId'] as string || '', event['anchor'] as ArchiveObject, accept)) {
+          throw new Error('无法重新连接电脑');
+        }
+        return;
+      }
       if (action === 'attachmentOpen' && this.transfers) {
         if (!this.guard.consumeTouch()) { throw new Error('请点击附件后重试'); }
         result = await this.transfers.exportAttachment(getContext(this) as common.UIAbilityContext, this.account, event,
@@ -93,6 +106,7 @@ export struct OfflinePage {
               try { listing['appearance'] = JSON.parse(raw) as Object; } catch (_) { /* Optional appearance. */ }
             }
             listing['historyOnly'] = this.historyOnly;
+            listing['resumeOnline'] = this.resumeOnline && !this.historyOnly && account.status === 'valid';
             if (this.historyOnly) { listing['composerWritable'] = false; }
             listing['lang'] = this.prefs.read('language') || 'zh';
             listing['nativeTheme'] = { 'theme': this.prefs.read('theme') || 'system' } as ArchiveObject; return listing;
@@ -121,7 +135,10 @@ export struct OfflinePage {
           PhoneIconButton({ action: () => { this.back(); } })
           Text(PhoneStyle.text(this.account.status === 'valid' ? '离线' : '离线（只读）', this.language)).layoutWeight(1).fontSize(16).fontColor(PhoneStyle.color('text', this.dark))
           PhoneIconButton({ icon: 'appearance', label: '显示设置', action: () => { this.appearance(); } })
-          PhoneIconButton({ icon: 'refresh', label: '重新连接', action: this.onReconnect })
+          PhoneIconButton({ icon: 'refresh', label: '重新连接', action: () => {
+            if (!this.resumeOnline || !this.shell) { this.onReconnect(); return; }
+            this.controller.runJavaScript('window.OfflineChatReader?.reconnect()').catch(() => {});
+          } })
         }.padding(8).width('100%').backgroundColor(PhoneStyle.color('surface', this.dark))
       }
       if (!this.shell && this.historyOnly) {

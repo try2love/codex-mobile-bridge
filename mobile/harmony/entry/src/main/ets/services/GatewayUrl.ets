@@ -67,6 +67,34 @@ export class GatewayUrl {
     return GatewayUrl.origin(base) + '/#' + encodeURIComponent(thread).replace(/~/g, '%7E') + '~' + encodeURIComponent(host).replace(/~/g, '%7E');
   }
 
+  static offlineTarget(base: string, session: string): string[] {
+    const fields = JSON.parse(session) as string[];
+    if (!Array.isArray(fields) || fields.length !== 3 || !fields.every((part: string) => typeof part === 'string')) {
+      throw new Error('无效会话');
+    }
+    const provider = fields[0], host = fields[1], id = fields[2];
+    const query = '?mode=recent&indexOnly=1&limit=1';
+    if (/^(?:claude|deepseek)(?::[a-f0-9]{32})?$|^(?:zcode|antigravity)$/.test(provider)) {
+      const family = provider.split(':')[0];
+      const entry = family === provider ? '' : '&entry=' + encodeURIComponent(provider);
+      return [GatewayUrl.chat(base, id, 'desktop:' + provider),
+        '/api/desktop-sessions/' + family + '/sync' + query + '&sessionId=' + encodeURIComponent(id) + entry];
+    }
+    if ((provider !== 'codex' && provider !== 'wsl') || host.startsWith('desktop:')) { throw new Error('无效会话'); }
+    return [GatewayUrl.chat(base, id, host), '/api/sessions/' + encodeURIComponent(id) + '/sync' + query + '&host=' + encodeURIComponent(host)];
+  }
+
+  static withAnchor(target: string, anchor: Record<string, Object | null> | null): string {
+    const key = anchor?.['key'], offset = anchor?.['offset'], at = target.indexOf('#');
+    if (!anchor || at < 0 || typeof key !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(key) ||
+      typeof offset !== 'number' || !Number.isFinite(offset) || Math.abs(offset) > 100000) { return target; }
+    const position: Record<string, Object | null> = { 'key': key, 'offset': offset };
+    const turn = anchor['turnId'], question = anchor['questionKey'];
+    if (typeof turn === 'string' && turn.length > 0 && turn.length <= 512) { position['turnId'] = turn; }
+    if (typeof question === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(question)) { position['questionKey'] = question; }
+    return target.slice(0, at) + '?offlineAnchor=' + encodeURIComponent(JSON.stringify(position)) + target.slice(at);
+  }
+
   static passwordLogin(base: string, requested: string): string {
     if (GatewayUrl.origin(base) !== base || base.endsWith('.cloud.codexbridge.invalid') ||
       !GatewayUrl.sameOrigin(requested, base)) { throw new Error('聊天链接无效'); }

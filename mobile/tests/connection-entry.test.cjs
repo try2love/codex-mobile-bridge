@@ -32,6 +32,20 @@ test('entry watchdog cannot update another computer, and document commit cancels
  const f=fixture();f.scope.watchConnection('https://computer/',f.scope.web,4);f.scope.cancelConnectionDeadline();assert.equal(f.pending.size,0);assert.equal(f.scope.connectionDeadline,null);
  assert.match(method(android,'public void onPageCommitVisible('),/view==web&&!navigationFailed&&GatewayURL.sameOrigin\(target,pageOrigin\).*cancelConnectionDeadline\(\)/s);
 });
+test('saved homes can show cached chat early only while their original navigation is pending',()=>{
+ const open=method(android,'private void openDocument('),watch=method(android,'void watchSavedEntry(');
+ assert.ok(open.indexOf('saved().contains(base)')<open.indexOf('saved.add(origin)'));
+ assert.ok(open.includes('grant==null&&saved().contains(base)&&url.equals((local==null?base:local)+"/")'));
+ assert.match(open,/if\(savedHome\)watchSavedEntry\(base,url,web,generation\)/);
+ assert.match(watch,/ticket==generation&&resumed&&web==view.*connectionDeadline==deadline.*!passwordLoginPending&&!cloudView/s);
+ assert.match(watch,/whenReadable.*pending\.getAsBoolean\(\).*view\.stopLoading\(\).*showConnectionError/s);
+ const iosOpen=method(ios,'private func connect(');
+ assert.match(iosOpen,/cloud == nil && saved\.contains\(address\) && url\.absoluteString == address \+ "\/"/);
+ assert.match(iosOpen,/if savedHome.*connectionDeadline === deadline.*account.status == "valid".*archive\.hasContent.*connectionDeadline === deadline.*deadline\.perform\(\)/s);
+ const androidResume=method(android,'void reconnectOffline(');
+ assert.match(androidResume,/!"manual".*for\(String route:enabled\).*confirm.accept.*!address.equals\(route\)&&"manual".*connect\(destination,anchor\)/s);
+ assert.match(method(ios,'private func reconnectOffline('),/resumeAllowed\(id\).*self\.offlineReader === reader.*self\.readerAddress == address/s);
+});
 test('matching retained bindings bypass the network queue and recovery retains every identity guard',()=>{
  const entry=method(android,'void loadWithRecovery(');
  assert.match(entry,/saved==null\|\|saved.cookie\(\).equals\(before\)\)\{current.loadUrl\(url\);return;\}/);
@@ -75,7 +89,7 @@ test('Android offline reader separates the local document from live gateway navi
  assert.match(method(pages,'private void open('),/setAllowFileAccess\(false\).*setAllowContentAccess\(false\).*setBlockNetworkLoads\(true\)/s);
  assert.match(method(pages,'private boolean current('),/readerDocument\(item.view.getUrl\(\)\)/);
  assert.match(method(pages,'private static boolean readerDocument('),/getEncodedAuthority\(\).*getEncodedPath|path=url.getEncodedPath\(\).*getEncodedAuthority\(\)/s);
- assert.match(method(pages,'void networkChanged()'),/window\.OfflineChatReader\.reconnect\(\)/);
+ assert.match(method(pages,'void networkChanged()'),/window\.OfflineChatReader\.recover\(\)/);
  assert.match(method(pages,'private void request('),/listing\)\{item\.sessionId="";item\.anchor=null;\}/);
  assert.match(method(pages,'void pause()'),/visibility\+\+.*View\.INVISIBLE/s);
  assert.match(method(pages,'void resume()'),/readAccount\(archive,item\).*account==null.*setVisibility\(View\.VISIBLE\)/s);

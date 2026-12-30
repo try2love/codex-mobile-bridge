@@ -67,6 +67,12 @@ final class OfflinePages {
  private String[] names(List<OfflineArchive.Account> accounts) {
   return accounts.stream().map(account->account.name).toArray(String[]::new);
  }
+ void whenReadable(String address,Runnable available){
+  bridge.run(archive->{
+   OfflineArchive.Account account=archive.forAddress(address);
+   if(canRead(account,false)&&archive.hasReadableContent(account))owner.runOnUiThread(available);
+  });
+ }
  void list(String address,boolean automatic,BooleanSupplier current,Runnable missing) {
   int request=++opening;
   bridge.run(archive->{
@@ -74,7 +80,7 @@ final class OfflinePages {
    boolean available=archive.hasContent(account);
    owner.runOnUiThread(()->{
     if(!active()||request!=opening||!current.getAsBoolean())return;
-    if(!available||automatic&&OfflineArchive.locked(account)){
+    if(!available||automatic&&!canRead(account,false)){
      if(automatic)missing.run();else owner.message(l("此电脑暂无离线缓存"));
     }else browse(account,address,current);
    });
@@ -283,7 +289,8 @@ final class OfflinePages {
       JSONObject appearance=null;
       try{appearance=owner.offlineAppearance(item.address);}catch(Exception ignored){}
       if(appearance==null)try{appearance=archive.appearance(account);}catch(org.json.JSONException ignored){}
-      value=new JSONObject().put("name",account.name).put("lang",lang).put("sessions",sessions).put("historyOnly",item.address==null).put("composerWritable",item.address!=null&&"valid".equals(account.status))
+      value=new JSONObject().put("name",account.name).put("lang",lang).put("sessions",sessions).put("historyOnly",item.address==null)
+        .put("resumeOnline",item.address!=null&&"valid".equals(account.status)).put("composerWritable",item.address!=null&&"valid".equals(account.status))
         .put("appearance",appearance).put("nativeTheme",owner.offlineNativeTheme());
      }else if(attachment){
       JSONObject part=archive.transferAttachment(account,input);
@@ -350,14 +357,18 @@ final class OfflinePages {
  void networkChanged(){
   Reader item=reader;
   if(item!=null&&item.address!=null&&current(item)&&item.ready&&!item.reconnecting)
-   item.view.evaluateJavascript("window.OfflineChatReader.reconnect()",null);
+   item.view.evaluateJavascript("window.OfflineChatReader.recover()",null);
  }
  private void reconnect(Reader item,String id,String session) {
   if(!current(item)||item.reconnecting)return;
   if(item.address==null){error(item,id,"登录状态需要验证。请使用原账号重新连接并打开要恢复的会话。");return;}
+  if(!session.isEmpty()&&!session.equals(item.sessionId)){error(item,id,"暂时无法连接电脑");return;}
   item.reconnecting=true;
-  String selected=session.equals(item.sessionId)?session:"";
-  owner.reconnectOffline(item.address,item.gateway,item.identity,selected,item.anchor,()->current(item),result->{
+  final long visibility=item.visibility;
+  owner.reconnectOffline(item.address,item.gateway,item.identity,session,item.anchor,()->current(item)&&item.visibility==visibility,
+   (resume,fail)->item.view.evaluateJavascript("window.OfflineChatReader.resumeAllowed("+JSONObject.quote(id)+")",allowed->{
+    if("true".equals(allowed)&&current(item)&&item.visibility==visibility)resume.run();else fail.run();
+   }),result->{
    item.reconnecting=false;
    if(current(item))error(item,id,result);
   });

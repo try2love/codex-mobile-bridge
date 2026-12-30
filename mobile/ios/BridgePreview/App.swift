@@ -1298,7 +1298,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             if !network.available { readerSawUnavailable = true }
             else if readerSawUnavailable && offlineForeground {
                 readerSawUnavailable = false
-                reader.evaluateJavaScript("window.OfflineChatReader?.reconnect()")
+                reader.evaluateJavaScript("window.OfflineChatReader?.recover()")
             }
         }
         // Rejoining Wi-Fi can reuse the same interface after its gateway
@@ -2643,6 +2643,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private func connect(_ url: URL, address: String, cloud: CloudConnection? = nil, userInitiated: Bool = false) {
         if cloud == nil, CloudConnection.isArchiveOrigin(address) || cloudArchives[address] != nil { openSaved(address, userInitiated: userInitiated); return }
         if cloud == nil,saved.contains(address),!channelEnabled(address){openComputer(address,url,userInitiated:userInitiated);return}
+        let savedHome = cloud == nil && saved.contains(address) && url.absoluteString == address + "/"
         let pendingRecent = userInitiated ? recentComputerIdentity(address) : pendingRecentConnection
         routeAttempted = false; requestedRoute = url; cloudEntrySelection = nil
         let scripts: WebScripts
@@ -2688,6 +2689,24 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             self.connectionDeadline = nil; web.stopLoading(); self.showConnectionError(status: nil); self.recoverConnection()
         }
         connectionDeadline = deadline; DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: deadline)
+        if savedHome {
+            // An unresponsive HTTP server does not trigger a network path change.
+            // Retain the normal navigation deadline until a readable archive is proven.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self, weak web] in
+                guard let self, let web, ticket == self.generation, self.web === web,
+                      self.connectionDeadline === deadline, self.offlineForeground, !self.pageReady,
+                      self.connectionError == nil, self.requestedRoute == url else { return }
+                self.loadOffline({ archive -> Bool in
+                    guard let account = try archive.account(address: address), account.status == "valid", !account.locked else { return false }
+                    return try archive.hasContent(account)
+                }) { readable in
+                    guard readable, ticket == self.generation, self.web === web, self.connectionDeadline === deadline,
+                          self.connectionError == nil, !self.pageReady, self.origin == address, self.saved.contains(address),
+                          self.requestedRoute == url, self.presentedViewController == nil else { return }
+                    deadline.perform()
+                }
+            }
+        }
         web.scrollView.pinchGestureRecognizer?.isEnabled = false
     }
     @objc private func refresh() { routeAttempted = false; if !cloudView,documentAddress != origin,let uri=web?.url,GatewayURL.same(uri,documentAddress),let next=URL(string:origin+uri.absoluteString.dropFirst(documentAddress.count)){connect(next,address:origin);return};if let web { nativeMainNavigation = web.url.map { (web, generation, $0.absoluteString, .reload) }; web.reload() } }
@@ -3195,6 +3214,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             guard !matching.isEmpty else { done(.failure(NSError(domain: "Bridge", code: 401, userInfo: [NSLocalizedDescriptionKey: MobileStrings.text("请先连接并登录电脑网关")]))); return }
             var request = URLRequest(url: target); request.setValue(GatewayURL.httpOrigin(address), forHTTPHeaderField: "Origin"); request.setValue(HTTPCookie.requestHeaderFields(with: matching)["Cookie"], forHTTPHeaderField: "Cookie"); request.setValue(MobileClientIdentity.userAgent, forHTTPHeaderField: "User-Agent")
             if wait != nil { request.timeoutInterval = TimeInterval(seconds + 4) }
+            if offlineReconnect { request.timeoutInterval = 4 }
             if let poll, self.pollCurrent(poll), route == "/api/mobile/events",
                self.backgroundAlerts, self.notificationSourceEnabled(address),
                self.registeredPush?.address != address {
@@ -4082,7 +4102,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }) { (account: OfflineArchive.Account?) in
             guard self.generation == ticket, self.connectionError != nil, self.knownConnection(address) else { return }
             if let account {
-                if !automatic || !account.locked { self.offlineBrowse(account, address: address) }
+                if !automatic || (account.status == "valid" && !account.locked) { self.offlineBrowse(account, address: address) }
             } else if !automatic { self.info(MobileStrings.text("此电脑暂无离线缓存")) }
         }
     }
@@ -4308,6 +4328,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                                     }
                                 }
                                 result["historyOnly"] = address == nil
+                                result["resumeOnline"] = address != nil && displayCloud == nil && account.status == "valid"
                                 if address == nil { result["composerWritable"] = false }
                                 result["appearance"] = bound ?? (try? offlineArchive.appearance(account))
                                 result["nativeTheme"] = nativeTheme
@@ -4376,6 +4397,22 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             self.readerReconnecting = false
             self.replyOfflineReader(reader, id: requestId, result: ["error": "offline-unavailable"])
         }
+        let resume = { [weak self, weak reader] (url: URL) in
+            guard let self, let reader, self.offlineReader === reader else { fail(); return }
+            reader.callAsyncJavaScript("return window.OfflineChatReader?.resumeAllowed(id)",
+                arguments: ["id": requestId], in: nil, in: .page) { [weak self, weak reader] result in
+                guard let self, let reader, self.offlineReader === reader, self.offlineForeground,
+                      self.readerAddress == address, self.knownConnection(address), self.presentedViewController == nil,
+                      (try? result.get()) as? Bool == true else { fail(); return }
+                if let cloud = self.cloudConnection, cloud.archiveOrigin == address {
+                    if target == nil { self.openCloud(cloud.profile, cloud.binding, cloud.name) }
+                    else {
+                        self.connect(cloud.entry, address: address, cloud: cloud)
+                        self.cloudPendingFragment = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedFragment
+                    }
+                } else { self.openComputer(address, url) }
+            }
+        }
         let reject = { [weak self] (auth: [String: Any]) in
             guard let self else { return }
             self.markOfflineStatus(address, self.rejectedOfflineStatus(auth))
@@ -4393,19 +4430,13 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 } else { fail() }
                 return
             }
-            guard let (url, proof) = target else {
-                if let cloud = self.cloudConnection, cloud.archiveOrigin == address { self.openCloud(cloud.profile, cloud.binding, cloud.name) }
-                else { self.openComputer(address, root) }; return
-            }
+            guard let (url, proof) = target else { resume(root); return }
             self.fetch(address: address, route: proof, offlineReconnect: true) { [weak self, weak reader] result in
                 guard let self, let reader, self.offlineReader === reader, self.offlineForeground,
                       case .success(let page) = result else { fail(); return }
                 if page["authenticated"] as? Bool == false { reject(page); return }
                 guard page["index"] is [[String: Any]] else { fail(); return }
-                if let cloud = self.cloudConnection, cloud.archiveOrigin == address {
-                    self.connect(cloud.entry, address: address, cloud: cloud)
-                    self.cloudPendingFragment = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedFragment
-                } else { self.openComputer(address, url) }
+                resume(url)
             }
         }
     }
