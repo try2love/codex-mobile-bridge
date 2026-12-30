@@ -79,8 +79,11 @@ test('iOS replaces tunnel error pages with a native way back to the computer lis
  assert.match(policy,/showConnectionError\(status: status\); recoverConnection\(\)/);
  const failed=swift.slice(swift.indexOf('didFailProvisionalNavigation'),swift.indexOf('private func showConnectionError'));
  assert.match(failed,/guard failure\.domain != NSURLErrorDomain \|\| failure\.code != NSURLErrorCancelled else \{ return \}/);
- assert.match(failed,/showConnectionError\(status: nil\)/);
+ assert.match(failed,/let retryable = failure\.domain == NSURLErrorDomain && \[[\s\S]*NSURLErrorTimedOut[\s\S]*NSURLErrorNetworkConnectionLost[\s\S]*\]\.contains\(failure\.code\)/);
+ assert.match(failed,/showConnectionError\(status: nil, retryable: retryable\)\s*if retryable \{ recoverConnection\(\) \}/);
+ assert.doesNotMatch(failed,/NSURLErrorServerCertificate|NSURLErrorSecureConnectionFailed/);
  const view=swift.slice(swift.indexOf('private func showConnectionError'),swift.indexOf('didFail navigation: WKNavigation!'));
+ assert.match(view,/if retryable \{ recoverFailedEntry\(\) \}/);
  assert.match(view,/MobileStrings\.text\("返回电脑列表"\)[^\n]*self\?\.home\(\)/);
  assert.match(view,/guard let self, ticket == self\.generation else \{ return \}/);
  assert.match(view,/else if self\.saved\.contains\(address\) \{ self\.openComputer\(address,route\) \}/);
