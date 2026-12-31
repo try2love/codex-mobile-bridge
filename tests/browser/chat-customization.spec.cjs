@@ -399,6 +399,14 @@ test('process spacing previews separately from text and persists per layout',asy
   await expect(first).toHaveCSS('margin-top','0px');
   await expect(step.locator(':scope > summary')).toHaveCSS('min-height','28px');
   expect(await sample.evaluate(n=>getComputedStyle(n).getPropertyValue('--message-gap'))).toBe('8px');
+  await dialog.getByLabel('阅读间距',{exact:true}).selectOption('compact');
+  await expect(step.locator(':scope > summary')).toHaveCSS('min-height','24px');
+  await dialog.getByLabel('运行中展开执行详情').selectOption('open');
+  await expect(step).toHaveAttribute('open');
+  await expect(step.locator('.chat-activity-detail')).toHaveCSS('gap','0px');
+  await expect(step.locator('.chat-activity-detail')).toHaveCSS('margin-top','0px');
+  await expect(step.locator('.chat-activity-card-head').first()).toHaveCSS('min-height','28px');
+  await expect(step.locator('.activity-body').first()).toHaveCSS('padding-bottom','4px');
   await dialog.getByRole('button',{name:'保存',exact:true}).click();
   await page.reload();await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);
   const prefs=await page.evaluate(()=>BridgeAppearance.get().chatLayouts);

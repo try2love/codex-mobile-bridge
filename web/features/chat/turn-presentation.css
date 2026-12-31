@@ -60,6 +60,13 @@
 .chat-activity-card .activity-body{margin:0;padding:0 8px 8px;background:transparent;color:var(--text);font:var(--code-size,13px)/1.6 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre;overflow:auto;overscroll-behavior:auto;max-height:none;tab-size:4}
 .chat-activity-card[data-wrap=true] .activity-body{white-space:pre-wrap;overflow-wrap:anywhere;overflow-x:hidden}
 .chat-process-action{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;min-height:32px;padding:0!important;flex:none;border:0;background:transparent;color:var(--muted);font-size:16px}
+[data-chat-density=compact] .chat-process-group{--detail-gap:min(2px,var(--process-gap,var(--message-gap)))}
+[data-chat-density=compact] .chat-process-group:not(.is-closed) .chat-process-group-toggle:not([hidden]){margin-bottom:var(--detail-gap)}
+[data-chat-density=compact] .chat-process-group-toggle,[data-chat-density=compact] .chat-process-group:not(.is-wide) .activity>summary{min-height:24px}
+[data-chat-density=compact] .chat-activity-detail{gap:var(--detail-gap);margin-top:var(--detail-gap)}
+[data-chat-density=compact] .chat-activity-card-head,[data-chat-density=compact] .chat-activity-card-head .chat-process-action{min-height:28px}
+[data-chat-density=compact] .chat-activity-card-head .chat-process-action{height:28px}
+[data-chat-density=compact] .chat-activity-card .activity-body{padding-bottom:4px;line-height:1.4}
 .chat-process-action[aria-pressed=true]{color:var(--text)}
 .chat-process-copy{font-size:0!important}
 .chat-process-copy::before{content:'';width:16px;height:16px;background:currentColor;mask:center/contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M8 8h12v12H8zM16 5V3H3v13h2' fill='none' stroke='black' stroke-width='1.6' stroke-linejoin='round'/%3E%3C/svg%3E")}

@@ -64,7 +64,7 @@ async function runChatListDensityChecks(){
         }
         await restore({...saved(),listFontSize:null,listSessionGap:null,listHeaderGap:0});
         const content={font:getComputedStyle(probe).fontSize,leading:getComputedStyle(probe).lineHeight,gap:getComputedStyle(probe).marginTop},heights=[],centers=[];
-        for(const [value,padding,metaGap] of [['compact',6,2],['standard',10,4],['relaxed',14,6],['compact',6,2]]){
+        for(const [value,padding,metaGap] of [['compact',2,2],['standard',10,4],['relaxed',14,6],['compact',2,2]]){
           list.scrollTop=360;await frame();const anchor=firstVisible(list),offset=anchor.getBoundingClientRect().top-list.getBoundingClientRect().top;
           await change('list-density',value);
           const style=getComputedStyle(first),height=first.getBoundingClientRect().height,meta=first.querySelector('small');
@@ -79,9 +79,14 @@ async function runChatListDensityChecks(){
           check(originalRows.every((node,index)=>((node.querySelector('.ds-session-type')||node.querySelector('.session-source'))?.textContent||null)===labels[index]),provider+' '+mode+' '+value+' keeps mode-specific source labels');
           check(statuses.every((node,index)=>node&&originalRows[index].querySelector('.session-indicator')===node),provider+' '+mode+' '+value+' retains native activity indicators');
           check(getComputedStyle(probe).fontSize===content.font&&getComputedStyle(probe).lineHeight===content.leading&&getComputedStyle(probe).marginTop===content.gap,provider+' '+mode+' list density leaves content settings unchanged');
-          const minimum=value==='compact'?32:44;
+          const minimum=value==='compact'?26:44;
           check(originalRows.filter(node=>node.getBoundingClientRect().height).every(node=>node.getBoundingClientRect().height>=minimum),provider+' '+mode+' '+value+' retains its density target minimum');
           const titles=originalRows.slice(0,2).map(node=>node.querySelector('strong').getBoundingClientRect()),centerDistance=titles[1].top+titles[1].height/2-titles[0].top-titles[0].height/2;
+          if(mode==='project'&&value==='compact'){
+            const heading=list.querySelector('.project-group-name').getBoundingClientRect();
+            for(const distance of [titles[1].top-titles[0].bottom,titles[0].top-heading.bottom])
+              check(distance>=3.9&&distance<=6.5,provider+' compact title boxes stay separated by 4–6px: '+distance);
+          }
           centers.push(centerDistance);heights.push(height+parseFloat(style.marginBottom));measurements.push({width:innerWidth,provider,mode,density:value,height,padding,minimum,centerDistance,metaGap:meta?metaGap:null,anchor:anchor.dataset.id,offset});
         }
         check(heights[0]<heights[1]&&heights[1]<heights[2],provider+' '+mode+' has distinct row spacing even when the minimum target height applies');
