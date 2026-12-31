@@ -125,7 +125,7 @@ class GeminiResetCard {
     this.root=panel.node('section',undefined,'accounts-global-reset');this.root.hidden=true;
     panel.root.insertBefore(this.root,panel.rows);
   }
-  close(){clearTimeout(this.timer);}
+  close(){clearTimeout(this.timer);this.balanceDialog?.close();}
   async load(action={}){
     if(this.panel.disposed||!this.panel.visible()||this.busy)return;
     this.close();this.busy=true;this.message='';
@@ -699,7 +699,13 @@ class AccountsPanel {
         const remove=this.button('删除',()=>{if(window.confirm(this.text('删除此账号档案？')+'\n'+row.name))this.perform({action:'delete',id:row.id});});remove.hidden=active;remove.disabled=this.busy||switching||active;
         actions.append(edit,rename,remove);
       }
-      card.append(actions);this.accountActions(card,row,actions);if(row.kind==='chatgpt')actions.append(this.accountUsageControls(row));cards.push(card);
+      card.append(actions);this.accountActions(card,row,actions);
+      if(row.kind==='chatgpt')actions.append(this.accountUsageControls(row));
+      if(row.kind==='api'&&value.apiBalance)actions.append(this.button('查看剩余额度',()=>{
+        this.balanceDialog=QuotaDisplay.openBalance(
+          refresh=>this.request({action:'account',operation:'balance',id:row.id,refresh}),()=>this.visible());
+      }));
+      cards.push(card);
     }
     if(!this.desktop&&value.canSwitch===false&&!external)cards.push(this.node('p','免密访问不能切换账号，请在桌面端操作'));
     this.reconcileRows(cards);

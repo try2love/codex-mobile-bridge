@@ -170,7 +170,7 @@ async function api(path,body,signal,authCurrent,onlineOnly=false,chatRead,{optio
 }
 const workbench=window.BridgeWorkbench=new Workbench({chat:$('chat'),request:api,csrf:()=>csrf,notify:toast,onUnauthorized:authLost,openChat,composer:$('message'),onReference:()=>window.BridgePresentation?.openChat()});
 // Account quota is shared display data; automatic continuation has its own fresh preflight.
-let codexQuotaDialog=null;
+let codexQuotaDialog=null,codexBalanceDialog=null;
 function codexOfflineReadRoute(){
   return currentId&&currentHost?{provider:'codex',host:currentHost,session:currentId}:null;
 }
@@ -204,17 +204,22 @@ const codexQuota=new AccountQuotaIndicator({
     else saveCodexOfflineQuota();
     if($('model-dialog').open)renderCodexQuota();
     if(codexQuotaDialog?.root.open){if(codexQuotaDialog.scope!==codexQuota.key)codexQuotaDialog.close();else renderCodexQuotaDetails();}
+    if(codexBalanceDialog?.root.open&&(!codexQuota.value?.apiBalance||codexBalanceDialog.scope!==codexQuota.key))codexBalanceDialog.close();
     composerToolbar?.requestSync();
   }
 });
 codexQuota.root.id='quota-button';$('model-button').after(codexQuota.root);
 function saveCodexOfflineQuota(){
   const reads=window.BridgeOfflineReads,value=codexQuota.value,context=codexQuota.context(),route=codexOfflineReadRoute();
-  if(reads&&context&&value?.visible&&!codexQuota.error&&codexQuota.key===context.key&&route?.host===context.host)
+  if(reads&&context&&value?.visible&&!value.apiBalance&&!codexQuota.error&&codexQuota.key===context.key&&route?.host===context.host)
     reads.save(route,state?.draftAccountIdentity,'quota',{value:{groups:value.limits||[]}},value.updatedAt);
 }
 function renderCodexQuota(){
   const root=$('model-quota-summary'),value=codexQuota.value;
+  if(value?.apiBalance){
+    const balance=el('button','tool-button',t('查看剩余额度'));
+    balance.type='button';balance.onclick=openCodexQuota;root.replaceChildren(balance);return;
+  }
   QuotaDisplay.summary(root,{groups:value?.visible?value.limits:[],checkedAt:value?.updatedAt,status:codexQuota.error?'stale':'ready'});
   if(codexQuota.error)root.append(el('p','error',codexQuota.error));
   if(value?.visible){const refresh=el('button','tool-button',t('刷新额度'));refresh.type='button';refresh.disabled=codexQuota.loading;refresh.onclick=()=>codexQuota.refresh(true);root.append(refresh);}
@@ -225,6 +230,14 @@ function renderCodexQuotaDetails(){
 function openCodexQuota(){
   if(window.BridgeOfflineReads?.active())return openCodexOfflineRead('quota');
   if(codexQuota.root.hidden)return;
+  if(codexQuota.value?.apiBalance){
+    const context=codexQuota.context();
+    if(!context||codexBalanceDialog?.root.open)return;
+    const path='/api/accounts/account'+(context.host==='local'?'':'?entry='+encodeURIComponent(context.host));
+    codexBalanceDialog=QuotaDisplay.openBalance(refresh=>api(path,{operation:'balance',refresh}),
+      ()=>codexQuota.context()?.key===context.key&&codexQuota.value?.apiBalance);
+    codexBalanceDialog.scope=context.key;return;
+  }
   codexQuotaDialog ||= new QuotaDetailsDialog({refresh:()=>codexQuota.refresh(true)});codexQuotaDialog.scope=codexQuota.key;renderCodexQuotaDetails();codexQuotaDialog.show();codexQuota.refresh();
 }
 
@@ -1042,7 +1055,7 @@ function updateCodexOfflineReads(event){
     const snapshot=JSON.stringify([route,reads.snapshot(route,state?.draftAccountIdentity)]);
     if(event?.type==='bridge-offline-composer-change'&&(!reads.sameRoute(route,event.detail?.route)||snapshot===updateCodexOfflineReads.snapshot))return;
     updateCodexOfflineReads.snapshot=snapshot;
-    $('model-dialog').close();codexQuotaDialog?.close();
+    $('model-dialog').close();codexQuotaDialog?.close();codexBalanceDialog?.close();
     $('model-button').disabled=false;
     renderCodexContext(state||{id:currentId});
     composerToolbar?.requestSync();

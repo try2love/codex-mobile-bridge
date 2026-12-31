@@ -1499,7 +1499,7 @@ class DesktopSessionsView {
     }
   }
   dialog(title){const dialog=this.node('dialog','picker ds-picker'),head=this.node('div','picker-head');head.append(this.translated('h2',title));const close=this.button('×',()=>dialog.close());close.className='icon-button';this.label(close,'关闭');head.append(close);dialog.append(head);dialog.addEventListener('close',()=>dialog.remove());document.body.append(dialog);return dialog;}
-  quotaScope(){return this.sid&&this.state?JSON.stringify([this.listCacheIdentity,this.listCacheHost,this.provider,this.sid,this.generation,this.state.modelCatalogIdentity||'',this.contextAccount]):null;}
+  quotaScope(){return this.sid&&this.state?JSON.stringify([this.listCacheIdentity,this.listCacheHost,this.provider,this.sid,this.generation,this.state.modelCatalogIdentity||'',this.contextAccount,this.state.apiBalance]):null;}
   quotaCacheKey(){
     if(!this.listCacheIdentity||!this.contextAccount||!this.state?.model)return null;
     return JSON.stringify([this.listCacheIdentity,this.listCacheHost||'local',this.provider,this.contextAccount,this.state.modelCatalogIdentity||'',this.state.model]);
@@ -1535,7 +1535,7 @@ class DesktopSessionsView {
     }
     const snapshot=this.quotaSnapshot?.key===this.quotaScope()?this.quotaSnapshot:null;
     const rows=snapshot?snapshot.models.find(row=>row.id===this.state?.model)?.quotaWindows||[]:this.state?.quotaWindows||[];
-    this.quotaButton.hidden=!this.state||!rows.length&&this.state.quotaAvailable!==true&&!snapshot?.value?.groups?.length&&!snapshot?.value?.items?.length&&!snapshot?.value?.credits;
+    this.quotaButton.hidden=!this.state||!this.state.apiBalance&&!rows.length&&this.state.quotaAvailable!==true&&!snapshot?.value?.groups?.length&&!snapshot?.value?.items?.length&&!snapshot?.value?.credits;
     this.quotaButton.disabled=this.quotaButton.hidden;
     QuotaDisplay.renderTool(this.quotaButton,rows,{stale:this.state?.quotaStatus==='stale'||snapshot?.value?.status==='stale'||this.quotaReadError?.key===this.quotaScope()});
     if(this.quotaDialog?.scope!==this.quotaScope())this.quotaDialog?.close();
@@ -1593,6 +1593,13 @@ class DesktopSessionsView {
     if(window.BridgeOfflineReads?.active())return this.openOfflineRead('quota');
     if(this.quotaButton.hidden||this.quotaDialog?.root.open)return;
     const key=this.quotaScope(),sid=this.sid,provider=this.provider,identity=this.state.modelCatalogIdentity||'';
+    const id=this.state.apiBalance;
+    if(id){
+      this.quotaDialog=QuotaDisplay.openBalance(
+        refresh=>this.request(this.path('accounts',null,provider),{action:'balance',id,refresh}),
+        ()=>!window.BridgeOfflineReads?.active()&&this.quotaScope()===key&&this.state?.apiBalance===id);
+      this.quotaDialog.scope=key;return;
+    }
     let loading=false,error='';
     const active=()=>!window.BridgeOfflineReads?.active()&&dialog.root.open&&this.quotaScope()===key;
     const draw=()=>dialog.render({...this.quotaValue(),...(error?{status:'stale'}:{})},{loading,error,models:this.quotaSnapshot?.key===key?this.quotaSnapshot.models:[]});

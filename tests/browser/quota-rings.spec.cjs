@@ -40,6 +40,32 @@ test('reopening different conversations reuses the verified account quota withou
   await enter(['one','alice']);expect(reads).toBe(2);
 });
 
+test('API balance is on demand, scoped to the open account and distinct from a key limit',async({page,context})=>{
+  const requests=[];
+  await context.route('**/api/account?**',route=>route.fulfill({json:{loginType:'api',visible:false,apiBalance:true}}));
+  await context.route('**/api/accounts/account',route=>{
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({json:requests.length===1?
+      {provider:'deepseek',status:'ready',wallets:[{currency:'CNY',remaining:'128.60000',granted:'20.00',toppedUp:'108.60'}]}:
+      {provider:'openrouter',status:'ready',budget:{remaining:'0',currency:'USD',limit:'25',reset:'daily'},walletError:'permission'}});
+  });
+  await page.goto('/?case=session-menu');await expect(page.locator('#bootstrap-status')).toBeHidden();
+  await page.evaluate(async()=>{
+    await BridgeFeatures.load('chat');BridgeI18n.setLanguage('zh');workbench.open('balance','local');
+    document.getElementById('welcome').hidden=true;document.getElementById('chat').hidden=false;
+    document.getElementById('app').classList.add('chat-open');composerToolbar.sync();
+    await codexQuota.refresh();
+  });
+  const button=page.locator('#quota-button'),dialog=page.locator('.quota-details-dialog[open]');
+  await expect(button).toBeVisible();expect(requests).toHaveLength(0);
+  await button.click();await expect(dialog).toContainText('¥ 128.60');
+  await dialog.locator('summary').click();await expect(dialog.getByText('¥ 20.00')).toBeVisible();
+  await dialog.getByText('刷新额度').click();await expect(dialog).toContainText('密钥剩余预算');
+  await expect(dialog).toContainText('无权');await expect(dialog).not.toContainText('¥');
+  expect(requests).toEqual([{operation:'balance',refresh:false},{operation:'balance',refresh:true}]);
+  await page.evaluate(()=>codexQuota.clear());await expect(dialog).toHaveCount(0);
+});
+
 test('remaining quota is independent from model settings and shares the same account pool',async({page,context})=>{
   let reads=0,percent=66.6,offline=false;
   await context.route('**/api/account?**',route=>{reads++;if(offline)return route.fulfill({status:500,json:{error:'quota fixture offline'}});return route.fulfill({contentType:'application/json',body:JSON.stringify({visible:true,accountKey:'fixture-account',updatedAt:1795200000,limits:[{id:'codex',name:'Codex',windows:[{kind:'primary',remainingPercent:percent,windowDurationMins:300,resetsAt:2000000000},{kind:'secondary',remainingPercent:21,windowDurationMins:10080,resetsAt:2000600000}]}]})});});

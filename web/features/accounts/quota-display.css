@@ -15,3 +15,15 @@
 .custom-composer .remaining-quota{border:0}.remaining-quota{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}.remaining-quota[hidden]{display:none}.remaining-quota .quota-badges{display:inline-flex;gap:7px}.remaining-quota .quota-chip{min-width:0;gap:3px}.remaining-quota .quota-tool-values{display:inline-flex}.remaining-quota[data-has-quota="true"]>.quota-tool-label{display:none}.remaining-quota[data-has-quota="false"]>.quota-tool-values{display:none}
 .custom-composer [data-tool="quota"][data-display="icon"]>button{min-width:44px;justify-content:center}.custom-composer [data-tool="quota"][data-display="icon"] .quota-tool-label,.custom-composer [data-tool="quota"][data-display="icon"] .quota-window-label,.custom-composer [data-tool="quota"][data-display="icon"] .quota-window-percent{display:none}.custom-composer .toolbar-tool[data-tool="quota"][data-display="icon"] [data-composer-tool]>.quota-tool-values{display:inline-flex}.custom-composer [data-tool="quota"][data-display="text"] .quota-pie-ring{display:none}.custom-composer [data-tool="quota"]>.remaining-quota[data-has-quota="true"]>svg{display:none}
 .quota-details-dialog{box-sizing:border-box;width:min(520px,calc(100vw - 24px));max-height:85dvh;overflow:auto}.quota-details-dialog .picker-head{display:flex;align-items:center;justify-content:space-between;gap:12px}.quota-details-dialog h2{margin:0;font-size:18px}.quota-details-dialog .error:empty{display:none}.quota-details-dialog>.tool-button{margin-top:10px}
+.quota-wallet{padding:12px 0;border-block:1px solid var(--line);font-variant-numeric:tabular-nums}
+.quota-wallet+.quota-wallet{border-top:0}
+.quota-wallet summary{display:flex;align-items:center;gap:12px;cursor:pointer;list-style:none}
+.quota-wallet summary::-webkit-details-marker{display:none}
+.quota-wallet summary::after{content:"";width:6px;height:6px;border-right:1.5px solid;border-bottom:1.5px solid;transform:rotate(45deg);color:var(--muted);margin-right:3px}
+.quota-wallet[open] summary::after{transform:rotate(225deg)}
+.quota-wallet progress{width:100%;height:6px;accent-color:var(--accent);display:block;margin:10px 0 6px}
+.quota-amount{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex:1;min-width:0;font-size:14px}
+.quota-amount strong{font-size:20px;text-align:right;overflow-wrap:anywhere;min-width:0}
+details.quota-wallet>.quota-amount{font-size:13px;margin-top:12px;color:var(--muted)}
+details.quota-wallet>.quota-amount strong{font-size:inherit;font-weight:500}
+.quota-billing{color:var(--accent);font-size:14px;padding:8px 0}

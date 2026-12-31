@@ -1152,7 +1152,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.output(503, {'error': '桌面会话接入不可用'})
                 value = self.read_json() if write else {'action': 'list'}
                 operation = value.get('action')
-                if operation not in (('details', 'switch') if write else ('list',)):
+                if operation not in (('details', 'switch', 'balance') if write else ('list',)):
                     return self.output(403, {'error': '添加、修改与删除账号请在电脑端完成。'})
                 if write and operation == 'switch' and (set(value) - {'action', 'id', 'syncLocalCli'} or not isinstance(value.get('id'), str) or value.get('syncLocalCli', False) not in (True, False)):
                     raise ValueError('账号切换请求包含不支持的字段')
@@ -1489,7 +1489,10 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError('账号切换请求包含不支持的字段')
                 return self.output(202, account_bridge.accounts.switch(body))
             if not write and path == '/api/account':
-                return self.output(200, account_bridge.account.read(refresh=query.get('cached', [''])[0] != '1'))
+                result = account_bridge.account.read(refresh=query.get('cached', [''])[0] != '1')
+                if result.get('loginType') == 'api':
+                    result = {**result, 'apiBalance': True}
+                return self.output(200, result)
             if write and path == '/api/account/reset':
                 return self.output(200, account_bridge.account.consume(self.read_json()))
             if not write and path == '/api/sessions/diagnostics':

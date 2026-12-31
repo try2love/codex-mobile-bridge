@@ -101,7 +101,7 @@ class DesktopClientAccountsPanel {
     if(!this.desktop||this.busy||this.loading||row.saved===false)return;
     if(window.confirm(this.text('删除此已保存接入？仅删除网关保存的副本，不会退出电脑上的账号。')))return this.perform({action:'remove',id:row.id});
   }
-  dispose(){this.generation++;this.resetCard?.close();this.closeEditor();this.disposed=true;document.removeEventListener('bridge-language',this.languageListener);document.removeEventListener('visibilitychange',this.visibilityListener);}
+  dispose(){this.balanceDialog?.close();this.generation++;this.resetCard?.close();this.closeEditor();this.disposed=true;document.removeEventListener('bridge-language',this.languageListener);document.removeEventListener('visibilitychange',this.visibilityListener);}
   resume(){
     if(this.disposed||!this.visible())return;
     if(!this.checkedAt||Date.now()-this.checkedAt>=300000)return this.refresh(false);
@@ -121,7 +121,7 @@ class DesktopClientAccountsPanel {
       const value=await this.read();if(generation!==this.generation)return;this.accept(value);
       if(this.provider!=='claude'&&this.value.capabilities?.quota!==false&&this.visible())for(const row of this.value.accounts){
         if(!this.visible()||generation!==this.generation)break;
-        if(row.canReadQuota===false)continue;
+        if(row.kind==='api'||row.canReadQuota===false)continue;
         const details=await this.request({action:'details',id:row.id,refresh:force});if(generation!==this.generation)return;this.accept(details);
       }
     }catch(error){if(generation===this.generation)this.error=error.message;}
@@ -272,7 +272,14 @@ class DesktopClientAccountsPanel {
       const actions=this.node('div',undefined,'accounts-actions'),switcher=this.button(providerConfig?(active?'已配置':'应用配置'):active?'当前接入':'切换到此接入',()=>this.choose(row));switcher.disabled=active||this.busy||this.loading||value.canSwitch!==true||row.canSwitch===false;actions.append(switcher);
       if(this.provider==='claude'&&value.canSyncLocalCli!==false&&!active){const label=this.node('label',undefined,'account-reminder'),checkbox=this.node('input');checkbox.type='checkbox';checkbox.checked=row.kind==='api'&&this.syncLocalCliIds.has(row.id);checkbox.disabled=row.kind!=='api'||this.busy||this.loading;checkbox.onchange=()=>{if(checkbox.checked)this.syncLocalCliIds.add(row.id);else this.syncLocalCliIds.delete(row.id);};label.append(checkbox,this.node('span','同时应用到本机 CLI'));actions.append(label);if(row.kind!=='api')actions.append(this.node('small','官方 Claude Desktop 登录不能直接同步到 Claude Code CLI','account-muted'));}
       if(this.desktop&&row.saved!==false){for(const [label,fn] of [['编辑',()=>this.editAccount(row)],['删除',()=>this.removeAccount(row)]]){const button=this.button(label,fn);button.disabled=this.busy||this.loading;actions.append(button);}}
-      card.append(actions);const footer=this.node('div',undefined,'accounts-card-footer');if(active&&!modelsPlaced&&this.readModels){footer.append(this.modelsButton);modelsPlaced=true;modelTargetId=row.id;}if(canReadQuota)footer.append(this.usageControls(row));if(footer.children.length)card.append(footer);cards.push(card);
+      card.append(actions);const footer=this.node('div',undefined,'accounts-card-footer');
+      if(active&&!modelsPlaced&&this.readModels){footer.append(this.modelsButton);modelsPlaced=true;modelTargetId=row.id;}
+      if(row.kind==='api'&&value.apiBalance)footer.append(this.button('查看剩余额度',()=>{
+        this.balanceDialog=QuotaDisplay.openBalance(
+          refresh=>this.request({action:'balance',id:row.id,refresh}),()=>this.visible()&&!this.disposed);
+      }));
+      else if(canReadQuota)footer.append(this.usageControls(row));
+      if(footer.children.length)card.append(footer);cards.push(card);
     }
     this.reconcileRows(cards,modelTargetId);
   }

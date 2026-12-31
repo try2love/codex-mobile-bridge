@@ -30,6 +30,7 @@ from bridge.clients.errors import (BridgeUnavailable, DesktopInternalError, Hist
 from bridge.clients.codex.catalog import ModelStore, MODEL_REFRESH_SECONDS
 from bridge.clients.discovery import DISCOVERY_REVISION
 from bridge.features.accounts.draft_identity import draft_identity
+from bridge.features.accounts.api_balance import ApiBalances
 from bridge.features.auth.auth import replace_session_file
 from bridge.app.lifecycle import private_json
 from bridge.platforms.windows import session as windows_session
@@ -260,6 +261,7 @@ class DesktopSessions:
         self.client_refresh_retry_at = 0
         self.workspace_roots = {}
         self.account_stores = {}
+        self.api_balances = ApiBalances()
         self.account_operations = set()
         from bridge.features.accounts.desktop_login import DesktopLogins
         self.desktop_logins = DesktopLogins()
@@ -880,6 +882,7 @@ class DesktopSessions:
                         key = json.loads(Path(row['secretPath']).read_text(encoding='utf-8')).get('key')
                         if suggestions is not None:
                             suggestions['route'] = 'claude-api'
+                            suggestions['apiBalance'] = 'local-cli'
                         return draft_identity('claude', 'local-cli', row['id'], row.get('baseUrl'),
                                               row.get('authScheme'), key) if key and row.get('baseUrl') else ''
                 from bridge.clients.claude.remote_worker import draft_account_identity
@@ -905,6 +908,7 @@ class DesktopSessions:
                     owner = ('api', gateway['id'], endpoint,
                              config.get('inferenceGatewayAuthScheme', 'bearer'), credential) if endpoint and credential else None
                     if owner and suggestions is not None:
+                        suggestions['apiBalance'] = 'current'
                         suggestions['savedApi'] = any(item['kind'] == 'api' and item.get('fingerprint') == fingerprint
                                                       for item in store._index()['accounts'])
                 elif kind == 'official' and fingerprint:
@@ -934,6 +938,8 @@ class DesktopSessions:
         if len(active) != 1:
             return ''
         row = active[0]
+        if kind == 'api' and suggestions is not None:
+            suggestions['apiBalance'] = 'current-api'
         owner = row.get('accountId') if kind == 'official' else None
         owner = owner or fingerprint
         return draft_identity('deepseek', 'desktop', kind, owner) if owner else ''
@@ -2599,6 +2605,14 @@ class DesktopSessions:
                         provider, sid, result, suggestions=suggestions)
                 except (OSError, ValueError, KeyError, TypeError, AttributeError, BridgeUnavailable):
                     result['draftAccountIdentity'] = ''
+                model = (result.get('session') or {}).get('model') or ''
+                if provider == 'zcode' and isinstance(model, str) and model.startswith('cmb-api:'):
+                    result['session']['apiBalance'] = model.partition('/')[0].removeprefix('cmb-api:')
+                elif result.get('session') and result['draftAccountIdentity'] and suggestions.get('apiBalance'):
+                    source = suggestions['apiBalance']
+                    if source == 'local-cli':
+                        source += ':' + result['draftAccountIdentity']
+                    result['session']['apiBalance'] = source
                 if not body.get('historyBefore'):
                     suggestion = desktop_suggestions.hint(self, provider, sid, result, binding,
                                                           routes=suggestions, candidate=candidate)
@@ -4822,7 +4836,7 @@ class DesktopSessions:
             identity = self._account_model_identity(provider)
         except (OSError, ValueError, KeyError, TypeError, BridgeUnavailable):
             identity = ''
-        return {**value, 'provider': provider, 'gatewayRunning': self.gateway_running,
+        return {**value, 'provider': provider, 'gatewayRunning': self.gateway_running, 'apiBalance': True,
                 'canSwitch': provider not in self.account_operations,
                 'canSyncLocalCli': provider == 'claude' and getattr(self, 'instance', None) is None
                     and getattr(getattr(self, 'bridge', None), 'cli_access', None) is not None,
@@ -4968,6 +4982,19 @@ class DesktopSessions:
 
             return self.desktop_logins.start(provider, name, provider, authorize, save, self.client_lock)
 
+    def _api_balance(self, provider, store, value):
+        def credentials(identifier):
+            if (provider, identifier) in (('deepseek', 'current-api'), ('claude', 'current')):
+                return store.api_credentials(None, current=True)
+            if provider == 'claude' and identifier.startswith('local-cli:') and self.bridge and self.bridge.cli_access:
+                from bridge.clients.claude.suggestions import api_credentials
+                return api_credentials(self.bridge.cli_access, identifier.partition(':')[2])
+            return store.api_credentials(identifier)
+
+        if not isinstance(value.get('id'), str):
+            raise ValueError('账号详情请求无效')
+        return self.api_balances.query(value, credentials, provider)
+
     def client_accounts(self, provider, value):
         operation = value.get('operation', 'list')
         if provider == 'antigravity':
@@ -5018,6 +5045,8 @@ class DesktopSessions:
         if sync_cli and (provider != 'claude' or operation != 'switch'):
             raise ValueError('本机 CLI 同步仅支持 Claude Desktop 接入切换')
         store = self._account_store(provider)
+        if operation == 'balance':
+            return self._api_balance(provider, store, value)
         if operation == 'list':
             return self._accounts_public(provider, store.public())
         if operation == 'details':

@@ -403,9 +403,15 @@ class DeepSeekAccounts:
                 result['api'] = {'hasKey': True}
             return result
 
-    def api_credentials(self, identifier):
-        """Private model-draft lookup for the official API route only."""
+    def api_credentials(self, identifier, *, current=False):
+        """Only the built-in DeepSeek API slot has a verified billing origin."""
         with self.lock:
+            if current:
+                if not self.inherit_environment or not os.environ.get(API_REF):
+                    key = _credential(_document(_read(self.path)), 'api')
+                    if key:
+                        return {'baseUrl': 'https://api.deepseek.com', 'apiKey': key}
+                raise ValueError('账号身份已变化，请刷新列表')
             row = self._row(identifier)
             if row['kind'] != 'api':
                 raise ValueError('请选择已保存的 API 接入')

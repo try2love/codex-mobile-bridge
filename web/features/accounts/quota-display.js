@@ -60,6 +60,7 @@ const QuotaDisplay=(()=>{
   function summary(root,value,{slots=null,models=[]}={}){
     const opened=new Set([...(root.querySelectorAll?.('.quota-pool')||[])].filter(row=>row.open).map(row=>row.dataset.quotaKey));
     root.replaceChildren();root.className='quota-summary';
+    if(value?.balance)return renderBalance(root,value.balance);
     if(value?.tier)root.append(node('strong','quota-tier',value.tier));
     if(value?.groups?.length)root.append(pools(value.groups,{slots,stale:value.status==='stale'}));
     else for(const item of value?.items||[])if(!models.some(row=>row.name===item.name&&row.quotaTag))root.append(node('p','quota-legacy',[item.name,item.val,item.note].filter(Boolean).join(' · ')));
@@ -88,6 +89,71 @@ const QuotaDisplay=(()=>{
     while(end>cents&&text[end-1]==='0')end--;
     return text.slice(0,end);
   }
+  function renderBalance(root,value){
+    const provider={deepseek:'DeepSeek',openrouter:'OpenRouter',openai:'OpenAI'}[value.provider];
+    if(provider)root.append(node('strong','quota-tier',provider));
+    if(value.status==='unsupported'){
+      root.append(node('p','quota-status',t('此接入未提供可查询的余额')));
+      if(value.provider==='openai'){
+        const link=node('a','quota-billing',t('查看官方账单'));
+        link.href='https://platform.openai.com/settings/organization/billing/overview';
+        link.target='_blank';link.rel='noopener noreferrer';root.append(link);
+      }
+      return;
+    }
+    function amountRow(label,currency,amount){
+      const row=node('div','quota-amount');
+      row.append(node('span','',label),node('strong','',(currency==='CNY'?'¥ ':'$ ')+walletAmount(amount)));
+      return row;
+    }
+    const budget=value.budget;
+    if(budget){
+      const section=node('section','quota-wallet');
+      if(budget.unlimited)section.append(node('strong','',t('密钥未设预算上限')));
+      else{
+        const reset={daily:'每日重置',weekly:'每周重置',monthly:'每月重置'}[budget.reset];
+        section.append(amountRow(t('密钥剩余预算'),budget.currency,budget.remaining));
+        if(Number(budget.limit)>0){
+          const bar=node('progress');bar.max=Number(budget.limit);bar.value=Number(budget.remaining);
+          bar.setAttribute('aria-label',t('密钥剩余预算'));section.append(bar);
+        }
+        section.append(node('small','quota-updated',[t('预算上限')+' $ '+walletAmount(budget.limit),t(reset||'')].filter(Boolean).join(' · ')));
+      }
+      root.append(section);
+    }
+    for(const wallet of value.wallets||[]){
+      const split=wallet.toppedUp!=null||wallet.granted!=null;
+      const section=node(split?'details':'section','quota-wallet'),head=node(split?'summary':'div');
+      head.append(amountRow(t('账户余额')+' · '+wallet.currency,wallet.currency,wallet.remaining));
+      section.append(head);
+      if(wallet.toppedUp!=null)section.append(amountRow(t('充值余额'),wallet.currency,wallet.toppedUp));
+      if(wallet.granted!=null)section.append(amountRow(t('赠送余额'),wallet.currency,wallet.granted));
+      root.append(section);
+    }
+    if(value.walletError)root.append(node('p','quota-status',t(value.walletError==='permission'?'当前密钥无权查看账户余额':'账户余额暂不可用')));
+    if(value.status==='stale')root.append(node('p','quota-status',t('保留上次结果，数据尚未更新')));
+    else if(value.error){
+      const reason={credential:'请检查 API 密钥',permission:'当前密钥无权查看账户余额',limited:'请求过于频繁，请稍后刷新'};
+      root.append(node('p','quota-status',t(reason[value.error]||'账户余额暂不可用')));
+    }
+    if(value.updatedAt)root.append(node('small','quota-updated',t('额度更新于：')+time(value.updatedAt)));
+  }
+  function openBalance(load,active=()=>true){
+    const dialog=new QuotaDetailsDialog({refresh:()=>read(true),onClose:()=>dialog.root.remove()});
+    async function read(refresh){
+      if(!active())return dialog.close();
+      dialog.render(null,{loading:true});
+      try{
+        const balance=await load(refresh);
+        if(dialog.root.open&&active())dialog.render({balance});
+        else dialog.close();
+      }catch{
+        if(dialog.root.open&&active())dialog.render(null,{error:t('账户余额暂不可用')});
+        else dialog.close();
+      }
+    }
+    dialog.show();void read(false);return dialog;
+  }
   // Keep reads and pending work in memory. Never key a reusable entry by a chat id alone.
   function cache(){
     const rows=new Map();
@@ -100,7 +166,7 @@ const QuotaDisplay=(()=>{
         return row;
       }};
   }
-  return {cache,windows,label,columns,badges,details,pools,summary,tool,renderTool,accountWindows,description,time,walletAmount,t};
+  return {cache,windows,label,columns,badges,details,pools,summary,tool,renderTool,accountWindows,description,time,walletAmount,t,openBalance};
 })();
 
 class AccountQuotaIndicator {
@@ -137,7 +203,8 @@ class AccountQuotaIndicator {
       // Keep only the display data. Reset actions and account details must never come from this cache.
       if(row.value?.accountKey&&value?.accountKey!==row.value.accountKey)row.value=null;
       row.error=value?.error||'';
-      if(!row.error||!row.value)row.value=value&&{visible:value.visible,accountKey:value.accountKey,updatedAt:value.updatedAt,limits:value.limits};
+      if(!row.error||!row.value)row.value=value?.apiBalance?{visible:true,apiBalance:true}:
+        value&&{visible:value.visible,accountKey:value.accountKey,updatedAt:value.updatedAt,limits:value.limits};
       if(!row.error)row.checkedAt=this.now();
     }catch(error){row.error=error.message||QuotaDisplay.t('额度暂不可用');}
     row.retryAt=row.error?this.now()+60000:0;
@@ -160,6 +227,7 @@ class QuotaDetailsDialog {
     this.title.textContent=QuotaDisplay.t('剩余额度');this.root.setAttribute('aria-label',this.title.textContent);QuotaDisplay.summary(this.content,value,{models});
     if(!this.content.children.length){const text=document.createElement('p');text.className='account-muted';text.textContent=QuotaDisplay.t(loading?'正在读取额度…':'暂未提供额度信息');this.content.append(text);}
     this.error.textContent=error;this.error.hidden=!error;this.refresh.textContent=QuotaDisplay.t('刷新额度');this.refresh.disabled=loading;
+    this.refresh.hidden=value?.balance?.status==='unsupported';
   }
   show(){this.root.showModal();}
   close(){if(this.root.open)this.root.close();}
