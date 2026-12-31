@@ -57,6 +57,19 @@ test('opening an activity pins its row instead of following a resized bottom',()
  try{f.emit('click',{target});f.viewport.scrollHeight=14000;f.resize();assert.equal(f.ui.following,false);assert.equal(f.viewport.scrollTop,9400);}
  finally{f.ui.dispose();}
 });
+test('following the latest reply does not measure every preceding row on scroll and resize',()=>{
+ const f=scrollFixture();
+ let measurements=0;
+ for(const row of f.ui.container.children){
+  const rect=row.getBoundingClientRect;
+  row.getBoundingClientRect=()=>{measurements++;return rect();};
+ }
+ try{
+  f.ui.following=true;f.ui.lastTop=9320;f.viewport.scrollTop=9400;
+  f.emit('scroll');f.resize();assert.equal(measurements,0);
+  f.viewport.scrollTop=8840;f.emit('scroll');assert.ok(measurements>0);
+ }finally{f.ui.dispose();}
+});
 test('upward scrolling within the first few tall messages does not load history far from the actual top',async()=>{
  const f=scrollFixture();
  try{

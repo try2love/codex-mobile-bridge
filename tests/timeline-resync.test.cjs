@@ -718,6 +718,86 @@ test('automatic backfill batches older live steps without widening the first scr
   sync.dispose();
  }
 });
+test('a returned process remains visible while its fresh page loads and cannot cross a version change',async()=>{
+ for(const change of [false,true]){
+  const {sync,host,renders}=processScreen(),step={key:'step',text:'last output',role:'assistant',phase:'commentary',turnId:'turn'};
+  const marker={key:'group',turnId:'turn',kind:'processPage',role:'activity',version:'base'};
+  const page=version=>({index:[{...marker,version}],rows:[{...marker,version}],
+    turns:[{id:'turn',status:'inProgress',processes:[{key:'group',processCursor:'group',version}]}]});
+  let release;
+  sync.read=async()=>new Promise(resolve=>{release=resolve;});
+  sync.accept({...page('base'),previewProcesses:new Map([['group',[step]]])},{cached:true});
+  assert.ok(host.cached&&renders.at(-1).rows.some(row=>row.text==='last output'));
+  await sync.mergeRecent(page(change?'new':'base'),'manual');
+  assert.equal(renders.at(-1).rows.some(row=>row.text==='last output'),!change);
+  release({rows:[{...step,text:'fresh'}]});await new Promise(setImmediate);
+  assert.equal(sync.processes.get('group').rows[0].text,'fresh');sync.dispose();
+ }
+});
+test('hidden process and reasoning rows stay idle until either category is visible',async()=>{
+ const {sync,document,fire}=processScreen(),calls=[];
+ document.documentElement={dataset:{showProcess:'false',showReasoning:'false'}};
+ const group={turnId:'turn',cursor:'group',version:'v1',rows:[]};
+ sync.turns.set('turn',{status:'inProgress'});sync.processes.set('group',group);
+ sync.read=async(_,query)=>{calls.push(query);return {rows:[]};};
+ sync.refreshRunning();sync.queueProcess('group',group);assert.equal(calls.length,0);
+ document.documentElement.dataset.showReasoning='true';fire(document,'bridge-appearance-change',{});
+ await new Promise(setImmediate);assert.equal(calls.length,1);assert.equal(calls[0].after,'latest');sync.dispose();
+});
+
+test('a long live process keeps a bounded automatic window and a usable cursor as it advances',async()=>{
+ const {sync}=processScreen(),calls=[],rows=Array.from({length:2600},(_,order)=>({key:String(order),order}));
+ const group={turnId:'turn',cursor:'group',version:'v1',rows:[]};
+ sync.rows=[{kind:'processPage',key:'group',turnId:'turn'}];
+ sync.turns.set('turn',{status:'inProgress'});sync.processes.set('group',group);
+ sync.read=async(_,query)=>{
+  calls.push(query);
+  const end=Number(query.before??rows.length),start=Math.max(0,end-(query.limit??20));
+  return {rows:rows.slice(start,end),previous:start?String(start):null,next:null};
+ };
+ sync.refreshRunning();await new Promise(setImmediate);
+ assert.equal(group.rows.length,100);assert.equal(calls.length,2);
+ assert.equal(group.previous,'2500');assert.ok(sync.project()[0].pageVisible);
+ rows.push({key:'2600',order:2600});group.version='v2';
+ sync.refreshRunning();await new Promise(setImmediate);
+ assert.equal(calls.length,3);assert.equal(group.rows.at(-1).key,'2600');
+ assert.equal(group.previous,'2500');
+ sync.processAction('group','earlier');await new Promise(setImmediate);
+ assert.equal(calls[3].before,'2500');assert.equal(calls.length,4);
+ assert.equal(group.rows[0].key,group.previous);assert.equal(group.rows.at(-1).key,'2600');
+ sync.dispose();
+});
+
+test('a cancelled process read can resume once on the same foreground session, never after a close',async()=>{
+ for(const close of [false,true]){
+  const {sync,window}=processScreen();let calls=0;
+  window.BridgePageLifecycle={canRead:()=>true,cancelled:e=>e.code==='page_read_cancelled'};
+  window.BridgeChatSync.read=async()=>{
+   if(++calls===1){
+    if(close)sync.dispose();
+    throw Object.assign(Error('cancelled'),{code:'page_read_cancelled'});
+   }
+   return {rows:[{key:'latest'}]};
+  };
+  const group={turnId:'turn',cursor:'group',version:'v1',rows:[]};
+  sync.turns.set('turn',{status:'inProgress'});sync.processes.set('group',group);
+  sync.refreshRunning();await new Promise(setImmediate);
+  assert.equal(calls,close?1:2);assert.ok(!group.error);
+  if(!close)assert.equal(group.rows[0].key,'latest');
+  sync.dispose();
+ }
+});
+
+test('repeated route cancellations wait for recovery instead of looping or showing a failed step',async()=>{
+ const {sync,window}=processScreen();let calls=0;
+ window.BridgePageLifecycle={canRead:()=>true,cancelled:e=>e.code==='page_read_cancelled'};
+ window.BridgeChatSync.read=async()=>{if(++calls<5)throw Object.assign(Error('cancelled'),{code:'page_read_cancelled'});};
+ const group={turnId:'turn',cursor:'group',version:'v1',rows:[]};
+ sync.turns.set('turn',{status:'inProgress'});sync.processes.set('group',group);
+ sync.refreshRunning();await new Promise(setImmediate);
+ assert.equal(calls,2);assert.ok(!group.error);assert.ok(!group.loading);
+ sync.dispose();
+});
 test('obsolete automatic reads cannot finish after leaving, clearing, removing or folding the group',async()=>{
  for(const action of ['abort','dispose','clearWindow','invalidate','remove','fold','hidden']){
   const {sync,host,document,fire}=processScreen();let release,oldSignal;

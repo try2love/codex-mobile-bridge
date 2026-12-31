@@ -1026,7 +1026,11 @@ class DesktopSessionsView {
       this.sessionFiles=Array.from(new Map([...files.values(),...(this.sessionFiles||[])].map(file=>[file.id,file])).values());
       this.historyRetry=!!(result.error||result.stalled);
       if(result.error)this.notify(result.error.message);
-    }catch(error){if(generation===this.generation&&sid===this.sid){this.historyRetry=true;this.notify(error.message);}}
+    }catch(error){
+      if(generation===this.generation&&sid===this.sid&&!window.BridgePageLifecycle?.cancelled(error)){
+        this.historyRetry=true;this.notify(error.message);
+      }
+    }
     finally{if(generation===this.generation&&sid===this.sid){this.historyBusy=false;this.renderMessages(this.historyMessages||[]);}}
   }
   async syncMessageText(message){
@@ -1088,7 +1092,13 @@ class DesktopSessionsView {
         node.__paintMessageBody(text,{...message,...detail});
         node.__refreshAttachmentLinks?.();
         more.hidden=offset===null;more.textContent=BridgeI18n.t('继续加载正文');
-      }catch{if(current()){more.hidden=false;more.textContent=BridgeI18n.t('读取失败，点击重试');}}
+      }catch(error){
+        if(!current())return;
+        if(window.BridgePageLifecycle?.cancelled(error)||error.refreshing){
+          more.textContent=BridgeI18n.t(offset?'继续加载正文':'展开完整内容');return;
+        }
+        more.hidden=false;more.textContent=BridgeI18n.t('读取失败，点击重试');
+      }
       finally{more.disabled=false;}
     });
     more.className='plain detail-more';output.after(more);

@@ -153,6 +153,24 @@ async function liveProcessFixture(count=1,{advance=1,multi=false}={}){
  return {sync,host,group,target,window,cache,scope,key,base,version,auth,calls,saved,renders,run,settle,rows,newKey:rows.at(-1).key};
 }
 
+test('reopening a running chat immediately shows the last validated process, scoped to its version',async()=>{
+ const f=await liveProcessFixture(25);
+ await f.run();
+ const preview=await f.cache.localPreview(f.scope);
+ assert.equal(preview.previewProcesses.get(f.key).at(-1).text,'Step 25');
+ assert.deepEqual(Array.from(preview.meta.requests),[]);
+ const [tip]=preview.previewProcesses.get(f.key);
+ assert.ok(!tip.attachments&&!tip.detailCursor&&!tip.forkable);
+ const memory=f.cache.memory(f.scope),latest=memory.rows.get(f.key);
+ const changed={...latest,version:'new'};
+ f.cache.onlinePage(f.scope,'recent',{},{...preview,index:[changed],rows:[changed],turns:[{
+   id:changed.turnId,status:'inProgress',processes:[{...changed,processCursor:f.key}]}]},
+   f.cache.onlineKnown(f.scope,'recent',{},'live'));
+ assert.ok(!(await f.cache.localPreview(f.scope)).previewProcesses?.has(f.key));
+ f.cache.requireValidation();assert.equal(await f.cache.localPreview(f.scope),null);
+ f.sync.dispose();
+});
+
 test('a confirmed inline append shares one request and preserves the old edge past twenty steps',async()=>{
  for(const count of [1,19,20,63]){
   const {sync,cache,scope,key,base,version,group,calls,saved,renders,run}=await liveProcessFixture(count);
@@ -1266,6 +1284,19 @@ test('browser first screen prefers an authorized resident page over stalled pers
  }finally{f.cache.disk.readRefs=read;}
  f.cache.requireValidation();assert.equal(await f.cache.localPreview(f.scope),null,'resident previews must retain the existing authorization gate');
  await f.cache.suspend('signed-out');assert.equal(await f.cache.localPreview(f.scope),null);
+});
+
+test('older pages cannot evict the last visible head or roll it back after a live update',async()=>{
+ const f=await fixture(),{cache,scope}=f;
+ const save=(mode,rows,params={},known=cache.onlineKnown(scope,mode,params,'live'))=>
+   cache.onlinePage(scope,mode,params,{index:rows,rows,version:'page'},known);
+ const previous=cache.onlineKnown(scope,'range',{},'live');
+ save('recent',[{...f.row,version:'newer',text:'current'}]);
+ save('range',[f.row],{},previous);
+ for(let i=0;i<6;i++)save('older',Array.from({length:80},(_,j)=>({...f.row,key:i+'-'+j,turnId:'old'})),{before:String(i)});
+ assert.equal(cache.memory(scope).rows.size,400);
+ assert.equal((await cache.localPreview(scope)).rows[0].text,'current');
+ assert.ok(cache.onlineKnown(scope,'recent').has('ifVersion'));
 });
 
 test('pending owner history cannot replace either resident or persisted first screens',async()=>{

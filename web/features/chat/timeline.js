@@ -66,7 +66,7 @@ class ChatTimeline {
       const upward=this.viewport.scrollTop<this.lastTop;
       this.following=chatFollowsLatest(this.viewport,this.lastTop);this.lastTop=this.viewport.scrollTop;
       if(this.following&&this.turnRetained()){this.collapseRetained();this.jumpBottom();}
-      this.anchor=this.capture();
+      this.anchor=this.following?null:this.capture();
       if(this.following&&!this.sync?.deferred&&!this.sync?.needsRefill)this.newer.hidden=true;
       else if(this.sync&&upward&&!this.turnRetained())this.syncNotice();
       if(upward&&this.nearTop()&&!this.retryCount)this.loadOlder(100);
@@ -165,7 +165,7 @@ class ChatTimeline {
   showLatest(answer){
     this.pendingRun=null;this.following=true;this.sync?.latest();this.collapseRetained();this.jumpBottom();
     if(answer)this.findNode(answer)?.scrollIntoView({block:'start'});
-    this.lastTop=this.viewport.scrollTop;this.anchor=this.capture();
+    this.lastTop=this.viewport.scrollTop;this.anchor=null;
   }
   jumpBottom(){
     this.viewport.scrollTop=this.viewport.scrollHeight;this.following=true;
@@ -205,7 +205,7 @@ class ChatTimeline {
     if(bottom)this.jumpBottom();
     this.lastTop=this.viewport.scrollTop;
     this.pendingRun=pending?anchor:null;
-    this.anchor=this.pendingRun||this.capture();
+    this.anchor=bottom?null:this.pendingRun||this.capture();
     requestAnimationFrame(()=>this.suppress=false);
   }
   read(action,params={}){
@@ -274,7 +274,7 @@ class ChatTimeline {
         return;
       }
     }catch(e){
-      if(this.abort.signal.aborted)return;
+      if(this.abort.signal.aborted||window.BridgePageLifecycle?.cancelled(e))return;
       if(this.syncTarget?.offline||window.OfflineChatReader?.enabled){
         this.before=null;this.hasMore=false;this.offlineGaps=true;
         if(this.sync){this.sync.before=null;this.sync.hasMore=false;}
@@ -301,11 +301,11 @@ class ChatTimeline {
     // them when the fresh turn or final-answer key differs; stale rows are cleared.
     const controls=!this.sync&&this.cached&&!cached?[...this.container.children].filter(node=>node.classList.contains('chat-turn-completion')):[];
     this.cached=cached;
-    const anchor=this.capture(),bottom=this.following;
+    const bottom=this.following,anchor=bottom?null:this.capture();
     if(reset){this.generation++;window.BridgeMermaidCards?.clearScope(this.mermaidScope);this.mermaidScope=window.BridgeMermaidCards?.createScope();this.rows.clear();this.nodes.clear();this.details.clear();this.files.clear();this.container.replaceChildren(...controls);this.container.__chatGroups=new Map();this.container.__chatControls=new Map(controls.map(node=>[node.dataset.key,node]));this.epoch=page.epoch;this.retryCount=0;}
     let filesChanged=false;
     for(const file of page.files||[]){
-      filesChanged||=JSON.stringify(this.files.get(file.id))!==JSON.stringify(file);
+      filesChanged||=this.files.get(file.id)!==file&&JSON.stringify(this.files.get(file.id))!==JSON.stringify(file);
       this.files.set(file.id,file);
     }
     if((!history&&page.sequence>=this.sequence)||reset){this.sequence=page.sequence;this.meta=page.meta;if(!cached)this.renderMeta({...page.meta,files:[...this.files.values()]});}
@@ -432,7 +432,7 @@ class ChatTimeline {
               this.details.set(row.key,detail);
               if(!repaint)return;
               if(!display.advance(detail)&&!part.files?.length&&!part.attachments)return;
-              const anchor=this.capture(),bottom=this.following;
+              const bottom=this.following,anchor=bottom?null:this.capture();
               for(const file of part.files||[])this.files.set(file.id,file);
               paint();this.restore(anchor,bottom);
             }});
@@ -449,7 +449,13 @@ class ChatTimeline {
           replacement.__chatProcessGroup=node.__chatProcessGroup;replacement.__chatTurnControl=node.__chatTurnControl;
           node.replaceWith(replacement);this.nodes.get(row.key).node=replacement;restoreChatActivityState(replacement,reading);
         }else paint();
-      }catch(e){if(!this.abort.signal.aborted&&node.isConnected){bodyFailed=true;more.hidden=false;more.textContent=timelineText('读取失败，点击重试');}}
+      }catch(e){
+        if(this.abort.signal.aborted||!node.isConnected||this.rows.get(row.key)?.row.version!==row.version)return;
+        if(window.BridgePageLifecycle?.cancelled(e)||e.refreshing){
+          more.textContent=timelineText(prior?'继续加载正文':'展开完整内容');return;
+        }
+        bodyFailed=true;more.hidden=false;more.textContent=timelineText('读取失败，点击重试');
+      }
       finally{more.disabled=false;}
     };
     more.onclick=load;content.append(body,more);
@@ -496,10 +502,11 @@ class ChatTimeline {
   }
   refreshActions(){
     for(const [key,{node}] of this.nodes){
-      const row=this.rows.get(key)?.row,bar=node.querySelector('.message-actions');if(!bar||!row)continue;
-      if(!this.onAction)continue;
+      const row=this.rows.get(key)?.row;
+      if(!this.onAction||!row||!['user','assistant'].includes(row.role))continue;
+      const bar=node.querySelector('.message-actions');if(!bar)continue;
       const add=(action,label,disabled)=>setChatMessageAction(bar,{className:action==='fork'?'message-fork':'message-edit',label,disabled,onClick:()=>this.onAction(action,row,this)});
-      for(const action of bar.querySelectorAll('.message-edit,.message-fork'))action.hidden=!this.canEdit();
+      for(const action of bar.querySelectorAll('.message-edit,.message-fork'))if(action.hidden!==!this.canEdit())action.hidden=!this.canEdit();
       if(row.editable&&this.canEdit()){const latest=this.meta?.latestUserTurnId===row.turnId;add(latest?'edit':'edit-fork',latest?'编辑并重新发送':'编辑并新建分支',row.turnStatus==='inProgress'||latest&&this.meta?.status==='active');}
       if(row.forkable&&this.canEdit())add('fork','从这里分支',false);
       window.BridgeMessageUI?.label(node);

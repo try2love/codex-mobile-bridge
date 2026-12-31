@@ -130,6 +130,10 @@ class ChatTimelineSync {
       this.listeners.push(()=>node.removeEventListener(type,handler));
     };
     listen(window,'bridge-cache-cleared',this.onClear);
+    listen(globalThis.document,'bridge-appearance-change',()=>{
+      if(this.hideSteps())this.cancelBackfills();
+      else this.restoreProcesses();
+    });
     // Hold incremental tool and reply paints only during scrollbar drags.
     // Touch, message actions and incoming approvals remain immediate.
     listen(host.viewport,'pointerdown',event=>{
@@ -197,7 +201,16 @@ class ChatTimelineSync {
     const active=()=>!signal?.aborted&&this.active()&&revision===this.clearRevision;
     try{
       const tip=mode==='recent'&&source==='live'&&window.BridgeChatSyncCache?.processTip&&this.offerTip();
-      const page=await window.BridgeChatSync.read(this.target,mode,params,source,active,signal,undefined,tip);
+      const read=()=>window.BridgeChatSync.read(this.target,mode,params,source,active,signal,undefined,tip);
+      let page;
+      try{page=await read();}
+      catch(error){
+        // A channel handoff retires requests, not the visible transcript.
+        // Retry one passive read only while its original binding is active.
+        if(!window.BridgePageLifecycle?.cancelled(error)||!active()||this.target.offline||
+           window.OfflineChatReader?.enabled||mode==='recent'||mode==='watch')throw error;
+        page=await read();
+      }
       if(revision!==this.clearRevision)return null;
       if(page&&tip?.read)(this.tips??=new WeakMap()).set(page,tip);
       if(mode==='body'&&page&&page.version!==params.version&&this.active())
@@ -316,9 +329,10 @@ class ChatTimelineSync {
       this.previewBodies?.clear();this.previewContext=null;this.deferred=null;this.value=null;
       this.clearWindow();this.recent=[];
     }else if(fresh||gap&&this.host.following){
-      // A cached first screen contributes only disclosure choices, never its rows.
-      openProcesses=new Map([...this.processes].filter(([,group])=>group.open)
-        .map(([key,group])=>[key,{turnId:group.turnId,manualOpen:!!group.manualOpen}]));
+      // Carry only read-only process text with a matching live summary.
+      openProcesses=new Map([...this.processes].filter(([,group])=>group.open||group.preview)
+        .map(([key,group])=>[key,{turnId:group.turnId,open:group.open,manualOpen:!!group.manualOpen,
+          version:group.version,preview:fresh&&!page.reset&&!page.deleted?.length&&group.preview}]));
       if(!fresh&&!page.reset&&!page.deleted?.length)held=new Map(this.processes);
       this.clearWindow();this.recent=[];this.deferred=null;
     }else if(gap){
@@ -503,7 +517,8 @@ class ChatTimelineSync {
       input.sort((a,b)=>a.order-b.order);
     }
     const prior=this.rows.filter(row=>!deleted.has(row.key));
-    const overlap=input.some(row=>prior.some(previous=>previous.key===row.key));
+    const priorKeys=new Set(prior.map(row=>row.key));
+    const overlap=input.some(row=>priorKeys.has(row.key));
     this.rows=mergeChatSyncRows(prior,input,{older:history,range});
     const activeKeys=new Set(this.rows.map(row=>row.key));
     for(const [key,group] of this.processes)if(!activeKeys.has(key)){cancelChatBackfill(group);this.processes.delete(key);}
@@ -522,7 +537,12 @@ class ChatTimelineSync {
         if(!activeKeys.has(descriptor.key))continue;
         const group=this.processes.get(descriptor.key)||{rows:[],turnId:turn.id};
         const priorOpen=openProcesses?.get(descriptor.key);
-        if(priorOpen&&priorOpen.turnId===turn.id){group.open=true;group.manualOpen=priorOpen.manualOpen;}
+        if(priorOpen&&priorOpen.turnId===turn.id){
+          if(priorOpen.open){group.open=true;group.manualOpen=priorOpen.manualOpen;}
+          if(priorOpen.version===descriptor.version)group.preview=priorOpen.preview;
+        }
+        if(cached)group.preview=page.previewProcesses?.get(descriptor.key);
+        else if(group.version&&group.version!==descriptor.version)delete group.preview;
         // Range refresh does not supersede a process on the current recent page.
         if(!history||!group.cursor||!this.recent?.some(row=>row.key===descriptor.key)){
           group.cursor=descriptor.processCursor;
@@ -582,7 +602,7 @@ class ChatTimelineSync {
       const earlier=!!group.previous&&!refreshing||group.error==='earlier';
       append({...marker,key:'process-earlier:'+row.key,pageDirection:'earlier',pageVisible:earlier,
         pageLoading:!!filling&&earlier,pageError:group.error==='earlier'});
-      for(const step of group.rows){
+      for(const step of group.preview||group.rows){
         // A newer summary may have ended the wait before the open page
         // catches up. Keep its readable body without reviving the old clock.
         if(step.sleep?.running&&group.loadedVersion!==group.version&&
@@ -616,6 +636,10 @@ class ChatTimelineSync {
     this.host.renderSync({rows:this.project(options.cached),files:[...this.files.values()],before:this.before,hasMore:this.hasMore,value:this.value,...options});
     if(reply)window.BridgeReadDiagnostics?.record('render');
   }
+  hideSteps(){
+    const settings=globalThis.document?.documentElement?.dataset;
+    return settings?.showProcess==='false'&&settings.showReasoning==='false';
+  }
   refreshRunning(tip){
     const background=[];
     for(const [key,group] of this.processes){
@@ -623,6 +647,7 @@ class ChatTimelineSync {
       // A disclosure from the rendered turn wins over the live-page default.
       if(group.open===false&&(status==='inProgress'||status==='completed'||chatTurnStopped(status)))continue;
       if(status==='inProgress')group.open=true;
+      if(this.hideSteps())continue;
       if((status==='inProgress'||chatTurnStopped(status)&&group.runningWindow)&&group.loadedVersion!==group.version){
         const joined=status==='inProgress'&&tip?.group===group&&tip.version===group.version&&
           group.loadedVersion===tip.base&&this.watching()&&tip.read({key:group.cursor,after:'latest'});
@@ -645,7 +670,7 @@ class ChatTimelineSync {
     for(const [key,group] of background)this.queueProcess(key,group);
   }
   queueProcess(key,group){
-    if(group.open===false||group.error||group.filling||group.loading)return;
+    if(this.hideSteps()||group.open===false||group.error||group.filling||group.loading)return;
     if(group.manualOpen||this.turns.get(group.turnId)?.status==='inProgress'){
       this.processQueue?.delete(key);
       void this.fillProcess(key);
@@ -665,7 +690,7 @@ class ChatTimelineSync {
     this.drainProcesses();
   }
   drainProcesses(){
-    if(this.liveProcessReads||!this.active())return;
+    if(this.liveProcessReads||!this.active()||this.hideSteps())return;
     while(this.processQueue?.size&&(this.backgroundReads||0)<2){
       const [key,group]=this.processQueue.entries().next().value;
       this.processQueue.delete(key);
@@ -697,6 +722,7 @@ class ChatTimelineSync {
       if(!page||!this.active()||group.loading!==loading||group.version!==loading.version||this.processes.get(key)!==group)return;
       const deleted=new Set(page.deleted||[]);
       let incoming=page.rows||[];
+      delete group.preview;
       if(this.target.offline){
         const retained=new Map(group.rows.map(row=>[row.key,row]));
         incoming=incoming.map(row=>{
@@ -704,14 +730,20 @@ class ChatTimelineSync {
           return current&&current.version!==row.version?current:row;
         });
       }
+      // A refreshed live tail often starts inside the loaded window. Keep
+      // its older cursor on the true edge, not inside already visible rows.
+      const first=incoming[0];
+      const overlaps=direction==='recent'&&page.previous===first?.key&&first&&group.rows.some(
+        row=>row.key===first.key&&row.order===first.order&&!deleted.has(row.key));
       group.rows=mergeChatSyncRows(group.rows.filter(row=>!deleted.has(row.key)),incoming,{older:direction==='earlier'});
-      if(direction==='recent'||direction==='earlier')group.previous=page.previous;
+      if(direction==='earlier'||direction==='recent'&&!overlaps)group.previous=page.previous;
       if(direction==='recent'||direction==='later')group.next=page.next;
       for(const file of page.files||[])this.files.set(file.id,file);
       group.loadedVersion=loading.version;group.runningWindow||=query.after==='latest';group.error=null;
       this.paintProcess();
     }catch(error){
       if(this.active()&&group.loading===loading&&group.version===loading.version&&this.processes.get(key)===group){
+        if(window.BridgePageLifecycle?.cancelled(error)){loading.cancelled=true;return;}
         group.error=direction;
         if(error.code==='sync_cursor_changed'){
           group.previous=null;group.next=null;group.loadedVersion=null;group.recovering=true;
@@ -724,7 +756,7 @@ class ChatTimelineSync {
     }finally{
       if(group.loading===loading){
         group.loading=null;
-        if(this.processes.get(key)===group&&group.open&&!group.filling&&!group.error)this.queueProcess(key,group);
+        if(!loading.cancelled&&this.processes.get(key)===group&&group.open&&!group.filling&&!group.error)this.queueProcess(key,group);
       }
       if(live&&--this.liveProcessReads===0){
         this.fill?.resume?.();
@@ -737,9 +769,13 @@ class ChatTimelineSync {
     if(!group||group.filling||group.loading||group.error)return;
     const filling=group.filling={};
     try{
-      while(group.open&&group.filling===filling&&this.processes.get(key)===group&&this.active()&&(!this.host.cached||this.target.offline)){
+      while(group.open&&group.filling===filling&&this.processes.get(key)===group&&this.active()&&!this.hideSteps()&&(!this.host.cached||this.target.offline)){
         const direction=group.loadedVersion!==group.version?'recent':group.previous?'earlier':group.next?'later':null;
         if(!direction||group.error||group.loading)break;
+        // The newest 20 and one 80-step page cover the automatic window.
+        // Finish gaps and a short last page. Keep deeper history on its pager.
+        if(direction!=='recent'&&!group.manualOpen&&!this.target.offline&&group.rows.length>=100&&
+           (direction==='later'||group.previous===group.rows[0].key&&group.rows[0].order>=20))break;
         const version=group.version,before=JSON.stringify([group.loadedVersion,group.previous,group.next]);
         const follow=group.runningWindow&&!group.manualOpen&&!this.target.offline;
         await this.readProcess(key,direction,follow?'live':'manual');

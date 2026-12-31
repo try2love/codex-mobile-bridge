@@ -293,7 +293,9 @@ function chatTipPage(target,offer,tip,known,params,active,extended){
        !chatTipVersion(row.bodyHash)||new TextEncoder().encode(row.text).length>1200)return;
   }
   if(new TextEncoder().encode(JSON.stringify(page)).length>(added>1?32768:16384))return;
-  const resolved=cache.onlinePage(scope,'process',params,page,known);
+  // The inline tail belongs to the just-validated summary, not the summary
+  // we offered when starting the recent read.
+  const resolved=cache.onlinePage(scope,'process',params,page,known,tip.version);
   if(!resolved?.rows?.length||resolved.discarded)return;
   const displayed=!!window.CodexBridgeNativeOffline;
   void cache.write(scope,'process',params,displayed?resolved:page,{source:'live',title:target.title,validation:known,displayed}).catch(()=>{});

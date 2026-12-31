@@ -358,7 +358,7 @@
         memory.pages.delete(victim);
       }
     }
-    onlinePage(scope,mode,params,wire,validation){
+    onlinePage(scope,mode,params,wire,validation,tipVersion){
       if(!this.active(scope)||validation.generation!==this.generation||validation.epoch!==this.epoch)return {discarded:true};
       const memory=this.memory(scope);
       if(validation.revision!==memory.revision)return {discarded:true};
@@ -385,7 +385,9 @@
         if(content?.version!==item.version||content.textRef)return null;
         const row=indexedRow(content,item);rows.push(row);kept.push(item);
       }
-      for(const key of wire.deleted||[])memory.rows.delete(key);
+      for(const key of wire.deleted||[]){
+        if(mode!=='older'&&mode!=='range'||memory.rows.get(key)===validation.resident.get(key))memory.rows.delete(key);
+      }
       const held=memory.pages.get(runningPage);
       if(held){
         const prev=memory.rows.get(held.key),row=rows.find(item=>item.key===held.key);
@@ -400,6 +402,9 @@
       }
       for(const row of rows){
         const prior=memory.rows.get(row.key);
+        // A range started before a live update must not replace its newer
+        // first screen in memory. The caller still checks its own read token.
+        if((mode==='older'||mode==='range')&&prior&&prior!==validation.resident.get(row.key))continue;
         const saved={...safeRow(row),...fields(row,['bodyBase','baseChars','bodyTail']),
           ...(row.bodyTail?{tailFiles:row.tailFiles||wire.files||[]}:{})};
         // Several authenticated appends can land before the next paint. Join
@@ -420,10 +425,24 @@
         memory.frame={token:wire.frame,index:index.map(item=>({...item})),turns:wire.turns||[]};
         if(wire.warm===true&&validation.source!=='prefetch')this.rememberWindow(scope,wire.frame,index);
       }
-      while(memory.rows.size>400)memory.rows.delete(memory.rows.keys().next().value);
+      if(memory.rows.size>400){
+        const recent=mode==='recent'?kept:memory.pages.get(recentPage)?.index||[];
+        const pinned=new Set(recent.slice(-400).map(item=>item.key));
+        for(const key of memory.rows.keys()){
+          if(memory.rows.size<=400)break;
+          if(!pinned.has(key))memory.rows.delete(key);
+        }
+      }
       if(validation.source==='manual')for(const row of rows)memory.bans.delete(row.turnId);
       const page={...wire,index:kept,rows,...(mode==='process'?{items:rows}:{})};
-      this.rememberPage(memory,pageKey(mode,params),safePage(page));
+      const saved=safePage(page);
+      if(mode==='process'&&params.after==='latest'){
+        // Bind this text preview to the exact summary used for the read.
+        const header=processHeader(memory,params.key);
+        if(header?.kind==='processPage'&&(tipVersion||validation.resident.get(params.key)?.version)===header.version)
+          saved.groupVersion=header.version;
+      }
+      this.rememberPage(memory,pageKey(mode,params),saved);
       return page;
     }
     async hydrateOnline(scope,wire,validation){
@@ -435,7 +454,20 @@
       const owner=this.owner,gen=this.generation,epoch=this.epoch;
       const memory=this.resident.get(scope),saved=memory?.pages.get(pageKey('recent',{}));
       if((native()||this.permitted(scope))&&saved?.index?.length&&saved.index.every(item=>!memory.bans.has(item.turnId)&&memory.rows.get(item.key)?.version===item.version)){
-        return {...saved,rows:saved.index.map(item=>indexedRow(memory.rows.get(item.key),item)),files:[],
+        const previewProcesses=new Map();
+        for(const turn of saved.turns||[])for(const group of turn.processes||[]){
+          if(!['active','inProgress'].includes(turn.status)||!group.version||memory.bans.has(turn.id))continue;
+          const last=memory.pages.get(pageKey('process',{key:group.processCursor,after:'latest'}));
+          if(last?.groupVersion!==group.version)continue;
+          const rows=[];
+          for(const item of last.index.slice(-20)){
+            const row=memory.rows.get(item.key);
+            if(row?.turnId!==turn.id||row.version!==item.version||row.attachments?.length||row.textRef||row.interaction)break;
+            rows.push(fields(row,['key','version','turnId','role','kind','phase','order','title','toolName','activityType','text','status','timestamp','model','effort']));
+          }
+          if(rows.length&&rows.length===Math.min(last.index.length,20))previewProcesses.set(group.key,rows);
+        }
+        return {...saved,previewProcesses,rows:saved.index.map(item=>indexedRow(memory.rows.get(item.key),item)),files:[],
           meta:{...saved.meta,requests:[]}};
       }
       if(!native())return this.read(scope,'recent',{});
