@@ -573,7 +573,7 @@ class RemoteClaudeCli:
                         # Preserve prior completion anchors even when their messages are paged out.
                         'turns': model.turns(page['events'] + live_events),
                         'history': page['history'],
-                        'notice': notice,
+                        'notice': notice or (model.api_retry_notice(history) if before is None else ''),
                         'capabilities': {**row.get('capabilities', {}), 'resume': not live and not row.get('archived') and ready, 'send': live and public['connectionState'] == 'ready',
                                          'models': live, 'permissions': live, 'stop': live,
                                          **_compact_capabilities(owned if live else None),

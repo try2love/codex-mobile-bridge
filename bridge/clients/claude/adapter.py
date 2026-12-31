@@ -138,6 +138,7 @@ class Claude:
         self.thread = None
         self.discovery = {}
         self.setup_lock = threading.RLock()
+        self.renderer_lock = threading.Lock()
         self.setup_thread = None
         self.setup_mode = None
         self.setup_cancel = threading.Event()
@@ -704,12 +705,18 @@ class Claude:
         # This fence can reject stale evidence, never grant access on its own.
         if sys.platform != 'darwin' or self.native_descriptor is None:
             return True
+        with self.renderer_lock:
+            return self._check_renderer_owner(desktop)
+
+    def _check_renderer_owner(self, desktop):
         from bridge.clients.lifecycle import desktop_owner
         previous = self.renderer_owner
         try:
             owner = desktop_owner(self.native_descriptor(), previous)
         except (OSError, ValueError, KeyError, subprocess.SubprocessError):
             # Ambiguous profiles cannot authorize dispatch or retire a write.
+            return False
+        if desktop is not self.desktop:
             return False
         self.renderer_owner = owner
         desktop.resume_after = max(desktop.resume_after, owner[1] if owner else time.time())
@@ -723,16 +730,17 @@ class Claude:
             return False
         if sys.platform != 'darwin' or self.native_descriptor is None:
             return not self.connection_probe_failed
-        # status() is also called on the RPC event loop. Never make it wait
-        # for a setup owner which may itself be waiting for the same loop.
-        if not self.setup_lock.acquire(blocking=False):
+        # A caller can still hold setup_lock when dispatch runs on the RPC loop.
+        # A healthy renderer needs only the process identity check, not setup.
+        if not self._renderer_current(desktop) or desktop is not self.desktop or self.setup_cancel.is_set():
+            return False
+        if not self.connection_probe_failed:
+            return True
+        if not recover or not self.setup_lock.acquire(blocking=False):
             return False
         try:
-            if desktop is not self.desktop or self.setup_cancel.is_set() or not self._renderer_current(desktop):
-                return False
-            if not self.connection_probe_failed:
-                return True
-            if (not recover or self.discovery.get('autoConnect') is not True or self.reconnecting
+            if (desktop is not self.desktop or self.setup_cancel.is_set() or not self.connection_probe_failed
+                    or self.discovery.get('autoConnect') is not True or self.reconnecting
                     or self.setup_thread and self.setup_thread.is_alive() or desktop.lock.locked()
                     or desktop.unconfirmed_mutations or desktop.read().get('timestamp', 0) <= self.probe_after):
                 return False
@@ -940,8 +948,10 @@ class Claude:
                 return {'projects': [{key: value for key, value in row.items()
                                       if key not in ('origin', 'alias')} for row in cli_projects],
                         'createRequiresMessage': True}
-        if not self.status()['connected']:
-            raise BridgeUnavailable(self.status()['reason'])
+        status = self.status()
+        if not status['connected']:
+            error = BridgeUnavailable if read_only_action(action, body) else ResumePreflightBlocked
+            raise error(status.get('reason') or 'Claude 连接已中断，请点击连接重试')
         if action == 'account':
             return await self.desktop.call('code', 'mobileAccount')
         if action in ('projects', 'create'):
@@ -1293,7 +1303,8 @@ class Claude:
                                      if row['key'] == (body or {}).get('projectKey')), None)
                 if selected:
                     return self.create_cli(selected, body or {})
-            raise BridgeUnavailable(self.status()['reason'])
+            error = BridgeUnavailable if read_only_action(action, body) else ResumePreflightBlocked
+            raise error(self.status().get('reason') or 'Claude 连接已中断，请点击连接重试')
         future = self._submit_call(lambda: self.dispatch(action, sid, body or {}),
                                    read_only=read_only_action(action, body))
         return self._call_result(future, timeout)
@@ -1324,7 +1335,7 @@ class Claude:
     def check_connection(self, *, _reconnect_probe=False):
         """Probe the current connector without resetting it or replaying work."""
         if self.loop is None or self.desktop is None:
-            raise BridgeUnavailable(self.status()['reason'])
+            raise BridgeUnavailable(self.status().get('reason') or 'Claude 连接已中断，请点击连接重试')
         desktop = self.desktop
         owner = self.renderer_owner
         cancel = self.setup_cancel

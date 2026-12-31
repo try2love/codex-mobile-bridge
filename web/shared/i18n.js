@@ -1952,6 +1952,9 @@ const en={
 "请检查远端电脑的网络与 SSH 登录。":"Check the network and SSH sign-in on the remote computer.",
 "请检查会话目录的读取权限。":"Check read access to the chat folder.",
 "继续会话":"Continue chat",
+"可继续":"Ready to resume",
+"请在账号管理中检查 Claude Code CLI 登录或 API 接入":"Check your Claude Code CLI login or API connection in Account management.",
+"模型服务请求失败":"The model request failed",
 "继续任务":"Resume task",
 "已请求继续原生任务":"Requested native task continuation",
 "继续任务的结果尚未确认，请核对原会话；再次点击不会重复执行。":"Task continuation is unconfirmed. Check the original chat; clicking again will not run it twice.",
@@ -5581,6 +5584,8 @@ const zh=Object.fromEntries(Object.entries(en).filter(([,value])=>value!=='').ma
 function translateEnglish(source){
   if(typeof source==='string')source=source.replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'');
   if(Object.hasOwn(en,source))return en[source];
+  const modelFailure=/^模型服务请求失败（HTTP ([45]\d{2})）$/.exec(source);
+  if(modelFailure)return 'The model request failed (HTTP '+modelFailure[1]+')';
   const invalidApplication=/^无法核验所选程序，请选择已安装的 (.+)$/.exec(source);
   if(invalidApplication)return 'Could not verify this application. Select the installed '+invalidApplication[1]+'.';
   const wslFailure=/^WSL 启动失败，系统错误：(Wsl\/[\w/]+)$/.exec(source);

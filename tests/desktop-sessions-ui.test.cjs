@@ -1162,7 +1162,8 @@ test('Claude CLI history is readable without initializing Desktop and resumes on
  ui.setHandler(async(url,body)=>{if(body){assert.match(url,/\/resume$/);assert.equal(body.sessionId,'cli-a');detail=cliDetail('ready');return {status:'ready'};}return url.includes('/detail')?detail:{connected:true,sessions:[detail.session]};});
  ui.view.setClientStates([cliClient]);await ui.view.choose('claude');await ui.view.open('cli-a');
  assert.match(ui.view.messages.textContent,/Saved CLI reply/);assert.equal(ui.calls.filter(c=>c.body).length,0);
- assert.equal(ui.view.send.disabled,true);assert.equal(ui.view.status.textContent,'历史记录');assert.equal(ui.view.resumeButton.hidden,false);
+ assert.equal(ui.view.send.disabled,true);assert.equal(ui.view.status.textContent,'可继续');assert.equal(ui.view.resumeButton.hidden,false);
+ assert.equal(ui.view.resumeButton.parentElement,ui.view.status.parentElement);
  // Unchanged lifecycle polling must retain the freshly read, closed CLI chat.
  ui.view.setClientStates([cliClient]);assert.equal(ui.view.canResume(),true);assert.equal(ui.view.resumeButton.hidden,false);
  await ui.view.resumeButton.click();await new Promise(setImmediate);
@@ -1178,6 +1179,20 @@ test('cached or disabled Claude CLI details never authorize resume or send',asyn
  assert.equal(ui.calls.filter(c=>c.body).length,0);assert.equal(ui.view.send.disabled,true);
 });
 
+test('Claude Desktop reconnect stays reachable in the chat and refreshes even with CLI available',async()=>{
+ const ui=await opened(),view=ui.view,connections=[];
+ const client={...cliClient,reconnectSupported:true,canReconnect:true};
+ view.state={...view.state,backend:'code'};view.refresh=async()=>connections.push('refresh');
+ view.setClientStates([client],undefined,undefined,undefined,id=>connections.push(id));
+ view.showReadFailure(Error('offline'));
+ const action=view.notice.querySelectorAll('button').find(item=>item.textContent==='重新连接');
+ assert.ok(action);await action.click();assert.deepEqual(connections,['claude']);
+ await view.setClientStates([{...client,connected:true,setupStatus:'connected'}]);
+ assert.deepEqual(connections,['claude','refresh']);
+ view.applyDetail(cliDetail());view.setClientStates([client]);
+ assert.doesNotMatch(view.notice.textContent,/重新连接/);
+});
+
 test('Desktop disconnect does not disable a separately connected Claude CLI chat',async()=>{
  const ui=fixture();let detail=cliDetail('ready');ui.setHandler(async url=>url.includes('/detail')?detail:{connected:true,sessions:[detail.session]});
  ui.view.setClientStates([{...cliClient,connected:true}]);await ui.view.choose('claude');await ui.view.open('cli-a');
@@ -1188,7 +1203,8 @@ test('Desktop disconnect does not disable a separately connected Claude CLI chat
 test('Claude list identifies Code, Cowork and CLI beside each title with metadata below',async()=>{
  const ui=fixture();ui.view.provider='claude';ui.view.rows=[{id:'a',backend:'code',title:'Desktop code',updatedAt:1},{id:'b',backend:'cowork',title:'Desktop cowork',updatedAt:3},{id:'c',backend:'cli',title:'Terminal session',updatedAt:2}].map(row=>({...row,lastUserInputAt:1795800000000}));
  ui.view.renderList();const rows=ui.view.rowsRoot.querySelectorAll('.session');assert.deepEqual(rows.map(n=>n.dataset.id),['b','c','a']);assert.deepEqual(rows.map(n=>n.querySelector('.ds-session-type').textContent),['Cowork','CLI','Code']);for(const row of rows){assert.equal(row.children[0].tagName,'STRONG');assert.equal(row.children[1].className,'ds-session-type');assert.equal(row.children[2].tagName,'SMALL');assert.ok(row.children[2].querySelector('time'));}
- ui.run("BridgeI18n.setLanguage('en')");ui.view.sid='c';ui.view.applyDetail(cliDetail());assert.match(ui.view.notice.textContent,/Read the saved history/);assert.equal(ui.view.resumeButton.textContent,'Continue chat');
+ ui.run("BridgeI18n.setLanguage('en')");ui.view.sid='c';ui.view.applyDetail(cliDetail());assert.equal(ui.view.notice.hidden,true);assert.equal(ui.view.resumeButton.textContent,'Continue chat');
+ ui.view.applyDetail({...cliDetail(),notice:'模型服务请求失败（HTTP 503）'});assert.match(ui.view.notice.textContent,/model request failed.*503/i);
 });
 
 test('Claude CLI approval and stop use current native request and session despite Desktop being offline',async()=>{
@@ -1457,7 +1473,7 @@ for(const [provider,backend,runtime] of [['claude','code','local'],['claude','co
 
 test('queued send confirmation differs from delivery and failures keep the original draft and request id',async()=>{
  const ui=await opened(),view=ui.view;let writes=0,first;ui.setHandler(async(url,body)=>{if(!body)return url.includes('/detail')?{session:{id:'a',status:'idle',capabilities:{}},messages:[]}:{sessions:[]};writes++;first??=body.id;assert.equal(body.id,first);return writes===1?{status:'unknown',message:'结果待核对'}:{status:'queued'};});
- view.input.value='keep me';await view.submit();assert.equal(view.sendingHere(),false);assert.equal(view.input.value,'keep me');assert.deepEqual(ui.notices,['结果待核对']);assert.equal(writes,1);
+ view.input.value='keep me';await view.submit();assert.equal(view.sendingHere(),false);assert.equal(view.input.value,'keep me');assert.deepEqual(ui.notices,[]);assert.equal(view.error.textContent,'结果待核对');assert.equal(writes,1);
  view.freshDetail=true;await view.submit();assert.equal(writes,2);assert.equal(view.input.value,'');assert.equal(ui.notices.at(-1),'已加入待发送队列');
 });
 
@@ -1472,7 +1488,7 @@ test('pending send feedback stays scoped across chat, provider and account chang
 });
 
 test('network failure clears only transient sending UI and never retries or clears the draft',async()=>{
- const ui=await opened(),view=ui.view;ui.setHandler(async(url,body)=>{if(body)throw Error('connection lost');return {sessions:[]};});view.input.value='preserved after timeout';await view.submit();assert.equal(view.sendingHere(),false);assert.equal(view.input.value,'preserved after timeout');assert.equal(ui.calls.filter(call=>call.body).length,1);assert.deepEqual(ui.notices,['connection lost']);assert.equal(view.pending.size,1);
+ const ui=await opened(),view=ui.view;ui.setHandler(async(url,body)=>{if(body)throw Error('connection lost');return {sessions:[]};});view.input.value='preserved after timeout';await view.submit();assert.equal(view.sendingHere(),false);assert.equal(view.input.value,'preserved after timeout');assert.equal(ui.calls.filter(call=>call.body).length,1);assert.deepEqual(ui.notices,[]);assert.equal(view.error.textContent,'connection lost');assert.equal(view.pending.size,1);
 });
 
 test('late send failure does not expose its message after leaving the original provider',async()=>{
@@ -2416,6 +2432,24 @@ for(const status of ['unknown','uncertain'])test('first '+status+' send reveals 
  assert.equal(view.pending.size,1,'unconfirmed operation ID must remain available');
  assert.equal(ui.calls.filter(c=>c.body&&c.url.includes('/send')).length,1);
 });
+test('message management belongs to the affected draft and disappears when the receipt is cleared',async()=>{
+ const ui=await opened(),view=ui.view;
+ view.bindDraftGateway('gateway-a');view.bindDraftScope({draftAccountIdentity:'account-a'});view.refresh=async()=>{};
+ ui.setHandler(async()=>({status:'unknown',message:'Check this send'}));
+ view.input.value='draft';await view.submit();
+ assert.equal(view.manageMessages.hidden,false);assert.equal(view.error.textContent,'Check this send');
+ assert.deepEqual(ui.notices,[]);
+ const original=view.draftScope,request=view.composerDrafts.pending(original);
+ view.bindDraftGateway('gateway-b');view.updateComposer();assert.equal(view.manageMessages.hidden,true);
+ view.bindDraftGateway('gateway-a');
+ view.prepareChat('b');assert.equal(view.manageMessages.hidden,true);
+ view.bindDraftScope({draftAccountIdentity:'account-a'});view.updateComposer();assert.equal(view.manageMessages.hidden,true);
+ view.prepareChat('a');view.bindDraftScope({draftAccountIdentity:'account-a'});view.updateComposer();
+ assert.equal(view.manageMessages.hidden,false);
+ view.composerDrafts.discardPending(original,request.id);view.updateComposer();
+ assert.equal(view.manageMessages.hidden,true);
+});
+
 for(const field of ['session','provider','generation','gateway','account'])test('late uncertain send leaves management untouched after changing '+field,async()=>{
  const {view,receipts}=await stopConcurrencyFixture();
  const sending=view.mutate('send',{text:'old task'});

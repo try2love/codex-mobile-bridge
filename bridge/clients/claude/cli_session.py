@@ -1018,14 +1018,21 @@ class ClaudeCli:
                 public.update(context_fields(row['contextEvents'] + live_events))
                 messages = model.transcript(events)
                 unique = {item['id']: item for item in messages}
-                can_resume = (not row['archived'] and not live and row['permissionKnown'] and self._ready(self.profile_resolver())
-                              and Path(row['cwd']).is_dir())
+                notice = ''
+                if not row['archived'] and not live:
+                    if not row['permissionKnown']:
+                        notice = '无法确认原会话权限模式，请在电脑端继续'
+                    elif not Path(row['cwd']).is_dir():
+                        notice = '原项目目录不可用，请在电脑端检查'
+                    elif not self._ready(self.profile_resolver()):
+                        notice = '请在账号管理中检查 Claude Code CLI 登录或 API 接入'
+                can_resume = not row['archived'] and not live and not notice
                 return {'connected': True, 'session': public, 'messages': list(unique.values()),
                         **({'_nativeSuggestion': candidate} if live and not before and candidate else {}),
                         # Completion UUIDs are notification anchors, not message-window state.
                         'turns': model.turns(history_events + (live_events if before is None else [])),
                         'history': {'before': cursor, 'hasMore': has_more},
-                        'notice': '无法确认原会话权限模式，请在电脑端继续' if not live and not row['permissionKnown'] else '',
+                        'notice': notice or (model.api_retry_notice(events) if before is None else ''),
                         'capabilities': {
                             'resume': can_resume,
                             'send': live and public['connectionState'] == 'ready',

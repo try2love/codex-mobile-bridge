@@ -9,8 +9,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from bridge.clients.claude import model
 from bridge.clients.claude.adapter import Claude
-from bridge.clients.errors import BridgeUnavailable
+from bridge.clients.errors import BridgeUnavailable, ResumePreflightBlocked
 from bridge.clients.claude.mailbox import CONNECTOR_REVISION
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,6 +44,29 @@ class ClaudeConnectionProbe(unittest.TestCase):
         self.birth = patched(patch('bridge.platforms.macos.desktop.process_started_at',
                                              return_value=time.time() - 30))
         self.native = patched(patch('bridge.clients.claude.adapter.native_action'))
+
+    def test_accepted_send_does_not_lose_its_connection_while_setup_lock_is_held(self):
+        self.watch_owner()
+        sid = model.gateway_id('code', 'fixture')
+        self.adapter.index[sid] = {'backend': 'code', 'nativeId': 'fixture'}
+        calls = []
+        async def desktop_call(surface, method, *args, **kwargs):
+            calls.append(method)
+            return {'sessionId': 'fixture', 'turnRunning': False} if method == 'getSession' else True
+        with patch.object(self.desktop, 'call', side_effect=desktop_call), self.adapter.setup_lock:
+            # A submitting thread can still own setup_lock when dispatch starts.
+            future = self.adapter._submit_call(lambda: self.adapter.dispatch('send', sid, {'text': 'test'}))
+            self.assertEqual(future.result(timeout=2)['status'], 'accepted')
+        self.assertEqual(calls, ['getSession', 'sendMessage'])
+
+    def test_unavailable_send_is_blocked_before_write_with_one_consistent_reason(self):
+        with patch.object(self.adapter, 'status', side_effect=[
+                {'connected': False, 'reason': 'connection lost'},
+                {'connected': True, 'reason': 'desktop available'}]) as status, patch.object(self.desktop, 'call') as call:
+            with self.assertRaisesRegex(ResumePreflightBlocked, 'connection lost'):
+                self.adapter.call('send', None, {'text': 'test'})
+            status.assert_called_once()
+            call.assert_not_called()
 
     def test_new_process_with_same_pid_cannot_inherit_signed_heartbeat_or_clear_write(self):
         self.watch_owner()

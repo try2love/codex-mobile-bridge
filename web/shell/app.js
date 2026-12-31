@@ -1298,9 +1298,12 @@ function messageManagementChanged(recovery){
     if(recovery?.resolved?.some(row=>['accepted','queued'].includes(row.status))&&!composerDrafts.pendingSend(codexDraftScope))$('send-error').textContent='';
     renderQueue(state?.submissions||[]);
     if(!composerDrafts.pendingSend(codexDraftScope)&&$('send-error').textContent===t('上次发送结果尚未确认，请检查聊天记录或先处理未确认记录。'))$('send-error').textContent='';
-  }else if(desktopSessions.sid&&ClientIdentity.family(desktopSessions.provider)==='antigravity'&&recovery?.mutated){
-    desktopSessions.invalidateReads(desktopSessions.provider);
-    desktopSessions.refresh().catch(error=>toast(error));
+  }else if(desktopSessions.sid){
+    desktopSessions.updateComposer();
+    if(ClientIdentity.family(desktopSessions.provider)==='antigravity'&&recovery?.mutated){
+      desktopSessions.invalidateReads(desktopSessions.provider);
+      desktopSessions.refresh().catch(error=>toast(error));
+    }
   }
 }
 const messageManagement=typeof MessageManagementBinding==='function'?new MessageManagementBinding({target:messageManagementTarget,request:api,notify:toast,translate:t,
