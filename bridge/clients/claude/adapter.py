@@ -3,6 +3,7 @@ import asyncio
 import base64
 from concurrent.futures import CancelledError as FutureCancelledError
 import json
+import math
 import re
 import secrets
 import subprocess
@@ -719,7 +720,9 @@ class Claude:
         if desktop is not self.desktop:
             return False
         self.renderer_owner = owner
-        desktop.resume_after = max(desktop.resume_after, owner[1] if owner else time.time())
+        # A heartbeat from the same clock tick as a missing owner is stale.
+        boundary = owner[1] if owner else math.nextafter(time.time(), math.inf)
+        desktop.resume_after = max(desktop.resume_after, boundary)
         if not owner or not desktop.connected or previous and previous != owner:
             self.connection_probe_failed = True
         return bool(owner and desktop.connected)

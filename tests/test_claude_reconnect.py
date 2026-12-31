@@ -144,11 +144,19 @@ class ClaudeConnectionProbe(unittest.TestCase):
     def test_absent_owner_fences_old_read_and_ambiguous_inventory_never_replays(self):
         self.watch_owner()
         self.inspect.return_value = {'running': False, 'mainPids': [], 'unknown': False}
-        self.assertFalse(self.adapter.status()['connected'])
-        self.assertFalse(self.desktop.connected)
+        # The last signed heartbeat and the missing-owner observation may
+        # share one wall-clock tick. It must not remain eligible for dispatch.
+        now = time.time()
+        with patch('time.time', return_value=now):
+            self.reply({'seq': 0})
+            self.assertTrue(self.desktop.connected)
+            self.assertFalse(self.adapter.status()['connected'])
+            self.assertFalse(self.desktop.connected)
         self.inspect.return_value = {'running': True, 'mainPids': [2, 3], 'unknown': True}
-        self.reply({'seq': 0})
-        self.assertFalse(self.adapter.status()['connected'])
+        with patch('time.time', return_value=now + 1):
+            self.reply({'seq': 0})
+            self.assertTrue(self.desktop.connected)
+            self.assertFalse(self.adapter.status()['connected'])
         self.assertIsNone(self.adapter.setup_thread)
         self.native.assert_not_called()
 

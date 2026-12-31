@@ -133,6 +133,18 @@ def metadata_stamp(info):
     return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
+def _snapshot_info(directory, fd, name, opened):
+    if fd is not None:
+        return opened
+    # Windows may report different ctime values for a handle and a path.
+    # Only use the path stamp if it still describes the file we opened.
+    named = (directory / name).lstat()
+    if (not os.path.samestat(opened, named) or not stat.S_ISREG(named.st_mode)
+            or opened.st_size != named.st_size or opened.st_mtime_ns != named.st_mtime_ns):
+        raise ValueError('文件已变化，请刷新后重试')
+    return named
+
+
 def _has_git_component(parts):
     """Reject .git segments regardless of filesystem case sensitivity."""
     return any(part.rstrip(' .').casefold() == '.git' for part in parts)
@@ -266,7 +278,10 @@ class Workspace:
                     else:
                         names.append(name)
                 try:
-                    info = entry.stat(follow_symlinks=False)
+                    # On Windows DirEntry.stat omits file IDs. Use the same
+                    # no-follow lookup as cached listings, watches and rename.
+                    info = (entry.stat(follow_symlinks=False) if fd is not None
+                            else (directory / name).lstat())
                 except OSError:
                     continue
                 yield name, info
@@ -320,7 +335,7 @@ class Workspace:
                 info = os.fstat(stream.fileno())
                 if not stat.S_ISREG(info.st_mode): raise ValueError('仅支持普通文件')
                 if reader and not _has_git_component(parts):
-                    reader.preview(directory, fd, parts[-1], info)
+                    reader.preview(directory, fd, parts[-1], _snapshot_info(directory, fd, parts[-1], info))
                 return {'name': parts[-1], 'path': path, 'size': info.st_size, 'kind': 'file',
                         'absolutePath': display_absolute_path(str(self.root.joinpath(*parts)))}
 
@@ -390,7 +405,7 @@ class Workspace:
                 info = os.fstat(stream.fileno())
                 if not stat.S_ISREG(info.st_mode): raise ValueError('此文件类型暂不支持差异预览')
                 data = stream.read(MAX_PREVIEW + 1)
-                return (data if len(data) <= MAX_PREVIEW else None), info
+                return (data if len(data) <= MAX_PREVIEW else None), _snapshot_info(directory, fd, parts[-1], info)
 
     def review_snapshot(self, path, before, after):
         """Internal only. Even over SSH, never return unrelated working bytes."""
@@ -432,7 +447,7 @@ class Workspace:
                 info = os.fstat(stream.fileno())
                 if not stat.S_ISREG(info.st_mode): raise ValueError('仅支持普通文件')
                 if reader and not _has_git_component(parts):
-                    reader.preview(directory, fd, parts[-1], info)
+                    reader.preview(directory, fd, parts[-1], _snapshot_info(directory, fd, parts[-1], info))
                 if download and info.st_size > MAX_TRANSFER: raise ValueError('文件超过 20 MB 下载限制')
                 limit = MAX_TRANSFER if download or Path(path).suffix.lower() in IMAGES else MAX_PREVIEW
                 data = stream.read(limit + 1)
