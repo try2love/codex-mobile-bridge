@@ -3,6 +3,10 @@ import android.content.Context;
 final class MobileStrings {
  private static final java.util.Map<String,String> values=new java.util.HashMap<>();
  static {
+  values.put("将音色下载到本机？优先通过网关获取，必要时手机会直接下载基础包。","Download this voice? The gateway will be used first. This device may download the base pack directly if needed.");
+  values.put("从本机删除这个音色或基础包？","Delete this voice or base pack from this device?");
+  values.put("选择语音包或有权使用的音色文件。文件只在本机处理。","Choose a pack or voice file you have permission to use. Files stay on this device.");
+  values.put("将音色导出为 ZIP 文件？","Export this voice as a ZIP file?");
   values.put("使用密码登录","Sign in with password");values.put("需验证登录","Sign-in required");values.put("连接未完成","Connection incomplete");
   values.put("云服务","Cloud service");values.put("官方云服务","Official cloud");values.put("自建云服务","Self-hosted cloud");
   values.put("国内直连最佳","Best for direct access in China");

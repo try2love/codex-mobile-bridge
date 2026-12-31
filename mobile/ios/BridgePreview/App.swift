@@ -422,7 +422,7 @@ private final class OfflineReaderResources: NSObject, WKURLSchemeHandler {
     func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
 }
 
-final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelegate, UIDocumentPickerDelegate, UIDocumentInteractionControllerDelegate, PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate, WKScriptMessageHandler {
+final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelegate, UIDocumentPickerDelegate, UIDocumentInteractionControllerDelegate, PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate, WKScriptMessageHandler, UIGestureRecognizerDelegate {
     private var cloudConnection: CloudConnection?
     private weak var cloudRows: UIStackView?
     private weak var cloudHomeRows: UIStackView?
@@ -863,7 +863,13 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         "transferChunkGet", "transferChunkPut", "transferChunkFetch", "transferRecordCommit",
         "transferAttachmentCommit", "transferSessionComplete", "transferAttachment", "transferAttachmentOpen"
     ]
-    private func resetOfflineDocument() { offlineDocument += 1; offlineBinding = nil }
+    private func resetOfflineDocument() {
+        voiceLibrary?.cancel()
+        voiceLibrary = nil
+        lastVoiceTouch = nil
+        offlineDocument += 1
+        offlineBinding = nil
+    }
     private func pushOfflineState(foreground: Bool? = nil) {
         guard let web, connectionError == nil, let url = web.url, GatewayURL.same(url, documentAddress) else { return }
         let visible = foreground ?? offlineForeground
@@ -1845,6 +1851,14 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private var uuAvailability = "checking"
     private var clipboardToken = ""
     private let replyReader = SystemReader()
+    private var voiceLibrary: VoiceLibrary?
+    private var lastVoiceTouch: TimeInterval?
+    private var readingSession: String?
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer.view === web { lastVoiceTouch = ProcessInfo.processInfo.systemUptime }
+        return false
+    }
     private var downloadState = DownloadManager.Snapshot()
     private let downloadPanel = DownloadPanel()
     private var exportPicker: UIDocumentPickerViewController?
@@ -2716,6 +2730,9 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         let systemBarsScript = scripts.systemBars.replacingOccurrences(of: "__BRIDGE_CLIPBOARD_TOKEN__", with: clipboardToken)
         configuration.userContentController.addUserScript(WKUserScript(source: systemBarsScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         let web = WKWebView(frame: .zero, configuration: configuration); self.web = web; web.scrollView.contentInsetAdjustmentBehavior = .never; web.navigationDelegate = self; web.uiDelegate = self; web.allowsBackForwardNavigationGestures = true; web.customUserAgent = nil; page.addArrangedSubview(web); gatewayMenuTop = gatewayMenu.topAnchor.constraint(equalTo: web.topAnchor, constant: 4); gatewayMenuTop?.isActive = true; loadWithRecovery(web, url: url, address: address, ticket: generation)
+        let observer = UITapGestureRecognizer()
+        observer.delegate = self
+        web.addGestureRecognizer(observer)
         let ticket = generation
         let deadline = DispatchWorkItem { [weak self, weak web] in
             guard let self, let web, ticket == self.generation, self.web === web, self.connectionError == nil else { return }
@@ -2864,12 +2881,36 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) { guard frame.isMainFrame else { completionHandler(false); return }; let a = UIAlertController(title: nil, message: message, preferredStyle: .alert); a.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel) { _ in completionHandler(false) }); a.addAction(UIAlertAction(title: MobileStrings.text("确认"), style: .default) { _ in completionHandler(true) }); present(a, animated: true) }
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
         guard webView===web else{completionHandler(nil);return}
-        if prompt == "codexbridge-read-aloud:" + clipboardToken {
+        let library = prompt == "codexbridge-voice:" + clipboardToken
+        if library || prompt == "codexbridge-read-aloud:" + clipboardToken {
             guard pageReady, connectionError == nil, offlineForeground, frame.isMainFrame,
                   let source = frame.request.url, GatewayURL.same(source, documentAddress), GatewayURL.apiPath(source, documentAddress) == "/",
                   let current = webView.url, GatewayURL.same(current, documentAddress), GatewayURL.apiPath(current, documentAddress) == "/",
                   let value = defaultText else { completionHandler(nil); return }
             let token = clipboardToken, document = offlineDocument
+            if library {
+                if voiceLibrary == nil {
+                    let valid = { [weak self, weak webView] in
+                        guard let self, let webView, self.web === webView, self.offlineForeground,
+                              self.connectionError == nil, self.pageReady, self.clipboardToken == token,
+                              self.offlineDocument == document, let url = webView.url else { return false }
+                        return GatewayURL.same(url, self.documentAddress) && GatewayURL.apiPath(url, self.documentAddress) == "/"
+                    }
+                    voiceLibrary = VoiceLibrary(present: { [weak self] picker in
+                        guard let self, valid(), self.presentedViewController == nil else { return false }
+                        self.present(picker, animated: true)
+                        return true
+                    }, current: valid, emit: { [weak webView] id, kind, data in
+                        guard valid() else { return }
+                        webView?.callAsyncJavaScript("window.BridgeVoiceDevice?.receive(id,kind,data)",
+                            arguments: ["id":id,"kind":kind,"data":data], in: nil, in: .page) { _ in }
+                    })
+                }
+                let tapped = lastVoiceTouch.map { ProcessInfo.processInfo.systemUptime - $0 < 1.6 } ?? false
+                lastVoiceTouch = nil
+                completionHandler(voiceLibrary?.command(value, tapped: tapped) == true ? "queued" : nil)
+                return
+            }
             let accepted = replyReader.command(value) { [weak self, weak webView] id, status in
                 guard let self, let webView, self.web === webView, self.offlineForeground, self.pageReady,
                       self.clipboardToken == token, self.offlineDocument == document,
@@ -3513,6 +3554,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
     }
     @objc private func active() {
+        voiceLibrary?.resume()
         if retryEntryWhenActive { recoverFailedEntry() }
         resumeOfflineReader(); pushOfflineState(foreground: true); if let entry=pendingEntry,entry.interrupted,web==nil,UIApplication.shared.applicationState == .active {openComputer(entry.address,entry.url,userInitiated:false)};watchChannels(); computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); checkComputers(); foregroundBaselines.removeAll();sync(); showPendingAppUpdate() }
     @objc private func inactive() {
@@ -4270,6 +4312,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             reader.stopLoading()
             reader.navigationDelegate = nil
         }
+        if offlineReader != nil { replyReader.stop(); readingSession = nil }
         offlineReader = nil
         readerAccount = nil
         readerAddress = nil
@@ -4316,7 +4359,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             return
         }
         if readerAddress == nil && (action == "reconnect" || OfflineArchive.composerActions.contains(action)) { return }
-        guard OfflineArchive.composerActions.contains(action) || ["list", "session", "reconnect", "attachment", "attachmentOpen"].contains(action) else { return }
+        guard OfflineArchive.composerActions.contains(action) || ["list", "session", "reconnect", "attachment", "attachmentOpen", "reading"].contains(action) else { return }
         let address = readerAddress, authenticated = readerAuthenticated
         let displayIdentity = address.flatMap { gatewayIdentity($0) }
         let displayCloud = address.flatMap { CloudConnection.isArchiveOrigin($0) ? $0 : nil }
@@ -4355,9 +4398,16 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                                 result["historyOnly"] = address == nil
                                 result["resumeOnline"] = address != nil && displayCloud == nil && account.status == "valid"
                                 if address == nil { result["composerWritable"] = false }
-                                result["appearance"] = bound ?? (try? offlineArchive.appearance(account))
+                                let saved = try? offlineArchive.appearance(account)
+                                result["appearance"] = bound ?? saved
+                                result["reading"] = saved?["reader"]
                                 result["nativeTheme"] = nativeTheme
                             }
+                        }
+                    case "reading":
+                        if (input["command"] as? [String: Any])?["op"] as? String == "library" {
+                            let data = OfflineVoice.library(["op":"library"])
+                            result = try JSONSerialization.jsonObject(with: Data(data.utf8)) as? [String:Any] ?? [:]
                         }
                     case "attachment":
                         result = try offlineArchive.transferAttachment(account, input) ?? [:]
@@ -4386,6 +4436,24 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 if action == "list", address == nil, result["historyOnly"] as? Bool != true {
                     self.offlineLoadFailed()
                     return
+                }
+                if action == "list" || action == "session" && result["error"] == nil {
+                    if self.readingSession != sessionId { self.replyReader.stop() }
+                    self.readingSession = action == "list" ? nil : sessionId
+                }
+                if action == "reading" {
+                    guard let sessionId, sessionId == self.readingSession,
+                          let command = input["command"] as? [String:Any] else { return }
+                    if command["op"] as? String != "library",
+                       let data = try? JSONSerialization.data(withJSONObject: command) {
+                        let ok = self.replyReader.command(String(decoding: data, as: UTF8.self)) { [weak self, weak reader] key, state in
+                            guard let self, let reader, self.offlineReader === reader, self.offlineForeground,
+                                  self.readingSession == sessionId else { return }
+                            reader.callAsyncJavaScript("window.BridgeOfflineReading?.receive(key,state)",
+                                arguments: ["key":key,"state":state], in: nil, in: .page) { _ in }
+                        }
+                        result = ["status":ok ? "queued" : "error"]
+                    }
                 }
                 if action == "reconnect" {
                     self.reconnectOffline(reader, requestId: id, visit: visit, address: address, sessionId: sessionId,
@@ -5289,6 +5357,10 @@ enum ComputerNotificationSummary {
 
 enum MobileStrings {
     static let values: [String: String] = [
+        "将音色下载到本机？优先通过网关获取，必要时手机会直接下载基础包。": "Download this voice? The gateway will be used first. This device may download the base pack directly if needed.",
+        "从本机删除这个音色或基础包？": "Delete this voice or base pack from this device?",
+        "选择语音包或有权使用的音色文件。文件只在本机处理。": "Choose a pack or voice file you have permission to use. Files stay on this device.",
+        "将音色导出为 ZIP 文件？": "Export this voice as a ZIP file?",
         "云服务": "Cloud service",
         "云电脑": "Cloud computer",
         "复制云连接诊断": "Copy cloud connection diagnostics",

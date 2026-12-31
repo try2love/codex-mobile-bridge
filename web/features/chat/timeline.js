@@ -49,6 +49,7 @@ class ChatTimeline {
     this.canEdit=()=>!this.cached&&canEdit();
     this.viewport=elements.viewport||document.getElementById('timeline');
     this.container=elements.container||document.getElementById('messages');
+    window.BridgeReaderVoices?.route(this.container, updates || syncTarget?.updates);
     this.older=elements.older||document.getElementById('older');
     this.newer=elements.newer||document.getElementById('newer');
     this.abort=new AbortController();this.rows=new Map();this.nodes=new Map();this.details=new Map();

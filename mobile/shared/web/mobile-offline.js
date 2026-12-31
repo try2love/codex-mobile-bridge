@@ -17,8 +17,12 @@
     window.dispatchEvent(new CustomEvent('codexbridge-native-offline-state', {detail: state}));
   }
 
-  function appearance() {
-    try { return JSON.parse(localStorage.getItem('bridge-appearance')); } catch { return undefined; }
+  function appearance(value) {
+    try {
+      const display = value || JSON.parse(localStorage.getItem('bridge-appearance'));
+      const reader = window.BridgeReaderVoices?.snapshot(appearanceScope);
+      return reader ? {...display,reader} : display;
+    } catch { return undefined; }
   }
 
   Object.defineProperty(window, 'CodexBridgeNativeOffline', {value: Object.freeze({
@@ -63,9 +67,9 @@
       else request.reject(new Error('Native archive unavailable'));
     }
   })});
-  for (const name of ['bridge-appearance-change', 'bridge-appearance-restored']) {
+  for (const name of ['bridge-appearance-change', 'bridge-appearance-restored', 'bridge-reader-saved']) {
     document.addEventListener(name, event => {
-      if (appearanceScope) window.CodexBridgeNativeOffline.request({type: 'appearance', ...appearanceScope, appearance: event.detail}).catch(() => {});
+      if (appearanceScope) window.CodexBridgeNativeOffline.request({type: 'appearance', ...appearanceScope, appearance: appearance(event.detail)}).catch(() => {});
     });
   }
   if (android) {

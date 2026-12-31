@@ -53,6 +53,8 @@ final class OfflinePages {
   boolean ready,reconnecting;
   long visibility;
   String sessionId="";
+  SystemReader playback;
+  void stopReading(){if(playback!=null){playback.close();playback=null;}}
   JSONObject anchor;
   Reader(OfflineArchive.Account saved,String address,boolean authenticated,BooleanSupplier current){
    this.account=saved.id;this.epoch=saved.epoch;this.revision=saved.clearRevision;
@@ -257,8 +259,9 @@ final class OfflinePages {
    boolean listing="list".equals(action), attachment="attachment".equals(action), open="attachmentOpen".equals(action);
    boolean composer=OfflineArchive.composerAction(action);
    if(composer&&item.address==null){error(item,id,"只读");return;}
-   if(!composer&&!listing&&!attachment&&!open&&!"session".equals(action))return;
-   if(listing){item.sessionId="";item.anchor=null;}
+   boolean reading="reading".equals(action);
+   if(!composer&&!listing&&!attachment&&!open&&!reading&&!"session".equals(action))return;
+   if(listing){item.stopReading();item.sessionId="";item.anchor=null;}
    String session=input.optString("sessionId"),before=input.isNull("before")?"":input.optString("before");
    if(!composer&&!listing&&(session.isEmpty()||session.length()>4096||before.length()>4096))return;
    String lang=owner.offlineLanguage();
@@ -267,6 +270,23 @@ final class OfflinePages {
     OfflineArchive.Account account=readAccount(archive,item);
     if(account==null){owner.runOnUiThread(()->closeReader(item.account));return;}
     try{
+     if(reading){
+      JSONObject command=input.getJSONObject("command");
+      if("library".equals(command.optString("op"))){
+       JSONObject library=VoiceModel.call(owner,new JSONObject().put("op","library"));
+       owner.runOnUiThread(()->{if(current(item)&&item.visibility==visibility&&session.equals(item.sessionId))reply(item,id,library);});
+      }else owner.runOnUiThread(()->{
+       if(!current(item)||item.visibility!=visibility||!session.equals(item.sessionId))return;
+       if(item.playback==null)item.playback=new SystemReader(owner,(key,state,position,duration)->{
+        if(current(item)&&item.visibility==visibility&&session.equals(item.sessionId))
+         item.view.evaluateJavascript("window.BridgeOfflineReading?.receive("+JSONObject.quote(key)+","+
+           JSONObject.quote(state)+","+position+","+duration+")",null);
+       });
+       try{reply(item,id,new JSONObject().put("status",item.playback.command(command.toString())));}
+       catch(Exception e){error(item,id,"无法读取离线缓存");}
+      });
+      return;
+     }
      if(composer){
       JSONObject value=archive.composer(account,action,input);
       owner.runOnUiThread(()->{if(current(item)&&item.visibility==visibility)reply(item,id,value);});
@@ -288,10 +308,13 @@ final class OfflinePages {
        sessions.put(new JSONObject().put("id",row.id).put("title",row.title).put("syncedAt",row.syncedAt));
       JSONObject appearance=null;
       try{appearance=owner.offlineAppearance(item.address);}catch(Exception ignored){}
-      if(appearance==null)try{appearance=archive.appearance(account);}catch(org.json.JSONException ignored){}
+      JSONObject saved=null;
+      try{saved=archive.appearance(account);}catch(org.json.JSONException ignored){}
+      if(appearance==null)appearance=saved;
       value=new JSONObject().put("name",account.name).put("lang",lang).put("sessions",sessions).put("historyOnly",item.address==null)
         .put("resumeOnline",item.address!=null&&"valid".equals(account.status)).put("composerWritable",item.address!=null&&"valid".equals(account.status))
-        .put("appearance",appearance).put("nativeTheme",owner.offlineNativeTheme());
+        .put("appearance",appearance).put("reading",saved==null?null:saved.optJSONObject("reader"))
+        .put("nativeTheme",owner.offlineNativeTheme());
      }else if(attachment){
       JSONObject part=archive.transferAttachment(account,input);
       value=part==null?new JSONObject():part;
@@ -300,6 +323,7 @@ final class OfflinePages {
       if(!current(item)||item.visibility!=visibility)return;
       if(!attachment){
        item.revision=account.clearRevision;
+       if(!session.equals(item.sessionId))item.stopReading();
        item.sessionId=listing?"":session;
        item.ready=true;
       }
@@ -335,7 +359,7 @@ final class OfflinePages {
  }
  boolean showing(){return reader!=null;}
  void pause(){
-  if(reader!=null){reader.visibility++;reader.view.setVisibility(View.INVISIBLE);reader.view.onPause();}
+  if(reader!=null){reader.stopReading();reader.visibility++;reader.view.setVisibility(View.INVISIBLE);reader.view.onPause();}
  }
  void resume(){
   Runnable action=verifiedAfterResume;verifiedAfterResume=null;
@@ -376,6 +400,7 @@ final class OfflinePages {
  private void destroyReader(){
   Reader item=reader;reader=null;
   if(item==null)return;
+  item.stopReading();
   item.view.removeJavascriptInterface("OfflineChatHost");
   item.view.stopLoading();
   owner.dismissOffline(item.view);

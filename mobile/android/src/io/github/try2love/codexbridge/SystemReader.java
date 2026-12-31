@@ -13,11 +13,12 @@ import android.speech.tts.Voice;
 import org.json.JSONObject;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.util.Locale;
 import java.util.Set;
 
-/** One foreground phrase at a time, using an already installed local system voice. */
+/** One foreground phrase at a time. Both synthesis routes use the same transport controls. */
 final class SystemReader {
     interface Result { void send(String id, String status, int position, int duration); }
     private final Context context;
@@ -29,6 +30,8 @@ final class SystemReader {
     private MediaPlayer player;
     private FileInputStream sample;
     private float rate;
+    private String pack, following;
+    private static final java.util.concurrent.Executor RENDER = java.util.concurrent.Executors.newSingleThreadExecutor();
     private double offset;
     private boolean timed, prepared, paused;
     private final Runnable tick = this::report;
@@ -83,11 +86,16 @@ final class SystemReader {
             text = phrase;
             language = lang;
             rate = (float)speed;
-            if (engine == null) {
+            pack = args.optString("voice");
+            following = args.optString("next");
+            if (pack.startsWith("pack:")) {
+                render(pack, phrase);
+            } else if (engine == null) {
                 int ticket = ++generation;
                 engine = new TextToSpeech(context, status -> main.post(() -> {
                     if (ticket != generation || engine == null) return;
                     if (status != TextToSpeech.SUCCESS) {
+                        if (pack.startsWith("pack:")) { engine.shutdown(); engine = null; return; }
                         complete(current, "error");
                         close();
                         return;
@@ -103,7 +111,7 @@ final class SystemReader {
                             main.post(() -> progress(id, "interrupted"));
                         }
                     });
-                    if (current != null) speak(true);
+                    if (current != null && !pack.startsWith("pack:")) speak(true);
                 }));
             } else if (ready) speak(false);
             return timed ? "timed" : "queued";
@@ -194,6 +202,33 @@ final class SystemReader {
         }
     }
 
+    private void render(String voice, String phrase) {
+        long ticket = ++sequence;
+        String id = current;
+        RENDER.execute(() -> {
+            File file = null;
+            try {
+                JSONObject result = VoiceModel.call(context, new JSONObject().put("op","pronounce")
+                    .put("voice",voice).put("text",phrase).put("speed",1).put("pitch",1));
+                file = File.createTempFile("reading-", ".wav", context.getCacheDir());
+                try (FileOutputStream out = new FileOutputStream(file)) {
+                    out.write(android.util.Base64.decode(result.getString("wav"),android.util.Base64.DEFAULT));
+                }
+                FileInputStream input = new FileInputStream(file);
+                main.post(() -> {
+                    if (ticket != sequence || !id.equals(current)) {
+                        try { input.close(); } catch (IOException ignored) {}
+                        return;
+                    }
+                    sample = input;
+                    preparePlayer();
+                });
+            } catch (Exception | LinkageError failure) {
+                main.post(() -> { if (ticket == sequence) complete(id,"noVoice"); });
+            } finally { if (file != null) file.delete(); }
+        });
+    }
+
     private void preparePlayer() {
         String id = current;
         try {
@@ -211,6 +246,14 @@ final class SystemReader {
             audio.setOnPreparedListener(p -> {
                 if (p != player) return;
                 prepared = true;
+                if (pack.startsWith("pack:") && !following.isEmpty()) {
+                    String voice = pack, next = following;
+                    RENDER.execute(() -> {
+                        try { VoiceModel.call(context, new JSONObject().put("op","prepare")
+                                .put("voice",voice).put("text",next)); }
+                        catch (Exception | LinkageError ignored) {}
+                    });
+                }
                 if (offset > 0) seek();
                 else applySpeed();
             });
@@ -279,6 +322,7 @@ final class SystemReader {
 
     private void cancel() {
         if (current == null) return;
+        sequence++;
         current = text = utterance = null;
         releasePlayer();
         if (engine != null) try { engine.stop(); } catch (RuntimeException ignored) {}

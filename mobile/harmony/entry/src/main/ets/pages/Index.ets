@@ -18,6 +18,7 @@ import { ComputerStore } from '../services/ComputerStore';
 import { GatewayUrl } from '../services/GatewayUrl';
 import { DocumentGuard } from '../services/DocumentGuard';
 import { NativeBridge } from '../services/NativeBridge';
+import { VoiceLibrary } from '../services/VoiceLibrary';
 import { NativePreferences } from '../services/NativePreferences';
 import { WebScriptLoader } from '../services/WebScriptLoader';
 import { DirectTransport } from '../services/DirectTransport';
@@ -731,6 +732,7 @@ struct Index {
   private notifications: TaskNotifications = new TaskNotifications();
   private notificationHandoff: NotificationHandoff = new NotificationHandoff();
   private guard: DocumentGuard = new DocumentGuard();
+  private voiceLibrary: VoiceLibrary = new VoiceLibrary();
   private token: string = util.generateRandomUUID();
   private controller: webview.WebviewController = new webview.WebviewController();
   private bridge: NativeBridge = new NativeBridge(this.controller, this.guard, this.prefs, this.token);
@@ -787,7 +789,7 @@ struct Index {
   };
   private updateForeground(): void {
     this.guard.foreground = this.appForeground && this.inWeb && !this.offlineAccount && !this.recordsOpen;
-    if (!this.guard.foreground) { this.bridge.reader.close(); }
+    if (!this.guard.foreground) { this.bridge.reader.close(); } else { this.voiceLibrary.resume(); }
     if (this.controllerAttached) { this.offline.publish(); }
     this.showPendingUpdate();
   }
@@ -835,6 +837,17 @@ struct Index {
       return 'queued';
     };
     this.bridge.offline = value => this.offline.enqueue(value);
+    this.bridge.reader.context = context;
+    this.bridge.voice = (value, valid) => this.voiceLibrary.command(context, value,
+      () => this.webReady && !this.recoveryOpen && valid(), () => this.guard.consumeTouch(),
+      async (question: string): Promise<boolean> => {
+        const result = await this.getUIContext().getPromptAction().showDialog({ title: this.L(question),
+          buttons: [{ text: this.L('取消'), color: this.c('muted') }, { text: this.L('确定'), color: this.c('accent') }] });
+        return result.index === 1;
+      }, (id: string, kind: string, data: string) => {
+        this.controller.runJavaScript('window.BridgeVoiceDevice?.receive(' + JSON.stringify(id) + ',' +
+          JSON.stringify(kind) + ',' + JSON.stringify(data) + ')').catch(() => {});
+      });
     this.bridge.systemBars = (top, _bottom, current) => { SystemBars.apply(context, top, current).catch(() => {}); };
     this.bridge.saveFile = (fileName, bytes, current) => { this.saveBytesWithPicker(context, fileName, bytes, current).catch(() => {}); };
     this.bridge.download = target => {
@@ -855,6 +868,7 @@ struct Index {
 
   aboutToDisappear(): void {
     this.bridge.reader.close();
+    this.voiceLibrary.cancel();
     this.notificationHandoff.end(); this.cancelConnectionDeadline();
     this.stopHome(); this.directRevision++; for (const receiver of this.directNotices.values()) { receiver.detach(); }
     (getContext(this) as common.UIAbilityContext).eventHub.off('bridge-foreground', this.foregroundChanged);
@@ -1483,6 +1497,7 @@ struct Index {
             .onTouch((event) => { if (event.type === TouchType.Up) { this.guard.touch(); } })
             .onPageBegin(event => {
               this.bridge.reader.close();
+              this.voiceLibrary.cancel();
               if (!event || !GatewayUrl.sameOrigin(event.url, this.guard.base)) { return; }
               this.webModal = 'closed';
               this.offline.detach(); this.notifications.detach(); this.alertsEnabled = false;

@@ -1,0 +1,94 @@
+#reader-voices {
+  width: 100%;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+}
+#reader-voices span:last-child { color: var(--muted); font-size: 20px; }
+.reading-strip .reading-options { gap: 8px; }
+.reading-options input[type=range] { flex: 1; min-width: 0; margin: 0; }
+.reading-options .plain { min-height: 32px; color: var(--accent); font-size: 13px; }
+.reading-standalone { margin-bottom: max(6px, env(safe-area-inset-bottom)); }
+
+dialog.reader-library[open] {
+  display: flex;
+  flex-direction: column;
+  width: min(440px, calc(100vw - 24px));
+  height: min(640px, 82dvh);
+  max-height: calc(100dvh - 28px);
+  padding: 0;
+  overflow: hidden;
+  font-size: 14px;
+}
+.reader-library .picker-head, .voice-controls, .voice-tabs, .voice-source,
+.voice-row, .reader-library .voice-choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.reader-library .picker-head { margin: 0; padding: 14px 14px 10px; justify-content: space-between; }
+.reader-library .picker-head h2 { margin: 0; font-size: 17px; }
+.reader-library :is(button,select,input,textarea) {
+  margin: 0;
+  padding: 8px 10px;
+  min-height: 38px;
+  min-width: 0;
+  width: auto;
+  font-size: 14px;
+  line-height: 1.4;
+}
+.reader-library button.plain { background: transparent; color: var(--accent); border: 0; white-space: nowrap; }
+.reader-library button.plain:active { background: var(--raised); }
+.reader-library .picker-head .plain { color: var(--muted); }
+.reader-library .voice-tabs { margin: 0 18px; gap: 18px; border-bottom: 1px solid var(--line); }
+.voice-tabs:has(:only-child) { display: none; }
+.voice-tabs button.plain {
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+  padding-inline: 2px;
+  color: var(--muted);
+}
+.voice-tabs [aria-pressed=true].plain { border-color: var(--accent); color: var(--text); font-weight: 600; }
+.voice-list { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 10px 18px; }
+.voice-list h3 { margin: 18px 0 6px; font-size: 13px; color: var(--muted); }
+.voice-list p { font-size: 13px; margin: 6px 0 12px; line-height: 1.5; }
+.voice-list > :is(input,textarea,select) { width: 100%; margin-block: 5px; }
+.voice-source { margin: 4px 0 10px; gap: 2px; }
+.voice-source input { flex: 1; }
+.reader-library .voice-choice {
+  color: var(--text);
+  width: 100%;
+  text-align: start;
+  min-height: 50px;
+  border-radius: 12px;
+  margin-block: 2px;
+  white-space: normal;
+}
+.voice-choice .bridge-ui-icon { color: var(--muted); width: 20px; height: 20px; flex: none; }
+.reader-library .voice-choice[aria-pressed=true] {
+  background: color-mix(in srgb,var(--accent) 9%,transparent);
+}
+.voice-choice[aria-pressed=false] .voice-check { visibility: hidden; }
+.voice-choice.playing .bridge-ui-icon, .voice-check { color: var(--accent); }
+.voice-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.voice-name strong { font-weight: 550; display: block; }
+.voice-name small { display: block; margin-top: 3px; font-size: 12px; color: var(--muted); }
+.voice-row { gap: 2px; min-height: 60px; padding: 7px 0; }
+.voice-row + .voice-row { border-top: 1px solid var(--line); }
+.voice-row button[data-voice-gesture=erase] { color: var(--danger,var(--muted)); }
+.voice-footer { border-top: 1px solid var(--line); padding: 10px 16px max(14px,env(safe-area-inset-bottom)); }
+.voice-status { font-size: 13px; color: var(--muted); line-height: 1.45; }
+.voice-status:not(:empty) { margin-block: 2px 8px; }
+.voice-controls { gap: 6px; justify-content: flex-end; }
+.voice-controls button { margin-right: auto; }
+@media (max-width: 480px) {
+  dialog.reader-library[open] {
+    width: 100%;
+    max-width: 100%;
+    margin: auto auto 0;
+    border: 0;
+    border-radius: 24px 24px 0 0;
+  }
+  .reader-library :is(input,textarea) { font-size: 16px; }
+}

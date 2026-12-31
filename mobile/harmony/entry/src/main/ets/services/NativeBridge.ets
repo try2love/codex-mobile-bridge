@@ -22,6 +22,7 @@ const MAX_BLOB_PAYLOAD_CHARS = 26 * 1024 * 1024;
 export class NativeBridge {
   private controller: webview.WebviewController;
   readonly reader: SystemReader = new SystemReader();
+  voice?: (value: string, valid: () => boolean) => boolean;
   private guard: DocumentGuard;
   private prefs: NativePreferences;
   private token: string;
@@ -49,11 +50,12 @@ export class NativeBridge {
   prompt(url: string, message: string, value: string): string | null {
     if (!this.guard.accepts(url, this.controller.getUrl()) || !message.endsWith(':' + this.token)) { return null; }
     const action = message.slice(0, message.length - this.token.length - 1);
-    if (action === 'codexbridge-read-aloud') {
+    if (action === 'codexbridge-read-aloud' || action === 'codexbridge-voice') {
       const generation = this.guard.generation;
       const valid = (): boolean => this.guard.accepts(url, this.controller.getUrl(), generation) &&
         GatewayUrl.apiPath(url, this.guard.base) === '/' && GatewayUrl.apiPath(this.controller.getUrl(), this.guard.base) === '/';
       if (!valid()) { return null; }
+      if (action === 'codexbridge-voice') { return this.voice?.(value, valid) ? 'queued' : null; }
       return this.reader.command(value, valid, (id: string, status: string) => {
         if (valid()) {
           this.controller.runJavaScript('window.BridgeDeviceReading?.receive(' + JSON.stringify(this.token) + ',' +

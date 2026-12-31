@@ -9,7 +9,8 @@ export class NativePreferences {
   static displayKey(key: string): boolean {
     return typeof key === 'string' && (['appearance', 'composer-preferences', 'bridge-reading:automatic',
       'bridge-reading:rate'].includes(key) || key.length <= 768 &&
-      (key.startsWith('bridge-suggestion:[') || key.startsWith('bridge-suggestion-defaults:[')));
+      (key.startsWith('bridge-suggestion:[') || key.startsWith('bridge-suggestion-defaults:[') ||
+        key.startsWith('bridge-reading:voices:[')));
   }
   read(key: string, scope: string = ''): string {
     if ((!NativePreferences.displayKey(key) && !['theme', 'language'].includes(key)) || !this.prefs) { return ''; }

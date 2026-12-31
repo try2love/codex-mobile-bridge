@@ -70,10 +70,33 @@ const ReadAloudText = (() => {
     return {text, seconds:Math.max(.6, seconds)};
   }
 
-  return {split};
+  function byLanguage(part) {
+    const result = [];
+    let text = '', lang;
+    for (const c of part.text) {
+      const next = /\p{Script=Han}/u.test(c) ? 'zh-CN' : /\p{Script=Latin}/u.test(c) ? 'en-US' : '';
+      if (next && lang && next !== lang) {
+        result.push({...phrase(text.trim()),lang});
+        text = '';
+      }
+      text += c;
+      if (next) lang = next;
+    }
+    if (!result.length) return [{...part,lang}];
+    result.push({...phrase(text.trim()),lang});
+    return result;
+  }
+
+  function forVoice(text, voice, english) {
+    const parts = split(text);
+    if (voice !== 'pack:chaowen') return parts.map(part => ({...part,voice}));
+    return parts.flatMap(byLanguage).map(part => ({...part,voice:part.lang === 'en-US' ? english : voice}));
+  }
+
+  return {split, forVoice};
 })();
 
-// This reader has no gateway, microphone or downloadable speech dependencies.
+// Playback never sends answer text to the gateway.
 const BridgeReadAloud = (() => {
   const t = label => typeof BridgeI18n !== 'undefined' ? BridgeI18n.t(label) : label;
   const rates = [.75, 1, 1.25, 1.5, 1.75, 2];
@@ -121,9 +144,10 @@ const BridgeReadAloud = (() => {
     return grouped;
   }
 
-  function speak(part, done, clock, offset) {
-    const lang = language(part.text);
-    if (window.BridgeDeviceReading) return window.BridgeDeviceReading.play(part.text, lang, rate, done, clock, offset);
+  function speak(part, done, clock, offset, speed = rate, next = '') {
+    const lang = part.lang || language(part.text);
+    const device = window.BridgeOfflineReading || window.BridgeDeviceReading;
+    if (device) return device.play(part.text, lang, speed, done, clock, offset, part.voice || '', next);
     const synth = window.speechSynthesis;
     if (!synth || !window.SpeechSynthesisUtterance) { done('noVoice'); return; }
     let utterance, timer, stopped = false;
@@ -137,7 +161,7 @@ const BridgeReadAloud = (() => {
       utterance = new SpeechSynthesisUtterance(part.text);
       utterance.voice = voice;
       utterance.lang = voice.lang;
-      utterance.rate = rate;
+      utterance.rate = speed;
       utterance.onend = () => { if (!stopped) done('end'); };
       utterance.onerror = () => { if (!stopped) done('error'); };
       synth.speak(utterance);
@@ -157,6 +181,21 @@ const BridgeReadAloud = (() => {
       synth.removeEventListener?.('voiceschanged', ready);
       if (utterance) synth.cancel();
     };
+  }
+
+  function preview(voice, english, speed, finish) {
+    const parts = ReadAloudText.forVoice('你好，今天我们聊点什么？ Hello, what would you like to talk about today?', voice, english);
+    let cancel, stopped = false;
+    function advance(status) {
+      if (stopped) return;
+      if (status !== 'end' || !parts.length) return finish(status);
+      const part = parts.shift();
+      try { cancel = speak(part, value => queueMicrotask(() => advance(value)), null, 0, speed,
+        part.voice && part.voice === parts[0]?.voice ? parts[0].text : ''); }
+      catch { finish('error'); }
+    }
+    advance('end');
+    return () => { stopped = true; cancel?.(); };
   }
 
   function control(parent, label, run, text) {
@@ -205,7 +244,25 @@ const BridgeReadAloud = (() => {
       seek.onchange = seek.onpointercancel = seek.onblur = () => {
         if (this.dragging) this.jump(this.total * Number(seek.value) / 1000);
       };
-      strip.append(seek);
+      if (window.BridgeReaderVoices?.available()) {
+        const bar = document.createElement('div');
+        bar.className = 'reading-options';
+        strip.append(bar);
+        control(bar, '朗读音色', () => {
+          if (!this.paused) this.pause();
+          window.BridgeReaderVoices.open(this.root, selection => {
+            if (!this.current()) return;
+            const progress = this.position() / this.total;
+            this.cancel();
+            this.setParts(selection);
+            speed.textContent = rate + '×';
+            this.paused = false;
+            this.jump(this.total * progress);
+            this.paint();
+          });
+        }, t('音色'));
+        bar.append(seek);
+      } else strip.append(seek);
       const row = document.createElement('div');
       strip.append(row);
       const back = control(row, '后退约 10 秒', () => this.jump(this.position() - 10 * rate), '−10');
@@ -223,7 +280,10 @@ const BridgeReadAloud = (() => {
       this.time = document.createElement('span');
       row.insertBefore(this.time, back);
       control(row, '停止朗读', () => this.stop(), '×').className += ' reading-stop';
-      composer.prepend(strip);
+      if (document.documentElement.hasAttribute('data-history-only') || composer.hidden) {
+        strip.classList.add('reading-standalone');
+        composer.before(strip);
+      } else composer.prepend(strip);
       this.paint();
       this.watch = new MutationObserver(() => { if (!this.current()) this.stop(); });
       for (let node = this.root; node; node = node.parentElement) {
@@ -236,14 +296,21 @@ const BridgeReadAloud = (() => {
       this.toggle.setAttribute('aria-label', this.toggle.title);
       this.toggle.replaceChildren(window.BridgeUIIcons.create(this.paused ? 'readPlay' : 'readPause'));
     }
+    setParts(selection = {}) {
+      this.parts = ReadAloudText.forVoice(this.text,selection.voice,selection.english);
+      this.total = this.parts.reduce((sum, part) => sum + part.seconds, 0);
+      this.batched = !!selection.voice;
+      this.measured = 0;
+    }
     async load(read, auto) {
       try {
-        const text = await read();
+        const [text,selection] = await Promise.all([read(),window.BridgeReaderVoices?.selected(this.root)]);
         if (!this.current()) return this.stop();
-        for (const part of ReadAloudText.split(text)) {
-          this.total += part.seconds;
-          this.parts.push(part);
-        }
+        if (selection?.missing) alert('所选音色不可用，已改用系统朗读');
+        const offlineRate = window.BridgeOfflineReading?.preferences?.rate;
+        if (rates.includes(offlineRate)) rate = offlineRate;
+        this.text = text;
+        this.setParts(selection);
         if (!this.parts.length) {
           if (!auto) alert('这条回复没有可朗读的正文');
           return this.stop();
@@ -348,7 +415,7 @@ const BridgeReadAloud = (() => {
         if (generation !== this.generation || this.dragging) return;
         if (!this.current()) return this.stop();
         if (result !== 'end') {
-          if (result === 'noVoice') alert('本机暂时没有可用的系统朗读声音');
+          if (result === 'noVoice') alert(part.voice ? '该音色暂不可用，请在朗读音色中检查基础包' : '本机暂时没有可用的系统朗读声音');
           else if (result !== 'interrupted') alert('播放失败，点按扬声器重试');
           return this.stop();
         }
@@ -363,11 +430,13 @@ const BridgeReadAloud = (() => {
       };
       this.watchdog = () => {
         clearTimeout(this.timeout);
-        this.timeout = setTimeout(() => finish('error'), 45000);
+        this.timeout = setTimeout(() => finish('error'), part.voice ? 120000 : 45000);
       };
       this.watchdog();
       try {
-        this.cancelSpeech = speak(part, result => queueMicrotask(() => finish(result)), clock, this.offset);
+        const next = this.parts[this.index+1];
+        this.cancelSpeech = speak(part, result => queueMicrotask(() => finish(result)), clock, this.offset,
+          rate, part.voice && part.voice === next?.voice ? next.text : '');
         if (this.cancelSpeech?.control) {
           if (!this.batched && this.index === 0) {
             this.parts = batchPhrases(this.parts);
@@ -441,7 +510,7 @@ const BridgeReadAloud = (() => {
     // Backfills and first snapshots only establish a baseline. Never replay a saved answer.
     const next = {scope, user, id, turn, running, observed:true};
     histories.set(root, next);
-    if (!automatic || !prior?.observed) return;
+    if (!automatic || !prior?.observed || window.BridgeReaderVoices?.isOpen()) return;
     const newUser = user && user !== prior.user;
     if (active?.root === root && active.auto && newUser) active.stop();
     if (!id || running || active || latest.turnStatus && !['completed','success'].includes(latest.turnStatus)) return;
@@ -484,6 +553,8 @@ const BridgeReadAloud = (() => {
   document.addEventListener('visibilitychange', suspend);
   for (const name of ['bridge-chat-foreground', 'bridge-page-read-state']) window.addEventListener(name, suspend);
   for (const name of ['pagehide', 'offline']) window.addEventListener(name, () => reset());
-  return {reply, fresh, reset, read: (node, row, read) => play(node.closest('.timeline'), key(row), read, false)};
+  return {reply, fresh, reset, preview, rates, get speed() { return rate; },
+    saveRate(value) { if (rates.includes(value)) { rate = value; set('rate', rate); } },
+    read: (node, row, read) => play(node.closest('.timeline'), key(row), read, false)};
 })();
 window.BridgeReadAloud = BridgeReadAloud;

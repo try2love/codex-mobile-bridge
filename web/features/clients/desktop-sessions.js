@@ -1101,6 +1101,7 @@ class DesktopSessionsView {
   observeReplies(rows){
     if(!this.freshDetail||!this.state)return;
     const scope=JSON.stringify([this.provider,this.sid,this.contextAccount]);
+    window.BridgeReaderVoices?.route(this.messages,{provider:this.provider,host:'local',id:this.sid});
     window.BridgeReadAloud?.fresh(this.messages,rows,scope,this.state,row=>this.syncMessageText(row));
   }
   applyHistory(value,cached=false){

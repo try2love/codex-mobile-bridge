@@ -1,4 +1,6 @@
 import { textToSpeech } from '@kit.CoreSpeechKit';
+import { common } from '@kit.AbilityKit';
+import { PackPlayer } from './VoiceLibrary';
 
 interface ReadRequest {
   id: string;
@@ -6,6 +8,8 @@ interface ReadRequest {
   text: string;
   lang: string;
   rate: number;
+  voice?: string;
+  next?: string;
 }
 
 export class SystemReader {
@@ -13,9 +17,12 @@ export class SystemReader {
   private language: string = '';
   private playing: string = '';
   private idle: number = -1;
+  context?: common.UIAbilityContext;
+  private pack?: PackPlayer;
 
   close(): void {
     clearTimeout(this.idle);
+    this.pack?.stop();
     this.playing = '';
     const engine = this.engine;
     this.engine = undefined;
@@ -43,10 +50,22 @@ export class SystemReader {
     const finish = (status: string): void => {
       if (!current()) { return; }
       this.playing = '';
+      this.pack?.stop();
       this.idle = setTimeout(() => this.close(), 15000);
       emit(request.id, status);
     };
-    this.play(request, current, finish).catch(() => finish('error'));
+    const context = this.context;
+    if (context && typeof request.voice === 'string' && request.voice.startsWith('pack:')) {
+      if (!this.pack) { this.pack = new PackPlayer(); }
+      this.pack.speak(context,request.voice,request.text,request.rate,current,(kind: string, data: string) => {
+        if (!current()) { return; }
+        if (kind === 'ready') {
+          if (request.next) { this.pack?.prepare(context,request.next); }
+        } else { finish(data === 'unavailable' ? 'noVoice' : kind); }
+      }).catch(() => finish('error'));
+    } else {
+      this.play(request, current, finish).catch(() => finish('error'));
+    }
     return true;
   }
 

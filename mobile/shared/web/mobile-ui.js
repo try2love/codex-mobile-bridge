@@ -591,17 +591,71 @@
 })();
 
 // The trusted app document can send one short phrase to its local system reader.
+(function bindVoice() {
+  if (window !== window.top || window.BridgeVoiceDevice || !window.prompt) return;
+  const send = window.prompt.bind(window, 'codexbridge-voice:__BRIDGE_CLIPBOARD_TOKEN__');
+  const token = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+  const active = new Map();
+  let gesture = '';
+  document.addEventListener('click', event => {
+    gesture = event.isTrusted ? event.target?.closest?.('[data-voice-gesture]')?.dataset.voiceGesture : '';
+    setTimeout(() => { gesture = ''; }, 0);
+  }, true);
+  const device = Object.freeze({
+    voiceFiles: true,
+    start(op, options, receive) {
+      if (!['library','acquire','import','export','erase'].includes(op)) return null;
+      const id = token();
+      if (op !== 'library') {
+        if (gesture !== op) return null;
+        gesture = '';
+      }
+      if (active.size >= 4) return null;
+      let waiting = false;
+      active.set(id, (kind, data) => {
+        waiting = kind === 'next' && (op === 'acquire' || op === 'import');
+        receive(kind, data);
+      });
+      const command = JSON.stringify({ ...options, op, id });
+      if (command.length > 4096 || send(command) !== 'queued') { active.delete(id); return null; }
+      return {
+        reply(payload) {
+          if (!waiting || !active.has(id)) return false;
+          const value = 'pack:' + id + ':' + JSON.stringify(payload);
+          if (value.length > 525000) return false;
+          waiting = false;
+          return send(value) === 'queued';
+        },
+        cancel() { if (active.delete(id)) send(JSON.stringify({ op: 'cancel', id })); }
+      };
+    },
+    receive(id, kind, data = '') {
+      const emit = active.get(id);
+      if (!emit || typeof data !== 'string' || data.length > 65536) return;
+      if (kind !== 'next') active.delete(id);
+      emit(kind, data);
+    }
+  });
+  Object.defineProperty(window, 'BridgeVoiceDevice', {value: device});
+  window.addEventListener('pagehide', () => {
+    for (const id of active.keys()) send(JSON.stringify({ op: 'cancel', id }));
+    active.clear();
+  });
+  document.dispatchEvent(new Event('bridge-voice-ready'));
+})();
+
 (() => {
   if (window.top !== window || window.BridgeDeviceReading) return;
   const token = '__BRIDGE_CLIPBOARD_TOKEN__';
   const command = args => window.prompt('codexbridge-read-aloud:' + token, JSON.stringify(args));
   let serial = 0, pending;
   window.BridgeDeviceReading = Object.freeze({
-    play(text, lang, rate, finish, clock, offset = 0) {
+    play(text, lang, rate, finish, clock, offset = 0, voice = '', next = '') {
       const id = String(++serial);
       const timed = typeof clock === 'function';
       pending = {id, finish, clock};
-      const result = command({op:'play', id, text, lang, rate, ...(timed && {clock:true, offset})});
+      const result = command({op:'play', id, text, lang, rate, ...(timed && {clock:true, offset}),
+        ...(voice && {voice,next})});
       if (result !== 'queued' && result !== 'timed') {
         pending = null;
         throw Error('unavailable');

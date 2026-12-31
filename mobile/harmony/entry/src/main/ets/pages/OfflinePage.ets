@@ -6,6 +6,7 @@ import { OfflineShell } from '../services/OfflineShell';
 import { HistoryTransfer } from '../services/HistoryTransfer';
 import { DocumentGuard } from '../services/DocumentGuard';
 import { NativeBridge } from '../services/NativeBridge';
+import { VoiceLibrary } from '../services/VoiceLibrary';
 import { NativePreferences } from '../services/NativePreferences';
 import { WebScriptLoader } from '../services/WebScriptLoader';
 import { WebNavigation } from '../services/WebNavigation';
@@ -37,7 +38,12 @@ export struct OfflinePage {
   private bridge: NativeBridge | null = null;
   private backing: boolean = false;
   private systemBack = (): void => { this.back(); };
-  private lifecycle = (foreground: boolean): void => { this.foreground = foreground; this.guard.foreground = foreground; };
+  private readingSession: string = '';
+  private lifecycle = (foreground: boolean): void => {
+    this.foreground = foreground;
+    this.guard.foreground = foreground;
+    if (!foreground) { this.bridge?.reader.close(); }
+  };
   private async back(): Promise<void> {
     if (!this.foreground || this.backing) { return; }
     const generation = this.generation, current = (): boolean => this.foreground && generation === this.generation;
@@ -55,6 +61,7 @@ export struct OfflinePage {
       this.shell = new OfflineShell(context);
       this.guard.navigate(OfflineShell.ORIGIN);
       this.bridge = new NativeBridge(this.controller, this.guard, this.prefs, this.token);
+      this.bridge.reader.context = context;
       this.bridge.systemBars = (top, _bottom, current) => { SystemBars.apply(context, top, current).catch(() => {}); };
       const script = '(function(){if(window!==window.top||location.origin!==' + JSON.stringify(OfflineShell.ORIGIN) + ')return;' +
         'window.OfflineChatHost=Object.freeze({postMessage:value=>window.prompt(' + JSON.stringify('codexbridge-reader:' + this.token) + ',value)});})();';
@@ -65,6 +72,7 @@ export struct OfflinePage {
   }
   aboutToDisappear(): void {
     this.generation++; this.foreground = false; this.guard.foreground = false;
+    this.bridge?.reader.close();
     (getContext(this) as common.UIAbilityContext).eventHub.off('bridge-foreground', this.lifecycle);
     (getContext(this) as common.UIAbilityContext).eventHub.off('bridge-offline-back', this.systemBack);
   }
@@ -98,12 +106,33 @@ export struct OfflinePage {
           if (generation !== this.generation || !this.foreground) { throw new Error('离线页面已关闭'); }
           const account = await archive.current(this.account, false);
           if (OfflineArchive.composerAction(action)) { return archive.composer(account, action, event); }
+          const session = event['sessionId'] as string;
+          if (action === 'reading' && session && session === this.readingSession) {
+            const command = event['command'] as ArchiveObject;
+            if (command['op'] === 'library') {
+              return JSON.parse(await VoiceLibrary.status(getContext(this) as common.UIAbilityContext)) as ArchiveObject;
+            }
+            const valid = (): boolean => generation === this.generation && this.foreground &&
+              session === this.readingSession && OfflineShell.contains(this.controller.getUrl());
+            const ok = valid() && this.bridge?.reader.command(JSON.stringify(command),valid,(key: string, status: string) => {
+              if (valid()) {
+                this.controller.runJavaScript('window.BridgeOfflineReading?.receive(' + JSON.stringify(key) + ',' +
+                  JSON.stringify(status) + ')').catch(() => {});
+              }
+            });
+            return { 'status': ok ? 'queued' : 'error' } as ArchiveObject;
+          }
           if (action === 'list') {
+            this.bridge?.reader.close();
+            this.readingSession = '';
             const listing = await archive.list(account);
             const saved = await archive.db.rows('SELECT content FROM appearance WHERE account=?', [account.id]);
             const raw = this.prefs.read('appearance') || (saved.length ? saved[0][0] as string : '');
             if (raw) {
               try { listing['appearance'] = JSON.parse(raw) as Object; } catch (_) { /* Optional appearance. */ }
+            }
+            if (saved.length) {
+              try { listing['reading'] = (JSON.parse(saved[0][0] as string) as ArchiveObject)['reader']; } catch (_) {}
             }
             listing['historyOnly'] = this.historyOnly;
             listing['resumeOnline'] = this.resumeOnline && !this.historyOnly && account.status === 'valid';
@@ -111,7 +140,11 @@ export struct OfflinePage {
             listing['lang'] = this.prefs.read('language') || 'zh';
             listing['nativeTheme'] = { 'theme': this.prefs.read('theme') || 'system' } as ArchiveObject; return listing;
           }
-          if (action === 'session') { return archive.page(account, event['sessionId'] as string, event); }
+          if (action === 'session') {
+            const page = await archive.page(account, session, event);
+            if (page && session !== this.readingSession) { this.bridge?.reader.close(); this.readingSession = session; }
+            return page;
+          }
           if (action === 'attachment' && this.transfers) { return this.transfers.attachment(account, event); }
           throw new Error('此附件未保存到本机，请联网上看。');
         });

@@ -1222,6 +1222,64 @@ for(const provider of ['claude','deepseek','zcode','antigravity'])test(provider+
   await expect.poll(()=>page.evaluate(()=>readerEvents.spoken.map(item=>item.text))).toEqual(['已完成检查。']);
 });
 
+test('voice library previews without saving and reads a selected pack in the same chat',async({page})=>{
+  await openAgent(page,'antigravity',{completed:true});
+  await page.evaluate(()=>{
+    const user = '5'.repeat(32);
+    const state = window.voices = {user,calls:[],library:{
+      state:'available',bases:[{id:'zipvoice',ready:true,bytes:5,storage:10}],
+      speakers:[],users:[{id:user,name:'Sample',base:'zipvoice'}]
+    }};
+    const cache = window.BridgeChatSyncCache;
+    cache.owner = {gatewayId:'1'.repeat(32),identity:'2'.repeat(64)};
+    window.BridgeVoiceDevice={voiceFiles:true,start(op,options,receive){
+      if (op !== 'library') throw Error(op);
+      queueMicrotask(()=>receive('result',JSON.stringify(state.library)));
+      return {cancel(){}};
+    }};
+    window.BridgeDeviceReading={play(text,lang,rate,finish,clock,offset,voice){
+      state.calls.push({lang,rate,voice});
+      if (!clock) queueMicrotask(()=>finish('end'));
+      return ()=>{};
+    }};
+    document.dispatchEvent(new Event('bridge-voice-ready'));
+  });
+  const chat=page.locator('[data-agent-fixture]');
+  await chat.locator('.message-speak').last().click();
+  const strip=chat.locator('.reading-strip');
+  const open=strip.getByRole('button',{name:'朗读音色'});
+  await open.click();
+  const dialog=page.locator('.reader-library');
+  const sample=dialog.getByRole('button',{name:/Sample/});
+  await sample.click();
+  await expect(sample).toHaveAttribute('aria-pressed','true');
+  await expect(dialog.locator('[aria-pressed=true].voice-choice')).toHaveCount(1);
+  await dialog.getByLabel('朗读倍速').selectOption('2');
+  await expect.poll(()=>page.evaluate(()=>voices.calls.slice(-2).map(c=>[c.lang,c.rate]))).toEqual([['zh-CN',2],['en-US',2]]);
+  await dialog.getByRole('button',{name:'取消'}).click();
+  await open.click();
+  await expect(sample).toHaveAttribute('aria-pressed','false');
+  await expect(dialog.getByLabel('朗读倍速')).toHaveValue('1');
+  await sample.click();
+  await dialog.getByLabel('使用范围').selectOption('chat');
+  await dialog.getByRole('button',{name:'完成'}).click();
+  const expected='pack:user:'+'5'.repeat(32);
+  await expect.poll(()=>page.evaluate(()=>voices.calls.at(-1).voice)).toBe(expected);
+  await strip.getByRole('button',{name:'停止朗读'}).click();
+  await chat.locator('.message-speak').last().click();
+  await expect.poll(()=>page.evaluate(()=>voices.calls.at(-1).voice)).toBe(expected);
+  expect(await page.evaluate(async()=>{
+    const view=agentFixture.view.messages;
+    const root=view.closest('.timeline')||view;
+    const prefs=window.BridgeReaderVoices.snapshot(BridgeChatSyncCache.owner);
+    const saved=JSON.stringify(prefs);
+    const matches=Object.keys(prefs.choices).length;
+    window.BridgeChatSyncCache.owner={...BridgeChatSyncCache.owner,identity:'4'.repeat(64)};
+    return [matches,!!(await BridgeReaderVoices.selected(root)),saved.includes('Sample')];
+  })).toEqual([1,false,false]);
+  expect(await strip.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBeTruthy();
+});
+
 test('reply speaker shares playback, scrubbing, speed and stop across agents',async({page})=>{
   await openAgent(page,'deepseek',{completed:true});
   await installLocalReader(page);

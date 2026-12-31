@@ -29,6 +29,33 @@
       task.resolve(reply);
     }catch(error){task.reject(error);}
   }
+  // The reader-only document has no online prompt token. Keep synthesis bound
+  // to the selected archive entry and expose no library mutations here.
+  if(cold){
+    let playback;
+    const send=command=>selected?host('reading',{sessionId:selected,command}):Promise.reject(Error('No session'));
+    window.BridgeOfflineReading={
+      library:()=>send({op:'library'}),
+      play(text,lang,rate,finish,clock,offset,voice,next){
+        const id=String(++serial);
+        playback={id,finish};
+        send({op:'play',id,text,lang,rate,voice,next}).then(result=>{
+          if(!['queued','timed'].includes(result.status))this.receive(id,'error');
+        }).catch(()=>this.receive(id,'error'));
+        return ()=>{
+          if(playback?.id!==id)return;
+          playback=null;
+          void send({op:'cancel',id}).catch(()=>{});
+        };
+      },
+      receive(id,status){
+        if(id!==playback?.id||status==='time')return;
+        const done=playback.finish;
+        playback=null;
+        done(status);
+      }
+    };
+  }
   function list(refresh=false){
     if(refresh)listing=null;
     return listing||=(host('list').then(result=>{
@@ -40,9 +67,11 @@
       }
       if(historyOnly)document.documentElement.setAttribute('data-history-only','');
       if(cold){
+        window.BridgeOfflineReading.preferences=result.reading||result.appearance?.reader;
         if(result.nativeTheme)window.BridgeNativeTheme=result.nativeTheme;
         if(result.appearance){
           const appearance={...result.appearance,theme:result.nativeTheme?.theme||result.appearance.theme};
+          delete appearance.reader;
           try{localStorage.setItem('bridge-appearance',JSON.stringify(appearance));}catch{}
           document.dispatchEvent(new CustomEvent('bridge-appearance-restored',{detail:appearance}));
         }else if(result.nativeTheme)document.dispatchEvent(new Event('bridge-native-theme'));

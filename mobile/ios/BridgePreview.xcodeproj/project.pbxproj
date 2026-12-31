@@ -32,6 +32,7 @@ FA7200000000000000000002 /* OfflineArchive.swift in Sources */ = {isa = PBXBuild
 FA7300000000000000000002 /* AppStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA7300000000000000000001; };
 FA7100000000000000000002 /* DisplayStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA7100000000000000000001; };
 DE2802000000000000000002 /* SystemReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE2802000000000000000001; };
+CF24F0000000000000000031 /* VoiceLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF24F0000000000000000021; };
 E00000000000000000000004 /* mobile-ui.js in Resources */ = {isa = PBXBuildFile; fileRef = E00000000000000000000003; };
 FA4400000000000000000006 /* channel-link.js in Resources */ = {isa = PBXBuildFile; fileRef = FA4400000000000000000005; };
 E00000000000000000000006 /* mobile-clipboard.js in Resources */ = {isa = PBXBuildFile; fileRef = E00000000000000000000005; };
@@ -82,6 +83,7 @@ FA7200000000000000000001 /* OfflineArchive.swift */ = {isa = PBXFileReference; l
 FA7300000000000000000001 /* AppStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStorage.swift; sourceTree = "<group>"; };
 FA7100000000000000000001 /* DisplayStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplayStorage.swift; sourceTree = "<group>"; };
 DE2802000000000000000001 /* SystemReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemReader.swift; sourceTree = "<group>"; };
+CF24F0000000000000000021 /* VoiceLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceLibrary.swift; sourceTree = "<group>"; };
 E00000000000000000000003 /* mobile-ui.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = ../shared/web/mobile-ui.js; sourceTree = SOURCE_ROOT; };
 FA4400000000000000000005 /* channel-link.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = ../shared/web/channel-link.js; sourceTree = SOURCE_ROOT; };
 E00000000000000000000005 /* mobile-clipboard.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = ../shared/web/mobile-clipboard.js; sourceTree = SOURCE_ROOT; };
@@ -158,6 +160,7 @@ FA7200000000000000000001 /* OfflineArchive.swift */,
 FA7300000000000000000001 /* AppStorage.swift */,
 FA7100000000000000000001 /* DisplayStorage.swift */,
 DE2802000000000000000001 /* SystemReader.swift */,
+CF24F0000000000000000021 /* VoiceLibrary.swift */,
 D00000000000000000000001,
 C00000000000000000000001,
 B00000000000000000000001,B00000000000000000000002,
@@ -303,6 +306,7 @@ FA7200000000000000000002 /* OfflineArchive.swift in Sources */,
 FA7300000000000000000002 /* AppStorage.swift in Sources */,
 FA7100000000000000000002 /* DisplayStorage.swift in Sources */,
 DE2802000000000000000002 /* SystemReader.swift in Sources */,
+CF24F0000000000000000031 /* VoiceLibrary.swift in Sources */,
 D00000000000000000000002,
 C00000000000000000000002,
 B0000000000000000000000A,B0000000000000000000000B,
@@ -353,7 +357,7 @@ F40000000000000000000015 = {isa = PBXSourcesBuildPhase; buildActionMask = 214748
                 CMB_CLOUD_RUST_TARGET = "aarch64-apple-ios";
                 "CMB_CLOUD_RUST_TARGET[sdk=iphonesimulator*]" = "aarch64-apple-ios-sim";
                 CMB_CLOUD_LIBRARY_PATH = "$(DERIVED_FILE_DIR)/cloud-native/$(CMB_CLOUD_RUST_TARGET)/libcmb_cloud.a";
-                OTHER_LDFLAGS = ("$(inherited)", "$(CMB_CLOUD_LIBRARY_PATH)", "-framework", Security, "-framework", SystemConfiguration,);
+                OTHER_LDFLAGS = ("$(inherited)", "$(CMB_CLOUD_LIBRARY_PATH)", "-lc++", "-framework", Security, "-framework", SystemConfiguration, "-framework", Accelerate, "-framework", CoreML,);
 				CODE_SIGN_STYLE = Automatic;
 				INFOPLIST_FILE = BridgePreview/Info.plist;
                 ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
@@ -371,7 +375,7 @@ F40000000000000000000015 = {isa = PBXSourcesBuildPhase; buildActionMask = 214748
                 CMB_CLOUD_RUST_TARGET = "aarch64-apple-ios";
                 "CMB_CLOUD_RUST_TARGET[sdk=iphonesimulator*]" = "aarch64-apple-ios-sim";
                 CMB_CLOUD_LIBRARY_PATH = "$(DERIVED_FILE_DIR)/cloud-native/$(CMB_CLOUD_RUST_TARGET)/libcmb_cloud.a";
-                OTHER_LDFLAGS = ("$(inherited)", "$(CMB_CLOUD_LIBRARY_PATH)", "-framework", Security, "-framework", SystemConfiguration,);
+                OTHER_LDFLAGS = ("$(inherited)", "$(CMB_CLOUD_LIBRARY_PATH)", "-lc++", "-framework", Security, "-framework", SystemConfiguration, "-framework", Accelerate, "-framework", CoreML,);
 				CODE_SIGN_STYLE = Automatic;
 				INFOPLIST_FILE = BridgePreview/Info.plist;
                 ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
