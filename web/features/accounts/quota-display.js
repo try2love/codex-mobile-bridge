@@ -167,7 +167,21 @@ const QuotaDisplay=(()=>{
         return row;
       }};
   }
-  return {cache,windows,label,columns,badges,details,pools,summary,tool,renderTool,accountWindows,description,time,walletAmount,t,openBalance};
+  function accountNumber(row){return t('账号 {number}').replace('{number}',String(row.quotaNumber).padStart(2,'0'));}
+  function revealNotice(panel,accounts){
+    const event=panel.quotaNotice;
+    panel.quotaNotice=null;
+    const row=event.quotaNumber&&accounts.find(item=>item.quotaNumber===event.quotaNumber);
+    const card=row&&[...panel.rows.children].find(item=>item.accountRowId===row.id);
+    const target=card||(!event.quotaNumber&&(panel.globalReset||panel.resetCard?.root))||panel.rows;
+    requestAnimationFrame(()=>{
+      if(!panel.visible()||panel.disposed||!target.isConnected)return;
+      const visible=target.hidden?panel.rows:target;
+      visible.scrollIntoView({block:'center'});
+      visible.tabIndex=-1;visible.focus({preventScroll:true});
+    });
+  }
+  return {cache,windows,label,columns,badges,details,pools,summary,tool,renderTool,accountWindows,description,time,walletAmount,t,openBalance,accountNumber,revealNotice};
 })();
 
 class AccountQuotaIndicator {

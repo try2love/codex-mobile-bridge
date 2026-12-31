@@ -165,10 +165,11 @@ export class TaskNotifications {
       await PushIdentity.message(await PushIdentity.route(this.key()), stream, event['sequence'] as number);
     if (base !== this.base || cookie !== this.cookie || identity !== this.identity ||
       (!this.foreground && (update || delivery === undefined || !this.current(delivery))) || DeviceBinding.cookies(base) !== cookie) { throw new Error('通知连接已变化'); }
-    const thread = typeof event['threadId'] === 'string' ? event['threadId'] as string : '', host = typeof event['host'] === 'string' ? event['host'] as string : 'local';
+    const target = event['quotaRoute'] || event['threadId'];
+    const thread = typeof target === 'string' ? target : '', host = typeof event['host'] === 'string' ? event['host'] as string : 'local';
     if (thread) { GatewayUrl.chat(this.base, thread, host); }
     return { 'key': messageId, 'base': this.cloud?.archiveOrigin || this.base, 'profile': this.cloud?.profile || '', 'binding': this.cloud?.binding || '', 'name': this.cloud?.name || '', 'gateway': this.archiveGateway, 'identity': this.identity, 'thread': thread, 'host': host, 'appUpdate': update,
-      'source': this.key(), 'stream': stream, 'sequence': event['sequence'] || 0, 'title': String(event['title'] || '任务提醒').slice(0, 160), 'body': String(event['body'] || '').slice(0, 600), 'time': typeof event['createdAt'] === 'number' ? (event['createdAt'] as number) * 1000 : Date.now() };
+      'source': this.key(), 'stream': stream, 'sequence': event['sequence'] || 0, 'title': String(event['title'] || '任务提醒').slice(0, 160), 'body': String(event['quotaDetail'] || event['body'] || '').slice(0, 600), 'time': typeof event['createdAt'] === 'number' ? (event['createdAt'] as number) * 1000 : Date.now() };
   }
   private async record(stream: string, event: ArchiveObject, generation: number): Promise<string> {
     const route = await this.routeFor(stream, event, generation), messageId = route['key'] as string;

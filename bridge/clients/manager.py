@@ -4881,6 +4881,14 @@ class DesktopSessions:
             usage = adapter.quota_snapshots()
         except (OSError, ValueError, KeyError, BridgeUnavailable):
             return []
+        if usage and getattr(self, 'account_stores', None) is not None:
+            try:
+                names = self._account_store(provider).reminder_names()
+            except (OSError, ValueError, BridgeUnavailable):
+                names = {}
+            for item in usage:
+                if isinstance(item, dict) and item.get('id') in names:
+                    item['name'] = names[item['id']]
         return usage if (self.gateway_running and not self.closed.is_set() and self.enabled(provider)
                          and self.adapters.get(provider) is adapter) else []
 
@@ -5029,6 +5037,10 @@ class DesktopSessions:
                     self.client_cache = None
             else:
                 raise ValueError('此 Antigravity 配置请在原客户端管理')
+            monitor = getattr(getattr(self.bridge, 'accounts', None), 'monitor', None)
+            if monitor:
+                for row in result.get('accounts', []):
+                    row.update(monitor.quota_marker(store.reminder_identity(row)))
             return {**result, 'provider': provider, 'gatewayRunning': self.gateway_running}
         if provider == 'deepseek' and self.config.get('deepseekManualBinding'):
             if operation != 'list':

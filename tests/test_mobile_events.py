@@ -23,6 +23,26 @@ class MobileEventTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.path = Path(self.temp.name)
 
+    def test_only_authenticated_inbox_has_quota_details_and_routes_do_not_carry_accounts(self):
+        from bridge.features.notifications.push import payload
+        from bridge.features.notifications.huawei import payload as harmony_payload
+        feed = MobileEvents(self.path)
+        feed.append(['one'], {'id':'','host':'local','quotaDetail':'Personal Plus 5% → 100%', 'quotaNumber':2},
+                    'Codex 5 小时额度已回满', '打开账号查看详情。', False, quota_kind='quotaReset')
+        inbox = feed.read()
+        event = {**inbox['events'][0], 'streamId':inbox['streamId']}
+        self.assertEqual(event['quotaRoute'], 'quota-'+inbox['streamId']+'-1')
+        self.assertIn('Personal Plus', event['quotaDetail'])
+        for kind in ('apns', 'fcm', 'huawei'):
+            device = {'kind':kind, 'origin':'https://gateway.example', 'token':'test', 'route':'abcd'}
+            result = harmony_payload({'category':'TEST'}, device, event) if kind == 'huawei' else payload(device, event)
+            text = json.dumps(result, ensure_ascii=False)
+            self.assertIn('5 小时', text)
+            self.assertNotIn('Personal', text)
+            self.assertNotIn('100%', text)
+        feed.acknowledge('codex', inbox['streamId'], 1)
+        self.assertEqual(feed.read()['unread']['codex'], 0)
+
     def test_durable_bounded_feed_idempotence_and_cursor(self):
         feed = MobileEvents(self.path)
         row = {'id': THREAD, 'host': 'remote'}

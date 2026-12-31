@@ -75,6 +75,8 @@ public final class GatewayURL {
         return URLEncoder.encode(value,"UTF-8").replace("+","%20");
     }
     public static String chat(String origin,String thread,String host)throws Exception {
+        if(thread!=null&&thread.matches("quota-[a-f0-9]{32}-[1-9][0-9]{0,14}")&&host!=null&&host.matches("local|desktop:antigravity|codex:[a-f0-9]{32}"))
+            return origin+"/#"+thread+"~"+URLEncoder.encode(host,"UTF-8");
         boolean desktop=host!=null&&(host.matches("desktop:(claude|deepseek)(:[0-9a-f]{32})?")||"desktop:zcode".equals(host)||"desktop:antigravity".equals(host));
         if(thread==null||host==null||thread.isEmpty()||thread.length()>512||host.length()>256||(thread+host).matches("(?s).*[\\x00-\\x1f\\x7f].*")||(!desktop&&(host.startsWith("desktop:")||!thread.matches("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"))))throw new Exception("聊天链接无效");
         return origin+"/#"+URLEncoder.encode(thread,"UTF-8").replace("+","%20").replace("*","%2A")+"~"+URLEncoder.encode(host,"UTF-8").replace("+","%20");

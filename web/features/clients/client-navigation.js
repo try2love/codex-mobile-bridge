@@ -395,6 +395,9 @@ class ClientNavigation {
     try{
       const value=hash.replace(/^#/,''),at=value.indexOf('~'),id=decodeURIComponent(at<0?value:value.slice(0,at)),host=at<0?'local':decodeURIComponent(value.slice(at+1));
       if(!id||id.length>512||host.length>256||/[\x00-\x1f\x7f]/.test(id+host))return null;
+      const quota=/^quota-([a-f0-9]{32})-([1-9]\d{0,14})$/.exec(id);
+      if(quota&&(host==='local'||/^codex:[a-f0-9]{32}$/.test(host)||host==='desktop:antigravity'))
+        return {provider:host==='desktop:antigravity'?'antigravity':'codex',host,route:id,stream:quota[1],sequence:Number(quota[2])};
       if(host.startsWith('desktop:')&&ClientIdentity.desktop(host.slice(8)))return {provider:host.slice(8),id,host};
       if(host.startsWith('desktop:')||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))return null;
       if(host.startsWith('wsl:')&&!isCodexClient(host))return null;
@@ -408,6 +411,16 @@ class ClientNavigation {
     const entry=target.provider==='codex'?(isCodexEntry(target.host)?target.host:'codex'):target.provider;
     const enabled=this.clientsKnown||this.clients.length?this.managementClients().some(client=>client.id===entry&&client.enabled):this.enabledClients.includes(entry);
     if(!enabled){this.notify('尚未启用应用，请打开应用管理。');return true;}
+    if(target.route){
+      const revision=this.revision,generation=this.view.generation;
+      const inbox=await this.request('/api/mobile/events?after='+(target.sequence-1));
+      const event=inbox.streamId===target.stream&&inbox.events?.find(row=>row.sequence===target.sequence&&
+        row.quotaRoute===target.route&&row.host===target.host&&row.provider===target.provider);
+      if(this.revision!==revision||generation!==this.view.generation||document.getElementById('app').hidden)return true;
+      await this.choose(entry);
+      if(this.activeClient()===entry)this.openQuotaNotice?.(event||{quotaNumber:-1});
+      return true;
+    }
     const ready=this.choose(isCodexEntry(target.host)?target.host:target.provider,{loadList:false}),generation=this.view.generation,revision=this.revision;await ready;
     if(this.provider!==target.provider||generation!==this.view.generation||revision!==this.revision)return true;
     if(this.view.previewOnly)this.view.confirmCachedList();

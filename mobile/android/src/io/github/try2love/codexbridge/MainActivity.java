@@ -1545,9 +1545,16 @@ public final class MainActivity extends Activity implements SharedPreferences.On
     }).show()),content,12);
    if(events.length()==0){LinearLayout empty=card();add(text(L("暂无通知"),18),empty,8);add(text(L("在聊天中开启“提醒”，任务完成或需要你处理时，会记录在这里。"),14),empty,0);add(empty,content,12);return;}
    for(int i=events.length()-1;i>=0;i--){JSONObject event=events.optJSONObject(i);if(event==null)continue;LinearLayout item=card();TextView title=text(event.optString("title",L("任务提醒")),17);title.setTypeface(null,android.graphics.Typeface.BOLD);add(title,item,8);
-    if(!event.optString("body").isEmpty())add(text(event.optString("body"),14),item,8);
+    String detail=event.optString("quotaDetail",event.optString("body"));
+    if(!detail.isEmpty())add(text(detail,14),item,8);
     if(event.has("createdAt")){TextView time=text(java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT).format(new Date((long)(event.optDouble("createdAt")*1000))),12);time.setTextColor(mutedColor());add(time,item,8);}
-    add(button(L("查看聊天  ↗"),()->{if(!current.getAsBoolean()||!notificationCurrent(base,source,binding))return;try{String target=GatewayURL.chat(base,event.getString("threadId"),event.getString("host"));dialog.dismiss();if(!openCloudNotification(base,event.getString("threadId"),event.getString("host"))){requestConnection(true);connect(target);}}catch(Exception e){message(L("聊天链接无效"));}}),item,0);add(item,content,12);
+    String thread=event.optString("quotaRoute",event.optString("threadId")),host=event.optString("host");
+    if(!thread.isEmpty())add(button(L(event.has("quotaRoute")?"查看额度  ↗":"查看聊天  ↗"),()->{
+     if(!current.getAsBoolean()||!notificationCurrent(base,source,binding))return;
+     try{String target=GatewayURL.chat(base,thread,host);dialog.dismiss();if(!openCloudNotification(base,thread,host)){requestConnection(true);connect(target);}}
+     catch(Exception e){message(L("聊天链接无效"));}
+    }),item,0);
+    add(item,content,12);
    }
   });}catch(Exception e){runOnUiThread(()->{
    if(!current.getAsBoolean())return;

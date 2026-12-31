@@ -3450,10 +3450,10 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         let date = DateFormatter(); date.dateStyle = .short; date.timeStyle = .short
         for event in events.reversed() {
             var items: [UIView] = [self.label(event["title"] as? String ?? MobileStrings.text("任务提醒"), size: 17, weight: .semibold)]
-            if let body = event["body"] as? String, !body.isEmpty { items.append(self.label(body, secondary: true)) }
+            if let body = (event["quotaDetail"] ?? event["body"]) as? String, !body.isEmpty { items.append(self.label(body, secondary: true)) }
             if let timestamp = event["createdAt"] as? Double { items.append(self.label(date.string(from: Date(timeIntervalSince1970: timestamp)), size: 12, secondary: true)) }
-            if let thread = event["threadId"] as? String, !thread.isEmpty, let host = event["host"] as? String {
-                items.append(self.button(MobileStrings.text("查看聊天"), symbol: "arrow.up.right") { [weak self, weak sheet] in
+            if let thread = (event["quotaRoute"] ?? event["threadId"]) as? String, !thread.isEmpty, let host = event["host"] as? String {
+                items.append(self.button(MobileStrings.text(event["quotaRoute"] == nil ? "查看聊天" : "查看额度"), symbol: "arrow.up.right") { [weak self, weak sheet] in
                     sheet?.dismiss(animated: true) { self?.openNotification(address, thread: thread, host: host) }
                 })
             }
@@ -3823,11 +3823,11 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private func catchUpEvents(_ events: [[String: Any]], returning: Bool) -> (events: [[String: Any]], extra: Int) {
         var seen = Set<[String]>()
         let latest = events.reversed().filter { event in
-            let key = [event["provider"] as? String ?? "", event["host"] as? String ?? "local", event["threadId"] as? String ?? ""]
+            let key = [event["provider"] as? String ?? "", event["host"] as? String ?? "local", (event["quotaRoute"] ?? event["threadId"]) as? String ?? ""]
             return seen.insert(key).inserted && event["unread"] as? Bool != false && (event["ageMs"] as? Int ?? 0) < 3_600_000
         }
         func needsAction(_ event: [String: Any]) -> Bool {
-            !["completion", "lowQuota", "quotaReset"].contains(event["kind"] as? String ?? "")
+            event["quotaRoute"] == nil && !["completion", "lowQuota", "quotaReset"].contains(event["kind"] as? String ?? "")
         }
         let waiting = latest.filter(needsAction)
         if returning {
@@ -3846,7 +3846,10 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     }
     private func inboxNotice(_ event: [String: Any], address: String, stream: String, catchingUp: Bool, extra: Int = 0) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
-        if catchingUp {
+        if let title = event["alertTitle"] as? String, let body = event["alertBody"] as? String, event["quotaRoute"] != nil {
+            content.title = title
+            content.body = body
+        } else if catchingUp {
             // Only the separate, opted-in title is safe here. The body can contain an answer.
             let title = (event["sessionTitle"] as? String ?? "").prefix(120).split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
             content.title = title.isEmpty ? MobileStrings.text("任务提醒") : title
@@ -3864,7 +3867,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
         content.sound = .default
         NotificationSource.apply(content, provider: event["provider"] as? String, host: event["host"] as? String)
-        content.userInfo = ["origin": address, "thread": event["threadId"] as? String ?? "", "host": event["host"] as? String ?? "local", "sequence": event["sequence"] as? Int ?? 0]
+        content.userInfo = ["origin": address, "thread": (event["quotaRoute"] ?? event["threadId"]) as? String ?? "", "host": event["host"] as? String ?? "local", "sequence": event["sequence"] as? Int ?? 0]
         let identifier = (channelRecord(address)?["deviceId"] as? String ?? address) + ":" + stream + ":" + (event["id"] as? String ?? String(event["sequence"] as? Int ?? 0))
         return UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
     }
@@ -5617,6 +5620,7 @@ enum MobileStrings {
         "登录已失效，请重新连接电脑": "Sign-in expired. Reconnect to the computer.",
         "请使用配套电脑 Preview，并检查连接": "Use the matching desktop Preview and check the connection",
         "查看聊天": "View chat",
+        "查看额度": "View quota",
         "请在系统设置中允许通知。": "Allow notifications in system settings.",
         "实时活动需要 iOS 16.2 或更新版本。": "Live Activities require iOS 16.2 or later.",
         "请先打开要跟踪的聊天，再选择灵动岛显示。": "Open a chat first, then choose to show it in Dynamic Island.",

@@ -61,6 +61,9 @@ export class GatewayUrl {
   }
 
   static chat(base: string, thread: string, host: string): string {
+    if (/^quota-[a-f0-9]{32}-[1-9][0-9]{0,14}$/.test(thread) && /^(local|desktop:antigravity|codex:[a-f0-9]{32})$/.test(host)) {
+      return GatewayUrl.origin(base) + '/#' + thread + '~' + encodeURIComponent(host);
+    }
     const desktop = /^desktop:(claude|deepseek)(:[a-f0-9]{32})?$/.test(host) || host === 'desktop:zcode' || host === 'desktop:antigravity';
     if (!thread || thread.length > 512 || host.length > 256 || /[\u0000-\u001f\u007f]/.test(thread + host) ||
       (!desktop && (host.startsWith('desktop:') || !/^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$/.test(thread)))) { throw new Error('通知聊天地址无效'); }

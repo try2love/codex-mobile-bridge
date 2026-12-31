@@ -416,6 +416,18 @@ class GlobalReminderTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_opted_in_mobile_only_announcements_never_claim_verified_global_reset(self):
+        save_settings(self.manager.bridge.data_dir, {'barkEnabled': False, 'mobileEnabled': True})
+        send = self.monitor.mobile_quota = Mock()
+        with patch('bridge.features.accounts.monitor.time.time', return_value=NOW):
+            self.monitor.configure({'globalReset': True})
+        self.manager.reset_forecast.status.return_value.update(lastResetAt=NOW+120, officialSignal={'at':NOW+60})
+        self.monitor.scan()
+        self.monitor.scan()
+        self.assertEqual([call.args[1] for call in send.call_args_list], ['globalReset','globalResetSignal'])
+        self.assertNotIn('🎉', str(send.call_args_list))
+        self.manager.check_ready.assert_not_called()
+
     def test_gemini_alerts_are_independent_deduplicated_and_never_read_personal_quota(self):
         self.manager.gemini_reset_enabled = True
         self.manager.gemini_resets = Mock()
@@ -517,7 +529,7 @@ class GlobalReminderTests(unittest.TestCase):
             self.monitor.scan()
             self.monitor.scan()
             send.assert_called_once()
-            self.assertEqual(send.call_args.args[1], 'Codex 重置预告动态')
+            self.assertEqual(send.call_args.args[1], 'Codex 发布重置预告')
             self.assertIn('第三方来源', send.call_args.args[2])
 
     def test_stale_data_and_disabled_notifications_are_silent(self):
@@ -542,7 +554,7 @@ class GlobalReminderTests(unittest.TestCase):
             self.monitor.scan()
             value.update(officialSignal=None, lastResetAt=NOW+2)
             self.monitor.scan()
-            self.assertEqual([call.args[1] for call in send.call_args_list], ['Codex 重置预告动态', 'Codex 重置动态'])
+            self.assertEqual([call.args[1] for call in send.call_args_list], ['Codex 发布重置预告', 'Codex 有全局重置报告'])
         self.monitor.configure({'globalResetSignal': False})
         self.assertFalse(self.monitor.preferences['globalReset'])
         self.assertFalse(self.monitor.preferences['globalResetSignal'])

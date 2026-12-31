@@ -356,8 +356,15 @@ class Accounts:
                 revision = self.management_revision(self.info.source_stamp())
             except OSError:
                 revision = ''
+            login = copy.deepcopy(self.info.current_login())
+            if login:
+                source = next((row for row in self.index['accounts'] if row['id'] == login['id']), None)
+                if not source:
+                    source = {**login, 'tokenOwner': ((self.info.identity or {}).get('login') or {}).get('owner')}
+                login.update(self.monitor.quota_marker(source))
             return {'managementRevision': revision, 'apiBalance': True,
                     'accounts': [{**{k: row[k] for k in ('id', 'name', 'kind', 'email', 'planType', 'baseUrl', 'model') if k in row},
+                                  **self.monitor.quota_marker(row),
                                   'details': copy.deepcopy(self.info.public_details(row['id']))}
                                  for row in self.index['accounts']],
                     'activeId': current.get('id'), 'activeVerified': verified, 'current': current, 'blockers': self.blockers(),
@@ -366,7 +373,7 @@ class Accounts:
                     'scopeLabel': getattr(self.bridge, 'host_label', '此电脑'), 'codexHome': str(self.home),
                     'canManageDesktop': not self.independent, 'switch': self.desktop_operation_status(),
                     'desktopRuntime': self.desktop_runtime_status(),
-                    'loginAccount': copy.deepcopy(self.info.current_login()),
+                    'loginAccount': login,
                     'resetDynamicEnabled':self.reset_dynamic_enabled,
                     'geminiResetEnabled':self.gemini_reset_enabled,
                     'globalReset':self.reset_forecast.status() if self.reset_dynamic_enabled else None,

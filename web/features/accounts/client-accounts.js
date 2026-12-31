@@ -264,6 +264,7 @@ class DesktopClientAccountsPanel {
     for(const row of accounts){
       const active=activeIds.has(row.id),card=this.node('section',undefined,'account-bucket accounts-client-card'+(active?' is-current':'')),identity=this.node('div',undefined,'accounts-identity'),name=this.node('div',undefined,'accounts-name'),heading=this.node('div',undefined,'accounts-name-heading');card.accountRowId=row.id;
       const providerConfig=row.kind==='api'&&value?.capabilities?.apiFormats?.length;
+      if(row.quotaNumber)heading.append(this.node('span',QuotaDisplay.accountNumber(row),'accounts-plan'));
       heading.append(this.node('h3',row.name||row.email||row.id));if(active)heading.append(this.node('span',providerConfig?'已配置':'当前接入','accounts-plan'));else if(providerConfig&&row.saved)heading.append(this.node('span','待应用','account-muted'));if(row.saved===false&&!value.readOnly)heading.append(this.node('span','尚未保存','account-muted'));name.append(heading);
       name.append(this.node('p',row.kind==='api'?'API 接入':'官方账号','account-muted'));if(row.email)name.append(this.node('p',row.email,'account-muted'));identity.append(name);
       const canReadQuota=value?.capabilities?.quota!==false&&row.canReadQuota!==false&&(row.kind!=='api'||(row.usage||row.quota)?.balance);
@@ -282,6 +283,7 @@ class DesktopClientAccountsPanel {
       if(footer.children.length)card.append(footer);cards.push(card);
     }
     this.reconcileRows(cards,modelTargetId);
+    if(this.quotaNotice&&value)QuotaDisplay.revealNotice(this,accounts);
   }
 }
 if(typeof module!=='undefined')module.exports={DesktopClientAccountsPanel};

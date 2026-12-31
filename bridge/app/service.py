@@ -614,6 +614,7 @@ class Bridge:
                         codex_bin=codex_bin, owner_guard=lambda sid: self.entries.check_ipc_scope(row['id'], sid, self.store),
                         observation_enabled=lambda: self.entries.enabled(row['id']))
         target.accounts.monitor.notification_data_dir = self.data_dir
+        target.accounts.monitor.mobile_quota = self.accounts.monitor.mobile_quota
         if self.accounts.monitor.worker is not None:
             target.accounts.monitor.start()
         return target

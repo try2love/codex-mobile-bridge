@@ -3047,7 +3047,9 @@ const en={
 
 "提醒与 Codex Desktop 更新":"Reminders and Codex Desktop updates",
 "账号提醒":"Account reminders",
-"提醒通过电脑端已配置的 Bark、ntfy 或 PushPlus 发送，电脑与网关需要保持运行。":"Reminders use Bark, ntfy or PushPlus configured on your computer. Keep the computer and gateway running.",
+"额度提醒通过已启用的手机和第三方通知发送。":"Quota alerts use enabled mobile and third-party notifications.",
+"在锁屏和第三方通知中显示账号别名与额度明细":"Show account aliases and quota details on the lock screen and in third-party notifications",
+"账号 {number}":"Account {number}",
 "额度不足 10% 时提醒":"Notify when quota is at or below 10%",
 "确认额度恢复后提醒":"Notify after quota recovery is confirmed",
 "重置卡到期前 24 小时提醒":"Notify 24 hours before a reset credit expires",

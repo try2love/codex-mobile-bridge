@@ -1,5 +1,5 @@
 """Opt-in phone notifications. Watching a chat never changes its execution owner."""
-from bridge.features.notifications.providers import PROVIDERS, desktop_provider, desktop_client
+from bridge.features.notifications.providers import PROVIDERS, QUOTA_KINDS, desktop_provider, desktop_client
 
 import hashlib
 import base64
@@ -686,15 +686,17 @@ class Notifications:
         result.update(channels(config))
         return result
 
-    def quota_notice(self, provider, kind, identity, title, body):
+    def quota_notice(self, provider, kind, identity, title, body, *, detail='', number=None, host='local'):
         # Account reminders have no conversation. Keep the account identifier
         # and chat content out of the payload and deduplicate across restarts.
-        if (self.closed.is_set() or kind not in ('lowQuota', 'quotaReset')
+        target = host if provider == 'codex' and host.startswith('codex:') else provider
+        if (self.closed.is_set() or kind not in QUOTA_KINDS
                 or not settings(self.data_dir).get('mobileEnabled')
-                or self.desktop_sessions is None or not self.desktop_sessions.enabled(provider)):
+                or self.desktop_sessions is None or not self.desktop_sessions.enabled(target)):
             return
-        host = 'desktop:antigravity' if provider == 'antigravity' else 'local'
-        self.mobile.append([identity], {'id': '', 'host': host}, title, body, False, quota_kind=kind)
+        host = 'desktop:antigravity' if provider == 'antigravity' else host
+        row = {'id': '', 'host': host, 'quotaDetail': detail, 'quotaNumber': number}
+        self.mobile.append([identity], row, title, body, False, quota_kind=kind)
 
     def mobile_snapshot(self, after=0, *, wait=0, stream=None, revision=None):
         started = time.monotonic()
@@ -733,10 +735,14 @@ class Notifications:
         active = {row['id'] for row in clients if row['enabled']}
         effective = {}
         def allowed(event):
-            if not enabled or self.mobile.client(event) not in active:
+            if not enabled:
                 return False
-            if event['kind'] in ('lowQuota', 'quotaReset'):
-                return True
+            if event['kind'] in QUOTA_KINDS:
+                if event['host'].startswith('codex:'):
+                    return self.desktop_sessions is not None and self.desktop_sessions.enabled(event['host'])
+                return self.mobile.client(event) in active
+            if self.mobile.client(event) not in active:
+                return False
             key = (event['host'], event['threadId'])
             if key not in effective:
                 effective[key] = self._effective({'id': event['threadId'], 'host': event['host']}, policies, legacy)
@@ -1592,8 +1598,9 @@ class Notifications:
         provider = self.desktop_provider(event['host'])
         if provider and (self.desktop_sessions is None or not self.desktop_sessions.enabled(desktop_client(event['host']))):
             return False
-        if event['kind'] in ('lowQuota', 'quotaReset'):
-            return self.desktop_sessions is not None and self.desktop_sessions.enabled(provider or 'codex')
+        if event['kind'] in QUOTA_KINDS:
+            client = event['host'] if event['host'].startswith('codex:') else self.mobile.client(event)
+            return self.desktop_sessions is not None and self.desktop_sessions.enabled(client)
         policy = self._effective({'id': event['threadId'], 'host': event['host']})
         if event['kind'] == 'state':
             return policy['notifyOnRequest'] or policy['notifyOnCompletion']

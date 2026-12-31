@@ -9,9 +9,11 @@ import time
 
 from bridge.features.notifications.channels import channels, publish, publish_bark, publish_pushplus, publish_webhook, read_json, read_status_json, settings, write_json, webhook_channel_config
 from bridge.features.sessions.quota_continue import QuotaContinuation
+from bridge.features.notifications.providers import QUOTA_KINDS
+from . import quota_alerts
 
 
-DEFAULTS = {'lowQuota':False, 'quotaReset':False, 'resetExpiry':False,
+DEFAULTS = {'lowQuota':False, 'quotaReset':False, 'quotaDetails':False, 'resetExpiry':False,
             'subscriptionExpiry':False, 'desktopUpdate':False,
             'globalReset':False, 'globalResetSignal':False, 'geminiReset':False, 'autoContinue':False}
 GLOBAL_REMINDERS = ('globalReset', 'globalResetSignal')
@@ -38,35 +40,16 @@ def subscription_reminder(days, online, language):
 
 def events(account, previous, now, preferences, *, language='zh'):
     result = []
-    provider = str(account.get('providerLabel') or 'Codex').strip() or 'Codex'
-    for bucket in account.get('limits', []):
-        bucket_name = str(bucket.get('name') or '').strip()
-        for window in bucket.get('windows', []):
-            key = bucket['id'] + ':' + window['kind']
-            before = previous.get(key, {})
-            remaining, reset = window.get('remainingPercent'), window.get('resetsAt')
-            if remaining is None:
-                continue
-            pool_desc = f'{bucket_name} ({window["kind"]})' if bucket_name else window.get('kind', '')
-            if preferences['lowQuota'] and remaining <= 10 and reset is not None and reset > now:
-                body = (
-                    f'{pool_desc} 剩余 {remaining:.1f}%（不超过 10%），请打开账号与额度查看。'
-                    if account.get('providerLabel')
-                    else '某个额度窗口剩余不超过 10%，请打开账号与额度查看。'
-                )
-                result.append(('lowQuota', f'{key}:{reset}', f'{provider} 额度不足', body))
-            reset_body = (
-                f'{pool_desc} 额度窗口已重置，可用额度已恢复至 {remaining:.1f}%。'
-                if account.get('providerLabel')
-                else '额度窗口已更新，查询已确认可用额度增加。'
-            )
-            if (preferences['quotaReset'] and before.get('resetsAt') and reset is not None
-                    and reset > before['resetsAt'] and remaining > before.get('remainingPercent', 100)):
-                result.append(('quotaReset', f'{key}:{reset}', f'{provider} 额度已恢复', reset_body))
-            elif (preferences['quotaReset'] and account.get('providerLabel')
-                  and before.get('resetsAt') and reset is None
-                  and remaining >= 99.9 and before.get('remainingPercent', 100) < 99.9):
-                result.append(('quotaReset', f"{key}:reset:{before['resetsAt']}", f'{provider} 额度已恢复', reset_body))
+    alerts, unchanged, _ = quota_alerts.changes(account, previous, now, preferences)
+    for row in alerts:
+        title, _, body = quota_alerts.message(account.get('providerLabel') or 'Codex', [row], unchanged, language == 'en')
+        result.append((row['kind'], row['key'], title, body))
+    result.extend(expiry_events(account, now, preferences, language))
+    return result
+
+
+def expiry_events(account, now, preferences, language):
+    result = []
     if preferences['resetExpiry']:
         for card in (account.get('resetCredits') or {}).get('credits') or []:
             expiry = card.get('expiresAt')
@@ -93,6 +76,8 @@ class AccountMonitor:
         self.preferences.update({k: enabled for k in GLOBAL_REMINDERS})
         self.ledger = read_json(self.ledger_path, {})
         self.previous = {}
+        self.numbers_path = manager.root/'reminder-accounts.json'
+        self.numbers = read_json(self.numbers_path, {})
         self.closed = threading.Event()
         self.worker = None
         self.last_error = ''
@@ -119,19 +104,57 @@ class AccountMonitor:
         if self.ledger != before:
             write_json(self.ledger_path, self.ledger)
 
-    def observe(self, identity, value, aliases=()):
-        if value.get('error') or not value.get('updatedAt') or time.time()-value['updatedAt'] > 360:
+    def account_number(self, row, *, create=False):
+        identity = (account_identity(row.get('tokenOwner'), row.get('accountKey') or row.get('id'))
+                    if isinstance(row, dict) else row)
+        if not identity:
+            return None
+        key = hashlib.sha256(identity.encode()).hexdigest()
+        if create and key not in self.numbers:
+            self.numbers[key] = len(self.numbers) + 1
+            write_json(self.numbers_path, self.numbers)
+        return self.numbers.get(key)
+
+    def quota_marker(self, row):
+        if not self.numbers:
+            return {}
+        number = self.account_number(row)
+        return {'quotaNumber': number} if number else {}
+
+    def observe(self, identity, value, aliases=(), *, account=None):
+        now = time.time()
+        updated = value.get('updatedAt')
+        if (value.get('error') or value.get('stale') or value.get('status', 'ready') != 'ready'
+                or not quota_alerts.numeric(updated) or now-updated > 360):
             return
         self.adopt_identity(identity, aliases)
         before = self.previous.get(identity, {})
         delivered = True
+        alerts, unchanged, windows = quota_alerts.changes(value, before, now, self.preferences)
         language = 'zh'
-        if self.preferences['subscriptionExpiry'] and value.get('subscription'):
+        if alerts or self.preferences['subscriptionExpiry'] and value.get('subscription'):
             language = read_status_json(Path(self.notification_data_dir) / 'ui-language.json', {}).get('language', 'zh')
-        for event in events(value, before, time.time(), self.preferences, language=language):
+        if alerts:
+            number = self.account_number(identity, create=True)
+            label = '' if (account or {}).get('transient') else quota_alerts.safe_label((account or {}).get('name'))
+            fallback = ('Account ' if language == 'en' else '账号 ') + f'{number:02d}'
+            plan = quota_alerts.safe_label(value.get('planType') or (account or {}).get('planType'))
+            named = bool(label)
+            label = label or fallback
+            if plan and plan.casefold() not in label.casefold():
+                label += ' ' + plan
+            if named:
+                label += '  #' + f'{number:02d}'
+            provider = value.get('providerLabel') or 'Codex'
+            for kind in ('lowQuota', 'quotaReset'):
+                rows = [row for row in alerts if row['kind'] == kind]
+                if rows:
+                    delivered = self.deliver(identity, (kind, '', '', ''), rows=rows, unchanged=unchanged,
+                                             account=(provider, number, label, language)) and delivered
+        for event in expiry_events(value, now, self.preferences, language):
             delivered = self.deliver(identity, event) and delivered
         if delivered:
-            self.previous[identity] = {b['id']+':'+w['kind']:w for b in value.get('limits', []) for w in b['windows']}
+            self.previous[identity] = windows
 
     def configure(self, value):
         if not isinstance(value, dict) or set(value)-set(DEFAULTS) or any(type(v) is not bool for v in value.values()):
@@ -170,42 +193,63 @@ class AccountMonitor:
 
     def _destinations(self, config, kind):
         targets = channels(config)
-        if (kind in ('lowQuota', 'quotaReset') and config.get('mobileEnabled')
+        if (kind in QUOTA_KINDS and config.get('mobileEnabled')
                 and callable(getattr(self, 'mobile_quota', None))):
             targets['mobile'] = 'mobile-quota'
         return targets
 
-    def deliver(self, identity, event):
-        kind, key, title, body = event
+    def deliver(self, identity, event, *, rows=None, unchanged=(), account=None):
+        kind, key, _, _ = event
         config = settings(self.notification_data_dir)
         now = time.time()
         delivered = True
         before = copy.deepcopy(self.ledger)
         for channel, destination in self._destinations(config, kind).items():
-            ledger_key = '|'.join((identity, kind, key, destination))
-            if self.ledger.get(ledger_key, {}).get('sent'):
-                continue
-            if now < self.ledger.get(ledger_key, {}).get('next', 0):
-                delivered = False
+            pending = {}
+            for row in rows or [{'key': key}]:
+                ledger_key = '|'.join((identity, kind, row['key'], destination))
+                record = self.ledger.get(ledger_key, {})
+                if not record and row.get('legacy'):
+                    record = self.ledger.get('|'.join((identity, kind, row['legacy'], destination)), {})
+                if record.get('sent'):
+                    continue
+                if now < record.get('next', 0):
+                    delivered = False
+                    continue
+                pending[ledger_key] = row
+            if not pending:
                 continue
             current = settings(self.notification_data_dir)
             if (self.closed.is_set() or not self.preferences[kind] or self._destinations(current, kind).get(channel) != destination or
                     not self._watch_current(kind, key)):
                 continue
+            title, body = event[2:]
+            detail, number = '', None
+            if account:
+                product, number, label, language = account
+                title, body, values = quota_alerts.message(product, list(pending.values()), unchanged, language == 'en')
+                detail = label + '　' + values
+                if self.preferences.get('quotaDetails'):
+                    body = detail
+            batch = '\n'.join(sorted(pending))
             try:
                 if channel == 'mobile':
-                    provider = 'antigravity' if identity.startswith('antigravity:') else 'codex'
-                    self.mobile_quota(provider, kind, hashlib.sha256(ledger_key.encode()).hexdigest(), title, body)
+                    provider = 'antigravity' if identity.startswith('antigravity:') or kind == 'geminiReset' else 'codex'
+                    self.mobile_quota(provider, kind, hashlib.sha256(batch.encode()).hexdigest(), title, body,
+                                      detail=detail, number=number, host=getattr(self.manager.bridge, 'host', 'local'))
                 elif channel == 'webhook' or channel.startswith('webhook:'):
+                    keys = '\n'.join(sorted(row['key'] for row in pending.values()))
                     publish_webhook(webhook_channel_config(current, channel), title, body, current['clickBase'], event='account.' + kind,
-                                    event_id=hashlib.sha256((identity + '|' + kind + '|' + key).encode()).hexdigest())
+                                    event_id=hashlib.sha256((identity + '|' + kind + '|' + keys).encode()).hexdigest())
                 else:
                     {'ntfy':publish, 'bark':publish_bark, 'pushplus':publish_pushplus}[channel](current, title, body, current['clickBase'])
-                self.ledger[ledger_key] = {'sent':True, 'time':now}
+                for ledger_key in pending:
+                    self.ledger[ledger_key] = {'sent':True, 'time':now}
                 self.last_error = ''
             except Exception:
                 delivered = False
-                self.ledger[ledger_key] = {'sent':False, 'time':now, 'next':now+300}
+                for ledger_key in pending:
+                    self.ledger[ledger_key] = {'sent':False, 'time':now, 'next':now+300}
                 self.last_error = '账号提醒发送失败，请检查手机通知配置'
         self.ledger = {k:v for k,v in self.ledger.items() if v.get('time', 0) > now-35*86400}
         if self.ledger != before:
@@ -230,12 +274,12 @@ class AccountMonitor:
                     write_json(self.global_watch_path, self.global_watch)
             reset = value.get('lastResetAt')
             if self.preferences['globalReset'] and reset and reset > self.global_watch['globalReset']:
-                pending.append(('globalReset', str(reset), 'Codex 重置动态',
+                pending.append(('globalReset', str(reset), 'Codex 有全局重置报告',
                                 '第三方来源报告了全局重置。个人剩余额度请查看账号卡片。\n数据：' + value['source']))
             signal = value.get('officialSignal')
             if (self.preferences['globalResetSignal'] and signal and signal.get('at') and
                     signal['at'] > self.global_watch['globalResetSignal']):
-                pending.append(('globalResetSignal', str(signal['at']), 'Codex 重置预告动态',
+                pending.append(('globalResetSignal', str(signal['at']), 'Codex 发布重置预告',
                                 '第三方来源收录了重置预告，尚未确认完成。\n数据：' + value['source']))
         for event in pending:
             self.deliver('global', event)
@@ -276,16 +320,16 @@ class AccountMonitor:
             if not identity or not isinstance(usage, dict) or usage.get('status') != 'ready':
                 continue
             observed = {**usage, 'providerLabel': 'Antigravity'}
-            self.observe(identity, observed)
+            self.observe(identity, observed, account=item)
 
     def scan(self):
-        if self.closed.is_set() or not any(self.preferences.values()):
+        if self.closed.is_set() or not any(value for k, value in self.preferences.items() if k != 'quotaDetails'):
             return
         # Gateway-wide public announcements do not require a running Codex client.
         if self.preferences.get('geminiReset'):
-            if channels(settings(self.notification_data_dir)):
+            if self._destinations(settings(self.notification_data_dir), 'geminiReset'):
                 self.scan_gemini_reset()
-            if not any(self.preferences[k] for k in DEFAULTS if k != 'geminiReset'):
+            if not any(self.preferences[k] for k in DEFAULTS if k not in ('geminiReset', 'quotaDetails')):
                 return
         quota = self.preferences.get('lowQuota') or self.preferences.get('quotaReset')
         if quota and self._destinations(settings(self.notification_data_dir), 'lowQuota'):
@@ -298,7 +342,8 @@ class AccountMonitor:
             self.continuation.error = '额度自动继续检查暂不可用，将在下一次检查时重试。'
         # Reminder polling needs a channel; quota continuation above is independent.
         config = settings(self.notification_data_dir)
-        if not channels(config) and not (quota and self._destinations(config, 'lowQuota')):
+        if not channels(config) and not (quota and self._destinations(config, 'lowQuota')
+                                         or any(self.preferences[k] and self._destinations(config, k) for k in GLOBAL_REMINDERS)):
             return
         if any(self.preferences[k] for k in GLOBAL_REMINDERS):
             self.scan_global_reset()
@@ -308,7 +353,7 @@ class AccountMonitor:
             if update.get('state') == 'available':
                 self.deliver('desktop', ('desktopUpdate', str(update['targetBuild']), 'Codex Desktop 有新版本',
                                         '官方更新渠道发布了新版本，请在客户端管理的 Codex 版本与更新中查看。'))
-        if not any(self.preferences[k] for k in DEFAULTS if k not in (*PUBLIC_REMINDERS, 'desktopUpdate', 'autoContinue')):
+        if not any(self.preferences[k] for k in DEFAULTS if k not in (*PUBLIC_REMINDERS, 'desktopUpdate', 'autoContinue', 'quotaDetails')):
             return
         with self.manager.lock:
             self.manager.check_ready()
@@ -346,7 +391,7 @@ class AccountMonitor:
             if login and login['id'] == row['id']:
                 aliases.append(login['accountKey'])
             key = account_identity(row.get('tokenOwner'), row.get('accountKey') or row['id'])
-            self.observe(key, value, aliases=aliases)
+            self.observe(key, value, aliases=aliases, account=row)
 
     def start(self):
         def run():

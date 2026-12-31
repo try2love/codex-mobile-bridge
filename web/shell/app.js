@@ -535,7 +535,7 @@ async function enter(authInfo,{preview=false}={}){
   if(listIdentity&&listIdentity!==nextListIdentity)renderCodexContext(null);
   listIdentity=nextListIdentity;
   desktopSessions.bindListCache(listIdentity,(window.BridgeCloudWorkbench&&verified.sessionSync?.gatewayId)||verified.instanceId||window.BridgeRelayBase||location.host);
-  const target=clientNavigation.chatTarget?.(chatLink),direct=!!target&&Array.isArray(verified.enabledClients);
+  const target=clientNavigation.chatTarget?.(chatLink),direct=!!target&&!target.route&&Array.isArray(verified.enabledClients);
   clientNavigation.enabledClients=Array.isArray(verified.enabledClients)?verified.enabledClients.slice():null;
   if(codexListEnabled())restoreListSnapshot();
   if(!direct&&desktopSessions.previewCachedList(clientNavigation.provider))clientNavigation.paint();
@@ -2782,12 +2782,14 @@ const accountsPanel=BridgeHost.isLegacySharedRelay()||typeof AccountsPanel==='un
 },onUpdate:value=>{codexActiveAccountId=value.activeId;const label='账号管理';$('accounts-button').setAttribute('data-i18n',label);$('accounts-button').textContent=t(label);}});
 accountsPanel?.attachApiAccess(codexCliAccessPanel,codexCliDetails);
 if(accountsPanel&&$('quota-continue-setting')){accountsPanel.desktopRuntime.after($('quota-continue-setting'));$('quota-continue-setting').hidden=false;}
-function openCurrentAccounts(){
+clientNavigation.openQuotaNotice=event=>openCurrentAccounts(event);
+function openCurrentAccounts(notice=null){
   const activeProvider=clientNavigation.provider,provider=ClientIdentity.family(activeProvider),entry=ClientIdentity.entry(activeProvider)?activeProvider:provider;
   if(!provider)return false;
   if(isCodexClient(provider)){
     if(!accountsPanel)return false;
-    refreshEntryAccounts();renderAccountEntries();$('accounts-dialog').showModal();refreshSelectedAccounts();quotaContinuationToggle?.refresh();window.BridgeUpdates?.sync();return true;
+    refreshEntryAccounts();renderAccountEntries();accountsPanel.quotaNotice=notice;
+    $('accounts-dialog').showModal();refreshSelectedAccounts();quotaContinuationToggle?.refresh();window.BridgeUpdates?.sync();return true;
   }
   const name=clientNavigation.clients.find(row=>row.id===activeProvider)?.name||provider;
   const dialog=desktopSessions.dialog('账号与接入'),content=el('div','provider-account');
@@ -2802,6 +2804,7 @@ function openCurrentAccounts(){
     onChanged:(value,previous)=>desktopSessions.accountChanged(entry,previous,value)
   });
   const unbindConnection=clientNavigation.bindAccountManagement(panel,entry);
+  panel.quotaNotice=notice;
   let claudeWslAccounts=null,selectClaudeAccounts=null;
   if(provider==='claude'&&!ClientIdentity.entry(entry)&&typeof CliAccessPanel!=='undefined'){
     const details=el('details','account-compact'),root=el('div'),summary=el('summary','',t('Claude Code CLI 接入'));summary.dataset.i18n='Claude Code CLI 接入';details.append(summary,root);dialog.append(details);
@@ -2821,9 +2824,9 @@ function openCurrentAccounts(){
   dialog.addEventListener('close',()=>{unbindConnection();panel.dispose();claudeWslAccounts?.dispose();claudeCliAccessPanel?.dispose();claudeCliAccessPanel=null;});dialog.showModal();if(selectClaudeAccounts)selectClaudeAccounts();else panel.resume();
   return true;
 }
-$('accounts-button').onclick=openCurrentAccounts;
+$('accounts-button').onclick=()=>openCurrentAccounts();
 window.BridgeNavigation={
-  accounts:openCurrentAccounts,
+  accounts:()=>openCurrentAccounts(),
   back(){
     const dialog=[...document.querySelectorAll('dialog[open]')].at(-1);if(dialog){dialog.close();return true;}
     if(!isCodexClient(clientNavigation.provider)){

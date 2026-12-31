@@ -89,8 +89,56 @@ class InsightsTests(unittest.TestCase):
                 recovered = {'updatedAt': now+61, 'limits': [{'id': 'codex', 'windows': [
                     {'kind': 'primary', 'remainingPercent': 100, 'resetsAt': now+3600}]}]}
                 monitor.observe('account', recovered)
-            self.assertEqual(send.call_args.args[1], 'Codex 额度已恢复')
+            self.assertEqual(send.call_args.args[1], 'Codex 个人额度已回满')
             self.assertEqual(send.call_count, 2)
+
+    def test_personal_window_change_is_grouped_without_claiming_global_recovery(self):
+        monitor = self.manager.monitor
+        save_settings(self.root, {'mobileEnabled': True, 'barkEnabled': True, 'barkKey': 'fixture'})
+        monitor.configure({'quotaReset': True})
+        now = time.time()
+        def usage(short, weekly, step):
+            return {'updatedAt': now, 'planType': 'Plus', 'limits': [{'id': 'codex', 'windows': [
+                {'kind': kind, 'windowDurationMins': minutes, 'remainingPercent': percent, 'resetsAt': now+step}
+                for kind, minutes, percent in [('primary', 300, short), ('secondary', 10080, weekly)]]}]}
+        notifications = []
+        monitor.mobile_quota = lambda *args, **kwargs: notifications.append((args, kwargs))
+        with patch('bridge.features.accounts.monitor.publish_bark') as send:
+            for identity in ('account-A', 'account-B'):
+                monitor.observe(identity, usage(5, 24, 10))
+            monitor.observe('account-A', usage(100, 24, 20), account={'name':'stella@example.test'})
+            self.assertEqual(send.call_args.args[1], 'Codex 5 小时额度已回满')
+            self.assertNotIn('Plus', send.call_args.args[2])
+            self.assertNotIn('stella', str(notifications))
+            detail = notifications[0][1]['detail']
+            self.assertIn('账号 01 Plus', detail)
+            self.assertIn('5% → 100%', detail)
+            self.assertIn('周额度剩余 24%，未变化', detail)
+            monitor.configure({'quotaDetails': True})
+            monitor.observe('account-B', usage(100, 93, 30), account={'name':'工作'})
+            self.assertEqual(send.call_count, 2)
+            self.assertEqual(len(notifications), 2)
+            self.assertIn('2 项', send.call_args.args[1])
+            self.assertIn('工作 Plus', send.call_args.args[2])
+            self.assertIn('24% → 93%', send.call_args.args[2])
+            self.assertNotIn('🎉', str(notifications))
+            self.assertEqual(AccountMonitor(self.manager).account_number('account-B'), 2)
+            self.assertEqual(len(monitor.ledger), 6)
+
+    def test_quota_change_needs_two_valid_matching_window_measurements(self):
+        now, prefs = 2000000000, {**DEFAULTS, 'quotaReset': True}
+        before = {'kind': 'primary', 'remainingPercent': 3, 'windowDurationMins': 300, 'resetsAt': now+1}
+        after = {**before, 'remainingPercent': 50, 'resetsAt': now+50}
+        value = {'limits': [{'id':'codex','windows':[after]}]}
+        for patch_value in ({'remainingPercent': None}, {'remainingPercent': float('nan')},
+                            {'windowDurationMins':10080}, {'resetsAt':None}):
+            self.assertEqual(events(value, {'codex:primary': {**before, **patch_value}}, now, prefs), [])
+        self.assertIn('增加', events(value, {'codex:primary': before}, now, prefs)[0][2])
+        self.assertEqual(events({'limits':value['limits']*2}, {'codex:primary': before}, now, prefs), [])
+        self.manager.monitor.configure({'quotaDetails':True})
+        with patch.object(self.manager.info,'request') as query:
+            self.manager.monitor.scan()
+            query.assert_not_called()
 
     def test_reminder_identity_uses_workspace_ownership_and_keeps_keyring_fallback(self):
         owner = ['workspace-one', 'user', 'fixture@example.test']

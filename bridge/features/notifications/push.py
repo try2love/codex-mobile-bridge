@@ -1,5 +1,5 @@
 """Opt-in native push. Private provider configuration never comes from phone requests."""
-from bridge.features.notifications.providers import PROVIDERS, desktop_provider
+from bridge.features.notifications.providers import PROVIDERS, desktop_provider, quota_alert
 
 import hashlib
 import re
@@ -157,9 +157,11 @@ def payload(device, event):
     title = ('运行遇到问题，需要你处理' if event['kind'] == 'attention' else
              '本轮已结束' if event['kind'] == 'completion' else '有任务等待你确认')
     client = {'claude': 'Claude', 'deepseek': 'DeepSeek Harness', 'codex': 'Codex', 'zcode': 'ZCode', 'antigravity': 'Antigravity'}[provider]
-    if event['kind'] in ('lowQuota', 'quotaReset'):
-        title = '额度不足' if event['kind'] == 'lowQuota' else '额度已恢复'
     heading = client + ' · Codex Bridge'
+    alert = quota_alert(event)
+    if alert:
+        heading, title = alert
+        route['thread'] = event.get('quotaRoute', '')
     if device['kind'] == 'fcm':
         if device.get('sourceIcon'):
             return {'message': {'token': device['token'], 'data': {**route, 'title': heading, 'body': title},

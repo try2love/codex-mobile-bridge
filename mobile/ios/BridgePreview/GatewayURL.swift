@@ -35,6 +35,10 @@ enum GatewayURL {
         return httpOrigin(url.absoluteString) == httpOrigin(origin) && c.percentEncodedPath.hasPrefix(cookiePath(origin)) && !c.percentEncodedPath.contains("%") && !c.percentEncodedPath.contains("/../")
     }
     static func chat(_ origin: String, thread: String, host: String) throws -> URL {
+        if thread.range(of: #"^quota-[a-f0-9]{32}-[1-9][0-9]{0,14}\z"#, options: .regularExpression) != nil,
+           host.range(of: #"^(local|desktop:antigravity|codex:[a-f0-9]{32})\z"#, options: .regularExpression) != nil {
+            return URL(string: origin + "/#" + thread + "~" + host)!
+        }
         let desktop = host.range(of: "^desktop:(claude|deepseek)(:[0-9a-f]{32})?$", options: .regularExpression) != nil || host == "desktop:zcode" || host == "desktop:antigravity"
         guard !thread.isEmpty, thread.utf16.count <= 512, host.utf16.count <= 256,
               !(thread + host).unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 }),
