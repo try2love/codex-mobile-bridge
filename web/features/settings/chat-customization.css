@@ -100,9 +100,6 @@
 .chat-folding label{justify-content:center;cursor:pointer}
 .chat-folding svg{flex:none;width:17px;height:17px;color:var(--muted);fill:none;stroke:currentColor;stroke-width:1.6}
 .chat-folding select{box-sizing:border-box;max-width:100%;min-width:0;height:36px;padding:0 4px;background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:8px;font:inherit}
-.chat-customization-slider{display:grid;grid-template-columns:1fr auto;gap:6px;font-size:14px;padding:8px 0}
-.chat-customization-slider output{font-variant-numeric:tabular-nums;color:var(--muted)}
-.chat-customization-slider>input{grid-column:1/-1;width:100%;accent-color:var(--accent);margin:0;min-height:28px}
 .chat-customization-follow{grid-column:1/-1;display:flex;align-items:center;gap:8px;min-height:32px;color:var(--muted);font-size:13px}
 .chat-customization-order-row{display:flex;align-items:center;gap:8px;min-height:44px;font-size:14px;border-radius:8px;background:var(--page)}
 .chat-customization-order-row>span{flex:1;min-width:0}

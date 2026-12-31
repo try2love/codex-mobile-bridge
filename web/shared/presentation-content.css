@@ -70,9 +70,15 @@
 .accent-swatch[data-accent="#4664ed"]{background:#4664ed}.accent-swatch[data-accent="#24836b"]{background:#24836b}.accent-swatch[data-accent="#9565d6"]{background:#9565d6}.accent-swatch[data-accent="#d77b37"]{background:#d77b37}
 .picker .custom-accent{display:flex;align-items:center;gap:8px;margin:0 0 0 auto;font-size:12px;color:var(--muted)}
 .custom-accent input[type=color]{width:32px;height:32px;padding:3px;margin:0;border-radius:9px;cursor:pointer}
-.picker .range-label{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:18px 0 6px}
-.range-label output{font-size:12px;color:var(--muted)}
-.picker input[type=range]{display:block;width:100%;padding:0;height:28px;border:0;background:none;margin:0}
+.type-sample{margin:12px 0;padding:12px 14px;background:var(--surface);border-radius:12px;overflow-wrap:anywhere;font-size:var(--message-size);line-height:var(--message-leading,1.6)}
+.type-sample code{display:block;font-size:var(--code-size);color:var(--muted);margin-top:4px}
+.appearance-step{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 12px;font-size:14px;overflow-wrap:anywhere;padding:5px 0}
+.value-stepper{display:flex;align-items:center;justify-content:space-between;background:var(--surface);border-radius:12px;touch-action:pan-y pinch-zoom}
+.value-stepper output{min-width:50px;text-align:center;line-height:36px;font-size:14px;color:var(--text);font-variant-numeric:tabular-nums}
+.appearance-step .value-stepper button{display:grid;place-items:center;min-width:44px;width:44px;height:44px;padding:0;border:0;border-radius:12px;font-size:21px;line-height:1;background:transparent;color:var(--text)}
+.value-stepper button:enabled:active{background:var(--line)}
+.value-stepper button:disabled,.value-stepper output[aria-disabled=true]{opacity:.4}
+.value-stepper output:focus-visible{outline:2px solid var(--green);border-radius:6px}
 .appearance-note{color:var(--muted);margin:16px 0 0;font-size:11px!important}
 .appearance-actions{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:18px}
 .appearance-actions .primary{width:auto;min-width:92px}

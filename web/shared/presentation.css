@@ -10,7 +10,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 [data-touch-focus]:focus{outline-style:none!important}
 input:not([type=checkbox]),textarea,.picker select,.approval select{background:var(--raised);border-color:var(--line)}
 button[aria-haspopup]:focus,.tool-button:focus{outline:none;box-shadow:none}
-:is(select,button[aria-haspopup],.tool-button):focus-visible:not([data-touch-focus]){background-color:var(--soft)}
+:root[data-keyboard-focus] :is(select,button[aria-haspopup],.tool-button):focus-visible{outline:2px solid var(--green);outline-offset:-2px}
 input[type=checkbox],input[type=range]{accent-color:var(--accent)}
 .primary{background:var(--accent);color:var(--accent-ink)}
 .error{color:var(--error)}

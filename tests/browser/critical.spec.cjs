@@ -104,7 +104,35 @@ test('approval language switch preserves answers and drafts without requests',as
   expect(result.passed).toBe(11);
 });
 
-test('select choices retain focus without a residual outline in every host',async({browser,baseURL})=>{
+test('appearance steppers ignore vertical swipes and expose keyboard limits and live examples',async({page,browserName},info)=>{
+  await ready(page,'session-menu');
+  await page.evaluate(()=>document.getElementById('appearance-dialog').showModal());
+  const size=page.locator('#appearance-font'),more=size.locator('button').last(),value=size.getByRole('spinbutton');
+  await size.evaluate(node=>node.scrollIntoView({block:'center'}));
+  const initial=await value.getAttribute('aria-valuenow');
+  if(browserName==='chromium'){
+    const cdp=await page.context().newCDPSession(page);
+    const b=await more.boundingBox(),x=b.x+b.width/2,y=b.y+b.height/2;
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x,y:y-108}]});
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    await cdp.detach();
+  }
+  await expect(value).toHaveAttribute('aria-valuenow',initial);
+  await more.click();
+  await expect(page.locator('.type-sample')).toHaveCSS('font-size',Number(initial)+1+'px');
+  await value.press('Home');
+  await expect(size.locator('button').first()).toBeDisabled();
+  await value.press('End');
+  await expect(more).toBeDisabled();
+  await expect(size.getByRole('spinbutton')).toHaveAttribute('aria-valuenow',await size.getAttribute('data-max'));
+  await value.press('ArrowLeft');
+  await expect(more).toBeEnabled();
+  expect(await page.locator('#appearance-dialog').evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
+  await page.screenshot({path:info.outputPath('stepper.png')});
+});
+
+test('select choices retain keyboard focus without a residual touch fill in every host',async({browser,baseURL})=>{
   const results=[];
   for(const [host,userAgent] of [['browser',undefined],['ios','BridgeMobile/1.0-iOS'],['android','BridgeMobile/1.0-Android'],['harmony','BridgeMobile/1.0-HarmonyOS']]){
     const context=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,...(userAgent?{userAgent}:{})});
@@ -120,9 +148,11 @@ test('select choices retain focus without a residual outline in every host',asyn
       await select.focus();await page.keyboard.press('ArrowDown');
       await select.selectOption('project');await expect(select).toBeFocused();
       const keyboard=await select.evaluate(node=>({outline:getComputedStyle(node).outlineStyle,shadow:getComputedStyle(node).boxShadow,value:node.value}));
-      expect(keyboard.outline,host+' keyboard outline').toBe('none');expect(keyboard.shadow).toBe('none');
-      expect(await select.evaluate(background)).not.toBe(resting);
+      expect(keyboard.outline,host+' keyboard outline').toBe('solid');expect(keyboard.shadow).toBe('none');
+      expect(await select.evaluate(background)).toBe(resting);
+      const refocus=async node=>{node.blur();await new Promise(resolve=>setTimeout(resolve,40));node.focus();};
       await select.tap();await select.selectOption('recent');await expect(select).toBeFocused();
+      await select.evaluate(refocus);
       expect(await select.evaluate(background),host+' filter after touch').toBe(resting);
       const touch=await select.evaluate(node=>({outline:getComputedStyle(node).outlineStyle,shadow:getComputedStyle(node).boxShadow,value:node.value}));
       expect(touch.outline,host+' touch outline').toBe('none');expect(touch.shadow).toBe('none');
@@ -134,17 +164,21 @@ test('select choices retain focus without a residual outline in every host',asyn
       });
       const sort=page.locator('#touch-sort'),idle=await sort.evaluate(background);
       await sort.tap();await sort.selectOption('size');
+      await sort.evaluate(refocus);
       expect(await sort.evaluate(background),host+' sort after touch').toBe(idle);
       await sort.evaluate(node=>node.remove());
       await page.evaluate(()=>document.getElementById('appearance-dialog').showModal());
       for(const id of ['appearance-theme','appearance-density','appearance-list-density']){
         const control=page.locator('#'+id);await control.focus();await page.keyboard.press('ArrowDown');
-        expect(await control.evaluate(node=>getComputedStyle(node).outlineStyle),host+' '+id).toBe('none');await expect(control).toBeFocused();
+        expect(await control.evaluate(node=>getComputedStyle(node).outlineStyle),host+' '+id).toBe('solid');await expect(control).toBeFocused();
+        const idle=await control.evaluate(background);await control.tap();await control.evaluate(refocus);
+        expect(await control.evaluate(background)).toBe(idle);
+        expect(await control.evaluate(node=>getComputedStyle(node).outlineStyle)).toBe('none');
       }
       await page.keyboard.press('Escape');
       const picker=page.locator('.client-picker');await picker.focus();await page.keyboard.press('Enter');
       await expect(page.locator('.client-picker-dialog')).toBeVisible();await page.locator('.client-picker-options [data-client-id="codex"]').press('Enter');
-      await expect(picker).toBeFocused();expect(await picker.evaluate(node=>getComputedStyle(node).outlineStyle),host+' custom client picker').toBe('none');
+      await expect(picker).toBeFocused();expect(await picker.evaluate(node=>getComputedStyle(node).outlineStyle),host+' custom client picker').toBe('solid');
       await page.keyboard.press('Enter');await page.keyboard.press('Escape');await expect(picker).toBeFocused();
       await page.evaluate(()=>{
         document.getElementById('chat').hidden=false;document.getElementById('welcome').hidden=true;document.getElementById('app').classList.add('chat-open');
@@ -156,7 +190,7 @@ test('select choices retain focus without a residual outline in every host',asyn
       await expect(page.locator('.composer-submit-menu[open]')).toBeVisible();await page.keyboard.press('Escape');await expect(caret).toBeFocused();
       await page.keyboard.press('ArrowDown');await page.keyboard.press('Enter');await expect(caret).toBeFocused();
       const custom=await caret.evaluate(node=>({outline:getComputedStyle(node).outlineStyle,shadow:getComputedStyle(node).boxShadow}));
-      expect(custom.outline,host+' custom follow-up picker').toBe('none');expect(custom.shadow).toBe('none');
+      expect(custom.outline,host+' custom follow-up picker').toBe('solid');expect(custom.shadow).toBe('none');
       expect(await page.locator('#message').inputValue()).toBe('Synthetic unsent draft');
       results.push({host,keyboard,touch,custom});
     }finally{await context.close();}
@@ -183,7 +217,7 @@ test('reading density controls both chat-list modes and preserves their visible 
       await page.screenshot({path:test.info().outputPath('density-'+width+'-'+density+'.png')});
       if(width===390&&density==='compact'){
         const appearance=await page.evaluate(()=>JSON.parse(localStorage.getItem('bridge-appearance')));
-        await page.evaluate(async()=>{const font=document.getElementById('appearance-list-font');font.value=28;font.oninput();await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);});
+        await page.evaluate(async()=>{document.querySelector('#appearance-list-font output').dispatchEvent(new KeyboardEvent('keydown',{key:'End',bubbles:true}));await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);});
         await page.screenshot({path:test.info().outputPath('list-font-28-390.png')});
         await page.evaluate(async appearance=>{localStorage.setItem('bridge-appearance',JSON.stringify(appearance));document.dispatchEvent(new CustomEvent('bridge-appearance-restored',{detail:appearance}));await new Promise(requestAnimationFrame);},appearance);
       }

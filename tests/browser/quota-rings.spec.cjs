@@ -87,7 +87,7 @@ test('remaining quota is independent from model settings and shares the same acc
   await page.evaluate(()=>{contextUsageControl.update({id:'synthetic-quota',connected:true,contextUsage:{usedTokens:52,contextWindow:100}});composerToolbar.sync();});
   await expect(composer.locator('.context-usage .toolbar-copy')).toHaveText('上下文52%');
   await page.evaluate(()=>{
-    const font=document.getElementById('appearance-font');font.value='24';font.dispatchEvent(new Event('input'));
+    const font=document.querySelector('#appearance-font button:last-child');for(let n=0;n<8;n++)font.click();
   });
   await expect(page.locator('html')).toHaveCSS('--message-size','24px');
   await checkComposerQuotaSize(composer,'24px-message-text');

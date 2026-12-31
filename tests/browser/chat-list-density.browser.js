@@ -5,7 +5,14 @@ async function runChatListDensityChecks(){
   const root=document.getElementById('app'),control=id=>document.getElementById('appearance-'+id);
   const original=JSON.parse(localStorage.getItem('bridge-appearance')||'{}');
   const restore=async value=>{document.dispatchEvent(new CustomEvent('bridge-appearance-restored',{detail:value}));await frame();await frame();};
-  const change=async(id,value)=>{const node=control(id);node.value=value;(node.type==='range'?node.oninput:node.onchange)();await frame();await frame();};
+  const change=async(id,value)=>{
+    const node=control(id),output=node.querySelector('output');
+    if(output){
+      const diff=value-Number(output.getAttribute('aria-valuenow'));
+      for(let i=0;i<Math.abs(diff);i++)node.querySelector(diff>0?'button:last-child':'button:first-child').click();
+    }else{node.value=value;node.onchange();}
+    await frame();await frame();
+  };
   const saved=()=>JSON.parse(localStorage.getItem('bridge-appearance'));
   const probe=document.createElement('p');probe.className='message';probe.style.cssText='position:fixed;left:-9999px;top:0';probe.textContent='Synthetic reading content';document.body.append(probe);
   const rows=Array.from({length:72},(_,index)=>{
