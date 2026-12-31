@@ -4330,6 +4330,8 @@ const en={
   "问题回复": "Question reply",
   "附件：": "Attachment: ",
   "图片附件": "Image attachment",
+  "上一张": "Previous image",
+  "下一张": "Next image",
   "项目与运行主机": "Project and host",
   "额外 HTTPS 地址": "Additional HTTPS addresses",
   "额外 HTTPS 源格式不正确": "Invalid additional HTTPS addresses",

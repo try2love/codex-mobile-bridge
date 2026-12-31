@@ -59,8 +59,9 @@ window.runHostFileReferenceChecks=async()=>{
   const uploads=[{type:'image',name:'one.png'},{type:'image',name:'two.png'},{type:'file',name:'unavailable.txt'}];
   renderChatAttachments(rich,uploads,{url:item=>({preview:'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==',original:'/fixture/'+item.name})});
   check(rich.querySelectorAll('.timeline-attachments img').length===2,'both image previews are retained');
-  check(['one.png','two.png','unavailable.txt'].every(name=>rich.querySelector('.timeline-attachments small').textContent.includes(name)),
-    'same-name external links preserve unresolved attachment filenames');
+  check([...rich.querySelectorAll('.timeline-attachments img')].map(n=>n.alt).join(',')==='one.png,two.png'&&
+    rich.querySelector('.timeline-attachments small').textContent.includes('unavailable.txt'),
+    'external links do not replace thumbnails or suppress unrelated attachment filenames');
   const imageFiles=uploads.slice(0,2).map(item=>({name:item.name,reference:'/uploads/'+item.name,path:'/uploads/'+item.name,image:true}));
   const imageText='附件：[one.png](/uploads/one.png)、[two.png](/uploads/two.png)',imageURL=file=>'/fixture/'+file.name;
   body.replaceChildren();renderMarkdown(body,imageText,imageFiles,imageURL);rich.__refreshAttachmentLinks();

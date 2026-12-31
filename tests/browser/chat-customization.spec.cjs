@@ -31,6 +31,72 @@ test.beforeEach(async({page,context,baseURL})=>{
   await page.goto('/?case=success');await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);await chat(page);
 });
 
+test('attachment gallery groups without duplicate captions, defers hidden images and preserves zoom',async({page},info)=>{
+  const id='12345678-1234-4234-9234-123456789012';
+  const paths=Array.from({length:5},(_,i)=>'/api/sessions/'+id+'/uploads/'+id.slice(0,-1)+i+'/preview');
+  const reads=[];
+  await page.route(url=>paths.includes(url.pathname),route=>{
+    reads.push(new URL(route.request().url()).pathname);
+    return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="360" height="900"><rect width="360" height="900" fill="#8eabc6"/></svg>'});
+  });
+  await page.evaluate(paths=>{
+    const row=document.querySelector('[data-key=user]');
+    window.renderGroup=count=>renderChatAttachments(row,[...paths.slice(0,count).map((path,i)=>({type:'image',name:i+'.png',path})),
+      {type:'file',name:'notes.txt'}],{url:item=>({preview:item.path,original:item.path+'?variant=original'})});
+    renderGroup(2);
+  },paths);
+  const row=page.locator('[data-key=user]'),gallery=row.locator('.attachment-gallery');
+  const pictures=gallery.locator('.attachment-image');
+  await gallery.scrollIntoViewIfNeeded();
+  await expect(pictures).toHaveCount(2);
+  await expect.poll(()=>pictures.evaluateAll(images=>images.every(i=>i.naturalWidth===360))).toBe(true);
+  const [first,second]=await pictures.evaluateAll(images=>images.map(i=>i.getBoundingClientRect()));
+  expect(first.y).toBe(second.y);expect(first.width).toBeGreaterThan(60);expect(first.height).toBeLessThan(250);
+  await expect(row.locator('.timeline-attachments small')).toContainText('notes.txt');
+  await expect(row.locator('.timeline-attachments')).not.toContainText('0.png');
+  await page.evaluate(()=>renderGroup(5));
+  await expect(pictures).toHaveCount(3);await expect(gallery.getByText('+2')).toBeVisible();
+  expect(reads).not.toContain(paths[3]);expect(reads).not.toContain(paths[4]);
+  await page.screenshot({path:info.outputPath('gallery.png')});
+  await pictures.nth(2).click();const position=page.locator('#image-preview-position');
+  await expect(position).toHaveText('3 / 5');
+  await page.keyboard.press('ArrowRight');await expect(position).toHaveText('4 / 5');
+  await expect(page.locator('#image-preview-title')).toHaveText('3.png');
+  await page.locator('#image-preview-zoom-in').click();
+  const swipe=async()=>{
+    const surface=page.locator('.image-preview-content'),bounds=await surface.boundingBox();
+    await page.mouse.move(bounds.x+bounds.width*.8,bounds.y+100);
+    await page.mouse.down();await page.mouse.move(bounds.x+bounds.width*.2,bounds.y+100,{steps:4});await page.mouse.up();
+  };
+  await swipe();await expect(position).toHaveText('4 / 5');
+  await page.locator('#image-preview-fit').click();await swipe();await expect(position).toHaveText('5 / 5');
+  await page.locator('#image-preview-previous').click();await expect(position).toHaveText('4 / 5');
+  await page.locator('#image-preview-close').click();
+  await page.evaluate(()=>renderGroup(1));await pictures.click();await expect(position).toBeHidden();
+});
+
+test('offline attachment gallery uses only local previews and retains missing-file actions',async({page})=>{
+  const outbound=[];
+  page.on('request',request=>{if(request.url().includes('/uploads/'))outbound.push(request.url());});
+  await page.evaluate(()=>{
+    const raster='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+    window.OfflineChatReader={enabled:true,raster:value=>value===raster?value:null,openAttachment:async(item,id,button)=>{
+      if(item.offlineImage)return BridgeImageViewer.openOffline(button,{url:raster,name:item.name});
+      throw Error('offline fixture');
+    }};
+    const row=document.querySelector('[data-key=user]');
+    renderChatAttachments(row,[{type:'image',offlineImage:raster,name:'first.png'},{type:'image',offlineImage:raster,name:'second.png'},
+      {type:'image',name:'third.png'}],{offlineTurnId:'test-turn',url:()=>{throw Error('unexpected network URL');}});
+  });
+  const row=page.locator('[data-key=user]');
+  await expect(row.locator('.attachment-image')).toHaveCount(2);
+  await row.getByRole('button',{name:'first.png'}).click();
+  await page.locator('#image-preview-next').click();await expect(page.locator('#image-preview-title')).toHaveText('second.png');
+  await page.locator('#image-preview-close').click();
+  await row.getByText('third.png').click();await expect(row).toContainText('offline fixture');
+  expect(outbound).toEqual([]);
+});
+
 test('a failed inline image recovers from a successful full preview and survives a link refresh',async({page})=>{
   const id='12345678-1234-4234-9234-123456789012',path='/api/sessions/'+id+'/uploads/'+id+'/preview';
   let requests=0;
@@ -41,7 +107,7 @@ test('a failed inline image recovers from a successful full preview and survives
     renderChatAttachments(node,[{type:'localImage',name:'example.png'}],{url:()=>({preview:path,original:path+'?variant=original'})});
   },path);
   const image=page.locator('[data-key=user] .attachment-image');
-  await expect(page.locator('[data-key=user] .timeline-attachments a[hidden]')).toHaveCount(1);
+  await expect(image).toHaveAttribute('hidden','');
   expect(requests).toBeGreaterThan(0);
   expect(requests).toBeLessThanOrEqual(2);
   await page.getByRole('link',{name:'example.png',exact:true}).click();

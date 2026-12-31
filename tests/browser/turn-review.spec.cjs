@@ -225,7 +225,7 @@ test('process cards use density, exact copies, bounded scrolling and safe native
     renderMarkdown(n,'Visible answer\n\n<oai-mem-citation>\n<citation_entries>\nMEMORY.md:1-2\n</citation_entries>\n<rollout_ids>\nx\n</rollout_ids>\n</oai-mem-citation>');
     const text=n.textContent;renderMarkdown(n,'Image\n\n<image name=[Image #1] path="/fixture/image.png">\n</image>');
     renderChatAttachments(n,[{type:'localImage',name:'image.png',path:'/fixture/image.png',desktopId:'image'}],{url:()=>({original:'/authorized/image',preview:'/authorized/thumb'})});
-    return {text,images:n.querySelector('small a')?.getAttribute('href'),raw:n.textContent.includes('<image')};
+    return {text,images:n.querySelector('.attachment-tile')?.getAttribute('href'),raw:n.textContent.includes('<image')};
   });
   expect(sanitized).toEqual({text:'Visible answer',images:'/authorized/image',raw:false});
 });

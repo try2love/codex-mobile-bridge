@@ -3,7 +3,7 @@
   const t = text => typeof BridgeI18n === 'undefined' ? text : BridgeI18n.t(text);
   const registered = new WeakMap(), registeredSources = new WeakSet(), pointers = new Map();
   let dialog, title, content, status, close, zoomIn, zoomOut, fit, percentage, opener, image, observer, reuse, save;
-  let composer, reuseValue, reuseScope, releaseOffline;
+  let composer, reuseValue, reuseScope, releaseOffline, navigation, previous, next, position;
   let zoom = 1, x = 0, y = 0, width = 0, height = 0, frame = 0, gesture, lastTap;
   const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
   const ready = () => dialog?.open && image?.naturalWidth > 0 && !image.hidden && width > 0;
@@ -61,9 +61,9 @@
   function pointerDown(event) {
     if (!ready() || event.button !== 0 || pointers.size >= 2) return;
     event.preventDefault();
-    const p = point(event); pointers.set(event.pointerId, {...p,start:p,time:performance.now(),moved:false,type:event.pointerType});
+    const p = point(event); pointers.set(event.pointerId, {...p,start:p,time:performance.now(),moved:false,type:event.pointerType,swipe:zoom===1});
     content.setPointerCapture(event.pointerId);
-    if (pointers.size > 1) { lastTap = null; for (const p of pointers.values()) p.moved = true; }
+    if (pointers.size > 1) { lastTap = null; for (const p of pointers.values()) { p.moved = true; p.swipe = false; } }
     baseline();
   }
   function pointerMove(event) {
@@ -80,10 +80,25 @@
     pointers.delete(event.pointerId);
     if (content.hasPointerCapture(event.pointerId)) content.releasePointerCapture(event.pointerId);
     baseline();
+    if (event.type==='pointerup' && prior.swipe && zoom===1 && !pointers.size && !navigation.hidden) {
+      const dx=prior.x-prior.start.x,dy=prior.y-prior.start.y;
+      if (Math.abs(dx)>Math.max(48,Math.abs(dy)*1.5)) return move(dx<0?1:-1);
+    }
     if (tap) {
       if (lastTap && performance.now() - lastTap.time < 350 && Math.hypot(prior.x - lastTap.x, prior.y - lastTap.y) < 24) { changeZoom(zoom === 1 ? 2 : 1, prior); lastTap = null; }
       else lastTap = {...prior,time:performance.now()};
     } else lastTap = null;
+  }
+  function move(step) {
+    const group=opener?.__gallery;
+    if (!group || !dialog.open || !opener.isConnected) return;
+    const target=group[group.indexOf(opener)+step];
+    if (!target?.isConnected) return;
+    if (target.localName==='button' && window.OfflineChatReader?.enabled) {
+      target.click();return;
+    }
+    const value=source(target);
+    if (value && !window.OfflineChatReader?.enabled) openImage(target,value);
   }
   function create() {
     dialog = document.createElement('dialog'); dialog.id = 'image-preview-dialog'; dialog.className = 'image-preview';
@@ -109,7 +124,15 @@
     percentage = document.createElement('output'); percentage.id = 'image-preview-scale';
     controls.append(zoomOut, percentage, zoomIn, fit, save);
     status = document.createElement('p'); status.id = 'image-preview-status'; status.setAttribute('role', 'status');
-    dialog.append(toolbar, content, controls, status); document.body.append(dialog);
+    navigation=document.createElement('div');navigation.className='image-preview-navigation';
+    previous=button('previous','‹',()=>move(-1));next=button('next','›',()=>move(1));
+    position=document.createElement('output');position.id='image-preview-position';
+    navigation.append(previous,position,next);
+    dialog.append(toolbar, content, navigation, controls, status); document.body.append(dialog);
+    dialog.addEventListener('keydown',event=>{
+      if(navigation.hidden||event.altKey||event.ctrlKey||event.metaKey||!['ArrowLeft','ArrowRight'].includes(event.key))return;
+      event.preventDefault();move(event.key==='ArrowLeft'?-1:1);
+    });
     observer = new ResizeObserver(measure);
     content.addEventListener('pointerdown', pointerDown); content.addEventListener('pointermove', pointerMove);
     for (const type of ['pointerup','pointercancel','lostpointercapture']) content.addEventListener(type, pointerEnd);
@@ -128,7 +151,7 @@
       // A queued close event can arrive after another image has opened.
       if (dialog.open) return;
       cleanup(); content.replaceChildren(); status.textContent = '';
-      if (opener?.isConnected) opener.focus({preventScroll:true}); opener = null;
+      if (opener?.isConnected) (opener.hidden&&opener.__gallery?opener.__gallery[2]:opener).focus({preventScroll:true}); opener = null;
     });
   }
   function source(target) {
@@ -150,6 +173,13 @@
   }
   function openImage(target,value) {
     if (!dialog) create(); cleanup(); opener = target;
+    const group=target.__gallery,index=group?.indexOf(target);
+    navigation.hidden=!group||group.length<2;
+    if(!navigation.hidden){
+      previous.setAttribute('aria-label',t('上一张'));next.setAttribute('aria-label',t('下一张'));
+      position.textContent=(index+1)+' / '+group.length;
+      previous.disabled=index===0;next.disabled=index===group.length-1;
+    }
     releaseOffline=value.release;
     reuseScope=composer?.scope();reuseValue=canReuse(value,reuseScope)?value:null;
     reuse.textContent=t('引用');reuse.hidden=!reuseValue;reuse.disabled=false;
@@ -175,7 +205,7 @@
     };
     current.onerror = () => { if (image === current && current.isConnected) { current.hidden = true; status.textContent = t('图片加载失败，请关闭后重试。'); } };
     content.replaceChildren(current); if (!dialog.open) dialog.showModal(); observer.observe(content);
-    if(window.BridgeCloudImageSource)window.BridgeCloudImageSource(current,value.url,target.__previewImage||target);else current.src = value.url;
+    if(window.BridgeCloudImageSource&&!window.OfflineChatReader?.enabled)window.BridgeCloudImageSource(current,value.url,target.__previewImage||target);else current.src = value.url;
   }
   window.BridgeImageViewer = {
     configureComposer(value) { composer=value; },

@@ -320,7 +320,8 @@ test('native history images use the shared preview markup and survive unchanged 
  const detail={connected:true,session:{id:'a',title:'Chat',status:'idle'},messages:[message]};
  view.applyDetail(detail);const node=view.messageNodes.get('image').node;
  assert.equal(node.querySelector('.attachment-image').src,view.path('images/'+id,'a','claude'));
- assert.equal(node.querySelector('.timeline-attachments').children.length,2);
+ assert.equal(node.querySelector('.timeline-attachments').children.length,1);
+ assert.equal(node.querySelector('.attachment-image').alt,'photo.png');
  view.applyDetail(detail);assert.equal(view.messageNodes.get('image').node,node);
  view.provider='deepseek';view.messageNodes.clear();view.applyDetail(detail);
  assert.match(view.messageNodes.get('image').node.querySelector('.attachment-image').src,/deepseek/);
