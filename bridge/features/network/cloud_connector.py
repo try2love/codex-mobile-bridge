@@ -342,7 +342,8 @@ class Connector:
         try:
             return self.accounts.control(value)
         finally:
-            if action in ('login', 'logout', 'entitlement', 'redeem', 'migrate-credentials') and self.loop:
+            # A display-only expiry check must not invalidate ongoing device authorizations.
+            if action in ('login', 'logout', 'redeem', 'migrate-credentials') and self.loop:
                 self.policy_generation += 1
                 changed = before != self.accounts.config()
                 def reconcile():

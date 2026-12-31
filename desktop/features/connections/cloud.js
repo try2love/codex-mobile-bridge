@@ -77,7 +77,8 @@
   accountDialog.setAttribute('aria-labelledby','cloud-profile-title');
   accountDialog.innerHTML=`<div class="section-head"><h2 id="cloud-profile-title" data-cloud-profile-title></h2><button type="button" data-cloud-close-profile data-close="cloud-profile-settings" data-i18n="Close">Close</button></div>
     <p class="hint" data-cloud-profile-origin></p><div data-cloud-profile-content></div>
-    <p class="hint cloud-result" data-cloud-profile-result role="status"></p><div class="actions" data-cloud-profile-actions></div>`;
+    <p class="hint cloud-result" data-cloud-profile-result role="status"></p><div class="actions" data-cloud-profile-actions>
+    <button type="button" data-cloud-refresh-entitlement data-i18n="Refresh expiry" hidden>Refresh expiry</button></div>`;
   document.body.append(accountDialog);
   sponsorDialog.id='cloud-sponsor-dialog';sponsorDialog.className='cloud-login-dialog cloud-sponsor-dialog';
   sponsorDialog.setAttribute('aria-labelledby','cloud-sponsor-dialog-title');sponsorDialog.setAttribute('aria-describedby','cloud-sponsor-dialog-help');
@@ -100,12 +101,12 @@
     const selector='[data-cloud-'+key+']';
     for(const surface of surfaces){const node=surface.querySelector(selector);if(node)return node;}
   };
-  const runtimeMessages={stopped:'Cloud service stopped',disabled:'Cloud service disabled',connecting:'Cloud service connecting',connected:'Cloud service connected',unavailable:'Cloud service unavailable',automatic:'Cloud service enabled automatically. Start the gateway to connect.'};
+  const runtimeMessages={stopped:'Cloud service stopped',disabled:'Cloud connection off on this computer',connecting:'Cloud service connecting',connected:'Cloud service connected',unavailable:'Cloud service unavailable',automatic:'Cloud service enabled automatically. Start the gateway to connect.'};
   const errors={
     invalid_local_configuration:'Local cloud configuration is invalid.',
     profile_required:'Choose a cloud account first.',
     profile_not_found:'This cloud account is no longer available. Refresh the list.',
-    connection_disabled:'Cloud service disabled',
+    connection_disabled:'Cloud connection off on this computer',
     login_required:'Sign in to the cloud account first.',
     native_vault_unavailable:'The system credential vault is unavailable. Check desktop access permissions.',
     local_vault_unavailable:'Saved cloud credentials are unavailable. Check this gateway profile and its file permissions.',
@@ -209,6 +210,7 @@
   let sponsorQrBusy=false,sponsorQrImage='',sponsorQrError=false;
   let webAddress={scope:'',origin:'',status:'loading'},webAddressRequest=0,openingWeb=false,webQRSelection;
   let profiles=null,selectedProfile='',profileDirectory='',profilesGeneration=-1;
+  let entitlementRead=null,entitlementFailed=false;
   let statusScope,statusPanel,statusRead,statusError='';
   async function refreshStatus(gateway,pairing=false){
     const {dataDir,runtime}=gateway;
@@ -334,8 +336,12 @@
       profilesGeneration=Math.max(profilesGeneration,generation);
     }
     const previous=profileDirectoryChanged?[]:profiles||[state];
-    const currentWebAccess=profile=>{
+    const mergeProfileState=profile=>{
       const prior=previous.find(item=>profile.configured&&accountScope(item)===accountScope(profile));
+      // Registry generations do not change when an administrator adds or revokes service days.
+      if(Date.parse(prior?.entitlement?.server_time)>Date.parse(profile.entitlement?.server_time)){
+        profile={...profile,entitlement:prior.entitlement,entitlement_error:prior.entitlement_error};
+      }
       const saved=prior?.web_access,incoming=profile.web_access;
       if(saved&&!saved.error&&incoming&&!incoming.error&&Number.isSafeInteger(saved.revision)
         &&Number.isSafeInteger(incoming.revision)&&saved.revision>incoming.revision)return {...profile,web_access:saved};
@@ -346,19 +352,22 @@
         $('profile-content').append($('account-details'));
         $('profile-actions').append($('logout'));
       }
-      profiles=value.profiles.map(currentWebAccess);
+      profiles=value.profiles.map(mergeProfileState);
       value=profiles.find(item=>item.profile_id===selectedProfile)||{configured:false,runtime:{state:'stopped'}};
       if(selectedProfile&&!value.configured){selectedProfile='';closeCloudSettings();accountDialog.close();}
     }else if(profiles&&value.profile_id){
-      value=currentWebAccess(value);
+      value=mergeProfileState(value);
       const index=profiles.findIndex(item=>item.profile_id===value.profile_id);
       if(value.configured){
         if(index<0)profiles.push(value);else profiles[index]=value;
       }else if(index>=0)profiles.splice(index,1);
       if(value.profile_id!==selectedProfile){renderProfiles();refreshProfileAddresses();return;}
-    }else value=currentWebAccess(value);
+    }else value=mergeProfileState(value);
     const connected=value.runtime?.state==='connected'&&state.runtime?.state!=='connected';
-    if(accountScope()!==accountScope(value)){entitlement=null;$('code').value='';setResult('');resetDirectory();closeCloudSettings();}
+    if(accountScope()!==accountScope(value)){
+      entitlementRead=null;entitlementFailed=false;entitlement=null;
+      $('code').value='';setResult('');resetDirectory();closeCloudSettings();
+    }
     if(Object.hasOwn(value,'entitlement'))entitlement=value.entitlement;
     state=value;
     // A saved custom origin takes precedence until the user edits the address.
@@ -393,6 +402,7 @@
       const current=profiles?.find(item=>item.profile_id===id);
       if(!current||busy||profilePending.has(id))return;
       selectedProfile=id;update(current);accountDialog.showModal();$('close-profile').focus();
+      void refreshEntitlement();
       return directoryChanged();
     };
     toggle.onchange=()=>setProfileEnabled(id,toggle.checked);
@@ -443,18 +453,47 @@
     }finally{profilePending.delete(id);renderProfiles();void presentPairing();}
   }
   // Language changes only repaint cached state; they never replay cloud operations.
+  function canRefreshEntitlement(){
+    return state.configured&&state.profile_id&&!state.credentials_migration_required&&entitlement?.required!==false;
+  }
+  async function refreshEntitlement(){
+    if(busy||entitlementRead||!accountDialog.open||!canRefreshEntitlement())return;
+    const profile=state,scope=accountScope();
+    const read=entitlementRead={};
+    const current=()=>entitlementRead===read&&accountDialog.open&&scope===accountScope()&&profile.profile_id===selectedProfile;
+    entitlementFailed=false;
+    render();
+    try{
+      const result=await cloudRequest(scopedPayload('entitlement',{},profile));
+      if(!current())return;
+      if(result?.profile_id!==profile.profile_id||result.connection_generation!==profile.connection_generation||
+        typeof result.required!=='boolean'||typeof result.active!=='boolean'||!Number.isFinite(Date.parse(result.server_time))||
+        (result.active&&result.required&&!Number.isFinite(Date.parse(result.expires_at))))throw Error('invalid_entitlement_response');
+      const {required,active,expires_at,server_time}=result;
+      update({...state,entitlement:{required,active,expires_at,server_time},entitlement_error:''});
+    }catch{
+      if(current())entitlementFailed=true;
+    }finally{
+      if(entitlementRead===read){entitlementRead=null;render();}
+    }
+  }
   function render(){
     surfaces.forEach(node=>BridgeI18n.apply(node));
     const value=state;
     const runtimeState=state.runtime?.state||'stopped';
     const runtimeText=state.enabled&&runtimeState==='stopped'?runtimeMessages.automatic:state.enabled&&runtimeState==='disabled'?runtimeMessages.connecting:Object.hasOwn(runtimeMessages,runtimeState)?runtimeMessages[runtimeState]:runtimeState;
-    $('state').textContent=value.credentials_migration_required?t('Cloud sign-in migration needed'):t(runtimeText)+(state.runtime?.code?' / '+codeText(state.runtime.code):'');
+    const disabled=value.configured&&value.enabled===false&&!!value.profile_id;
+    $('state').textContent=value.credentials_migration_required?t('Cloud sign-in migration needed'):
+      disabled?t('Cloud connection off on this computer. Turn it on in the account list.'):t(runtimeText)+(state.runtime?.code?' / '+codeText(state.runtime.code):'');
     const date=entitlement?.expires_at;
-    const expiry=!value.configured?'':!entitlement?(value.entitlement_error?t(errors.service_status_unavailable):''):
+    const expiry=!value.configured?'':entitlementRead?t('Checking service expiry…'):entitlementFailed?t(errors.service_status_unavailable):
+      !entitlement?(value.entitlement_error?t(errors.service_status_unavailable):''):
       !entitlement.active?t('Cloud service inactive'):date?format('Active until {date}',{date:new Date(date).toLocaleString(BridgeI18n.locale())}):t('Active (selfhost)');
     $('entitlement').textContent=expiry;$('entitlement').hidden=!expiry;
-    $('state').hidden=!value.credentials_migration_required&&!!expiry&&runtimeState==='connected'&&!state.runtime?.code;
+    $('state').hidden=!disabled&&!value.credentials_migration_required&&!!expiry&&runtimeState==='connected'&&!state.runtime?.code;
     all('button').forEach(button=>button.disabled=busy);
+    $('refresh-entitlement').hidden=!canRefreshEntitlement();
+    $('refresh-entitlement').disabled=busy||!!entitlementRead;
     $('credential-migration').hidden=!value.configured||!value.credentials_migration_required;
     all('[data-cloud-action="redeem"]').forEach(button=>button.disabled=busy||!!value.credentials_migration_required);
     $('server').disabled=busy;$('login').disabled=busy;
@@ -476,7 +515,7 @@
     $('web-allow').checked=web?.allowed===true&&!web.error;
     $('web-allow').disabled=busy||!value.configured||value.enabled===false||!web||!!web.error;
     $('web-disable').hidden=!value.configured||web?.error!=='web_access_storage_error';
-    const webStatus=!value.configured?'':!web?t('Restart the updated gateway to manage web access.'):
+    const webStatus=!value.configured||disabled&&web?.error!=='web_access_storage_error'?'':!web?t('Restart the updated gateway to manage web access.'):
       web.error?codeText(web.error):web.allowed?'':t('Web access off');
     $('web-state').textContent=webStatus;$('web-state').hidden=!webStatus;
     renderWebAddress();
@@ -730,6 +769,7 @@
     }
     let confirmedLogin='',signedIn=false,migrated=false,redeemed=false,refreshError='';
     const expectedState=state,expectedAccount=accountScope(),expectedProfileDirectory=profileDirectory,deleting=action==='delete-device';
+    if(['login','logout','redeem'].includes(action)){entitlementRead=null;entitlementFailed=false;}
     const scoped=action=>scopedPayload(action,{},expectedState);
     const directoryIsCurrent=()=>expectedProfileDirectory===profileDirectory;
     const loginScopeIsCurrent=()=>directoryIsCurrent()&&(accountScope()===expectedAccount||!!confirmedLogin&&accountScope()===confirmedLogin);
@@ -1124,10 +1164,12 @@
     if(profiles){$('server').value='official';$('origin').value='';$('login').value='';draftOrigin=officialOrigin;}
     render();dialog.showModal();$('server').focus();
   };
+  $('refresh-entitlement').onclick=refreshEntitlement;
   $('close-profile').onclick=()=>{if(!busy)accountDialog.close();};
   accountDialog.addEventListener('cancel',event=>{if(busy)event.preventDefault();});
   accountDialog.addEventListener('close',()=>{
     if(accountDialog.open)return;
+    entitlementRead=null;entitlementFailed=false;
     closeCloudSettings();focusCloudAction();
   });
   $('close-login').onclick=()=>{if(!busy)dialog.close();};

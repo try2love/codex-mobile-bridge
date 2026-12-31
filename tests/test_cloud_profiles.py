@@ -103,6 +103,29 @@ class CloudProfilesFixture(unittest.TestCase):
 
 
 class CloudProfilesTests(CloudProfilesFixture):
+    def test_expiry_refresh_only_updates_the_selected_profile_display(self):
+        first, second = self.login(), self.login('second')
+        connector = self.connector(first)
+        connector.loop = Mock()
+        context = connector.authority_context()
+        self.requests.side_effect = None
+        self.requests.return_value = {'required': True, 'active': True, 'server_time': '2026-12-31T05:00:00Z',
+                                      'expires_at': '2035-03-24T08:41:35Z'}
+        connector.control({'action': 'entitlement'})
+        self.assertTrue(connector.authority_matches(context))
+        connector.loop.call_soon_threadsafe.assert_not_called()
+        disabled = self.enabled(second, False)
+        self.requests.reset_mock()
+        result = self.profiles.control({'action': 'entitlement', 'profile_id': second['profile_id']})
+        self.requests.assert_called_once_with(self.origin, '/v1/account/entitlement', 'GET', None, 'synthetic-access-second')
+        self.assertEqual(result['profile_id'], second['profile_id'])
+        self.assertEqual(result['connection_generation'], disabled['connection_generation'])
+        current = self.profiles.status(second['profile_id'])
+        self.assertEqual(current['entitlement']['expires_at'], '2035-03-24T08:41:35+00:00')
+        self.assertEqual(current['runtime'], {'state': 'disabled'})
+        self.assertFalse(current['enabled'])
+        self.assertEqual(current['web_access'], disabled['web_access'])
+
     def test_three_connections_are_explicit_and_public_actions_have_no_profile(self):
         profiles = self.matrix()
         result = self.profiles.status()

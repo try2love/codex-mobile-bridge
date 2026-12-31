@@ -683,6 +683,7 @@ function multipleAccounts(){
   const respond=payload=>{
     const profile=profiles.find(item=>item.profile_id===payload.profile_id);
     if(payload.action==='status')return payload.profile_id?copy({...profile,profiles_generation:generation}):aggregate();
+    if(payload.action==='entitlement')return copy({...profile.entitlement,profile_id:profile.profile_id,connection_generation:profile.connection_generation});
     if(payload.action==='set-enabled'){
       profile.enabled=payload.enabled;profile.connection_generation++;profile.runtime={state:payload.enabled?'connecting':'disabled'};
       generation++;return copy({...profile,profiles_generation:generation});
@@ -855,12 +856,66 @@ test('a failed cloud toggle restores the switch and leaves other account control
   assert.equal(ui.calls.filter(call=>call.action!=='devices').length,1);
 });
 
-test('a stopped cloud account exposes settings without polling its devices',async()=>{
-  const {ui,a,toggle,open}=multipleAccounts();
-  await toggle(a.profile_id,false);ui.calls.length=0;await open(a.profile_id);await ui.tick(6000);
+test('opening a disabled connection checks only its expiry and explains the local switch',async()=>{
+  const {ui,a,aggregate,open,selector}=multipleAccounts();
+  a.enabled=false;
+  a.runtime={state:'disabled'};
+  a.web_access={allowed:false,revision:0,error:'web_access_unavailable'};
+  a.entitlement={...grant,expires_at:'2027-01-05T08:41:35Z',server_time:'2026-12-05T07:00:00Z'};
+  const old=aggregate();
+  ui.update(old,'/synthetic/gateway');
+  a.entitlement={...grant,expires_at:'2035-03-24T08:41:35Z',server_time:'2026-12-31T05:00:00Z'};
+  ui.calls.length=0;
+  await open(a.profile_id);
+  ui.language('zh');
+  await ui.tick(60000);
+  assert.match(ui.node('entitlement').textContent,/2035/);
+  assert.match(ui.node('state').textContent,/本机云连接已关闭/);
+  assert.equal(ui.node('web-state').hidden,true);
+  assert.equal(selector('profile-enabled',a.profile_id).checked,false);
   assert.equal(ui.node('web-allow').disabled,true);
-  assert.deepEqual(ui.calls.filter(call=>call.action!=='devices'),[]);
+  assert.deepEqual(ui.calls,[{action:'entitlement',profile_id:a.profile_id,dataDir:'/synthetic/gateway'}]);
+  ui.update(old,'/synthetic/gateway');
+  assert.match(ui.node('entitlement').textContent,/2035/);
   assert.equal(ui.node('logout').hidden,false);
+});
+
+test('failed service reads do not present stale expiry as current and can be retried without renewing',async()=>{
+  const {ui,a,open,respond}=multipleAccounts();
+  ui.setRequest(payload=>{
+    if(payload.action==='entitlement')throw Error('network_or_certificate_error');
+    return respond(payload);
+  });
+  await open(a.profile_id);
+  assert.equal(ui.node('entitlement').textContent,'Cloud service status could not be verified.');
+  assert.equal(ui.node('refresh-entitlement').disabled,false);
+  ui.setRequest(respond);
+  a.entitlement={...grant,active:false,server_time:'2030-06-02T00:00:00Z'};
+  await ui.node('refresh-entitlement').onclick();
+  assert.equal(ui.node('entitlement').textContent,'Cloud service inactive');
+  assert.equal(ui.calls.filter(call=>call.action==='entitlement').length,2);
+  assert.equal(ui.calls.some(call=>['redeem','login','set-enabled'].includes(call.action)),false);
+});
+
+test('an outstanding expiry read cannot replace another account or a newer connection',async()=>{
+  const {ui,a,b,open,respond,aggregate}=multipleAccounts();
+  let finish;
+  ui.setRequest(payload=>payload.action==='entitlement'&&payload.profile_id===a.profile_id?
+    new Promise(resolve=>finish=resolve):respond(payload));
+  const stale={...grant,expires_at:'2040-01-01T00:00:00Z',profile_id:a.profile_id,connection_generation:1};
+  await open(a.profile_id);
+  assert.equal(ui.node('refresh-entitlement').disabled,true);
+  assert.equal(ui.node('entitlement').textContent,'Checking service expiry…');
+  ui.node('close-profile').onclick();
+  await open(b.profile_id);
+  finish(stale);await ui.flush();
+  assert.match(ui.node('entitlement').textContent,/2030/);
+  ui.node('close-profile').onclick();
+  await open(a.profile_id);
+  a.connection_generation++;
+  ui.update(aggregate());
+  finish(stale);await ui.flush();
+  assert.match(ui.node('entitlement').textContent,/2030/);
 });
 
 test('an older desktop snapshot cannot restore a stopped or removed cloud profile',async()=>{
