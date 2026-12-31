@@ -70,8 +70,9 @@
 .accent-swatch[data-accent="#4664ed"]{background:#4664ed}.accent-swatch[data-accent="#24836b"]{background:#24836b}.accent-swatch[data-accent="#9565d6"]{background:#9565d6}.accent-swatch[data-accent="#d77b37"]{background:#d77b37}
 .picker .custom-accent{display:flex;align-items:center;gap:8px;margin:0 0 0 auto;font-size:12px;color:var(--muted)}
 .custom-accent input[type=color]{width:32px;height:32px;padding:3px;margin:0;border-radius:9px;cursor:pointer}
-.type-sample{margin:12px 0;padding:12px 14px;background:var(--surface);border-radius:12px;overflow-wrap:anywhere;font-size:var(--message-size);line-height:var(--message-leading,1.6)}
-.type-sample code{display:block;font-size:var(--code-size);color:var(--muted);margin-top:4px}
+.transfer-limit{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:stretch;gap:8px;margin-top:8px}
+.picker .transfer-limit input,.picker .transfer-limit button{min-width:0;margin:0}
+.transfer-limit+.muted:empty{display:none}
 .appearance-step{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 12px;font-size:14px;overflow-wrap:anywhere;padding:5px 0}
 .value-stepper{display:flex;align-items:center;justify-content:space-between;background:var(--surface);border-radius:12px;touch-action:pan-y pinch-zoom}
 .value-stepper output{min-width:50px;text-align:center;line-height:36px;font-size:14px;color:var(--text);font-variant-numeric:tabular-nums}

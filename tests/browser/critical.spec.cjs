@@ -104,7 +104,7 @@ test('approval language switch preserves answers and drafts without requests',as
   expect(result.passed).toBe(11);
 });
 
-test('appearance steppers ignore vertical swipes and expose keyboard limits and live examples',async({page,browserName},info)=>{
+test('appearance steppers ignore vertical swipes and file limits save on one line',async({page,browserName},info)=>{
   await ready(page,'session-menu');
   await page.evaluate(()=>document.getElementById('appearance-dialog').showModal());
   const size=page.locator('#appearance-font'),more=size.locator('button').last(),value=size.getByRole('spinbutton');
@@ -120,7 +120,14 @@ test('appearance steppers ignore vertical swipes and expose keyboard limits and 
   }
   await expect(value).toHaveAttribute('aria-valuenow',initial);
   await more.click();
-  await expect(page.locator('.type-sample')).toHaveCSS('font-size',Number(initial)+1+'px');
+  await expect(page.locator('html')).toHaveCSS('--message-size',Number(initial)+1+'px');
+  await expect(page.locator('#appearance-dialog .type-sample, #mobile-binding-status')).toHaveCount(0);
+  const row=page.locator('.transfer-limit');
+  await expect(row).toBeVisible();
+  expect(await row.evaluate(node=>{
+    const [input,save]=Array.from(node.children,n=>n.getBoundingClientRect());
+    return input.right<save.left&&Math.abs(input.top-save.top)<1&&node.scrollWidth<=node.clientWidth;
+  })).toBe(true);
   await value.press('Home');
   await expect(size.locator('button').first()).toBeDisabled();
   await value.press('End');
