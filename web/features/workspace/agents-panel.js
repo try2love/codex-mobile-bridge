@@ -28,12 +28,13 @@ class AgentsPanel {
         this.stamp=stamp;const scroll=this.list.scrollTop;this.list.replaceChildren();
         const children=new Map();for(const agent of result.agents){if(!children.has(agent.parentId))children.set(agent.parentId,[]);children.get(agent.parentId).push(agent);}
         const draw=(parent,depth)=>{for(const agent of children.get(parent)||[]){
-          const name=agent.nickname||agent.title,meta=[agent.role,agent.path,agent.id.slice(0,8)].filter(Boolean).join(' · ');
-          const row=this.workbench.raw(this.button('',()=>this.show(agent),[name,agent.title!==name?agent.title:'',meta].filter(Boolean).join(' · ')));
+          const name=agent.nickname||agent.title||agent.id.slice(0,8);
+          const row=this.workbench.raw(this.button('',()=>this.show(agent),[name,agent.title!==name?agent.title:''].filter(Boolean).join(' · ')));
           row.className='wb-agent-card';row.style.paddingLeft=(12+Math.min(depth,6)*16)+'px';row.dataset.agent=agent.id;
           const identity=this.node('span','wb-agent-identity');
-          identity.append(this.workbench.raw(this.node('strong','',name)),this.workbench.raw(this.node('small','',agent.title!==name?agent.title:meta)));
-          row.append(identity,this.node('small','',agent.archived?'已归档':'已保存'));
+          identity.append(this.workbench.raw(this.node('strong','',name)));
+          if(agent.title&&agent.title!==name)identity.append(this.workbench.raw(this.node('small','',agent.title)));
+          row.append(window.BridgeProcessIcons.agentSymbol(agent),identity,this.node('small','',agent.archived?'已归档':'已保存'));
           this.list.append(row);draw(agent.id,depth+1);
         }};draw(this.session.id,0);
         if(!result.agents.length)this.list.append(this.node('p','wb-empty',BridgeI18n.t('此聊天还没有已保存的子智能体任务。')));this.list.scrollTop=scroll;
@@ -52,6 +53,9 @@ class AgentsPanel {
     for(const task of tasks){
       const expandable=task.expandable===true||task.kind==='swarm';
       const row=this.node('div','wb-agent-card'+(expandable?' wb-task-expandable':''));row.dataset.task=task.id;
+      if(task.kind==='subagent')row.append(window.BridgeProcessIcons.agentSymbol(task));
+      else if(task.kind==='swarm')row.append(window.BridgeProcessIcons.create('agent'));
+      else row.className+=' wb-background-task';
       const title=this.workbench.raw(this.node('strong','',task.title||task.id));
       const meta=this.node('small','wb-task-state',[this.taskStatusLabel(task.status),task.kind==='swarm'?BridgeI18n.t('协作面板'):''].filter(Boolean).join(' · '));
       meta.dataset.state=task.status;
@@ -81,7 +85,8 @@ class AgentsPanel {
       const stamp=JSON.stringify([result,BridgeI18n.language()]);if(stamp===this.detailStamp)return;this.detailStamp=stamp;
       const scroll=this.detail.scrollTop,follow=this.detail.scrollHeight-this.detail.clientHeight-scroll<60;this.detail.replaceChildren();
       const summary=result.task||task,detail=result.detail||{},kind=detail.kind||summary.kind;
-      this.detail.append(this.node('p','wb-status',this.taskStatusLabel(summary.status)));
+      if(kind==='subagent')this.appendAgentStatus(task,this.taskStatusLabel(summary.status));
+      else this.detail.append(this.node('p','wb-status',this.taskStatusLabel(summary.status)));
       if(detail.truncated)this.detail.append(this.node('p','wb-status',BridgeI18n.t('内容较长，仅展示最新部分。')));
       const hasText=typeof detail.text==='string'&&detail.text.length>0;
       const hasEntries=Array.isArray(detail.entries)&&detail.entries.length>0;
@@ -115,6 +120,11 @@ class AgentsPanel {
       this.detail.scrollTop=follow?this.detail.scrollHeight:scroll;
     }catch(e){if(!controller.signal.aborted){this.detail.textContent=BridgeI18n.t(e.message);return false;}}
   }
+  appendAgentStatus(agent,label){
+    const status=this.node('div','wb-agent-state');
+    status.append(window.BridgeProcessIcons.agentSymbol(agent),this.node('span','',label));
+    this.detail.append(status);
+  }
   show(agent){
     this.window?.destroy();this.detailController?.abort();this.selectedTask=null;this.selected=agent;this.detailStamp=null;
     this.detail=this.node('div','wb-agent-detail');this.detail.textContent=BridgeI18n.t('正在读取任务记录…');
@@ -127,7 +137,9 @@ class AgentsPanel {
       const stamp=JSON.stringify(result);if(stamp===this.detailStamp)return;this.detailStamp=stamp;
       const scroll=this.detail.scrollTop,follow=this.detail.scrollHeight-this.detail.clientHeight-scroll<60;this.detail.replaceChildren();
       const latest=result.turns.at(-1),labels={inProgress:BridgeI18n.t('最近记录：运行中（非实时确认）'),completed:BridgeI18n.t('最近记录：已完成'),interrupted:BridgeI18n.t('最近记录：已中断'),failed:BridgeI18n.t('最近记录：失败')};
-      this.detail.append(this.node('p','wb-status',labels[latest?.status]||BridgeI18n.t('尚无任务状态记录')));
+      this.appendAgentStatus(agent,labels[latest?.status]||BridgeI18n.t('尚无任务状态记录'));
+      const meta=[agent.role,agent.path,agent.id.slice(0,8)].filter(Boolean);
+      if(meta.length)this.detail.append(this.workbench.raw(this.node('small','wb-agent-meta',meta.join(' / '))));
       if(!result.historyComplete)this.detail.append(this.node('p','wb-status',BridgeI18n.t('仅展示最近 10 轮记录。')));
       for(const turn of result.turns)for(const message of turn.messages){
         const body=this.node('div','wb-agent-message');

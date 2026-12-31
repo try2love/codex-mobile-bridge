@@ -283,7 +283,7 @@ class ChatTurnReview {
       const labels={inProgress:'运行中',completed:'已完成',interrupted:'已停止',failed:'失败'};
       const state=labels[result.turns?.at(-1)?.status]||'状态未知';
       const summary=this.node('div','chat-review-agent-summary');
-      summary.append(this.node('strong','',this.agent.name),this.node('span','chat-agent-status',BridgeI18n.t('最近记录')+' '+BridgeI18n.t(state)));this.body.append(summary);
+      summary.append(window.BridgeProcessIcons.agentSymbol(this.agent),this.node('strong','',this.agent.name),this.node('span','chat-agent-status',BridgeI18n.t('最近记录')+' '+BridgeI18n.t(state)));this.body.append(summary);
       for(const turn of result.turns||[])for(const message of turn.messages||[]){
         const text=message.output||message.text||'';if(!text)continue;
         const main=['user','assistant'].includes(message.role),node=this.node(main?'section':'details',main?'chat-review-agent-message':'activity');

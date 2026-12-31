@@ -47,7 +47,17 @@
     svg.classList.add('chat-process-icon');svg.dataset.processIcon=key;
     const path=document.createElementNS(svg.namespaceURI,'path');path.setAttribute('d',icons[key].path);svg.append(path);return svg;
   }
-  const api={icons,create};
+  const agentShapes=['M12 3 21 12 12 21 3 12zM12 7l5 5-5 5-5-5z','M7 3h10l5 9-5 9H7l-5-9zM7 3l5 9-5 9m10-18-5 9 5 9M2 12h20','M4 4h16v16H4zM4 4l16 16M20 4 4 20M12 4v16M4 12h16','M12 2 22 18H2zM12 8l6 10M12 8 6 18M2 18l10-4 10 4'];
+  function agentSymbol(agent){
+    const identity=agent.id||agent.threadId||agent.name||agent.title||'';
+    let hash=0;
+    for(const char of identity)hash=(hash*31+char.codePointAt(0))>>>0;
+    const svg=create('agent');
+    svg.classList.add('chat-agent-symbol');
+    svg.querySelector('path').setAttribute('d',agentShapes[hash%agentShapes.length]);
+    return svg;
+  }
+  const api={icons,create,agentSymbol};
   if(typeof module!=='undefined')module.exports=api;
   if(typeof window!=='undefined')window.BridgeProcessIcons=api;
 })();

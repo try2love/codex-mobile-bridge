@@ -134,7 +134,8 @@
 .chat-review-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 0 15px;font-size:.85em}
 .chat-review-actions button{padding:6px 10px;min-height:36px}
 .chat-review-state{color:var(--muted);font-size:.9em;padding:12px 0}
-.chat-review-agent-summary{display:flex;gap:12px;justify-content:space-between;padding:12px 0 22px;overflow-wrap:anywhere}
+.chat-review-agent-summary>.chat-agent-status{margin-left:auto}
+.chat-review-agent-summary{display:flex;align-items:center;gap:10px;padding:12px 0 22px;overflow-wrap:anywhere}
 .chat-review-agent-message{margin-bottom:24px;font-size:.92em}
 .chat-review-agent-message>small{display:block;color:var(--muted);margin-bottom:8px}
 .chat-review-info{max-width:360px;border:1px solid var(--line);border-radius:16px;background:var(--page);color:var(--text);padding:22px;animation:chat-review-enter .2s ease}

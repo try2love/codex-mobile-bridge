@@ -32,6 +32,28 @@ test.beforeEach(async ({page, context, baseURL}) => {
   });
 });
 
+test('an agent keeps the same symbol in chat, its list and task details',async({page})=>{
+  const result=await page.evaluate(async()=>{
+    await BridgeFeatures.load('chat');
+    const {tab}=pagedGit,workbench=Object.create(FileWorkbench.prototype);
+    const agents=['child-1','child-2'].map(id=>({id,parentId:'root',nickname:id,title:'Task',role:'worker'}));
+    const data=new Map(agents.map(agent=>[agent.id,renderChatAgentEvent({agentEvent:{event:'started',agents:[{...agent,name:'reviewer'}]}}).querySelector('path').getAttribute('d')]));
+    tab.body.replaceChildren();tab.body.className='wb-agents';
+    workbench.request=async url=>url.includes('&id=')?{turns:[],historyComplete:true}:{agents};
+    workbench.isVisible=()=>false;
+    const panel=new AgentsPanel(workbench,{id:'root',host:'local'},tab);
+    await panel.load();
+    const rows=[...panel.list.querySelectorAll('.wb-agent-card')];
+    const paths=rows.map(row=>row.querySelector('.chat-agent-symbol path').getAttribute('d'));
+    rows[0].click();await panel.readDetail();
+    const detail=panel.detail.querySelector('.chat-agent-symbol path').getAttribute('d');
+    panel.dispose();return {paths,expected:[...data.values()],detail};
+  });
+  expect(new Set(result.paths).size).toBe(2);
+  expect(result.paths).toEqual(result.expected);
+  expect(result.detail).toBe(result.paths[0]);
+});
+
 test('workbench panels retain complete paths, task status and keyboard controls at phone widths',async({page},info)=>{
   await page.setViewportSize({width:360,height:680});
   const root=page.locator('#paged-git-fixture');
@@ -47,6 +69,7 @@ test('workbench panels retain complete paths, task status and keyboard controls 
   await expect(root.locator('.wb-git-path small').first()).toHaveText('web/features/chat');
   await expect(root.getByRole('button',{name:'暂存 web/features/chat/attachments.js'})).toBeInViewport();
   await expect(root.getByRole('button',{name:'提交 · 1'})).toBeInViewport();
+  await expect(root.locator('.wb-tool-head>button')).toHaveCSS('align-items','center');
   await page.screenshot({path:info.outputPath('git.png')});
   await page.evaluate(async()=>{
     const {tab}=pagedGit,workbench=Object.create(FileWorkbench.prototype);
@@ -588,6 +611,12 @@ test('file actions preserve the extension and reader controls stay reachable on 
   expect(await toolbar.evaluate(fits)).toBe(true);
   const heading=reader.locator('h1');
   expect(await heading.evaluate(h=>getComputedStyle(h).color===getComputedStyle(h.closest('.wb-preview-content')).color)).toBe(true);
+  for(const item of ['.wb-source-copy','.wb-preview-expand','.wb-font-menu summary']){
+    const action=toolbar.locator(item);
+    await expect(action).toHaveCSS('display','flex');
+    await expect(action).toHaveCSS('align-items','center');
+    await expect(action).toHaveCSS('justify-content','center');
+  }
   await page.screenshot({path:info.outputPath('reader.png')});
   await toolbar.getByText('Aa').click();await toolbar.getByRole('button',{name:'增大所有文件字号'}).click();
   await expect(toolbar.locator('output')).toHaveText('15px');

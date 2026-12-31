@@ -113,10 +113,7 @@ function renderChatAgentEvent(row,onAgent){
   const node=document.createElement('div');node.className='chat-agent-event timeline-row';node.__chatMessage=row;
   for(const agent of row.agentEvent.agents){
     const button=document.createElement(onAgent?'button':'span');if(onAgent)button.type='button';button.className='chat-agent-link';
-    const dot=chatProcessIcon('agent');dot.classList.add('chat-agent-symbol');
-    const identity=agent.id||agent.threadId||agent.name;let hash=0;for(const char of identity)hash=(hash*31+char.codePointAt(0))>>>0;
-    const shapes=['M12 3 21 12 12 21 3 12zM12 7l5 5-5 5-5-5z','M7 3h10l5 9-5 9H7l-5-9zM7 3l5 9-5 9m10-18-5 9 5 9M2 12h20','M4 4h16v16H4zM4 4l16 16M20 4 4 20M12 4v16M4 12h16','M12 2 22 18H2zM12 8l6 10M12 8 6 18M2 18l10-4 10 4'];
-    dot.querySelector('path').setAttribute('d',shapes[hash%shapes.length]);
+    const dot=window.BridgeProcessIcons.agentSymbol(agent);
     const name=document.createElement('span');name.className='chat-agent-name';name.textContent=agent.name.split('/').filter(Boolean).at(-1)||agent.name;
     const status=document.createElement('span');status.className='chat-agent-status';status.textContent=chatAgentLabel(row.agentEvent,agent);
     button.dataset.state=row.agentEvent.event==='observed'?agent.status:row.agentEvent.event;
