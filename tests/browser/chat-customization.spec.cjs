@@ -56,7 +56,8 @@ test('attachment gallery groups without duplicate captions, defers hidden images
   await expect(row.locator('.timeline-attachments small')).toContainText('notes.txt');
   await expect(row.locator('.timeline-attachments')).not.toContainText('0.png');
   if(page.viewportSize().width<720)await page.setViewportSize({width:320,height:640});
-  await page.evaluate(()=>renderGroup(5));
+  await page.evaluate(()=>renderGroup(5,[{type:'file',name:'report.pdf',path:'/report.pdf'}]));
+  await expect(row.locator('.timeline-attachments small')).toContainText('report.pdf');
   await expect(pictures).toHaveCount(3);await expect(gallery.getByText('+2')).toBeVisible();
   expect((await pictures.first().boundingBox()).width).toBeGreaterThan(75);
   await expect(row.locator('.timeline-attachments')).not.toContainText('notes.txt');
@@ -76,6 +77,14 @@ test('attachment gallery groups without duplicate captions, defers hidden images
   await surface.dblclick();await expect(page.locator('#image-preview-scale')).toHaveText('200%');
   await page.locator('#image-preview-scale').click();
   await expect(page.locator('#image-preview-scale')).toHaveText('100%');
+  // A later body chunk repaints file links while the viewer still owns the gallery.
+  await row.evaluate(node=>{
+    const link=document.createElement('a');
+    link.href='/fixture/report.pdf';link.dataset.chatFilePath='/report.pdf';link.textContent='report.pdf';
+    node.querySelector('.message-body').append('\ncontinued reply ',link);
+    node.__refreshAttachmentLinks();
+  });
+  await expect(row.locator('.timeline-attachments small')).toHaveCount(0);
   await page.keyboard.press('ArrowRight');await expect(position).toHaveText('4 / 5');
   await expect(page.locator('#image-preview-title')).toHaveText('3.png');
   await page.locator('#image-preview-zoom-in').click();
