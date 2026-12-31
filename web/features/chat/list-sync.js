@@ -6,15 +6,24 @@ class ListSync {
     status.onclick=()=>this.update(true);
     root.addEventListener('touchstart',event=>{
       if(this.start)this.endPull(true);
-      this.start=!this.busy&&!document.hidden&&visible()&&ready()&&root.scrollTop<=0&&event.touches.length===1?{x:event.touches[0].clientX,y:event.touches[0].clientY}:null;this.distance=0;
+      const point=event.touches[0];
+      this.start=event.touches.length===1&&!this.busy&&!document.hidden&&visible()&&ready()
+        ?{x:point.clientX,y:point.clientY,atTop:root.scrollTop<=0}:null;
+      this.distance=0;
     },{passive:true});
     root.addEventListener('touchmove',event=>{
       if(!this.start)return;
-      if(event.touches.length!==1){this.endPull(true);return;}
-      const dx=event.touches[0].clientX-this.start.x,dy=event.touches[0].clientY-this.start.y;
-      if(Math.abs(dx)>Math.max(10,Math.abs(dy))||dy<0){this.endPull(true);return;}
-      this.distance=dy;
-      if(dy>10)event.preventDefault();
+      if(event.touches.length!==1||this.busy){this.endPull(true);return;}
+      const {clientX:x,clientY:y}=event.touches[0],dx=x-this.start.x,dy=y-this.start.y;
+      if(Math.abs(dx)>Math.max(10,Math.abs(dy))||dy < -10){this.endPull(true);return;}
+      // The browser owns the scroll up to the edge. Only extra travel is a pull.
+      if(!this.start.atTop){
+        if(root.scrollTop<=0)this.start={x,y,atTop:true};
+        return;
+      }
+      if(root.scrollTop>0){this.endPull(true);return;}
+      this.distance=Math.max(0,dy);
+      if(dy>10&&event.cancelable!==false)event.preventDefault();
       if(!this.frame)this.frame=requestAnimationFrame(()=>{
         this.frame=0;
         if(this.distance<=10){this.setPull(0);this.hide();return;}
@@ -39,9 +48,11 @@ class ListSync {
   }
   endPull(cancel=false){
     if(!this.start)return;
-    const refresh=!cancel&&this.distance>=72;this.start=null;this.distance=0;
+    const refresh=!cancel&&this.distance>=72&&this.root.scrollTop<=0,atTop=this.start.atTop;
+    this.start=null;this.distance=0;
+    if(!atTop)return;
     if(this.frame)cancelAnimationFrame(this.frame);this.frame=0;
-    if(refresh)this.update(true);else{this.setPull(0);this.hide();}
+    if(refresh)this.update(true);else{this.setPull(0);this.hide();this.flushChange();}
   }
   reset(){this.revision++;this.busy=false;this.dirty=false;this.automaticFailures=0;this.failureVisible=false;this.recoveredWhileBusy=false;this.endPull(true);this.setPull(0);clearTimeout(this.hideTimer);clearTimeout(this.dismissTimer);this.status.classList.remove('list-sync-visible');this.status.hidden=true;}
   acknowledgeSuccess(){this.automaticFailures=0;if(this.failureVisible){this.failureVisible=false;if(this.busy)this.recoveredWhileBusy=true;else this.hide();}}
@@ -53,7 +64,7 @@ class ListSync {
   invalidate(){this.dirty=true;return this.flushChange();}
   flushChange(){if(this.dirty)return this.update();}
   async update(explicit=false){
-    if(this.start)return;
+    if(this.start?.atTop)return;
     if(this.busy)return false;
     if(document.hidden||!this.visible()||!this.ready()||(!explicit&&this.root.scrollTop>24)){
       if(explicit){this.setPull(0);this.hide();}return;

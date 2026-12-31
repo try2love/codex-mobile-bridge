@@ -78,6 +78,35 @@ test('busy, hidden and unavailable lists reject pull gestures and failure remain
 test('pulling in the middle of the list does not intercept normal scrolling',async()=>{
  const ui=fixture();ui.root.scrollTop=120;ui.touch('touchstart',20);const event=ui.touch('touchmove',120);ui.touch('touchend',120);ui.frame();await settled();assert.equal(event.prevented,undefined);assert.equal(ui.calls,0);assert.equal(ui.status.hidden,true);
 });
+test('only travel after reaching the top counts toward a refresh',async()=>{
+  for(const top of [1,50,200]){
+    const ui=fixture();ui.root.scrollTop=top;ui.touch('touchstart',10);
+    assert.equal(ui.touch('touchmove',15).prevented,undefined);
+    ui.root.scrollTop=0;
+    const edge=30+top;
+    ui.touch('touchmove',edge);ui.frame();assert.equal(ui.status.hidden,true);
+    ui.touch('touchmove',edge+50);ui.frame();assert.match(ui.status.textContent,/下拉/);
+    ui.touch('touchmove',edge+72);ui.frame();assert.match(ui.status.textContent,/松开/);
+    ui.touch('touchend',edge+72);ui.touch('touchend',edge+72);await settled();
+    assert.equal(ui.calls,1);
+  }
+});
+test('ordinary scrolling does not block a pending read or convert inertia into a pull',async()=>{
+  const ui=fixture();ui.root.scrollTop=110;ui.touch('touchstart',50);
+  ui.root.scrollTop=8;await ui.sync.invalidate();assert.equal(ui.calls,1);
+  ui.root.scrollTop=0;ui.touch('touchmove',200);ui.touch('touchend',200);
+  await settled();assert.equal(ui.calls,1);
+  ui.touch('touchstart',50);ui.touch('touchmove',48);ui.touch('touchmove',140);
+  ui.setReady(false);ui.touch('touchend',140);await settled();assert.equal(ui.calls,1);
+});
+test('small finger jitter at the top still allows a pull, horizontal movement never does',async()=>{
+  const ui=fixture();
+  ui.root.scrollTop=1;ui.touch('touchstart',20);ui.touch('touchmove',22,60);
+  ui.root.scrollTop=0;ui.touch('touchmove',80);ui.touch('touchmove',170);ui.touch('touchend',170);
+  assert.equal(ui.calls,0);
+  ui.touch('touchstart',20);ui.touch('touchmove',18);ui.touch('touchmove',110);ui.touch('touchend',110);
+  await settled();assert.equal(ui.calls,1);
+});
 test('reset discards old feedback and keeps a newer refresh busy',async()=>{
  const ui=fixture();let finishOld,finishNew;ui.setRefresh(()=>new Promise(resolve=>finishOld=resolve));const old=ui.sync.update(true);ui.sync.reset();assert.equal(ui.status.hidden,true);
  ui.setRefresh(()=>new Promise(resolve=>finishNew=resolve));const current=ui.sync.update(true);finishOld();await old;assert.equal(ui.sync.busy,true);assert.match(ui.status.textContent,/正在刷新/);finishNew();await current;assert.equal(ui.sync.busy,false);assert.match(ui.status.textContent,/已更新/);
