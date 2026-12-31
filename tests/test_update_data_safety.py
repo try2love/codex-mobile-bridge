@@ -13,6 +13,16 @@ from bridge.features.updates import gateway as updater
 
 
 class UpdateDataSafetyTests(unittest.TestCase):
+    def test_update_catalog_and_gateway_reject_mixed_digits_before_installation(self):
+        from bridge.features.updates.release_catalog import version_key as mobile
+        ordered = ['2.2.4-preview.9', '2.2.4-preview.10', '2.2.4-rc.1', '2.2.4', '2.2.5']
+        for parse in (mobile, updater.version_key):
+            self.assertEqual(sorted(reversed(ordered), key=parse), ordered)
+            for version in ('2０.2.4', '2.2١.4', '2.2.4२', '2.2.2-preview.1２'):
+                with self.subTest(version=version, parser=parse), self.assertRaises(ValueError):
+                    parse(version)
+        self.assertIsNone(updater.RETURN_STABLE_SOURCE.fullmatch('2.2.2-preview.1２'))
+
     def setUp(self):
         parent = Path(__file__).resolve().parents[1] / '.tmp'
         parent.mkdir(exist_ok=True)

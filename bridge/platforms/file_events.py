@@ -5,12 +5,12 @@ import sys
 
 
 @contextmanager
-def file_events(paths):
-    if not paths:
+def file_events(paths, *, directories=()):
+    if not paths and not directories:
         raise ValueError('No local files to observe')
     if sys.platform == 'win32':
         from .windows.file_events import observe
-        with observe(paths) as result:
+        with observe(paths, directories) as result:
             yield result
         return
 
@@ -32,7 +32,7 @@ def file_events(paths):
             except BlockingIOError:
                 pass  # A wake is already pending.
 
-        with changes(paths, reader) as watch:
+        with changes(paths, reader, directories) as watch:
             def wait(timeout):
                 if watch(timeout):
                     try:

@@ -394,6 +394,32 @@ class ClaudeCliContract(unittest.TestCase):
         guard.assert_called_once_with(self.config, self.native)
         popen.assert_not_called()
 
+    def test_closed_chat_explains_missing_project_or_credentials_and_does_not_require_oauth(self):
+        self.cli.listing()
+        self.cwd.rmdir()
+        detail = self.cli.call('detail', self.sid, {})
+        self.assertFalse(detail['capabilities']['resume'])
+        self.assertIn('项目目录', detail['notice'])
+        self.cwd.mkdir()
+        with patch.object(self.cli, '_ready', return_value=False):
+            detail = self.cli.call('detail', self.sid, {})
+            self.assertFalse(detail['capabilities']['resume'])
+            self.assertIn('API', detail['notice'])
+        self.assertTrue(self.cli.call('detail', self.sid, {})['capabilities']['resume'])
+
+    def test_upstream_retry_is_distinct_from_cli_connection_and_omits_error_payload(self):
+        self.cli.listing()
+        with self.path.open('a') as stream:
+            stream.write(json.dumps({'type':'system','subtype':'api_error',
+                                     'error':{'status':503,'message':'sensitive'}})+'\n')
+        detail = self.cli.call('detail', self.sid, {})
+        self.assertTrue(detail['capabilities']['resume'])
+        self.assertIn('503', detail['notice'])
+        self.assertNotIn('sensitive', json.dumps(detail))
+        with self.path.open('a') as stream:
+            stream.write(json.dumps({'type':'assistant','message':{'role':'assistant','content':'ok'}})+'\n')
+        self.assertEqual(self.cli.call('detail', self.sid, {})['notice'], '')
+
     def test_account_switch_blocks_resume_and_unknown_permission_does_not_guess(self):
         self.cli.listing()
         with patch('bridge.clients.claude.cli_session._profile', return_value={**self.profile,

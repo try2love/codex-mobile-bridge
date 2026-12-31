@@ -7,7 +7,12 @@ class ComposerSuggestionSettings {
     const {node, t} = ComposerUI;
     const dialog = this.dialog = node('dialog', 'picker suggestion-settings');
     dialog.setAttribute('aria-label', t('输入建议设置'));
-    dialog.addEventListener('close', () => { dialog.remove(); close(); }, {once: true});
+    dialog.addEventListener('close', () => {
+      this.pause();
+      this.events?.abort();
+      dialog.remove();
+      close();
+    }, {once: true});
     const head = node('div', 'picker-head');
     const cancel = ComposerUI.textButton('取消', () => this.close());
     const save = this.save = ComposerUI.textButton('保存', () => this.commit());
@@ -61,13 +66,40 @@ class ComposerSuggestionSettings {
     prompt.maxLength = 4000;
     prompt.rows = 4;
     prompt.spellcheck = false;
-    prompt.placeholder = t('留空使用默认提示词。例如，可要求用简短中文提出下一步。');
     prompt.value = saved?.prompt || '';
-    const restore = ComposerUI.textButton('恢复默认提示词', () => {
-      prompt.value = '';
-      prompt.focus();
+    this.mode = prompt.value ? 'custom' : saved?.followPrompt ? 'codex' : saved ? 'gateway' : 'auto';
+    this.seen = saved?.promptRevision;
+    const bar = node('div', 'suggestion-prompt-bar');
+    this.source = node('span', 'muted');
+    this.restore = ComposerUI.textButton('恢复默认提示词', async () => {
+      const before = prompt.value;
+      if (!this.latest) await this.readDefault(true);
+      if (this.latest && this.dialog.open && this.current() && before === prompt.value) this.adopt();
     });
-    fields.append(restore);
+    this.check = ComposerUI.textButton('检查更新', () => this.readDefault(true));
+    this.notice = node('div', 'suggestion-prompt-bar');
+    this.notice.setAttribute('role', 'status');
+    this.comparison = node('section', 'suggestion-comparison');
+    this.comparison.hidden = true;
+    this.newText = node('p');
+    const actions = node('div', 'suggestion-prompt-bar');
+    actions.append(ComposerUI.textButton('保留我的', () => {
+      this.seen = this.latest.revision;
+      this.showDefault();
+    }), ComposerUI.textButton('采用并跟随更新', () => this.adopt()));
+    this.comparison.append(node('strong', '', t('最新默认')), this.newText, actions);
+    bar.append(this.source, this.restore, this.check);
+    fields.append(bar, this.notice, this.comparison);
+    prompt.oninput = () => {
+      this.mode = 'custom';
+      clearTimeout(this.timer);
+      this.showDefault();
+    };
+    this.events = new AbortController();
+    const resume = () => this.readDefault();
+    for (const event of ['visibilitychange', 'bridge-chat-foreground', 'bridge-page-read-state', 'online', 'offline']) {
+      (event === 'visibilitychange' ? document : window).addEventListener(event, resume, {signal: this.events.signal});
+    }
     fields.append(node('small', 'muted', t('仅保存在本机，生成时发送给当前接入。请勿填写密钥或密码。')));
     this.feedback = node('p', 'error');
     this.feedback.setAttribute('role', 'status');
@@ -87,7 +119,82 @@ class ComposerSuggestionSettings {
     this.summary.hidden = custom;
     this.fields.hidden = !custom;
     if (custom && !this.rows && !this.loading) void this.load();
+    if (custom) void this.readDefault();
+    else this.pause();
     this.validate();
+  }
+  pause() {
+    clearTimeout(this.timer);
+    this.reading?.abort();
+    this.reading = null;
+  }
+  async readDefault(refresh = false) {
+    const {promptSession, account, readPrompt} = this.scope;
+    if (this.fields.hidden || !this.dialog.open || !this.current() || !chatSyncForeground()) {
+      this.pause();
+      return;
+    }
+    if (this.reading || !refresh && this.latest && !this.failed && (this.mode === 'custom' || !this.latest.checkAfter)) return;
+    clearTimeout(this.timer);
+    const controller = this.reading = new AbortController();
+    this.check.disabled = true;
+    this.showDefault();
+    try {
+      const value = await readPrompt(promptSession ? {sessionId: promptSession, account, refresh,
+        ...(this.mode === 'custom' && !refresh ? {cached: true} : {})} : {},
+        controller.signal, this.current);
+      if (controller.signal.aborted || !this.current()) return;
+      if (value?.cached === false) return;
+      if (!value?.prompt || !value.revision || !['codex', 'gateway'].includes(value.source)) throw Error();
+      this.failed = false;
+      this.latest = value;
+      if (this.mode === 'auto' || this.mode === value.source) this.adopt();
+      else if (this.mode === 'gateway') this.prompt.value = value.gateway.prompt;
+      else if (this.mode === 'codex') this.failed = true;
+    } catch {
+      if (!controller.signal.aborted) this.failed = true;
+    } finally {
+      if (this.reading === controller) {
+        this.reading = null;
+        this.check.disabled = false;
+        this.showDefault(refresh);
+        this.scheduleCheck();
+      }
+    }
+  }
+  scheduleCheck() {
+    clearTimeout(this.timer);
+    if (this.latest?.checkAfter > 0 && this.mode !== 'custom' && !this.reading)
+      this.timer = setTimeout(() => this.readDefault(), this.latest.checkAfter * 1000);
+  }
+  adopt() {
+    if (!this.latest) return;
+    this.prompt.value = this.latest.prompt;
+    this.mode = this.latest.source;
+    this.seen = this.latest.revision;
+    this.showDefault();
+    this.scheduleCheck();
+  }
+  showDefault(checked = false) {
+    const {t} = ComposerUI;
+    const changed = this.latest && this.seen !== this.latest.revision && this.mode !== this.latest.source;
+    this.source.textContent = t({gateway:'跟随网关默认', codex:'跟随 Codex 默认',
+      custom:'已自定义', auto:this.failed ? '默认提示词' : '读取默认提示词…'}[this.mode]);
+    this.restore.hidden = this.mode === 'auto' || this.mode === this.latest?.source;
+    this.restore.disabled = !!this.reading;
+    this.check.hidden = !this.scope.promptSession && !this.failed;
+    this.comparison.hidden = true;
+    const message = this.failed ? '暂时无法核对默认提示词' : changed ? '默认提示词有更新' :
+      this.scope.promptSession && this.latest?.source === 'gateway' ? '当前接入未提供独立提示词' :
+      checked ? '已是最新默认提示词' : '';
+    this.notice.hidden = !message;
+    this.notice.replaceChildren(t(message));
+    this.validate();
+    if (changed && !this.failed) this.notice.append(ComposerUI.textButton('对比', () => {
+      this.newText.textContent = this.latest.prompt;
+      this.comparison.hidden = false;
+      this.comparison.scrollIntoView({block:'nearest'});
+    }));
   }
   async load() {
     const {t} = ComposerUI;
@@ -132,7 +239,7 @@ class ComposerSuggestionSettings {
   }
   validate() {
     const missing = this.model.selectedOptions[0]?.disabled || this.effort.selectedOptions[0]?.disabled;
-    this.save.disabled = !this.fields.hidden && !!(this.loading || missing);
+    this.save.disabled = !this.fields.hidden && !!(this.loading || missing || this.mode === 'auto' && this.reading);
     this.feedback.textContent = this.fields.hidden || this.loading ? '' :
       missing ? ComposerUI.t('原选项已不可用，请重新选择') :
       !this.scope.session ? ComposerUI.t('进入会话后可选择该账号的模型和思考强度。') :
@@ -151,7 +258,10 @@ class ComposerSuggestionSettings {
         localStorage.setItem(settingsKey, JSON.stringify({mode: 'native'}));
       else if (this.fields.hidden) localStorage.removeItem(settingsKey);
       else localStorage.setItem(this.scope.settingsKey, JSON.stringify({
-        mode: 'custom', model: this.model.value, effort: this.effort.value, prompt: this.prompt.value.trim(),
+        mode: 'custom', model: this.model.value, effort: this.effort.value,
+        prompt: this.mode === 'custom' ? this.prompt.value.trim() : '',
+        ...(this.mode === 'codex' ? {followPrompt: true} : {}),
+        ...(this.seen ? {promptRevision: this.seen} : {}),
       }));
       window.BridgeLocalChatSettings?.save(settingsKey,
         this.scope.reuseNative && defaultsKey ? defaultsKey + ':display' : null);

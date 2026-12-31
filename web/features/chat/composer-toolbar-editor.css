@@ -99,6 +99,27 @@
 .suggestion-fields textarea {
   resize: vertical;
 }
+.suggestion-prompt-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.suggestion-prompt-bar button {
+  background: transparent;
+  border: 0;
+  padding-inline: 0;
+  color: var(--accent);
+}
+.suggestion-comparison {
+  padding: 12px 12px 0;
+  border-radius: 12px;
+  background: var(--surface);
+}
+.suggestion-comparison p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .suggestion-fields select {
   appearance: none;
   -webkit-appearance: none;

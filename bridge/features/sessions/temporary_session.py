@@ -61,6 +61,8 @@ class TemporarySession:
             options.pop('projection', None)
         with chat.condition:
             view = self._session_view(chat, chat.timeline_view())
+            if sync_mode:
+                timeline, view = history_sync.projection_for_read(timeline, view, sync_mode, options)
             # The standard timeline expects preview descriptors, not raw uploads.
             for turn in view['turns']:
                 turn['actionable'] = False
@@ -71,7 +73,7 @@ class TemporarySession:
             if mode == 'process':
                 return {**timeline.process(**options), 'files': []}
             if sync_mode:
-                timeline.meta['syncSourceComplete'] = True
+                timeline.meta['syncSourceComplete'] = not view.get('syncWindow')
                 result = history_sync.read(timeline, sync_mode, **options)
                 if sync_mode == 'process' or not history_sync.needs_file_references(sync_mode, result):
                     return result

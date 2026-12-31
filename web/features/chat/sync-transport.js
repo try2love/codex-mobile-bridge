@@ -11,7 +11,7 @@ function chatSyncScope(provider,host,id,legacyScope){
 // longer inactivity budget. A missing block ends the local run.
 const chatArchiveWait=350;
 const chatLocalNext=new WeakMap();
-async function chatSyncWithin(lookup,budget=50,preview){
+async function chatSyncWithin(lookup,budget=50,preview,canContinue){
   let timer,progress,extended=false;
   const timeout=new Promise(resolve=>{
     progress=parts=>{
@@ -23,7 +23,11 @@ async function chatSyncWithin(lookup,budget=50,preview){
         // checking the deletion revision. Give that same lookup one more
         // interval, then offer only the remaining bytes for hash validation.
         const held=!parts&&preview?.();
-        if(held&&!extended){extended=true;progress();return;}
+        // A serialized native reader can be busy with the previous preview.
+        // Allow one more interval only while this window has returned nothing.
+        if(!extended&&(held||canContinue?.()&&!parts?.some(Boolean))){
+          extended=true;progress(parts);return;
+        }
         resolve(parts?.slice()||held||null);
       },budget);
     };
@@ -50,22 +54,43 @@ async function chatTextHash(text){
   const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)));
   return [...hash.subarray(0,12)].map(b=>b.toString(16).padStart(2,'0')).join('');
 }
+// A proof follows one resident row, never a lookup by arbitrary text. The
+// gateway still checks the hash and supplies fresh permissions on every read.
+const chatPrefixProofs=new WeakMap();
 async function chatPrefixHints(known,cache,scope){
-  if(!known?.resident||known.probe||!globalThis.crypto?.subtle)return;
+  if(!known?.resident||known.probe||!globalThis.crypto?.subtle||known.toString().length>6300)return;
   const candidates=known.getAll('known').map(pair=>known.resident.get(pair.split(':')[0]))
     .filter(row=>row?.bodyHash&&row.text&&row.bodyChars&&!known.bans?.has(row.turnId))
     .sort((a,b)=>Number(['inProgress','active'].includes(a.turnStatus))-Number(['inProgress','active'].includes(b.turnStatus)));
-  for(const row of candidates.slice(-4)){
+  const {generation,epoch,revision,clearRevision}=known;
+  const hints=await Promise.all(candidates.slice(-4).map(async row=>{
+    const {key,version,turnId,text}=row,prior=chatPrefixProofs.get(row);
+    const match=prior&&prior.scope===scope&&prior.generation===generation&&prior.epoch===epoch&&
+      prior.revision===revision&&prior.clearRevision===clearRevision&&prior.key===key&&
+      prior.version===version&&prior.turnId===turnId&&prior.text===text;
+    const count=match?prior.count:chatScalarLength(text);
+    if(count>chatBodyChars||count>row.bodyChars||!Number.isSafeInteger(row.bodyChars)||!/^[0-9a-f]{24}$/.test(row.bodyHash))return;
+    if(match)return prior;
+    // Optional hashes share the subscribe window. A stalled one cannot hold its neighbours.
+    const hash=await chatSyncWithin(()=>chatTextHash(text),120);
+    if(hash)return {scope,generation,epoch,revision,clearRevision,key,version,turnId,text,count,hash};
+  }));
+  // Preserve selection order and URL budget regardless of digest completion order.
+  const offered=[];
+  for(const proof of hints){
+    if(!proof)continue;
     if(known.toString().length>6300)break;
-    const count=chatScalarLength(row.text);
-    if(count>chatBodyChars||count>row.bodyChars||!Number.isSafeInteger(row.bodyChars)||!/^[0-9a-f]{24}$/.test(row.bodyHash))continue;
-    const hint=[row.key,count,await chatTextHash(row.text),row.bodyChars,row.bodyHash];
+    const row=known.resident.get(proof.key);
+    if(!row||row.version!==proof.version||row.turnId!==proof.turnId||row.text!==proof.text)continue;
+    const hint=[row.key,proof.count,proof.hash,row.bodyChars,row.bodyHash];
     const offset=Math.floor((row.bodyChars-1)/chatBodyChars)*chatBodyChars;
     const last=cache.residentBody(scope,row.key,offset);
     if(row.truncated&&last?.version===row.version&&last.next===null&&!last.attachments&&
        chatScalarLength(last.text)===row.bodyChars-offset)hint.push(1);
     known.append('prefix',hint.join(':'));
+    if(known.network)offered.push(proof);
   }
+  return offered;
 }
 function chatRestoreFrame(wire,known){
   if(!wire.baseFrame)return true;
@@ -113,7 +138,8 @@ async function chatReadWindow(cache,target,params,source,known,fetchPage,allowed
   const archive=source!=='prefetch'&&cache.nativeState?.recordPages===1&&cache.scopes.get(scope)?.nativeHasHistory;
   const continuing=source!=='prefetch'&&chatLocalNext.get(row)===offset;
   const saved=await chatSyncWithin(report=>cache.bodyWindow(scope,row,offset,count,known,source==='prefetch'?null:report),
-    archive||continuing?chatArchiveWait:200,archive?()=>cache.previewHints?.(scope,row,offset,count):null);
+    archive||continuing?chatArchiveWait:200,archive?()=>cache.previewHints?.(scope,row,offset,count):null,
+    archive&&continuing?()=>scope===cache.runningScope&&chatSyncForeground()&&valid():null);
   if(!valid())return null;
   if(saved===false||!saved&&source==='prefetch')return null;
   const pieces=saved||Array.from({length:count},(_,i)=>cache.residentBody(scope,key,offset+i*chatBodyChars)),parts=[];
@@ -211,25 +237,142 @@ async function chatReadWindow(cache,target,params,source,known,fetchPage,allowed
   }
   return valid()?value:null;
 }
-async function readChatSync(target,mode,params={},source='manual',active=chatSyncForeground,signal,preview){
-  const reader=window.OfflineChatReader;
+const chatTipVersion=value=>typeof value==='string'&&/^[a-f0-9]{24}$/.test(value);
+const chatTipFields=new Set(('key version id role kind turnId turnStatus order status title text timestamp phase truncated '+
+  'detailCursor model effort turnStartedAt turnCompletedAt turnCompletionKnown hasDetail bodyChars bodyHash').split(' '));
+function chatTipAllowed(cache,scope,known,offer){
+  if(!cache?.processTip||!known?.network||known.source!=='live'||known.probe||known.bans?.size||
+     !offer?.current?.()||!/^process-[a-f0-9]{24}$/.test(offer.key)||!chatTipVersion(offer.base))return false;
+  const memory=cache.resident.get(scope);
+  return cache.active(scope)&&cache.generation===known.generation&&cache.epoch===known.epoch&&
+    memory?.revision===known.revision&&cache.nativeState?.clearRevision===known.clearRevision&&
+    known.resident.get(offer.key)?.version===offer.base&&offer.group.rows.slice(-19).every(row=>
+      !row.attachments?.length&&known.resident.get(row.key)?.version===row.version);
+}
+
+// An inline process page is optional. Only the same open group may consume
+// it; any mismatch leaves the ordinary after=latest read in charge.
+function chatTipPage(target,offer,tip,known,params,active,extended){
+  const {scope}=target,cache=window.BridgeChatSyncCache,memory=cache?.resident.get(scope);
+  if(!active()||target.authorized?.()===false||target.offline||window.OfflineChatReader?.enabled||
+     !cache?.processTip||!cache.active(scope)||known.generation!==cache.generation||known.epoch!==cache.epoch||
+     memory?.revision!==known.revision||memory.bans.size||known.clearRevision!==cache.nativeState?.clearRevision||
+     params.key!==tip.key||params.after!=='latest'||memory.rows.get(tip.key)?.version!==tip.version)return;
+  const page=tip.page,index=page?.index,rows=offer.group.rows;
+  if(page?.bodySync!==1||page.notModified!==false||page.next!==null||page.hasMore!==false||
+     !Array.isArray(page.files)||page.files.length||!Array.isArray(page.deleted)||page.deleted.length||
+     !Array.isArray(index)||!index.length||index.length>20||!Array.isArray(page.rows)||
+     !Array.isArray(page.unchanged)||!chatTipVersion(page.version))return;
+  const lastOrder=rows.at(-1).order,end=index.at(-1)?.order;
+  if(!Number.isSafeInteger(lastOrder)||lastOrder<0||!Number.isSafeInteger(end)||end<=lastOrder)return;
+  const advance=end-lastOrder,added=Math.min(20,advance);
+  if(advance>1&&(!extended||!cache.processTipTail||lastOrder!==offer.lastOrder))return;
+  // The latest page ends at the authenticated head. Its left edge is
+  // either known overlap, a contiguous append, or a gap to backfill.
+  const overlap=Math.min(rows.length,20-added),tail=rows.slice(rows.length-overlap);
+  if(index.length!==tail.length+added||page.rows.length!==added||page.unchanged.length!==tail.length||
+     new Set(index.map(row=>row.key)).size!==index.length)return;
+  const earlier=advance>20||rows.length>tail.length||offer.group.previous;
+  if(page.previous!==(earlier?index[0].key:null)||page.hasEarlier!==!!earlier)return;
+  for(let i=0;i<tail.length;i++){
+    const item=index[i],old=tail[i];
+    if(item?.key!==old.key||item.version!==old.version||item.turnId!==offer.turnId||item.order!==old.order||
+       item.role!==old.role||item.kind!==old.kind||item.attachments||item.text!==undefined||
+       Object.keys(item).some(k=>item[k]!==old[k]&&JSON.stringify(item[k])!==JSON.stringify(old[k]))||
+       page.unchanged[i]!==old.key||memory.rows.get(old.key)?.version!==old.version)return;
+  }
+  for(let i=0;i<added;i++){
+    const row=page.rows[i],item=index[tail.length+i];
+    if(row?.role!=='assistant'||row.turnId!==offer.turnId||row.turnStatus!=='inProgress'||row.phase!=='commentary'||
+       added>1&&row.kind!=null&&!['agentMessage','assistantMessage','text'].includes(row.kind)||
+       row.truncated!==false||Object.keys(row).some(k=>!chatTipFields.has(k))||row.order!==end-added+1+i||
+       typeof row.key!=='string'||!/^[0-9a-f]{24}-[0-9]+$/.test(row.key)||row.id!==row.key||row.detailCursor!==row.key||
+       known.resident.has(row.key)||!chatTipVersion(row.version)||
+       !item||item.key!==row.key||item.version!==row.version||Object.keys(item).some(key=>item[key]!==row[key])||
+       typeof row.text!=='string'||!row.text||row.text.length>1200||row.bodyChars!==chatScalarLength(row.text)||
+       !chatTipVersion(row.bodyHash)||new TextEncoder().encode(row.text).length>1200)return;
+  }
+  if(new TextEncoder().encode(JSON.stringify(page)).length>(added>1?32768:16384))return;
+  // The inline tail belongs to the just-validated summary, not the summary
+  // we offered when starting the recent read.
+  const resolved=cache.onlinePage(scope,'process',params,page,known,tip.version);
+  if(!resolved?.rows?.length||resolved.discarded)return;
+  const displayed=!!window.CodexBridgeNativeOffline;
+  void cache.write(scope,'process',params,displayed?resolved:page,{source:'live',title:target.title,validation:known,displayed}).catch(()=>{});
+  return resolved;
+}
+async function readChatSync(target,mode,params={},source='manual',active=chatSyncForeground,signal,preview,offer){
+  const reader=window.OfflineChatReader,scope=target.scope;
   const selected=source!=='prefetch'&&mode!=='watch'?{mode,source}:undefined;
   const note=label=>{if(selected)window.BridgeReadDiagnostics?.record(label,selected);return null;};
   const blocked=()=>note(signal?.aborted?'cancelled':target.authorized?.()===false?'unauthorized':'inactive');
   if(selected)note('read');
   const patch=mode==='body'&&params.fileIndex!==undefined;
+  const cache=window.BridgeChatSyncCache;
+  let bundled;
   const fetchPage=async known=>{
-    let scan='',restarted=false;
+    const generation=cache?.generation,epoch=cache?.epoch;
+    const current=()=>cache?.generation===generation&&cache?.epoch===epoch&&
+      (!known?.network||cache.resident.get(target.scope)?.revision===known.revision);
+    let rendererReady=true;
+    // Selection already starts the shared, time-bounded chat loader, local
+    // preview and subscription in parallel. Only a cold foreground request
+    // needs to wait for the renderer to confirm support for narrower pages.
+    if(mode==='recent'&&source==='manual'&&target.focusToken&&cache?.adaptiveSync&&
+       typeof ChatTimelineSync==='undefined'&&window.BridgeFeatures?.load){
+      try{await window.BridgeFeatures.load('chat');}catch{rendererReady=false;}
+      if(!current()||window.OfflineChatReader?.enabled)return blocked();
+    }
+    let scan='',restarted=false,expanded=false;
     while(!signal?.aborted&&active()&&(!target.authorized||target.authorized())){
       const query=new URLSearchParams({mode,...params});
+      if((mode==='recent'||mode==='watch'||mode==='older'&&cache?.adaptiveHistory)&&rendererReady&&cache?.adaptiveSync&&
+         typeof ChatTimelineSync!=='undefined'&&ChatTimelineSync.adaptiveSync===1)query.set('adaptive','1');
+      const tail=cache?.processTipTail&&Number.isSafeInteger(offer?.lastOrder)&&offer.lastOrder>=0;
+      if(query.has('adaptive')&&mode==='recent'&&source==='live'&&chatTipAllowed(cache,target.scope,known,offer))
+        query.set('tip',offer.key+':'+offer.base+(tail?':'+offer.lastOrder:''));
       for(const [key,value] of known||[])query.append(key,value);
       if(scan)query.set('scan',scan);
-      const value=await target.request(target.url+(target.url.includes('?')?'&':'?')+query,undefined,signal,target.authorized,false,selected);
+      if(mode==='recent'&&target.follow&&window.BridgeUpdates?.canFollow?.()){
+        query.set('follow',target.follow);
+        if(!expanded&&known?.warm&&known.frame&&query.has('ifVersion')){
+          // The gateway has this exact window's version map. Keep only
+          // explicit validators for the reply prefixes supplied below.
+          const keys=new Set(query.getAll('prefix').map(value=>value.split(':')[0]));
+          query.delete('known');query.set('resume','1');
+          for(const item of known.getAll('known'))if(keys.has(item.split(':')[0]))query.append('known',item);
+        }
+      }
+      let value;
+      try{value=await target.request(target.url+(target.url.includes('?')?'&':'?')+query,undefined,signal,target.authorized,false,selected);}
+      catch(error){
+        if(error.status===400&&(!current()||!active()||target.authorized?.()===false||
+           signal?.aborted||window.OfflineChatReader?.enabled))return blocked();
+        if(error.status===400&&query.has('tip')){
+          cache.processTip=false;scan='';continue;
+        }
+        if(error.status===400&&query.has('adaptive')){
+          if(mode==='older')cache.adaptiveHistory=false;
+          else cache.adaptiveSync=false;
+          scan='';continue;
+        }
+        if(error.status!==400||!query.has('follow'))throw error;
+        target.follow=null;continue; // Gateway downgraded during this login.
+      }
+      if(signal?.aborted||scope!==target.scope)return blocked();
       if(value)target.onTransfer?.(new TextEncoder().encode(JSON.stringify(value)).byteLength);
+      if(value?.processTip!==undefined){
+        const {processTip,...recent}=value;
+        value=recent;
+        if(query.has('tip'))bundled={recent,processTip,tail};
+      }
       if(patch){
         if(signal?.aborted||target.authorized?.()===false)return blocked();
         if(window.OfflineChatReader?.enabled)throw Error(BridgeI18n.t('此补丁尚未保存在离线记录中'));
         if(!active())return blocked();
+      }
+      if(value?.needKnown&&query.has('resume')){
+        expanded=true;scan='';continue;
       }
       if(!value?.pending)return value;
       note('scan');
@@ -246,12 +389,7 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
     note('offline-read');
     return reader.request(target.url+(target.url.includes('?')?'&':'?')+query);
   }
-  if(mode==='watch'){
-    if(signal?.aborted||!active()||target.authorized&&!target.authorized())return null;
-    const query=new URLSearchParams({mode,...params});
-    return target.request(target.url+(target.url.includes('?')?'&':'?')+query,undefined,signal,target.authorized);
-  }
-  const cache=window.BridgeChatSyncCache;
+  if(mode==='watch')return fetchPage();
   // File patches have their own cursor and storage. Keep normal body lookups,
   // validators and background prefetch away from this explicitly viewed file.
   if(patch){
@@ -270,9 +408,17 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
     const page=await chatReadWindow(cache,target,params,source,validation,fetchPage,allowed,note);
     if(page!==undefined)return page;
   }
-  const saved=independent&&target.scope&&(mode==='body'||!window.CodexBridgeNativeOffline&&(source==='manual'||mode==='process'&&known.cold))
+  const held=mode==='recent'&&known?.network&&(known.prefetched||known.has('ifVersion'))&&!known.bans?.size;
+  const saved=independent&&target.scope&&!held&&(mode==='body'||!window.CodexBridgeNativeOffline&&(source==='manual'||mode==='process'&&known.cold))
     ?await chatSyncSaved(cache,target.scope,mode,params,source,target.legacyScope):null;
   if(saved?.known)known=Object.assign(saved.known,{network:true,revision:known.revision,body:known.body});
+  else if(mode==='recent'&&source==='manual'&&known?.cold&&target.follow&&preview&&
+      !window.CodexBridgeNativeOffline&&!known.bans.size&&!known.has('known')&&cache.permitted(target.scope)){
+    // A trusted browser reload can outpace its manifest. Ask for the current
+    // index and permissions first, then look up those exact row keys directly.
+    known.set('indexOnly','1');
+    Object.assign(known,{probe:true,restoring:true,lookup:target.scope});
+  }
   const cached=mode==='body'&&target.scope?(independent?saved?.body||known?.body:await cache?.read(target.scope,mode,params)):null;
   if(!active()||target.authorized&&!target.authorized())return blocked();
   if(mode==='body'&&cached?.version===params.version&&cached.offset===params.offset&&Array.isArray(cached.files)){
@@ -285,14 +431,24 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
     if(known?.skip)return note('skipped');
   }
   if(!active())return blocked();
-  if(mode!=='body'&&known?.network&&known.cold&&source==='manual'&&window.CodexBridgeNativeOffline&&cache.localHints)
-    known=await chatSyncWithin(()=>cache.localHints(target.scope,mode,params,known,preview),
+  // Automatic history reads may reuse local validators too. Never wait
+  // for the phone archive on the foreground after=latest request.
+  const backfill=source==='live'&&mode==='process'&&params.before;
+  if(mode!=='body'&&known?.network&&known.cold&&(source==='manual'||backfill)&&window.CodexBridgeNativeOffline&&cache.localHints){
+    const current=()=>!signal?.aborted&&active()&&scope===target.scope&&target.authorized?.()!==false;
+    known=await chatSyncWithin(()=>cache.localHints(scope,mode,params,known,preview,current),
       preview&&known.nativeBinding?chatArchiveWait:50)||known;
+    if(!current())return blocked();
+  }
+  const posting=mode==='recent'&&target.follow&&known?.has('ifVersion')&&!known.bans?.size&&
+    window.BridgeUpdates?.beforeRead?.(target.follow);
+  const hints=mode!=='body'&&known?.resident&&cache?.resident?.get(target.scope)?.bodyEpoch!==null&&
+    [...known.resident.values()].some(row=>row.bodyHash)&&chatPrefixHints(known,cache,target.scope);
+  const [,offered]=posting||hints?await Promise.all([posting,hints]):[];
   if(mode!=='body'&&known?.resident){
-    if(cache?.resident?.get(target.scope)?.bodyEpoch!==null&&[...known.resident.values()].some(row=>row.bodyHash))
-      await chatPrefixHints(known,cache,target.scope);
-    if(known.generation!==cache.generation||known.epoch!==cache.epoch||!cache.active(target.scope)||
-       known.network&&known.revision!==cache.memory(target.scope).revision)return note('discarded');
+    if(scope!==target.scope||known.generation!==cache.generation||known.epoch!==cache.epoch||!cache.active(target.scope)||
+       known.network&&(known.revision!==cache.resident.get(target.scope)?.revision||
+         known.clearRevision!==undefined&&known.clearRevision!==cache.nativeState?.clearRevision))return note('discarded');
   }
   if(mode==='recent'&&known?.network&&!known.probe&&!known.bans?.size){
     const frame=cache?.resident?.get(target.scope)?.frame;
@@ -322,7 +478,9 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
   if(known?.probe){
     if(!active()||target.authorized&&!target.authorized())return blocked();
     const validation=known;
-    known=independent?await chatSyncWithin(()=>cache.afterProbe(known,wire)):await cache.afterProbe(known,wire);
+    known=independent?await chatSyncWithin(()=>cache.afterProbe(known,wire),validation.restoring?200:50):await cache.afterProbe(known,wire);
+    if(validation.restoring&&(validation.epoch!==cache.epoch||validation.generation!==cache.generation||
+        validation.revision!==cache.resident.get(target.scope)?.revision))return note('discarded');
     if(!known&&independent){
       if(validation.generation!==cache.generation||validation.epoch!==cache.epoch)return note('discarded');
       known=cache.onlineKnown(target.scope,mode,params,source);
@@ -330,9 +488,22 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
     if(!active())return blocked();
     if(!known||known.skip)return note('skipped');
     if(independent)Object.assign(known,{network:true,source:validation.source,nativeBinding:validation.nativeBinding});
-    wire=await fetchPage(known);
-    if(!wire)return null;
+    const complete=validation.restoring&&wire.indexOnly&&wire.bodySync===1&&wire.frame&&
+      wire.version&&known.get('ifVersion')===wire.version;
+    if(!complete){
+      if(validation.restoring){
+        await chatPrefixHints(known,cache,target.scope);
+        if(!active()||target.authorized?.()===false||validation.epoch!==cache.epoch||
+           validation.generation!==cache.generation||validation.revision!==cache.resident.get(target.scope)?.revision)
+          return note('discarded');
+      }
+      wire=await fetchPage(known);
+      if(!wire)return null;
+      if(validation.restoring&&!chatRestorePrefixes(wire,known))wire=await fetchPage();
+      if(!wire)return null;
+    }
   }
+  if(signal?.aborted||scope!==target.scope)return blocked();
   if(target.authorized&&!target.authorized())return note('unauthorized');
   // Owner/history discovery is not an authoritative empty conversation. Keep
   // the previous first screen in memory and on disk until real history arrives.
@@ -343,20 +514,36 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
     if(page?.discarded)return note('discarded');
     if(!page&&!window.CodexBridgeNativeOffline){
       const hydrated=await chatSyncWithin(()=>cache.hydrateOnline(target.scope,wire,known));
+      if(signal?.aborted||scope!==target.scope||!active()||target.authorized&&!target.authorized())return blocked();
       if(hydrated){known=hydrated;page=cache.onlinePage(target.scope,mode,params,wire,known);}
       if(page?.discarded)return note('discarded');
     }
     if(!page){
       wire=await fetchPage();
-      if(!wire||!active()||target.authorized?.()===false)return null;
+      if(!wire||signal?.aborted||!active()||target.authorized?.()===false)return null;
       page=cache.onlinePage(target.scope,mode,params,wire,known);
       if(page?.discarded)return note('discarded');
+    }
+    // onlinePage replaces even unchanged rows with sanitized copies. Keep
+    // their proofs weakly attached only while that exact content survives.
+    for(const proof of offered||[]){
+      const row=cache.resident.get(scope)?.rows.get(proof.key);
+      if(row&&row.version===proof.version&&row.turnId===proof.turnId&&row.text===proof.text)chatPrefixProofs.set(row,proof);
     }
     // Persistence is a separate lane. It cannot delay an authenticated response.
     // Persist the same resolved rows that were accepted for display. A delta or
     // not-modified reply alone cannot repair a missing native first page.
     const displayed=!!(page&&window.CodexBridgeNativeOffline);
     void cache.write(target.scope,mode,params,displayed?page:wire,{source,title:target.title,validation:known,displayed}).catch(()=>{});
+    const tip=bundled?.processTip;
+    if(page&&offer&&tip&&bundled.recent===wire&&tip.key===offer.key&&tip.base===offer.base&&
+       tip.version!==offer.base&&chatTipVersion(tip.version)&&chatTipAllowed(cache,target.scope,known,offer)){
+      offer.version=tip.version;
+      offer.read=query=>{
+        try{return chatTipPage(target,offer,tip,known,query,active,bundled.tail);}
+        catch{return null;} // The optional read never suppresses a normal process request.
+      };
+    }
     return page||wire;
   }
   const page=await cache.write(target.scope,mode,params,wire,{
@@ -364,9 +551,10 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
   });
   if(page?.discarded)return note('discarded');
   if(page){
-    if(source==='prefetch'&&mode==='recent'&&page.bodySync===1&&active()&&!signal?.aborted&&target.authorized?.()!==false){
+    if(source==='prefetch'&&mode==='recent'&&Array.isArray(page.index)&&active()&&!signal?.aborted&&target.authorized?.()!==false){
       const validation=cache.onlineKnown(target.scope,mode,params,source);
-      if(!validation.skip&&validation.generation===known.generation&&validation.epoch===known.epoch)
+      if(!validation.skip&&validation.generation===known.generation&&validation.epoch===known.epoch&&
+         validation.revision===known.memoryRevision&&validation.clearRevision===known.clearRevision)
         cache.onlinePage(target.scope,mode,params,page,validation);
     }
     return {...wire,...page,meta:wire.meta,session:wire.session};
@@ -379,6 +567,72 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
   if(target.authorized&&!target.authorized())return null;
   const written=await cache.write(target.scope,mode,params,full,{source,title:target.title,legacyScope:target.legacyScope,validation:known});
   return written?.discarded?note('discarded'):full;
+}
+// Reconstruct only a proved assistant edit. All controls come from the
+// preceding authorized page, which the server compared in full. A mismatch
+// (including an evicted body or a skipped frame) falls back to a normal read.
+function applyChatUpdate(target,base,update){
+  const cache=window.BridgeChatSyncCache,delta=update?.delta,edit=delta?.edit,scope=target.scope;
+  if(!edit||!target.follow||!base?.updateCursor||base.updateCursor!==delta.from||
+     base.version!==delta.baseVersion||base.sourceVersion!==delta.baseSource||
+     base.frame!==delta.baseFrame||!cache?.active(scope)||!chatSyncForeground()||
+     target.offline||window.OfflineChatReader?.enabled||target.authorized?.()===false)return;
+  const version=value=>typeof value==='string'&&/^[0-9a-f]{24}$/.test(value);
+  const cursor=/^([0-9a-f]{16})\.([1-9]\d{0,15})$/;
+  const before=cursor.exec(delta.from),after=cursor.exec(update.cursor);
+  if(!before||!after||before[1]!==after[1]||Number(before[2])>=Number(after[2]))return;
+  if(![delta.baseFrame,delta.baseVersion,delta.baseSource,delta.version,delta.sourceVersion,delta.frame,
+       edit.version,edit.bodyHash].every(version)||typeof edit.text!=='string'||typeof edit.truncated!=='boolean'||
+     !Number.isSafeInteger(edit.bodyChars)||edit.bodyChars<0||
+     delta.sequence!==undefined&&!Number.isSafeInteger(delta.sequence))return;
+  const memory=cache.resident.get(scope),frame=memory?.frame;
+  if(frame?.token!==base.frame||memory.bodyEpoch!==cache.epoch||memory.bans.size||
+     !frame.index.every(item=>memory.rows.get(item.key)?.version===item.version))return;
+  const prior=base.rows?.find(row=>row.key===edit.key);
+  if(prior?.role!=='assistant'||prior.turnId!==edit.turnId||!['inProgress','active'].includes(prior.turnStatus)||
+     prior.version===edit.version||prior.version!==memory.rows.get(edit.key)?.version||prior.attachments?.length||prior.interaction||
+     edit.bodyBase!==undefined&&(edit.bodyBase!==prior.version||!edit.textOffset)||
+     edit.bodyTail!==undefined&&(!edit.truncated||typeof edit.bodyTail!=='string'||edit.bodyBase!==prior.version))return;
+  const known=cache.onlineKnown(scope,'recent',{},'live');
+  if(known.skip)return;
+  known.frame=frame;
+  const row={...prior};
+  for(const name of ['bodyBase','bodyTail','baseChars','tailFiles','textOffset','totalChars','textLength','byteLength'])
+    delete row[name];
+  for(const name of ['text','version','truncated','bodyHash','bodyChars','textOffset','bodyBase','bodyTail',
+    'totalChars','textLength','byteLength'])if(edit[name]!==undefined)row[name]=edit[name];
+  const wire={...base,version:delta.version,sourceVersion:delta.sourceVersion,updateCursor:update.cursor,
+    frame:delta.frame,baseFrame:delta.baseFrame,rows:[row],reusedBytes:delta.reusedBytes,notModified:false};
+  if(delta.sequence!==undefined)wire.meta={...base.meta,sequence:delta.sequence};
+  if(!chatRestoreFrame(wire,known)||!chatRestorePrefixes(wire,known))return;
+  if(row.truncated?row.bodyBase!==prior.version||!row.bodyTail||row.baseChars===undefined:
+     row.bodyChars!==chatScalarLength(row.text)||row.bodyTail!==undefined)return;
+  const page=cache.onlinePage(scope,'recent',{},wire,known);
+  if(!page||page.discarded)return;
+  const displayed=!!window.CodexBridgeNativeOffline;
+  void cache.write(scope,'recent',{},displayed?page:wire,{source:'live',title:target.title,validation:known,displayed}).catch(()=>{});
+  return page;
+}
+
+// Open the foreground subscription alongside cache lookup and renderer load.
+// Retain at most the latest notification until the selected timeline takes it.
+function beginChatUpdates(target,active){
+  const updates=window.BridgeUpdates;
+  if(!target.updates||target.offline||!window.BridgeChatSyncCache?.sessionEvents||
+     !updates?.canFollow?.()||!globalThis.crypto?.getRandomValues||
+     window.BridgeCloudWorkbench||window.BridgeSharedRelay||!active()||!chatSyncForeground())return;
+  const follow=Array.from(crypto.getRandomValues(new Uint8Array(12)),b=>b.toString(16).padStart(2,'0')).join('');
+  target.follow=follow;
+  let consumer,resolve;
+  const ready=new Promise(done=>{resolve=done;});
+  const stop=updates.listen({...target.updates,follow},async head=>{
+    const current=consumer||await ready;
+    if(current?.active())return current.changed(head);
+  },{catchUp:true,immediate:true,active:()=>consumer?consumer.active():active(),failed:error=>consumer?.failed(error)});
+  return {
+    take(reader){consumer=reader;resolve(reader);return stop;},
+    cancel(){if(!consumer){resolve(null);stop();}}
+  };
 }
 function beginSelectedChatSync(target,active){
   const token=target.focusToken=Symbol();
@@ -395,14 +649,15 @@ function beginSelectedChatSync(target,active){
   // An already authorized tab can read its local preview while loading the renderer.
   const mayPreview=()=>valid()&&chatSyncVisible()&&cache?.active(target.scope)&&cache.epoch===epoch&&
     cache.generation===generation;
+  const watch=beginChatUpdates(target,()=>valid()&&active());
   const preview=target.scope&&active()&&mayPreview()
     ?cache.localPreview(target.scope).catch(()=>null):null;
   const promise=readChatSync(target,'recent',{},'manual',()=>valid()&&active()&&chatSyncForeground(),undefined,preview)
     .then(page=>({page}),error=>({error}));
   return {
-    promise,preview,mayPreview,close,get removedTurns(){return removedTurns;},
+    promise,preview,mayPreview,close,watch,get removedTurns(){return removedTurns;},
     valid,
-    cancel(){cancelled=true;close();window.BridgeSyncPrefetch?.settled(target.scope,token);}
+    cancel(){cancelled=true;watch?.cancel();close();window.BridgeSyncPrefetch?.settled(target.scope,token);}
   };
 }
 async function prefetchChatSync(target){
@@ -421,4 +676,4 @@ async function prefetchChatSync(target){
   }
   return page;
 }
-window.BridgeChatSync={visible:chatSyncVisible,foreground:chatSyncForeground,scope:chatSyncScope,read:readChatSync,begin:beginSelectedChatSync,prefetch:prefetchChatSync};
+window.BridgeChatSync={visible:chatSyncVisible,foreground:chatSyncForeground,scope:chatSyncScope,read:readChatSync,change:applyChatUpdate,watch:beginChatUpdates,begin:beginSelectedChatSync,prefetch:prefetchChatSync};

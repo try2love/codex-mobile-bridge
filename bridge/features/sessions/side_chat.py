@@ -17,8 +17,8 @@ from functools import partial
 from pathlib import Path
 
 from bridge.features.sessions.create import runtime_environment
-from bridge.features.sessions.model import attachment_prompt, model_settings, normalize_state, normalize_request
-from bridge.features.sessions.sleep import record_tool_timing
+from bridge.features.sessions.model import (attachment_prompt, merge_streamed_item, merge_turn_items, note_turn_status,
+                                            model_settings, native_item_event, normalize_state, normalize_request)
 from bridge.features.sessions.tool_images import TOOL_IMAGE_CACHE, public_turns, timeline_turns
 from bridge.features.workspace.uploads import Uploads
 from bridge.features.workspace.workspace import Workspace
@@ -155,7 +155,7 @@ class SideChat:
         self.condition = threading.Condition(self.lock)
         self.sequence, self.viewers, self.touched = 0, 0, time.monotonic()
         self.timeline = Timeline()
-        self.sync_timeline = Timeline()
+        self.sync_timeline = Timeline(track_changes=False)
         self.actions = threading.Lock()
         self.closed = False
         self.ready = False
@@ -229,7 +229,9 @@ class SideChat:
             elif method == 'thread/tokenUsage/updated':
                 self.state['latestTokenUsageInfo'] = copy.deepcopy(params.get('tokenUsage'))
             elif method in ('turn/started', 'turn/completed'):
-                source = params['turn']
+                source = params.get('turn')
+                if not isinstance(source, dict) or not isinstance(source.get('id'), str) or not source['id']:
+                    return
                 turn = self._turn(source['id'])
                 if method == 'turn/started':
                     turn.pop('_sleepTimings', None)
@@ -242,16 +244,15 @@ class SideChat:
                 if source.get('startedAt') is not None:
                     turn['turnStartedAtMs'] = source['startedAt'] * 1000
                 if source.get('items'):
-                    previous_times = {item.get('id'): item['timestamp'] for item in turn['items'] if item.get('timestamp') is not None}
-                    turn['items'] = [copy.deepcopy({**item, 'timestamp': previous_times[item.get('id')]} if item.get('timestamp') is None and item.get('id') in previous_times else item) for item in source['items']]
-                self.state['threadRuntimeStatus']['type'] = 'active' if method == 'turn/started' else 'idle'
+                    turn['items'] = copy.deepcopy(merge_turn_items(
+                        turn['items'], source, completed=method == 'turn/completed'))
                 if method == 'turn/completed':
                     self.queue_event.set()
                     self.state['requests'] = [r for r in self.state['requests'] if r['params'].get('turnId') != source['id']]
+                note_turn_status(self.state, turn, started=method == 'turn/started')
             elif method in ('item/started', 'item/completed'):
                 turn = self._turn(params['turnId'])
-                record_tool_timing(turn, method, params)
-                item = copy.deepcopy(params['item'])
+                item = copy.deepcopy(native_item_event(turn, method, params))
                 index = next((i for i, x in enumerate(turn['items']) if x['id'] == item['id']), None)
                 if index is None:
                     if item.get('timestamp') is None and item.get('type') in ('userMessage', 'agentMessage'):
@@ -261,7 +262,7 @@ class SideChat:
                 else:
                     if item.get('timestamp') is None and turn['items'][index].get('timestamp') is not None:
                         item['timestamp'] = turn['items'][index]['timestamp']
-                    turn['items'][index] = item
+                    turn['items'][index] = merge_streamed_item(turn['items'][index], item)
             elif method in ('item/agentMessage/delta', 'item/commandExecution/outputDelta'):
                 turn = self._turn(params['turnId'])
                 item = next((i for i in turn['items'] if i['id'] == params['itemId']), None)

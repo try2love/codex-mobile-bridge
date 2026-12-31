@@ -158,6 +158,9 @@ class DesktopIdle(unittest.TestCase):
                 raise IPCError('桌面读取超时；尚未取得实时会话状态。')
         self.before_request = router_window
         self.bridge.assert_desktop_idle(timeout=20, identifiers={'desktop-only'})
+        # A parent and its attached chats can span more than one worker batch.
+        children = {f'child-{index}' for index in range(10)}
+        self.bridge.assert_desktop_idle(identifiers={'desktop-only'} | children)
         self.bridge.activate.assert_not_called()
         self.bridge.store.history.assert_not_called()
 

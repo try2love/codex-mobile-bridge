@@ -3,14 +3,19 @@ import hashlib
 import re
 import time
 from functools import wraps
+from itertools import islice
 
 from .stream_json import StoredString, text_length
-from .timeline import DETAIL_CHARS, PAGE_BYTES, assistant_output, encoded
+from .timeline import DETAIL_CHARS, PAGE_BYTES, PROCESS_TEXT_BYTES, Timeline, assistant_output, encoded, process_version
 
 _ITEM = re.compile(r'(?:[0-9a-f]{24}-(?:[0-9]+|error)|process-[0-9a-f]{24})\Z')
 _VERSION = re.compile(r'[0-9a-f]{24}\Z')
 _RUNNING = {'inProgress', 'active'}
 RECENT_SCAN_BYTES = 16 * 1024 * 1024
+# Commands and reasoning cost a projection each even when a single collapsed
+# process represents hundreds of them. Adaptive pages may stop at an intact
+# turn boundary once the source window reaches this size.
+RECENT_SCAN_ROWS = 128
 CONTEXT_FIELDS = ('contextUsage', 'contextUsageStatus', 'lastPromptContextUsage')
 
 
@@ -27,12 +32,13 @@ def digest(value):
 def parse_query(query):
     mode = query.get('mode', ['recent'])[0]
     fields = {
-        'recent': {'limit', 'turnLimit', 'ifVersion', 'known', 'omitTurn', 'indexOnly', 'heldText', 'frame'},
-        'older': {'limit', 'before', 'ifVersion', 'known', 'omitTurn', 'indexOnly'},
+        'recent': {'limit', 'turnLimit', 'ifVersion', 'known', 'omitTurn', 'indexOnly', 'heldText', 'frame', 'follow',
+                   'resume', 'adaptive', 'tip'},
+        'older': {'limit', 'before', 'ifVersion', 'known', 'omitTurn', 'indexOnly', 'adaptive'},
         'range': {'limit', 'start', 'end', 'ifVersion', 'known', 'omitTurn', 'indexOnly'},
         'process': {'key', 'limit', 'before', 'after', 'ifVersion', 'known', 'indexOnly'},
         'body': {'key', 'offset', 'version', 'ifVersion', 'fileIndex', 'fileContext', 'blocks', 'reuse'},
-        'watch': {'ifVersion', 'waitMs'},
+        'watch': {'ifVersion', 'waitMs', 'adaptive'},
     }
     if mode in ('recent', 'older', 'range', 'process'):
         fields[mode].add('prefix')
@@ -48,14 +54,29 @@ def parse_query(query):
         if len(values) != 1 or not values[0]:
             raise ValueError('无效同步参数')
         value = values[0]
-        if name == 'scan':
+        if name == 'tip':
+            match = re.fullmatch(r'(process-[0-9a-f]{24}):([0-9a-f]{24})(?::(0|[1-9][0-9]{0,15}))?', value)
+            if 'adaptive' not in query or not match:
+                raise ValueError('无效同步参数')
+            key, base, order = match.groups()
+            value = (key, base)
+            if order is not None:
+                order = int(order)
+                if order > 2 ** 53 - 1:
+                    raise ValueError('无效同步参数')
+                value += (order,)
+        elif name == 'scan':
             if not re.fullmatch(r'[0-9a-f]{32}', value):
                 raise ValueError('无效同步续页')
         elif name == 'fileContext':
             if value != '1' or not {'fileIndex', 'version'} <= query.keys():
                 raise ValueError('无效同步参数')
             value = 1
-        elif name == 'indexOnly':
+        elif name == 'resume':
+            if value != '1' or not {'frame', 'follow'} <= query.keys() or 'indexOnly' in query:
+                raise ValueError('无效同步窗口')
+            value = True
+        elif name in ('indexOnly', 'adaptive'):
             if value != '1':
                 raise ValueError('无效同步参数')
             value = True
@@ -71,7 +92,7 @@ def parse_query(query):
                 raise ValueError('无效同步页大小')
             if name == 'turnLimit' and not 1 <= value <= 25:
                 raise ValueError('无效同步回合数')
-        elif not (_VERSION if name in ('version', 'ifVersion', 'frame') else _ITEM).fullmatch(value):
+        elif not (_VERSION if name in ('version', 'ifVersion', 'frame', 'follow') else _ITEM).fullmatch(value):
             if not (name == 'after' and value == 'latest'):
                 raise ValueError('无效同步游标')
         options[name] = value
@@ -180,27 +201,93 @@ def join_turn_events(rows, *, more):
     return result
 
 
-def large_recent_start(timeline):
+def _projected_recent_turn(timeline, sequence, turn_id):
+    # Paging may already have projected this exact sequence in full. Reuse
+    # a dense tail only when the page starts at the same original input.
+    if (timeline.sequence != sequence or not timeline.conversation or timeline.limit is not None
+            or timeline.meta.get('syncWindow')):
+        return False
+    head = large_recent_start(timeline, adaptive=True)
+    if head is None:
+        return False
+    row = timeline.conversation_rows[head]
+    return (row['turnId'] == turn_id
+            and len(timeline.rows) - timeline.positions[row['key']] >= RECENT_SCAN_ROWS)
+
+
+def projection_for_read(timeline, view, mode, options):
+    if mode == 'body' and options.get('fileIndex') is None:
+        step = timeline.step_window(view, options['key'])
+        if step is not None:
+            # Rebuild the native key and version as usual without replacing
+            # the conversation's recent window or its watch cursor.
+            return Timeline(timeline.image_cache, track_changes=False), step
+    return timeline, view_for_read(timeline, view, mode, options)
+
+
+def view_for_read(timeline, view, mode, options):
+    """Keep a backfilled history page out of the next live projection."""
+    if mode in ('process', 'body'):
+        # Detail reads can reuse the exact verified window, but a key outside
+        # that window must still be looked up in the full source.
+        if not (timeline.meta.get('syncWindow') and timeline.sequence == view['sequence']
+                and not needs_older(timeline, mode, options)):
+            return view
+    elif mode not in ('recent', 'watch') or not options.get('adaptive') or options.get('turnLimit'):
+        return view
+    turns = view['turns']
+    remaining = RECENT_SCAN_ROWS
+    start = None
+    for i in range(len(turns) - 1, -1, -1):
+        turn = turns[i]
+        messages = turn['messages']
+        if start is not None and len(messages) > remaining:
+            if _projected_recent_turn(timeline, view['sequence'], turns[start]['id']):
+                return view
+            return {**view, 'turns': turns[start:], 'syncWindow': True, 'historyComplete': False}
+        remaining -= len(messages)
+        if turn.get('itemsComplete') is False:
+            break
+        user = next((m for m in messages if m['role'] == 'user'), None)
+        if (user and user.get('_firstUser', True) and user.get('kind') != 'steeringUserMessage'
+                and user.get('interaction') not in ('response', 'steer', 'supplement')
+                and user.get('requestId') not in (view.get('goalActivationIds') or ())):
+            start = i
+    return view
+
+
+def large_recent_start(timeline, *, adaptive=False, stop=None):
     """Prefer a stable tail to scanning more history to fill the recent quota."""
     # Text length is a lower bound on UTF-8 bytes for sources without offsets.
-    if (not timeline.meta.get('syncPageUnavailable') and
-            max(timeline.source_chars, timeline.meta.get('syncScanBytes', 0)) < RECENT_SCAN_BYTES):
+    dense = adaptive and (len(timeline.rows) >= RECENT_SCAN_ROWS or timeline.meta.get('syncWindow'))
+    if (not dense and not timeline.meta.get('syncPageUnavailable')
+            and max(timeline.source_chars, timeline.meta.get('syncScanBytes', 0)) < RECENT_SCAN_BYTES):
         return None
-    if not (timeline.window_more or timeline.meta.get('historyComplete') is False):
+    if not (timeline.window_more or timeline.meta.get('historyComplete') is False or dense):
         return None
     source = timeline.conversation_rows
-    for i, row in enumerate(source):
+    if not source or stop == 0:
+        return None
+    start = None
+    # Desktop projections rebase orders at the tail. Count the original
+    # steps in this interval, using the same coordinates as its input rows.
+    end = source[stop]['order'] if stop is not None else timeline.rows[-1]['order'] + 1
+    for i in range((len(source) if stop is None else stop) - 1, -1, -1):
+        row = source[i]
         # A partial first turn can gain an earlier prompt, a different turn ID
         # or a different process key on the next read. Never publish that gap.
         if timeline.meta.get('syncPartialHead') and row['turnId'] == source[0]['turnId']:
             continue
         if (row['key'] in timeline.initial_users and row.get('kind') != 'steeringUserMessage'
                 and row.get('interaction') not in ('response', 'steer', 'supplement')):
-            return i
-    return None
+            if adaptive and end - row['order'] > RECENT_SCAN_ROWS:
+                return i if start is None else start
+            start = i
+    # Only shorten an older page if the interval before its cursor is dense.
+    return start if stop is None else None
 
 
-def select_page(timeline, mode, limit=20, before=None, start=None, end=None, turnLimit=None):
+def select_page(timeline, mode, limit=20, before=None, start=None, end=None, turnLimit=None, adaptive=False):
     """Return a contiguous projection, including the initial input of a cut turn."""
     source = timeline.conversation_rows
     positions = timeline.conversation_positions
@@ -225,14 +312,16 @@ def select_page(timeline, mode, limit=20, before=None, start=None, end=None, tur
         recent_turns = set(list(dict.fromkeys(row['turnId'] for row in source[:stop]))[-turnLimit:])
         first = next((i for i, row in enumerate(source[:stop]) if row['turnId'] in recent_turns), 0)
     elif mode == 'recent':
-        first = max(first, large_recent_start(timeline) or 0)
-    if not before and first:
+        first = max(first, large_recent_start(timeline, adaptive=adaptive) or 0)
+    elif adaptive:
+        first = max(first, large_recent_start(timeline, adaptive=True, stop=stop) or 0)
+    if first and (not before or adaptive):
         first_turn = source[first]['turnId']
         initial = next((i for i, row in enumerate(source[:first])
                         if row['turnId'] == first_turn and row['key'] in timeline.initial_users), None)
         if timeline.meta.get('syncPartialHead') and source[0]['turnId'] == first_turn:
             initial = None
-        # Keep the exact recent quota plus the earlier input. The gap is
+        # Keep the requested quota plus the earlier input. The gap is
         # still pageable at the first counted row.
         extra = source[initial] if initial is not None else None
     else:
@@ -242,6 +331,8 @@ def select_page(timeline, mode, limit=20, before=None, start=None, end=None, tur
         summaries = [row for row in source[initial + 1:first]
                      if row['turnId'] == first_turn and row.get('kind') == 'processPage']
         selected = [extra, *summaries, *selected]
+        if adaptive and first - initial == 1 + len(summaries):
+            first = initial
     has_more = first > 0 or timeline.window_more or timeline.meta.get('historyComplete') is False or bool(timeline.meta.get('savedHistoryMore'))
     return selected, source[first]['key'] if first < stop and has_more else None, has_more, True
 
@@ -315,18 +406,18 @@ def _reply_prefixes(timeline, page, known, prefix):
     return page
 
 
-def pack_recent(result, frame, known):
+def pack_recent(result, frame, known, *, confirm_index=False):
     """A running reply often changes just one version in an otherwise identical page.
 
     Only elide the exact index and turn metadata the reader still holds. Files,
     approval requests, account identity and notification receipts stay current.
     """
     index = result.get('index')
-    if not index or result.get('bodySync') != 1 or result.get('indexOnly'):
+    if not index or result.get('bodySync') != 1 or (result.get('indexOnly') and not confirm_index):
         return result
     turns = result.get('turns', [])
     token = digest([index, turns])
-    if frame and known and all(item['key'] in known for item in index):
+    if not result.get('indexOnly') and frame and known and all(item['key'] in known for item in index):
         prior = [dict(item, version=known[item['key']]) for item in index]
         if digest([prior, turns]) == frame:
             delta = {k: v for k, v in result.items() if k not in ('index', 'turns', 'unchanged')}
@@ -366,9 +457,16 @@ def page(timeline, mode, *, known=None, ifVersion=None, omitTurn=(), indexOnly=F
             size -= costs.pop()
             complete = False
         else:
-            selected.pop(0)
-            size -= costs.pop(0)
-            before, has_more = selected[0]['key'], True
+            # A large turn can also be split by the byte cap. Keep its
+            # question beside the tail, but point at the contiguous suffix
+            # so the next page can still recover the omitted rows.
+            keep_input = (options.get('adaptive') and len(selected) > 2
+                          and selected[0]['key'] in timeline.initial_users
+                          and selected[0]['turnId'] == selected[2]['turnId'])
+            cut = 1 if keep_input else 0
+            selected.pop(cut)
+            size -= costs.pop(cut)
+            before, has_more = selected[cut]['key'], True
     rows = [dict(row, id=row['key'], **cursors(row)) for row in selected if row['turnId'] not in omitTurn]
     for row in rows:
         if row.get('role') == 'user':
@@ -398,13 +496,12 @@ def page(timeline, mode, *, known=None, ifVersion=None, omitTurn=(), indexOnly=F
     # matched range the caller's known keys are the previously observed members.
     # A collapsed conversation projection omits process children that remain
     # present in the flat source. Absence must be checked against both views.
-    present = timeline.conversation_positions.keys() | timeline.positions.keys()
-    deleted = sorted(set(known or ()) - present) if coverage['complete'] else []
+    candidates = set(known or ()) if coverage['complete'] else set()
     # Orders are relative to the loaded source, so prepending older records
     # may shift them even though the contents of this interval stay identical.
     if mode == 'range' and not selected and timeline.meta.get('syncSourceComplete'):
-        deleted = sorted(key for key in {*list(known or ()), options['start'], options['end']}
-                         if key not in present)
+        candidates = {*list(known or ()), options['start'], options['end']}
+    deleted = sorted(k for k in candidates if k not in timeline.conversation_positions and k not in timeline.positions)
     version = digest([[{k: v for k, v in item.items() if k != 'order'} for item in index],
                       list(turns), before, has_more, coverage])
     result = _conditional(index, [] if indexOnly else rows, version, known, ifVersion)
@@ -434,6 +531,8 @@ def reference_rows(timeline, result):
     """File metadata follows the authorized page, including reused text rows."""
     rows = [timeline.rows[timeline.positions[item['key']]] for item in result['index']
             if item['key'] in timeline.positions]
+    if 'processTip' in result:
+        rows.extend(timeline.rows[timeline.positions[item['key']]] for item in result['processTip']['page']['index'])
     # Resolve links that span the join without scanning the entire reply.
     for row in result.get('rows', ()):
         if row.get('bodyTail'):
@@ -462,7 +561,8 @@ def process(timeline, *, key, before=None, after=None, limit=20, known=None, ifV
     if latest and known and result['previous']:
         # Join only the contiguous prefix immediately preceding this latest page.
         # Check the current projection before allowing any cached body to paint.
-        first = next(i for i, row in enumerate(group) if row['key'] == result['previous'])
+        # A latest page always ends at the group tail, even at the byte limit.
+        first = len(group) - len(rows)
         held = []
         remaining_bytes = PAGE_BYTES - sum(len(encoded(row)) for row in rows)
         while first and known.get(group[first - 1]['key']) == group[first - 1]['version']:
@@ -488,6 +588,60 @@ def process(timeline, *, key, before=None, after=None, limit=20, known=None, ifV
     return {**_reply_prefixes(timeline, page, known, prefix),
             **({'indexOnly': True} if indexOnly else {}), 'previous': result['previous'], 'next': result['next'], 'hasEarlier': bool(result['previous']),
             'hasMore': bool(result['next']), 'deleted': deleted, 'files': []}
+
+
+def _process_tip(timeline, result, tip):
+    """Combine only new comments on the authorized, current process page."""
+    key, base = tip[:2]
+    index = result.get('index')
+    if (not index or index[-1]['key'] != key or index[-1].get('turnStatus') != 'inProgress'
+            or index[-1]['version'] == base or timeline.meta.get('requests')
+            or (timeline.meta.get('syncControl') or {}).get('requests')):
+        return
+    rows = timeline.process_groups.get(key)
+    if not rows or len(rows) < 2:
+        return
+    # Legacy hints prove exactly one append. Only a negotiated order names
+    # the end of a possibly longer prefix, relative to this group's start.
+    previous = len(rows) - 1
+    if len(tip) == 3:
+        previous = tip[2] + 1
+        if not 0 < previous < len(rows) or rows[previous - 1]['order'] - rows[0]['order'] != tip[2]:
+            return
+    first = max(0, len(rows) - 20)
+    if any(row.get('attachments') or row['key'] in timeline.image_views for row in rows[first:]):
+        return
+    start = max(previous, first)
+    added = len(rows) - start
+    for position in range(start, len(rows)):
+        row = rows[position]
+        if (row['role'] != 'assistant' or row.get('phase') != 'commentary' or not row.get('text')
+                or row.get('truncated') or len(row['text'].encode()) > PROCESS_TEXT_BYTES
+                or row.get('interaction') or row.get('agentEvent')):
+            return
+        if len(tip) == 3 and (row['order'] - rows[0]['order'] != position
+                              or row.get('turnId') != index[-1]['turnId'] or row.get('turnStatus') != 'inProgress'):
+            return
+        if added > 1 and (
+                row.get('kind') not in (None, 'agentMessage', 'assistantMessage', 'text')
+                or row['key'] in timeline.source_attachments or row['key'] in timeline.detail_sources
+                or any(field in row for field in ('requestId', 'interaction', 'agentEvent', 'toolName',
+                       'activityType', 'activityFiles', 'commandActions', 'sleep', 'activityInputLength',
+                       'activityOutputOffset', 'fileSummary'))):
+            return
+    if process_version(islice(rows, previous)) != base:
+        return
+    # Do not let process() grow the latest page with older adjacent hints.
+    # A gap is fetched later using the same previous cursor as an ordinary read.
+    known = {row['key']: row['version'] for row in rows[first:previous]}
+    tail = process(timeline, key=key, after='latest', known=known)
+    if len(tail['rows']) != added or any(row['truncated'] or not row['text'] for row in tail['rows']):
+        return
+    wire = {**tail, 'bodySync': 1}
+    payload, limit = (tail, 16 * 1024) if added == 1 else (wire, 32 * 1024)
+    if len(encoded(payload)) > limit:
+        return
+    result['processTip'] = {'key': key, 'base': base, 'version': index[-1]['version'], 'page': wire}
 
 
 def with_file_context(read):
@@ -584,14 +738,20 @@ def wait_for_watch(read, wait_ms, source=None):
             wait.close()
 
 
-def watch(timeline, *, ifVersion=None):
+def watch(timeline, *, ifVersion=None, adaptive=False):
     control = timeline.meta.get('syncControl', {key: timeline.meta.get(key) for key in
-        ('status', 'connected', 'connecting', 'requests', 'goal', 'access', 'permissionMode', *CONTEXT_FIELDS)})
+        ('status', 'connected', 'connecting', 'contextCompacting', 'requests', 'goal', 'access', 'permissionMode', *CONTEXT_FIELDS)})
     if 'composerPrediction' in timeline.meta:
         control = {**control, 'composerPrediction': timeline.meta['composerPrediction']}
+    # Prefetch may deliberately include extra turns. It must return the
+    # same watch version as a normal recent read of the same head.
+    first = max(0, len(timeline.rows) - 20)
+    start = large_recent_start(timeline, adaptive=True) if adaptive and len(timeline.rows) > RECENT_SCAN_ROWS else None
+    if start:
+        first = max(first, timeline.positions[timeline.conversation_rows[start]['key']])
     version = digest([timeline.meta.get('syncSourceRevision'), control,
                       [(row['key'], row['version'], row.get('turnStatus'), row.get('status'), row.get('timestamp'), row.get('model'), row.get('effort'))
-                       for row in timeline.rows[-20:]]])
+                       for row in timeline.rows[first:]]])
     return {'version': version, 'notModified': version == ifVersion}
 
 
@@ -602,10 +762,15 @@ def read(timeline, mode, **options):
         return body(timeline, **options)
     if mode == 'watch':
         return watch(timeline, **options)
+    tip = options.pop('tip', None)
     result = page(timeline, mode, **options)
     result['bodySync'] = 1
     if mode == 'recent':
-        result['sourceVersion'] = watch(timeline)['version']
+        result['sourceVersion'] = watch(timeline, adaptive=options.get('adaptive', False))['version']
+        if (tip and options.get('adaptive') and not options.get('turnLimit') and not options.get('indexOnly')
+                and not options.get('omitTurn') and not result.get('notModified')
+                and (options.get('known') or {}).get(tip[0], tip[1]) == tip[1]):
+            _process_tip(timeline, result, tip)
     return result
 
 
@@ -634,7 +799,9 @@ def needs_older(timeline, mode, options):
         turns = list(dict.fromkeys(row['turnId'] for row in source))
         return len(turns) < options['turnLimit'] or (
             len(turns) == options['turnLimit'] and bool(timeline.meta.get('syncPartialHead')))
-    if mode == 'recent' and large_recent_start(timeline) is not None:
+    if mode == 'recent' and large_recent_start(timeline, adaptive=options.get('adaptive', False)) is not None:
+        return False
+    if mode == 'older' and options.get('adaptive') and large_recent_start(timeline, adaptive=True, stop=stop) is not None:
         return False
     anchors = [row for row in source[:stop] if primary(row)]
     if len(anchors) < limit:

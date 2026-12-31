@@ -85,10 +85,19 @@ test('failed challenge, foreign saved binding and stale probe cannot grant or sw
 test('channel session enforces LAN/public policy and leaves the main document intact on commit',async()=>{
  const f=fixture();await f.channels.init({});await f.channels.enroll(f.address,f.current);
  const Guard=load('DocumentGuard',f.c),guard=new Guard();guard.navigate(f.address);
- const Session=load('ChannelSession',f.c),changed=[],controller={getUrl:()=>f.address+'/#chat~local',runJavaScript:async s=>f.scripts.push(s)},network={localNetwork:false};
+ const page=vm.createContext({window:{fetch, prompt:(_,action)=>session.command(action)},document:{hidden:false},URL,location:new URL(f.address),performance});
+ vm.runInContext(fs.readFileSync('mobile/shared/web/channel-link.js','utf8'),page);
+ const Session=load('ChannelSession',f.c),changed=[],network={localNetwork:false};
+ const controller={getUrl:()=>f.address+'/#chat~local',runJavaScript:async script=>{
+   f.scripts.push(script);
+   return script.startsWith('window.BridgeChannelLink?.sample(')?String(vm.runInContext(script,page)):'';
+ }};
  const session=new Session(controller,guard,f.channels,network,a=>changed.push(a),()=>{});session.reset(f.address);await session.enroll();
  const before=f.calls.length;session.command('outage:'+JSON.stringify([f.other,f.lan]));await new Promise(setImmediate);assert.equal(f.calls.length,before);
- network.localNetwork=true;session.command('prefer:'+JSON.stringify([f.other,f.lan]));await new Promise(setImmediate);await new Promise(setImmediate);
+ network.localNetwork=true;page.document.hidden=true;
+ session.command('prefer:'+JSON.stringify([f.lan]));await new Promise(setImmediate);
+ assert.equal(session.pending,null);
+ page.document.hidden=false;session.command('prefer:'+JSON.stringify([f.other,f.lan]));await new Promise(setImmediate);await new Promise(setImmediate);
  const pending=session.pending;assert.ok(pending);assert.equal(pending.peer.target,f.lan);assert.ok(f.scripts.some(s=>s.includes('BridgeChannelLink?.prepare')));
  assert.equal(session.takePeer(f.other+'/mobile-channel#'+pending.peer.id),null);assert.equal(session.takePeer(f.lan+'/mobile-channel#'+pending.peer.id),pending.peer);assert.equal(session.takePeer(f.lan+'/mobile-channel#'+pending.peer.id),null);
  assert.equal(session.command('ready:'+pending.peer.id),'accepted');assert.equal(session.active,f.lan);assert.equal(session.document,f.address);assert.equal(guard.base,f.address);assert.ok(changed.includes(f.lan));
@@ -112,6 +121,24 @@ test('a newly published candidate cannot relabel a previously saved different co
  const f=fixture();await f.channels.init({});f.prefs.set('route:'+f.other,JSON.stringify({deviceId:'f'.repeat(32),anchor:f.other,endpoints:[f.other]}));
  await f.channels.enroll(f.address,f.current);assert.equal(f.channels.record(f.other).deviceId,'f'.repeat(32));assert.equal(f.channels.record(f.lan),null);
 });
+test('entry recovery respects native network policy, manual routes and revocation during a probe',async()=>{
+ const f=fixture();await f.channels.init({});await f.channels.enroll(f.address,f.current);
+ const guard=new (load('DocumentGuard',f.c))();guard.navigate(f.address);
+ const network={available:true,localNetwork:false,epoch:'one'},d=f.channels.record(f.address);
+ const session=new (load('ChannelSession',f.c))({},guard,f.channels,network,()=>{},()=>{});
+ let probes=0,stages=0;
+ f.channels.probe=async(_d,list,_current,sample)=>{probes++;assert.deepEqual([...list],[f.lan]);sample(f.lan,4);};
+ f.channels.stage=async(_d,_from,_to,current)=>{stages++;return {cookie:'k=v',valid:current,rollback(){}};};
+ const first=()=>session.first(f.address,()=>true,true);
+ assert.equal(await first(),f.address);
+ network.localNetwork=true;f.channels.setMode(d,'manual');assert.equal(await first(),f.address);
+ f.channels.setMode(d,'auto');f.channels.toggle(d,f.lan);assert.equal(await first(),f.address);
+ assert.equal(probes,0);f.channels.toggle(d,f.lan);
+ assert.equal(await first(),f.lan);assert.equal(stages,1);
+ f.channels.probe=async(_d,_list,_current,sample)=>{network.epoch='two';sample(f.lan,4);};
+ assert.equal(await first(),f.address);assert.equal(stages,1);
+});
+
 test('entry never falls back to a disabled origin on failed or revoked transfers',async()=>{
  const f=fixture();await f.channels.init({});await f.channels.enroll(f.address,f.current);
  const Guard=load('DocumentGuard',f.c),guard=new Guard();guard.navigate(f.address);
@@ -150,4 +177,80 @@ test('a failed route keeps the original device login HTTPS-only after address mi
  assert.ok(lease.valid());assert.notEqual(f.cookies.get(f.lan),login);
  lease.rollback();
  assert.equal(f.cookies.get(f.lan),login);assert.equal(f.cookies.has(old),false);
+});
+
+test('Harmony does not force fresh proofs on every foreground catalog tick when activity is healthy',async()=>{
+ const f=fixture();await f.channels.init({});
+ const guard=new (load('DocumentGuard',f.c))();guard.navigate(f.address);
+ const Session=load('ChannelSession',f.c);
+ let now=0,networks=0;
+ const window=new EventTarget(),document=new EventTarget();
+ document.documentElement={classList:{toggle(){}}};window.fetch=async()=>{throw Error('Unexpected fetch');};
+ const page=vm.createContext({window,document,URL,Event,location:new URL(f.address),performance:{now:()=>now},
+    setTimeout:()=>0,clearTimeout:()=>{}});
+ vm.runInContext(fs.readFileSync('mobile/shared/web/channel-link.js','utf8'),page);
+ const controller={getUrl:()=>f.address,runJavaScript:async script=>{
+   if(script.includes('check("network")'))networks++;
+   return String(vm.runInContext(script,page));
+ }};
+ const network={available:true,localNetwork:false,epoch:'initial'};
+ const session=new Session(controller,guard,f.channels,network,()=>{},()=>{});session.reset(f.address);
+ window.prompt=(_,action)=>session.command(action);
+ window.BridgeMobileChannels={bound:()=>window.BridgeChannelLink.check('bound')};
+ await session.enroll();await new Promise(setImmediate);
+ assert.equal(networks,0,'enrollment alone is not a network change');
+ // Index forwards a settled NetworkPolicy epoch separately from enrollment.
+ const before=f.calls.length;network.epoch='cellular';
+ assert.equal(JSON.parse(session.menu()).settling,true);
+ session.check('network');await new Promise(setImmediate);
+ assert.equal(JSON.parse(session.menu()).settling,false);
+ assert.equal(networks,1,'forward the real path event to the shared route checker');
+ assert.deepEqual(f.calls.slice(before).map(c=>[c.base,c.path.split('?')[0]]),[[f.address,'/api/connection/prove']]);
+ for(let i=1;i<=20;i++){
+   now+=30000;window.BridgeChannelLink.activity();
+   assert.equal(f.timers.size,1);const [timer,tick]=[...f.timers][0];f.timers.delete(timer);tick();
+   await new Promise(setImmediate);
+ }
+ const counts={auth:f.calls.filter(c=>c.path==='/api/auth').length,proof:f.calls.filter(c=>c.path.startsWith('/api/connection/prove')).length,networks};
+ session.stop();assert.equal(f.timers.size,0);
+ assert.deepEqual(counts,{auth:7,proof:8,networks:1}); // Includes the first root check.
+});
+
+test('returning to a retained Harmony page restarts a missed route check exactly once',async()=>{
+ const f=fixture();await f.channels.init({});
+ const guard=new (load('DocumentGuard',f.c))();guard.navigate(f.address);
+ const Session=load('ChannelSession',f.c),network={available:true,localNetwork:false};
+ const controller={getUrl:()=>f.address,runJavaScript:async s=>f.scripts.push(s)};
+ const session=new Session(controller,guard,f.channels,network,()=>{},()=>{});
+ session.reset(f.address);await session.enroll();
+ const tick=()=>{
+   assert.equal(f.timers.size,1);
+   const [id,fire]=[...f.timers][0];f.timers.delete(id);fire();
+ };
+ guard.foreground=false;tick();assert.equal(f.timers.size,0);
+ guard.foreground=true;session.check('foreground');session.check('foreground');
+ tick();
+ assert.equal(f.scripts.filter(v=>v.includes('check("tick")')).length,1);
+ assert.equal(f.timers.size,1);
+ session.stop();assert.equal(f.timers.size,0);
+});
+
+test('a transient Harmony route outage does not replace a page error or move the chat viewport',async()=>{
+ const f=fixture();await f.channels.init({});await f.channels.enroll(f.address,f.current);
+ const guard=new (load('DocumentGuard',f.c))();guard.navigate(f.address);
+ const source=fs.readFileSync('mobile/harmony/entry/src/main/ets/pages/Index.ets','utf8');
+ const field=source.slice(source.indexOf('  private channel: ChannelSession'),source.indexOf('  private channelChanged('));
+ load('ChannelSession',f.c);
+ vm.runInContext(stripTypeScriptTypes('class Page { '+field+' };globalThis.Page=Page;'),f.c);
+ Object.assign(f.c.Page.prototype,{guard,channels:f.channels,network:{available:true}});
+ const notices=[],page=new f.c.Page();
+ Object.assign(page,{guard,webReady:true,errorText:'',recoveryOpen:false,animate:fn=>fn(),toast:s=>notices.push(s)});
+ page.channel.reset(f.address);
+ assert.equal(page.channel.command('unreachable'),'ok');
+ assert.equal(page.errorText,'');assert.equal(notices.length,1);
+ page.errorText='HTTPS 证书校验失败';page.recoveryOpen=true;
+ page.channel.command('unreachable');page.channel.command('traffic:92');
+ assert.equal(page.errorText,'HTTPS 证书校验失败');assert.equal(page.recoveryOpen,true);
+ guard.foreground=false;page.channel.command('unreachable');
+ assert.equal(notices.length,1);
 });

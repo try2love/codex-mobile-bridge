@@ -131,7 +131,7 @@ class SshIsolationTests(unittest.TestCase):
             return True
         bridge.ipc.activate.side_effect = activate
         self.assertIs(bridge.reconnect_session('fixture', ssh_desktop=True), session)
-        bridge.session.assert_called_with('fixture', background=True, attach=False)
+        bridge.session.assert_called_with('fixture', background=True, attach=False, refresh_questions=True)
         self.assertFalse(bridge.reconnect_pending)
 
     def test_remote_history_skips_unchanged_window_and_keeps_pre_read_revision(self):
@@ -141,6 +141,18 @@ class SshIsolationTests(unittest.TestCase):
         store.history.assert_not_called()
         self.assertEqual(SessionStore.history_if_changed(store, 'id', 'v1', 4, 12), ('v2', ['item']))
         store.history.assert_called_once_with('id', turn_limit=4, item_limit=12)
+
+    def test_remote_recent_limits_only_large_rollouts_and_still_checks_revisions(self):
+        for size, threshold, expected in ((99, 100, 4), (100, 100, 1), (101, None, 4)):
+            with self.subTest(size=size, threshold=threshold):
+                revision = [1, 2, size, 3, 4]
+                store = SimpleNamespace(history_revision=Mock(return_value=revision),
+                                        history=Mock(return_value=['item']))
+                self.assertEqual(SessionStore.history_if_changed(store, 'id', None, 4, 12, threshold),
+                                 (revision, ['item']))
+                self.assertEqual(SessionStore.history_if_changed(store, 'id', revision, 4, 12, threshold),
+                                 (revision, None))
+                store.history.assert_called_once_with('id', turn_limit=expected, item_limit=12)
 
     def test_remote_open_and_timeline_share_one_origin_lookup(self):
         entered, release = threading.Event(), threading.Event()

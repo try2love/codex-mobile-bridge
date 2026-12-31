@@ -1,4 +1,4 @@
-# Agent Note: 网页对话框打开期间隐藏手机原生菜单
+# Agent Note: 手机原生菜单与网页弹层的层级
 
 Status: implemented
 
@@ -8,9 +8,9 @@ Status: implemented
 
 ## 决策
 
-共享手机脚本观察文档中是否存在 `dialog[open]`。只要至少一个对话框打开，就发送带令牌作用域的 `codexbridge-modal:` 提示，值为 `open`；全部关闭时发送 `closed`。普通 DOM 变化只在状态转换时发送；页面重新获得焦点或可见时重新发送当前状态。该契约依据对话框状态，因此动态插入和未来新增的对话框无需宿主维护其 ID 即可参与。
+共享手机脚本观察文档中是否存在 `dialog[open]`。带令牌的 `codexbridge-modal:` 在普通弹层打开时发送 `open`，沉浸式弹层带 `data-mobile-immersive="true"` 时发送 `immersive`，全部关闭时发送 `closed`。普通 DOM 变化只在状态转换时发送；页面重新获得焦点或可见时重新发送当前状态。该契约依据对话框状态，因此动态插入和未来新增的对话框无需宿主维护其 ID 即可参与。
 
-Android 和 iOS 只接受来自当前 WebView、预期 origin 和当前令牌的信号。收到 `open` 时，宿主隐藏并禁用原生菜单；收到 `closed` 时恢复菜单，导航则重置菜单状态。该信号是临时 UI 状态，不是设置。[对话框背景关闭笔记](../feature/2026-10-16-dialog-backdrop-dismissal.md)约定背景手势如何关闭 HTML 对话框；本笔记约定任意对话框仍打开时的原生覆盖层行为。
+Android、iOS 和鸿蒙只接受来自当前 WebView、预期 origin 和当前令牌的信号。普通弹层下的菜单留在原位并变暗，沉浸式图片中隐藏菜单。两种状态都停用操作和读屏访问。全部关闭或导航到新文档时恢复。该信号是临时 UI 状态，不是设置。[对话框背景关闭笔记](../feature/2026-10-16-dialog-backdrop-dismissal.md)约定背景手势如何关闭 HTML 对话框；本笔记约定任意对话框仍打开时的原生覆盖层行为。
 
 ## 备选方案
 

@@ -37,6 +37,13 @@ def workspace_trust_rejection(message):
         r'(?: \[ccdErrorCategory:trust_required\])?', message) is not None
 
 
+class ModelRequestFailed(BridgeUnavailable):
+    """The renderer returned an API error. Read the selection back before settling it."""
+    def __init__(self, seq, status):
+        super().__init__(f'模型服务请求失败（HTTP {status}）')
+        self.seq = seq
+
+
 class FileDesktop:
     def _known_start_rejection(self, reply):
         request = self._request_packet()
@@ -263,6 +270,11 @@ class FileDesktop:
                 if reply.get('seq') == seq and reply.get('done') is True:
                     if 'error' in reply:
                         acknowledged = method not in MUTATIONS or self._known_start_rejection(reply)
+                        if method == 'setModel':
+                            api = re.match(r"(?:Error invoking remote method '[^'\n]*setModel': )?"
+                                           r"(?:Error: )?API Error:\s+([45]\d\d)\b", str(reply['error']))
+                            if api:
+                                raise ModelRequestFailed(seq, api[1])
                         if (method == 'mobileDetail' and reply.get('historyPageTooLarge') is True
                                 and len(args) > 1 and isinstance(args[1], dict) and 'historyLimit' in args[1]):
                             raise HistoryPageTooLarge(str(reply['error']))

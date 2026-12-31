@@ -23,13 +23,14 @@ function runI18nTests(){
     check($('chat-title').textContent==='中文聊天内容'&&$('approvals').textContent.includes('原问题保持'),'Chat title and question are not translated');
     check($('message').value==='保留消息草稿','Message draft survives');
     check(messageContent()===content,'Markdown and formulas are not rerendered');
-    submittedRequestIds.add('i18n-question');change('zh');
+    const approval=$('approvals').firstElementChild;
+    codexReceipts.finish(codexReceipts.begin(approval),'accepted',$('approvals'));change('zh');
     check(BridgeI18n.t('')==='', 'Empty UI text stays empty');
     check($('approvals').querySelector('h3').textContent==='问题','Controls switch back to Chinese');
     check($('approvals').querySelector('button').disabled,'Submitted approval stays disabled after language change');
     check(requests===0,'Switching languages sends no requests');
   }finally{
-    window.fetch=originalFetch;submittedRequestIds.delete('i18n-question');change(previous);$('message').value=originalDraft;
+    window.fetch=originalFetch;renderApprovals([]);change(previous);$('message').value=originalDraft;
     state=originalState;catalogStarted=originalCatalogStarted;
     if(fixtureWorkbench)workbench.sessions.delete(fixtureWorkbench.key);
     workbench.current=originalWorkbench;workbench.paint();approvalStamp='';

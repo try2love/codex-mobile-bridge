@@ -16,6 +16,18 @@ from bridge.clients.errors import BridgeUnavailable
 from bridge.platforms import antigravity_lifecycle as native
 
 
+class CliServiceTests(unittest.TestCase):
+    def test_launch_only_if_the_cli_advertises_service_commands(self):
+        with patch.object(native.subprocess, 'run') as run:
+            run.return_value = SimpleNamespace(returncode=0, stdout=b'--no-server Start and stop local server')
+            with self.assertRaises(ValueError):
+                native.cli_service({'executable': 'agy'}, 'start')
+            self.assertEqual([call.args[0] for call in run.call_args_list], [['agy', '--help']])
+            run.return_value.stdout = b'  server  Manage CLI server (start, status, stop, restart, run)'
+            native.cli_service({'executable': 'agy'}, 'start')
+            self.assertEqual(run.call_args.args[0], ['agy', 'server', 'start'])
+
+
 class NativeIdleTests(unittest.TestCase):
     def setUp(self):
         self.cli = AntigravityCli()
@@ -155,7 +167,12 @@ class SwitchTests(unittest.TestCase):
     def test_shared_manager_routes_switch_and_preserves_configuration(self):
         from bridge.clients.manager import DesktopSessions
         configuration = {'enabled': {'antigravity': True}, 'phoneBinding': 'keep', 'draft': 'keep'}
+        self.store.public.return_value = {'accounts': [{'id': 'saved'}], 'activeIds': ['saved']}
+        self.store.reminder_identity.return_value = 'antigravity:fixture'
+        monitor = Mock()
+        monitor.quota_marker.return_value = {'quotaNumber': 7}
         manager = SimpleNamespace(adapters={'antigravity': self.adapter},
+                                  bridge=SimpleNamespace(accounts=SimpleNamespace(monitor=monitor)),
                                   account_stores={('antigravity', str(self.adapter.home)): self.store},
                                   client_lock=threading.RLock(), _changing=lambda *a: nullcontext(),
                                   _descriptor=Mock(return_value={'installations': {}}),
@@ -164,6 +181,9 @@ class SwitchTests(unittest.TestCase):
         manager._require_login_idle = Mock()
         value = DesktopSessions.client_accounts(manager, 'antigravity', {'operation': 'switch', 'id': 'saved'})
         self.assertEqual(value['provider'], 'antigravity')
+        monitor.quota_marker.assert_called_once_with('antigravity:fixture')
+        self.assertEqual(value['accounts'], [{'id': 'saved', 'quotaNumber': 7}])
+        self.assertEqual(value['activeIds'], ['saved'])
         self.store.restore.assert_called_once_with('saved')
         self.native.stop.assert_called_once_with(self.plan)
         self.assertIsNone(manager.client_cache)
@@ -215,6 +235,22 @@ class ProcessScopeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 native.bind_server(plan, {'identity': self.rows[42]})
             self.platform.quit_application.assert_not_called()
+
+    def test_explicit_quit_ignores_a_separate_instance_but_account_switch_still_refuses_it(self):
+        self.rows[43] = {'pid': 43, 'parent': 1, 'image': 'another-app', 'birth': 'three'}
+        self.pids.append(43)
+        with patch.object(native.sys, 'platform', 'darwin'):
+            with self.assertRaises(ValueError):
+                self.prepare()
+            plan = native.prepare(self.descriptor, surface='app')
+            self.assertEqual(plan['writers'], {41, 42})
+            native.bind_server(plan, {'identity': self.rows[42]})
+            with self.assertRaises(ValueError):
+                native.bind_server(plan, {'identity': self.rows[43]})
+            self.platform.quit_application.side_effect = lambda *a, **kw: self.pids.__setitem__(slice(None), [43])
+            native.stop(plan)
+            self.platform.quit_application.assert_called_once_with(str(self.exe), pids=[41])
+            self.assertEqual(self.pids, [43])
 
     def test_cli_ide_or_unrelated_server_does_not_join_app_tree(self):
         for image in ('agy', 'Antigravity IDE', 'language_server_other'):

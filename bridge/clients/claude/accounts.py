@@ -545,13 +545,21 @@ class ClaudeAccounts:
                     return self.api_credentials(active[0]['id'])
         raise ValueError('当前接入暂不支持单独生成建议')
 
-    def api_credentials(self, identifier):
-        """Private model-draft lookup; never expose the stored key to the editor."""
+    def api_credentials(self, identifier, *, current=False):
+        """Read only a static gateway secret for a private provider request."""
         with self.lock:
-            row, snapshot = self._account(identifier)
-            if row['kind'] != 'api' or not self.edit(identifier).get('api'):
-                raise ValueError('请选择已保存的 API 接入')
-            config = _json(snapshot/'gateway.json')['config']
+            if current:
+                kind, _, gateway = self._current()
+                if kind != 'api' or not gateway:
+                    raise ValueError('账号身份已变化，请刷新列表')
+                config = gateway['config']
+                if config.get('inferenceCredentialKind', 'static') != 'static' or not config.get('inferenceGatewayApiKey'):
+                    return {}
+            else:
+                row, snapshot = self._account(identifier)
+                if row['kind'] != 'api' or not self.edit(identifier).get('api'):
+                    raise ValueError('请选择已保存的 API 接入')
+                config = _json(snapshot/'gateway.json')['config']
             return {'baseUrl': config['inferenceGatewayBaseUrl'], 'apiKey': config['inferenceGatewayApiKey'],
                     'apiFormat': 'anthropic-messages', 'authScheme': config.get('inferenceGatewayAuthScheme', 'bearer')}
 

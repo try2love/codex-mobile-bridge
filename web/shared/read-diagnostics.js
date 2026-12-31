@@ -10,6 +10,8 @@ window.BridgeReadDiagnostics=(()=>{
     'cancelled','timeout','failed','decode-failed','http-error','fetch','headers','decoded',
     'skipped','discarded','no-page','scan','preview','pending','empty','render','offline-read',
     'state-check','state-confirmed','state-unavailable','history-timeout','cache-hit','auth-lost','fallback',
+    'runtime-started','runtime-ready','runtime-confirmed','runtime-timeout',
+    'release-check','release-failed',
   ]);
   const modes=new Set(['recent','body','older','range','process','timeline','detail','changes','route']);
   const sources=new Set(['manual','live']);

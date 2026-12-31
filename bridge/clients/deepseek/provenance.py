@@ -14,6 +14,8 @@ import tempfile
 
 PROTOCOL = 1
 SUPPORTED_REVISIONS = (9, 10, 11, 12, 13)
+# Order compatible fixes independently of the wire handshake shared by other gateways.
+SOURCE_REVISION = 1
 
 
 class ProvenanceError(ValueError):
@@ -85,7 +87,7 @@ def read_receipt(home, directory):
     if (not isinstance(value, dict) or value.get('schema') != 1 or
             not isinstance(value.get('installationId'), str) or not value['installationId'] or
             not isinstance(value.get('source'), dict) or type(value.get('protocol')) is not int or
-            type(value.get('revision')) is not int):
+            type(value.get('revision')) is not int or type(value['source'].get('revision', 0)) is not int):
         raise ProvenanceError('Harness 来源登记格式无效，尚未修改配置')
     return value
 
@@ -104,12 +106,12 @@ def verify(home, directory, entry, credentials, content):
     source, protocol = packaged_source()
     if digest == source_digest(source):
         return {'schema': 1, 'identity': identity(home, directory, entry, credentials),
-                'source': {'sha256': digest}, **protocol}
+                'source': {'sha256': digest, 'revision': SOURCE_REVISION}, **protocol}
     raise ProvenanceError('Harness 旧接入缺少来源记录，请退出 DSH 后预览修复；尚未修改配置')
 
 
 def write_receipt(home, directory, entry, credentials, content, *, protocol, revision,
-                  previous=None, pending_endpoint=None):
+                  previous=None, pending_endpoint=None, source_revision=SOURCE_REVISION):
     """Installer-only: content must be the trusted artifact it just installed.
 
     A checkpoint instead passes the bytes and protocol of its already verified
@@ -129,6 +131,8 @@ def write_receipt(home, directory, entry, credentials, content, *, protocol, rev
     value = {'schema': 1, 'installationId': (previous or {}).get('installationId') or secrets.token_hex(16),
              'identity': identity(home, directory, entry, credentials),
              'source': {'sha256': source_digest(content)}, 'protocol': protocol, 'revision': revision}
+    if source_revision:
+        value['source']['revision'] = source_revision
     if pending_endpoint is not None:
         value['pendingEndpoint'] = pending_endpoint
     if path.exists() and read_receipt(home, directory) == value:
@@ -161,7 +165,7 @@ def checkpoint(adapter):
         raise ProvenanceError('Harness 接入在登记期间变化，请重新检查')
     return write_receipt(adapter.home, directory, entry, credentials, content,
                          protocol=previous['protocol'], revision=previous['revision'], previous=previous,
-                         pending_endpoint=previous.get('pendingEndpoint'))
+                         pending_endpoint=previous.get('pendingEndpoint'), source_revision=previous['source'].get('revision'))
 
 
 def checkpoint_configurations(files, data):

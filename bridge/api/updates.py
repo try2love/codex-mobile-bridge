@@ -1,4 +1,4 @@
-"""Authenticated invalidations; data and mutations stay on their existing routes."""
+"""Authenticated changes and conditional text edits for an explicitly followed session."""
 import hmac
 import json
 import re
@@ -18,7 +18,7 @@ UUID = re.compile(r'[0-9a-f-]{36}')
 PROVIDERS = {'codex', 'claude', 'deepseek', 'zcode', 'antigravity'}
 KINDS = {
     'clients': set(), 'notifications': set(), 'quota-continuation': set(), 'display-preferences': set(), 'activity': {'hosts'},
-    'list': {'provider', 'entry'},
+    'list': {'provider', 'entry'}, 'workspace': {'watch'},
     **{kind: {'provider', 'entry', 'host', 'id'} for kind in ('session', 'queue', 'agents')},
     'terminal': {'provider', 'entry', 'host', 'id', 'terminal', 'mode'},
 }
@@ -32,11 +32,24 @@ def parse_specs(body):
     values = body.get('specs') if isinstance(body, dict) and set(body) == {'specs'} else None
     if not isinstance(values, list) or not 1 <= len(values) <= 16:
         raise ValueError('Invalid update subscription count')
+    following = False
+    workspace = False
     for spec in values:
         kind = spec.get('kind') if isinstance(spec, dict) else None
-        if not isinstance(kind, str) or kind not in KINDS or set(spec) != KINDS[kind] | {'kind'}:
+        extra = set()
+        if kind == 'session' and 'follow' in spec:
+            if following or not isinstance(spec['follow'], str) or not re.fullmatch('[0-9a-f]{24}', spec['follow']):
+                raise ValueError('Invalid foreground session')
+            extra.add('follow')
+            following = True
+        if not isinstance(kind, str) or kind not in KINDS or set(spec) != KINDS[kind] | {'kind'} | extra:
             raise ValueError('Invalid update subscription')
         if kind in ('clients', 'notifications', 'quota-continuation', 'display-preferences'):
+            continue
+        if kind == 'workspace':
+            if workspace or not isinstance(spec['watch'], str) or not re.fullmatch('[0-9a-f]{32}', spec['watch']):
+                raise ValueError('Invalid workspace subscription')
+            workspace = True
             continue
         if kind == 'activity':
             groups = spec['hosts']
@@ -68,6 +81,30 @@ def parse_specs(body):
                 not isinstance(spec['terminal'], str) or not UUID.fullmatch(spec['terminal'])):
             raise ValueError('Invalid update terminal scope')
     return values
+
+
+def _reply(handler, follow, cursor, auth, address):
+    server = handler.server
+    reader = follow.reader
+    base = reader and reader.base
+    if not base or base.cursor == cursor or server.updates_closed.is_set():
+        return None
+    result = server.updates.delta(follow, reader, cursor)
+    if not result or follow.reader is not reader or follow.cursor(follow.source.state) != cursor:
+        return None
+    (current, delta), page = result
+    # A change in the underlying app, device binding or login during projection
+    # can never authorize a final payload on the old stream.
+    session = handler.login_session()
+    if (not session or not hmac.compare_digest(session['csrf'], auth['csrf']) or
+            handler.headers.get('Host') not in server.hosts or not server.auth.permitted(address) or
+            server.updates_closed.is_set() or server.updates.closed):
+        return None
+    scope = reader.view.scope
+    server.recent_windows.remember(scope, page, current.frame)
+    with reader.lock:
+        reader.base = current
+    return delta, (scope[0], scope[2] or scope[1], scope[3], scope[4])
 
 
 def serve(handler, write, auth, *, specs=None):
@@ -133,6 +170,8 @@ def serve(handler, write, auth, *, specs=None):
             handler.end_headers()
             server.release_request_slot()
 
+        follows = {i: server.updates.follow({k: v for k, v in spec.items() if k != 'follow'}, owner, spec['follow'], wake)
+                   for i, spec in enumerate(specs) if 'follow' in spec}
         previous, heartbeat = [0] * len(sources), time.monotonic()
         while not server.updates_closed.is_set() and not server.updates.closed:
             session = server.auth.get(token)
@@ -143,12 +182,14 @@ def serve(handler, write, auth, *, specs=None):
                 break
             wake.clear()
             now = time.monotonic()
-            changed, unavailable = [], []
+            changed, unavailable, heads = [], [], {}
             for index, (_, source) in enumerate(sources):
                 revision, failed = source.state
                 if revision != previous[index]:
                     previous[index] = revision
                     (unavailable if failed else changed).append(index)
+                    if not failed and follows.get(index):
+                        heads[index] = {'cursor': follows[index].cursor((revision, failed))}
             if changed or unavailable:
                 if not ws and not write:
                     if unavailable:
@@ -156,8 +197,20 @@ def serve(handler, write, auth, *, specs=None):
                     handler.wfile.write(b'data: changed\n\n')
                     heartbeat = now + 12
                     continue
-                data = json.dumps({'changed': changed, 'unavailable': unavailable}, separators=(',', ':')).encode('ascii')
+                event = {'changed': changed, 'unavailable': unavailable}
+                reply = None
+                if heads:
+                    event['heads'] = heads
+                    if not supplied and len(changed) == 1 and not unavailable:
+                        index = changed[0]
+                        reply = _reply(handler, follows[index], heads[index]['cursor'], auth, address)
+                        if reply:
+                            heads[index]['delta'] = reply[0]
+                data = json.dumps(event, separators=(',', ':')).encode('ascii')
                 handler.wfile.write(websocket.frame(1, data) if ws else b'data: ' + data + b'\n\n')
+                if reply:
+                    handler.record_session_bytes(len(data), reply[0], stream_meter=reply[1])
+                    del reply, data, event
                 heartbeat = now + 12
             elif now >= heartbeat:
                 handler.wfile.write(websocket.frame(1, b'{"heartbeat":true}') if ws else b': heartbeat\n\n')

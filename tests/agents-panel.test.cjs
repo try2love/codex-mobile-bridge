@@ -32,7 +32,7 @@ function fixture(){
     stopTask:async(session,taskId)=>{stops.push({session,taskId});return {status:'accepted'};},
   };
   const context=vm.createContext({
-    window:{BridgeClipboard:{copy(){}}},
+    window:{BridgeClipboard:{copy(){}},BridgeProcessIcons:{create:()=>new Node('svg'),agentSymbol:()=>new Node('svg')}},
     BridgeI18n:i18n,ClientIdentity,FloatingPanel,AbortController,URLSearchParams,
     renderMarkdown:(el,text)=>{el.textContent=text;},
   });

@@ -84,6 +84,29 @@ def inspect_client(descriptor):
     return _process_state(descriptor, app, pids, commands)
 
 
+def desktop_owner(descriptor, previous=None):
+    """Match a signed renderer to a current, profile-scoped process generation.
+
+    Only the birth check can reuse a PID. Discovery after a process change must
+    reapply profile selection, even when the kernel has recycled that PID.
+    """
+    platform = native_desktop(sys.platform)
+    executable = descriptor['executable']
+    if previous:
+        pid, start = previous
+        if platform.process_started_at(pid, executable) == start:
+            return previous
+    state = inspect_client(descriptor)
+    if state['unknown'] or len(state['mainPids']) > 1:
+        raise ValueError('无法确认唯一的桌面主进程')
+    if state['mainPids']:
+        pid = state['mainPids'][0]
+        start = platform.process_started_at(pid, executable)
+        if start and start <= time.time():
+            return (pid, start)
+        raise ValueError('桌面进程刚刚发生变化')
+
+
 def inspect_clients(descriptors):
     """Batch display state only; no snapshot is retained for a later operation."""
     apps = {}

@@ -24,7 +24,7 @@ let listHostIds=[];
 let sourceFilterStamp='';
 let chatTimeline=null,reconnectFailure=null;
 const dismissedHostFaults=new Map();
-const submittedRequestIds=new Set();
+let codexReceipts;
 const sessionActivity=new SessionActivity();
 const recentInteractions=new Map();
 function bumpRecency(id,host,at=Date.now()){
@@ -110,13 +110,16 @@ async function api(path,body,signal,authCurrent,onlineOnly=false,chatRead,{optio
   const trace=selected?globalThis.window?.BridgeReadDiagnostics?.request(chatRead):null;
   const navigation=body===undefined||path==='/api/activity'?globalThis.window?.BridgePageLifecycle?.read(signal,selected):null;
   if(navigation)signal=navigation.signal;
+  const wait=operation=>navigation?.wait?navigation.wait(operation):operation;
+  const action=body!==undefined&&typeof path==='string'&&/\/(?:send|respond|stop|stop-task|continue-task|delivery|side-chat|create-side-chat|goal\/cancel)$/.test(path.split('?')[0]);
+  const release=selected||action?globalThis.window?.BridgePageLifecycle?.prioritize?.():null;
   try{
     navigation?.check();
     const options={signal,credentials:'same-origin',cache:'no-store',headers:{}};
     if(body!==undefined){options.method='POST';options.headers={'Content-Type':'application/json','X-CSRF-Token':csrf};options.body=JSON.stringify(body);}
     let response;
     trace?.('fetch');
-    try{response=await fetch(hostUrl(path),options);}
+    try{response=await wait(fetch(hostUrl(path),options));}
     catch(error){
       navigation?.check();
       if(!optional&&!signal?.aborted&&error.name!=='AbortError'){
@@ -134,7 +137,7 @@ async function api(path,body,signal,authCurrent,onlineOnly=false,chatRead,{optio
       if(path==='/api/auth'||!fallback)globalThis.window?.BridgeMobileHandoff?.unreachable();
     }
     let data;
-    try{data=await response.json();}catch(error){navigation?.check();trace?.('decode-failed',response.status);throw Object.assign(error,{status:response.status});}
+    try{data=await wait(response.json());}catch(error){navigation?.check();trace?.('decode-failed',response.status);throw Object.assign(error,{status:response.status});}
     navigation?.check();
     trace?.('decoded',response.status);
     if(path==='/api/auth'&&response.ok&&data?.deviceProof&&globalThis.window?.BridgeDevice){
@@ -163,11 +166,11 @@ async function api(path,body,signal,authCurrent,onlineOnly=false,chatRead,{optio
   }catch(error){
     trace?.(error?.code==='chat_read_timeout'?'timeout':signal?.aborted?'cancelled':error?.status?'http-error':'failed',error?.status);
     throw error;
-  }finally{navigation?.release();}
+  }finally{release?.();navigation?.release();}
 }
 const workbench=window.BridgeWorkbench=new Workbench({chat:$('chat'),request:api,csrf:()=>csrf,notify:toast,onUnauthorized:authLost,openChat,composer:$('message'),onReference:()=>window.BridgePresentation?.openChat()});
 // Account quota is shared display data; automatic continuation has its own fresh preflight.
-let codexQuotaDialog=null;
+let codexQuotaDialog=null,codexBalanceDialog=null;
 function codexOfflineReadRoute(){
   return currentId&&currentHost?{provider:'codex',host:currentHost,session:currentId}:null;
 }
@@ -180,7 +183,7 @@ function renderCodexOfflineQuota(){
   const route=codexOfflineReadRoute(),reads=window.BridgeOfflineReads;
   if(!route||!reads?.active()||$('app').hidden||!$('app').classList.contains('chat-open')||!isCodexClient(clientNavigation.provider))return;
   const groups=reads.snapshot(route,state?.draftAccountIdentity)?.quota?.value?.groups||[];
-  codexQuota.root.hidden=false;codexQuota.root.disabled=false;
+  codexQuota.root.hidden=codexQuota.root.disabled=!QuotaDisplay.hasReadings([],{groups});
   QuotaDisplay.renderTool(codexQuota.root,QuotaDisplay.accountWindows({visible:true,limits:groups}),{stale:!!groups.length});
 }
 const codexQuota=new AccountQuotaIndicator({
@@ -201,17 +204,22 @@ const codexQuota=new AccountQuotaIndicator({
     else saveCodexOfflineQuota();
     if($('model-dialog').open)renderCodexQuota();
     if(codexQuotaDialog?.root.open){if(codexQuotaDialog.scope!==codexQuota.key)codexQuotaDialog.close();else renderCodexQuotaDetails();}
+    if(codexBalanceDialog?.root.open&&(!codexQuota.value?.apiBalance||codexBalanceDialog.scope!==codexQuota.key))codexBalanceDialog.close();
     composerToolbar?.requestSync();
   }
 });
 codexQuota.root.id='quota-button';$('model-button').after(codexQuota.root);
 function saveCodexOfflineQuota(){
   const reads=window.BridgeOfflineReads,value=codexQuota.value,context=codexQuota.context(),route=codexOfflineReadRoute();
-  if(reads&&context&&value?.visible&&!codexQuota.error&&codexQuota.key===context.key&&route?.host===context.host)
+  if(reads&&context&&value?.visible&&!value.apiBalance&&!codexQuota.error&&codexQuota.key===context.key&&route?.host===context.host)
     reads.save(route,state?.draftAccountIdentity,'quota',{value:{groups:value.limits||[]}},value.updatedAt);
 }
 function renderCodexQuota(){
   const root=$('model-quota-summary'),value=codexQuota.value;
+  if(value?.apiBalance){
+    const balance=el('button','tool-button',t('查看剩余额度'));
+    balance.type='button';balance.onclick=openCodexQuota;root.replaceChildren(balance);return;
+  }
   QuotaDisplay.summary(root,{groups:value?.visible?value.limits:[],checkedAt:value?.updatedAt,status:codexQuota.error?'stale':'ready'});
   if(codexQuota.error)root.append(el('p','error',codexQuota.error));
   if(value?.visible){const refresh=el('button','tool-button',t('刷新额度'));refresh.type='button';refresh.disabled=codexQuota.loading;refresh.onclick=()=>codexQuota.refresh(true);root.append(refresh);}
@@ -222,6 +230,14 @@ function renderCodexQuotaDetails(){
 function openCodexQuota(){
   if(window.BridgeOfflineReads?.active())return openCodexOfflineRead('quota');
   if(codexQuota.root.hidden)return;
+  if(codexQuota.value?.apiBalance){
+    const context=codexQuota.context();
+    if(!context||codexBalanceDialog?.root.open)return;
+    const path='/api/accounts/account'+(context.host==='local'?'':'?entry='+encodeURIComponent(context.host));
+    codexBalanceDialog=QuotaDisplay.openBalance(refresh=>api(path,{operation:'balance',refresh}),
+      ()=>codexQuota.context()?.key===context.key&&codexQuota.value?.apiBalance);
+    codexBalanceDialog.scope=context.key;return;
+  }
   codexQuotaDialog ||= new QuotaDetailsDialog({refresh:()=>codexQuota.refresh(true)});codexQuotaDialog.scope=codexQuota.key;renderCodexQuotaDetails();codexQuotaDialog.show();codexQuota.refresh();
 }
 
@@ -441,7 +457,7 @@ function confirmPhone(auth){
   schedule();
 }
 function clearQuoteComposer(){if(typeof codexQuotes!=='undefined')codexQuotes?.reset();}
-function showLogin(passwordless=false,status){window.BridgeOfflineComposer?.suspend();sessionPins.suspend();renderCodexContext(null);clearQuoteComposer();if(typeof ChatTimeline!=='undefined')ChatTimeline.clearCache?.();else window.BridgeChatHistoryCache?.forget();draftGateway='';codexDraftScope=null;clearCodexProvisionalDrafts();codexActiveAccountId=undefined;window.BridgeDownloads?.clear();$('mobile-binding-status').hidden=true;if(typeof codexCliAccessPanel!=='undefined')codexCliAccessPanel?.clear();claudeCliAccessPanel?.clear();if(window.BridgeCloudWeb){location.replace('/');return;}if(window.BridgeSharedRelay){location.replace((window.BridgeRelayBase||'')+'/relay/');return;}desktopSessions.clear();clientNavigation.clear?.();modelCatalogGeneration++;modelCatalogs.clear();catalogData.models=null;catalogResults.models=null;catalogTasks.models=null;workbench.reset();if(typeof accountsPanel!=='undefined')accountsPanel?.clear();chatTimeline?.dispose();chatTimeline=null;document.querySelectorAll('dialog[open]').forEach(d=>d.close());$('app').hidden=true;$('login').hidden=false;$('credentials').hidden=passwordless;$('noauth').hidden=!passwordless;$('username').required=!passwordless;$('password').value='';$('remember-login').parentElement.hidden=passwordless||BridgeHost.isNativeApp();$('login-attempts').hidden=passwordless;renderLoginStatus(status);if(window.BridgeBootstrap)window.BridgeBootstrap.ready();else $('bootstrap-status').hidden=true;}
+function showLogin(passwordless=false,status){codexReceipts?.clear();approvalStamp='';window.BridgeOfflineComposer?.suspend();sessionPins.suspend();renderCodexContext(null);clearQuoteComposer();if(typeof ChatTimeline!=='undefined')ChatTimeline.clearCache?.();else window.BridgeChatHistoryCache?.forget();draftGateway='';codexDraftScope=null;clearCodexProvisionalDrafts();codexActiveAccountId=undefined;window.BridgeDownloads?.clear();if(typeof codexCliAccessPanel!=='undefined')codexCliAccessPanel?.clear();claudeCliAccessPanel?.clear();if(window.BridgeCloudWeb){location.replace('/');return;}if(window.BridgeSharedRelay){location.replace((window.BridgeRelayBase||'')+'/relay/');return;}desktopSessions.clear();clientNavigation.clear?.();modelCatalogGeneration++;modelCatalogs.clear();catalogData.models=null;catalogResults.models=null;catalogTasks.models=null;workbench.reset();if(typeof accountsPanel!=='undefined')accountsPanel?.clear();chatTimeline?.dispose();chatTimeline=null;document.querySelectorAll('dialog[open]').forEach(d=>d.close());$('app').hidden=true;$('login').hidden=false;$('credentials').hidden=passwordless;$('noauth').hidden=!passwordless;$('username').required=!passwordless;$('password').value='';$('remember-login').parentElement.hidden=passwordless||BridgeHost.isNativeApp();$('login-attempts').hidden=passwordless;renderLoginStatus(status);if(window.BridgeBootstrap)window.BridgeBootstrap.ready();else $('bootstrap-status').hidden=true;}
 async function start(pairingToken=null){
   if(window.OfflineChatReader?.cold){
     const archive=await window.OfflineChatReader.openArchive();
@@ -478,7 +494,6 @@ async function refreshComputer(verified){
   $('connected-computer').dataset.deviceName=verified?.computer?.name||fallback;
   $('computer-name').textContent=$('connected-computer').title=$('connected-computer').dataset.deviceName;
   try{const auth=verified?.computer?verified:await api('/api/auth');if(!auth.authenticated||$('app').hidden)return;
-    const binding=$('mobile-binding-status');binding.hidden=!auth.trustedDevice;binding.setAttribute('data-i18n','此手机已绑定，可在电脑网关的“登录设备”中解除绑定。');binding.textContent=t('此手机已绑定，可在电脑网关的“登录设备”中解除绑定。');
     const name=auth.computer?.name||fallback;$('connected-computer').dataset.deviceName=name;$('computer-name').textContent=name;
     $('connected-computer').title=[name,auth.computer?.platform,fallback].filter(Boolean).join(' · ');
   }catch{/* Older or temporarily unavailable gateways keep the connected address. */}
@@ -511,7 +526,7 @@ async function enter(authInfo,{preview=false}={}){
     $('transfer-usage').hidden=!window.BridgeChatSyncCache?.supported();
     if(draftGateway&&draftGateway!==verified.draftIdentity){clearCodexProvisionalDrafts();if(typeof ChatTimeline!=='undefined')ChatTimeline.clearCache?.();}
     draftGateway=verified.draftIdentity||verified.sessionSync?.gatewayId||'';
-    window.BridgeOfflineComposer?.bind(verified,api,proof=>{if(proof.csrf&&proof.csrf!==csrf){csrf=proof.csrf;window.BridgeUpdates?.bind(csrf,authLost,proof.updateTopics);}});
+    window.BridgeOfflineComposer?.bind(verified,api,proof=>{if(proof.csrf&&proof.csrf!==csrf){csrf=proof.csrf;window.BridgeUpdates?.bind(csrf,authLost,proof.updateTopics,proof.initialUpdates);}});
     sessionPins.bind(draftGateway?JSON.stringify([window.BridgeDirect?'direct':window.BridgeRelayBase||location.origin,draftGateway]):'');
     desktopSessions.bindDraftGateway?.(draftGateway);
   }
@@ -519,11 +534,11 @@ async function enter(authInfo,{preview=false}={}){
   if(listIdentity&&listIdentity!==nextListIdentity)renderCodexContext(null);
   listIdentity=nextListIdentity;
   desktopSessions.bindListCache(listIdentity,(window.BridgeCloudWorkbench&&verified.sessionSync?.gatewayId)||verified.instanceId||window.BridgeRelayBase||location.host);
-  const target=clientNavigation.chatTarget?.(chatLink),direct=!!target&&Array.isArray(verified.enabledClients);
+  const target=clientNavigation.chatTarget?.(chatLink),direct=!!target&&!target.route&&Array.isArray(verified.enabledClients);
   clientNavigation.enabledClients=Array.isArray(verified.enabledClients)?verified.enabledClients.slice():null;
   if(codexListEnabled())restoreListSnapshot();
   if(!direct&&desktopSessions.previewCachedList(clientNavigation.provider))clientNavigation.paint();
-  $('login').hidden=true;$('app').hidden=false;if(!preview){window.BridgeUpdates?.bind(csrf,authLost,verified.updateTopics);syncListWatch();document.dispatchEvent(new Event('bridge-authenticated'));}if(window.BridgeBootstrap)window.BridgeBootstrap.ready();else $('bootstrap-status').hidden=true;
+  $('login').hidden=true;$('app').hidden=false;if(!preview){window.BridgeUpdates?.bind(csrf,authLost,verified.updateTopics,verified.initialUpdates);syncListWatch();document.dispatchEvent(new Event('bridge-authenticated'));}if(window.BridgeBootstrap)window.BridgeBootstrap.ready();else $('bootstrap-status').hidden=true;
   const identity=listIdentity,session=csrf;
   const refresh=()=>{
     if($('app').hidden||listIdentity!==identity||csrf!==session)return Promise.resolve();
@@ -595,6 +610,8 @@ if(window.OfflineChatReader){
   $('reconnect').addEventListener('click',event=>{if(offlineReader.enabled){event.preventDefault();event.stopImmediatePropagation();void offlineReader.reconnect();}},true);
   offlineReader.capture=()=>{
     const timeline=isCodexClient(clientNavigation.provider)?chatTimeline:desktopSessions.syncTimeline;
+    // Restoring the first visible row would push the tail down as missing steps arrive.
+    if(timeline?.following&&timeline.atBottom?.())return null;
     const anchor=timeline?.capture();
     if(!anchor)return null;
     const matches=item=>item&&(item.key===anchor.key||item.id!=null&&String(item.id)===anchor.key);
@@ -969,35 +986,61 @@ $('read-diagnostics-copy').onclick=()=>window.BridgeClipboard.copyWithFeedback(
   ()=>$('read-diagnostics-summary').textContent,$('read-diagnostics-copy'),toast);
 let sessionDiagnosticsText='';
 const diagnosticsPath='/api/sessions/diagnostics';
-function diagnosticsSummary(value){
-  const lines=[t('SSH 连接诊断')];
-  for(const host of value.hosts||[]){
-    const location=host.host==='local'?t('此电脑'):t('远端电脑')+' '+(String(host.host).match(/^remote-\d+$/)?.[0].slice(7)||'?'),status=host.status==='ok'?t('可用'):t('不可用');
-    lines.push(location+' · '+status+' · '+t(host.phase==='ssh'?'SSH 连接':host.phase==='store'?'历史读取':'会话发现'));
-    if(host.status==='ok'){
-      const counts=host.counts||{};
-      lines.push([['CLI',counts.cli],['Desktop',counts.desktop],[t('其他来源'),counts.other],[t('可见会话'),counts.visible],[t('已归档'),counts.archived]].map(([name,count])=>name+': '+(Number.isInteger(count)?count:0)).join(' · '));
-    }else if(host.reason)lines.push(t(host.reason==='remote_read_failed'?'远端读取失败':'本机历史读取失败'));
+function renderSessionDiagnostics(value,summary){
+  const hosts=Array.isArray(value.hosts)?value.hosts.slice():[];
+  const needsCheck=hosts.filter(host=>host.status!=='ok').length;
+  const headline=hosts.length?t(needsCheck?'{count} 台电脑需要检查':'可用电脑 {count} 台').replace('{count}',needsCheck||hosts.length):t('暂无检查结果');
+  $('session-diagnostics-status').textContent=headline;
+  const lines=[t('SSH 连接诊断'),headline];
+  hosts.sort((a,b)=>Number(a.status==='ok')-Number(b.status==='ok'));
+  for(const host of hosts){
+    const name=host.host==='local'?t('此电脑'):t('远端电脑')+' '+(String(host.host).match(/^remote-(\d+)$/)?.[1]||'?');
+    const ok=host.status==='ok',state=t(ok?'可用':'不可用');
+    const phase=t(ok?'会话发现完成':host.phase==='ssh'?'SSH 连接失败':host.phase==='store'?'历史读取失败':'会话发现失败');
+    const item=el('details','diagnostic-host'),head=el('summary'),label=el('span');
+    item.open=!ok;item.dataset.state=ok?'ok':'error';
+    label.append(el('strong','',name),el('small','',phase));
+    head.append(label,el('span','diagnostic-state',state));item.append(head);
+    lines.push('',name+'  '+state,phase);
+    if(ok){
+      const grid=el('dl');
+      for(const [key,title] of [['visible','可见会话'],['archived','已归档'],['cli','CLI'],['desktop','Desktop'],['ide','IDE'],['subagent','子智能体'],['other','其他来源']]){
+        const count=host.counts?.[key];
+        if(!Number.isSafeInteger(count)||count<0)continue;
+        const cell=el('div');
+        cell.append(el('dt','',t(title)),el('dd','',String(count)));grid.append(cell);
+        lines.push(t(title)+': '+count);
+      }
+      item.append(grid);
+    }else{
+      const hint=t(host.phase==='ssh'?'请检查远端电脑的网络与 SSH 登录。':'请检查会话目录的读取权限。');
+      item.append(el('p','muted',hint));lines.push(hint);
+    }
+    summary.append(item);
   }
-  return lines.join('\n');
+  return hosts.length?lines.join('\n'):'';
 }
+let diagnosticsRequest=0;
 async function loadSessionDiagnostics(){
+  const request=++diagnosticsRequest;
   const status=$('session-diagnostics-status'),summary=$('session-diagnostics-summary'),error=$('session-diagnostics-error');
-  status.textContent=t('正在读取 SSH 连接诊断…');summary.textContent='';error.textContent='';sessionDiagnosticsText='';
-  $('session-diagnostics-copy').disabled=true;
+  status.textContent=t('正在读取 SSH 连接诊断…');summary.replaceChildren();error.textContent='';sessionDiagnosticsText='';
+  $('session-diagnostics-copy').disabled=$('session-diagnostics-refresh').disabled=true;
   try{
     const value=await api(diagnosticsPath);
-    sessionDiagnosticsText=diagnosticsSummary(value);summary.textContent=sessionDiagnosticsText;
-    status.textContent=t('诊断已更新');$('session-diagnostics-copy').disabled=false;
-  }catch(e){status.textContent='';error.textContent=t(e.message);}
+    if(request!==diagnosticsRequest)return;
+    sessionDiagnosticsText=renderSessionDiagnostics(value,summary);
+    $('session-diagnostics-copy').disabled=!sessionDiagnosticsText;
+  }catch(e){
+    if(request!==diagnosticsRequest)return;
+    status.textContent='';error.textContent=t(e.message);
+  }finally{if(request===diagnosticsRequest)$('session-diagnostics-refresh').disabled=false;}
 }
 $('open-session-diagnostics').onclick=()=>{
   $('appearance-dialog').close();$('session-diagnostics-dialog').showModal();
   const exportLink=$('session-diagnostics-export');
   const nativeUnsupported=BridgeHost.isNativeApp()&&window.BridgeMobileCapabilities?.diagnosticsExport!==true;
   exportLink.hidden=nativeUnsupported;
-  $('session-diagnostics-export-note').hidden=!nativeUnsupported;
-  $('session-diagnostics-export-note').textContent=nativeUnsupported?t('此版本 App 不支持导出文件，请复制摘要或更新 App。'):'';
   loadSessionDiagnostics();
 };
 $('session-diagnostics-refresh').onclick=loadSessionDiagnostics;
@@ -1037,7 +1080,7 @@ function updateCodexOfflineReads(event){
     const snapshot=JSON.stringify([route,reads.snapshot(route,state?.draftAccountIdentity)]);
     if(event?.type==='bridge-offline-composer-change'&&(!reads.sameRoute(route,event.detail?.route)||snapshot===updateCodexOfflineReads.snapshot))return;
     updateCodexOfflineReads.snapshot=snapshot;
-    $('model-dialog').close();codexQuotaDialog?.close();
+    $('model-dialog').close();codexQuotaDialog?.close();codexBalanceDialog?.close();
     $('model-button').disabled=false;
     renderCodexContext(state||{id:currentId});
     composerToolbar?.requestSync();
@@ -1254,9 +1297,12 @@ function messageManagementChanged(recovery){
     if(recovery?.resolved?.some(row=>['accepted','queued'].includes(row.status))&&!composerDrafts.pendingSend(codexDraftScope))$('send-error').textContent='';
     renderQueue(state?.submissions||[]);
     if(!composerDrafts.pendingSend(codexDraftScope)&&$('send-error').textContent===t('上次发送结果尚未确认，请检查聊天记录或先处理未确认记录。'))$('send-error').textContent='';
-  }else if(desktopSessions.sid&&ClientIdentity.family(desktopSessions.provider)==='antigravity'&&recovery?.mutated){
-    desktopSessions.invalidateReads(desktopSessions.provider);
-    desktopSessions.refresh().catch(error=>toast(error));
+  }else if(desktopSessions.sid){
+    desktopSessions.updateComposer();
+    if(ClientIdentity.family(desktopSessions.provider)==='antigravity'&&recovery?.mutated){
+      desktopSessions.invalidateReads(desktopSessions.provider);
+      desktopSessions.refresh().catch(error=>toast(error));
+    }
   }
 }
 const messageManagement=typeof MessageManagementBinding==='function'?new MessageManagementBinding({target:messageManagementTarget,request:api,notify:toast,translate:t,
@@ -1456,7 +1502,13 @@ async function openChat(id,host="local",{fromList=false}={}){
   const openGeneration=++chatOpenGeneration,routeProvider=clientNavigation.provider;
   if(currentId===id&&currentHost===host&&chatTimeline&&!chatTimeline.abort.signal.aborted){
     chatTimeline.openGeneration=openGeneration;
-    workbench.select(workbench.current?.chatId===workbench.current?.id?'chat':'child:'+id);$('app').classList.add('chat-open');renderChatTitle();window.BridgePresentation?.openChat();browserNavigation.sync();reportVisibleChat();return;
+    workbench.select(workbench.current?.chatId===workbench.current?.id?'chat':'child:'+id);
+    $('app').classList.add('chat-open');
+    syncCodexOfflineComposer();
+    // Resume the retained listener before layout and read receipts. The
+    // class observer will see the same selection and reuse its subscription.
+    window.BridgeUpdates?.sync?.();
+    renderChatTitle();window.BridgePresentation?.openChat();browserNavigation.sync();reportVisibleChat();return;
   }
   // The generation already blocks stale renders. Keep the subscription
   // until the new route is resolved and the previous timeline is disposed.
@@ -1485,7 +1537,7 @@ async function openChat(id,host="local",{fromList=false}={}){
     return;
   }
   if(openGeneration!==chatOpenGeneration||clientNavigation.provider!==routeProvider)return;
-  messageActions.dialog.close();workbench.open(id,host,route);saveDraft();chatTimeline?.dispose();codexQuotes?.reset();currentId=id;currentHost=host;refreshEntryAccounts();codexDraftScope=null;codexDraftTouched=false;state=null;catalogStarted=false;workbench.current.access=sessionAccess(listRows.find(row=>row.id===id&&row.host===host)?.access);contextUsageControl.update(null);workModes.open(chatKey(id,host));attachments.open(chatKey(id,host));modelCatalogGeneration++;catalogData={models:null,skills:null};catalogResults={models:null,skills:null};catalogTasks={models:null,skills:null};skillIndex=new Map();skillTotal=0;skillPages=[];skillQuery={q:'',offset:0,limit:200};invalidSkills=new Set();skillRequest++;modelRequest++;modelTarget=null;fastModeControl.reset();$('model-dialog').close();notificationState={available:false,watching:false,notifyOnCompletion:false};notificationRequest++;$('notify-dialog').close();try{selectedSkills=new Set(JSON.parse(!draftGateway?sessionStorage.getItem('skills:'+chatKey(id,host))||'[]':'[]'));}catch{selectedSkills=new Set();}renderSkillPills();approvalStamp='';submittedRequestIds.clear();$('messages').replaceChildren();$('approvals').replaceChildren();$('queued').replaceChildren();$('message').value=!draftGateway?sessionStorage.getItem('draft:'+chatKey(id,host))||'':'';$('send-error').textContent='';renderChatTitle();$('status').textContent=t('连接中');$('welcome').hidden=true;$('chat').hidden=false;$('app').classList.add('chat-open');$('send').disabled=true;if(!browserNavigation.sync({provider:'codex',id,host}))history.replaceState(null,'','#'+id+'~'+encodeURIComponent(host));document.querySelectorAll('.session').forEach(n=>n.classList.toggle('selected',n.dataset.id===id&&n.dataset.host===host));const opening=workbench.current;
+  messageActions.dialog.close();workbench.open(id,host,route);saveDraft();chatTimeline?.dispose();codexQuotes?.reset();currentId=id;currentHost=host;refreshEntryAccounts();codexDraftScope=null;codexDraftTouched=false;state=null;catalogStarted=false;workbench.current.access=sessionAccess(listRows.find(row=>row.id===id&&row.host===host)?.access);contextUsageControl.update(null);workModes.open(chatKey(id,host));attachments.open(chatKey(id,host));modelCatalogGeneration++;catalogData={models:null,skills:null};catalogResults={models:null,skills:null};catalogTasks={models:null,skills:null};skillIndex=new Map();skillTotal=0;skillPages=[];skillQuery={q:'',offset:0,limit:200};invalidSkills=new Set();skillRequest++;modelRequest++;modelTarget=null;fastModeControl.reset();$('model-dialog').close();notificationState={available:false,watching:false,notifyOnCompletion:false};notificationRequest++;$('notify-dialog').close();try{selectedSkills=new Set(JSON.parse(!draftGateway?sessionStorage.getItem('skills:'+chatKey(id,host))||'[]':'[]'));}catch{selectedSkills=new Set();}renderSkillPills();approvalStamp='';$('messages').replaceChildren();$('approvals').replaceChildren();$('queued').replaceChildren();$('message').value=!draftGateway?sessionStorage.getItem('draft:'+chatKey(id,host))||'':'';$('send-error').textContent='';renderChatTitle();$('status').textContent=t('连接中');$('welcome').hidden=true;$('chat').hidden=false;$('app').classList.add('chat-open');$('send').disabled=true;if(!browserNavigation.sync({provider:'codex',id,host}))history.replaceState(null,'','#'+id+'~'+encodeURIComponent(host));document.querySelectorAll('.session').forEach(n=>n.classList.toggle('selected',n.dataset.id===id&&n.dataset.host===host));const opening=workbench.current;
 const pending=chatOpenPending={id,host,generation:openGeneration};
 let timeline;
 const active=()=>!$('app').hidden&&$('app').classList.contains('chat-open')&&clientNavigation.provider===routeProvider&&
@@ -1667,6 +1719,11 @@ function renderConnectionNotice(view,access){
   $('notice').hidden=view.connected;
   $('notice-text').textContent=view.readOnlyReason?t(view.readOnlyReason):access.source==='cli'?cliNotice(view,access):(view.access||reader?.enabled)&&!access.canReconnect?(t(access.reason)||t('已保存的历史可阅读；当前来源未提供远程控制。')):view.desktopRestartRecommended?t('尚未连接原桌面会话。可再次重建连接；若仍失败，可在应用管理中核对任务后重启 Codex。'):view.activating?t('正在自动连接；必要时会在电脑 Codex 中打开此聊天。'):view.connecting?t('正在连接桌面，可先阅读已保存的历史。'):reconnectFailure?t(reconnectFailure):view.rebuildRecommended?t('桌面连接已失效，建议重建连接。聊天历史和草稿会保留。'):t(view.connectionError)||t('暂未连接，可先阅读历史或点击重新连接。');
   renderReconnectButton(view,access);
+  if(view.connected&&view.unverifiedHistoryCount&&!reader?.enabled){
+    $('notice').hidden=false;
+    $('notice-text').textContent=t('部分回复尚未核实，请在电脑端核对原会话。');
+    $('reconnect').hidden=true;
+  }
   if(window.OfflineChatReader?.enabled){
     OfflineChatReader.showStatus(view.offlineSync,view.offlineGaps);$('reconnect').hidden=false;
   }
@@ -1682,6 +1739,8 @@ function renderConnectionNotice(view,access){
 function renderState(view){
   applyEntryCapabilities(view);
   const reader=globalThis.window?.OfflineChatReader;
+  if(!reader?.enabled&&view.connected&&typeof workbench!=='undefined'&&workbench.current?.id===currentId)
+    workbench.bindWorkspace?.(view.cwd,view.draftAccountIdentity,draftGateway);
   if(!reader?.enabled&&view.connected&&view.draftAccountIdentity&&currentId){
     void window.BridgeOfflineComposer?.observe({provider:'codex',host:currentHost,session:currentId},{
       gateway:draftGateway||window.BridgeChatSyncCache?.owner?.gatewayId,account:view.draftAccountIdentity,canSend:sessionAccess(view.access).canSend,title:view.title,
@@ -1709,7 +1768,7 @@ function renderState(view){
   $('status').textContent=!view.connected?(view.loadingHistory?t('读取历史中'):view.activating?t('正在恢复会话…'):access.source==='cli'?t('历史记录'):view.connecting?t('连接桌面中'):t('历史记录')):view.requests.length?t('等待回应'):view.status==='active'?t('运行中'):t('已连接');
   $('status').classList.toggle('offline',!view.connected);
   renderConnectionNotice(view,access);
-  renderChatProgress($('working'),{agentName:'Codex',active:view.status==='active',waiting:!!view.requests.length,connected:!!view.connected});if(!view.connected&&view.status!=='active')$('working').hidden=true;$('stop').hidden=view.status!=='active'||!view.connected||!access.canInterrupt;
+  renderChatProgress($('working'),{agentName:'Codex',active:view.status==='active',compacting:view.contextCompacting,waiting:!!view.requests.length,connected:!!view.connected});if(!view.connected&&view.status!=='active')$('working').hidden=true;$('stop').hidden=view.status!=='active'||!view.connected||!access.canInterrupt;
   $('send').disabled=view.loadingHistory||view.activating||sending||!attachments.ready()||!access.canSend;
   $('message').disabled=limited&&!access.canSend;
   $('attach-button').disabled=attachmentsLocked;
@@ -1722,7 +1781,7 @@ function renderState(view){
   workbench.current.access=access;
   // Parent workspace identity is resolved before opening the native child route.
   chatTimeline?.refreshActions();
-  renderApprovals(access.canApprove?view.requests:[]);renderQueue(view.submissions||[]);
+  renderApprovals(access.canApprove?view.requests:[],!!(view.connected&&access.canApprove));renderQueue(view.submissions||[]);
   if(typeof composerToolbar!=='undefined')composerToolbar?.prediction?.sync();
   if(typeof composerCommands!=='undefined')composerCommands.refresh();
 }
@@ -1732,43 +1791,129 @@ async function respondToRequest(id,host,requestId,response){
   const result=await api(sessionUrl(id,'respond',host),{requestId,response});
   // Refresh the authoritative request list after the receipt, even if the
   // stream event arrived first. Never replay the write or dismiss by timeout.
-  if(timeline&&timeline===chatTimeline&&currentId===id&&currentHost===host)
-    void timeline.sync?.readChange();
+  if(timeline&&timeline===chatTimeline&&currentId===id&&currentHost===host){
+    if(timeline.sync?.afterWrite)void timeline.sync.afterWrite();
+    else void timeline.sync?.readChange();
+  }
   return result;
 }
-function renderApprovals(requests){const stamp=JSON.stringify([BridgeI18n.language(),requests]);if(stamp===approvalStamp)return;approvalStamp=stamp;const container=$('approvals'),previous=new Map([...container.children].map(card=>[card.dataset.request,card])),kept=new Set();let position=0;for(const request of requests){const old=previous.get(String(request.id)),requestStamp=JSON.stringify([BridgeI18n.language(),request]),mount=card=>{card.approvalRequest=request;card.requestStamp=requestStamp;kept.add(card);const before=container.children[position++];if(before!==card)container.insertBefore(card,before||null);};if(old?.requestStamp===requestStamp){mount(old);continue;}if(request.method==='bridge/requestUserInputAsync'&&request.supported){mount(renderAsyncApproval(request,old));continue;}if(request.supported&&request.params?.computerUse){mount(renderComputerApproval(request));continue;}if(request.method==='item/plan/requestImplementation'&&request.supported){mount(renderPlanApproval(request));continue;}const card=el('section','approval');card.dataset.request=String(request.id);const params=request.params||{}, method=request.method;const heading=method.includes('requestUserInput')?t('Codex 需要你的回复'):method.includes('fileChange')?t('允许修改文件？'):method.includes('commandExecution')?t('允许运行此命令？'):method.includes('permissions')?t('允许本轮权限？'):t('待确认请求');ChatApprovalUI.heading(card,method.includes('requestUserInput')?'问题':heading,method.includes('requestUserInput'));const controls={};if(!request.supported){card.append(el('p','',params.message||t('请在桌面 App 处理此请求')));mount(card);continue;}if(params.reason)card.append(el('p','',params.reason));if(params.command)card.append(el('pre','',jsonPretty(params.command)));if(params.cwd)card.append(el('p','muted',params.cwd));for(const key of ['changes','grantRoot','permissions','networkApprovalContext'])if(params[key])card.append(el('pre','',jsonPretty(params[key])));const form=el('form');if(method.includes('requestUserInput')){for(const question of params.questions||[]){const field=ChatApprovalUI.question(question);form.append(field);controls[question.id]=field.answer;}}else if(method==='mcpServer/elicitation/request'){if(params.message)form.append(el('p','',params.message));const schema=params.requestedSchema||{};for(const [key,field] of Object.entries(schema.properties||{})){const label=el('label','',field.title||key);let input;if(field.enum){input=el('select');input.append(new Option(t('请选择…'),''));for(const [i,value] of field.enum.entries())input.append(new Option(field.enumNames?.[i]||String(value),String(value)));}else{input=el('input');input.type=field.type==='boolean'?'checkbox':['number','integer'].includes(field.type)?'number':'text';if(input.type==='number')input.step=field.type==='integer'?'1':'any';}input.required=(schema.required||[]).includes(key)&&input.type!=='checkbox';if(field.description)label.append(el('p','muted',field.description));label.append(input);form.append(label);controls[key]=()=>input.type==='checkbox'?input.checked:input.value===''?undefined:['number','integer'].includes(field.type)?Number(input.value):input.value;}}const actions=el('div','actions'),error=el('p','error');async function submit(response){const id=currentId,host=currentHost;approvalBusy++;setLanguageBusy();const buttons=card.querySelectorAll('button');buttons.forEach(b=>b.disabled=true);error.textContent='';try{await respondToRequest(id,host,request.id,response);if(id!==currentId||host!==currentHost)return;submittedRequestIds.add(request.id);bumpRecency(id,host);toast('已发送回应');card.append(el('p','muted',t('已发送，等待桌面确认…')));}catch(e){error.textContent=t(e.message);buttons.forEach(b=>b.disabled=false);}finally{approvalBusy--;setLanguageBusy();}}const isInput=method.includes('requestUserInput'),isMcp=method==='mcpServer/elicitation/request';const yes=el('button','primary',isInput?t('发送'):t('本次允许'));yes.type='submit';const available=params.availableDecisions;const canAccept=!available||available.includes('accept');if(isInput||isMcp||canAccept)actions.append(yes);if(!isInput){const no=el('button','secondary',t('拒绝'));no.type='button';no.onclick=()=>submit(isMcp?{action:'decline'}:{decision:'decline'});if(!available||available.includes('decline'))actions.append(no);if(method.includes('commandExecution')||method.includes('fileChange')||isMcp){const cancel=el('button','secondary',t('取消'));cancel.type='button';cancel.onclick=()=>submit(isMcp?{action:'cancel'}:{decision:'cancel'});if(!available||available.includes('cancel'))actions.append(cancel);}}form.onsubmit=event=>{event.preventDefault();if(isInput){const answers={};for(const [key,get] of Object.entries(controls)){const value=get();if(!value.trim()){error.textContent=t('请回答所有问题');return;}answers[key]=[value];}submit({answers});}else if(isMcp){const content={};for(const [key,get] of Object.entries(controls)){const value=get();if(value!==undefined)content[key]=value;}submit({action:'accept',content});}else submit({decision:'accept'});};form.append(actions,error);card.append(form);if(submittedRequestIds.has(request.id)){card.querySelectorAll('button').forEach(button=>button.disabled=true);card.append(el('p','muted',t('已发送，等待桌面确认…')));}mount(card);}for(const card of [...container.children])if(!kept.has(card))card.remove();}
-function renderAsyncApproval(request, previous){
-  const id=currentId,host=currentHost,card=el('section','approval'),form=el('form'),error=el('p','error');
-  card.dataset.request=String(request.id);ChatApprovalUI.heading(card,'问题',true);
-  const controls={},fields=new Map([...(previous?.querySelectorAll('[data-question]')||[])].map(node=>[node.dataset.question,node]));
-  let busy=submittedRequestIds.has(request.id);
-  function setBusy(value){busy=value;form.querySelectorAll('button,input,select,textarea').forEach(node=>node.disabled=value);}
-  async function submit(response){
-    if(busy)return;
-    setBusy(true);error.textContent='';approvalBusy++;setLanguageBusy();
+function approvalScope(){
+  return JSON.stringify([draftGateway,listIdentity,'codex',currentHost,currentId,state?.draftAccountIdentity||codexDraftScope?.account||'']);
+}
+function bindApproval(card,request){
+  const id=currentId,host=currentHost,scope=approvalScope();
+  const current=()=>scope===approvalScope()&&card.parentElement===$('approvals');
+  const check=async()=>{
+    const timeline=chatTimeline;
+    if(!current()||!timeline||timeline.sync?.watching?.()===false||timeline.sync?.reading)return false;
+    const result=timeline.sync?await (timeline.sync.recheckRequests?.()??timeline.sync.readChange()):await timeline.start();
+    return result!==false&&timeline===chatTimeline&&timeline.sync?.watching?.()!==false&&current();
+  };
+  (codexReceipts??=new ChatApprovalUI.Receipts()).bind(card,scope,ChatApprovalUI.identity(request),check);
+  card.answerRequest=async response=>{
+    if(card.wasMounted&&card.parentElement!==$('approvals'))return;
+    const token=codexReceipts.begin(card);
+    if(!token)return;
+    const finish=status=>codexReceipts.finish(token,status,$('approvals'));
+    const error=card.querySelector('.error');
+    if(error)error.textContent='';
+    approvalBusy++;setLanguageBusy();
     try{
       const result=await respondToRequest(id,host,request.id,response);
-      if(id!==currentId||host!==currentHost)return;
+      if(['ignored','unknown','uncertain'].includes(result?.status)){finish(result.status);return;}
       if(response.action==='skip'){
-        if(result.status!=='skipped')throw Error('跳过结果尚未确认，请刷新后重试');
-        // A late receipt must not replace newer SSE state or another card's result.
+        if(result?.status!=='skipped'){finish('unknown');return;}
+        const mounted=finish(null);
+        if(!mounted||scope!==approvalScope())return;
         const remaining=[...$('approvals').children].flatMap(node=>{
-          const current=node.approvalRequest;if(!current)return [];
-          if(current.id!==request.id)return [current];
-          const questions=current.params.questions.filter(question=>question.id!==response.questionId);
-          return questions.length?[{...current,params:{...current.params,questions}}]:[];
+          const row=node.approvalRequest;
+          if(!row)return [];
+          if(node!==mounted)return [row];
+          const questions=row.params.questions.filter(q=>q.id!==response.questionId);
+          return questions.length?[{...row,params:{...row.params,questions}}]:[];
         });
-        renderApprovals(remaining);toast('已在远程跳过');
-      }else{
-        submittedRequestIds.add(request.id);bumpRecency(id,host);toast('已发送回应');
-        card.append(el('p','muted',t('已发送，等待桌面确认…')));
+        renderApprovals(remaining);toast('已在远程跳过');return;
+      }
+      if(!result||result.ok===false||result.status&&!['accepted','queued','ready'].includes(result.status))
+        throw Error(result?.message||'发送失败');
+      const answer=request.method==='bridge/requestUserInputAsync'&&result.status==='accepted'&&!result.duplicate&&result.answerState;
+      const status=result.status==='queued'?'queued':answer==='received'?'received':'accepted';
+      const mounted=finish(status);
+      if(mounted&&scope===approvalScope()){
+        if(answer==='answered')renderApprovals([...$('approvals').children].filter(n=>n!==mounted).map(n=>n.approvalRequest));
+        bumpRecency(id,host);toast(status==='queued'?'已加入待发送队列':'已发送回应');
+        mounted.accepted?.(response);
       }
     }catch(e){
-      if(id===currentId&&host===currentHost){error.textContent=t(e.message);setBusy(false);}
+      if(ChatApprovalUI.uncertain(e)){finish('unknown');return;}
+      const target=finish(null)?.querySelector('.error');
+      if(target)target.textContent=t(e.message);
     }finally{approvalBusy--;setLanguageBusy();}
+  };
+  return card;
+}
+function renderApprovals(requests,authoritative=true){
+  const scope=approvalScope(),language=BridgeI18n.language();
+  const stamp=ChatApprovalUI.identity([scope,language,requests,authoritative]);
+  if(stamp===approvalStamp)return;
+  approvalStamp=stamp;
+  if(authoritative)codexReceipts?.reconcile(scope,new Set(requests.map(ChatApprovalUI.identity)));
+  const container=$('approvals'),previous=new Map([...container.children].map(card=>[card.dataset.request,card])),kept=new Set();
+  let position=0;
+  for(const request of requests){
+    const old=previous.get(String(request.id)),requestStamp=ChatApprovalUI.identity([scope,language,request]);
+    const mount=card=>{
+      card.approvalRequest=request;card.requestStamp=requestStamp;card.wasMounted=true;kept.add(card);
+      const before=container.children[position++];
+      if(before!==card)container.insertBefore(card,before||null);
+    };
+    if(old?.requestStamp===requestStamp){mount(old);continue;}
+    if(request.method==='bridge/requestUserInputAsync'&&request.supported){
+      mount(renderAsyncApproval(request,old?.receiptScope===scope?old:null));continue;
+    }
+    if(request.supported&&request.params?.computerUse){mount(renderComputerApproval(request));continue;}
+    if(request.method==='item/plan/requestImplementation'&&request.supported){mount(renderPlanApproval(request));continue;}
+    const card=el('section','approval');card.dataset.request=String(request.id);
+    const params=request.params||{}, method=request.method;
+    const heading=method.includes('requestUserInput')?t('Codex 需要你的回复'):method.includes('fileChange')?t('允许修改文件？'):method.includes('commandExecution')?t('允许运行此命令？'):method.includes('permissions')?t('允许本轮权限？'):t('待确认请求');ChatApprovalUI.heading(card,method.includes('requestUserInput')?'问题':heading,method.includes('requestUserInput'));
+    const controls={};
+    if(!request.supported){card.append(el('p','',params.message||t('请在桌面 App 处理此请求')));mount(card);continue;}if(params.reason)card.append(el('p','',params.reason));
+    if(params.command)card.append(el('pre','',jsonPretty(params.command)));
+    if(params.cwd)card.append(el('p','muted',params.cwd));for(const key of ['changes','grantRoot','permissions','networkApprovalContext'])if(params[key])card.append(el('pre','',jsonPretty(params[key])));
+    const form=el('form');
+    if(method.includes('requestUserInput')){for(const question of params.questions||[]){const field=ChatApprovalUI.question(question);form.append(field);controls[question.id]=field.answer;}}
+    else if(method==='mcpServer/elicitation/request'){if(params.message)form.append(el('p','',params.message));
+    const schema=params.requestedSchema||{};for(const [key,field] of Object.entries(schema.properties||{})){const label=el('label','',field.title||key);let input;
+    if(field.enum){input=el('select');input.append(new Option(t('请选择…'),''));for(const [i,value] of field.enum.entries())input.append(new Option(field.enumNames?.[i]||String(value),String(value)));}else{input=el('input');input.type=field.type==='boolean'?'checkbox':['number','integer'].includes(field.type)?'number':'text';
+    if(input.type==='number')input.step=field.type==='integer'?'1':'any';}input.required=(schema.required||[]).includes(key)&&input.type!=='checkbox';
+    if(field.description)label.append(el('p','muted',field.description));label.append(input);form.append(label);controls[key]=()=>input.type==='checkbox'?input.checked:input.value===''?undefined:['number','integer'].includes(field.type)?Number(input.value):input.value;}}const actions=el('div','actions'),error=el('p','error');
+    const submit=response=>card.answerRequest(response);
+    const isInput=method.includes('requestUserInput'),isMcp=method==='mcpServer/elicitation/request';
+    const yes=el('button','primary',isInput?t('发送'):t('本次允许'));yes.type='submit';
+    const available=params.availableDecisions;
+    const canAccept=!available||available.includes('accept');
+    if(isInput||isMcp||canAccept)actions.append(yes);
+    if(!isInput){const no=el('button','secondary',t('拒绝'));no.type='button';no.onclick=()=>submit(isMcp?{action:'decline'}:{decision:'decline'});
+    if(!available||available.includes('decline'))actions.append(no);
+    if(method.includes('commandExecution')||method.includes('fileChange')||isMcp){const cancel=el('button','secondary',t('取消'));cancel.type='button';cancel.onclick=()=>submit(isMcp?{action:'cancel'}:{decision:'cancel'});
+    if(!available||available.includes('cancel'))actions.append(cancel);}}form.onsubmit=event=>{event.preventDefault();
+    if(isInput){const answers={};for(const [key,get] of Object.entries(controls)){const value=get();
+    if(!value.trim()){error.textContent=t('请回答所有问题');return;}answers[key]=[value];}submit({answers});}
+    else if(isMcp){const content={};for(const [key,get] of Object.entries(controls)){const value=get();
+    if(value!==undefined)content[key]=value;}submit({action:'accept',content});}else submit({decision:'accept'});};form.append(actions,error);card.append(form);
+    mount(bindApproval(card,request));
   }
+  for(const card of [...container.children])if(!kept.has(card))card.remove();
+}
+function renderAsyncApproval(request, previous){
+  const card=el('section','approval'),form=el('form'),error=el('p','error');
+  card.dataset.request=String(request.id);ChatApprovalUI.heading(card,'问题',true);
+  const controls={},fields=new Map([...(previous?.querySelectorAll('[data-question]')||[])].map(node=>[node.dataset.question,node]));
+  const submit=response=>card.answerRequest(response);
   for(const question of request.params.questions){
-    const field=fields.get(question.id)||ChatApprovalUI.question(question);
+    const prior=fields.get(String(question.id)),signature=ChatApprovalUI.identity(question);
+    const field=prior?.questionIdentity===signature?prior:ChatApprovalUI.question(question);
+    field.questionIdentity=signature;
     field.querySelector('.actions')?.remove();
     field.append(ChatApprovalUI.questionActions({skip:()=>submit({action:'skip',questionId:question.id}),send:request.params.questions.length===1}));
     const select=field.querySelector('select');
@@ -1789,62 +1934,49 @@ function renderAsyncApproval(request, previous){
     submit({answers});
   };
   if(!singleQuestion)form.append(ChatApprovalUI.questionActions());
-  form.append(error);card.append(form);setBusy(busy);
-  if(busy)card.append(el('p','muted',t('已发送，等待桌面确认…')));
-  return card;
+  form.append(error);card.append(form);
+  return bindApproval(card,request);
 }
 
 function renderComputerApproval(request){
-  const id=currentId,host=currentHost,card=el('section','approval'),computer=request.params.computerUse;
+  const card=el('section','approval'),computer=request.params.computerUse;
   card.dataset.request=String(request.id);ChatApprovalUI.heading(card,'允许使用电脑应用？');card.append(el('p','',computer.app));
   if(request.params.message)card.append(el('p','',request.params.message));
   const actions=el('div','actions'),error=el('p','error');card.append(actions,error);
-  let busy=submittedRequestIds.has(request.id);
-  async function submit(response){
-    if(busy)return;busy=true;approvalBusy++;setLanguageBusy();actions.querySelectorAll('button').forEach(b=>b.disabled=true);error.textContent='';
-    try{await respondToRequest(id,host,request.id,response);bumpRecency(id,host);if(id===currentId&&host===currentHost)submittedRequestIds.add(request.id);card.append(el('p','muted',t('已发送，等待桌面确认…')));}
-    catch(e){error.textContent=t(e.message);busy=false;actions.querySelectorAll('button').forEach(b=>b.disabled=false);}
-    finally{approvalBusy--;setLanguageBusy();}
-  }
-  function choice(label,response,primary=false){const button=el('button',primary?'primary':'secondary',t(label));button.type='button';button.disabled=busy;button.onclick=()=>submit(response);actions.append(button);}
+  function choice(label,response,primary=false){const button=el('button',primary?'primary':'secondary',t(label));button.type='button';button.onclick=()=>card.answerRequest(response);actions.append(button);}
   if(computer.persistModes.includes('always'))choice('始终允许',{action:'accept',persist:'always'});
   choice('拒绝',{action:'decline'});
   if(computer.persistModes.includes('session'))choice('允许此对话',{action:'accept',persist:'session'},true);
   else choice('本次允许',{action:'accept'},true);
-  return card;
+  return bindApproval(card,request);
 }
 function renderPlanApproval(request){
-  const id=currentId,host=currentHost,key=chatKey(id,host),card=el('section','approval plan-approval');
+  const key=chatKey(currentId,currentHost),card=el('section','approval plan-approval');
   card.dataset.request=String(request.id);ChatApprovalUI.heading(card,'计划已就绪');
   const details=el('details'),summary=el('summary','',t('查看计划')),content=el('div','plan-content');
   renderMarkdown(content,request.params.planContent||'',[],()=>null);details.append(summary,content);card.append(details);
   const label=el('label','',t('修改意见（可选）')),input=el('textarea');input.rows=2;input.maxLength=20000;label.append(input);card.append(label);
   const actions=el('div','actions'),yes=el('button','primary',t('按照当前规划结果执行')),revise=el('button','secondary',t('按照修改意见继续规划')),error=el('p','error');
   yes.type=revise.type='button';actions.append(yes,revise);card.append(actions,error);
-  let busy=submittedRequestIds.has(request.id);
   function updateActions(){
     const hasFeedback=!!input.value.trim();
-    yes.disabled=busy||hasFeedback;revise.disabled=busy||!hasFeedback;
+    yes.disabled=!!card.replyStatus||hasFeedback;revise.disabled=!!card.replyStatus||!hasFeedback;
     yes.className=hasFeedback?'secondary':'primary';revise.className=hasFeedback?'primary':'secondary';
   }
-  input.oninput=updateActions;updateActions();
+  card.updateActions=updateActions;input.oninput=updateActions;updateActions();
   async function submit(action){
-    if(busy)return;
+    if(card.replyStatus)return;
     if(action==='implement'&&input.value.trim()){updateActions();return;}
     if(action==='revise'&&!input.value.trim()){error.textContent=t('请填写修改意见');return;}
     const response=action==='implement'?{action}:{action,text:input.value};
-    busy=true;approvalBusy++;setLanguageBusy();yes.disabled=revise.disabled=true;error.textContent='';
-    try{
-      const result=await respondToRequest(id,host,request.id,response);
-      if(currentId!==id||currentHost!==host)return;
-      bumpRecency(id,host);submittedRequestIds.add(request.id);
-      if(result.status==='unknown'){error.textContent=t('发送结果尚未确认，请查看会话后再操作。');return;}
-      workModes.selection=action==='implement'?'default':'plan';sessionStorage.setItem('work-mode:'+key,workModes.selection);workModes.render();
-      card.append(el('p','muted',t('已发送，等待桌面确认…')));
-    }catch(e){if(currentId===id&&currentHost===host){error.textContent=t(e.message);busy=false;updateActions();}}
-    finally{approvalBusy--;setLanguageBusy();}
+    return card.answerRequest(response);
   }
-  yes.onclick=()=>submit('implement');revise.onclick=()=>submit('revise');return card;
+  card.accepted=({action})=>{
+    workModes.selection=action==='implement'?'default':'plan';
+    sessionStorage.setItem('work-mode:'+key,workModes.selection);workModes.render();
+  };
+  yes.onclick=()=>submit('implement');revise.onclick=()=>submit('revise');
+  return bindApproval(card,request);
 }
 async function ignoreSubmission(value){
   const scope=currentId===value.threadId&&currentHost===value.host?codexDraftScope:null;
@@ -2030,7 +2162,7 @@ composerToolbar.bindPredictions?.({
     const hasSession=!!(currentId&&state?.id===currentId&&$('app').classList.contains('chat-open')&&!$('chat').hidden);
     if(!settings&&!hasSession)return null;
     const view=hasSession?state:{};
-    return {view,hasSession,name:'Codex',manageUpdate:()=>clientNavigation.openManager(),identity:[listIdentity,currentHost,currentId,codexActiveAccountId],
+    return {view,hasSession,name:'Codex',localCodex:currentHost==='local',manageUpdate:()=>clientNavigation.openManager(),identity:[listIdentity,currentHost,currentId,codexActiveAccountId],
       hasHistory:!!(view.messageCount||view.messages?.length||chatTimeline?.rows?.size),
       preferenceScope:[listIdentity,draftGateway,currentHost,'codex'],supportsEffort:!view.provider||view.provider==='openai',
       reason:!view.connected?'当前仅能浏览历史，连接后可使用接入提供的建议':'当前接入尚未提供建议，已保存的设置将在支持时生效',
@@ -2038,6 +2170,7 @@ composerToolbar.bindPredictions?.({
       busy:sending,draft:attachments.rows.length||codexQuotes?.quotes.length||selectedSkills.size};
   },
   catalog:()=>cachedCodexModels()||loadCatalogKind('models'),
+  readPrompt:(body,signal,current)=>api('/api/suggestion-prompt',body,signal,current,true,undefined,{optional:true}),
   effortName:modelEffortName,
   request:({path,turn,token,generate,options},signal)=>api(path,{sourceTurnId:turn,predictionId:token,generate,...(options?{options}:{})},signal,
     ()=>!signal.aborted&&state?.composerPrediction?.id===token,true,undefined,{optional:true}),
@@ -2668,6 +2801,7 @@ const accountsPanel=BridgeHost.isLegacySharedRelay()||typeof AccountsPanel==='un
   if(codexActiveAccountId!==undefined&&codexActiveAccountId!==value.activeId){
     const host=codexAccountEntry==='desktop'?'local':codexAccountEntry;
     codexQuota.clear();
+    workbench.discardHost?.(host);
     if(currentHost===host){saveDraft();renderCodexContext(null);window.BridgeOfflineReads?.current?.close();}
     void window.BridgeOfflineComposer?.invalidate?.('codex',host)?.catch(()=>{});
     browserNavigation.invalidate();if(typeof ChatTimeline!=='undefined')ChatTimeline.clearCache?.();
@@ -2677,12 +2811,14 @@ const accountsPanel=BridgeHost.isLegacySharedRelay()||typeof AccountsPanel==='un
 },onUpdate:value=>{codexActiveAccountId=value.activeId;const label='账号管理';$('accounts-button').setAttribute('data-i18n',label);$('accounts-button').textContent=t(label);}});
 accountsPanel?.attachApiAccess(codexCliAccessPanel,codexCliDetails);
 if(accountsPanel&&$('quota-continue-setting')){accountsPanel.desktopRuntime.after($('quota-continue-setting'));$('quota-continue-setting').hidden=false;}
-function openCurrentAccounts(){
+clientNavigation.openQuotaNotice=event=>openCurrentAccounts(event);
+function openCurrentAccounts(notice=null){
   const activeProvider=clientNavigation.provider,provider=ClientIdentity.family(activeProvider),entry=ClientIdentity.entry(activeProvider)?activeProvider:provider;
   if(!provider)return false;
   if(isCodexClient(provider)){
     if(!accountsPanel)return false;
-    refreshEntryAccounts();renderAccountEntries();$('accounts-dialog').showModal();refreshSelectedAccounts();quotaContinuationToggle?.refresh();window.BridgeUpdates?.sync();return true;
+    refreshEntryAccounts();renderAccountEntries();accountsPanel.quotaNotice=notice;
+    $('accounts-dialog').showModal();refreshSelectedAccounts();quotaContinuationToggle?.refresh();window.BridgeUpdates?.sync();return true;
   }
   const name=clientNavigation.clients.find(row=>row.id===activeProvider)?.name||provider;
   const dialog=desktopSessions.dialog('账号与接入'),content=el('div','provider-account');
@@ -2697,6 +2833,7 @@ function openCurrentAccounts(){
     onChanged:(value,previous)=>desktopSessions.accountChanged(entry,previous,value)
   });
   const unbindConnection=clientNavigation.bindAccountManagement(panel,entry);
+  panel.quotaNotice=notice;
   let claudeWslAccounts=null,selectClaudeAccounts=null;
   if(provider==='claude'&&!ClientIdentity.entry(entry)&&typeof CliAccessPanel!=='undefined'){
     const details=el('details','account-compact'),root=el('div'),summary=el('summary','',t('Claude Code CLI 接入'));summary.dataset.i18n='Claude Code CLI 接入';details.append(summary,root);dialog.append(details);
@@ -2716,9 +2853,9 @@ function openCurrentAccounts(){
   dialog.addEventListener('close',()=>{unbindConnection();panel.dispose();claudeWslAccounts?.dispose();claudeCliAccessPanel?.dispose();claudeCliAccessPanel=null;});dialog.showModal();if(selectClaudeAccounts)selectClaudeAccounts();else panel.resume();
   return true;
 }
-$('accounts-button').onclick=openCurrentAccounts;
+$('accounts-button').onclick=()=>openCurrentAccounts();
 window.BridgeNavigation={
-  accounts:openCurrentAccounts,
+  accounts:()=>openCurrentAccounts(),
   back(){
     const dialog=[...document.querySelectorAll('dialog[open]')].at(-1);if(dialog){dialog.close();return true;}
     if(!isCodexClient(clientNavigation.provider)){

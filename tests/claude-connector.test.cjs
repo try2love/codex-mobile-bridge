@@ -125,10 +125,10 @@ const waitFor = async predicate => {
   for(const summary of [async()=>null,async()=>{throw Error('older CLI does not support summary');}]){
     usageCalls=[];
     api.getContextUsageSummary=async id=>{assert.equal(id,'local_test');usageCalls.push('summary');return summary();};
-    api.getContextUsage=async id=>{assert.equal(id,'local_test');usageCalls.push('full');return {totalTokens:76543,rawMaxTokens:200000,categories:[{name:'PRIVATE'}],token:'SECRET'};};
+    api.getContextUsage=async id=>{assert.equal(id,'local_test');usageCalls.push('full');return {totalTokens:76543,rawMaxTokens:200000,categories:[{name:'PRIVATE'},{name:'Skills',tokens:1200,items:['PRIVATE']}],token:'SECRET'};};
     request=pack({generation:'next',type:'request',seq:++seq,surface:'code',method:'mobileDetail',args:['local_test'],expires:Date.now()/1000+10});
     await waitFor(()=>response.seq===seq&&response.done);
-    assert.deepEqual(response.result.contextUsage,{usedTokens:76543,contextWindow:200000});
+    assert.deepEqual(response.result.contextUsage,{usedTokens:76543,contextWindow:200000,skillTokens:1200});
     assert.equal(response.result.contextUsageStatus,'available');
     assert.deepEqual(usageCalls,['summary','full']);
     assert.ok(!JSON.stringify(response.result.contextUsage).includes('PRIVATE')&&!JSON.stringify(response).includes('SECRET'));

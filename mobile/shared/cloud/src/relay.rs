@@ -1256,6 +1256,23 @@ impl Relay {
             }
         }
     }
+    // The same foreground transcript routes serve every agent. Never treat
+    // an idle event subscription or a write as a stalled transcript.
+    fn interactive_read(method: &Method, path: &str) -> bool {
+        if *method != Method::GET {
+            return false;
+        }
+        let (route, query) = path.split_once('?').unwrap_or((path, ""));
+        if !matches!(route.rsplit('/').next(), Some("sync" | "detail" | "timeline")) {
+            return false;
+        }
+        !url::form_urlencoded::parse(query.as_bytes()).any(|(key, value)| match key.as_ref() {
+            "mode" => value == "watch",
+            "wait" | "waitMs" => value != "0" && !value.is_empty(),
+            _ => false,
+        })
+    }
+
     pub(crate) async fn request(
         &self,
         method: Method,
@@ -1276,12 +1293,14 @@ impl Relay {
             return Err(BridgeError::TooLarge);
         }
         let session = self.session().await?;
-        let mut channel = session.open(method != Method::GET).await?;
-        if body.len() > 1024 * 1024
+        let bulk = body.len() > 1024 * 1024
             || ["/files/", "/upload", "/download"]
                 .iter()
-                .any(|part| path.contains(part))
-        {
+                .any(|part| path.contains(part));
+        // The shared event subscription uses a POST but has no write to drain.
+        let write = method == Method::POST && path != "/api/updates";
+        let mut channel = session.open(write, bulk, Self::interactive_read(&method, path)).await?;
+        if bulk {
             channel.large()?;
         }
         channel.send(json!({"kind":"request","id":Uuid::new_v4(),"method":method.as_str(),"path":path,

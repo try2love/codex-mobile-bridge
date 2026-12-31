@@ -8,6 +8,31 @@
 window.BridgePageLifecycle=(()=>{
   let phase='active',generation=0,frame=null;
   const reads=new Map();
+  // Give a burst of chat actions one bounded turn before reading the next
+  // file block. No polling, and no timer unless a transfer actually competes.
+  let actions;
+  function prioritize(){
+    const turn=actions??={pending:0,until:Date.now()+200,waiting:new Set()};
+    turn.pending++;
+    return ()=>{
+      if(--turn.pending)return;
+      if(actions===turn)actions=null;
+      for(const done of turn.waiting)done();
+    };
+  }
+  function beforeTransfer(signal){
+    const turn=actions;
+    if(!turn||signal?.aborted)return;
+    const remaining=Math.min(200,turn.until-Date.now());
+    if(remaining<=0)return;
+    return new Promise(resolve=>{
+      const done=()=>{
+        clearTimeout(timer);signal?.removeEventListener('abort',done);turn.waiting.delete(done);resolve();
+      };
+      const timer=setTimeout(done,remaining);
+      turn.waiting.add(done);signal?.addEventListener('abort',done,{once:true});
+    });
+  }
   const cancelled=error=>error?.code==='page_read_cancelled';
   const cancellation=()=>Object.assign(Error('Page read cancelled'),{name:'AbortError',code:'page_read_cancelled'});
   const visible=()=>!document.hidden&&window.BridgeChatForeground!==false;
@@ -30,12 +55,17 @@ window.BridgePageLifecycle=(()=>{
   window.addEventListener('beforeunload',()=>{pause('leaving');survived();});
   window.addEventListener('pagehide',()=>pause('hidden'));
   window.addEventListener('pageshow',()=>{clearFrame();phase='active';publish();});
+  window.addEventListener('bridge-channel-changed',()=>window.BridgePageLifecycle.cancelChatReads());
   for(const name of ['bridge-chat-foreground','bridge-channel-changed','focus'])window.addEventListener(name,survived);
   document.addEventListener('visibilitychange',survived);
   return {
+    prioritize,beforeTransfer,
     canRead:()=>phase==='active',cancelled,get phase(){return phase;},
-    cancelChatReads(){
-      for(const [read,selected] of reads)if(selected)read.abort(cancellation());
+    // Capture only operations that started before a native path change.
+    // A delayed recovery must not cancel a new request made on that path.
+    pendingChatReads(){return [...reads.keys()].filter(read=>reads.get(read));},
+    cancelChatReads(pending=reads.keys()){
+      for(const read of pending)if(reads.get(read))read.abort(cancellation());
     },
     read(upstream,chatRead=false){
       if(phase!=='active')throw cancellation();
@@ -51,6 +81,25 @@ window.BridgePageLifecycle=(()=>{
       if(chatRead)controller.signal.addEventListener('abort',clear,{once:true});
       return {
         signal:controller.signal,
+        // A native bridge can acknowledge cancellation while leaving either
+        // fetch or the body promise pending. Detach the consumer immediately.
+        wait(operation){
+          if(!chatRead)return operation;
+          const signal=controller.signal;
+          return new Promise((resolve,reject)=>{
+            const cancel=()=>reject(signal.reason);
+            if(signal.aborted)cancel();
+            else signal.addEventListener('abort',cancel,{once:true});
+            Promise.resolve(operation).then(value=>{
+              signal.removeEventListener('abort',cancel);
+              if(signal.aborted)value?.body?.cancel?.()?.catch?.(()=>{});
+              else resolve(value);
+            },error=>{
+              signal.removeEventListener('abort',cancel);
+              reject(error);
+            });
+          });
+        },
         check(){
           if(controller.signal.aborted)throw controller.signal.reason;
           if(revision!==generation)throw cancellation();

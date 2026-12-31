@@ -6,6 +6,7 @@ import re
 import secrets
 import shutil
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -41,10 +42,14 @@ class _SessionWatch:
     """One authenticated, owner-bound wait shared by every viewer of this chat."""
     interval = 3
 
-    def __init__(self, adapter, sid):
+    def __init__(self, adapter, sid, *, locate_record, transcript_events):
         self.adapter = adapter
         self.sid = sid
         self.revision = 0
+        self.record_path = None
+        self.transcript_events = transcript_events
+        self.check_history = not transcript_events and not locate_record
+        self.next_lookup = 0 if locate_record else None
         self.cursor = self._read(0)
 
     def _read(self, wait_ms):
@@ -53,6 +58,18 @@ class _SessionWatch:
         cursor = result.get('cursor')
         if not isinstance(cursor, str) or not cursor or len(cursor) > 64:
             raise BridgeUnavailable('Harness 会话订阅已断开')
+        if self.next_lookup is not None and time.monotonic() >= self.next_lookup:
+            # New sessions may not have a JSONL yet. Keep the event channel
+            # alive, retry after the first wait, then at most twice a minute.
+            self.next_lookup = time.monotonic() + (self.interval if not wait_ms else 30)
+            try:
+                self.record_path = self.adapter._record_path(self.sid)
+            except (OSError, ValueError, KeyError):
+                pass
+            if self.record_path:
+                self.next_lookup = None
+            if wait_ms:
+                self.check_history = not self.transcript_events and not self.record_path
         return cursor
 
     def __call__(self, previous, timeout):
@@ -140,8 +157,13 @@ class DeepSeek:
     def pending_upgrade(self):
         """Only a recognized, strictly older installed revision may auto-update."""
         receipt = self.installation
-        if (receipt and receipt.get('installationId') and receipt['protocol'] == provenance.PROTOCOL
-                and receipt['revision'] in LIFECYCLE_REVISIONS and receipt['revision'] < BRIDGE_REVISION):
+        if (not receipt or not receipt.get('installationId') or receipt['protocol'] != provenance.PROTOCOL
+                or receipt['revision'] not in LIFECYCLE_REVISIONS):
+            return
+        source = receipt['source']
+        if (receipt['revision'] < BRIDGE_REVISION or
+                source.get('revision', 0) < provenance.SOURCE_REVISION and
+                source['sha256'] != provenance.source_digest(provenance.packaged_source()[0])):
             return (self.directory, receipt['installationId'], receipt['identity'], receipt['source']['sha256'])
 
     def update_existing(self, *, expected=None, check_stopped=None):
@@ -154,7 +176,9 @@ class DeepSeek:
 
     def _update_stopped(self, expected, check_stopped):
         self.use_existing(self.directory)
-        if (self.installation['protocol'] != provenance.PROTOCOL or self.installation['revision'] > BRIDGE_REVISION
+        if (self.installation['protocol'] != provenance.PROTOCOL or
+                (self.installation['revision'], self.installation['source'].get('revision', 0)) >
+                (BRIDGE_REVISION, provenance.SOURCE_REVISION)
                 or expected is not None and expected != self.pending_upgrade()):
             raise provenance.ProvenanceError('Harness 接入版本或安装记录已变化，已保留现有接入')
         previous = provenance.checkpoint(self)
@@ -269,14 +293,22 @@ class DeepSeek:
     def native_watch(self, sid):
         status = self.call('status')
         if status.get('sessionEvents') is True and not status.get('updateRequired'):
-            return _SessionWatch(self, sid)
+            return _SessionWatch(self, sid, locate_record=status.get('recordLocation') is True,
+                                 transcript_events=status.get('transcriptEvents') is True)
 
     def record_path(self, sid):
         if self.call('status').get('recordLocation') is not True:
             return None
+        return self._record_path(sid)
+
+    def _record_path(self, sid):
         value = self.call('record-location', sid)
         path = value.get('path')
-        return path if isinstance(path, str) and Path(path).is_absolute() else None
+        if valid_path(path):
+            location = Path(path)
+            if location.is_absolute() and not location.drive.startswith('\\\\'):
+                return path
+        return None
 
     def call(self, action, sid=None, body=None, *, expected_connection=None):
         receipt = None

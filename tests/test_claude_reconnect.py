@@ -2,6 +2,7 @@
 import asyncio
 from concurrent.futures import TimeoutError as FutureTimeoutError
 import json
+import os
 import tempfile
 import threading
 import time
@@ -9,8 +10,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from bridge.clients.claude import model
 from bridge.clients.claude.adapter import Claude
-from bridge.clients.errors import BridgeUnavailable
+from bridge.clients.errors import BridgeUnavailable, ResumePreflightBlocked
 from bridge.clients.claude.mailbox import CONNECTOR_REVISION
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,6 +31,189 @@ class ClaudeConnectionProbe(unittest.TestCase):
         (self.adapter.directory/'response.json').write_text(self.desktop.pack({
             'generation': self.desktop.generation, 'timestamp': time.time(), 'connected': True,
             'connectorRevision': CONNECTOR_REVISION, 'surfaces': {'code': ['mobileList', 'getAll']}, **value}))
+
+    def watch_owner(self):
+        def patched(mock):
+            self.addCleanup(mock.stop)
+            return mock.start()
+        self.adapter.discovery = {'autoConnect': True, 'installed': True, 'automaticConnection': 'native-console'}
+        self.adapter.native_descriptor = lambda: {'id': 'claude', 'installed': True,
+            'executable': '/fixture/Claude', 'dataDirectory': '/fixture/profile'}
+        patched(patch('bridge.clients.claude.adapter.sys.platform', 'darwin'))
+        self.inspect = patched(patch('bridge.clients.lifecycle.inspect_client',
+            return_value={'running': True, 'unknown': False, 'mainPids': [17]}))
+        self.birth = patched(patch('bridge.platforms.macos.desktop.process_started_at',
+                                             return_value=time.time() - 30))
+        self.native = patched(patch('bridge.clients.claude.adapter.native_action'))
+
+    def test_accepted_send_does_not_lose_its_connection_while_setup_lock_is_held(self):
+        self.watch_owner()
+        sid = model.gateway_id('code', 'fixture')
+        self.adapter.index[sid] = {'backend': 'code', 'nativeId': 'fixture'}
+        calls = []
+        async def desktop_call(surface, method, *args, **kwargs):
+            calls.append(method)
+            return {'sessionId': 'fixture', 'turnRunning': False} if method == 'getSession' else True
+        with patch.object(self.desktop, 'call', side_effect=desktop_call), self.adapter.setup_lock:
+            # A submitting thread can still own setup_lock when dispatch starts.
+            future = self.adapter._submit_call(lambda: self.adapter.dispatch('send', sid, {'text': 'test'}))
+            self.assertEqual(future.result(timeout=2)['status'], 'accepted')
+        self.assertEqual(calls, ['getSession', 'sendMessage'])
+
+    def test_unavailable_send_is_blocked_before_write_with_one_consistent_reason(self):
+        with patch.object(self.adapter, 'status', side_effect=[
+                {'connected': False, 'reason': 'connection lost'},
+                {'connected': True, 'reason': 'desktop available'}]) as status, patch.object(self.desktop, 'call') as call:
+            with self.assertRaisesRegex(ResumePreflightBlocked, 'connection lost'):
+                self.adapter.call('send', None, {'text': 'test'})
+            status.assert_called_once()
+            call.assert_not_called()
+
+    def test_model_refusal_requires_matching_signed_readback_and_leaves_sends_alone(self):
+        self.watch_owner()
+        sid = model.gateway_id('code', 'fixture')
+        self.adapter.index[sid] = {'backend': 'code', 'nativeId': 'fixture'}
+        methods = {'code': ['getSession', 'setModel', 'setEffort']}
+        self.reply({'seq': 0, 'surfaces': methods})
+        error = "Error invoking remote method 'LocalSessions_$_setModel': Error: API Error: 503 No available channel for model private"
+        original_write = self.desktop.write
+
+        def respond(packet):
+            original_write(packet)
+            if packet['type'] != 'request':
+                return
+            calls.append(packet['method'])
+            if packet['method'] == 'setModel':
+                result = {'error': error}
+            else:
+                result = {'result': {'sessionId': 'fixture' if len(calls) == 1 else observed,
+                                     'model': 'original', 'turnRunning': False}}
+            self.reply({'seq': packet['seq'], 'surfaces': methods, 'done': True, **result})
+
+        with patch.object(self.desktop, 'write', side_effect=respond):
+            for observed, pending in (('fixture', set()), ('fixture', {1}), ('another', {1})):
+                calls = []
+                first = self.desktop.seq
+                self.desktop.unconfirmed_mutations.update(pending)
+                future = self.adapter._submit_call(lambda: self.adapter.dispatch('settings', sid,
+                    {'manualModel': True, 'model': 'private', 'effort': 'low'}))
+                if observed == 'fixture':
+                    result = future.result(timeout=2)
+                    self.assertEqual(result['status'], 'blocked')
+                    self.assertEqual(result['message'], '模型服务请求失败（HTTP 503）')
+                    self.assertEqual(self.desktop.unconfirmed_mutations, pending)
+                    if not pending:
+                        self.adapter._assert_reconnect_idle()
+                else:
+                    with self.assertRaises(BridgeUnavailable):
+                        future.result(timeout=2)
+                    self.assertEqual(self.desktop.unconfirmed_mutations, pending | {first + 2})
+                self.assertEqual(calls, ['getSession', 'setModel', 'getSession'])
+
+    def test_new_process_with_same_pid_cannot_inherit_signed_heartbeat_or_clear_write(self):
+        self.watch_owner()
+        self.reply({'timestamp': time.time() - 9, 'seq': 0})
+        generation = self.desktop.generation
+        self.assertTrue(self.adapter.status()['connected'])
+        self.assertTrue(self.adapter.status()['connected'])
+        self.inspect.assert_called_once()
+        self.desktop.unconfirmed_mutations.add(17)
+        self.birth.return_value = time.time() - 1
+        self.assertFalse(self.adapter.status()['connected'])
+        self.assertFalse(self.desktop.connected)
+        self.reply({'seq': 0})
+        self.assertFalse(self.adapter.status()['connected'])
+        self.assertEqual(self.desktop.unconfirmed_mutations, {17})
+        self.assertEqual(self.desktop.generation, generation)
+        with self.assertRaisesRegex(ValueError, '未确认'):
+            self.adapter.reconnect()
+        self.native.assert_not_called()
+
+    def test_recycled_pid_during_read_does_not_authorize_the_successor(self):
+        self.watch_owner()
+        self.assertTrue(self.adapter.status()['connected'])
+        async def delayed(*args, **kwargs):
+            self.birth.return_value = time.time() - 1
+            self.reply({'seq': 1, 'done': True, 'result': []})
+        with patch.object(self.desktop, 'call', side_effect=delayed):
+            with self.assertRaises(BridgeUnavailable):
+                self.adapter.check_connection()
+        self.assertFalse(self.adapter.status()['connected'])
+        self.assertIsNone(self.adapter.setup_thread)
+        self.native.assert_not_called()
+
+    def test_absent_owner_fences_old_read_and_ambiguous_inventory_never_replays(self):
+        self.watch_owner()
+        self.inspect.return_value = {'running': False, 'mainPids': [], 'unknown': False}
+        # The last signed heartbeat and the missing-owner observation may
+        # share one wall-clock tick. It must not remain eligible for dispatch.
+        now = time.time()
+        with patch('time.time', return_value=now):
+            self.reply({'seq': 0})
+            self.assertTrue(self.desktop.connected)
+            self.assertFalse(self.adapter.status()['connected'])
+            self.assertFalse(self.desktop.connected)
+        self.inspect.return_value = {'running': True, 'mainPids': [2, 3], 'unknown': True}
+        with patch('time.time', return_value=now + 1):
+            self.reply({'seq': 0})
+            # Advance the real mailbox stamp as well as the simulated clock.
+            # Consecutive same-sized writes can share an NTFS timestamp.
+            os.utime(self.adapter.directory/'response.json', (now + 1, now + 1))
+            self.assertTrue(self.desktop.connected)
+            self.assertEqual(self.desktop.read()['timestamp'], now + 1)
+            self.assertFalse(self.adapter.status()['connected'])
+            self.assertEqual(self.inspect.call_count, 2)
+        self.assertIsNone(self.adapter.setup_thread)
+        self.native.assert_not_called()
+
+    def test_new_owner_requires_one_signed_reply_and_never_takes_focus(self):
+        self.watch_owner()
+        self.reply({'timestamp': time.time() - 9})
+        self.birth.return_value = time.time() - 1
+        self.assertFalse(self.adapter.status()['connected'])
+        self.reply({'seq': 0})
+        self.assertFalse(self.adapter.status()['connected'])
+        deadline = time.monotonic() + 1
+        while time.monotonic() < deadline:
+            packet = json.loads((self.adapter.directory/'request.json').read_text())
+            request = json.loads(packet['payload'])
+            if request['type'] == 'request':
+                break
+            time.sleep(.01)
+        self.assertEqual(request.get('method'), 'mobileList')
+        self.assertFalse(self.adapter.status()['connected'])
+        self.reply({'seq': request['seq'], 'done': True, 'result': {}})
+        self.adapter.setup_thread.join(2)
+        self.assertTrue(self.adapter.status()['connected'])
+        self.assertEqual(self.desktop.seq, 1)
+        self.native.assert_not_called()
+
+    def test_expired_heartbeat_same_process_and_manual_setup_cannot_trigger_automatic_ui(self):
+        self.watch_owner()
+        self.assertTrue(self.adapter.status()['connected'])
+        self.reply({'timestamp': time.time() - 25})
+        self.assertFalse(self.adapter.status()['connected'])
+        self.reply({'seq': 0})
+        self.adapter.connection_probe_failed = True
+        with patch.object(self.adapter, 'setup_thread', threading.current_thread()):
+            self.assertFalse(self.adapter.status()['connected'])
+        self.adapter.cancel()
+        self.assertFalse(self.adapter.status()['connected'])
+        self.assertIsNone(self.adapter.setup_thread)
+        self.native.assert_not_called()
+
+    def test_same_pid_with_other_image_or_user_is_not_the_desktop_owner(self):
+        from bridge.platforms.macos.desktop import process_started_at
+        from bridge.platforms.macos import force_exit
+        import os
+        executable = Path(self.temp.name).resolve()/'Claude'
+        with patch.object(force_exit, 'Native') as native, patch.object(os, 'getuid', create=True, return_value=6):
+            info = dict(pid=42, uid=6, ruid=6, image=str(executable), zombie=False, started=(391, 500000))
+            native.return_value.identity.return_value = info
+            self.assertEqual(process_started_at(42, executable), 391.5)
+            for key, mismatch in [('uid', 1), ('pid', 1), ('ruid', 1), ('image', '/foreign'), ('zombie', True)]:
+                native.return_value.identity.return_value = {**info, key: mismatch}
+                self.assertIsNone(process_started_at(42, executable))
 
     def test_current_connector_must_answer_a_real_signed_read(self):
         self.adapter.connection_probe_failed = True
@@ -379,6 +564,132 @@ class ClaudeConnectionProbe(unittest.TestCase):
             self.assertFalse(submitted[0].cancelled())
         finally:
             completed.set(); submitted[0].result(timeout=1)
+
+    def test_read_only_classification_covers_reads_and_access_lookup_only(self):
+        from bridge.clients.claude.adapter import read_only_action
+        for action in ('list', 'detail', 'catalog', 'projects', 'account',
+                       'archive-state', 'record-location', 'image', 'watch-activity'):
+            self.assertTrue(read_only_action(action, {}), action)
+        self.assertTrue(read_only_action('access', {}))
+        self.assertTrue(read_only_action('access', None))
+        self.assertFalse(read_only_action('access', {'mode': 'plan'}))
+        for action in ('send', 'stop', 'settings', 'respond', 'create', 'resume', 'fork',
+                       'archive', 'rename', 'compact', 'work-mode', 'project-trust'):
+            self.assertFalse(read_only_action(action, {}), action)
+
+    def test_pending_read_only_call_is_cancelled_as_soon_as_desktop_disconnects(self):
+        completed = threading.Event()
+        async def dispatch(*args):
+            while not completed.is_set(): await asyncio.sleep(.01)
+        self.reply({'connected': False})
+        future = self.adapter._submit_call(dispatch, read_only=True)
+        try:
+            self.adapter._assert_reconnect_idle()
+            self.assertTrue(future.cancelled())
+            self.assertEqual(self.adapter.pending_calls, set())
+            self.assertEqual(self.adapter.pending_reads, set())
+        finally:
+            completed.set()
+
+    def test_write_call_is_not_preempted_when_read_only_call_is_cancelled(self):
+        completed = threading.Event()
+        async def dispatch(*args):
+            while not completed.is_set(): await asyncio.sleep(.01)
+        self.reply({'connected': False})
+        write = self.adapter._submit_call(dispatch)
+        read = self.adapter._submit_call(dispatch, read_only=True)
+        try:
+            with self.assertRaisesRegex(ValueError, '未确认的请求'):
+                self.adapter._assert_reconnect_idle()
+            self.assertTrue(read.cancelled())
+            self.assertFalse(write.cancelled())
+            self.assertEqual(self.adapter.pending_calls, {write})
+            self.assertEqual(self.adapter.pending_reads, set())
+        finally:
+            completed.set(); write.result(timeout=1)
+
+    def test_cancelled_read_releases_mailbox_lock_before_reconnect(self):
+        held = threading.Event()
+        async def dispatch(*args):
+            async with self.desktop.lock:
+                held.set()
+                await asyncio.sleep(30)
+        self.reply({'connected': False})
+        future = self.adapter._submit_call(dispatch, read_only=True)
+        self.assertTrue(held.wait(2))
+        self.assertTrue(self.desktop.lock.locked())
+        started = time.monotonic()
+        self.adapter._assert_reconnect_idle()
+        self.assertLess(time.monotonic() - started, 1.0)
+        self.assertTrue(future.cancelled())
+        self.assertFalse(self.desktop.lock.locked())
+
+    def test_cancelled_read_call_raises_retryable_error_to_its_caller(self):
+        entered = threading.Event()
+        async def dispatch(*args):
+            entered.set()
+            await asyncio.sleep(30)
+        self.reply({'connected': False})
+        failures = []
+        def invoke():
+            try:
+                self.adapter.call('detail', 'claude-code:fixture', timeout=100)
+            except Exception as exc:
+                failures.append(exc)
+        with patch.object(self.adapter, 'dispatch', side_effect=dispatch):
+            worker = threading.Thread(target=invoke); worker.start()
+            self.assertTrue(entered.wait(2))
+            self.adapter._assert_reconnect_idle()
+            worker.join(2)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(len(failures), 1)
+        self.assertIsInstance(failures[0], BridgeUnavailable)
+        self.assertIn('正在重新连接', str(failures[0]))
+
+    def test_cancelled_desktop_listing_returns_retryable_error(self):
+        entered = threading.Event()
+        async def listing():
+            entered.set()
+            await asyncio.sleep(30)
+        failures = []
+        def invoke():
+            try:
+                self.adapter.desktop_listing()
+            except Exception as exc:
+                failures.append(exc)
+        with patch.object(self.adapter, 'listing', side_effect=listing):
+            worker = threading.Thread(target=invoke); worker.start()
+            self.assertTrue(entered.wait(2))
+            self.reply({'connected': False})
+            self.adapter._assert_reconnect_idle()
+            worker.join(2)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(len(failures), 1)
+        self.assertIsInstance(failures[0], BridgeUnavailable)
+        self.assertIn('正在重新连接', str(failures[0]))
+
+    def test_outer_deadline_never_authorizes_a_pending_mutation_to_be_cancelled(self):
+        completed = threading.Event()
+
+        async def write(*args):
+            while not completed.is_set():
+                await asyncio.sleep(.01)
+
+        try:
+            with patch.object(self.adapter, 'dispatch', side_effect=write):
+                with self.assertRaises(FutureTimeoutError):
+                    self.adapter.call('send', timeout=.02)
+            self.reply({'connected': False})
+            pending, = self.adapter.pending_calls
+            with self.assertRaisesRegex(ValueError, '未确认的请求'):
+                self.adapter._assert_reconnect_idle()
+            self.assertFalse(pending.cancelled())
+            completed.set()
+            pending.result(timeout=1)
+            self.adapter._assert_reconnect_idle()
+            self.assertFalse(self.adapter.pending_calls or self.adapter.pending_reads)
+        finally:
+            completed.set()
 
     def test_disconnected_held_mailbox_blocks_remote_connection_before_native_ui(self):
         self.reply({'connected': False})

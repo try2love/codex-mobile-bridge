@@ -5,7 +5,7 @@ from ctypes.wintypes import BOOL, DWORD, HANDLE, LPCWSTR
 
 
 @contextmanager
-def observe(paths):
+def observe(paths, directories=()):
     kernel = ctypes.WinDLL('kernel32', use_last_error=True)
     first = kernel.FindFirstChangeNotificationW
     first.argtypes, first.restype = (LPCWSTR, BOOL, DWORD), HANDLE
@@ -22,11 +22,11 @@ def observe(paths):
             raise ctypes.WinError(ctypes.get_last_error())
         resources.callback(kernel.CloseHandle, wake)
         handles = [wake]
-        for parent in {p.parent for p in paths}:
+        for parent in {p.parent for p in paths}.union(directories):
             if parent.drive.startswith('\\\\'):
                 raise OSError('Non-local record path')
-            # FILE_NOTIFY_CHANGE_FILE_NAME | SIZE | LAST_WRITE
-            handle = first(str(parent), False, 1 | 8 | 16)
+            # FILE_NOTIFY_CHANGE_FILE_NAME | SIZE | LAST_WRITE, plus DIR_NAME for folder views.
+            handle = first(str(parent), False, 1 | 8 | 16 | (2 if directories else 0))
             if handle == HANDLE(-1).value:
                 raise ctypes.WinError(ctypes.get_last_error())
             resources.callback(kernel.FindCloseChangeNotification, handle)

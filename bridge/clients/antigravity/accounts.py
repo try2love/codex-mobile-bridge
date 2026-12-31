@@ -100,6 +100,17 @@ class AntigravityAccounts:
             raise ValueError('保存的 Antigravity 账号不存在')
         return row
 
+    @staticmethod
+    def reminder_identity(row):
+        email = row.get('email')
+        if email:
+            return 'antigravity:' + hashlib.sha256(email.encode()).hexdigest()
+        return 'antigravity:' + row['id'].partition(':')[2] if not row.get('saved') else ''
+
+    def reminder_names(self):
+        with self.lock:
+            return {self.reminder_identity(row): row['name'] for row in self._index() if row.get('email')}
+
     def public(self, *, native=None):
         # Polling reads native identity and private metadata only, never the vault.
         with self.lock:

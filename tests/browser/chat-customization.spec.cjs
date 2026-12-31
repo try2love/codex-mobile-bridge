@@ -31,6 +31,122 @@ test.beforeEach(async({page,context,baseURL})=>{
   await page.goto('/?case=success');await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);await chat(page);
 });
 
+test('attachment gallery groups without duplicate captions, defers hidden images and preserves zoom',async({page},info)=>{
+  const id='12345678-1234-4234-9234-123456789012';
+  const paths=Array.from({length:5},(_,i)=>'/api/sessions/'+id+'/uploads/'+id.slice(0,-1)+i+'/preview');
+  const reads=[];
+  await page.route(url=>paths.includes(url.pathname),route=>{
+    reads.push(new URL(route.request().url()).pathname);
+    return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="360" height="900"><rect width="360" height="900" fill="#8eabc6"/></svg>'});
+  });
+  await page.evaluate(paths=>{
+    const row=document.querySelector('[data-key=user]');
+    row.querySelector('.message-body').textContent='图片';
+    window.renderGroup=(count,files=[])=>renderChatAttachments(row,[...paths.slice(0,count).map((path,i)=>({type:'image',name:i+'.png',path})),
+      ...files],{url:item=>({preview:item.path,original:item.path+'?variant=original'})});
+    renderGroup(2,[{type:'file',name:'notes.txt'}]);
+  },paths);
+  const row=page.locator('[data-key=user]'),gallery=row.locator('.attachment-gallery');
+  const pictures=gallery.locator('.attachment-image');
+  await gallery.scrollIntoViewIfNeeded();
+  await expect(pictures).toHaveCount(2);
+  await expect.poll(()=>pictures.evaluateAll(images=>images.every(i=>i.naturalWidth===360))).toBe(true);
+  const [first,second]=await pictures.evaluateAll(images=>images.map(i=>i.getBoundingClientRect()));
+  expect(first.y).toBe(second.y);expect(first.width).toBeGreaterThan(100);expect(first.height).toBeLessThan(250);
+  await expect(row.locator('.timeline-attachments small')).toContainText('notes.txt');
+  await expect(row.locator('.timeline-attachments')).not.toContainText('0.png');
+  if(page.viewportSize().width<720)await page.setViewportSize({width:320,height:640});
+  await page.evaluate(()=>renderGroup(5,[{type:'file',name:'report.pdf',path:'/report.pdf'}]));
+  await expect(row.locator('.timeline-attachments small')).toContainText('report.pdf');
+  await expect(pictures).toHaveCount(3);await expect(gallery.getByText('+2')).toBeVisible();
+  expect((await pictures.first().boundingBox()).width).toBeGreaterThan(75);
+  await expect(row.locator('.timeline-attachments')).not.toContainText('notes.txt');
+  const {body,row:bounds,overflow}=await messageGeometry(page,'user');
+  expect(overflow).toBeLessThanOrEqual(1);expect(body.width).toBeLessThan(100);expect(body.right).toBeCloseTo(bounds.right,0);
+  expect(reads).not.toContain(paths[3]);expect(reads).not.toContain(paths[4]);
+  await page.screenshot({path:info.outputPath('gallery.png')});
+  await pictures.nth(2).click();const position=page.locator('#image-preview-position');
+  await expect(position).toHaveText('3 / 5');
+  const strip=page.locator('.image-preview-thumbs'),surface=page.locator('.image-preview-content');
+  await expect(strip.locator('button')).toHaveCount(5);
+  await expect(strip.locator('canvas')).toHaveCount(3);
+  expect(reads).not.toContain(paths[3]);expect(reads).not.toContain(paths[4]);
+  await page.screenshot({path:info.outputPath('viewer.png')});
+  await surface.click();await expect(position).toBeHidden();await expect(strip).toBeHidden();
+  await surface.click();await expect(strip).toBeVisible();await expect(position).toBeVisible();
+  await surface.dblclick();await expect(page.locator('#image-preview-scale')).toHaveText('200%');
+  await page.locator('#image-preview-scale').click();
+  await expect(page.locator('#image-preview-scale')).toHaveText('100%');
+  // A later body chunk repaints file links while the viewer still owns the gallery.
+  await row.evaluate(node=>{
+    const link=document.createElement('a');
+    link.href='/fixture/report.pdf';link.dataset.chatFilePath='/report.pdf';link.textContent='report.pdf';
+    node.querySelector('.message-body').append('\ncontinued reply ',link);
+    node.__refreshAttachmentLinks();
+  });
+  await expect(row.locator('.timeline-attachments small')).toHaveCount(0);
+  await page.keyboard.press('ArrowRight');await expect(position).toHaveText('4 / 5');
+  await expect(page.locator('#image-preview-title')).toHaveText('3.png');
+  await page.locator('#image-preview-zoom-in').click();
+  const swipe=async()=>{
+    const surface=page.locator('.image-preview-content'),bounds=await surface.boundingBox();
+    await page.mouse.move(bounds.x+bounds.width*.8,bounds.y+100);
+    await page.mouse.down();await page.mouse.move(bounds.x+bounds.width*.2,bounds.y+100,{steps:4});await page.mouse.up();
+  };
+  await swipe();await expect(position).toHaveText('4 / 5');
+  await page.locator('#image-preview-fit').click();await swipe();await expect(position).toHaveText('5 / 5');
+  await page.locator('#image-preview-previous').click();await expect(position).toHaveText('4 / 5');
+  await strip.locator('button').first().click();await expect(position).toHaveText('1 / 5');
+  await expect(strip.locator('button').first()).toHaveAttribute('aria-pressed','true');
+  await page.locator('#image-preview-close').click();
+  await page.evaluate(()=>renderGroup(1));await pictures.click();await expect(position).toBeHidden();
+});
+
+test('offline attachment gallery uses only local previews and retains missing-file actions',async({page})=>{
+  const outbound=[];
+  page.on('request',request=>{if(request.url().includes('/uploads/'))outbound.push(request.url());});
+  await page.evaluate(()=>{
+    const raster='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+    window.OfflineChatReader={enabled:true,raster:value=>value===raster?value:null,openAttachment:async(item,id,button)=>{
+      if(item.offlineImage)return BridgeImageViewer.openOffline(button,{url:raster,name:item.name});
+      throw Error('offline fixture');
+    }};
+    const row=document.querySelector('[data-key=user]');
+    renderChatAttachments(row,[{type:'image',offlineImage:raster,name:'first.png'},{type:'image',offlineImage:raster,name:'second.png'},
+      {type:'image',name:'third.png'}],{offlineTurnId:'test-turn',url:()=>{throw Error('unexpected network URL');}});
+  });
+  const row=page.locator('[data-key=user]');
+  await expect(row.locator('.attachment-image')).toHaveCount(2);
+  await row.getByRole('button',{name:'first.png'}).click();
+  await page.locator('#image-preview-next').click();await expect(page.locator('#image-preview-title')).toHaveText('second.png');
+  await page.locator('#image-preview-close').click();
+  await row.getByText('third.png').click();await expect(row).toContainText('offline fixture');
+  expect(outbound).toEqual([]);
+});
+
+test('a failed inline image recovers from a successful full preview and survives a link refresh',async({page})=>{
+  const id='12345678-1234-4234-9234-123456789012',path='/api/sessions/'+id+'/uploads/'+id+'/preview';
+  let requests=0;
+  await page.route(url=>url.pathname===path,route=>!new URL(route.request().url()).searchParams.has('variant')?(requests++,route.abort()):route.fulfill({
+    contentType:'image/png',body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64')}));
+  await page.evaluate(path=>{
+    const node=document.querySelector('[data-key=user]');
+    renderChatAttachments(node,[{type:'localImage',name:'example.png'}],{url:()=>({preview:path,original:path+'?variant=original'})});
+  },path);
+  const image=page.locator('[data-key=user] .attachment-image');
+  await expect(image).toHaveAttribute('hidden','');
+  expect(requests).toBeGreaterThan(0);
+  expect(requests).toBeLessThanOrEqual(2);
+  await page.getByRole('link',{name:'example.png',exact:true}).click();
+  await expect.poll(()=>image.evaluate(img=>img.naturalWidth)).toBe(1);
+  await page.evaluate(()=>{
+    document.getElementById('image-preview-dialog').close();
+    document.querySelector('[data-key=user]').__refreshAttachmentLinks();
+  });
+  await expect(image).toBeVisible();
+  await expect.poll(()=>image.evaluate(img=>img.naturalWidth)).toBe(1);
+});
+
 test('completed turn expansion and nested process expansion are separate preferences',async({page},info)=>{
   await page.evaluate(()=>BridgeChatCustomization.open());const dialog=page.locator('.chat-customization');
   await dialog.getByRole('button',{name:'窄屏',exact:true}).click();
@@ -170,7 +286,7 @@ test('short viewports retain both panes and keep save and reset in reach',async(
   }
 });
 
-test('user pictures and short bubbles follow their visible action width',async({page},info)=>{
+test('picture captions stay compact and plain bubbles follow their visible actions',async({page},info)=>{
   await page.evaluate(()=>{
     customTimeline.url=()=>'/icon-ui.png';
     for(const key of ['user','answer']){
@@ -184,7 +300,16 @@ test('user pictures and short bubbles follow their visible action width',async({
   const picture=await image.boundingBox(),initial=await messageGeometry(page,'user');
   expect(Math.abs(picture.x+picture.width-initial.row.right)).toBeLessThanOrEqual(1);
   const check=async()=>{const g=await messageGeometry(page,'user');expect(g.overflow).toBeLessThanOrEqual(1);expect(Math.abs(g.body.right-g.row.right)).toBeLessThanOrEqual(1);for(const action of g.actions)expect(g.body.left).toBeLessThanOrEqual(action.left+1);return g;};
-  await check();await page.screenshot({animations:'disabled',path:info.outputPath('user-short-image.png')});
+  expect(initial.overflow).toBeLessThanOrEqual(1);
+  expect(initial.body.width).toBeLessThan(100);
+  expect(Math.abs(initial.body.right-initial.row.right)).toBeLessThanOrEqual(1);
+  expect(initial.actions.length).toBeGreaterThan(0);
+  expect(initial.actions.some(action=>action.left<initial.body.left-1)).toBe(true);
+  for(const action of initial.actions){
+    expect(action.left).toBeGreaterThanOrEqual(initial.row.left-1);
+    expect(action.right).toBeLessThanOrEqual(initial.row.right+1);
+  }
+  await page.screenshot({animations:'disabled',path:info.outputPath('user-short-image.png')});
   await page.evaluate(()=>document.querySelector('[data-key=user] .timeline-attachments').remove());
   const all=await check();
   await page.evaluate(()=>{const p=BridgeAppearance.get(),layout=document.getElementById('chat').dataset.chatLayout;Object.assign(p.chatLayouts[layout],{hiddenActions:['quote','edit','fork','time']});BridgeAppearance.commit(p);});
@@ -248,16 +373,16 @@ test('preview cancels without writing and save survives reload with separate lay
   await page.locator('#chat .wb-workspace-entry').click();await page.getByRole('button',{name:'自定义界面',exact:true}).click();
   const dialog=page.getByRole('dialog',{name:'自定义界面'});
   await dialog.getByLabel('跟随外观设置',{exact:true}).first().uncheck();
-  await dialog.getByLabel('正文字号',{exact:true}).fill('22');await dialog.getByLabel('正文字号',{exact:true}).dispatchEvent('input');
+  for(let i=0;i<6;i++)await dialog.getByRole('button',{name:'增大正文字号'}).click();
   await expect(page.locator('[data-key=user] .message-body')).toHaveCSS('font-size','22px');
-  await expect(dialog.getByLabel('操作与时间字号',{exact:true})).toHaveValue('22');
-  await expect(dialog.locator('[data-slider=metaSize] output')).toHaveText('22 px');
+  await expect(dialog.getByRole('spinbutton',{name:'操作与时间字号'})).toHaveAttribute('aria-valuenow','22');
+  await expect(dialog.locator('[data-setting=metaSize] output')).toHaveText('22 px');
   expect(await page.evaluate(()=>localStorage.getItem('bridge-appearance'))).toBe(before);
   await page.screenshot({animations:'disabled',path:info.outputPath('customize.png')});
   await dialog.getByRole('button',{name:'取消',exact:true}).click();if(await page.getByRole('dialog',{name:'有未保存的设置'}).count())await page.getByRole('button',{name:'放弃修改',exact:true}).click();await expect(dialog).toHaveCount(0);
   await expect(page.locator('[data-key=user] .message-body')).toHaveCSS('font-size','16px');
   await page.evaluate(()=>BridgeChatCustomization.open());
-  await dialog.getByLabel('跟随外观设置',{exact:true}).first().uncheck();await dialog.getByLabel('正文字号',{exact:true}).fill('21');await dialog.getByLabel('正文字号',{exact:true}).dispatchEvent('input');
+  await dialog.getByLabel('跟随外观设置',{exact:true}).first().uncheck();for(let i=0;i<5;i++)await dialog.getByRole('button',{name:'增大正文字号'}).click();
   await dialog.getByLabel('按钮样式').selectOption('both');await dialog.getByRole('button',{name:'上移 时间',exact:true}).click();
   await dialog.getByRole('button',{name:'保存',exact:true}).click();await expect(dialog).toHaveCount(0);
   expect(await page.evaluate(layout=>JSON.parse(localStorage.getItem('bridge-appearance')).chatLayouts[layout],layout)).toMatchObject({fontSize:21,actionStyle:'both',actionOrder:['copy','quote','speak','edit','fork','time','revert']});
@@ -286,6 +411,38 @@ test('workspace entry preserves tabs and reset only changes the selected layout'
   await expect(page.locator('#chat .workbench-panel')).toHaveText('文件内容');
 });
 
+
+test('process spacing previews separately from text and persists per layout',async({page},info)=>{
+  const layout=info.project.name.endsWith('narrow')?'narrow':'wide';
+  await page.evaluate(()=>BridgeChatCustomization.open());
+  const dialog=page.locator('.chat-customization'),sample=dialog.locator('.chat-customization-preview');
+  const row=dialog.locator('[data-setting=processGap]'),follow=row.getByRole('checkbox'),gap=row.getByRole('spinbutton');
+  await expect(follow).toBeChecked({timeout:3000});
+  await expect(gap).toHaveAttribute('aria-disabled','true');
+  await dialog.getByLabel('阅读间距',{exact:true}).selectOption('relaxed');
+  await expect(gap).toHaveAttribute('aria-valuenow','8');
+  const step=sample.locator('[data-key=preview-command]'),first=sample.locator('[data-key=preview-reasoning]');
+  await expect(step).toHaveCSS('margin-top','8px');
+  await follow.uncheck();
+  await gap.press('Home');
+  await expect(step).toHaveCSS('margin-top','0px');
+  await expect(first).toHaveCSS('margin-top','0px');
+  await expect(step.locator(':scope > summary')).toHaveCSS('min-height','28px');
+  expect(await sample.evaluate(n=>getComputedStyle(n).getPropertyValue('--message-gap'))).toBe('8px');
+  await dialog.getByLabel('阅读间距',{exact:true}).selectOption('compact');
+  await expect(step.locator(':scope > summary')).toHaveCSS('min-height',layout==='wide'?'28px':'24px');
+  await dialog.getByLabel('运行中展开执行详情').selectOption('open');
+  await expect(step).toHaveAttribute('open');
+  await expect(step.locator('.chat-activity-detail')).toHaveCSS('gap','0px');
+  await expect(step.locator('.chat-activity-detail')).toHaveCSS('margin-top','0px');
+  await expect(step.locator('.chat-activity-card-head').first()).toHaveCSS('min-height','28px');
+  await expect(step.locator('.activity-body').first()).toHaveCSS('padding-bottom','4px');
+  await dialog.getByRole('button',{name:'保存',exact:true}).click();
+  await page.reload();await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);
+  const prefs=await page.evaluate(()=>BridgeAppearance.get().chatLayouts);
+  expect(prefs[layout].processGap).toBe(0);
+  expect(prefs[layout==='wide'?'narrow':'wide'].processGap).toBeNull();
+});
 
 test('process controls preview existing content and cancellation restores manual reading state',async({page})=>{
   await page.evaluate(()=>{
@@ -335,7 +492,7 @@ test('large text and English controls remain usable in dark mode',async({page},i
 test('native appearance updates cannot persist an unconfirmed preview',async({page})=>{
   await page.evaluate(()=>BridgeChatCustomization.open());const dialog=page.getByRole('dialog',{name:'自定义界面'});
   await dialog.getByLabel('跟随外观设置',{exact:true}).first().uncheck();
-  await dialog.getByLabel('正文字号',{exact:true}).fill('23');await dialog.getByLabel('正文字号',{exact:true}).dispatchEvent('input');
+  for(let i=0;i<7;i++)await dialog.getByRole('button',{name:'增大正文字号'}).click();
   await page.evaluate(()=>{window.BridgeNativeTheme={theme:'dark',dark:true};document.dispatchEvent(new CustomEvent('bridge-native-theme'));});
   const saved=await page.evaluate(()=>JSON.parse(localStorage.getItem('bridge-appearance')));
   expect(saved.theme).toBe('dark');expect(saved.chatLayouts.narrow.fontSize).toBeNull();expect(saved.chatLayouts.wide.fontSize).toBeNull();

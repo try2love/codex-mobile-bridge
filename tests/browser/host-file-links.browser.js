@@ -8,6 +8,7 @@ window.runHostFileLinkChecks=async({files,text})=>{
  let located,previewed;
  const wb={current:session,request,size:n=>String(n),notify:()=>{},endpoint:Workbench.prototype.endpoint,url:Workbench.prototype.url,
   locate:async(s,path)=>{located=path;},preview:async(s,info)=>{previewed=await request(wb.url(s,'preview',info.path));}};
+ Object.setPrototypeOf(wb,Workbench.prototype);
  BridgeFileActions.register(chat,wb);
  const timeline=Object.assign(Object.create(ChatTimeline.prototype),{url:action=>wb.endpoint(session,action)});
  const wait=async predicate=>{const end=Date.now()+3000;while(!predicate()){if(Date.now()>end)throw Error('File action timed out');await new Promise(r=>setTimeout(r,20));}};

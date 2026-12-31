@@ -889,21 +889,18 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
             active_waits.clear()
             edit_targets.clear()
             in_tok = step.get('input_tokens')
-            cache_tok = step.get('cache_read_tokens') or 0
-            cache_write_tok = step.get('cache_write_tokens') or 0
-            out_tok = step.get('output_tokens') or 0
-            if isinstance(in_tok, int) and in_tok >= 0:
-                total_used = in_tok + (cache_tok if isinstance(cache_tok, int) else 0)
+            if type(in_tok) is int and in_tok >= 0:
+                cache = {'inputTokens': in_tok}
+                for field, key in (('cache_read_tokens', 'cacheReadTokens'), ('cache_write_tokens', 'cacheWriteTokens')):
+                    if type(step.get(field)) is int and step[field] >= 0:
+                        cache[key] = step[field]
+                out_tok = step.get('output_tokens')
                 last_usage = {
-                    'usedTokens': total_used,
+                    'usedTokens': in_tok + cache.get('cacheReadTokens', 0),
                     'contextWindow': None,
                     'measurement': 'session',
-                    'outputTokens': out_tok if isinstance(out_tok, int) else 0,
-                    'cache': {
-                        'inputTokens': in_tok,
-                        'cacheReadTokens': cache_tok if isinstance(cache_tok, int) else 0,
-                        'cacheWriteTokens': cache_write_tok if isinstance(cache_write_tok, int) else 0,
-                    },
+                    **({'outputTokens': out_tok} if type(out_tok) is int and out_tok >= 0 else {}),
+                    'cache': cache,
                 }
             thinking = step.get('thinking')
             if _display_text(thinking):

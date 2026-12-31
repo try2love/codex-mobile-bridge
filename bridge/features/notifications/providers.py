@@ -2,6 +2,14 @@
 import re
 
 PROVIDERS = ('codex', 'claude', 'deepseek', 'zcode', 'antigravity')
+QUOTA_KINDS = ('lowQuota', 'quotaReset', 'globalReset', 'globalResetSignal', 'geminiReset')
+
+
+def quota_alert(event):
+    if event['kind'] not in QUOTA_KINDS:
+        return None
+    # Only the dedicated, opt-in projection may appear outside the authenticated inbox.
+    return event.get('alertTitle') or '额度提醒', event.get('alertBody') or '打开账号查看详情。'
 
 
 def desktop_client(host):

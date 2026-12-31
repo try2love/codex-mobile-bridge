@@ -16,6 +16,19 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class Adapters(unittest.TestCase):
+    def test_claude_api_balance_requires_a_supported_endpoint(self):
+        self.manager.adapters['claude'].index['chat'] = {'backend': 'code'}
+        store = ClaudeAccounts(self.root/'accounts', self.root/'claude')
+        store._index = Mock(return_value={'accounts': []})
+        with patch.object(self.manager, '_account_store', return_value=store):
+            for base, enabled in [('https://proxy.test', False), ('https://api.deepseek.com/anthropic', True)]:
+                config = {'inferenceGatewayBaseUrl': base, 'inferenceGatewayApiKey': 'fixture'}
+                store._current = Mock(return_value=('api', 'fingerprint', {'id': 'my-api', 'config': config}))
+                routes = {}
+                self.assertTrue(self.manager._draft_account_identity('claude', 'chat', {}, suggestions=routes))
+                self.assertEqual('apiBalance' in routes, enabled)
+                self.assertNotIn(base, str(routes))
+
     def test_dsh_empty_native_credentials_do_not_block_detail_model_identity(self):
         from bridge.clients.deepseek.accounts import DeepSeekAccounts
         home = self.root/'dsh'
@@ -51,6 +64,7 @@ class Adapters(unittest.TestCase):
         raw = {'sessionId': 'composer-native', 'cwd': str(self.root), 'turnRunning': False}
         row = session('code', raw)
         adapter.index[row['id']] = row
+        adapter.native_descriptor = None  # Synthetic connector, no system process or discovery.
         adapter.desktop = Mock(connected=True, capabilities={'code': ['mobileDetail', 'sendMessage']})
         adapter.desktop.call = AsyncMock(return_value={'session': raw, 'transcript': []})
         native = lambda action, sid=None, body=None, **kwargs: asyncio.run(adapter.dispatch(action, sid, body or {}))
@@ -782,6 +796,17 @@ class HttpAdapters(unittest.TestCase):
         self.server.desktop_sessions.call.assert_not_called()
         self.server.desktop_sessions.toggle_client.assert_not_called()
 
+    def test_antigravity_runtime_requires_authenticated_gateway(self):
+        manager = self.server.desktop_sessions = Mock()
+        manager.antigravity_runtime.return_value = {'connected': False}
+        body = {'action': 'antigravity-runtime', 'surface': 'ide', 'operation': 'start'}
+        headers = self.login()
+        self.assertEqual(self.request('POST', '/api/clients', body, headers)[0], 200)
+        manager.antigravity_runtime.assert_called_once_with(body)
+        self.server.auth.config['mode'] = 'none'
+        self.assertEqual(self.request('POST', '/api/clients', body, headers)[0], 403)
+        self.assertEqual(manager.antigravity_runtime.call_count, 1)
+
     def test_zcode_initialization_requires_authenticated_gateway(self):
         manager = self.server.desktop_sessions = Mock()
         manager.toggle_client.return_value = {'clients': []}
@@ -881,6 +906,10 @@ class HttpAdapters(unittest.TestCase):
         result = self.request('GET', path, headers=headers)
         self.assertEqual(result[0], 200)
         self.assertIn('only-here.txt', [row['name'] for row in result[2]['entries']])
+        entry = next(row for row in result[2]['entries'] if row['name'] == 'only-here.txt')
+        rename = path.replace('workspace?', 'workspace/rename?')+'&path=only-here.txt'
+        self.assertEqual(self.request('POST', rename, {'name': 'changed.txt', 'version': entry['renameVersion']}, headers)[0], 200)
+        self.assertEqual((root/'changed.txt').read_text(), 'desktop workspace')
         self.assertEqual(self.request('GET', path+'&path=..', headers=headers)[0], 403)
         self.assertNotEqual(self.request('GET', path.replace('native-session','other'), headers=headers)[0], 200)
         terminal = '/api/desktop-sessions/deepseek/terminal?sessionId=native-session'

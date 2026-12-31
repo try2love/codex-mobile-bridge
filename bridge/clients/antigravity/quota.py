@@ -85,7 +85,7 @@ def account_usage(snapshot):
         if not windows:
             continue
         name = str(raw.get('name') or 'Model Quota').strip() or 'Model Quota'
-        slug = re.sub(r'[^a-z0-9]+', '-', name.casefold()).strip('-') or 'pool'
+        slug = re.sub(r'[\W_]+', '-', name.casefold()).strip('-') or 'pool'
         limits.append({'id': slug, 'name': name, 'windows': windows})
     checked_at = snapshot.get('checkedAt')
     raw_status = snapshot.get('status')

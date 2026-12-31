@@ -5,6 +5,44 @@ test.beforeEach(async({context,request,baseURL})=>{
  await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
  expect(await(await request.get('/__fixture_health')).json()).toEqual({fixture:'cmb-browser-regression'});
 });
+test('Codex progress follows current compaction through a delayed answer and resets on disconnect',async({page})=>{
+ await page.goto('/?case=success');
+ await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden===true);
+ await page.evaluate(()=>BridgeFeatures.load('chat'));
+ await page.evaluate(()=>{
+  api=async()=>({models:[],skills:[]});$('login').hidden=true;$('app').hidden=false;
+  currentId=crypto.randomUUID();currentHost='local';workbench.open(currentId,currentHost);
+  attachments.open(chatKey());$('chat').hidden=false;$('welcome').hidden=true;$('app').classList.add('chat-open');
+  window.showProgress=patch=>renderState({id:currentId,title:'Compact',requests:[],submissions:[],status:'active',
+    connected:true,access:{source:'desktop',canSend:true,canApprove:true},...patch});
+  window.asks=[{id:'ask',method:'bridge/requestUserInputAsync',supported:true,
+    params:{questions:[{id:'q',question:'Which option?',options:[]}]}}];
+  showProgress({contextCompacting:true,requests:asks});
+  window.replyCount=0;
+  api=url=>url.includes('/respond')?new Promise(done=>{replyCount++;window.finishReply=done;}):Promise.resolve({});
+ });
+ const progress=page.locator('#working');
+ await expect(progress).toContainText('正在压缩上下文',{timeout:1000});
+ const card=page.locator('[data-request=ask]');
+ await expect(card).toBeVisible();
+ await card.locator('textarea').fill('yes');
+ await card.locator('.primary').click();
+ await expect(card.locator('.primary')).toHaveText('正在发送…');
+ await page.evaluate(()=>{showProgress({requests:asks});finishReply({status:'accepted'});});
+ await expect(progress).toContainText('等待你的确认');
+ await expect(card.locator('.primary')).toHaveText('已发送');
+ await page.evaluate(()=>showProgress({contextCompacting:true}));
+ await expect(card).toHaveCount(0);
+ await expect(progress).toContainText('正在压缩上下文');
+ expect(await page.evaluate(()=>replyCount)).toBe(1);
+ await page.evaluate(()=>showProgress({}));
+ await expect(progress).toContainText('正在工作…');
+ await page.evaluate(()=>showProgress({contextCompacting:true,connected:false}));
+ await expect(progress).not.toContainText('正在压缩上下文');
+ await page.evaluate(()=>showProgress({status:'idle'}));
+ await expect(progress).toBeHidden();
+});
+
 test('cloud recovery unlocks attachments only after fresh session authority arrives',async({page})=>{
  await page.goto('/?case=success');
  // CSS visibility can settle before the deferred shell has initialized its globals.
@@ -270,9 +308,11 @@ for(const [provider,backend] of [['claude','code'],['claude','cowork'],['deepsee
  expect(await page.evaluate(()=>sendFeedbackFixture.notices)).toEqual([]);
  await send.click();await expect(send).toHaveAttribute('aria-busy','true');
  await page.evaluate(()=>sendFeedbackFixture.finish({status:'unknown',message:'发送结果待核对'}));
- await expect(send).toHaveAttribute('aria-busy','false');await expect(input).toHaveValue('下一条草稿');await expect(composer.locator('.error')).toContainText('发送结果待核对');
+ await expect(send).toHaveAttribute('aria-busy','false');await expect(input).toHaveValue('下一条草稿');
+ await expect(composer.locator('.error')).toBeVisible();
+ await expect(composer.locator('.error')).toHaveText('发送结果待核对');
  expect(await page.evaluate(()=>sendFeedbackFixture.writes.length)).toBe(2);
- expect(await page.evaluate(()=>sendFeedbackFixture.notices)).toEqual(['发送结果待核对']);
+ expect(await page.evaluate(()=>sendFeedbackFixture.notices)).toEqual([]);
  // A successful submission is distinct from ongoing native work. The indicator
  // remains in the real chat timeline and never reuses the send acknowledgement.
  await page.evaluate(()=>{const v=sendFeedbackFixture.view;v.applyDetail({connected:true,session:{...v.state,status:'active',requests:[]},messages:v.historyMessages});});

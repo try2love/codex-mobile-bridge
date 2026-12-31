@@ -16,7 +16,12 @@ class ContextUsageTests(unittest.TestCase):
     def test_latest_request_not_cumulative_and_unknown_not_zero(self):
         state = {'latestTokenUsageInfo': {'last': {'totalTokens': 1500}, 'total': {'totalTokens': 900000}, 'modelContextWindow': 200000}}
         usage = normalize_state(state)['contextUsage']
-        self.assertEqual(usage, {'usedTokens': 1500, 'contextWindow': 200000, 'cached': False})
+        self.assertEqual(usage, {'usedTokens': 1500, 'contextWindow': 200000, 'cached': False, 'cumulativeTokens': 900000})
+        state['latestTokenUsageInfo']['last'].update(inputTokens=1200, cachedInputTokens=800, outputTokens=300,
+                                                   reasoningOutputTokens=150, raw='PRIVATE')
+        self.assertEqual(normalize_state(state)['contextUsage'], {
+            **usage, 'cache': {'inputTokens': 1200, 'cacheReadTokens': 800}, 'outputTokens': 300,
+            'reasoningOutputTokens': 150})
         for last in (None, {}, {'totalTokens': -1}, {'totalTokens': True}, {'totalTokens': '10'}):
             state['latestTokenUsageInfo']['last'] = last
             self.assertIsNone(normalize_state(state)['contextUsage'])
@@ -36,12 +41,16 @@ class ContextUsageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=ROOT / '.tmp') as directory:
             home = Path(directory); (home / 'sessions').mkdir(); path = home / 'sessions/fixture.jsonl'
             records = [
-                {'type': 'event_msg', 'payload': {'type': 'token_count', 'info': {'last_token_usage': {'total_tokens': 400}, 'model_context_window': 2000}}},
+                {'type': 'event_msg', 'payload': {'type': 'token_count', 'info': {
+                    'last_token_usage': {'total_tokens': 400, 'input_tokens': 295, 'output_tokens': 105,
+                                         'reasoning_output_tokens': False, 'cached_input_tokens': -1},
+                    'total_token_usage': {'total_tokens': 1600}, 'model_context_window': 2000}}},
                 {'type': 'event_msg', 'payload': {'type': 'token_count', 'info': None}},
             ]
             path.write_text('\n'.join(json.dumps(row) for row in records))
             state = SessionStore(home)._history('test', {'rollout_path': str(path), 'cwd': str(home)})
-            self.assertEqual(normalize_state(state)['contextUsage'], {'usedTokens': 400, 'contextWindow': 2000, 'cached': True})
+            self.assertEqual(normalize_state(state)['contextUsage'], {'usedTokens': 400, 'contextWindow': 2000,
+                'cache': {'inputTokens': 295}, 'outputTokens': 105, 'cumulativeTokens': 1600, 'cached': True})
 
 
 class DirectoryReferenceTests(unittest.TestCase):

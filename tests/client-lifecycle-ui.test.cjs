@@ -16,6 +16,16 @@ function fixture(language='zh'){
  for(const file of ['web/shared/i18n.js','web/features/clients/client-lifecycle.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'..',file),'utf8'),context);
  return {context,document,choose:client=>vm.runInContext('ClientLifecycle',context).chooseDisable(client),initialize:client=>vm.runInContext('ClientLifecycle',context).chooseInitialize(client),dialog:()=>document.body.children[0]};
 }
+test('Antigravity controls bind one discovered runtime and never synthesize an unavailable action',()=>{
+ const {antigravityControl}=require('../web/features/clients/client-lifecycle.js');
+ const client={enabled:true,runtimes:[{id:'app',connected:true},{id:'ide',connected:false},{id:'cli',connected:false}]};
+ assert.deepEqual(antigravityControl(client,'app').payload,{action:'antigravity-runtime',surface:'app',operation:'stop'});
+ assert.equal(antigravityControl(client,'ide').label,'启动 IDE');
+ assert.equal(antigravityControl(client,'cli').label,'启动 CLI 服务');
+ assert.equal(antigravityControl({...client,enabled:false},'app'),null);
+ assert.equal(antigravityControl({enabled:true},'app'),null);
+ assert.equal(antigravityControl(client,'other'),null);
+});
 test('Codex initialization remains a manual recovery option for a reported connection',()=>{
  const lifecycle=require('../web/features/clients/client-lifecycle.js');
  const client={id:'codex',enabled:true,installed:true,configured:true,running:true,connected:false,canInitializeDesktop:true};

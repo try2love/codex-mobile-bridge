@@ -118,7 +118,7 @@ class ChatCustomizationPreview {
   }
   agent(agent){
     const body=this.panelBody('子智能体'),head=this.node('header','chat-preview-panel-head');
-    head.append(BridgeUIIcons.create('agents'),this.node('strong','',agent.name),this.button('关闭',()=>this.closePanel()));
+    head.append(window.BridgeProcessIcons.agentSymbol(agent),this.node('strong','',agent.name),this.button('关闭',()=>this.closePanel()));
     const message=this.node('div','message-body');renderMarkdown(message,BridgeI18n.t('已检查布局、键盘操作和阅读位置，未发现阻塞问题。'));
     body.append(head,this.node('p','',this.state==='inProgress'?'运行中':'已完成'),message);
   }

@@ -8,9 +8,10 @@
   const android = /(?:^|\s)BridgeMobile\/[\w.-]+-Android(?:\s|$)/.test(navigator.userAgent);
   let port;
   let sequence = 0;
-  let appearanceScope;
+  let appearanceScope, networkEpoch;
 
   function publish(state) {
+    if (state.networkEpoch) networkEpoch = state.networkEpoch;
     window.BridgeChatForeground = state.foreground;
     window.dispatchEvent(new CustomEvent('bridge-chat-foreground', {detail: {foreground: state.foreground}}));
     window.dispatchEvent(new CustomEvent('codexbridge-native-offline-state', {detail: state}));
@@ -21,6 +22,7 @@
   }
 
   Object.defineProperty(window, 'CodexBridgeNativeOffline', {value: Object.freeze({
+    get networkEpoch() { return networkEpoch; },
     request(event) {
       return new Promise((resolve, reject) => {
         const id = String(++sequence);

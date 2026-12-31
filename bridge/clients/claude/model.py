@@ -108,6 +108,22 @@ def respond_answers(pending_input, raw_answers, *, error_cls=ValueError):
     return updated
 
 
+def api_retry_notice(events):
+    """Only report the most recent primary retry. The provider message can contain secrets."""
+    for event in reversed(events):
+        if not _primary_event(event):
+            continue
+        if event.get('type') in ('user', 'assistant', 'result'):
+            break
+        if event.get('type') == 'system' and event.get('subtype') == 'api_error':
+            error = event.get('error')
+            status = error.get('status') if isinstance(error, dict) else None
+            if type(status) is int and 400 <= status <= 599:
+                return f'模型服务请求失败（HTTP {status}）'
+            return '模型服务请求失败'
+    return ''
+
+
 def is_api_error(event):
     message = event.get('message')
     return (event.get('isApiErrorMessage') is True or

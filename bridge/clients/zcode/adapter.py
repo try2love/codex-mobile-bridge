@@ -200,9 +200,13 @@ def project_snapshot(snapshot, workspace, reply_models=None):
                         'failed': 'blocked'}.get(native_goal['status'], native_goal['status'])}
             if isinstance(native_goal, dict) else None)
     native_usage = _dict(_dict(snapshot.get('usage')).get('contextWindow'))
+    cache = {key: value for key, value in _dict(native_usage.get('cache')).items()
+             if key in ('inputTokens', 'cacheReadTokens', 'cacheWriteTokens') and type(value) is int and value >= 0}
+    threshold = native_usage.get('autoCompactThresholdTokens')
     usage = ({'usedTokens': native_usage['usedTokens'], 'contextWindow': native_usage['maxTokens'],
               'measurement': 'native', 'model': config.get('model'),
-              **{key: native_usage[key] for key in ('autoCompactThresholdTokens', 'cache') if key in native_usage}}
+              **({'autoCompactThresholdTokens': threshold} if type(threshold) is int and threshold > 0 else {}),
+              **({'cache': cache} if cache else {})}
              if native_usage else None)
     value = {'session': {'id': snapshot['sessionId'], 'provider': 'zcode', 'host': 'local',
                         'cwd': workspace, 'title': _dict(snapshot.get('meta')).get('title', ''),
@@ -284,7 +288,7 @@ class ZCodeDesktop:
             marker = tuple(map(watch_file, paths))
             if previous != marker:
                 try:
-                    cursor = saved_cursor(self.home, sid)
+                    cursor = saved_cursor(self.home, sid) or marker
                 except (ValueError, OSError):
                     # Older schemas lack per-record modification times.
                     cursor = marker

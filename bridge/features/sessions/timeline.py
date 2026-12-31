@@ -14,6 +14,7 @@ from bridge.features.sessions.review_context import ReviewCache
 
 PAGE_BYTES = 192 * 1024
 TEXT_PREVIEW = 8000
+PROCESS_TEXT_BYTES = 1200
 DETAIL_CHARS = 16000
 
 
@@ -65,8 +66,26 @@ def _activity_parts(message):
             'activityOutputOffset': length + (2 if message.get('output') else 0)}
 
 
+def _tool_preview(message, cap):
+    """Keep saved and live headings independent of whether the result was opened."""
+    sources = message.get('_detailSource')
+    value = message.get('text', '')
+    if sources:
+        value = sources[0].get('arguments', sources[0].get('input', ''))
+    if not isinstance(value, str):
+        return {'text': '', 'truncated': True}
+    preview = value[:cap].encode(errors='replace')[:cap].decode(errors='ignore')
+    fields = {}
+    if sources and len(sources) > 1:
+        output = sources[-1].get('output', '')
+        # Structured results will become JSON when the detail is requested.
+        fields = _activity_parts({'text': value, 'output': not isinstance(output, str) or output})
+    truncated = bool(fields or 'output' in message or text_length(value) > len(preview) or message.get('attachments'))
+    return dict(fields, text=preview, truncated=truncated)
+
+
 class Timeline:
-    def __init__(self, image_cache=None):
+    def __init__(self, image_cache=None, *, track_changes=True):
         self.image_cache = image_cache
         self.epoch = uuid.uuid4().hex
         self.sequence = -1
@@ -76,6 +95,9 @@ class Timeline:
         self.details = {}
         self.source_chars = 0
         self.detail_sources = {}
+        # Bounded lookup hints for steps that were actually sent. Never retain
+        # an old body or authorize a read from these hints.
+        self.step_locations = OrderedDict()
         self.text_hashes = {}
         self.file_patches = {}
         self.file_contexts = {}
@@ -87,16 +109,19 @@ class Timeline:
         self.conversation_positions = {}
         self.process_groups = {}
         self.positions = {}
+        self.track_changes = track_changes
         self.versions = OrderedDict()
         self.meta = {}
         self.limit = None
         self.conversation = False
         self.window_anchor = None
         self.source_anchor = None
+        self.source_results = set()
         self.window_more = False
 
     def update(self, view, limit=None, conversation=False, *, retain_attachments=False):
-        if self.sequence == view['sequence'] and self.limit == limit and self.conversation == conversation:
+        if (self.sequence == view['sequence'] and self.limit == limit and self.conversation == conversation
+                and self.meta.get('syncWindow') == view.get('syncWindow')):
             return
         activation_ids = set(view.get('goalActivationIds') or ())
         entries = []
@@ -141,8 +166,16 @@ class Timeline:
         self.window_anchor = entries[start][0] if start < len(entries) else None
         # A tool call carried only to interpret a recent result must not expand
         # the next source read to every intervening historical item.
-        self.source_anchor = next((entry[0] for entry in entries[start:]
-                                   if entry[2] is not None and entry[2].get('kind') != 'fileChanges' and not entry[2].get('_historyCarry')), None)
+        self.source_anchor = None
+        self.source_results.clear()
+        for identity, _, message, _ in entries[start:]:
+            if message is None or message.get('kind') == 'fileChanges':
+                continue
+            if message.get('_historyCarry'):
+                self.source_results.add(identity[:2])
+                continue
+            self.source_anchor = identity
+            break
         rows, details, detail_sources, initial_users = [], {}, {}, set()
         text_hashes = {}
         source_chars = 0
@@ -166,6 +199,12 @@ class Timeline:
                 activity_metadata = {field: message[field] for field in ('toolName', 'activityType', 'commandActions', 'sleep') if field in message}
                 if activity_metadata:
                     version_fields.append(activity_metadata)
+                if message.get('kind') == 'contextCompaction':
+                    version_fields.append(message.get('title'))
+                tool_preview = _tool_preview(message, preview_limit) if message.get('kind') == 'storedToolEvent' else None
+                if tool_preview:
+                    # Refresh process pages cached when only a tool name was sent.
+                    version_fields.append(tool_preview['text'])
                 contexts = message.get('_fileContexts')
                 if contexts and any(contexts):
                     version_fields.append(content_identity(contexts))
@@ -176,10 +215,11 @@ class Timeline:
                 row = {k: message[k] for k in ('role', 'kind', 'status', 'title', 'phase', 'requestId', 'interaction', 'activityFiles', 'agentEvent', 'forkMessageId', 'editMessageId', 'revertStepIndex', 'revertMessageId') if k in message}
                 row.update(activity_metadata)
                 row.update(key=key, turnId=turn['id'], order=len(rows), version=version,
-                           text=_text_slice(parts, 0, preview_limit),
+                           text=tool_preview['text'] if tool_preview else _text_slice(parts, 0, preview_limit),
                            truncated=(activity and bool(text)) or size > TEXT_PREVIEW, turnStatus=turn.get('status'),
                            editable=turn.get('actionable', True) and first_user and message.get('kind') == 'userMessage',
-                           forkable=turn.get('actionable', True) and message['role'] == 'assistant' and message.get('phase') != 'commentary' and turn.get('status') == 'completed')
+                           forkable=turn.get('actionable', True) and message.get('forkable', True)
+                           and message['role'] == 'assistant' and message.get('phase') != 'commentary' and turn.get('status') == 'completed')
                 row.update(_activity_parts(message))
                 if message.get('kind') == 'commandExecution' and message.get('_detailSource'):
                     source = message['_detailSource'][0]
@@ -226,6 +266,8 @@ class Timeline:
                     source_chars += sum(text_length(value) for item in detail_sources[key]
                                         for value in item.values() if isinstance(value, (str, StoredString)))
                     row['truncated'] = True
+                if tool_preview:
+                    row.update(tool_preview)
             else:
                 key = hashlib.sha256(encoded([turn['id'], 'error'])).hexdigest()[:24] + '-error'
                 error = turn['error']
@@ -304,19 +346,19 @@ class Timeline:
                 self.conversation_rows[-1]['sleep'] = row['sleep']
         for row in self.conversation_rows:
             if row.get('processCursor'):
-                entries = [(r['key'], r['version'], r.get('status'), r.get('title'), r.get('toolName'),
-                            r.get('timestamp'), r.get('model'), r.get('effort'))
-                           for r in self.process_groups[row['key']]]
-                row['version'] = hashlib.sha256(encoded(entries)).hexdigest()[:24]
+                row['version'] = process_version(self.process_groups[row['key']])
         self.conversation_positions = {row['key']: i for i, row in enumerate(self.conversation_rows)}
         self.meta = {k: v for k, v in view.items() if k != 'turns'}
         self.meta['latestUserTurnId'] = next((t['id'] for t in reversed(view['turns'])
                                               if any(m['role'] == 'user'
                                                      and (not m.get('requestId') or m['requestId'] not in activation_ids)
                                                      for m in t['messages'])), None)
-        self.versions[self.sequence] = {row['key']: hashlib.sha256(encoded(row)).digest() for row in rows + self.conversation_rows}
-        while len(self.versions) > 16:
-            self.versions.popitem(last=False)
+        # /sync compares the caller's per-row versions. Its private timeline
+        # never serves /changes and does not need a second full diff history.
+        if self.track_changes:
+            self.versions[self.sequence] = {row['key']: hashlib.sha256(encoded(row)).digest() for row in rows + self.conversation_rows}
+            while len(self.versions) > 16:
+                self.versions.popitem(last=False)
 
     def cursor(self, key):
         return self.epoch + '.' + key
@@ -352,7 +394,7 @@ class Timeline:
         positions = self.conversation_positions if projection == 'conversation' else self.positions
         position_of = lambda cursor: positions.get(cursor.partition('.')[2]) if cursor and cursor.partition('.')[0] == self.epoch else None
         first = position_of(start) if start else None
-        if epoch != self.epoch or (not paged and after not in self.versions) or (start and first is None):
+        if not self.track_changes or epoch != self.epoch or (not paged and after not in self.versions) or (start and first is None):
             return {**self.page(projection=projection), 'reset': True}
         previous, current = self.versions.get(after, {}), self.versions[self.sequence]
         rows = [row for row in source[first or 0:]
@@ -418,6 +460,20 @@ class Timeline:
                 **({'attachments': row['attachments']} if row.get('attachments') else {}),
                 'offset': offset, 'next': end if end < size else None}
 
+    def step_window(self, view, key):
+        """Resolve a unique native step in the current source, even after a live page refresh."""
+        if key not in self.step_locations or self.sequence == view['sequence'] and key in self.positions:
+            return None
+        turn_id, item_id, kind = self.step_locations[key]
+        turns = [turn for turn in view['turns'] if turn['id'] == turn_id]
+        if len(turns) != 1:
+            return None
+        turn = turns[0]
+        matches = [m for m in turn['messages'] if m.get('id') == item_id and m.get('kind') == kind]
+        if len(matches) != 1 or matches[0].get('_timelineOrdinal') or not matches[0].get('_detailSource'):
+            return None
+        return {**view, 'turns': [dict(turn, messages=matches, error=None, fileChanges=None)]}
+
     def process(self, cursor, after=None, limit=20, *, before=None, sync=False):
         epoch, _, key = cursor.partition('.')
         if epoch != self.epoch or key not in self.process_groups:
@@ -455,13 +511,15 @@ class Timeline:
                 elif sources and row.get('kind') == 'commandExecution':
                     text = sources[0].get('command') or ''
                 plain = row['role'] in ('assistant', 'reasoning', 'user') or row.get('kind') in ('step', 'reasoning', 'todo/write', 'plan')
-                cap = 1200 if plain else 180
-                preview = text.encode()[:cap].decode(errors='ignore') if isinstance(text, str) else ''
+                cap = PROCESS_TEXT_BYTES if plain else 180
+                preview = text[:cap].encode()[:cap].decode(errors='ignore') if isinstance(text, str) else ''
                 # Opaque tool bodies, image evidence and large payloads remain
                 # on the item detail route. Do not forward unresolved paths.
                 complete_summary = sources and row.get('kind') == 'reasoning' and text == preview and bool(text)
-                entry.update(order=row['order'] - rows[0]['order'], text=preview,
-                             truncated=bool(preview != text or sources and not complete_summary or row.get('attachments')),
+                truncated = bool(preview != text or sources and not complete_summary or row.get('attachments'))
+                if row.get('kind') == 'storedToolEvent':
+                    preview, truncated = row['text'], row['truncated']
+                entry.update(order=row['order'] - rows[0]['order'], text=preview, truncated=truncated,
                              **({field: row[field] for field in ('phase', 'turnStartedAt', 'turnCompletedAt', 'turnCompletionKnown', 'model', 'effort') if field in row}))
                 if assistant_output(row):
                     entry.update(model=row.get('model'), effort=row.get('effort'))
@@ -476,6 +534,14 @@ class Timeline:
             if selected and size + cost > PAGE_BYTES:
                 break
             selected.append(entry)
+            if sync and sources and row['role'] == 'activity' and key.endswith('-0'):
+                source = sources[0]
+                item_id = source.get('call_id') if row.get('kind') == 'storedToolEvent' else source.get('id')
+                if isinstance(item_id, str) and item_id:
+                    self.step_locations[key] = (row['turnId'], item_id, row['kind'])
+                    self.step_locations.move_to_end(key)
+                    if len(self.step_locations) > 200:
+                        self.step_locations.popitem(last=False)
             size += cost
         if sync:
             first = end - len(selected) if backward else start
@@ -504,6 +570,12 @@ def process_row(row):
     return (row.get('role') in ('activity', 'reasoning') or row.get('kind') == 'reasoning'
             or row.get('role') == 'user' and row.get('interaction') == 'response'
             or row.get('role') == 'assistant' and row.get('phase') == 'commentary')
+
+
+def process_version(rows):
+    entries = [(r['key'], r['version'], r.get('status'), r.get('title'), r.get('toolName'),
+                r.get('timestamp'), r.get('model'), r.get('effort')) for r in rows]
+    return hashlib.sha256(encoded(entries)).hexdigest()[:24]
 
 
 def process_key(row, boundary):

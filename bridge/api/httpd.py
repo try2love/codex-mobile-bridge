@@ -22,6 +22,7 @@ from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from bridge.features.workspace.uploads import MAX_FILE
+from bridge.features.workspace.index import WorkspaceIndex, WorkspaceRead
 from bridge.features.workspace.workspace import MAX_TRANSFER, UPLOAD_CHUNK, Workspace
 from bridge.features.workspace.preferences import transfer_settings
 from bridge.features.workspace.files import workspace_relative_path, media_type
@@ -36,12 +37,14 @@ from bridge.clients.deepseek.legacy_gateway import Harness
 from bridge.clients.deepseek.legacy_proxy import proxy as harness_proxy
 from bridge.features.auth.device import DeviceProofs, LOOPBACK, proof_header
 from bridge.features.network.lan_tls import LanIdentity
+from bridge.features.network.transfer_priority import TransferPriority
 from bridge.features.auth.pairing import Pairing
 from bridge.features.auth.auth import Auth, LoginRejected
 from bridge.features.updates.mobile import MobileUpdates
 from bridge.clients.codex.ipc import IPCError
 from bridge.clients.errors import DesktopInternalError
 from bridge.features.sessions.goal import GoalError
+from bridge.features.sessions.suggestions import INVALID as INVALID_SUGGESTION, prompt_default
 from bridge.clients.codex.catalog import CatalogError, CatalogIdentityChanged
 from bridge.features.sessions.store import StoreUnavailable
 from bridge.features.sessions.display_preferences import DisplayPreferences
@@ -56,7 +59,7 @@ from bridge.api.mermaid_render import SHELL_PATH as MERMAID_SHELL_PATH, shell_cs
 LOG = logging.getLogger(__name__)
 from bridge.features.endpoints.registry import codex_list_hosts
 from bridge.api.assets import STATIC, FONT_ROUTE, PDF_CMAP_ROUTE, PDF_FONT_ROUTE, VERSION_KEY, served_asset_bytes
-from bridge.api import updates as update_api, cloud_updates
+from bridge.api import updates as update_api, cloud_updates, session_events
 from bridge.features.network.updates import UpdateBroker
 
 
@@ -71,13 +74,19 @@ def _prepared_static(data, content_type, use_gzip):
     etag = '"sha256-' + hashlib.sha256(data).hexdigest() + '"'
     return digest, data, compressed, etag
 
-from bridge.features.sessions.cli_release import CliConnections
+from bridge.features.sessions.cli_release import CliConnectionChanged, CliConnections
 from bridge.app.lifecycle import private_json
+from bridge.features.sessions.recent import RecentWindows
+from bridge.features.sessions.request_timing import SessionTiming, session_phase
 from bridge.features.sessions.sync import pack_body, pack_recent, parse_query as sync_query, wait_for_watch, SyncCursorChanged
 from bridge.features.sessions.offline_delivery import DeliveryBlocked, request as delivery_request
 from bridge.features.sessions.history_transfer import HistoryTransfer, HistorySources, CHUNK_BYTES as HISTORY_CHUNK_BYTES
 
 THREAD_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})(?:/(events|send|continue-task|delivery|stop|history|respond|reconnect|cli-network|queue|catalog|settings|permissions|poll|timeline|conversation|process|changes|sync|detail|notifications|uploads|message-action|message-management|rename|pin|archive|delete|organization|prediction|compact))?$")
+# Only these literal operations can appear in slow-request diagnostics.
+SESSION_ACTION = re.compile(
+    r'/api/(?:sessions/[0-9a-f-]{36}|desktop-sessions/(deepseek|claude|zcode|antigravity))/'
+    r'(send|stop|stop-task|respond|reconnect|resume|message-management|continue-task|delivery|sync|timeline|conversation|detail|catalog|list)')
 UPLOAD_PREVIEW_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})/uploads/([0-9a-f-]{36})/preview$")
 UPLOAD_THUMB_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})/uploads/([0-9a-f-]{36})/thumb$")
 DESKTOP_IMAGE_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})/desktop-images/([0-9a-f]{64})$")
@@ -111,6 +120,7 @@ class GatewayServer(ThreadingHTTPServer):
     def __init__(self, address, bridge, config, web_dir, data_dir=None, shared=None, *, transfer_usage=None, updates=None, display_preferences=None):
         self.display_preferences = (shared.display_preferences if shared is not None else
                                     display_preferences if display_preferences is not None else DisplayPreferences(data_dir))
+        self.transfer_priority = shared.transfer_priority if shared else TransferPriority()
         self.lan_identity = shared.lan_identity if shared else LanIdentity(data_dir)
         self.lan_host = None
         self.lan_tls = None
@@ -127,6 +137,8 @@ class GatewayServer(ThreadingHTTPServer):
         self.updates_owner = borrowed_updates is None
         self.updates = UpdateBroker() if self.updates_owner else borrowed_updates
         self.updates_closed = threading.Event()
+        self.recent_windows = RecentWindows()
+        self.workspace_index = shared.workspace_index if shared else WorkspaceIndex()
         self.request_slot = threading.local()
         self.access_policy = shared.access_policy if shared is not None else {'localAccess': config.get('localAccess', True)}
         if shared is None:
@@ -275,28 +287,77 @@ class GatewayServer(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def sync_response(self, mode, options, read, host, thread_id):
+    def sync_response(self, mode, options, target, read, host, thread_id, *, provider='codex', entry='', location='local'):
         if mode == 'recent':
             frame = options.pop('frame', None)
-            page = self.notification_page(read, host, thread_id)
-            return self.output(200, pack_recent(page, frame, options.get('known')))
-        result = read()
+            token = options.pop('follow', None)
+            scope = cursor = follow = reader = None
+            resume = options.pop('resume', False)
+            if token:
+                spec = dict(kind='session', provider=provider, entry=entry, host=location, id=thread_id)
+                owner = self.server.auth.key(self.token())
+                scope = owner, provider, entry, location, thread_id
+                if resume:
+                    restored = self.server.recent_windows.restore(scope, frame, options['known'])
+                    if restored is None:
+                        return self.output(200, {'needKnown': True})
+                    options['known'] = restored
+                follow = self.server.updates.follow(spec, owner, token)
+                if follow:
+                    # Like the notification checkpoint this must precede the
+                    # read: a concurrent change still requires reconciliation.
+                    cursor = follow.cursor(follow.source.state)
+                    if cursor:
+                        reader = session_events.reader(self.server, scope, target, host, read, options)
+                        follow.reader = reader
+            page = self.notification_page(lambda: read(options), host, thread_id)
+            result = pack_recent(page, frame, options.get('known'), confirm_index=bool(token))
+            if scope and self.server.recent_windows.remember(scope, page, result.get('frame')):
+                result = {**result, 'warm': True}
+            if cursor and result.get('sourceVersion') and not result.get('pending'):
+                result = {**result, 'updateCursor': cursor}
+                if reader and follow.reader is reader:
+                    reader.confirm(page, cursor, result.get('frame'), options.get('prefix', {}))
+            return self.output(200, result)
+        result = read(options)
         return self.output(200, pack_body(result, options) if mode == 'body' else result)
 
     def notification_page(self, read, host, thread_id):
-        # Capture before the history read: a notification arriving during it
-        # has not necessarily been displayed and must stay unread.
-        mobile = self.server.notifications.mobile if self.server.notifications else None
-        checkpoint = mobile.checkpoint() if mobile else None
-        result = read()
-        if checkpoint is None or not thread_id or not isinstance(result, dict) or result.get('pending'):
-            return result
-        bookmark = {**checkpoint, 'host': host, 'threadId': thread_id}
-        if isinstance(result.get('session'), dict):
-            return {**result, 'notificationRead': bookmark}
-        if isinstance(result.get('meta'), dict):
-            return {**result, 'meta': {**result['meta'], 'notificationRead': bookmark}}
-        return result
+        return session_events.notification_page(self.server, read, host, thread_id)
+
+    def workspace_view(self, bridge, thread_id, action, params, query):
+        # Only concrete local readers take this option. Never put an index
+        # or an observer in the arguments encoded for SSH / WSL.
+        observer = query.get('observe', [''])[0]
+        if (('view' not in params and action not in ('git-action', 'preview', 'info')) or
+                not getattr(bridge, 'local', False) or self.server.auth.config.get('mode') == 'none'
+                or not re.fullmatch('1|[0-9a-f]{16}', observer)):
+            return bridge.workspace(thread_id, action, params)
+        provider = getattr(bridge, 'provider', 'codex')
+        manager = getattr(bridge, 'manager', self.server.desktop_sessions)
+        host = bridge.host
+        entry = query.get('entry', [''])[0] if provider != 'codex' else host
+        epoch = getattr(manager, 'binding_epochs', {}).get(provider)
+        owner = self.server.auth.key(self.token())
+        scope = (owner, provider, entry, thread_id, epoch, id(bridge if provider == 'codex' else manager))
+        closed = getattr(bridge, 'closed', getattr(manager, 'closed', None))
+
+        def current():
+            if closed and closed.is_set():
+                return False
+            if manager is not None:
+                if (epoch != getattr(manager, 'binding_epochs', {}).get(provider)
+                        or getattr(manager, 'binding_changes', {}).get(provider)):
+                    return False
+                manager.require_enabled(host if host.startswith('codex:') else provider)
+            return True
+
+        reader = WorkspaceRead(self.server.workspace_index, scope, current, observer)
+        result = bridge.workspace(thread_id, action, params, reader=reader)
+        if (not self.login_session() or not self.server.auth.permitted(self.client()['ip'])
+                or not current()):
+            raise PermissionError('客户端状态已变化，请重试')
+        return reader.response(result)
 
     def desktop_context(self, provider, query, *, require_enabled=True):
         """Resolve explicit entries once; unknown entries never use defaults."""
@@ -352,14 +413,14 @@ class Handler(BaseHTTPRequestHandler):
         self.output(401, {'error': '请登录', 'code': 'unauthenticated', 'authStatus': self.rejection()})
         return False
 
-    def record_session_bytes(self, count, data=None):
-        meter = getattr(self, '_session_meter', None)
+    def record_session_bytes(self, count, data=None, *, stream_meter=None):
+        meter = stream_meter or getattr(self, '_session_meter', None)
         if not meter or not count:
             return
         title = method = host_label = ''
         reused_bytes = 0
         if isinstance(data, dict):
-            if urlsplit(self.path).path.endswith('/sync') and type(data.get('reusedBytes')) is int:
+            if (stream_meter or urlsplit(self.path).path.endswith('/sync')) and type(data.get('reusedBytes')) is int:
                 reused_bytes = max(0, data['reusedBytes'])
             for view in (data.get('session'), data.get('meta'), data):
                 if not isinstance(view, dict):
@@ -382,6 +443,7 @@ class Handler(BaseHTTPRequestHandler):
             logging.getLogger(__name__).warning('无法写入会话传输统计', exc_info=True)
 
     def output(self, status, data, content_type="application/json; charset=utf-8", cookie=None, content_disposition=None, preview_shell=False, style_nonce=None, mermaid_shell=False, visualize_shell=False):
+        session_phase('output')
         if 200 <= status < 300 and not self.session_transfer_allowed():
             return
         # Keep the browser cookie in step with the renewed server-side deadline,
@@ -399,7 +461,12 @@ class Handler(BaseHTTPRequestHandler):
             candidate = gzip.compress(body, compresslevel=5, mtime=0)
             if len(candidate) < len(body):
                 body, compressed = candidate, True
+        # A version mismatch or unavailable feature can return before reading
+        # a POST. Never parse its remaining bytes as the next pooled request.
+        if self._body_pending:
+            self.close_connection = True
         self._transport_status = status
+        session_phase('write')
         self.send_response(status)
         self.headers_common(preview_shell=preview_shell, style_nonce=style_nonce, mermaid_shell=mermaid_shell, visualize_shell=visualize_shell)
         self.send_header("Content-Type", content_type)
@@ -416,6 +483,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
         self._transport_written = True
+        session_phase('accounting')
         if 200 <= status < 300:
             self.record_session_bytes(len(body), data)
 
@@ -641,6 +709,13 @@ class Handler(BaseHTTPRequestHandler):
         if files:
             body['resolvedFiles'] = files
 
+    def _read_body(self, size, incomplete):
+        data = self.rfile.read(size)
+        if len(data) != size:
+            raise ValueError(incomplete)
+        self._body_pending = False
+        return data
+
     def read_json(self):
         if self.headers.get("Transfer-Encoding"):
             raise ValueError("不支持分块请求体")
@@ -652,7 +727,7 @@ class Handler(BaseHTTPRequestHandler):
         size = int(sizes[0])
         if not 0 < size <= 512000:
             raise ValueError("请求过大或为空")
-        value = json.loads(self.rfile.read(size))
+        value = json.loads(self._read_body(size, '请求长度无效'))
         if not isinstance(value, dict):
             raise ValueError("请求内容必须为对象")
         return value
@@ -684,6 +759,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(405)
 
     def handle_method(self, write):
+        self._body_pending = write and ('Transfer-Encoding' in self.headers or
+                                        self.headers.get_all('Content-Length', []) not in ([], ['0']))
+        self._release_priority = None
+        self._session_timing = self._failure_kind = None
         self._authorized_token = self._device_key = None
         self._proof_checked = False
         # Correlate transport boundaries without recording identities, URLs,
@@ -704,12 +783,24 @@ class Handler(BaseHTTPRequestHandler):
         try:
             return self._handle_method(write)
         finally:
-            if traced:
-                elapsed = (time.monotonic() - started) * 1000
-                level = logging.WARNING if not self._transport_written or self._transport_status >= 400 or elapsed >= 2000 else (
-                    logging.INFO if operation else logging.DEBUG)
-                LOG.log(level, 'HTTP transport id=%s ray=%s route=%s stage=response status=%d written=%s elapsed_ms=%.1f',
-                        self._transport_trace['id'], ray, operation or 'static', self._transport_status, self._transport_written, elapsed)
+            if self._release_priority:
+                self._release_priority()
+            timing = self._session_timing
+            if traced or timing:
+                now = time.monotonic()
+                elapsed = (now - started) * 1000
+                if timing:
+                    timing.finish(started, now)
+                warning = not self._transport_written or self._transport_status >= 400 or elapsed >= 2000
+                # No routine records or new transport headers for frequent reads.
+                if traced or self._failure_kind or self._transport_status >= 500 or not self._transport_written or elapsed >= 2000:
+                    level = logging.WARNING if warning else logging.INFO if operation else logging.DEBUG
+                    details = timing.fields() if timing and warning else ''
+                    if self._failure_kind:
+                        details += ' failure=' + self._failure_kind
+                    LOG.log(level, 'HTTP transport id=%s ray=%s route=%s stage=response status=%d written=%s elapsed_ms=%.1f%s',
+                            self._transport_trace['id'] if traced else '-', ray, timing.route if timing else operation or 'static',
+                            self._transport_status, self._transport_written, elapsed, details)
 
     def lan_certificate(self):
         self.close_connection = True
@@ -770,7 +861,8 @@ class Handler(BaseHTTPRequestHandler):
                                          "instanceId": self.server.instance_id, "cookieName": self.server.auth.cookie_name,
                                          **({'draftIdentity': self.server.auth.draft_identity, 'sessionSync': self.server.auth.session_sync} if session else {'authStatus': self.rejection()}),
                                          **({'displayPreferences': {'version': 1, 'gatewayId': self.server.display_gateway_id, 'sync': True, 'sessionLists': True}} if session else {}),
-                                         **({'updateTopics': sorted(update_api.KINDS)} if session else {}),
+                                         **({'updateTopics': sorted(update_api.KINDS), 'sessionEvents': 1, 'initialUpdates': 1,
+                                             'adaptiveSync': 1, 'adaptiveHistory': 1, 'processTip': 1, 'processTipTail': 1} if session else {}),
                                          **({'enabledClients': self.server.desktop_sessions.navigation_clients() if self.server.desktop_sessions else ['codex']} if session else {}),
                                          **({'listCacheIdentity': hashlib.sha256((self.server.instance_id + '\0' + session['csrf']).encode()).hexdigest()} if session else {}),
                                          **({"computer": {"name": socket.gethostname(), "platform": platform.system()}} if session else {}),
@@ -821,6 +913,33 @@ class Handler(BaseHTTPRequestHandler):
             auth = self.authorized(write)
             if not auth:
                 return
+            action = SESSION_ACTION.fullmatch(path)
+            if action and not (action[2] == 'sync' and query.get('mode') == ['watch']):
+                self._session_timing = SessionTiming((action[1] + '.' if action[1] else '') + action[2])
+            elif path == '/api/sessions' and not write:
+                self._session_timing = SessionTiming('list')
+            if self._authorized_token and path.startswith(('/api/sessions/', '/api/desktop-sessions/')):
+                operation = path.rsplit('/', 1)[-1]
+                if ((write and operation in ('send', 'respond', 'stop', 'stop-task', 'continue-task', 'delivery', 'reconnect', 'resume',
+                                              'side-chat', 'create-side-chat', 'cancel'))
+                        or (not write and operation == 'sync' and query.get('mode') != ['watch'])):
+                    self._release_priority = self.server.transfer_priority.begin(self.server.auth.key(self._authorized_token))
+            if path == '/api/suggestion-prompt' and write:
+                body = self.read_json()
+                if '?' in self.path or not isinstance(body, dict):
+                    raise ValueError(INVALID_SUGGESTION)
+                if not body:
+                    return self.output(200, prompt_default())
+                if (set(body) - {'cached'} != {'sessionId', 'account', 'refresh'}
+                        or 'cached' in body and (body['cached'] is not True or body['refresh'])
+                        or not isinstance(body['sessionId'], str) or not re.fullmatch('[0-9a-f-]{36}', body['sessionId'])
+                        or not isinstance(body['account'], str) or not re.fullmatch('[0-9a-f]{64}', body['account'])
+                        or not isinstance(body['refresh'], bool)):
+                    raise ValueError(INVALID_SUGGESTION)
+                if self.server.desktop_sessions:
+                    self.server.desktop_sessions.require_enabled('codex')
+                return self.output(200, self.server.bridge.suggestion_prompt(
+                    body['sessionId'], body['account'], body['refresh'], cached=body.get('cached', False)))
             if path == '/api/display-preferences':
                 if '?' in self.path:
                     raise ValueError('显示设置不接受查询参数')
@@ -975,6 +1094,12 @@ class Handler(BaseHTTPRequestHandler):
                     value = self.read_json()
                     if value == {'action': 'scan-wsl'}:
                         return self.output(200, manager.scan_wsl())
+                    if isinstance(value, dict) and value.get('action') == 'antigravity-runtime':
+                        if self.server.auth.config.get('mode') == 'none':
+                            raise PermissionError('请启用密码保护后管理 Antigravity')
+                        if query:
+                            raise ValueError('Antigravity 操作无效')
+                        return self.output(200, manager.antigravity_runtime(value))
                     if isinstance(value, dict) and value.get('action') == 'update-client-component':
                         if self.server.auth.config.get('mode') == 'none':
                             raise PermissionError('请在电脑端管理接入组件')
@@ -1031,9 +1156,7 @@ class Handler(BaseHTTPRequestHandler):
                 sizes = self.headers.get_all('Content-Length', [])
                 if self.headers.get('Transfer-Encoding') or len(sizes) != 1 or not sizes[0].isdigit() or not 0 < int(sizes[0]) <= maximum:
                     raise ValueError('附件大小无效')
-                data = self.rfile.read(int(sizes[0]))
-                if len(data) != int(sizes[0]):
-                    raise ValueError('附件上传中断，请重试')
+                data = self._read_body(int(sizes[0]), '附件上传中断，请重试')
                 if operation == 'thumb':
                     result = uploads.store.set_thumb(scope, identifier, data, int(query.get('width', ['0'])[0]), int(query.get('height', ['0'])[0]))
                 else:
@@ -1046,7 +1169,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.output(503, {'error': '桌面会话接入不可用'})
                 value = self.read_json() if write else {'action': 'list'}
                 operation = value.get('action')
-                if operation not in (('details', 'switch') if write else ('list',)):
+                if operation not in (('details', 'switch', 'balance') if write else ('list',)):
                     return self.output(403, {'error': '添加、修改与删除账号请在电脑端完成。'})
                 if write and operation == 'switch' and (set(value) - {'action', 'id', 'syncLocalCli'} or not isinstance(value.get('id'), str) or value.get('syncLocalCli', False) not in (True, False)):
                     raise ValueError('账号切换请求包含不支持的字段')
@@ -1117,8 +1240,9 @@ class Handler(BaseHTTPRequestHandler):
                     if mode == 'watch':
                         return self.sync_watch(lambda: manager.history_sync(parts[2], sid, mode, options),
                                                lambda: manager.sync_watch_source(parts[2], sid), options)
-                    read = lambda: manager.history_sync(parts[2], sid, mode, options)
-                    return self.sync_response(mode, options, read, notification_host, sid)
+                    read = lambda params: manager.history_sync(parts[2], sid, mode, params)
+                    return self.sync_response(mode, options, manager, read, notification_host, sid,
+                                              provider=parts[2], entry=query.get('entry', [''])[0])
                 body = self.read_json() if write else ({'section': query.get('section', ['all'])[0],
                                                          'refresh': query.get('refresh') == ['true']}
                                                         if parts[3] == 'catalog' else
@@ -1631,7 +1755,7 @@ class Handler(BaseHTTPRequestHandler):
                 provider, operation = desktop_workspace.groups()
                 sid = query.get('sessionId', [''])[0]
                 manager, _, _ = self.desktop_context(provider, query)
-                host_files = query.get('scope') == ['host'] and ((not write and operation in ('workspace', 'workspace/info', 'workspace/preview', 'workspace/download')) or (write and operation == 'workspace/upload'))
+                host_files = query.get('scope') == ['host'] and ((not write and operation in ('workspace', 'workspace/info', 'workspace/preview', 'workspace/download')) or (write and operation in ('workspace/upload', 'workspace/rename')))
                 bridge = manager.workspace_bridge(provider, sid, **({'terminal': True} if operation == 'terminal' else
                     {'host_files': True, 'path': query.get('path', [''])[0]} if host_files else {}))
                 path = '/api/sessions/' + bridge.identifier + '/' + operation
@@ -1698,21 +1822,35 @@ class Handler(BaseHTTPRequestHandler):
                 return self.output(200, bridge.terminal(terminal_match[1], owner, ('poll' if query.get('mode') == ['pty'] else 'read') if identifier else 'info',
                                    {'id': identifier, 'after': int(query.get('after', ['0'])[0]), 'waitMs': int(query.get('waitMs', ['0'])[0]),
                                     **({'directory': directory[0]} if not identifier else {})}))
-            workspace_match = re.fullmatch(r"/api/sessions/([0-9a-f-]{36})/workspace(?:/(info|preview|download|upload|git-status|git-diff|git-history|git-commit|git-history-diff|git-branches|git-action))?", path)
+            workspace_match = re.fullmatch(r"/api/sessions/([0-9a-f-]{36})/workspace(?:/(info|preview|download|upload|rename|git-status|git-diff|git-history|git-commit|git-history-diff|git-branches|git-action))?", path)
             if workspace_match:
                 thread_id, operation = workspace_match.groups()
                 relative = query.get('path', [''])[0]
                 if query.get('scope') not in (None, ['host']):
                     raise ValueError('文件浏览范围无效')
                 scope = {'scope': 'host'} if query.get('scope') == ['host'] else {}
-                if scope and not ((not write and operation in (None, 'info', 'preview', 'download')) or (write and operation == 'upload')):
+                if operation == 'rename' and not write:
+                    return self.output(405, {'error': '不支持此文件操作'})
+                if scope and not ((not write and operation in (None, 'info', 'preview', 'download')) or (write and operation in ('upload', 'rename'))):
                     raise PermissionError('宿主机文件浏览仅支持读取')
+                # Cache hints belong to the response, not to the mutation
+                # payload. Old gateways ignore the query and still write once.
+                hints = {}
+                known = query.get('keepDiff', [])
+                if 0 < len(known) <= 16 and all(re.fullmatch(r'[0-9a-f]{24}', item) for item in known):
+                    hints['known_diffs'] = known
                 if write:
                     if operation == 'git-action':
                         body = self.read_json()
                         if set(body) - {'action', 'version', 'path', 'branch', 'message', 'limit'} or not {'action', 'version'} <= set(body):
                             raise ValueError('Git 操作请求无效')
-                        return self.output(200, bridge.workspace(thread_id, operation, body))
+                        return self.output(200, self.workspace_view(bridge, thread_id, operation, {**body, **hints}, query))
+                    if operation == 'rename':
+                        body = self.read_json()
+                        if set(body) != {'name', 'version'} or len(query.get('path', [])) != 1:
+                            raise ValueError('文件名无效')
+                        if not self.session_transfer_allowed(): return
+                        return self.output(200, bridge.workspace(thread_id, operation, {**scope, **body, 'path': relative}))
                     if operation != 'upload': return self.output(405, {'error': '不支持此文件操作'})
                     policy_limit = transfer_settings(self.server.transfer_directory)['clickDownloadMiB'] * 1024 * 1024
                     chunked = 'uploadId' in query
@@ -1733,8 +1871,7 @@ class Handler(BaseHTTPRequestHandler):
                     body_limit = UPLOAD_CHUNK if chunked else min(MAX_TRANSFER, policy_limit)
                     if self.headers.get('Transfer-Encoding') or len(sizes) != 1 or not sizes[0].isdigit() or not 0 <= int(sizes[0]) <= body_limit:
                         raise ValueError('上传分块或文件超过大小限制')
-                    content = self.rfile.read(int(sizes[0]))
-                    if len(content) != int(sizes[0]): raise ValueError('上传中断，请重试')
+                    content = self._read_body(int(sizes[0]), '上传中断，请重试')
                     if not self.session_transfer_allowed(): return
                     # Consume at most one bounded block before rejecting a changed
                     # total policy, so cloud forwarders can receive the real error.
@@ -1744,30 +1881,38 @@ class Handler(BaseHTTPRequestHandler):
                         'encoded': base64.b64encode(content).decode(), 'limit': policy_limit}))
                 if operation == 'upload': return self.output(405, {'error': '请使用上传操作'})
                 if operation == 'git-action': return self.output(405, {'error': 'Git 操作需要 POST 请求'})
+                view = query.get('view', [''])[0]
+                display = {'view': view} if view == '1' or re.fullmatch(r'[0-9a-f]{24}', view) else {}
                 if operation == 'git-history':
-                    return self.output(200, bridge.workspace(thread_id, operation, {'limit': int(query.get('limit', ['40'])[0]), 'ref': query.get('ref', ['all'])[0]}))
+                    return self.output(200, self.workspace_view(bridge, thread_id, operation, {**display, 'limit': int(query.get('limit', ['40'])[0]), 'ref': query.get('ref', ['all'])[0]}, query))
                 if operation == 'git-commit':
-                    return self.output(200, bridge.workspace(thread_id, operation, {'revision': query.get('revision', [''])[0]}))
+                    options = {'revision': query.get('revision', [''])[0]}
+                    if query.get('firstDiff') == ['true']: options['first_diff'] = True
+                    return self.output(200, bridge.workspace(thread_id, operation, options))
                 if operation == 'git-history-diff':
                     return self.output(200, bridge.workspace(thread_id, operation, {'revision': query.get('revision', [''])[0], 'path': relative}))
-                if operation == 'git-branches': return self.output(200, bridge.workspace(thread_id, operation, {}))
+                if operation == 'git-branches': return self.output(200, bridge.workspace(thread_id, operation, display))
                 if operation == 'git-status':
-                    options = {}
+                    options = {**hints, **display}
+                    if query.get('includeBranches') == ['true']: options['include_branches'] = True
                     for key in ('limit', 'offset'):
                         if key in query: options[key] = int(query[key][0])
                     for source, target in (('section', 'section'), ('untrackedPath', 'untracked_path'), ('version', 'version')):
                         if source in query: options[target] = query[source][0]
                     if 'collapseUntracked' in query: options['collapse_untracked'] = query['collapseUntracked'] == ['true']
-                    return self.output(200, bridge.workspace(thread_id, operation, options))
+                    return self.output(200, self.workspace_view(bridge, thread_id, operation, options, query))
                 if operation == 'git-diff':
-                    return self.output(200, bridge.workspace(thread_id, operation, {'path': relative, 'section': query.get('section', ['unstaged'])[0]}))
+                    options = {'path': relative, 'section': query.get('section', ['unstaged'])[0]}
+                    if query.get('versioned') == ['true']: options['versioned'] = True
+                    return self.output(200, bridge.workspace(thread_id, operation, options))
                 if operation is None:
-                    return self.output(200, bridge.workspace(thread_id, 'list', {**scope, 'path': relative, 'hidden': query.get('hidden') == ['true'],
-                        'search': query.get('search', [''])[0], 'offset': int(query.get('offset', ['0'])[0]), 'sort': query.get('sort', ['name-asc'])[0]}))
+                    return self.output(200, self.workspace_view(bridge, thread_id, 'list', {**scope, **display, 'path': relative, 'hidden': query.get('hidden') == ['true'],
+                        'search': query.get('search', [''])[0], 'offset': int(query.get('offset', ['0'])[0]), 'sort': query.get('sort', ['name-asc'])[0]}, query))
                 if operation == 'download':
                     policy = transfer_settings(self.server.transfer_directory)
                     if query.get('info') == ['1']:
-                        return self.output(200, {**bridge.workspace(thread_id, 'info', {**scope, 'path': relative}), **policy, 'locatable': True})
+                        info = self.workspace_view(bridge, thread_id, 'info', {**scope, 'path': relative}, query)
+                        return self.output(200, {**info, **policy, 'locatable': True})
                     preview = query.get('preview') == ['1']
                     if 'preview' in query and (not preview or 'explicit' in query or 'archive' in query):
                         raise ValueError('无效预览下载参数')
@@ -1778,7 +1923,7 @@ class Handler(BaseHTTPRequestHandler):
                         mime = media_type(metadata['name']) if preview else None
                         return self.download_response(metadata, stream, mime or 'application/octet-stream',
                                                       'inline' if mime else 'attachment')
-                result = bridge.workspace(thread_id, operation, {**scope, 'path': relative})
+                result = self.workspace_view(bridge, thread_id, operation, {**scope, 'path': relative}, query)
                 return self.output(200, result)
             visualization_match = re.fullmatch(r"/api/sessions/([0-9a-f-]{36})/visualizations/([a-f0-9]{64})", path)
             if not write and visualization_match:
@@ -1797,9 +1942,7 @@ class Handler(BaseHTTPRequestHandler):
                 sizes = self.headers.get_all('Content-Length', [])
                 if self.headers.get('Transfer-Encoding') or len(sizes) != 1 or not sizes[0].isdigit() or not 0 < int(sizes[0]) <= 1024 * 1024:
                     raise ValueError('缩略图需为 1 字节至 1 MB')
-                data = self.rfile.read(int(sizes[0]))
-                if len(data) != int(sizes[0]):
-                    raise ValueError('缩略图上传中断，请重试')
+                data = self._read_body(int(sizes[0]), '缩略图上传中断，请重试')
                 try:
                     width, height = int(query.get('width', ['0'])[0]), int(query.get('height', ['0'])[0])
                 except ValueError:
@@ -1852,10 +1995,7 @@ class Handler(BaseHTTPRequestHandler):
                 sizes = self.headers.get_all('Content-Length', [])
                 if self.headers.get('Transfer-Encoding') or len(sizes) != 1 or not sizes[0].isdigit() or not 0 < int(sizes[0]) <= MAX_FILE:
                     raise ValueError('每个附件需为 1 字节至 20 MB')
-                size = int(sizes[0])
-                data = self.rfile.read(size)
-                if len(data) != size:
-                    raise ValueError('附件上传中断，请重试')
+                data = self._read_body(int(sizes[0]), '附件上传中断，请重试')
                 return self.output(200, bridge.side_attachment(thread_id, side, 'put', query.get('id', [''])[0], query.get('name', [''])[0], data) if side is not None else bridge.upload(thread_id, query.get('id', [''])[0], query.get('name', [''])[0], data))
             if action == 'notifications':
                 if getattr(bridge, 'capabilities', {}).get('notifications') is False:
@@ -1880,8 +2020,11 @@ class Handler(BaseHTTPRequestHandler):
                     if mode == 'watch':
                         return self.sync_watch(lambda: bridge.timeline_read(thread_id, 'sync', sync_mode=mode, **options),
                                                lambda: bridge.sync_watch_source(thread_id), options)
-                    read = lambda: bridge.timeline_read(thread_id, 'sync', sync_mode=mode, **options)
-                    return self.sync_response(mode, options, read, bridge.host, thread_id)
+                    read = lambda params: bridge.timeline_read(thread_id, 'sync', sync_mode=mode, **params)
+                    location = query.get('host', ['local'])[0]
+                    entry = location if location.startswith(('wsl:', 'codex:')) else ''
+                    return self.sync_response(mode, options, bridge, read, bridge.host, thread_id,
+                                              entry=entry, location=location)
                 if action in ('timeline', 'conversation'):
                     return self.output(200, self.notification_page(
                         lambda: bridge.timeline_read(thread_id, limit=int(query.get('limit', ['20'])[0]), before=query.get('before', [None])[0],
@@ -2046,7 +2189,7 @@ class Handler(BaseHTTPRequestHandler):
         except DesktopInternalError as exc:
             self.close_connection = True
             self.output(500, {"error": str(exc), "code": "desktop_internal"})
-        except SyncCursorChanged as exc:
+        except (SyncCursorChanged, CliConnectionChanged) as exc:
             self.close_connection = True
             self.output(409, {"error": str(exc), "code": exc.code})
         except ValueError as exc:
@@ -2056,6 +2199,8 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             self.output(409, {'error': str(exc), 'code': 'archive_rejected', 'reason': exc.reason})
         except (IPCError, GoalError, CatalogError, RemoteUnavailable, CreationError, StoreUnavailable, AccountError) as exc:
+            self._failure_kind = {IPCError: 'ipc', GoalError: 'goal', CatalogError: 'catalog', RemoteUnavailable: 'remote',
+                                  CreationError: 'creation', StoreUnavailable: 'store', AccountError: 'account'}.get(type(exc), 'other')
             self.close_connection = True
             self.output(409, {"error": str(exc), "code": "desktop_unavailable"})
         except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, socket.timeout):
@@ -2161,8 +2306,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Set-Cookie', self.cookie(token))
         self.end_headers()
         remaining = metadata['length']
+        owner = self.server.auth.key(token) if remaining > 65536 and token and token == self._authorized_token else None
         try:
             while remaining:
+                if owner:
+                    self.server.transfer_priority.before_block(owner)
                 chunk = stream.read(min(65536, remaining))
                 if not chunk: raise OSError('Download snapshot ended early')
                 self.wfile.write(chunk)

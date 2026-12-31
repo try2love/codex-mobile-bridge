@@ -134,6 +134,234 @@ class IncrementalBodyTests(unittest.TestCase):
 
 
 class TimelineSyncTests(unittest.TestCase):
+    def test_live_comment_can_travel_with_the_authorized_head_without_old_bodies(self):
+        def view(count, **meta):
+            return projection([{'id': 'active', 'status': 'inProgress', 'messages': [
+                {'role': 'user', 'id': 'q', 'kind': 'userMessage', 'text': 'prompt'},
+                *({'role': 'assistant', 'phase': 'commentary', 'kind': 'agentMessage',
+                   'id': str(i), 'text': f'update-{i}.'} for i in range(count))]}], **meta)
+        for count in (1, 19, 20, 100):
+            previous = sync.read(view(count), 'recent', adaptive=True)
+            last = previous['index'][-1]
+            key, base = last['key'], last['version']
+            mode, options = sync.parse_query({'adaptive': ['1'], 'tip': [key + ':' + base]})
+            now = view(count + 1)
+            current = sync.read(now, mode, **options)
+            result = current.pop('processTip')
+            self.assertEqual(current, sync.read(now, 'recent', adaptive=True))
+            self.assertEqual((result['key'], result['base'], result['version']), (key, base, current['index'][-1]['version']))
+            known = {r['key']: r['version'] for r in now.process_groups[key][-20:-1]}
+            expected = sync.read(now, 'process', key=key, after='latest', known=known)
+            self.assertEqual(result['page'], expected)
+            self.assertEqual([r['text'] for r in expected['rows']], [f'update-{count}.'])
+            self.assertNotIn(f'update-{count-1}.', json.dumps(result))
+            self.assertTrue(sync.pack_recent({**current, 'processTip': result}, None, {})['processTip'])
+            with_tip = sync.reference_rows(now, {**current, 'processTip': result})
+            self.assertIn(f'update-{count}.', [r['text'] for r in with_tip])
+            for source in (view(count), view(count - 1), view(count + 2),
+                           view(count + 1, requests=[{'id': 'approval'}]),
+                           view(count + 1, syncControl={'requests': [{'id': 'approval'}]})):
+                self.assertNotIn('processTip', sync.read(source, mode, **options))
+
+    @staticmethod
+    def _running_comments(count, **meta):
+        return projection([{'id': 'current', 'status': 'inProgress', 'model': 'model', 'effort': 'high',
+                            'startedAt': 1712345678000, 'messages': [
+            {'role': 'user', 'id': 'q', 'kind': 'userMessage', 'text': 'prompt'},
+            *({'role': 'assistant', 'phase': 'commentary', 'kind': 'agentMessage', 'timestamp': 1712345678000 + i,
+               'id': str(i), 'text': f'comment-{i}.'} for i in range(count))]}], **meta)
+
+    def test_ordered_tip_sends_only_the_new_rows_on_the_latest_page_and_keeps_the_gap_cursor(self):
+        for previous, added in ((1, 2), (251, 1), (251, 2), (251, 19), (251, 20), (251, 93)):
+            with self.subTest(previous=previous, added=added):
+                old = self._running_comments(previous)
+                group = old.conversation_rows[-1]
+                key, base = group['key'], group['version']
+                order = sync.read(old, 'process', key=key, after='latest')['index'][-1]['order']
+                self.assertEqual(order, previous - 1)
+                now = self._running_comments(previous + added)
+                legacy = sync.read(now, 'recent', adaptive=True, tip=(key, base))
+                self.assertEqual('processTip' in legacy, added == 1)
+                mode, options = sync.parse_query({'adaptive': ['1'], 'tip': [f'{key}:{base}:{order}']})
+                reply = sync.read(now, mode, **options)
+                bundled = reply.pop('processTip')
+                self.assertEqual(reply, sync.read(now, 'recent', adaptive=True))
+                rows = now.process_groups[key]
+                held = {row['key']: row['version'] for row in rows[max(0, len(rows)-20):previous]}
+                expected = sync.read(now, 'process', key=key, after='latest', known=held)
+                self.assertEqual(bundled, {'key': key, 'base': base, 'version': reply['index'][-1]['version'],
+                                           'page': expected})
+                self.assertEqual(len(expected['index']), min(20, len(rows)))
+                self.assertEqual([row['text'] for row in expected['rows']],
+                                 [f'comment-{i}.' for i in range(max(previous, len(rows)-20), len(rows))])
+                self.assertNotIn(f'comment-{previous-1}.', json.dumps(bundled))
+                if added == 93:
+                    self.assertGreater(len(sync.encoded(expected)), 16 * 1024)
+                    self.assertEqual(expected['previous'], rows[-20]['key'])
+                    earlier = sync.read(now, 'process', key=key, before=expected['previous'], limit=80)
+                    self.assertEqual([r['order'] for r in earlier['rows'][-73:]], list(range(previous, previous+73)))
+
+    def test_ordered_tip_accepts_only_canonical_safe_relative_orders(self):
+        group = self._running_comments(1).conversation_rows[-1]
+        prefix = group['key'] + ':' + group['version']
+        query = {'adaptive': ['1'], 'tip': [prefix + ':0']}
+        for order in (0, 42, 2 ** 53 - 1):
+            _, options = sync.parse_query({**query, 'tip': [f'{prefix}:{order}']})
+            self.assertEqual(options['tip'], (group['key'], group['version'], order))
+        for order in ('', '00', '01', '-1', '+1', '１', '1.0', ' 1', '0:1', str(2 ** 53), '1' * 50):
+            with self.subTest(order=order), self.assertRaises(ValueError):
+                sync.parse_query({**query, 'tip': [prefix + ':' + order]})
+        for invalid in ({'tip': query['tip']}, {**query, 'mode': ['watch']}, {**query, 'tip': query['tip'] * 2}):
+            with self.assertRaises(ValueError):
+                sync.parse_query(invalid)
+
+    def test_ordered_tip_validates_the_entire_base_once_and_rejects_reordered_and_stale_pages(self):
+        group = self._running_comments(30).conversation_rows[-1]
+        key, base = group['key'], group['version']
+        opts = {'adaptive': True, 'tip': (key, base, 29)}
+        now = self._running_comments(123)
+        rows = now.process_groups[key]
+        with patch.object(sync, 'process_version', wraps=sync.process_version) as check:
+            self.assertIn('processTip', sync.read(now, 'recent', **opts))
+            check.assert_called_once()
+        for order in (28, 30, 122, 2 ** 53 - 1):
+            self.assertNotIn('processTip', sync.read(now, 'recent', adaptive=True, tip=(key, base, order)))
+        for i, edit in ((0, {'version': '0' * 24}), (29, {'order': 0}), (110, {'order': 1}),
+                        (111, {'turnId': 'another'}), (112, {'turnStatus': 'completed'})):
+            with self.subTest(position=i), patch.dict(rows[i], edit):
+                self.assertNotIn('processTip', sync.read(now, 'recent', **opts))
+        for override in ({'indexOnly': True}, {'omitTurn': ['current']}, {'turnLimit': 1}, {'adaptive': False},
+                         {'known': {key: '0' * 24}}, {'ifVersion': sync.read(now, 'recent', adaptive=True)['version']}):
+            self.assertNotIn('processTip', sync.read(now, 'recent', **{**opts, **override}))
+        for current in (self._running_comments(29), self._running_comments(30),
+                        self._running_comments(32, requests=[{'id': 'approval'}]),
+                        self._running_comments(32, syncControl={'requests': [{'id': 'approval'}]})):
+            self.assertNotIn('processTip', sync.read(current, 'recent', **opts))
+        # The old two-part hint never depended on a relative order.
+        single = self._running_comments(31)
+        single.process_groups[key][-1]['order'] += 1
+        self.assertIn('processTip', sync.read(single, 'recent', adaptive=True, tip=(key, base)))
+        self.assertNotIn('processTip', sync.read(single, 'recent', **opts))
+
+    def test_ordered_tip_falls_back_for_non_text_steps_and_over_budget_pages(self):
+        group = self._running_comments(2).conversation_rows[-1]
+        key, base = group['key'], group['version']
+        opts = {'adaptive': True, 'tip': (key, base, 1)}
+        now = self._running_comments(22)
+        row = now.process_groups[key][6]
+        for change in ({'role': 'activity'}, {'kind': 'commandExecution'}, {'phase': 'final_answer'},
+                       {'truncated': True}, {'text': ''}, {'text': '好' * 401}, {'interaction': 'response'},
+                       {'toolName': 'tool'}, {'requestId': 'request'}, {'agentEvent': {'event': 'updated'}},
+                       {'attachments': [{'type': 'file'}]}, {'activityInputLength': 0}, {'commandActions': []}):
+            with self.subTest(fields=tuple(change)), patch.dict(row, change):
+                self.assertNotIn('processTip', sync.read(now, 'recent', **opts))
+        for bucket in (now.image_views, now.source_attachments):
+            with patch.dict(bucket, {row['key']: ['hidden']}):
+                self.assertNotIn('processTip', sync.read(now, 'recent', **opts))
+        for step in now.process_groups[key][2:]:
+            step['text'] = now.details[step['key']] = '好' * 400
+        self.assertGreater(len(sync.encoded(sync.read(now, 'process', key=key, after='latest'))), 32 * 1024)
+        self.assertNotIn('processTip', sync.read(now, 'recent', **opts))
+
+    def test_live_process_hint_does_not_select_history_or_unverified_changes(self):
+        def turn(size, **extra):
+            return {'id': 't', 'status': 'inProgress', 'messages': [
+                {'role': 'user', 'id': 'u', 'kind': 'userMessage', 'text': 'q'},
+                *({'role': 'assistant', 'phase': 'commentary', 'kind': 'agentMessage',
+                   'id': str(i), 'text': 'x', **(extra if i == size-1 else {})} for i in range(size))]}
+        group = sync.read(projection([turn(1)]), 'recent')['index'][-1]
+        key, base = group['key'], group['version']
+        hint = {'adaptive': ['1'], 'tip': [key + ':' + base]}
+        mode, options = sync.parse_query(hint)
+        source = projection([turn(2)])
+        for query in ({'tip': hint['tip']}, {**hint, 'tip': ['bad']}, {**hint, 'mode': ['watch']},
+                      {**hint, 'tip': hint['tip'] * 2}):
+            with self.assertRaises(ValueError):
+                sync.parse_query(query)
+        for opts in ({'indexOnly': True}, {'omitTurn': ['t']}, {'turnLimit': 1},
+                     {'known': {key: source.conversation_rows[-1]['version']}},
+                     {'tip': (key, '0' * 24)}, {'tip': ('process-' + '0' * 24, base)}):
+            self.assertNotIn('processTip', sync.read(source, mode, **{**options, **opts}))
+        edited = turn(2)
+        edited['messages'][1]['text'] = 'replaced'
+        for turns in ([edited], [turn(2), {**turn(1), 'id': 'later'}], [{**turn(2), 'status': 'completed'}],
+                      [turn(2, attachments=[{'path': '/private', 'type': 'file'}])],
+                      [turn(2, text='字' * 401)], [turn(2, phase='final_answer')], [turn(2, role='activity')]):
+            self.assertNotIn('processTip', sync.read(projection(turns), mode, **options))
+
+    def test_sync_only_projection_keeps_row_versions_without_legacy_diffs(self):
+        legacy, current = Timeline(), Timeline(track_changes=False)
+        turns = example_turns()[-3:]
+        for n in range(1, 4):
+            turns[-1]['messages'][-1]['text'] += ' more'
+            view = {'sequence': n, 'turns': turns}
+            for timeline in (legacy, current):
+                timeline.update(view, conversation=True)
+            before, after = (sync.read(t, 'recent') for t in (legacy, current))
+            self.assertEqual(before, after)
+            self.assertTrue(sync.read(current, 'watch', ifVersion=before['sourceVersion'])['notModified'])
+        self.assertFalse(current.versions)
+        self.assertEqual(len(legacy.versions), 3)
+        self.assertEqual(len(legacy.changes(2, legacy.epoch, None)['rows']), 1)
+        self.assertTrue(current.changes(2, current.epoch, None, paged=True)['reset'])
+
+    def test_narrower_windows_require_a_client_that_updates_controls_across_gaps(self):
+        turns = example_turns()[-2:]
+        turns[0]['messages'][1:1] = [
+            {'role': 'activity', 'kind': 'commandExecution', 'text': 'step', 'id': str(i)} for i in range(150)]
+        timeline = projection(turns)
+        legacy = sync.read(timeline, 'recent')
+        self.assertEqual(len(legacy['turns']), 2)
+        self.assertFalse(legacy['hasMore'])
+        mode, options = sync.parse_query({'mode': ['recent'], 'adaptive': ['1']})
+        recent = sync.read(timeline, mode, **options)
+        self.assertEqual([t['id'] for t in recent['turns']], ['turn-64'])
+        self.assertTrue(recent['hasMore'])
+        self.assertTrue(sync.read(timeline, 'watch', adaptive=True, ifVersion=recent['sourceVersion'])['notModified'])
+        for query in ({'adaptive': ['0']}, {'mode': ['older'], 'adaptive': ['1']}, {'adaptive': ['1', '1']}):
+            with self.assertRaises(ValueError):
+                sync.parse_query(query)
+
+    def test_adaptive_history_counts_work_before_the_cursor_and_keeps_the_question(self):
+        turns = example_turns()[-5:]
+        for turn in (turns[-3], turns[-1]):
+            turn['messages'][1:1] = [
+                {'role': 'activity', 'kind': 'commandExecution', 'text': 'step', 'id': str(i)} for i in range(150)]
+        timeline = projection(turns)
+        recent = sync.read(timeline, 'recent', adaptive=True)
+        def previous(page):
+            mode, options = sync.parse_query({'mode': ['older'], 'adaptive': ['1'],
+                                              'before': [page['before']], 'limit': ['100']})
+            return sync.read(timeline, mode, **options)
+        short = previous(recent)
+        dense = previous(short)
+        first = previous(dense)
+        self.assertEqual([[t['id'] for t in page['turns']] for page in (first, dense, short, recent)],
+                         [['turn-60', 'turn-61'], ['turn-62'], ['turn-63'], ['turn-64']])
+        self.assertTrue(dense['rows'][0]['originalQuestion'])
+        self.assertFalse(first['hasMore'])
+
+    def test_adaptive_cut_turn_keeps_its_input_and_every_gap_is_pageable(self):
+        turns = example_turns()[:2]
+        turns[0]['messages'][2:2] = [
+            {'id': f'extra-{i}', 'role': 'user', 'kind': 'steeringUserMessage', 'text': str(i) * 3000}
+            for i in range(48)]
+        timeline = projection(turns)
+        start = next(r['key'] for r in timeline.conversation_rows if r['turnId'] == 'turn-1')
+        expected = {r['key'] for r in timeline.conversation_rows if r['turnId'] == 'turn-0'}
+        for limit in (6, 100):
+            with self.subTest(limit=limit):
+                seen, before = set(), start
+                while before:
+                    page = sync.read(timeline, 'older', before=before, adaptive=True, limit=limit)
+                    self.assertTrue(page['rows'][0].get('originalQuestion'))
+                    self.assertEqual(page['rows'][0]['text'], 'question-0')
+                    keys = {r['key'] for r in page['rows']}
+                    self.assertTrue(keys - seen)
+                    seen.update(keys)
+                    before = page['before']
+                self.assertEqual(seen, expected)
+
     def test_only_aligned_native_turns_can_supply_the_recent_window(self):
         orphan = {'role': 'user', 'id': 'orphan', 'text': 'a supplement'}
         start = {'_turnBoundary': 'start', 'turnId': 't', 'time': 123}
@@ -450,6 +678,74 @@ class TimelineSyncTests(unittest.TestCase):
         self.assertLessEqual(len(page['rows'][1]['text'].encode()), 180)
         self.assertEqual(sync.read(timeline, 'body', key=page['rows'][1]['key'])['text'], 'output ' * 1000)
 
+    def test_saved_tool_previews_are_bounded_stable_inputs_not_results(self):
+        from bridge.features.sessions.model import normalize_state
+        from bridge.features.sessions.stream_json import keep_text
+        script = 'const 进度 = "🚀";\n' + '细节' * 70000
+        items = [
+            {'type': 'custom_tool_call', 'call_id': 'script', 'name': 'exec', 'input': keep_text(script)},
+            {'type': 'custom_tool_call_output', 'call_id': 'script', 'output': 'private output'},
+            {'type': 'function_call', 'call_id': 'call', 'name': 'other', 'arguments': 'short input'},
+            {'type': 'function_call_output', 'call_id': 'call', 'output': 'private output'},
+            {'type': 'custom_tool_call', 'call_id': 'empty', 'name': 'empty', 'input': ''},
+            {'type': 'custom_tool_call_output', 'call_id': 'empty', 'output': 'private output'},
+        ]
+        state = {'turns': [{'turnId': 't', 'status': 'completed', 'items': items}]}
+        for lazy in (True, False):
+            with self.subTest(lazy=lazy):
+                timeline = projection(normalize_state(state, process_bodies=not lazy)['turns'])
+                recent = sync.read(timeline, 'recent')
+                self.assertNotIn('short input', json.dumps(recent))
+                group = recent['turns'][0]['processes'][0]['key']
+                rows = sync.read(timeline, 'process', key=group)['rows']
+                self.assertEqual([r['text'] for r in rows],
+                                 [script.encode()[:180].decode(errors='ignore'), 'short input', ''])
+                self.assertTrue(all(r['truncated'] for r in rows))
+                self.assertNotIn('private output', json.dumps(rows))
+                self.assertEqual([r['activityInputLength'] for r in rows], [len(script), 11, 0])
+                self.assertNotIn('short input', json.dumps(sync.read(timeline, 'process', key=group, indexOnly=True)))
+                for row, original in zip(rows, [script, 'short input', '']):
+                    detail = sync.read(timeline, 'body', key=row['key'], version=row['version'])
+                    self.assertEqual(detail['text'], (original + '\n\nprivate output')[:16000])
+                    self.assertEqual(detail['activityInputLength'], len(original))
+                self.assertEqual(sync.read(timeline, 'process', key=group)['rows'], rows)
+
+    def test_small_unpaired_input_is_complete_and_a_structured_result_stays_private(self):
+        from bridge.features.sessions.model import normalize_state
+        state = {'turns': [{'turnId': 't', 'items': [
+            {'type': 'custom_tool_call', 'call_id': 'running', 'name': 'exec', 'input': 'start()'},
+            {'type': 'custom_tool_call', 'call_id': 'done', 'name': 'exec', 'input': 'next()'},
+            {'type': 'custom_tool_call_output', 'call_id': 'done', 'output': [{'type': 'output_text', 'text': 'private'}]},
+        ]}]}
+        timeline = projection(normalize_state(state, process_bodies=False)['turns'])
+        group = next(iter(timeline.process_groups))
+        rows = sync.read(timeline, 'process', key=group)['rows']
+        self.assertEqual([(r['text'], r['truncated']) for r in rows], [('start()', False), ('next()', True)])
+        self.assertIn('private', sync.read(timeline, 'body', key=rows[-1]['key'])['text'])
+        self.assertEqual(sync.read(timeline, 'process', key=group)['rows'], rows)
+
+    def test_step_hints_never_resolve_ambiguous_or_missing_native_items(self):
+        from bridge.features.sessions.model import normalize_state
+        item = {'type': 'custom_tool_call', 'name': 'exec', 'input': 'a()', 'call_id': 'same'}
+        turn = {'turnId': 't', 'items': [item]}
+        view = normalize_state({'turns': [turn]}, process_bodies=False)
+        timeline = projection(view['turns'])
+        row, = sync.read(timeline, 'process', key=next(iter(timeline.process_groups)))['rows']
+        key = row['key']
+        for turns in ([], view['turns'] * 2,
+                      [dict(view['turns'][0], messages=view['turns'][0]['messages'] * 2)],
+                      [dict(view['turns'][0], messages=[dict(view['turns'][0]['messages'][0], _timelineOrdinal=1)])]):
+            current = dict(view, sequence=2, turns=turns)
+            found, _ = sync.projection_for_read(timeline, current, 'body', {'key': key})
+            self.assertIs(found, timeline)
+        current = dict(view, sequence=2)
+        found, window = sync.projection_for_read(timeline, current, 'body', {'key': key})
+        self.assertIsNot(found, timeline)
+        found.update(window, conversation=True)
+        self.assertEqual(sync.read(found, 'body', key=key)['text'], 'a()')
+        found, _ = sync.projection_for_read(timeline, current, 'body', {'key': key, 'fileIndex': 0})
+        self.assertIs(found, timeline)
+
     def test_lazy_body_version_survives_restart_and_revalidates_chunks(self):
         messages = [{'id': 'tool', 'kind': 'commandExecution', 'role': 'activity', 'text': '',
                      '_detailSource': [{'type': 'commandExecution', 'id': 'tool', 'command': 'echo',
@@ -472,7 +768,7 @@ class TimelineSyncTests(unittest.TestCase):
 
 
 class DesktopProviderSyncTests(unittest.TestCase):
-    def manager(self, provider, messages):
+    def manager(self, provider, messages, *, revision=None):
         def detail(family, action, sid, options):
             self.assertEqual((family, action, sid), (provider, 'detail', 'chat'))
             limit = options['historyLimit']
@@ -480,7 +776,7 @@ class DesktopProviderSyncTests(unittest.TestCase):
             end = int(options.get('historyBefore', len(messages)))
             start = max(0, end - limit)
             return {'connected': True, 'session': {'id': 'chat', 'status': 'idle'}, 'messages': copy.deepcopy(messages[start:end]),
-                    'history': {'before': str(start) if start else None, 'hasMore': start > 0}}
+                    'history': {'before': str(start) if start else None, 'hasMore': start > 0, 'revision': revision}}
         return SimpleNamespace(read_lock=threading.Lock(), binding_epochs={provider: 1}, history_scans=OrderedDict(),
                                call=Mock(side_effect=detail), require_enabled=Mock())
 
@@ -573,6 +869,22 @@ class DesktopProviderSyncTests(unittest.TestCase):
                 self.assertTrue(read('body', key=process['rows'][0]['detailCursor'])['text'].startswith('PRIVATE_OUTPUT-'))
                 manager.require_enabled.assert_called()
 
+    def test_adaptive_older_keeps_scanning_an_unresolved_turn_stream(self):
+        fragment = {'id': 'tool', 'role': 'activity', 'text': 'pending'}
+        timeline = DesktopSessions._project_history([[fragment]], {'_turnStream': True}, True, False)
+        timeline.meta['syncScanBytes'] = sync.RECENT_SCAN_BYTES
+        self.assertEqual(timeline.conversation_rows, [])
+        self.assertTrue(sync.needs_older(timeline, 'older', {'adaptive': True, 'before': 'earlier'}))
+
+    def test_adaptive_recent_counts_desktop_rows_relative_to_the_last_message(self):
+        messages = [row for turn in example_turns()[:5] for row in turn['messages']]
+        messages[1:1] = [{'id': f'step-{i}', 'role': 'activity', 'text': 'step'}
+                         for i in range(sync.RECENT_SCAN_ROWS)]
+        timeline = DesktopSessions._project_history([messages], {}, False, True)
+        recent = sync.read(timeline, 'recent', adaptive=True)
+        self.assertEqual([r['text'] for r in recent['rows'] if r.get('originalQuestion')],
+                         [f'question-{i}' for i in range(1, 5)])
+
     def test_large_recent_page_keeps_only_stable_turns_and_older_is_lossless(self):
         messages = [{'id': 'q0', 'role': 'user', 'text': 'first'},
                     *({'id': f'tool-{i}', 'role': 'activity', 'text': str(i)} for i in range(110)),
@@ -608,6 +920,30 @@ class DesktopProviderSyncTests(unittest.TestCase):
                 prefetch = self.resume(self.manager(provider, messages), provider, 'recent', turnLimit=2)
                 self.assertEqual(len(prefetch['turns']), 2)
                 self.assertFalse(prefetch['hasMore'])
+
+    def test_many_short_steps_can_page_without_scanning_to_twenty_answers(self):
+        messages = [{'id': 'q0', 'role': 'user', 'text': 'first'},
+                    *({'id': f'tool-{i}', 'role': 'activity', 'text': 'line'} for i in range(500)),
+                    {'id': 'a0', 'role': 'assistant', 'text': 'previous'},
+                    {'id': 'q1', 'role': 'user', 'text': 'latest'},
+                    {'id': 'a1', 'role': 'assistant', 'text': 'last'}]
+        for provider in ('claude', 'deepseek', 'zcode', 'antigravity'):
+            with self.subTest(provider=provider):
+                manager = self.manager(provider, messages, revision='same')
+                recent = self.resume(manager, provider, 'recent', adaptive=True)
+                self.assertTrue(recent['hasMore'])
+                self.assertEqual([r['text'] for r in recent['rows'] if sync.primary(r)], ['latest', 'last'])
+                self.assertEqual(recent['before'], recent['rows'][0]['key'])
+                older = self.resume(manager, provider, 'older', before=recent['before'])
+                self.assertEqual([r['text'] for r in older['rows'] if sync.primary(r)], ['first', 'previous'])
+                self.assertFalse(older['hasMore'])
+                before = manager.call.call_count
+                again = self.resume(manager, provider, 'recent', adaptive=True, ifVersion=recent['version'])
+                self.assertEqual(manager.call.call_count - before, 1)
+                self.assertTrue(again['notModified'])
+                self.assertEqual(again['rows'], [])
+                self.assertEqual(again['before'], recent['before'])
+                self.assertTrue(self.resume(manager, provider, 'watch', adaptive=True, ifVersion=again['sourceVersion'])['notModified'])
 
     def test_native_events_join_before_assigning_supplements_or_publishing_a_large_tail(self):
         import io
@@ -900,7 +1236,8 @@ class WslProviderSyncTests(unittest.TestCase):
         read_store = Mock()
         read_store.history_revision.return_value = [7, 8, 9]
         read_store.history.return_value = {'id': test_bridge.THREAD, 'turns': raw_example()}
-        endpoint = SimpleNamespace(store=read_store, session=Mock(return_value=session),
+        endpoint = SimpleNamespace(generation=None, closed=threading.Event(),
+                                   store=read_store, session=Mock(return_value=session),
                                    _snapshot=lambda sid, **opts: session.view(process_bodies=opts['process_bodies']),
                                    _refresh=Mock())
         endpoint._sync_saved_history = lambda current, **opts: WslEntry._sync_saved_history(endpoint, current, **opts)
@@ -925,7 +1262,8 @@ class WslProviderSyncTests(unittest.TestCase):
         store.history.side_effect = lambda sid, turn_limit: {
             'id': sid, 'turns': turns[-turn_limit:],
             'turnsPagination': {'hasLoadedOldest': turn_limit >= len(turns)}}
-        endpoint = SimpleNamespace(store=store, session=Mock(return_value=session),
+        endpoint = SimpleNamespace(generation=None, closed=threading.Event(),
+                                   store=store, session=Mock(return_value=session),
                                    _snapshot=lambda sid, **opts: session.view(process_bodies=opts['process_bodies']),
                                    _refresh=Mock())
         endpoint._sync_saved_history = lambda current, **opts: WslEntry._sync_saved_history(endpoint, current, **opts)
@@ -940,6 +1278,43 @@ class WslProviderSyncTests(unittest.TestCase):
 class CodexProviderSyncTests(unittest.TestCase):
     setUp = test_bridge.IntegrationTests.setUp
     tearDown = test_bridge.IntegrationTests.tearDown
+
+    def test_single_step_checks_current_source_without_widening_the_live_window(self):
+        from bridge.app.service import LiveSession
+        session = LiveSession(test_bridge.THREAD)
+        old, active = raw_example()[-2:]
+        old['items'][1:1] = [{'type': 'commandExecution', 'id': f'item-{i}',
+                              'command': 'echo', 'aggregatedOutput': f'value {i}'} for i in range(300)]
+        active['status'] = 'inProgress'
+        session.state = {'id': session.id, 'turns': [old, active]}
+        session.connected = True
+        def read(mode, **kw):
+            return self.bridge.timeline_read(session.id, 'sync', sync_mode=mode, **kw)
+        with patch.object(self.bridge, 'session', return_value=session), \
+                patch.object(self.bridge, '_attach', side_effect=AssertionError('passive read')):
+            group = read('recent')['turns'][0]['processes'][0]
+            first = read('process', key=group['key'])['rows'][0]
+            key, version = first['key'], first['version']
+            with session.condition:
+                active['items'][-1]['text'] += ' still streaming'
+                session.changed()
+            read('recent', adaptive=True)
+            window = session.sync_timeline.rows
+            self.assertLess(len(window), 300)
+            self.assertIn('value 0', read('body', key=key, version=version)['text'])
+            self.assertTrue(session.sync_timeline.rows is window, 'reading one step replaced the live window')
+            with session.condition:
+                old['items'][1]['aggregatedOutput'] = 'corrected'
+                session.changed()
+            changed = read('body', key=key, version=version, offset=3)
+            self.assertIn('corrected', changed['text'])
+            self.assertEqual(changed['offset'], 0)
+            self.assertNotEqual(changed['version'], version)
+            with session.condition:
+                del old['items'][1]
+                session.changed()
+            with self.assertRaises(sync.SyncCursorChanged):
+                read('body', key=key, version=version)
 
     def test_native_review_reuses_verified_lines_outside_the_session_lock(self):
         from bridge.app.service import LiveSession
@@ -1026,6 +1401,10 @@ class CodexProviderSyncTests(unittest.TestCase):
             self.assertEqual(sum(sync.primary(row) for row in first['rows']), 20)
             self.assertEqual(first['rows'], second['rows'])
             self.assertEqual([call.args[1]['known_revision'] for call in transport.call_args_list], [None, ['v1']])
+            self.assertIsNone(transport.call_args.args[1]['recent_bytes'])
+            self.bridge.timeline_read(session.id, 'sync', sync_mode='recent', adaptive=True)
+            self.assertEqual(transport.call_count, 3)
+            self.assertEqual(transport.call_args.args[1]['recent_bytes'], sync.RECENT_SCAN_BYTES)
             attach.assert_not_called()
 
     def test_connected_recent_reads_latest_recorded_usage_without_loading_history(self):
@@ -1094,6 +1473,87 @@ class CodexProviderSyncTests(unittest.TestCase):
             self.assertEqual(sum(sync.primary(r) for r in older['rows']), 100)
             self.assertEqual(older['rows'][-1]['text'], 'answer-62')
 
+    def test_adaptive_history_stops_after_the_first_complete_dense_turn(self):
+        turns = raw_example()
+        turns[-2]['items'][1:1] = [
+            {'id': f'tool-step-{i}', 'type': 'commandExecution', 'command': 'echo'} for i in range(300)]
+        partial = {**turns[-2], '_itemsComplete': False, 'items': turns[-2]['items'][1:]}
+        saved = {'id': test_bridge.THREAD, 'turnsPagination': {'hasLoadedOldest': False},
+                 'historyReadSource': 'native-index'}
+        with patch.object(self.bridge.store, 'history', side_effect=[
+                {**saved, 'turns': [partial, turns[-1]]}, {**saved, 'turns': turns[-2:]}]) as history:
+            def read(mode, **options):
+                return self.bridge.timeline_read(test_bridge.THREAD, 'sync', sync_mode=mode, adaptive=True, **options)
+            recent = read('recent')
+            older = read('older', before=recent['before'], limit=100)
+            self.assertEqual(history.call_count, 2)
+            self.assertEqual([row['text'] for row in older['rows'] if sync.primary(row)], ['question-63', 'answer-63'])
+            self.assertTrue(older['hasMore'])
+            self.assertEqual(older['before'], older['rows'][0]['key'])
+
+    def test_dense_activity_uses_complete_recent_input_and_preserves_an_explicit_history_page(self):
+        turns = raw_example()
+        turns[-2]['items'][1:1] = [
+            {'id': f'tool-step-{i}', 'type': 'commandExecution', 'command': 'echo'} for i in range(300)]
+        previous = {**turns[-2], '_itemsComplete': False, 'items': turns[-2]['items'][1:]}
+        saved = {'id': test_bridge.THREAD, 'turns': [previous, turns[-1]],
+                 'turnsPagination': {'hasLoadedOldest': False}, 'historyReadSource': 'native-index'}
+        def read(mode, **options):
+            return self.bridge.timeline_read(test_bridge.THREAD, 'sync', sync_mode=mode, **options)
+        with patch.object(self.bridge.store, 'history', side_effect=[saved, {'id': test_bridge.THREAD, 'turns': turns}]) as history:
+            recent = read('recent', adaptive=True)
+            self.assertEqual(history.call_count, 1)
+            self.assertTrue(recent['hasMore'])
+            self.assertEqual([r['text'] for r in recent['rows'] if sync.primary(r)], ['question-64', 'answer-64'])
+            self.assertEqual(recent['before'], recent['rows'][0]['key'])
+            older = read('older', before=recent['before'], limit=100)
+            self.assertEqual(history.call_count, 2)
+            self.assertEqual(sum(sync.primary(r) for r in older['rows']), 100)
+            self.assertEqual(older['rows'][-1]['text'], 'answer-63')
+
+    def test_large_rollout_fallback_starts_with_one_complete_turn_after_paging(self):
+        from bridge.app.service import LiveSession
+        session = LiveSession(test_bridge.THREAD)
+        turns = raw_example()[-3:]
+        turns[-1]['items'][1:1] = [
+            {'id': f'step-{i}', 'type': 'commandExecution', 'command': 'echo'} for i in range(160)]
+        revision = [1, 2, sync.RECENT_SCAN_BYTES + 1, 3, 4]
+        reads = []
+        def history(thread, *, turn_limit, item_limit):
+            reads.append((turn_limit, item_limit))
+            return {'id': thread, 'turns': copy.deepcopy(turns[-turn_limit:]),
+                    'turnsPagination': {'hasLoadedOldest': turn_limit >= len(turns)}}
+        def recent(**kwargs):
+            return self.bridge.timeline_read(session.id, 'sync', sync_mode='recent', adaptive=True, **kwargs)
+        with patch.object(self.bridge, 'session', return_value=session), \
+                patch.object(self.bridge, '_refresh_async'), \
+                patch.object(self.bridge.store, 'history_revision', side_effect=lambda *_: revision[:]), \
+                patch.object(self.bridge.store, 'history', side_effect=history):
+            first = recent()
+            self.assertTrue(first['hasMore'])
+            self.assertEqual(reads, [(1, 40)])
+            old = self.bridge.timeline_read(session.id, 'sync', sync_mode='older', before=first['before'])
+            self.assertEqual(old['rows'][-1]['text'], 'answer-63')
+            projected = session.sync_timeline.rows
+            self.assertTrue(any(r['text'] == 'answer-63' for r in projected))
+            self.assertTrue(recent(ifVersion=first['version'])['notModified'])
+            self.assertIs(session.sync_timeline.rows, projected)
+            self.assertEqual(recent()['index'], first['index'])
+            watch = self.bridge.timeline_read(session.id, 'sync', sync_mode='watch', adaptive=True,
+                                              ifVersion=first['sourceVersion'])
+            self.assertTrue(watch['notModified'])
+            self.assertIs(session.sync_timeline.rows, projected)
+            self.assertEqual(len(reads), 2)
+            session.sync_history_item_limit = 8960
+            revision[2] += 1
+            turns[-1]['items'][-1]['text'] = 'more'
+            latest = recent(known={row['key']: row['version'] for row in first['index']})
+            self.assertIsNot(session.sync_timeline.rows, projected)
+            self.assertFalse(any(r['text'] == 'answer-63' for r in session.sync_timeline.rows))
+            self.assertEqual([row['text'] for row in latest['rows']], ['more'])
+            self.assertEqual(reads[-1], (1, 40))
+            self.assertEqual(len(recent(turnLimit=2)['turns']), 2)
+
     def test_growing_item_index_never_multiplies_rollout_turn_budget(self):
         calls = []
         def history(thread, *, turn_limit, item_limit):
@@ -1107,6 +1567,73 @@ class CodexProviderSyncTests(unittest.TestCase):
         self.assertEqual(sum(sync.primary(row) for row in result['rows']), 20)
         self.assertEqual([n for n, _ in calls], [2, 2, 2])
         self.assertGreater(calls[2][1], calls[1][1])
+
+    def test_saved_prefix_is_reused_only_until_history_is_replaced(self):
+        from bridge.app.service import LiveSession, normalize_state
+        session = LiveSession(test_bridge.THREAD)
+        turns = raw_example()[-2:]
+        previous = {'id': session.id, 'turns': turns}
+        with session.condition:
+            session.set_history(previous)
+            session.state = {'id': session.id, 'turns': [copy.deepcopy(turns[-1])],
+                             'turnsPagination': {'hasLoadedOldest': False}}
+            session.connected = True
+            with patch('bridge.app.service.normalize_state', wraps=normalize_state) as normalize:
+                for suffix in ['1', '2', '3']:
+                    session.state['turns'][0]['items'][-1]['text'] = suffix
+                    session.changed()
+                    view = session.timeline_view(True, sync_history=True)
+                    self.assertEqual([t['messages'][-1]['text'] for t in view['turns']], ['answer-63', suffix])
+                self.assertEqual(sum(call.args[0] is previous for call in normalize.call_args_list), 1)
+            revised = copy.deepcopy(previous)
+            revised['turns'][0]['items'][-1]['text'] = 'edited'
+            session.set_history(revised)
+            view = session.timeline_view(True, sync_history=True)
+            self.assertEqual([t['messages'][-1]['text'] for t in view['turns']], ['edited', '3'])
+
+    def test_paging_back_through_a_tool_loop_does_not_widen_future_live_reads(self):
+        from bridge.app.service import LiveSession
+        session = LiveSession(test_bridge.THREAD)
+        turns = raw_example()[-5:]
+        turns[-2]['items'][1:1] = [
+            {'id': f'old-{i}', 'type': 'commandExecution', 'command': 'echo'} for i in range(1800)]
+        turns[-1]['status'] = 'inProgress'
+        saved = {'id': session.id, 'turns': turns, 'turnsPagination': {'hasLoadedOldest': True}}
+        partial = {**turns[-2], '_itemsComplete': False, 'items': turns[-2]['items'][-160:]}
+        with session.condition:
+            session.set_history({**saved, 'turns': [partial, turns[-1]], 'turnsPagination': {'hasLoadedOldest': False}})
+            session.state = {**saved, 'turns': [copy.deepcopy(turns[-1])], 'turnsPagination': {'hasLoadedOldest': False}}
+            session.connected = True
+            session.changed()
+        def read(mode, **kw):
+            if mode in ('recent', 'watch'):
+                kw['adaptive'] = True
+            return self.bridge.timeline_read(session.id, 'sync', sync_mode=mode, **kw)
+        with patch.object(self.bridge, 'session', return_value=session), patch.object(self.bridge, '_refresh_async'), \
+                patch.object(self.bridge.store, 'history', return_value=saved) as source:
+            initial = read('recent')
+            known = {r['key']: r['version'] for r in initial['index']}
+            older = read('older', before=initial['before'])
+            self.assertEqual(older['rows'][-1]['text'], 'answer-63')
+            self.assertEqual(source.call_count, 1)
+            self.assertTrue(read('recent', ifVersion=initial['version'])['notModified'])
+            with session.condition:
+                session.state['turns'][-1]['items'][-1]['text'] += ' more'
+                session.changed()
+            update = read('recent', known=known)
+            self.assertEqual([r['text'] for r in update['rows']], ['answer-64 more'])
+            self.assertEqual(update['before'], initial['before'])
+            self.assertEqual(update['deleted'], [])
+            self.assertTrue(read('watch', ifVersion=update['sourceVersion'])['notModified'])
+            self.assertLess(len(session.sync_timeline.rows), 1800)
+            previous = older['turns'][-1]['processes'][0]
+            self.assertEqual(len(read('process', key=previous['key'], limit=5)['rows']), 5)
+            self.assertEqual(read('body', key=older['rows'][-1]['detailCursor'])['text'], 'answer-63')
+            self.assertTrue(read('recent', ifVersion=update['version'])['notModified'])
+            prefetch = read('recent', turnLimit=2)
+            self.assertEqual(len(prefetch['turns']), 2)
+            self.assertTrue(read('watch', ifVersion=prefetch['sourceVersion'])['notModified'])
+            self.assertEqual(source.call_count, 1)
 
     def test_complete_saved_turn_with_unmatched_native_tool_does_not_scan_unrelated_turns(self):
         from bridge.app.service import LiveSession
@@ -1233,6 +1760,17 @@ class HttpSyncAuthorizationTests(unittest.TestCase):
     tearDown = test_bridge.HttpTests.tearDown
     request = test_bridge.HttpTests.request
     login = test_bridge.HttpTests.login
+
+    def test_process_tail_capability_and_session_tip_require_an_authenticated_login(self):
+        public = self.request('GET', '/api/auth')[2]
+        self.assertNotIn('processTipTail', public)
+        self.assertNotIn('processTip', public)
+        path = f'/api/sessions/{test_bridge.THREAD}/sync?adaptive=1&tip=process-{"a"*24}:{"b"*24}:0'
+        service = self.server.bridge.timeline_read = Mock()
+        self.assertEqual(self.request('GET', path)[0], 401)
+        service.assert_not_called()
+        authorized = self.request('GET', '/api/auth', headers=self.login())[2]
+        self.assertEqual((authorized['processTip'], authorized['processTipTail']), (1, 1))
 
     def test_sync_requires_login_before_disclosing_a_version(self):
         path = f'/api/sessions/{test_bridge.THREAD}/sync?mode=watch&ifVersion={"0" * 24}'

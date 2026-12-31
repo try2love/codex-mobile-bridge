@@ -1,7 +1,7 @@
 {
   "repositoryName": "dsh-codex-mobile-bridge",
-  "remotePublished": false,
-  "commit": "50298708776daf388eda6f194a322ee90b7e0524",
+  "remotePublished": true,
+  "commit": "f3a7da8727909ff7f680105e78a1a79aab59d8d1",
   "files": {
     "host.mjs": "bridge/clients/deepseek/host.mjs",
     "index.mjs": "bridge/clients/deepseek/plugin/index.mjs",

@@ -28,6 +28,84 @@ function fixture({withGeneratedImage=false,cold=false}={}){
   const request=(mode,params={})=>reader.request('/api/sessions/saved/sync?'+new URLSearchParams({mode,...params}));
   return {window,reader,request,calls,long,archiveId};
 }
+function entryReader({resume=true,history=false}={}){
+  const events=new Map(),pending=new Map(),calls=[],notices=[],window={};
+  const document={hidden:false,documentElement:{hasAttribute:()=>true,setAttribute(){},dataset:{}},
+    addEventListener:(name,fn)=>events.set(name,fn),dispatchEvent:event=>notices.push(event.type)};
+  class CustomEvent{constructor(type){this.type=type;}}
+  let serial=0;
+  const context=vm.createContext({window,document,CustomEvent,URL,URLSearchParams,
+    setTimeout:(task,ms)=>{pending.set(++serial,{task,ms});return serial;},clearTimeout:id=>pending.delete(id)});
+  vm.runInContext(fs.readFileSync('web/features/chat/offline-reader/offline-reader.js','utf8'),context);
+  const reader=window.OfflineChatReader,sessionId=JSON.stringify(['codex','local','saved']);
+  window.OfflineChatHost={postMessage(raw){
+    const msg=JSON.parse(raw);
+    if(msg.action==='list')reader.receive(msg.id,{sessions:[{id:sessionId}],historyOnly:history,resumeOnline:resume});
+    else if(msg.action==='session')reader.receive(msg.id,{id:sessionId,turns:[],before:null});
+    else calls.push(msg);
+  }};
+  async function tick(){
+    const [id,{task,ms}]=[...pending][0];pending.delete(id);task();await new Promise(setImmediate);return ms;
+  }
+  return {window,document,reader,calls,pending,notices,sessionId,tick,dispatch:name=>events.get(name)?.()};
+}
+test('a stalled saved entry retries once at a time, silently, without network change events',async()=>{
+  const f=entryReader();await f.reader.openArchive();
+  assert.equal(f.pending.size,1);const first=await f.tick();
+  assert.ok(first>0&&first<=4000);
+  assert.equal(f.calls.length,1);assert.equal(f.calls[0].action,'reconnect');
+  assert.equal(f.reader.resumeAllowed(f.calls[0].id),true);
+  f.reader.recover();f.reader.recover();await new Promise(setImmediate);
+  assert.equal(f.calls.length,1);
+  f.reader.receive(f.calls[0].id,{error:'offline-unavailable'});await new Promise(setImmediate);
+  assert.equal(f.reader.resumeAllowed(f.calls[0].id),false);
+  assert.equal(f.notices.includes('bridge-offline-error'),false);
+  assert.equal(f.pending.size,1);assert.ok(await f.tick()>first);assert.equal(f.calls.length,2);
+  f.document.hidden=true;f.dispatch('visibilitychange');
+  assert.equal(f.reader.resumeAllowed(f.calls[1].id),false);
+  f.reader.receive(f.calls[1].id,{error:'offline-unavailable'});await new Promise(setImmediate);
+  assert.equal(f.pending.size,0);f.document.hidden=false;f.dispatch('visibilitychange');
+  assert.equal(f.pending.size,1);
+});
+test('an offline reconnect follows the selected session and refuses stale edits, navigation and replies',async()=>{
+  const f=entryReader();await f.reader.openArchive();await f.tick();
+  await f.reader.request('/api/sessions/saved/sync?mode=recent');
+  assert.equal(f.reader.resumeAllowed(f.calls[0].id),false);
+  f.reader.receive(f.calls[0].id,{error:'cancelled'});await new Promise(setImmediate);
+  f.reader.capture=()=>({key:'message',offset:21});
+  let resume;f.window.BridgeOfflineComposer={settleLocalWrites:()=>new Promise(resolve=>resume=resolve)};
+  await f.tick();assert.equal(f.calls.length,1);
+  resume();await new Promise(setImmediate);
+  assert.equal(f.calls[1].sessionId,f.sessionId);assert.equal(f.calls[1].anchor.key,'message');
+  f.dispatch('input');assert.equal(f.reader.resumeAllowed(f.calls[1].id),false);
+  f.reader.receive(f.calls[1].id,{error:'cancelled'});await new Promise(setImmediate);
+  f.window.BridgeOfflineComposer.settleLocalWrites=async()=>{throw Error('write failed');};
+  await f.tick();assert.equal(f.calls.length,2);
+  f.window.BridgeOfflineComposer.settleLocalWrites=async()=>{};
+  await f.tick();assert.equal(f.reader.resumeAllowed(f.calls[2].id),true);
+  f.reader.leaveSession();assert.equal(f.reader.resumeAllowed(f.calls[2].id),false);
+});
+test('offline reconnect clears abandoned probes, backs off and hands manual retries to the latest visit',async()=>{
+  const f=entryReader();await f.reader.openArchive();await f.tick();
+  const first=f.calls[0].id;
+  f.dispatch('pointerdown');await f.reader.reconnect();assert.equal(f.calls.length,1);
+  await f.tick();assert.equal(f.reader.resumeAllowed(first),false);
+  assert.equal(f.calls.length,2);assert.equal(f.reader.resumeAllowed(f.calls[1].id),true);
+  f.reader.receive(first,{error:'late'});assert.equal(f.reader.resumeAllowed(f.calls[1].id),true);
+  for(const wait of [2000,4000,8000,16000,30000,30000]){
+    f.reader.receive(f.calls.at(-1).id,{error:'offline'});await new Promise(setImmediate);
+    assert.equal(await f.tick(),wait);assert.equal(f.pending.size,1);
+  }
+  assert.equal(f.notices.filter(item=>item==='bridge-offline-error').length,1);
+});
+test('retained history and old native hosts do not opt in to automatic offline reconnect',async()=>{
+  for(const options of [{history:true},{resume:null},{resume:false}]){
+    const f=entryReader(options);await f.reader.openArchive();
+    f.reader.recover();f.dispatch('visibilitychange');await new Promise(setImmediate);
+    assert.equal(f.pending.size,0);assert.equal(f.calls.length,0);
+  }
+});
+
 test('old native process headers cannot override an explicit finished answer or sit beyond it',()=>{
   const {reader}=fixture();
   for(const status of ['completed','interrupted','failed']){
@@ -176,6 +254,15 @@ for(const eol of ['\n','\r\n'])test(`offlineReader.capture handles Codex and syn
  assert.deepEqual({...offlineReader.capture()},{key:'agy-a',offset:12,turnId:'turn-a',questionKey:'agy-q'});
  desktopAnchor={key:'agy-step',offset:4};
  assert.deepEqual({...offlineReader.capture()},{key:'agy-step',offset:4,turnId:'turn-a',questionKey:'agy-q'});
+ const desktop=context.desktopSessions.syncTimeline;
+ Object.assign(desktop,{following:true,atBottom:()=>true});
+ assert.equal(offlineReader.capture(),null,'the latest view should follow new replies on reconnect');
+ desktop.following=false;
+ assert.equal(offlineReader.capture().key,'agy-step','keep a deliberately opened step near the end');
  context.clientNavigation.provider='codex';
  assert.deepEqual({...offlineReader.capture()},{key:'codex-a',offset:5,turnId:'turn-c',questionKey:'codex-q'});
+ Object.assign(context.chatTimeline,{following:true,atBottom:()=>false});
+ assert.equal(offlineReader.capture().key,'codex-a','preserve a scrolled reader during layout changes');
+ context.chatTimeline.atBottom=()=>true;
+ assert.equal(offlineReader.capture(),null,'an expanded live timeline must not move the latest reply off screen');
 });

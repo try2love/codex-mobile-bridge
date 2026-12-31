@@ -31,6 +31,11 @@ def valid_suggestion(text):
             and not text.strip().startswith('/') and '\t' not in text)
 
 
+def prompt_default(text=DEFAULT_PROMPT, version='', source='gateway'):
+    revision = hashlib.sha256(json.dumps([source, version, text]).encode()).hexdigest()
+    return {'source': source, 'prompt': text, 'revision': revision}
+
+
 def custom_prompt(text=''):
     return ((text.strip() or DEFAULT_PROMPT) +
             ' Suggest a short single-line draft only. Do not answer, act, call tools, invent facts, '

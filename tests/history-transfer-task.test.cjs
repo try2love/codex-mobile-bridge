@@ -191,3 +191,30 @@ test('legacy completed tasks without a close field stay hidden while new unclose
  await restored.restore();assert.equal(restored.task.dismissed,true);
  assert(f.committed.has('saved'));assert.equal(f.environment.saved.dismissed,true);
 });
+
+test('confirming an old network cannot start or resume downloads on another metered network',async()=>{
+  const f=fixture([item('text')]);
+  Object.assign(f.state,{networkEpoch:'new',allowTransfer:false});
+  await f.manager.start(await f.manager.prepare(['selected']),{meteredNetworkEpoch:'old'});
+  await settled(f.manager);
+  assert.equal(f.manager.task.reason,'network');
+  await f.manager.resume({meteredNetworkEpoch:'old'});await settled(f.manager);
+  assert.equal(f.manager.task.reason,'network');
+  assert.equal(f.calls.filter(call=>call.type==='transferChunkFetch').length,0);
+  await f.manager.resume({meteredNetworkEpoch:'new'});await settled(f.manager);
+  assert.equal(f.manager.task.state,'completed');
+  assert.ok(f.calls.some(call=>call.type==='transferChunkFetch'&&call.allowMetered&&call.networkEpoch==='new'));
+});
+
+test('an explicit data allowance is rechecked after yielding a block to foreground work', async t => {
+  const f = fixture([item('text')]);
+  Object.assign(f.state, {networkEpoch: 'a', allowTransfer: false});
+  const old = globalThis.window;
+  t.after(() => { if (old) globalThis.window = old; else delete globalThis.window; });
+  globalThis.window = {BridgePageLifecycle: {beforeTransfer: async () => { f.state.networkEpoch = 'b'; }}};
+  await f.manager.start(await f.manager.prepare(['selected']), {meteredNetworkEpoch:'a'});
+  await settled(f.manager);
+  assert.equal(f.manager.task.reason, 'network');
+  assert.equal(f.calls.filter(call => call.type === 'transferChunkFetch').length, 0);
+  assert.equal(f.manager.task.allowMetered, false);
+});

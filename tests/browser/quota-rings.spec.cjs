@@ -40,6 +40,34 @@ test('reopening different conversations reuses the verified account quota withou
   await enter(['one','alice']);expect(reads).toBe(2);
 });
 
+test('API balance is on demand, scoped to the open account and distinct from a key limit',async({page,context},info)=>{
+  const requests=[];
+  await context.route('**/api/account?**',route=>route.fulfill({json:{loginType:'api',visible:false,apiBalance:true}}));
+  await context.route('**/api/accounts/account',route=>{
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({json:requests.length===1?
+      {provider:'deepseek',status:'ready',wallets:[{currency:'CNY',remaining:'128.60000',granted:'20.00',toppedUp:'108.60'}]}:
+      {provider:'openrouter',status:'ready',budget:{remaining:'0',currency:'USD',limit:'25',reset:'daily'},walletError:'permission'}});
+  });
+  await page.goto('/?case=session-menu');
+  await page.waitForFunction(()=>window.BridgeWorkbench&&document.getElementById('bootstrap-status')?.hidden);
+  await page.evaluate(async()=>{
+    await BridgeFeatures.load('chat');BridgeI18n.setLanguage('zh');workbench.open('balance','local');
+    document.getElementById('welcome').hidden=true;document.getElementById('chat').hidden=false;
+    document.getElementById('app').classList.add('chat-open');composerToolbar.sync();
+    await codexQuota.refresh();
+  });
+  const button=page.locator('#quota-button'),dialog=page.locator('.quota-details-dialog[open]');
+  await expect(button).toBeVisible();expect(requests).toHaveLength(0);
+  await button.click();await expect(dialog).toContainText('¥ 128.60');
+  await dialog.locator('summary').click();await expect(dialog.getByText('¥ 20.00')).toBeVisible();
+  await dialog.screenshot({path:info.outputPath('balance.png')});
+  await dialog.getByText('刷新额度').click();await expect(dialog).toContainText('密钥剩余预算');
+  await expect(dialog).toContainText('无权');await expect(dialog).not.toContainText('¥');
+  expect(requests).toEqual([{operation:'balance',refresh:false},{operation:'balance',refresh:true}]);
+  await page.evaluate(()=>codexQuota.clear());await expect(dialog).toHaveCount(0);
+});
+
 test('remaining quota is independent from model settings and shares the same account pool',async({page,context})=>{
   let reads=0,percent=66.6,offline=false;
   await context.route('**/api/account?**',route=>{reads++;if(offline)return route.fulfill({status:500,json:{error:'quota fixture offline'}});return route.fulfill({contentType:'application/json',body:JSON.stringify({visible:true,accountKey:'fixture-account',updatedAt:1795200000,limits:[{id:'codex',name:'Codex',windows:[{kind:'primary',remainingPercent:percent,windowDurationMins:300,resetsAt:2000000000},{kind:'secondary',remainingPercent:21,windowDurationMins:10080,resetsAt:2000600000}]}]})});});
@@ -60,7 +88,7 @@ test('remaining quota is independent from model settings and shares the same acc
   await page.evaluate(()=>{contextUsageControl.update({id:'synthetic-quota',connected:true,contextUsage:{usedTokens:52,contextWindow:100}});composerToolbar.sync();});
   await expect(composer.locator('.context-usage .toolbar-copy')).toHaveText('上下文52%');
   await page.evaluate(()=>{
-    const font=document.getElementById('appearance-font');font.value='24';font.dispatchEvent(new Event('input'));
+    const font=document.querySelector('#appearance-font button:last-child');for(let n=0;n<8;n++)font.click();
   });
   await expect(page.locator('html')).toHaveCSS('--message-size','24px');
   await checkComposerQuotaSize(composer,'24px-message-text');
@@ -166,7 +194,7 @@ test('remaining quota customization moves hides and restores the independent con
  await page.reload();await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);expect(await page.evaluate(()=>composerToolbar.layout.bottomRight.includes('quota'))).toBe(true);
 });
 
-test('context dialog updates in place as readings and available operations change',async({page,context})=>{
+test('context dialog updates in place as readings and available operations change',async({page,context},info)=>{
   await page.goto('/?case=session-menu');
   await expect(page.locator('#app')).toBeVisible();
   await page.evaluate(()=>{
@@ -189,11 +217,35 @@ test('context dialog updates in place as readings and available operations chang
       contextUsage:{usedTokens:35,contextWindow:100,cached:true},capabilities:{compact:true}});
   });
   await expect(dialog).toContainText('35.0%');
+  await expect(dialog.locator('.context-meter strong').last()).toHaveText('65');
   await expect(dialog).toContainText('显示最近一次可用的上下文读数。');
   await expect(dialog).not.toContainText('连接恢复后更新');
   await expect(compact).toBeEnabled();
   await expect(close).toBeFocused();
   expect(await page.evaluate(()=>window.contextFixtureDialog===contextUsageControl.dialog)).toBe(true);
+  await page.evaluate(()=>{
+    contextUsageControl.update({...contextUsageControl.state,contextUsage:{
+      model:'GPT-6.3 Astra',usedTokens:162540,contextWindow:258000,autoCompactThresholdTokens:232200,
+      cache:{cacheReadTokens:145000},outputTokens:2580,reasoningOutputTokens:700,cumulativeTokens:3200000,skillTokens:2222}});
+  });
+  await expect(dialog.locator('.context-meter')).toContainText('95,460');
+  await expect(dialog.locator('details')).toHaveCount(0);
+  await expect(dialog.locator('.context-breakdown')).toBeVisible();
+  for(const label of ['145,000','2,580','700','3,200,000','2,222'])await expect(dialog.locator('.context-breakdown')).toContainText(label);
+  expect(await dialog.evaluate(el=>getComputedStyle(el,'::before').content)).toBe('none');
+  await dialog.screenshot({path:info.outputPath('context.png')});
+  await page.evaluate(()=>contextUsageControl.update({...contextUsageControl.state,
+    contextUsage:{...contextUsageControl.state.contextUsage,usedTokens:180000}}));
+  await expect(dialog.locator('.context-breakdown')).toContainText('145,000');
+  await expect(dialog.locator('.context-meter')).toContainText('78,000');
+  await page.evaluate(()=>contextUsageControl.update({...contextUsageControl.state,
+    contextUsage:{usedTokens:700,contextWindow:1000,estimated:true,pressureTokens:500}}));
+  await expect(dialog.locator('.context-meter')).toContainText('约 70.0%');
+  await expect(dialog.locator('.context-breakdown')).toContainText('已确认上下文 Token500');
+  await expect(dialog).not.toContainText('Skill');
+  await page.evaluate(()=>contextUsageControl.update({...contextUsageControl.state,
+    contextUsage:{usedTokens:400,autoCompactThresholdTokens:500}}));
+  await expect(dialog.locator('.context-meter')).toBeHidden();await expect(dialog.locator('.context-breakdown')).toBeHidden();
 
   const action=(status,compact)=>page.evaluate(({status,compact})=>{
     contextUsageControl.update({...contextUsageControl.state,status,capabilities:{compactSupported:true,compact}});
@@ -219,7 +271,8 @@ test('context dialog updates in place as readings and available operations chang
       contextUsageStatus:'unsupported',lastPromptContextUsage:{usedTokens:42}});
   });
   await expect(dialog).toContainText('当前客户端或会话模式未提供上下文用量接口。');
-  await expect(dialog).toContainText('最近一次模型输入 · 42');
+  await expect(dialog.locator('.context-meter')).toBeHidden();
+  await expect(dialog.locator('.context-line').filter({hasText:'最近一次模型输入'})).toContainText('42');
   await expect(dialog).not.toContainText('使用占比');
   await expect(compact).toBeHidden();
   await expect(close).toBeFocused();

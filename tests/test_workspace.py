@@ -24,6 +24,30 @@ class WorkspaceTests(unittest.TestCase):
         (self.root / 'folder').mkdir(); (self.root / 'hello.txt').write_bytes('你好\nworkspace🙂'.encode('utf-8'))
         (self.root / '.hidden').write_text('hidden')
 
+    def test_path_based_list_and_diff_use_the_same_identity_as_lstat(self):
+        source = self.root / 'hello.txt'
+        info = source.lstat()
+        expected = self.work.listing(search='hello')['entries'][0]['renameVersion']
+        # The first scan on Windows may lack file IDs. The handle timestamp
+        # can also differ from the creation time returned for a pathname.
+        entry = SimpleNamespace(name=source.name, stat=lambda **kw: type(info)(
+            (info.st_mode, 0, 0, *info[3:])))
+        with patch('os.scandir', return_value=contextlib.nullcontext([entry])):
+            row, = self.work._children(self.root, None, False, '', None, None)
+        self.assertTrue(os.path.samestat(row[1], info))
+        with patch.object(self.work, 'directory', return_value=contextlib.nullcontext((self.root, None))):
+            self.assertEqual(self.work.listing(search='hello')['entries'][0]['renameVersion'], expected)
+            handle = SimpleNamespace(st_mode=info.st_mode, st_size=info.st_size, st_ino=info.st_ino,
+                                     st_dev=info.st_dev, st_mtime_ns=info.st_mtime_ns,
+                                     st_ctime_ns=info.st_ctime_ns + 1)
+            with patch('os.fstat', return_value=handle):
+                data, viewed = self.work.working_snapshot(source.name)
+                self.assertEqual(data, source.read_bytes())
+                self.assertEqual(viewed.st_ctime_ns, info.st_ctime_ns)
+                handle.st_ino += 1
+                with self.assertRaisesRegex(ValueError, '已变化'):
+                    self.work.working_snapshot(source.name)
+
     def test_references_resolve_metadata_without_copying_and_reject_changed_roots(self):
         refs = [{'path': path, 'absolutePath': self.work.info(path)['absolutePath']} for path in ['hello.txt', 'folder']]
         with patch.object(Path, 'read_bytes', side_effect=AssertionError('must not read contents')):
@@ -138,6 +162,48 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse((outside / 'new').exists())
         self.assertEqual(next(x['kind'] for x in self.work.listing()['entries'] if x['name'] == 'link'), 'blocked')
 
+    def test_rename_moves_only_the_listed_entry_in_place_without_overwriting(self):
+        folder = self.root/'folder'
+        (folder/'keep').write_bytes(b'unchanged')
+        entry = self.work.listing()['entries'][0]
+        rename = {'path': entry['path'], 'version': entry['renameVersion']}
+        for name in ('', '.', '..', '../other', 'other/path', 'a\\b', 'x:y', '.Git', '.bridge-upload-x', 'a\n'):
+            with self.subTest(name=name), self.assertRaises((ValueError, PermissionError)):
+                self.work.rename(**rename, name=name)
+        for name in ('hello.txt', 'existing'):
+            if name == 'existing':
+                (self.root/name).mkdir()
+            with self.assertRaisesRegex(ValueError, '已存在'):
+                self.work.rename(**rename, name=name)
+        self.assertEqual(self.work.rename(**rename, name='新目录')['path'], '新目录')
+        self.assertEqual((self.root/'新目录'/'keep').read_bytes(), b'unchanged')
+
+    def test_rename_rechecks_versions_and_refuses_links_and_git(self):
+        source = self.root/'hello.txt'
+        version = self.work.listing(search='hello')['entries'][0]['renameVersion']
+        source.write_bytes(b'replaced')
+        with self.assertRaisesRegex(ValueError, '已变化'):
+            self.work.rename('hello.txt', 'new', version)
+        (self.root/'.git').mkdir()
+        (self.root/'.git'/'config').touch()
+        self.assertNotIn('renameVersion', self.work.listing('.git')['entries'][0])
+        with self.assertRaises(PermissionError):
+            self.work.rename('.git/config', 'new', version)
+        if os.name != 'nt':
+            (self.root/'link').symlink_to(source)
+            with self.assertRaises(PermissionError):
+                self.work.rename('link', 'new', version)
+        self.assertFalse((self.root/'new').exists())
+
+    def test_host_rename_protects_the_current_project_and_its_parents(self):
+        base = str(self.root)
+        page = operate(base, 'list', {'scope': 'host', 'path': str(self.root.parent)})
+        project = next(item for item in page['entries'] if item['name'] == self.root.name)
+        self.assertNotIn('renameVersion', project)
+        for path in (self.root, self.root.parent, Path(self.root.anchor)):
+            with self.assertRaises(PermissionError):
+                operate(base, 'rename', {'scope': 'host', 'path': str(path), 'name': 'other', 'version': ''})
+
     def test_atomic_upload_retry_collision_and_git_boundary(self):
         data = base64.b64encode('文件🙂'.encode()).decode()
         self.assertFalse(self.work.upload('folder/new.txt', data)['existing'])
@@ -172,6 +238,10 @@ class WorkspaceTests(unittest.TestCase):
         with patch('bridge.app.service.ssh_read', side_effect=execute):
             self.assertEqual(Bridge.workspace(bridge, support.THREAD, 'preview', {'path': 'remote.txt'})['text'], 'remote')
             self.assertEqual(Bridge.workspace(bridge, support.THREAD, 'info', {'path': 'remote.txt'})['absolutePath'], str(remote / 'remote.txt'))
+            entry = Bridge.workspace(bridge, support.THREAD, 'list', {})['entries'][0]
+            Bridge.workspace(bridge, support.THREAD, 'rename', {
+                'path': entry['path'], 'name': 'new.txt', 'version': entry['renameVersion']})
+            self.assertEqual((remote/'new.txt').read_text(), 'remote')
             with self.assertRaises(ValueError): Bridge.workspace(bridge, support.THREAD, 'info', {'path': '../project/hello.txt'})
             with self.assertRaises(ValueError): Bridge.workspace(bridge, support.THREAD, 'preview', {'path': '../project/hello.txt'})
 
@@ -215,6 +285,26 @@ class WorkspaceHttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual([r['name'] for r in result['entries']], ['b', 'a'])
         self.assertEqual(self.request('GET', target.replace('size-asc','invalid'), headers=self.login())[0], 400)
+
+    def test_host_rename_requires_login_csrf_and_current_source(self):
+        from urllib.parse import quote
+        source = self.root/'notes.md'
+        source.write_bytes(b'hello')
+        auth = self.login()
+        path = self.path + '?scope=host&path=' + quote(str(self.root))
+        entry = self.request('GET', path, headers=auth)[2]['entries'][0]
+        url = self.path + '/rename?scope=host&path=' + quote(entry['path'])
+        body = {'name': '笔记.md', 'version': entry['renameVersion']}
+        self.assertEqual(self.request('GET', url, headers=auth)[0], 405)
+        self.assertEqual(self.request('POST', url, body)[0], 401)
+        self.assertEqual(self.request('POST', url, body, {'Cookie': auth['Cookie']})[0], 403)
+        self.assertEqual(self.request('POST', url, dict(body, path='other'), auth)[0], 400)
+        self.assertTrue(source.is_file())
+        status, _, renamed = self.request('POST', url, body, auth)
+        self.assertEqual(status, 200)
+        self.assertEqual(renamed['path'], (self.root/'笔记.md').as_posix())
+        self.assertEqual((self.root/'笔记.md').read_bytes(), b'hello')
+        self.assertFalse(source.exists())
 
     def test_auth_csrf_and_origin_required_for_upload(self):
         self.assertEqual(self.request('GET', self.path)[0], 401)

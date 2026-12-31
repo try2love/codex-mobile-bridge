@@ -81,6 +81,8 @@ test('online desktop sync keeps writable state without showing offline reader st
  globalThis.ChatTimelineSync=class {constructor({host}){this.host=host;}updates(){}async start(){this.host.renderSync({rows:[],files:[],cached:false,value:{session:{id:'a',title:'Online',status:'idle',capabilities:{send:true}},connected:true,messages:[]}});}};`);
  await ui.view.startHistorySync({},null,()=>true,ui.view.generation,ui.view.detailRevision);
  assert.equal(ui.run('window.offlineNotices.length'),0);
+ let restored;ui.view.syncTimeline.sync.resume=cursor=>{restored=cursor;};
+ ui.view.syncTimeline.wakeSync('resumed');assert.equal(restored,'resumed');
  assert.equal(ui.view.canMutate(),true);
  assert.equal(ui.view.syncTimeline.compact,false);ui.view.conversation.clientWidth=390;assert.equal(ui.view.syncTimeline.compact,true);
  ui.run('window.OfflineChatReader.enabled=true');
@@ -318,7 +320,8 @@ test('native history images use the shared preview markup and survive unchanged 
  const detail={connected:true,session:{id:'a',title:'Chat',status:'idle'},messages:[message]};
  view.applyDetail(detail);const node=view.messageNodes.get('image').node;
  assert.equal(node.querySelector('.attachment-image').src,view.path('images/'+id,'a','claude'));
- assert.equal(node.querySelector('.timeline-attachments').children.length,2);
+ assert.equal(node.querySelector('.timeline-attachments').children.length,1);
+ assert.equal(node.querySelector('.attachment-image').alt,'photo.png');
  view.applyDetail(detail);assert.equal(view.messageNodes.get('image').node,node);
  view.provider='deepseek';view.messageNodes.clear();view.applyDetail(detail);
  assert.match(view.messageNodes.get('image').node.querySelector('.attachment-image').src,/deepseek/);
@@ -701,7 +704,7 @@ test('locating a fully visible row deep in an existing directory preserves its n
  Object.assign(list,{clientHeight:200,scrollHeight:1800,scrollTop:1180});list.getBoundingClientRect=()=>({top:100,bottom:300});row.getBoundingClientRect=()=>({top:155,bottom:205});
  await wb.locate(session,row.dataset.path);
  assert.equal(ui.calls.length,calls);assert.equal(tab.list,list);assert.equal(list.children[22],row);assert.equal(list.scrollTop,1180);
- assert.equal(session.hidden,false);assert.equal([...tab.body.querySelectorAll('input')].find(input=>input.type==='checkbox').checked,false);
+ assert.equal(session.hidden,false);assert.equal(tab.body.querySelectorAll('input').length,1);
  assert.equal(ui.document.activeElement,row);assert.equal(row.classList.contains('wb-locate-highlight'),true);
  assert.equal(list.onwheel,null);assert.equal(list.ontouchstart,null);assert.equal(list.onpointerdown,null);
 });
@@ -727,7 +730,7 @@ test('manual input cancels locate motion and old pagination cannot displace a ne
  await wb.locate(session,'/project/src/new.txt');const tab=session.files.find(t=>t.id==='files'),newRow=tab.list.children[0];
  oldPage({project:'/old',total:2,entries:[{name:'old.txt',path:'/project/src/old.txt',kind:'file',size:1}],nextOffset:null});await stale;
  assert.equal(tab.list.children.length,1);assert.equal(tab.list.children[0],newRow);assert.equal(ui.document.activeElement,newRow);
- const node=wb.node.bind(wb);wb.node=(tag,cls,text)=>{const result=node(tag,cls,text);if(cls==='wb-file-list'){Object.assign(result,{clientHeight:200,scrollHeight:1000});result.getBoundingClientRect=()=>({top:100,bottom:300});}return result;};
+ Object.assign(tab.list,{clientHeight:200,scrollHeight:1000});tab.list.getBoundingClientRect=()=>({top:100,bottom:300});
  const original=wb.button.bind(wb);wb.button=(text,action,title)=>{const row=original(text,action,title);if(title==='moving.txt')row.getBoundingClientRect=()=>({top:700,bottom:750});return row;};
  hostPages(ui,async()=>({project:'/project',total:1,entries:[{name:'moving.txt',path:'/project/other/moving.txt',kind:'file',size:1}],nextOffset:null}));
  const locating=wb.locate(session,'/project/other/moving.txt');await locating;const list=tab.list;
@@ -1159,7 +1162,8 @@ test('Claude CLI history is readable without initializing Desktop and resumes on
  ui.setHandler(async(url,body)=>{if(body){assert.match(url,/\/resume$/);assert.equal(body.sessionId,'cli-a');detail=cliDetail('ready');return {status:'ready'};}return url.includes('/detail')?detail:{connected:true,sessions:[detail.session]};});
  ui.view.setClientStates([cliClient]);await ui.view.choose('claude');await ui.view.open('cli-a');
  assert.match(ui.view.messages.textContent,/Saved CLI reply/);assert.equal(ui.calls.filter(c=>c.body).length,0);
- assert.equal(ui.view.send.disabled,true);assert.equal(ui.view.status.textContent,'历史记录');assert.equal(ui.view.resumeButton.hidden,false);
+ assert.equal(ui.view.send.disabled,true);assert.equal(ui.view.status.textContent,'可继续');assert.equal(ui.view.resumeButton.hidden,false);
+ assert.equal(ui.view.resumeButton.parentElement,ui.view.status.parentElement);
  // Unchanged lifecycle polling must retain the freshly read, closed CLI chat.
  ui.view.setClientStates([cliClient]);assert.equal(ui.view.canResume(),true);assert.equal(ui.view.resumeButton.hidden,false);
  await ui.view.resumeButton.click();await new Promise(setImmediate);
@@ -1175,6 +1179,20 @@ test('cached or disabled Claude CLI details never authorize resume or send',asyn
  assert.equal(ui.calls.filter(c=>c.body).length,0);assert.equal(ui.view.send.disabled,true);
 });
 
+test('Claude Desktop reconnect stays reachable in the chat and refreshes even with CLI available',async()=>{
+ const ui=await opened(),view=ui.view,connections=[];
+ const client={...cliClient,reconnectSupported:true,canReconnect:true};
+ view.state={...view.state,backend:'code'};view.refresh=async()=>connections.push('refresh');
+ view.setClientStates([client],undefined,undefined,undefined,id=>connections.push(id));
+ view.showReadFailure(Error('offline'));
+ const action=view.notice.querySelectorAll('button').find(item=>item.textContent==='重新连接');
+ assert.ok(action);await action.click();assert.deepEqual(connections,['claude']);
+ await view.setClientStates([{...client,connected:true,setupStatus:'connected'}]);
+ assert.deepEqual(connections,['claude','refresh']);
+ view.applyDetail(cliDetail());view.setClientStates([client]);
+ assert.doesNotMatch(view.notice.textContent,/重新连接/);
+});
+
 test('Desktop disconnect does not disable a separately connected Claude CLI chat',async()=>{
  const ui=fixture();let detail=cliDetail('ready');ui.setHandler(async url=>url.includes('/detail')?detail:{connected:true,sessions:[detail.session]});
  ui.view.setClientStates([{...cliClient,connected:true}]);await ui.view.choose('claude');await ui.view.open('cli-a');
@@ -1185,7 +1203,8 @@ test('Desktop disconnect does not disable a separately connected Claude CLI chat
 test('Claude list identifies Code, Cowork and CLI beside each title with metadata below',async()=>{
  const ui=fixture();ui.view.provider='claude';ui.view.rows=[{id:'a',backend:'code',title:'Desktop code',updatedAt:1},{id:'b',backend:'cowork',title:'Desktop cowork',updatedAt:3},{id:'c',backend:'cli',title:'Terminal session',updatedAt:2}].map(row=>({...row,lastUserInputAt:1795800000000}));
  ui.view.renderList();const rows=ui.view.rowsRoot.querySelectorAll('.session');assert.deepEqual(rows.map(n=>n.dataset.id),['b','c','a']);assert.deepEqual(rows.map(n=>n.querySelector('.ds-session-type').textContent),['Cowork','CLI','Code']);for(const row of rows){assert.equal(row.children[0].tagName,'STRONG');assert.equal(row.children[1].className,'ds-session-type');assert.equal(row.children[2].tagName,'SMALL');assert.ok(row.children[2].querySelector('time'));}
- ui.run("BridgeI18n.setLanguage('en')");ui.view.sid='c';ui.view.applyDetail(cliDetail());assert.match(ui.view.notice.textContent,/Read the saved history/);assert.equal(ui.view.resumeButton.textContent,'Continue chat');
+ ui.run("BridgeI18n.setLanguage('en')");ui.view.sid='c';ui.view.applyDetail(cliDetail());assert.equal(ui.view.notice.hidden,true);assert.equal(ui.view.resumeButton.textContent,'Continue chat');
+ ui.view.applyDetail({...cliDetail(),notice:'模型服务请求失败（HTTP 503）'});assert.match(ui.view.notice.textContent,/model request failed.*503/i);
 });
 
 test('Claude CLI approval and stop use current native request and session despite Desktop being offline',async()=>{
@@ -1454,7 +1473,7 @@ for(const [provider,backend,runtime] of [['claude','code','local'],['claude','co
 
 test('queued send confirmation differs from delivery and failures keep the original draft and request id',async()=>{
  const ui=await opened(),view=ui.view;let writes=0,first;ui.setHandler(async(url,body)=>{if(!body)return url.includes('/detail')?{session:{id:'a',status:'idle',capabilities:{}},messages:[]}:{sessions:[]};writes++;first??=body.id;assert.equal(body.id,first);return writes===1?{status:'unknown',message:'结果待核对'}:{status:'queued'};});
- view.input.value='keep me';await view.submit();assert.equal(view.sendingHere(),false);assert.equal(view.input.value,'keep me');assert.deepEqual(ui.notices,['结果待核对']);assert.equal(writes,1);
+ view.input.value='keep me';await view.submit();assert.equal(view.sendingHere(),false);assert.equal(view.input.value,'keep me');assert.deepEqual(ui.notices,[]);assert.equal(view.error.textContent,'结果待核对');assert.equal(writes,1);
  view.freshDetail=true;await view.submit();assert.equal(writes,2);assert.equal(view.input.value,'');assert.equal(ui.notices.at(-1),'已加入待发送队列');
 });
 
@@ -1469,7 +1488,7 @@ test('pending send feedback stays scoped across chat, provider and account chang
 });
 
 test('network failure clears only transient sending UI and never retries or clears the draft',async()=>{
- const ui=await opened(),view=ui.view;ui.setHandler(async(url,body)=>{if(body)throw Error('connection lost');return {sessions:[]};});view.input.value='preserved after timeout';await view.submit();assert.equal(view.sendingHere(),false);assert.equal(view.input.value,'preserved after timeout');assert.equal(ui.calls.filter(call=>call.body).length,1);assert.deepEqual(ui.notices,['connection lost']);assert.equal(view.pending.size,1);
+ const ui=await opened(),view=ui.view;ui.setHandler(async(url,body)=>{if(body)throw Error('connection lost');return {sessions:[]};});view.input.value='preserved after timeout';await view.submit();assert.equal(view.sendingHere(),false);assert.equal(view.input.value,'preserved after timeout');assert.equal(ui.calls.filter(call=>call.body).length,1);assert.deepEqual(ui.notices,[]);assert.equal(view.error.textContent,'connection lost');assert.equal(view.pending.size,1);
 });
 
 test('late send failure does not expose its message after leaving the original provider',async()=>{
@@ -2413,6 +2432,24 @@ for(const status of ['unknown','uncertain'])test('first '+status+' send reveals 
  assert.equal(view.pending.size,1,'unconfirmed operation ID must remain available');
  assert.equal(ui.calls.filter(c=>c.body&&c.url.includes('/send')).length,1);
 });
+test('message management belongs to the affected draft and disappears when the receipt is cleared',async()=>{
+ const ui=await opened(),view=ui.view;
+ view.bindDraftGateway('gateway-a');view.bindDraftScope({draftAccountIdentity:'account-a'});view.refresh=async()=>{};
+ ui.setHandler(async()=>({status:'unknown',message:'Check this send'}));
+ view.input.value='draft';await view.submit();
+ assert.equal(view.manageMessages.hidden,false);assert.equal(view.error.textContent,'Check this send');
+ assert.deepEqual(ui.notices,[]);
+ const original=view.draftScope,request=view.composerDrafts.pending(original);
+ view.bindDraftGateway('gateway-b');view.updateComposer();assert.equal(view.manageMessages.hidden,true);
+ view.bindDraftGateway('gateway-a');
+ view.prepareChat('b');assert.equal(view.manageMessages.hidden,true);
+ view.bindDraftScope({draftAccountIdentity:'account-a'});view.updateComposer();assert.equal(view.manageMessages.hidden,true);
+ view.prepareChat('a');view.bindDraftScope({draftAccountIdentity:'account-a'});view.updateComposer();
+ assert.equal(view.manageMessages.hidden,false);
+ view.composerDrafts.discardPending(original,request.id);view.updateComposer();
+ assert.equal(view.manageMessages.hidden,true);
+});
+
 for(const field of ['session','provider','generation','gateway','account'])test('late uncertain send leaves management untouched after changing '+field,async()=>{
  const {view,receipts}=await stopConcurrencyFixture();
  const sending=view.mutate('send',{text:'old task'});
@@ -2462,6 +2499,15 @@ test('ordinary writes and duplicate stop stay blocked while stop is pending even
  assert.equal(await view.mutate('settings',{}),null);await view.submit();await view.mutate('stop',{});
  assert.equal(ui.calls.filter(c=>c.body&&/\/(send|settings|stop)(?:\?|$)/.test(c.url)).length,1);
  receipts.stop({status:'accepted'});await stopping;
+});
+
+test('empty quota and unavailable offline snapshots never leave a placeholder tool',async()=>{
+ const ui=await opened(),view=ui.view;
+ view.state={...view.state,quotaWindows:[{}]};view.renderQuotaTool();
+ assert.equal(view.quotaButton.hidden,true);
+ view.state.apiBalance='current';view.renderQuotaTool();assert.equal(view.quotaButton.hidden,false);
+ ui.run('window.BridgeOfflineReads={active:()=>true,snapshot:()=>null}');
+ view.renderQuotaTool();assert.equal(view.quotaButton.hidden,true);
 });
 
 test('native remaining quota tool shares windows independently of model settings and provider name',async()=>{
@@ -2723,6 +2769,59 @@ test('cold CreationModelPicker outage shows truthful refresh guidance instead of
  picker.dispose();
 });
 
+test('read-only Antigravity chat starts only the disconnected source on an explicit tap',async()=>{
+ const {view}=fixture(),calls=[];
+ await view.choose('antigravity');await view.open('a');
+ view.startAntigravity=surface=>calls.push(surface);
+ view.clientStates=[{id:'antigravity',enabled:true,runtimes:[{id:'app',connected:true},{id:'ide',connected:false}]}];
+ view.applyDetail({session:{id:'a',title:'AGY',readOnly:true,surfaceDirKey:'ide'},readOnly:true,messages:[]});
+ assert.deepEqual(calls,[]);assert.equal(view.notice.hidden,false);
+ assert.match(view.notice.textContent,/启动 IDE/);await view.notice.lastChild.onclick();assert.deepEqual(calls,['ide']);
+ view.state.surfaceDirKey='app';view.renderNotice();assert.doesNotMatch(view.notice.textContent,/退出 App|启动 App/);
+ view.state.surfaceDirKey='cli';view.renderNotice();assert.doesNotMatch(view.notice.textContent,/启动 CLI/);
+});
+test('a launch follows only the original surface, waits out a stale snapshot and stops on confirmation',async()=>{
+ const ui=fixture(),{view}=ui;
+ await view.choose('antigravity');await view.open('a');
+ const timers=ui.run("globalThis.timers=new Map();let serial=0;setTimeout=(fn,ms)=>{timers.set(++serial,{fn,ms});return serial;};clearTimeout=id=>timers.delete(id);timers");
+ const client=(app,ide)=>[{id:'antigravity',enabled:true,historyAvailable:true,connected:app||ide,runtimes:[{id:'app',connected:app},{id:'ide',connected:ide}]}];
+ view.clientStates=client(false,false);
+ const session={id:'a',title:'AGY',readOnly:true,surfaceDirKey:'ide'};
+ view.applyDetail({session,readOnly:true,messages:[]});
+ const probes=[];let details=0,finish;
+ view.request=async(path,body)=>{probes.push(body);return {connected:false};};
+ const launch=view.trackRuntime({operation:'start',surface:'ide'});
+ assert.match(view.notice.textContent,/正在启动 IDE/);
+ await view.runtimeStarted(launch,false);
+ assert.deepEqual(probes.map(v=>[v.operation,v.surface]),[['status','ide']]);
+ view.setClientStates(client(true,false));assert.equal(probes.length,1);
+ const old=view.syncTimeline;
+ view.syncTimeline={sync:{starting:new Promise(resolve=>{finish=resolve;})}};
+ view.detail=async()=>{
+  details++;view.applyDetail({session:{...session,readOnly:false,connectionState:'ready'},capabilities:{send:true},messages:[]});
+ };
+ view.setClientStates(client(true,true));
+ assert.equal(details,0);assert.match(view.notice.textContent,/正在确认原会话/);
+ assert.equal(view.canMutate(),false);
+ view.syncTimeline=old;finish();await new Promise(setImmediate);
+ assert.equal(details,1);assert.equal(view.launch,null);assert.equal(view.canMutate(),true);
+ assert.equal(timers.has(launch.timer),false);
+});
+test('runtime probes pause in background and stop on leaving the chat, retry never launches again',async()=>{
+ const ui=fixture(),{view}=ui;await view.choose('antigravity');await view.open('a');
+ const timers=ui.run("globalThis.timers=new Map();let serial=0;setTimeout=(fn,ms)=>{timers.set(++serial,{fn,ms});return serial;};clearTimeout=id=>timers.delete(id);timers");
+ view.clientStates=[{id:'antigravity',enabled:true,historyAvailable:true}];
+ view.applyDetail({session:{id:'a',title:'AGY',readOnly:true,surfaceDirKey:'app'},readOnly:true,messages:[]});
+ const probes=[];
+ view.request=async(path,body)=>{if(body)probes.push(body.operation);return {connected:false};};
+ const launch=view.trackRuntime({operation:'start',surface:'app'});
+ ui.document.hidden=true;await view.runtimeStarted(launch,false);assert.equal(probes.length,0);
+ ui.document.hidden=false;ui.document.dispatchEvent({type:'visibilitychange'});await new Promise(setImmediate);
+ launch.until=0;await timers.get(launch.timer).fn();
+ assert.match(view.notice.textContent,/重新检查/);await view.notice.lastChild.onclick();await new Promise(setImmediate);
+ assert.deepEqual(probes,['status','status','status']);
+ view.backToList();assert.equal(view.launch,null);assert.equal(timers.has(launch.timer),false);
+});
 test('antigravity liveProgressStrip renders active focus and steps checklist, preserves open state, and hides when idle or stale',async()=>{
  const ui=fixture(),view=ui.view;await view.choose('antigravity');await view.open('a');
  const activeDetail={
@@ -2754,6 +2853,80 @@ test('antigravity liveProgressStrip renders active focus and steps checklist, pr
  assert.equal(view.liveProgressStrip.hidden,true);
 });
 
+test('accepted question waits for native removal without allowing a second write during sync',async()=>{
+ const ui=await opened(),view=ui.view,question={id:'wait',needsInput:true,input:{questions:[{id:'q',question:'Choose'}]}};
+ let writes=0,release;
+ view.refresh=async()=>{};
+ ui.setHandler(()=>{writes++;return new Promise(resolve=>{release=resolve;});});
+ view.renderRequests([question]);
+ const form=view.requests.querySelector('form'),send=form.querySelector('.primary'),submit=()=>form.onsubmit({preventDefault(){}});
+ form.querySelector('textarea').value='yes';
+ const first=submit();assert.equal(send.disabled,true);assert.match(form.textContent,/正在发送/);
+ release({status:'accepted'});await first;
+ assert.equal(send.disabled,true);assert.match(form.textContent,/等待桌面确认/);
+ view.freshDetail=true;view.renderRequests([question]);await submit();assert.equal(writes,1);
+ view.renderRequests([]);assert.equal(view.requests.children.length,0);
+});
+test('a native approval receipt belongs to the question across teardown, reentry and reordered fields',async()=>{
+ const ui=await opened(),view=ui.view;
+ const ask={id:'repeat',needsInput:true,input:{questions:[{id:'q',question:'First'}]}};
+ const sorted={input:{questions:[{question:'First',id:'q'}]},needsInput:true,id:'repeat'};
+ let release,writes=0;
+ view.refresh=async()=>{};
+ ui.setHandler(()=>{writes++;return new Promise(resolve=>{release=resolve;});});
+ view.renderRequests([ask]);
+ const form=()=>view.requests.querySelector('form'),first=form();
+ first.querySelector('textarea').value='my reply';
+ const sending=first.onsubmit({preventDefault(){}});
+ view.renderRequests([sorted]);assert.equal(form(),first);
+ view.renderRequests([]);view.generation++;view.freshDetail=true;
+ view.renderRequests([ask]);assert.equal(form().replyStatus,'sending');
+ release({status:'accepted'});await sending;
+ assert.equal(form().replyStatus,'accepted');assert.equal(writes,1);
+ view.renderRequests([{...ask,input:{questions:[{id:'q',question:'Next'}]}}],true);
+ assert.equal(form().querySelector('textarea').value,'');assert.equal(form().replyStatus,null);
+});
+test('uncertain native question rechecks without resending and keeps the operation ID on explicit retry',async()=>{
+ const ui=await opened(),view=ui.view,question={id:'ask',needsInput:true,input:{questions:[{id:'q',question:'Choose'}]}};
+ let checks=0;
+ view.refresh=async()=>{};
+ view.detail=async()=>{checks++;view.freshDetail=true;view.renderRequests([question]);};
+ ui.setHandler(async()=>({status:'unknown'}));
+ view.renderRequests([question]);
+ const form=view.requests.querySelector('form'),send=form.querySelector('.primary'),submit=()=>form.onsubmit({preventDefault(){}});
+ form.querySelector('textarea').value='yes';await submit();assert.equal(send.disabled,true);
+ assert.match(form.textContent,/尚未确认/);assert.doesNotMatch(form.textContent,/已发送/);
+ await submit();await form.querySelector('[data-action=check-reply]').click();
+ assert.equal(checks,1);assert.equal(send.disabled,false);assert.equal(form.querySelector('textarea').value,'yes');
+ assert.equal(ui.calls.filter(c=>c.body).length,1);await submit();
+ const ids=ui.calls.filter(c=>c.body).map(c=>c.body.id);assert.equal(ids.length,2);assert.equal(ids[0],ids[1]);
+});
+test('native approval keeps its receipt across translation and retires it on account change',async()=>{
+ const ui=await opened(),view=ui.view,request={id:'approval',tool:'Write',input:{}};
+ let release;
+ view.refresh=async()=>{};view.state.requests=[request];view.syncTimeline={syncTarget:{},sync:{enabled:true,afterWrite(){}}};
+ ui.setHandler(()=>new Promise(resolve=>{release=resolve;}));
+ view.renderRequests([request]);
+ const decision=view.requests.querySelector('form').onsubmit({preventDefault(){}});
+ ui.run("BridgeI18n.setLanguage('en')");
+ release({status:'accepted'});await decision;
+ assert.match(view.requests.textContent,/Waiting for the desktop/);
+ assert.equal(view.requests.querySelector('.primary').disabled,true);
+ view.draftScope={account:'other'};view.renderRequests([request]);
+ assert.equal(view.requests.querySelector('.primary').disabled,false);
+});
+test('a lost native reply and failed status check do not authorize a second write',async()=>{
+ const ui=await opened(),view=ui.view,request={id:'ask',tool:'Write',input:{}};
+ let checks=0;
+ view.refresh=async()=>{};view.syncTimeline={sync:{enabled:true,afterWrite(){},readChange:async()=>{checks++;return false;}}};
+ ui.setHandler(async()=>{throw new TypeError('transport closed');});
+ view.renderRequests([request]);
+ const form=view.requests.querySelector('form'),submit=()=>form.onsubmit({preventDefault(){}});
+ await submit();const check=form.querySelector('[data-action=check-reply]');
+ await check.click();assert.match(form.textContent,/查询失败/);await submit();
+ assert.equal(ui.calls.filter(c=>c.body).length,1);
+ view.renderRequests([]);await check.click();assert.equal(checks,1);
+});
 test('single native skip only submits that question and an expired card cannot respond',async()=>{
  const ui=await opened(),view=ui.view;
  const request={id:'pending',needsInput:true,canCancel:true,cancelLabel:'取消',exclusiveWriteIn:true,

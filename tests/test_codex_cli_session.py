@@ -172,6 +172,21 @@ class CliSessionTests(unittest.TestCase):
         self.assertEqual((turns[0]['startedAt'], turns[0]['completedAt']), (stamp, stamp + 125000))
         self.assertIsNone(turns[1]['completedAt'])
 
+    def test_compaction_item_envelope_controls_progress_without_mutating_native_item(self):
+        self.sessions.attach('thread-a', explicit=True)
+        item = {'type': 'contextCompaction', 'id': 'compact'}
+        self.sessions._event({'method': 'turn/started', 'params': {'threadId': 'thread-a',
+                              'turn': {'id': 'turn-1', 'status': 'inProgress', 'startedAt': 1700000000}}})
+        for method, expected in [('item/started', True), ('item/completed', False)]:
+            self.sessions._event({'method': method, 'params': {
+                'threadId': 'thread-a', 'turnId': 'turn-1', 'item': item}})
+            self.assertEqual(bool(normalize_state(self.states[-1][1]).get('contextCompacting')), expected)
+            self.fake.thread.update(status={'type': 'active'}, turns=[
+                {'id': 'turn-1', 'status': 'inProgress', 'startedAt': 1700000000, 'items': [dict(item)]}])
+            self.sessions.refresh('thread-a')
+            self.assertEqual(bool(normalize_state(self.states[-1][1]).get('contextCompacting')), expected)
+        self.assertNotIn('completed', item)
+
     def test_native_sleep_clock_uses_event_envelopes_and_stops_on_item_completion(self):
         self.sessions.attach('thread-a', explicit=True)
         item = {'id': 'pause', 'type': 'sleep', 'durationMs': 90000}

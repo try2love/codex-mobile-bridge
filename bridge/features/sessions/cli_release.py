@@ -7,6 +7,10 @@ from pathlib import Path
 
 
 
+class CliConnectionChanged(ValueError):
+    code = 'cli_connection_changed'
+
+
 class ReleasedSessions:
     def __init__(self, directory, save):
         self.save = save
@@ -84,7 +88,7 @@ class CliConnections:
                         available[key] = row
         if any(key not in available or available[key].get('scopeKey') != scope
                or '_scope_preview' not in available[key] for key in selected):
-            raise ValueError('连接已变化或不属于当前范围，请重新选择')
+            raise CliConnectionChanged('连接已变化或不属于当前范围，请重新选择')
         row = available[selected[0]]
         preview = row['_scope_preview']()
         if not preview.get('generation') or preview.get('scopeKey') != scope:
@@ -124,7 +128,7 @@ class CliConnections:
         preview, available = self._scope_preview({name: body[name] for name in ('scopeKey', 'connections')}
                                                | {'mode': 'scopePreview'})
         if preview.get('generation') != body['generation'] or not preview.get('canForce' if mode == 'scopeForce' else 'canRelease'):
-            raise ValueError('CLI 范围、进程或配置已变化，请重新预览')
+            raise CliConnectionChanged('CLI 范围、进程或配置已变化，请重新预览')
         with self.lock:
             old = self.jobs.get(body['id'])
             if old:
@@ -259,9 +263,9 @@ class CliConnections:
                     raise ValueError('当前无法核验此 CLI 连接及原生进程')
                 available = {selected[0]: row}
             if any(key not in available for key in selected):
-                raise ValueError('连接已变化，请刷新后重新选择')
+                raise CliConnectionChanged('连接已变化，请刷新后重新选择')
             if body['mode'] == 'check' and any('_check' not in available[key] for key in selected):
-                raise ValueError('此连接无法自动核验，请在原客户端核对；未重放操作')
+                raise CliConnectionChanged('此连接无法自动核验，请在原客户端核对；未重放操作')
             if body['mode'] == 'unload' and any('_unload' not in available[key] or not any(
                     row['key'] == key and row['status'] == 'detached' for old in self.jobs.values() for row in old['results'])
                     for key in selected):

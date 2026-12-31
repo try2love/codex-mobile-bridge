@@ -181,7 +181,7 @@
         if(auth.sessionSync?.version!==1||auth.sessionSync.gatewayId!==v.owner.gatewayId||auth.sessionSync.identity!==v.owner.identity){
           const preview=v.preview;finished();if(preview)clearListSnapshot();showLogin();csrf=auth.csrf;await enter(auth);return false;
         }
-        if(auth.csrf&&csrf!==auth.csrf){csrf=auth.csrf;window.BridgeUpdates?.bind(csrf,authLost,auth.updateTopics);}
+        if(auth.csrf&&csrf!==auth.csrf){csrf=auth.csrf;window.BridgeUpdates?.bind(csrf,authLost,auth.updateTopics,auth.initialUpdates);}
         if(v.preview){
           finished();csrf=auth.csrf;await enter(auth);return true;
         }
@@ -197,8 +197,11 @@
           // Once the archive is closed, even a failed body needs its watcher.
           const sameView=()=>!visit&&window.BridgeChatSyncCache.owner===v.owner&&!view.abort.signal.aborted&&
             view===timeline(route())&&view.syncTarget?.authorized?.()!==false;
-          let merged=false;
+          let merged=false,cursor;
           try{
+            // Install the authorized listener alongside the read. Buffer its
+            // first notification until the fresh page has been merged.
+            if(auth.initialUpdates===1)view.sync?.prepareRecovery?.();
             const fresh=await view.syncRead('recent',{},'manual');
             if(!fresh||!sameView())return false;
             // The archive and the gateway issue different history cursors.
@@ -209,6 +212,7 @@
             view.hasMore=stayed?original.hasMore:fresh.hasMore;
             await view.mergeSyncRecent(fresh,'manual');
             merged=true;
+            if(auth.initialUpdates===1)cursor=fresh.updateCursor;
           }finally{
             if(sameView()){
               if(!merged)view.readFeedback?.fail();
@@ -216,7 +220,7 @@
             }
           }
           if(!sameView())return false;
-          view.wakeSync?.();
+          view.wakeSync?.(cursor);
         }else if(!selected){
           if(isCodexClient(clientNavigation.provider))await loadList(true);else await desktopSessions.refresh();
         }

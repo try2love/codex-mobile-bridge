@@ -42,6 +42,45 @@ const ChatAppearance=(()=>{
 })();
 if(typeof module!=='undefined')module.exports=ChatAppearance;
 
+function appearanceStepper(row,label,min,max,unit,onChange){
+  const group=document.createElement('div'),output=document.createElement('output');
+  group.className='value-stepper';
+  output.setAttribute('role','spinbutton');
+  output.setAttribute('aria-valuemin',min);
+  output.setAttribute('aria-valuemax',max);
+  let current=min;
+  const step=value=>{
+    const next=Math.max(min,Math.min(max,value));
+    if(next===current||output.getAttribute('aria-disabled')==='true')return;
+    update(next);onChange(next);
+  };
+  const button=(symbol,direction)=>{
+    const b=document.createElement('button');b.type='button';b.textContent=symbol;
+    b.onclick=()=>step(current+direction);
+    return b;
+  };
+  const less=button('−',-1),more=button('+',1);
+  group.append(less,output,more);row.append(group);
+  group.onkeydown=event=>{
+    const keys={ArrowUp:current+1,ArrowRight:current+1,ArrowDown:current-1,ArrowLeft:current-1,Home:min,End:max};
+    if(!Object.hasOwn(keys,event.key)||event.altKey||event.ctrlKey||event.metaKey)return;
+    event.preventDefault();step(keys[event.key]);
+  };
+  function update(value,disabled=false){
+    current=Number(value);
+    const name=BridgeI18n.t(label);
+    less.setAttribute('aria-label',BridgeI18n.t('减小{label}').replace('{label}',name));
+    more.setAttribute('aria-label',BridgeI18n.t('增大{label}').replace('{label}',name));
+    output.setAttribute('aria-label',name);
+    output.setAttribute('aria-valuenow',current);
+    output.setAttribute('aria-valuetext',current+' '+unit);
+    output.setAttribute('aria-disabled',String(disabled));
+    output.tabIndex=disabled?-1:0;output.textContent=current+' '+unit;
+    less.disabled=disabled||current<=min;more.disabled=disabled||current>=max;
+  }
+  return {update,get value(){return current;}};
+}
+
 if(typeof document!=='undefined')(()=>{
   const get=id=>document.getElementById(id),root=document.documentElement;
   const key='bridge-appearance',system=window.matchMedia('(prefers-color-scheme: dark)');
@@ -98,8 +137,8 @@ if(typeof document!=='undefined')(()=>{
     }
     root.style.setProperty('--session-header-gap',settings.listHeaderGap+'px');
     document.querySelector('meta[name="theme-color"]').content=dark?'#17181c':'#ffffff';
-    for(const [id,value] of Object.entries({theme:settings.theme,accent:settings.accent,font:settings.fontSize,code:settings.codeSize,density:settings.density}))get('appearance-'+id).value=value;
-    get('appearance-font-value').textContent=settings.fontSize+' px';get('appearance-code-value').textContent=settings.codeSize+' px';
+    for(const [id,value] of Object.entries({theme:settings.theme,accent:settings.accent,density:settings.density}))get('appearance-'+id).value=value;
+    steppers.font.update(settings.fontSize);steppers.code.update(settings.codeSize);
     listControls();
     window.BridgeChatCustomization?.apply(settings);
     get('appearance-activity').checked=settings.showActivity;get('appearance-reasoning').checked=settings.showReasoning;get('appearance-process').checked=settings.showProcess;
@@ -108,7 +147,7 @@ if(typeof document!=='undefined')(()=>{
   function listControls(){
     const font=settings.listFontSize??(BridgeLayout.isCompactViewport()?14:13),gap=settings.listSessionGap??{compact:0,standard:2,relaxed:4}[settings.listDensity];
     for(const [id,value] of [['list-font',font],['list-session-gap',gap],['list-header-gap',settings.listHeaderGap]]){
-      get('appearance-'+id).value=value;get('appearance-'+id+'-value').textContent=value+' px';
+      steppers[id].update(value);
     }
     get('appearance-list-density').value=settings.listDensity;
   }
@@ -137,11 +176,16 @@ if(typeof document!=='undefined')(()=>{
   get('appearance-language').onchange=()=>{get('phone-language').value=get('appearance-language').value;get('phone-language').onchange();get('appearance-language').value=BridgeI18n.language();};
   get('appearance-theme').onchange=()=>change({theme:get('appearance-theme').value});
   get('appearance-accent').oninput=()=>change({accent:get('appearance-accent').value});
-  get('appearance-font').oninput=()=>change({fontSize:Number(get('appearance-font').value)});
-  get('appearance-code').oninput=()=>change({codeSize:Number(get('appearance-code').value)});
+  const steppers={};
+  for(const [id,key] of Object.entries({font:'fontSize',code:'codeSize','list-font':'listFontSize',
+      'list-session-gap':'listSessionGap','list-header-gap':'listHeaderGap'})){
+    const row=get('appearance-'+id);
+    steppers[id]=appearanceStepper(row,row.firstElementChild.dataset.i18n,+row.dataset.min,+row.dataset.max,'px',
+      value=>change({[key]:value}));
+  }
+  document.addEventListener('bridge-language',()=>apply());
   get('appearance-density').onchange=()=>change({density:get('appearance-density').value});
   get('appearance-list-density').onchange=()=>change({listDensity:get('appearance-list-density').value});
-  for(const [id,key] of [['list-font','listFontSize'],['list-session-gap','listSessionGap'],['list-header-gap','listHeaderGap']])get('appearance-'+id).oninput=()=>change({[key]:Number(get('appearance-'+id).value)});
   get('appearance-reasoning').onchange=()=>change({showReasoning:get('appearance-reasoning').checked});
   get('appearance-computer').onchange=()=>change({showComputer:get('appearance-computer').checked});
   get('appearance-activity').onchange=()=>change({showActivity:get('appearance-activity').checked});

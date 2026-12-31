@@ -13,6 +13,55 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class DeliveryIsolation(unittest.TestCase):
+    def test_watch_io_and_push_updates_do_not_hold_the_live_chat(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as directory, ThreadPoolExecutor(1) as worker:
+            session = LiveSession('chat')
+            session.connected = True
+            session.state = {'threadRuntimeStatus': {'type': 'active'}}
+            source = Mock(notification_event=threading.Event())
+            source.notification_candidates.return_value = [{'id': 'chat', 'host': 'local'}]
+            source.notification_updates.return_value = []
+            source.for_host.return_value = source
+            source.notification_session.return_value = session
+            source.release_notification_session.return_value = False
+            save_settings(directory, {'mobileEnabled': True})
+            manager = Notifications(source, directory)
+            self.addCleanup(manager.close)
+            progress = []
+
+            def deliver_event():
+                if not session.condition.acquire(timeout=.5):
+                    return False
+                try:
+                    session.changed()
+                    return True
+                finally:
+                    session.condition.release()
+
+            def read_watches():
+                if session.watched and not progress:
+                    progress.append(('read', worker.submit(deliver_event).result(timeout=2)))
+                return []
+
+            def activity(_row, phase):
+                progress.append((phase, worker.submit(deliver_event).result(timeout=2)))
+
+            with patch.object(manager, 'watches', side_effect=read_watches), \
+                 patch.object(manager.mobile_push, 'update_activity', side_effect=activity):
+                manager.scan(deliver=False)
+            self.assertEqual(progress, [('read', True), ('running', True)])
+            source.notification_session.assert_called_once_with('chat')
+
+    def test_compact_answer_matches_normalized_prefix_for_long_and_multilingual_text(self):
+        for text in (' ' * 5000, '字' * 280, '字' * 281, ' very long   ' * 30000,
+                     'x' * 279 + '\n\t末', '字' * 280 + '  ', '  一条\n\u3000 两条  '):
+            normalized = ' '.join(text.split())
+            expected = normalized[:280] + ('…' if len(normalized) > 280 else '')
+            turn = {'status': 'completed', 'items': [{'type': 'agentMessage', 'text': text}]}
+            self.assertEqual(Notifications._answer_preview(turn), expected)
+
     def test_idle_event_wakes_immediately_and_bursts_stay_coalesced(self):
         with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as directory:
             manager = Notifications(Mock(notification_event=threading.Event()), directory)
@@ -154,6 +203,7 @@ class DeliveryIsolation(unittest.TestCase):
                         'dataDirectoryExplicit': True}}
                     stack.enter_context(patch.object(desktop._account_store('claude'), '_current',
                                                     return_value=('official', 'fixture-account', None)))
+                    adapter.native_descriptor = None  # Synthetic connector, no system process or discovery.
                     adapter.desktop = Mock(connected=True, capabilities={'code': ['getAll', 'mobileList', 'mobileDetail']})
                     async def native_call(kind, method, *args, **kwargs):
                         if method == 'mobileList':

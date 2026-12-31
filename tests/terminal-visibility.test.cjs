@@ -22,7 +22,7 @@ function fixture(kind) {
   if(kind==='pty')vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/features/workspace/terminal-panel.js'),'utf8'),context);
   vm.runInContext(`globalThis.Panel=${name};`,context);
   context.Panel.prototype.load = () => {};
-  const workbench = {paint(){},node,button:node,isVisible:()=>true,endpoint:()=>'/terminal?',
+  const workbench = {paint(){},node,button:node,fontMenu:(_,control)=>control,isVisible:()=>true,endpoint:()=>'/terminal?',
     request(url,body,signal){
       if(body) {requests.push({url,body});return Promise.resolve({});}
       let resolve,reject;

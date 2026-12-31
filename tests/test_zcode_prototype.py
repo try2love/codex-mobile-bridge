@@ -288,6 +288,11 @@ class ZCodePrototypeTests(unittest.TestCase):
         self.assertEqual(session['contextUsage'], {'usedTokens': 28522, 'contextWindow': 1000000,
                                                  'measurement': 'native', 'model': 'Flash'})
         self.assertEqual(session['contextUsageStatus'], 'available')
+        snapshot['usage']['contextWindow'].update(cache={'cacheReadTokens': 150, 'private': 'secret',
+                                                          'inputTokens': True}, autoCompactThresholdTokens=900000)
+        reading = project_snapshot(snapshot, str(self.project))['session']['contextUsage']
+        self.assertEqual(reading['cache'], {'cacheReadTokens': 150})
+        self.assertEqual(reading['autoCompactThresholdTokens'], 900000)
         snapshot['usage']['contextWindow'] = None
         session = project_snapshot(snapshot, str(self.project))['session']
         self.assertIsNone(session['contextUsage'])

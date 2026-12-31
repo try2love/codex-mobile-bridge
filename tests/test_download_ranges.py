@@ -1,5 +1,7 @@
 import hashlib
 import http.client
+import threading
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import subprocess
@@ -159,6 +161,43 @@ class DownloadHttpTests(unittest.TestCase):
             self.assertEqual(headers['Content-Type'], expected)
             self.assertEqual(body, self.data[2:6])
             self.assertTrue(headers['Content-Disposition'].startswith('attachment;' if name.endswith('.html') else 'inline;'))
+
+    def test_download_yields_only_to_the_same_authorized_session_and_never_indefinitely(self):
+        active, other = self.login(), self.login()
+        entered, release = threading.Event(), threading.Event()
+        path = '/api/sessions/' + support.THREAD + '/stop'
+
+        def stop(_):
+            entered.set()
+            release.wait(5)
+            return {'ok': True}
+
+        self.server.bridge.interrupt = stop
+        with ThreadPoolExecutor(max_workers=1) as commands:
+            request = commands.submit(self.request, 'POST', path, {}, active)
+            try:
+                self.assertTrue(entered.wait(2))
+                priority = self.server.transfer_priority
+                waited = []
+                original = priority.before_block
+
+                def observe(owner):
+                    if original(owner):
+                        waited.append(True)
+
+                with patch.object(priority, 'before_block', observe):
+                    self.assertEqual(self.get(other)[2], self.data)
+                    self.assertEqual(waited, [])
+                    self.assertEqual(self.get(active)[2], self.data)
+                    self.assertEqual(waited, [True])
+                    self.assertFalse(request.done())
+            finally:
+                release.set()
+            self.assertEqual(request.result()[0], 200)
+        self.assertFalse(priority.active)
+        with patch.object(priority, 'begin') as begin:
+            self.assertEqual(self.request('POST', path, {}, {**active, 'X-CSRF-Token': 'invalid'})[0], 403)
+            begin.assert_not_called()
 
     def test_chunk_reconstruction_pause_and_resume_with_strong_validator(self):
         auth = self.login(); output = bytearray(); etag = None

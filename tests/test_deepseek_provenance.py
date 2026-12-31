@@ -172,6 +172,29 @@ class ProvenanceTests(unittest.TestCase):
             self.assertFalse(recovery.preview({}, self.peer)['canRecover'])
             state['state'][key] = False
 
+    def test_component_fix_on_same_protocol_preserves_identity_and_cannot_downgrade(self):
+        old = json.loads(self.receipt.read_bytes())
+        old['source'].pop('revision', None)
+        self.source.write_bytes(self.artifact())
+        old['source']['sha256'] = provenance.source_digest(self.source.read_bytes())
+        self.receipt.write_text(json.dumps(old))
+        self.peer.use_existing()
+        self.assertEqual(self.peer.checkpoint_installation(), old)
+        pending = self.peer.pending_upgrade()
+        self.assertIsNotNone(pending)
+        self.assertTrue(self.peer.update_existing(expected=pending)['changed'])
+        self.assertIsNone(self.peer.pending_upgrade())
+        self.assertEqual(self.peer.installation['installationId'], old['installationId'])
+        with self.response():
+            self.assertTrue(self.peer.call('status')['updateRequired'])
+        future = json.loads(self.receipt.read_bytes())
+        future['source']['revision'] += 1
+        self.receipt.write_text(json.dumps(future))
+        self.peer.use_existing()
+        self.assertIsNone(self.peer.pending_upgrade())
+        with self.assertRaises(provenance.ProvenanceError):
+            self.peer.update_existing()
+
     def test_disk_update_blocks_old_generation_even_with_same_revision(self):
         self.trusted_previous_install()
         original_id = json.loads(self.receipt.read_bytes())['installationId']

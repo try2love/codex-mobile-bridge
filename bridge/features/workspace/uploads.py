@@ -206,6 +206,60 @@ class Uploads:
                     continue
         return removed
 
+    def submitted_attachments(self, thread, entry, native):
+        """Reconcile a single user message with its receipt, without reading image bytes."""
+        pending, result = list(native), []
+        identifiers = entry.get('attachments', [])
+        references = entry.get('references', [])
+        names = entry['attachmentNames']
+        if not identifiers and not references:
+            # Older receipts only have names. Preserve native order and count each occurrence.
+            missing = list(names)
+            for item in native:
+                if item.get('name') in missing:
+                    missing.remove(item['name'])
+            return [*native, *({'type': 'file', 'name': name} for name in missing)]
+
+        def take(matches):
+            for i, item in enumerate(pending):
+                if matches(item):
+                    return pending.pop(i)
+
+        def uploaded(identifier, name):
+            match = take(lambda item: item.get('uploadId') == identifier)
+            if match:
+                # Upload ids within a submission are unique. Multiple shapes
+                # may still be present after resolving local and remote aliases.
+                pending[:] = [a for a in pending if a.get('uploadId') != identifier]
+                return dict(match, name=name)
+            try:
+                upload = self.get(thread, identifier)
+            except ValueError:
+                return None
+            if not upload.get('image'):
+                item = take(lambda a: a.get('path') in (upload['path'], upload['localPath']))
+                return dict(item, name=name) if item else None
+            # Inline echoes identify their bytes. Some desktop clients return
+            # only an ordered image slot with a generated name.
+            echo = take(lambda a: a.get('type') == 'toolImage' and a.get('desktopId') == upload['sha256'])
+            if not echo:
+                take(lambda a: a.get('type') in ('image', 'input_image', 'inputImage', 'localImage')
+                     and not any(a.get(k) for k in ('path', 'desktopId', 'uploadId')))
+            return {'type': 'localImage', 'name': name, 'uploadId': identifier,
+                    'mime': upload['image'], 'thumb': upload.get('thumb')}
+
+        for index, name in enumerate(names):
+            match = None
+            if index < len(identifiers):
+                match = uploaded(identifiers[index], name)
+            elif index - len(identifiers) < len(references):
+                path = references[index - len(identifiers)]['absolutePath']
+                match = take(lambda a: a.get('path') == path)
+            if not match:
+                match = take(lambda a: a == {'type': 'file', 'name': name})
+            result.append(match or {'type': 'file', 'name': name})
+        return result + pending
+
     def resolve(self, thread, identifiers):
         if not isinstance(identifiers, list) or len(identifiers) > MAX_FILES or any(not isinstance(v, str) for v in identifiers) or len(set(identifiers)) != len(identifiers):
             raise ValueError('每条消息最多添加 10 个不同附件')

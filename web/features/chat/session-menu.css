@@ -13,7 +13,7 @@
 .sm-name{display:flex;align-items:center;gap:5px;min-width:0}.sm-name strong{font-size:14px;font-weight:600;overflow-wrap:anywhere;min-width:0}
 .sm-head small{display:block;margin-top:5px;font-size:12px;color:var(--muted);overflow-wrap:anywhere}
 .session-menu .sm-icon{display:flex;align-items:center;justify-content:center;width:30px;min-height:32px;flex-shrink:0;border:0;background:transparent;color:var(--muted);border-radius:7px;padding:5px}
-.session-menu .sm-icon:hover,.session-menu .sm-row:hover{background:var(--surface)}
+@media(hover:hover){.session-menu .sm-icon:hover,.session-menu .sm-row:hover{background:var(--surface)}}
 .session-menu .sm-row{display:flex;align-items:center;gap:11px;width:100%;min-height:38px;padding:9px 10px;text-align:left;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit}
 .sm-row span{flex:1;overflow-wrap:anywhere}.session-menu .sm-danger,.session-menu .sm-danger svg{color:var(--error)}
 .sm-divider{height:1px;background:var(--line);margin:5px 7px}.sm-handle{display:none}.sm-row .sm-selected{flex:0 0 auto;margin-left:auto;color:var(--text)}.session-menu .sm-row[aria-pressed=true]{opacity:1;color:var(--muted)}

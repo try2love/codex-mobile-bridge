@@ -2,9 +2,14 @@
 const test=require('node:test'),assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
 function fixture(){
   const body={children:[],append(node){this.children.push(node);}};
-  const document={body,addEventListener(){},createElement(tag){return {tag,children:[],dataset:{},append(...nodes){this.children.push(...nodes);},setAttribute(){},addEventListener(){},showModal(){this.open=true;},close(){this.open=false;}};}};
-  const context={window:{},document,BridgeI18n:{t:x=>x},setTimeout,BridgeClipboard:{async copyWithFeedback(read){context.copied=await read();}}};
+  const document={body,addEventListener(){},createElement(tag){return {tag,children:[],dataset:{},classList:{add(){}},
+    get firstChild(){return this.children[0];},get lastChild(){return this.children.at(-1);},
+    append(...nodes){this.children.push(...nodes);},prepend(...nodes){this.children.unshift(...nodes);},replaceChildren(...nodes){this.children=nodes;},
+    setAttribute(){},addEventListener(){},showModal(){this.open=true;},close(){this.open=false;}};}};
+  const context={window:{BridgeUIIcons:{create:()=>document.createElement('svg')}},document,BridgeI18n:{t:x=>x},requestAnimationFrame(){},setTimeout,BridgeClipboard:{async copyWithFeedback(read){context.copied=await read();}}};
   vm.runInNewContext(fs.readFileSync('web/features/workspace/file-actions.js','utf8'),context);
+  const menu=context.window.BridgeFileActions.menu;
+  context.window.BridgeFileActions.menu=(wb,...args)=>menu(Object.assign(wb,{fileIcon:()=>({}),fileName:()=>({})}),...args);
   return context;
 }
 test('file and folder menus copy target metadata and retain download URLs',async()=>{

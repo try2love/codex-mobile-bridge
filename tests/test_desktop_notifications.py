@@ -1,4 +1,5 @@
 """Desktop notices reuse delivery boundaries without sending external messages."""
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -185,3 +186,124 @@ class DesktopNotificationTests(unittest.TestCase):
         # Cold backfill picks the newest idle chats first (updatedAt 100..95) within the budget of 8 total reads.
         self.assertIn('cold-0', called_ids)
         self.assertNotIn('cold-14', called_ids)
+
+    def test_cached_idle_rows_do_not_reread_policies_per_row(self):
+        self.rows[:] = [{**self.rows[0], 'id': f'idle-{i}', 'updatedAt': 1} for i in range(40)]
+        self.scan()
+        with patch.object(self.manager, 'policies', wraps=self.manager.policies) as policies, \
+             patch.object(self.manager, 'watches', wraps=self.manager.watches) as watches:
+            self.scan()
+        self.assertLessEqual(policies.call_count, 3)
+        self.assertLessEqual(watches.call_count, 3)
+
+    def test_cold_backfill_persists_attention_and_completions_once_per_scan(self):
+        self.rows[:] = [{**self.rows[0], 'id': f'cold-{i}', 'updatedAt': 100 - i} for i in range(8)]
+        writes = []
+        real = write_json
+        with patch('bridge.features.notifications.channels.write_json',
+                   side_effect=lambda path, value: (writes.append(Path(path).name), real(path, value))):
+            self.scan()
+        self.assertEqual(writes.count('notification-attention.json'), 1)
+        self.assertLessEqual(writes.count('notification-completions.json'), 1)
+        attention = json.loads((self.root/'notification-attention.json').read_text())
+        self.assertEqual(len(attention), 8)
+        completions = json.loads((self.root/'notification-completions.json').read_text())
+        self.assertEqual(len(completions), 8)
+
+    def test_completion_is_persisted_before_mobile_delivery(self):
+        self.rows[:] = [self.rows[0]]
+        self.scan()
+        self.rows[0]['updatedAt'] = 2
+        self.turns['claude'].append({'turnId': 'new-result-uuid', 'status': 'completed'})
+        seen = []
+        real_append = self.manager.mobile.append
+        def append(*args, **kwargs):
+            seen.append(json.loads((self.root/'notification-completions.json').read_text()))
+            return real_append(*args, **kwargs)
+        with patch.object(self.manager.mobile, 'append', side_effect=append):
+            events = self.scan()
+        self.assertEqual(len(events), 1)
+        self.assertTrue(any('new-result-uuid' in record.get('pending', []) for record in seen[0].values()))
+
+    def test_policy_changed_during_detail_cannot_restore_a_disabled_baseline(self):
+        self.rows[:] = [self.rows[0]]
+        self.scan()
+        self.rows[0]['updatedAt'] = 2
+        old_call = self.desktop.call.side_effect
+
+        def detail(provider, action, identifier):
+            self.desktop.call.side_effect = old_call
+            self.manager.policy(identifier, 'desktop:' + provider, {'requests': 'off', 'completion': 'off'})
+            return {'connected': True, 'turns': self.turns[provider] + [{'turnId': 'new', 'status': 'completed'}]}
+
+        self.desktop.call.side_effect = detail
+        self.assertEqual(self.scan(), [])
+        self.assertEqual(self.manager.completions, {})
+        self.assertEqual(self.scan(), [])
+        self.assertEqual(self.manager.attention, {})
+
+    def test_failed_baseline_write_retries_before_mobile_delivery(self):
+        self.rows[:] = [self.rows[0]]
+        self.scan()
+        self.rows[0]['updatedAt'] = 2
+        self.turns['claude'].append({'turnId': 'new', 'status': 'completed'})
+
+        def fail(path, value):
+            if path.name == 'notification-completions.json':
+                raise OSError('full')
+            return write_json(path, value)
+
+        with patch('bridge.features.notifications.channels.write_json', side_effect=fail):
+            with self.assertRaises(OSError):
+                self.scan()
+        self.assertEqual(self.manager.mobile.read()['events'], [])
+        self.assertEqual(len(self.scan()), 1)
+        self.assertEqual(len(self.scan()), 1)
+
+    def test_restart_after_mobile_acceptance_before_delivery_ledger(self):
+        self.rows[:] = [self.rows[0]]
+        self.scan()
+        self.rows[0]['updatedAt'] = 2
+        self.turns['claude'].append({'turnId': 'new', 'status': 'completed'})
+
+        def fail(path, value):
+            if path.name == 'notification-delivery.json':
+                raise OSError('interrupted')
+            return write_json(path, value)
+
+        with patch('bridge.features.notifications.channels.write_json', side_effect=fail):
+            with self.assertRaises(OSError):
+                self.scan()
+        events = self.manager.mobile.read()['events']
+        self.assertEqual(len(events), 1)
+        self.manager.close()
+        self.manager = Notifications(self.bridge, self.root, desktop_sessions=self.desktop)
+        self.addCleanup(self.manager.close)
+        self.assertEqual(self.scan(), events)
+
+    def test_idle_history_rechecked_immediately_on_preference_or_target_change(self):
+        self.scan()
+        self.assertEqual(len(self.manager.attention), 2)
+        self.scan()
+        self.manager.defaults({'requests': False, 'completion': True})
+        self.assertEqual(self.scan(), [])
+        self.assertEqual(self.manager.attention, {})
+        self.manager.defaults({'requests': True, 'completion': True})
+        self.scan()
+        self.assertEqual(len(self.manager.attention), 2)
+        save_settings(self.root, {'mobileEnabled': False})
+        self.assertEqual(self.scan(), [])
+        self.assertEqual(self.manager.attention, {})
+
+    def test_stale_attention_prune_writes_the_file_once(self):
+        self.rows[:] = []
+        self.manager.attention = {
+            json.dumps(['desktop:claude', f'stale-{i}', 'mobile:gone']):
+                {'anchor': None, 'turns': {}, 'pending': ''} for i in range(50)}
+        writes = []
+        real = write_json
+        with patch('bridge.features.notifications.channels.write_json',
+                   side_effect=lambda path, value: (writes.append(Path(path).name), real(path, value))):
+            self.scan()
+        self.assertEqual(writes.count('notification-attention.json'), 1)
+        self.assertEqual(self.manager.attention, {})

@@ -15,7 +15,7 @@ test('question cards keep compact choices, optional free text and explicit submi
   await choices.selectOption('__custom__');await card.getByRole('textbox',{name:'输入你的回复'}).fill('先检查横屏');
   await card.getByRole('button',{name:'发送',exact:true}).click();
   expect(await page.evaluate(()=>sent)).toEqual([{requestId:'choice',response:{answers:{layout:['先检查横屏']}}}]);
-  await expect(card.getByRole('button',{name:'发送',exact:true})).toBeDisabled();
+  await expect(card.getByRole('button',{name:'已发送',exact:true})).toBeDisabled();
 });
 test('permission scope and allowed decisions survive the visual redesign',async({page},info)=>{
   await page.evaluate(()=>renderApprovals([{id:'permission',method:'item/commandExecution/requestApproval',supported:true,params:{reason:'运行项目测试',command:'npm test',cwd:'/fixture/project',availableDecisions:['accept','decline','cancel']}},{id:'restricted',method:'item/fileChange/requestApproval',supported:true,params:{reason:'此操作只能在电脑端确认',availableDecisions:['decline']}}]));
@@ -36,4 +36,113 @@ test('submission immediately reads current requests without repeating the decisi
   await reject.click();
   await expect(reject).toBeDisabled();
   expect(await page.evaluate(()=>[sent.length,refreshes])).toEqual([1,1]);
+});
+
+test('a delayed answer shows progress at the send button and still posts only once',async({page})=>{
+  await page.evaluate(()=>{
+    api=(_url,body)=>{sent.push(body);return new Promise(done=>window.releaseAnswer=done);};
+    renderApprovals([{id:'answer',method:'bridge/requestUserInputAsync',supported:true,
+      params:{questions:[{id:'q',question:'A long choice '.repeat(100),options:[]}]}}]);
+  });
+  const card=page.locator('[data-request=answer]'),button=card.locator('button.primary');
+  await card.locator('textarea').fill('yes');
+  await button.click();
+  await expect(button).toHaveText('正在发送…',{timeout:800});
+  await expect(button).toBeDisabled();
+  await expect(button).toBeInViewport();
+  await page.evaluate(()=>{document.querySelector('[data-request=answer] button.primary').click();releaseAnswer({status:'accepted'});});
+  await expect(button).toHaveText('已发送');
+  await expect(button).toBeDisabled();
+  expect(await page.evaluate(()=>sent.length)).toBe(1);
+  await page.evaluate(()=>renderApprovals([]));
+  await expect(card).toHaveCount(0);
+});
+
+test('approval receipts survive reordered fields, temporary removal and a late receipt',async({page})=>{
+  const rows=await page.evaluate(async()=>{
+    const rows=[];
+    const requests=[
+      ['bridge/requestUserInputAsync',{questions:[{id:'q',question:'Which option?',options:[]}]}],
+      ['item/commandExecution/requestApproval',{command:'pwd',availableDecisions:['accept','decline']}],
+      ['item/fileChange/requestApproval',{changes:['a'],grantRoot:'/example'}],
+      ['item/permissions/requestApproval',{permissions:{fileSystem:{read:['a'],write:[]}}}],
+      ['item/plan/requestImplementation',{planContent:'Run the checks'}],
+      ['mcpServer/elicitation/request',{computerUse:{app:'Example',persistModes:['session']}}],
+    ];
+    const reorder=v=>Array.isArray(v)?v.map(reorder):v&&typeof v==='object'
+      ?Object.fromEntries(Object.entries(v).reverse().map(([k,a])=>[k,reorder(a)])):v;
+    const current=()=>$('approvals').firstElementChild;
+    const action=()=>current().querySelector('button.primary');
+    for(const [method,params] of requests){
+      let resolve,writes=0;
+      const card={id:method,supported:true,method,params};
+      api=()=>{writes++;return new Promise(done=>{resolve=done;});};
+      renderApprovals([card]);
+      if(params.questions)current().querySelector('textarea').value='yes';
+      const original=current();
+      action().click();
+      renderApprovals([reorder(card)]);
+      const same=current()===original,guarded=action().disabled;
+      currentId='other';renderApprovals([card]);
+      const isolated=!action().disabled;
+      currentId='approval-fixture';renderApprovals([card]);
+      const reopened=action().disabled;
+      resolve({status:'accepted'});await new Promise(done=>setTimeout(done,5));
+      renderApprovals([reorder(card)]);
+      const accepted=current().replyStatus==='accepted'&&action().disabled;
+      action().click();
+      rows.push({method,same,guarded,isolated,reopened,accepted,writes});
+    }
+    return rows;
+  });
+  for(const row of rows)expect(row,row.method).toMatchObject({same:true,guarded:true,isolated:true,reopened:true,accepted:true,writes:1});
+});
+
+test('changed question text, option order or account never inherits an earlier draft',async({page})=>{
+  const results=await page.evaluate(()=>{
+    const results=[],opts=[{label:'A'},{label:'B'}];
+    const show=(question,options)=>renderApprovals([{id:'same',method:'bridge/requestUserInputAsync',supported:true,
+      params:{questions:[{id:'q',question,options}]}}]);
+    const field=()=>$('approvals').querySelector('textarea');
+    show('First',opts);field().value='old';show('Second',opts);
+    results.push($('approvals').querySelector('legend').textContent,field().value);
+    field().value='second';show('Second',opts.slice().reverse());results.push(field().value);
+    field().value='third';codexDraftScope={account:'other'};show('Second',opts.slice().reverse());
+    results.push(field().value);
+    return results;
+  });
+  expect(results).toEqual(['Second','','','']);
+});
+
+test('a confirmed answer retires just its card without waiting for history, receipt alone stays locked',async({page})=>{
+  await page.evaluate(()=>{
+    chatTimeline={sync:{afterWrite:()=>new Promise(()=>{})}};
+    api=async(_,body)=>{sent.push(body);return {status:'accepted',answerState:body.requestId==='a'?'answered':'received'};};
+    renderApprovals(['a','b'].map(id=>({id,method:'bridge/requestUserInputAsync',supported:true,
+      params:{questions:[{id,question:'Test '+id,options:[{label:'Yes'}]}]}})));
+  });
+  for(const id of ['b','a']){
+    const card=page.locator('#approvals [data-request='+id+']');
+    await card.locator('select').selectOption({label:'Yes'});
+    await card.locator('button.primary').click();
+  }
+  await expect(page.locator('#approvals [data-request=a]')).toHaveCount(0);
+  const waiting=page.locator('#approvals [data-request=b]');
+  await expect(waiting.locator('button.primary')).toBeDisabled();
+  await expect(waiting.getByRole('status')).toHaveText('桌面已收到回复');
+  expect(await page.evaluate(()=>sent.length)).toBe(2);
+});
+test('a lost command receipt offers a read only check and respects a second device response',async({page})=>{
+  await page.evaluate(()=>{
+    window.writes=0;window.reads=0;
+    api=async()=>{writes++;throw new TypeError('interrupted');};
+    chatTimeline={sync:{readChange:async()=>{reads++;renderApprovals([]);return true;}}};
+    renderApprovals([{id:'command',method:'item/commandExecution/requestApproval',supported:true,params:{command:'pwd'}}]);
+  });
+  await page.locator('#approvals .primary').click();
+  const check=page.locator('[data-action=check-reply]');
+  await expect(check).toBeVisible({timeout:1000});
+  await check.click();
+  await expect(page.locator('#approvals .approval')).toHaveCount(0);
+  expect(await page.evaluate(()=>[writes,reads])).toEqual([1,1]);
 });

@@ -6,10 +6,85 @@ from pathlib import Path
 import ntpath
 from bridge.features.accounts.models import supports_effort
 from bridge.features.sessions.stream_json import StoredString, join_text, json_body, keep_text
-from bridge.features.sessions.sleep import native_sleep, project_tool_sleep
+from bridge.features.sessions.sleep import native_sleep, project_tool_sleep, record_tool_timing
 from bridge.features.sessions.tool_images import extract_tool_images, generated_image_content
 from bridge.features.sessions.store import items_array, native_file_changes, native_turn_file_changes, native_patch_counts
 from bridge.features.workspace.paths import file_uri_path
+
+
+def native_item_event(turn, method, params):
+    """Keep native progress evidence that only lives on the event envelope."""
+    record_tool_timing(turn, method, params)
+    item = params['item']
+    if item.get('type') == 'contextCompaction' and item.get('id'):
+        if method == 'item/started':
+            turn['_compactingItem'] = item['id']
+        elif turn.get('_compactingItem') == item['id']:
+            turn.pop('_compactingItem')
+    return item
+
+
+def merge_streamed_item(previous, incoming):
+    """Keep deltas when a native replacement omits an already streamed field."""
+    if not isinstance(previous, dict) or not isinstance(incoming, dict):
+        return incoming
+    if not incoming.get('id') or previous.get('id') != incoming['id'] or previous.get('type') != incoming.get('type'):
+        return incoming
+    item = dict(incoming)
+    for field in ('text', 'aggregatedOutput'):
+        prior = previous.get(field)
+        if isinstance(prior, str) and prior and not item.get(field):
+            item[field] = prior
+    if incoming.get('type') == 'reasoning' and not item.get('summary') and not item.get('content'):
+        for field in ('summary', 'content'):
+            prior = previous.get(field)
+            if isinstance(prior, list) and not item.get(field):
+                item[field] = copy.deepcopy(prior)
+    return item
+
+
+def is_reply(item):
+    return (item.get('type') in ('agentMessage', 'assistantMessage')
+            and isinstance(item.get('text'), str) and bool(item['text'].strip()) and not item.get('questions')
+            and item.get('phase') in (None, 'final_answer'))
+
+
+def merge_turn_items(previous, turn, *, completed):
+    """A completion event can carry just the input or just the output."""
+    if completed:
+        # A native edit can retain a turn ID. Do not graft an earlier answer
+        # or a streamed field onto an explicitly different set of inputs.
+        def inputs(items):
+            return [{k: v for k, v in item.items() if k != 'timestamp'} for item in items
+                    if item.get('type') in ('userMessage', 'steeringUserMessage')]
+
+        prior_inputs, current_inputs = inputs(previous), inputs(turn['items'])
+        if prior_inputs and current_inputs and prior_inputs != current_inputs:
+            return turn['items']
+    prior = {item['id']: item for item in previous if item.get('id') is not None}
+    items = []
+    for item in turn['items']:
+        old = prior.get(item.get('id'))
+        if old and item.get('timestamp') is None and old.get('timestamp') is not None:
+            item = {**item, 'timestamp': old['timestamp']}
+        items.append(merge_streamed_item(old, item))
+    if completed:
+        received = {item.get('id') for item in items}
+        if not any(item.get('type') == 'userMessage' for item in items):
+            items = [item for item in previous if item.get('type') == 'userMessage'
+                     and item.get('id') not in received] + items
+        if turn.get('status') == 'completed' and not any(is_reply(item) for item in items):
+            # Preserve observed text only. Never manufacture a request, tool or turn.
+            items.extend(item for item in previous if is_reply(item) and item.get('id') not in received)
+    return items
+
+
+def note_turn_status(state, turn, *, started):
+    turn.pop('_compactingItem', None)
+    # A delayed completion for a previous turn must not clear a more recent
+    # turn's running status or the flags on a pending native request.
+    if turn is state['turns'][-1] and not state.get('requests'):
+        state['threadRuntimeStatus'] = {'type': 'active' if started else 'idle'}
 
 
 def model_settings(catalog, model, effort, fast_mode=None):
@@ -159,6 +234,27 @@ def desktop_file_attachments(text):
         if name:
             attachments.append({"type": "file", "name": name, "path": path})
     return attachments
+
+
+def merge_file_attachments(*groups):
+    """Pair alternate descriptions of a path within one message, occurrence by occurrence."""
+    result, slots = [], {}
+    priority = {'file': 0, 'image': 1, 'localImage': 2}
+    for group in groups:
+        counts = {}
+        for item in group:
+            path, kind = item.get('path'), item.get('type')
+            if not isinstance(path, str) or not path or kind not in ('file', 'image', 'localImage'):
+                result.append(item)
+                continue
+            occurrence = counts.get((path, kind), 0)
+            counts[path, kind] = occurrence + 1
+            index = slots.setdefault((path, occurrence), len(result))
+            if index == len(result):
+                result.append(item)
+            elif priority[kind] > priority[result[index]['type']]:
+                result[index] = item
+    return result
 
 
 def attachment_prompt(text, files):
@@ -368,8 +464,10 @@ def normalize_item(item, *, image_cache=None, include_body=True, retain_transfer
     # blocks as attachments after sanitizing the tool result.
     attachments = [x for x in item.get("content", []) if isinstance(x, dict) and x.get("type") not in ("text", "input_text", "output_text", "inputText")] if kind not in ("mcpToolCall", "dynamicToolCall") and isinstance(item.get("content"), list) else []
     if attachments:
+        if row.get('role') == 'user':
+            attachments = merge_file_attachments(row.pop('attachments', []), attachments)
         if retain_transfer_attachments:
-            row['_transferAttachments'] = attachments + (row.get('attachments') or [])
+            row['_transferAttachments'] = attachments + row.get('attachments', [])
         # An IPC snapshot may carry inline user images in the same shapes
         # as tool result blocks. Keep source bytes private and use the
         # existing thread-scoped image endpoint for stored payloads.
@@ -379,18 +477,12 @@ def normalize_item(item, *, image_cache=None, include_body=True, retain_transfer
             if isinstance(url, dict):
                 url = url.get('url')
             if (isinstance(attachment.get('data'), StoredString)
-                    or isinstance(url, StoredString) and url.startswith('data:')):
-                clean, images = extract_tool_images(attachment)
+                    or isinstance(url, str) and url.startswith('data:')):
+                clean, images = (image_cache.extract if image_cache else extract_tool_images)(attachment)
                 visible.extend(images or [clean])
             else:
                 visible.append(attachment)
-        attachments = visible
-    if attachments:
-        if "attachments" not in row:
-            row["attachments"] = attachments
-        else:
-            known = {(x.get('type'), x.get('path'), x.get('name')) for x in row['attachments']}
-            row["attachments"].extend(x for x in attachments if (x.get('type'), x.get('path'), x.get('name')) not in known)
+        row.setdefault('attachments', []).extend(visible)
     return row
 
 
@@ -461,8 +553,17 @@ def context_usage(state):
     if not isinstance(last, dict): return None
     used, window = last.get('totalTokens'), info.get('modelContextWindow')
     if type(used) is not int or used < 0: return None
+    fields = {'inputTokens': 'inputTokens', 'cachedInputTokens': 'cacheReadTokens'}
+    cache = {target: last[key] for key, target in fields.items()
+             if type(last.get(key)) is int and last[key] >= 0}
+    total = info.get('total')
+    cumulative = total.get('totalTokens') if isinstance(total, dict) else None
     return {'usedTokens': used,
             'contextWindow': window if type(window) is int and window > 0 else None,
+            **({'cache': cache} if cache else {}),
+            **{key: last[key] for key in ('outputTokens', 'reasoningOutputTokens')
+               if type(last.get(key)) is int and last[key] >= 0},
+            **({'cumulativeTokens': cumulative} if type(cumulative) is int and cumulative >= 0 else {}),
             'cached': state.get('tokenUsageFromHistory') is True}
 
 
@@ -551,15 +652,19 @@ def turn_items_complete(turn):
             and (not isinstance(turn.get('items'), dict) or turn['items'].get('isComplete', True)))
 
 
+def visible_window_item(item):
+    # An empty reasoning placeholder stays in the patch base, but does not
+    # consume a slot in the raw history window until its text is available.
+    return item.get('type') != 'reasoning' or bool(reasoning_parts(item))
+
+
 def normalize_state(state, connected=True, *, image_cache=None, item_limit=None, process_bodies=True,
                     retain_transfer_attachments=False, question_answers=(), question_window=None):
     turns = ordered_turns(state)
-    # Native reasoning placeholders can receive text later. Keep them in the
-    # patch base, but never let them consume the phone's bounded history window.
     def visible_items(turn):
         items = items_array(turn.get('items'))
         # A hidden reasoning placeholder still advances the native tail.
-        return ([item for item in items if item.get('type') != 'reasoning' or reasoning_parts(item)],
+        return ([item for item in items if visible_window_item(item)],
                 items[-1] if items else None)
     # Select bodies before normalization (tool results can contain megabytes).
     # The original state remains intact for revisions, approvals and commands.
@@ -568,6 +673,7 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
     skip = max(0, sum(counts) - item_limit) if item_limit is not None else 0
     window_more = skip > 0
     result = []
+    compacting = None
     for ordinal, turn in enumerate(turns):
         started_at = turn.get('turnStartedAtMs') or turn.get('startedAt')
         completed_at = turn.get('turnCompletedAtMs') or turn.get('completedAt')
@@ -646,6 +752,18 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
                 message = normalize_item(item, image_cache=image_cache, include_body=process_bodies,
                                          retain_transfer_attachments=retain_transfer_attachments,
                                          turn=turn, last=item is tail and ordinal == len(turns) - 1)
+            if kind == 'contextCompaction':
+                # Desktop includes completed=false. The app-server sends only
+                # an item id in the snapshot, with start/end in live events.
+                compacting = None
+                if item.get('completed') is not True and item.get('completedAtMs') is None and (
+                        item.get('completed') is False or item.get('status') in ('inProgress', 'running')
+                        or item.get('id') and item['id'] == turn.get('_compactingItem')):
+                    message['title'] = '上下文压缩'
+                    if (connected and ordinal == len(turns) - 1 and not completed_at
+                            and state.get('threadRuntimeStatus', {}).get('type') == 'active'
+                            and turn.get('status') == 'inProgress' and item.get('status') in (None, 'inProgress', 'running')):
+                        compacting = message
             if (kind in ('agentMessage', 'assistantMessage') and message.get('role') == 'assistant'
                     and not str(message.get('text') or '').strip() and not message.get('attachments')):
                 # Codex can persist whitespace-only assistant items around a
@@ -700,12 +818,15 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
                        "fileChanges": native_turn_file_changes(turn) if file_changes_complete else [],
                        "_fileChangesComplete": file_changes_complete,
                        "fileChangesBasis": turn.get('_nativeFileChangesBasis') or ('net' if isinstance(turn.get('diff'), str) and turn['diff'].startswith('diff --git ') else 'recorded')})
+    if compacting:
+        compacting.update(status='inProgress', title='正在压缩上下文')
     history = state.get("turnHistory", {}).get("history", {})
     settings = state.get('latestThreadSettings') or {}
     tier = settings if 'serviceTier' in settings else (turns[-1].get('params') or {}) if turns else {}
     return {"id": state.get("id", state.get("sessionId")), "title": state.get("title") or "未命名聊天",
             "cwd": state.get("cwd"), "model": state.get("latestModel"), "provider": state.get("modelProvider"), "effort": state.get("latestReasoningEffort") or (state.get("latestThreadSettings") or {}).get("effort"),
             "connected": connected, "status": state.get("threadRuntimeStatus", {}).get("type", "idle"),
+            **({'contextCompacting': True} if compacting else {}),
             "permissionMode": permission_mode(state),
             "contextUsage": context_usage(state),
             **{key: state[key] for key in ('contextUsageStatus', 'lastPromptContextUsage') if key in state},
@@ -872,9 +993,7 @@ def observe_async_questions(state, previous):
     return window
 
 
-def async_requests(state, *, question_answers=(), question_window=None):
-    result = []
-    turns = ordered_turns(state)
+def answered_question_ids(turns, question_answers, question_window):
     # An answer can start a new turn while other cards remain pending, and its
     # body can later leave the hosted window while the question stays visible.
     answered = {key for turn in turns for key in turn.get('_asyncQuestionAnswers', [])}
@@ -883,6 +1002,13 @@ def async_requests(state, *, question_answers=(), question_window=None):
         answered.update(entry.get('answers', ()))
     for turn in turns:
         answered.update(async_question_answers(turn))
+    return answered
+
+
+def async_requests(state, *, question_answers=(), question_window=None):
+    result = []
+    turns = ordered_turns(state)
+    answered = answered_question_ids(turns, question_answers, question_window)
     for turn in turns:
         if turn.get("status") not in ("inProgress", "completed"):
             continue

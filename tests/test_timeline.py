@@ -578,6 +578,53 @@ class TimelineTests(unittest.TestCase):
         timeline.update(view(5, 26))
         self.assertTrue(timeline.changes(1, first['epoch'], first['before'], paged=True)['reset'])
 
+    def test_append_keeps_legacy_anchor_when_a_tool_result_is_folded(self):
+        for call in ('function_call', 'custom_tool_call'):
+            with self.subTest(call=call):
+                session = LiveSession('thread')
+                session.connected = True
+                history = [{'id': str(i), 'type': 'agentMessage', 'text': 'old'} for i in range(50)]
+                history.extend([{'type': call, 'call_id': 'call', 'name': 'test', 'arguments': '{}'},
+                                {'type': call + '_output', 'call_id': 'call', 'output': 'done'}])
+                session.state = {'id': session.id, 'turns': [
+                    {'turnId': 'turn', 'status': 'completed', 'items': history}]}
+                timeline = session.timeline
+                timeline.update(session.timeline_view(), limit=session.timeline_limit)
+                before = timeline.page()
+                first = timeline.source_anchor
+                history.extend([{'id': 'hidden', 'type': 'reasoning'},
+                                {'id': 'hidden2', 'type': 'reasoning'},
+                                {'id': 'new', 'type': 'agentMessage', 'text': 'new answer'}])
+                with session.condition:
+                    session.changed()
+                timeline.update(session.timeline_view(), limit=session.timeline_limit)
+                change = timeline.changes(before['sequence'], before['epoch'], before['before'], paged=True)
+                self.assertEqual(timeline.source_anchor, first)
+                self.assertNotIn('reset', change)
+                self.assertEqual([row['text'] for row in change['rows']], ['new answer'])
+
+    def test_first_visible_result_anchors_the_window_without_loading_its_distant_call(self):
+        session = LiveSession('thread')
+        session.connected = True
+        items = [{'type': 'function_call', 'call_id': 'call', 'name': 'test', 'arguments': '{}'}]
+        items.extend({'id': str(i), 'type': 'agentMessage', 'text': 'old'} for i in range(300))
+        items.append({'type': 'function_call_output', 'call_id': 'call', 'output': 'done'})
+        items.extend({'id': str(i), 'type': 'agentMessage', 'text': 'later'} for i in range(300, 339))
+        session.state = {'id': session.id, 'turns': [
+            {'turnId': 'turn', 'status': 'completed', 'items': items}]}
+        timeline = session.timeline
+        timeline.update(session.timeline_view(), limit=session.timeline_limit)
+        before = timeline.page(limit=40)
+        self.assertEqual(before['rows'][0]['kind'], 'storedToolEvent')
+        items.append({'id': 'new', 'type': 'agentMessage', 'text': 'new answer'})
+        with session.condition:
+            session.changed()
+        timeline.update(session.timeline_view(), limit=session.timeline_limit)
+        change = timeline.changes(before['sequence'], before['epoch'], before['before'], paged=True)
+        self.assertEqual(session.timeline_limit, 41)
+        self.assertNotIn('reset', change)
+        self.assertEqual([row['text'] for row in change['rows']], ['new answer'])
+
     def test_saved_call_and_result_are_one_record(self):
         state = {'turns': [{'turnId': 'turn', 'items': [
             {'type': 'function_call', 'call_id': 'call', 'name': 'test', 'arguments': '{}'},

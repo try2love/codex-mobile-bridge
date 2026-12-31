@@ -48,3 +48,25 @@ test('cancel and lost connections never finalize or silently replay an upload',a
   assert.equal(f.calls.filter(call=>call.action==='cancel').length,1);
  }
 });
+
+test('an interactive action gets a turn before the next workspace block without replaying a write',async()=>{
+ const f=fixture();let release,entered;
+ const busy=new Promise(resolve=>{entered=resolve;});
+ let n=0;
+ f.context.window.BridgePageLifecycle={beforeTransfer(signal){
+   assert.equal(signal.aborted,false);
+   if(++n===2){entered();return new Promise(resolve=>{release=resolve;});}
+ }};
+ const uploading=f.upload(new Blob([Buffer.alloc(1024*1024+1)]));
+ await Promise.race([busy,uploading]);
+ assert.deepEqual(f.calls.map(c=>c.action),['start','append']);
+ release();await uploading;
+ assert.deepEqual(f.calls.map(c=>c.action),['start','append','append','finish']);
+});
+
+test('an upload waiting on chat may not continue under a replacement login',async()=>{
+ const f=fixture();
+ f.context.window.BridgePageLifecycle={beforeTransfer:async()=>{f.wb.csrf=()=> 'different';}};
+ await assert.rejects(f.upload(new Blob(['data'])),/未确认/);
+ assert.deepEqual(f.calls.map(c=>c.action),['start']);
+});

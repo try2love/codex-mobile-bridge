@@ -188,6 +188,9 @@ class AntigravityAccountQuotaTests(unittest.TestCase):
             with mock.patch.object(adapter.cli, 'available', return_value=False):
                 sessions = DesktopSessions(self.root / 'ds', FakeBridge(self.root), gateway_running=False)
             self.addCleanup(sessions.close)
+            sessions.bridge.accounts.monitor = AccountMonitor(FakeCodexAccountManager(self.root))
+            saved = sessions.bridge.accounts.monitor.account_number(
+                AntigravityAccounts.reminder_identity(native_rows['accounts'][0]), create=True)
             sessions.adapters['antigravity'] = adapter
             adapter.accounts = lambda: native_rows
             with mock.patch.object(adapter.cli, 'available', return_value=True), \
@@ -195,6 +198,7 @@ class AntigravityAccountQuotaTests(unittest.TestCase):
                     mock.patch.object(adapter.cli, 'call_ls_rpc', side_effect=fake_rpc):
                 out = sessions.client_accounts('antigravity', {'operation': 'details', 'id': 'app:hash1', 'refresh': True})
                 self.assertEqual(out['provider'], 'antigravity')
+                self.assertEqual(out['accounts'][0]['quotaNumber'], saved)
                 self.assertEqual(out['accounts'][0]['usage']['limits'][0]['windows'][0]['remainingPercent'], 42.0)
 
     def test_temporary_unavailability_preserves_known_quota_but_never_reports_it_as_fresh(self):
@@ -253,6 +257,20 @@ class AntigravityAccountQuotaTests(unittest.TestCase):
         self.assertEqual(reader.call_count, 2)
         self.assertEqual(manager.mobile_snapshot()['events'], [])
 
+    def test_distinct_pools_do_not_compare_each_others_previous_measurements(self):
+        now = time.time()
+        def usage(reset):
+            return account_usage({'status':'ready', 'checkedAt':now, 'groups':[
+                {'name':name,'windows':[{'id':name,'kind':'5h','remainingPercent':pct,'resetsAt':reset}]}
+                for name,pct in [('模型一',100),('模型二',5)]]})
+        monitor = AccountMonitor(FakeCodexAccountManager(self.root))
+        monitor.configure({'quotaReset': True})
+        with mock.patch.object(monitor, 'deliver') as delivery:
+            monitor.observe('antigravity:one', usage(now+60))
+            monitor.observe('antigravity:one', usage(now+120))
+            self.assertEqual(len(monitor.previous['antigravity:one']), 2)
+            delivery.assert_not_called()
+
     def test_monitor_alerts_antigravity_low_quota_and_reset_to_full(self):
         mgr = FakeCodexAccountManager(self.root)
         # Enable a notification channel + both quota reminders
@@ -261,7 +279,7 @@ class AntigravityAccountQuotaTests(unittest.TestCase):
             encoding='utf-8',
         )
         monitor = AccountMonitor(mgr)
-        monitor.configure({'lowQuota': True, 'quotaReset': True})
+        monitor.configure({'lowQuota': True, 'quotaReset': True, 'quotaDetails': True})
 
         adapter = Antigravity(self.root / 'gw', home=self.home)
         self.addCleanup(adapter.close)
@@ -291,8 +309,8 @@ class AntigravityAccountQuotaTests(unittest.TestCase):
             monitor.scan()
             monitor.scan()
             self.assertEqual(bark.call_count, 1)
-            self.assertEqual(bark.call_args.args[1], 'Antigravity 额度不足')
-            self.assertIn('Gemini Models (5h)', bark.call_args.args[2])
+            self.assertEqual(bark.call_args.args[1], 'Antigravity 5 小时额度偏低')
+            self.assertIn('Gemini Models', bark.call_args.args[2])
 
             # 2. Quota resets to 100% and server drops resetTime (resetsAt=None) -> triggers quotaReset once!
             adapter.cli._quota_cache.clear()
@@ -301,8 +319,8 @@ class AntigravityAccountQuotaTests(unittest.TestCase):
             monitor.scan()
             monitor.scan()
             self.assertEqual(bark.call_count, 2)
-            self.assertEqual(bark.call_args.args[1], 'Antigravity 额度已恢复')
-            self.assertIn('100.0%', bark.call_args.args[2])
+            self.assertEqual(bark.call_args.args[1], 'Antigravity 5 小时额度已回满')
+            self.assertIn('8% → 100%', bark.call_args.args[2])
 
 
 if __name__ == '__main__':

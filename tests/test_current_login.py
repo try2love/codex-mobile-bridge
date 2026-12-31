@@ -272,7 +272,8 @@ class CurrentLoginTests(unittest.TestCase):
             rpc.limits['rateLimits']['primary'].update(usedPercent=0, resetsAt=now+18000)
             clock.return_value = now+301
             self.manager.monitor.scan()
-            self.assertEqual([call.args[1] for call in send.call_args_list], ['Codex 额度不足', 'Codex 额度已恢复'])
+            self.assertEqual([call.args[1] for call in send.call_args_list], ['Codex 5 小时额度偏低', 'Codex 5 小时额度已回满'])
+            self.assertEqual(self.manager.public()['loginAccount']['quotaNumber'], 1)
             AccountMonitor(self.manager).scan()
             self.assertEqual(send.call_count, 2)
 

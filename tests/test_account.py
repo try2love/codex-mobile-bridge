@@ -99,6 +99,18 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(changed['limits'], [])
         self.assertIsNone(changed['updatedAt'])
 
+    def test_only_exact_supported_api_routes_offer_balance_without_network(self):
+        for endpoint, enabled in [('https://openrouter.ai/api/v1', True),
+                                  ('https://api.deepseek.com/', True),
+                                  ('https://api.deepseek.com.other.test', False),
+                                  ('https://api.openai.com/v1', False)]:
+            self.rpc.config = {'model_provider': 'custom', 'model_providers': {'custom': {'base_url': endpoint}}}
+            self.rpc.calls.clear()
+            result = self.account.read()
+            self.assertEqual(bool(result.get('apiBalance')), enabled)
+            self.assertNotIn(endpoint, str(result))
+            self.assertEqual([method for method, _ in self.rpc.calls], ['config/read'])
+
     def test_api_key_signed_out_custom_provider_and_profile_are_hidden(self):
         for auth, login_type in (({'type': 'apiKey'}, 'api'), (None, 'signedOut'), ({'type': 'unknown'}, 'unknown')):
             self.rpc.auth['account'] = auth

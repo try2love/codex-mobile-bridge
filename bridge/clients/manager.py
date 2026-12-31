@@ -30,6 +30,7 @@ from bridge.clients.errors import (BridgeUnavailable, DesktopInternalError, Hist
 from bridge.clients.codex.catalog import ModelStore, MODEL_REFRESH_SECONDS
 from bridge.clients.discovery import DISCOVERY_REVISION
 from bridge.features.accounts.draft_identity import draft_identity
+from bridge.features.accounts.api_balance import ApiBalances, supports_balance
 from bridge.features.auth.auth import replace_session_file
 from bridge.app.lifecycle import private_json
 from bridge.platforms.windows import session as windows_session
@@ -41,7 +42,7 @@ from bridge.features.sessions.stream_json import has_stored_text
 from bridge.features.sessions.tool_images import public_turns
 from bridge.features.sessions.file_changes import PRIVATE_FIELDS, recorded_changes
 from bridge.features.sessions import sync as history_sync
-from bridge.features.sessions.changes import SessionWait
+from bridge.features.sessions.changes import SessionWait, activity_changed, pending_marker
 from bridge.features.sessions.display_metadata import DisplayMetadata, RenameCommands
 from bridge.features.sessions.organization_commands import OrganizationCommands
 from bridge.features.sessions.organization import OrganizationNotSent
@@ -260,6 +261,7 @@ class DesktopSessions:
         self.client_refresh_retry_at = 0
         self.workspace_roots = {}
         self.account_stores = {}
+        self.api_balances = ApiBalances()
         self.account_operations = set()
         from bridge.features.accounts.desktop_login import DesktopLogins
         self.desktop_logins = DesktopLogins()
@@ -687,14 +689,14 @@ class DesktopSessions:
                                 and self._can_reference_host(provider, session)):
                             caps.setdefault('hostReferences', True)
                         value['capabilities'] = caps
-                    from bridge.features.sessions.model import desktop_file_attachments, user_display_text
+                    from bridge.features.sessions.model import desktop_file_attachments, merge_file_attachments, user_display_text
                     for message in value.get('messages', []):
                         if message.get('role') == 'user':
                             text = message.get('text', '')
                             files = desktop_file_attachments(text)
                             if files:
                                 message['text'] = user_display_text(text)
-                                message.setdefault('attachments', []).extend(files)
+                                message['attachments'] = merge_file_attachments(message.get('attachments') or [], files)
                     if provider == 'zcode':
                         from bridge.clients.zcode.attachments import bind_project_files
                         with self.db_lock:
@@ -880,6 +882,8 @@ class DesktopSessions:
                         key = json.loads(Path(row['secretPath']).read_text(encoding='utf-8')).get('key')
                         if suggestions is not None:
                             suggestions['route'] = 'claude-api'
+                            if supports_balance(row.get('baseUrl')):
+                                suggestions['apiBalance'] = 'local-cli'
                         return draft_identity('claude', 'local-cli', row['id'], row.get('baseUrl'),
                                               row.get('authScheme'), key) if key and row.get('baseUrl') else ''
                 from bridge.clients.claude.remote_worker import draft_account_identity
@@ -905,6 +909,8 @@ class DesktopSessions:
                     owner = ('api', gateway['id'], endpoint,
                              config.get('inferenceGatewayAuthScheme', 'bearer'), credential) if endpoint and credential else None
                     if owner and suggestions is not None:
+                        if supports_balance(endpoint):
+                            suggestions['apiBalance'] = 'current'
                         suggestions['savedApi'] = any(item['kind'] == 'api' and item.get('fingerprint') == fingerprint
                                                       for item in store._index()['accounts'])
                 elif kind == 'official' and fingerprint:
@@ -934,6 +940,8 @@ class DesktopSessions:
         if len(active) != 1:
             return ''
         row = active[0]
+        if kind == 'api' and suggestions is not None:
+            suggestions['apiBalance'] = 'current-api'
         owner = row.get('accountId') if kind == 'official' else None
         owner = owner or fingerprint
         return draft_identity('deepseek', 'desktop', kind, owner) if owner else ''
@@ -1832,25 +1840,45 @@ class DesktopSessions:
 
     def sync_watch_source(self, provider, sid):
         self.require_enabled(provider)
-        adapter = self.adapters.get(provider)
-        if adapter is None:
+        if provider not in self.adapters:
             return None
         epoch = self.binding_epochs[provider]
+        # A foreground subscription can beat the first detail read. Construct
+        # this one authorized adapter now, before taking the initial cursor.
+        # get() alone would leave the whole subscription on history polling.
+        adapter = self.adapters.get(provider)
+        if adapter is None:
+            adapter = self.adapters[provider]
+            self.require_enabled(provider)
+            if adapter is None:
+                return None
 
         def current():
             if self.binding_epochs[provider] != epoch or self.adapters.get(provider) is not adapter:
                 raise ValueError('原生会话接入已变化')
 
+        current()
         if callable(getattr(type(adapter), 'native_watch', None)):
             try:
                 native = adapter.native_watch(sid)
             except (OSError, ValueError, KeyError):
                 native = None
             if native is not None:
+                # A native cursor may miss a whole turn between idle samples.
+                # Recheck only a local record supplied by this observer. Never
+                # resolve a remote CLI path locally or start a second watcher.
                 def native_probe():
                     self.require_enabled(provider)
                     current()
-                    return epoch, native.revision
+                    record = getattr(native, 'record_path', None)
+                    stamp = history_sync.watch_file(Path(record)) if record else None
+                    # An older connector may report status only and have no
+                    # record. Keep its fast native wake, but also compare the
+                    # existing tail digest while there is a foreground reader.
+                    if getattr(native, 'check_history', False) is True and stamp is None:
+                        stamp = self.history_sync(provider, sid, 'watch', {}).get('version')
+                        current()
+                    return epoch, stamp, native.revision
 
                 return native_probe, native, native.interval
         try:
@@ -1915,8 +1943,7 @@ class DesktopSessions:
                     state = self.call(provider, 'detail', sid, {'historyLimit': 1}).get('session') or {}
                 delay = min(10, delay * 2)
                 due = time.monotonic() + delay
-                if (state.get('status') in ('active', 'idle') and
-                        (state['status'], bool(state.get('requests'))) != live):
+                if state.get('status') in ('active', 'idle') and activity_changed(live, state):
                     serial += 1
             return binding, stamps, serial, revision
 
@@ -1994,7 +2021,7 @@ class DesktopSessions:
         anchored = (newest.get('_turnStream') or
                     messages and not messages[0].get('turnId') and messages[0].get('id')
                     and turns[0]['id'] == 'user:' + str(messages[0]['id']))
-        timeline = Timeline()
+        timeline = Timeline(track_changes=False)
         timeline.update({'sequence': len(batches) - 1, 'turns': turns,
                          'historyWindowMore': more, 'syncSourceComplete': complete,
                          'syncPartialHead': not complete and not anchored,
@@ -2126,7 +2153,7 @@ class DesktopSessions:
                     if newest.get('_turnStream'):
                         # Even a wholly unresolved tail must wake a watcher on an edit.
                         watch_timeline.meta['syncSourceRevision'] = tail[0]
-                    watch_version = history_sync.watch(watch_timeline)['version']
+                    watch_version = history_sync.watch(watch_timeline, adaptive=options.get('adaptive', False))['version']
                     if mode == 'watch':
                         timeline = watch_timeline
 
@@ -2165,7 +2192,7 @@ class DesktopSessions:
                                     raise
                                 candidate = DesktopSessions._project_history(batches, newest, True, False)
                                 candidate.meta['syncPageUnavailable'] = True
-                                if history_sync.large_recent_start(candidate) is None:
+                                if history_sync.large_recent_start(candidate, adaptive=options.get('adaptive', False)) is None:
                                     raise
                                 timeline = candidate
                                 break
@@ -2249,7 +2276,7 @@ class DesktopSessions:
                     if not reuse_slice:
                         live = (current or {}).get('liveHead')
                         if mode == 'recent':
-                            live = ((session.get('status'), bool(session.get('requests')))
+                            live = ((session.get('status'), pending_marker(session.get('requests')))
                                     if session.get('status') == 'active' or session.get('requests') else None)
                         self.history_views[identity] = {**view, 'expires': time.monotonic() + 45,
                                                         'cwd': session.get('cwd'), 'idle': idle, 'liveHead': live}
@@ -2580,6 +2607,20 @@ class DesktopSessions:
                         provider, sid, result, suggestions=suggestions)
                 except (OSError, ValueError, KeyError, TypeError, AttributeError, BridgeUnavailable):
                     result['draftAccountIdentity'] = ''
+                model = (result.get('session') or {}).get('model') or ''
+                if provider == 'zcode' and isinstance(model, str) and model.startswith('cmb-api:'):
+                    identifier = model.partition('/')[0].removeprefix('cmb-api:')
+                    try:
+                        api = self._account_store(provider).edit(identifier).get('api', {})
+                        if api.get('hasKey') and supports_balance(api.get('baseUrl')):
+                            result['session']['apiBalance'] = identifier
+                    except (OSError, KeyError, ValueError, BridgeUnavailable):
+                        pass  # A removed account must not block history reads.
+                elif result.get('session') and result['draftAccountIdentity'] and suggestions.get('apiBalance'):
+                    source = suggestions['apiBalance']
+                    if source == 'local-cli':
+                        source += ':' + result['draftAccountIdentity']
+                    result['session']['apiBalance'] = source
                 if not body.get('historyBefore'):
                     suggestion = desktop_suggestions.hint(self, provider, sid, result, binding,
                                                           routes=suggestions, candidate=candidate)
@@ -3715,7 +3756,7 @@ class DesktopSessions:
             return self.toggle_client({'provider': 'claude', 'enabled': True})
         from bridge.clients.lifecycle import inspect_client, launch_client
         with self.client_lock, self._changing('claude'):
-            if not restart and self.adapters['claude'].status().get('connected') is True:
+            if not restart and self.adapters['claude'].status(recover=False).get('connected') is True:
                 return self.clients(refresh=True)
             descriptor = self._descriptor('claude')
             if restart:
@@ -3744,7 +3785,7 @@ class DesktopSessions:
             if not self.config.get('enabled', {}).get('claude', False):
                 raise ValueError('Claude Desktop 接入已关闭，请先开启原电脑接入')
             adapter = self.adapters['claude']
-            if adapter.status().get('connected'):
+            if adapter.status(recover=False).get('connected'):
                 try:
                     adapter.check_connection()
                 except BridgeUnavailable:
@@ -4106,6 +4147,7 @@ class DesktopSessions:
                     'name': 'Antigravity',
                     'installed': installed,
                     'description': '管理 Antigravity App、CLI 和 IDE 的聊天、模型与审批。',
+                    'runtimes': self._antigravity_runtimes(status.get('connectedSurfaces', {})) if enabled else [],
                     'enabled': enabled,
                     'configured': installed,
                     'connected': connected,
@@ -4802,7 +4844,7 @@ class DesktopSessions:
             identity = self._account_model_identity(provider)
         except (OSError, ValueError, KeyError, TypeError, BridgeUnavailable):
             identity = ''
-        return {**value, 'provider': provider, 'gatewayRunning': self.gateway_running,
+        return {**value, 'provider': provider, 'gatewayRunning': self.gateway_running, 'apiBalance': True,
                 'canSwitch': provider not in self.account_operations,
                 'canSyncLocalCli': provider == 'claude' and getattr(self, 'instance', None) is None
                     and getattr(getattr(self, 'bridge', None), 'cli_access', None) is not None,
@@ -4847,6 +4889,14 @@ class DesktopSessions:
             usage = adapter.quota_snapshots()
         except (OSError, ValueError, KeyError, BridgeUnavailable):
             return []
+        if usage and getattr(self, 'account_stores', None) is not None:
+            try:
+                names = self._account_store(provider).reminder_names()
+            except (OSError, ValueError, BridgeUnavailable):
+                names = {}
+            for item in usage:
+                if isinstance(item, dict) and item.get('id') in names:
+                    item['name'] = names[item['id']]
         return usage if (self.gateway_running and not self.closed.is_set() and self.enabled(provider)
                          and self.adapters.get(provider) is adapter) else []
 
@@ -4948,6 +4998,19 @@ class DesktopSessions:
 
             return self.desktop_logins.start(provider, name, provider, authorize, save, self.client_lock)
 
+    def _api_balance(self, provider, store, value):
+        def credentials(identifier):
+            if (provider, identifier) in (('deepseek', 'current-api'), ('claude', 'current')):
+                return store.api_credentials(None, current=True)
+            if provider == 'claude' and identifier.startswith('local-cli:') and self.bridge and self.bridge.cli_access:
+                from bridge.clients.claude.suggestions import api_credentials
+                return api_credentials(self.bridge.cli_access, identifier.partition(':')[2])
+            return store.api_credentials(identifier)
+
+        if not isinstance(value.get('id'), str):
+            raise ValueError('账号详情请求无效')
+        return self.api_balances.query(value, credentials, provider)
+
     def client_accounts(self, provider, value):
         operation = value.get('operation', 'list')
         if provider == 'antigravity':
@@ -4982,6 +5045,10 @@ class DesktopSessions:
                     self.client_cache = None
             else:
                 raise ValueError('此 Antigravity 配置请在原客户端管理')
+            monitor = getattr(getattr(self.bridge, 'accounts', None), 'monitor', None)
+            if monitor:
+                for row in result.get('accounts', []):
+                    row.update(monitor.quota_marker(store.reminder_identity(row)))
             return {**result, 'provider': provider, 'gatewayRunning': self.gateway_running}
         if provider == 'deepseek' and self.config.get('deepseekManualBinding'):
             if operation != 'list':
@@ -4998,6 +5065,8 @@ class DesktopSessions:
         if sync_cli and (provider != 'claude' or operation != 'switch'):
             raise ValueError('本机 CLI 同步仅支持 Claude Desktop 接入切换')
         store = self._account_store(provider)
+        if operation == 'balance':
+            return self._api_balance(provider, store, value)
         if operation == 'list':
             return self._accounts_public(provider, store.public())
         if operation == 'details':
@@ -5183,13 +5252,53 @@ class DesktopSessions:
             Workspace(root)
         return DesktopWorkspace(self, provider, sid, root, history_path=history_path, epoch=epoch)
 
+    def _antigravity_runtimes(self, connected):
+        installs = self._descriptor('antigravity').get('installations', {})
+        if (not self.gateway_running or not installs
+                or self.adapters['antigravity'].home != Path.home().resolve()):
+            return []
+        return [{'id': key, 'connected': connected[key]} for key in ('app', 'ide', 'cli')
+                if key in installs and key in connected]
+
+    def antigravity_runtime(self, value):
+        surface, operation = value.get('surface'), value.get('operation')
+        if (set(value) != {'action', 'surface', 'operation'} or value['action'] != 'antigravity-runtime'
+                or surface not in ('app', 'ide', 'cli') or operation not in ('start', 'stop', 'status')):
+            raise ValueError('Antigravity 操作无效')
+        self._require_client_settings()
+        if operation == 'status':
+            # A launch can finish while the full client list still holds a negative result.
+            with self.client_lock:
+                self.require_enabled('antigravity')
+                adapter = self.adapters.get('antigravity')
+                if not self.gateway_running or not adapter or adapter.home != Path.home().resolve():
+                    raise ValueError('尚未发现 Antigravity')
+                connected = adapter.cli.available(surface)
+                if connected:
+                    self.client_cache = None
+                return {'connected': connected}
+        with self.client_lock, self._changing('antigravity'):
+            self.require_enabled('antigravity')
+            self._require_login_idle('antigravity')
+            if not self.gateway_running or 'antigravity' not in self.adapters:
+                raise ValueError('尚未发现 Antigravity')
+            adapter = self.adapters['antigravity']
+            try:
+                return adapter.control_runtime(self._descriptor('antigravity'), surface, operation)
+            finally:
+                self.client_cache = None
+
     def antigravity_management(self, value):
         adapter = self.adapters.get('antigravity')
         if adapter is None:
             raise ValueError('尚未发现 Antigravity')
         operation = value.get('operation', 'list')
         if operation == 'list' and set(value) <= {'action', 'operation'}:
-            return {**adapter.management(), 'enabled': self.enabled('antigravity')}
+            result = adapter.management()
+            enabled = self.enabled('antigravity')
+            connected = {row['id']: row['connected'] for row in result['surfaces']}
+            return {**result, 'enabled': enabled,
+                    'runtimes': self._antigravity_runtimes(connected) if enabled else []}
         surface, sid = value.get('surface'), value.get('sessionId')
         row = adapter.store.resolve_session(sid)
         if row is None or surface != row['surfaceDirKey']:
@@ -5279,6 +5388,8 @@ class DesktopSessions:
                     raise ValueError('当前接入请在原客户端登录')
                 return self.open_login_client(value.get('provider'))
             return self.client_accounts(value.get('provider'), value)
+        if action == 'antigravity-runtime':
+            return self.antigravity_runtime(value)
         if action == 'antigravity-management':
             return self.antigravity_management(value)
         if action == 'account':
@@ -5526,15 +5637,25 @@ class DesktopWorkspace:
             raise ValueError('会话标识不一致')
         return {'cwd': self.root}
 
-    def workspace(self, sid, action, params):
+    def workspace(self, sid, action, params, *, reader=None):
         from bridge.features.workspace.workspace import operate
-        # HTTP may resolve this object before waiting for an upload body. Check
-        # again under the same gate used by disabling access before any write.
-        with self.manager.locks[self.provider]:
+        def validate():
             self.manager.require_enabled(self.provider)
             if self.epoch is not None and (self.manager.binding_epochs[self.provider] != self.epoch or self.manager.binding_changes[self.provider]):
                 raise BridgeUnavailable('客户端状态已变化，请重试')
-            return operate(self.root, action, params, history_path=self.history_path)
+
+        # HTTP may resolve this object before waiting for an upload body. Keep
+        # the full write under the same gate used by disabling access.
+        with self.manager.locks[self.provider]:
+            validate()
+            if reader is None or action != 'git-status' or self.epoch is None:
+                return operate(self.root, action, params, history_path=self.history_path, reader=reader)
+        # Only the checked read-only scan can overlap. Revalidate its original
+        # binding before releasing a result, including a joined snapshot.
+        result = operate(self.root, action, params, history_path=self.history_path, reader=reader)
+        with self.manager.locks[self.provider]:
+            validate()
+            return result
 
     def terminal(self, sid, owner, action, params):
         from bridge.app.service import Bridge

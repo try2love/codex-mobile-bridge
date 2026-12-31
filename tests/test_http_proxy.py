@@ -139,6 +139,26 @@ class ProxyHTTPTests(unittest.TestCase):
         cookie = 'Cookie: ' + self.server.auth.cookie_name + '=' + token + '\r\n'
         return target, cookie, 'X-CSRF-Token: ' + session['csrf'] + '\r\n'
 
+    def test_suggestion_prompt_accepts_only_local_verified_session_fields(self):
+        target, cookie, csrf = self.session_target()
+        target.suggestion_prompt = MagicMock(return_value={'source': 'codex', 'prompt': 'sample'})
+        self.start()
+        body = {'sessionId': THREAD, 'account': 'a'*64, 'refresh': True}
+        path = '/api/suggestion-prompt'
+        for origin, value, status in [(HOST, {}, 200), (HOST, body, 200), ('other.example.com', body, 403),
+                                      (HOST, {**body, 'generate': True}, 400), (HOST, {**body, 'account': ''}, 400),
+                                      (HOST, {**body, 'refresh': 1}, 400), (HOST, {'url': 'localhost'}, 400)]:
+            payload = json.dumps(value).encode()
+            proof = self.device.sign(self.server, 'https://' + HOST, 'POST', path)
+            headers = (f'Origin: https://{origin}\r\n' + cookie + csrf + 'X-CMB-Device: ' + proof + '\r\n' +
+                       f'Content-Type: application/json\r\nContent-Length: {len(payload)}\r\n')
+            response, result = self.request(self.connect(), headers, payload, method='POST', path=path)
+            self.assertEqual(response.status, status)
+            if status == 200:
+                self.assertEqual(json.loads(result)['source'], 'codex' if value else 'gateway')
+                self.assertIn('no-store', response.getheader('Cache-Control'))
+        target.suggestion_prompt.assert_called_once_with(THREAD, 'a'*64, True, cached=False)
+
     def test_prediction_requires_current_origin_and_exact_turn_body(self):
         target, cookie, csrf = self.session_target()
         target.prediction = MagicMock(return_value={'text': '继续'})

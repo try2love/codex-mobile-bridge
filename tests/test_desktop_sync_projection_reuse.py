@@ -292,6 +292,32 @@ class DesktopProjectionReuseTests(unittest.TestCase):
                         self.assertEqual(after, probe())
                     manager.call.assert_not_called()
 
+    def test_quiet_live_watch_distinguishes_replaced_approvals_and_revocation(self):
+        self.entries = [self.entries[0], self.entries[-1]]
+        for provider in ('antigravity', 'claude', 'zcode', 'deepseek'):
+            with self.subTest(provider=provider), tempfile.TemporaryDirectory(dir='.tmp') as area:
+                path = Path(area).resolve() / 'history.jsonl'
+                path.write_text('unchanged')
+                manager = self.manager(provider, SimpleNamespace(record_path=lambda sid: str(path)))
+                source = manager.call.side_effect
+                state = {'status': 'active', 'requests': [{'id': 'one', 'input': 'private'}]}
+                manager.call.side_effect = lambda *args: {**source(*args), 'session': dict(state)}
+                probe, wait, _ = DesktopSessions.sync_watch_source(manager, provider, 'test')
+                self.addCleanup(wait.close)
+                with patch('bridge.clients.manager.time.monotonic', return_value=10) as now:
+                    page = self.read(manager, 'recent', provider)
+                    before = probe()
+                    self.assertNotIn('private', repr(before))
+                    for pending in ([{'id': 'two'}], []):
+                        state['requests'] = pending
+                        now.return_value += 3
+                        self.assertNotEqual(before, probe())
+                        page = self.read(manager, 'recent', provider,
+                                         known={x['key']: x['version'] for x in page['index']})
+                        self.assertEqual(page['session']['requests'], pending)
+                        self.assertEqual(page['rows'], [])
+                        before = probe()
+
     def test_renderer_only_session_without_saved_record_keeps_watch_fallback(self):
         adapter = SimpleNamespace(record_path=Mock(side_effect=KeyError('no saved record')))
         manager = self.manager('zcode', adapter)

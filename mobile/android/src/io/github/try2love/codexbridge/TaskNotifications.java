@@ -19,7 +19,7 @@ final class TaskNotifications {
   NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
   if (!manager.areNotificationsEnabled()) throw new java.io.IOException("Notifications disabled");
   createChannel(context, channel);
-  String thread = event.optString("threadId"), host = event.optString("host", "local");
+  String thread = event.optString("quotaRoute", event.optString("threadId")), host = event.optString("host", "local");
   String gateway = gatewayIdentity(context, origin);
   // Sequence is unique within a stream and also survives optional FCM delivery.
   String eventId = event.optString("sequence", event.getString("id"));

@@ -30,6 +30,7 @@ except ImportError:
     from bridge.vendor import wsl_tomli as tomllib
 
 from bridge.features.accounts.account import AccountRPC, AccountError, Account
+from bridge.features.accounts.api_balance import ApiBalances
 from bridge.clients.desktop_app import DesktopApp
 from bridge.clients.errors import TaskStateUnavailable, TaskAuditIncomplete
 from bridge.features.accounts.models import model_catalog, model_ids, valid_model_id
@@ -225,6 +226,7 @@ class Accounts:
         self.lock = threading.RLock()
         self.gate = OperationGate()
         self.api_models_locks = {}
+        self.api_balances = ApiBalances()
         self.api_model_store = ModelStore(bridge.data_dir)
         self.saved_model_catalogs = {}
         self.api_model_refreshing = set()
@@ -354,8 +356,15 @@ class Accounts:
                 revision = self.management_revision(self.info.source_stamp())
             except OSError:
                 revision = ''
-            return {'managementRevision': revision,
+            login = copy.deepcopy(self.info.current_login())
+            if login:
+                source = next((row for row in self.index['accounts'] if row['id'] == login['id']), None)
+                if not source:
+                    source = {**login, 'tokenOwner': ((self.info.identity or {}).get('login') or {}).get('owner')}
+                login.update(self.monitor.quota_marker(source))
+            return {'managementRevision': revision, 'apiBalance': True,
                     'accounts': [{**{k: row[k] for k in ('id', 'name', 'kind', 'email', 'planType', 'baseUrl', 'model') if k in row},
+                                  **self.monitor.quota_marker(row),
                                   'details': copy.deepcopy(self.info.public_details(row['id']))}
                                  for row in self.index['accounts']],
                     'activeId': current.get('id'), 'activeVerified': verified, 'current': current, 'blockers': self.blockers(),
@@ -364,7 +373,7 @@ class Accounts:
                     'scopeLabel': getattr(self.bridge, 'host_label', '此电脑'), 'codexHome': str(self.home),
                     'canManageDesktop': not self.independent, 'switch': self.desktop_operation_status(),
                     'desktopRuntime': self.desktop_runtime_status(),
-                    'loginAccount': copy.deepcopy(self.info.current_login()),
+                    'loginAccount': login,
                     'resetDynamicEnabled':self.reset_dynamic_enabled,
                     'geminiResetEnabled':self.gemini_reset_enabled,
                     'globalReset':self.reset_forecast.status() if self.reset_dynamic_enabled else None,
@@ -1046,6 +1055,8 @@ class Accounts:
     def account(self, value):
         """Operate one login without changing the desktop's active connection."""
         action = value.get('operation', 'read')
+        if action == 'balance':
+            return self.api_balances.query(value, self._balance_credentials)
         if action not in ('read', 'consume') or set(value) - {'action', 'id', 'operation', 'refresh', 'confirmed', 'requestId', 'accountKey', 'creditId'}:
             raise ValueError('账号重置请求包含不支持的字段')
         if action == 'read':
@@ -1067,6 +1078,27 @@ class Accounts:
         with self.gate, self.lock:
             self.assert_editable()
             self.bridge.set_ssh_enabled(**value)
+
+    def _balance_credentials(self, identifier):
+        with self.lock:
+            self.check_ready()
+            if identifier is None:
+                if self.management()['external']:
+                    return {}
+                if self.active_matches():
+                    identifier = self.index['activeId']
+            if identifier is not None:
+                row = self.row(identifier)
+                if row['kind'] != 'api':
+                    raise ValueError('请选择已保存的 API 接入')
+                base, key = self.api_credentials(row)
+                return {'baseUrl': base, 'apiKey': key}
+        # Resolve the active profile on explicit demand, including unsaved
+        # connections. Do not reuse another login's monitor snapshot.
+        identity = self.info.read_identity(for_import='api')
+        if identity.get('kind') != 'api':
+            raise ValueError('账号身份已变化，请刷新列表')
+        return {'baseUrl': identity['baseUrl'], 'apiKey': identity['key']}
 
     def control(self, value):
         action = value.get('action', 'list')

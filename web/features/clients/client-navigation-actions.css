@@ -1,6 +1,6 @@
 
 
-.connected-computer{border:0;background:transparent;border-radius:0}.connected-computer:hover{background:var(--surface)}
+.connected-computer{border:0;background:transparent;border-radius:0}@media(hover:hover){.connected-computer:hover{background:var(--surface)}}
 
 .no-enabled-client>#main{visibility:hidden}
 

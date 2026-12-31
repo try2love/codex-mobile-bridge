@@ -9,6 +9,7 @@ import uuid
 from pathlib import Path
 
 from bridge.features.network.cloud_crypto import decode_key, encrypt_preview, exact_origin
+from bridge.features.notifications.providers import QUOTA_KINDS
 
 
 class CloudNotifications:
@@ -83,7 +84,7 @@ class CloudNotifications:
         enabled = snapshot.get('enabled') is True
         for event in snapshot['events'][-200:]:
             created, sequence = event.get('createdAt'), event.get('sequence')
-            if (not enabled or event.get('kind') not in ('request', 'completion') or type(sequence) is not int
+            if (not enabled or event.get('kind') not in ('request', 'completion', *QUOTA_KINDS) or type(sequence) is not int
                     or not isinstance(created, (int, float)) or not now - 3600 < created <= now + 1
                     or not isinstance(event.get('id'), str) or not 0 < len(event['id']) <= 256):
                 continue

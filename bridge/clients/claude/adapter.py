@@ -1,9 +1,12 @@
 """Claude Code/Cowork adapter over the Desktop renderer's signed file bridge."""
 import asyncio
 import base64
+from concurrent.futures import CancelledError as FutureCancelledError
 import json
+import math
 import re
 import secrets
+import subprocess
 import sys
 import tempfile
 import threading
@@ -16,9 +19,10 @@ from bridge.clients.claude.setup import inspect_installation, console_source, de
 from bridge.clients.errors import BridgeUnavailable, HistoryPageTooLarge, ResumePreflightBlocked
 from bridge.features.accounts.models import supports_effort, valid_effort
 from bridge.features.sessions.stream_json import JsonReader, JsonStream
+from bridge.features.sessions.changes import pending_marker
 from bridge.clients.file_mentions import file_mentions
 from bridge.features.sessions.create import ArchiveNotSent
-from bridge.clients.claude.mailbox import FileDesktop, MAX_REQUEST, CONNECTOR_REVISION, workspace_trust_rejection
+from bridge.clients.claude.mailbox import FileDesktop, MAX_REQUEST, CONNECTOR_REVISION, ModelRequestFailed, workspace_trust_rejection
 from bridge.clients.claude.cli_session import ClaudeCli, project_account_identity, _skill_catalog, _skill_message, _supports_compact
 from bridge.clients.claude.remote import RemoteClaudeCli
 from bridge.app.lifecycle import private_json
@@ -26,6 +30,17 @@ from bridge.platforms.windows import session as windows_session
 from bridge.platforms.windows.session import DesktopUnavailable
 
 DESKTOP_WAIT_STATES = {'needs-screen-saver', 'needs-unlock', 'needs-desktop'}
+
+
+# Unknown actions and every operation with a possible write stay fenced.
+READ_ONLY_ACTIONS = frozenset({
+    'list', 'detail', 'catalog', 'projects', 'account', 'archive-state',
+    'record-location', 'watch-activity', 'image',
+})
+
+
+def read_only_action(action, body=None):
+    return action in READ_ONLY_ACTIONS or (action == 'access' and 'mode' not in (body or {}))
 
 
 def _rejected(result):
@@ -124,12 +139,16 @@ class Claude:
         self.thread = None
         self.discovery = {}
         self.setup_lock = threading.RLock()
+        self.renderer_lock = threading.Lock()
         self.setup_thread = None
         self.setup_mode = None
         self.setup_cancel = threading.Event()
         self.pending_calls = set()
+        self.pending_reads = set()
         self.reconnecting = False
         self.connection_probe_failed = False
+        self.renderer_owner = None
+        self.probe_after = 0
         discovery_path = self.directory/'discovery.json'
         if discovery_path.exists():
             try:
@@ -372,11 +391,13 @@ class Claude:
         old_monitor = None
         background_monitor = False
         with self.setup_lock:
+            if self.desktop and self.desktop.connected:
+                self._renderer_current(self.desktop)
             if existing_only or self.desktop or self.pending_calls:
                 self._assert_reconnect_idle()
             if self.setup_cancel.is_set() and self.setup_thread:
                 old_monitor = self.setup_thread
-            if self.status()['connected']:
+            if self.status(recover=False)['connected']:
                 if not restart:
                     return self.status()
                 if any(row.get('status') in ('active', 'running', 'waiting') or row.get('requests')
@@ -435,10 +456,24 @@ class Claude:
         self._setup_state(result.get('setupState', 'failed'), result.get('reason', 'Claude 连接未就绪'))
         return False
 
-    def _assert_reconnect_idle(self):
+    def _prune_calls(self):
         self.pending_calls = {call for call in self.pending_calls if not call.done()}
+        self.pending_reads.intersection_update(self.pending_calls)
+
+    def _assert_reconnect_idle(self):
+        self._prune_calls()
         if self.desktop:
             self.desktop.read()  # A late signed success may settle an earlier write.
+        if self.pending_reads and self.desktop and not self.desktop.connected:
+            # Timeouts describe callers, not the fate of a dispatched write.
+            # Drop only known reads from the lost renderer. Its file writer
+            # may still own the lock after the caller future is cancelled.
+            for read in tuple(self.pending_reads):
+                read.cancel()
+            self._prune_calls()
+            until = time.monotonic() + 1
+            while not self.pending_calls and self.desktop.lock.locked() and time.monotonic() < until:
+                time.sleep(.01)
         if (self.pending_calls or self.desktop and
                 (self.desktop.lock.locked() or self.desktop.unconfirmed_mutations)):
             raise ValueError('Claude 仍有未确认的请求，请先在电脑端检查结果；如需重新建立连接，请在电脑端操作')
@@ -468,8 +503,8 @@ class Claude:
             if sys.platform == 'darwin' and not foreground:
                 if cancel.is_set() or cancel is not self.setup_cancel:
                     return
-                if self.desktop and self.desktop.connected:
-                    if force_console:
+                if self.desktop and self.desktop.connected and self._renderer_current(self.desktop):
+                    if force_console or self.connection_probe_failed:
                         try:
                             self.check_connection(_reconnect_probe=True)
                         except BridgeUnavailable:
@@ -484,7 +519,8 @@ class Claude:
                 # Only the current renderer revision can recover without UI.
                 # Older injectors may follow the generation, but connected
                 # stays false until native setup loads this runtime's source.
-                if self.desktop and self.desktop.connected and not restart and not force_console:
+                if (self.desktop and self.desktop.connected and not restart and not force_console
+                        and self._renderer_current(self.desktop) and not self.connection_probe_failed):
                     self._attempt_state(cancel, 'connected', '桌面连接可用')
                     return
                 if existing_only:
@@ -666,9 +702,77 @@ class Claude:
                 private_json(self.directory/'discovery.json', self.discovery)
             return self.status()
 
-    def status(self):
-        connected = bool(self.desktop and self.desktop.connected and not self.setup_cancel.is_set()
-                         and not self.connection_probe_failed)
+    def _renderer_current(self, desktop):
+        # This fence can reject stale evidence, never grant access on its own.
+        if sys.platform != 'darwin' or self.native_descriptor is None:
+            return True
+        with self.renderer_lock:
+            return self._check_renderer_owner(desktop)
+
+    def _check_renderer_owner(self, desktop):
+        from bridge.clients.lifecycle import desktop_owner
+        previous = self.renderer_owner
+        try:
+            owner = desktop_owner(self.native_descriptor(), previous)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            # Ambiguous profiles cannot authorize dispatch or retire a write.
+            return False
+        if desktop is not self.desktop:
+            return False
+        self.renderer_owner = owner
+        # A heartbeat from the same clock tick as a missing owner is stale.
+        boundary = owner[1] if owner else math.nextafter(time.time(), math.inf)
+        desktop.resume_after = max(desktop.resume_after, boundary)
+        if not owner or not desktop.connected or previous and previous != owner:
+            self.connection_probe_failed = True
+        return bool(owner and desktop.connected)
+
+    def _observe_connection(self, *, recover):
+        desktop = self.desktop
+        if not desktop or self.setup_cancel.is_set() or not desktop.connected:
+            return False
+        if sys.platform != 'darwin' or self.native_descriptor is None:
+            return not self.connection_probe_failed
+        # A caller can still hold setup_lock when dispatch runs on the RPC loop.
+        # A healthy renderer needs only the process identity check, not setup.
+        if not self._renderer_current(desktop) or desktop is not self.desktop or self.setup_cancel.is_set():
+            return False
+        if not self.connection_probe_failed:
+            return True
+        if not recover or not self.setup_lock.acquire(blocking=False):
+            return False
+        try:
+            if (desktop is not self.desktop or self.setup_cancel.is_set() or not self.connection_probe_failed
+                    or self.discovery.get('autoConnect') is not True or self.reconnecting
+                    or self.setup_thread and self.setup_thread.is_alive() or desktop.lock.locked()
+                    or desktop.unconfirmed_mutations or desktop.read().get('timestamp', 0) <= self.probe_after):
+                return False
+            self._prune_calls()
+            if not self.pending_calls:
+                self.reconnecting = True
+                self.setup_mode = 'probe'
+                self.setup_thread = threading.Thread(target=self._recover_renderer,
+                                                     args=(desktop, self.setup_cancel), daemon=True)
+                self.setup_thread.start()
+            return False
+        finally:
+            self.setup_lock.release()
+
+    def _recover_renderer(self, desktop, cancel):
+        try:
+            with self.setup_lock:
+                if (self.desktop is not desktop or cancel is not self.setup_cancel or cancel.is_set()
+                        or desktop.unconfirmed_mutations or not self._renderer_current(desktop)):
+                    return
+            self.check_connection(_reconnect_probe=True)
+        except BridgeUnavailable:
+            pass
+        finally:
+            with self.setup_lock:
+                self.reconnecting = False
+
+    def status(self, *, recover=True):
+        connected = self._observe_connection(recover=recover)
         result = {**self.discovery, 'connected': connected, 'configured': connected,
                   'capabilities': self.desktop.capabilities if self.desktop else {}}
         if connected:
@@ -702,15 +806,10 @@ class Claude:
 
     def desktop_listing(self):
         """Read Desktop sessions without scanning Claude Code CLI history."""
-        if self.loop is None or self.desktop is None or not self.desktop.connected or self.setup_cancel.is_set():
+        if self.loop is None or not self._observe_connection(recover=True):
             raise BridgeUnavailable('Claude Desktop 未连接')
-        future = self._submit_call(lambda: self.listing())
-        try:
-            return future.result(timeout=100)
-        finally:
-            if future.done():
-                with self.setup_lock:
-                    self.pending_calls.discard(future)
+        future = self._submit_call(lambda: self.listing(), read_only=True)
+        return self._call_result(future, 100)
 
     def session_capabilities(self, kind):
         methods = self.desktop.capabilities.get(kind, [])
@@ -852,8 +951,10 @@ class Claude:
                 return {'projects': [{key: value for key, value in row.items()
                                       if key not in ('origin', 'alias')} for row in cli_projects],
                         'createRequiresMessage': True}
-        if not self.status()['connected']:
-            raise BridgeUnavailable(self.status()['reason'])
+        status = self.status()
+        if not status['connected']:
+            error = BridgeUnavailable if read_only_action(action, body) else ResumePreflightBlocked
+            raise error(status.get('reason') or 'Claude 连接已中断，请点击连接重试')
         if action == 'account':
             return await self.desktop.call('code', 'mobileAccount')
         if action in ('projects', 'create'):
@@ -897,7 +998,7 @@ class Claude:
             if fresh['id'] != sid:
                 raise BridgeUnavailable('Claude 会话身份已变化，请刷新后重试')
             if action == 'watch-activity':
-                return {'status': fresh['status'], 'requests': bool(fresh.get('requests'))}
+                return {'status': fresh['status'], 'requests': pending_marker(fresh.get('requests'))}
             return {'path': await asyncio.to_thread(metadata_record_path, self.discovery.get('dataHome'), kind, native)}
         if action == 'image':
             if 'mobileImage' not in self.desktop.capabilities.get(kind, []):
@@ -1092,8 +1193,21 @@ class Claude:
             offered = {item['id'] for item in catalog['models']} if known else set()
             change_model = not model.same_selection(identifier, row.get('model'), offered)
             unconfirmed = '桌面未确认模型设置，请刷新后检查'
-            if change_model and _rejected(await self.desktop.call(kind, 'setModel', native, identifier)):
-                raise BridgeUnavailable(unconfirmed)
+            if change_model:
+                desktop, owner = self.desktop, self.renderer_owner
+                try:
+                    if _rejected(await desktop.call(kind, 'setModel', native, identifier)):
+                        raise BridgeUnavailable(unconfirmed)
+                except ModelRequestFailed as exc:
+                    # Only the rejected model change can be settled. A read is
+                    # never a receipt for an unrelated send, approval or timeout.
+                    observed = model.session(kind, await desktop.call(kind, 'getSession', native))
+                    if (observed['id'] != sid or not row.get('model') or observed.get('model') != row['model']
+                            or desktop is not self.desktop or not self._observe_connection(recover=False)
+                            or owner != self.renderer_owner):
+                        raise
+                    desktop.unconfirmed_mutations.discard(exc.seq)
+                    return {'status': 'blocked', 'id': body.get('id'), 'message': str(exc)}
             if 'effort' in body and (change_model or not body['effort'] or effort != row.get('effort')):
                 if _rejected(await self.desktop.call(kind, 'setEffort', native, effort)):
                     raise BridgeUnavailable(unconfirmed)
@@ -1205,31 +1319,42 @@ class Claude:
                                      if row['key'] == (body or {}).get('projectKey')), None)
                 if selected:
                     return self.create_cli(selected, body or {})
-            raise BridgeUnavailable(self.status()['reason'])
-        future = self._submit_call(lambda: self.dispatch(action, sid, body or {}))
+            error = BridgeUnavailable if read_only_action(action, body) else ResumePreflightBlocked
+            raise error(self.status().get('reason') or 'Claude 连接已中断，请点击连接重试')
+        future = self._submit_call(lambda: self.dispatch(action, sid, body or {}),
+                                   read_only=read_only_action(action, body))
+        return self._call_result(future, timeout)
+
+    def _call_result(self, future, timeout):
         try:
             return future.result(timeout=timeout)
+        except FutureCancelledError:
+            raise BridgeUnavailable('Claude 正在重新连接，请稍后再试') from None
         finally:
             if future.done():
                 with self.setup_lock:
-                    self.pending_calls.discard(future)
+                    self._prune_calls()
 
-    def _submit_call(self, operation, *, _reconnect_probe=False):
+    def _submit_call(self, operation, *, _reconnect_probe=False, read_only=False):
         with self.setup_lock:
             if self.reconnecting and not _reconnect_probe:
                 raise BridgeUnavailable('Claude 正在重新连接，请稍后再试')
             # Prune on caller threads. A loop-thread done callback taking this
             # lock could deadlock prepare(), which waits for loop.initialize.
-            self.pending_calls = {call for call in self.pending_calls if not call.done()}
+            self._prune_calls()
             future = asyncio.run_coroutine_threadsafe(operation(), self.loop)
             self.pending_calls.add(future)
+            if read_only:
+                self.pending_reads.add(future)
             return future
 
     def check_connection(self, *, _reconnect_probe=False):
         """Probe the current connector without resetting it or replaying work."""
         if self.loop is None or self.desktop is None:
-            raise BridgeUnavailable(self.status()['reason'])
+            raise BridgeUnavailable(self.status().get('reason') or 'Claude 连接已中断，请点击连接重试')
         desktop = self.desktop
+        owner = self.renderer_owner
+        cancel = self.setup_cancel
         async def probe():
             if self.desktop is not desktop or self.setup_cancel.is_set():
                 raise BridgeUnavailable('Claude Desktop 文件桥接已断开；操作结果可能不确定')
@@ -1244,20 +1369,23 @@ class Claude:
             raise BridgeUnavailable('Claude Desktop 文件桥接未连接或不支持此操作')
         # Only this fixed read probe may run while native reconnection owns the
         # mailbox. Normal dispatch remains blocked until recovery is verified.
-        future = self._submit_call(probe, _reconnect_probe=_reconnect_probe)
+        future = self._submit_call(probe, _reconnect_probe=_reconnect_probe, read_only=True)
         try:
-            future.result(timeout=5)
-            self.connection_probe_failed = False
+            self._call_result(future, 5)
+            with self.setup_lock:
+                if (self.desktop is not desktop or cancel is not self.setup_cancel or cancel.is_set()
+                        or not self._renderer_current(desktop) or owner and owner != self.renderer_owner):
+                    raise BridgeUnavailable('Claude 连接已变化')
+                self.connection_probe_failed = False
         except Exception as exc:
             # A timed-out probe may still be writing via to_thread. Keep its
             # future and mailbox lock until that writer and its bounded RPC
             # finish, so a late read cannot overwrite the next request.
-            self.connection_probe_failed = True
+            with self.setup_lock:
+                if self.desktop is desktop and self.setup_cancel is cancel:
+                    self.connection_probe_failed = True
+                    self.probe_after = time.time()
             raise BridgeUnavailable('Claude 桌面连接暂未响应，请检查电脑端状态后重试；未重启客户端') from exc
-        finally:
-            if future.done():
-                with self.setup_lock:
-                    self.pending_calls.discard(future)
 
     def close(self):
         self.cli.close()

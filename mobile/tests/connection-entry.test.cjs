@@ -16,7 +16,14 @@ test('initial native connection deadline shows a retry path for a document stall
  const [[deadline,ms]]=f.pending;assert.equal(ms,30000);assert.deepEqual(f.calls,[]);
  deadline();assert.equal(f.scope.connectionDeadline,null);
  assert.deepEqual(f.calls,[['error','https://computer/',true]]);
- assert.match(method(android,'void showConnectionError('),/if\(automatic\)offlinePages\.list\(address,true,current,\(\)->recoverConnection\(url\)\)/);
+ assert.match(method(android,'void showConnectionError('),/if\(automatic\)\{[\s\S]*pendingEntryRecovery=\(\)->recoverEntry\(address,url,current\)/);
+ const retry=method(android,'private void recoverEntry(');
+ assert.match(retry,/offlinePages\.list\(address,true,visible,/);
+ assert.match(retry,/d==null\)recoverConnection\(url\)/);
+ assert.match(retry,/!offlineBridge\.networkAvailable\(\)/);
+ for(const code of [retry,method(ios,'private func recoverFailedEntry(')]){
+  for(const rule of ['channelTicket','manual','pair=','login=password','moveChannel','offline'])assert.ok(code.includes(rule),rule);
+ }
 });
 test('entry watchdog cannot update another computer, and document commit cancels its timer',()=>{
  for(const invalidate of [scope=>scope.generation++,scope=>scope.web={}]){
@@ -24,6 +31,44 @@ test('entry watchdog cannot update another computer, and document commit cancels
  }
  const f=fixture();f.scope.watchConnection('https://computer/',f.scope.web,4);f.scope.cancelConnectionDeadline();assert.equal(f.pending.size,0);assert.equal(f.scope.connectionDeadline,null);
  assert.match(method(android,'public void onPageCommitVisible('),/view==web&&!navigationFailed&&GatewayURL.sameOrigin\(target,pageOrigin\).*cancelConnectionDeadline\(\)/s);
+});
+test('saved homes can show cached chat early only while their original navigation is pending',()=>{
+ const open=method(android,'private void openDocument('),watch=method(android,'void watchSavedEntry(');
+ assert.ok(open.indexOf('saved().contains(base)')<open.indexOf('saved.add(origin)'));
+ assert.ok(open.includes('grant==null&&saved().contains(base)&&url.equals((local==null?base:local)+"/")'));
+ assert.match(open,/if\(savedHome\)watchSavedEntry\(base,url,web,generation\)/);
+ assert.match(watch,/ticket==generation&&resumed&&web==view.*connectionDeadline==deadline.*!passwordLoginPending&&!cloudView/s);
+ assert.match(watch,/watchSavedArchive\(address,pending,.*view\.stopLoading\(\).*showConnectionError/s);
+ const iosOpen=method(ios,'private func connect(');
+ assert.match(iosOpen,/cloud == nil && saved\.contains\(address\) && url\.absoluteString == address \+ "\/"/);
+ assert.match(iosOpen,/if savedHome.*watchSavedArchive.*self\.web === web.*self\.requestedRoute == url/s);
+ const androidResume=method(android,'void reconnectOffline(');
+ assert.match(androidResume,/!"manual".*for\(String route:enabled\).*confirm.accept.*!address.equals\(route\)&&"manual".*connect\(destination,anchor\)/s);
+ assert.match(method(ios,'private func reconnectOffline('),/resumeAllowed\(id\).*self\.offlineReader === reader.*self\.readerAddress == address/s);
+});
+test('saved route probes allow reading before the retry deadline and lose authority to the reader',()=>{
+ const opening=method(android,'private void openComputer(String address,String suffix,boolean userRequested)');
+ assert.match(opening,/targets\.contains\(address\).*"\/"\.equals\(suffix\).*watchSavedArchive/s);
+ assert.match(opening,/current=\(\)->visible\.getAsBoolean\(\)&&!offlinePages\.showing\(\)/);
+ assert.match(opening,/watchSavedArchive\(.*bindingUnchanged.getAsBoolean\(\).*offlinePages\.list\(address,true,visible/s);
+ const paired=method(ios,'private func openComputer(');
+ assert.match(paired,/targets\.contains\(address\).*url\.absoluteString == address \+ "\/".*watchSavedArchive.*web == nil.*bindingRevision == revision/s);
+ const watch=method(ios,'private func watchSavedArchive(');
+ assert.match(watch,/connectionDeadline === deadline.*account\.status == "valid".*archive\.hasContent.*connectionDeadline === deadline.*deadline\.perform\(\)/s);
+});
+test('early archive lookup yields to route success, background and changed login even after disk access starts',()=>{
+ const fn=method(android,'void watchSavedArchive(').replaceAll('()->','()=>').replaceAll('pending.getAsBoolean()','pending()').replaceAll('show.run()','show()');
+ for(const stage of ['show','already closed','changed during read','no history']){
+  const f=fixture();let current=true,read,shown=0;
+  Object.assign(f.scope,{address:'saved',pending:()=>current,show:()=>shown++,offlinePages:{whenReadable:(address,done)=>{assert.equal(address,'saved');read=done;}}});
+  vm.runInContext('(function(){'+fn+'})()',f.scope);
+  const [[timer,ms]]=[...f.pending];assert.equal(ms,4000);
+  if(stage==='already closed')current=false;
+  timer();assert.equal(!!read,stage!=='already closed');
+  if(stage==='changed during read')current=false;
+  if(stage!=='no history')read?.();
+  assert.equal(shown,Number(stage==='show'));
+ }
 });
 test('matching retained bindings bypass the network queue and recovery retains every identity guard',()=>{
  const entry=method(android,'void loadWithRecovery(');
@@ -68,7 +113,7 @@ test('Android offline reader separates the local document from live gateway navi
  assert.match(method(pages,'private void open('),/setAllowFileAccess\(false\).*setAllowContentAccess\(false\).*setBlockNetworkLoads\(true\)/s);
  assert.match(method(pages,'private boolean current('),/readerDocument\(item.view.getUrl\(\)\)/);
  assert.match(method(pages,'private static boolean readerDocument('),/getEncodedAuthority\(\).*getEncodedPath|path=url.getEncodedPath\(\).*getEncodedAuthority\(\)/s);
- assert.match(method(pages,'void networkChanged()'),/window\.OfflineChatReader\.reconnect\(\)/);
+ assert.match(method(pages,'void networkChanged()'),/window\.OfflineChatReader\.recover\(\)/);
  assert.match(method(pages,'private void request('),/listing\)\{item\.sessionId="";item\.anchor=null;\}/);
  assert.match(method(pages,'void pause()'),/visibility\+\+.*View\.INVISIBLE/s);
  assert.match(method(pages,'void resume()'),/readAccount\(archive,item\).*account==null.*setVisibility\(View\.VISIBLE\)/s);

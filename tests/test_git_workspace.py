@@ -70,6 +70,53 @@ class GitWorkspaceTests(unittest.TestCase):
         self.git('add', 'big')
         self.assertEqual(self.diff('big', 'staged')['kind'], 'large')
 
+    def test_diff_versions_validate_only_matching_inputs_and_never_replace_write_checks(self):
+        self.baseline()
+        target = self.root / 'hello.txt'
+        target.write_text('staged\n'); self.git('add', 'hello.txt')
+        target.write_text('working\n')
+        other = self.root / 'other.txt'; other.write_text('second\n')
+        git = GitWorkspace(self.work)
+        initial = git.status()
+        self.assertNotIn('keptDiffs', initial)
+        with patch.object(git, 'status', side_effect=AssertionError('full status for a diff')):
+            staged = git.diff('hello.txt', 'staged', versioned=True)
+            working = git.diff('hello.txt', 'unstaged', versioned=True)
+            untracked = git.diff('other.txt', 'untracked', versioned=True)
+        versions = [item['diffVersion'] for item in (staged, working, untracked)]
+        self.assertEqual(len(set(versions)), 3)
+        self.assertNotIn('diffVersion', self.diff('hello.txt', 'unstaged'))
+        self.assertEqual(git.status(known_diffs=versions), {**initial, 'keptDiffs': sorted(versions)})
+        other.write_text('now changed\n')
+        changed = git.status(known_diffs=versions)
+        self.assertEqual(changed['keptDiffs'], sorted(versions[:2]))
+        with self.assertRaisesRegex(ValueError, '仓库已发生变化'):
+            git.mutate('stage', initial['version'], 'other.txt', known_diffs=versions)
+        result = git.mutate('stage', changed['version'], 'other.txt', limit=200, known_diffs=versions)
+        self.assertEqual(result['state']['keptDiffs'], sorted(versions[:2]))
+        target.write_text('modified working copy\n')
+        self.assertEqual(git.status(known_diffs=versions)['keptDiffs'], versions[:1])
+        self.git('add', 'hello.txt')
+        self.assertEqual(git.status(known_diffs=versions)['keptDiffs'], [])
+
+    def test_versioned_diff_preserves_rename_and_subproject_boundaries(self):
+        child = self.root / 'nested'; child.mkdir()
+        (child / 'inside.txt').write_text('before\n')
+        self.baseline()
+        self.git('mv', 'nested/inside.txt', 'nested/moved.txt')
+        self.git('mv', 'hello.txt', 'nested/new.txt')
+        git = GitWorkspace(Workspace(child))
+        rename = git.diff('moved.txt', 'staged', versioned=True)
+        self.assertEqual(rename['oldPath'], 'inside.txt')
+        self.assertTrue(rename['metadataOnly'])
+        added = git.diff('new.txt', 'staged', versioned=True)
+        self.assertIsNone(added['oldPath'])
+        self.assertNotIn('-first', added['text'])
+        tags = [item['diffVersion'] for item in (rename, added)]
+        self.assertEqual(git.status(known_diffs=tags)['keptDiffs'], sorted(tags))
+        with self.assertRaises(PermissionError):
+            git.diff('../hello.txt', 'staged', versioned=True)
+
     def test_rename_delete_and_intent_to_add(self):
         self.baseline(); self.git('mv', 'hello.txt', 'renamed.txt')
         entry = self.status()['entries'][0]; self.assertEqual(entry['oldPath'], 'hello.txt')
@@ -176,8 +223,15 @@ class GitWorkspaceTests(unittest.TestCase):
             with contextlib.redirect_stdout(output): exec(compile(source, '<remote-git>', 'exec'), {})
             return json.loads(output.getvalue())
         with patch('bridge.app.service.ssh_read', side_effect=execute):
-            self.assertEqual(Bridge.workspace(bridge, support.THREAD, 'git-status', {})['branch'], 'main')
-            self.assertIn('+remote change', Bridge.workspace(bridge, support.THREAD, 'git-diff', {'path': 'hello.txt', 'section': 'unstaged'})['text'])
+            read = lambda action, **options: Bridge.workspace(bridge, support.THREAD, action, options)
+            status = read('git-status', view='1')
+            self.assertEqual(status['branch'], 'main')
+            diff = read('git-diff', path='hello.txt', section='unstaged', versioned=True)
+            self.assertIn('+remote change', diff['text'])
+            same = read('git-status', view=status['viewVersion'], known_diffs=[diff['diffVersion']])
+            self.assertTrue(same['unchanged'])
+            self.assertEqual(same['keptDiffs'], [diff['diffVersion']])
+            self.assertIn('+first', read('git-commit', revision=status['commit'], first_diff=True)['firstDiff']['text'])
 
     def mutate(self, action, **params):
         return GitWorkspace(self.work).mutate(action, self.status()['version'], **params)
@@ -256,6 +310,71 @@ class GitWorkspaceTests(unittest.TestCase):
         with self.assertRaises(ValueError): work.historical_diff(tip['id'], 'hello.txt')
         with self.assertRaises(ValueError): work.commit_detail('--all')
         self.assertEqual(len(work.branches()['branches']), 2)
+
+    def test_conditional_views_validate_fresh_status_and_do_not_mask_stale_mutations(self):
+        self.baseline()
+        (self.root / 'hello.txt').write_text('pending\n')
+        patch_info = operate(str(self.root), 'git-diff', {'path': 'hello.txt', 'section': 'unstaged', 'versioned': True})
+        tag = patch_info['diffVersion']
+        for action in ('git-status', 'git-history', 'git-branches'):
+            first = operate(str(self.root), action, {'view': '1'})
+            previous = first.pop('viewVersion')
+            self.assertEqual(first, operate(str(self.root), action, {}))
+            extra = {'known_diffs': [tag]} if action == 'git-status' else {}
+            expected = {'keptDiffs': [tag], 'version': first['version']} if extra else {}
+            self.assertEqual(operate(str(self.root), action, {'view': previous, **extra}),
+                             {'viewVersion': previous, 'unchanged': True, **expected})
+        status = operate(str(self.root), 'git-status', {'view': '1'})
+        (self.root / 'hello.txt').write_text('another revision\n')
+        same_rows = operate(str(self.root), 'git-status', {'view': status['viewVersion'], 'known_diffs': [tag]})
+        self.assertTrue(same_rows['unchanged'])
+        self.assertNotIn('entries', same_rows)
+        self.assertNotEqual(same_rows['version'], status['version'])
+        self.assertEqual(same_rows['keptDiffs'], [])
+        (self.root / 'hello.txt').write_text('pending\n')
+        tag = operate(str(self.root), 'git-diff', {'path': 'hello.txt', 'section': 'unstaged', 'versioned': True})['diffVersion']
+        (self.root / 'new.txt').write_text('another file\n')
+        changed = operate(str(self.root), 'git-status', {'view': status['viewVersion'], 'known_diffs': [tag]})
+        self.assertNotEqual(status['viewVersion'], changed['viewVersion'])
+        self.assertEqual(changed['keptDiffs'], [tag])
+        with self.assertRaisesRegex(ValueError, '仓库已发生变化'):
+            operate(str(self.root), 'git-action', {'version': status['version'], 'action': 'stage-all'})
+
+    def test_combined_branch_read_uses_one_status_and_detects_ref_only_changes(self):
+        self.baseline()
+        options = {'limit': 200, 'view': '1', 'include_branches': True}
+        with patch.object(GitWorkspace, 'require_repository', side_effect=AssertionError('second status')):
+            combined = operate(str(self.root), 'git-status', options)
+        self.assertEqual(combined['branches'], operate(str(self.root), 'git-branches', {})['branches'])
+        self.git('branch', 'second')
+        refreshed = operate(str(self.root), 'git-status', {**options, 'view': combined['viewVersion']})
+        self.assertEqual(len(refreshed['branches']), 2)
+        self.assertNotEqual(refreshed['viewVersion'], combined['viewVersion'])
+
+    def test_commit_can_include_first_scoped_diff_from_the_same_tree(self):
+        child = self.root / 'sub'; child.mkdir()
+        (child / 'one.txt').write_text('inside\n')
+        (child / 'two.txt').write_text('second\n')
+        self.baseline()
+        revision = self.git('rev-parse', 'HEAD').stdout.decode().strip()
+        git = GitWorkspace(Workspace(child))
+        legacy = git.commit_detail(revision)
+        self.assertNotIn('firstDiff', legacy)
+        with patch.object(git, 'run', wraps=git.run) as run:
+            detail = git.commit_detail(revision, first_diff=True)
+            self.assertEqual(sum(c.args[0][0] == 'diff-tree' for c in run.call_args_list), 1)
+        first = detail.pop('firstDiff')
+        self.assertEqual(legacy, detail)
+        self.assertEqual(first, git.historical_diff(revision, 'one.txt'))
+        self.assertIn('+inside', first['text'])
+        with self.assertRaises(ValueError):
+            git.historical_diff(revision, 'hello.txt')
+        with patch.object(git, 'blob', side_effect=ValueError('unavailable')):
+            self.assertEqual(git.commit_detail(revision, first_diff=True), {**legacy, 'firstDiffError': 'unavailable'})
+        self.git('commit', '--allow-empty', '-qm', 'empty')
+        empty = git.commit_detail(self.git('rev-parse', 'HEAD').stdout.decode().strip(), first_diff=True)
+        self.assertEqual(empty['entries'], [])
+        self.assertNotIn('firstDiff', empty)
 
     def test_history_remains_available_when_worktree_status_exceeds_output_limit(self):
         self.baseline()
@@ -352,6 +471,54 @@ class GitHttpTests(unittest.TestCase):
         connection = http.client.HTTPConnection('127.0.0.1', self.port)
         connection.request('GET', '/git-panel.js'); response = connection.getresponse()
         self.assertEqual(response.status, 200); self.assertIn(b'class GitPanel', response.read()); connection.close()
+
+    def test_first_diff_is_opt_in_and_object_ids_are_never_forwarded(self):
+        auth = self.login()
+        revision = 'b' * 40
+        for query, extra in (('', {}), ('&firstDiff=true&oldId=fake&newId=fake', {'first_diff': True})):
+            self.assertEqual(self.request('GET', self.path + 'git-commit?revision=' + revision + query, headers=auth)[0], 200)
+            self.assertEqual(self.calls[-1][1:], ('git-commit', {'revision': revision, **extra}))
+
+    def test_workspace_validators_follow_all_desktop_and_explicit_entry_routes(self):
+        auth = self.login()
+        routes = []
+        def workspace(provider, sid, **options):
+            routes.append((provider, sid))
+            return SimpleNamespace(identifier=support.THREAD, workspace=self.server.bridge.workspace)
+        manager = SimpleNamespace(workspace_bridge=workspace, uploads=None)
+        def select(provider, key, *, require_enabled):
+            self.assertTrue(require_enabled)
+            self.assertEqual(key, provider + ':' + 'b' * 32)
+            return manager
+        manager.resolve_instance = select
+        self.server.desktop_sessions = manager
+        for provider in ('claude', 'deepseek', 'zcode', 'antigravity'):
+            for explicit in ((False, True) if provider in ('claude', 'deepseek') else (False,)):
+                query = '?sessionId=synthetic&view=1'
+                if explicit: query += '&entry=' + provider + ':' + 'b' * 32
+                path = '/api/desktop-sessions/' + provider + '/workspace/'
+                with self.subTest(provider=provider, explicit=explicit):
+                    self.assertEqual(self.request('GET', path + 'git-status' + query + '&includeBranches=true', headers=auth)[0], 200)
+                    self.assertEqual(routes[-1], (provider, 'synthetic'))
+                    self.assertEqual(self.calls[-1][1:], ('git-status', {'view': '1', 'include_branches': True}))
+                    self.assertEqual(self.request('GET', path[:-1] + query + '&scope=host', headers=auth)[0], 200)
+                    self.assertEqual(self.calls[-1][1], 'list')
+                    self.assertEqual(self.calls[-1][2]['view'], '1')
+        manager.resolve_instance = lambda *args, **kwargs: self.fail('invalid entry reached manager')
+        self.assertEqual(self.request('GET', '/api/desktop-sessions/claude/workspace?sessionId=s&entry=bad&view=1', headers=auth)[0], 400)
+
+    def test_diff_hints_are_bounded_and_not_accepted_as_write_fields(self):
+        auth = self.login()
+        tag = 'a' * 24
+        self.assertEqual(self.request('GET', self.path + 'git-diff?versioned=true&path=a', headers=auth)[0], 200)
+        self.assertEqual(self.calls[-1][2], {'versioned': True, 'path': 'a', 'section': 'unstaged'})
+        for value in ['bad', '&keepDiff='.join([tag] * 17)]:
+            self.assertEqual(self.request('GET', self.path + 'git-status?keepDiff=' + value, headers=auth)[0], 200)
+            self.assertEqual(self.calls[-1][2], {})
+        body = {'action': 'stage-all', 'version': 'old'}
+        self.assertEqual(self.request('POST', self.path + 'git-action', {**body, 'known_diffs': []}, auth)[0], 400)
+        self.assertEqual(self.request('POST', self.path + 'git-action?keepDiff=' + tag, body, auth)[0], 200)
+        self.assertEqual(self.calls[-1][2], {**body, 'known_diffs': [tag]})
 
     def test_status_paging_contract_is_forwarded_without_changing_legacy_calls(self):
         auth = self.login()

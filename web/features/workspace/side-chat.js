@@ -8,12 +8,14 @@ class SideChatPanel {
     this.creationId = uuid();
     this.temporaryCreationId = uuid();
     const n = (...args) => workbench.node(...args);
-    this.toolbar = n('div', 'wb-toolbar');
+    this.toolbar = n('div', 'wb-side-actions');
     this.createButton = workbench.button('新建侧边聊天', () => this.create());
-    this.temporaryButton = workbench.button('新建临时侧聊', () => this.create(true));
+    this.temporaryButton = workbench.button('临时侧聊', () => this.create(true), '新建临时侧聊');
     this.refreshButton = workbench.button('↻', () => this.load(), '刷新');
-    this.toolbar.append(this.createButton, this.temporaryButton, this.refreshButton);
-    this.help = n('p', 'wb-status', '侧边聊天使用 Codex App 原生方案；临时侧聊在结束或网关重启后清除。');
+    const head = n('div', 'wb-tool-head');
+    head.append(n('strong', '', '侧边聊天'), this.refreshButton);
+    this.toolbar.append(this.createButton, this.temporaryButton);
+    this.help = n('p', 'wb-status', '临时侧聊会在结束或网关重启后清除。');
     if (session.provider && workbench.createSideQuestion) {
       this.temporaryButton.remove();
       this.help = n('div', 'wb-question');
@@ -27,7 +29,7 @@ class SideChatPanel {
     }
     this.status = n('p', 'wb-status'); this.status.setAttribute('role', 'status');
     this.list = n('div', 'wb-agents-list');
-    tab.body.append(this.toolbar, this.help, this.status, this.list);
+    tab.body.append(this.toolbar, this.help, head, this.status, this.list);
     this.load();
   }
   url() { return this.workbench.endpoint(this.session, 'side-chat') + (this.question ? '' : '&view=native'); }
@@ -52,9 +54,11 @@ class SideChatPanel {
     this.list.replaceChildren(); this.status.textContent = '';
     for (const chat of this.chats) {
       const row = n('div', 'wb-agent-card wb-side-chat-row'), title = chat.title || '未命名聊天';
-      const open = this.workbench.button('', () => this.open(chat), title);
+      const open = this.workbench.raw(this.workbench.button('', () => this.open(chat), title));
+      row.classList.toggle('temporary', !!chat.temporary);
       open.append(this.workbench.raw(n('strong', '', title)));
-      if (chat.archived) open.append(n('small', '', '已归档'));
+      const meta = [chatListTime(chat.lastUserInputAt), chat.temporary ? BridgeI18n.t('临时侧聊') : '', chat.archived ? BridgeI18n.t('已归档') : ''].filter(Boolean);
+      if (meta.length) open.append(n('small', '', meta.join(' · ')));
       const more = chat.temporary ? this.workbench.button('结束', () => this.end(chat), '结束临时侧聊') :
         this.workbench.button('⋯', () => this.workbench.openSessionMenu?.(chat, more), '聊天菜单');
       row.append(open);

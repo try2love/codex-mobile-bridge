@@ -58,7 +58,31 @@ class PublishedUpgradeProvenanceTests(unittest.TestCase):
     def test_failed_build_cannot_supply_acceptance_artifacts(self):
         self.rejected('successful Desktop builds', conclusion='failure')
 
+    def test_withdrawn_baseline_must_remain_the_original_draft(self):
+        original = dict(id=prepare.WITHDRAWN_ID, draft=True, tag_name='v2.2.4',
+                        target_commitish=prepare.BASE, prerelease=False)
+        for field, value in [('id', 1), ('draft', False), ('tag_name', 'v2.2.5'),
+                             ('target_commitish', 'f'*40), ('prerelease', True)]:
+            with self.subTest(field=field), patch.object(prepare, 'api', return_value={**original, field: value}):
+                with self.assertRaisesRegex(SystemExit, 'withdrawn release identity'):
+                    prepare.withdrawn_release()
+
+    @unittest.skipUnless(hasattr(hashlib, 'file_digest'), 'Hosted downloads use Python 3.13')
+    def test_draft_cannot_supply_a_replacement_checksum_file(self):
+        data = b'replacement'
+        asset = dict(id=42, size=len(data), digest='sha256:' + hashlib.sha256(data).hexdigest())
+        def emit(command, *, check, stdout):
+            self.assertTrue(check)
+            self.assertEqual(command[-1], 'repos/try2love/codex-mobile-bridge/releases/assets/42')
+            stdout.write(data)
+        with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as folder, patch.object(
+                prepare.subprocess, 'run', side_effect=emit), patch.dict(
+                os.environ, GITHUB_REPOSITORY='try2love/codex-mobile-bridge'):
+            with self.assertRaisesRegex(SystemExit, 'asset mismatch'):
+                prepare.download_withdrawn(asset, Path(folder)/'SHA256SUMS.txt')
+
     def test_wrong_product_version_is_rejected(self):
+        self.rejected('Unexpected frozen product version', version='2.2.4')
         self.rejected('Unexpected frozen product version', version='2.2.1')
         self.rejected('Unexpected frozen product version', version='2.2.2-preview.1')
         self.rejected('Unexpected frozen product version', version='2.2.2-preview.2')
@@ -117,7 +141,7 @@ class PublishedUpgradeProvenanceTests(unittest.TestCase):
     def test_stable_guard_uses_actual_product_version_and_full_history_acceptance_checkout(self):
         product = json.loads((ROOT/'package.json').read_text(encoding='utf-8'))
         self.assertEqual(product['version'], prepare.VERSION)
-        self.assertEqual(prepare.VERSION, '2.2.4')
+        self.assertEqual(prepare.VERSION, '2.2.5')
         self.assertEqual(prepare.BASELINES, (('2.2.1', 'old', False), ('2.2.2-preview.1', 'preview1', True),
                                            ('2.2.2-preview.2', 'preview2', True), ('2.2.2-preview.3', 'preview3', True),
                                            ('2.2.2-preview.4', 'preview4', True), ('2.2.3', 'previous-stable', False),
@@ -127,10 +151,23 @@ class PublishedUpgradeProvenanceTests(unittest.TestCase):
                                            ('2.2.4-preview.2', 'preview-224-2', True),
                                            ('2.2.4-preview.3', 'preview-224-3', True),
                                            ('2.2.4-preview.4', 'preview-224-4', True),
-                                           ('2.2.4-preview.5', 'preview-224-5', True)))
-        self.assertEqual(prepare.BASE, 'ae665c0718755ae1fae297682079445f13f6fbf3')
+                                           ('2.2.4-preview.5', 'preview-224-5', True),
+                                           ('2.2.4', 'withdrawn-224', False)))
+        self.assertEqual(prepare.BASE, 'd4ed375414c5e90fd78fec6068301cf0f7fdda7b')
         workflow = (ROOT/'.github/workflows/upgrade-acceptance.yml').read_text(encoding='utf-8')
         self.assertIn('fetch-depth: 0', workflow)
+
+    def test_draft_access_is_limited_to_upgrade_and_not_saved_in_checkout(self):
+        workflows = ROOT/'.github/workflows'
+        workflow = (workflows/'upgrade-acceptance.yml').read_text(encoding='utf-8')
+        other, upgrade = workflow.split('\n  upgrade:\n', 1)
+        self.assertNotIn('contents: write', other)
+        self.assertIn('contents: write', upgrade.split('steps:', 1)[0])
+        checkout = upgrade.split('uses: actions/checkout@v4', 1)[1].split('      - ', 1)[0]
+        self.assertIn('persist-credentials: false', checkout)
+        self.assertNotIn('GH_TOKEN:', upgrade.split('run: python scripts/prepare-upgrade-acceptance.py', 1)[1])
+        caller = (workflows/'desktop.yml').read_text(encoding='utf-8').split('\n  published-upgrade:\n', 1)[1]
+        self.assertIn('contents: write', caller.split('uses: ./.github/workflows/upgrade-acceptance.yml', 1)[0])
 
     def test_intel_supplement_executes_sha_checkout_and_version_guards(self):
         workflow = (ROOT/'.github/workflows/mobile.yml').read_text(encoding='utf-8')
@@ -163,7 +200,7 @@ class PublishedUpgradeProvenanceTests(unittest.TestCase):
         releases, content = {}, {}
         for version, _, prerelease in prepare.BASELINES:
             names = ['bridge-update.json', 'Codex-Mobile-Bridge-' + version + '-' + suffix]
-            if version in ('2.2.1', '2.2.2-preview.4', '2.2.3', '2.2.3-preview.3', '2.2.3-preview.4', '2.2.4-preview.1', '2.2.4-preview.2', '2.2.4-preview.3', '2.2.4-preview.4', '2.2.4-preview.5'):
+            if version in ('2.2.1', '2.2.2-preview.4', '2.2.3', '2.2.3-preview.3', '2.2.3-preview.4', '2.2.4-preview.1', '2.2.4-preview.2', '2.2.4-preview.3', '2.2.4-preview.4', '2.2.4-preview.5', '2.2.4'):
                 names.append('Codex-Mobile-Bridge-' + version + '-Windows-x64.zip')
             prefix = 'https://github.com/' + repository + '/releases/download/v' + version + '/'
             for name in names:
@@ -173,6 +210,9 @@ class PublishedUpgradeProvenanceTests(unittest.TestCase):
             releases['/releases/tags/v' + version] = {'draft': False, 'prerelease': prerelease,
                 'html_url': 'https://github.com/' + repository + '/releases/tag/v' + version,
                 'assets': [{'name': name, 'browser_download_url': prefix + name} for name in ['SHA256SUMS.txt', *names]]}
+        withdrawn = releases.pop('/releases/tags/v2.2.4')
+        withdrawn.update(id=prepare.WITHDRAWN_ID, draft=True, tag_name='v2.2.4', target_commitish=prepare.BASE)
+        releases['/releases/' + str(prepare.WITHDRAWN_ID)] = withdrawn
         with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as folder:
             work = Path(folder)/'published-upgrade'
             def download(url, destination):
@@ -183,13 +223,16 @@ class PublishedUpgradeProvenanceTests(unittest.TestCase):
                     patch.object(prepare.subprocess, 'check_output', side_effect=[json.dumps({'version': prepare.VERSION}).encode(), '']), \
                     patch.object(prepare, 'api', side_effect=lambda route: run if route == '/actions/runs/123' else releases[route]), \
                     patch.object(prepare, 'Path', return_value=work), \
+                    patch.object(prepare, 'download_withdrawn', side_effect=lambda a, p: download(a['browser_download_url'], p)) as private, \
                     patch.object(prepare.urllib.request, 'urlretrieve', side_effect=download) as downloads:
                 prepare.main()
             provenance = json.loads((work/'provenance.json').read_text())
             self.assertEqual([row['version'] for row in provenance['baselines']], [row[0] for row in prepare.BASELINES])
             self.assertEqual(provenance['source'], source)
             self.assertEqual(len(downloads.call_args_list), 49)
-            self.assertEqual({call.args[0] for call in downloads.call_args_list}, set(content))
+            self.assertEqual(private.call_count, 4)
+            self.assertEqual({call.args[0] for call in downloads.call_args_list},
+                             {url for url in content if '/v2.2.4/' not in url})
             for version, directory, _ in prepare.BASELINES:
                 package = 'Codex-Mobile-Bridge-' + version + '-' + suffix
                 self.assertEqual((work/directory/package).read_bytes(), content[
@@ -200,7 +243,7 @@ class PublishedUpgradeProvenanceTests(unittest.TestCase):
                                     ('2.2.4-preview.2', 'preview-224-2'),
                                     ('2.2.4-preview.3', 'preview-224-3'),
                                     ('2.2.4-preview.4', 'preview-224-4'),
-                                    ('2.2.4-preview.5', 'preview-224-5')]:
+                                    ('2.2.4-preview.5', 'preview-224-5'), ('2.2.4', 'withdrawn-224')]:
                 name = 'Codex-Mobile-Bridge-' + version + '-Windows-x64.zip'
                 original = (work/folder/name).read_bytes()
                 self.assertEqual(next(row for row in provenance['baselines'] if row['version']==version)['sha256'][name], hashlib.sha256(original).hexdigest())

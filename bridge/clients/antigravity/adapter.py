@@ -254,11 +254,39 @@ class Antigravity:
     def status(self):
         with self._request_scope():
             surfaces = self.store.surfaces()
-            live = any(self._available(surface) for surface in SURFACE_LABELS)
+            connected = {surface: self._available(surface) for surface in SURFACE_LABELS}
+            live = any(connected.values())
             return {'installed': bool(surfaces) or live, 'configured': bool(surfaces) or live, 'connected': live,
+                    'connectedSurfaces': connected,
                     'historyAvailable': bool(surfaces),
                     'reason': '原生服务已连接' if live else ('可读取本机历史；实时操作需要电脑上相应的 Antigravity 原生服务' if surfaces else '原生服务尚未连接；请在电脑打开原客户端'),
                     'pluginEnabled': bool(self.hooks)}
+
+    def control_runtime(self, descriptor, surface, operation):
+        from bridge.platforms import antigravity_lifecycle as native
+        from bridge.platforms.antigravity import invalidate_endpoint_cache
+        from .account_switch import stop_idle
+        if self.home != Path.home().resolve() or surface not in SURFACE_LABELS or operation not in ('start', 'stop'):
+            raise ValueError('Antigravity 操作无效')
+        with self.cli._lock:
+            found = native.selected_installation(descriptor, surface)
+            invalidate_endpoint_cache(surface)
+            if operation == 'start' and self.cli.available(surface):
+                return {'connected': True}
+            try:
+                if operation == 'start':
+                    native.launch(found)
+                elif surface == 'cli':
+                    stop_idle(self, surface, cli=found)
+                else:
+                    plan = native.prepare(descriptor, surface=surface)
+                    if not plan or plan['installation'] != found:
+                        raise ValueError('无法核验所选应用，请刷新后重试')
+                    stop_idle(self, surface, plan=plan)
+            finally:
+                invalidate_endpoint_cache(surface)
+                self.cli._invalidate_trajectories_cache(surface)
+            return {'connected': self.cli.available(surface)}
 
     def account_scope(self, surface=None):
         read_status = (
@@ -1315,6 +1343,7 @@ class Antigravity:
                             'usedTokens': ctx_meta['estimatedTokensUsed'],
                             'contextWindow': ctx_meta['contextWindow'],
                             'measurement': 'session',
+                            'estimated': True,
                         }
                 session.update(self.cli.current_model_quota(surface, session.get('model'), session.get('modelDisplayName')))
             if not history_before:

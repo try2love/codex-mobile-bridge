@@ -122,6 +122,19 @@ class HistoryTransferTests(unittest.TestCase):
         self.assertEqual(item['version'], hashlib.sha256(raw).hexdigest())
         return bytes(raw)
 
+    def test_saved_step_transfers_input_preview_before_reading_the_body(self):
+        from bridge.features.sessions.history_transfer import _project_codex_rows
+        from bridge.features.sessions.model import normalize_state
+        state = {'turns': [{'turnId': 'turn', 'items': [
+            {'type': 'custom_tool_call', 'call_id': 'call', 'name': 'exec', 'input': 'read()'},
+            {'type': 'custom_tool_call_output', 'call_id': 'call', 'output': 'full result'}]}]}
+        view = normalize_state(state, process_bodies=False)
+        records = list(_project_codex_rows(view, 'sid', None, False, 0))
+        row, _, body, _ = records[-1]
+        self.assertEqual(row['text'], 'read()')
+        self.assertEqual(row['activityInputLength'], 6)
+        self.assertEqual(next(body)['text'], 'read()\n\nfull result')
+
     def test_fixed_manifest_and_exact_versions_resume_across_restart(self):
         self.add_turn('old', answer='完整正文🚀' * 80000)
         first = self.begin()

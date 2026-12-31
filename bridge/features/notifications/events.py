@@ -1,5 +1,5 @@
 """Authenticated companion inbox. Delivery to an inbox is not OS push delivery."""
-from bridge.features.notifications.providers import PROVIDERS, desktop_provider, desktop_client
+from bridge.features.notifications.providers import PROVIDERS, QUOTA_KINDS, desktop_provider, desktop_client
 
 import hashlib
 import json
@@ -151,8 +151,13 @@ class MobileEvents:
                      'trace': keys[0][-64:][:16] if len(keys[0]) >= 64 else '',
                      'kind': 'attention' if completed == 'attention' else 'completion' if completed else 'request', 'title': title, 'body': body,
                      'createdAt': time.time()}
-            if quota_kind in ('lowQuota', 'quotaReset'):
+            if quota_kind in QUOTA_KINDS:
                 event['kind'] = quota_kind
+                event['alertTitle'] = title
+                event['alertBody'] = body
+                event['quotaRoute'] = f"quota-{before['streamId']}-{cursor}"
+                if row.get('quotaDetail'):
+                    event.update(quotaDetail=row['quotaDetail'], quotaNumber=row['quotaNumber'])
             # Body may be an answer preview, so never infer a chat name from it.
             name = ' '.join(session_title[:120].split())
             if name:

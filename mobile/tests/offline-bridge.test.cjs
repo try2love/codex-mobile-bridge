@@ -67,7 +67,9 @@ test('iOS offline bridge authenticates replies and publishes app foreground chan
   bridge.receive('wrong-token', {id, ok: true, value: 'incorrect'});
   bridge.receive('__BRIDGE_CLIPBOARD_TOKEN__', {id, ok: true, value: 'correct'});
   assert.equal(await call, 'correct');
-  bridge.receive('__BRIDGE_CLIPBOARD_TOKEN__', {state: {foreground: true, allowPrefetch: false}});
+  bridge.receive('__BRIDGE_CLIPBOARD_TOKEN__', {state: {foreground: true, allowPrefetch: false, networkEpoch: 'wifi'}});
+  bridge.receive('wrong-token', {state: {networkEpoch: 'cell'}});
+  assert.equal(bridge.networkEpoch, 'wifi');
   assert.deepEqual(foreground, [false, true]);
   assert.equal(changes[1].allowPrefetch, false);
   assert.equal(window.BridgeChatForeground, true);

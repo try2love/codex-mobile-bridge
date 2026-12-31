@@ -668,7 +668,8 @@ for(const provider of ['antigravity','claude','deepseek','zcode'])test(provider+
     const f=agentFixture,v=f.view;
     v.stopSync();v.prepareChat('fixture-chat');
     await BridgeChatSyncCache.bind({sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)},listCacheIdentity:'clock-fixture'});
-    const end=Date.now()+120000,start=end-135508;
+    f.now=Date.now();Date.now=()=>f.now;
+    const end=f.now+120000,start=end-135508;
     f.reads=[];
     const target={scope:BridgeChatSync.scope(provider,'local','fixture-chat'),url:'/fixture/clock',provider,updates:'native-clock',
       request:async url=>{
@@ -678,9 +679,10 @@ for(const provider of ['antigravity','claude','deepseek','zcode'])test(provider+
           {role:'user',key:'question'},
           {role:'activity',key:'timer',kind:'toolCall',activityType:'wait',toolName:'schedule',status:turnStatus,
             sleep:done?{durationMs:120000,elapsedMs:120253}:{durationMs:120000,startedAt:end-125000,running:true}},
-          {role:'assistant',key:'answer',phase:done?'final_answer':'commentary'},
-        ].map((row,order)=>({...row,...turn,version:'unchanged-'+order,order,id:row.key}));
-        const rows=done?[]:index.map((item,i)=>({...item,text:['等待两分钟。','schedule','好的。'][i]}));
+          // Response text can reach its final phase before turn/end.
+          {role:'assistant',key:'answer',phase:done||f.streaming?'final_answer':'commentary'},
+        ].map((row,order)=>({...row,...turn,version:'unchanged-'+order,order,id:'native-'+row.key}));
+        const rows=done||f.streaming?[]:index.map((item,i)=>({...item,text:['等待两分钟。','schedule','好的。'][i]}));
         f.reads.push({url,bodies:rows.length});
         return {connected:true,session:{id:'fixture-chat',status:done?'idle':'active'},capabilities:{send:true},index,rows,version:turnStatus,
           turns:[{id:'turn',status:turnStatus,startedAt:start,...(done?{completedAt:end}:{})}]};
@@ -692,13 +694,19 @@ for(const provider of ['antigravity','claude','deepseek','zcode'])test(provider+
   },provider);
   const root=page.locator('[data-agent-fixture]'),clock=root.locator('.chat-turn-completion');
   await expect(clock).toHaveCount(1);
-  await expect(root.getByText(/剩余 1分/).first()).toBeVisible();
+  await expect(root.getByText(/剩余 1分55秒/).first()).toBeVisible();
+  await page.evaluate(async()=>{
+    const f=agentFixture;f.streaming=true;await f.change();
+    f.now+=12000;document.dispatchEvent(new Event('visibilitychange'));
+  });
+  expect(await clock.evaluate(n=>n.__chatTurn.answerKey)).toBe('native-answer');
+  await expect(root.getByText(/剩余 1分43秒/).first()).toBeVisible();
   if(provider==='antigravity')await page.screenshot({path:info.outputPath('timer.png')});
   const state=await page.evaluate(async()=>{
     const f=agentFixture;f.done=true;await f.change();
     return {status:f.view.state.status,draft:f.view.input.value,same:f.current===f.view.syncTimeline,bodies:f.reads.map(r=>r.bodies)};
   });
-  expect(state).toEqual({status:'idle',draft:'下一条草稿',same:true,bodies:[3,0]});
+  expect(state).toEqual({status:'idle',draft:'下一条草稿',same:true,bodies:[3,0,0]});
   await expect(clock).toHaveText('已完成，用时 2 分钟 15 秒');
   await expect(root.locator('.chat-turn-locator')).toHaveCount(0);
   await expect(root.locator('.chat-clock-parts').filter({hasText:'剩余'})).toHaveCount(0);

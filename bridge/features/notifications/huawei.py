@@ -5,6 +5,7 @@ import json
 import re
 import time
 from pathlib import Path
+from bridge.features.notifications.providers import quota_alert
 
 
 def credentials(config):
@@ -37,10 +38,9 @@ def payload(config, device, event):
     key = hashlib.sha256((route + ':' + stream + ':' + sequence).encode()).hexdigest()
     body = ('运行遇到问题，需要你处理' if event['kind'] == 'attention' else
             '本轮已结束' if event['kind'] == 'completion' else '有任务等待你确认')
-    if event['kind'] in ('lowQuota', 'quotaReset'):
-        body = '额度不足' if event['kind'] == 'lowQuota' else '额度已恢复'
+    title, body = quota_alert(event) or ('Codex Bridge', body)
     return {'payload': {'notification': {
-        'category': config['category'], 'title': 'Codex Bridge', 'body': body,
+        'category': config['category'], 'title': title, 'body': body,
         'notifyId': int(key[:7], 16), 'appMessageId': key, 'foregroundShow': False,
         'clickAction': {'actionType': 0, 'data': {
             'bridgePushRoute': route, 'bridgePushStream': stream, 'bridgePushSequence': sequence}}}},

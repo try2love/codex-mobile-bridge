@@ -20,6 +20,7 @@ MAX_TRANSFER = 20 * 1024 * 1024
 UPLOAD_CHUNK = 1024 * 1024
 MAX_PREVIEW = 512 * 1024
 GIT_PAGE_SIZE = 200
+DIRECTORY_VIEW_LIMIT = 1000
 IMAGES = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp'}
 
 
@@ -128,9 +129,62 @@ def display_absolute_path(path):
     return path
 
 
+def metadata_stamp(info):
+    return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _snapshot_info(directory, fd, name, opened):
+    if fd is not None:
+        return opened
+    # Windows may report different ctime values for a handle and a path.
+    # Only use the path stamp if it still describes the file we opened.
+    named = (directory / name).lstat()
+    if (not os.path.samestat(opened, named) or not stat.S_ISREG(named.st_mode)
+            or opened.st_size != named.st_size or opened.st_mtime_ns != named.st_mtime_ns):
+        raise ValueError('文件已变化，请刷新后重试')
+    return named
+
+
 def _has_git_component(parts):
     """Reject .git segments regardless of filesystem case sensitivity."""
     return any(part.rstrip(' .').casefold() == '.git' for part in parts)
+
+
+def _rename_version(directory, name, info):
+    # A selection guard only. Reopen the parent and recheck the entry on write.
+    identity = (str(directory), name, metadata_stamp(info))
+    return hashlib.sha256(os.fsencode(repr(identity))).hexdigest()[:24]
+
+
+def _rename_exclusive(directory, fd, source, target):
+    if os.name == 'nt':
+        # Windows os.rename already refuses an existing destination.
+        os.rename(directory/source, directory/target)
+        return
+    import ctypes
+    import sys
+    libc = ctypes.CDLL(None, use_errno=True)
+    # POSIX rename alone would overwrite a destination created after a check.
+    if sys.platform == 'darwin':
+        rename, flag = getattr(libc, 'renameatx_np', None), 0x4  # RENAME_EXCL
+    else:
+        rename, flag = getattr(libc, 'renameat2', None), 1  # RENAME_NOREPLACE
+    if fd is None or rename is None:
+        raise ValueError('当前文件系统不支持安全重命名')
+    if rename(fd, os.fsencode(source), fd, os.fsencode(target), flag):
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+
+
+def _view_response(result, previous, identity, *, allow_match=True):
+    # Validate on the target host, after access checks. A match only skips
+    # serializing a display payload, never the underlying read or a write.
+    stamp = hashlib.sha256(json.dumps(identity, separators=(',', ':')).encode()).hexdigest()[:24]
+    if allow_match and stamp == previous:
+        result = {key: result[key] for key in ('version', 'keptDiffs') if key in result}
+        result['unchanged'] = True
+    result['viewVersion'] = stamp
+    return result
 
 
 class Workspace:
@@ -184,35 +238,89 @@ class Workspace:
             raise PermissionError('暂不支持通过符号链接访问文件')
         return os.open(path, flags | getattr(os, 'O_BINARY', 0), mode)
 
-    def listing(self, path='', hidden=False, search='', offset=0, sort='name-asc'):
+    @staticmethod
+    def _children(directory, fd, hidden, search, project, reader):
+        # Only cache names. Directory mtimes do not account for edits to
+        # existing children, so even hits must stat each match without following.
+        def stamp():
+            info = os.fstat(fd) if fd is not None else directory.stat()
+            return metadata_stamp(info)
+
+        key = project, directory, hidden
+        before = stamp() if reader else None
+        cached = reader.directory(key, before) if reader else None
+        if cached is not None:
+            for name in cached:
+                if search and search not in name.casefold(): continue
+                try:
+                    info = (os.stat(name, dir_fd=fd, follow_symlinks=False) if fd is not None
+                            else (directory / name).lstat())
+                except OSError:
+                    continue
+                yield name, info
+            return
+        names = [] if reader and not search else None
+        size = 0
+        with os.scandir(fd if fd is not None else directory) as entries:
+            for count, entry in enumerate(entries, 1):
+                if reader and count == DIRECTORY_VIEW_LIMIT + 1:
+                    # Even a very selective search must not place a huge
+                    # parent directory on an automatic refresh cycle.
+                    names = None
+                    reader.large = True
+                name = entry.name
+                if name.startswith('.bridge-upload-') or not hidden and name.startswith('.'): continue
+                if search and search not in name.casefold(): continue
+                if names is not None:
+                    size += len(os.fsencode(name))
+                    if len(names) >= DIRECTORY_VIEW_LIMIT or size > 65536:
+                        names = None
+                    else:
+                        names.append(name)
+                try:
+                    # On Windows DirEntry.stat omits file IDs. Use the same
+                    # no-follow lookup as cached listings, watches and rename.
+                    info = (entry.stat(follow_symlinks=False) if fd is not None
+                            else (directory / name).lstat())
+                except OSError:
+                    continue
+                yield name, info
+        if names is not None and before == stamp():
+            reader.directory(key, before, tuple(names))
+
+    def listing(self, path='', hidden=False, search='', offset=0, sort='name-asc', view=None, project_key=None, reader=None):
         parts = self.parts(path)
         if (not isinstance(search, str) or len(search) > 200 or type(offset) is not int or offset < 0
                 or sort not in ('name-asc', 'name-desc', 'modified-asc', 'modified-desc', 'size-asc', 'size-desc')):
             raise ValueError('目录查询无效')
+        if reader and (_has_git_component(parts) or display_absolute_path(self.root.anchor).startswith('\\\\')):
+            reader = None
         rows = []
         with self.directory(parts) as (directory, fd):
-            with os.scandir(fd if fd is not None else directory) as entries:
-                for entry in entries:
-                    if entry.name.startswith('.bridge-upload-') or (not hidden and entry.name.startswith('.')) or search.casefold() not in entry.name.casefold():
-                        continue
-                    try:
-                        info = entry.stat(follow_symlinks=False)
-                        kind = 'directory' if stat.S_ISDIR(info.st_mode) else 'file' if stat.S_ISREG(info.st_mode) else 'blocked'
-                        if (getattr(entry, 'is_junction', lambda: False)() or
-                                os.name == 'nt' and info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-                            kind = 'blocked'
-                        rows.append({'name': entry.name, 'path': '/'.join(parts + [entry.name]), 'kind': kind,
-                                     'size': info.st_size if kind == 'file' else None, 'modified': info.st_mtime})
-                    except OSError:
-                        continue
+            can_rename = not _has_git_component(parts)
+            for name, info in self._children(directory, fd, hidden, search.casefold(), project_key or str(self.root), reader):
+                kind = 'directory' if stat.S_ISDIR(info.st_mode) else 'file' if stat.S_ISREG(info.st_mode) else 'blocked'
+                if os.name == 'nt' and info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                    kind = 'blocked'
+                if reader and kind != 'blocked': reader.entry(name, info)
+                rows.append({'name': name, 'path': '/'.join(parts + [name]), 'kind': kind,
+                             'size': info.st_size if kind == 'file' else None, 'modified': info.st_mtime})
+                if can_rename and kind != 'blocked' and not _has_git_component([name]):
+                    rows[-1]['renameVersion'] = _rename_version(directory, name, info)
         field = sort.split('-')[0]
         rows.sort(key=lambda item: (item['name'].casefold() if field == 'name' else item[field] or 0,
                                    item['name'].casefold(), item['name']), reverse=sort.endswith('-desc'))
         rows.sort(key=lambda item: item['kind'] != 'directory')
-        return {'project': self.root.name, 'path': path, 'entries': rows[offset:offset + 200],
-                'total': len(rows), 'nextOffset': offset + 200 if len(rows) > offset + 200 else None, 'sort': sort}
+        result = {'project': self.root.name, 'path': path, 'entries': rows[offset:offset + 200],
+                  'total': len(rows), 'nextOffset': offset + 200 if len(rows) > offset + 200 else None, 'sort': sort}
+        if reader: reader.listing(directory, offset, result['entries'], (project_key, hidden, search, sort))
+        if view is None: return result
+        # One validator covers every page that can be restored together.
+        # Navigation beyond that window remains ordinary 200-row pagination.
+        return _view_response(result, view, (str(self.root), project_key, path, hidden, search, sort,
+                                             len(rows), rows[:DIRECTORY_VIEW_LIMIT]), allow_match=not offset)
 
-    def info(self, path):
+    def info(self, path, reader=None):
         parts = self.parts(path)
         if not parts: raise ValueError('请选择文件')
         with self.directory(parts[:-1]) as (directory, fd):
@@ -226,6 +334,8 @@ class Workspace:
             with os.fdopen(handle, 'rb') as stream:
                 info = os.fstat(stream.fileno())
                 if not stat.S_ISREG(info.st_mode): raise ValueError('仅支持普通文件')
+                if reader and not _has_git_component(parts):
+                    reader.preview(directory, fd, parts[-1], _snapshot_info(directory, fd, parts[-1], info))
                 return {'name': parts[-1], 'path': path, 'size': info.st_size, 'kind': 'file',
                         'absolutePath': display_absolute_path(str(self.root.joinpath(*parts)))}
 
@@ -285,13 +395,17 @@ class Workspace:
             yield {**download_range(size, '"' + digest.hexdigest() + '"'), 'name': parts[-1] + '.zip'}, snapshot
 
     def working(self, path):
+        return self.working_snapshot(path)[0]
+
+    def working_snapshot(self, path):
         parts = self.parts(path)
         with self.directory(parts[:-1]) as (directory, fd):
             handle = self.open_file(directory, fd, parts[-1], os.O_RDONLY)
             with os.fdopen(handle, 'rb') as stream:
-                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode): raise ValueError('此文件类型暂不支持差异预览')
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode): raise ValueError('此文件类型暂不支持差异预览')
                 data = stream.read(MAX_PREVIEW + 1)
-                return data if len(data) <= MAX_PREVIEW else None
+                return (data if len(data) <= MAX_PREVIEW else None), _snapshot_info(directory, fd, parts[-1], info)
 
     def review_snapshot(self, path, before, after):
         """Internal only. Even over SSH, never return unrelated working bytes."""
@@ -324,7 +438,7 @@ class Workspace:
                     return result
         return None
 
-    def read(self, path, download=False):
+    def read(self, path, download=False, reader=None):
         parts = self.parts(path)
         if not parts: raise ValueError('请选择文件')
         with self.directory(parts[:-1]) as (directory, fd):
@@ -332,6 +446,8 @@ class Workspace:
             with os.fdopen(handle, 'rb') as stream:
                 info = os.fstat(stream.fileno())
                 if not stat.S_ISREG(info.st_mode): raise ValueError('仅支持普通文件')
+                if reader and not _has_git_component(parts):
+                    reader.preview(directory, fd, parts[-1], _snapshot_info(directory, fd, parts[-1], info))
                 if download and info.st_size > MAX_TRANSFER: raise ValueError('文件超过 20 MB 下载限制')
                 limit = MAX_TRANSFER if download or Path(path).suffix.lower() in IMAGES else MAX_PREVIEW
                 data = stream.read(limit + 1)
@@ -416,6 +532,28 @@ class Workspace:
             result['name'] = parts[-1]
             snapshot.seek(0)
             yield result, snapshot
+
+    def rename(self, path, name, version):
+        parts = self.parts(path)
+        if (not parts or not isinstance(name, str) or not name.strip() or self.parts(name) != [name]
+                or name == parts[-1] or len('/'.join(parts[:-1]+[name])) > 4096
+                or os.name == 'nt' and (name.endswith((' ', '.')) or Path(name).is_reserved())):
+            raise ValueError('文件名无效')
+        if _has_git_component(parts + [name]) or any(p.startswith('.bridge-upload-') for p in parts + [name]):
+            raise PermissionError('此位置不支持重命名')
+        with self.directory(parts[:-1]) as (directory, fd):
+            source = parts[-1]
+            info = (os.stat(source, dir_fd=fd, follow_symlinks=False) if fd is not None
+                    else (directory/source).lstat())
+            if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)) or _windows_reparse_point(directory/source):
+                raise PermissionError('此位置不支持重命名')
+            if version != _rename_version(directory, source, info):
+                raise ValueError('文件或文件夹已变化，请刷新目录后重试')
+            try:
+                _rename_exclusive(directory, fd, source, name)
+            except FileExistsError:
+                raise ValueError('同名文件或文件夹已存在') from None
+        return {'name': name, 'path': '/'.join(parts[:-1]+[name])}
 
     def upload(self, path, encoded, limit=MAX_TRANSFER, upload_id=None, action='', offset=0, total=0, digest='', owner=''):
         if upload_id is not None:
@@ -641,13 +779,13 @@ class GitWorkspace:
             if process.stdout: process.stdout.close()
             if process.poll() is None: process.kill(); process.wait()
 
-    def status_records(self, fingerprint):
+    def status_records(self, fingerprint=None, path='.'):
         # Status must be complete for mutation fingerprints. Spool Git's output
         # instead of interrupting a healthy command at the transport byte limit.
         with tempfile.TemporaryFile() as output:
             try:
                 process = subprocess.Popen(self.command + ['status', '--porcelain=v2', '--branch', '-z',
-                    '--untracked-files=all', '--renames', '--ignore-submodules=dirty', '--', '.'],
+                    '--untracked-files=all', '--renames', '--ignore-submodules=dirty', '--', path],
                     cwd=self.workspace.root, env=self.environment, stdin=subprocess.DEVNULL,
                     stdout=output, stderr=subprocess.DEVNULL)
             except FileNotFoundError:
@@ -664,7 +802,7 @@ class GitWorkspace:
                 while True:
                     chunk = output.read(64 * 1024)
                     if not chunk: break
-                    fingerprint.update(chunk)
+                    if fingerprint is not None: fingerprint.update(chunk)
                     records = (pending + chunk).split(b'\0')
                     pending = records.pop()
                     for record in records:
@@ -675,29 +813,7 @@ class GitWorkspace:
                 if process.poll() is None:
                     process.kill(); process.wait()
 
-    @staticmethod
-    def status_counts(entries):
-        return {'total': len(entries), 'conflict': sum(e['conflict'] for e in entries),
-                'staged': sum(not e['conflict'] and not e['untracked'] and e['index'] != '.' for e in entries),
-                'unstaged': sum(not e['conflict'] and not e['untracked'] and e['worktree'] != '.' for e in entries),
-                'untracked': sum(e['untracked'] for e in entries)}
-
-    def status(self, limit=None, offset=0, section='all', untracked_path='', collapse_untracked=False, version=None):
-        if (limit is not None and (type(limit) is not int or not 1 <= limit <= GIT_PAGE_SIZE)
-                or type(offset) is not int or offset < 0
-                or section not in ('all', 'staged', 'unstaged', 'untracked', 'conflict')
-                or type(collapse_untracked) is not bool):
-            raise ValueError('Git 列表分页参数无效')
-        if not isinstance(untracked_path, str):
-            raise ValueError('未跟踪目录无效')
-        if untracked_path:
-            untracked_path = '/'.join(self.workspace.parts(untracked_path.rstrip('/'))) + '/'
-        context = self.repository_context()
-        if not context['available']: return context
-        prefix = context['path_prefix']
-        fingerprint = hashlib.sha256()
-        headers, entries = {}, []
-        records = iter(self.status_records(fingerprint))
+    def _status_entries(self, headers, records):
         for record in records:
             if not record: continue
             if record.startswith('# '):
@@ -709,10 +825,30 @@ class GitWorkspace:
                 submodule = parts[2].startswith('S')
                 if kind == '2': old = next(records)
             else: continue
-            if not path.startswith(prefix): continue
-            relative = path[len(prefix):]
-            entries.append({'path': relative, 'oldPath': old[len(prefix):] if old and old.startswith(prefix) else None,
-                            'index': xy[0], 'worktree': xy[1], 'conflict': kind == 'u', 'untracked': kind == '?', 'submodule': submodule})
+            if not path.startswith(self.prefix): continue
+            relative = path[len(self.prefix):]
+            yield {'path': relative, 'oldPath': old[len(self.prefix):] if old and old.startswith(self.prefix) else None,
+                   'index': xy[0], 'worktree': xy[1], 'conflict': kind == 'u', 'untracked': kind == '?',
+                   'submodule': submodule}, record
+
+    @staticmethod
+    def status_counts(entries):
+        return {'total': len(entries), 'conflict': sum(e['conflict'] for e in entries),
+                'staged': sum(not e['conflict'] and not e['untracked'] and e['index'] != '.' for e in entries),
+                'unstaged': sum(not e['conflict'] and not e['untracked'] and e['worktree'] != '.' for e in entries),
+                'untracked': sum(e['untracked'] for e in entries)}
+
+    def scan_status(self, known):
+        # A complete, read-only observation. Each consumer projects its own
+        # filters and page. Mutations always run fresh scans under their lock.
+        context = self._repository_scope(with_gitdir=True)
+        if not context['available']: return context
+        fingerprint = hashlib.sha256()
+        headers, entries = {}, []
+        kept = set()
+        for entry, record in self._status_entries(headers, self.status_records(fingerprint)):
+            if known: entry['_record'] = record
+            entries.append(entry)
         entries.sort(key=lambda entry: entry['path'].casefold())
         ahead = headers.get('branch.ab', '').split()
         for name in ('index', 'HEAD', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD'):
@@ -722,11 +858,39 @@ class GitWorkspace:
             try:
                 info = (self.workspace.root / entry['path']).lstat()
                 fingerprint.update(str((entry['path'], info.st_mtime_ns, info.st_ctime_ns, info.st_size)).encode('utf-8', 'replace'))
-            except FileNotFoundError: pass
+            except FileNotFoundError:
+                info = None
+            if known:
+                record = entry.pop('_record')
+                if kept != known:
+                    kept.update(known.intersection(self._diff_versions(entry, record, info).values()))
         snapshot = fingerprint.hexdigest()
+        counts = self.status_counts(entries)
+        operation = 'merge' if (self.gitdir / 'MERGE_HEAD').exists() else 'other' if any((self.gitdir / name).exists() for name in ('rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD', 'REVERT_HEAD')) else None
+        return {'available': True, 'project': self.workspace.root.name, 'repository': context['repository'], 'scope': context['scope'], 'branch': headers.get('branch.head', ''),
+                'version': snapshot, 'operation': operation, 'commit': headers.get('branch.oid', ''),
+                'upstream': headers.get('branch.upstream'), 'ahead': int(ahead[0]) if ahead else None,
+                'behind': -int(ahead[1]) if ahead else None, 'entries': entries, 'counts': counts,
+                **({'keptDiffs': sorted(kept)} if known else {})}
+
+    def status(self, limit=None, offset=0, section='all', untracked_path='', collapse_untracked=False, version=None,
+               known_diffs=(), reader=None):
+        if (limit is not None and (type(limit) is not int or not 1 <= limit <= GIT_PAGE_SIZE)
+                or type(offset) is not int or offset < 0
+                or section not in ('all', 'staged', 'unstaged', 'untracked', 'conflict')
+                or type(collapse_untracked) is not bool):
+            raise ValueError('Git 列表分页参数无效')
+        if not isinstance(untracked_path, str):
+            raise ValueError('未跟踪目录无效')
+        if untracked_path:
+            untracked_path = '/'.join(self.workspace.parts(untracked_path.rstrip('/'))) + '/'
+        known = set(known_diffs)
+        state = reader.status(self, known) if reader else self.scan_status(known)
+        if not state['available']: return state
+        snapshot = state['version']
         if version is not None and version != snapshot:
             raise ValueError('仓库已发生变化，请刷新并核对后继续查看')
-        counts = self.status_counts(entries)
+        entries = state['entries']
         if untracked_path:
             entries = [e for e in entries if e['untracked'] and e['path'].startswith(untracked_path)]
         if section == 'conflict':
@@ -752,28 +916,37 @@ class GitWorkspace:
         if limit is not None and offset >= total:
             offset = ((total - 1) // limit) * limit if total else 0
         page = entries[offset:offset + limit] if limit is not None else entries
-        operation = 'merge' if (self.gitdir / 'MERGE_HEAD').exists() else 'other' if any((self.gitdir / name).exists() for name in ('rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD', 'REVERT_HEAD')) else None
-        return {'available': True, 'project': self.workspace.root.name, 'repository': context['repository'], 'scope': context['scope'], 'branch': headers.get('branch.head', ''),
-                'version': snapshot, 'operation': operation, 'commit': headers.get('branch.oid', ''),
-                'upstream': headers.get('branch.upstream'), 'ahead': int(ahead[0]) if ahead else None,
-                'behind': -int(ahead[1]) if ahead else None, 'entries': page, 'counts': counts,
+        return {**state, 'entries': [dict(item) for item in page] if reader else page,
                 'viewCounts': view_counts, 'total': total, 'offset': offset,
                 'nextOffset': offset + len(page) if limit is not None and offset + len(page) < total else None,
                 'untrackedPath': untracked_path, 'section': section}
 
+    def _repository_scope(self, *, with_gitdir=False):
+        # Porcelain v2 already reports HEAD. Keep path discovery in one call
+        # and reject ambiguous line boundaries before using either path.
+        flags = ['--absolute-git-dir'] if with_gitdir else []
+        code, top, truncated = self.run(['rev-parse', '--show-toplevel', *flags])
+        if code: return {'available': False, 'message': '当前项目不是 Git 工作区，或仓库不可访问'}
+        if truncated or top.count(b'\n') != 1 + len(flags) or not top.endswith(b'\n'):
+            raise ValueError('无法读取 Git 仓库位置')
+        if with_gitdir:
+            top, gitdir = top[:-1].split(b'\n')
+            self.gitdir = Path(os.fsdecode(gitdir))
+        repository = Path(os.fsdecode(top.rstrip(b'\n'))).resolve()
+        relative = self.workspace.root.relative_to(repository).as_posix()
+        self.prefix = '' if relative == '.' else relative + '/'
+        return {'available': True, 'repository': repository.name, 'scope': relative, 'path_prefix': self.prefix}
+
     def repository_context(self):
         """Prepare the repository boundary without enumerating working-tree changes."""
-        code, top, _ = self.run(['rev-parse', '--show-toplevel'])
-        if code: return {'available': False, 'message': '当前项目不是 Git 工作区，或仓库不可访问'}
-        repository = Path(os.fsdecode(top.rstrip(b'\n'))).resolve()
+        scope = self._repository_scope()
+        if not scope['available']: return scope
         code, gitdir, _ = self.run(['rev-parse', '--absolute-git-dir'])
         if code: raise ValueError('无法读取 Git 仓库位置')
         self.gitdir = Path(os.fsdecode(gitdir.rstrip(b'\n')))
-        relative = self.workspace.root.relative_to(repository).as_posix()
-        self.prefix = '' if relative == '.' else relative + '/'
         code, head, _ = self.run(['rev-parse', '--verify', 'HEAD'])
         commit = head.decode('ascii', 'ignore').strip() if code == 0 else '(initial)'
-        return {'available': True, 'repository': repository.name, 'scope': relative, 'path_prefix': self.prefix, 'commit': commit}
+        return {**scope, 'commit': commit}
 
     def blob(self, spec):
         code, data, truncated = self.run(['cat-file', 'blob', spec], MAX_PREVIEW)
@@ -781,26 +954,65 @@ class GitWorkspace:
         if code: raise ValueError('文件状态已变化或 Git 对象不可用，请刷新 Git 面板')
         return data
 
-    def diff(self, path, section):
-        self.workspace.parts(path)
+    def _diff_versions(self, entry, record, info):
+        # Display hints only. The write path still fingerprints the entire
+        # repository twice, including changes outside the visible page.
+        if entry['submodule']: return {}
+        context = (str(self.workspace.root), self.prefix, entry['path'], entry['oldPath'])
+        def tag(section, source):
+            return hashlib.sha256(repr((context, section, source)).encode()).hexdigest()[:24]
+        file_id = None if info is None else (info.st_dev, info.st_ino, info.st_mode, info.st_size,
+                                              info.st_mtime_ns, info.st_ctime_ns)
+        if entry['untracked'] or entry['conflict']:
+            section = 'untracked' if entry['untracked'] else 'conflict'
+            return {section: tag(section, (record, file_id))}
+        fields = record.split(' ', 8)
+        versions = {}
+        if entry['index'] != '.':
+            versions['staged'] = tag('staged', (entry['index'], fields[3:5], fields[6:8]))
+        if entry['worktree'] != '.':
+            versions['unstaged'] = tag('unstaged', (entry['worktree'], fields[4:6], fields[7], file_id))
+        return versions
+
+    def _diff_entry(self, path):
+        def lookup(target):
+            records = self._status_entries({}, self.status_records(path=target))
+            return next(((entry, row) for entry, row in records if entry['path'] == path), (None, None))
+        if not self._repository_scope()['available']: return None, None
+        entry, record = lookup(path)
+        # A pathspec can hide the other half of a staged rename. Recheck
+        # additions and deletions within the original project boundary.
+        if entry and entry['index'] in ('A', 'D'): return lookup('.')
+        return entry, record
+
+    def diff(self, path, section, versioned=False):
+        if not self.workspace.parts(path): raise ValueError('文件路径无效')
         if section not in ('staged', 'unstaged', 'untracked', 'conflict'): raise ValueError('Git 差异类型无效')
-        state = self.status()
-        entry = next((item for item in state.get('entries', []) if item['path'] == path), None)
+        entry, record = self._diff_entry(path)
         if not entry: raise ValueError('文件状态已变化，请刷新 Git 面板')
         valid = ('conflict' if entry['conflict'] else 'untracked' if entry['untracked'] else None)
         if (valid and section != valid) or (not valid and (section not in ('staged', 'unstaged') or entry['index' if section == 'staged' else 'worktree'] == '.')):
             raise ValueError('文件状态已变化，请刷新 Git 面板')
         result = {'path': path, 'section': section, 'oldPath': entry['oldPath'], 'kind': 'diff'}
         if entry['submodule']: return {**result, 'kind': 'submodule'}
+        info = None
         if section in ('untracked', 'conflict'):
-            before, after = b'', self.workspace.working(path)
-        elif section == 'staged':
-            old = entry['oldPath'] or path
-            before = b'' if entry['index'] == 'A' or (entry['index'] == 'R' and not entry['oldPath']) else self.blob('HEAD:' + self.prefix + old)
-            after = b'' if entry['index'] == 'D' else self.blob(':' + self.prefix + path)
+            before = b''
+            after, info = self.workspace.working_snapshot(path)
         else:
-            before = b'' if entry['worktree'] == 'A' else self.blob(':' + self.prefix + path)
-            after = b'' if entry['worktree'] == 'D' else self.workspace.working(path)
+            # Use the Git object IDs from the verified status row. HEAD and
+            # the index may move between reading the row and opening a blob.
+            head, index = record.split(' ', 8)[6:8]
+            if section == 'staged':
+                added = entry['index'] == 'A' or (entry['index'] in ('R', 'C') and not entry['oldPath'])
+                before = b'' if added else self.blob(head)
+                after = b'' if entry['index'] == 'D' else self.blob(index)
+            else:
+                before = b'' if entry['worktree'] == 'A' else self.blob(index)
+                if entry['worktree'] == 'D': after = b''
+                else: after, info = self.workspace.working_snapshot(path)
+        if versioned:
+            result['diffVersion'] = self._diff_versions(entry, record, info)[section]
         return self.text_diff(before, after, result)
 
     @staticmethod
@@ -849,10 +1061,10 @@ class GitWorkspace:
                             'subject': subject, 'refs': refs})
         return {'commits': commits[:limit], 'hasMore': len(commits) > limit, 'scope': state['scope']}
 
-    def commit_detail(self, revision):
+    def commit_detail(self, revision, first_diff=False):
+        self.revision(revision)
         context = self.repository_context()
         if not context['available']: raise ValueError(context['message'])
-        self.revision(revision)
         code, raw, truncated = self.run(['show', '-s', '--format=%H%x00%P%x00%an%x00%aI%x00%B', revision, '--'], MAX_PREVIEW)
         if code or truncated: raise ValueError('提交详情不可读取')
         oid, parents, author, date, message = raw.decode('utf-8', 'replace').split('\0', 4)
@@ -870,21 +1082,35 @@ class GitWorkspace:
             entries.append({'path': path[len(self.prefix):], 'oldPath': old[len(self.prefix):] if old and old.startswith(self.prefix) else None,
                             'change': change[0], 'oldId': old_id if not old or old.startswith(self.prefix) else '0' * len(old_id),
                             'newId': new_id, 'submodule': old_mode == '160000' or mode == '160000'})
-        return {'id': oid, 'parents': parents, 'author': author, 'date': date, 'message': message.rstrip(), 'entries': entries}
+        detail = {'id': oid, 'parents': parents, 'author': author, 'date': date, 'message': message.rstrip(), 'entries': entries}
+        if first_diff and entries:
+            try:
+                detail['firstDiff'] = self._entry_diff(entries[0])
+            except (ValueError, PermissionError) as error:
+                # A missing blob must not hide the rest of a readable commit.
+                detail['firstDiffError'] = str(error)
+        return detail
 
     def historical_diff(self, revision, path):
         self.workspace.parts(path)
         detail = self.commit_detail(revision)
         entry = next((entry for entry in detail['entries'] if entry['path'] == path), None)
         if not entry: raise ValueError('文件不属于此提交的项目变更')
+        return self._entry_diff(entry)
+
+    def _entry_diff(self, entry):
+        # Both callers select from the server's project-scoped diff-tree. No
+        # client-supplied object ID can authorize reading a blob.
+        path = entry['path']
+        self.workspace.parts(path)
         result = {'path': path, 'oldPath': entry['oldPath'], 'kind': 'diff'}
         if entry['submodule']: return {**result, 'kind': 'submodule'}
         before = b'' if set(entry['oldId']) == {'0'} else self.blob(entry['oldId'])
         after = b'' if set(entry['newId']) == {'0'} else self.blob(entry['newId'])
         return self.text_diff(before, after, result)
 
-    def branches(self):
-        state = self.require_repository()
+    def branches(self, *, state=None):
+        if state is None: state = self.require_repository()
         code, raw, truncated = self.run(['for-each-ref', '--sort=refname', '--format=%(refname:short)%00%(objectname)%00%(upstream:short)', 'refs/heads/'])
         if code or truncated: raise ValueError('无法读取分支列表')
         entries = []
@@ -911,7 +1137,7 @@ class GitWorkspace:
                 if os.name == 'nt': lock.seek(0); msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
                 else: fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
-    def mutate(self, action, version, path='', branch='', message='', limit=None):
+    def mutate(self, action, version, path='', branch='', message='', limit=None, known_diffs=(), reader=None):
         if limit is not None and (type(limit) is not int or not 1 <= limit <= GIT_PAGE_SIZE):
             raise ValueError('Git 列表分页参数无效')
         allowed = ('stage', 'unstage', 'stage-all', 'unstage-all', 'commit', 'create-branch', 'switch-branch', 'merge', 'abort-merge')
@@ -969,7 +1195,9 @@ class GitWorkspace:
                     if branch not in names or branch == state['branch']: raise ValueError('请选择另一个已存在的本地分支')
                     command = ['switch', '--no-guess', branch] if action == 'switch-branch' else ['merge', '--no-edit', '--no-stat', '--no-autostash', 'refs/heads/' + branch]
             code, _, truncated = self.run(command, write=True, message=message if action == 'commit' else None)
-            result = self.status(limit=limit, collapse_untracked=limit is not None)
+            if reader and not code and not truncated:
+                reader.git(self.workspace.root)
+            result = self.status(limit=limit, collapse_untracked=limit is not None, known_diffs=known_diffs)
             if code or truncated:
                 if action == 'merge' and result.get('operation') == 'merge':
                     return {'outcome': 'conflict' if any(e['conflict'] for e in result['entries']) else 'merge-pending',
@@ -980,9 +1208,9 @@ class GitWorkspace:
             return {'outcome': 'success', 'message': labels[action], 'state': result}
 
 
-def host_operation(root, action, params, history_path=None):
-    """Explicit host file browsing and upload; other writes keep their project root."""
-    if action not in ('list', 'info', 'preview', 'download', 'download-stream', 'archive-stream', 'upload'):
+def host_operation(root, action, params, history_path=None, reader=None):
+    """Explicit host file browsing, upload and rename. Other writes keep their project root."""
+    if action not in ('list', 'info', 'preview', 'download', 'download-stream', 'archive-stream', 'upload', 'rename'):
         raise PermissionError('宿主机文件浏览仅支持读取')
     params = dict(params)
     params.pop('scope')
@@ -1002,15 +1230,23 @@ def host_operation(root, action, params, history_path=None):
             and (project is None or display_absolute_path(path.anchor).casefold() != display_absolute_path(project.anchor).casefold())):
         raise PermissionError('只能浏览本机磁盘或当前项目的共享目录')
     anchor = Path(path.anchor)
+    if action == 'rename' and (not value or path == anchor or start and start.is_relative_to(path)):
+        raise PermissionError('此位置不支持重命名')
     relative = path.relative_to(anchor).as_posix() if path != anchor else ''
     Workspace.parts(relative)  # Do not normalize away traversal or follow links.
     params['path'] = relative
+    if action == 'list' and 'view' in params:
+        params['project_key'] = str(project) if project else ''
     if action == 'info' and not relative:
         result = {'name': path.anchor, 'path': '', 'size': None, 'kind': 'directory'}
     else:
-        result = operate(str(anchor), action, params)
-    if not isinstance(result, dict):
+        if reader and (project is None or project == anchor or not path.is_relative_to(project)):
+            reader = None
+        result = operate(str(anchor), action, params, reader=reader)
+    if not isinstance(result, dict) or result.get('unchanged'):
         return result  # Keep the existing streaming context manager intact.
+    if action == 'rename':
+        path = path.with_name(result['name'])
     absolute = display_absolute_path(str(path)).replace(os.sep, '/')
     result.update(path=absolute, absolutePath=absolute)
     if action in ('list', 'info'):
@@ -1024,6 +1260,8 @@ def host_operation(root, action, params, history_path=None):
         result['project'] = display_absolute_path(str(project)).replace(os.sep, '/') if project else ''
         result['parentPath'] = display_absolute_path(str(path.parent)).replace(os.sep, '/') if path != anchor else None
         for entry in result['entries']:
+            if start and start.is_relative_to(anchor/entry['path']):
+                entry.pop('renameVersion', None)
             entry['path'] = display_absolute_path(str(anchor/entry['path'])).replace(os.sep, '/')
             entry['projectPath'] = ((result['projectPath'] + '/' if result['projectPath'] else '') + entry['name']) if result['projectPath'] is not None else None
     return result
@@ -1057,28 +1295,54 @@ def resolve_references(root, references, history_path=None):
     return result
 
 
-def operate(root, action, params, history_path=None):
+def operate(root, action, params, history_path=None, *, reader=None):
     try:
         if action == 'references':
             return resolve_references(root, params['references'], history_path)
         if params.get('scope') == 'host':
-            return host_operation(root, action, params, history_path)
+            return host_operation(root, action, params, history_path, reader)
         workspace = Workspace(root)
         if action == 'review-snapshot': return workspace.review_snapshot(**params)
-        if action == 'git-status': return GitWorkspace(workspace).status(**params)
+        if action in ('git-status', 'git-history', 'git-branches'):
+            options = dict(params)
+            view = options.pop('view', None)
+            git = GitWorkspace(workspace)
+            if action == 'git-status':
+                include_branches = options.pop('include_branches', False)
+                result = git.status(**options, reader=reader)
+                if reader: reader.git_page(workspace.root, result)
+                if include_branches and result['available']:
+                    result.update(git.branches(state=result))
+            elif action == 'git-history':
+                if reader: reader.git(workspace.root, history=True)
+                result = git.history(**options)
+            else: result = git.branches()
+            if view is None or result.get('available') is False: return result
+            # A second edit can leave the visible rows identical. Always
+            # return the newly checked write version and applicable patches.
+            snapshot = {key: value for key, value in result.items() if key not in ('version', 'keptDiffs')}
+            page = _view_response(result, view, (str(workspace.root), action, snapshot))
+            if reader and action == 'git-status' and 'branches' in snapshot:
+                snapshot.pop('branches')
+                page['changesView'] = _view_response({}, None, (str(workspace.root), action, snapshot))['viewVersion']
+            return page
         if action == 'git-diff': return GitWorkspace(workspace).diff(**params)
-        if action == 'git-history': return GitWorkspace(workspace).history(**params)
         if action == 'git-commit': return GitWorkspace(workspace).commit_detail(**params)
         if action == 'git-history-diff': return GitWorkspace(workspace).historical_diff(**params)
-        if action == 'git-branches': return GitWorkspace(workspace).branches()
-        if action == 'git-action': return GitWorkspace(workspace).mutate(**params)
-        if action == 'list': return workspace.listing(**params)
-        if action == 'info': return workspace.info(params['path'])
+        if action == 'git-action':
+            # Observe the confirmed page only. Neither of the write checks
+            # nor the resulting state may join another viewer's read.
+            result = GitWorkspace(workspace).mutate(**params, reader=reader)
+            if reader: reader.git_page(workspace.root, result.get('state', {}))
+            return result
+        if action == 'list': return workspace.listing(**params, reader=reader)
+        if action == 'info': return workspace.info(params['path'], reader)
         if action == 'archive-stream': return workspace.archive(**params)
-        if action == 'preview': return workspace.read(params['path'])
+        if action == 'preview': return workspace.read(params['path'], reader=reader)
         if action == 'download': return workspace.read(params['path'], download=True)
         if action == 'download-stream': return workspace.download(**params)
         if action == 'upload': return workspace.upload(**params)
+        if action == 'rename': return workspace.rename(**params)
         raise ValueError('不支持的文件操作')
     except PermissionError:
         raise

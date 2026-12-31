@@ -41,7 +41,7 @@ class SystemErrorTests(unittest.TestCase):
         LocalCliSync.check_idle_daemon(self.client, Path('.tmp').resolve())
 
     def release(self):
-        return release_thread(self.client.request, 'failed-a', allow_terminal_error=True)
+        return release_thread(self.client.request, 'failed-a')
 
     def assert_no_write(self):
         self.assertTrue(all(call.args[0] in ('thread/read', 'thread/turns/list',
@@ -58,6 +58,27 @@ class SystemErrorTests(unittest.TestCase):
         self.assertTrue(result['unsubscribed'])
         self.assertEqual(sum(call.args[0] == 'thread/unsubscribe' for call in self.client.request.call_args_list), 1)
         self.assertEqual(self.thread['status'], {'type': 'systemError'})
+
+    def test_local_and_ssh_release_use_the_original_subscription_and_keep_live_questions(self):
+        from bridge.clients.codex.cli_session import CliSessions
+        for alias in (None, 'isolated-target'):
+            with self.subTest(alias=alias):
+                owner = CliSessions(Path('.tmp').resolve(), Mock(), Mock(), alias=alias)
+                owner.client = self.client
+                self.client.request.reset_mock()
+                self.client.process = object()
+                owner.joined['failed-a'] = self.client.process
+                owner.metadata['failed-a'] = {'connectionToken': 'original'}
+                owner.requests['failed-a'] = {7: {'id': 7}}
+                self.assertEqual(owner.release_connection('failed-a', 'original')['status'], 'waiting')
+                self.assert_no_write()
+                owner.requests['failed-a'].clear()
+                self.assertEqual(owner.release_connection('failed-a', 'original')['status'], 'detached')
+                self.assertNotIn('failed-a', owner.joined)
+                writes = [c for c in self.client.request.call_args_list if c.args[0] == 'thread/unsubscribe']
+                self.assertEqual(len(writes), 1)
+                self.assertIs(writes[0].kwargs['expected_process'], self.client.process)
+                self.assertFalse(writes[0].kwargs['replay_safe'])
 
     def test_read_only_check_preserves_confirmed_detach_on_system_error(self):
         self.assertEqual(check_release(self.client.request, 'failed-a', True)['status'], 'detached')
@@ -77,9 +98,8 @@ class SystemErrorTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.check_idle()
             self.turns[0]['completedAt'] = 1794332820
-        with self.assertRaisesRegex(ValueError, '错误终态'):
-            release_thread(self.client.request, 'failed-a')
         self.assert_no_write()
+        self.assertEqual(release_thread(self.client.request, 'failed-a')['status'], 'detached')
 
     def test_state_change_after_terminal_turn_is_read_stays_blocked(self):
         original = self.request
@@ -90,6 +110,12 @@ class SystemErrorTests(unittest.TestCase):
         self.client.request.side_effect = request
         with self.assertRaises(ValueError):
             self.release()
+        self.assert_no_write()
+
+    def test_late_question_blocks_unsubscribe_even_after_terminal_error_is_confirmed(self):
+        pending = Mock(side_effect=[False, True])
+        result = release_thread(self.client.request, 'failed-a', pending=pending)
+        self.assertEqual(result, {'status': 'waiting'})
         self.assert_no_write()
 
     def test_unknown_goal_or_background_does_not_enable_release(self):

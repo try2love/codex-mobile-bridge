@@ -1330,7 +1330,7 @@ def _csrf_token(pid, args):
 _MAX_HUB_DISCOVERY_BYTES = 16384
 
 
-def _daemon_hub_token(home, data_name, pid):
+def _daemon_hub_token(home, data_name, pid, *, shared_cli=False):
     """Read a bounded csrfToken for a verified PID; httpPort serves the hub UI."""
     if type(pid) is not int or pid <= 0:
         return None
@@ -1340,7 +1340,7 @@ def _daemon_hub_token(home, data_name, pid):
         return None
     candidates = []
     try:
-        for entry in daemon_dir.glob('hub_*.json'):
+        for entry in daemon_dir.glob('cli-server.json' if shared_cli else 'hub_*.json'):
             try:
                 if entry.is_symlink() or not entry.is_file():
                     continue
@@ -1470,7 +1470,10 @@ def endpoint(surface, home, *, expected_identity=None):
 
     matches = []
     for pid, args in _candidates():
-        if _flag(args, '--app_data_dir') != data_name:
+        # A standalone CLI server has no App directory flag. Require both
+        # its exact server argv and its own PID-bound daemon record.
+        shared_cli = surface == 'cli' and args[-2:] == ['server', 'run']
+        if not shared_cli and _flag(args, '--app_data_dir') != data_name:
             continue
         try:
             before = _identity(pid)
@@ -1478,9 +1481,14 @@ def endpoint(surface, home, *, expected_identity=None):
             continue
         if not _trusted_image(before['image'], pid=before['pid']):
             continue
-        token = _csrf_token(before['pid'], args)
-        if not token:
-            token = _daemon_hub_token(home, data_name, before['pid'])
+        if shared_cli:
+            image = Path(before['image'])
+            if (image.name.casefold() not in ('agy', 'agy.exe') or
+                    args[:-2] not in ([], [str(image)], [image.name])):
+                continue
+            token = _daemon_hub_token(home, data_name, pid, shared_cli=True)
+        else:
+            token = _csrf_token(before['pid'], args) or _daemon_hub_token(home, data_name, before['pid'])
         if not token or not re.fullmatch(r'[A-Za-z0-9_-]{16,256}', token):
             continue
         # Read only the matching product's log. A log port alone is never
@@ -1491,6 +1499,8 @@ def endpoint(surface, home, *, expected_identity=None):
             # HTTP listener and the existing LanguageServerService protocol.
             root = Path(home)/'.gemini'/data_name
             logs = [root/'cli.log', *sorted((root/'log').glob('cli-*.log'), reverse=True)[:3]]
+            if shared_cli:
+                logs.append(root/'daemon/cli-server.log')
         elif sys.platform == 'darwin':
             logs = [Path(home)/'Library/Logs'/('Antigravity' if surface == 'app' else 'Antigravity IDE')/'language_server.log']
         elif sys.platform == 'win32':

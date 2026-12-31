@@ -114,6 +114,10 @@ class RegistryTests(unittest.TestCase):
         with self.assertRaises(ValueError): origin('http://example.com')
 
     def test_desktop_allowlist_keeps_configuration_and_streams_local(self):
+        for prefix in ('/api/sessions/'+THREAD, '/api/desktop-sessions/claude'):
+            validate('POST', prefix+'/workspace/rename')
+            with self.assertRaises(PermissionError):
+                validate('GET', prefix+'/workspace/rename')
         for method in ('GET', 'POST'):
             validate(method, '/api/clients')
         for provider in ('claude', 'deepseek'):
@@ -142,6 +146,12 @@ class RegistryTests(unittest.TestCase):
         for path in ('/api/clients/scan', '/api/desktop-sessions/codex/list', '/api/desktop-sessions/arbitrary/list'):
             with self.assertRaises(PermissionError):
                 validate('POST', path)
+
+    def test_suggestion_settings_only_allow_the_bounded_read(self):
+        validate('POST', '/api/suggestion-prompt', 200)
+        for method, tail, size in [('GET', '', 0), ('POST', '?account=1', 10), ('POST', '', 3000)]:
+            with self.assertRaises(PermissionError):
+                validate(method, '/api/suggestion-prompt' + tail, size)
 
     def test_display_preferences_only_allows_exact_get_and_post(self):
         for method in ('GET', 'POST'):

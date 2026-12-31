@@ -6,7 +6,7 @@ import select
 
 
 @contextmanager
-def changes(paths, reader):
+def changes(paths, reader, directories=()):
     libc = ctypes.CDLL(None, use_errno=True)
     init = libc.inotify_init1
     init.argtypes = (ctypes.c_int,)
@@ -19,7 +19,7 @@ def changes(paths, reader):
         # IN_MODIFY | IN_ATTRIB | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE |
         # IN_DELETE | IN_ONLYDIR | IN_DONT_FOLLOW
         mask = 0x02 | 0x04 | 0x40 | 0x80 | 0x100 | 0x200 | 0x01000000 | 0x02000000
-        for parent in {p.parent for p in paths}:
+        for parent in {p.parent for p in paths}.union(directories):
             if add(fd, os.fsencode(parent), mask) < 0:
                 raise OSError(ctypes.get_errno(), 'inotify_add_watch')
         poll = select.poll()
