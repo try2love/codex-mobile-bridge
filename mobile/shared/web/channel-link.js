@@ -21,8 +21,8 @@
   let nextLanCheck=0, lastProof=-Infinity, lastTraffic=-Infinity, lastReport=-Infinity;
   let knownLan=new Set(), recovery=null, retryLan=0, manualUntil=0, pendingNetwork=false, proofRoute=0, entered=false;
   const foreground=()=>!window.BridgeCloudWorkbench&&!document.hidden&&window.BridgeChatForeground!==false;
-  // Slow traffic starts a parallel proof, never a local verdict that a
-  // gateway is down. Keep the ordinary weak-network proof budget intact.
+  // A slow provider and a lost route both stall fetch. Check the current
+  // route first: staging a peer cancels every pending read on commit.
   const stallDelay=4000;
   let earlyProof,probedAt=-Infinity;
   function tryAlternate(version){
@@ -43,7 +43,13 @@
     const stop=()=>{pause();signal.removeEventListener('abort',stop);};
     const progress=()=>{
       clearTimeout(deadline);
-      if(!signal.aborted&&version===routeVersion)deadline=setTimeout(()=>tryAlternate(version),stallDelay);
+      if(signal.aborted||version!==routeVersion)return;
+      const since=performance.now();
+      deadline=setTimeout(()=>{
+        if(version!==routeVersion||!foreground()||preview||down||performance.now()<manualUntil||
+           Math.max(lastTraffic,lastProof,lastEvent)>since)return;
+        window.BridgeChannelLink.check('stall');
+      },stallDelay);
     };
     signal.addEventListener('abort',stop,{once:true});
     progress();
@@ -379,9 +385,10 @@
       if(reason==='tick' && !failures && performance.now()-Math.max(lastTraffic,lastEvent)<30000 && performance.now()-lastProof<90000){preferLan();return;}
       if(performance.now()<confirmAt)return;
       const id=++cycle;verifying=id;proofTrafficVersion=trafficVersion;proofRoute=routeVersion;
+      const eventAt=lastEvent;
       clearTimeout(earlyProof);
       earlyProof=setTimeout(()=>{
-        if(id===verifying&&trafficVersion===proofTrafficVersion)tryAlternate(proofRoute);
+        if(id===verifying&&trafficVersion===proofTrafficVersion&&lastEvent===eventAt)tryAlternate(proofRoute);
       },stallDelay);
       clearTimeout(timer);timer=setTimeout(()=>this.result(id,false),12000);
       if(native('verify:'+id)!=='started'){clearTimeout(timer);clearTimeout(earlyProof);verifying=0;}
@@ -408,7 +415,6 @@
         preferLan(menu);return;
       }
       if(++failures===1){
-        tryAlternate(proofRoute);
         confirmAt=performance.now()+1150;timer=setTimeout(()=>this.check(),1200);return;
       }
       const first=!down;if(first)state(true);

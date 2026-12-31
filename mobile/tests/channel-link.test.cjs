@@ -48,7 +48,9 @@ test('a stalled direct response is monitored through the body, never a write or 
     let stream;
     if(method==='GET')end(new Response(new ReadableStream({start(controller){stream=controller;}})));
     await new Promise(setImmediate);f.advance(4000);
-    assert.equal(f.calls.filter(call=>call.startsWith('retry:')).length,Number(expected),path);
+    assert.equal(f.calls.filter(call=>call.startsWith('verify:')).length,Number(expected),path);
+    assert.equal(f.calls.some(call=>call.startsWith('retry:')),false,path);
+    if(expected){f.link.result(1,true,20);f.advance(8000);assert.equal(f.link.switching,false);}
     assert.equal(f.link.down,false);
     if(stream)stream.close();else end(new Response(null));
     await (await pending).text();
@@ -64,10 +66,28 @@ test('stalls are coalesced, background and canceled operations never start a rac
     if(mode==='cancel')abort.abort();
     if(mode==='complete'){ends.forEach(end=>end());await Promise.all(pending);}
     f.advance(4100);
-    assert.equal(f.calls.filter(call=>call.startsWith('retry:')).length,mode==='active'?1:0,mode);
+    assert.equal(f.calls.filter(call=>call.startsWith('verify:')).length,mode==='active'?1:0,mode);
     ends.forEach(end=>end());await Promise.allSettled(pending);
   }
 });
+test('a slow history read cannot move a healthy route or interrupt a parallel response',async()=>{
+  for(const proof of ['activity','request','verification','silent']){
+    const f=handoverFixture(lan);
+    let end;
+    f.window.BridgeDirect.send=url=>url.includes('/sync?')?new Promise(resolve=>end=resolve):Promise.resolve(new Response(null));
+    const pending=f.window.fetch(lan+'/api/sessions/t/sync?mode=older&limit=100');
+    f.advance(2500);
+    if(proof==='activity')f.link.activity();
+    if(proof==='request')await f.window.fetch(lan+'/api/sessions');
+    f.advance(1500);
+    if(proof==='verification')f.link.result(1,true,12);
+    f.advance(4000);
+    assert.equal(f.calls.some(v=>v.startsWith('retry:')),proof==='silent',proof);
+    assert.equal(f.calls.some(v=>v.startsWith('verify:')),['silent','verification'].includes(proof),proof);
+    end(new Response('ok'));assert.equal(await (await pending).text(),'ok');
+  }
+});
+
 test('ordinary checks verify the current route and debounce an unconfirmed failure', () => {
   const {link,calls,advance} = fixture();
   link.check();link.check();link.result(1,true);
@@ -161,7 +181,8 @@ test('a stalled peer is covered before headers and during body reads without red
     const id=posted[0].id;
     if(stage==='body')port.onmessage({target:port,data:{type:'head',id,status:200,headers:[],body:true}});
     await new Promise(setImmediate);f.advance(4000);
-    assert.equal(f.calls.includes('retry:'+JSON.stringify([lan])),stage!=='write',stage);
+    assert.equal(f.calls.some(call=>call.startsWith('verify:')),stage!=='write',stage);
+    assert.equal(f.calls.includes('retry:'+JSON.stringify([lan])),false,stage);
     signal.abort();assert.equal(await answer,'AbortError');
     assert.equal(posted.filter(m=>m.type==='fetch').length,1);
   }
