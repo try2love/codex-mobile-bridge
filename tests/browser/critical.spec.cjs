@@ -891,6 +891,27 @@ for(const provider of ['Codex','Claude','DSH']){
  });
 }
 
+test('SSH report prioritizes failures and exposes only verified counts',async({page},info)=>{
+  await ready(page);await page.setViewportSize({width:320,height:650});
+  const local={host:'local',phase:'discovery',status:'ok',counts:{visible:32,cli:12,desktop:20,archived:4,ide:0,other:0},privatePath:'/secret'};
+  let hosts=[local,{host:'remote-1',status:'unavailable',phase:'store',reason:'store_read_failed',alias:'secret'}];
+  await page.route('**/api/sessions/diagnostics',route=>route.fulfill({json:{hosts}}));
+  await page.evaluate(()=>{BridgeI18n.setLanguage('zh');document.querySelector('#open-session-diagnostics').click();});
+  const dialog=page.locator('#session-diagnostics-dialog'),rows=dialog.locator('.diagnostic-host');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toContainText('历史读取失败');
+  await expect(rows.first()).toHaveAttribute('open','');
+  await expect(dialog).not.toContainText('secret');
+  await rows.last().locator('summary').click();
+  await expect(rows.last().locator('dd').first()).toHaveText('32');
+  expect(await dialog.evaluate(d=>d.scrollWidth<=d.clientWidth+1)).toBe(true);
+  await page.screenshot({path:info.outputPath('ssh.png')});
+  hosts=[local];
+  await dialog.locator('#session-diagnostics-refresh').click();
+  await expect(rows).toHaveCount(1);
+  await expect(dialog.locator('[role=status]')).toHaveText('可用电脑 1 台');
+});
+
 test('SSH retry lives in accounts and preserves other controls',async({page},testInfo)=>{
   await ready(page);
   await page.evaluate(()=>{

@@ -72,7 +72,29 @@
 .host-error-row button{flex:none;min-width:32px;min-height:32px;margin:-6px -8px -6px 0;font-size:18px}
 .session-diagnostics-summary{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.6}
 #read-diagnostics-summary{max-height:42vh;overflow:auto;user-select:text;font-family:monospace;}
-#session-diagnostics-export[hidden]{display:none}
+#session-diagnostics-refresh::before,#session-diagnostics-dialog .picker-actions>*::before{content:"";display:block;flex:none;width:19px;height:19px;mask:var(--bridge-ui-refresh) center/contain no-repeat;background:currentColor}
+#session-diagnostics-dialog .icon-button{display:grid;place-items:center;min-width:40px;min-height:40px}
+#session-diagnostics-dialog .picker-head{flex-wrap:wrap;gap:4px}
+#session-diagnostics-dialog .picker-head-actions{margin-left:auto}
+#session-diagnostics-status{margin:12px 0 16px;font-size:18px;font-weight:600}
+#session-diagnostics-dialog :is(.error,[role=status]):empty{display:none}
+.diagnostic-host{border-top:1px solid var(--line);font-size:14px}
+.diagnostic-host summary{display:flex;align-items:center;gap:8px;list-style:none;cursor:pointer;padding:14px 0}
+.diagnostic-host summary::-webkit-details-marker{display:none}
+.diagnostic-host summary::after{content:"";width:15px;height:15px;background:var(--muted);mask:var(--bridge-ui-chevronRight) center/contain no-repeat;transform:rotate(90deg)}
+.diagnostic-host[open] summary::after{transform:rotate(-90deg)}
+.diagnostic-host summary>span:first-child{flex:1;min-width:0;overflow-wrap:anywhere}
+.diagnostic-host small,.diagnostic-host dt{display:block;margin-top:3px;color:var(--muted);font-size:12px}
+.diagnostic-state{font-size:13px;color:var(--success-text,#287c51)}
+[data-theme=dark] .diagnostic-state{color:#69cb94}
+.diagnostic-host[data-state=error] .diagnostic-state{color:var(--warning-text,#c35930)}
+.diagnostic-host p{margin:0 0 14px;font-size:13px}
+.diagnostic-host dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(84px,1fr));gap:10px 6px;margin:0 0 16px}
+.diagnostic-host dd{margin:3px 0;font-size:17px;font-variant-numeric:tabular-nums}
+#session-diagnostics-dialog .picker-actions>*{display:flex;flex:1;align-items:center;justify-content:center;gap:6px;font-size:14px;min-height:44px;text-decoration:none;box-sizing:border-box;padding:6px;background:var(--surface);border:0;border-radius:12px;color:var(--text)}
+#session-diagnostics-dialog #session-diagnostics-export[hidden]{display:none}
+#session-diagnostics-dialog #session-diagnostics-copy::before{mask-image:var(--bridge-ui-copy)}
+#session-diagnostics-dialog #session-diagnostics-export::before{mask-image:var(--bridge-ui-download)}
 
 #webhook-dialog .webhook-fields{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 10px;font-size:11px;line-height:1.5}#webhook-dialog .webhook-fields dt{font-family:ui-monospace,monospace}#webhook-dialog .webhook-fields dd{min-width:0;margin:0;color:var(--muted)}#webhook-url-eye{min-height:36px}
 #webhook-dialog .webhook-endpoints{display:flex;align-items:center;gap:8px}#webhook-dialog .webhook-endpoint-list{display:flex;flex:1;min-width:0;flex-wrap:wrap;gap:6px}#webhook-dialog .webhook-endpoint-list button{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#webhook-dialog .webhook-endpoint-list button[aria-current="true"]{background:var(--surface);font-weight:650}#webhook-dialog #webhook-add{flex:none}#webhook-dialog .webhook-provider-title{display:flex;align-items:center;justify-content:space-between;gap:8px}#webhook-dialog .webhook-provider-title button{min-height:0;padding:6px 8px;font-size:12px}#webhook-dialog .webhook-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:12px}#webhook-dialog .webhook-actions button{min-width:0;white-space:normal}

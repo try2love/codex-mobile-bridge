@@ -987,35 +987,61 @@ $('read-diagnostics-copy').onclick=()=>window.BridgeClipboard.copyWithFeedback(
   ()=>$('read-diagnostics-summary').textContent,$('read-diagnostics-copy'),toast);
 let sessionDiagnosticsText='';
 const diagnosticsPath='/api/sessions/diagnostics';
-function diagnosticsSummary(value){
-  const lines=[t('SSH 连接诊断')];
-  for(const host of value.hosts||[]){
-    const location=host.host==='local'?t('此电脑'):t('远端电脑')+' '+(String(host.host).match(/^remote-\d+$/)?.[0].slice(7)||'?'),status=host.status==='ok'?t('可用'):t('不可用');
-    lines.push(location+' · '+status+' · '+t(host.phase==='ssh'?'SSH 连接':host.phase==='store'?'历史读取':'会话发现'));
-    if(host.status==='ok'){
-      const counts=host.counts||{};
-      lines.push([['CLI',counts.cli],['Desktop',counts.desktop],[t('其他来源'),counts.other],[t('可见会话'),counts.visible],[t('已归档'),counts.archived]].map(([name,count])=>name+': '+(Number.isInteger(count)?count:0)).join(' · '));
-    }else if(host.reason)lines.push(t(host.reason==='remote_read_failed'?'远端读取失败':'本机历史读取失败'));
+function renderSessionDiagnostics(value,summary){
+  const hosts=Array.isArray(value.hosts)?value.hosts.slice():[];
+  const needsCheck=hosts.filter(host=>host.status!=='ok').length;
+  const headline=hosts.length?t(needsCheck?'{count} 台电脑需要检查':'可用电脑 {count} 台').replace('{count}',needsCheck||hosts.length):t('暂无检查结果');
+  $('session-diagnostics-status').textContent=headline;
+  const lines=[t('SSH 连接诊断'),headline];
+  hosts.sort((a,b)=>Number(a.status==='ok')-Number(b.status==='ok'));
+  for(const host of hosts){
+    const name=host.host==='local'?t('此电脑'):t('远端电脑')+' '+(String(host.host).match(/^remote-(\d+)$/)?.[1]||'?');
+    const ok=host.status==='ok',state=t(ok?'可用':'不可用');
+    const phase=t(ok?'会话发现完成':host.phase==='ssh'?'SSH 连接失败':host.phase==='store'?'历史读取失败':'会话发现失败');
+    const item=el('details','diagnostic-host'),head=el('summary'),label=el('span');
+    item.open=!ok;item.dataset.state=ok?'ok':'error';
+    label.append(el('strong','',name),el('small','',phase));
+    head.append(label,el('span','diagnostic-state',state));item.append(head);
+    lines.push('',name+'  '+state,phase);
+    if(ok){
+      const grid=el('dl');
+      for(const [key,title] of [['visible','可见会话'],['archived','已归档'],['cli','CLI'],['desktop','Desktop'],['ide','IDE'],['subagent','子智能体'],['other','其他来源']]){
+        const count=host.counts?.[key];
+        if(!Number.isSafeInteger(count)||count<0)continue;
+        const cell=el('div');
+        cell.append(el('dt','',t(title)),el('dd','',String(count)));grid.append(cell);
+        lines.push(t(title)+': '+count);
+      }
+      item.append(grid);
+    }else{
+      const hint=t(host.phase==='ssh'?'请检查远端电脑的网络与 SSH 登录。':'请检查会话目录的读取权限。');
+      item.append(el('p','muted',hint));lines.push(hint);
+    }
+    summary.append(item);
   }
-  return lines.join('\n');
+  return hosts.length?lines.join('\n'):'';
 }
+let diagnosticsRequest=0;
 async function loadSessionDiagnostics(){
+  const request=++diagnosticsRequest;
   const status=$('session-diagnostics-status'),summary=$('session-diagnostics-summary'),error=$('session-diagnostics-error');
-  status.textContent=t('正在读取 SSH 连接诊断…');summary.textContent='';error.textContent='';sessionDiagnosticsText='';
-  $('session-diagnostics-copy').disabled=true;
+  status.textContent=t('正在读取 SSH 连接诊断…');summary.replaceChildren();error.textContent='';sessionDiagnosticsText='';
+  $('session-diagnostics-copy').disabled=$('session-diagnostics-refresh').disabled=true;
   try{
     const value=await api(diagnosticsPath);
-    sessionDiagnosticsText=diagnosticsSummary(value);summary.textContent=sessionDiagnosticsText;
-    status.textContent=t('诊断已更新');$('session-diagnostics-copy').disabled=false;
-  }catch(e){status.textContent='';error.textContent=t(e.message);}
+    if(request!==diagnosticsRequest)return;
+    sessionDiagnosticsText=renderSessionDiagnostics(value,summary);
+    $('session-diagnostics-copy').disabled=!sessionDiagnosticsText;
+  }catch(e){
+    if(request!==diagnosticsRequest)return;
+    status.textContent='';error.textContent=t(e.message);
+  }finally{if(request===diagnosticsRequest)$('session-diagnostics-refresh').disabled=false;}
 }
 $('open-session-diagnostics').onclick=()=>{
   $('appearance-dialog').close();$('session-diagnostics-dialog').showModal();
   const exportLink=$('session-diagnostics-export');
   const nativeUnsupported=BridgeHost.isNativeApp()&&window.BridgeMobileCapabilities?.diagnosticsExport!==true;
   exportLink.hidden=nativeUnsupported;
-  $('session-diagnostics-export-note').hidden=!nativeUnsupported;
-  $('session-diagnostics-export-note').textContent=nativeUnsupported?t('此版本 App 不支持导出文件，请复制摘要或更新 App。'):'';
   loadSessionDiagnostics();
 };
 $('session-diagnostics-refresh').onclick=loadSessionDiagnostics;
