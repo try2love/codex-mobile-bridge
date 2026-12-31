@@ -114,14 +114,28 @@ test('select choices retain focus without a residual outline in every host',asyn
       await ready(page,'session-menu');await page.waitForFunction(()=>document.querySelectorAll('#sessions .session').length>0);
       await page.evaluate(native=>document.documentElement.classList.toggle('bridge-mobile',native),host!=='browser');
       expect(await page.evaluate(()=>BridgeHost.kind())).toBe(host);
-      const select=page.locator('#list-mode');await select.focus();await page.keyboard.press('ArrowDown');
+      const select=page.locator('#list-mode');
+      const background=node=>getComputedStyle(node).backgroundColor;
+      const resting=await select.evaluate(background);
+      await select.focus();await page.keyboard.press('ArrowDown');
       await select.selectOption('project');await expect(select).toBeFocused();
       const keyboard=await select.evaluate(node=>({outline:getComputedStyle(node).outlineStyle,shadow:getComputedStyle(node).boxShadow,value:node.value}));
       expect(keyboard.outline,host+' keyboard outline').toBe('none');expect(keyboard.shadow).toBe('none');
-      await select.tap();await page.keyboard.press('Escape');await select.selectOption('recent');await expect(select).toBeFocused();
+      expect(await select.evaluate(background)).not.toBe(resting);
+      await select.tap();await select.selectOption('recent');await expect(select).toBeFocused();
+      expect(await select.evaluate(background),host+' filter after touch').toBe(resting);
       const touch=await select.evaluate(node=>({outline:getComputedStyle(node).outlineStyle,shadow:getComputedStyle(node).boxShadow,value:node.value}));
       expect(touch.outline,host+' touch outline').toBe('none');expect(touch.shadow).toBe('none');
       await page.keyboard.press('Tab');expect(await select.evaluate(node=>document.activeElement===node)).toBe(false);
+      await page.evaluate(()=>{
+        const sort=document.createElement('select');sort.className='wb-file-sort';sort.id='touch-sort';
+        sort.append(new Option('Name','name'),new Option('Size','size'));
+        sort.style.cssText='position:fixed;top:20px;left:10px;z-index:10000';document.body.append(sort);
+      });
+      const sort=page.locator('#touch-sort'),idle=await sort.evaluate(background);
+      await sort.tap();await sort.selectOption('size');
+      expect(await sort.evaluate(background),host+' sort after touch').toBe(idle);
+      await sort.evaluate(node=>node.remove());
       await page.evaluate(()=>document.getElementById('appearance-dialog').showModal());
       for(const id of ['appearance-theme','appearance-density','appearance-list-density']){
         const control=page.locator('#'+id);await control.focus();await page.keyboard.press('ArrowDown');

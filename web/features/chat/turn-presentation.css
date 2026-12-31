@@ -92,7 +92,8 @@
 .chat-diff-options .chat-review-icon[aria-expanded=true]{background:var(--soft);border-radius:8px}
 .chat-diff-menu{position:absolute;right:0;top:100%;z-index:3;display:grid;background:var(--page);color:var(--text);border:1px solid var(--line);border-radius:12px;padding:4px;box-shadow:0 4px 20px #0002;width:max-content;max-width:80cqw}
 .chat-diff-menu button,.chat-diff-back.plain{border:none;background:transparent;color:inherit;text-align:left;font-size:13px;border-radius:8px;padding:8px 12px;min-height:40px}
-.chat-diff-menu button:enabled:is(:focus-visible,:hover){background:var(--soft)}
+.chat-diff-menu button:enabled:focus-visible:not([data-touch-focus]){background:var(--soft)}
+@media(hover:hover){.chat-diff-menu button:enabled:hover{background:var(--soft)}}
 .chat-diff-back.plain{color:var(--accent);padding:6px}
 .chat-diff-lines{overflow-x:auto;font:var(--code-size,13px)/1.65 ui-monospace,SFMono-Regular,Consolas,monospace;tab-size:4;user-select:text;-webkit-user-select:text}
 .chat-diff-gap,.chat-diff-divider{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;background:var(--soft);color:var(--muted);font-size:12px}
@@ -101,7 +102,8 @@
 .chat-diff-gap button.plain+button{border-left:1px solid var(--line)}
 .chat-diff-gap button[data-direction]::before{content:'↓';margin-right:.5em}
 .chat-diff-gap button[data-direction=up]::before{content:'↑'}
-.chat-diff-gap button.plain:is(:hover,:focus-visible){color:var(--accent);background:color-mix(in srgb,var(--accent) 7%,transparent)}
+.chat-diff-gap button.plain:focus-visible:not([data-touch-focus]){color:var(--accent);background:color-mix(in srgb,var(--accent) 7%,transparent)}
+@media(hover:hover){.chat-diff-gap button.plain:hover{color:var(--accent);background:color-mix(in srgb,var(--accent) 7%,transparent)}}
 .chat-diff-note{flex-basis:100%;padding:6px;color:var(--muted);font-size:12px;text-align:center}
 .chat-diff-file:has(.chat-diff-content[aria-busy=true]) .chat-diff-options svg{animation:chat-review-pulse 1.1s infinite alternate}
 @keyframes chat-review-pulse{from{opacity:.25}to{opacity:1}}

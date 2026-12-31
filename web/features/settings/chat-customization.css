@@ -49,7 +49,8 @@
 .chat-customization-divider{position:relative;cursor:col-resize;touch-action:none;user-select:none;-webkit-user-select:none;outline-offset:-4px}
 .chat-customization-divider::before{content:'';position:absolute;inset:0 50%;width:1px;background:var(--line)}
 .chat-customization-divider::after{content:'';position:absolute;left:50%;top:50%;width:4px;height:40px;border-radius:4px;transform:translate(-50%,-50%);background:var(--muted);opacity:.55;transition:opacity .16s}
-.chat-customization-divider:is(:hover,:focus-visible)::after,.is-resizing>.chat-customization-divider::after{opacity:1}
+.chat-customization-divider:focus-visible:not([data-touch-focus])::after,.is-resizing>.chat-customization-divider::after{opacity:1}
+@media(hover:hover){.chat-customization-divider:hover::after{opacity:1}}
 .chat-customization-divider:focus-visible{outline:1px solid var(--muted)}
 .chat-customization-body.is-resizing{cursor:col-resize;user-select:none;-webkit-user-select:none}
 .chat-preview-timeline{min-height:0;overflow:auto;overscroll-behavior:contain;flex:1;padding:6px 14px;scrollbar-width:thin}

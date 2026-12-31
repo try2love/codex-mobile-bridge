@@ -6,7 +6,6 @@
 .chat-list-toolbar .list-mode{flex:none;padding:0;min-width:0}
 .chat-list-toolbar .list-mode>span{display:none}
 .chat-list-toolbar select{height:36px;padding:6px 3px;font:inherit;font-size:12px;color:var(--text);border:1px solid var(--line);border-radius:8px;background:var(--raised)}
-.chat-list-toolbar select:focus-visible{background-color:var(--soft)}
 #source-filter-label[hidden]{display:none}
 .session:has(>.session-source){display:grid;grid-template-columns:minmax(0,1fr) max-content;column-gap:10px;align-items:center}
 .session>.session-source{font-size:var(--session-source-size,10px);line-height:1.6;color:var(--muted);white-space:nowrap}
