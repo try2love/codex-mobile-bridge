@@ -733,7 +733,7 @@ class ChatTimelineSync {
       // A refreshed live tail often starts inside the loaded window. Keep
       // its older cursor on the true edge, not inside already visible rows.
       const first=incoming[0];
-      const overlaps=direction==='recent'&&page.previous===first?.key&&first&&group.rows.some(
+      const overlaps=direction==='recent'&&Number.isSafeInteger(first?.order)&&page.previous===first.key&&group.rows.some(
         row=>row.key===first.key&&row.order===first.order&&!deleted.has(row.key));
       group.rows=mergeChatSyncRows(group.rows.filter(row=>!deleted.has(row.key)),incoming,{older:direction==='earlier'});
       if(direction==='earlier'||direction==='recent'&&!overlaps)group.previous=page.previous;

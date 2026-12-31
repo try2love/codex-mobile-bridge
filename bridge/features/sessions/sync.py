@@ -313,13 +313,13 @@ def select_page(timeline, mode, limit=20, before=None, start=None, end=None, tur
         first = max(first, large_recent_start(timeline, adaptive=adaptive) or 0)
     elif adaptive:
         first = max(first, large_recent_start(timeline, adaptive=True, stop=stop) or 0)
-    if not before and first:
+    if first and (not before or adaptive):
         first_turn = source[first]['turnId']
         initial = next((i for i, row in enumerate(source[:first])
                         if row['turnId'] == first_turn and row['key'] in timeline.initial_users), None)
         if timeline.meta.get('syncPartialHead') and source[0]['turnId'] == first_turn:
             initial = None
-        # Keep the exact recent quota plus the earlier input. The gap is
+        # Keep the requested quota plus the earlier input. The gap is
         # still pageable at the first counted row.
         extra = source[initial] if initial is not None else None
     else:
@@ -329,6 +329,8 @@ def select_page(timeline, mode, limit=20, before=None, start=None, end=None, tur
         summaries = [row for row in source[initial + 1:first]
                      if row['turnId'] == first_turn and row.get('kind') == 'processPage']
         selected = [extra, *summaries, *selected]
+        if adaptive and first - initial == 1 + len(summaries):
+            first = initial
     has_more = first > 0 or timeline.window_more or timeline.meta.get('historyComplete') is False or bool(timeline.meta.get('savedHistoryMore'))
     return selected, source[first]['key'] if first < stop and has_more else None, has_more, True
 
@@ -453,9 +455,16 @@ def page(timeline, mode, *, known=None, ifVersion=None, omitTurn=(), indexOnly=F
             size -= costs.pop()
             complete = False
         else:
-            selected.pop(0)
-            size -= costs.pop(0)
-            before, has_more = selected[0]['key'], True
+            # A large turn can also be split by the byte cap. Keep its
+            # question beside the tail, but point at the contiguous suffix
+            # so the next page can still recover the omitted rows.
+            keep_input = (options.get('adaptive') and len(selected) > 2
+                          and selected[0]['key'] in timeline.initial_users
+                          and selected[0]['turnId'] == selected[2]['turnId'])
+            cut = 1 if keep_input else 0
+            selected.pop(cut)
+            size -= costs.pop(cut)
+            before, has_more = selected[cut]['key'], True
     rows = [dict(row, id=row['key'], **cursors(row)) for row in selected if row['turnId'] not in omitTurn]
     for row in rows:
         if row.get('role') == 'user':

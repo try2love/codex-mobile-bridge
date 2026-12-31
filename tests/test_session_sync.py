@@ -341,6 +341,27 @@ class TimelineSyncTests(unittest.TestCase):
         self.assertTrue(dense['rows'][0]['originalQuestion'])
         self.assertFalse(first['hasMore'])
 
+    def test_adaptive_cut_turn_keeps_its_input_and_every_gap_is_pageable(self):
+        turns = example_turns()[:2]
+        turns[0]['messages'][2:2] = [
+            {'id': f'extra-{i}', 'role': 'user', 'kind': 'steeringUserMessage', 'text': str(i) * 3000}
+            for i in range(48)]
+        timeline = projection(turns)
+        start = next(r['key'] for r in timeline.conversation_rows if r['turnId'] == 'turn-1')
+        expected = {r['key'] for r in timeline.conversation_rows if r['turnId'] == 'turn-0'}
+        for limit in (6, 100):
+            with self.subTest(limit=limit):
+                seen, before = set(), start
+                while before:
+                    page = sync.read(timeline, 'older', before=before, adaptive=True, limit=limit)
+                    self.assertTrue(page['rows'][0].get('originalQuestion'))
+                    self.assertEqual(page['rows'][0]['text'], 'question-0')
+                    keys = {r['key'] for r in page['rows']}
+                    self.assertTrue(keys - seen)
+                    seen.update(keys)
+                    before = page['before']
+                self.assertEqual(seen, expected)
+
     def test_only_aligned_native_turns_can_supply_the_recent_window(self):
         orphan = {'role': 'user', 'id': 'orphan', 'text': 'a supplement'}
         start = {'_turnBoundary': 'start', 'turnId': 't', 'time': 123}
