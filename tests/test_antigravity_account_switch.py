@@ -167,7 +167,12 @@ class SwitchTests(unittest.TestCase):
     def test_shared_manager_routes_switch_and_preserves_configuration(self):
         from bridge.clients.manager import DesktopSessions
         configuration = {'enabled': {'antigravity': True}, 'phoneBinding': 'keep', 'draft': 'keep'}
+        self.store.public.return_value = {'accounts': [{'id': 'saved'}], 'activeIds': ['saved']}
+        self.store.reminder_identity.return_value = 'antigravity:fixture'
+        monitor = Mock()
+        monitor.quota_marker.return_value = {'quotaNumber': 7}
         manager = SimpleNamespace(adapters={'antigravity': self.adapter},
+                                  bridge=SimpleNamespace(accounts=SimpleNamespace(monitor=monitor)),
                                   account_stores={('antigravity', str(self.adapter.home)): self.store},
                                   client_lock=threading.RLock(), _changing=lambda *a: nullcontext(),
                                   _descriptor=Mock(return_value={'installations': {}}),
@@ -176,6 +181,9 @@ class SwitchTests(unittest.TestCase):
         manager._require_login_idle = Mock()
         value = DesktopSessions.client_accounts(manager, 'antigravity', {'operation': 'switch', 'id': 'saved'})
         self.assertEqual(value['provider'], 'antigravity')
+        monitor.quota_marker.assert_called_once_with('antigravity:fixture')
+        self.assertEqual(value['accounts'], [{'id': 'saved', 'quotaNumber': 7}])
+        self.assertEqual(value['activeIds'], ['saved'])
         self.store.restore.assert_called_once_with('saved')
         self.native.stop.assert_called_once_with(self.plan)
         self.assertIsNone(manager.client_cache)

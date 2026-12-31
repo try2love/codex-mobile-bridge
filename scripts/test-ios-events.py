@@ -309,6 +309,7 @@ var routeAttempted = false
 '''
 if 'private var pollGeneration' in source:
     fields += '    var pollGeneration = 0\n    var pollTasks: [String: URLSessionDataTask] = [:]\n'
+fields += section('    private var retryEntryWhenActive', '    private func recoverFailedEntry(')
 fields += section('    private var cloudNotificationConnections:', '    private var cloudArchives:').replace('private func knownConnection(', 'func knownConnection(')
 fields += section('    private func channelRecord(', '    private var lastChannelProbe')
 channels = (ROOT / 'mobile/ios/BridgePreview/ConnectionDiscovery.swift').read_text()
@@ -318,6 +319,20 @@ fields += section('    private let redirect = NoRedirect()', '    override func 
 fields += section('    private func cookieName(', '    private let page = UIStackView()').replace('private func', 'func')
 fields += section('    private func binding(', '    private func openDirect(')
 methods = '''
+    private var recoveryRequests = 0
+    private func recoverFailedEntry() {
+        precondition(UIApplication.shared.applicationState == .active)
+        retryEntryWhenActive = false
+        recoveryRequests += 1
+    }
+    func checkInterruptedEntry() {
+        let pending = DispatchWorkItem { preconditionFailure("Retired recovery ran") }
+        entryRecovery = pending
+        background()
+        precondition(pending.isCancelled && entryRecovery == nil && retryEntryWhenActive)
+        foreground()
+        precondition(recoveryRequests == 1 && !retryEntryWhenActive)
+    }
     func checkComputers() {}
     func stopComputerChecks() {}
     var pushSupported = false
@@ -361,7 +376,7 @@ if os.environ.get('BRIDGE_IOS_CLOUD_ONLY') == '1':
         computerNotifications[address]?.text = rows.map { String(describing: $0["unread"] ?? 0) }.joined(separator: ",")
         computerNotifications[address]?.isHidden = rows.isEmpty
     }
-""" + methods + '\n@MainActor func runFixtures() {\n' + runner + '\n}\nMainActor.assumeIsolated { runFixtures() }\n')
+""" + methods + '\n@MainActor func runFixtures() {\nBridgeController().checkInterruptedEntry()\n' + runner + '\n}\nMainActor.assumeIsolated { runFixtures() }\n')
 try:
     subprocess.run(['xcrun', 'swiftc', '-module-cache-path', str(WORK / 'cache'),
                     str(ROOT / 'mobile/tests/DirectGatewayFixture.swift'), str(ROOT / 'mobile/ios/BridgePreview/GatewayURL.swift'), str(ROOT / 'mobile/ios/BridgePreview/TaskActivity.swift'),

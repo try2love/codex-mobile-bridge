@@ -2,6 +2,7 @@ import json
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
+from io import BytesIO
 from urllib.error import HTTPError
 from unittest.mock import Mock, patch
 
@@ -47,11 +48,13 @@ class ApiBalanceTests(unittest.TestCase):
 
     def test_router_distinguishes_limits_from_optional_account_credits(self):
         with patch('bridge.features.accounts.api_balance._get') as get:
+            body = BytesIO()
             get.side_effect = [{'data': {'limit': 25, 'limit_remaining': 0, 'limit_reset': 'monthly'}},
-                               HTTPError('', 403, 'private', {}, None)]
+                               HTTPError('', 403, 'private', {}, body)]
             value = self.reader.read(ROUTER)
             self.assertEqual(value['budget'], {'currency': 'USD', 'limit': '25', 'remaining': '0', 'reset': 'monthly'})
             self.assertEqual(value['walletError'], 'permission')
+            self.assertTrue(body.closed)
             self.assertNotIn('wallets', value)
             get.side_effect = [{'data': {'limit': None, 'limit_remaining': None}},
                                {'data': {'total_credits': 5, 'total_usage': Decimal('0.81')}}]
@@ -69,8 +72,10 @@ class ApiBalanceTests(unittest.TestCase):
             self.assertEqual(stale['status'], 'stale')
             self.assertNotIn('wallets', self.reader.read(dict(DEEP, apiKey='other')))
             self.assertNotIn('wallets', self.reader.read(dict(DEEP, baseUrl='https://api.deepseek.com/anthropic')))
-            get.side_effect = HTTPError('', 401, 'private', {}, None)
+            body = BytesIO()
+            get.side_effect = HTTPError('', 401, 'private', {}, body)
             self.assertEqual(self.reader.read(DEEP, True), {'provider': 'deepseek', 'status': 'error', 'error': 'credential'})
+            self.assertTrue(body.closed)
             get.side_effect = None
             for bad in (None, 'NaN', True, '1e9999999', {'invalid': 0}):
                 get.return_value = {'balance_infos': [{'currency': 'USD', 'total_balance': bad}]}
