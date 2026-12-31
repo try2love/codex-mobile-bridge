@@ -236,6 +236,27 @@ def desktop_file_attachments(text):
     return attachments
 
 
+def merge_file_attachments(*groups):
+    """Pair alternate descriptions of a path within one message, occurrence by occurrence."""
+    result, slots = [], {}
+    priority = {'file': 0, 'image': 1, 'localImage': 2}
+    for group in groups:
+        counts = {}
+        for item in group:
+            path, kind = item.get('path'), item.get('type')
+            if not isinstance(path, str) or not path or kind not in ('file', 'image', 'localImage'):
+                result.append(item)
+                continue
+            occurrence = counts.get((path, kind), 0)
+            counts[path, kind] = occurrence + 1
+            index = slots.setdefault((path, occurrence), len(result))
+            if index == len(result):
+                result.append(item)
+            elif priority[kind] > priority[result[index]['type']]:
+                result[index] = item
+    return result
+
+
 def attachment_prompt(text, files):
     """Wrap non-image uploads so the desktop runtime can access their paths.
 
@@ -443,8 +464,10 @@ def normalize_item(item, *, image_cache=None, include_body=True, retain_transfer
     # blocks as attachments after sanitizing the tool result.
     attachments = [x for x in item.get("content", []) if isinstance(x, dict) and x.get("type") not in ("text", "input_text", "output_text", "inputText")] if kind not in ("mcpToolCall", "dynamicToolCall") and isinstance(item.get("content"), list) else []
     if attachments:
+        if row.get('role') == 'user':
+            attachments = merge_file_attachments(row.pop('attachments', []), attachments)
         if retain_transfer_attachments:
-            row['_transferAttachments'] = attachments + (row.get('attachments') or [])
+            row['_transferAttachments'] = attachments + row.get('attachments', [])
         # An IPC snapshot may carry inline user images in the same shapes
         # as tool result blocks. Keep source bytes private and use the
         # existing thread-scoped image endpoint for stored payloads.
@@ -454,18 +477,12 @@ def normalize_item(item, *, image_cache=None, include_body=True, retain_transfer
             if isinstance(url, dict):
                 url = url.get('url')
             if (isinstance(attachment.get('data'), StoredString)
-                    or isinstance(url, StoredString) and url.startswith('data:')):
-                clean, images = extract_tool_images(attachment)
+                    or isinstance(url, str) and url.startswith('data:')):
+                clean, images = (image_cache.extract if image_cache else extract_tool_images)(attachment)
                 visible.extend(images or [clean])
             else:
                 visible.append(attachment)
-        attachments = visible
-    if attachments:
-        if "attachments" not in row:
-            row["attachments"] = attachments
-        else:
-            known = {(x.get('type'), x.get('path'), x.get('name')) for x in row['attachments']}
-            row["attachments"].extend(x for x in attachments if (x.get('type'), x.get('path'), x.get('name')) not in known)
+        row.setdefault('attachments', []).extend(visible)
     return row
 
 

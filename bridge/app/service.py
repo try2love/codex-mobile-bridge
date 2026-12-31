@@ -5605,27 +5605,20 @@ class Bridge:
 
     def _merge_submission_attachments(self, session, rows):
         """Show every submitted attachment, including files passed only as context."""
+        submitted = []
         with self.submit_lock:
-            submissions = {key.rsplit(':', 1)[-1]: copy.deepcopy(value) for key, value in self.submissions.items()
-                           if key.startswith(session.id + ':') and value.get('attachmentNames')}
-        for row in rows:
-            request_id = row.get('requestId')
-            if not request_id:
-                continue
-            names = []
-            entry = submissions.get(request_id)
-            if not entry:
-                continue
-            for name in entry.get('attachmentNames') or []:
-                if name not in names:
-                    names.append(name)
-            if row.get('role') != 'user' or not names:
-                continue
-            attachments = row.setdefault('attachments', [])
-            existing = {item.get('name') for item in attachments}
-            for name in names:
-                if name not in existing:
-                    attachments.append({'type': 'file', 'name': name})
+            for row in rows:
+                if row.get('role') == 'user' and row.get('requestId'):
+                    entry = self.submissions.get(session.id + ':' + row['requestId'])
+                    if entry and entry.get('attachmentNames'):
+                        submitted.append((row, entry))
+        for row, entry in submitted:
+            native = row.get('attachments', [])
+            items = self.uploads.submitted_attachments(session.id, entry, native)
+            if items != native:
+                row['attachments'] = items
+                if 'version' in row:
+                    row['version'] = history_sync.digest([row['version'], items])
 
     def _overlay_native_goal(self, session, thread_id, view):
         if not self.local or session.runtime == "cli":

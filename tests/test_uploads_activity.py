@@ -424,6 +424,77 @@ class UploadActivityTests(unittest.TestCase):
             with self.assertRaises(KeyError):
                 self.bridge.desktop_image_preview(THREAD, key)
 
+    def test_native_attachment_aliases_do_not_duplicate_wrapper_or_transfer(self):
+        from bridge.features.sessions.model import attachment_prompt, normalize_item
+        path = str(self.root / 'a.png')
+        other = str(self.root / 'other' / 'a.png')
+        text = attachment_prompt('test', [{'name': 'renamed.png', 'path': path},
+                                          {'name': 'a.png', 'path': other}])
+        row = normalize_item({'type': 'userMessage', 'content': [
+            {'type': 'text', 'text': text}, {'type': 'image', 'path': path}, {'type': 'file', 'path': other},
+            {'type': 'localImage', 'path': path, 'name': 'a.png'},
+        ]}, retain_transfer_attachments=True)
+        for field in ('attachments', '_transferAttachments'):
+            self.assertEqual([(item['type'], item['path']) for item in row[field]],
+                             [('localImage', path), ('file', other)])
+
+    def test_submission_uses_upload_identity_across_renames_and_repeated_reads(self):
+        session = self.bridge.session(THREAD)
+        first = self.upload('same.png', PNG)['id']
+        second = self.upload('same.png', PNG)['id']
+        report = self.upload('report.txt')['id']
+        ref = str(self.root / 'report.txt')
+        self.bridge.submissions[THREAD + ':mixed'] = {
+            'attachments': [first, second, report], 'references': [{'absolutePath': ref}],
+            'attachmentNames': ['same.png', 'same.png', 'report.txt', 'report.txt']}
+        native = [
+            {'type': 'file', 'path': ref, 'name': 'report.txt'},
+            {'type': 'image', 'name': 'renamed.png'},
+            {'type': 'file', 'path': self.bridge.uploads.get(THREAD, report)['localPath'], 'name': 'original.txt'},
+            {'type': 'localImage', 'path': self.bridge.uploads.get(THREAD, second)['localPath']},
+            {'type': 'image', 'uploadId': second, 'name': 'same-copy.png'},
+        ]
+        row = {'role': 'user', 'requestId': 'mixed', 'attachments': native, 'version': 'before'}
+        self.bridge._annotate_upload_attachments(session, [row])
+        versions = set()
+        for _ in range(2):
+            self.bridge._merge_submission_attachments(session, [row])
+            versions.add(row['version'])
+            items = row['attachments']
+            self.assertEqual([item.get('uploadId') for item in items], [first, second, None, None])
+            self.assertEqual([item['name'] for item in items], ['same.png', 'same.png', 'report.txt', 'report.txt'])
+            self.assertEqual(items[-1]['path'], ref)
+        self.assertEqual(len(versions), 1)
+        self.assertNotIn('before', versions)
+
+    def test_submission_preserves_distinct_files_and_legacy_name_occurrences(self):
+        session = self.bridge.session(THREAD)
+        old = {'role': 'user', 'requestId': 'old', 'attachments': [{'type': 'file', 'name': 'a.txt'}]}
+        self.bridge.submissions[THREAD + ':old'] = {'attachmentNames': ['a.txt', 'a.txt']}
+        foreign = {'role': 'user', 'requestId': 'other', 'attachments': [
+            {'type': 'localImage', 'name': 'a.png', 'desktopId': 'unrelated'}
+        ]}
+        identifier = self.upload('a.png', PNG)['id']
+        self.bridge.submissions[THREAD + ':other'] = {'attachments': [identifier], 'attachmentNames': ['a.png']}
+        for _ in range(2):
+            self.bridge._merge_submission_attachments(session, [old, foreign])
+            self.assertEqual(len(old['attachments']), 2)
+            self.assertEqual([item.get('uploadId') for item in foreign['attachments']], [identifier, None])
+
+    def test_upload_and_inline_copy_are_one_choice_per_message(self):
+        from bridge.features.sessions.model import normalize_item
+        session = self.bridge.session(THREAD)
+        identifier = self.upload('photo.png', PNG)['id']
+        item = {'type': 'input_image', 'image_url': 'data:image/png;base64,' + base64.b64encode(PNG).decode()}
+        rows = []
+        for request in ('first', 'second'):
+            self.bridge.submissions[THREAD + ':' + request] = {
+                'attachments': [identifier], 'attachmentNames': ['photo.png']}
+            rows.append(normalize_item({'type': 'userMessage', 'clientId': request, 'content': [item]}))
+        self.bridge._merge_submission_attachments(session, rows)
+        for row in rows:
+            self.assertEqual([a.get('uploadId') for a in row['attachments']], [identifier])
+
     def test_timeline_annotates_only_ledger_image_attachments(self):
         image = self.upload('photo.png', PNG)
         stored = self.bridge.uploads.get(THREAD, image['id'])

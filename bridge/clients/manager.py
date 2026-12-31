@@ -687,14 +687,14 @@ class DesktopSessions:
                                 and self._can_reference_host(provider, session)):
                             caps.setdefault('hostReferences', True)
                         value['capabilities'] = caps
-                    from bridge.features.sessions.model import desktop_file_attachments, user_display_text
+                    from bridge.features.sessions.model import desktop_file_attachments, merge_file_attachments, user_display_text
                     for message in value.get('messages', []):
                         if message.get('role') == 'user':
                             text = message.get('text', '')
                             files = desktop_file_attachments(text)
                             if files:
                                 message['text'] = user_display_text(text)
-                                message.setdefault('attachments', []).extend(files)
+                                message['attachments'] = merge_file_attachments(message.get('attachments') or [], files)
                     if provider == 'zcode':
                         from bridge.clients.zcode.attachments import bind_project_files
                         with self.db_lock:
