@@ -157,8 +157,13 @@ class DeepSeek:
     def pending_upgrade(self):
         """Only a recognized, strictly older installed revision may auto-update."""
         receipt = self.installation
-        if (receipt and receipt.get('installationId') and receipt['protocol'] == provenance.PROTOCOL
-                and receipt['revision'] in LIFECYCLE_REVISIONS and receipt['revision'] < BRIDGE_REVISION):
+        if (not receipt or not receipt.get('installationId') or receipt['protocol'] != provenance.PROTOCOL
+                or receipt['revision'] not in LIFECYCLE_REVISIONS):
+            return
+        source = receipt['source']
+        if (receipt['revision'] < BRIDGE_REVISION or
+                source.get('revision', 0) < provenance.SOURCE_REVISION and
+                source['sha256'] != provenance.source_digest(provenance.packaged_source()[0])):
             return (self.directory, receipt['installationId'], receipt['identity'], receipt['source']['sha256'])
 
     def update_existing(self, *, expected=None, check_stopped=None):
@@ -171,7 +176,9 @@ class DeepSeek:
 
     def _update_stopped(self, expected, check_stopped):
         self.use_existing(self.directory)
-        if (self.installation['protocol'] != provenance.PROTOCOL or self.installation['revision'] > BRIDGE_REVISION
+        if (self.installation['protocol'] != provenance.PROTOCOL or
+                (self.installation['revision'], self.installation['source'].get('revision', 0)) >
+                (BRIDGE_REVISION, provenance.SOURCE_REVISION)
                 or expected is not None and expected != self.pending_upgrade()):
             raise provenance.ProvenanceError('Harness 接入版本或安装记录已变化，已保留现有接入')
         previous = provenance.checkpoint(self)

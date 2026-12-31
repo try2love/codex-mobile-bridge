@@ -4567,6 +4567,8 @@ const en={
   "附件上传中断，请重试": "Attachment upload was interrupted. Try again.",
   "会话状态请求无效": "Invalid chat status request",
   "运行状态暂不可用": "Run status is temporarily unavailable",
+  "当前 Harness 未提供历史分页接口，请检查接入组件": "This Harness does not support history pages. Check its connector.",
+  "历史分页响应无效": "Invalid history page response.",
   "已完成，未查看": "Completed, unread",
   "运行失败，未查看": "Run failed, unread",
   "已停止，未查看": "Stopped, unread",

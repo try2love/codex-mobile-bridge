@@ -29,6 +29,7 @@ try{
   assert.deepEqual(session.contextUsage,{usedTokens:120,contextWindow:1000,pressureTokens:100,estimated:true});
   delete row.projections.values.contextPressure;delete row.projections.values.permissions;
   const initialStatus=await(await request('status')).json();assert.equal(initialStatus.configured,false);assert.equal(initialStatus.bridgeRevision,13);
+  assert.equal(runtime.bridgeRevision,initialStatus.bridgeRevision);
   assert.equal(initialStatus.sessionEvents,true);assert.equal(initialStatus.transcriptEvents,true);
   const watch=async(cursor,waitMs=0)=>{
     const response=await request('watch-session',{cursor,waitMs});
@@ -101,10 +102,11 @@ try{
   assert.equal((await request('fork',{messageId:'3:0'})).status,400);
   ctx.sessionController.page=async()=>({records:[{event:{seq:3,type:'turn/end',data:{reason:{kind:'aborted'}}}}],hasMore:false});
   assert.equal((await request('fork',{messageId:'3'})).status,400);assert.equal(branchCalls.length,0);
-  ctx.sessionController.page=async args=>{assert.equal(args.throughSeq,3);return {records:[{event:{seq:3,type:'turn/end',data:{reason:{kind:'completed'}}}}],hasMore:false};};
+  delete ctx.sessionController.page;
+  ctx.sessionController.events=async args=>{assert.equal(args.throughSeq,3);return {records:[{event:{seq:3,type:'turn/end',data:{reason:{kind:'completed'}}}}],hasMore:false};};
   assert.deepEqual(await(await request('fork',{messageId:'3'})).json(),{status:'ready',result:{id:'native-child'}});
   assert.deepEqual(branchCalls,[{sessionId:'session-one',atSeq:3,allowMigration:false}]);
-  ctx.sessionController.page=originalPage;delete ctx.sessionController.fork;
+  delete ctx.sessionController.events;ctx.sessionController.page=originalPage;delete ctx.sessionController.fork;
   const models=await(await request('catalog')).json();assert.equal(models.models[0].id,'deepseek/chat');
   assert.equal(models.capabilities.models,true);assert.equal(models.capabilities.attachments,true);assert.equal(detail.capabilities.permissions,true);assert.equal(detail.session.backend,'deepseek');
   const originalProjection=row.projections.values.modelSelection;delete row.projections.values.modelSelection;
