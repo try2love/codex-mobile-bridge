@@ -4,6 +4,7 @@
   const registered = new WeakMap(), registeredSources = new WeakSet(), pointers = new Map();
   let dialog, title, content, status, close, zoomIn, zoomOut, fit, percentage, opener, image, observer, reuse, save;
   let composer, reuseValue, reuseScope, releaseOffline, navigation, previous, next, position;
+  let thumbnails, gallery, tapTimer;
   let zoom = 1, x = 0, y = 0, width = 0, height = 0, frame = 0, gesture, lastTap;
   const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
   const ready = () => dialog?.open && image?.naturalWidth > 0 && !image.hidden && width > 0;
@@ -21,6 +22,7 @@
   }
   function schedule() { if (!frame) frame = requestAnimationFrame(paint); }
   function clearPointers() {
+    if (tapTimer) clearTimeout(tapTimer);
     const captured = [...pointers.keys()]; pointers.clear(); gesture = null; lastTap = null;
     for (const id of captured) if (content.hasPointerCapture(id)) content.releasePointerCapture(id);
     content.classList.remove('is-dragging');
@@ -60,6 +62,7 @@
   }
   function pointerDown(event) {
     if (!ready() || event.button !== 0 || pointers.size >= 2) return;
+    clearTimeout(tapTimer);
     event.preventDefault();
     const p = point(event); pointers.set(event.pointerId, {...p,start:p,time:performance.now(),moved:false,type:event.pointerType,swipe:zoom===1});
     content.setPointerCapture(event.pointerId);
@@ -76,7 +79,7 @@
   }
   function pointerEnd(event) {
     const prior = pointers.get(event.pointerId); if (!prior) return;
-    const tap = event.type === 'pointerup' && prior.type === 'touch' && pointers.size === 1 && !prior.moved && performance.now() - prior.time < 350;
+    const tap = event.type === 'pointerup' && pointers.size === 1 && !prior.moved && performance.now() - prior.time < 350;
     pointers.delete(event.pointerId);
     if (content.hasPointerCapture(event.pointerId)) content.releasePointerCapture(event.pointerId);
     baseline();
@@ -85,8 +88,12 @@
       if (Math.abs(dx)>Math.max(48,Math.abs(dy)*1.5)) return move(dx<0?1:-1);
     }
     if (tap) {
-      if (lastTap && performance.now() - lastTap.time < 350 && Math.hypot(prior.x - lastTap.x, prior.y - lastTap.y) < 24) { changeZoom(zoom === 1 ? 2 : 1, prior); lastTap = null; }
-      else lastTap = {...prior,time:performance.now()};
+      if (prior.type === 'touch' && lastTap?.type === 'touch' && performance.now() - lastTap.time < 350 && Math.hypot(prior.x - lastTap.x, prior.y - lastTap.y) < 24) {
+        changeZoom(zoom === 1 ? 2 : 1, prior); lastTap = null;
+      } else {
+        lastTap = {...prior,time:performance.now()};
+        tapTimer = setTimeout(() => dialog.classList.toggle('is-immersive'), 350);
+      }
     } else lastTap = null;
   }
   function move(step) {
@@ -100,8 +107,38 @@
     const value=source(target);
     if (value && !window.OfflineChatReader?.enabled) openImage(target,value);
   }
+  // Draw from decoded pixels only. Hidden originals stay unloaded until opened.
+  function paintThumbnail(button, source) {
+    if (!source?.naturalWidth || button.firstElementChild) return;
+    const canvas=document.createElement('canvas');
+    canvas.width=canvas.height=80;
+    const size=Math.min(source.naturalWidth,source.naturalHeight);
+    const context=canvas.getContext('2d');
+    if(!context)return;
+    context.drawImage(source,(source.naturalWidth-size)/2,(source.naturalHeight-size)/2,size,size,0,0,80,80);
+    button.replaceChildren(canvas);
+  }
+  function selectThumbnail(group,index) {
+    if (group!==gallery) {
+      gallery=group;
+      // A new gallery cannot inherit canvases from the previous chat.
+      thumbnails.replaceChildren();
+      group.forEach((target,i)=>{
+        const item=document.createElement('button');
+        item.type='button';item.textContent=String(i+1);
+        item.setAttribute('aria-label',t('查看图片')+' '+(i+1));
+        item.onclick=()=>{if(opener!==target)move(i-group.indexOf(opener));};
+        paintThumbnail(item,target.__previewImage);
+        thumbnails.append(item);
+      });
+    }
+    const active=thumbnails.children[index];
+    thumbnails.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed','false');
+    active.setAttribute('aria-pressed','true');
+    thumbnails.scrollLeft=active.offsetLeft+(active.offsetWidth-thumbnails.clientWidth)/2;
+  }
   function create() {
-    dialog = document.createElement('dialog'); dialog.id = 'image-preview-dialog'; dialog.className = 'image-preview';
+    dialog = document.createElement('dialog'); dialog.id = 'image-preview-dialog'; dialog.className = 'image-preview';dialog.dataset.mobileImmersive='true';
     dialog.setAttribute('aria-labelledby', 'image-preview-title');
     const toolbar = document.createElement('div'); toolbar.className = 'image-preview-toolbar';
     const button = (id, text, action) => { const node = document.createElement('button'); node.id = 'image-preview-' + id; node.type = 'button'; node.textContent = text; node.onclick = action; return node; };
@@ -117,19 +154,23 @@
     });
     save=document.createElement('a');save.id='image-preview-save';save.onclick=()=>dialog.close();
     save.innerHTML='<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>';
-    reuse.hidden=true;toolbar.append(close, title, reuse);
+    const caption=document.createElement('div');caption.className='image-preview-caption';
+    position=document.createElement('output');position.id='image-preview-position';
+    caption.append(title,position);
+    reuse.hidden=true;toolbar.append(close,caption,reuse);
     content = document.createElement('div'); content.className = 'image-preview-content';
     const controls = document.createElement('div'); controls.className = 'image-preview-controls';
     zoomOut = button('zoom-out', '−', () => changeZoom(zoom / 1.25)); zoomIn = button('zoom-in', '+', () => changeZoom(zoom * 1.25)); fit = button('fit', '', reset);
-    percentage = document.createElement('output'); percentage.id = 'image-preview-scale';
+    percentage = button('scale','100%',reset);
     controls.append(zoomOut, percentage, zoomIn, fit, save);
     status = document.createElement('p'); status.id = 'image-preview-status'; status.setAttribute('role', 'status');
     navigation=document.createElement('div');navigation.className='image-preview-navigation';
     previous=button('previous','‹',()=>move(-1));next=button('next','›',()=>move(1));
-    position=document.createElement('output');position.id='image-preview-position';
-    navigation.append(previous,position,next);
+    thumbnails=document.createElement('div');thumbnails.className='image-preview-thumbs';
+    navigation.append(previous,thumbnails,next);
     dialog.append(toolbar, content, navigation, controls, status); document.body.append(dialog);
     dialog.addEventListener('keydown',event=>{
+      if(event.key==='Tab')dialog.classList.remove('is-immersive');
       if(navigation.hidden||event.altKey||event.ctrlKey||event.metaKey||!['ArrowLeft','ArrowRight'].includes(event.key))return;
       event.preventDefault();move(event.key==='ArrowLeft'?-1:1);
     });
@@ -151,6 +192,7 @@
       // A queued close event can arrive after another image has opened.
       if (dialog.open) return;
       cleanup(); content.replaceChildren(); status.textContent = '';
+      gallery=null;thumbnails.replaceChildren();dialog.classList.remove('is-immersive');
       if (opener?.isConnected) (opener.hidden&&opener.__gallery?opener.__gallery[2]:opener).focus({preventScroll:true}); opener = null;
     });
   }
@@ -174,7 +216,7 @@
   function openImage(target,value) {
     if (!dialog) create(); cleanup(); opener = target;
     const group=target.__gallery,index=group?.indexOf(target);
-    navigation.hidden=!group||group.length<2;
+    position.hidden=navigation.hidden=!group||group.length<2;
     if(!navigation.hidden){
       previous.setAttribute('aria-label',t('上一张'));next.setAttribute('aria-label',t('下一张'));
       position.textContent=(index+1)+' / '+group.length;
@@ -187,15 +229,16 @@
     if(!value.downloadUrl){download.searchParams.set('download','1');download.searchParams.set('variant','original');}
     save.setAttribute('aria-label',t('保存到本地'));save.title=t('保存到本地');save.hidden=!BridgeDownload.eligible(download.href,location.href);
     if(!save.hidden){save.href=download.href;save.download=value.name||t('图片附件');}else save.removeAttribute('href');
-    close.textContent = '× ' + t('关闭'); close.setAttribute('aria-label', t('关闭图片预览'));
-    zoomIn.setAttribute('aria-label', t('放大图片')); zoomOut.setAttribute('aria-label', t('缩小图片')); fit.textContent = t('适应屏幕');
-    percentage.setAttribute('aria-label', t('图片缩放比例')); percentage.textContent = '100%'; zoomIn.disabled = zoomOut.disabled = fit.disabled = true;
+    close.textContent = '×'; close.setAttribute('aria-label', t('关闭图片预览'));
+    zoomIn.setAttribute('aria-label', t('放大图片')); zoomOut.setAttribute('aria-label', t('缩小图片')); fit.setAttribute('aria-label',t('适应屏幕'));fit.title=t('适应屏幕');
+    percentage.setAttribute('aria-label', t('重置缩放')); percentage.textContent = '100%'; zoomIn.disabled = zoomOut.disabled = fit.disabled = true;
     title.textContent = value.name || target.querySelector('img')?.alt || target.alt || t('图片附件');
     status.textContent = t('正在加载图片…'); content.classList.remove('is-zoomed');
     const current = image = document.createElement('img'); current.alt = title.textContent; current.draggable = false;
     current.onload = () => {
       if (image !== current || !current.isConnected || !dialog.open) return;
       status.textContent = ''; measure();
+      if(!navigation.hidden)paintThumbnail(thumbnails.children[index],current);
       if(!target.isConnected||source(target)?.url!==value.url)return;
       if(target.__previewLoaded)target.__previewLoaded(current);
       else if(target.localName==='img'&&!target.naturalWidth&&!registered.has(target)&&!window.OfflineChatReader?.enabled){
@@ -203,8 +246,11 @@
         else target.src=value.url;
       }
     };
-    current.onerror = () => { if (image === current && current.isConnected) { current.hidden = true; status.textContent = t('图片加载失败，请关闭后重试。'); } };
-    content.replaceChildren(current); if (!dialog.open) dialog.showModal(); observer.observe(content);
+    current.onerror = () => { if (image === current && current.isConnected) { current.hidden = true; dialog.classList.remove('is-immersive'); status.textContent = t('图片加载失败，请关闭后重试。'); } };
+    content.replaceChildren(current);
+    if (!dialog.open){dialog.classList.remove('is-immersive');dialog.showModal();}
+    if(!navigation.hidden)selectThumbnail(group,index);
+    observer.observe(content);
     if(window.BridgeCloudImageSource&&!window.OfflineChatReader?.enabled)window.BridgeCloudImageSource(current,value.url,target.__previewImage||target);else current.src = value.url;
   }
   window.BridgeImageViewer = {

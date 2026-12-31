@@ -66,6 +66,16 @@ test('attachment gallery groups without duplicate captions, defers hidden images
   await page.screenshot({path:info.outputPath('gallery.png')});
   await pictures.nth(2).click();const position=page.locator('#image-preview-position');
   await expect(position).toHaveText('3 / 5');
+  const strip=page.locator('.image-preview-thumbs'),surface=page.locator('.image-preview-content');
+  await expect(strip.locator('button')).toHaveCount(5);
+  await expect(strip.locator('canvas')).toHaveCount(3);
+  expect(reads).not.toContain(paths[3]);expect(reads).not.toContain(paths[4]);
+  await page.screenshot({path:info.outputPath('viewer.png')});
+  await surface.click();await expect(position).toBeHidden();await expect(strip).toBeHidden();
+  await surface.click();await expect(strip).toBeVisible();await expect(position).toBeVisible();
+  await surface.dblclick();await expect(page.locator('#image-preview-scale')).toHaveText('200%');
+  await page.locator('#image-preview-scale').click();
+  await expect(page.locator('#image-preview-scale')).toHaveText('100%');
   await page.keyboard.press('ArrowRight');await expect(position).toHaveText('4 / 5');
   await expect(page.locator('#image-preview-title')).toHaveText('3.png');
   await page.locator('#image-preview-zoom-in').click();
@@ -77,6 +87,8 @@ test('attachment gallery groups without duplicate captions, defers hidden images
   await swipe();await expect(position).toHaveText('4 / 5');
   await page.locator('#image-preview-fit').click();await swipe();await expect(position).toHaveText('5 / 5');
   await page.locator('#image-preview-previous').click();await expect(position).toHaveText('4 / 5');
+  await strip.locator('button').first().click();await expect(position).toHaveText('1 / 5');
+  await expect(strip.locator('button').first()).toHaveAttribute('aria-pressed','true');
   await page.locator('#image-preview-close').click();
   await page.evaluate(()=>renderGroup(1));await pictures.click();await expect(position).toBeHidden();
 });

@@ -2468,6 +2468,7 @@ const en={
 "缩小图片":"Zoom out",
 "适应屏幕":"Fit to screen",
 "图片缩放比例":"Image zoom level",
+"重置缩放":"Reset zoom",
 "查看图片":"View image",
 "Harness 进程已变化，请重新检查后再确认恢复":"Harness processes have changed. Check again before confirming recovery.",
 "Harness 尚未退出，请在客户端处理退出提示后重试；未终止后台任务":"Harness has not quit. Handle its quit prompt in the client, then try again. Background tasks have not been terminated.",
