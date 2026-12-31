@@ -2,13 +2,13 @@
 
 手机扫描网关二维码后连接 Codex、Claude Desktop 和 DeepSeek Harness，电脑继续执行任务。手机 App 保存多台电脑，提供原生扫码、剪贴板、文件下载和通知；浏览器入口同时保留。
 
-**[v2.2.4 发布页](https://github.com/try2love/codex-mobile-bridge/releases/tag/v2.2.4)** · [完整更新说明](../RELEASE_NOTES.md) · [桌面客户端接入](../docs/deepseek-harness.md)
+**[v2.2.5 发布页](https://github.com/try2love/codex-mobile-bridge/releases/tag/v2.2.5)** · [完整更新说明](../RELEASE_NOTES.md) · [桌面客户端接入](../docs/deepseek-harness.md)
 
-## v2.2.4
+## v2.2.5
 
-Android、iOS 和鸿蒙均为 **2.2.4（构建号 178）**。先更新网关，再覆盖安装手机 App。局域网连接使用 HTTPS，若出现六位码，请在电脑上确认原手机。iOS 和鸿蒙需沿用原签名身份。详见[升级说明](../RELEASE_NOTES.md#v224)。
+Android、iOS 和鸿蒙均为 **2.2.5（构建号 179）**。先更新网关，再覆盖安装手机 App。局域网连接使用 HTTPS，若出现六位码，请在电脑上确认原手机。iOS 和鸿蒙需沿用原签名身份。详见[升级说明](../RELEASE_NOTES.md#v225)。
 
-**Android, iOS and HarmonyOS 2.2.4 (build 178)** · Update the gateway first, then update the app in place. LAN connections use HTTPS. If a six-digit code appears, confirm the original phone on the computer. Keep your signing identity for iOS and HarmonyOS. [Upgrade notes](../RELEASE_NOTES.md#v224)
+**Android, iOS and HarmonyOS 2.2.5 (build 179)** · Update the gateway first, then update the app in place. LAN connections use HTTPS. If a six-digit code appears, confirm the original phone on the computer. Keep your signing identity for iOS and HarmonyOS. [Upgrade notes](../RELEASE_NOTES.md#v225)
 
 ## v2.2.3-preview.2
 

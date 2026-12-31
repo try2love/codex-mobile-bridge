@@ -25,7 +25,7 @@ function setLanguage(value,persist=false){
   document.querySelectorAll('[data-doc-link]').forEach(link=>link.href=language==='en'?repo+'/blob/main/README_EN.md':repo);
   document.querySelectorAll('[data-setup-link]').forEach(link=>{const url=new URL(link.href);url.searchParams.set('lang',language);link.href=url;});
   const title=language==='en'?'Codex Mobile Bridge | Your workspace, across screens':'Codex Mobile Bridge｜随身接力你的 AI 工作台';
-  const description=language==='en'?'An open-source, self-hosted AI workspace for Web, Android, iOS and HarmonyOS. v2.2.4 streams long replies and adds file-by-file review, draft suggestions, read-aloud and HTTPS on your LAN.':'开源、自托管的 AI 工作台。用浏览器、Android、iOS 或鸿蒙接着聊，逐个文件审阅修改。v2.2.4 支持长回复增量同步、输入建议、手机朗读和局域网 HTTPS 直连。';
+  const description=language==='en'?'An open-source, self-hosted AI workspace for Web, Android, iOS and HarmonyOS. v2.2.5 fixes missing replies and improves long chats, reconnection and file management.':'开源、自托管的 AI 工作台。用浏览器、Android、iOS 或鸿蒙接着聊，逐个文件审阅修改。v2.2.5 修复会话漏消息，改善长对话、重连和文件管理。';
   document.title=title;document.querySelector('meta[name=description]').content=description;document.querySelector('meta[property="og:title"]').content=title;document.querySelector('meta[property="og:description"]').content=description;
   const canonical='https://try2love.github.io/codex-mobile-bridge/'+(language==='en'?'?lang=en':'');
   document.querySelector('link[rel=canonical]').href=canonical;document.querySelector('meta[property="og:url"]').content=canonical;

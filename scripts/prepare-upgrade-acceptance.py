@@ -9,8 +9,8 @@ import subprocess
 import sys
 import urllib.request
 
-BASE = 'ae665c0718755ae1fae297682079445f13f6fbf3'
-VERSION = '2.2.4'
+BASE = 'd4ed375414c5e90fd78fec6068301cf0f7fdda7b'
+VERSION = '2.2.5'
 BASELINES = (('2.2.1', 'old', False), ('2.2.2-preview.1', 'preview1', True),
              ('2.2.2-preview.2', 'preview2', True), ('2.2.2-preview.3', 'preview3', True),
              ('2.2.2-preview.4', 'preview4', True), ('2.2.3', 'previous-stable', False),
@@ -20,7 +20,8 @@ BASELINES = (('2.2.1', 'old', False), ('2.2.2-preview.1', 'preview1', True),
              ('2.2.4-preview.2', 'preview-224-2', True),
              ('2.2.4-preview.3', 'preview-224-3', True),
              ('2.2.4-preview.4', 'preview-224-4', True),
-             ('2.2.4-preview.5', 'preview-224-5', True))
+             ('2.2.4-preview.5', 'preview-224-5', True),
+             ('2.2.4', 'withdrawn-224', False))
 ACCEPTANCE_FILES = {'scripts/prepare-upgrade-acceptance.py', 'scripts/smoke-published-upgrade.cjs',
                     'scripts/publish-preview-hotfix.cjs', 'tests/preview-hotfix.test.cjs',
                     '.github/workflows/preview4-desktop-assembly.yml',
@@ -79,6 +80,35 @@ def api(route):
         return json.load(response)
 
 
+# The Release was withdrawn after users installed it. Its public URL is gone.
+# Bind the private download to the original checksum file, not a replacement build.
+WITHDRAWN_ID = 502324281
+WITHDRAWN_SUMS = '18d678127fb3fc7cc33eaa5f061506ff3c0f44855fd25a3af80527f0a889f87a'
+
+
+def withdrawn_release():
+    release = api('/releases/' + str(WITHDRAWN_ID))
+    if (release.get('id') != WITHDRAWN_ID or release.get('draft') is not True
+            or release.get('tag_name') != 'v2.2.4' or release.get('target_commitish') != BASE
+            or release.get('prerelease') is not False):
+        raise SystemExit('Unexpected withdrawn release identity')
+    return release
+
+
+def download_withdrawn(asset, destination):
+    # gh follows GitHub asset redirects without passing the credential to storage.
+    asset_id = int(asset['id'])
+    repo = os.environ['GITHUB_REPOSITORY']
+    with destination.open('wb') as output:
+        subprocess.run(['gh', 'api', '--hostname', 'github.com', '-H', 'Accept: application/octet-stream',
+                        f'repos/{repo}/releases/assets/{asset_id}'], check=True, stdout=output)
+    with destination.open('rb') as handle:
+        digest = hashlib.file_digest(handle, 'sha256').hexdigest()
+    if (asset.get('digest') != 'sha256:' + digest or destination.stat().st_size != asset['size']
+            or destination.name == 'SHA256SUMS.txt' and digest != WITHDRAWN_SUMS):
+        raise SystemExit('Withdrawn release asset mismatch: ' + destination.name)
+
+
 def main():
     source = os.environ['SOURCE_REF']
     if not re.fullmatch(r'[0-9a-f]{40}', source):
@@ -119,19 +149,23 @@ def main():
     suffix = os.environ['OLD_ASSET_SUFFIX']
     baselines = []
     for version, folder, prerelease in BASELINES:
-        release = api('/releases/tags/v' + version)
-        if release['draft'] or release['prerelease'] != prerelease:
+        withdrawn = version == '2.2.4'
+        release = withdrawn_release() if withdrawn else api('/releases/tags/v' + version)
+        if release['draft'] != withdrawn or release['prerelease'] != prerelease:
             raise SystemExit('Expected the official baseline release v' + version)
         directory = work / folder
         directory.mkdir(parents=True, exist_ok=True)
         assets = {row['name']: row for row in release['assets']}
         names = {'Codex-Mobile-Bridge-' + version + '-' + suffix}
         # Windows uses NSIS for manual bootstrap, ZIP for the genuine Updater.
-        if suffix == 'Windows-x64-Setup.exe' and version in ('2.2.1', '2.2.2-preview.4', '2.2.3', '2.2.3-preview.3', '2.2.3-preview.4', '2.2.4-preview.1', '2.2.4-preview.2', '2.2.4-preview.3', '2.2.4-preview.4', '2.2.4-preview.5'):
+        if suffix == 'Windows-x64-Setup.exe' and version in ('2.2.1', '2.2.2-preview.4', '2.2.3', '2.2.3-preview.3', '2.2.3-preview.4', '2.2.4-preview.1', '2.2.4-preview.2', '2.2.4-preview.3', '2.2.4-preview.4', '2.2.4-preview.5', '2.2.4'):
             names.add('Codex-Mobile-Bridge-' + version + '-Windows-x64.zip')
         filenames = ['SHA256SUMS.txt', 'bridge-update.json', *sorted(names)]
         for filename in filenames:
             asset = assets[filename]
+            if withdrawn:
+                download_withdrawn(asset, directory / filename)
+                continue
             expected_url = ('https://github.com/' + os.environ['GITHUB_REPOSITORY']
                             + '/releases/download/v' + version + '/' + filename)
             if asset['browser_download_url'] != expected_url:
@@ -153,10 +187,10 @@ def main():
     (work / 'provenance.json').write_text(json.dumps({'source': source, 'candidateRun': run['html_url'],
         'buildSource': build_source, 'sourceEquivalentChanges': build_changes,
         'baselines': baselines, 'acceptanceOnlyChanges': changed,
-        'mode': 'original-preview3-preview4-224p1-224p2-224p3-224p4-224p5-and-stable-updaters-to-ci-candidate-on-macos-windows; older-baselines-manual; updater-return-previous-stable',
+        'mode': 'original-preview3-preview4-224p1-224p2-224p3-224p4-224p5-withdrawn224-and-stable-updaters-to-ci-candidate-on-macos-windows; older-baselines-manual; updater-return-previous-stable',
         'candidateManifest': 'same-run CI signature using original shipped public key; no release publication',
         'catalogue': 'fixture release directory; original official baseline manifests/packages and signed CI candidate'}, indent=2) + '\n')
-    print('Verified official stable and preview packages through 2.2.4-preview.5 and exact candidate build provenance')
+    print('Verified official stable and preview packages including withdrawn 2.2.4 and exact candidate build provenance')
 
 
 if __name__ == '__main__':
