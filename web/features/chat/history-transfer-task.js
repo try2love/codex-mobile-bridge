@@ -119,13 +119,19 @@ class HistoryTransferTask {
       }
     }
   }
-  async start(prepared, {allowMetered = false} = {}) {
+  // Consent belongs to the network shown to the user, never a later one.
+  networkPermission(state, epoch) {
+    const allowMetered=!!epoch && epoch===state.networkEpoch && state.networkAvailable!==false && !state.allowTransfer;
+    return {allowMetered,meteredNetworkEpoch:allowMetered?epoch:null};
+  }
+  async start(prepared, {meteredNetworkEpoch = null} = {}) {
     if (this.running) throw Error('请先暂停或取消当前传输');
     const state = await this.state();
     this.task = {
       manifestId: prepared.id, capturedAt: prepared.capturedAt, requestedAt: prepared.requestedAt,
       taskClearRevision: state.clearRevision, phase: 'record', cursor: null, index: 0,
-      state: 'running', dismissed:false, allowMetered, meteredNetworkEpoch: allowMetered ? state.networkEpoch : null, downloadedBytes: 0,
+      state: 'running', dismissed:false, downloadedBytes: 0,
+      ...this.networkPermission(state,meteredNetworkEpoch),
       expectedBytes: prepared.downloadBytes, fullBytes: prepared.fullBytes, processedBytes:0, currentBytes:0,
       reusedBytes: prepared.reusedBytes, completedItems: 0, clearedItems: 0,
       failedSessions: prepared.failedSessions,
@@ -140,11 +146,12 @@ class HistoryTransferTask {
     this.task.reason = reason;
     await this.save();
   }
-  async resume({allowMetered = false} = {}) {
-    if (!this.task || this.task.state !== 'paused') return;
+  async resume({meteredNetworkEpoch = null} = {}) {
+    const task = this.task;
+    if (!task || task.state !== 'paused') return;
     const state = await this.state();
-    this.task.allowMetered = allowMetered;
-    this.task.meteredNetworkEpoch = allowMetered ? state.networkEpoch : null;
+    if (this.task !== task || task.state !== 'paused') return;
+    Object.assign(task,this.networkPermission(state,meteredNetworkEpoch));
     this.task.state = 'running';
     delete this.task.reason;
     await this.save();
@@ -164,7 +171,7 @@ class HistoryTransferTask {
     if (state.networkAvailable === false) await this.pause('offline');
     else if (state.allowTransfer === false && !this.task.allowMetered) await this.pause('network');
     else if (this.task.state === 'paused' && ['offline', 'network'].includes(this.task.reason))
-      await this.resume({allowMetered: this.task.allowMetered});
+      await this.resume({meteredNetworkEpoch: this.task.allowMetered ? this.task.meteredNetworkEpoch : null});
   }
   async download(item) {
     let state = await this.state();
