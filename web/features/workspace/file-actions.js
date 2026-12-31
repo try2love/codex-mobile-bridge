@@ -128,10 +128,38 @@ window.BridgeFileActions = (() => {
     box.addEventListener('close',()=>{tools.cancel();loading?.abort();});
     box.showModal();box.focus();navigate('','');
   }
+  function renameForm(box,workbench,session,entry){
+    const form=node('form',undefined,'wb-rename'),input=node('input'),error=node('p','','error');
+    const submit=node('button',t('重命名'),'primary'),cancel=node('button',t('取消'),'plain');
+    const actions=node('div',undefined,'copy-dialog-actions');
+    input.value=entry.name;input.autocomplete='off';input.autocapitalize='off';input.spellcheck=false;
+    input.setAttribute('aria-label',t('新名称'));error.setAttribute('role','alert');
+    cancel.type='button';cancel.onclick=()=>box.close();submit.disabled=true;
+    input.oninput=()=>{error.textContent='';submit.disabled=!input.value.trim()||input.value===entry.name;};
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      if(submit.disabled||!box.open||session!==workbench.current)return;
+      submit.disabled=input.disabled=true;
+      try{
+        await workbench.renameEntry(session,entry,input.value);
+        box.close();
+      }catch(failure){
+        error.textContent=t(failure.message);submit.disabled=input.disabled=false;input.focus();
+      }
+    };
+    actions.append(cancel,submit);form.append(input,error,actions);box.replaceChildren(box.firstChild,form);
+    input.focus();const dot=entry.name.lastIndexOf('.');
+    input.setSelectionRange(0,entry.kind==='file'&&dot>0?dot:entry.name.length);
+  }
   function menu(workbench,session,entry){
     if(session!==workbench.current)return;
     const {box}=fileSheet(workbench,entry),url=workbench.url(session,'download',entry.path)+'&explicit=1'+(entry.kind==='directory'?'&archive=1':'');
     download(box,url,entry.name+(entry.kind==='directory'?'.zip':''));
+    if(entry.renameVersion){
+      const rename=node('button',t('重命名'),'plain');
+      rename.type='button';rename.prepend(window.BridgeUIIcons.create('edit'));
+      rename.onclick=()=>renameForm(box,workbench,session,entry);box.append(rename);
+    }
     const copy=node('button',t('复制绝对路径'),'plain message-copy');copy.type='button';
     copy.onclick=()=>BridgeClipboard.copyWithFeedback(async()=>{
       const info=await read(workbench,session,workbench.url(session,'info',entry.path));

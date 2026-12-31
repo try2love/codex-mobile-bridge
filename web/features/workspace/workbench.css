@@ -35,9 +35,21 @@
 .wb-file-menu button[aria-checked=true]::after{content:'✓';margin-left:12px;color:var(--accent)}
 .wb-full-path{max-width:min(82vw,390px);color:var(--muted);font-size:13px;margin:0;border-bottom:1px solid var(--line)}
 .wb-status{font-size:12px;color:var(--muted);padding:4px 20px;margin:4px 0 8px;flex:none}.wb-status.error{color:var(--warning-text,#b3261e)}
-.wb-file-summary,.wb-reference-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 16px;flex:none}
+.wb-reference-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 16px;flex:none}
+.wb-file-summary{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:0 10px;align-items:center;min-width:0}
+.wb-file-summary .wb-search{grid-column:1;grid-row:1}
+.wb-file-summary .wb-count{white-space:nowrap}
+.wb-file-summary .wb-status:not(.wb-count){grid-area:2/1/3/-1}
+.wb-file-summary:has(.wb-status:not(.wb-count)) .wb-search{grid-column:1/3}
+.wb-file-summary .wb-file-sort{grid-column:3;grid-row:1;width:auto;max-width:112px}
 :is(.wb-file-summary,.wb-reference-footer) .wb-status{flex:1;min-width:0;margin:0;padding:5px 0;font-size:13px;overflow-wrap:anywhere}
-.wb-file-sort{min-height:44px;max-width:50%;padding:0;border:0;background:transparent;color:var(--muted);font-size:13px;appearance:none;text-align:right;text-align-last:right;cursor:pointer}
+.wb-file-sort{min-height:44px;padding:0;border:0;background:transparent;color:var(--muted);font-size:13px;appearance:none;text-align:right;text-align-last:right;cursor:pointer}
+@media(max-width:600px){
+  .wb-file-summary{gap:0 8px}
+  .wb-count-host{display:none}
+  .wb-file-summary:has(.wb-search:focus-within) .wb-search{grid-column:1/-1}
+  .wb-file-summary:has(.wb-search:focus-within) :is(.wb-count,.wb-file-sort){display:none}
+}
 .wb-file-list{flex:1;overflow:auto;padding:0 16px 14px;min-height:0;overscroll-behavior:contain}
 .wb-file{position:relative;display:flex;align-items:center;gap:11px;width:100%;min-height:51px;padding:6px 0;text-align:left;border:0;background:transparent;color:var(--text);border-radius:0}
 .wb-file::after{content:'';position:absolute;inset:auto 0 0 39px;height:1px;background:var(--line)}
@@ -329,7 +341,10 @@
 .attachment-menu::backdrop{background:transparent}.attachment-menu .plain{display:block;width:100%;padding:14px 18px;min-height:48px;text-align:left;border:0;border-radius:0;color:var(--text);font-size:15px}.attachment-menu .plain+button{border-top:1px solid var(--line)}@media(hover:hover){.attachment-menu .plain:hover{background:var(--surface)}}
 .reference-confirm p{font-size:15px;line-height:1.55}
 .reference-confirm .reference-path{font-size:14px;color:var(--muted);overflow-wrap:anywhere;direction:ltr;unicode-bidi:plaintext}
-.reference-confirm .copy-dialog-actions>button{flex:1;min-height:44px}
+.wb-rename{padding:16px}
+.wb-rename input{box-sizing:border-box;width:100%;font-size:16px;min-height:44px}
+.wb-rename .error:empty{display:none}
+:is(.wb-rename,.reference-confirm) .copy-dialog-actions>button{flex:1;min-height:44px}
 .picker.host-file-picker[open]{display:flex;flex-direction:column;overflow:hidden;padding:0;box-sizing:border-box;width:min(94vw,560px);height:min(740px,88dvh);max-height:88dvh;background:var(--page);color:var(--text);border:0}
 .host-file-picker:focus{outline:none}
 .host-file-picker .picker-head{flex:none;margin:0;padding:16px 16px 0 20px}

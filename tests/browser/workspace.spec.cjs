@@ -470,6 +470,50 @@ test('both session lists display last user input as HH:mm MM/dd even today',asyn
   expect(result.afterOutput).toBe(result.expected);expect(result.missing).toBe('');
 });
 
+test('rename uses the selected version, keeps conflicts editable and moves open previews',async({page},info)=>{
+  await page.evaluate(async()=>{
+    await BridgeFeatures.load('chat');
+    const body=document.createElement('div');body.className='wb-browser';
+    body.style.cssText='position:fixed;inset:0;z-index:100000;background:var(--page)';document.body.append(body);
+    const tab={id:'files',body},preview={id:'file:/demo/src/old.txt',name:'old.txt',body:document.createElement('div')};
+    const session={id:'fixture',key:'files',host:'local',directory:'',search:'',hidden:false,active:'files',files:[tab,preview]};
+    const names=['src','notes.md'];
+    const wb=window.renameBrowser=Object.assign(Object.create(FileWorkbench.prototype),{
+      current:session,sessions:new Map([[session.key,session]]),refreshThumbnails(){},paint(){},writes:[],
+      async request(url,body){
+        const q=new URL(url,location.href).searchParams;
+        if(body){
+          if(!url.includes('/workspace/rename?')||q.get('scope')!=='host')throw Error('scope');
+          this.writes.push([q.get('path'),body]);
+          if(names.includes(body.name))throw Error('同名文件或文件夹已存在');
+          const index=names.findIndex(name=>'/demo/'+name===q.get('path'));
+          if(index===-1||body.version!=='version-'+index)throw Error('selection');
+          names[index]=body.name;return {path:'/demo/'+body.name,name:body.name};
+        }
+        const entries=names.map((name,i)=>({kind:i?'file':'directory',path:'/demo/'+name,name,renameVersion:'version-'+i}));
+        return {path:'/demo',project:'/demo',parentPath:'/',total:2,entries,nextOffset:null};
+      },
+    });
+    await wb.directory(session,tab,'');
+  });
+  const rows=page.locator('.wb-browser .wb-file'),sheet=page.locator('.wb-rename');
+  await rows.last().click({button:'right'});
+  await page.getByRole('button',{name:'重命名',exact:true}).click();
+  const input=sheet.getByRole('textbox');
+  expect(await input.evaluate(n=>n.value.slice(n.selectionStart,n.selectionEnd))).toBe('notes');
+  await input.fill('src');await input.press('Enter');
+  await expect(sheet.getByRole('alert')).toContainText('已存在');
+  await input.fill('readme.md');await input.press('Enter');
+  await expect(rows.last()).toContainText('readme.md');
+  await rows.first().press('Shift+F10');
+  await page.getByRole('button',{name:'重命名',exact:true}).click();
+  await input.fill('新目录');
+  await page.screenshot({path:info.outputPath('rename.png')});
+  await sheet.getByRole('button',{name:'重命名'}).click();
+  await expect(rows.first()).toContainText('新目录');
+  expect(await page.evaluate(()=>[renameBrowser.current.files[1].id,renameBrowser.writes.length])).toEqual(['file:/demo/新目录/old.txt',3]);
+});
+
 test('file controls follow language without translating file names',async({page})=>{
   await page.evaluate(()=>BridgeFeatures.load('chat'));
   await page.evaluate(readFileSync(path.join(__dirname,'workbench-settings-ui.browser.js'),'utf8')+'\nrunWorkbenchFileLanguageTests()');
@@ -508,6 +552,13 @@ test('one field filters names and only resolves submitted host paths in either f
     await expect(rows).toHaveCount(12);await expect(root.locator('input')).toHaveCount(1);
     await expect(root.locator('.wb-up')).toHaveText('本地文稿');
     await expect(root.locator('.wb-path')).toHaveText('想法');
+    if(!pick){
+      const summary=root.locator('.wb-file-summary');
+      expect(await summary.evaluate(row=>{
+        const [search,count,sort]=Array.from(row.children,n=>n.getBoundingClientRect());
+        return search.right<=count.left&&count.right<=sort.left&&Math.abs(search.y+search.height/2-sort.y-sort.height/2)<2;
+      })).toBe(true);
+    }
     expect(await root.evaluate(n=>[n,...n.querySelectorAll('.wb-file-tools,.wb-file-list,.wb-file')].every(e=>e.scrollWidth<=e.clientWidth+1))).toBe(true);
     await page.screenshot({path:testInfo.outputPath(pick?'reference.png':'files.png')});
     await input.evaluate(el=>{el.value='拼';el.dispatchEvent(new InputEvent('input',{isComposing:true}));});

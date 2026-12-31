@@ -511,7 +511,7 @@ class ClientLifecycleTests(unittest.TestCase):
                 workspace = DesktopWorkspace(self.manager, provider, 'one', str(self.root))
                 self.manager.toggle_client({'provider': provider, 'enabled': False, 'quitDesktop': False})
                 with patch('bridge.features.workspace.workspace.operate') as operate, patch('bridge.app.service.Bridge.terminal') as terminal:
-                    for action in ('upload', 'git-action'):
+                    for action in ('upload', 'rename', 'git-action'):
                         with self.assertRaisesRegex(ValueError, '应用已关闭'):
                             workspace.workspace(workspace.identifier, action, {})
                     for action in ('start', 'open', 'input', 'resize', 'close', 'stop'):

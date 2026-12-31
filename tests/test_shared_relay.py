@@ -114,6 +114,10 @@ class RegistryTests(unittest.TestCase):
         with self.assertRaises(ValueError): origin('http://example.com')
 
     def test_desktop_allowlist_keeps_configuration_and_streams_local(self):
+        for prefix in ('/api/sessions/'+THREAD, '/api/desktop-sessions/claude'):
+            validate('POST', prefix+'/workspace/rename')
+            with self.assertRaises(PermissionError):
+                validate('GET', prefix+'/workspace/rename')
         for method in ('GET', 'POST'):
             validate(method, '/api/clients')
         for provider in ('claude', 'deepseek'):

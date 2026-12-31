@@ -484,7 +484,7 @@ class Workbench {
   }
   url(session, operation = '', path = '', scope = 'host') {
     return this.endpoint(session,'workspace'+(operation?'/'+operation:''))+'&path='+encodeURIComponent(path)+
-      (scope==='host'&&['','info','preview','download','upload'].includes(operation)?'&scope=host':'');
+      (scope==='host'&&['','info','preview','download','upload','rename'].includes(operation)?'&scope=host':'');
   }
   rememberScroll() {
     const timeline=this.chat.querySelector('.timeline'),session=this.current;
@@ -539,6 +539,11 @@ class Workbench {
     // Keep the visible tool mounted across resizing (including its focus and scroll).
     if(this.panel.firstElementChild!==active?.body)this.panel.replaceChildren(...(active?[active.body]:[]));
     if (active) {
+      if(active.renamed){
+        const entry=active.renamed;
+        delete active.renamed;
+        this.loadFile(session,active,entry);
+      }
       for (const node of active.body.querySelectorAll('.wb-file-list,.wb-preview-content,.wb-git-list,.wb-git-diff,.wb-branch-list,.wb-side-messages')) node.scrollTop = this.scrollPositions.get(node) || 0;
       for (const stage of active.body.querySelectorAll('.wb-pdf-stage,.wb-source-body')) { const position=this.scrollPositions.get(stage); if(position){stage.scrollTop=position.top;stage.scrollLeft=position.left;} }
     }
@@ -852,7 +857,7 @@ class Workbench {
       else{cancel();onSearch(input.value);}
     };
     setValue('');location('',null);
-    return {toolbar,nav,up,setValue,location,resolve,cancel};
+    return {toolbar,nav,up,form,setValue,location,resolve,cancel};
   }
   fileCount(total) {
     return total===1?[this.node('span','','1 项')]:[this.node('span','',String(total)),this.node('span','',' 项')];
@@ -943,7 +948,7 @@ class Workbench {
         const option=this.node('option','',label);option.value=value;sort.append(option);
       }
       sort.onchange=()=>{session.sort=sort.value;this.directory(session,tab,session.directory,false,null,true);};
-      summary.append(tab.status,sort);tab.body.append(tools.toolbar,summary,tab.list);
+      summary.append(tools.form,tab.status,sort);tools.toolbar.append(summary);tab.body.append(tools.toolbar,tab.list);
     }
     if(!append&&!same&&!projection){
       if(session===this.current)this.stopThumbnails();
@@ -952,14 +957,18 @@ class Workbench {
       tab.tools.location(path,tab.parentPath);tab.upload.disabled=true;
       tab.sort.value=session.sort||'name-asc';tab.list.replaceChildren();tab.list.scrollTop=0;
       tab.body.querySelector('.wb-load-more')?.remove();
-      tab.status.textContent=BridgeI18n.t('正在读取目录…');
+      tab.status.classList.remove('wb-count','error');tab.status.textContent=BridgeI18n.t('正在读取目录…');
     }
     const summary=result=>{
       tab.status.classList.remove('error');
+      tab.status.classList.toggle('wb-count',!!result.total);
       delete tab.status.dataset.i18n;
       if(!result.total){tab.status.replaceChildren(this.node('span','','当前目录没有匹配的文件'));return;}
       tab.status.replaceChildren(...this.fileCount(result.total));
-      if(session.host!=='local')tab.status.append(' · ',this.node('span','','SSH 文件'));
+      if(session.host!=='local'){
+        const host=this.node('span','wb-count-host');
+        host.append(' · ',this.node('span','','SSH 文件'));tab.status.append(host);
+      }
     };
     const present=(result,scroll)=>{
       session.project=result.project;session.directory=result.path;
@@ -1026,7 +1035,7 @@ class Workbench {
         tab.list.replaceChildren();tab.loaded=false;tab.next=null;tab.upload.disabled=true;
         tab.body.querySelector('.wb-load-more')?.remove();
       }
-      tab.status.textContent=BridgeI18n.t(error.message);tab.status.classList.add('error');
+      tab.status.classList.remove('wb-count');tab.status.textContent=BridgeI18n.t(error.message);tab.status.classList.add('error');
     } finally {
       if(tab.controller===controller){tab.loading=false;tab.list.setAttribute('aria-busy','false');}
     }
@@ -1111,10 +1120,30 @@ class Workbench {
     if (session !== this.current || !path || !Number.isInteger(start) || start < 1 || start > 1000000 || !Number.isInteger(end) || end < start || end > 1000000) return;
     await this.preview(session, {path, name:path.split('/').pop(), sourceLocation:{start,end}});
   }
+  async renameEntry(session,entry,name) {
+    const files=session.files.find(tab=>tab.id==='files'),directory=session.directory;
+    if(this.current!==session||!files||!entry.renameVersion)return;
+    const result=await this.request(this.url(session,'rename',entry.path),{name,version:entry.renameVersion});
+    if(this.sessions.get(session.key)!==session||!session.files.includes(files))return;
+    this.reads.invalidate(session,'list');
+    this.reads.invalidate(session,'diff');
+    // Refresh affected previews only when the user next opens them.
+    const from='file:'+entry.path,to='file:'+result.path;
+    const moved=id=>id===from||id?.startsWith(from+'/')?to+id.slice(from.length):id;
+    for(const tab of session.files){
+      if(tab.previous)tab.previous=moved(tab.previous);
+      const id=moved(tab.id);
+      if(id===tab.id)continue;
+      this.reads.stopWatching(tab);
+      tab.controller?.abort();
+      tab.id=id;tab.name=id.split('/').pop();tab.renamed={path:id.slice(5),name:tab.name};
+    }
+    for(const key of ['active','splitTab','lastToolTab'])session[key]=moved(session[key]);
+    if(this.current===session)this.paint();
+    if(directory===session.directory)await this.directory(session,files,directory);
+  }
   async preview(session, entry) {
     if (session !== this.current) return;
-    const imageContext={provider:session.provider||'codex',id:session.id,host:session.host||'local'};
-    const imageComposerScope=window.BridgeImageViewer?.composerScope(imageContext);
     const id = 'file:' + entry.path;
     const existing=session.files.find(t=>t.id===id);
     if(existing){
@@ -1125,7 +1154,13 @@ class Workbench {
     }
     if (session.files.filter(t => t.id.startsWith('file:')).length >= 8) { this.notify(BridgeI18n.t('最多同时打开 8 个文件，请先关闭一个标签')); return; }
     const tab = {id, name: entry.name, previous:session.active, sourceLocation:entry.sourceLocation, body: this.node('div', 'wb-preview')}; session.files.push(tab);
-    tab.body.append(this.node('p', 'wb-status', BridgeI18n.t('正在读取文件…'))); this.select(id);
+    this.select(id);
+    return this.loadFile(session,tab,entry);
+  }
+  loadFile(session,tab,entry) {
+    const imageContext={provider:session.provider||'codex',id:session.id,host:session.host||'local'};
+    const imageComposerScope=window.BridgeImageViewer?.composerScope(imageContext);
+    tab.body.replaceChildren(this.node('p', 'wb-status', BridgeI18n.t('正在读取文件…')));
     return this.readPreview(session,tab,entry,imageContext,imageComposerScope);
   }
   async readPreview(session,tab,entry,imageContext,imageComposerScope,retry) {

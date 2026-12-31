@@ -138,6 +138,32 @@ def _has_git_component(parts):
     return any(part.rstrip(' .').casefold() == '.git' for part in parts)
 
 
+def _rename_version(directory, name, info):
+    # A selection guard only. Reopen the parent and recheck the entry on write.
+    identity = (str(directory), name, metadata_stamp(info))
+    return hashlib.sha256(os.fsencode(repr(identity))).hexdigest()[:24]
+
+
+def _rename_exclusive(directory, fd, source, target):
+    if os.name == 'nt':
+        # Windows os.rename already refuses an existing destination.
+        os.rename(directory/source, directory/target)
+        return
+    import ctypes
+    import sys
+    libc = ctypes.CDLL(None, use_errno=True)
+    # POSIX rename alone would overwrite a destination created after a check.
+    if sys.platform == 'darwin':
+        rename, flag = getattr(libc, 'renameatx_np', None), 0x4  # RENAME_EXCL
+    else:
+        rename, flag = getattr(libc, 'renameat2', None), 1  # RENAME_NOREPLACE
+    if fd is None or rename is None:
+        raise ValueError('当前文件系统不支持安全重命名')
+    if rename(fd, os.fsencode(source), fd, os.fsencode(target), flag):
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+
+
 def _view_response(result, previous, identity, *, allow_match=True):
     # Validate on the target host, after access checks. A match only skips
     # serializing a display payload, never the underlying read or a write.
@@ -256,6 +282,7 @@ class Workspace:
             reader = None
         rows = []
         with self.directory(parts) as (directory, fd):
+            can_rename = not _has_git_component(parts)
             for name, info in self._children(directory, fd, hidden, search.casefold(), project_key or str(self.root), reader):
                 kind = 'directory' if stat.S_ISDIR(info.st_mode) else 'file' if stat.S_ISREG(info.st_mode) else 'blocked'
                 if os.name == 'nt' and info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
@@ -263,6 +290,8 @@ class Workspace:
                 if reader and kind != 'blocked': reader.entry(name, info)
                 rows.append({'name': name, 'path': '/'.join(parts + [name]), 'kind': kind,
                              'size': info.st_size if kind == 'file' else None, 'modified': info.st_mtime})
+                if can_rename and kind != 'blocked' and not _has_git_component([name]):
+                    rows[-1]['renameVersion'] = _rename_version(directory, name, info)
         field = sort.split('-')[0]
         rows.sort(key=lambda item: (item['name'].casefold() if field == 'name' else item[field] or 0,
                                    item['name'].casefold(), item['name']), reverse=sort.endswith('-desc'))
@@ -488,6 +517,28 @@ class Workspace:
             result['name'] = parts[-1]
             snapshot.seek(0)
             yield result, snapshot
+
+    def rename(self, path, name, version):
+        parts = self.parts(path)
+        if (not parts or not isinstance(name, str) or not name.strip() or self.parts(name) != [name]
+                or name == parts[-1] or len('/'.join(parts[:-1]+[name])) > 4096
+                or os.name == 'nt' and (name.endswith((' ', '.')) or Path(name).is_reserved())):
+            raise ValueError('文件名无效')
+        if _has_git_component(parts + [name]) or any(p.startswith('.bridge-upload-') for p in parts + [name]):
+            raise PermissionError('此位置不支持重命名')
+        with self.directory(parts[:-1]) as (directory, fd):
+            source = parts[-1]
+            info = (os.stat(source, dir_fd=fd, follow_symlinks=False) if fd is not None
+                    else (directory/source).lstat())
+            if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)) or _windows_reparse_point(directory/source):
+                raise PermissionError('此位置不支持重命名')
+            if version != _rename_version(directory, source, info):
+                raise ValueError('文件或文件夹已变化，请刷新目录后重试')
+            try:
+                _rename_exclusive(directory, fd, source, name)
+            except FileExistsError:
+                raise ValueError('同名文件或文件夹已存在') from None
+        return {'name': name, 'path': '/'.join(parts[:-1]+[name])}
 
     def upload(self, path, encoded, limit=MAX_TRANSFER, upload_id=None, action='', offset=0, total=0, digest='', owner=''):
         if upload_id is not None:
@@ -1143,8 +1194,8 @@ class GitWorkspace:
 
 
 def host_operation(root, action, params, history_path=None, reader=None):
-    """Explicit host file browsing and upload; other writes keep their project root."""
-    if action not in ('list', 'info', 'preview', 'download', 'download-stream', 'archive-stream', 'upload'):
+    """Explicit host file browsing, upload and rename. Other writes keep their project root."""
+    if action not in ('list', 'info', 'preview', 'download', 'download-stream', 'archive-stream', 'upload', 'rename'):
         raise PermissionError('宿主机文件浏览仅支持读取')
     params = dict(params)
     params.pop('scope')
@@ -1164,6 +1215,8 @@ def host_operation(root, action, params, history_path=None, reader=None):
             and (project is None or display_absolute_path(path.anchor).casefold() != display_absolute_path(project.anchor).casefold())):
         raise PermissionError('只能浏览本机磁盘或当前项目的共享目录')
     anchor = Path(path.anchor)
+    if action == 'rename' and (not value or path == anchor or start and start.is_relative_to(path)):
+        raise PermissionError('此位置不支持重命名')
     relative = path.relative_to(anchor).as_posix() if path != anchor else ''
     Workspace.parts(relative)  # Do not normalize away traversal or follow links.
     params['path'] = relative
@@ -1177,6 +1230,8 @@ def host_operation(root, action, params, history_path=None, reader=None):
         result = operate(str(anchor), action, params, reader=reader)
     if not isinstance(result, dict) or result.get('unchanged'):
         return result  # Keep the existing streaming context manager intact.
+    if action == 'rename':
+        path = path.with_name(result['name'])
     absolute = display_absolute_path(str(path)).replace(os.sep, '/')
     result.update(path=absolute, absolutePath=absolute)
     if action in ('list', 'info'):
@@ -1190,6 +1245,8 @@ def host_operation(root, action, params, history_path=None, reader=None):
         result['project'] = display_absolute_path(str(project)).replace(os.sep, '/') if project else ''
         result['parentPath'] = display_absolute_path(str(path.parent)).replace(os.sep, '/') if path != anchor else None
         for entry in result['entries']:
+            if start and start.is_relative_to(anchor/entry['path']):
+                entry.pop('renameVersion', None)
             entry['path'] = display_absolute_path(str(anchor/entry['path'])).replace(os.sep, '/')
             entry['projectPath'] = ((result['projectPath'] + '/' if result['projectPath'] else '') + entry['name']) if result['projectPath'] is not None else None
     return result
@@ -1270,6 +1327,7 @@ def operate(root, action, params, history_path=None, *, reader=None):
         if action == 'download': return workspace.read(params['path'], download=True)
         if action == 'download-stream': return workspace.download(**params)
         if action == 'upload': return workspace.upload(**params)
+        if action == 'rename': return workspace.rename(**params)
         raise ValueError('不支持的文件操作')
     except PermissionError:
         raise

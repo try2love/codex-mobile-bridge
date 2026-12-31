@@ -22,9 +22,9 @@ READ = {'', 'catalog', 'poll', 'timeline', 'detail', 'changes', 'sync', 'notific
 WRITE = {'send', 'delivery', 'stop', 'history', 'respond', 'reconnect', 'queue', 'settings',
          'permissions', 'uploads', 'message-action', 'rename', 'pin', 'archive', 'notifications',
          'goal/cancel', 'goal/edit', 'goal/status', 'prediction', 'side-chat', 'terminal',
-         'workspace/upload', 'workspace/git-action'}
+         'workspace/upload', 'workspace/rename', 'workspace/git-action'}
 DESKTOP_READ = {'delivery', 'list', 'detail', 'catalog', 'projects', 'account', 'access', 'terminal', 'notifications'} | {action for action in READ if action.startswith('workspace')}
-DESKTOP_WRITE = {'delivery', 'pin', 'send', 'stop', 'settings', 'respond', 'create', 'access', 'uploads', 'terminal', 'notifications', 'workspace/upload', 'workspace/git-action', 'archive'}
+DESKTOP_WRITE = {'delivery', 'pin', 'send', 'stop', 'settings', 'respond', 'create', 'access', 'uploads', 'terminal', 'notifications', 'archive'} | {action for action in WRITE if action.startswith('workspace/')}
 
 
 def sync_gateway(header):

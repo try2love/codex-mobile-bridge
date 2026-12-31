@@ -906,6 +906,10 @@ class HttpAdapters(unittest.TestCase):
         result = self.request('GET', path, headers=headers)
         self.assertEqual(result[0], 200)
         self.assertIn('only-here.txt', [row['name'] for row in result[2]['entries']])
+        entry = next(row for row in result[2]['entries'] if row['name'] == 'only-here.txt')
+        rename = path.replace('workspace?', 'workspace/rename?')+'&path=only-here.txt'
+        self.assertEqual(self.request('POST', rename, {'name': 'changed.txt', 'version': entry['renameVersion']}, headers)[0], 200)
+        self.assertEqual((root/'changed.txt').read_text(), 'desktop workspace')
         self.assertEqual(self.request('GET', path+'&path=..', headers=headers)[0], 403)
         self.assertNotEqual(self.request('GET', path.replace('native-session','other'), headers=headers)[0], 200)
         terminal = '/api/desktop-sessions/deepseek/terminal?sessionId=native-session'

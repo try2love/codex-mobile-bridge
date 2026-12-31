@@ -1755,7 +1755,7 @@ class Handler(BaseHTTPRequestHandler):
                 provider, operation = desktop_workspace.groups()
                 sid = query.get('sessionId', [''])[0]
                 manager, _, _ = self.desktop_context(provider, query)
-                host_files = query.get('scope') == ['host'] and ((not write and operation in ('workspace', 'workspace/info', 'workspace/preview', 'workspace/download')) or (write and operation == 'workspace/upload'))
+                host_files = query.get('scope') == ['host'] and ((not write and operation in ('workspace', 'workspace/info', 'workspace/preview', 'workspace/download')) or (write and operation in ('workspace/upload', 'workspace/rename')))
                 bridge = manager.workspace_bridge(provider, sid, **({'terminal': True} if operation == 'terminal' else
                     {'host_files': True, 'path': query.get('path', [''])[0]} if host_files else {}))
                 path = '/api/sessions/' + bridge.identifier + '/' + operation
@@ -1822,14 +1822,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.output(200, bridge.terminal(terminal_match[1], owner, ('poll' if query.get('mode') == ['pty'] else 'read') if identifier else 'info',
                                    {'id': identifier, 'after': int(query.get('after', ['0'])[0]), 'waitMs': int(query.get('waitMs', ['0'])[0]),
                                     **({'directory': directory[0]} if not identifier else {})}))
-            workspace_match = re.fullmatch(r"/api/sessions/([0-9a-f-]{36})/workspace(?:/(info|preview|download|upload|git-status|git-diff|git-history|git-commit|git-history-diff|git-branches|git-action))?", path)
+            workspace_match = re.fullmatch(r"/api/sessions/([0-9a-f-]{36})/workspace(?:/(info|preview|download|upload|rename|git-status|git-diff|git-history|git-commit|git-history-diff|git-branches|git-action))?", path)
             if workspace_match:
                 thread_id, operation = workspace_match.groups()
                 relative = query.get('path', [''])[0]
                 if query.get('scope') not in (None, ['host']):
                     raise ValueError('文件浏览范围无效')
                 scope = {'scope': 'host'} if query.get('scope') == ['host'] else {}
-                if scope and not ((not write and operation in (None, 'info', 'preview', 'download')) or (write and operation == 'upload')):
+                if operation == 'rename' and not write:
+                    return self.output(405, {'error': '不支持此文件操作'})
+                if scope and not ((not write and operation in (None, 'info', 'preview', 'download')) or (write and operation in ('upload', 'rename'))):
                     raise PermissionError('宿主机文件浏览仅支持读取')
                 # Cache hints belong to the response, not to the mutation
                 # payload. Old gateways ignore the query and still write once.
@@ -1843,6 +1845,12 @@ class Handler(BaseHTTPRequestHandler):
                         if set(body) - {'action', 'version', 'path', 'branch', 'message', 'limit'} or not {'action', 'version'} <= set(body):
                             raise ValueError('Git 操作请求无效')
                         return self.output(200, self.workspace_view(bridge, thread_id, operation, {**body, **hints}, query))
+                    if operation == 'rename':
+                        body = self.read_json()
+                        if set(body) != {'name', 'version'} or len(query.get('path', [])) != 1:
+                            raise ValueError('文件名无效')
+                        if not self.session_transfer_allowed(): return
+                        return self.output(200, bridge.workspace(thread_id, operation, {**scope, **body, 'path': relative}))
                     if operation != 'upload': return self.output(405, {'error': '不支持此文件操作'})
                     policy_limit = transfer_settings(self.server.transfer_directory)['clickDownloadMiB'] * 1024 * 1024
                     chunked = 'uploadId' in query
