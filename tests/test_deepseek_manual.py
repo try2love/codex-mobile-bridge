@@ -138,12 +138,12 @@ class ManualPluginTests(unittest.TestCase):
         self.calls.clear()
         with patch.object(manager, 'status', return_value={}):
             info = manager.control({'action': 'status'})['deepseekPlugin']
-        self.assertEqual(info, {'installed': '0.2.0', 'available': '0.2.2', 'state': 'update'})
+        self.assertEqual(info, {'installed': '0.2.0', 'available': '0.2.3', 'state': 'update'})
         with patch.object(manager, 'clients_status', return_value={'clients': []}):
             self.assertEqual(manager.control({'action': 'clients'})['deepseekPlugin'], info)
         self.assertEqual([path.read_bytes() for path in files], before)
-        self.assertEqual(plugin_update(None), {'available': '0.2.2', 'state': 'unbound'})
-        for release, expected in [('0.2.2-rc.1', 'update'), ('0.2.2+build.1', 'compatible'),
+        self.assertEqual(plugin_update(None), {'available': '0.2.3', 'state': 'unbound'})
+        for release, expected in [('0.2.2', 'update'), ('0.2.3-rc.1', 'update'), ('0.2.3+build.1', 'compatible'),
                                   ('0.2.10', 'compatible'), ('1.0.0', 'compatible')]:
             self.modern(release)
             self.assertEqual(plugin_update(saved)['state'], expected)
@@ -151,7 +151,7 @@ class ManualPluginTests(unittest.TestCase):
         self.assertEqual(plugin_update(saved)['state'], 'incompatible')
         self.modern('0.2.1', 11)
         (self.package/'package.json').write_bytes(package_files()['package.json'])
-        self.assertEqual(plugin_update(saved), {'installed': '0.2.2', 'available': '0.2.2', 'state': 'reload'})
+        self.assertEqual(plugin_update(saved), {'installed': '0.2.3', 'available': '0.2.3', 'state': 'reload'})
         self.assertEqual(plugin_update(dict(saved, instanceId='changed'))['state'], 'unverified')
         self.assertEqual(self.calls, [])
 
