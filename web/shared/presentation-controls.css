@@ -129,12 +129,12 @@ body:has(#app:not([hidden]))>.phone-header{display:none}
 .context-sheet .context-line{display:flex;justify-content:space-between;align-items:baseline;gap:12px;color:var(--muted);font-size:14px;margin:0;padding:7px 0;overflow-wrap:anywhere}
 .context-line strong{color:var(--text);font-weight:500;text-align:right;max-width:62%}
 .context-sheet .context-note{margin:8px 0;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
-.context-sheet summary{padding:12px 0;font-size:14px;color:var(--accent);cursor:pointer}
+.context-sheet .context-readings{margin-top:12px}
+.context-sheet .context-breakdown h3{margin:8px 0 4px;padding-top:14px;border-top:1px solid var(--line);font-size:14px;font-weight:600}
 .context-sheet .context-compact{display:flex;align-items:center;justify-content:center;gap:8px;min-height:46px;width:100%;font-size:15px;font-weight:600;line-height:1.35;border:0;border-radius:12px;background:var(--accent);color:var(--accent-ink);margin-top:14px}
 .context-sheet .context-compact::before{content:"";width:18px;height:18px;background:currentColor;mask:var(--bridge-ui-exitFullscreen) center/contain no-repeat}
 .context-sheet .context-compact:disabled{background:var(--surface);color:var(--muted)}
 .context-sheet .context-compact[hidden]{display:none}
 @media(max-width:600px){
   dialog.picker.mobile-sheet{width:100%;max-width:100%;margin:auto 0 0;border:0;border-radius:22px 22px 0 0;overscroll-behavior:contain;padding-top:10px;padding-bottom:max(16px,env(safe-area-inset-bottom))}
-  .picker.mobile-sheet::before{content:"";display:block;background:var(--muted);opacity:.3;width:36px;height:4px;border-radius:2px;margin:0 auto 8px}
 }

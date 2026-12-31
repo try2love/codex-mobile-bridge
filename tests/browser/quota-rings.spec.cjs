@@ -224,20 +224,27 @@ test('context dialog updates in place as readings and available operations chang
   expect(await page.evaluate(()=>window.contextFixtureDialog===contextUsageControl.dialog)).toBe(true);
   await page.evaluate(()=>{
     contextUsageControl.update({...contextUsageControl.state,contextUsage:{
-      model:'GPT-6.3 Astra',usedTokens:162540,contextWindow:258000,autoCompactThresholdTokens:232200,cache:{cacheReadTokens:145000}}});
+      model:'GPT-6.3 Astra',usedTokens:162540,contextWindow:258000,autoCompactThresholdTokens:232200,
+      cache:{cacheReadTokens:145000},outputTokens:2580,reasoningOutputTokens:700,cumulativeTokens:3200000,skillTokens:2222}});
   });
   await expect(dialog.locator('.context-meter')).toContainText('95,460');
-  await expect(dialog.locator('details')).not.toHaveAttribute('open');
+  await expect(dialog.locator('details')).toHaveCount(0);
+  await expect(dialog.locator('.context-breakdown')).toBeVisible();
+  for(const label of ['145,000','2,580','700','3,200,000','2,222'])await expect(dialog.locator('.context-breakdown')).toContainText(label);
+  expect(await dialog.evaluate(el=>getComputedStyle(el,'::before').content)).toBe('none');
   await dialog.screenshot({path:info.outputPath('context.png')});
-  await dialog.locator('summary').click();
   await page.evaluate(()=>contextUsageControl.update({...contextUsageControl.state,
     contextUsage:{...contextUsageControl.state.contextUsage,usedTokens:180000}}));
-  await expect(dialog.locator('details')).toHaveAttribute('open','');
-  await expect(dialog.locator('details')).toContainText('145,000');
+  await expect(dialog.locator('.context-breakdown')).toContainText('145,000');
   await expect(dialog.locator('.context-meter')).toContainText('78,000');
   await page.evaluate(()=>contextUsageControl.update({...contextUsageControl.state,
+    contextUsage:{usedTokens:700,contextWindow:1000,estimated:true,pressureTokens:500}}));
+  await expect(dialog.locator('.context-meter')).toContainText('约 70.0%');
+  await expect(dialog.locator('.context-breakdown')).toContainText('已确认上下文 Token500');
+  await expect(dialog).not.toContainText('Skill');
+  await page.evaluate(()=>contextUsageControl.update({...contextUsageControl.state,
     contextUsage:{usedTokens:400,autoCompactThresholdTokens:500}}));
-  await expect(dialog.locator('.context-meter')).toBeHidden();await expect(dialog.locator('details')).toBeHidden();
+  await expect(dialog.locator('.context-meter')).toBeHidden();await expect(dialog.locator('.context-breakdown')).toBeHidden();
 
   const action=(status,compact)=>page.evaluate(({status,compact})=>{
     contextUsageControl.update({...contextUsageControl.state,status,capabilities:{compactSupported:true,compact}});

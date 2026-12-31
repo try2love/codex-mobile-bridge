@@ -178,10 +178,10 @@ class ContextUsageControl {
     label.textContent=BridgeI18n.t('可用上下文');
     this.available=document.createElement('strong');this.capacity=document.createElement('small');
     remaining.append(label,this.available,this.capacity);meter.append(gauge,remaining);
-    this.breakdown=document.createElement('details');
-    const summary=document.createElement('summary');summary.textContent=BridgeI18n.t('用量明细');
+    this.breakdown=document.createElement('section');this.breakdown.className='context-breakdown';
+    const summary=document.createElement('h3');summary.textContent=BridgeI18n.t('用量明细');
     this.breakdownRows=document.createElement('div');this.breakdown.append(summary,this.breakdownRows);
-    dialog.append(head,meter,this.details,this.breakdown);
+    dialog.append(head,meter);
     if(this.onCompact){
       const button=this.compactButton=document.createElement('button');button.type='button';button.className='context-compact';button.textContent=BridgeI18n.t('压缩上下文');
       button.onclick=async()=>{
@@ -195,6 +195,7 @@ class ContextUsageControl {
       };
       dialog.append(button);
     }
+    dialog.append(this.details,this.breakdown);
     const connectionChanged=()=>{if(this.dialog===dialog&&dialog.open)this.renderDetails();};
     window.addEventListener('offline',connectionChanged);window.addEventListener('online',connectionChanged);
     dialog.addEventListener('close',()=>{
@@ -209,29 +210,36 @@ class ContextUsageControl {
     const offline=this.state.offline===true||this.state.connected===false||navigator.onLine===false;
     const usage=this.state.contextUsage,previous=this.state.lastPromptContextUsage,number=value=>Number.isFinite(value)&&value>=0?value.toLocaleString(BridgeI18n.locale()):BridgeI18n.t('暂未提供');
     const ratio=this.ratio(usage);
+    const count=value=>Number.isFinite(value)&&value>=0;
+    const detail=(label,value)=>{if(count(value))more.push([BridgeI18n.t(label),number(value)]);};
+    const estimate=value=>usage?.estimated?BridgeI18n.t('约 {value}').replace('{value}',value):value;
     this.meter.hidden=ratio===null;
     if(ratio!==null){
       this.meter.style.setProperty('--context-percent',Math.min(100,ratio)+'%');
-      this.percent.textContent=ratio.toFixed(1)+'%';
-      this.available.textContent=number(Math.max(0,usage.contextWindow-usage.usedTokens));
+      this.percent.textContent=estimate(ratio.toFixed(1)+'%');
+      this.available.textContent=estimate(number(Math.max(0,usage.contextWindow-usage.usedTokens)));
       this.capacity.textContent=BridgeI18n.t('共 {count} Token').replace('{count}',number(usage.contextWindow));
     }else{
       this.percent.textContent=this.available.textContent=this.capacity.textContent='';
     }
     if(!usage&&(!this.state.readOnlyPreview||this.state.contextUsageStatus==='unsupported'))line(this.state.contextUsageStatus==='unsupported'?'当前客户端或会话模式未提供上下文用量接口。':this.state.contextUsageStatus==='unavailable'?'当前会话尚未提供上下文用量；有可用数据时会自动更新。':'当前客户端尚未提供此会话的上下文用量。');
     else if(usage){
-      line(usage.measurement==='lastPrompt'?'最近一次模型输入':'已用 Token',number(usage.usedTokens));
-      if(ratio===null&&usage.measurement!=='lastPrompt')line('上下文容量',number(usage.contextWindow));
+      if(usage.measurement!=='lastPrompt')line(usage.estimated?'预计占用 Token':'已用 Token',number(usage.usedTokens));
+      if(ratio===null&&usage.contextWindow>0)line('上下文容量',number(usage.contextWindow));
       if(Number.isFinite(usage.autoCompactThresholdTokens))line('自动压缩阈值',number(usage.autoCompactThresholdTokens));
       if(usage.model)line('模型',usage.model);
-      if(Number.isFinite(usage.pressureTokens)&&usage.pressureTokens!==usage.usedTokens)more.push([BridgeI18n.t('已确认上下文 Token'),number(usage.pressureTokens)]);
-      for(const [key,label] of [['inputTokens','最近输入 Token'],['cacheReadTokens','缓存读取 Token'],['cacheWriteTokens','缓存写入 Token']])
-        if(Number.isFinite(usage.cache?.[key]))more.push([BridgeI18n.t(label),number(usage.cache[key])]);
+      if(usage.pressureTokens!==usage.usedTokens)detail('已确认上下文 Token',usage.pressureTokens);
+      detail('Skill 占用 Token',usage.skillTokens);
       if(usage.compacted)line('最近一次压缩后统计。');
-      if(usage.measurement==='lastPrompt')line('统计最近一次请求的输入与缓存 Token；不包含尚未发送的内容。');
-      if(usage.estimated)line('包含客户端对尚未发送内容的估算。');
     }
-    if(previous&&!usage){line('最近一次模型输入',number(previous.usedTokens));line('统计最近一次请求的输入与缓存 Token；不包含尚未发送的内容。');}
+    const recent=usage?.measurement==='lastPrompt'?usage:previous;
+    if(recent)detail('最近一次模型输入',recent.usedTokens);
+    const request=recent||usage;
+    for(const [key,label] of [['inputTokens','最近输入 Token'],['cacheReadTokens','缓存读取 Token'],['cacheWriteTokens','缓存写入 Token']])
+      detail(label,request?.cache?.[key]);
+    detail('最近输出 Token',request?.outputTokens);
+    detail('其中推理 Token',request?.reasoningOutputTokens);
+    detail('会话累计 Token',usage?.cumulativeTokens);
     if(this.state.readOnlyPreview)lines.push([OfflineComposerReads.status(this.state.syncedAt)]);
     else if(usage||previous){
       if(offline)line('当前为缓存数据，连接恢复后更新。');
