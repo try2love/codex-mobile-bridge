@@ -73,7 +73,7 @@ def _prepared_static(data, content_type, use_gzip):
     etag = '"sha256-' + hashlib.sha256(data).hexdigest() + '"'
     return digest, data, compressed, etag
 
-from bridge.features.sessions.cli_release import CliConnections
+from bridge.features.sessions.cli_release import CliConnectionChanged, CliConnections
 from bridge.app.lifecycle import private_json
 from bridge.features.sessions.recent import RecentWindows
 from bridge.features.sessions.request_timing import SessionTiming, session_phase
@@ -2167,7 +2167,7 @@ class Handler(BaseHTTPRequestHandler):
         except DesktopInternalError as exc:
             self.close_connection = True
             self.output(500, {"error": str(exc), "code": "desktop_internal"})
-        except SyncCursorChanged as exc:
+        except (SyncCursorChanged, CliConnectionChanged) as exc:
             self.close_connection = True
             self.output(409, {"error": str(exc), "code": exc.code})
         except ValueError as exc:

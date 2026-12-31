@@ -1218,7 +1218,11 @@ const en={
 "Codex 客户端已保存":"Codex client saved",
 
 "CLI 连接管理":"CLI connections",
-"仅管理当前 Agent 的 CLI 连接。每个主机与配置独立释放，聊天历史保留。":"Manage CLI connections for the current agent. Each host and configuration is released separately. Chat history is preserved.",
+"当前连接":"Current connections",
+"释放记录":"Release history",
+"上一次操作":"Previous operation",
+"请在原客户端核对结果":"Check the result in the original client.",
+"连接已更新，请重新选择":"Connections updated. Select again.",
 "当前 Agent 没有由网关持有或待核对的 CLI 连接":"No held or unconfirmed CLI connections for this agent",
 "本机":"This computer",
 "运行位置待核验":"Location unverified",

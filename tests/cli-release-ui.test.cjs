@@ -16,6 +16,34 @@ function fixture(snapshot){
 }
 const connection=(key,host='local',scope='home-a',provider='codex')=>({key,sessionId:'session-'+key,provider,host,title:key,location:host,scopeKey:scope,scopeLabel:host+' · '+scope,sharedHome:true,canForce:true});
 const receipt=(id,row,status,extra={})=>({id,mode:'wait',results:[{...row,status,...extra}]});
+test('a replaced CLI key clears selection, reads once and never replays the write',async()=>{
+ const original=connection('old'),data={connections:[original],operations:[]},ui=fixture(data);
+ ui.setHandler(async body=>{
+  if(!body)return data;
+  data.connections=[{...original,key:'replacement'}];
+  throw Object.assign(Error('stale'),{code:'cli_connection_changed'});
+ });
+ ui.panel.open({provider:'codex',sessionId:original.sessionId});await ui.settle();
+ await ui.click('释放连接…');await ui.click('确认释放');
+ assert.equal(ui.calls.length,3);assert.equal(ui.panel.confirmation,null);
+ assert.equal(ui.panel.rows[0].key,'replacement');assert.equal(ui.panel.selected.size,0);
+ assert.match(ui.text(),/连接已更新/);assert.doesNotMatch(ui.text(),/stale/);
+});
+test('an obsolete receipt cannot prevent fresh checks or release of another current key',async()=>{
+ const data={connections:[connection('live')],operations:[receipt('previous',connection('old'),'detached')]},ui=fixture(data);
+ let offline=true;
+ ui.setHandler(async body=>{
+  if(offline)throw Error('offline');
+  if(!body)return data;
+  throw Object.assign(Error('changed'),{code:'cli_connection_changed'});
+ });
+ ui.panel.open();await ui.settle();assert.match(ui.text(),/offline/);
+ offline=false;await ui.panel.refresh();assert.doesNotMatch(ui.text(),/offline/);
+ await ui.runTimer(5000);assert.equal(ui.timers.size,0);
+ assert.match(ui.text(),/请在原客户端核对结果/);assert.doesNotMatch(ui.text(),/已更新，请重新选择/);
+ ui.select('live');await ui.click('释放所选连接…');assert.equal(ui.panel.confirmation.keys[0],'live');
+ assert.deepEqual(ui.calls.filter(Boolean).map(b=>b.mode),['check']);
+});
 test('shared selected release uses exact-key wait even when whole-scope inspection fails and leaves its sibling alone',async()=>{
  const a=connection('a'),b=connection('b'),data={connections:[a,b],operations:[]},ui=fixture(data),originalB=JSON.stringify(b);
  ui.setHandler(async body=>{if(!body)return data;if(body.mode==='scopePreview')throw Error('Whole-scope inspection failed');assert.equal(body.mode,'wait');const job=receipt(body.id,a,'detached');data.operations.push(job);data.connections=[b];return job;});

@@ -15,7 +15,7 @@ from bridge.clients.codex.release import release_thread
 from bridge.clients.codex.release import ReleaseNotSent
 from bridge.clients.codex.app_server import AppServerUnavailable
 from bridge.clients.errors import BridgeUnavailable
-from bridge.features.sessions.cli_release import CliConnections, ReleasedSessions
+from bridge.features.sessions.cli_release import CliConnectionChanged, CliConnections, ReleasedSessions
 from tests import test_wsl_entries as wsl_fixtures
 from bridge.clients.codex.ipc import IPCError
 
@@ -24,6 +24,16 @@ class CliReleaseTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
+
+    def test_stale_key_is_a_conflict_and_never_releases_its_replacement(self):
+        release = Mock()
+        source = SimpleNamespace(cli_connections=lambda: [{'key': 'new', '_release': release}])
+        manager = CliConnections(self.temp.name, lambda: [source], private_json)
+        for mode in ('wait', 'check'):
+            with self.assertRaises(CliConnectionChanged):
+                manager.submit({'mode': mode, 'id': str(uuid.uuid4()), 'connections': ['old']})
+        self.assertEqual(manager.view()['operations'], [])
+        release.assert_not_called()
 
     def test_manual_release_survives_restart_and_explicit_resume_clears_it(self):
         state = ReleasedSessions(self.temp.name, private_json)
