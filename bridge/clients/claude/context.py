@@ -37,12 +37,15 @@ def context_fields(events):
         input_tokens = _count(usage.get('input_tokens'))
         if input_tokens is None:
             continue
-        cache_create = _count(usage.get('cache_creation_input_tokens')) or 0
-        cache_read = _count(usage.get('cache_read_input_tokens')) or 0
+        cache_create = _count(usage.get('cache_creation_input_tokens'))
+        cache_read = _count(usage.get('cache_read_input_tokens'))
         model = message.get('model') if isinstance(message.get('model'), str) else ''
         # A capacity from the native request is usable; a model-name guess is not.
         capacity = _count(usage.get('context_window')) or _count(message.get('context_window'))
-        reading = {'usedTokens': input_tokens + cache_create + cache_read,
+        reading = {'usedTokens': input_tokens + (cache_create or 0) + (cache_read or 0),
+                   'cache': {'inputTokens': input_tokens,
+                             **({'cacheReadTokens': cache_read} if cache_read is not None else {}),
+                             **({'cacheWriteTokens': cache_create} if cache_create is not None else {})},
                    'contextWindow': capacity if capacity and capacity > 0 else None,
                    'measurement': 'lastPrompt', 'model': model, 'compacted': compacted}
     return {'contextUsage': reading,

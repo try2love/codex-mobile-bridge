@@ -240,8 +240,14 @@
       if(!result||typeof result!=='object')return null;
       // Desktop's summary uses totalTokens/rawMaxTokens, not billing totals.
       const used=result.totalTokens,limit=result.rawMaxTokens;
-      return Number.isFinite(used)&&used>=0&&Number.isFinite(limit)&&limit>0
-        ? {usedTokens:used,contextWindow:limit} : null;
+      if(!Number.isFinite(used)||used<0||!Number.isFinite(limit)||limit<=0)return null;
+      const usage={usedTokens:used,contextWindow:limit};
+      // Never expose skill names, file paths, or raw category records.
+      const skills=Array.isArray(result.categories)?result.categories.filter(item=>
+        typeof item?.name==='string'&&/^skills?$/i.test(item.name.trim())):[];
+      const count=skills.length===1?skills[0].tokens:undefined;
+      if(Number.isSafeInteger(count)&&count>=0&&count<=used)usage.skillTokens=count;
+      return usage;
     }
     if (method === 'getAll' && Array.isArray(result)) return result.map(publicSession);
     if (method === 'getSession') {

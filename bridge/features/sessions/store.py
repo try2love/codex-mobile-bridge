@@ -107,7 +107,14 @@ def _recorded_token_usage(payload):
     last = info.get('last_token_usage') if isinstance(info, dict) else None
     used = last.get('total_tokens') if isinstance(last, dict) else None
     if type(used) is int and used >= 0:
-        return {'last': {'totalTokens': used}, 'modelContextWindow': info.get('model_context_window')}
+        fields = {'input_tokens': 'inputTokens', 'cached_input_tokens': 'cachedInputTokens',
+                  'output_tokens': 'outputTokens', 'reasoning_output_tokens': 'reasoningOutputTokens'}
+        counts = {key: last[name] for name, key in fields.items()
+                  if type(last.get(name)) is int and last[name] >= 0}
+        total = info.get('total_token_usage')
+        billed = total.get('total_tokens') if isinstance(total, dict) else None
+        return {'last': {'totalTokens': used, **counts}, 'modelContextWindow': info.get('model_context_window'),
+                **({'total': {'totalTokens': billed}} if type(billed) is int and billed >= 0 else {})}
     return None
 
 

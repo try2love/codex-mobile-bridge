@@ -1343,6 +1343,7 @@ class Antigravity:
                             'usedTokens': ctx_meta['estimatedTokensUsed'],
                             'contextWindow': ctx_meta['contextWindow'],
                             'measurement': 'session',
+                            'estimated': True,
                         }
                 session.update(self.cli.current_model_quota(surface, session.get('model'), session.get('modelDisplayName')))
             if not history_before:

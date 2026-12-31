@@ -197,6 +197,7 @@ class AntigravityContextWindowAndTurnTests(unittest.TestCase):
                 'usedTokens': 100000,
                 'contextWindow': 256000,
                 'measurement': 'session',
+                'estimated': True,
             })
 
     def test_completion_matches_native_boundary_and_caches_only_the_clock(self):

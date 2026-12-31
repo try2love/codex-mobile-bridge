@@ -18,6 +18,7 @@ class ClaudeContextUsage(unittest.TestCase):
                   assistant(999, 999, 999, isSidechain=True)]
         result = context_fields(events)
         self.assertEqual(result['contextUsage'], {'usedTokens': 600, 'contextWindow': None,
+                         'cache': {'inputTokens': 100, 'cacheReadTokens': 300, 'cacheWriteTokens': 200},
                          'measurement': 'lastPrompt', 'model': 'claude-current', 'compacted': False})
         self.assertEqual(result['contextUsageStatus'], 'available')
 

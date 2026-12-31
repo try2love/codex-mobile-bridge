@@ -553,8 +553,17 @@ def context_usage(state):
     if not isinstance(last, dict): return None
     used, window = last.get('totalTokens'), info.get('modelContextWindow')
     if type(used) is not int or used < 0: return None
+    fields = {'inputTokens': 'inputTokens', 'cachedInputTokens': 'cacheReadTokens'}
+    cache = {target: last[key] for key, target in fields.items()
+             if type(last.get(key)) is int and last[key] >= 0}
+    total = info.get('total')
+    cumulative = total.get('totalTokens') if isinstance(total, dict) else None
     return {'usedTokens': used,
             'contextWindow': window if type(window) is int and window > 0 else None,
+            **({'cache': cache} if cache else {}),
+            **{key: last[key] for key in ('outputTokens', 'reasoningOutputTokens')
+               if type(last.get(key)) is int and last[key] >= 0},
+            **({'cumulativeTokens': cumulative} if type(cumulative) is int and cumulative >= 0 else {}),
             'cached': state.get('tokenUsageFromHistory') is True}
 
 
