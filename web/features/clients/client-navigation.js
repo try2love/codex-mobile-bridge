@@ -273,14 +273,26 @@ class ClientNavigation {
     if(!control||this.gatewayRunning===false||this.pending.size||this.choosing||this.hasUncertain())return;
     const {payload,label}=control,stop=payload.operation==='stop';
     if(stop&&!window.confirm(BridgeI18n.t('确认{action}？请先保存工作。').replace('{action}',BridgeI18n.t(label))))return;
+    const launch=this.view.trackRuntime?.(payload);
     this.choosing='antigravity';const revision=++this.revision;this.paint();
     try{
       const result=await ClientLifecycle.request(signal=>this.request('/api/clients',payload,signal),{timeout:35000});
       if(revision!==this.revision)return;
-      this.notify(BridgeI18n.t(control.notice(result)));
-      if(this.view.provider==='antigravity'&&this.view.sid)await this.view.detail(this.view.generation,{refresh:true});
-    }catch(error){if(revision===this.revision)this.notify(BridgeI18n.t(error.message));}
-    finally{if(revision===this.revision){this.choosing=null;this.revision++;this.paint();await this.refresh();}}
+      if(launch)this.view.runtimeStarted(launch,result.connected);
+      else{
+        this.notify(BridgeI18n.t(control.notice(result)));
+        if(this.view.provider==='antigravity'&&this.view.sid)await this.view.detail(this.view.generation,{refresh:true});
+      }
+    }catch(error){
+      if(revision===this.revision){
+        if(launch&&error.uncertain)this.view.runtimeStarted(launch,false);
+        else this.notify(BridgeI18n.t(error.message));
+      }
+    }
+    finally{
+      if(launch?.pending)this.view.endRuntimeCheck(launch);
+      if(revision===this.revision){this.choosing=null;this.revision++;this.paint();await this.refresh();}
+    }
   }
   async startWsl(distribution){
     if(window.BridgeSharedRelay||!this.gatewayRunning||this.pending.size||this.choosing||this.hasUncertain()||

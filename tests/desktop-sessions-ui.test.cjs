@@ -2737,6 +2737,48 @@ test('read-only Antigravity chat starts only the disconnected source on an expli
  view.state.surfaceDirKey='app';view.renderNotice();assert.doesNotMatch(view.notice.textContent,/退出 App|启动 App/);
  view.state.surfaceDirKey='cli';view.renderNotice();assert.doesNotMatch(view.notice.textContent,/启动 CLI/);
 });
+test('a launch follows only the original surface, waits out a stale snapshot and stops on confirmation',async()=>{
+ const ui=fixture(),{view}=ui;
+ await view.choose('antigravity');await view.open('a');
+ const timers=ui.run("globalThis.timers=new Map();let serial=0;setTimeout=(fn,ms)=>{timers.set(++serial,{fn,ms});return serial;};clearTimeout=id=>timers.delete(id);timers");
+ const client=(app,ide)=>[{id:'antigravity',enabled:true,historyAvailable:true,connected:app||ide,runtimes:[{id:'app',connected:app},{id:'ide',connected:ide}]}];
+ view.clientStates=client(false,false);
+ const session={id:'a',title:'AGY',readOnly:true,surfaceDirKey:'ide'};
+ view.applyDetail({session,readOnly:true,messages:[]});
+ const probes=[];let details=0,finish;
+ view.request=async(path,body)=>{probes.push(body);return {connected:false};};
+ const launch=view.trackRuntime({operation:'start',surface:'ide'});
+ assert.match(view.notice.textContent,/正在启动 IDE/);
+ await view.runtimeStarted(launch,false);
+ assert.deepEqual(probes.map(v=>[v.operation,v.surface]),[['status','ide']]);
+ view.setClientStates(client(true,false));assert.equal(probes.length,1);
+ const old=view.syncTimeline;
+ view.syncTimeline={sync:{starting:new Promise(resolve=>{finish=resolve;})}};
+ view.detail=async()=>{
+  details++;view.applyDetail({session:{...session,readOnly:false,connectionState:'ready'},capabilities:{send:true},messages:[]});
+ };
+ view.setClientStates(client(true,true));
+ assert.equal(details,0);assert.match(view.notice.textContent,/正在确认原会话/);
+ assert.equal(view.canMutate(),false);
+ view.syncTimeline=old;finish();await new Promise(setImmediate);
+ assert.equal(details,1);assert.equal(view.launch,null);assert.equal(view.canMutate(),true);
+ assert.equal(timers.has(launch.timer),false);
+});
+test('runtime probes pause in background and stop on leaving the chat, retry never launches again',async()=>{
+ const ui=fixture(),{view}=ui;await view.choose('antigravity');await view.open('a');
+ const timers=ui.run("globalThis.timers=new Map();let serial=0;setTimeout=(fn,ms)=>{timers.set(++serial,{fn,ms});return serial;};clearTimeout=id=>timers.delete(id);timers");
+ view.clientStates=[{id:'antigravity',enabled:true,historyAvailable:true}];
+ view.applyDetail({session:{id:'a',title:'AGY',readOnly:true,surfaceDirKey:'app'},readOnly:true,messages:[]});
+ const probes=[];
+ view.request=async(path,body)=>{if(body)probes.push(body.operation);return {connected:false};};
+ const launch=view.trackRuntime({operation:'start',surface:'app'});
+ ui.document.hidden=true;await view.runtimeStarted(launch,false);assert.equal(probes.length,0);
+ ui.document.hidden=false;ui.document.dispatchEvent({type:'visibilitychange'});await new Promise(setImmediate);
+ launch.until=0;await timers.get(launch.timer).fn();
+ assert.match(view.notice.textContent,/重新检查/);await view.notice.lastChild.onclick();await new Promise(setImmediate);
+ assert.deepEqual(probes,['status','status','status']);
+ view.backToList();assert.equal(view.launch,null);assert.equal(timers.has(launch.timer),false);
+});
 test('antigravity liveProgressStrip renders active focus and steps checklist, preserves open state, and hides when idle or stale',async()=>{
  const ui=fixture(),view=ui.view;await view.choose('antigravity');await view.open('a');
  const activeDetail={

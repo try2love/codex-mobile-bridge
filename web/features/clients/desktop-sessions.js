@@ -64,6 +64,7 @@ class DesktopSessionsView {
     document.addEventListener('bridge-language',()=>this.relabel());
     const resume=()=>{if(document.hidden)this.listSync.reset();else this.prefetchLists();};
     const wakeResume=()=>{
+      if(this.launch)this.checkRuntime(this.launch);
       const attempt=this.resumeAttempt;if(!attempt)return;
       clearTimeout(attempt.timer);attempt.timer=null;
       if(attempt.controller){attempt.wake=true;attempt.controller.abort();}
@@ -72,6 +73,7 @@ class DesktopSessionsView {
     document.addEventListener('visibilitychange',()=>{wakeResume();resume();});
     window.addEventListener('focus',resume);
     for(const event of ['offline','online','bridge-channel-changed','pageshow'])window.addEventListener(event,wakeResume);
+    window.addEventListener('bridge-chat-foreground',()=>{if(this.launch)this.checkRuntime(this.launch);});
     window.addEventListener('pagehide',()=>this.saveDraft());
     this.workbench.stopTask=(session,taskId)=>session.provider===this.provider&&session.id===this.sid?this.mutate('stop-task',{taskId}):null;
     this.appearanceObserver=new MutationObserver(()=>{this.renderMessages(this.lastMessages||[]);this.workbench.setThumbnails(document.documentElement.dataset.showFileThumbnails==='true');});this.appearanceObserver.observe(document.documentElement,{attributes:true,attributeFilter:['data-show-reasoning','data-show-process','data-show-tool-images','data-show-file-thumbnails']});
@@ -229,6 +231,11 @@ class DesktopSessionsView {
     if(this.state&&!restoring&&!this.canMutate(true)&&!cliReadable&&!(this.sourceReadable(selected)&&this.canResume()))this.staleDetail();else this.updateComposer();
     const wasWaiting=before&&ClientLifecycle.connection(before).waiting;
     const sessionReady=client=>client?.pipeReady===true||client?.setupStatus==='session-access';
+    if(this.launch){
+      const launch=this.launch,ready=client=>client?.runtimes?.some(row=>row.id===launch.surface&&row.connected);
+      if(!selected?.enabled||modeChanged)this.endRuntimeCheck(launch);
+      else if(!ready(before)&&ready(selected)){launch.ready=true;this.checkRuntime(launch);}
+    }
     this.prefetchLists();
     if(!this.renderConnectionStatus()&&before&&(modeChanged||wasWaiting||!sessionReady(before)&&sessionReady(selected)||!this.sourceReadable(before)&&this.sourceReadable(selected))){this.listStatusKind=this.rows.length?'list':'loading';this.listStatus.textContent=this.rows.length?'':BridgeI18n.t('正在读取聊天…');return this.refresh();}
   }
@@ -527,6 +534,7 @@ class DesktopSessionsView {
     }
   }
   stopSync(){
+    if(this.launch)this.endRuntimeCheck(this.launch);
     window.BridgeReadAloud?.reset(this.messages);
     if(this.messageList?.__chatControls)stopChatTurnClocks(this.messageList);
     this.reviewDialog?.close();
@@ -588,6 +596,64 @@ class DesktopSessionsView {
   canStop(){const caps=this.state?.capabilities||{};return !this.stopping&&this.canMutate(true)&&caps.stop!==false&&(this.state?.status==='active'||caps.stop===true&&this.hasPendingWrite('send'));}
   canMutate(allowInFlightWrite=false){const client=this.clientStates?.find(row=>row.id===this.provider);if(globalThis.window?.OfflineChatReader?.enabled||!allowInFlightWrite&&this.stopping||this.resumeAttempt||!this.state||this.state.readOnly||!this.freshDetail&&!(allowInFlightWrite&&this.hasPendingWrite())||client?.enabled===false||this.state.connectionState==='detached'&&this.state.capabilities?.resume===true)return false;if(ClientIdentity.family(this.provider)==='claude'&&this.state.backend==='cli')return ['ready','active','awaiting'].includes(this.state.connectionState);return !client||client.connected===true||this.state.controlScope==='session'&&this.state.connectionState==='ready'&&client.historyAvailable===true;}
   canResume(){const client=this.clientStates?.find(row=>row.id===this.provider);return !globalThis.window?.OfflineChatReader?.enabled&&this.freshDetail&&client?.enabled!==false&&this.state?.capabilities?.resume===true&&(this.state.connectionState==='detached'||ClientIdentity.family(this.provider)==='claude'&&this.state.backend==='cli');}
+  trackRuntime({operation,surface}){
+    if(this.provider!=='antigravity'||!this.sid||this.state?.surfaceDirKey!==surface)return;
+    if(this.launch)this.endRuntimeCheck(this.launch);
+    if(operation!=='start'||!this.state.readOnly)return;
+    this.launch={surface,key:this.visitKey(),generation:this.generation,pending:true,since:Date.now()};
+    this.renderNotice();
+    return this.launch;
+  }
+  endRuntimeCheck(launch){
+    if(this.launch!==launch)return;
+    this.launch=null;clearTimeout(launch.timer);launch.controller?.abort();
+    this.renderNotice();
+  }
+  runtimeStarted(launch,connected){
+    if(this.launch!==launch)return;
+    launch.pending=false;launch.ready||=connected;launch.delay=1000;launch.until=Date.now()+45000;
+    window.BridgeReadDiagnostics?.record('runtime-started',{provider:this.provider,since:launch.since});
+    return this.checkRuntime(launch);
+  }
+  async checkRuntime(launch){
+    const current=()=>this.launch===launch&&launch.generation===this.generation&&launch.key===this.visitKey()&&
+      this.state?.surfaceDirKey===launch.surface&&!window.OfflineChatReader?.enabled;
+    const foreground=()=>!document.hidden&&window.BridgeChatForeground!==false&&navigator.onLine!==false;
+    if(!current())return this.endRuntimeCheck(launch);
+    clearTimeout(launch.timer);
+    if(!foreground()){launch.controller?.abort();return;}
+    if(launch.pending||launch.busy||launch.expired)return;
+    launch.busy=true;this.renderNotice();
+    try{
+      if(!launch.ready){
+        launch.controller=new AbortController();
+        const payload={action:'antigravity-runtime',operation:'status',surface:launch.surface};
+        const result=await ClientLifecycle.request(signal=>this.request('/api/clients',payload,signal,current),
+          {signal:launch.controller.signal,timeout:5000,uncertain:false});
+        launch.ready||=result.connected===true;
+      }
+      if(launch.ready&&current()&&foreground()){
+        if(!launch.reported){
+          launch.reported=true;this.renderNotice();
+          window.BridgeReadDiagnostics?.record('runtime-ready',{provider:this.provider,since:launch.since});
+          this.refreshClients?.();
+        }
+        // An in-flight snapshot can still describe the history-only runtime.
+        await this.syncTimeline?.sync.starting;
+        if(current()&&foreground())await this.detail(launch.generation,{refresh:true});
+      }
+    }catch{ /* Retry reads only. Never repeat a launch. */ }
+    finally{launch.controller=null;launch.busy=false;}
+    if(!current())return this.endRuntimeCheck(launch);
+    if(!foreground())return;
+    if(Date.now()>=launch.until){
+      launch.expired=true;this.renderNotice();
+      window.BridgeReadDiagnostics?.record('runtime-timeout',{provider:this.provider,since:launch.since});
+      return;
+    }
+    launch.timer=setTimeout(()=>this.checkRuntime(launch),launch.delay);
+    launch.delay=Math.min(6000,launch.delay*2);
+  }
   resumeStorageKey(){
     return this.draftGateway&&this.sid?'desktop-resume:'+this.provider+':'+JSON.stringify([this.draftGateway,this.sid]):'';
   }
@@ -677,6 +743,10 @@ class DesktopSessionsView {
     this.notificationRead=this.freshDetail&&!value.loadingHistory&&!value.session.loadingHistory?value.notificationRead:null;
     if(!cached&&!offline)this.bindDraftScope(value);
     this.state={...value.session,modelCatalogIdentity:value.modelCatalogIdentity??value.session.modelCatalogIdentity??'',capabilities:value.capabilities||value.session.capabilities||{},maxRequestBytes:value.maxRequestBytes||value.session.maxRequestBytes||0};
+    if(this.launch&&this.state.connectionState==='ready'&&this.canMutate(true)){
+      window.BridgeReadDiagnostics?.record('runtime-confirmed',{provider:this.provider,since:this.launch.since});
+      this.endRuntimeCheck(this.launch);
+    }
     if(this.freshDetail)this.syncQuotaHistory();
     this.queued=!cached&&!offline&&(Array.isArray(value.queued)?value.queued:Array.isArray(value.submissions)?value.submissions:[])||[];
     if(!cached)this.rememberLiveVisit();
@@ -846,6 +916,16 @@ class DesktopSessionsView {
   }
   renderNotice(){
     if(this.resumeAttempt){const message=this.resumeAttempt.waitingNetwork?'正在等待网络恢复…':'正在接续原会话…';this.setStatus(message);this.notice.textContent=BridgeI18n.t(message);this.notice.hidden=false;return;}
+    if(this.launch){
+      const launch=this.launch;
+      this.notice.textContent=BridgeI18n.t(launch.expired?'原会话尚未连接':launch.ready?'正在确认原会话…':'正在启动 {name}…')
+        .replace('{name}',launch.surface==='app'?'App':launch.surface.toUpperCase());
+      if(launch.expired)this.notice.append(this.button('重新检查',()=>{
+        launch.expired=false;launch.ready=false;launch.reported=false;launch.since=Date.now();
+        return this.runtimeStarted(launch,false);
+      }));
+      this.notice.hidden=false;return;
+    }
     if(this.detailFailure){this.notice.textContent=BridgeI18n.t(this.detailFailure);this.notice.append(this.readRetry);this.notice.hidden=false;return;}
     if(this.provider==='antigravity'&&this.state?.readOnly&&this.startAntigravity&&!this.previewOnly&&!window.OfflineChatReader?.enabled){
       const surface=this.state.surfaceDirKey,client=this.clientStates?.find(c=>c.id===this.provider);

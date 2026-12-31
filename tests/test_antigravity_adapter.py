@@ -339,6 +339,27 @@ class AntigravitySafetyTests(unittest.TestCase):
         self.assertEqual(local_file_path('file:///tmp/a%2520b', windows=False), '/tmp/a%20b')
         self.assertEqual(local_file_path('file://elsewhere/tmp/data', windows=False), '')
 
+    def test_launch_status_probes_only_the_requested_service_without_a_lifecycle_action(self):
+        settings = self.directory/'desktop-sessions/settings.json'
+        settings.parent.mkdir(parents=True)
+        settings.write_text(json.dumps({'antigravityHome': str(self.home), 'enabled': {'antigravity': True}}))
+        manager = DesktopSessions(self.directory, gateway_running=True)
+        self.addCleanup(manager.close)
+        adapter = manager.adapters['antigravity']
+        value = {'action': 'antigravity-runtime', 'operation': 'status', 'surface': 'ide'}
+        with mock.patch.object(Path, 'home', return_value=self.home), \
+                mock.patch.object(adapter.cli, 'available', side_effect=[False, True]) as available, \
+                mock.patch.object(adapter, 'control_runtime') as control:
+            manager.client_cache = object()
+            self.assertFalse(manager.antigravity_runtime(value)['connected'])
+            self.assertIsNotNone(manager.client_cache)
+            self.assertTrue(manager.antigravity_runtime(value)['connected'])
+            self.assertIsNone(manager.client_cache)
+            with self.assertRaises(ValueError):
+                manager.antigravity_runtime({**value, 'surface': 'invalid'})
+            self.assertEqual(available.call_args_list, [mock.call('ide')] * 2)
+            control.assert_not_called()
+
     def test_runtime_respects_source_active_work_and_normal_quit(self):
         from bridge.platforms import antigravity_lifecycle as lifecycle
         adapter = self.adapter()

@@ -5243,9 +5243,20 @@ class DesktopSessions:
     def antigravity_runtime(self, value):
         surface, operation = value.get('surface'), value.get('operation')
         if (set(value) != {'action', 'surface', 'operation'} or value['action'] != 'antigravity-runtime'
-                or surface not in ('app', 'ide', 'cli') or operation not in ('start', 'stop')):
+                or surface not in ('app', 'ide', 'cli') or operation not in ('start', 'stop', 'status')):
             raise ValueError('Antigravity 操作无效')
         self._require_client_settings()
+        if operation == 'status':
+            # A launch can finish while the full client list still holds a negative result.
+            with self.client_lock:
+                self.require_enabled('antigravity')
+                adapter = self.adapters.get('antigravity')
+                if not self.gateway_running or not adapter or adapter.home != Path.home().resolve():
+                    raise ValueError('尚未发现 Antigravity')
+                connected = adapter.cli.available(surface)
+                if connected:
+                    self.client_cache = None
+                return {'connected': connected}
         with self.client_lock, self._changing('antigravity'):
             self.require_enabled('antigravity')
             self._require_login_idle('antigravity')
