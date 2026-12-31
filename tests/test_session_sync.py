@@ -322,6 +322,25 @@ class TimelineSyncTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sync.parse_query(query)
 
+    def test_adaptive_history_counts_work_before_the_cursor_and_keeps_the_question(self):
+        turns = example_turns()[-5:]
+        for turn in (turns[-3], turns[-1]):
+            turn['messages'][1:1] = [
+                {'role': 'activity', 'kind': 'commandExecution', 'text': 'step', 'id': str(i)} for i in range(150)]
+        timeline = projection(turns)
+        recent = sync.read(timeline, 'recent', adaptive=True)
+        def previous(page):
+            mode, options = sync.parse_query({'mode': ['older'], 'adaptive': ['1'],
+                                              'before': [page['before']], 'limit': ['100']})
+            return sync.read(timeline, mode, **options)
+        short = previous(recent)
+        dense = previous(short)
+        first = previous(dense)
+        self.assertEqual([[t['id'] for t in page['turns']] for page in (first, dense, short, recent)],
+                         [['turn-60', 'turn-61'], ['turn-62'], ['turn-63'], ['turn-64']])
+        self.assertTrue(dense['rows'][0]['originalQuestion'])
+        self.assertFalse(first['hasMore'])
+
     def test_only_aligned_native_turns_can_supply_the_recent_window(self):
         orphan = {'role': 'user', 'id': 'orphan', 'text': 'a supplement'}
         start = {'_turnBoundary': 'start', 'turnId': 't', 'time': 123}
@@ -1416,6 +1435,24 @@ class CodexProviderSyncTests(unittest.TestCase):
             self.assertEqual(history.call_count, 2)
             self.assertEqual(sum(sync.primary(r) for r in older['rows']), 100)
             self.assertEqual(older['rows'][-1]['text'], 'answer-62')
+
+    def test_adaptive_history_stops_after_the_first_complete_dense_turn(self):
+        turns = raw_example()
+        turns[-2]['items'][1:1] = [
+            {'id': f'tool-step-{i}', 'type': 'commandExecution', 'command': 'echo'} for i in range(300)]
+        partial = {**turns[-2], '_itemsComplete': False, 'items': turns[-2]['items'][1:]}
+        saved = {'id': test_bridge.THREAD, 'turnsPagination': {'hasLoadedOldest': False},
+                 'historyReadSource': 'native-index'}
+        with patch.object(self.bridge.store, 'history', side_effect=[
+                {**saved, 'turns': [partial, turns[-1]]}, {**saved, 'turns': turns[-2:]}]) as history:
+            def read(mode, **options):
+                return self.bridge.timeline_read(test_bridge.THREAD, 'sync', sync_mode=mode, adaptive=True, **options)
+            recent = read('recent')
+            older = read('older', before=recent['before'], limit=100)
+            self.assertEqual(history.call_count, 2)
+            self.assertEqual([row['text'] for row in older['rows'] if sync.primary(row)], ['question-63', 'answer-63'])
+            self.assertTrue(older['hasMore'])
+            self.assertEqual(older['before'], older['rows'][0]['key'])
 
     def test_dense_activity_uses_complete_recent_input_and_preserves_an_explicit_history_page(self):
         turns = raw_example()

@@ -13,8 +13,8 @@ _VERSION = re.compile(r'[0-9a-f]{24}\Z')
 _RUNNING = {'inProgress', 'active'}
 RECENT_SCAN_BYTES = 16 * 1024 * 1024
 # Commands and reasoning cost a projection each even when a single collapsed
-# process represents hundreds of them. Only the default first page may stop
-# at this point, and only when an intact turn boundary is already available.
+# process represents hundreds of them. Adaptive pages may stop at an intact
+# turn boundary once the source window reaches this size.
 RECENT_SCAN_ROWS = 128
 CONTEXT_FIELDS = ('contextUsage', 'contextUsageStatus', 'lastPromptContextUsage')
 
@@ -34,7 +34,7 @@ def parse_query(query):
     fields = {
         'recent': {'limit', 'turnLimit', 'ifVersion', 'known', 'omitTurn', 'indexOnly', 'heldText', 'frame', 'follow',
                    'resume', 'adaptive', 'tip'},
-        'older': {'limit', 'before', 'ifVersion', 'known', 'omitTurn', 'indexOnly'},
+        'older': {'limit', 'before', 'ifVersion', 'known', 'omitTurn', 'indexOnly', 'adaptive'},
         'range': {'limit', 'start', 'end', 'ifVersion', 'known', 'omitTurn', 'indexOnly'},
         'process': {'key', 'limit', 'before', 'after', 'ifVersion', 'known', 'indexOnly'},
         'body': {'key', 'offset', 'version', 'ifVersion', 'fileIndex', 'fileContext', 'blocks', 'reuse'},
@@ -256,7 +256,7 @@ def view_for_read(timeline, view, mode, options):
     return view
 
 
-def large_recent_start(timeline, *, adaptive=False):
+def large_recent_start(timeline, *, adaptive=False, stop=None):
     """Prefer a stable tail to scanning more history to fill the recent quota."""
     # Text length is a lower bound on UTF-8 bytes for sources without offsets.
     dense = adaptive and (len(timeline.rows) >= RECENT_SCAN_ROWS or timeline.meta.get('syncWindow'))
@@ -269,7 +269,8 @@ def large_recent_start(timeline, *, adaptive=False):
     start = None
     # The same authorized projection may now include an earlier page. Keep
     # the initial input of the current turn, however long that turn has grown.
-    for i in range(len(source) - 1, -1, -1):
+    end = source[stop]['order'] if stop is not None else timeline.order_origin + len(timeline.rows)
+    for i in range((len(source) if stop is None else stop) - 1, -1, -1):
         row = source[i]
         # A partial first turn can gain an earlier prompt, a different turn ID
         # or a different process key on the next read. Never publish that gap.
@@ -277,10 +278,11 @@ def large_recent_start(timeline, *, adaptive=False):
             continue
         if (row['key'] in timeline.initial_users and row.get('kind') != 'steeringUserMessage'
                 and row.get('interaction') not in ('response', 'steer', 'supplement')):
-            if adaptive and len(timeline.rows) - timeline.positions[row['key']] > RECENT_SCAN_ROWS:
+            if adaptive and end - row['order'] > RECENT_SCAN_ROWS:
                 return i if start is None else start
             start = i
-    return start
+    # Only shorten an older page if the interval before its cursor is dense.
+    return start if stop is None else None
 
 
 def select_page(timeline, mode, limit=20, before=None, start=None, end=None, turnLimit=None, adaptive=False):
@@ -309,6 +311,8 @@ def select_page(timeline, mode, limit=20, before=None, start=None, end=None, tur
         first = next((i for i, row in enumerate(source[:stop]) if row['turnId'] in recent_turns), 0)
     elif mode == 'recent':
         first = max(first, large_recent_start(timeline, adaptive=adaptive) or 0)
+    elif adaptive:
+        first = max(first, large_recent_start(timeline, adaptive=True, stop=stop) or 0)
     if not before and first:
         first_turn = source[first]['turnId']
         initial = next((i for i, row in enumerate(source[:first])
@@ -785,6 +789,8 @@ def needs_older(timeline, mode, options):
         return len(turns) < options['turnLimit'] or (
             len(turns) == options['turnLimit'] and bool(timeline.meta.get('syncPartialHead')))
     if mode == 'recent' and large_recent_start(timeline, adaptive=options.get('adaptive', False)) is not None:
+        return False
+    if mode == 'older' and options.get('adaptive') and large_recent_start(timeline, adaptive=True, stop=stop) is not None:
         return False
     anchors = [row for row in source[:stop] if primary(row)]
     if len(anchors) < limit:

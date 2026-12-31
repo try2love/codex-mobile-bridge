@@ -324,7 +324,7 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
     let scan='',restarted=false,expanded=false;
     while(!signal?.aborted&&active()&&(!target.authorized||target.authorized())){
       const query=new URLSearchParams({mode,...params});
-      if((mode==='recent'||mode==='watch')&&rendererReady&&cache?.adaptiveSync&&
+      if((mode==='recent'||mode==='watch'||mode==='older'&&cache?.adaptiveHistory)&&rendererReady&&cache?.adaptiveSync&&
          typeof ChatTimelineSync!=='undefined'&&ChatTimelineSync.adaptiveSync===1)query.set('adaptive','1');
       const tail=cache?.processTipTail&&Number.isSafeInteger(offer?.lastOrder)&&offer.lastOrder>=0;
       if(query.has('adaptive')&&mode==='recent'&&source==='live'&&chatTipAllowed(cache,target.scope,known,offer))
@@ -350,7 +350,9 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
           cache.processTip=false;scan='';continue;
         }
         if(error.status===400&&query.has('adaptive')){
-          cache.adaptiveSync=false;scan='';continue;
+          if(mode==='older')cache.adaptiveHistory=false;
+          else cache.adaptiveSync=false;
+          scan='';continue;
         }
         if(error.status!==400||!query.has('follow'))throw error;
         target.follow=null;continue; // Gateway downgraded during this login.

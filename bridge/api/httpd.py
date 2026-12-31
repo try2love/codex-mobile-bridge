@@ -861,7 +861,7 @@ class Handler(BaseHTTPRequestHandler):
                                          **({'draftIdentity': self.server.auth.draft_identity, 'sessionSync': self.server.auth.session_sync} if session else {'authStatus': self.rejection()}),
                                          **({'displayPreferences': {'version': 1, 'gatewayId': self.server.display_gateway_id, 'sync': True, 'sessionLists': True}} if session else {}),
                                          **({'updateTopics': sorted(update_api.KINDS), 'sessionEvents': 1, 'initialUpdates': 1,
-                                             'adaptiveSync': 1, 'processTip': 1, 'processTipTail': 1} if session else {}),
+                                             'adaptiveSync': 1, 'adaptiveHistory': 1, 'processTip': 1, 'processTipTail': 1} if session else {}),
                                          **({'enabledClients': self.server.desktop_sessions.navigation_clients() if self.server.desktop_sessions else ['codex']} if session else {}),
                                          **({'listCacheIdentity': hashlib.sha256((self.server.instance_id + '\0' + session['csrf']).encode()).hexdigest()} if session else {}),
                                          **({"computer": {"name": socket.gethostname(), "platform": platform.system()}} if session else {}),

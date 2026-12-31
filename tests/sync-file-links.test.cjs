@@ -37,6 +37,22 @@ test('only negotiated recent and watch reads request adaptive windows, including
  assert.deepEqual(queries.at(-1),['recent',null]);
 });
 
+test('a gateway downgrade for dense older pages keeps adaptive recent reads',async()=>{
+ const {context,cache,read,page}=await fixture(),queries=[];
+ context.ChatTimelineSync={adaptiveSync:1};
+ await cache.bind({sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)},
+   adaptiveSync:1,adaptiveHistory:1,listCacheIdentity:'fixture'});
+ const target={url:'/sync',request:async path=>{
+   const query=new URL(path,'https://test.invalid').searchParams;
+   queries.push([query.get('mode'),query.get('adaptive')]);
+   if(queries.length===1)throw Object.assign(Error('old gateway'),{status:400});
+   return page;
+ }};
+ await read(target,'older',{before:'previous',limit:100});
+ await read(target,'recent');
+ assert.deepEqual(queries,[['older','1'],['older',null],['recent','1']]);
+});
+
 test('a new transport must also see the approval-aware timeline before negotiating a narrower page',async()=>{
  const {context,cache,read,page}=await fixture(),queries=[];
  await cache.bind({sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)},adaptiveSync:1,processTip:1});

@@ -208,6 +208,7 @@
       // Old pages defer controls together with disjoint history. Negotiate
       // narrower windows again on each connection, including a downgrade.
       this.adaptiveSync=valid&&auth.adaptiveSync===1;
+      this.adaptiveHistory=this.adaptiveSync&&auth.adaptiveHistory===1;
       this.processTip=this.adaptiveSync&&auth.processTip===1;
       this.processTipTail=this.processTip&&auth.processTipTail===1;
       // The v1 cache namespace predates bounded recent reads. Only the
