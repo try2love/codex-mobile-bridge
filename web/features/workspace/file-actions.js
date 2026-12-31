@@ -7,7 +7,7 @@ window.BridgeFileActions = (() => {
   function dialog(title){const box=node('dialog',undefined,'picker'),head=node('div',undefined,'picker-head'),close=node('button','×','icon-button');close.type='button';close.setAttribute('aria-label',t('关闭'));close.onclick=()=>box.close();head.append(node('h2',title),close);box.append(head);box.addEventListener('close',()=>box.remove());document.body.append(box);return box;}
   function fileSheet(workbench,entry){
     const box=dialog(''),head=box.firstChild,close=head.lastChild;
-    box.classList.add('wb-file-sheet');
+    box.classList.add('wb-file-sheet','mobile-sheet');
     function update(info){
       const title=node('button',undefined,'wb-sheet-title'),meta=node('small');
       title.type='button';title.setAttribute('aria-expanded','false');title.title=info.name;

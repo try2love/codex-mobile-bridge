@@ -140,6 +140,7 @@ const QuotaDisplay=(()=>{
   }
   function openBalance(load,active=()=>true){
     const dialog=new QuotaDetailsDialog({refresh:()=>read(true),onClose:()=>dialog.root.remove()});
+    dialog.root.classList.add('mobile-sheet','balance-sheet');
     async function read(refresh){
       if(!active())return dialog.close();
       dialog.render(null,{loading:true});

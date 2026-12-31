@@ -40,7 +40,7 @@ test('reopening different conversations reuses the verified account quota withou
   await enter(['one','alice']);expect(reads).toBe(2);
 });
 
-test('API balance is on demand, scoped to the open account and distinct from a key limit',async({page,context})=>{
+test('API balance is on demand, scoped to the open account and distinct from a key limit',async({page,context},info)=>{
   const requests=[];
   await context.route('**/api/account?**',route=>route.fulfill({json:{loginType:'api',visible:false,apiBalance:true}}));
   await context.route('**/api/accounts/account',route=>{
@@ -60,6 +60,7 @@ test('API balance is on demand, scoped to the open account and distinct from a k
   await expect(button).toBeVisible();expect(requests).toHaveLength(0);
   await button.click();await expect(dialog).toContainText('¥ 128.60');
   await dialog.locator('summary').click();await expect(dialog.getByText('¥ 20.00')).toBeVisible();
+  await dialog.screenshot({path:info.outputPath('balance.png')});
   await dialog.getByText('刷新额度').click();await expect(dialog).toContainText('密钥剩余预算');
   await expect(dialog).toContainText('无权');await expect(dialog).not.toContainText('¥');
   expect(requests).toEqual([{operation:'balance',refresh:false},{operation:'balance',refresh:true}]);
@@ -192,7 +193,7 @@ test('remaining quota customization moves hides and restores the independent con
  await page.reload();await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);expect(await page.evaluate(()=>composerToolbar.layout.bottomRight.includes('quota'))).toBe(true);
 });
 
-test('context dialog updates in place as readings and available operations change',async({page,context})=>{
+test('context dialog updates in place as readings and available operations change',async({page,context},info)=>{
   await page.goto('/?case=session-menu');
   await expect(page.locator('#app')).toBeVisible();
   await page.evaluate(()=>{
@@ -215,11 +216,28 @@ test('context dialog updates in place as readings and available operations chang
       contextUsage:{usedTokens:35,contextWindow:100,cached:true},capabilities:{compact:true}});
   });
   await expect(dialog).toContainText('35.0%');
+  await expect(dialog.locator('.context-meter strong').last()).toHaveText('65');
   await expect(dialog).toContainText('显示最近一次可用的上下文读数。');
   await expect(dialog).not.toContainText('连接恢复后更新');
   await expect(compact).toBeEnabled();
   await expect(close).toBeFocused();
   expect(await page.evaluate(()=>window.contextFixtureDialog===contextUsageControl.dialog)).toBe(true);
+  await page.evaluate(()=>{
+    contextUsageControl.update({...contextUsageControl.state,contextUsage:{
+      model:'GPT-6.3 Astra',usedTokens:162540,contextWindow:258000,autoCompactThresholdTokens:232200,cache:{cacheReadTokens:145000}}});
+  });
+  await expect(dialog.locator('.context-meter')).toContainText('95,460');
+  await expect(dialog.locator('details')).not.toHaveAttribute('open');
+  await dialog.screenshot({path:info.outputPath('context.png')});
+  await dialog.locator('summary').click();
+  await page.evaluate(()=>contextUsageControl.update({...contextUsageControl.state,
+    contextUsage:{...contextUsageControl.state.contextUsage,usedTokens:180000}}));
+  await expect(dialog.locator('details')).toHaveAttribute('open','');
+  await expect(dialog.locator('details')).toContainText('145,000');
+  await expect(dialog.locator('.context-meter')).toContainText('78,000');
+  await page.evaluate(()=>contextUsageControl.update({...contextUsageControl.state,
+    contextUsage:{usedTokens:400,autoCompactThresholdTokens:500}}));
+  await expect(dialog.locator('.context-meter')).toBeHidden();await expect(dialog.locator('details')).toBeHidden();
 
   const action=(status,compact)=>page.evaluate(({status,compact})=>{
     contextUsageControl.update({...contextUsageControl.state,status,capabilities:{compactSupported:true,compact}});
@@ -245,7 +263,8 @@ test('context dialog updates in place as readings and available operations chang
       contextUsageStatus:'unsupported',lastPromptContextUsage:{usedTokens:42}});
   });
   await expect(dialog).toContainText('当前客户端或会话模式未提供上下文用量接口。');
-  await expect(dialog).toContainText('最近一次模型输入 · 42');
+  await expect(dialog.locator('.context-meter')).toBeHidden();
+  await expect(dialog.locator('.context-line').filter({hasText:'最近一次模型输入'})).toContainText('42');
   await expect(dialog).not.toContainText('使用占比');
   await expect(compact).toBeHidden();
   await expect(close).toBeFocused();

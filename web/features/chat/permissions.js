@@ -118,6 +118,11 @@ if(typeof window!=='undefined')window.BridgeOfflineReads=OfflineComposerReads;
 
 // All clients and side chats share native context usage and last-prompt semantics.
 class ContextUsageControl {
+  ratio(usage){
+    if(usage?.measurement==='lastPrompt'||!Number.isFinite(usage?.usedTokens)||usage.usedTokens<0||
+       !Number.isFinite(usage.contextWindow)||usage.contextWindow<=0)return null;
+    return usage.usedTokens/usage.contextWindow*100;
+  }
   compactAction(){
     const state=this.state,caps=state?.capabilities;
     if(!this.onCompact||state?.readOnlyPreview||state?.readOnly||state?.access?.readOnly||
@@ -145,8 +150,7 @@ class ContextUsageControl {
     if(this.dialog?.open)this.renderDetails();
     if(this.button.hidden!==!state)this.button.hidden=!state;
     const usage=state?.contextUsage;
-    const known=usage?.measurement!=='lastPrompt'&&Number.isFinite(usage?.usedTokens)&&usage.usedTokens>=0&&Number.isFinite(usage.contextWindow)&&usage.contextWindow>0;
-    const percent=known?Math.round(usage.usedTokens/usage.contextWindow*100):null;
+    const ratio=this.ratio(usage),known=ratio!==null,percent=Math.round(ratio);
     const ringPercent=known?Math.min(percent,100)+'%':'0%';
     if(this.ringPercent!==ringPercent){
       this.ring.style.setProperty('--context-percent',ringPercent);
@@ -161,13 +165,25 @@ class ContextUsageControl {
   }
   open(){
     if(!this.state||this.dialog?.open)return;
-    const dialog=this.dialog=document.createElement('dialog');dialog.className='picker';
+    const dialog=this.dialog=document.createElement('dialog');dialog.className='picker mobile-sheet context-sheet';
     const title=document.createElement('h2');title.textContent=BridgeI18n.t('上下文使用量');dialog.setAttribute('aria-label',title.textContent);
     const close=document.createElement('button');close.type='button';close.className='icon-button';close.append(ComposerIcons.create('close'));close.setAttribute('aria-label',BridgeI18n.t('关闭'));close.onclick=()=>dialog.close();const head=document.createElement('div');head.className='picker-head';head.append(title,close);
-    this.details=document.createElement('div');
-    dialog.append(head,this.details);
+    this.details=document.createElement('div');this.details.className='context-readings';
+    const meter=this.meter=document.createElement('div');meter.className='context-meter';
+    this.percent=document.createElement('strong');
+    const gauge=document.createElement('div');gauge.className='context-gauge';
+    const used=document.createElement('small');used.textContent=BridgeI18n.t('已用');
+    gauge.append(this.percent,used);
+    const remaining=document.createElement('div'),label=document.createElement('span');
+    label.textContent=BridgeI18n.t('可用上下文');
+    this.available=document.createElement('strong');this.capacity=document.createElement('small');
+    remaining.append(label,this.available,this.capacity);meter.append(gauge,remaining);
+    this.breakdown=document.createElement('details');
+    const summary=document.createElement('summary');summary.textContent=BridgeI18n.t('用量明细');
+    this.breakdownRows=document.createElement('div');this.breakdown.append(summary,this.breakdownRows);
+    dialog.append(head,meter,this.details,this.breakdown);
     if(this.onCompact){
-      const button=this.compactButton=document.createElement('button');button.type='button';button.textContent=BridgeI18n.t('压缩上下文');
+      const button=this.compactButton=document.createElement('button');button.type='button';button.className='context-compact';button.textContent=BridgeI18n.t('压缩上下文');
       button.onclick=async()=>{
         if(this.dialog!==dialog||!dialog.open||button.hidden||button.disabled||!this.compactAction()?.enabled)return;
         this.inFlight=dialog;this.renderDetails();
@@ -189,41 +205,67 @@ class ContextUsageControl {
     this.renderDetails();document.body.append(dialog);dialog.showModal();
   }
   renderDetails(){
-    const lines=[],line=(label,value)=>lines.push(BridgeI18n.t(label)+(value===undefined?'':' · '+value));
+    const lines=[],more=[],line=(label,value)=>lines.push([BridgeI18n.t(label),value]);
     const offline=this.state.offline===true||this.state.connected===false||navigator.onLine===false;
     const usage=this.state.contextUsage,previous=this.state.lastPromptContextUsage,number=value=>Number.isFinite(value)&&value>=0?value.toLocaleString(BridgeI18n.locale()):BridgeI18n.t('暂未提供');
+    const ratio=this.ratio(usage);
+    this.meter.hidden=ratio===null;
+    if(ratio!==null){
+      this.meter.style.setProperty('--context-percent',Math.min(100,ratio)+'%');
+      this.percent.textContent=ratio.toFixed(1)+'%';
+      this.available.textContent=number(Math.max(0,usage.contextWindow-usage.usedTokens));
+      this.capacity.textContent=BridgeI18n.t('共 {count} Token').replace('{count}',number(usage.contextWindow));
+    }else{
+      this.percent.textContent=this.available.textContent=this.capacity.textContent='';
+    }
     if(!usage&&(!this.state.readOnlyPreview||this.state.contextUsageStatus==='unsupported'))line(this.state.contextUsageStatus==='unsupported'?'当前客户端或会话模式未提供上下文用量接口。':this.state.contextUsageStatus==='unavailable'?'当前会话尚未提供上下文用量；有可用数据时会自动更新。':'当前客户端尚未提供此会话的上下文用量。');
     else if(usage){
-      line(usage.measurement==='lastPrompt'?'最近一次模型输入':'已用 Token',number(usage.usedTokens));line('上下文容量',number(usage.contextWindow));
-      if(usage.measurement!=='lastPrompt'&&usage.contextWindow>0&&Number.isFinite(usage.usedTokens)&&usage.usedTokens>=0)line('使用占比',(usage.usedTokens/usage.contextWindow*100).toFixed(1)+'%');
-      if(usage.model)line('模型',usage.model);
+      line(usage.measurement==='lastPrompt'?'最近一次模型输入':'已用 Token',number(usage.usedTokens));
+      if(ratio===null&&usage.measurement!=='lastPrompt')line('上下文容量',number(usage.contextWindow));
       if(Number.isFinite(usage.autoCompactThresholdTokens))line('自动压缩阈值',number(usage.autoCompactThresholdTokens));
-      if(Number.isFinite(usage.pressureTokens)&&usage.pressureTokens!==usage.usedTokens)line('已确认上下文 Token',number(usage.pressureTokens));
-      for(const [key,label] of [['inputTokens','最近输入 Token'],['cacheReadTokens','缓存读取 Token'],['cacheWriteTokens','缓存写入 Token']])if(Number.isFinite(usage.cache?.[key]))line(label,number(usage.cache[key]));
+      if(usage.model)line('模型',usage.model);
+      if(Number.isFinite(usage.pressureTokens)&&usage.pressureTokens!==usage.usedTokens)more.push([BridgeI18n.t('已确认上下文 Token'),number(usage.pressureTokens)]);
+      for(const [key,label] of [['inputTokens','最近输入 Token'],['cacheReadTokens','缓存读取 Token'],['cacheWriteTokens','缓存写入 Token']])
+        if(Number.isFinite(usage.cache?.[key]))more.push([BridgeI18n.t(label),number(usage.cache[key])]);
       if(usage.compacted)line('最近一次压缩后统计。');
       if(usage.measurement==='lastPrompt')line('统计最近一次请求的输入与缓存 Token；不包含尚未发送的内容。');
       if(usage.estimated)line('包含客户端对尚未发送内容的估算。');
     }
     if(previous&&!usage){line('最近一次模型输入',number(previous.usedTokens));line('统计最近一次请求的输入与缓存 Token；不包含尚未发送的内容。');}
-    if(this.state.readOnlyPreview)lines.push(OfflineComposerReads.status(this.state.syncedAt));
+    if(this.state.readOnlyPreview)lines.push([OfflineComposerReads.status(this.state.syncedAt)]);
     else if(usage||previous){
       if(offline)line('当前为缓存数据，连接恢复后更新。');
       else if(this.state.preview||usage?.cached||!usage)line('显示最近一次可用的上下文读数。');
     }
     const compact=this.compactAction();
     if(compact?.disabledReason&&!offline&&!this.inFlight&&!this.state.busy)line(compact.disabledReason);
-    for(const [index,copy] of lines.entries()){
-      let row=this.details.children[index];
-      if(!row){row=document.createElement('p');this.details.append(row);}
-      if(row.textContent!==copy)row.textContent=copy;
-    }
-    while(this.details.children.length>lines.length)this.details.children[this.details.children.length-1].remove();
+    this.renderRows(this.details,lines);
+    this.renderRows(this.breakdownRows,more);
+    this.breakdown.hidden=!more.length;
     if(this.compactButton){
       const hidden=!compact,disabled=!compact?.enabled;
       if(disabled&&document.activeElement===this.compactButton)this.dialog.querySelector('.picker-head button')?.focus();
       if(this.compactButton.hidden!==hidden)this.compactButton.hidden=hidden;
       if(this.compactButton.disabled!==disabled)this.compactButton.disabled=disabled;
     }
+  }
+  renderRows(container,values){
+    for(const [index,[label,value]] of values.entries()){
+      let row=container.children[index];
+      if(!row){row=document.createElement('p');container.append(row);}
+      if(value===undefined){
+        row.className='context-note';
+        if(row.textContent!==label)row.textContent=label;
+      }else{
+        if(!row.children.length){
+          row.className='context-line';
+          row.replaceChildren(document.createElement('span'),document.createElement('strong'));
+        }
+        if(row.children[0].textContent!==label)row.children[0].textContent=label;
+        if(row.children[1].textContent!==value)row.children[1].textContent=value;
+      }
+    }
+    while(container.children.length>values.length)container.children[container.children.length-1].remove();
   }
   dispose(){this.dialog?.close();this.button.remove();}
 }

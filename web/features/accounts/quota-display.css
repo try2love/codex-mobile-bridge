@@ -27,3 +27,5 @@
 details.quota-wallet>.quota-amount{font-size:13px;margin-top:12px;color:var(--muted)}
 details.quota-wallet>.quota-amount strong{font-size:inherit;font-weight:500}
 .quota-billing{color:var(--accent);font-size:14px;padding:8px 0}
+.picker.balance-sheet{color:var(--text);background:var(--page);padding-inline:20px}
+.balance-sheet>.tool-button{border:0;color:var(--accent);background:transparent;padding:8px 0;min-height:40px}
