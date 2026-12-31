@@ -114,6 +114,24 @@ test('changed question text, option order or account never inherits an earlier d
   expect(results).toEqual(['Second','','','']);
 });
 
+test('a confirmed answer retires just its card without waiting for history, receipt alone stays locked',async({page})=>{
+  await page.evaluate(()=>{
+    chatTimeline={sync:{afterWrite:()=>new Promise(()=>{})}};
+    api=async(_,body)=>{sent.push(body);return {status:'accepted',answerState:body.requestId==='a'?'answered':'received'};};
+    renderApprovals(['a','b'].map(id=>({id,method:'bridge/requestUserInputAsync',supported:true,
+      params:{questions:[{id,question:'Test '+id,options:[{label:'Yes'}]}]}})));
+  });
+  for(const id of ['b','a']){
+    const card=page.locator('#approvals [data-request='+id+']');
+    await card.locator('select').selectOption({label:'Yes'});
+    await card.locator('button.primary').click();
+  }
+  await expect(page.locator('#approvals [data-request=a]')).toHaveCount(0);
+  const waiting=page.locator('#approvals [data-request=b]');
+  await expect(waiting.locator('button.primary')).toBeDisabled();
+  await expect(waiting.getByRole('status')).toHaveText('桌面已收到回复');
+  expect(await page.evaluate(()=>sent.length)).toBe(2);
+});
 test('a lost command receipt offers a read only check and respects a second device response',async({page})=>{
   await page.evaluate(()=>{
     window.writes=0;window.reads=0;

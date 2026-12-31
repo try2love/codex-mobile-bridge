@@ -967,9 +967,7 @@ def observe_async_questions(state, previous):
     return window
 
 
-def async_requests(state, *, question_answers=(), question_window=None):
-    result = []
-    turns = ordered_turns(state)
+def answered_question_ids(turns, question_answers, question_window):
     # An answer can start a new turn while other cards remain pending, and its
     # body can later leave the hosted window while the question stays visible.
     answered = {key for turn in turns for key in turn.get('_asyncQuestionAnswers', [])}
@@ -978,6 +976,13 @@ def async_requests(state, *, question_answers=(), question_window=None):
         answered.update(entry.get('answers', ()))
     for turn in turns:
         answered.update(async_question_answers(turn))
+    return answered
+
+
+def async_requests(state, *, question_answers=(), question_window=None):
+    result = []
+    turns = ordered_turns(state)
+    answered = answered_question_ids(turns, question_answers, question_window)
     for turn in turns:
         if turn.get("status") not in ("inProgress", "completed"):
             continue

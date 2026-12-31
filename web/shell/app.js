@@ -1795,10 +1795,12 @@ function bindApproval(card,request){
       }
       if(!result||result.ok===false||result.status&&!['accepted','queued','ready'].includes(result.status))
         throw Error(result?.message||'发送失败');
-      const status=result.status==='queued'?'queued':'accepted';
+      const answer=request.method==='bridge/requestUserInputAsync'&&result.status==='accepted'&&!result.duplicate&&result.answerState;
+      const status=result.status==='queued'?'queued':answer==='received'?'received':'accepted';
       const mounted=finish(status);
       if(mounted&&scope===approvalScope()){
-        bumpRecency(id,host);toast(status==='accepted'?'已发送回应':'已加入待发送队列');
+        if(answer==='answered')renderApprovals([...$('approvals').children].filter(n=>n!==mounted).map(n=>n.approvalRequest));
+        bumpRecency(id,host);toast(status==='queued'?'已加入待发送队列':'已发送回应');
         mounted.accepted?.(response);
       }
     }catch(e){

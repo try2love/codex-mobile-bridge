@@ -129,16 +129,17 @@ const ChatApprovalUI=(()=>{
     for(const control of card.querySelectorAll('button,input,select,textarea')){
       control.disabled=!!status;
       if(control.dataset.action==='send-answer'){
-        control.textContent=BridgeI18n.t(({sending:'正在发送…',accepted:'已发送',queued:'已排队'})[status]||'发送');
+        control.textContent=BridgeI18n.t(({sending:'正在发送…',accepted:'已发送',received:'已发送',queued:'已排队'})[status]||'发送');
         control.setAttribute('aria-busy',String(status==='sending'));
       }
     }
     if(!status)return;
-    const message=status==='sending'?'正在发送…':status==='accepted'?'已发送，等待桌面确认…':status==='queued'?'已加入待发送队列':
+    const message=status==='sending'?'正在发送…':status==='received'?'桌面已收到回复':
+      status==='accepted'?'已发送，等待桌面确认…':status==='queued'?'已加入待发送队列':
       status==='ignored'?'这条未确认记录已忽略，请刷新后重新编辑消息。':'发送结果尚未确认，请查看会话后再操作。';
     const notice=node('p','muted',BridgeI18n.t(message));
     notice.setAttribute('role','status');card.replyNotice=notice;card.append(notice);
-    if(status==='accepted'||status==='sending'||status==='queued')return;
+    if(['accepted','received','sending','queued'].includes(status))return;
     const button=node('button','plain',BridgeI18n.t('核对结果'));
     const error=node('span','error');
     button.type='button';button.dataset.action='check-reply';notice.append(button,error);

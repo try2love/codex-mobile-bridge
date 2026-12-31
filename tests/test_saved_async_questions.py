@@ -378,9 +378,29 @@ class SavedAsyncQuestionTests(unittest.TestCase):
         finally:
             timing.finish(timing.started, time.monotonic())
         self.assertEqual(result['status'], 'accepted')
+        self.assertEqual(result.get('answerState'), 'received')
         self.assertTrue({'question_check', 'submission', 'owner_reply', 'receipt', 'publish'} <= timing.totals.keys())
         self.assertNotIn(THREAD, timing.fields())
         self.assertNotIn('Yes', timing.fields())
+
+    def test_receipt_only_resolves_exact_native_replies_already_observed(self):
+        questions = self.question()
+        self.fixture.state['threadRuntimeStatus'] = {'type': 'active'}
+        turn = self.fixture.state['turns'][-1]
+        turn['status'] = 'inProgress'
+        self.save('A normal supplemental message')
+        session = self.bridge.session(THREAD)
+        card = session.pending_requests()[-1]
+        def accept(target, method, params, **kwargs):
+            self.assertEqual(method, 'thread-follower-steer-turn')
+            turn['items'].append({'type': 'steeringUserMessage', 'id': 'reply-1',
+                                  'status': 'accepted', 'input': params['input']})
+            self.publish(session)
+            return {}
+        with patch.object(self.bridge, '_call', side_effect=accept):
+            result = self.bridge.respond(THREAD, card['id'], {'answers': {q['id']: ['Yes'] for q in questions}})
+        self.assertEqual(session.pending_requests(), [])
+        self.assertEqual(result.get('answerState'), 'answered')
 
     def test_recheck_saved_answer_at_write_without_scanning_for_unrelated_controls(self):
         first, second = self.question()

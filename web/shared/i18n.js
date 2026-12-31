@@ -4069,6 +4069,7 @@ const en={
   "已发送": "Sent",
   "已排队": "Queued",
   "已发送，等待桌面确认…": "Sent. Waiting for the desktop to confirm…",
+  "桌面已收到回复": "The desktop received your reply.",
   "已启用的连接不能使用相同 HTTPS 地址": "Enabled connections must use different HTTPS addresses",
   "已开启 · ": "Enabled · ",
   "已开启待确认提醒，关闭网页后仍会通知": "Reminders enabled. Notifications continue after you close this page",

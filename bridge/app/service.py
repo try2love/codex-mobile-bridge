@@ -40,7 +40,7 @@ from bridge.clients.desktop_app import DesktopApp
 from bridge.clients.codex.transport import ipc_endpoint
 from bridge.clients.codex.native_queue import read_native_queue
 from bridge.clients.codex.prediction_options import PredictionOptions, valid_suggestion, CHANGED as PREDICTION_CHANGED
-from bridge.features.sessions.model import apply_patches, attachment_prompt, computer_use_approval, context_usage, items_array, normalize_state, normalize_request, ordered_turns, visible_window_item, pending_requests, prediction_turn, async_requests, async_question_answers, observe_async_questions, request_id, resumable_turn, user_display_text, merge_saved_message_times, prepend_saved_process, turn_items_complete
+from bridge.features.sessions.model import apply_patches, attachment_prompt, computer_use_approval, context_usage, items_array, normalize_state, normalize_request, ordered_turns, visible_window_item, pending_requests, prediction_turn, async_requests, async_question_answers, answered_question_ids, observe_async_questions, request_id, resumable_turn, user_display_text, merge_saved_message_times, prepend_saved_process, turn_items_complete
 from bridge.features.sessions.store import SessionStore, StoreUnavailable, persisted_submission_ids
 from bridge.features.workspace.files import artifact_paths, referenced_model_images, host_file_links, visualization_files, visualization_paths
 from bridge.features.workspace.visualize import identifier as visualization_id, read_source as read_visualization
@@ -7402,6 +7402,7 @@ class Bridge:
             return {"status": prior["status"], "duplicate": True, "id": plan_id}
         with session.condition:
             async_pending = next((r for r in session.pending_requests() if r["id"] == request_id and r["method"] == "bridge/requestUserInputAsync"), None)
+            binding = session.prediction_binding()
             active = (session.state or {}).get("threadRuntimeStatus", {}).get("type") == "active"
             cold = not session.question_checked
         if (async_pending and cold and isinstance(response.get('answers'), dict)
@@ -7419,8 +7420,15 @@ class Bridge:
             submission = str(uuid.uuid5(uuid.UUID(thread_id), request_id + text))
             # Resolve the owner before taking action_lock, then recheck questions
             # inside send's lock so a concurrent skip cannot submit a stale answer.
-            return self.send(thread_id, text, submission, "steer" if active else "send",
-                             _async_response=(request_id, response))
+            result = self.send(thread_id, text, submission, "steer" if active else "send",
+                               _async_response=(request_id, response))
+            if result.get('status') == 'accepted' and not result.get('duplicate'):
+                with session.condition:
+                    if session.connected and session.prediction_binding() == binding:
+                        answered = answered_question_ids(ordered_turns(session.state or {}), session.question_answers(),
+                                                        session.question_window)
+                        result['answerState'] = 'answered' if response['answers'].keys() <= answered else 'received'
+            return result
         with session.condition:
             pending = next((r for r in session.state.get("requests", []) if str(r.get("id")) == str(request_id)), None)
             if not pending:
