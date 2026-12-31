@@ -869,6 +869,22 @@ class DesktopProviderSyncTests(unittest.TestCase):
                 self.assertTrue(read('body', key=process['rows'][0]['detailCursor'])['text'].startswith('PRIVATE_OUTPUT-'))
                 manager.require_enabled.assert_called()
 
+    def test_adaptive_older_keeps_scanning_an_unresolved_turn_stream(self):
+        fragment = {'id': 'tool', 'role': 'activity', 'text': 'pending'}
+        timeline = DesktopSessions._project_history([[fragment]], {'_turnStream': True}, True, False)
+        timeline.meta['syncScanBytes'] = sync.RECENT_SCAN_BYTES
+        self.assertEqual(timeline.conversation_rows, [])
+        self.assertTrue(sync.needs_older(timeline, 'older', {'adaptive': True, 'before': 'earlier'}))
+
+    def test_adaptive_recent_counts_desktop_rows_relative_to_the_last_message(self):
+        messages = [row for turn in example_turns()[:5] for row in turn['messages']]
+        messages[1:1] = [{'id': f'step-{i}', 'role': 'activity', 'text': 'step'}
+                         for i in range(sync.RECENT_SCAN_ROWS)]
+        timeline = DesktopSessions._project_history([messages], {}, False, True)
+        recent = sync.read(timeline, 'recent', adaptive=True)
+        self.assertEqual([r['text'] for r in recent['rows'] if r.get('originalQuestion')],
+                         [f'question-{i}' for i in range(1, 5)])
+
     def test_large_recent_page_keeps_only_stable_turns_and_older_is_lossless(self):
         messages = [{'id': 'q0', 'role': 'user', 'text': 'first'},
                     *({'id': f'tool-{i}', 'role': 'activity', 'text': str(i)} for i in range(110)),

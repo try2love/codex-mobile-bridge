@@ -266,10 +266,12 @@ def large_recent_start(timeline, *, adaptive=False, stop=None):
     if not (timeline.window_more or timeline.meta.get('historyComplete') is False or dense):
         return None
     source = timeline.conversation_rows
+    if not source or stop == 0:
+        return None
     start = None
-    # The same authorized projection may now include an earlier page. Keep
-    # the initial input of the current turn, however long that turn has grown.
-    end = source[stop]['order'] if stop is not None else timeline.order_origin + len(timeline.rows)
+    # Desktop projections rebase orders at the tail. Count the original
+    # steps in this interval, using the same coordinates as its input rows.
+    end = source[stop]['order'] if stop is not None else timeline.rows[-1]['order'] + 1
     for i in range((len(source) if stop is None else stop) - 1, -1, -1):
         row = source[i]
         # A partial first turn can gain an earlier prompt, a different turn ID
