@@ -108,9 +108,9 @@ class GitPanel {
     const controller=this.tab.controller=new AbortController();
     this.ready=false;this.loading=true;this.deferred=false;
     body.setAttribute('aria-busy','true');
-    const head = this.node('div', 'wb-git-head'), title = this.node('div', 'wb-git-heading');
+    const head = this.node('div', 'wb-tool-head wb-git-head'), title = this.node('div', 'wb-git-heading');
     title.append(this.node('strong', '', 'Git'), this.node('span', '', BridgeI18n.t(this.mode === 'history' ? '提交历史' : '当前项目的变更')));
-    const refresh = this.button(BridgeI18n.t('刷新'), () => {this.pageVersion=null;this.load();}, BridgeI18n.t('刷新 Git 状态'));
+    const refresh = this.button('↻', () => {this.pageVersion=null;this.load();}, '刷新 Git 状态');
     head.append(title, refresh);
     const modes = this.node('div', 'wb-git-modes');
     for (const [key, label] of [['changes', BridgeI18n.t('变更')], ['history', BridgeI18n.t('历史')], ['branches', BridgeI18n.t('分支')]]) {
@@ -176,7 +176,7 @@ class GitPanel {
       if(this.mode==='branches')this.state.branchView=result.viewVersion;
       const counts=this.counts(result);
       const branch = result.branch === '(detached)' ? BridgeI18n.t('分离 HEAD · ') + result.commit.slice(0, 8) : result.branch;
-      title.replaceChildren(this.node('strong', '', branch || 'Git'), this.node('span', '', result.project + ' · ' + (this.session.host === 'local' ? BridgeI18n.t('此电脑') : 'SSH')));
+      title.replaceChildren(this.workbench.raw(this.node('strong', '', branch || 'Git')), this.node('span', '', result.project + ' · ' + (this.session.host === 'local' ? BridgeI18n.t('此电脑') : 'SSH')));
       title.firstChild.title = branch;
       const notes = [];
       if (result.operation) notes.push(result.operation === 'merge' ? BridgeI18n.t('合并进行中：解决冲突后暂存并提交，或中止合并') : BridgeI18n.t('仓库正在变基或拣选，请在电脑上完成'));
@@ -188,7 +188,7 @@ class GitPanel {
       if (this.mode === 'branches') { this.branches(result); return; }
       if(this.untrackedPath)this.tab.body.append(this.button(BridgeI18n.t('返回项目变更'),()=>this.openUntracked('')),this.workbench.raw(this.node('p','wb-status',this.untrackedPath)));
       if(result.nextOffset!=null||this.offset||this.untrackedPath||result.entries.some(e=>e.directory))this.tab.body.append(this.node('p','wb-status',BridgeI18n.t('全部暂存、取消暂存和提交作用于整个项目')));
-      const actions = this.node('div', 'wb-git-actions');
+      const actions = this.node('div', 'wb-git-actions wb-git-changes');
       const stage = this.button(BridgeI18n.t('全部暂存'), () => this.execute({action:'stage-all'}).catch(()=>{}));
       const unstage = this.button(BridgeI18n.t('全部取消暂存'), () => this.execute({action:'unstage-all'}).catch(()=>{}));
       stage.disabled = !counts.untracked&&!counts.unstaged&&!counts.conflict;unstage.disabled=!counts.staged;
@@ -196,7 +196,6 @@ class GitPanel {
       commit.disabled = (!counts.staged && result.operation !== 'merge') || result.scope !== '.' || counts.conflict>0 || result.branch === '(detached)';
       actions.append(stage, unstage, commit);
       if (result.operation === 'merge') actions.append(this.button(BridgeI18n.t('中止合并'), () => this.confirm(BridgeI18n.t('中止本次合并'), BridgeI18n.t('将恢复合并前的状态，本次合并中的冲突处理也会被撤销。'), {action:'abort-merge'}, BridgeI18n.t('中止合并'))));
-      this.tab.body.append(actions);
       const layout = this.node('div', 'wb-git-layout'); this.list = this.node('div', 'wb-git-list'); this.list.setAttribute("data-i18n-aria-label",'Git 变更文件');this.list.setAttribute('aria-label', BridgeI18n.t('Git 变更文件'));
       this.layoutHost = layout; layout.classList.add('wb-float-host');
       layout.append(this.list); this.tab.body.append(layout);
@@ -210,10 +209,14 @@ class GitPanel {
           const code = section === 'conflict' ? 'U' : section === 'untracked' ? '?' : entry[section === 'staged' ? 'index' : 'worktree'];
           const labels = {M: BridgeI18n.t('修改'), A: BridgeI18n.t('新增'), D: BridgeI18n.t('删除'), R: BridgeI18n.t('重命名'), C: BridgeI18n.t('复制'), T: BridgeI18n.t('类型变化'), U: BridgeI18n.t('冲突'), '?': BridgeI18n.t('新文件')};
           const badge = this.node('span', 'wb-git-badge', code); badge.dataset.change = code; badge.title = labels[code] || code; badge.setAttribute('aria-label', badge.title);
-          const paths = this.node('span', 'wb-git-path'); paths.append(this.workbench.raw(this.node('strong', '', entry.path)));
+          const path = entry.path.replace(/\/$/, ''), split = path.lastIndexOf('/');
+          const file = {name:path.slice(split+1),kind:entry.directory?'directory':'file'};
+          const paths = this.node('span', 'wb-git-path');
+          paths.append(this.workbench.fileName(file,'strong'));
+          if(split>0)paths.append(this.workbench.raw(this.node('small','',path.slice(0,split))));
           if(entry.directory)paths.append(this.node('small','',entry.count+' · '+BridgeI18n.t('展开未跟踪目录')));
           if (entry.oldPath) paths.append(this.node('small', '', BridgeI18n.t('原路径：') + entry.oldPath));
-          row.append(badge, paths);
+          row.append(this.workbench.fileIcon(file), paths, badge);
           const rowGroup = this.node('div', 'wb-git-row'), action = entry.directory
             ?this.button(BridgeI18n.t('展开'),()=>this.openUntracked(entry.path),BridgeI18n.t('展开未跟踪目录')+' '+entry.path)
             :this.button(section === 'staged' ? '−' : '＋', () => this.execute({action:section === 'staged' ? 'unstage' : 'stage', path:entry.path}).catch(()=>{}), (section === 'staged' ? BridgeI18n.t('取消暂存 ') : BridgeI18n.t('暂存 ')) + entry.path);
@@ -230,6 +233,7 @@ class GitPanel {
       }else if(restored)this.show(...restored);
       if(!restored&&this.floating)this.clearDetail();
       this.pagination(result);
+      this.tab.body.append(actions);
     } catch (error) {
       if(controller.signal.aborted)return;
       this.ready=false;this.observedAt=0;

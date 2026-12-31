@@ -768,6 +768,18 @@ class Workbench {
     }
     this.select('terminal');
   }
+  fontMenu(tab,control,label='字号') {
+    const settings=this.node('details','wb-font-menu'),toggle=this.node('summary','','Aa');
+    toggle.dataset.i18nAriaLabel=label;toggle.setAttribute('aria-label',BridgeI18n.t(label));
+    settings.append(toggle,control);
+    // WebKit may blur the summary without focusing a tapped button inside it.
+    tab.body.onpointerdown=event=>{if(settings.open&&!settings.contains(event.target))settings.open=false;};
+    settings.addEventListener('focusout',event=>{if(event.relatedTarget&&!settings.contains(event.relatedTarget))settings.open=false;});
+    settings.addEventListener('keydown',event=>{
+      if(event.key==='Escape'&&settings.open){event.stopPropagation();settings.open=false;toggle.focus();}
+    });
+    return settings;
+  }
   fileMenu(anchor,items) {
     const menu=this.node('dialog','attachment-menu wb-file-menu');
     menu.setAttribute('aria-label',anchor.getAttribute('aria-label'));
@@ -1196,18 +1208,7 @@ class Workbench {
         }
       } else content.append(this.node('p', 'wb-empty', BridgeI18n.t(result.size > 512 * 1024 ? '文件超过 512 KB，无法在线预览。可下载后打开。' : '此文件不是 UTF-8 文本或可预览图片，可下载后打开。')));
       if(modes)actions.append(modes);
-      if(tab.fileFont){
-        const settings=this.node('details','wb-font-menu'),toggle=this.node('summary','','Aa');
-        toggle.dataset.i18nAriaLabel='字号';toggle.setAttribute('aria-label',BridgeI18n.t('字号'));
-        settings.append(toggle,tab.fileFont.element);
-        // WebKit may blur the summary without focusing a tapped button inside it.
-        tab.body.onpointerdown=event=>{if(settings.open&&!settings.contains(event.target))settings.open=false;};
-        settings.addEventListener('focusout',event=>{if(event.relatedTarget&&!settings.contains(event.relatedTarget))settings.open=false;});
-        settings.addEventListener('keydown',event=>{
-          if(event.key==='Escape'&&settings.open){event.stopPropagation();settings.open=false;toggle.focus();}
-        });
-        actions.append(settings);
-      }
+      if(tab.fileFont)actions.append(this.fontMenu(tab,tab.fileFont.element));
       if (copyAction) actions.append(copyAction);
       if (['pdf','image','text'].includes(result.kind)) {
         const fullscreen = this.button('全屏', () => this.previewFullscreen?.tab === tab ? this.closePreviewFullscreen() : this.openPreviewFullscreen(session, tab, content, fullscreen), '全屏预览');

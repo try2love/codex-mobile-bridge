@@ -28,6 +28,26 @@ const TerminalFont=(()=>{
   };
 })();
 
+function terminalHeader(panel, action, clear) {
+  const {workbench:wb,tab}=panel, head=wb.node('div','wb-terminal-head');
+  const identity=wb.node('div','wb-terminal-identity');
+  panel.shell=wb.node('strong');
+  panel.location=wb.node('small','wb-terminal-location');
+  identity.append(panel.shell,panel.location);
+  panel.fontControl=TerminalFont.control(wb);
+  const more=wb.button('⋯',()=>wb.fileMenu(more,[
+    wb.raw(wb.node('p','wb-full-path',panel.location.title)),wb.button('清屏',clear),
+  ]),'更多');
+  head.append(identity,action,wb.fontMenu(tab,panel.fontControl.label,'所有终端字号'),more);
+  return head;
+}
+
+function terminalLocation(panel,{host,cwd,shell}) {
+  panel.shell.textContent=[shell?.split(/[\\/]/).pop()||BridgeI18n.t('终端'),host&&host!=='local'?host:''].filter(Boolean).join(' · ');
+  panel.location.textContent=cwd||'';
+  panel.location.title=[host,cwd,shell].filter(Boolean).join(' — ');
+}
+
 class CommandTerminalPanel {
   constructor(workbench, session, tab) {
     Object.assign(this, {workbench, session, tab}); this.disposed=false; this.cursor=0; this.output='';
@@ -36,11 +56,9 @@ class CommandTerminalPanel {
     this.key='terminal:'+session.key;
     try { this.id=sessionStorage.getItem(this.key); } catch {}
     const n=(...args)=>workbench.node(...args), b=(...args)=>workbench.button(...args);
-    const head=n('div','wb-terminal-head wb-terminal-font-head'); head.append(n('strong','',BridgeI18n.t('终端')));
     this.stop=b(BridgeI18n.t('停止'),()=>this.cancel());this.stop.disabled=true;
-    const font=TerminalFont.control(workbench);this.fontControl=font;
-    head.append(font.label,b(BridgeI18n.t('清屏'),()=>{this.output='';this.screen.textContent='';}),this.stop);
-    this.location=n('p','wb-terminal-location',BridgeI18n.t('正在读取项目…'));
+    const head=terminalHeader(this,this.stop,()=>{this.output='';this.screen.textContent='';});
+    this.shell.textContent=BridgeI18n.t('正在读取项目…');
     this.status=n('p','wb-status');this.status.setAttribute('role','status');
     this.screen=n('pre','wb-terminal-output');this.screen.tabIndex=0;this.screen.setAttribute('aria-label',BridgeI18n.t('命令输出'));
     this.form=n('form','wb-terminal-form');this.command=n('textarea');this.command.rows=1;this.command.placeholder=BridgeI18n.t('输入命令…');this.command.setAttribute('aria-label',BridgeI18n.t('终端命令'));this.command.spellcheck=false;
@@ -50,7 +68,7 @@ class CommandTerminalPanel {
     this.form.append(this.prompt,this.command,this.run);this.form.onsubmit=e=>{e.preventDefault();this.start();};
     this.command.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&!BridgeHost.hasNativeLayout()&&!BridgeLayout.isCompactViewport(innerWidth)){e.preventDefault();this.form.requestSubmit();}};
     const help=n('details','wb-terminal-help');help.append(n('summary','',BridgeI18n.t('命令终端 · 使用说明')),n('p','',BridgeI18n.t('每条命令从项目目录运行，沿用当前系统用户权限。Enter 运行，Shift+Enter 换行。支持脚本与构建输出，暂不支持 vim、密码输入等交互式程序。单次最多运行 30 分钟。')));
-    tab.body.append(head,this.location,this.screen,this.form,this.status,help);
+    tab.body.append(head,this.screen,this.form,this.status,help);
     TerminalFont.register(this);
     this.load();
   }
@@ -59,7 +77,7 @@ class CommandTerminalPanel {
   async load() {
     try {
       const info=await this.workbench.request(this.url());if(this.disposed)return;
-      this.location.textContent=(info.host==='local'?BridgeI18n.t('此电脑'):info.host)+' · '+info.cwd+' · '+info.shell;
+      terminalLocation(this,info);
       this.cwd=info.cwd;this.run.disabled=false;
       this.prompt.textContent=/cmd(?:\.exe)?$/i.test(info.shell)?'>':'$';
       if(this.id){this.running=true;this.run.disabled=true;await this.readOutput();this.watchOutput();}

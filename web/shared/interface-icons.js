@@ -20,6 +20,7 @@
     computer:'M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM12 17v4m-4 0h8',
     search:'M17.5 10.5a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 5.5 5.5',
     more:'M5 12h.01m6.99 0h.01m6.99 0h.01',
+    refresh:'M20 10a8 8 0 1 0-.6 5M20 4v6h-6',
     chevronRight:'m9 5 7 7-7 7',
     addCircle:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM7.5 12h9M12 7.5v9',
     image:'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM3 17l5-5 4 4 4-5 5 6M15 8a1 1 0 1 0 2 0 1 1 0 0 0-2 0',
@@ -38,7 +39,7 @@
   if(typeof module!=='undefined')module.exports={paths};
   if(typeof document==='undefined')return;
   window.BridgeUIIcons={create,paths};
-  for(const name of ['copy','edit','fork','quote','revert','speak','fullscreen','exitFullscreen','download','chevronRight']){
+  for(const name of ['copy','edit','fork','quote','revert','speak','fullscreen','exitFullscreen','download','chevronRight','refresh','git','time','terminal','sideChat','agents']){
     const svg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="'+paths[name]+'" fill="none" stroke="black" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
     document.documentElement.style.setProperty('--bridge-ui-'+name,'url("data:image/svg+xml,'+encodeURIComponent(svg)+'")');
   }

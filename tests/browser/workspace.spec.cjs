@@ -32,6 +32,63 @@ test.beforeEach(async ({page, context, baseURL}) => {
   });
 });
 
+test('workbench panels retain complete paths, task status and keyboard controls at phone widths',async({page},info)=>{
+  await page.setViewportSize({width:360,height:680});
+  const root=page.locator('#paged-git-fixture');
+  await page.evaluate(async()=>{
+    await BridgeFeatures.load('chat');BridgeI18n.setLanguage('zh');
+    const {workbench,tab}=pagedGit;
+    tab.body.className='wb-git';
+    workbench.request=async()=>({available:true,branch:'feature/mobile',project:'项目开发',scope:'.',version:'v1',commit:'abc',
+      entries:[{path:'web/features/chat/attachments.js',index:'.',worktree:'M'},{path:'web/features/workspace/'.repeat(3)+'工作台.css',index:'A',worktree:'.'}]});
+    await pagedGit.load();
+  });
+  await expect(root.locator('.wb-git-path strong').first()).toHaveText('attachments.js');
+  await expect(root.locator('.wb-git-path small').first()).toHaveText('web/features/chat');
+  await expect(root.getByRole('button',{name:'暂存 web/features/chat/attachments.js'})).toBeInViewport();
+  await expect(root.getByRole('button',{name:'提交 · 1'})).toBeInViewport();
+  await page.screenshot({path:info.outputPath('git.png')});
+  await page.evaluate(async()=>{
+    const {tab}=pagedGit,workbench=Object.create(FileWorkbench.prototype);
+    tab.body.className='wb-agents';tab.body.replaceChildren();
+    workbench.request=async()=>({tasks:[
+      {id:'1',title:'检查工作区交互',subtitle:'核对目录和文件动作',status:'running',expandable:true,cancellable:true},
+      {id:'2',title:'run-browser-tests'.repeat(5),status:'completed'}]});
+    workbench.stopTask=()=>{};workbench.isVisible=()=>false;
+    tab.agents=new AgentsPanel(workbench,{id:'test',provider:'antigravity'},tab);
+  });
+  await expect(root.locator('.wb-task-state').first()).toHaveText('运行中');
+  await expect(root.getByRole('button',{name:'停止此任务'})).toHaveCount(1);
+  await page.screenshot({path:info.outputPath('tasks.png')});
+  await page.evaluate(async()=>{
+    await BridgeFeatures.load('terminal');
+    const {tab}=pagedGit,wb=Object.create(FileWorkbench.prototype);
+    tab.agents.dispose();tab.body.className='wb-terminal';tab.body.style.background='';tab.body.replaceChildren();
+    const terminal=Object.assign(Object.create(TerminalPanel.prototype),{
+      workbench:wb,tab,operations:[],inputMode:'draft',running:true,queueResize(){},term:null
+    });
+    terminal.render({host:'local',shell:'/bin/zsh',cwd:'/projects/'+'mobile-bridge/'.repeat(6)});
+    terminal.status.textContent='连续会话 · 关闭标签将结束终端';
+    terminal.term.write('$ git status --short\r\n M web/features/chat/attachments.js\r\n$ ');
+  });
+  await expect(root.locator('.wb-terminal-head strong')).toHaveText('zsh');
+  await expect(root.locator('.wb-terminal-keys').getByText('Enter')).toBeInViewport();
+  await page.screenshot({path:info.outputPath('terminal.png')});
+  await page.setViewportSize({width:320,height:610});
+  await root.locator('.wb-font-menu summary').click();
+  const plus=root.getByRole('button',{name:'增大所有终端字号'});
+  await plus.click();await plus.click();
+  await expect(root.locator('.wb-terminal-font-value')).toHaveText('16px');
+  await root.getByRole('button',{name:'更多',exact:true}).click();
+  await expect(root.locator('.wb-font-menu')).not.toHaveAttribute('open');
+  await expect(page.locator('.wb-full-path')).toContainText('/projects/');
+  await expect(page.getByRole('button',{name:'清屏',exact:true})).toBeInViewport();
+  await page.keyboard.press('Escape');
+  await root.getByRole('button',{name:'切换为终端直接输入模式'}).click();
+  await expect(root.locator('.wb-terminal-input')).toBeHidden();
+  expect(await root.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+});
+
 test('large Git lists expand directories and paginate without staging synthetic paths',async({page})=>{
   await page.evaluate(()=>pagedGit.load());
   const root=page.locator('#paged-git-fixture');
