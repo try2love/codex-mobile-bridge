@@ -95,6 +95,7 @@ class DesktopSessionsView {
     this.toolbar.bindPredictions?.({
       context:settings=>this.suggestionContext(settings),
       catalog:()=>this.suggestionModels(),
+      readPrompt:(body,signal,current)=>this.request('/api/suggestion-prompt',body,signal,current,true,undefined,{optional:true}),
       request:({path,turn,token,generate,options},signal)=>this.request(path,
         {sessionId:this.sid,sourceTurnId:turn,predictionId:token,generate,...(options?{options}:{})},signal,
         ()=>!signal.aborted&&this.state?.composerPrediction?.id===token,true,undefined,{optional:true}),

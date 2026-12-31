@@ -143,6 +143,12 @@ class RegistryTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 validate('POST', path)
 
+    def test_suggestion_settings_only_allow_the_bounded_read(self):
+        validate('POST', '/api/suggestion-prompt', 200)
+        for method, tail, size in [('GET', '', 0), ('POST', '?account=1', 10), ('POST', '', 3000)]:
+            with self.assertRaises(PermissionError):
+                validate(method, '/api/suggestion-prompt' + tail, size)
+
     def test_display_preferences_only_allows_exact_get_and_post(self):
         for method in ('GET', 'POST'):
             validate(method, '/api/display-preferences', 0 if method == 'GET' else 20)

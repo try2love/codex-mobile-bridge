@@ -145,6 +145,11 @@ async function focusWithPrediction(page, status = 'ready', stub = true) {
     codexQuotes?.reset();
     window.__predictionCalls = [];
     if (stub) api = async (url, body) => {
+      if (url === '/api/suggestion-prompt') {
+        window.__promptChecks ??= [];
+        window.__promptChecks.push(body);
+        return window.__promptResult || {prompt:'Gateway fixture',source:'gateway',revision:'initial'};
+      }
       window.__predictionCalls.push({url, body});
       return body?.generate ? {pending: true} : {text: '帮我运行测试'};
     };
@@ -381,7 +386,7 @@ test('custom suggestion settings follow model capabilities, placement and accoun
   await prompt.fill('用最简短的中文建议下一步。\n只写一句。');
   await test.info().attach('custom-suggestion-settings',{contentType:'image/png',body:await settings.screenshot()});
   expect(await settings.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBeTruthy();
-  expect(await settings.locator('select, button').evaluateAll(nodes=>nodes.every(n=>n.getBoundingClientRect().height>=44))).toBeTruthy();
+  expect(await settings.locator('select:visible, button:visible').evaluateAll(nodes=>nodes.every(n=>n.getBoundingClientRect().height>=44))).toBeTruthy();
   expect((await settings.locator('h2').boundingBox()).height).toBeLessThan(32);
   await settings.getByRole('button',{name:'保存'}).click();
   expect(await page.evaluate(()=>[__modelReads,__predictionCalls.length,state.model,
@@ -392,7 +397,7 @@ test('custom suggestion settings follow model capabilities, placement and accoun
   await page.evaluate(()=>{state.draftAccountIdentity='switched';composerToolbar.requestSync();});
   await expect(settings).toHaveCount(0);
   await open();await settings.getByRole('button',{name:'自定义'}).click();
-  await expect(prompt).toHaveValue('');await settings.getByRole('button',{name:'取消'}).click();
+  await expect(prompt).toHaveValue('Gateway fixture');await settings.getByRole('button',{name:'取消'}).click();
   await page.evaluate(()=>{
     state.draftAccountIdentity='synthetic';
     const layout=structuredClone(composerToolbar.layout);
@@ -424,6 +429,89 @@ test('custom suggestion settings follow model capabilities, placement and accoun
   await expect(placed).toBeHidden();
   expect(await page.evaluate(()=>__predictionCalls.map(c=>c.body.generate))).toEqual([true,false]);
   expect(await page.evaluate(()=>__predictionCalls[1].body.options)).toBeUndefined();
+});
+
+test('default prompt tracks changes while drafts, custom settings and legacy blanks remain independent',async({page})=>{
+  await configurablePrediction(page);
+  await page.evaluate(()=>{
+    window.__promptResult={source:'codex',revision:'A',prompt:'A default',checkAfter:300,gateway:{prompt:'Old default'}};
+  });
+  const dialog=page.locator('.suggestion-settings[open]'),prompt=dialog.locator('textarea');
+  const click=name=>dialog.getByRole('button',{name,exact:true}).click();
+  const open=async()=>{
+    await page.locator('#composer .toolbar-more').click();
+    await page.locator('.toolbar-menu[open] .toolbar-suggestion-settings').click();
+    await click('自定义');
+  };
+  await open();
+  await expect(prompt).toHaveValue('A default');
+  await dialog.getByLabel('建议模型').selectOption('other-model');
+  await dialog.getByLabel('思考强度').selectOption('adaptive-v2');
+  await prompt.fill('my draft');
+  await page.evaluate(()=>Object.assign(__promptResult,{revision:'B',prompt:'New default'}));
+  await click('检查更新');
+  await expect(prompt).toHaveValue('my draft');
+  await click('对比');
+  await expect(dialog.locator('.suggestion-comparison')).toContainText('New default');
+  await click('保留我的');
+  await click('保存');
+  await open();
+  await expect(prompt).toHaveValue('my draft');
+  await expect(dialog).not.toContainText('默认提示词有更新');
+  await page.evaluate(()=>__promptResult.revision='C');
+  await click('检查更新');
+  await click('对比');
+  await click('采用并跟随更新');
+  await expect(prompt).toHaveValue('New default');
+  await click('保存');
+  const read=()=>page.evaluate(()=>{
+    const p=composerToolbar.prediction,scope=p.context(true);
+    return [p.options(scope),localStorage.getItem(scope.settingsKey),__predictionCalls.length];
+  });
+  const [options,saved,calls]=await read();
+  expect(options).toEqual({account:'synthetic',mode:'custom',model:'other-model',effort:'adaptive-v2',prompt:'',followPrompt:true});
+  expect(saved).not.toContain('New default');
+  expect(calls).toBe(0);
+  await page.evaluate(()=>{
+    localStorage.setItem(composerToolbar.prediction.context(true).settingsKey,
+      JSON.stringify({mode:'custom',model:'',effort:'',prompt:''}));
+  });
+  await open();
+  await expect(prompt).toHaveValue('Old default');
+  await click('保存');
+  expect((await read())[0]).not.toHaveProperty('followPrompt');
+});
+
+test('default prompt ignores stale reads and stops refreshing on hide and close',async({page})=>{
+  await configurablePrediction(page);
+  await page.evaluate(()=>{
+    window.__promptChecks=[];
+    api=async(url,body,signal)=>{
+      if(url!=='/api/suggestion-prompt')throw Error();
+      __promptChecks.push([body,signal]);
+      if(__promptChecks.length===1)return new Promise(resolve=>window.__resolve=resolve);
+      return {source:'codex',revision:'r',prompt:'latest',checkAfter:300,gateway:{prompt:'legacy'}};
+    };
+  });
+  const dialog=page.locator('.suggestion-settings[open]');
+  await page.locator('#composer .toolbar-more').click();
+  await page.locator('.toolbar-menu[open] .toolbar-suggestion-settings').click();
+  await dialog.getByRole('button',{name:'自定义'}).click();
+  await dialog.locator('textarea').fill('write before first read');
+  await page.evaluate(()=>__resolve({source:'codex',revision:'a',prompt:'late default',checkAfter:300}));
+  await expect(dialog.locator('textarea')).toHaveValue('write before first read');
+  await dialog.getByRole('button',{name:'恢复默认提示词'}).click();
+  const foreground=active=>page.evaluate(value=>{
+    window.BridgeChatForeground=value;
+    dispatchEvent(new Event('bridge-chat-foreground'));
+  },active);
+  await foreground(false);
+  await foreground(true);
+  await expect(dialog.locator('textarea')).toHaveValue('latest');
+  await dialog.getByRole('button',{name:'取消'}).click();
+  await expect(dialog).toHaveCount(0);
+  await foreground(true);
+  expect(await page.evaluate(()=>__promptChecks.length)).toBe(2);
 });
 
 test('prediction generation requires one explicit action and waits for a live update', async ({page}) => {

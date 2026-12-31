@@ -2134,7 +2134,7 @@ composerToolbar.bindPredictions?.({
     const hasSession=!!(currentId&&state?.id===currentId&&$('app').classList.contains('chat-open')&&!$('chat').hidden);
     if(!settings&&!hasSession)return null;
     const view=hasSession?state:{};
-    return {view,hasSession,name:'Codex',manageUpdate:()=>clientNavigation.openManager(),identity:[listIdentity,currentHost,currentId,codexActiveAccountId],
+    return {view,hasSession,name:'Codex',localCodex:currentHost==='local',manageUpdate:()=>clientNavigation.openManager(),identity:[listIdentity,currentHost,currentId,codexActiveAccountId],
       hasHistory:!!(view.messageCount||view.messages?.length||chatTimeline?.rows?.size),
       preferenceScope:[listIdentity,draftGateway,currentHost,'codex'],supportsEffort:!view.provider||view.provider==='openai',
       reason:!view.connected?'当前仅能浏览历史，连接后可使用接入提供的建议':'当前接入尚未提供建议，已保存的设置将在支持时生效',
@@ -2142,6 +2142,7 @@ composerToolbar.bindPredictions?.({
       busy:sending,draft:attachments.rows.length||codexQuotes?.quotes.length||selectedSkills.size};
   },
   catalog:()=>cachedCodexModels()||loadCatalogKind('models'),
+  readPrompt:(body,signal,current)=>api('/api/suggestion-prompt',body,signal,current,true,undefined,{optional:true}),
   effortName:modelEffortName,
   request:({path,turn,token,generate,options},signal)=>api(path,{sourceTurnId:turn,predictionId:token,generate,...(options?{options}:{})},signal,
     ()=>!signal.aborted&&state?.composerPrediction?.id===token,true,undefined,{optional:true}),

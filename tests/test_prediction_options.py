@@ -38,6 +38,55 @@ class PredictionOptionTests(unittest.TestCase):
             self.assertFalse(configurable_sample({'userAgent': 'codex_desktop/'+version}))
 
     @patch('bridge.clients.codex.prediction_options.subscription.request_json')
+    def test_editable_prompt_follows_login_cache_without_sending_private_config(self, request):
+        self.config.update(prompt_with_schema='PRIVATE SCHEMA', prompt_version='v1')
+        request.side_effect = lambda *a, **kw: dict(self.config)
+        read = lambda **kw: self.settings.prompt(self.state, self.account, **kw)
+        with patch('bridge.clients.codex.prediction_options.subscription.claims', return_value=self.claims), \
+                patch('bridge.clients.codex.prediction_options.time.monotonic', return_value=1) as clock:
+            self.assertEqual(read(cached=True), {'cached': False})
+            request.assert_not_called()
+            first = read()
+            self.assertEqual(read(cached=True), first)
+            self.assertEqual(set(first), {'prompt', 'revision', 'source', 'checkAfter', 'gateway'})
+            self.assertEqual(first['prompt'], self.config['prompt'])
+            self.assertNotIn('PRIVATE', repr(first))
+            self.assertEqual(first['source'], 'codex')
+            self.config.update(prompt='Updated')
+            clock.return_value += first['checkAfter'] - 1
+            self.assertEqual(read(), first)
+            clock.return_value += 2
+            new = read()
+            self.assertNotEqual(new['revision'], first['revision'])
+            options = self.resolve(mode='custom', followPrompt=True, prompt='', model='other', effort='dynamic')
+            self.assertIn('Updated', options['prompt'])
+            self.assertNotIn('PRIVATE', options['prompt'])
+            self.assertEqual((options['model'], options['effort']), ('other', 'dynamic'))
+            self.assertEqual(request.call_count, 2)
+            self.config.update(prompt_version='v2')
+            clock.return_value += 1
+            self.assertNotEqual(read(refresh=True)['revision'], new['revision'])
+            for value in ('', 'X'*4001, 'bad\0text', None):
+                clock.return_value += 1
+                self.config.update(prompt=value)
+                self.assertEqual(read(refresh=True)['source'], 'gateway')
+                with self.assertRaises(ValueError):
+                    self.resolve(mode='custom', followPrompt=True)
+            with self.assertRaises(ValueError):
+                self.resolve(mode='custom', followPrompt=True, prompt='My own')
+            self.login('other')
+            with self.assertRaises(ValueError):
+                read()
+
+    @patch('bridge.clients.codex.prediction_options.subscription.request_json')
+    def test_prompt_does_not_contact_native_service_for_api_providers(self, request):
+        for provider in ['openai', 'external']:
+            (self.home/'auth.json').write_text(json.dumps({'auth_mode':'apikey','OPENAI_API_KEY':'fake'}))
+            value = self.settings.prompt(dict(self.state, modelProvider=provider), self.account)
+            self.assertEqual(value['source'], 'gateway')
+        request.assert_not_called()
+
+    @patch('bridge.clients.codex.prediction_options.subscription.request_json')
     def test_native_uses_verified_private_config_and_reuses_it_only_for_that_login(self, request):
         request.return_value = self.config
         with patch('bridge.clients.codex.prediction_options.subscription.claims', side_effect=lambda _: self.claims):

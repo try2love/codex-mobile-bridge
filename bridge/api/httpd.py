@@ -44,6 +44,7 @@ from bridge.features.updates.mobile import MobileUpdates
 from bridge.clients.codex.ipc import IPCError
 from bridge.clients.errors import DesktopInternalError
 from bridge.features.sessions.goal import GoalError
+from bridge.features.sessions.suggestions import INVALID as INVALID_SUGGESTION, prompt_default
 from bridge.clients.codex.catalog import CatalogError, CatalogIdentityChanged
 from bridge.features.sessions.store import StoreUnavailable
 from bridge.features.sessions.display_preferences import DisplayPreferences
@@ -923,6 +924,22 @@ class Handler(BaseHTTPRequestHandler):
                                               'side-chat', 'create-side-chat', 'cancel'))
                         or (not write and operation == 'sync' and query.get('mode') != ['watch'])):
                     self._release_priority = self.server.transfer_priority.begin(self.server.auth.key(self._authorized_token))
+            if path == '/api/suggestion-prompt' and write:
+                body = self.read_json()
+                if '?' in self.path or not isinstance(body, dict):
+                    raise ValueError(INVALID_SUGGESTION)
+                if not body:
+                    return self.output(200, prompt_default())
+                if (set(body) - {'cached'} != {'sessionId', 'account', 'refresh'}
+                        or 'cached' in body and (body['cached'] is not True or body['refresh'])
+                        or not isinstance(body['sessionId'], str) or not re.fullmatch('[0-9a-f-]{36}', body['sessionId'])
+                        or not isinstance(body['account'], str) or not re.fullmatch('[0-9a-f]{64}', body['account'])
+                        or not isinstance(body['refresh'], bool)):
+                    raise ValueError(INVALID_SUGGESTION)
+                if self.server.desktop_sessions:
+                    self.server.desktop_sessions.require_enabled('codex')
+                return self.output(200, self.server.bridge.suggestion_prompt(
+                    body['sessionId'], body['account'], body['refresh'], cached=body.get('cached', False)))
             if path == '/api/display-preferences':
                 if '?' in self.path:
                     raise ValueError('显示设置不接受查询参数')

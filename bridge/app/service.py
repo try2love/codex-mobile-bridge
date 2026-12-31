@@ -33,7 +33,7 @@ from bridge.clients.codex.app_server import AppServerError, AppServerUnavailable
 from bridge.clients.codex.cli_session import CliSessions
 from bridge.clients.codex import cli_predictions
 from bridge.features.sessions import integrity
-from bridge.features.sessions.suggestions import SuggestionCache
+from bridge.features.sessions.suggestions import SuggestionCache, prompt_default
 from bridge.features.sessions.request_timing import session_phase
 from bridge.features.sessions.identity import same_cwd
 from bridge.clients.desktop_app import DesktopApp
@@ -7200,6 +7200,31 @@ class Bridge:
                         and hint['sourceTurnId'] == turn_id and not session.pending_requests()):
                     return session, session.owner, hint
         return None
+
+    @operation
+    def suggestion_prompt(self, thread_id, account, refresh, *, cached=False):
+        # Settings must not activate a thread or start a desktop client.
+        with self.lock:
+            live = self.live.get(thread_id)
+        if not live or self.host != 'local':
+            return prompt_default()
+        with live.condition:
+            state = live.state or {}
+            binding = live.prediction_binding()
+            hint = live.cli_prediction() or live.prediction()
+            if not hint or not (hint.get('_configurable') or hint.get('options') == 1):
+                return prompt_default()
+        target = {'provider': state.get('modelProvider')}
+        if self._draft_account_identity(target) != account:
+            raise ValueError(PREDICTION_CHANGED)
+        result = self.prediction_options.prompt(state, account, refresh=refresh, cached=cached)
+        with self.lock:
+            same = self.live.get(thread_id) is live
+        with live.condition:
+            same = same and live.prediction_binding() == binding and (live.cli_prediction() or live.prediction()) == hint
+        if not same or self._draft_account_identity(target) != account:
+            raise ValueError(PREDICTION_CHANGED)
+        return result
 
     def prediction(self, thread_id, source_turn_id, prediction_id, generate=False, *, inline=None, settings=None):
         if generate is True and self.host == 'local':

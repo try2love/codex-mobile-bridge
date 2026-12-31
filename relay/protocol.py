@@ -85,6 +85,8 @@ def validate(method, path, size=0):
     # Discovery, installation, account configuration and DSH recovery stay local.
     if p.path in ('/api/clients', '/api/file-transfer'):
         return
+    if path == '/api/suggestion-prompt' and method == 'POST' and 0 < size <= 1024:
+        return
     if p.path == '/api/display-preferences' and '?' not in path:
         return
     if p.path == '/api/clients/claude/reconnect' and method == 'POST':

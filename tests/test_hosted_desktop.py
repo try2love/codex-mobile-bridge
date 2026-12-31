@@ -422,6 +422,16 @@ class HostedSessionTests(unittest.TestCase):
         self.sessions.predictions.configurable = bridge.ipc.prediction_options = True
         session.composer_prediction = bridge._prediction_hint(session, {'composerPrediction':initial})
         self.assertEqual(session.view()['composerPrediction']['options'], 1)
+        with patch.object(bridge.prediction_options, 'prompt', return_value={'prompt': 'current'}) as read:
+            self.assertEqual(bridge.suggestion_prompt('t', 'a'*64, True), {'prompt': 'current'})
+            self.assertEqual(bridge.suggestion_prompt('other', 'a'*64, True)['source'], 'gateway')
+            with self.assertRaises(ValueError):
+                bridge.suggestion_prompt('t', 'b'*64, True)
+            read.assert_called_once()
+            bridge._draft_account_identity.side_effect = ['a'*64, 'b'*64]
+            with self.assertRaises(ValueError):
+                bridge.suggestion_prompt('t', 'a'*64, True)
+            bridge._draft_account_identity.side_effect = None
         self.assertEqual(bridge.prediction('t', 'turn', initial['id']), {})
         with self.assertRaises(ValueError):
             bridge.prediction('t', 'turn', initial['id'], True, settings={**settings, 'extra': 'ignore'})
