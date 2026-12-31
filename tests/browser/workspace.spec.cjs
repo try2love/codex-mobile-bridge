@@ -495,6 +495,59 @@ test('folder hints retain search, address and scroll while sorting a full page n
   expect(result).toEqual({first:'/demo/79',filtered:1,reads:1,count:2,focus:true,search:'/unsubmitted',path:'/demo',scroll:350});
 });
 
+test('file actions preserve the extension and reader controls stay reachable on narrow screens',async({page},info)=>{
+  await page.setViewportSize({width:320,height:680});
+  const name='移动端验收记录_'+'v2-screenshot-'.repeat(10)+'说明.md';
+  await page.evaluate(async name=>{
+    await BridgeFeatures.load('chat');BridgeI18n.setLanguage('zh');
+    document.documentElement.dataset.theme='light';
+    const chat=document.getElementById('paged-git-fixture');chat.className='chat';chat.replaceChildren();
+    const session={id:'11111111-1111-4111-8111-111111111111',key:'reader',host:'local',active:'chat',files:[]};
+    const work=Object.assign(Object.create(FileWorkbench.prototype),{
+      current:session,sessions:new Map([[session.key,session]]),scrollPositions:new WeakMap(),canSplit:()=>false,
+      select(id){session.active=id;chat.replaceChildren(session.files.find(t=>t.id===id)?.body||'');},
+      async request(url){
+        if(url.includes('info=1'))return {kind:'file',name,path:name,locatable:true,size:6750,clickDownloadMiB:1};
+        return {kind:'text',name,size:6750,text:'# 工作台体验清单\n\n## 阅读与导航\n\n保留原文中的 **重点** 和文件名。\n\n> 复核附件与正文\n\n```js\nconst total = 42;\n```\n\n'+('正文内容。\n\n'.repeat(40))};
+      }
+    });
+    BridgeFileActions.register(chat,work);
+    const anchor=document.createElement('a');anchor.href='/api/sessions/'+session.id+'/files/'+'a'.repeat(64);
+    anchor.textContent=name;chat.append(anchor);anchor.click();
+  },name);
+  const sheet=page.locator('.wb-file-sheet[open]'),title=sheet.locator('.wb-sheet-title');
+  await expect(sheet.getByText('预览文件')).toBeVisible();await expect(title).toBeEnabled();
+  await expect(title.locator('strong')).toHaveText(name);await expect(sheet.getByText('完整名称')).toBeVisible();
+  const fits=el=>el.scrollWidth<=el.clientWidth+1&&el.getBoundingClientRect().right<=innerWidth+1;
+  expect(await sheet.evaluate(fits)).toBe(true);
+  await expect(sheet.getByRole('button',{name:'关闭',exact:true})).toBeInViewport();
+  await page.screenshot({path:info.outputPath('actions.png')});
+  await title.click();await expect(title).toHaveAttribute('aria-expanded','true');
+  expect(await sheet.evaluate(fits)).toBe(true);await expect(sheet.locator('[download]')).toBeInViewport();
+  await sheet.getByText('预览文件').click();
+  const reader=page.locator('.wb-preview'),toolbar=reader.locator('.wb-preview-actions');
+  await expect(reader.locator('h1')).toHaveText('工作台体验清单');
+  await expect(reader.locator('.wb-download')).toBeInViewport();await expect(toolbar).toBeInViewport();
+  expect(await toolbar.evaluate(fits)).toBe(true);
+  const heading=reader.locator('h1');
+  expect(await heading.evaluate(h=>getComputedStyle(h).color===getComputedStyle(h.closest('.wb-preview-content')).color)).toBe(true);
+  await page.screenshot({path:info.outputPath('reader.png')});
+  await toolbar.getByText('Aa').click();await toolbar.getByRole('button',{name:'增大所有文件字号'}).click();
+  await expect(toolbar.locator('output')).toHaveText('15px');
+  await toolbar.getByRole('button',{name:'增大所有文件字号'}).click();
+  await expect(toolbar.locator('output')).toHaveText('16px');await heading.click();
+  await expect(toolbar.locator('output')).toBeHidden();
+  await toolbar.getByText('源代码').click();await expect(reader.locator('.wb-source')).toContainText('# 工作台体验清单');
+  await toolbar.getByText('阅读',{exact:true}).click();await expect(heading).toBeVisible();
+  await page.evaluate(()=>{document.documentElement.dataset.theme='dark';BridgeI18n.setLanguage('en');BridgeI18n.apply(document.querySelector('.wb-preview'));});
+  expect(await toolbar.evaluate(fits)).toBe(true);
+  await page.screenshot({path:info.outputPath('reader-dark.png')});
+  await toolbar.locator('.wb-preview-expand').click();await expect(reader.locator('.wb-preview-head')).toBeHidden();
+  await expect(toolbar.locator('.wb-preview-expand')).toBeInViewport();await expect(toolbar.locator('.wb-font-menu')).toBeHidden();
+  await page.keyboard.press('Escape');await expect(reader.locator('.wb-preview-head')).toBeVisible();
+  await reader.locator('.wb-preview-back').click();await expect(reader).toHaveCount(0);
+});
+
 test('changed file offers an accessible refresh without refetching or replacing the visible text',async({page})=>{
   await page.addStyleTag({url:'/workbench.css'});
   const before=await page.evaluate(async()=>{

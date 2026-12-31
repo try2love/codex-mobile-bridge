@@ -5,7 +5,40 @@ window.BridgeFileActions = (() => {
   const read=(workbench,session,url)=>workbench.reads?.read(session,url) ?? workbench.request(url);
   const node=(tag,text,cls='')=>{const n=document.createElement(tag);n.className=cls;if(text!==undefined)n.textContent=text;return n;};
   function dialog(title){const box=node('dialog',undefined,'picker'),head=node('div',undefined,'picker-head'),close=node('button','×','icon-button');close.type='button';close.setAttribute('aria-label',t('关闭'));close.onclick=()=>box.close();head.append(node('h2',title),close);box.append(head);box.addEventListener('close',()=>box.remove());document.body.append(box);return box;}
-  function download(box,url,name){const link=node('a',t('下载到本地'),'wb-download');link.href=url;link.download=name;link.dataset.directDownload='true';link.onclick=()=>setTimeout(()=>box.close(),0);box.append(link);return link;}
+  function fileSheet(workbench,entry){
+    const box=dialog(''),head=box.firstChild,close=head.lastChild;
+    box.classList.add('wb-file-sheet');
+    function update(info){
+      const title=node('button',undefined,'wb-sheet-title'),meta=node('small');
+      title.type='button';title.setAttribute('aria-expanded','false');title.title=info.name;
+      const hint=node('span',t('完整名称'));
+      if(info.kind==='directory')meta.append(t('文件夹'));
+      else if(Number.isFinite(info.size))meta.append(workbench.size(info.size));
+      const name=workbench.fileName(info,'strong');
+      const hasMeta=!!meta.textContent;
+      title.append(name,meta);meta.append(hint);
+      title.onclick=()=>{
+        const expanded=title.getAttribute('aria-expanded')!=='true';
+        title.setAttribute('aria-expanded',String(expanded));hint.textContent=t(expanded?'收起名称':'完整名称');
+      };
+      box.setAttribute('aria-label',info.name);
+      head.replaceChildren(workbench.fileIcon(info),title,close);
+      requestAnimationFrame(()=>{
+        if(!title.isConnected)return;
+        const text=name.firstElementChild||name;
+        hint.hidden=text.scrollWidth<=text.clientWidth&&name.scrollWidth<=name.clientWidth&&name.scrollHeight<=name.clientHeight;
+        title.disabled=hint.hidden;
+        meta.hidden=hint.hidden&&!hasMeta;
+      });
+    }
+    update(entry);return {box,update};
+  }
+  function download(box,url,name){
+    const link=node('a',t('下载到本地'),'wb-download');
+    link.prepend(window.BridgeUIIcons.create('download'));
+    link.href=url;link.download=name;link.dataset.directDownload='true';
+    link.onclick=()=>setTimeout(()=>box.close(),0);box.append(link);
+  }
   function attach(anchor,upload,reference,choices=[]){
     const box=node('dialog',undefined,'attachment-menu');box.setAttribute('aria-label',t('添加附件'));
     document.body.append(box);box.addEventListener('close',()=>box.remove());
@@ -97,7 +130,7 @@ window.BridgeFileActions = (() => {
   }
   function menu(workbench,session,entry){
     if(session!==workbench.current)return;
-    const box=dialog(entry.name),url=workbench.url(session,'download',entry.path)+'&explicit=1'+(entry.kind==='directory'?'&archive=1':'');
+    const {box}=fileSheet(workbench,entry),url=workbench.url(session,'download',entry.path)+'&explicit=1'+(entry.kind==='directory'?'&archive=1':'');
     download(box,url,entry.name+(entry.kind==='directory'?'.zip':''));
     const copy=node('button',t('复制绝对路径'),'plain message-copy');copy.type='button';
     copy.onclick=()=>BridgeClipboard.copyWithFeedback(async()=>{
@@ -108,6 +141,7 @@ window.BridgeFileActions = (() => {
     },copy,workbench.notify);box.append(copy);
     if(workbench.composer&&!(entry.kind==='directory'&&session.capabilities?.referenceDelivery==='attachment')){
       const quote=node('button',t('引用到消息'),'plain');quote.type='button';quote.disabled=workbench.composer.disabled||workbench.composer.readOnly;
+      quote.prepend(window.BridgeUIIcons.create('quote'));
       quote.onclick=async()=>{
         quote.disabled=true;
         try{const info=await read(workbench,session,workbench.url(session,'info',entry.path));
@@ -133,24 +167,36 @@ window.BridgeFileActions = (() => {
   }
   async function choose(anchor,workbench){
     const session=workbench.current;if(!session)return;
-    const box=dialog(anchor.textContent.trim()||t('文件')),status=node('p',t('正在读取文件…'),'muted');box.append(status);box.showModal();
+    const {box,update}=fileSheet(workbench,{name:anchor.textContent.trim()||t('文件')});
+    const choice=(label,icon,run)=>{
+      const button=node('button',t(label),'plain');
+      button.type='button';button.prepend(window.BridgeUIIcons.create(icon));
+      button.onclick=async()=>{
+        box.close();
+        if(session!==workbench.current)return;
+        try{await run();}catch(error){workbench.notify(t(error.message));}
+      };
+      box.append(button);
+    };
+    const status=node('p',t('正在读取文件…'),'muted');box.append(status);box.showModal();
     try{
       const url=new URL(anchor.href,location.href);url.searchParams.set('info','1');
       const info=await workbench.request(url.pathname+url.search);
       if(!box.open||session!==workbench.current)return box.close();
-      status.textContent=info.name+(info.kind==='directory'?'':' · '+workbench.size(info.size));
-      const locate=node('button',t('定位并打开所在文件夹'),'plain');locate.type='button';locate.disabled=!info.locatable||!info.path;
-      locate.onclick=()=>{box.close();workbench.locate(session,info.path).catch(error=>workbench.notify(t(error.message)));};box.append(locate);
+      update(info);status.remove();
+      const locatable=info.locatable&&info.path;
       const start=Number(anchor.dataset.sourceLine),end=Number(anchor.dataset.sourceEnd||anchor.dataset.sourceLine);
-      if(info.kind!=='directory'&&info.locatable&&info.path&&Number.isInteger(start)&&start>=1&&start<=1000000&&Number.isInteger(end)&&end>=start&&end<=1000000){
-        const source=node('button',t('查看代码位置'),'plain');source.type='button';source.onclick=()=>{box.close();workbench.openSourceLocation(session,info.path,start,end).catch(error=>workbench.notify(t(error.message)));};box.append(source);
+      if(locatable&&info.kind!=='directory'){
+        if(Number.isInteger(start)&&start>=1&&start<=1000000&&Number.isInteger(end)&&end>=start&&end<=1000000)
+          choice('查看代码位置','source',()=>workbench.openSourceLocation(session,info.path,start,end));
+        choice('预览文件','preview',()=>workbench.preview(session,info));
       }
+      if(locatable)choice('定位并打开所在文件夹','files',()=>workbench.locate(session,info.path));
       if(info.kind!=='directory'){
-        if(info.locatable&&info.path){const preview=node('button',t('预览文件'),'plain');preview.type='button';preview.onclick=()=>{box.close();workbench.preview(session,info).catch(error=>workbench.notify(t(error.message)));};box.append(preview);}
         if(info.size<=info.clickDownloadMiB*1024*1024)download(box,anchor.href,info.name);
         else box.append(node('p',t('文件超过点击下载阈值，请在文件标签页中定位后长按下载。'),'muted'));
       }
-      if(locate.disabled)box.append(node('p',t('此文件位于聊天项目之外，无法在当前文件标签页中定位。'),'muted'));
+      if(!locatable)box.append(node('p',t('此文件位于聊天项目之外，无法在当前文件标签页中定位。'),'muted'));
     }catch(error){status.textContent=t(error.message);status.className='error';}
   }
   document.addEventListener('click',event=>{

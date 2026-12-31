@@ -119,12 +119,12 @@ test('file preview copies the original source rather than rendered tokens or lin
     request:async()=>({kind:'text', name:'file.js', size:original.length, text:original})
   });
   await workbench.preview(session, {name:'file.js', path:'file.js'});
-  const [head, content] = session.files[0].body.children;
+  const [head, content, actions] = session.files[0].body.children;
   assert.equal(parts(content.children[0]).code.textContent, original);
-  assert.equal(head.children[0].className, 'wb-preview-title');
-  assert.equal(head.children[1].className, 'wb-preview-actions');
-  assert.deepEqual(head.children[1].children.map(child=>child.className), ['wb-download','wb-file-font','wb-preview-expand','wb-source-copy message-copy']);
-  const copy = tokens(head).find(child=>child.className==='wb-source-copy message-copy');
+  assert.deepEqual(head.children.map(child=>child.className), ['wb-preview-back','wb-preview-title','wb-download']);
+  assert.equal(actions.className,'wb-preview-actions');
+  assert.deepEqual(actions.children.map(child=>child.className), ['wb-font-menu','wb-source-copy message-copy','wb-preview-expand']);
+  const copy = tokens(actions).find(child=>child.className==='wb-source-copy message-copy');
   assert.ok(copy);
   await copy.onclick();
   assert.deepEqual(copied, [original]);
@@ -143,9 +143,9 @@ test('HTML preview keeps mode controls separate and its Escape signal exits only
     request:async()=>({kind:'text', name:'index.html', size:30, text:'<button>Click</button>'})
   });
   await workbench.preview(session, {name:'index.html', path:'index.html'});
-  const tab = session.files[0], [head,modes,content] = tab.body.children;
-  assert.equal(modes.className, 'wb-preview-modes');
-  assert.deepEqual(head.children[1].children.map(child=>child.className), ['wb-download','wb-file-font','wb-preview-expand','wb-source-copy message-copy']);
+  const tab = session.files[0], [head,content,actions] = tab.body.children;
+  assert.equal(head.children.at(-1).className, 'wb-download');
+  assert.deepEqual(actions.children.map(child=>child.className), ['wb-preview-modes','wb-font-menu','wb-source-copy message-copy','wb-preview-expand']);
   assert.equal(content.children[0].tagName, 'iframe');
   options.onEscape(); assert.equal(exits, 0);
   workbench.previewFullscreen = {tab}; options.onEscape(); assert.equal(exits, 1);

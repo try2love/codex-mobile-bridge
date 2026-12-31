@@ -1321,6 +1321,8 @@ const en={
 "引用到消息":"Reference in message",
 "已加入草稿，尚未发送":"Added to draft, not sent",
 "预览文件":"Preview file",
+"完整名称":"Full name",
+"收起名称":"Short name",
 "确认工作区信任…":"Confirm workspace trust\u2026",
 "信任此工作区？":"Trust this workspace?",
 "确认信任":"Confirm trust",

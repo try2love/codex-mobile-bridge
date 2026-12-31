@@ -26,10 +26,10 @@ test('chat file icons respect resolved files and keep download and image actions
     const root=document.createElement('div');host.append(root);
     const files=['test.APK','details.png','report.md'].map((name,index)=>({id:String(index+1).repeat(64),name,reference:'/fixture/'+name,image:index===1}));
     window.fileLookups=[];
-    BridgeFileActions.register(host,{current:{},size:String,request:async url=>{
+    BridgeFileActions.register(host,Object.assign(Object.create(Workbench.prototype),{current:{},size:String,request:async url=>{
       fileLookups.push(url);
       return {kind:'file',name:files[0].name,path:files[0].reference,size:42,clickDownloadMiB:10};
-    }});
+    }}));
     renderMarkdown(root,'[下载安卓 Test](/fixture/test.APK)\n\n[查看新版设备详情](/fixture/details.png)\n\n[报告](/fixture/report.md)\n\n[网站](https://example.com/test.apk) [其他](/unknown/test.png)',files,file=>'/api/sessions/11111111-1111-4111-8111-111111111111/files/'+file.id);
   });
   const links=page.locator('#file-links a');

@@ -845,17 +845,20 @@ class Workbench {
   fileCount(total) {
     return total===1?[this.node('span','','1 项')]:[this.node('span','',String(total)),this.node('span','',' 项')];
   }
-  fileRow(entry,open,reference=false) {
-    const row=this.raw(this.button('',open,entry.name));
-    row.className='wb-file';row.dataset.path=entry.path;row.disabled=entry.kind==='blocked';
-    const name=this.node('span','wb-file-name');
+  fileName(entry,tag='span') {
+    const name=this.node(tag,'wb-file-name');
     const dot=entry.name.lastIndexOf('.');
-    if(entry.kind==='file'&&dot>0&&entry.name.length-dot<12){
+    if(entry.kind!=='directory'&&dot>0&&entry.name.length-dot<12){
       name.classList.add('wb-with-extension');
       const stem=this.node('span');stem.textContent=entry.name.slice(0,dot);
       name.append(stem,entry.name.slice(dot));
     }else name.textContent=entry.name;
-    row.append(this.fileIcon(entry),name);
+    return name;
+  }
+  fileRow(entry,open,reference=false) {
+    const row=this.raw(this.button('',open,entry.name));
+    row.className='wb-file';row.dataset.path=entry.path;row.disabled=entry.kind==='blocked';
+    row.append(this.fileIcon(entry),this.fileName(entry));
     if(entry.kind==='directory')row.append(window.BridgeUIIcons.create('chevronRight'));
     else{
       row.append(this.node('span','wb-file-meta',row.disabled?'链接或特殊文件':this.size(entry.size||0)));
@@ -1101,9 +1104,15 @@ class Workbench {
     const imageContext={provider:session.provider||'codex',id:session.id,host:session.host||'local'};
     const imageComposerScope=window.BridgeImageViewer?.composerScope(imageContext);
     const id = 'file:' + entry.path;
-    if (session.files.some(t => t.id === id)) { this.select(id); const tab=session.files.find(t=>t.id===id); if(entry.sourceLocation) {tab.sourceLocation=entry.sourceLocation;tab.showSourceLocation?.();} return; }
+    const existing=session.files.find(t=>t.id===id);
+    if(existing){
+      if(session.active!==id)existing.previous=session.active;
+      this.select(id);
+      if(entry.sourceLocation){existing.sourceLocation=entry.sourceLocation;existing.showSourceLocation?.();}
+      return;
+    }
     if (session.files.filter(t => t.id.startsWith('file:')).length >= 8) { this.notify(BridgeI18n.t('最多同时打开 8 个文件，请先关闭一个标签')); return; }
-    const tab = {id, name: entry.name, sourceLocation:entry.sourceLocation, body: this.node('div', 'wb-preview')}; session.files.push(tab);
+    const tab = {id, name: entry.name, previous:session.active, sourceLocation:entry.sourceLocation, body: this.node('div', 'wb-preview')}; session.files.push(tab);
     tab.body.append(this.node('p', 'wb-status', BridgeI18n.t('正在读取文件…'))); this.select(id);
     return this.readPreview(session,tab,entry,imageContext,imageComposerScope);
   }
@@ -1133,8 +1142,13 @@ class Workbench {
       for(const key of ['pdf','html','markdown','fileFont']){tab[key]?.dispose();tab[key]=null;}
       tab.showSourceLocation=null;
       const head = this.node('div', 'wb-preview-head'), title = this.node('div', 'wb-preview-title'), actions = this.node('div', 'wb-preview-actions');
-      title.append(this.raw(this.node('strong', '', result.name)), this.node('small', '', this.size(result.size) + ' · ' + entry.path));
-      head.append(title, actions);
+      const back=this.button('',()=>this.select(session.files.some(item=>item.id===tab.previous)?tab.previous:'chat'),'返回');
+      back.className='wb-preview-back';
+      const folder=entry.path.endsWith(result.name)?entry.path.slice(0,-result.name.length):entry.path;
+      const metadata=this.raw(this.node('small','',[this.size(result.size),folder].filter(Boolean).join(' · ')));
+      metadata.title=entry.path;
+      title.append(this.fileName(result,'strong'),metadata);
+      head.append(back,title);
       tab.fileChanged=()=>{
         // Do not fetch a second copy or replace an active selection unasked.
         const refresh=this.button('有更新，刷新',()=>this.readPreview(session,tab,entry,imageContext,imageComposerScope,refresh),'文件已更改，刷新');
@@ -1143,7 +1157,10 @@ class Workbench {
         title.querySelector('small')?.replaceWith(refresh);
       };
       this.reads.observe(session,tab,result.workspaceWatch);
-      { const download = this.node('a', 'wb-download', '下载'); download.href = pdf && result.size > result.clickDownloadMiB * 1024 * 1024 ? downloadUrl + '&explicit=1' : downloadUrl; download.download = result.name; download.dataset.i18nAriaLabel = '下载文件'; download.setAttribute('aria-label', BridgeI18n.t('下载文件')); actions.append(download); }
+      const download=this.node('a','wb-download','下载');
+      download.href=pdf&&result.size>result.clickDownloadMiB*1024*1024?downloadUrl+'&explicit=1':downloadUrl;
+      download.download=result.name;download.dataset.i18nAriaLabel='下载文件';
+      download.setAttribute('aria-label',BridgeI18n.t('下载文件'));head.append(download);
       const content = this.node('div', 'wb-preview-content');
       let modes = null, copyAction = null;
       if (result.kind === 'pdf') {
@@ -1151,7 +1168,7 @@ class Workbench {
         content.classList.add('wb-pdf-content'); content.append(tab.pdf.element);
       } else if (result.kind === 'image') { const image = this.node('img'); image.src = 'data:' + result.mime + ';base64,' + result.data; image.alt = result.name; window.BridgeImageViewer?.registerWorkspaceImage(image, result, imageContext, imageComposerScope, downloadUrl); content.append(image); }
       else if (result.kind === 'text') {
-        tab.fileFont=FileFont.control(this);actions.append(tab.fileFont.element);
+        tab.fileFont=FileFont.control(this);
         if (/\.md$/i.test(result.name)) { const markdown=this.markdownPreview(session,tab,content,result);modes=markdown.modes;copyAction=markdown.copy; }
         else if (/\.html?$/i.test(result.name)) {
           modes = this.node('div', 'wb-preview-modes');
@@ -1178,12 +1195,25 @@ class Workbench {
           content.append(BridgeSourceView.create({name:result.name, text:result.text, location:tab.sourceLocation}));
         }
       } else content.append(this.node('p', 'wb-empty', BridgeI18n.t(result.size > 512 * 1024 ? '文件超过 512 KB，无法在线预览。可下载后打开。' : '此文件不是 UTF-8 文本或可预览图片，可下载后打开。')));
+      if(modes)actions.append(modes);
+      if(tab.fileFont){
+        const settings=this.node('details','wb-font-menu'),toggle=this.node('summary','','Aa');
+        toggle.dataset.i18nAriaLabel='字号';toggle.setAttribute('aria-label',BridgeI18n.t('字号'));
+        settings.append(toggle,tab.fileFont.element);
+        // WebKit may blur the summary without focusing a tapped button inside it.
+        tab.body.onpointerdown=event=>{if(settings.open&&!settings.contains(event.target))settings.open=false;};
+        settings.addEventListener('focusout',event=>{if(event.relatedTarget&&!settings.contains(event.relatedTarget))settings.open=false;});
+        settings.addEventListener('keydown',event=>{
+          if(event.key==='Escape'&&settings.open){event.stopPropagation();settings.open=false;toggle.focus();}
+        });
+        actions.append(settings);
+      }
+      if (copyAction) actions.append(copyAction);
       if (['pdf','image','text'].includes(result.kind)) {
         const fullscreen = this.button('全屏', () => this.previewFullscreen?.tab === tab ? this.closePreviewFullscreen() : this.openPreviewFullscreen(session, tab, content, fullscreen), '全屏预览');
         fullscreen.className = 'wb-preview-expand'; actions.append(fullscreen);
       }
-      if (copyAction) actions.append(copyAction);
-      tab.body.replaceChildren(...(modes ? [head, modes, content] : [head, content]));
+      tab.body.replaceChildren(head,content,actions);
       if (result.kind === 'text') {
         tab.showSourceLocation ||= () => { content.replaceChildren(BridgeSourceView.create({name:result.name, text:result.text, location:tab.sourceLocation})); BridgeSourceView.locate(content.firstChild, tab.sourceLocation.start, tab.sourceLocation.end); };
         if (tab.sourceLocation) tab.showSourceLocation();
