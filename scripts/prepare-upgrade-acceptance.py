@@ -43,7 +43,7 @@ ACCEPTANCE_FILES = {'scripts/prepare-upgrade-acceptance.py', 'scripts/smoke-publ
                     'tests/test_history_control_separation.py', 'tests/test_progressive_loading.py',
                     'tests/browser/session-transfer-http.spec.cjs', 'tests/browser/chat-prefetch.spec.cjs',
                     'tests/desktop-appearance.test.cjs', 'tests/harmony-gateway-url.test.cjs',
-                    'tests/test_claude_native_helper.py',
+                    'tests/test_claude_native_helper.py', 'tests/test_claude_reconnect.py',
                     'tests/test_windows_processes.py',  # Python 3.9 hard-link fixture only.
                     'tests/test_desktop.py', 'tests/test_desktop_discovery.py',
                     'tests/test_desktop_core_regressions.py', 'tests/test_goal_rpc.py',

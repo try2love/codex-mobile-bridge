@@ -2,6 +2,7 @@
 import asyncio
 from concurrent.futures import TimeoutError as FutureTimeoutError
 import json
+import os
 import tempfile
 import threading
 import time
@@ -155,8 +156,13 @@ class ClaudeConnectionProbe(unittest.TestCase):
         self.inspect.return_value = {'running': True, 'mainPids': [2, 3], 'unknown': True}
         with patch('time.time', return_value=now + 1):
             self.reply({'seq': 0})
+            # Advance the real mailbox stamp as well as the simulated clock.
+            # Consecutive same-sized writes can share an NTFS timestamp.
+            os.utime(self.adapter.directory/'response.json', (now + 1, now + 1))
             self.assertTrue(self.desktop.connected)
+            self.assertEqual(self.desktop.read()['timestamp'], now + 1)
             self.assertFalse(self.adapter.status()['connected'])
+            self.assertEqual(self.inspect.call_count, 2)
         self.assertIsNone(self.adapter.setup_thread)
         self.native.assert_not_called()
 
