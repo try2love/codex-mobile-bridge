@@ -184,6 +184,9 @@ jobs:
           path: .tmp/windows-official-codex/result.json
           if-no-files-found: error
   published-upgrade:
+    permissions:
+      actions: read
+      contents: write
     if: inputs.acceptance_only == true && inputs.native_codex_acceptance != true
     uses: ./.github/workflows/upgrade-acceptance.yml
     secrets:

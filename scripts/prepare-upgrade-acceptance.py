@@ -151,10 +151,12 @@ def main():
         return
     work = Path('.tmp/published-upgrade')
     suffix = os.environ['OLD_ASSET_SUFFIX']
+    # Check access before downloading the other thirteen packages.
+    draft = withdrawn_release()
     baselines = []
     for version, folder, prerelease in BASELINES:
         withdrawn = version == '2.2.4'
-        release = withdrawn_release() if withdrawn else api('/releases/tags/v' + version)
+        release = draft if withdrawn else api('/releases/tags/v' + version)
         if release['draft'] != withdrawn or release['prerelease'] != prerelease:
             raise SystemExit('Expected the official baseline release v' + version)
         directory = work / folder

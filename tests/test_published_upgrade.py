@@ -157,6 +157,18 @@ class PublishedUpgradeProvenanceTests(unittest.TestCase):
         workflow = (ROOT/'.github/workflows/upgrade-acceptance.yml').read_text(encoding='utf-8')
         self.assertIn('fetch-depth: 0', workflow)
 
+    def test_draft_access_is_limited_to_upgrade_and_not_saved_in_checkout(self):
+        workflows = ROOT/'.github/workflows'
+        workflow = (workflows/'upgrade-acceptance.yml').read_text(encoding='utf-8')
+        other, upgrade = workflow.split('\n  upgrade:\n', 1)
+        self.assertNotIn('contents: write', other)
+        self.assertIn('contents: write', upgrade.split('steps:', 1)[0])
+        checkout = upgrade.split('uses: actions/checkout@v4', 1)[1].split('      - ', 1)[0]
+        self.assertIn('persist-credentials: false', checkout)
+        self.assertNotIn('GH_TOKEN:', upgrade.split('run: python scripts/prepare-upgrade-acceptance.py', 1)[1])
+        caller = (workflows/'desktop.yml').read_text(encoding='utf-8').split('\n  published-upgrade:\n', 1)[1]
+        self.assertIn('contents: write', caller.split('uses: ./.github/workflows/upgrade-acceptance.yml', 1)[0])
+
     def test_intel_supplement_executes_sha_checkout_and_version_guards(self):
         workflow = (ROOT/'.github/workflows/mobile.yml').read_text(encoding='utf-8')
         blocks = workflow.split("python3 - <<'PY'\n")[1:]

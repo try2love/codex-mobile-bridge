@@ -114,6 +114,11 @@ jobs:
           PY
   upgrade:
     needs: [select, sign-candidate]
+    # GitHub requires push access to read the withdrawn 2.2.4 draft.
+    # Do not leave that token in Git configuration for the installers.
+    permissions:
+      actions: read
+      contents: write
     timeout-minutes: 60
     env:
       CMB_UPGRADE_BASELINE: ${{ inputs.baseline_scope || 'all' }}
@@ -124,6 +129,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
           ref: ${{ github.sha }}
           fetch-depth: 0
       - uses: actions/setup-python@v5
@@ -133,7 +139,7 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-      - name: Verify source and download official stable and preview1 through preview3 packages
+      - name: Verify source and download official baselines including the withdrawn 2.2.4 draft
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_REF: ${{ inputs.source_ref }}
