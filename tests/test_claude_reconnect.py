@@ -68,6 +68,47 @@ class ClaudeConnectionProbe(unittest.TestCase):
             status.assert_called_once()
             call.assert_not_called()
 
+    def test_model_refusal_requires_matching_signed_readback_and_leaves_sends_alone(self):
+        self.watch_owner()
+        sid = model.gateway_id('code', 'fixture')
+        self.adapter.index[sid] = {'backend': 'code', 'nativeId': 'fixture'}
+        methods = {'code': ['getSession', 'setModel', 'setEffort']}
+        self.reply({'seq': 0, 'surfaces': methods})
+        error = "Error invoking remote method 'LocalSessions_$_setModel': Error: API Error: 503 No available channel for model private"
+        original_write = self.desktop.write
+
+        def respond(packet):
+            original_write(packet)
+            if packet['type'] != 'request':
+                return
+            calls.append(packet['method'])
+            if packet['method'] == 'setModel':
+                result = {'error': error}
+            else:
+                result = {'result': {'sessionId': 'fixture' if len(calls) == 1 else observed,
+                                     'model': 'original', 'turnRunning': False}}
+            self.reply({'seq': packet['seq'], 'surfaces': methods, 'done': True, **result})
+
+        with patch.object(self.desktop, 'write', side_effect=respond):
+            for observed, pending in (('fixture', set()), ('fixture', {1}), ('another', {1})):
+                calls = []
+                first = self.desktop.seq
+                self.desktop.unconfirmed_mutations.update(pending)
+                future = self.adapter._submit_call(lambda: self.adapter.dispatch('settings', sid,
+                    {'manualModel': True, 'model': 'private', 'effort': 'low'}))
+                if observed == 'fixture':
+                    result = future.result(timeout=2)
+                    self.assertEqual(result['status'], 'blocked')
+                    self.assertEqual(result['message'], '模型服务请求失败（HTTP 503）')
+                    self.assertEqual(self.desktop.unconfirmed_mutations, pending)
+                    if not pending:
+                        self.adapter._assert_reconnect_idle()
+                else:
+                    with self.assertRaises(BridgeUnavailable):
+                        future.result(timeout=2)
+                    self.assertEqual(self.desktop.unconfirmed_mutations, pending | {first + 2})
+                self.assertEqual(calls, ['getSession', 'setModel', 'getSession'])
+
     def test_new_process_with_same_pid_cannot_inherit_signed_heartbeat_or_clear_write(self):
         self.watch_owner()
         self.reply({'timestamp': time.time() - 9, 'seq': 0})

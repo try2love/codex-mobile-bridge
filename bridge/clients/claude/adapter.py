@@ -21,7 +21,7 @@ from bridge.features.sessions.stream_json import JsonReader, JsonStream
 from bridge.features.sessions.changes import pending_marker
 from bridge.clients.file_mentions import file_mentions
 from bridge.features.sessions.create import ArchiveNotSent
-from bridge.clients.claude.mailbox import FileDesktop, MAX_REQUEST, CONNECTOR_REVISION, workspace_trust_rejection
+from bridge.clients.claude.mailbox import FileDesktop, MAX_REQUEST, CONNECTOR_REVISION, ModelRequestFailed, workspace_trust_rejection
 from bridge.clients.claude.cli_session import ClaudeCli, project_account_identity, _skill_catalog, _skill_message, _supports_compact
 from bridge.clients.claude.remote import RemoteClaudeCli
 from bridge.app.lifecycle import private_json
@@ -1190,8 +1190,21 @@ class Claude:
             offered = {item['id'] for item in catalog['models']} if known else set()
             change_model = not model.same_selection(identifier, row.get('model'), offered)
             unconfirmed = '桌面未确认模型设置，请刷新后检查'
-            if change_model and _rejected(await self.desktop.call(kind, 'setModel', native, identifier)):
-                raise BridgeUnavailable(unconfirmed)
+            if change_model:
+                desktop, owner = self.desktop, self.renderer_owner
+                try:
+                    if _rejected(await desktop.call(kind, 'setModel', native, identifier)):
+                        raise BridgeUnavailable(unconfirmed)
+                except ModelRequestFailed as exc:
+                    # Only the rejected model change can be settled. A read is
+                    # never a receipt for an unrelated send, approval or timeout.
+                    observed = model.session(kind, await desktop.call(kind, 'getSession', native))
+                    if (observed['id'] != sid or not row.get('model') or observed.get('model') != row['model']
+                            or desktop is not self.desktop or not self._observe_connection(recover=False)
+                            or owner != self.renderer_owner):
+                        raise
+                    desktop.unconfirmed_mutations.discard(exc.seq)
+                    return {'status': 'blocked', 'id': body.get('id'), 'message': str(exc)}
             if 'effort' in body and (change_model or not body['effort'] or effort != row.get('effort')):
                 if _rejected(await self.desktop.call(kind, 'setEffort', native, effort)):
                     raise BridgeUnavailable(unconfirmed)
