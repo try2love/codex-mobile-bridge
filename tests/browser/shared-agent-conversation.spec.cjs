@@ -1222,6 +1222,78 @@ for(const provider of ['claude','deepseek','zcode','antigravity'])test(provider+
   await expect.poll(()=>page.evaluate(()=>readerEvents.spoken.map(item=>item.text))).toEqual(['已完成检查。']);
 });
 
+test('voice library imports one ZIP selection and previews the same profile after installing its reader',async({page})=>{
+  await openAgent(page,'antigravity',{completed:true});
+  await page.evaluate(()=>{
+    const user='4'.repeat(32);
+    const data={state:'available',bases:[{id:'zipvoice',ready:false,bytes:6000}],speakers:[],users:[]};
+    const state=window.zipFixture={data,calls:[]};
+    BridgeChatSyncCache.owner={gatewayId:'1'.repeat(32),identity:'2'.repeat(64)};
+    window.BridgeVoiceDevice={voiceFiles:true,start(op,args,receive){
+      const reply=payload=>{
+        state.choice=payload.choice;
+        data.users.push({id:user,name:'Alto',base:'zipvoice'});
+        queueMicrotask(()=>receive('result',JSON.stringify({...data,user})));
+        return true;
+      };
+      queueMicrotask(()=>{
+        if(op==='import')return receive('next',JSON.stringify({state:'details',options:['A','Alto']}));
+        if(op==='acquire'){
+          state.base=args.base;
+          data.bases[0].ready=true;
+        }
+        receive('result',JSON.stringify(data));
+      });
+      return {cancel(){},reply};
+    }};
+    window.BridgeDeviceReading={play(text,lang,rate,finish,clock,offset,voice){
+      state.calls.push({text,voice,rate});
+      queueMicrotask(()=>finish('end'));
+      return ()=>{};
+    }};
+    window.BridgeReaderVoices.open();
+  });
+  const sheet=page.locator('.reader-library');
+  await sheet.getByRole('button',{name:'管理',exact:true}).click();
+  await sheet.getByRole('button',{name:'从文件导入'}).click();
+  await sheet.getByLabel('选择音色').selectOption('1');
+  await sheet.getByRole('button',{name:'导入',exact:true}).click();
+  const profile=sheet.locator('.voice-row').filter({hasText:'Alto'});
+  await expect(profile).toBeVisible();
+  await sheet.getByLabel('自定义试听文本').fill('试读一句中文。');
+  await profile.getByRole('button',{name:'下载'}).click();
+  await expect.poll(()=>page.evaluate(()=>zipFixture.calls.length)).toBe(1);
+  expect(await page.evaluate(()=>[zipFixture.choice,zipFixture.base,zipFixture.calls[0]])).toEqual([
+    1,'zipvoice',{text:'试读一句中文。',voice:'pack:user:'+'4'.repeat(32),rate:1}
+  ]);
+  await expect(sheet.locator('.voice-choice[aria-pressed=true]')).toHaveText(/Alto/);
+  await sheet.getByRole('button',{name:'取消'}).click();
+});
+
+test('browser reader offers distinct installed speakers, filters aliases and keeps English local',async({page})=>{
+  await openAgent(page,'antigravity',{completed:true});
+  await page.evaluate(()=>{
+    const list=[['云','zh-CN'],['云','zh-TW'],['中文','zh'],['中文 简体','zh-CN'],['zh_TW','zh-TW'],
+      ['English','en-US'],['River','en-US'],['Other','zh-CN']];
+    window.offered=list.map(([name,lang],i)=>({name,lang,voiceURI:'v'+i,localService:i!==7,default:i===6}));
+    window.played=[];
+    Object.defineProperty(window,'SpeechSynthesisUtterance',{value:class{constructor(text){this.text=text;}}});
+    Object.defineProperty(window,'speechSynthesis',{value:{getVoices:()=>offered,cancel(){},
+      speak(item){played.push(item.voice.voiceURI);queueMicrotask(()=>item.onend());}}});
+    BridgeChatSyncCache.owner={gatewayId:'1'.repeat(32),identity:'2'.repeat(64)};
+    BridgeReaderVoices.open();
+  });
+  const sheet=page.locator('.reader-library');
+  await expect(sheet.locator('.voice-choice')).toHaveCount(3);
+  await expect(sheet.getByRole('button',{name:'管理'})).toHaveCount(0);
+  await sheet.getByRole('button',{name:/云/}).click();
+  await expect.poll(()=>page.evaluate(()=>played)).toEqual(['v0','v6']);
+  await sheet.getByRole('button',{name:'完成'}).click();
+  await expect(sheet).toHaveCount(0);
+  await page.evaluate(()=>BridgeReaderVoices.open());
+  await expect(sheet.locator('.voice-choice[aria-pressed=true]')).toHaveText(/云/);
+});
+
 test('voice library previews without saving and reads a selected pack in the same chat',async({page})=>{
   await openAgent(page,'antigravity',{completed:true});
   await page.evaluate(()=>{

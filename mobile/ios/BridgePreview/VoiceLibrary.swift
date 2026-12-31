@@ -1,4 +1,5 @@
 import UIKit
+import AVFoundation
 import UniformTypeIdentifiers
 
 // File URLs, sample audio, and the permission to open a document stay in UIKit.
@@ -104,7 +105,8 @@ final class VoiceLibrary: NSObject, UIDocumentPickerDelegate {
     private func start(_ op: String, _ id: String, _ args: [String: Any]) -> Bool {
         if op == "library" {
             Task { [weak self] in
-                let value = await Task.detached(priority: .utility) { OfflineVoice.library(["op": "library"]) }.value
+                let system = args["system"] as? Bool == true
+                let value = await Task.detached(priority: .utility) { OfflineVoice.library(["op": "library"], system: system) }.value
                 self?.emit(id, "result", value)
             }
             return true
@@ -240,7 +242,7 @@ enum OfflineVoice {
 }
 
 extension OfflineVoice {
-    static func library(_ request: [String: String], file: URL? = nil) -> String {
+    static func library(_ request: [String: String], file: URL? = nil, system: Bool = false) -> String {
         let error = #"{"state":"error"}"#
         var command = request
         do {
@@ -271,8 +273,14 @@ extension OfflineVoice {
                 command["token"] = token
             }
             let result = try invoke(command, directory)
-            guard let object = try JSONSerialization.jsonObject(with: result) as? [String: Any],
+            guard var object = try JSONSerialization.jsonObject(with: result) as? [String: Any],
                   object["wav"] == nil else { return error }
+            if system {
+                object["system"] = AVSpeechSynthesisVoice.speechVoices().filter {
+                    $0.language.hasPrefix("en") || $0.language.hasPrefix("zh")
+                }.prefix(80).map { ["id":$0.identifier, "name":$0.name, "lang":$0.language] }
+                return String(data: try JSONSerialization.data(withJSONObject: object), encoding: .utf8) ?? error
+            }
             return String(data: result, encoding: .utf8) ?? error
         } catch { return #"{"state":"error"}"# }
     }

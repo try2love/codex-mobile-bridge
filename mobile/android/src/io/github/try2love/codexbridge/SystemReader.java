@@ -10,7 +10,10 @@ import android.os.Looper;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
+import org.json.JSONArray;
 import org.json.JSONObject;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -133,11 +136,46 @@ final class SystemReader {
             !voice.getFeatures().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED));
     }
 
+    // Called only by the library worker when the picker opens. A missing or
+    // slow system engine must not block the downloaded voices.
+    static JSONArray speakers(Context app) {
+        JSONArray list = new JSONArray();
+        CountDownLatch init = new CountDownLatch(1);
+        TextToSpeech tts = null;
+        try {
+            tts = new TextToSpeech(app.getApplicationContext(), status -> init.countDown());
+            Set<Voice> voices = init.await(1200, TimeUnit.MILLISECONDS) ? tts.getVoices() : null;
+            if (voices != null) {
+                for (Voice voice : voices) {
+                    if (!local(voice)) continue;
+                    String lang = voice.getLocale().getLanguage();
+                    if (!"zh".equals(lang) && !"en".equals(lang)) continue;
+                    String name = voice.getName();
+                    if (name == null || name.length() > 100) continue;
+                    list.put(new JSONObject().put("name", name).put("id", name)
+                            .put("lang", voice.getLocale().toLanguageTag()));
+                    if (list.length() == 80) break;
+                }
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (Exception unavailable) {
+            // Downloaded packs also work on phones without a TTS service.
+        } finally {
+            if (tts != null) tts.shutdown();
+        }
+        return list;
+    }
+
     private Voice choose() {
         Locale target = Locale.forLanguageTag(language);
         Voice preferred = engine.getDefaultVoice();
-        if (local(preferred) && preferred.getLocale().getLanguage().equals(target.getLanguage())) return preferred;
         Set<Voice> voices = engine.getVoices();
+        if (pack.startsWith("system:") && voices != null) for (Voice candidate : voices) {
+            if (local(candidate) && pack.equals("system:" + candidate.getName())
+                    && target.getLanguage().equals(candidate.getLocale().getLanguage())) return candidate;
+        }
+        if (local(preferred) && preferred.getLocale().getLanguage().equals(target.getLanguage())) return preferred;
         Voice selected = null;
         if (voices != null) for (Voice candidate : voices) {
             if (!local(candidate) || !candidate.getLocale().getLanguage().equals(target.getLanguage())) continue;
@@ -154,12 +192,13 @@ final class SystemReader {
         String id = utterance = Long.toString(++sequence);
         String failure = "error";
         try {
-            boolean selected = language.equals(selectedLanguage) && local(engine.getVoice());
+            String selection = language + ':' + pack;
+            boolean selected = selection.equals(selectedLanguage) && local(engine.getVoice());
             if (!selected) {
                 Voice voice = choose();
                 if (voice == null) failure = "noVoice";
                 else selected = engine.setVoice(voice) == TextToSpeech.SUCCESS && local(engine.getVoice());
-                selectedLanguage = selected ? language : null;
+                selectedLanguage = selected ? selection : null;
             }
             if (selected && engine.setSpeechRate(1f) == TextToSpeech.SUCCESS) {
                 synthesize(id);

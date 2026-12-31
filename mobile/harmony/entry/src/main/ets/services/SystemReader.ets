@@ -44,7 +44,7 @@ export class SystemReader {
         typeof request.lang !== 'string' || request.lang.length > 12 ||
         !Number.isFinite(request.rate) || request.rate < 0.75 || request.rate > 2) { return false; }
     clearTimeout(this.idle);
-    if (this.playing || this.language !== request.lang) { this.close(); }
+    if (this.playing || this.language !== request.lang + ':' + (request.voice ?? '')) { this.close(); }
     this.playing = request.id;
     const current = (): boolean => this.playing === request.id && valid();
     const finish = (status: string): void => {
@@ -76,13 +76,14 @@ export class SystemReader {
       const voices = (await textToSpeech.listVoices({ requestId: request.id, online: 1 }))
         .filter(voice => !voice.status || voice.status === 'INSTALLED');
       if (!current()) { return; }
-      const voice = voices.find(v => v.language.replace('_', '-') === request.lang) ??
+      const voice = voices.find(v => request.voice === 'system:' + v.language + ':' + v.person &&
+        v.language.slice(0,2) === request.lang.slice(0,2)) ?? voices.find(v => v.language.replace('_', '-') === request.lang) ??
         voices.find(v => v.language.slice(0, 2) === request.lang.slice(0, 2)) ?? voices[0];
       if (!voice) { finish('noVoice'); return; }
       const engine = await textToSpeech.createEngine({ language: voice.language, person: voice.person, online: 1 });
       if (!current()) { engine.shutdown(); return; }
       this.engine = engine;
-      this.language = request.lang;
+      this.language = request.lang + ':' + (request.voice ?? '');
     }
     const listener: textToSpeech.SpeakListener = {
       onStart: (_id: string) => {},

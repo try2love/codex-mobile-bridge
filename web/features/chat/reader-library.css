@@ -73,6 +73,7 @@ dialog.reader-library[open] {
 }
 .voice-choice[aria-pressed=false] .voice-check { visibility: hidden; }
 .voice-choice.playing .bridge-ui-icon, .voice-check { color: var(--accent); }
+.reader-library .voice-list [hidden] { display: none; }
 .voice-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .voice-name strong { font-weight: 550; display: block; }
 .voice-name small { display: block; margin-top: 3px; font-size: 12px; color: var(--muted); }

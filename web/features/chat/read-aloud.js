@@ -89,6 +89,7 @@ const ReadAloudText = (() => {
 
   function forVoice(text, voice, english) {
     const parts = split(text);
+    if (voice?.startsWith('system:')) return parts.flatMap(byLanguage).map(part=>({...part,voice}));
     if (voice !== 'pack:chaowen') return parts.map(part => ({...part,voice}));
     return parts.flatMap(byLanguage).map(part => ({...part,voice:part.lang === 'en-US' ? english : voice}));
   }
@@ -154,7 +155,8 @@ const BridgeReadAloud = (() => {
     function start() {
       const voices = synth.getVoices().filter(v => v.localService === true);
       const local = voices.filter(v => v.lang?.slice(0, 2) === lang.slice(0, 2));
-      const voice = local.find(v => v.default) || local[0] || voices.find(v => v.default) || voices[0];
+      const voice = local.find(v => 'system:'+v.voiceURI === part.voice) ||
+        local.find(v => v.default) || local[0] || voices.find(v => v.default) || voices[0];
       if (!voice) return false;
       clearTimeout(timer);
       synth.removeEventListener?.('voiceschanged', ready);
@@ -183,8 +185,8 @@ const BridgeReadAloud = (() => {
     };
   }
 
-  function preview(voice, english, speed, finish) {
-    const parts = ReadAloudText.forVoice('你好，今天我们聊点什么？ Hello, what would you like to talk about today?', voice, english);
+  function preview(voice, english, speed, finish, text) {
+    const parts = ReadAloudText.forVoice(text || '你好，今天我们聊点什么？ Hello, what would you like to talk about today?', voice, english);
     let cancel, stopped = false;
     function advance(status) {
       if (stopped) return;
@@ -435,7 +437,7 @@ const BridgeReadAloud = (() => {
         if (generation !== this.generation || this.dragging) return;
         if (!this.current()) return this.stop();
         if (result !== 'end') {
-          if (result === 'noVoice') alert(part.voice ? '该音色暂不可用，请在朗读音色中检查基础包' : '本机暂时没有可用的系统朗读声音');
+          if (result === 'noVoice') alert(part.voice?.startsWith('pack:') ? '该音色暂不可用，请在朗读音色中检查基础包' : '本机暂时没有可用的系统朗读声音');
           else if (result !== 'interrupted') alert('播放失败，点按扬声器重试');
           return this.stop();
         }

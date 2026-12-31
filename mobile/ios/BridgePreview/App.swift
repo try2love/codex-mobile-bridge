@@ -4406,7 +4406,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                         }
                     case "reading":
                         if (input["command"] as? [String: Any])?["op"] as? String == "library" {
-                            let data = OfflineVoice.library(["op":"library"])
+                            let system = (input["command"] as? [String:Any])?["system"] as? Bool == true
+                            let data = OfflineVoice.library(["op":"library"], system: system)
                             result = try JSONSerialization.jsonObject(with: Data(data.utf8)) as? [String:Any] ?? [:]
                         }
                     case "attachment":

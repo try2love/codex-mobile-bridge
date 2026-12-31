@@ -665,7 +665,7 @@
         pending = null;
         command({op:'cancel', id});
       };
-      cancel.waiting = timed && !!voice;
+      cancel.waiting = timed && voice.startsWith('pack:');
       if (result === 'timed') {
         cancel.control = (op, value) => pending?.id === id && command({op, id, value}) === 'queued';
       }

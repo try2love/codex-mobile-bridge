@@ -65,7 +65,9 @@ final class SystemReader: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDe
         }
         let available = AVSpeechSynthesisVoice.speechVoices()
         let preferred = AVSpeechSynthesisVoice(language: language)
-        guard let voice = available.first(where: { $0.identifier == preferred?.identifier })
+        let selected = available.first { "system:" + $0.identifier == (args["voice"] as? String) &&
+            $0.language.prefix(2) == language.prefix(2) }
+        guard let voice = selected ?? available.first(where: { $0.identifier == preferred?.identifier })
                 ?? available.first(where: { $0.language.prefix(2) == language.prefix(2) })
                 ?? available.first(where: { $0.language == AVSpeechSynthesisVoice.currentLanguageCode() })
         else {

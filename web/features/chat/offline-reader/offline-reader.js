@@ -35,7 +35,7 @@
     let playback;
     const send=command=>selected?host('reading',{sessionId:selected,command}):Promise.reject(Error('No session'));
     window.BridgeOfflineReading={
-      library:()=>send({op:'library'}),
+      library:system=>send({op:'library',system}),
       play(text,lang,rate,finish,clock,offset,voice,next){
         const id=String(++serial);
         playback={id,finish,clock};
@@ -55,7 +55,7 @@
               return true;
             };
           }else if(result.status!=='queued')this.receive(id,'error');
-          else if(!voice)clock?.ready?.();
+          else if(!voice?.startsWith('pack:'))clock?.ready?.();
         }).catch(()=>this.receive(id,'error'));
         return cancel;
       },

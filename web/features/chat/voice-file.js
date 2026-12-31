@@ -101,7 +101,7 @@ function openVoiceFile(op, options, {current, progress, details, finish}) {
     let state;
     try { state = JSON.parse(raw); } catch {}
     if (smart && state?.state === 'details') {
-      return details(state.wave === true, value => {
+      return details(state, value => {
         if (value) return reply(value);
         job?.cancel();
         complete('result','{"state":"cancelled"}');

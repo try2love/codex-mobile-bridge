@@ -110,7 +110,8 @@ export struct OfflinePage {
           if (action === 'reading' && session && session === this.readingSession) {
             const command = event['command'] as ArchiveObject;
             if (command['op'] === 'library') {
-              return JSON.parse(await VoiceLibrary.status(getContext(this) as common.UIAbilityContext)) as ArchiveObject;
+              return JSON.parse(await VoiceLibrary.status(getContext(this) as common.UIAbilityContext,
+                command['system'] === true)) as ArchiveObject;
             }
             const valid = (): boolean => generation === this.generation && this.foreground &&
               session === this.readingSession && OfflineShell.contains(this.controller.getUrl());

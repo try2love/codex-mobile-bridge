@@ -8,14 +8,25 @@ window.BridgeReaderVoices = (() => {
   const owner = () => window.BridgeChatSyncCache?.owner;
   const key = scope => scope?.gatewayId && scope.identity ?
     'bridge-reading:voices:' + JSON.stringify([scope.gatewayId,scope.identity]) : '';
-  const available = () => !!(window.BridgeVoiceDevice?.voiceFiles || window.BridgeOfflineReading);
   const cold = () => !!window.BridgeOfflineReading;
-  const library = () => cold() ? window.BridgeOfflineReading.library() : new Promise((resolve,reject) => {
-    const job = window.BridgeVoiceDevice?.start('library',{},(kind,raw) => {
-      try { resolve(JSON.parse(raw)); } catch { reject(Error('library')); }
+  const native = () => !!window.BridgeVoiceDevice?.voiceFiles;
+  const browser = () => !window.BridgeDeviceReading && window.speechSynthesis &&
+    !!window.SpeechSynthesisUtterance;
+  const available = () => native() || cold() || !!browser();
+  function library(system = false) {
+    if (cold()) return window.BridgeOfflineReading.library(system);
+    if (!native()) {
+      const voices = window.speechSynthesis.getVoices().filter(v=>v.localService === true)
+        .map(v=>({id:v.voiceURI,name:v.name,lang:v.lang}));
+      return Promise.resolve({state:'available',bases:[],users:[],speakers:[],system:voices});
+    }
+    return new Promise((resolve,reject) => {
+      const job = window.BridgeVoiceDevice?.start('library',{system},(kind,raw) => {
+        try { resolve(JSON.parse(raw)); } catch { reject(Error('library')); }
+      });
+      if (!job) reject(Error('library'));
     });
-    if (!job) reject(Error('library'));
-  });
+  }
   function route(container, target) {
     const root = container?.closest?.('.timeline') || container;
     if (!root || !target?.id || !target.provider) return;
@@ -63,6 +74,7 @@ window.BridgeReaderVoices = (() => {
   }
   function installed(data,voice) {
     if (!voice) return true;
+    if (voice.startsWith('system:')) return data.system?.some(v=>'system:'+v.id === voice);
     const [type,id,user] = voice.split(':');
     if (type !== 'pack') return false;
     const base = id === 'user' ? data.users.find(item => item.id === user)?.base : id;
@@ -73,6 +85,7 @@ window.BridgeReaderVoices = (() => {
     if (!available()) return;
     const voice = resolve(root);
     if (!voice) return;
+    if (voice.startsWith('system:')) return {voice};
     const choose = library => ({
       voice:installed(library,voice) ? voice : '',
       english:library.speakers?.length ? 'pack:kokoro:0' : '',

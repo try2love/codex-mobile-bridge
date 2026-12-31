@@ -181,6 +181,7 @@ final class VoiceLibrary {
                     }
                 }
                 JSONObject response = VoiceModel.call(app, command);
+                if (op.equals("library") && item.optBoolean("system")) response.put("system", SystemReader.speakers(app));
                 if (export && "exported".equals(response.optString("state"))) {
                     try (InputStream in = new FileInputStream(input);
                          OutputStream out = app.getContentResolver().openOutputStream(uri)) {

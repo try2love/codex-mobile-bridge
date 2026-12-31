@@ -1,10 +1,12 @@
 import { common } from '@kit.AbilityKit';
 import { audio } from '@kit.AudioKit';
+import { textToSpeech } from '@kit.CoreSpeechKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import cloud from 'libbridge_cloud.so';
 
 export interface LibraryRequest {
+  system?: boolean;
   op: string;
   id: string;
   base?: string;
@@ -33,8 +35,15 @@ interface PrepareTask {
   text: string;
 }
 
+interface SystemVoice {
+  id: string;
+  lang: string;
+  name: string;
+}
+
 interface LibraryStatus {
   state: string;
+  system?: SystemVoice[];
 }
 
 interface Phrase {
@@ -49,8 +58,21 @@ export class VoiceLibrary {
   private respond: ((payload: string) => void) | undefined = undefined;
   private root: string = '';
 
-  static status(context: common.UIAbilityContext): Promise<string> {
-    return cloud.runVoice('{"op":"library"}', context.filesDir + '/voice-v1');
+  static async status(context: common.UIAbilityContext, system: boolean = false): Promise<string> {
+    const value = await cloud.runVoice('{"op":"library"}', context.filesDir + '/voice-v1');
+    if (!system) { return value; }
+    try {
+      const data = JSON.parse(value) as LibraryStatus;
+      const installed = await textToSpeech.listVoices({ requestId: Date.now().toString(), online: 1 });
+      const speakers: SystemVoice[] = [];
+      for (const voice of installed) {
+        if (voice.status && voice.status !== 'INSTALLED') { continue; }
+        speakers.push({ id:voice.language + ':' + voice.person, name:voice.description, lang:voice.language });
+        if (speakers.length >= 80) { break; }
+      }
+      data.system = speakers;
+      return JSON.stringify(data);
+    } catch { return value; }
   }
 
   command(context: common.UIAbilityContext, value: string, visible: () => boolean, touch: () => boolean,
@@ -112,7 +134,7 @@ export class VoiceLibrary {
     const id = request.id;
     const op = request.op;
     if (op === 'library') {
-      VoiceLibrary.status(context).then((value: string) => {
+      VoiceLibrary.status(context,request.system).then((value: string) => {
         send('result', value);
       }).catch(() => { send('error', 'unavailable'); });
       return true;

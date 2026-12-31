@@ -274,6 +274,7 @@ final class OfflinePages {
       JSONObject command=input.getJSONObject("command");
       if("library".equals(command.optString("op"))){
        JSONObject library=VoiceModel.call(owner,new JSONObject().put("op","library"));
+       if(command.optBoolean("system"))library.put("system",SystemReader.speakers(owner));
        owner.runOnUiThread(()->{if(current(item)&&item.visibility==visibility&&session.equals(item.sessionId))reply(item,id,library);});
       }else owner.runOnUiThread(()->{
        if(!current(item)||item.visibility!=visibility||!session.equals(item.sessionId))return;

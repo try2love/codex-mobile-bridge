@@ -1,11 +1,31 @@
 'use strict';
 
+// System engines sometimes return the same speaker once per locale. A locale
+// by itself is not a distinct voice. Keep the saved identifier when possible.
+function readerSystemVoices(items, current) {
+  const voices = new Map();
+  const language = /^(?:中文|普通话|简体中文|繁[体體]中文|英语|英文|英語|汉语|國語|Chinese|Mandarin|English|zh|en)(?:[ （(_-].*|简体|繁[体體]|ZH)?$/iu;
+  const locale = document.documentElement.lang;
+  const used = new Set();
+  for (const {id,name,lang} of items || []) {
+    if (!id || !name || used.has(id) || id.length > 180 || !/^(zh|en)([-_]|$)/i.test(lang)) continue;
+    const label = name.trim();
+    if (!label || label === lang || language.test(label)) continue;
+    used.add(id);
+    const key = label.toLowerCase(), old = voices.get(key);
+    if (!old || 'system:'+id === current || (lang === locale && 'system:'+old.id !== current))
+      voices.set(key,{id,name:label});
+  }
+  return [...voices.values()].sort((a,b)=>a.name.localeCompare(b.name));
+}
+
 // Single picker shared by Settings and the playback strip. Only Done changes
 // playback preferences. Imports, exports and removal need a native confirmation.
 function openReaderLibrary({root,apply,library,route,current,choices,owner,online,save,selected,installed}) {
   const t = BridgeI18n.t;
   const reader = window.BridgeReadAloud;
   const editable = online && !!owner;
+  const canManage = online && !!window.BridgeVoiceDevice?.voiceFiles;
   const node = (tag,cls,text) => {
     const el = document.createElement(tag);
     if (cls) el.className = cls;
@@ -36,6 +56,7 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
     scope.add(new Option(t(label),key));
   }
   if (editable) scope.value = route ? 'chat' : 'default';
+  scope.hidden = !scope.options.length;
   const speed = node('select');
   speed.setAttribute('aria-label',t('朗读倍速'));
   for (const rate of reader.rates) speed.add(new Option(rate+'×',String(rate)));
@@ -68,6 +89,16 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
   header.append(cancel,node('h2','',t('朗读音色')),done);
   const controls = node('div','voice-controls');
   const preview = button('试听',()=>audition(voice));
+  const sampleText = node('input');
+  sampleText.placeholder = t('自定义试听文本');
+  sampleText.setAttribute('aria-label',sampleText.placeholder);
+  sampleText.maxLength = 120;
+  sampleText.onkeydown = event => {
+    if (event.key === 'Enter' && !event.isComposing) {
+      sampleText.blur();
+      audition(voice);
+    }
+  };
   const inherit = button('跟随上级设置',()=>{
     if (!alive() || !save(root,scope.value,null)) return;
     document.dispatchEvent(new Event('bridge-reader-saved'));
@@ -118,8 +149,8 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
     stopAudio = reader.preview(id,data.speakers.length ? 'pack:kokoro:0' : '',Number(speed.value),status=>{
       if (!alive() || sampleEpoch !== epoch) return;
       target?.classList.remove('playing');
-      notice(status === 'end' ? '' : id ? '试听失败，请检查音色和基础包' : '本机暂时没有可用的系统朗读声音');
-    });
+      notice(status === 'end' ? '' : id.startsWith('pack:') ? '试听失败，请检查音色和基础包' : '本机暂时没有可用的系统朗读声音');
+    },sampleText.value.trim());
   }
   function row(title,detail,...actions) {
     const entry = node('div','voice-row');
@@ -142,26 +173,54 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
   }
   const baseNames = {chaowen:'轻量中文 · 超文',kokoro:'Kokoro',zipvoice:'ZipVoice'};
   const baseLabel = id => t(baseNames[id] || id);
-  function installButton(id) {
-    return button('下载',()=>run('acquire',{base:id}),'acquire');
+  function installButton(id, target) {
+    return button('下载',()=>run('acquire',{base:id},target),'acquire');
   }
   function local() {
+    list.append(sampleText);
+    const system = readerSystemVoices(data.system,voice);
+    if (data.users.length + data.speakers.length + system.length > 10) {
+      const search = node('input');
+      search.type = 'search';
+      search.placeholder = t('搜索音色');
+      search.setAttribute('aria-label',search.placeholder);
+      search.oninput = () => {
+        const query = search.value.toLowerCase().trim();
+        for (const item of list.querySelectorAll('.voice-choice,.voice-row')) {
+          item.hidden = !item.textContent.toLowerCase().includes(query);
+        }
+      };
+      list.append(search);
+    }
     choice('',t('跟随系统'),t('本机朗读'));
     for (const item of data.users) {
       const text = item.base === 'zipvoice' ? t('参考音色') : t('自定义音色');
       if (base(item.base)?.ready) choice('pack:user:'+item.id,item.name,text);
-      else if (online && base(item.base)) row(item.name,t('需下载')+' '+baseLabel(item.base)+' · '+bytes(base(item.base).bytes),installButton(item.base));
+      else if (online && base(item.base)) row(item.name,t('需下载')+' '+baseLabel(item.base)+' · '+bytes(base(item.base).bytes),
+        installButton(item.base,'pack:user:'+item.id));
     }
     if (base('chaowen')?.ready) choice('pack:chaowen',baseLabel('chaowen'),t('英文使用其他本机音色'));
+    for (const item of system) choice('system:'+item.id,item.name,t('系统音色'));
     data.speakers.forEach((name,index)=>choice('pack:kokoro:'+index,name.replaceAll('_',' '),'Kokoro'));
-    if (online && !data.users.length && !data.bases.some(item=>item.ready)) {
+    if (canManage && !data.users.length && !data.bases.some(item=>item.ready)) {
       list.append(button('浏览离线音色',()=>show('discover')));
     }
   }
-  function details(wave, submit) {
+  function details({wave,options}, submit) {
     list.inert = false;
     list.replaceChildren();
     info.textContent = '';
+    if (Array.isArray(options) && options.length) {
+      const selection = node('select');
+      selection.setAttribute('aria-label', t('选择音色'));
+      options.forEach((label, i) => selection.add(new Option(label,String(i))));
+      list.append(node('h3','',t('选择音色')),selection,
+        button('取消',()=>submit(null)),button('导入',()=>{
+          list.inert = true;
+          submit({choice:selection.selectedIndex});
+        }));
+      return;
+    }
     const name = node('input');
     name.placeholder = t('音色名称');
     name.maxLength = 48;
@@ -177,8 +236,8 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
     });
     list.append(button('取消',()=>submit(null)),accept);
   }
-  function run(op,args) {
-    if (!alive() || busy || !online) return;
+  function run(op,args,target) {
+    if (!alive() || busy || !canManage) return;
     halt();
     lock(true);
     notice('等待本机确认…');
@@ -195,13 +254,13 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
           const added = result.user ? 'pack:user:'+result.user :
             result.installed === 'chaowen' ? 'pack:chaowen' : result.installed === 'kokoro' ? 'pack:kokoro:0' : '';
           if (op !== 'erase') tab = 'local';
-          void refresh(added,result.existing);
+          void refresh(target || added,result.existing);
           return;
         }
         show(tab);
         const errors = {cancelled:'',exported:'音色已导出',wave:'请选择 2 到 10 秒的清晰 WAV 录音',
           words:'请检查录音原文',name:'请检查音色名称',busy:'已有下载任务，请稍后重试',full:'音色库已满',
-          expired:'请重新读取链接',mismatch:'音色包与当前引擎不兼容'};
+          duplicate:'已有同名音色，请换个名称',expired:'请重新读取链接',mismatch:'音色包与当前引擎不兼容'};
         notice(errors[state] ?? (op === 'acquire' ? '下载失败，请检查连接后重试' : '无法处理此音色文件'));
       }
     });
@@ -238,12 +297,15 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
   async function refresh(added,existing) {
     lock(true);
     try {
-      const result = await library();
+      const result = await library(true);
       if (!alive()) return close();
       if (result?.state !== 'available') throw Error();
       data = result;
       show(tab);
-      if (added && installed(data,added)) audition(added);
+      if (added && installed(data,added)) {
+        audition(added);
+        list.querySelector('.voice-choice[aria-pressed=true]')?.scrollIntoView({block:'nearest'});
+      }
       else if (added) notice('下载对应基础包后即可试听');
       else if (!installed(data,voice)) { voice = ''; check(); notice('所选音色不可用，已改用系统朗读'); }
       if (existing) notice('此音色已在本机');
@@ -254,7 +316,7 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
     }
   }
   for (const [key,title] of Object.entries({local:'已安装',discover:'发现',mine:'管理'})) {
-    if (key !== 'local' && !online) continue;
+    if (key !== 'local' && !canManage) continue;
     const item = button(title,()=>show(key));
     item.dataset.tab = key;
     tabs.append(item);
