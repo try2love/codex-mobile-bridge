@@ -1250,6 +1250,8 @@ test('voice library previews without saving and reads a selected pack in the sam
   const open=strip.getByRole('button',{name:'朗读音色'});
   await open.click();
   const dialog=page.locator('.reader-library');
+  const title=dialog.locator('.picker-head h2');
+  expect(await title.evaluate(el=>el.offsetHeight < 2*parseFloat(getComputedStyle(el).fontSize))).toBe(true);
   const sample=dialog.getByRole('button',{name:/Sample/});
   await sample.click();
   await expect(sample).toHaveAttribute('aria-pressed','true');

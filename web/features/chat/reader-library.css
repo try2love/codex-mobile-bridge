@@ -41,6 +41,8 @@ dialog.reader-library[open] {
 .reader-library button.plain { background: transparent; color: var(--accent); border: 0; white-space: nowrap; }
 .reader-library button.plain:active { background: var(--raised); }
 .reader-library .picker-head .plain { color: var(--muted); }
+.reader-library .picker-head button { flex: none; width: auto; }
+.reader-library .picker-head .primary { padding-inline: 16px; }
 .reader-library .voice-tabs { margin: 0 18px; gap: 18px; border-bottom: 1px solid var(--line); }
 .voice-tabs:has(:only-child) { display: none; }
 .voice-tabs button.plain {
@@ -56,7 +58,7 @@ dialog.reader-library[open] {
 .voice-list > :is(input,textarea,select) { width: 100%; margin-block: 5px; }
 .voice-source { margin: 4px 0 10px; gap: 2px; }
 .voice-source input { flex: 1; }
-.reader-library .voice-choice {
+.reader-library button.voice-choice {
   color: var(--text);
   width: 100%;
   text-align: start;
