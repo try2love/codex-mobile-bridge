@@ -2725,6 +2725,17 @@ test('cold CreationModelPicker outage shows truthful refresh guidance instead of
  picker.dispose();
 });
 
+test('read-only Antigravity chat starts only the disconnected source on an explicit tap',async()=>{
+ const {view}=fixture(),calls=[];
+ await view.choose('antigravity');await view.open('a');
+ view.startAntigravity=surface=>calls.push(surface);
+ view.clientStates=[{id:'antigravity',enabled:true,runtimes:[{id:'app',connected:true},{id:'ide',connected:false}]}];
+ view.applyDetail({session:{id:'a',title:'AGY',readOnly:true,surfaceDirKey:'ide'},readOnly:true,messages:[]});
+ assert.deepEqual(calls,[]);assert.equal(view.notice.hidden,false);
+ assert.match(view.notice.textContent,/启动 IDE/);await view.notice.lastChild.onclick();assert.deepEqual(calls,['ide']);
+ view.state.surfaceDirKey='app';view.renderNotice();assert.doesNotMatch(view.notice.textContent,/退出 App|启动 App/);
+ view.state.surfaceDirKey='cli';view.renderNotice();assert.doesNotMatch(view.notice.textContent,/启动 CLI/);
+});
 test('antigravity liveProgressStrip renders active focus and steps checklist, preserves open state, and hides when idle or stale',async()=>{
  const ui=fixture(),view=ui.view;await view.choose('antigravity');await view.open('a');
  const activeDetail={

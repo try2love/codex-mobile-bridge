@@ -847,6 +847,15 @@ class DesktopSessionsView {
   renderNotice(){
     if(this.resumeAttempt){const message=this.resumeAttempt.waitingNetwork?'正在等待网络恢复…':'正在接续原会话…';this.setStatus(message);this.notice.textContent=BridgeI18n.t(message);this.notice.hidden=false;return;}
     if(this.detailFailure){this.notice.textContent=BridgeI18n.t(this.detailFailure);this.notice.append(this.readRetry);this.notice.hidden=false;return;}
+    if(this.provider==='antigravity'&&this.state?.readOnly&&this.startAntigravity&&!this.previewOnly&&!window.OfflineChatReader?.enabled){
+      const surface=this.state.surfaceDirKey,client=this.clientStates?.find(c=>c.id===this.provider);
+      const control=ClientLifecycle.antigravityControl(client,surface);
+      if(control?.payload.operation==='start'){
+        this.notice.textContent=BridgeI18n.t('本机历史（只读）');
+        const button=this.button(control.label,()=>this.startAntigravity(surface));
+        this.notice.append(button);this.notice.hidden=false;return;
+      }
+    }
     const resumable=this.canResume();this.notice.textContent=BridgeI18n.t(this.detailNotice||(resumable?'可先阅读聊天历史；继续时将恢复原会话。':''));this.notice.hidden=!this.detailNotice&&!resumable;if(resumable)this.notice.append(this.resumeButton);}
   sendingHere(target=this.sendingTarget){return !!target&&target.provider===this.provider&&target.sid===this.sid&&target.gateway===this.draftGateway&&target.account===(this.draftScope?.account||'');}
   canReference(){

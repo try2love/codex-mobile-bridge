@@ -16,6 +16,18 @@ from bridge.clients.errors import BridgeUnavailable
 from bridge.platforms import antigravity_lifecycle as native
 
 
+class CliServiceTests(unittest.TestCase):
+    def test_launch_only_if_the_cli_advertises_service_commands(self):
+        with patch.object(native.subprocess, 'run') as run:
+            run.return_value = SimpleNamespace(returncode=0, stdout=b'--no-server Start and stop local server')
+            with self.assertRaises(ValueError):
+                native.cli_service({'executable': 'agy'}, 'start')
+            self.assertEqual([call.args[0] for call in run.call_args_list], [['agy', '--help']])
+            run.return_value.stdout = b'  server  Manage CLI server (start, status, stop, restart, run)'
+            native.cli_service({'executable': 'agy'}, 'start')
+            self.assertEqual(run.call_args.args[0], ['agy', 'server', 'start'])
+
+
 class NativeIdleTests(unittest.TestCase):
     def setUp(self):
         self.cli = AntigravityCli()
@@ -215,6 +227,22 @@ class ProcessScopeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 native.bind_server(plan, {'identity': self.rows[42]})
             self.platform.quit_application.assert_not_called()
+
+    def test_explicit_quit_ignores_a_separate_instance_but_account_switch_still_refuses_it(self):
+        self.rows[43] = {'pid': 43, 'parent': 1, 'image': 'another-app', 'birth': 'three'}
+        self.pids.append(43)
+        with patch.object(native.sys, 'platform', 'darwin'):
+            with self.assertRaises(ValueError):
+                self.prepare()
+            plan = native.prepare(self.descriptor, surface='app')
+            self.assertEqual(plan['writers'], {41, 42})
+            native.bind_server(plan, {'identity': self.rows[42]})
+            with self.assertRaises(ValueError):
+                native.bind_server(plan, {'identity': self.rows[43]})
+            self.platform.quit_application.side_effect = lambda *a, **kw: self.pids.__setitem__(slice(None), [43])
+            native.stop(plan)
+            self.platform.quit_application.assert_called_once_with(str(self.exe), pids=[41])
+            self.assertEqual(self.pids, [43])
 
     def test_cli_ide_or_unrelated_server_does_not_join_app_tree(self):
         for image in ('agy', 'Antigravity IDE', 'language_server_other'):

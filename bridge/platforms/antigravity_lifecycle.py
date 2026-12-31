@@ -1,9 +1,10 @@
-"""Normal exit and restart of one verified Antigravity GUI, never by name."""
+"""Explicit lifecycle operations on a verified Antigravity installation."""
 import math
 import os
 from pathlib import Path
 import shlex
 import signal
+import subprocess
 import sys
 import time
 
@@ -11,6 +12,7 @@ from bridge.platforms import desktop
 from bridge.platforms.antigravity import (
     IncompleteLoginInventory,
     _candidates,
+    _daemon_hub_token,
     _exiting_helper_state,
     _file_identity,
     _flag,
@@ -202,8 +204,53 @@ def _same_exiting_process(pid, expected):
             {k: v for k, v in expected.items() if k not in ignore})
 
 
-def prepare(descriptor):
-    """All shared-login writers must belong to a single discovered GUI tree."""
+def selected_installation(descriptor, surface):
+    configured = descriptor.get('installations', {}).get(surface, {})
+    found = installation(configured.get('discoveryPath') or configured.get('application', ''))
+    if (not found or found.get('surface') != surface or not found.get('executable')
+            or found['executable'] != configured.get('executable')):
+        raise ValueError('Antigravity 安装已变化，请重新扫描')
+    return found
+
+
+def cli_service(found, action, target=None):
+    """Control only the standalone local server, never a terminal or embedded hub."""
+    executable = Path(found['executable'])
+    if action == 'stop':
+        server = target['identity']
+        if (Path(server['image']).resolve() != executable.resolve()
+                or _daemon_hub_token(Path.home(), 'antigravity-cli', server['pid'], shared_cli=True) != target['token']
+                or _identity(server['pid']) != server):
+            raise ValueError('无法核验独立的 CLI 服务，请在电脑端处理')
+    elif action != 'start':
+        raise ValueError('Antigravity 操作无效')
+    try:
+        options = dict(cwd=Path.home(), stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        if action == 'start':
+            # Older CLIs may interpret an unknown subcommand as a prompt.
+            help_text = subprocess.run([str(executable), '--help'], timeout=5,
+                                       stdout=subprocess.PIPE, **options)
+            if help_text.returncode or not any(
+                    line.split()[:1] == [b'server'] and b'start' in line and b'stop' in line
+                    for line in help_text.stdout.splitlines()):
+                raise ValueError('CLI 服务操作失败，请在电脑检查登录和本地服务支持')
+        result = subprocess.run([str(executable), 'server', action], timeout=20, stdout=subprocess.DEVNULL, **options)
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError('未能确认 CLI 服务状态，请刷新后检查') from None
+    if result.returncode:
+        raise ValueError('CLI 服务操作失败，请在电脑检查登录和本地服务支持')
+
+
+def launch(found):
+    if found['surface'] == 'cli':
+        return cli_service(found, 'start')
+    options = {'environment_unset': _APPIMAGE_UNSET_ENV} if sys.platform == 'linux' else {}
+    desktop(sys.platform).start(Path(found['executable']), Path.home(), {}, **options)
+
+
+def prepare(descriptor, *, surface=None):
+    """A login switch requires all writers. An explicit quit targets one GUI tree."""
     pids = login_processes()
     if not pids:
         return None
@@ -211,7 +258,7 @@ def prepare(descriptor):
     candidates = []
     for configured in descriptor.get('installations', {}).values():
         found = installation(configured.get('application', ''))
-        if not found or found['surface'] not in ('app', 'ide'):
+        if not found or found['surface'] not in ('app', 'ide') or surface and found['surface'] != surface:
             continue
         if sys.platform == 'linux' and found.get('packageType') == 'appimage':
             for pid, row in rows.items():
@@ -254,6 +301,16 @@ def prepare(descriptor):
         raise ValueError(UNSCOPED)
     chosen = candidates[0]
     pid, found = chosen['pid'], chosen['installation']
+    if surface:
+        # Independent applications may stay open. Only the GUI and its
+        # descendants can be bound to the service used for the idle check.
+        scoped = {pid}
+        while True:
+            more = {p for p, row in rows.items() if row.get('parent') in scoped} - scoped
+            if not more:
+                break
+            scoped.update(more)
+        pids = scoped
     for writer in pids:
         current, seen = writer, set()
         while current != pid:
@@ -275,6 +332,8 @@ def prepare(descriptor):
             'writers': set(pids), 'imageIdentity': _file_identity(Path(found['executable'])),
             'arguments': chosen['arguments'], 'environment': chosen['environment'],
             'environmentUnset': chosen['environment_unset'], 'runtimeMode': chosen['runtime_mode']}
+    if surface:
+        plan['otherWriters'] = set(rows) - scoped
     verify(plan)
     return plan
 
@@ -282,7 +341,7 @@ def prepare(descriptor):
 def verify(plan):
     if not _installation_intact(plan):
         raise ValueError(CHANGED)
-    if set(login_processes()) != plan['writers']:
+    if set(login_processes()) != plan['writers'] | plan.get('otherWriters', set()):
         raise ValueError(CHANGED)
     for pid, row in plan['processes'].items():
         if identity(pid) != row:
@@ -323,7 +382,7 @@ def bind_server(plan, target):
 
 
 def stop(plan):
-    """Submit exactly one normal quit, then require every login writer to exit."""
+    """Submit exactly one normal quit, then require every scoped writer to exit."""
     verify(plan)
     pid, found = plan['pid'], plan['installation']
     native = desktop(sys.platform)
@@ -358,6 +417,7 @@ def stop(plan):
                 raise
             time.sleep(.2)
             continue
+        remaining -= plan.get('otherWriters', set())
         if not remaining:
             return
         if remaining - plan['writers']:

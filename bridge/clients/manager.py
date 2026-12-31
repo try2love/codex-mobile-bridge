@@ -4125,6 +4125,7 @@ class DesktopSessions:
                     'name': 'Antigravity',
                     'installed': installed,
                     'description': '管理 Antigravity App、CLI 和 IDE 的聊天、模型与审批。',
+                    'runtimes': self._antigravity_runtimes(status.get('connectedSurfaces', {})) if enabled else [],
                     'enabled': enabled,
                     'configured': installed,
                     'connected': connected,
@@ -5202,13 +5203,42 @@ class DesktopSessions:
             Workspace(root)
         return DesktopWorkspace(self, provider, sid, root, history_path=history_path, epoch=epoch)
 
+    def _antigravity_runtimes(self, connected):
+        installs = self._descriptor('antigravity').get('installations', {})
+        if (not self.gateway_running or not installs
+                or self.adapters['antigravity'].home != Path.home().resolve()):
+            return []
+        return [{'id': key, 'connected': connected[key]} for key in ('app', 'ide', 'cli')
+                if key in installs and key in connected]
+
+    def antigravity_runtime(self, value):
+        surface, operation = value.get('surface'), value.get('operation')
+        if (set(value) != {'action', 'surface', 'operation'} or value['action'] != 'antigravity-runtime'
+                or surface not in ('app', 'ide', 'cli') or operation not in ('start', 'stop')):
+            raise ValueError('Antigravity 操作无效')
+        self._require_client_settings()
+        with self.client_lock, self._changing('antigravity'):
+            self.require_enabled('antigravity')
+            self._require_login_idle('antigravity')
+            if not self.gateway_running or 'antigravity' not in self.adapters:
+                raise ValueError('尚未发现 Antigravity')
+            adapter = self.adapters['antigravity']
+            try:
+                return adapter.control_runtime(self._descriptor('antigravity'), surface, operation)
+            finally:
+                self.client_cache = None
+
     def antigravity_management(self, value):
         adapter = self.adapters.get('antigravity')
         if adapter is None:
             raise ValueError('尚未发现 Antigravity')
         operation = value.get('operation', 'list')
         if operation == 'list' and set(value) <= {'action', 'operation'}:
-            return {**adapter.management(), 'enabled': self.enabled('antigravity')}
+            result = adapter.management()
+            enabled = self.enabled('antigravity')
+            connected = {row['id']: row['connected'] for row in result['surfaces']}
+            return {**result, 'enabled': enabled,
+                    'runtimes': self._antigravity_runtimes(connected) if enabled else []}
         surface, sid = value.get('surface'), value.get('sessionId')
         row = adapter.store.resolve_session(sid)
         if row is None or surface != row['surfaceDirKey']:
@@ -5298,6 +5328,8 @@ class DesktopSessions:
                     raise ValueError('当前接入请在原客户端登录')
                 return self.open_login_client(value.get('provider'))
             return self.client_accounts(value.get('provider'), value)
+        if action == 'antigravity-runtime':
+            return self.antigravity_runtime(value)
         if action == 'antigravity-management':
             return self.antigravity_management(value)
         if action == 'account':

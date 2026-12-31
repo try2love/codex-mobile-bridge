@@ -194,6 +194,29 @@ class AntigravityDiscoveryTests(unittest.TestCase):
             self.assertIs(native._identity(123), identity)
         force_exit.return_value.identity.assert_called_once_with(123)
 
+    def test_standalone_cli_server_requires_its_own_record_and_listener(self):
+        image = self.cli()
+        root = self.home/'.gemini/antigravity-cli'
+        (root/'daemon').mkdir(parents=True)
+        record = root/'daemon/cli-server.json'
+        (root/'cli.log').write_text('Language server listening on loopback port at 12346 for local HTTP (SDK/gRPC)\n')
+        args = [str(image), 'server', 'run']
+        for pid in (None, 321, 123):
+            if pid is not None:
+                record.write_text(json.dumps({'pid': pid, 'csrfToken': 'c'*32}))
+            if pid == 123:
+                value, port = self.target(image, args, surface='cli')
+                self.assertEqual((port, value['surface']), (12346, 'cli'))
+            else:
+                with self.assertRaises(ValueError):
+                    self.target(image, args, surface='cli')
+        for wrong in ([str(image)], [str(image), '--hub'], [*args, '--app_data_dir=antigravity'],
+                      [str(image), '--prompt', 'server', 'run']):
+            with self.assertRaises(ValueError):
+                self.target(image, wrong, surface='cli')
+        with self.assertRaises(ValueError):
+            self.target(image, args, surface='cli', listener=False)
+
     def test_official_app_and_ide_hub_use_their_native_ls_listener(self):
         _, image = self.bundle()
         log = self.home/'Library/Logs/Antigravity/language_server.log'

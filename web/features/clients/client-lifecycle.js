@@ -62,6 +62,15 @@ const ClientLifecycle=(()=>{
       disabled:blocked||!!starting||running!==true
     }));
   }
+  function antigravityControl(client,surface){
+    const target=client?.enabled&&client.runtimes?.find(row=>row.id===surface);
+    const names={app:['启动 App','退出 App'],ide:['启动 IDE','退出 IDE'],cli:['启动 CLI 服务','停止 CLI 服务']};
+    if(!target||!Object.hasOwn(names,surface)||typeof target.connected!=='boolean')return null;
+    return {label:names[surface][Number(target.connected)],
+      notice:result=>target.connected?(result.connected?'已请求退出，请刷新状态':'已退出'):
+        result.connected?'原生服务已连接':'已请求启动，请稍后刷新状态',
+      payload:{action:'antigravity-runtime',surface,operation:target.connected?'stop':'start'}};
+  }
   function connectWsl(client,operation,options){
     if(!connection(client).canConnectWsl)return Promise.resolve();
     const payload={provider:client.kind==='wsl-claude-cli'?'claude':'codex',entry:client.id,action:'connect'};
@@ -263,6 +272,6 @@ const ClientLifecycle=(()=>{
       dialog.addEventListener('cancel',event=>{event.preventDefault();finish(null);});dialog.addEventListener('close',()=>{dialog.remove();resolve(choice);},{once:true});document.body.append(dialog);dialog.showModal();cancel.focus();
     });
   }
-  return {componentStatus,chooseComponentUpdate,chooseDisable,chooseForce,chooseInitialize,mountConnectionModes,confirmConnectionMode,connectionModes,connectionModeLabel,initializationFields,codexInitialization,connection,connectWsl,wslDiscovery,request,toggleRequest,failure,failureMessage,retryLabel,reconcile,sessionNotice};
+  return {componentStatus,chooseComponentUpdate,chooseDisable,chooseForce,chooseInitialize,mountConnectionModes,confirmConnectionMode,connectionModes,connectionModeLabel,initializationFields,codexInitialization,connection,antigravityControl,connectWsl,wslDiscovery,request,toggleRequest,failure,failureMessage,retryLabel,reconcile,sessionNotice};
 })();
 if(typeof module!=='undefined')module.exports={...ClientLifecycle,ClientIdentity};

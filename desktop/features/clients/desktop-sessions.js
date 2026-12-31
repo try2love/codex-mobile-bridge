@@ -870,6 +870,7 @@ class DesktopConnectionsPanel {
     const node=(tag,text,cls='')=>{const n=document.createElement(tag);n.className=cls;if(text!==undefined){if(tag!=='option')n.dataset.i18n=text;n.textContent=BridgeI18n.t(text);}return n;};
     root.className='accounts-panel';root.dataset.antigravityManagement='';root.dataset.clientPane='sessions';
     const heading=node('div',undefined,'accounts-toolbar'),refresh=node('button','重新加载');refresh.type='button';heading.append(node('h3','会话设置'),refresh);
+    const runtime=node('button');runtime.type='button';heading.append(runtime);
     const status=node('p',undefined,'account-muted'),error=node('p',undefined,'error'),plugin=node('p',undefined,'account-muted');status.setAttribute('role','status');error.setAttribute('role','alert');
     const form=node('div',undefined,'cli-access-form'),field=(title,control)=>{const label=node('label');label.append(node('span',title),control);form.append(label);control.dataset.i18nAriaLabel=title;control.setAttribute('aria-label',BridgeI18n.t(title));return label;};
     const source=node('select'),session=node('select'),permission=node('select'),modelRoot=node('div');field('会话来源',source);field('聊天',session);form.append(modelRoot);
@@ -884,6 +885,9 @@ class DesktopConnectionsPanel {
     picker.manualModel.dataset.i18nPlaceholder='完整原生模型标识，例如 MODEL_PLACEHOLDER_M525';picker.manualModel.placeholder=BridgeI18n.t(picker.manualModel.dataset.i18nPlaceholder);
     const render=()=>{
       const origin=currentSource(),row=currentSession(),enabled=value?.enabled===true;
+      const action=ClientLifecycle.antigravityControl(value,source.value);
+      runtime.hidden=!action;runtime.disabled=!action||busy||stale;
+      runtime.textContent=action?BridgeI18n.t(action.label):'';
       status.textContent=BridgeI18n.t(busy?'正在读取配置…':origin?(origin.historyAvailable?'本机历史可用':'未发现本机历史')+' · '+(origin.connected?'原生服务已连接':'原生服务未连接'):'');
       const routing=origin?.id==='cli'||origin?.id==='ide';
       permissionField.hidden=savePermission.hidden=help.hidden=!routing;
@@ -901,6 +905,17 @@ class DesktopConnectionsPanel {
     const run=async task=>{if(busy)return;busy=true;error.textContent='';render();let ok=false;try{await task();ok=true;}catch(e){stale=true;error.textContent=BridgeI18n.t(e.message);}finally{busy=false;render();}return ok;};
     const reload=async()=>{if(await run(read))await selectSource();};
     refresh.onclick=reload;source.onchange=selectSource;session.onchange=selectSession;permission.onchange=render;
+    runtime.onclick=async()=>{
+      const action=ClientLifecycle.antigravityControl(value,source.value);
+      if(runtime.disabled||!action)return;
+      const stop=action.payload.operation==='stop';
+      if(stop&&!window.confirm(BridgeI18n.t('确认{action}？请先保存工作。').replace('{action}',BridgeI18n.t(action.label))))return;
+      if(await run(async()=>{
+        const result=await this.api.desktopSessions(action.payload);
+        this.feedback(BridgeI18n.t(action.notice(result)));
+        await read();
+      }))await selectSource();
+    };
     const save=async operation=>{const button=operation==='settings'?saveModel:savePermission;if(button.disabled)return;const choice=operation==='settings'?picker.selection():{mode:permission.value};if(await run(async()=>{const result=await this.api.desktopSessions({action:'antigravity-management',operation,surface:source.value,sessionId:session.value,id:crypto.randomUUID(),...choice});if(result.status!=='accepted')throw Error(result.message||'配置结果待核对，请重新加载');await read();this.feedback(BridgeI18n.t('配置已保存'));}))await selectSource();};
     saveModel.onclick=()=>save('settings');savePermission.onclick=()=>save('access');
     this.managementPages.set(client.id,{open:reload});render();

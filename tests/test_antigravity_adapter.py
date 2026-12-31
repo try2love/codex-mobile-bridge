@@ -339,6 +339,36 @@ class AntigravitySafetyTests(unittest.TestCase):
         self.assertEqual(local_file_path('file:///tmp/a%2520b', windows=False), '/tmp/a%20b')
         self.assertEqual(local_file_path('file://elsewhere/tmp/data', windows=False), '')
 
+    def test_runtime_respects_source_active_work_and_normal_quit(self):
+        from bridge.platforms import antigravity_lifecycle as lifecycle
+        adapter = self.adapter()
+        app = {'surface': 'app', 'application': '/app', 'executable': '/app/bin'}
+        descriptor = {'installations': {'app': app, 'ide': {**app, 'surface': 'ide'}}}
+        plan = {'installation': app}
+        with mock.patch.object(Path, 'home', return_value=self.home), \
+                mock.patch.object(lifecycle, 'installation', return_value=app), \
+                mock.patch.object(lifecycle, 'launch') as launch, \
+                mock.patch.object(adapter.cli, 'available', return_value=False) as available:
+            with self.assertRaises(ValueError):
+                adapter.control_runtime(descriptor, 'ide', 'start')
+            self.assertFalse(adapter.control_runtime(descriptor, 'app', 'start')['connected'])
+            available.return_value = True
+            self.assertTrue(adapter.control_runtime(descriptor, 'app', 'start')['connected'])
+            launch.assert_called_once_with(app)
+            with mock.patch.object(lifecycle, 'prepare', return_value=plan), \
+                    mock.patch.object(lifecycle, 'bind_server'), mock.patch.object(lifecycle, 'verify'), \
+                    mock.patch.object(lifecycle, 'stop') as stop, \
+                    mock.patch('bridge.clients.antigravity.account_switch.endpoint', return_value={'identity': {'pid': 42}}), \
+                    mock.patch('bridge.clients.antigravity.account_switch.verify_endpoint'), \
+                    mock.patch.object(adapter.cli, 'assert_idle', side_effect=ValueError('active')) as idle:
+                with self.assertRaisesRegex(ValueError, 'active'):
+                    adapter.control_runtime(descriptor, 'app', 'stop')
+                stop.assert_not_called()
+                idle.side_effect = None
+                adapter.control_runtime(descriptor, 'app', 'stop')
+                idle.assert_called_with('app', {'pid': 42})
+                stop.assert_called_once_with(plan)
+
     def test_construct_and_history_reads_do_not_start_hooks_or_send(self):
         with mock.patch('bridge.clients.antigravity.adapter.HookIPCServer') as hooks:
             adapter = self.adapter()

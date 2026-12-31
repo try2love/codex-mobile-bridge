@@ -44,6 +44,10 @@ function updateNavigationLabel(node,label){
 class ClientNavigation {
   constructor({view,request,notify}) {
     Object.assign(this,{view,request,notify});this.clients=[];this.revision=0;this.pending=new Set();this.restoreClientSelection();
+    view.startAntigravity=surface=>{
+      const control=ClientLifecycle.antigravityControl(this.clients.find(row=>row.id==='antigravity'),surface);
+      if(control?.payload.operation==='start')return this.controlAntigravity(control);
+    };
     this.heading=document.querySelector('#sidebar .list-heading');this.sidebar=document.getElementById('sidebar');
     this.listToggle=document.createElement('button');this.listToggle.type='button';this.listToggle.className='chat-list-toggle';this.view.list.id='desktop-chat-list';this.listToggle.setAttribute('aria-controls','sidebar desktop-chat-list');this.listToggle.onclick=()=>{this.preference('chat-list-collapsed',!this.preference('chat-list-collapsed',undefined,false));this.paintChatList();};document.getElementById('app').append(this.listToggle);
     this.footer=document.querySelector('.sidebar-foot');this.footer.classList.add('client-functions');
@@ -265,6 +269,19 @@ class ClientNavigation {
     if(this.clientsKnown&&this.pendingChatLink&&!document.getElementById('app').hidden){const {hash,openCodex}=this.pendingChatLink;this.pendingChatLink=null;try{await this.openChatLink(hash,openCodex);}catch(error){this.notify(error.message);}}
   }
   clear(){this.revision++;this.clients=[];this.clientsKnown=false;this.enabledClients=null;this.pendingChatLink=null;this.choosing=null;this.startingWsl=null;this.wslDistributions=[];this.pending.clear();this.operationFailures?.clear();this.swipeSnapshots.clear();}
+  async controlAntigravity(control){
+    if(!control||this.gatewayRunning===false||this.pending.size||this.choosing||this.hasUncertain())return;
+    const {payload,label}=control,stop=payload.operation==='stop';
+    if(stop&&!window.confirm(BridgeI18n.t('确认{action}？请先保存工作。').replace('{action}',BridgeI18n.t(label))))return;
+    this.choosing='antigravity';const revision=++this.revision;this.paint();
+    try{
+      const result=await ClientLifecycle.request(signal=>this.request('/api/clients',payload,signal),{timeout:35000});
+      if(revision!==this.revision)return;
+      this.notify(BridgeI18n.t(control.notice(result)));
+      if(this.view.provider==='antigravity'&&this.view.sid)await this.view.detail(this.view.generation,{refresh:true});
+    }catch(error){if(revision===this.revision)this.notify(BridgeI18n.t(error.message));}
+    finally{if(revision===this.revision){this.choosing=null;this.revision++;this.paint();await this.refresh();}}
+  }
   async startWsl(distribution){
     if(window.BridgeSharedRelay||!this.gatewayRunning||this.pending.size||this.choosing||this.hasUncertain()||
         !this.wslDistributions?.some(row=>row.distribution===distribution))return;
@@ -570,6 +587,13 @@ class ClientNavigation {
       if(!window.BridgeSharedRelay&&!failure&&(state.canConnectWsl||this.connectingWsl===client.id)&&this.gatewayRunning!==false){const connect=document.createElement('button');connect.type='button';connect.textContent=BridgeI18n.t(this.connectingWsl===client.id?'正在连接，请稍候…':'启动并连接 WSL');connect.disabled=this.pending.size>0||!!this.choosing||this.hasUncertain();connect.onclick=()=>this.connectWsl(client.id).catch(error=>this.notify(error.message));actions.append(connect);}
       if(ClientLifecycle.connectionModes(client).length>1){const methods=document.createElement('div');methods.className='client-management-methods';row.append(methods);ClientLifecycle.mountConnectionModes(methods).update(client,{disabled:this.pending.size>0||!!this.choosing||this.hasUncertain(),select:mode=>this.selectConnectionMode(client.id,mode).catch(error=>this.notify(error.message))});}
       row.append(actions,control);
+      if(client.id==='antigravity'&&this.gatewayRunning!==false)for(const runtime of client.runtimes||[]){
+        const operation=ClientLifecycle.antigravityControl(client,runtime.id);
+        if(!operation)continue;
+        const button=document.createElement('button');button.type='button';button.textContent=BridgeI18n.t(operation.label);
+        button.disabled=this.pending.size>0||!!this.choosing||this.hasUncertain();
+        button.onclick=()=>this.controlAntigravity(operation);actions.append(button);
+      }
       const update=ClientLifecycle.componentStatus(client);
       if(!failure&&update&&client.componentUpdate.state==='waiting'&&this.gatewayRunning!==false){
         const button=document.createElement('button');button.type='button';button.textContent=BridgeI18n.t('更新接入组件');

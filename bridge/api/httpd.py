@@ -1077,6 +1077,12 @@ class Handler(BaseHTTPRequestHandler):
                     value = self.read_json()
                     if value == {'action': 'scan-wsl'}:
                         return self.output(200, manager.scan_wsl())
+                    if isinstance(value, dict) and value.get('action') == 'antigravity-runtime':
+                        if self.server.auth.config.get('mode') == 'none':
+                            raise PermissionError('请启用密码保护后管理 Antigravity')
+                        if query:
+                            raise ValueError('Antigravity 操作无效')
+                        return self.output(200, manager.antigravity_runtime(value))
                     if isinstance(value, dict) and value.get('action') == 'update-client-component':
                         if self.server.auth.config.get('mode') == 'none':
                             raise PermissionError('请在电脑端管理接入组件')

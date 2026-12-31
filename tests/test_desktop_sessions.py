@@ -783,6 +783,17 @@ class HttpAdapters(unittest.TestCase):
         self.server.desktop_sessions.call.assert_not_called()
         self.server.desktop_sessions.toggle_client.assert_not_called()
 
+    def test_antigravity_runtime_requires_authenticated_gateway(self):
+        manager = self.server.desktop_sessions = Mock()
+        manager.antigravity_runtime.return_value = {'connected': False}
+        body = {'action': 'antigravity-runtime', 'surface': 'ide', 'operation': 'start'}
+        headers = self.login()
+        self.assertEqual(self.request('POST', '/api/clients', body, headers)[0], 200)
+        manager.antigravity_runtime.assert_called_once_with(body)
+        self.server.auth.config['mode'] = 'none'
+        self.assertEqual(self.request('POST', '/api/clients', body, headers)[0], 403)
+        self.assertEqual(manager.antigravity_runtime.call_count, 1)
+
     def test_zcode_initialization_requires_authenticated_gateway(self):
         manager = self.server.desktop_sessions = Mock()
         manager.toggle_client.return_value = {'clients': []}
