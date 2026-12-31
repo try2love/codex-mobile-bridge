@@ -1,6 +1,7 @@
 //! Shared, device-local voice library. Native file pickers put one file in
 //! inbox-<random token>. Neither paths nor download URLs come from web content.
 mod catalog;
+mod collection;
 #[cfg(cmb_tts)]
 mod engine;
 mod profile;

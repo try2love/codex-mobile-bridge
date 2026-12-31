@@ -128,7 +128,7 @@ fn tensor(raw: &[u8]) -> Result<&[u8]> {
     Ok(values)
 }
 
-fn read_zip(zip: &mut zip::ZipArchive<Cursor<&[u8]>>, name: &str, max: usize) -> Result<Vec<u8>> {
+pub(super) fn read_zip<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, name: &str, max: usize) -> Result<Vec<u8>> {
     let entry = zip.by_name(name)?;
     let size = entry.size();
     ensure!(entry.is_file() && size <= max as u64);
@@ -138,7 +138,7 @@ fn read_zip(zip: &mut zip::ZipArchive<Cursor<&[u8]>>, name: &str, max: usize) ->
     Ok(result)
 }
 
-fn text(s: &str, limit: usize) -> bool {
+pub(super) fn text(s: &str, limit: usize) -> bool {
     !s.trim().is_empty() && s.chars().count() <= limit && s.chars().all(|c| !c.is_control()
         && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
 }

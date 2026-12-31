@@ -149,6 +149,59 @@ fn speed_is_independent_of_pitch_and_wave_rejects_silent_references() {
     }
 }
 
+#[test]
+fn local_collections_offer_only_labels_then_import_the_selected_pair() -> Result<()> {
+    use std::io::Write;
+    use zip::{write::SimpleFileOptions, ZipWriter};
+    let _guard = TRANSFER_TEST.lock().unwrap();
+    let dir = Temp::new();
+    let token = "abcdabcdef0123456789abcdef012345";
+    let file = dir.0.join(format!("inbox-{token}"));
+    let wav = tempo::wave(&[1000,-1000].repeat(24000),16000,1.0,1.0)?;
+    let inspect = |hash: &str| -> Result<Value> {
+        let mut archive = ZipWriter::new(fs::File::create_new(&file)?);
+        archive.set_comment("2".repeat(40))?;
+        let mut add = |path:&str,data:&[u8]| -> Result<()> {
+            archive.start_file(path,SimpleFileOptions::default())?;
+            archive.write_all(data)?;
+            Ok(())
+        };
+        let recipe = json!({"label":"Gentle","ref_audio":"clips/A.wav","ref_text":"Private words","ref_sha256":hash});
+        add("pack-main/meta/recipes.json",json!({"recipes":{"example":{"a":recipe,"b":recipe}}}).to_string().as_bytes())?;
+        add("pack-main/meta/characters.json",br#"{"example":{"display_name":"Friend"}}"#)?;
+        add("pack-main/clips/A.wav",&wav)?;
+        add("pack-main/clips/B.wav",&wav)?;
+        add("pack-main/clips/B.txt","第二段内容".as_bytes())?;
+        add("pack-main/setup.py", b"ignored")?;
+        add("pack-main/../bad.wav",&wav)?;
+        add("pack-main/../bad.txt",b"ignored")?;
+        archive.finish()?;
+        let state = run(&dir.0,json!({"op":"inspect","token":token}))?;
+        assert!(!file.exists());
+        assert_eq!(state,json!({"state":"details","options":["Friend · Gentle","B"]}));
+        Ok(state)
+    };
+    let pick = |choice| run(&dir.0,json!({"op":"step","token":token,
+        "payload":json!({"choice":choice}).to_string()}));
+    inspect("incorrect")?;
+    assert!(pick(0).is_err());
+    inspect("")?;
+    assert!(pick(2).is_err());
+    inspect("")?;
+    run(&dir.0,json!({"op":"discard","token":token}))?;
+    assert!(pick(1).is_err());
+    assert!(profiles(&dir.0.join("readers")).is_empty());
+    for i in [1,0] {
+        inspect("")?;
+        let result = pick(i)?;
+        let meta = Profile::read(&dir.0.join("readers").join(result["user"].as_str().unwrap()))?;
+        assert_eq!(meta.words, if i==0 {"Private words"} else {"第二段内容"});
+        assert!(!file.exists());
+    }
+    assert_eq!(profiles(&dir.0.join("readers")).len(),2);
+    Ok(())
+}
+
 fn user(root: &Path, bytes: &[u8], name: &str, words: &str) -> Result<Value> {
     let id=uuid::Uuid::new_v4().simple().to_string();
     let file=root.join(format!("inbox-{id}"));

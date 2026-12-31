@@ -1,7 +1,7 @@
 //! Single, native-owned import or download. A page can answer a pending request
 //! but cannot choose an inbox, file, destination, or URL. Never buffer a model
 //! in the WebView or expose a recording to it.
-use super::{BASES, Request, catalog, execute, profile, valid_id};
+use super::{BASES, Request, catalog, collection::Collection, execute, profile, valid_id};
 use anyhow::{Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
@@ -46,6 +46,7 @@ struct Pending {
 enum Task {
     Download { base: String, offset: usize, size: usize, reference: bool },
     Details { wave: bool, input: Zeroizing<Vec<u8>> },
+    Collection(Box<Collection>),
 }
 
 #[derive(Deserialize)]
@@ -54,6 +55,7 @@ enum Reply {
     Chunk { offset: usize, size: usize, data: String },
     Fallback { direct: bool },
     Details { name: String, transcript: String },
+    Selection { choice: usize },
 }
 
 impl Pending {
@@ -105,6 +107,12 @@ pub(super) fn inspect(root: &Path, token: String, file: &Path) -> Result<Value> 
     if let Some(base) = identify(size) {
         return execute(Request::Acquire {base,token:Some(token)}, root);
     }
+    if let Some(collection) = Collection::inspect(file)? {
+        let response = json!({"state":"details","options":collection.labels()});
+        fs::remove_file(file)?;
+        return Pending {token, root:root.into(), touched:Instant::now(),
+            task:Task::Collection(Box::new(collection))}.keep(response);
+    }
     ensure!(size <= profile::MAX, "mismatch");
     // A portable file includes its own name and transcript. For a raw tensor
     // or recording, prompt only for missing metadata after validating the data.
@@ -142,6 +150,11 @@ pub(super) fn step(root: &Path, token: String, payload: &str) -> Result<Value> {
     ensure!(job.touched.elapsed() <= TIMEOUT, "expired");
     let file = job.file();
     match (&mut job.task, serde_json::from_str(payload)?) {
+        (Task::Collection(collection), Reply::Selection {choice}) => {
+            let (data,name,transcript) = collection.select(choice)?;
+            File::create_new(file)?.write_all(&data)?;
+            execute(Request::Import {token,name,transcript}, root)
+        }
         (Task::Details {wave,input}, Reply::Details {name, transcript}) => {
             ensure!(name.len() <= 192 && transcript.len() <= 720 && (*wave || transcript.is_empty()));
             File::create_new(file)?.write_all(input)?;
