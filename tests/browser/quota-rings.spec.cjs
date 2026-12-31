@@ -49,7 +49,8 @@ test('API balance is on demand, scoped to the open account and distinct from a k
       {provider:'deepseek',status:'ready',wallets:[{currency:'CNY',remaining:'128.60000',granted:'20.00',toppedUp:'108.60'}]}:
       {provider:'openrouter',status:'ready',budget:{remaining:'0',currency:'USD',limit:'25',reset:'daily'},walletError:'permission'}});
   });
-  await page.goto('/?case=session-menu');await expect(page.locator('#bootstrap-status')).toBeHidden();
+  await page.goto('/?case=session-menu');
+  await page.waitForFunction(()=>window.BridgeWorkbench&&document.getElementById('bootstrap-status')?.hidden);
   await page.evaluate(async()=>{
     await BridgeFeatures.load('chat');BridgeI18n.setLanguage('zh');workbench.open('balance','local');
     document.getElementById('welcome').hidden=true;document.getElementById('chat').hidden=false;

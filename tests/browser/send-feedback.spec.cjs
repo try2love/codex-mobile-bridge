@@ -308,9 +308,11 @@ for(const [provider,backend] of [['claude','code'],['claude','cowork'],['deepsee
  expect(await page.evaluate(()=>sendFeedbackFixture.notices)).toEqual([]);
  await send.click();await expect(send).toHaveAttribute('aria-busy','true');
  await page.evaluate(()=>sendFeedbackFixture.finish({status:'unknown',message:'发送结果待核对'}));
- await expect(send).toHaveAttribute('aria-busy','false');await expect(input).toHaveValue('下一条草稿');await expect(composer.locator('.error')).toContainText('发送结果待核对');
+ await expect(send).toHaveAttribute('aria-busy','false');await expect(input).toHaveValue('下一条草稿');
+ await expect(composer.locator('.error')).toBeVisible();
+ await expect(composer.locator('.error')).toHaveText('发送结果待核对');
  expect(await page.evaluate(()=>sendFeedbackFixture.writes.length)).toBe(2);
- expect(await page.evaluate(()=>sendFeedbackFixture.notices)).toEqual(['发送结果待核对']);
+ expect(await page.evaluate(()=>sendFeedbackFixture.notices)).toEqual([]);
  // A successful submission is distinct from ongoing native work. The indicator
  // remains in the real chat timeline and never reuses the send acknowledgement.
  await page.evaluate(()=>{const v=sendFeedbackFixture.view;v.applyDetail({connected:true,session:{...v.state,status:'active',requests:[]},messages:v.historyMessages});});

@@ -277,7 +277,7 @@ test('short viewports retain both panes and keep save and reset in reach',async(
   }
 });
 
-test('user pictures and short bubbles follow their visible action width',async({page},info)=>{
+test('picture captions stay compact and plain bubbles follow their visible actions',async({page},info)=>{
   await page.evaluate(()=>{
     customTimeline.url=()=>'/icon-ui.png';
     for(const key of ['user','answer']){
@@ -291,7 +291,16 @@ test('user pictures and short bubbles follow their visible action width',async({
   const picture=await image.boundingBox(),initial=await messageGeometry(page,'user');
   expect(Math.abs(picture.x+picture.width-initial.row.right)).toBeLessThanOrEqual(1);
   const check=async()=>{const g=await messageGeometry(page,'user');expect(g.overflow).toBeLessThanOrEqual(1);expect(Math.abs(g.body.right-g.row.right)).toBeLessThanOrEqual(1);for(const action of g.actions)expect(g.body.left).toBeLessThanOrEqual(action.left+1);return g;};
-  await check();await page.screenshot({animations:'disabled',path:info.outputPath('user-short-image.png')});
+  expect(initial.overflow).toBeLessThanOrEqual(1);
+  expect(initial.body.width).toBeLessThan(100);
+  expect(Math.abs(initial.body.right-initial.row.right)).toBeLessThanOrEqual(1);
+  expect(initial.actions.length).toBeGreaterThan(0);
+  expect(initial.actions.some(action=>action.left<initial.body.left-1)).toBe(true);
+  for(const action of initial.actions){
+    expect(action.left).toBeGreaterThanOrEqual(initial.row.left-1);
+    expect(action.right).toBeLessThanOrEqual(initial.row.right+1);
+  }
+  await page.screenshot({animations:'disabled',path:info.outputPath('user-short-image.png')});
   await page.evaluate(()=>document.querySelector('[data-key=user] .timeline-attachments').remove());
   const all=await check();
   await page.evaluate(()=>{const p=BridgeAppearance.get(),layout=document.getElementById('chat').dataset.chatLayout;Object.assign(p.chatLayouts[layout],{hiddenActions:['quote','edit','fork','time']});BridgeAppearance.commit(p);});
@@ -412,7 +421,7 @@ test('process spacing previews separately from text and persists per layout',asy
   await expect(step.locator(':scope > summary')).toHaveCSS('min-height','28px');
   expect(await sample.evaluate(n=>getComputedStyle(n).getPropertyValue('--message-gap'))).toBe('8px');
   await dialog.getByLabel('阅读间距',{exact:true}).selectOption('compact');
-  await expect(step.locator(':scope > summary')).toHaveCSS('min-height','24px');
+  await expect(step.locator(':scope > summary')).toHaveCSS('min-height',layout==='wide'?'28px':'24px');
   await dialog.getByLabel('运行中展开执行详情').selectOption('open');
   await expect(step).toHaveAttribute('open');
   await expect(step.locator('.chat-activity-detail')).toHaveCSS('gap','0px');
