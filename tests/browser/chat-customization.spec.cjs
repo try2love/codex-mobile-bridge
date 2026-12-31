@@ -41,9 +41,10 @@ test('attachment gallery groups without duplicate captions, defers hidden images
   });
   await page.evaluate(paths=>{
     const row=document.querySelector('[data-key=user]');
-    window.renderGroup=count=>renderChatAttachments(row,[...paths.slice(0,count).map((path,i)=>({type:'image',name:i+'.png',path})),
-      {type:'file',name:'notes.txt'}],{url:item=>({preview:item.path,original:item.path+'?variant=original'})});
-    renderGroup(2);
+    row.querySelector('.message-body').textContent='图片';
+    window.renderGroup=(count,files=[])=>renderChatAttachments(row,[...paths.slice(0,count).map((path,i)=>({type:'image',name:i+'.png',path})),
+      ...files],{url:item=>({preview:item.path,original:item.path+'?variant=original'})});
+    renderGroup(2,[{type:'file',name:'notes.txt'}]);
   },paths);
   const row=page.locator('[data-key=user]'),gallery=row.locator('.attachment-gallery');
   const pictures=gallery.locator('.attachment-image');
@@ -51,11 +52,16 @@ test('attachment gallery groups without duplicate captions, defers hidden images
   await expect(pictures).toHaveCount(2);
   await expect.poll(()=>pictures.evaluateAll(images=>images.every(i=>i.naturalWidth===360))).toBe(true);
   const [first,second]=await pictures.evaluateAll(images=>images.map(i=>i.getBoundingClientRect()));
-  expect(first.y).toBe(second.y);expect(first.width).toBeGreaterThan(60);expect(first.height).toBeLessThan(250);
+  expect(first.y).toBe(second.y);expect(first.width).toBeGreaterThan(100);expect(first.height).toBeLessThan(250);
   await expect(row.locator('.timeline-attachments small')).toContainText('notes.txt');
   await expect(row.locator('.timeline-attachments')).not.toContainText('0.png');
+  if(page.viewportSize().width<720)await page.setViewportSize({width:320,height:640});
   await page.evaluate(()=>renderGroup(5));
   await expect(pictures).toHaveCount(3);await expect(gallery.getByText('+2')).toBeVisible();
+  expect((await pictures.first().boundingBox()).width).toBeGreaterThan(75);
+  await expect(row.locator('.timeline-attachments')).not.toContainText('notes.txt');
+  const {body,row:bounds,overflow}=await messageGeometry(page,'user');
+  expect(overflow).toBeLessThanOrEqual(1);expect(body.width).toBeLessThan(100);expect(body.right).toBeCloseTo(bounds.right,0);
   expect(reads).not.toContain(paths[3]);expect(reads).not.toContain(paths[4]);
   await page.screenshot({path:info.outputPath('gallery.png')});
   await pictures.nth(2).click();const position=page.locator('#image-preview-position');
