@@ -16,6 +16,19 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class Adapters(unittest.TestCase):
+    def test_claude_api_balance_requires_a_supported_endpoint(self):
+        self.manager.adapters['claude'].index['chat'] = {'backend': 'code'}
+        store = ClaudeAccounts(self.root/'accounts', self.root/'claude')
+        store._index = Mock(return_value={'accounts': []})
+        with patch.object(self.manager, '_account_store', return_value=store):
+            for base, enabled in [('https://proxy.test', False), ('https://api.deepseek.com/anthropic', True)]:
+                config = {'inferenceGatewayBaseUrl': base, 'inferenceGatewayApiKey': 'fixture'}
+                store._current = Mock(return_value=('api', 'fingerprint', {'id': 'my-api', 'config': config}))
+                routes = {}
+                self.assertTrue(self.manager._draft_account_identity('claude', 'chat', {}, suggestions=routes))
+                self.assertEqual('apiBalance' in routes, enabled)
+                self.assertNotIn(base, str(routes))
+
     def test_dsh_empty_native_credentials_do_not_block_detail_model_identity(self):
         from bridge.clients.deepseek.accounts import DeepSeekAccounts
         home = self.root/'dsh'

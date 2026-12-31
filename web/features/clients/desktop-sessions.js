@@ -1654,14 +1654,16 @@ class DesktopSessionsView {
   }
   renderQuotaTool(){
     if(this.sid&&window.BridgeOfflineReads?.active()){
-      const groups=window.BridgeOfflineReads.snapshot(this.offlineRoute(),this.contextAccount)?.quota?.value?.groups||[];
+      const value=window.BridgeOfflineReads.snapshot(this.offlineRoute(),this.contextAccount)?.quota?.value;
+      const groups=value?.groups||[];
       const rows=groups.find(group=>group.name===this.state?.modelDisplayName||group.name===this.state?.model)?.windows||groups[0]?.windows||[];
-      this.quotaButton.hidden=false;this.quotaButton.disabled=false;QuotaDisplay.renderTool(this.quotaButton,rows,{stale:!!rows.length});
+      this.quotaButton.hidden=this.quotaButton.disabled=!QuotaDisplay.hasReadings(rows,value);
+      QuotaDisplay.renderTool(this.quotaButton,rows,{stale:!!rows.length});
       return;
     }
     const snapshot=this.quotaSnapshot?.key===this.quotaScope()?this.quotaSnapshot:null;
     const rows=snapshot?snapshot.models.find(row=>row.id===this.state?.model)?.quotaWindows||[]:this.state?.quotaWindows||[];
-    this.quotaButton.hidden=!this.state||!this.state.apiBalance&&!rows.length&&this.state.quotaAvailable!==true&&!snapshot?.value?.groups?.length&&!snapshot?.value?.items?.length&&!snapshot?.value?.credits;
+    this.quotaButton.hidden=!this.state||!this.state.apiBalance&&this.state.quotaAvailable!==true&&!QuotaDisplay.hasReadings(rows,snapshot?.value);
     this.quotaButton.disabled=this.quotaButton.hidden;
     QuotaDisplay.renderTool(this.quotaButton,rows,{stale:this.state?.quotaStatus==='stale'||snapshot?.value?.status==='stale'||this.quotaReadError?.key===this.quotaScope()});
     if(this.quotaDialog?.scope!==this.quotaScope())this.quotaDialog?.close();

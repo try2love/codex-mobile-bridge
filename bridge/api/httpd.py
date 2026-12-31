@@ -1506,10 +1506,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError('账号切换请求包含不支持的字段')
                 return self.output(202, account_bridge.accounts.switch(body))
             if not write and path == '/api/account':
-                result = account_bridge.account.read(refresh=query.get('cached', [''])[0] != '1')
-                if result.get('loginType') == 'api':
-                    result = {**result, 'apiBalance': True}
-                return self.output(200, result)
+                return self.output(200, account_bridge.account.read(refresh=query.get('cached', [''])[0] != '1'))
             if write and path == '/api/account/reset':
                 return self.output(200, account_bridge.account.consume(self.read_json()))
             if not write and path == '/api/sessions/diagnostics':

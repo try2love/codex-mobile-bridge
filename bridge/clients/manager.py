@@ -30,7 +30,7 @@ from bridge.clients.errors import (BridgeUnavailable, DesktopInternalError, Hist
 from bridge.clients.codex.catalog import ModelStore, MODEL_REFRESH_SECONDS
 from bridge.clients.discovery import DISCOVERY_REVISION
 from bridge.features.accounts.draft_identity import draft_identity
-from bridge.features.accounts.api_balance import ApiBalances
+from bridge.features.accounts.api_balance import ApiBalances, supports_balance
 from bridge.features.auth.auth import replace_session_file
 from bridge.app.lifecycle import private_json
 from bridge.platforms.windows import session as windows_session
@@ -882,7 +882,8 @@ class DesktopSessions:
                         key = json.loads(Path(row['secretPath']).read_text(encoding='utf-8')).get('key')
                         if suggestions is not None:
                             suggestions['route'] = 'claude-api'
-                            suggestions['apiBalance'] = 'local-cli'
+                            if supports_balance(row.get('baseUrl')):
+                                suggestions['apiBalance'] = 'local-cli'
                         return draft_identity('claude', 'local-cli', row['id'], row.get('baseUrl'),
                                               row.get('authScheme'), key) if key and row.get('baseUrl') else ''
                 from bridge.clients.claude.remote_worker import draft_account_identity
@@ -908,7 +909,8 @@ class DesktopSessions:
                     owner = ('api', gateway['id'], endpoint,
                              config.get('inferenceGatewayAuthScheme', 'bearer'), credential) if endpoint and credential else None
                     if owner and suggestions is not None:
-                        suggestions['apiBalance'] = 'current'
+                        if supports_balance(endpoint):
+                            suggestions['apiBalance'] = 'current'
                         suggestions['savedApi'] = any(item['kind'] == 'api' and item.get('fingerprint') == fingerprint
                                                       for item in store._index()['accounts'])
                 elif kind == 'official' and fingerprint:
@@ -2607,7 +2609,13 @@ class DesktopSessions:
                     result['draftAccountIdentity'] = ''
                 model = (result.get('session') or {}).get('model') or ''
                 if provider == 'zcode' and isinstance(model, str) and model.startswith('cmb-api:'):
-                    result['session']['apiBalance'] = model.partition('/')[0].removeprefix('cmb-api:')
+                    identifier = model.partition('/')[0].removeprefix('cmb-api:')
+                    try:
+                        api = self._account_store(provider).edit(identifier).get('api', {})
+                        if api.get('hasKey') and supports_balance(api.get('baseUrl')):
+                            result['session']['apiBalance'] = identifier
+                    except (OSError, KeyError, ValueError, BridgeUnavailable):
+                        pass  # A removed account must not block history reads.
                 elif result.get('session') and result['draftAccountIdentity'] and suggestions.get('apiBalance'):
                     source = suggestions['apiBalance']
                     if source == 'local-cli':

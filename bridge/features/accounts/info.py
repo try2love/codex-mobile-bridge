@@ -60,9 +60,7 @@ class AccountInfo:
                    else definition.get('experimental_bearer_token') or '')
             if not key and not definition.get('env_key') and (provider == 'openai' or definition.get('requires_openai_auth')):
                 key = auth.get('OPENAI_API_KEY') or os.environ.get('OPENAI_API_KEY', '')
-            url = definition.get('base_url')
-            if not url and provider == 'openai':
-                url = effective.get('openai_base_url') or os.environ.get('OPENAI_BASE_URL') or 'https://api.openai.com/v1'
+            url = Account.api_base(effective)
             if for_import == 'api':
                 reason = manager.api_import_reason(definition, url, key)
                 if reason:

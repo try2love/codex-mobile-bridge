@@ -2501,6 +2501,15 @@ test('ordinary writes and duplicate stop stay blocked while stop is pending even
  receipts.stop({status:'accepted'});await stopping;
 });
 
+test('empty quota and unavailable offline snapshots never leave a placeholder tool',async()=>{
+ const ui=await opened(),view=ui.view;
+ view.state={...view.state,quotaWindows:[{}]};view.renderQuotaTool();
+ assert.equal(view.quotaButton.hidden,true);
+ view.state.apiBalance='current';view.renderQuotaTool();assert.equal(view.quotaButton.hidden,false);
+ ui.run('window.BridgeOfflineReads={active:()=>true,snapshot:()=>null}');
+ view.renderQuotaTool();assert.equal(view.quotaButton.hidden,true);
+});
+
 test('native remaining quota tool shares windows independently of model settings and provider name',async()=>{
  for(const provider of ['antigravity','claude','zcode']){
   const ui=fixture();ui.setHandler(async url=>url.includes('/detail')?{session:{id:'a',model:'model-a',status:'idle',quotaWindows:[{windowDurationMins:300,remainingPercent:60},{windowDurationMins:10080,remainingPercent:0}],capabilities:{send:true,models:true}},messages:[]}:{sessions:[]});

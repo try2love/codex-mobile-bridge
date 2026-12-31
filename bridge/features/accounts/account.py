@@ -15,6 +15,7 @@ import time
 import uuid
 from pathlib import Path
 
+from bridge.features.accounts.api_balance import supports_balance
 from bridge.features.accounts.subscription import subscription_period
 from bridge.clients.codex.catalog import Catalog
 from bridge.features.notifications.channels import read_json, write_json
@@ -195,19 +196,28 @@ class Account:
         return hashlib.sha256(cache_identity.encode()).hexdigest()
 
     @staticmethod
+    def api_base(effective):
+        provider = effective.get('model_provider') or 'openai'
+        definition = (effective.get('model_providers') or {}).get(provider) or {}
+        url = definition.get('base_url')
+        if not url and provider == 'openai':
+            url = effective.get('openai_base_url') or os.environ.get('OPENAI_BASE_URL') or 'https://api.openai.com/v1'
+        return url
+
+    @staticmethod
     def context(rpc):
         config = rpc.request('config/read', {'includeLayers': False}).get('config', {})
         profile = (config.get('profiles') or {}).get(config.get('profile'), {})
         effective = {**config, **profile}
         # A custom provider can use ChatGPT-shaped credentials. It is not native login.
         if Catalog.custom_provider(effective):
-            return {'loginType': 'api'}
+            return {'loginType': 'api', 'apiBalance': supports_balance(Account.api_base(effective))}
         auth = rpc.request('account/read', {'refreshToken': False})
         account = auth.get('account') or {}
         if not account:
             return {'loginType': 'signedOut'}
         if account.get('type') == 'apiKey':
-            return {'loginType': 'api'}
+            return {'loginType': 'api', 'apiBalance': supports_balance(Account.api_base(effective))}
         if account.get('type') != 'chatgpt' or auth.get('requiresOpenaiAuth') is not True:
             return {'loginType': 'unknown'}
         identity = json.dumps([account, auth.get('workspaceRouting')], sort_keys=True, separators=(',', ':'))
@@ -239,7 +249,10 @@ class Account:
 
     def _status(self, rpc, context, refresh=False):
         if not context.get('accountKey'):
-            return {'visible': False, 'loginType': context['loginType']}
+            result = {'visible': False, 'loginType': context['loginType']}
+            if context.get('apiBalance'):
+                result['apiBalance'] = True
+            return result
         result = {'visible': True, **{key: value for key, value in context.items() if key != '_routeCacheKey'},
                   'limits': [], 'resetCredits': None, 'error': None}
         try:

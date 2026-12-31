@@ -36,6 +36,11 @@ test('only supported gateways advertise on-demand API quota and no amounts enter
   await indicator.refresh(true);assert.equal(indicator.root.hidden,false);
   assert.deepEqual(indicator.value,{visible:true,apiBalance:true});
 });
+test('quota shortcuts require usable values and preserve zero balances',()=>{
+  assert.equal(Q.hasReadings([{}],{groups:[{name:'empty'}]}),false);
+  assert.equal(Q.hasReadings([],{groups:[{windows:[{remainingPercent:0}]}]}),true);
+  assert.equal(Q.hasReadings([],{items:[{val:0}]}),true);
+});
 test('wallet displays trim redundant decimal places without rounding money or losing a zero balance',()=>{
   for(const [value,expected] of [['12.30000000','12.30'],['1020.000000','1020.00'],['3.00100000','3.001'],
     ['-0.000001000','-0.000001'],['12345678901234567890.123456789000','12345678901234567890.123456789'],

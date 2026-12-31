@@ -183,7 +183,7 @@ function renderCodexOfflineQuota(){
   const route=codexOfflineReadRoute(),reads=window.BridgeOfflineReads;
   if(!route||!reads?.active()||$('app').hidden||!$('app').classList.contains('chat-open')||!isCodexClient(clientNavigation.provider))return;
   const groups=reads.snapshot(route,state?.draftAccountIdentity)?.quota?.value?.groups||[];
-  codexQuota.root.hidden=false;codexQuota.root.disabled=false;
+  codexQuota.root.hidden=codexQuota.root.disabled=!QuotaDisplay.hasReadings([],{groups});
   QuotaDisplay.renderTool(codexQuota.root,QuotaDisplay.accountWindows({visible:true,limits:groups}),{stale:!!groups.length});
 }
 const codexQuota=new AccountQuotaIndicator({

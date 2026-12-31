@@ -74,6 +74,11 @@ const QuotaDisplay=(()=>{
     const button=node('button','tool-button remaining-quota');button.type='button';button.hidden=true;button.disabled=true;button.onclick=open;button.setAttribute('aria-haspopup','dialog');
     button.quotaLabel=node('span','quota-tool-label',t('剩余额度'));button.quotaValues=node('span','quota-tool-values');button.append(button.quotaLabel,button.quotaValues);return button;
   }
+  function hasReadings(rows,summary){
+    const measured=list=>windows(list).some(row=>row.percent!==null||finite(row.remaining));
+    return measured(rows)||!!summary?.groups?.some(group=>measured(group.windows))||
+      !!summary?.items?.some(item=>item?.val!=null&&item.val!=='')||!!summary?.credits;
+  }
   function renderTool(button,rows,{stale=false}={}){
     const values=windows(rows);button.dataset.hasQuota=String(values.length>0);button.quotaLabel.textContent=t('剩余额度');button.quotaValues.replaceChildren(badges(rows,{stale}));
     button.title=[t('剩余额度'),...values.map(description),stale?t('保留上次结果，数据尚未更新'):''].filter(Boolean).join('\n');button.setAttribute('aria-label',button.title);
@@ -181,7 +186,7 @@ const QuotaDisplay=(()=>{
       visible.tabIndex=-1;visible.focus({preventScroll:true});
     });
   }
-  return {cache,windows,label,columns,badges,details,pools,summary,tool,renderTool,accountWindows,description,time,walletAmount,t,openBalance,accountNumber,revealNotice};
+  return {cache,windows,label,columns,badges,details,pools,summary,tool,renderTool,hasReadings,accountWindows,description,time,walletAmount,t,openBalance,accountNumber,revealNotice};
 })();
 
 class AccountQuotaIndicator {
@@ -225,8 +230,10 @@ class AccountQuotaIndicator {
     row.retryAt=row.error?this.now()+60000:0;
   }
   render(){
-    const rows=QuotaDisplay.accountWindows(this.value);this.root.hidden=!this.value?.visible||!this.key||this.context()?.key!==this.key||!this.visible();
-    this.root.disabled=!this.value?.visible||!this.key||this.context()?.key!==this.key;
+    const rows=QuotaDisplay.accountWindows(this.value);
+    this.root.disabled=!this.value?.visible||!this.key||this.context()?.key!==this.key||
+      !this.value.apiBalance&&!QuotaDisplay.hasReadings(rows,{groups:this.value.limits});
+    this.root.hidden=this.root.disabled||!this.visible();
     QuotaDisplay.renderTool(this.root,rows,{stale:!!this.error});this.onChange(this.value,this.error,this.loading);
   }
 }

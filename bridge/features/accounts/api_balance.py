@@ -85,6 +85,13 @@ def _openrouter(key):
         return {'budget': budget, 'walletError': 'unavailable'}
 
 
+_READERS = {'deepseek': _deepseek, 'openrouter': _openrouter}
+
+
+def supports_balance(base):
+    return provider_for(base) in _READERS
+
+
 class ApiBalances:
     """Keep display data in memory only. A refresh never holds an account lock."""
     def __init__(self):
@@ -105,7 +112,7 @@ class ApiBalances:
     def read(self, credentials, refresh=False, account=None):
         base, key = credentials.get('baseUrl'), credentials.get('apiKey')
         provider = provider_for(base)
-        if provider not in ('deepseek', 'openrouter'):
+        if provider not in _READERS:
             return {'provider': provider, 'status': 'unsupported'}
         if not isinstance(key, str) or not re.fullmatch(r'[\x21-\x7e]{1,8192}', key):
             return {'provider': provider, 'status': 'error', 'error': 'credential'}
@@ -122,7 +129,7 @@ class ApiBalances:
             if previous and (started < row['at'] or not refresh and started - row['at'] < ttl):
                 return previous
             try:
-                data = _deepseek(key) if provider == 'deepseek' else _openrouter(key)
+                data = _READERS[provider](key)
                 result = dict(data, provider=provider, status='ready', updatedAt=time.time())
             except HTTPError as exc:
                 exc.close()
