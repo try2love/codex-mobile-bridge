@@ -61,6 +61,51 @@ class WorkspaceIndexTests(unittest.TestCase):
         self.assertEqual(result['total'], 1)
         self.assertNotIn('workspaceWatch', reader.response(result))
 
+    def test_nested_current_ref_refreshes_history_without_running_git_in_the_watcher(self):
+        from bridge.features.workspace.changes import WorkspaceWatch
+        from bridge.features.workspace.index import Observation
+
+        def git(*args):
+            subprocess.run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+                            '-c', 'core.logAllRefUpdates=false', *args], cwd=self.root, check=True,
+                           capture_output=True, env={**os.environ, 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull})
+
+        git('init', '-q', '-b', 'feature/nested/test')
+        git('commit', '--allow-empty', '-m', 'first')
+        reader = WorkspaceRead(self.index, self.reader.scope, lambda: True)
+        reader.git(self.root, history=True)
+        self.assertTrue(reader.groups)
+        plan = Observation(reader.scope, reader.target, reader.groups, .01, reader.current, float('inf'))
+        watcher = WorkspaceWatch(lambda: plan)
+        self.addCleanup(watcher.close)
+        with patch.object(GitWorkspace, 'run', side_effect=AssertionError('no background Git')):
+            self.assertEqual(watcher.probe(), 0)
+            git('commit', '--allow-empty', '-m', 'second')
+            watcher.next_check = 0
+            self.assertEqual(watcher.probe(), 1)
+
+    def test_invalid_head_cannot_expand_the_history_watch(self):
+        from bridge.features.workspace.changes import git_groups
+        control = self.root / '.git'
+        heads = control / 'refs/heads'
+        heads.mkdir(parents=True)
+        (control / 'outside').mkdir()
+        for ref in ('ref: refs/heads/../../outside/value', 'ref: refs/heads/../bad',
+                    'ref: refs/heads/dir/' + 'a' * 4096, 'f' * 40):
+            (control / 'HEAD').write_text(ref + '\n')
+            groups = git_groups(self.root, [], history=True)
+            self.assertEqual([path for path, _, _ in groups], [control, heads])
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX symlinks')
+    def test_nested_branch_watcher_does_not_follow_links(self):
+        from bridge.features.workspace.changes import git_groups
+        control = self.root / '.git'
+        heads = control / 'refs/heads'
+        heads.mkdir(parents=True)
+        (heads / 'feature').symlink_to(self.root.parent, target_is_directory=True)
+        (control / 'HEAD').write_text('ref: refs/heads/feature/test\n')
+        self.assertEqual([path for path, _, _ in git_groups(self.root, [], True)], [control, heads])
+
     def test_cheap_and_expensive_refresh_windows_are_bounded(self):
         from bridge.features.workspace.changes import WorkspaceWatch, group
         from types import SimpleNamespace

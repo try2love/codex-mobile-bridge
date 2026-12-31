@@ -41,6 +41,31 @@ def group(path, names, *, directory=True):
     return path, names, metadata(path, names, directory=directory)
 
 
+def nested_branch(control, head):
+    # Read HEAD once while preparing the view. Probes only stat the saved paths.
+    if not head or not stat.S_ISREG(head[2]) or head[3] > 4096:
+        return None
+    with safe_directory(control) as (directory, fd):
+        with os.fdopen(Workspace.open_file(directory, fd, 'HEAD', os.O_RDONLY), 'rb') as stream:
+            if stamp(os.fstat(stream.fileno())) != head:
+                return None
+            value = stream.read(4097)
+    prefix = b'ref: refs/heads/'
+    if len(value) > 4096 or not value.startswith(prefix):
+        return None
+    parts = Workspace.parts(os.fsdecode(value[len(prefix):].rstrip(b'\r\n')))
+    if not 1 < len(parts) <= MAX_HANDLES or _has_git_component(parts) or any(' ' in part for part in parts):
+        return None
+    # A packed branch may lack its deepest directories until the next commit.
+    heads = control / 'refs/heads'
+    while len(parts) > 1:
+        try:
+            return group(heads.joinpath(*parts[:-1]), [parts[-1]], directory=False)
+        except FileNotFoundError:
+            parts.pop()
+    return None
+
+
 def git_groups(root, visits, history=False):
     """Observe the local worktree only. Never follow external Git directories."""
     control = root / '.git'
@@ -51,11 +76,19 @@ def git_groups(root, visits, history=False):
         names = ['HEAD', 'packed-refs']
         if not history:
             names.extend(('index', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD'))
-        groups.append(group(control, names, directory=False))
+        control_group = group(control, names, directory=False)
+        groups.append(control_group)
         try:
             groups.append(group(control / 'refs/heads', ()))
         except FileNotFoundError:
             pass
+        try:
+            _, _, (_, files) = control_group
+            branch = nested_branch(control, files[0])
+            if branch:
+                groups.append(branch)
+        except (OSError, ValueError):
+            pass  # An unsafe or unreadable ref does not disable the HEAD watch.
     elif history or not control.is_file():
         return ()
     # A linked worktree's Git file may point outside its authorized root.
