@@ -1239,7 +1239,7 @@ test('voice library previews without saving and reads a selected pack in the sam
     }};
     window.BridgeDeviceReading={play(text,lang,rate,finish,clock,offset,voice){
       state.calls.push({lang,rate,voice});
-      if (!clock) queueMicrotask(()=>finish('end'));
+      if (!clock || state.finish) queueMicrotask(()=>finish('end'));
       return ()=>{};
     }};
     document.dispatchEvent(new Event('bridge-voice-ready'));
@@ -1270,6 +1270,23 @@ test('voice library previews without saving and reads a selected pack in the sam
   await strip.getByRole('button',{name:'停止朗读'}).click();
   await chat.locator('.message-speak').last().click();
   await expect.poll(()=>page.evaluate(()=>voices.calls.at(-1).voice)).toBe(expected);
+  for (const end of ['stop','finish','switch']) {
+    await open.click();
+    await dialog.locator('[data-reader-voice=""]').click();
+    await dialog.getByLabel('使用范围').selectOption('once');
+    if (end==='finish') await page.evaluate(()=>{ voices.finish=true; });
+    await dialog.getByRole('button',{name:'完成'}).click();
+    await expect.poll(()=>page.evaluate(()=>voices.calls.at(-1).voice || '')).toBe('');
+    if (end==='stop') await strip.getByRole('button',{name:'停止朗读'}).click();
+    if (end==='switch') {
+      await page.evaluate(()=>BridgeReadAloud.read(agentFixture.view.messages,{id:'another'},()=> '下一条回复。'));
+    } else {
+      await expect(strip).toHaveCount(0);
+      await page.evaluate(()=>{ voices.finish=false; });
+      await chat.locator('.message-speak').last().click();
+    }
+    await expect.poll(()=>page.evaluate(()=>voices.calls.at(-1).voice)).toBe(expected);
+  }
   expect(await page.evaluate(async()=>{
     const view=agentFixture.view.messages;
     const root=view.closest('.timeline')||view;

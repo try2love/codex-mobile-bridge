@@ -109,5 +109,5 @@ window.BridgeReaderVoices = (() => {
       save:store,selected,installed});
   }
   const isOpen = () => !!document.querySelector?.('dialog.reader-library[open]');
-  return {route,selected,snapshot,open,available,isOpen};
+  return {route,selected,snapshot,open,available,isOpen,endPlayback:root=>temporary.delete(root)};
 })();

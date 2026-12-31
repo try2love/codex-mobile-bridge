@@ -470,7 +470,10 @@ const BridgeReadAloud = (() => {
       this.cancel();
       this.watch?.disconnect();
       this.strip?.remove();
-      if (active === this) active = null;
+      if (active === this) {
+        window.BridgeReaderVoices?.endPlayback(this.root);
+        active = null;
+      }
     }
   }
 
