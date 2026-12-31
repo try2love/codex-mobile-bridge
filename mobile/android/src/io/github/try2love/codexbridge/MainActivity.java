@@ -847,6 +847,14 @@ public final class MainActivity extends Activity implements SharedPreferences.On
  }
  void webAccounts(){if(web!=null&&GatewayURL.sameOrigin(web.getUrl(),pageOrigin))web.evaluateJavascript("(()=>{if(typeof window.BridgeNavigation?.accounts==='function')return window.BridgeNavigation.accounts();document.getElementById('accounts-button')?.click();return true;})()",null);}
  void dismissGatewayMenu(){GatewayMenu popup=gatewayPopup;gatewayPopup=null;if(popup!=null)popup.dismiss();}
+ private void updateGatewayMenu(View menu,String state){
+  boolean available="closed".equals(state);
+  if(!available)dismissGatewayMenu();
+  menu.setVisibility("immersive".equals(state)||connectionError!=null?View.GONE:View.VISIBLE);
+  menu.setEnabled(available);menu.setClickable(available);menu.setFocusable(available);
+  menu.setAlpha(available?1f:.35f);
+  menu.setImportantForAccessibility(available?View.IMPORTANT_FOR_ACCESSIBILITY_AUTO:View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+ }
  void gatewayMenu(View anchor){
   if((web==null&&entryProgress==null)||!anchor.isShown()||!anchor.isEnabled())return;
   dismissGatewayMenu();
@@ -955,7 +963,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
    if(!moveChannel(address,d,next,requested,true,current,true,accepted->{if(!accepted)fallback.run();}))fallback.run();
   },fallback);
  }
- void hideConnectionError(){clearEntryRecovery();if(connectionError!=null){((ViewGroup)connectionError.getParent()).removeView(connectionError);connectionError=null;}if(chatMenu!=null)chatMenu.setVisibility(View.VISIBLE);}
+ void hideConnectionError(){clearEntryRecovery();if(connectionError!=null){((ViewGroup)connectionError.getParent()).removeView(connectionError);connectionError=null;if(chatMenu!=null)chatMenu.setVisibility(View.VISIBLE);}}
  void showConnectionError(String url,boolean automatic){
   if(web==null||connectionError!=null)return;
   if(cloudView){showCloudConnectionError();return;}
@@ -1213,7 +1221,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
    // WebView may report a main-frame HTTP failure before onPageStarted.
    private String failedMainDocument;
    private boolean failedMainNavigation;
-   public void onPageStarted(WebView view,String target,android.graphics.Bitmap favicon){if(view==web){stopReading();documentEpoch++;pageReady=false;recentDocumentFailed=target.equals(failedMainDocument);offlineBridge.detach();channelTicket++;rollbackPeer();navigationFailed=recentDocumentFailed&&failedMainNavigation;dismissGatewayMenu();}}
+   public void onPageStarted(WebView view,String target,android.graphics.Bitmap favicon){if(view==web){stopReading();documentEpoch++;pageReady=false;recentDocumentFailed=target.equals(failedMainDocument);offlineBridge.detach();channelTicket++;rollbackPeer();navigationFailed=recentDocumentFailed&&failedMainNavigation;dismissGatewayMenu();updateGatewayMenu(menu,"closed");}}
    public boolean shouldOverrideUrlLoading(WebView view,WebResourceRequest request){String target=request.getUrl().toString();if(!request.isForMainFrame())return !isolatedPreviewShell(target);if(isolatedPreviewShell(target))return true;if(target.equals("codexbridge://home")&&request.hasGesture()&&GatewayURL.sameOrigin(view.getUrl(),pageOrigin)){home();return true;}if(view==web&&ArtifactDownload.accepts(target,ArtifactDownload.documentScope(view.getUrl(),pageOrigin))&&request.hasGesture()){if(!cloudView)downloadArtifact(target);return true;}if(GatewayURL.sameOrigin(target,pageOrigin))return false;if(request.hasGesture()&&("https".equals(request.getUrl().getScheme())||"http".equals(request.getUrl().getScheme())))new AlertDialog.Builder(ui.context).setMessage(L("在浏览器打开外部链接？\n")+request.getUrl().getHost()).setPositiveButton(L("打开"),(d,w)->startActivity(new Intent(Intent.ACTION_VIEW,request.getUrl()))).setNegativeButton(L("取消"),null).show();return true;}
    public void onPageCommitVisible(WebView view,String target){if(view==web&&!navigationFailed&&GatewayURL.sameOrigin(target,pageOrigin)){cancelConnectionDeadline();hideConnectionError();hideEntryProgress();syncWebTheme();status.setVisibility(View.GONE);}}
    public void onPageFinished(WebView view,String target){if(view==web&&cloudView)CloudDiagnostics.record("web.document","loaded",0);if(view==web&&target.equals(failedMainDocument))failedMainDocument=null;if(view==web&&!navigationFailed&&GatewayURL.sameOrigin(target,pageOrigin)){cancelConnectionDeadline();hideConnectionError();hideEntryProgress();pageReady=true;CookieManager.getInstance().flush();view.evaluateJavascript("window.BridgeMobileCapabilities = Object.freeze({ diagnosticsExport: true, fileDownload: true });",null);int epoch=documentEpoch;view.evaluateJavascript(appearance,ignored->{
@@ -1308,7 +1316,10 @@ public final class MainActivity extends Activity implements SharedPreferences.On
      return true;
     }
     if(prompt.equals("codexbridge-modal:"+clipboardToken)){
-     if(view==web&&view.hasWindowFocus()&&GatewayURL.sameOrigin(url,pageOrigin)&&GatewayURL.sameOrigin(view.getUrl(),pageOrigin)&&("open".equals(value)||"closed".equals(value))){boolean open="open".equals(value);menu.setVisibility(open?View.GONE:View.VISIBLE);menu.setEnabled(!open);if(open)dismissGatewayMenu();result.confirm("saved");}else result.cancel();return true;
+     if(view==web&&view.hasWindowFocus()&&GatewayURL.sameOrigin(url,pageOrigin)&&GatewayURL.sameOrigin(view.getUrl(),pageOrigin)&&("open".equals(value)||"closed".equals(value)||"immersive".equals(value))){
+      updateGatewayMenu(menu,value);result.confirm("saved");
+     }else result.cancel();
+     return true;
     }
     if(prompt.equals("codexbridge-session:"+clipboardToken)){
      if(view==web&&GatewayURL.sameOrigin(url,pageOrigin)&&GatewayURL.sameOrigin(view.getUrl(),pageOrigin)){passwordLoginPending=false;authLossAttempted=false;

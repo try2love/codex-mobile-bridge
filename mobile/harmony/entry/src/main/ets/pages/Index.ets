@@ -78,6 +78,7 @@ struct Index {
   @State dshTarget: string = '';
   @State dshId: string = '';
   @State menuOpen: boolean = false;
+  @State webModal: string = 'closed';
   @State clientIconsAvailable: boolean = false;
   @State clientIconsHidden: boolean = false;
   private menuRevision: number = 0;
@@ -374,6 +375,7 @@ struct Index {
     this.animate(() => { this.menuOpen = false; });
   }
   private async toggleMenu(): Promise<void> {
+    if (this.webModal !== 'closed') { return; }
     if (this.menuOpen) { this.closeMenu(); return; }
     const revision = ++this.menuRevision;
     this.clientIconsAvailable = false;
@@ -815,6 +817,10 @@ struct Index {
     this.network.start().catch(() => {});
     this.offline.route = () => this.activeOrigin || this.guard.base;
     this.bridge.appearanceChanged = () => { this.readAppearance(); };
+    this.bridge.modalChanged = state => {
+      this.webModal = state;
+      if (state !== 'closed' && this.menuOpen) { this.closeMenu(); }
+    };
     this.bridge.route = () => this.activeOrigin || this.guard.base;
     this.bridge.channels = value => {
       if (value !== 'authenticated' || !this.directBase) { return this.channel.command(value); }
@@ -1478,6 +1484,7 @@ struct Index {
             .onPageBegin(event => {
               this.bridge.reader.close();
               if (!event || !GatewayUrl.sameOrigin(event.url, this.guard.base)) { return; }
+              this.webModal = 'closed';
               this.offline.detach(); this.notifications.detach(); this.alertsEnabled = false;
               if (!this.directBase) { this.activeOrigin = this.guard.base || this.activeOrigin; }
               this.channel.reset(this.activeOrigin);
@@ -1594,7 +1601,11 @@ struct Index {
             .id('phone-menu-dismiss').onClick(() => { this.closeMenu(); })
         }
         Column() {
-          PhoneIconButton({ icon: 'more', label: '更多选项', action: () => { this.toggleMenu(); } })
+          PhoneIconButton({ icon: 'more', label: '更多选项', available: this.webModal === 'closed', action: () => { this.toggleMenu(); } })
+            .visibility(this.webModal === 'immersive' ? Visibility.Hidden : Visibility.Visible)
+            .opacity(this.webModal === 'closed' ? 1 : 0.35)
+            .hitTestBehavior(this.webModal === 'closed' ? HitTestMode.Default : HitTestMode.None)
+            .accessibilityLevel(this.webModal === 'closed' ? 'auto' : 'no-hide-descendants')
           if (this.menuOpen) {
             Column() {
               PhoneRow({ label: '返回电脑列表', icon: 'computer', action: () => { this.closeMenu(); this.home(); } })

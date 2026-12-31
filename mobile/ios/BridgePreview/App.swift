@@ -2176,10 +2176,19 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             UIAction(title: MobileStrings.text("手机设置"), image: UIImage(systemName: "gearshape")) { [weak self] _ in self?.settings() }
         ])
     }
+    private func updateGatewayMenu(_ state: String) {
+        let available = state == "closed"
+        gatewayMenu.isHidden = state == "immersive"
+        gatewayMenu.isEnabled = available
+        gatewayMenu.isUserInteractionEnabled = available
+        gatewayMenu.accessibilityElementsHidden = !available
+        gatewayMenu.isAccessibilityElement = available
+        gatewayMenu.alpha = available ? 1 : 0.35
+    }
     private func navigation(home: Bool) {
         navigationController?.setNavigationBarHidden(!home, animated: false)
+        updateGatewayMenu("closed")
         gatewayMenu.isHidden = home
-        gatewayMenu.isEnabled = true
         title = ""; navigationItem.largeTitleDisplayMode = .never
         let logo = UIImageView(image: UIImage(named: "AppIcon60x60@2x.png")); logo.contentMode = .scaleAspectFit
         logo.widthAnchor.constraint(equalToConstant: 30).isActive = true; logo.heightAnchor.constraint(equalToConstant: 30).isActive = true; logo.layer.cornerRadius = 7; logo.clipsToBounds = true
@@ -2778,6 +2787,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     }
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard webView === web, connectionError == nil, let url = webView.url, GatewayURL.same(url, documentAddress) else { return }
+        updateGatewayMenu("closed")
         channelTicket+=1;rollbackPeer()
         connectionDeadline?.cancel(); connectionDeadline = nil; hideEntryProgress();subtitle.isHidden = true
         syncWebTheme()
@@ -2964,8 +2974,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             guard webView === web, connectionError == nil, UIApplication.shared.applicationState == .active,
                   frame.isMainFrame, let source = frame.request.url, GatewayURL.same(source, documentAddress),
                   let current = webView.url, GatewayURL.same(current, documentAddress),
-                  let state = defaultText, ["open", "closed"].contains(state) else { completionHandler(nil); return }
-            gatewayMenu.isHidden = state == "open"; gatewayMenu.isEnabled = state == "closed"
+                  let state = defaultText, ["open", "closed", "immersive"].contains(state) else { completionHandler(nil); return }
+            updateGatewayMenu(state)
             completionHandler("saved"); return
         }
         if prompt == "codexbridge-channels:" + clipboardToken {

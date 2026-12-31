@@ -167,17 +167,18 @@
   const sync = () => document.documentElement.classList.toggle('bridge-authenticated', !app.hidden);
   sync();
   new MutationObserver(sync).observe(app, { attributes: true, attributeFilter: ['hidden'] });
-  let modalOpen;
+  let modalState;
   const syncModal = () => {
-    const open = !!document.querySelector('dialog[open]');
-    if (open === modalOpen) return;
-    modalOpen = open;
-    window.prompt('codexbridge-modal:__BRIDGE_CLIPBOARD_TOKEN__', open ? 'open' : 'closed');
+    const state = !document.querySelector('dialog[open]') ? 'closed' :
+      document.querySelector('dialog[open][data-mobile-immersive="true"]') ? 'immersive' : 'open';
+    if (state === modalState) return;
+    modalState = state;
+    window.prompt('codexbridge-modal:__BRIDGE_CLIPBOARD_TOKEN__', state);
   };
   new MutationObserver(syncModal).observe(document.documentElement,
     { subtree: true, childList: true, attributes: true, attributeFilter: ['open'] });
   syncModal();
-  const resyncModal = () => { modalOpen = undefined; syncModal(); };
+  const resyncModal = () => { modalState = undefined; syncModal(); };
   window.addEventListener('focus', resyncModal);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) resyncModal(); });
   // The phone owns binding and launch. Every agent uses these same native menu choices.

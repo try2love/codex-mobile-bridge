@@ -34,6 +34,7 @@ export class NativeBridge {
   saveFile: ((name: string, bytes: Uint8Array, current: () => boolean) => void) | undefined = undefined;
   download: ((target: string) => boolean) | undefined = undefined;
   appearanceChanged: (() => void) | undefined = undefined;
+  modalChanged: ((state: string) => void) | undefined = undefined;
   constructor(controller: webview.WebviewController, guard: DocumentGuard, prefs: NativePreferences, token: string) {
     this.controller = controller; this.guard = guard; this.prefs = prefs; this.token = token;
   }
@@ -114,7 +115,9 @@ export class NativeBridge {
     if (action === 'codexbridge-channel-failure') { return this.channels ? this.channels('failure') : null; }
     if (action === 'codexbridge-channels') { return this.channels ? this.channels(value) : '{}'; }
     if (action === 'codexbridge-uu') { return '{}'; }
-    if (action === 'codexbridge-modal') { return 'saved'; }
+    if (action === 'codexbridge-modal' && ['open', 'closed', 'immersive'].includes(value)) {
+      this.modalChanged?.(value); return 'saved';
+    }
     return null;
   }
 
