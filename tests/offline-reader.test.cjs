@@ -49,6 +49,30 @@ function entryReader({resume=true,history=false}={}){
   }
   return {window,document,reader,calls,pending,notices,sessionId,tick,dispatch:name=>events.get(name)?.()};
 }
+test('offline playback waits for audio and routes native clocks only to their own phrase',async()=>{
+  const f=entryReader({resume:false});await f.reader.openArchive();
+  await f.reader.request('/api/sessions/saved/sync?mode=recent');
+  const audio=f.window.BridgeOfflineReading,states=[];
+  const clock=Object.assign((p,d)=>states.push([p,d]),{ready:()=>states.push('ready')});
+  const play=()=>audio.play('测试','zh-CN',1,s=>states.push(s),clock,.2,'pack:chaowen');
+  const first=play();
+  const request=f.calls.at(-1);
+  assert.equal(request.action,'reading');assert.equal(request.command.clock,true);
+  assert.equal(request.command.offset,.2);assert.equal(first.waiting,true);
+  f.reader.receive(request.id,{status:'timed'});await new Promise(setImmediate);
+  assert.equal(first.control('pause'),true);
+  const pause=f.calls.at(-1);
+  assert.equal(pause.command.op,'pause');f.reader.receive(pause.id,{status:'queued'});
+  audio.receive(request.command.id,'time',500,2500);
+  audio.receive(request.command.id,'end');
+  play();
+  const next=f.calls.at(-1);
+  f.reader.receive(next.id,{status:'queued'});await new Promise(setImmediate);
+  audio.receive(request.command.id,'ready');
+  assert.deepEqual(states,[[.5,2.5],'end']);
+  audio.receive(next.command.id,'ready');audio.receive(next.command.id,'end');
+  assert.deepEqual(states,[[.5,2.5],'end','ready','end']);
+});
 test('a stalled saved entry retries once at a time, silently, without network change events',async()=>{
   const f=entryReader();await f.reader.openArchive();
   assert.equal(f.pending.size,1);const first=await f.tick();

@@ -54,6 +54,7 @@ final class SystemReader: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDe
                 self.player = audio
                 audio.delegate = self
                 guard audio.play() else { self.stop(); finish(id, "error"); return }
+                finish(id, "ready")
                 if !next.isEmpty {
                     Task.detached(priority: .utility) {
                         _ = OfflineVoice.library(["op":"prepare","voice":voice,"text":next])

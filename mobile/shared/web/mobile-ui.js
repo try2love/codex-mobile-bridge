@@ -665,6 +665,7 @@
         pending = null;
         command({op:'cancel', id});
       };
+      cancel.waiting = timed && !!voice;
       if (result === 'timed') {
         cancel.control = (op, value) => pending?.id === id && command({op, id, value}) === 'queued';
       }
@@ -672,6 +673,7 @@
     },
     receive(secret, id, status, position, duration) {
       if (token !== secret || !pending || pending.id !== id) return;
+      if (status === 'ready') { pending.clock?.ready?.(); return; }
       if (status === 'time') {
         if (Number.isFinite(position) && Number.isFinite(duration) && duration > 0 && position >= 0) {
           pending.clock?.(Math.min(position, duration) / 1000, duration / 1000);

@@ -36,7 +36,7 @@ final class SystemReader {
     private boolean timed, prepared, paused;
     private final Runnable tick = this::report;
     private int generation;
-    private long sequence;
+    private volatile long sequence;
     private boolean ready, warming;
 
     SystemReader(Context owner, Result result) {
@@ -206,10 +206,12 @@ final class SystemReader {
         long ticket = ++sequence;
         String id = current;
         RENDER.execute(() -> {
+            if (ticket != sequence) return;
             File file = null;
             try {
                 JSONObject result = VoiceModel.call(context, new JSONObject().put("op","pronounce")
                     .put("voice",voice).put("text",phrase).put("speed",1).put("pitch",1));
+                if (ticket != sequence) return;
                 file = File.createTempFile("reading-", ".wav", context.getCacheDir());
                 try (FileOutputStream out = new FileOutputStream(file)) {
                     out.write(android.util.Base64.decode(result.getString("wav"),android.util.Base64.DEFAULT));
@@ -248,7 +250,9 @@ final class SystemReader {
                 prepared = true;
                 if (pack.startsWith("pack:") && !following.isEmpty()) {
                     String voice = pack, next = following;
+                    long ticket = sequence;
                     RENDER.execute(() -> {
+                        if (ticket != sequence) return;
                         try { VoiceModel.call(context, new JSONObject().put("op","prepare")
                                 .put("voice",voice).put("text",next)); }
                         catch (Exception | LinkageError ignored) {}

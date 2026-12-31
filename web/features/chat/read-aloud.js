@@ -339,7 +339,8 @@ const BridgeReadAloud = (() => {
       // on the new rate. Durations are estimates until audio has been prepared.
       const played = this.dragging ? seconds / rate : this.played + this.elapsed();
       const approximate = this.measured !== this.parts.length;
-      const label = format(played) + ' / ' + (approximate ? '≈' : '') +
+      const label = this.waiting && !this.paused && !this.dragging ? t('正在合成…') :
+        format(played) + ' / ' + (approximate ? '≈' : '') +
         format(played + Math.max(0, this.total - seconds) / rate);
       if (!this.dragging) this.slider.value = Math.round(1000 * seconds / this.total);
       if (this.time.textContent !== label) {
@@ -402,6 +403,7 @@ const BridgeReadAloud = (() => {
       const clock = (position, duration) => {
         if (generation !== this.generation || this.dragging) return;
         if (!this.current()) return this.stop();
+        this.waiting = false;
         this.duration(part, duration);
         this.media = position;
         this.offset = position / duration;
@@ -410,6 +412,24 @@ const BridgeReadAloud = (() => {
           this.watchdog();
         }
         this.progress();
+      };
+      // Untimed players signal when the first audio actually starts.
+      clock.ready = () => {
+        if (generation !== this.generation || this.started != null || this.dragging || this.paused) return;
+        if (!this.current()) return this.stop();
+        this.waiting = false;
+        if (this.offset) {
+          this.offset = 0;
+          this.played = this.base / rate;
+        }
+        this.media = null;
+        this.started = performance.now();
+        this.watchdog();
+        this.progress();
+        this.tick = setInterval(() => {
+          if (!this.current()) return this.stop();
+          this.progress();
+        }, 240);
       };
       const finish = result => {
         if (generation !== this.generation || this.dragging) return;
@@ -437,30 +457,21 @@ const BridgeReadAloud = (() => {
         const next = this.parts[this.index+1];
         this.cancelSpeech = speak(part, result => queueMicrotask(() => finish(result)), clock, this.offset,
           rate, part.voice && part.voice === next?.voice ? next.text : '');
+        this.waiting = this.cancelSpeech?.waiting;
+        if (this.waiting) this.progress();
         if (this.cancelSpeech?.control) {
           if (!this.batched && this.index === 0) {
             this.parts = batchPhrases(this.parts);
             this.batched = true;
           }
-        } else {
-          // Older shells and browser voices can only restart an individual phrase.
-          if (this.offset) {
-            this.offset = 0;
-            this.played = this.base / rate;
-          }
-          this.media = null;
-          this.started = performance.now();
-          this.tick = setInterval(() => {
-            if (!this.current()) return this.stop();
-            this.progress();
-          }, 240);
-        }
+        } else if (!this.waiting) clock.ready();
       } catch { finish('error'); }
     }
     cancel() {
       this.generation++;
       clearTimeout(this.timeout);
       clearInterval(this.tick);
+      this.waiting = false;
       this.started = null;
       const cancel = this.cancelSpeech;
       this.cancelSpeech = null;

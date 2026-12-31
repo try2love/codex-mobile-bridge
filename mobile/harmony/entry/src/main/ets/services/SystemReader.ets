@@ -60,6 +60,7 @@ export class SystemReader {
       this.pack.speak(context,request.voice,request.text,request.rate,current,(kind: string, data: string) => {
         if (!current()) { return; }
         if (kind === 'ready') {
+          emit(request.id, 'ready');
           if (request.next) { this.pack?.prepare(context,request.next); }
         } else { finish(data === 'unavailable' ? 'noVoice' : kind); }
       }).catch(() => finish('error'));

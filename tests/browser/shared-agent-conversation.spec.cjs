@@ -1239,8 +1239,9 @@ test('voice library previews without saving and reads a selected pack in the sam
     }};
     window.BridgeDeviceReading={play(text,lang,rate,finish,clock,offset,voice){
       state.calls.push({lang,rate,voice});
+      if (clock) state.clock=clock;
       if (!clock || state.finish) queueMicrotask(()=>finish('end'));
-      return ()=>{};
+      return Object.assign(()=>{},{waiting:!!voice});
     }};
     document.dispatchEvent(new Event('bridge-voice-ready'));
   });
@@ -1267,6 +1268,9 @@ test('voice library previews without saving and reads a selected pack in the sam
   await dialog.getByRole('button',{name:'完成'}).click();
   const expected='pack:user:'+'5'.repeat(32);
   await expect.poll(()=>page.evaluate(()=>voices.calls.at(-1).voice)).toBe(expected);
+  await expect(strip).toContainText('正在合成');
+  await page.evaluate(()=>voices.clock.ready());
+  await expect(strip).not.toContainText('正在合成');
   await strip.getByRole('button',{name:'停止朗读'}).click();
   await chat.locator('.message-speak').last().click();
   await expect.poll(()=>page.evaluate(()=>voices.calls.at(-1).voice)).toBe(expected);

@@ -38,18 +38,35 @@
       library:()=>send({op:'library'}),
       play(text,lang,rate,finish,clock,offset,voice,next){
         const id=String(++serial);
-        playback={id,finish};
-        send({op:'play',id,text,lang,rate,voice,next}).then(result=>{
-          if(!['queued','timed'].includes(result.status))this.receive(id,'error');
-        }).catch(()=>this.receive(id,'error'));
-        return ()=>{
+        playback={id,finish,clock};
+        const cancel=()=>{
           if(playback?.id!==id)return;
           playback=null;
           void send({op:'cancel',id}).catch(()=>{});
         };
+        cancel.waiting=!!clock;
+        send({op:'play',id,text,lang,rate,voice,next,clock:!!clock,offset}).then(result=>{
+          if(playback?.id!==id)return;
+          if(result.status==='timed'){
+            cancel.control=(op,value)=>{
+              if(playback?.id!==id)return false;
+              void send({op,id,value}).then(r=>{if(r.status!=='queued')this.receive(id,'error');})
+                .catch(()=>this.receive(id,'error'));
+              return true;
+            };
+          }else if(result.status!=='queued')this.receive(id,'error');
+          else if(!voice)clock?.ready?.();
+        }).catch(()=>this.receive(id,'error'));
+        return cancel;
       },
-      receive(id,status){
-        if(id!==playback?.id||status==='time')return;
+      receive(id,status,position,duration){
+        if(id!==playback?.id)return;
+        if(status==='ready'){playback.clock?.ready?.();return;}
+        if(status==='time'){
+          if(Number.isFinite(position)&&Number.isFinite(duration)&&position>=0&&duration>0)
+            playback.clock?.(Math.min(position,duration)/1000,duration/1000);
+          return;
+        }
         const done=playback.finish;
         playback=null;
         done(status);
