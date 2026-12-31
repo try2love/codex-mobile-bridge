@@ -78,8 +78,18 @@
     const current=()=>images.get(image)===state&&!resource.abort.signal.aborted;
     state.load=()=>{
       state.load=null;
-      resource.request??=Promise.resolve().then(()=>window.fetch(url.href,{signal:resource.abort.signal,redirect:'error',credentials:'omit'}))
-        .then(response=>{if(!response.ok)throw new Error('Cloud image unavailable');return response.blob();});
+      resource.request??=Promise.resolve().then(async()=>{
+        const options={signal:resource.abort.signal,redirect:'error',credentials:'omit'};
+        let response;
+        try{response=await window.fetch(url.href,options);}
+        catch(error){if(error.name!=='AbortError'||options.signal.aborted)throw error;}
+        if(!options.signal.aborted&&(!response||[502,503,504].includes(response.status))){
+          await response?.body?.cancel();
+          response=await window.fetch(url.href,options);
+        }
+        if(!response?.ok)throw new Error('Cloud image unavailable');
+        return response.blob();
+      });
       resource.request.then(blob=>{
         if(!current())return;
         if(!image.isConnected||image.getAttribute('src')!==state.before){releaseImage(image);return;}
@@ -90,12 +100,12 @@
         if(connected)image.dispatchEvent(new Event('error'));
       });
     };
-    if(image.loading==='lazy'&&typeof IntersectionObserver==='function'){
+    if(!other&&image.loading==='lazy'&&typeof IntersectionObserver==='function'){
       nearby??=new IntersectionObserver(entries=>{
         for(const {target,isIntersecting} of entries)if(isIntersecting){
           nearby.unobserve(target);images.get(target)?.load?.();
         }
-      },{rootMargin:'320px'});
+      },{rootMargin:'800px 0px'});
       nearby.observe(image);
     }else state.load();
   };

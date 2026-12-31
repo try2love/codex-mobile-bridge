@@ -163,10 +163,19 @@
     title.textContent = value.name || target.querySelector('img')?.alt || target.alt || t('图片附件');
     status.textContent = t('正在加载图片…'); content.classList.remove('is-zoomed');
     const current = image = document.createElement('img'); current.alt = title.textContent; current.draggable = false;
-    current.onload = () => { if (image === current && current.isConnected && dialog.open) { status.textContent = ''; measure(); } };
+    current.onload = () => {
+      if (image !== current || !current.isConnected || !dialog.open) return;
+      status.textContent = ''; measure();
+      if(!target.isConnected||source(target)?.url!==value.url)return;
+      if(target.__previewLoaded)target.__previewLoaded(current);
+      else if(target.localName==='img'&&!target.naturalWidth&&!registered.has(target)&&!window.OfflineChatReader?.enabled){
+        if(window.BridgeCloudImageSource)window.BridgeCloudImageSource(target,value.url,current);
+        else target.src=value.url;
+      }
+    };
     current.onerror = () => { if (image === current && current.isConnected) { current.hidden = true; status.textContent = t('图片加载失败，请关闭后重试。'); } };
     content.replaceChildren(current); if (!dialog.open) dialog.showModal(); observer.observe(content);
-    if(window.BridgeCloudImageSource)window.BridgeCloudImageSource(current,value.url,target);else current.src = value.url;
+    if(window.BridgeCloudImageSource)window.BridgeCloudImageSource(current,value.url,target.__previewImage||target);else current.src = value.url;
   }
   window.BridgeImageViewer = {
     configureComposer(value) { composer=value; },

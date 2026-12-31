@@ -63,6 +63,31 @@ test('two mounted images sharing bytes retain independent object URLs',async()=>
   p.set.release(source);assert.deepEqual(p.revoked,[viewer.src,source.src]);
 });
 
+test('one transient gateway failure is retried while permission denial never tries an original',async()=>{
+  for(const status of [401,403,503]){
+    const p=page(),image=new Image();p.set(image,'/api/image');
+    await tick();p.requests[0].resolve({ok:false,status});await tick();
+    assert.equal(p.requests.length,status===503?2:1);
+    if(status===503){
+      p.requests[1].resolve(response());await tick();
+      assert.equal(image.src,p.created[0]);assert.equal(image.errors,0);
+    }else assert.equal(image.errors,1);
+    p.events.pagehide();
+  }
+});
+
+test('a route handoff retries the image once without retrying a released lease',async()=>{
+  const p=page(),image=new Image();p.set(image,'/api/image');await tick();
+  const changed=Object.assign(Error('route changed'),{name:'AbortError'});
+  p.requests[0].reject(changed);await tick();
+  assert.equal(p.requests.length,2);
+  p.requests[1].reject(changed);await tick();
+  assert.equal(p.requests.length,2);assert.equal(image.errors,1);
+  p.set(image,'/api/image');await tick();p.set.release(image);
+  p.requests[2].reject(changed);await tick();
+  assert.equal(p.requests.length,3);assert.equal(image.errors,1);
+});
+
 test('external, data and local Blob images keep their existing source without a cloud request',()=>{
   const p=page(),image=new Image();
   for(const source of ['https://other.invalid/api/image','data:image/png;base64,AAAA','blob:'+origin+'/local']){

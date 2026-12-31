@@ -2,9 +2,11 @@
 // Native adapters supply identifiers; each chat surface supplies its authorized
 // preview route. Keep attachment markup and the existing image viewer shared.
 function renderChatAttachments(node,items,{url,fileUrl,showToolImages=true,offlineTurnId,deferOriginals=false}={}){
-  if(!items?.length)return;
+  if(!items?.length){node.querySelector?.('.timeline-attachments')?.remove();return;}
   node.__refreshAttachmentLinks=()=>renderChatAttachments(node,items,{url,fileUrl,showToolImages,offlineTurnId,deferOriginals});
-  node.querySelector?.('.timeline-attachments')?.remove();
+  const previous=node.querySelector?.('.timeline-attachments');
+  const mounted=[...previous?.querySelectorAll?.('img.attachment-image')||[]];
+  previous?.remove();
   const t=value=>BridgeI18n.t(value),attachments=document.createElement('div');attachments.className='timeline-attachments';
   const offline=()=>globalThis.window?.OfflineChatReader?.enabled;
   const originalLinks=new Map();
@@ -38,9 +40,32 @@ function renderChatAttachments(node,items,{url,fileUrl,showToolImages=true,offli
       link.textContent=link.dataset.imageName;originalLinks.set(item,link);continue;
     }
     const caption=document.createElement('a');caption.href=source.original;caption.target='_blank';caption.rel='noopener';caption.dataset.imagePreview=source.original;caption.dataset.imageName=link.dataset.imageName;caption.textContent=link.dataset.imageName;if(offlineTurnId)openOffline(caption,item);originalLinks.set(item,caption);
-    const image=document.createElement('img');image.className='attachment-image';image.alt=item.name||t('图片附件');
-    image.loading='lazy';image.decoding='async';if(globalThis.window?.BridgeCloudImageSource)window.BridgeCloudImageSource(image,source.preview);else image.src=source.preview;
-    image.onerror=()=>link.remove();link.append(image);attachments.append(link);
+    // A new file link or body chunk must not cancel an unrelated image fetch.
+    const held=mounted.findIndex(img=>img.__preview===source.preview&&img.parentNode.dataset.imagePreview===source.original);
+    const image=held<0?document.createElement('img'):mounted.splice(held,1)[0];
+    if(held>=0)link.hidden=image.parentNode.hidden;
+    image.className='attachment-image';image.alt=link.dataset.imageName;
+    image.loading='lazy';image.decoding='async';image.__preview=source.preview;
+    const load=(path,viewer)=>{
+      if(globalThis.window?.BridgeCloudImageSource)window.BridgeCloudImageSource(image,path,viewer);
+      else image.src=path;
+    };
+    image.onerror=()=>{
+      if(!image.__retried&&!globalThis.window?.BridgeCloudImageSource&&!deferOriginals&&image.isConnected&&!offline()){
+        image.__retried=true;
+        image.removeAttribute('src');
+        requestAnimationFrame(()=>{if(image.isConnected&&!offline()&&!image.hasAttribute('src'))load(source.preview);});
+        return;
+      }
+      link.hidden=true;
+    };
+    link.__previewImage=caption.__previewImage=image;
+    caption.__previewLoaded=link.__previewLoaded=viewer=>{
+      if(!link.isConnected||offline()||image.naturalWidth)return;
+      link.hidden=false;image.__retried=true;load(source.original,viewer);
+    };
+    link.append(image);attachments.append(link);
+    if(held<0)load(source.preview);
   }
   const label=document.createElement('small');label.className='muted';
   const prefix=document.createElement('span');prefix.className='attachment-caption-prefix';prefix.textContent=t('附件：');label.append(prefix);

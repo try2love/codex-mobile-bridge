@@ -31,6 +31,29 @@ test.beforeEach(async({page,context,baseURL})=>{
   await page.goto('/?case=success');await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);await chat(page);
 });
 
+test('a failed inline image recovers from a successful full preview and survives a link refresh',async({page})=>{
+  const id='12345678-1234-4234-9234-123456789012',path='/api/sessions/'+id+'/uploads/'+id+'/preview';
+  let requests=0;
+  await page.route(url=>url.pathname===path,route=>!new URL(route.request().url()).searchParams.has('variant')?(requests++,route.abort()):route.fulfill({
+    contentType:'image/png',body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64')}));
+  await page.evaluate(path=>{
+    const node=document.querySelector('[data-key=user]');
+    renderChatAttachments(node,[{type:'localImage',name:'example.png'}],{url:()=>({preview:path,original:path+'?variant=original'})});
+  },path);
+  const image=page.locator('[data-key=user] .attachment-image');
+  await expect(page.locator('[data-key=user] .timeline-attachments a[hidden]')).toHaveCount(1);
+  expect(requests).toBeGreaterThan(0);
+  expect(requests).toBeLessThanOrEqual(2);
+  await page.getByRole('link',{name:'example.png',exact:true}).click();
+  await expect.poll(()=>image.evaluate(img=>img.naturalWidth)).toBe(1);
+  await page.evaluate(()=>{
+    document.getElementById('image-preview-dialog').close();
+    document.querySelector('[data-key=user]').__refreshAttachmentLinks();
+  });
+  await expect(image).toBeVisible();
+  await expect.poll(()=>image.evaluate(img=>img.naturalWidth)).toBe(1);
+});
+
 test('completed turn expansion and nested process expansion are separate preferences',async({page},info)=>{
   await page.evaluate(()=>BridgeChatCustomization.open());const dialog=page.locator('.chat-customization');
   await dialog.getByRole('button',{name:'窄屏',exact:true}).click();

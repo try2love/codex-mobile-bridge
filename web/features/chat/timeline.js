@@ -394,7 +394,6 @@ class ChatTimeline {
     if(cached&&cached.version!==row.version)this.details.delete(row.key);
     const changed=display&&cached&&cached.version===row.version&&display.advance(cached);
     const paintAttachments=()=>{
-      node.querySelector('.timeline-attachments')?.remove();
     renderChatAttachments(node,this.rowAttachments(row),{offlineTurnId:row.turnId,showToolImages:this.showToolImages||row.role==='user',deferOriginals:!!this.cached&&!!this.syncTarget&&!this.syncTarget.offline,fileUrl:item=>{
       const file=[...this.files.values()].find(file=>file.reference===item.path||file.references?.includes(item.path));
       return file?this.fileUrl(file):null;
