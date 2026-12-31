@@ -21,6 +21,7 @@ from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from bridge.features.voice import mobile_packs, sources as voice_sources
 from bridge.features.workspace.uploads import MAX_FILE
 from bridge.features.workspace.index import WorkspaceIndex, WorkspaceRead
 from bridge.features.workspace.workspace import MAX_TRANSFER, UPLOAD_CHUNK, Workspace
@@ -1021,6 +1022,18 @@ class Handler(BaseHTTPRequestHandler):
                     return self.output(405, {'error': '请求方式无效'})
                 return self.output(200, mermaid_shell_bytes(self.server.web_dir),
                                    'text/html; charset=utf-8', mermaid_shell=True)
+            if path in ('/api/mobile/voice-pack', '/api/mobile/voice-source'):
+                if self.server.auth.config.get('mode') == 'none' or not self.server.transfer_directory:
+                    self.close_connection = True
+                    raise PermissionError('请在网关启用登录验证')
+                source = path == '/api/mobile/voice-source'
+                if (self.command != 'POST' or '?' in self.path or
+                        not 0 < int(self.headers.get('Content-Length', '0')) <= (1024 if source else 128)):
+                    self.close_connection = True
+                    raise ValueError('音色请求无效')
+                body = self.read_json()
+                result = voice_sources.read(body) if source else mobile_packs.read(self.server.transfer_directory, body)
+                return self.output(200, result)
             mobile_update = re.fullmatch(r'/api/mobile/update(?:/(prepare|status/([a-f0-9]{64})|packages/([a-f0-9]{64})))?', path)
             if mobile_update:
                 if self.server.auth.config.get('mode') == 'none':

@@ -1,0 +1,205 @@
+//! A single warm CPU reader, shared between previews and conversation turns.
+//! Only native players receive the generated WAV. Never send it to the page.
+use super::{catalog::BASES, profile::{self, Profile, Reference}, valid_id};
+use anyhow::{Result, bail, ensure};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
+use std::{
+    ffi::{CString, c_char, c_void},
+    fs, io::Write,
+    path::{Path, PathBuf},
+    sync::{Mutex, atomic::{AtomicUsize, Ordering}},
+    time::{Duration, Instant},
+};
+
+unsafe extern "C" {
+    fn cmb_reader_create(kind: i32, model: *const c_char, tokens: *const c_char, lexicon: *const c_char,
+        voices: *const c_char, rules: *const c_char, decoder: *const c_char, vocoder: *const c_char) -> *mut c_void;
+    fn cmb_reader_phrase(reader: *mut c_void, text: *const c_char, speaker: i32, reference: *const f32,
+        length: i32, rate: i32, words: *const c_char, samples: *mut i16, capacity: i32, sample_rate: *mut i32) -> i32;
+    fn cmb_reader_destroy(reader: *mut c_void);
+}
+
+struct Prepared {
+    digest: [u8; 32],
+    rate: u32,
+    samples: Zeroizing<Vec<i16>>,
+}
+
+struct Reader {
+    prepared: Option<Prepared>,
+    handle: *mut c_void,
+    key: PathBuf,
+    reference: Option<(Reference, CString)>,
+    last_use: Instant,
+}
+
+// All use and destruction are serialized by CACHE. No pointers escape a call.
+unsafe impl Send for Reader {}
+impl Drop for Reader {
+    fn drop(&mut self) { unsafe { cmb_reader_destroy(self.handle) }; }
+}
+
+static CACHE: Mutex<Option<Reader>> = Mutex::new(None);
+static EPOCH: AtomicUsize = AtomicUsize::new(0);
+const TTL: Duration = Duration::from_secs(40);
+
+pub(super) fn release() {
+    EPOCH.fetch_add(1, Ordering::SeqCst);
+    if let Ok(mut slot) = CACHE.lock() { *slot = None; }
+}
+
+fn expire() {
+    loop {
+        let wait = {
+            let Ok(mut slot) = CACHE.lock() else { return };
+            let Some(reader) = slot.as_ref() else { return };
+            let left = TTL.saturating_sub(reader.last_use.elapsed());
+            if left.is_zero() {
+                *slot = None;
+                return;
+            }
+            left
+        };
+        std::thread::sleep(wait);
+    }
+}
+
+struct Slots(PathBuf);
+impl Drop for Slots {
+    fn drop(&mut self) { let _ = fs::remove_file(&self.0); }
+}
+
+impl Reader {
+    fn open(root: &Path, key: PathBuf, base: &str, profile: Option<Profile>) -> Result<Self> {
+        let dir = root.join(base);
+        BASES[base].verify(&dir)?;
+        let mut speaker = dir.join("voices.bin");
+        let mut reference = None;
+        let mut temporary = None;
+        if let Some(p) = profile {
+            let bytes = p.verify(&key)?;
+            if base == "kokoro" {
+                profile::vector(&bytes)?;
+                // Kokoro reads exactly n_speakers × style_dim floats and calls
+                // exit() on a size mismatch. Use a sparse, transient 103-row
+                // bank with only slot zero populated. Persist one vector only.
+                speaker = key.join(".slots");
+                if speaker.exists() { fs::remove_file(&speaker)?; }
+                let mut bank = fs::File::create_new(&speaker)?;
+                temporary = Some(Slots(speaker.clone()));
+                bank.set_len(fs::metadata(dir.join("voices.bin"))?.len())?;
+                bank.write_all(&bytes)?;
+                bank.flush()?;
+                ensure!(bank.metadata()?.len() == super::SPEAKERS.len() as u64 * bytes.len() as u64);
+            } else {
+                reference = Some((profile::wave(&bytes)?, CString::new(p.words)?));
+            }
+        }
+        let (kind, model, dictionaries, rules) = match base {
+            "chaowen" => (1,"zh_CN-chaowen-medium.onnx","lexicon.txt","phone.fst,date.fst,number.fst"),
+            "kokoro" => (2,"model.int8.onnx","lexicon-us-en.txt,lexicon-zh.txt","phone-zh.fst,date-zh.fst,number-zh.fst"),
+            "zipvoice" if reference.is_some() => (3,"encoder.int8.onnx","lexicon.txt,lexicon-en-us.txt",""),
+            _ => bail!("base"),
+        };
+        let path = |names: &str| -> Result<CString> {
+            let names = names.split(',').filter(|s| !s.is_empty()).map(|n|
+                dir.join(n).to_string_lossy().into_owned()).collect::<Vec<_>>();
+            Ok(CString::new(names.join(","))?)
+        };
+        let handle = unsafe {
+            cmb_reader_create(kind, path(model)?.as_ptr(), path("tokens.txt")?.as_ptr(),
+                path(dictionaries)?.as_ptr(), CString::new(speaker.as_os_str().as_encoded_bytes())?.as_ptr(),
+                path(rules)?.as_ptr(), path("decoder.int8.onnx")?.as_ptr(), path("vocos_24khz.onnx")?.as_ptr())
+        };
+        drop(temporary);
+        ensure!(!handle.is_null());
+        Ok(Self { handle, key, reference, prepared: None, last_use: Instant::now() })
+    }
+
+    fn phrase(&mut self, speaker: i32, text: &str) -> Result<(Vec<i16>, u32)> {
+        let mut samples = vec![0i16; 24000*36];
+        let mut rate = 0;
+        let (pcm, n, hz, words) = match &self.reference {
+            Some((clip, words)) => (clip.samples.as_ptr(), clip.samples.len() as i32, clip.rate, words.as_ptr()),
+            None => (std::ptr::null(), 0, 0, std::ptr::null()),
+        };
+        let len = unsafe {
+            cmb_reader_phrase(self.handle, CString::new(text)?.as_ptr(), speaker, pcm, n, hz, words,
+                samples.as_mut_ptr(), samples.len() as i32, &mut rate)
+        };
+        self.last_use = Instant::now();
+        ensure!(len > 0 && (16000..=48000).contains(&rate));
+        samples.truncate(len as usize);
+        ensure!(samples.iter().any(|x| x.unsigned_abs() > 4));
+        Ok((samples, rate as u32))
+    }
+}
+
+fn phrase_id(id: &str, text: &str) -> Result<[u8;32]> {
+    ensure!(text.chars().count() <= 140 && text.chars().any(char::is_alphanumeric) && !text.chars().any(char::is_control));
+    Ok(Sha256::new().chain_update(id).chain_update([0]).chain_update(text).finalize().into())
+}
+
+fn resolve(root: &Path, id: &str) -> Result<(PathBuf, String, i32, Option<Profile>)> {
+    let (key, base, sid, profile) = if let Some(key) = id.strip_prefix("pack:user:") {
+        ensure!(valid_id(key));
+        let dir = root.join(key);
+        let p = Profile::read(&dir)?;
+        (dir, p.base.clone(), 0, Some(p))
+    } else if let Some(num) = id.strip_prefix("pack:kokoro:") {
+        let n: i32 = num.parse()?;
+        ensure!((0..super::SPEAKERS.len() as i32).contains(&n));
+        (root.join("kokoro"), "kokoro".into(), n, None)
+    } else {
+        ensure!(id == "pack:chaowen");
+        (root.join("chaowen"), "chaowen".into(), 0, None)
+    };
+    Ok((key,base,sid,profile))
+}
+
+// One speculative sentence per playing phrase. Do not load or switch models
+// in the background. Only matching text and speaker can consume this audio.
+pub(super) fn prepare(root: &Path, id: &str, text: &str) -> Result<()> {
+    let digest=phrase_id(id,text)?;
+    let mut cache=CACHE.try_lock().map_err(|_| anyhow::anyhow!("busy"))?;
+    let reader=cache.as_mut().ok_or_else(||anyhow::anyhow!("idle"))?;
+    let (key,_,sid,_)=resolve(root,id)?;
+    ensure!(reader.key==key);
+    if reader.prepared.as_ref().is_some_and(|p| p.digest==digest) { return Ok(()); }
+    reader.prepared = None;
+    let (samples, rate)=reader.phrase(sid,text)?;
+    reader.prepared=Some(Prepared { digest, rate, samples: Zeroizing::new(samples) });
+    Ok(())
+}
+
+pub(super) fn render(root: &Path, id: &str, text: &str, speed: f32, pitch: f32) -> Result<String> {
+    ensure!((0.75..=2.0).contains(&speed) && (0.7..=1.4).contains(&pitch));
+    let digest=phrase_id(id,text)?;
+    let epoch = EPOCH.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+    let mut cache = CACHE.lock().map_err(|_| anyhow::anyhow!("engine"))?;
+    ensure!(epoch == EPOCH.load(Ordering::SeqCst));
+    let (key,base,sid,profile)=resolve(root,id)?;
+    if cache.as_ref().is_none_or(|c| c.key != key) {
+        let empty = cache.is_none();
+        *cache = None;
+        let reader = Reader::open(root, key, &base, profile)?;
+        if empty {
+            std::thread::Builder::new().stack_size(512*1024).spawn(expire)?;
+        }
+        *cache = Some(reader);
+    }
+    let reader = cache.as_mut().unwrap();
+    let (samples,rate) = if let Some(p) = reader.prepared.take().filter(|p| p.digest==digest) {
+        reader.last_use=Instant::now();
+        (p.samples,p.rate)
+    } else {
+        let (samples,rate)=reader.phrase(sid,text)?;
+        (Zeroizing::new(samples),rate)
+    };
+    drop(cache);
+    ensure!(epoch == EPOCH.load(Ordering::SeqCst));
+    let audio = super::tempo::wave(&samples, rate, speed, pitch)?;
+    Ok(STANDARD.encode(audio))
+}

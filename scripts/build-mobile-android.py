@@ -77,7 +77,10 @@ run(sys.executable, '-B', ROOT/'scripts/build-offline-shell.py', shell)
 with zipfile.ZipFile(work/'unsigned.apk','a') as archive:
     if cloud:
         archive.writestr('assets/cmb-cloud.enabled','v2')
-        for name in ('libcmb_cloud.so','libcmb_cloud_android.so'):
+        reader = ('libsherpa-onnx-c-api.so','libonnxruntime.so','libc++_shared.so')
+        if not (cloud/'arm64-v8a'/reader[0]).exists():
+            reader = ()
+        for name in ('libcmb_cloud.so','libcmb_cloud_android.so',*reader):
             archive.write(cloud/'arm64-v8a'/name,'lib/arm64-v8a/'+name,zipfile.ZIP_DEFLATED)
         archive.write(ROOT/'mobile/shared/cloud/LICENSE.upstream','assets/Bridge-Mobile-LICENSE.txt')
         archive.write(ROOT/'native/bridge-vnt/vendor/vnt-core/LICENSE','assets/VNT-Apache-2.0.txt')

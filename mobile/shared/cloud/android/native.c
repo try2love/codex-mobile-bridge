@@ -41,6 +41,22 @@ static char *text_bytes(JNIEnv *env,jbyteArray bytes){
     if(s)(*env)->GetByteArrayRegion(env,bytes,0,n,(jbyte*)s);
     return s;
 }
+extern char *cmb_voice_call(const char*, const char*);
+JNIEXPORT jbyteArray JNICALL Java_io_github_try2love_codexbridge_VoiceModel_invoke
+(JNIEnv *env, jclass cls, jbyteArray request, jbyteArray directory) {
+    (void)cls;
+    if (!request || !directory) return NULL;
+    char *cmd = text_bytes(env, request), *dir = text_bytes(env, directory);
+    char *result = (cmd && dir) ? cmb_voice_call(cmd, dir) : NULL;
+    if (cmd) { memset(cmd, 0, strlen(cmd)); free(cmd); }
+    free(dir);
+    if (!result) return NULL;
+    size_t size = strlen(result);
+    jbyteArray output = (*env)->NewByteArray(env, (jsize)size);
+    if (output) (*env)->SetByteArrayRegion(env, output, 0, (jsize)size, (const jbyte*)result);
+    cmb_cloud_free(result);
+    return output;
+}
 JNIEXPORT jbyteArray JNICALL Java_io_github_try2love_codexbridge_CloudNative_dispatch
 (JNIEnv *env,jobject owner,jbyteArray request,jbyteArray state){
     struct call_context ctx={env,owner,(*env)->GetMethodID(env,(*env)->GetObjectClass(env,owner),"saveState","([B)Z")};

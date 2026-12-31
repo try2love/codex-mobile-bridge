@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import shlex
 import subprocess
+import sys
 import zipfile
 from native_build_paths import append_rust_flags, build_environment as private_build_environment
 
@@ -36,6 +37,18 @@ def build_environment(work, target):
     if target.endswith(('apple-ios', 'apple-ios-sim')):
         env.setdefault('IPHONEOS_DEPLOYMENT_TARGET', '15.0')
     return private_build_environment(env, ROOT)
+
+
+def copy_reader(source, destination, enabled, android=False):
+    # A normal build after an opt-in build must not package stale libraries.
+    libraries = ['libsherpa-onnx-c-api.so', 'libonnxruntime.so']
+    if android:
+        libraries.append('libc++_shared.so')
+    for name in libraries:
+        if enabled:
+            shutil.copy2(source / name, destination / name)
+        else:
+            (destination / name).unlink(missing_ok=True)
 
 
 def main():
@@ -79,20 +92,31 @@ def main():
         env.update(CC_aarch64_linux_android=str(cc), AR_aarch64_linux_android=str(cc.parent / 'llvm-ar'),
                    CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=str(cc))
     work.mkdir(parents=True, exist_ok=True)
+    reader = work / 'reader' / target
+    env.pop('CMB_TTS_LIB_DIR', None)
+    speech = bool(env.get('CMB_TTS_DEPS'))
+    if speech:
+        subprocess.run([sys.executable, '-B', str(CRATE / 'voice/build_reader.py'), args.platform,
+                        str(reader)], env=env, check=True)
+        env['CMB_TTS_LIB_DIR'] = str(reader)
     subprocess.run(['cargo', 'build', '--locked', *([] if args.debug else ['--release']),
+                    *(['--features', 'speech-packs'] if speech else []),
                     '--manifest-path', str(CRATE / 'Cargo.toml'), '--target', target], cwd=ROOT, env=env, check=True)
     native = Path(env['CARGO_TARGET_DIR']) / target / ('debug' if args.debug else 'release')
     if args.platform != 'android':
         destination = out / target
         destination.mkdir(parents=True, exist_ok=True)
         shutil.copy2(native / 'libcmb_cloud.a', destination / 'libcmb_cloud.a')
+        if args.platform == 'harmony':
+            copy_reader(reader, destination, speech)
         print(destination / 'libcmb_cloud.a')
         return
     libs = out / 'android-libs'
     arm = libs / 'arm64-v8a'
     arm.mkdir(parents=True, exist_ok=True)
+    copy_reader(reader, arm, speech, android=True)
     shutil.copy2(native / 'libcmb_cloud.so', arm / 'libcmb_cloud.so')
-    subprocess.run([str(cc), '-shared', '-fPIC', *([] if args.debug else ['-O2', '-Wl,-s']), '-Wl,-z,max-page-size=16384', '-Wl,-soname,libcmb_cloud_android.so',
+    subprocess.run([str(cc), '-shared', '-fPIC', *([] if args.debug else ['-O2', '-Wl,-s']), '-Wl,-z,max-page-size=16384', '-Wl,--no-undefined', '-Wl,-soname,libcmb_cloud_android.so',
                     str(CRATE / 'android/native.c'), '-L' + str(arm), '-lcmb_cloud', '-o', str(arm / 'libcmb_cloud_android.so')], check=True)
     with zipfile.ZipFile(args.verifier_aar) as archive:
         (libs / 'verifier.jar').write_bytes(archive.read('classes.jar'))

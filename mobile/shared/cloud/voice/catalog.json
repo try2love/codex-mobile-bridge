@@ -1,0 +1,125 @@
+{
+  "chaowen": {
+    "sources": [
+      {
+        "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-zh_CN-chaowen-medium-int8.tar.bz2",
+        "size": 14011298,
+        "sha256": "f5f7c8628427fbb259ea4b7ec1a9a822a0c04e3f267071f0abfa0610371d9e0c"
+      }
+    ],
+    "files": {
+      "date.fst": {
+        "size": 59154,
+        "sha256": "eb8aa079ae3cb81d8f4404992f39d61a0cb990947512b5b8d1e54d1f6980e718"
+      },
+      "lexicon.txt": {
+        "size": 2064505,
+        "sha256": "003e76f89fec389ec109b557f47cc315a1ac31a99091f0cc9d15949f9024416b"
+      },
+      "number.fst": {
+        "size": 64482,
+        "sha256": "743f402181fcfebf76cc2f0546b71fa26476e626fbe4e460fb7b4c3a7a8bd5bd"
+      },
+      "phone.fst": {
+        "size": 88630,
+        "sha256": "1ac2b6fa56b1442320c4de7db08353bab8963a2b57f365eebcdd3a2d3562f8d7"
+      },
+      "tokens.txt": {
+        "size": 485,
+        "sha256": "e9e6d2838a2676749adbf0376c4cf3c3cd28eb27ed953dcc2adcab8db3c33ba7"
+      },
+      "zh_CN-chaowen-medium.onnx": {
+        "size": 18652796,
+        "sha256": "d5ad252f165b26bcecb01759d07cc6cf4cf14045bac8752947a5fb35080c5e6b"
+      }
+    }
+  },
+  "kokoro": {
+    "sources": [
+      {
+        "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_1.tar.bz2",
+        "size": 147082503,
+        "sha256": "6ea79a9e7384721688b715d0fd4075a057559ca98e82b17760ead993918c777c"
+      }
+    ],
+    "files": {
+      "date-zh.fst": {
+        "size": 59154,
+        "sha256": "eb8aa079ae3cb81d8f4404992f39d61a0cb990947512b5b8d1e54d1f6980e718"
+      },
+      "lexicon-us-en.txt": {
+        "size": 5956885,
+        "sha256": "7daaab53a181be9885b853a8582bf1838186317e5dadacbcef9c426d6fa0da14"
+      },
+      "lexicon-zh.txt": {
+        "size": 2122145,
+        "sha256": "b8a5355d282c26b2e6b739c79dcf9a899f92abd7af3361f4039684b384da9486"
+      },
+      "model.int8.onnx": {
+        "size": 114261456,
+        "sha256": "6fecfd4acbca77f759df4236dfd67b029942147cc04c033999e794d950cad467"
+      },
+      "number-zh.fst": {
+        "size": 64482,
+        "sha256": "743f402181fcfebf76cc2f0546b71fa26476e626fbe4e460fb7b4c3a7a8bd5bd"
+      },
+      "phone-zh.fst": {
+        "size": 88630,
+        "sha256": "1ac2b6fa56b1442320c4de7db08353bab8963a2b57f365eebcdd3a2d3562f8d7"
+      },
+      "tokens.txt": {
+        "size": 1111,
+        "sha256": "931ab2df2400cd65d580a22402024c2347ced8ae9ea300e545144b1aacc48e14"
+      },
+      "voices.bin": {
+        "size": 53790720,
+        "sha256": "e64a5a581d8c2a350d848f51c3121657cd83aa07ed6109172177345874a7244c"
+      }
+    }
+  },
+  "zipvoice": {
+    "sources": [
+      {
+        "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-zipvoice-distill-int8-zh-en-emilia.tar.bz2",
+        "size": 109162785,
+        "sha256": "77219c8b40f4ee8d73a7f902305ff6c1128ef9b54461c41b4ca6ed890b6c2803"
+      },
+      {
+        "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/vocoder-models/vocos_24khz.onnx",
+        "size": 54157409,
+        "sha256": "bcb3b970e384161c4d634f0bb9e999ff1c471b34c9bc0b1049a5014065ed3cc0"
+      },
+      {
+        "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/lexicon-en-us.txt",
+        "size": 6305773,
+        "sha256": "8b67ae549a465eee78f92ecb74644ad90c3c58ce65f19c68baf85878a10ef73a"
+      }
+    ],
+    "files": {
+      "decoder.int8.onnx": {
+        "size": 124657100,
+        "sha256": "3cc2e08a96610d7ea1b227398e97cdbbe0414499741d3aec0b8113db2a2ab251"
+      },
+      "encoder.int8.onnx": {
+        "size": 5570211,
+        "sha256": "f2de9a761a85e5ddd125dee6e05bad1c7ee92c11b83b4d775dab216a6aa41379"
+      },
+      "lexicon-en-us.txt": {
+        "size": 6305773,
+        "sha256": "8b67ae549a465eee78f92ecb74644ad90c3c58ce65f19c68baf85878a10ef73a"
+      },
+      "lexicon.txt": {
+        "size": 1727147,
+        "sha256": "c94b049d970e971acdc2a7e5e7b23ca594222a9d640e417c711f2ad1e7bb7d46"
+      },
+      "tokens.txt": {
+        "size": 2570,
+        "sha256": "ce98c1afc5f7a20c2484dffdd68a1fff0a4a2cc707328833750c4476c37cdbda"
+      },
+      "vocos_24khz.onnx": {
+        "size": 54157409,
+        "sha256": "bcb3b970e384161c4d634f0bb9e999ff1c471b34c9bc0b1049a5014065ed3cc0"
+      }
+    }
+  }
+}

@@ -8,6 +8,7 @@
 #include <string>
 
 extern "C" char *cmb_cloud_call_sealed(const char *, const char *, const uint8_t *, size_t);
+extern "C" char *cmb_voice_call(const char *, const char *);
 extern "C" void cmb_cloud_free(char *);
 extern "C" void cmb_cloud_network_changed();
 extern "C" char *cmb_cloud_diagnostics();
@@ -42,10 +43,18 @@ static bool VaultKey(std::array<uint8_t, 32> &key) {
 struct Call {
     napi_async_work work = nullptr;
     napi_deferred deferred = nullptr;
+    bool voice = false;
     std::string input, path, output;
 };
 static void Execute(napi_env, void *data) {
     auto *call = static_cast<Call *>(data);
+    if (call->voice) {
+        char *result = cmb_voice_call(call->input.c_str(), call->path.c_str());
+        if (result) { call->output = result; cmb_cloud_free(result); }
+        std::fill(call->input.begin(), call->input.end(), '\0');
+        call->input.clear();
+        return;
+    }
     std::lock_guard<std::mutex> lock(management);
     std::array<uint8_t, 32> key {};
     if (VaultKey(key)) {
@@ -75,22 +84,25 @@ static bool String(napi_env env, napi_value input, std::string &value, size_t li
     if (napi_get_value_string_utf8(env, input, value.data(), value.size(), &copied) != napi_ok) { return false; }
     value.resize(copied); return value.find('\0') == std::string::npos;
 }
-static napi_value Run(napi_env env, napi_callback_info info) {
+static napi_value Begin(napi_env env, napi_callback_info info, bool voice) {
     size_t argc = 2; napi_value args[2];
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
     auto *call = new Call();
-    if (argc != 2 || !String(env, args[0], call->input, MAX_INPUT) || !String(env, args[1], call->path, 4096) || call->path.empty() || call->path.front() != '/') {
+    call->voice = voice;
+    if (argc != 2 || !String(env, args[0], call->input, voice ? 2561024 : MAX_INPUT) || !String(env, args[1], call->path, 4096) || call->path.empty() || call->path.front() != '/') {
         delete call; napi_throw_type_error(env, nullptr, "Invalid native cloud command"); return nullptr;
     }
     napi_value promise, name;
     napi_create_promise(env, &call->deferred, &promise);
-    napi_create_string_utf8(env, "BridgeCloud", NAPI_AUTO_LENGTH, &name);
+    napi_create_string_utf8(env, voice ? "BridgeVoice" : "BridgeCloud", NAPI_AUTO_LENGTH, &name);
     if (napi_create_async_work(env, nullptr, name, Execute, Complete, call, &call->work) != napi_ok || napi_queue_async_work(env, call->work) != napi_ok) {
         if (call->work) { napi_delete_async_work(env, call->work); }
         napi_reject_deferred(env, call->deferred, name); delete call;
     }
     return promise;
 }
+static napi_value Run(napi_env env, napi_callback_info info) { return Begin(env, info, false); }
+static napi_value RunVoice(napi_env env, napi_callback_info info) { return Begin(env, info, true); }
 static napi_value NetworkChanged(napi_env env, napi_callback_info) {
     cmb_cloud_network_changed(); napi_value value; napi_get_undefined(env, &value); return value;
 }
@@ -108,12 +120,13 @@ static napi_value DiagnosticsEnable(napi_env env, napi_callback_info info) {
 }
 static napi_value Initialize(napi_env env, napi_value exports) {
     napi_property_descriptor methods[] = {
+        {"runVoice", nullptr, RunVoice, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"run", nullptr, Run, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"networkChanged", nullptr, NetworkChanged, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"diagnostics", nullptr, Diagnostics, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"diagnosticsEnable", nullptr, DiagnosticsEnable, nullptr, nullptr, nullptr, napi_default, nullptr}
     };
-    napi_define_properties(env, exports, 4, methods); return exports;
+    napi_define_properties(env, exports, 5, methods); return exports;
 }
 static napi_module module = {1, 0, nullptr, Initialize, "bridge_cloud", nullptr, {0}};
 extern "C" __attribute__((constructor)) void RegisterBridgeCloud() { napi_module_register(&module); }

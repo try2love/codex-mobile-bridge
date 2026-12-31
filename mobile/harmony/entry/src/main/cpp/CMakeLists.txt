@@ -11,6 +11,14 @@ add_library(cmb_cloud STATIC IMPORTED)
 set_target_properties(cmb_cloud PROPERTIES IMPORTED_LOCATION "${CMB_CLOUD_LIBRARY}")
 add_library(bridge_cloud SHARED bridge_cloud.cpp)
 target_link_libraries(bridge_cloud PUBLIC cmb_cloud libace_napi.z.so libasset_ndk.z.so)
+get_filename_component(CLOUD_DIR "${CMB_CLOUD_LIBRARY}" DIRECTORY)
+if(EXISTS "${CLOUD_DIR}/libsherpa-onnx-c-api.so")
+  foreach(name sherpa-onnx-c-api onnxruntime)
+    add_library(${name} SHARED IMPORTED)
+    set_target_properties(${name} PROPERTIES IMPORTED_LOCATION "${CLOUD_DIR}/lib${name}.so")
+    target_link_libraries(bridge_cloud PUBLIC ${name})
+  endforeach()
+endif()
 
 # Rust is statically linked into this N-API module. Only registration is public;
 # exporting its internals prevents the linker from discarding unused code.

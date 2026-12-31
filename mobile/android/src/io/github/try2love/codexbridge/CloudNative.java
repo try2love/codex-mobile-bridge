@@ -50,8 +50,7 @@ final class CloudNative {
     private final File stateRoot;
     private final SecretKey key;
     CloudNative(Context context) throws Exception {
-        System.loadLibrary("cmb_cloud");System.loadLibrary("cmb_cloud_android");
-        initializeTls(context.getApplicationContext());
+        loadTransport(context);
         CloudDiagnostics.initialize(context);enableDiagnosticsNative(CloudDiagnostics.enabled);
         stateRoot=new File(context.getNoBackupFilesDir(),"cloud-state-v1");
         file=new AtomicFile(new File(context.getNoBackupFilesDir(),"cloud-account-v1"));
@@ -69,7 +68,15 @@ final class CloudNative {
     private native void networkChangedNative();
     private native void enableDiagnosticsNative(boolean enabled);
     private native String diagnosticsNative();
-    private native void initializeTls(Context app);
+    private static boolean ready;
+    static synchronized void loadTransport(Context context) {
+        if (ready) return;
+        System.loadLibrary("cmb_cloud");
+        System.loadLibrary("cmb_cloud_android");
+        initializeTls(context.getApplicationContext());
+        ready = true;
+    }
+    private static native void initializeTls(Context app);
     private native byte[] dispatch(byte[] request,byte[] saved);
     private boolean saveState(byte[] value){
         FileOutputStream out=null;

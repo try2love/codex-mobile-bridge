@@ -15,6 +15,11 @@ mod origin;
 mod relay;
 mod transport;
 mod web;
+mod voice;
+#[cfg(feature = "speech-packs")]
+mod voice_download;
+#[cfg(feature = "speech-packs")]
+mod voice_packs;
 
 use anyhow::{Context, Result, bail, ensure};
 use api::types::*;

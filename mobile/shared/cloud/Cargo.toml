@@ -7,7 +7,14 @@ publish = false
 [lib]
 crate-type = ["cdylib", "staticlib", "rlib"]
 
+[features]
+speech-packs = ["dep:tar", "dep:bzip2", "dep:zip"]
+
 [dependencies]
+# Only builds with on-device synthesis can install a voice pack.
+tar = { version = "0.4", default-features = false, optional = true }
+bzip2 = { version = "0.6", optional = true }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"], optional = true }
 bridge-vnt = { path = "../../../native/bridge-vnt" }
 anyhow = "*"
 base64 = "*"
@@ -24,7 +31,7 @@ rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", 
 rustls-platform-verifier = "*"
 serde = { version = "*", features = ["derive"] }
 serde_json = "*"
-sha2 = "*"
+sha2 = "0.10"
 snow = "*"
 zeroize = { version = "*", features = ["derive"] }
 getrandom = "*"

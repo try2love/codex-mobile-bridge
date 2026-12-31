@@ -63,6 +63,10 @@ def validate(method, path, size=0):
         return
     if p.path == CLOUD_UPDATES_PATH and (method == 'GET' or not p.query and 0 < size <= 60000):
         return
+    if path == '/api/mobile/voice-source' and method == 'POST' and 0 < size <= 1024:
+        return
+    if path == '/api/mobile/voice-pack' and method == 'POST' and 0 < size <= 128:
+        return
     if p.path == '/api/session-transfers':
         if method == 'GET' and not p.query:
             return
