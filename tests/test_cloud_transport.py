@@ -12,6 +12,31 @@ from bridge.features.network.cloud_account import CloudError
 
 
 class TransportLifetime(unittest.IsolatedAsyncioTestCase):
+    async def test_denied_control_waits_for_renewal_but_capacity_and_transport_errors_retry(self):
+        import aiohttp
+        for status in (401, 403, 429, 503):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as directory:
+                owner = Connector(Path(directory), SimpleNamespace(notifications=None))
+                owner.accounts.config = Mock(return_value={'enabled': True})
+                owner.credentials_current = Mock(return_value=True)
+                owner.status = Mock()
+                owner.stop_authority = AsyncMock()
+                owner.connect = AsyncMock(side_effect=aiohttp.WSServerHandshakeError(None, (), status=status))
+                async def wait(delay):
+                    owner.closed.set()
+                    self.assertEqual(delay is None, status in (401, 403))
+                    if status in (401, 403):
+                        owner.stop_authority.assert_awaited_once()
+                    else:
+                        owner.stop_authority.assert_not_awaited()
+                owner.wait_for_change = wait
+                try:
+                    with self.assertLogs(level='WARNING'):
+                        await owner.run()
+                    owner.connect.assert_awaited_once()
+                finally:
+                    owner.notifications.close()
+
     async def test_measured_path_updates_without_changing_control_health(self):
         with tempfile.TemporaryDirectory() as directory:
             owner = Connector(Path(directory), SimpleNamespace())

@@ -742,6 +742,7 @@ class Connector:
                 try:
                     while not self.closed.is_set():
                         started = time.monotonic()
+                        denied = False
                         try:
                             config = self.accounts.config()
                             if not config or 'connection_generation' in config and not config['enabled']:
@@ -752,6 +753,7 @@ class Connector:
                             await self.connect(remote)
                         except CloudError as exc:
                             if exc.code in ('entitlement_required', 'access_denied', 'authentication_required', 'login_required') and self.credentials_current():
+                                denied = exc.code != 'entitlement_required'
                                 await self.stop_authority()
                             self.status('unavailable', exc.code)
                         except Exception as error:
@@ -761,6 +763,7 @@ class Connector:
                                     429: 'capacity'}.get(status, 'connection_failed')
                             self.status('unavailable', code)
                             if status in (401, 402, 403) and self.credentials_current():
+                                denied = status in (401, 403)
                                 await self.stop_authority()
                             LOG.warning('relay_connect_failed reason=%s error_class=%s status=%s elapsed_ms=%.1f',
                                         code, type(error).__name__, status, (time.monotonic() - started) * 1000)
@@ -775,6 +778,12 @@ class Connector:
                             if not self.transport.active():
                                 self.clear_authority()
                         # Only the outbound link reconnects. In-flight HTTP operations are never replayed.
+                        # Reusing rejected credentials cannot restore authority. An explicit
+                        # login, account refresh or a new profile generation wakes the owner.
+                        if denied:
+                            failures = 0
+                            await self.wait_for_change(None)
+                            continue
                         failures = 0 if time.monotonic() - started >= 60 else min(failures + 1, 5)
                         await self.wait_for_change(min(15, 2 ** max(0, failures - 1) + secrets.randbelow(500) / 1000))
                 finally:

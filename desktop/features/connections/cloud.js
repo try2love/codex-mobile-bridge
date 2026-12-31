@@ -384,6 +384,10 @@
     const title=document.createElement('div'),heading=document.createElement('h3'),origin=document.createElement('p'),status=document.createElement('p');
     title.className='connection-title';origin.className=status.className='connection-summary';
     status.setAttribute('role','status');title.append(heading,origin,status);
+    const reauth=document.createElement('button');
+    reauth.type='button';reauth.className='network-status-action';reauth.dataset.cloudReauth=id;
+    reauth.onclick=()=>openLogin(profiles?.find(item=>item.profile_id===id));
+    title.append(reauth);
     const gear=document.createElement('button');gear.type='button';gear.className='network-gear';
     gear.setAttribute('data-cloud-profile-settings',id);gear.setAttribute('aria-haspopup','dialog');gear.setAttribute('aria-controls',accountDialog.id);
     gear.innerHTML='<span class="network-icon network-settings-icon" aria-hidden="true"></span>';
@@ -396,7 +400,7 @@
       return directoryChanged();
     };
     toggle.onchange=()=>setProfileEnabled(id,toggle.checked);
-    row.append(title,gear,toggle);return {row,heading,origin,status,gear,toggle};
+    row.append(title,gear,toggle);return {row,heading,origin,status,reauth,gear,toggle};
   }
   function renderProfiles(){
     $('profiles').hidden=profiles===null;
@@ -409,6 +413,8 @@
       entry.heading.textContent=profile.login||profile.account_id;entry.origin.textContent=profile.origin;
       entry.status.textContent=profileErrors.get(id)||profileRuntime(profile);
       entry.status.classList.toggle('is-error',profileErrors.has(id));
+      entry.reauth.hidden=!profile.enabled||!['login_required','authentication_required','access_denied'].includes(profile.runtime?.code);
+      entry.reauth.disabled=busy||profilePending.has(id);entry.reauth.textContent=t('Sign in again');
       entry.gear.disabled=busy||profilePending.has(id);
       entry.gear.title=t('Settings');entry.gear.setAttribute('aria-label',(profile.login||profile.origin)+' · '+t('Settings'));
       entry.toggle.checked=profile.enabled===true;entry.toggle.disabled=busy||profilePending.has(id);
@@ -1118,12 +1124,18 @@
     try{await navigator.clipboard.writeText(item.pairing_code);feedback(t('Copied'));}
     catch{if(selection===selectedDevice)setResult('Could not copy pairing code.',true);}
   };
-  $('open-login').onclick=()=>{
+  function openLogin(profile){
     if(busy||dialog.open||profiles===null&&state.configured)return;
     clearRegistration();originEdited=true;authView='login';
-    if(profiles){$('server').value='official';$('origin').value='';$('login').value='';draftOrigin=officialOrigin;}
-    render();dialog.showModal();$('server').focus();
-  };
+    if(profiles){
+      draftOrigin=profile?.origin||officialOrigin;
+      $('server').value=draftOrigin===officialOrigin?'official':'custom';
+      $('origin').value=draftOrigin===officialOrigin?'':draftOrigin;
+      $('login').value=profile?.login||'';
+    }
+    render();dialog.showModal();$(profile?'password':'server').focus();
+  }
+  $('open-login').onclick=()=>openLogin();
   $('close-profile').onclick=()=>{if(!busy)accountDialog.close();};
   accountDialog.addEventListener('cancel',event=>{if(busy)event.preventDefault();});
   accountDialog.addEventListener('close',()=>{

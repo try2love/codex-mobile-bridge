@@ -226,6 +226,26 @@ async function calls(page, action) {
   return page.evaluate(action => window.cloudCalls.filter(item => item.action === action), action);
 }
 
+test('denied connections can sign in again on the same server without deleting the profile',async({page})=>{
+  await page.evaluate(()=>{
+    window.cloudProfiles[2].runtime={state:'unavailable',code:'access_denied'};
+    window.cloudProfiles[3].runtime={state:'unavailable',code:'connection_failed'};
+    window.CloudPanel.update(window.cloudAggregate());
+  });
+  const renew=page.locator('[data-cloud-reauth]:visible');
+  await expect(renew).toHaveCount(1);
+  await renew.click();
+  await expect(page.locator('[data-cloud-server]')).toHaveValue('custom');
+  await expect(page.locator('[data-cloud-origin]')).toHaveValue(customOrigin);
+  await expect(page.locator('[data-cloud-login]')).toHaveValue('selfhost-one');
+  await expect(page.locator('[data-cloud-password]')).toHaveValue('');
+  await page.locator('[data-cloud-close-login]').click();
+  await page.locator('[data-cloud-open-login]').click();
+  await expect(page.locator('[data-cloud-login]')).toHaveValue('');
+  expect(await calls(page,'logout')).toEqual([]);
+  expect(await calls(page,'login')).toEqual([]);
+});
+
 test('a new verified phone waits for the current dialog and pairs from overview without a permission write', async ({page}, info) => {
   await showPanel(page, 'overview');
   await page.evaluate(async () => {
