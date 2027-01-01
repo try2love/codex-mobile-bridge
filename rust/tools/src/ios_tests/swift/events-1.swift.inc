@@ -5,6 +5,9 @@ var routeAttempted = false
 @MainActor final class BridgeController: NSObject {
     var cloudConnection: CloudConnection?
     var cloudNetworkRecovery: DispatchWorkItem?
+    var entryRecovery: DispatchWorkItem?
+    var retryEntryWhenActive = false
+    func recoverFailedEntry() { retryEntryWhenActive = false }
     var cloudView: Bool { cloudConnection != nil }
     var cloudLastDirectory: [String: Any]?
     var cloudArchives: [String: [String: String]] { defaults.dictionary(forKey: "cloud-archives-v1") as? [String: [String: String]] ?? [:] }

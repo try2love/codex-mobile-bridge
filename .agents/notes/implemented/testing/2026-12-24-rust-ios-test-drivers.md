@@ -41,6 +41,7 @@ Status: implemented
 ## Verification
 
 - `test-ios-cloud-network` 提取的 `receiveNetworkPath` 也会处理尚未完成的入口恢复。控制器夹具提供恢复任务、通道代次和当前地址，并声明重试与离线列表回调，使 Swift 编译器可以核对完整的生产方法。`--generate-only` 验证源码生成，编译和执行由 macOS 作业核验。
+- 事件夹具单独提取前后台回调。`test-ios-events` 的控制器提供同一类入口恢复任务、回到前台时的重试标记与恢复回调。完整事件与仅云端事件两种生成路径共用这些成员。
 
 - `cargo test --offline --locked -p bridge-tools --bin test-ios-binding-recovery`：4 项单元测试通过，覆盖全部 14 个工具的生产 Swift 夹具生成、CLI 参数解析与拒绝、以及 `binding-recovery` / `cloud` / `downloads` / `events` / `reachability` 五个回环 HTTP 服务器的认证、Range、SSE、重定向与超时契约。
 - 对全部 14 个 `test-ios-*` 二进制逐一运行 `cargo clippy --offline --locked -p bridge-tools --bin <bin> -- -D warnings` 与 `cargo build --offline --locked -p bridge-tools --bin <bin>`：全部零警告编译通过。
