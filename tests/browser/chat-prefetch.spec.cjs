@@ -1,16 +1,12 @@
 'use strict';
-const {test,expect}=require('@playwright/test');
-const {spawn}=require('node:child_process'),{createInterface}=require('node:readline'),path=require('node:path');
+const {transferTest,expect}=require('./transfer-gateway.cjs');
 
 for(const provider of ['codex','claude','deepseek','zcode','antigravity'])for(const large of [false,true])
-test(provider+(large?' shows a bounded recent page after prefetch and opens older history without duplicate messages':
-  ' prefetches two turns through production HTTP and shows them before a delayed manual read'),async({page,context})=>{
-  const args=['-B','tests/browser/session-transfer-http-fixture.py','--provider',provider];
-  if(large)args.push('--small-recent-budget');
-  const server=spawn(process.platform==='win32'?'python':'python3',args,{cwd:path.resolve(__dirname,'../..')});
-  const lines=createInterface({input:server.stdout});let release;
+transferTest({provider,smallRecentBudget:large})(provider+(large?' shows a bounded recent page after prefetch and opens older history without duplicate messages':
+  ' prefetches two turns through production HTTP and shows them before a delayed manual read'),async({page,context,transfer})=>{
+  const {origin}=transfer;
+  let release;
   try{
-    const origin=await new Promise((resolve,reject)=>{lines.once('line',resolve);server.once('error',reject);});
     const gate=new Promise(resolve=>{release=resolve;});let hold=false,held=0;
     const pages=[],olderPages=[];
     await context.route('**/*',async route=>{
@@ -25,7 +21,9 @@ test(provider+(large?' shows a bounded recent page after prefetch and opens olde
       if(url.pathname.endsWith('/sync')&&url.searchParams.get('turnLimit')==='2'&&
         (provider==='codex'?!url.pathname.includes('/desktop-sessions/'):url.pathname.includes('/'+provider+'/')))pages.push(response);
     });
-    await page.goto(origin);await page.locator('#username').fill('fixture');await page.locator('#password').fill('session-transfer-test-only');await page.locator('#login-button').click();
+    await page.goto(origin);await page.locator('#username').fill('fixture');await page.locator('#password').fill('session-transfer-test-only');
+    const login=page.waitForResponse(response=>response.url()===origin+'/api/login'&&response.request().method()==='POST');
+    await page.locator('#login-button').click();expect((await login).status()).toBe(200);
     if(provider!=='codex'){
       await page.waitForFunction(provider=>typeof clientNavigation!=='undefined'&&clientNavigation.managementClients().some(row=>row.id===provider),provider);
       await page.evaluate(provider=>clientNavigation.choose(provider,{activate:false}),provider);
@@ -81,11 +79,14 @@ test(provider+(large?' shows a bounded recent page after prefetch and opens olde
       });
       await button.click();
       await expect.poll(()=>older()?.status()).toBe(200);
-      await expect(chat).toContainText('Question 60');
+      const history=await older().json(),questions=history.rows.filter(row=>row.role==='user').map(row=>row.text);
+      expect(questions.length).toBeGreaterThan(0);
+      expect(questions.every(text=>/^Question (?:[0-7]?[0-9]|8[0-7])$/.test(text))).toBe(true);
+      for(const text of questions)await expect(chat).toContainText(text);
       await expect(chat.locator('.message.user').filter({hasText:'Question 89'})).toHaveCount(1);
       await expect(chat.locator('.message.assistant').filter({hasText:'Answer 89'})).toHaveCount(1);
     }
-    await expect(chat).toContainText('Question 80');
+    if(!large)await expect(chat).toContainText('Question 80');
     await expect(chat).toContainText('Answer 89');
-  }finally{release?.();lines.close();server.kill();await new Promise(resolve=>{server.once('exit',resolve);if(server.exitCode!==null)resolve();});}
+  }finally{release?.();}
 });

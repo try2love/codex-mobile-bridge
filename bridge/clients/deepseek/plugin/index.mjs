@@ -3,12 +3,12 @@ import {mkdir,readFile,writeFile,rename,lstat,realpath} from 'node:fs/promises';
 import {join,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomBytes,randomUUID} from 'node:crypto';
-import {apply as attach,inject as services,manualProtocol} from './host.mjs';
+import {apply as attach,inject as services,bridgeRevision} from './host.mjs';
 const packageDirectory=dirname(fileURLToPath(import.meta.url));
 const manifest=JSON.parse(await readFile(join(packageDirectory,'package.json'),'utf8'));
 const plugin={name:manifest.name,version:manifest.version,...manifest.dshBridge};
 
-export const inject=[...services,'profileContext'];
+export const inject=services;
 async function privateFile(path){
   const info=await lstat(path);
   if(!info.isFile()||typeof process.getuid==='function'&&(info.uid!==process.getuid()||(info.mode&0o077)))throw Error('Bridge 接入文件权限不安全');
@@ -20,10 +20,12 @@ async function save(path,value){
   await rename(temp,path);
 }
 export async function apply(ctx){
-  if(Object.entries(manualProtocol).some(([key,value])=>plugin[key]!==value))
+  if(plugin.protocol!==1||plugin.revision!==bridgeRevision||Object.keys(manifest.dshBridge).length!==2)
     throw Error('Bridge 插件清单与运行时不匹配，请重新加载完整插件包');
   const profile=ctx.profileContext;
   if(!profile?.name||!profile?.dir||!profile?.home)throw Error('此 Harness 核心缺少 profileContext，无法绑定');
+  if(typeof ctx.sessionController?.list!=='function'||typeof ctx.modelController?.catalog!=='function')
+    throw Error('此 Harness 档案缺少当前会话或模型接口');
   const profileDirectory=await realpath(profile.dir),home=await realpath(profile.home);
   const directory=join(profileDirectory,'codex-mobile-bridge');
   try{await mkdir(directory,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}

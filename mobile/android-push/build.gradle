@@ -3,7 +3,7 @@ android {
  namespace 'io.github.try2love.codexbridge.preview'
  compileSdk 35
  buildToolsVersion "35.0.0"
- defaultConfig { applicationId 'io.github.try2love.codexbridge.preview'; minSdk 26; targetSdk 35; versionCode 179; versionName '2.2.5' }
+ defaultConfig { applicationId 'io.github.try2love.codexbridge.preview'; minSdk 26; targetSdk 35; versionCode 180; versionName '2.2.6' }
  sourceSets { main { manifest.srcFile 'AndroidManifest.xml'; java.srcDirs = ['../android/src', 'src']; res.srcDirs = ['../android/res']; assets.srcDirs = ['../shared/web', '../android/assets', '../../web/client-icons'] } }
  compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
  signingConfigs { preview { storeFile file('../../.tmp/mobile-tools/preview-debug.p12'); storePassword 'android'; keyAlias 'preview'; keyPassword 'android' } }
@@ -20,17 +20,18 @@ def prepareLicenseAssets = tasks.register('prepareLicenseAssets', Sync) {
 android.sourceSets.main.assets.srcDir(licenseAssets)
 def chatAssets = layout.buildDirectory.dir('generated/chat-assets')
 def prepareChatAssets = tasks.register('prepareChatAssets', Exec) {
+ workingDir('../../')
  inputs.dir('../../web')
- inputs.files('../../scripts/build-offline-shell.py', '../../bridge/api/assets.py', '../../bridge/resources.py')
+ inputs.files('../../rust/tools/src/bin/build-offline-shell.rs', '../../rust/tools/src/web_assets.rs')
  outputs.dir(chatAssets)
- commandLine('python3', '-B', '../../scripts/build-offline-shell.py', chatAssets.get().dir('offline-shell').asFile)
+ commandLine('cargo', 'run', '--locked', '-p', 'bridge-tools', '--bin', 'build-offline-shell', '--', chatAssets.get().dir('offline-shell').asFile)
 }
 android.sourceSets.main.assets.srcDir(chatAssets)
 tasks.named('preBuild').configure { dependsOn(prepareLicenseAssets, prepareChatAssets) }
 
 // Native cloud inputs are prepared with the existing toolchain; Gradle never downloads them.
 def preparedCloudLibs = project.findProperty('cloudLibs') ?: System.getenv('CMB_CLOUD_LIBS')
-if (!preparedCloudLibs) throw new GradleException('Prepared cloud libraries are required. Set -PcloudLibs or CMB_CLOUD_LIBS to the android-libs output of scripts/build-mobile-cloud-prototype.py.')
+if (!preparedCloudLibs) throw new GradleException('Prepared cloud libraries are required. Set -PcloudLibs or CMB_CLOUD_LIBS to the android-libs output of build-mobile-cloud-prototype.')
 if (preparedCloudLibs) {
  def cloudLibs = file(preparedCloudLibs)
  ['arm64-v8a/libcmb_cloud.so', 'arm64-v8a/libcmb_cloud_android.so', 'verifier.jar', 'kotlin-stdlib.jar'].each { name ->

@@ -1,0 +1,30 @@
+[package]
+name = "bridge-providers"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+bridge-domain.workspace = true
+bridge-claude.workspace = true
+bridge-dsh-package.workspace = true
+bridge-platform.workspace = true
+hex.workspace = true
+hmac.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+rusqlite = { workspace = true, features = ["limits"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+uuid.workspace = true
+time = { version = "0.3", features = ["parsing"] }
+tokio.workspace = true
+tokio-util = { version = "0.7", features = ["rt"] }
+url.workspace = true
+tempfile.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

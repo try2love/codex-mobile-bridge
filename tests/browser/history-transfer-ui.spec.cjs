@@ -1,9 +1,16 @@
 'use strict';
-const {test, expect} = require('@playwright/test');
-const {spawn} = require('node:child_process');
-const {createInterface} = require('node:readline');
+const {test,expect}=require('./transfer-gateway.cjs');
 const path = require('node:path');
 const {readFileSync}=require('node:fs');
+
+async function loginForHistory(page,origin){
+  await page.goto(origin);
+  await page.locator('#username').fill('fixture');
+  await page.locator('#password').fill('session-transfer-test-only');
+  const login=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/login');
+  await page.locator('#login-button').click();
+  expect((await login).status()).toBe(200);
+}
 
 async function openOfflineActivity(detail){
   await expect(detail).toBeAttached();
@@ -20,18 +27,9 @@ async function openOfflineActivity(detail){
   await expect(detail).toHaveAttribute('open','');
 }
 
-test('phone selection retains choices through a space warning and resumes verified missing content', async ({page, context}, info) => {
-  const root = path.resolve(__dirname, '../..');
-  const server = spawn('python3', ['-B', 'tests/browser/session-transfer-http-fixture.py', '--provider', 'codex'], {cwd: root});
-  let stderr = '';
-  server.stderr.on('data', chunk => { stderr += chunk; });
-  const lines = createInterface({input: server.stdout});
+test('phone selection retains choices through a space warning and resumes verified missing content', async ({page,context,transfer}, info) => {
+  const {origin}=transfer;
   let prepared=false,manifestPosts=0;
-  try {
-    const origin = await new Promise((resolve, reject) => {
-      lines.once('line', resolve); server.once('error', reject);
-      server.once('exit', code => reject(Error('fixture exited ' + code + ' ' + stderr)));
-    });
     await context.addInitScript(() => {
       const state = window.transferFixture = {freeBytes: 1000, calls: [], chunks: ['file:0'], committed: ['text']};
       window.CodexBridgeNativeOffline = {async request(event) {
@@ -69,9 +67,7 @@ test('phone selection retains choices through a space warning and resumes verifi
           {id: 'file', kind: 'attachment', version: 'file', bytes: 900000, chunkBytes: 524288, key: 'image', cacheSessionId: 'native', turnId: 'turn', questionTime: 1, session: {title: 'Portable history'}},
         ]}});
     });
-    await page.goto(origin);
-    await page.locator('#username').fill('fixture'); await page.locator('#password').fill('session-transfer-test-only');
-    await page.locator('#login-button').click();
+    await loginForHistory(page,origin);
     await expect(page.locator('#app')).toBeVisible();
     await page.locator('#sidebar [data-open-appearance]').click();
     for(const id of ['cli-connections-button','history-transfer-open','transfer-usage','open-message-management']){
@@ -167,7 +163,6 @@ test('phone selection retains choices through a space warning and resumes verifi
       await BridgeHistoryTransfer.connect(async () => ({}));
     });
     await expect(panel).toBeHidden();
-  } finally { lines.close(); server.kill('SIGTERM'); }
 });
 
 test('complete transferred history remains readable offline with every intermediate step',async({page},info)=>{
@@ -214,11 +209,9 @@ test('complete transferred history remains readable offline with every intermedi
 });
 
 
-for(const savedPreview of [false,true,'migrating'])test('versioned Android native port: '+(savedPreview==='migrating'?'legacy conversion becomes readable before connection':savedPreview?'local first screen precedes the network':'hung archive never blocks online content'),async({page,context},info)=>{
- const root=path.resolve(__dirname,'../..'),server=spawn('python3',['-B','tests/browser/session-transfer-http-fixture.py','--provider','codex'],{cwd:root});
- const lines=createInterface({input:server.stdout});
- try{
-  const origin=await new Promise((resolve,reject)=>{lines.once('line',resolve);server.once('error',reject);server.once('exit',code=>reject(Error('fixture exited '+code)));});
+for(const savedPreview of [false,true,'migrating'])test('versioned Android native port: '+(savedPreview==='migrating'?'legacy conversion becomes readable before connection':savedPreview?'local first screen precedes the network':'hung archive never blocks online content'),async({page,context,transfer},info)=>{
+  const root=path.resolve(__dirname,'../..');
+  const {origin}=transfer;
   const source=readFileSync(path.join(root,'mobile/shared/web/mobile-offline.js'),'utf8');
   await context.addInitScript({content:`
     Object.defineProperty(navigator,'userAgent',{get:()=> 'Mozilla/5.0 BridgeMobile/2.2.2-preview.2026112307-Android BridgeModel/Google%20Pixel%207 BridgeOS/16 BridgeBuild/81'});
@@ -254,7 +247,6 @@ for(const savedPreview of [false,true,'migrating'])test('versioned Android nativ
   expect(native.prompts).toEqual([]);expect(native.calls).toContain('auth');expect(native.calls).toContain('read');expect(native.foreground).toBe(true);
   await page.waitForFunction(()=>nativePortCalls.includes('catalog')&&nativePortCalls.includes('merge'));
   await page.screenshot({path:info.outputPath('android-versioned-native-chat.png')});
- }finally{lines.close();server.kill('SIGTERM');}
 });
 
 
@@ -375,14 +367,10 @@ test('uploaded attachment captions follow the resolved body link on initial rend
  await page.evaluate(()=>{attachmentFollowup.timeline.dispose();document.getElementById('attachment-followup-fixture').remove();});
 });
 
-for(const blocked of ['read','write'])test('browser shows fresh chat while persistent cache '+blocked+' is stalled',async({page,context})=>{
- const root=path.resolve(__dirname,'../..'),server=spawn('python3',['-B','tests/browser/session-transfer-http-fixture.py','--provider','codex'],{cwd:root});
- const lines=createInterface({input:server.stdout});
- try{
-  const origin=await new Promise((resolve,reject)=>{lines.once('line',resolve);server.once('error',reject);server.once('exit',code=>reject(Error('fixture exited '+code)));});
+for(const blocked of ['read','write'])test('browser shows fresh chat while persistent cache '+blocked+' is stalled',async({page,context,transfer})=>{
+  const {origin}=transfer;
   await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
-  await page.goto(origin);
-  await page.locator('#username').fill('fixture');await page.locator('#password').fill('session-transfer-test-only');await page.locator('#login-button').click();
+  await loginForHistory(page,origin);
   await expect(page.locator('#sessions .session').filter({hasText:'Transfer HTTP fixture'})).toBeVisible();
   await page.evaluate(blocked=>{
    if(window.CodexBridgeNativeOffline)throw Error('This regression requires a plain browser');
@@ -391,5 +379,4 @@ for(const blocked of ['read','write'])test('browser shows fresh chat while persi
   },blocked);
   await page.locator('#sessions .session').filter({hasText:'Transfer HTTP fixture'}).click();
   await expect(page.locator('#messages').getByText('Answer 89',{exact:true})).toBeVisible();
- }finally{lines.close();server.kill('SIGTERM');}
 });

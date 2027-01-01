@@ -187,12 +187,12 @@ class ChatTimeline {
     this.sync?.dispose();this.sync=null;this.syncTarget=null;this.sequence=-1;
     return this.start();
   }
-  renderSync({rows,files,before,hasMore,value,cached,history,process}){
+  renderSync({rows,files,before,hasMore,value,cached,history,process,reset}){
     const retained=new Set(rows.map(row=>row.key));
     for(const key of this.rows.keys())if(!retained.has(key)){this.rows.delete(key);this.nodes.delete(key);this.details.delete(key);}
     const meta=value?.meta||{requests:[]};
     if(process){before=this.before;hasMore=this.hasMore;}
-    this.apply({rows,files,before,hasMore,epoch:'sync',sequence:this.sequence+1,meta},this.epoch!=='sync',history||process,cached??this.cached??!value);
+    this.apply({rows,files,before,hasMore,epoch:'sync',sequence:this.sequence+1,meta},reset||this.epoch!=='sync',history||process,cached??this.cached??!value);
     if(this.turnRetained())this.syncNotice();
   }
   restore(anchor,bottom=false){
@@ -210,6 +210,19 @@ class ChatTimeline {
   }
   read(action,params={}){
     return this.request(this.url(action)+'&'+new URLSearchParams(params),undefined,this.abort.signal,undefined,false,{mode:action});
+  }
+  async refreshMeta(){
+    if(this.abort.signal.aborted||!this.active()||this.cached)return false;
+    if(this.sync){this.wakeSync();return false;}
+    const previous=this.meta,generation=this.generation;
+    const {meta}=await this.read('timeline',{limit:1});
+    if(!meta||this.abort.signal.aborted||!this.active()||this.cached||this.sync||
+       this.generation!==generation||this.meta!==previous)return false;
+    this.meta={...meta,historyComplete:previous?.historyComplete??meta.historyComplete};
+    this.pendingRequests=!!meta.requests?.length;
+    this.renderMeta({...this.meta,files:[...this.files.values()]});
+    this.refreshActions();
+    return true;
   }
   async start(){
     if(this.sync){
@@ -367,7 +380,7 @@ class ChatTimeline {
   }
   readDetails(row,offset){
     if(this.sync&&row.detailCursor)return this.sync.read('body',{key:row.detailCursor,offset,version:row.version});
-    return this.read('detail',{key:this.epoch+'.'+row.key,offset,version:row.version});
+    return this.read('detail',{key:row.detailCursor||this.epoch+'.'+row.key,offset,version:row.version});
   }
   async readPatch(row,fileIndex,offset=0,fileContext){
     if(this.rows.get(row.key)?.row.version!==row.version)throw Error(timelineText('文件变更已更新，请重新打开'));
@@ -476,7 +489,10 @@ class ChatTimeline {
     return node;
   }
   fileUrl(file){
-    return file.scope==='host'?this.url('workspace/download')+'&scope=host&path='+encodeURIComponent(file.path):this.url('files/'+file.id);
+    if(file.scope==='project'||file.scope==='host'){
+      return this.url('workspace/download')+'&scope='+file.scope+'&path='+encodeURIComponent(file.path);
+    }
+    return this.url('files/'+file.id);
   }
   fullText(row){
     const valid=()=>!this.abort.signal.aborted&&this.rows.get(row.key)?.row.version===row.version;

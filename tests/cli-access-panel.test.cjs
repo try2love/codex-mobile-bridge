@@ -52,6 +52,75 @@ function renderedPanel(){
   const result=probe=>({claude:{accounts:[row],activeId:row.id},probe:{provider:'claude',id:row.id,status:'reachable',scope:'models',...probe}});
   instance.value=result({});instance.render();return {instance,row,result};
 }
+test('local Claude selection uses a fresh native ticket, explicit switch and recovery on the original panel',async()=>{
+  const {instance,row}=renderedPanel();
+  instance.archiveOnly=true;
+  instance.onChanged=()=>{};
+  instance.form.querySelectorAll=()=>[];
+  instance.native={};
+  const calls=[];
+  const data={accounts:[row],apiArchiveRevision:'archive',nativeRequestId:'capture',canImport:true,canSwitch:true};
+  instance.value={claude:data};
+  instance.request=async request=>{
+    calls.push({...request});
+    const next={...data,nativeRequestId:'ticket-'+calls.length};
+    if(calls.length===2)Object.assign(next,{canRecover:true,canSwitch:false,canImport:false});
+    return {claude:next};
+  };
+  instance.render();
+  instance.setBusy(false);
+  assert.equal(instance.native.disabled,false);
+  assert.match(instance.rows.textContent,/切换到此接入/);
+  await instance.saveNative();
+  assert.equal(calls[0].action,'importCurrent');
+  assert.equal(calls[0].nativeRequestId,'capture');
+  context.window={confirm:()=>false};
+  try{
+    await instance.switchTo('claude',row.id,instance.value.claude);
+    context.window.confirm=()=>true;
+    await instance.switchTo('claude',row.id,data);
+    assert.equal(calls.length,1);
+    await instance.switchTo('claude',row.id,instance.value.claude);
+    assert.deepEqual(calls[1],{provider:'claude',action:'switch',id:row.id,confirmed:true,nativeRequestId:'ticket-1',expectedRevision:'archive'});
+    assert.equal(instance.native.textContent,'核对上次切换');
+    assert.doesNotMatch(instance.rows.textContent,/切换到此接入/);
+    await instance.saveNative();
+    assert.deepEqual(calls[2],{provider:'claude',action:'recover',confirmed:true,nativeRequestId:'ticket-2',expectedRevision:'archive'});
+  }finally{delete context.window;}
+});
+test('local CLI archives bind writes and model reads to a revision and keep old rows read-only',async()=>{
+  const {instance,row,result}=renderedPanel();
+  instance.archiveOnly=true;
+  instance.onChanged=()=>{};
+  instance.form.querySelectorAll=()=>[];
+  instance.native={};
+  const legacy={id:'legacy:1',kind:'api',name:'Previous',readOnly:true};
+  instance.value.claude={accounts:[row,legacy],apiArchiveRevision:'first'};
+  instance.render();
+  assert.match(instance.rows.textContent,/Previous.*只读/);
+  assert.doesNotMatch(instance.rows.textContent,/切换到此接入/);
+  const calls=[];
+  instance.request=async request=>{
+    calls.push(request);
+    const response=result({models:['stale']});
+    response.claude.apiArchiveRevision='next';
+    return response;
+  };
+  await instance.perform({action:'importCurrent'});
+  await instance.perform({action:'switch',id:row.id});
+  await instance.probe(legacy,'models');
+  assert.equal(calls.length,0);
+  await instance.probe(row,'models');
+  assert.equal(calls[0].expectedRevision,'first');
+  assert.match(instance.rows.textContent,/档案已变化/);
+  assert.doesNotMatch(instance.rows.textContent,/stale/);
+  assert.equal(instance.native.disabled,true);
+  await instance.perform({provider:'claude',action:'rename',id:row.id,name:'Saved'});
+  assert.equal(calls[1].expectedRevision,'first');
+  assert.equal(instance.value.claude.apiArchiveRevision,'next');
+  assert.equal(instance.error.textContent,'');
+});
+
 test('rendered CLI connectivity success and failure remain visible without catalog cache',async()=>{
   const {instance,row,result}=renderedPanel();instance.request=async()=>result({modelCount:1,models:null});
   await instance.probe(row,'test');assert.match(instance.rows.textContent,/模型接口连接成功/);

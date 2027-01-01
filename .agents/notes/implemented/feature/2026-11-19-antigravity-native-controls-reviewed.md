@@ -38,7 +38,7 @@ PR #278 集成后，分支继承父会话模型、思考强度和工作模式。
 
 图片通过原生 `media` 发送，保留上传层的文件数、单文件和总量限制，并核对 MIME 与真实文件签名；忙碌队列不静默丢弃图片。工作区引用仍由共享管理器解析，转换为原生 PathScopeItem 时拒绝已消失、变为符号链接或类型变化的引用，不降级为未经确认的路径文字。
 
-PreInvocation 只有在 `invocationNum == 1`、完整有效的 `initialNumSteps` 严格大于停止基准时，才把桌面端新轮作为自动解锁证据。计数使用已观察到的高水位，迟到旧事件不能降低基准；两种字段别名冲突、缺计数或只有终态回执时保持停止。显式且已核验空闲的网关发送仍可通过 `begin_user_turn()` 继续。`NO_TOOL_CALL` 与 `MODEL_STOP` 共享终态处理，但只有 `fullyIdle == true` 且不存在停止标记时才消费队列。
+PreInvocation 只有在 `invocationNum == 1`、完整有效的 `initialNumSteps` 严格大于停止基准时，才把桌面端新轮作为自动解锁证据。计数使用已观察到的高水位，迟到旧事件不能降低基准；两种字段别名冲突、缺计数或只有终态回执时保持停止。显式且已核验空闲的网关发送仍可通过 `begin_user_turn()` 继续。按[当前 AI 协议](../simplification/2026-12-28-current-ai-protocols.md)，只有 `NO_TOOL_CALL`、`fullyIdle == true`、`executionNum == 0`、`continuationActive == false` 同时成立且无停止标记时才消费队列。
 
 PreInvocation 的严格计数解锁补充了[迟到 Hook 停止规则](../bug-fix/2026-11-16-antigravity-late-hook-stop.md)：旧规则的审批对象停止、队列保留和明确发送恢复仍成立，不使用终态回执单独解锁。
 

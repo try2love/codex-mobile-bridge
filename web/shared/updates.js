@@ -132,7 +132,10 @@ window.BridgeUpdates=(stream=>{
     const activeKeys=allKeys.filter(value=>!current.rejectedSpecs.has(value));
     // The gateway accepts 16 specs per stream; excess topics use the same
     // scoped polling as undeclared topics until subscriptions are removed.
-    const keys=activeKeys.filter(value=>current.topics.has(JSON.parse(value).kind)).slice(0,16);
+    const keys=activeKeys.filter(value=>{
+      const {kind,pollOnly}=JSON.parse(value);
+      return !pollOnly&&current.topics.has(kind);
+    }).slice(0,16);
     const legacy=activeKeys.filter(value=>!keys.includes(value));
     const specs=keys.map(value=>JSON.parse(value));
     if(current.legacySession)for(const spec of specs)delete spec.follow;

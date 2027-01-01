@@ -2,6 +2,8 @@
 
 Status: implemented
 
+本文关于 `LinuxCliControl` 的说明对应已删除的 Python Direct Codex worker，当前退役边界见 [Python Direct Codex Gateway 退役](../simplification/2026-12-18-python-direct-codex-gateway-retirement.md)。
+
 ## 问题
 
 桌面流升级触发 PR169 后，同类审计发现 Codex CLI 把正常排空、失败终态释放和账号同步限定在少数精确发行版。协议未变的 0.165、0.168 等版本也被拒绝。版本白名单不能替代每次操作已有的任务和进程核验。

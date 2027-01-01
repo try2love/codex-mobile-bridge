@@ -1,18 +1,25 @@
 #!/bin/sh
-# Run the locally built app with its own persistent test data.
+# Launch an unpacked Rust package. Keep the CLI executable in place while serving.
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+host=desktop
+if [ "${1:-}" = --cli ]; then
+  host=cli
+  shift
+elif [ "$#" -ne 0 ]; then
+  printf '%s\n' 'Usage: ./start-linux.sh [--cli [--help|--version]]' >&2
+  exit 2
+fi
 case "$(uname -m)" in
-  x86_64) output=linux-unpacked ;;
-  aarch64|arm64) output=linux-arm64-unpacked ;;
+  x86_64) arch=x64 ;;
+  aarch64|arm64) arch=arm64 ;;
   *) printf '%s\n' 'This build supports Linux x64 and ARM64.' >&2; exit 1 ;;
 esac
-app="$root/dist/desktop/$output/codex-mobile-bridge"
-if [ ! -x "$app" ]; then
-  printf '%s\n' 'Build the gateway and desktop first; see docs/linux.md.' >&2
+package="bridge-$host-linux-$arch"
+app="$root/dist/rust-linux/$package/bridge-$host"
+if [ ! -f "$app" ] || [ ! -x "$app" ] || [ -L "$app" ]; then
+  printf 'Verify and extract %s.tar.gz in dist/rust-linux first. See docs/linux-rust.md.\n' "$package" >&2
   exit 1
 fi
 umask 077
-export CMB_DATA_DIR="${CMB_DATA_DIR:-$root/.local/linux-preview}"
-mkdir -p "$CMB_DATA_DIR"
-exec "$app" "$@" >>"$CMB_DATA_DIR/desktop.log" 2>&1
+exec "$app" "$@"

@@ -2,6 +2,8 @@
 
 Status: implemented
 
+本篇记录的“旧版继续使用原 IPC”及 hosted `no-client-found` 后旧 owner 回退已由[移除旧本机 Codex Desktop IPC 兼容](../simplification/2026-12-17-codex-desktop-retire-legacy-local-ipc.md)取代。本篇关于 App-owned stdio writer、hosted 身份和快照语义仍保留；旧本机路由不再支持。
+
 后续[原生工具启动兼容](2026-11-29-codex-native-tool-launch-compatibility.md)在 macOS adapter 与原生进程之间增加受信任的原生 Node 监督身份；同一 stdin、控制路由和未知写入规则保留。
 
 后续的账号独立准备、持续恢复、有界实时同步与编辑支持见[原生连接恢复](2026-11-21-desktop-connection-recovery.md)；本篇保留原决定及其约束。

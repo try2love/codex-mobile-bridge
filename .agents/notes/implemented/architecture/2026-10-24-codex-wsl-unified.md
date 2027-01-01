@@ -2,6 +2,8 @@
 
 Status: implemented
 
+[Rust 网关迁移提案](../../proposed/architecture/2026-12-16-rust-tauri-gateway.md)变更助手分发，不改变发行版身份和被动读取约束。WSL 上的 Cargo 与项目副本位置见[Linux 文件系统构建工作流](../process/2026-12-16-wsl-cargo-linux-storage.md)。
+
 ## 问题
 
 同一台电脑上的 WSL Codex 与原生 Codex 使用相同的聊天操作，但独立应用入口迫使用户切换页面才能比较、搜索和新建会话。它们又有不同的认证、配置目录、文件系统和执行归属，不能用页面合并来合并运行身份。旧 WSL 文件操作还会保留在 HTTP 读请求体之前解析出的对象，使停用后的迟到上传继续写入。

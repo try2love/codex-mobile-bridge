@@ -102,6 +102,48 @@ test('manual plugin controls use selected local paths and cancellation submits n
  calls.length=0;selected=null;await controller.manualDeepseek('export-deepseek-plugin');assert.deepEqual(calls,['folder']);assert.equal(controller.busy,false);
 });
 
+test('Tauri DSH binding consumes the selected file and resets the original account panel only after confirmation',async()=>{
+ const ui=fixture(),calls=[],events=[],messages=[];
+ vm.runInContext(fs.readFileSync('desktop/features/clients/desktop-sessions.js','utf8'),ui.context);
+ const controller=Object.create(vm.runInContext('DesktopConnectionsPanel',ui.context).prototype);
+ const file='/home/fixture/binding.json',candidates=ui.document.createElement('div');
+ let confirmed=false;
+ ui.context.window={confirm:()=>confirmed};
+ Object.assign(controller,{
+   clientsRevision:0,statusRevision:0,renderClients(){},renderScan(){},
+   root:{querySelector:()=>candidates},feedback:(message,error)=>messages.push([message,!!error]),
+   accountPanels:{deepseek:{dispose:()=>events.push('dispose'),root:{remove:()=>events.push('remove')}}},
+   async refreshClients(){events.push('inventory');},async refresh(){events.push('status');},
+   ensureAccountPanel(id){assert.equal(id,'deepseek');return {resume:()=>events.push('resume')};},
+   api:{desktopServiceMode:'cli-only',choose:async kind=>{calls.push(kind);return file;},
+     async desktopSessions(request){
+       calls.push(JSON.parse(JSON.stringify(request)));
+       switch(request.action){
+         case 'preview-deepseek-plugin':return {instanceId:'one',profile:'work',home:'/home',ticket:'review'};
+         case 'bind-deepseek-plugin':return {bound:true};
+         case 'unbind-deepseek-plugin':return {bound:false};
+         default:throw Error('unexpected command');
+       }
+     }},
+ });
+ await controller.manualDeepseek('bind-deepseek-plugin');
+ assert.deepEqual(calls,['dsh-binding',{action:'preview-deepseek-plugin',file}]);
+ assert.deepEqual(events,['inventory','status']);
+ calls.length=0;events.length=0;confirmed=true;
+ await controller.manualDeepseek('bind-deepseek-plugin',file);
+ assert.deepEqual(calls,[{action:'preview-deepseek-plugin',file},{action:'bind-deepseek-plugin',file,instanceId:'one',ticket:'review'}]);
+ assert.deepEqual(events,['dispose','remove','inventory','status','resume']);
+ assert.equal(controller.accountPanels.deepseek,undefined);
+ assert.deepEqual(messages,[['已绑定 Harness 档案',false]]);
+ calls.length=0;
+ await controller.manualDeepseek('unbind-deepseek-plugin');
+ assert.deepEqual(calls,[]);
+ controller.connectionValue={deepseekBinding:{revision:'current'}};
+ await controller.manualDeepseek('unbind-deepseek-plugin');
+ assert.deepEqual(calls,[{action:'unbind-deepseek-plugin',revision:'current'}]);
+ assert.deepEqual(messages.at(-1),['已解除手动绑定',false]);
+});
+
 test('background force quit requires an explicit capability and fresh choice with a translated warning',async()=>{
  for(const language of ['zh','en'])for(const id of ['codex','claude','deepseek']){
   const ui=fixture(language),client={id,name:id,canForceQuit:true};
@@ -293,7 +335,8 @@ test('both UIs load the shared dialog and desktop packages include it',()=>{
  const read=file=>fs.readFileSync(path.join(__dirname,'..',file),'utf8');
  for(const file of ['web/index.html','desktop/index.html'])assert.match(read(file),/<script[^>]+client-lifecycle\.js/);
  assert.ok(JSON.parse(read('package.json')).build.files.includes('web/features/clients/client-lifecycle.js'));
- assert.match(read('bridge/api/assets.py'),/"\/client-lifecycle\.js"/);
+ assert.ok(read('rust/web-assets/public.txt').split(/\r?\n/).includes('/client-lifecycle.js'));
+ assert.equal(JSON.parse(read('web/assets.json'))['/client-lifecycle.js'],'features/clients/client-lifecycle.js');
 });
 
 

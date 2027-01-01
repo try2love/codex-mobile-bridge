@@ -2,6 +2,8 @@
 
 Status: proposed
 
+[Rust 网关迁移](2026-12-16-rust-tauri-gateway.md)同样受原生执行者核验约束，重构本身不证明本提案已实现。
+
 ## 问题
 
 用户要求 Bridge 完整保留 Codex App、CLI、WSL 的原生功能及已有任务；连接进程与父、祖父进程的原生签名检查保持不变。修复已知工具异常，不等于所有原生功能没有受到影响。
@@ -15,6 +17,10 @@ Status: proposed
 接入优先级为：原 App 已发布且可核验的私有 IPC；原 App 已经使用的同一官方 daemon；能力不足时保留准确限制。不得为恢复控制能力自动改写启动环境、另起 daemon 或恢复同 ID 线程，并把它称为附着原 App。
 
 只读探针在发送初始化前核验原生 endpoint、peer PID、UID 和进程代次。初始化是独立外部连接的握手，不能替换 App 既有连接。被动阶段只允许发现、loaded/list 和不包含正文的 thread/read；不订阅任务、不消费审批、不恢复线程。仅有相同 `CODEX_HOME`、保存历史、账号或线程 ID，不证明相同 writer。
+
+### 原生连接与执行进程的交叉核验
+
+Windows 和 Linux 控制端点由系统核对进程与代次。代理进程与端点探针各自建连。为确认本次握手实际进入的服务，在同一 JSON-RPC 连接读取当前协议的 `server/diagnostics`，将 `process.id` 与握手前后两次核实的端点 PID 比较。新建 App 聊天使用的短命 stdio 则与启动的子进程比较。只检查 home 和版本号无法区分同一目录的多个执行者。只有进程编号而没有父进程、原生会话与任务证据，也不能取得原 App 的控制权。
 
 ### 本机与远程观测
 
@@ -46,6 +52,12 @@ Windows 旧入口 `\\.\pipe\codex-ipc` 的系统核验返回 error 2；通过生
 本次确认的故障层是远程 Desktop 会话的 Bridge 控制接入，不能从页面文案反推 SSH 或远端 Codex 持续重启。仅能读取历史或完成 initialize 不足以验收；反复重试、延长等待、重启远端服务或改为独立 CLI 执行者都不能替代同进程、会话身份、事件与审批归属核验。此处保留只读调查证据；后续针对 Linux 已有 daemon 的实现、显式接续及验证边界见[SSH 桌面原生重连修复](../../implemented/bug-fix/2026-12-12-ssh-desktop-native-reconnect.md)，不代表本篇跨平台旁路接入提案整体完成。
 
 本节补充现有提案的 Windows 与同一 daemon 接入证据，不改变方案决定。[本机连接恢复](../../implemented/bug-fix/2026-11-21-desktop-connection-recovery.md)与[显式 IPC 重建](../../implemented/bug-fix/2026-10-30-desktop-ipc-rebuild-and-send-receipts.md)部分重叠，继续保留本机恢复与未知写入不重放规则；[SSH 离线隔离](../../implemented/bug-fix/2026-10-30-ssh-offline-isolation-and-backoff.md)和[元数据读取重试](../../implemented/bug-fix/2026-11-16-passive-metadata-retry.md)处理不同故障，本次没有相应离线或维护线程退出证据，不替代这些决定。没有新增、删除或归档其他笔记。
+
+### Windows 当前安装的被动复核（2026-12-29）
+
+本机已安装 Codex App `26.1218.14179.0`。只读检查包内 `app.asar` 的端点构造及系统进程元数据：Windows 官方 Desktop 端点仍为 `\\.\pipe\codex-ipc`，本次命名管道清单中不存在该端点；当前 App 内的官方 CLI writer 仍由旧 `bridge-desktop-runtime` bundle 中的冻结 Gateway 启动。没有打开控制连接、读取聊天或凭据，没有重启 App、writer 或已有服务。
+
+同一归档将所查的本地 daemon 分支限定为非 Windows 条件。因此另一个可核验的 CLI daemon、通过隔离账号测试的 Codex `0.180.0`，以及窗口退出原语，都不能替代当前 App 的同 writer 证明。Rust 账号事务现有的[退出记录与共享初始化锁保护](../../implemented/feature/2026-12-28-windows-codex-native-selection.md)仅阻止未确认退出期间写入，不构成本提案或 Hosted Desktop 迁移完成的证据。原版启动与 Hosted writer 的 Rust 替换仍需单独实现和验收。
 
 ### 隔离二进制实验
 

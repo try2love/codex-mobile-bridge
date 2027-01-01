@@ -105,7 +105,7 @@ test('same-version UI refresh replaces cached catalogue metadata before selectio
   const list=id=>({current:version,releases:[{version,assets:[{id,name,format:'zip'}]}]});
   const refresh={hidden:false,disabled:false,scrollIntoView(){},getBoundingClientRect:()=>({x:0,y:0,width:100,height:30}),contains:element=>element===refresh};
   const select={value:'',dispatchEvent(){context.updateVersionsState.version=select.value;context.snapshot={update:{state:'available',selected:true,current:version,version}};}};
-  const context=vm.createContext({innerWidth:1000,innerHeight:800,Event:class{},
+  const context=vm.createContext({innerWidth:1000,innerHeight:800,Event:class{},desktopServiceMode:'managed',
     document:{getElementById:id=>id==='update-versions-refresh'?refresh:select,elementFromPoint:()=>refresh},
     updateVersionsState:{value:list('original'),version:'',loading:false,selecting:false},snapshot:{update:{}},
     acceptance:{requests:[],updater:{catalogueAssets:new Map([['new',{asset:{sha256}}]])}},
@@ -315,21 +315,6 @@ test('baseline expectations respect old Linux support and published preview mani
   for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy('2.2.3-preview.3',platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true,stableChannelRejected:true});
   for(const version of ['2.2.3-preview.4','2.2.4-preview.1','2.2.4-preview.2','2.2.4-preview.3','2.2.4-preview.4','2.2.4-preview.5'])for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy(version,platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true,stableChannelRejected:true});
   assert.throws(()=>baselinePolicy('2.2.2-preview.5','darwin'),/Unknown official baseline/);
-});
-test('credential acceptance runs the production source worker and blocks stable and preview3 before any backup',async t=>{
-  const directory=await fs.mkdtemp(path.join(__dirname,'../.tmp/acceptance-credential-'));
-  t.after(()=>fs.rm(directory,{recursive:true,force:true}));
-  const files=paths(path.join(directory,'app'));
-  await fs.mkdir(path.dirname(files.metadata),{recursive:true});
-  await fs.writeFile(files.metadata,JSON.stringify({version:require('../package.json').version,dataFormat:'bridge-data-v1'}));
-  const {runWorker}=require('../desktop/shared/controller.cjs');
-  const result=await credentialBoundaryProof(files,directory,(options,action,payload)=>runWorker({...options,
-    executable:process.platform==='win32'?'python':'python3',prefix:['-B',path.join(__dirname,'../desktop.py')]},action,payload));
-  assert.deepEqual(result.blocked,[{version:'2.2.1',manualInstall:false},{version:'2.2.1',manualInstall:true},
-    {version:'2.2.2-preview.3',manualInstall:false},{version:'2.2.2-preview.3',manualInstall:true}]);
-  assert.equal(result.sessionPreferencesProtected,true);
-  assert.equal(result.configurationBytesUnchanged,true);assert.equal(result.backupCreated,false);
-  assert.equal(result.legacyReturnFixtureHasCmb1,false);assert.equal(result.decryptionTested,false);
 });
 test('credential acceptance cannot count an accepted switch or unrelated worker failure as a safety rejection',async t=>{
   for(const worker of [async()=>({}),async()=>{throw Error('unrelated fixture failure');}]){

@@ -18,6 +18,13 @@ test('native cursor stalls, scope change and repeated failures cannot loop or si
  calls=0;const partial=await readBatch(async()=>{if(calls++)throw Error('offline');return page([{id:'tool',role:'activity'}],'more');},'recent');assert.equal(partial.pages.length,1);assert.equal(partial.error.message,'offline');
  calls=0;const bounded=await readBatch(async()=>page([{id:'t'+calls,role:'activity'}],String(++calls)),'start');assert.equal(calls,4);assert.equal(bounded.pages.length,4);
 });
+test('empty history windows stop on a cycle back to the original cursor',async()=>{
+ const pages=[page([],'older'),page([],'start')];
+ const result=await readBatch(async()=>pages.shift(),'start');
+ assert.equal(result.stalled,true);
+ assert.equal(result.pages.length,1);
+ assert.equal(result.pages[0].before,'older');
+});
 test('already cached dialogue does not strand an older-history request inside a process page',async()=>{
  const pages=[page([{key:'known',role:'assistant'}],'one'),page([{key:'new',role:'assistant'}],'two')];
  const result=await readBatch(async()=>pages.shift(),'recent',{known:new Set(['known'])});assert.equal(result.pages.length,2);

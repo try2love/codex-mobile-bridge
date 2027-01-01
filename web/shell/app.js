@@ -500,7 +500,7 @@ async function refreshComputer(verified){
   finally{document.dispatchEvent(new Event('bridge-computer'));}
 }
 async function openHarness(){
-  try{const state=await api('/api/harness');if(state.running)location.assign('/harness/');else toast('请在电脑 App 中启动 DeepSeek Harness');}
+  try{const state=await api('/api/harness');if(state.running)location.assign('/harness/');else toast(state.console==='linux'?'请在 Linux 控制台按 W 启动 Harness':'请在电脑 App 中启动 DeepSeek Harness');}
   catch(error){toast(error);}
 }
 $('harness-open').onclick=openHarness;
@@ -516,6 +516,7 @@ async function enter(authInfo,{preview=false}={}){
   if(/(?:^|[?&])open=harness(?:&|$)/.test(location.search||'')){history.replaceState(null,'','/');await openHarness();}
   const verified=authInfo?.authenticated?authInfo:await api('/api/auth');
   if(!verified.authenticated)throw Error(t('登录状态暂不可用'));
+  $('harness-open').hidden=preview||window.BridgeCloudWeb===true||verified.harnessWeb!==true;
   if(!preview){
     await window.BridgeDirect?.beforeBind();
     void window.BridgeDisplayPreferences?.bind(verified,api);
@@ -790,7 +791,9 @@ function sessionMenuContext(chat,provider='codex'){
     }
     if(!isCurrent()||!current())throw Error('聊天已切换，请重新打开会话菜单');
   };
-  const family=ClientIdentity.family(provider),nativeOnlyRename=family==='antigravity';
+  const family=ClientIdentity.family(provider);
+  const versionedRename=['claude','deepseek'].includes(family)&&view.access?.gateway==='rust';
+  const nativeOnlyRename=family==='antigravity'||versionedRename;
   const context={title:view.title,subtitle:[clientNavigation.clients.find(client=>client.id===provider)?.name||provider,view.hostLabel||t('此电脑')].join(' · '),
     isCurrent,sessionId:nativeId,pinned:sessionPins.value(identity,chat.bridgePinned),archived:!!view.archived,
     pin:pinned=>{sessionPins.set(identity,pinned);toast(t('已在此设备保存，等待同步'));},
@@ -813,29 +816,23 @@ function sessionMenuContext(chat,provider='codex'){
     notifications:async()=>{await ensure();if(provider==='codex')return openChatNotifications();return desktopSessions.notifications();},
     manage:async()=>{try{await ensure();await openMessageManagement();}catch(error){toast(error);}}};
   if(['codex','claude'].includes(family)&&(['cli','ide'].includes(access.source)||view.backend==='cli'||view.runtime==='wsl'))context.releaseCli=()=>cliConnectionsPanel.open({provider,sessionId:chat.id,host:identity.host});
-  if(provider==='codex' && ['cli','ide'].includes(access.source) && (identity.host==='local'||identity.host.startsWith('codex:'))){
-    const selection=JSON.stringify([clientNavigation.provider,currentId,currentHost]);
-    context.cliNetworkIsCurrent=()=>isCurrent()&&selection===JSON.stringify([clientNavigation.provider,currentId,currentHost]);
-    context.cliNetwork=async body=>{
-      if(!context.cliNetworkIsCurrent())throw Error('连接或聊天已变化，请重新打开会话菜单');
-      const result=await api(sessionUrl(chat.id,'cli-network',identity.host),body,undefined,context.cliNetworkIsCurrent);
-      if(!context.cliNetworkIsCurrent())throw Error('连接或聊天已变化，请重新打开会话菜单');
-      return result;
-    };
-  }
   const renameIds=new Map();
   if(provider==='codex'?access.canConfigure:(!nativeOnlyRename||caps.rename===true))context.rename=async title=>{
     if(!isCurrent())throw Error('连接或账号已变化，请重新打开会话菜单');
     if(!renameIds.has(title))renameIds.set(title,uuid());
+    const rustRename=provider==='codex'&&access.gateway==='rust';
+    if(versionedRename&&(!current()||!view.controlRevision||view.controlRevision!==desktopSessions.state?.controlRevision))
+      throw Error('聊天已变化，请重新打开会话菜单');
     const result=await api(provider==='codex'?sessionUrl(chat.id,'rename',identity.host):ClientIdentity.path(provider,'rename'),
-      provider==='codex'?{title}:{title,id:renameIds.get(title),sessionId:chat.id},undefined,isCurrent);
+      provider==='codex'?{title,...(rustRename?{id:renameIds.get(title)}:{})}:
+        {title,id:renameIds.get(title),sessionId:chat.id,...(versionedRename?{expectedState:view.controlRevision}:{})},undefined,isCurrent);
     if(provider!=='codex'&&result.status!=='confirmed')throw Error('改名结果待核对；不会重复提交，请先在原客户端核对');
     if(!isCurrent())return;
     if(provider==='codex'){
       if(current()&&state){state.title=result.title;$('chat-title').textContent=result.title;}
       await loadList(true);
     }else{
-      if(current()&&desktopSessions.state){desktopSessions.state.title=result.title;desktopSessions.title.textContent=result.title;}
+      if(!versionedRename&&current()&&desktopSessions.state){desktopSessions.state.title=result.title;desktopSessions.title.textContent=result.title;}
       await desktopSessions.refresh();
     }
   };
@@ -852,8 +849,18 @@ function sessionMenuContext(chat,provider='codex'){
     return desktopSessions.fork(message.forkMessageId);
   };
   const archiveId=uuid();
-  if(provider==='codex'||caps[view.archived?'unarchive':'archive']===true)context.archive=async()=>{
+  const archiveAvailable=provider==='codex'&&access.gateway==='rust'?
+    view.archived?identity.host==='local'&&caps.unarchive===true:
+    view.connected===true&&(view.status==='idle'||view.status==='active')&&(view.status!=='active'||caps.stop===true):
+    provider==='codex'||caps[view.archived?'unarchive':'archive']===true;
+  if(archiveAvailable)context.archive=async()=>{
+    if(!isCurrent())throw Error('连接或账号已变化，请重新打开会话菜单');
     const body={archived:!view.archived,id:archiveId,...(!view.archived?{disconnect:true}:{})};
+    if(family==='deepseek'&&view.access?.gateway==='rust'){
+      if(!current()||!view.controlRevision||view.controlRevision!==desktopSessions.state?.controlRevision)
+        throw Error('聊天已变化，请重新打开会话菜单');
+      body.expectedState=view.controlRevision;
+    }
     const result=await api(provider==='codex'?sessionUrl(chat.id,'archive',identity.host):ClientIdentity.path(provider,'archive'),
       provider==='codex'?body:{...body,sessionId:chat.id},undefined,isCurrent);
     if(result.status!=='confirmed')throw Error(t('归档结果待核对，请检查原聊天；不会重复提交'));
@@ -863,7 +870,8 @@ function sessionMenuContext(chat,provider='codex'){
     }
     if(provider==='codex')await loadList(true);else await desktopSessions.refresh();
   };
-  if(provider==='codex'&&(identity.host==='local'||identity.host.startsWith('codex:'))){
+  if(provider==='codex'&&(identity.host==='local'||identity.host.startsWith('codex:'))&&
+    (access.gateway!=='rust'||view.connected===true&&view.status==='idle')){
     const url=sessionUrl(chat.id,'delete',identity.host);let deleteId=uuid();
     context.deletion=async snapshot=>{
       if(!isCurrent())throw Error('连接或账号已变化，请重新打开会话菜单');
@@ -1099,17 +1107,20 @@ let newChatProjects=[],newChatEnvironments=[],newChatCanBrowse=false,newChatEntr
 const newChatUrl=path=>path+(isCodexEntry(newChatEntry)?'?entry='+encodeURIComponent(newChatEntry):'');
 const independentProject=()=>newChatEntry.startsWith('wsl:')||newChatEntry.startsWith('codex:')?newChatEntry+'|independent':'local|independent';
 let newChatRequest=0,newChatModelsEnabled=false,newChatModelPicker=null;
+let newChatOffersModels=false,newChatRequiresNativeProject=false;
 function updateNewChatSubmit(){const selected=$('new-chat-project').value;$('new-chat-submit').disabled=creatingChat||!selected||selected==='__directory__'&&!$('new-chat-directory-path').value||newChatModelsEnabled&&(!newChatModelPicker||!newChatModelPicker.valid());}
 function syncNewChatModels(){
+  const project=$('new-chat-project').value,path=$('new-chat-directory-path').value,kind=$('new-chat-type').value==='wsl'?'cli':$('new-chat-type').value;
+  const nativeProject=project===independentProject()||newChatProjects.some(row=>row.key===project&&(row.nativeProject===true||kind==='cli'&&row.type==='cli'));
+  newChatModelsEnabled=newChatOffersModels&&(!newChatRequiresNativeProject||nativeProject);
   if(!newChatModelsEnabled){if(newChatModelPicker){newChatModelPicker.dispose();newChatModelPicker.root.remove();newChatModelPicker=null;}return;}
   if(!newChatModelPicker){const root=el('section');$('new-chat-form').insertBefore(root,$('new-chat-title').parentElement);newChatModelPicker=new window.BridgeCreationModelPicker({root,cache:modelCatalogs,namespace:()=>[listIdentity,newChatEnvironment().host,'codex'],isCurrent:()=>$('new-chat-dialog').open,onChange:updateNewChatSubmit});}
-  const project=$('new-chat-project').value,path=$('new-chat-directory-path').value,kind=$('new-chat-type').value==='wsl'?'cli':$('new-chat-type').value;
   if(!project||project==='__directory__'&&!path){newChatModelPicker.clear();return;}
   const query=new URLSearchParams({kind,...(project==='__directory__'?{path,host:$('new-chat-directory-host').value}:{project})});
   const base=newChatUrl('/api/projects/models'),scope=JSON.stringify([listIdentity,codexActiveAccountId,newChatEntry,query.toString()]);
   newChatModelPicker.load(scope,refresh=>api(base+(base.includes('?')?'&':'?')+query+(refresh?'&refresh=true':'')));
 }
-$('new-chat-dialog').addEventListener('close',()=>{newChatModelPicker?.dispose();newChatModelPicker?.root.remove();newChatModelPicker=null;newChatModelsEnabled=false;});
+$('new-chat-dialog').addEventListener('close',()=>{newChatModelPicker?.dispose();newChatModelPicker?.root.remove();newChatModelPicker=null;newChatModelsEnabled=newChatOffersModels=newChatRequiresNativeProject=false;});
 function newChatEnvironment(){return newChatEnvironments.find(row=>row.key===$('new-chat-entry').value)||{host:isCodexEntry(newChatEntry)?newChatEntry:'local',name:newChatEntry.startsWith('wsl:')?wslEntries().find(row=>row.id===newChatEntry)?.name:t('此电脑')};}
 function renderNewChatProjects(){
   const kind=$('new-chat-type').value,wsl=kind==='wsl',environment=newChatEnvironment(),host=environment.host;
@@ -1141,8 +1152,13 @@ async function loadSelectedNewChatProjects(){
     renderNewChatProjects();
   }catch(error){if(generation===newChatRequest&&$('new-chat-dialog').open){renderNewChatProjects();$('new-chat-error').textContent=t(error.message);}}
 }
+function newChatProjectsUrl(){
+  return $('new-chat-type').value==='cli'&&newChatEntry==='desktop'?'/api/projects?kind=cli':newChatUrl('/api/projects');
+}
 async function loadNewChatProjects(){
   const generation=++newChatRequest,kind=$('new-chat-type').value,wsl=kind==='wsl';
+  newChatOffersModels=newChatRequiresNativeProject=false;
+  syncNewChatModels();
   newChatEntry=wsl?$('new-chat-entry').value:currentHost.startsWith('codex:')?currentHost:'desktop';
   const entry=newChatEntry;
   $('new-chat-description').textContent=wsl?'Codex · WSL':kind==='cli'?'Codex CLI':'Codex App';
@@ -1153,9 +1169,10 @@ async function loadNewChatProjects(){
   if(wsl&&!entry)return;
   if(wsl){newChatProjects=[];newChatEnvironments=[];newChatCanBrowse=true;$('new-chat-entry-label').hidden=false;renderNewChatProjects();}
   try{
-    const value=await api(newChatUrl('/api/projects'));
+    const value=await api(newChatProjectsUrl());
     if(generation!==newChatRequest||entry!==newChatEntry||!$('new-chat-dialog').open)return;
-    newChatModelsEnabled=value.createModels===true;newChatProjects=value.projects||[];newChatCanBrowse=wsl||kind==='desktop'||Array.isArray(value.environments);
+    newChatOffersModels=value.createModels===true;newChatRequiresNativeProject=value.createModelsRequireNativeProject===true;
+    newChatProjects=value.projects||[];newChatCanBrowse=value.canBrowse!==false&&(wsl||kind==='desktop'||Array.isArray(value.environments));
     if(!wsl){
       const environments=Array.isArray(value.environments)?value.environments.filter(row=>(row.type||row.surface)===kind):[];
       if(!Array.isArray(value.environments)){const hosts=new Map([['local',t('此电脑')]]);for(const row of newChatProjects)hosts.set(row.host,row.host==='local'?t('此电脑'):row.hostLabel||row.host);for(const [host,name] of hosts)environments.push({key:kind+'|'+host,host,name});}
@@ -1235,6 +1252,17 @@ $('new-chat-form').onsubmit=async event=>{
         if(!accepted)return;
         await api('/api/projects/trust',{key:attempt.project,confirmed:true,confirmation:trust.confirmation});
       }
+    }
+    if(newChatOffersModels&&newChatRequiresNativeProject&&!newChatModelsEnabled){
+      // Read models only after registration and any required native consent.
+      const updated=await api(newChatProjectsUrl());
+      const native=updated.projects?.find(row=>row.key===attempt.project&&(kind==='cli'?row.type==='cli':row.nativeProject===true));
+      if(!native)throw Error(t(kind==='cli'?'CLI 项目目录已变化，请重新选择':'请先在 Codex App 添加该目录后刷新'));
+      newChatProjects=updated.projects;
+      const select=$('new-chat-project');
+      if(![...select.options].some(option=>option.value===native.key))select.append(new Option(native.name,native.key));
+      select.value=native.key;select.onchange();
+      return;
     }
     const result=await api(newChatUrl('/api/sessions'),{id:attempt.id,project:attempt.project,title:attempt.title,...attempt.modelOptions,...(attempt.kind?{kind:attempt.kind}:{})});
     sessionStorage.removeItem('new-chat-attempt');$('new-chat-dialog').close();
@@ -1578,6 +1606,7 @@ timeline=chatTimeline=new ChatTimeline({cacheKey,active,syncTarget,initialSync,u
   },canEdit:()=>currentAccess().canEditMessages,renderText:(node,text,files,fullText)=>renderMarkdown(node,text,files,file=>timeline.fileUrl(file),{fullText}),onAction:(action,row,timeline)=>{if(!currentAccess().canEditMessages)return;const pendingKey='fork-edit:'+host+'|'+id;let pending;try{pending=JSON.parse(sessionStorage.getItem(pendingKey));}catch{}if(pending&&pending.sourceTurnId===row.turnId&&action==='edit'){sessionStorage.setItem('message-edit:'+timeline.url('message-action')+':'+row.key,pending.text);sessionStorage.removeItem(pendingKey);}return messageActions.open(action,row,timeline);},status:text=>{$('status').textContent=t(text);}});
   timeline.openGeneration=openGeneration;
   reconnectFailure=null;
+  $('reconnect').disabled=false;
   window.BridgePresentation?.openChat();
   const reading=timeline.start();
   if(offline){void window.BridgeOfflineReads?.load(codexOfflineReadRoute());return reading;}
@@ -1704,6 +1733,10 @@ function renderCodexWorkModes(view=state,mode=composerToolbar?.actionMode()||'se
   workModes.render(modesView,mode,sending);
   if(view?.access&&!access.canUseModes){$('work-mode').disabled=true;$('work-mode').value='default';}
 }
+function codexAttachmentsLocked(view,access){
+  return sending||!!window.OfflineChatReader?.enabled||!access.canSend||
+    (access.gateway==='rust'&&!view?.capabilities?.attachments&&!view?.capabilities?.projectReferences);
+}
 function cliNotice(view,access){
   if(chatTimeline?.joiningLoadedCli)return t('正在连接原 SSH 会话…');
   return t(reconnectFailure||view.connectionError)||t(access.canReconnect?'可先阅读聊天历史；继续时将连接或恢复原 CLI 会话。':access.reason||'CLI 聊天历史可阅读；当前无法继续此会话。');
@@ -1716,8 +1749,10 @@ function renderReconnectButton(view,access){
 }
 function renderConnectionNotice(view,access){
   const reader=window.OfflineChatReader;
-  $('notice').hidden=view.connected;
+  const joinQuestions=access.questionJoinRequired===true&&access.canReconnect&&!reader?.enabled;
+  $('notice').hidden=view.connected&&!joinQuestions;
   $('notice-text').textContent=view.readOnlyReason?t(view.readOnlyReason):access.source==='cli'?cliNotice(view,access):(view.access||reader?.enabled)&&!access.canReconnect?(t(access.reason)||t('已保存的历史可阅读；当前来源未提供远程控制。')):view.desktopRestartRecommended?t('尚未连接原桌面会话。可再次重建连接；若仍失败，可在应用管理中核对任务后重启 Codex。'):view.activating?t('正在自动连接；必要时会在电脑 Codex 中打开此聊天。'):view.connecting?t('正在连接桌面，可先阅读已保存的历史。'):reconnectFailure?t(reconnectFailure):view.rebuildRecommended?t('桌面连接已失效，建议重建连接。聊天历史和草稿会保留。'):t(view.connectionError)||t('暂未连接，可先阅读历史或点击重新连接。');
+  if(joinQuestions)$('notice-text').textContent=t(reconnectFailure||'用当前登录继续会话后，即可回答问题。');
   renderReconnectButton(view,access);
   if(view.connected&&view.unverifiedHistoryCount&&!reader?.enabled){
     $('notice').hidden=false;
@@ -1757,7 +1792,7 @@ function renderState(view){
   }
   if(view.connected)reconnectFailure=null;
   const access=reader?.enabled?sessionAccess({source:'history'}):sessionAccess(view.access),limited=!!view.access||!!reader?.enabled;
-  const attachmentsLocked=sending||!!reader?.enabled||!access.canSend;
+  const attachmentsLocked=codexAttachmentsLocked(view,access);
   if(attachments.locked!==attachmentsLocked)attachments.setLocked(attachmentsLocked);
   $('permissions-button').dataset.permissionMode=view.permissionMode||'';
   const permissionText=t({'ask':'请求批准','auto-review':'帮我批准','full-access':'完全访问'}[view.permissionMode]||'权限');if($('permissions-button').textContent!==permissionText)$('permissions-button').textContent=permissionText;
@@ -1769,7 +1804,8 @@ function renderState(view){
   $('status').classList.toggle('offline',!view.connected);
   renderConnectionNotice(view,access);
   renderChatProgress($('working'),{agentName:'Codex',active:view.status==='active',compacting:view.contextCompacting,waiting:!!view.requests.length,connected:!!view.connected});if(!view.connected&&view.status!=='active')$('working').hidden=true;$('stop').hidden=view.status!=='active'||!view.connected||!access.canInterrupt;
-  $('send').disabled=view.loadingHistory||view.activating||sending||!attachments.ready()||!access.canSend;
+  const canResume=view.connected&&view.capabilities?.resumeTask===true&&access.canResumeTask===true&&!access.readOnly;
+  $('send').disabled=view.loadingHistory||view.activating||sending||!attachments.ready()||(!access.canSend&&!canResume);
   $('message').disabled=limited&&!access.canSend;
   $('attach-button').disabled=attachmentsLocked;
   $('model-button').disabled=!window.BridgeOfflineReads?.active()&&limited&&!access.canChangeModel;
@@ -2017,10 +2053,11 @@ function renderQueue(rows){
 }
 function uuid(){const bytes=crypto.getRandomValues(new Uint8Array(16));bytes[6]=(bytes[6]&15)|64;bytes[8]=(bytes[8]&63)|128;const h=[...bytes].map(x=>x.toString(16).padStart(2,'0')).join('');return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);}
 async function resumeCodexTask(){
-  if(sending||!currentId||composerToolbar.localCompose||!currentAccess().canSend||!state?.connected||
+  const access=currentAccess();
+  if(sending||!currentId||composerToolbar.localCompose||access.readOnly||(!access.canSend&&access.canResumeTask!==true)||!state?.connected||
      !['idle','systemError'].includes(state.status)||state.capabilities?.resumeTask!==true||
      $('message').value.trim()||attachments.rows.length||codexQuotes?.quotes.length)return;
-  const target=currentId,targetHost=currentHost,turnId=state.resumeTurnId||state.turns?.at(-1)?.id;
+  const target=currentId,targetHost=currentHost,turnId=state.resumeTurnId;
   if(!turnId){
     $('send-error').textContent=t('原生任务已变化或正在等待确认，请刷新后再继续');
     window.BridgePresentation?.showError();
@@ -2068,8 +2105,8 @@ $('composer').onsubmit=async event=>{
       }
     });
   }
-  if(sending||!currentId||!currentAccess().canSend)return;
   if(composerToolbar.actionMode()==='resume')return resumeCodexTask();
+  if(sending||!currentId||!currentAccess().canSend)return;
   const rawText=$('message').value,submittedQuotes=JSON.stringify(codexQuotes?.quotes||[]),text=codexQuotes?codexQuotes.serialize(rawText):rawText;
   if(text.length>100000){$('send-error').textContent=t('消息含引用超过 100000 字符，请缩短后发送');return;}
   if(!attachments.ready()){toast('请等待附件上传完成');return;}
@@ -2128,7 +2165,7 @@ $('composer').onsubmit=async event=>{
     if(currentId===target&&currentHost===targetHost){$('send-error').textContent=t(error.message);window.BridgePresentation?.showError();}
     if(error.code!=='send_not_submitted'&&currentId===target&&currentHost===targetHost)await messageManagement?.reconcile();
   }
-  finally{reading?.cancel();sending=false;attachments.setLocked(!!window.OfflineChatReader?.enabled);renderCodexWorkModes();$('send').disabled=!state||state.loadingHistory||state.activating||!attachments.ready()||!currentAccess().canSend;composerToolbar.requestSync?.();}
+  finally{reading?.cancel();sending=false;attachments.setLocked(codexAttachmentsLocked(state,currentAccess()));renderCodexWorkModes();$('send').disabled=!state||state.loadingHistory||state.activating||!attachments.ready()||!currentAccess().canSend;composerToolbar.requestSync?.();}
 };
 $('message').onkeydown=event=>{if(event.key==='Enter'&&(event.metaKey||event.ctrlKey)){event.preventDefault();$('composer').requestSubmit();}};
 function chatCommandActions(chat,provider,button){
@@ -2141,7 +2178,7 @@ document.addEventListener('bridge-hot-offline',()=>{
   if(isCodexClient(clientNavigation.provider)&&currentId){
     syncCodexOfflineComposer();
     if(state)renderState(state);
-    attachments.setLocked(!!window.OfflineChatReader?.enabled||!currentAccess().canSend);
+    attachments.setLocked(codexAttachmentsLocked(state,currentAccess()));
     composerToolbar.requestSync();
   }else desktopSessions.updateComposer();
 });
@@ -2187,7 +2224,18 @@ const composerCommands=new ComposerCommands({input:$('message'),
 desktopSessions.commandActions=()=>[...chatCommandActions({...desktopSessions.state,id:desktopSessions.sid},desktopSessions.provider,desktopSessions.input),
   {id:'new',label:'新聊天',enabled:!$('new-chat').disabled,run:()=>$('new-chat').click()}];
 
-$('stop').onclick=async()=>{if(!currentAccess().canInterrupt)return;try{await api(sessionUrl(currentId,'stop'),{});toast('已请求停止');}catch(e){toast(e.message);}};
+$('stop').onclick=async()=>{
+  const access=currentAccess();if(!access.canInterrupt)return;
+  const body={};
+  if(access.gateway==='rust'){
+    if(!state?.activeTurnId)return;
+    body.expectedTurnId=state.activeTurnId;
+  }
+  try{
+    const result=await api(sessionUrl(currentId,'stop',currentHost),body);
+    toast(result?.status==='unknown'?'结果待核对，请检查桌面原会话':'已请求停止');
+  }catch(e){toast(e.message);}
+};
 $('reconnect').onclick=async()=>{
   const access=currentAccess();if(!access.canReconnect||$('reconnect').disabled)return;
   const id=currentId,host=currentHost,timeline=chatTimeline,rebuild=state?.rebuildRecommended||state?.desktopRestartRecommended;
@@ -2195,12 +2243,15 @@ $('reconnect').onclick=async()=>{
   $('reconnect').disabled=true;reconnectFailure=null;
   try{
     const result=await api(sessionUrl(id,'reconnect',host),{activate:true,...(rebuild?{rebuild:true}:{})});
-    if(result?.connected&&timeline===chatTimeline&&!state?.connected)void timeline?.sync?.readChange?.();
+    if(id===currentId&&host===currentHost&&timeline===chatTimeline&&!timeline?.abort?.signal.aborted){
+      if(access.gateway==='rust')await timeline?.refreshMeta();
+      else if(result?.connected&&!state?.connected)void timeline?.sync?.readChange?.();
+    }
   }
   catch(e){if(id===currentId&&host===currentHost&&timeline===chatTimeline){reconnectFailure=e.message;$('notice').hidden=false;$('notice-text').textContent=t(e.message);toast(e.message);}}
   finally{
     if(timeline)timeline.manualReconnect=false;
-    if(timeline===chatTimeline)$('reconnect').disabled=false;
+    if(id===currentId&&host===currentHost&&timeline===chatTimeline)$('reconnect').disabled=false;
   }
 };
 $('reconnect-manager').onclick=()=>clientNavigation.openManager();

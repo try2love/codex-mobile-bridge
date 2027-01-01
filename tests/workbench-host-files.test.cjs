@@ -13,6 +13,21 @@ test('host reads and uploads preserve selected host while Git and references ret
  for(const action of ['git-status','git-action','references'])assert.ok(!wb.url(session,action).includes('scope='));
  assert.ok(!wb.url(session,'info','folder/file','project').includes('scope='));
 });
+test('project-only sessions use the verified root for the browser, picker and downloads',()=>{
+ const wb=Object.create(Workbench.prototype);
+ const session={id:'thread',host:'local',cwd:'/home/work',access:{gateway:'rust',workspaceScope:'project'}};
+ for(const action of ['','info','preview','download']){
+  const url=new URL(wb.url(session,action,'/home/work/子 目录/item.txt','host'),'http://fixture');
+  assert.equal(url.pathname,'/api/sessions/thread/workspace'+(action?'/'+action:''));
+  assert.equal(url.searchParams.get('scope'),'project');
+  assert.equal(url.searchParams.get('path'),'子 目录/item.txt');
+ }
+ const outside=new URL(wb.url(session,'info','/home/worker/secret'),'http://fixture');
+ assert.equal(outside.searchParams.get('path'),'/home/worker/secret');
+ assert.equal(outside.searchParams.get('scope'),'project');
+ assert.equal(new URL(wb.url(session,'','/home/work'),'http://fixture').searchParams.get('path'),'');
+ assert.equal(wb.url(session,'git-diff','file.txt'),'/api/sessions/thread/workspace/git-diff?host=local&path=file.txt');
+});
 test('host metadata keeps absolute and project references scoped to the active editable chat',()=>{
  const wb=Object.create(Workbench.prototype),session={},references=[],notices=[];
  Object.assign(wb,{current:session,composer:{focus(){}},select(){},notify:t=>notices.push(t),attachReference:info=>{references.push(info);return true;}});

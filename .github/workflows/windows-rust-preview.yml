@@ -1,0 +1,91 @@
+name: Windows Rust preview artifact
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: Exact commit to package (defaults to the workflow SHA)
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  remote-helper:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+      - name: Verify exact source commit
+        shell: bash
+        env:
+          SOURCE_REF: ${{ inputs.source_ref || github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_REF" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$SOURCE_REF"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build and verify Linux x64 helper
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/package-rust-linux.sh remote
+          test -f .local/remote-helper/linux-x64/bridge-remote
+          test -f .local/remote-helper/linux-x64/bridge-remote.manifest.json
+          sum=$(sha256sum .local/remote-helper/linux-x64/bridge-remote | cut -d ' ' -f 1)
+          manifest_sum=$(sed -n 's/.*"sha256": "\([0-9a-f]\{64\}\)".*/\1/p' .local/remote-helper/linux-x64/bridge-remote.manifest.json)
+          test "$sum" = "$manifest_sum"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-rust-preview-remote-helper
+          path: .local/remote-helper/linux-x64/*
+          if-no-files-found: error
+
+  windows-rust-preview-artifact:
+    needs: remote-helper
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+      - name: Verify exact source commit
+        shell: pwsh
+        env:
+          SOURCE_REF: ${{ inputs.source_ref || github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:SOURCE_REF -notmatch '^[0-9a-f]{40}$') { throw 'source_ref must be a full lowercase commit SHA.' }
+          if ((git rev-parse HEAD).Trim() -cne $env:SOURCE_REF) { throw 'Checkout does not match source_ref.' }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-rust-preview-remote-helper
+          path: .local/remote-helper/linux-x64
+      - name: Build and verify Rust Windows ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/package-rust-windows.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Rust Windows preview packaging failed: $LASTEXITCODE" }
+          $zip = Resolve-Path -LiteralPath 'dist/rust-windows/bridge-desktop-windows-x64.zip'
+          $sidecar = "$($zip).sha256"
+          $line = (Get-Content -LiteralPath $sidecar -Raw).Trim()
+          if ($line -notmatch '^([0-9a-f]{64})  bridge-desktop-windows-x64\.zip$') { throw 'Invalid Rust Windows checksum sidecar.' }
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne $Matches[1]) { throw 'Rust Windows ZIP checksum mismatch.' }
+      - name: Exercise isolated installation transaction
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/test-rust-windows-preview-install.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Rust Windows preview install test failed: $LASTEXITCODE" }
+      # Preview-only artifact: no release, update manifest, or signing support yet.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bridge-desktop-windows-rust-preview
+          path: |
+            dist/rust-windows/bridge-desktop-windows-x64.zip
+            dist/rust-windows/bridge-desktop-windows-x64.zip.sha256
+          if-no-files-found: error

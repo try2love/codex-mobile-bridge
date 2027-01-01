@@ -89,31 +89,12 @@ test('account Web footer opens management panels and returns to the computer dir
  }
 });
 
-test('account login, live desktop assets, previews, computer storage and logout',async({page,context,baseURL},testInfo)=>{
- await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
- const errors=[],bad=[],revokedReads=new Set();let signingOut=false,departingEvents=[];
- async function navigate(url){
-  const previous=new URL(page.url());
-  departingEvents=previous.pathname.startsWith('/d/')?['api/cloud/events','api/updates'].map(path=>previous.pathname+path):[];
-  try{await page.goto(url);}finally{departingEvents=[];}
- }
- page.on('pageerror',error=>{
-  if(signingOut&&/\/api\/(?:cloud\/events|updates)/.test(error.message)&&error.message.includes('access control checks'))return;
-  // WebKit reports the old document's aborted fetch as a pageError while a
-  // different computer is loading. Restrict this allowance to that exact URL
-  // and the navigation window; active-document stream errors remain failures.
-  if(departingEvents.some(path=>error.message.endsWith(path+' due to access control checks.')))return;
-  errors.push(error.message);
- });
- page.on('response',r=>{
-  const path=new URL(r.url()).pathname;
-  if(signingOut&&[401,502].includes(r.status())&&/\/api\/(?:cloud\/events|updates)$/.test(path))return;
-  if(signingOut&&revokedReads.has(r.request())&&[401,502].includes(r.status())&&/\/api\/(?:auth|display-preferences)$/.test(path))return;
-  if(r.status()>=400&&path!='/favicon.ico'){const item={status:r.status(),path,document:new URL(page.url()).pathname,departing:departingEvents.slice(),signingOut};bad.push(item);r.text().then(body=>{item.body=body;},error=>{item.readError=error.message;});}
- });
- const pending=new Set(), eventStreams=new Set(), completedReads=new Set(), requestMeta=new WeakMap();let documentGeneration=0,lastReadActivity=0;
- // Aborted routed requests from a destroyed document need not emit a final
- // Playwright request event. Only the current document can block its logout.
+// Both tabs share the account's stream budget. Track each document from before its
+// first navigation so that the other tab's startup cannot race a computer switch.
+function observeDocument(page){
+ const pending=new Set(), eventStreams=new Set(), completedReads=new Set(), requestMeta=new WeakMap();
+ let documentGeneration=0,lastReadActivity=0;
+ // Aborted requests from a destroyed document may never emit a final event.
  page.on('framenavigated',frame=>{
   if(frame!==page.mainFrame())return;
   documentGeneration++;lastReadActivity=Date.now();pending.clear();eventStreams.clear();completedReads.clear();
@@ -132,6 +113,43 @@ test('account login, live desktop assets, previews, computer storage and logout'
   if(event==='requestfinished'&&meta?.documentGeneration===documentGeneration&&meta.status===200&&request.method()==='GET')
    completedReads.add(new URL(request.url()).pathname);
  });
+ async function waitForDocument(){
+  const root=new URL(page.url()).pathname;
+  const required=['sessions','clients','display-preferences'].map(name=>root+'api/'+name);
+  await expect.poll(()=>({
+   missing:required.filter(path=>!completedReads.has(path)),
+   pending:Array.from(pending,request=>({method:request.method(),path:new URL(request.url()).pathname})),
+   streaming:eventStreams.size>0,
+   settled:Date.now()-lastReadActivity>=400,
+  }),{timeout:40000}).toEqual({missing:[],pending:[],streaming:true,settled:true});
+ }
+ return {pending,waitForDocument};
+}
+
+test('account login, live desktop assets, previews, computer storage and logout',async({page,context,baseURL},testInfo)=>{
+ await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
+ const errors=[],bad=[],revokedReads=new Set();let signingOut=false,departingEvents=[];
+ const {pending,waitForDocument}=observeDocument(page);
+ async function navigate(url){
+  await Promise.all([waitForDocument(),otherTab.waitForDocument()]);
+  const previous=new URL(page.url());
+  departingEvents=previous.pathname.startsWith('/d/')?['api/cloud/events','api/updates'].map(path=>previous.pathname+path):[];
+  try{await page.goto(url);}finally{departingEvents=[];}
+ }
+ page.on('pageerror',error=>{
+  if(signingOut&&/\/api\/(?:cloud\/events|updates)/.test(error.message)&&error.message.includes('access control checks'))return;
+  // WebKit reports the old document's aborted fetch as a pageError while a
+  // different computer is loading. Restrict this allowance to that exact URL
+  // and the navigation window; active-document stream errors remain failures.
+  if(departingEvents.some(path=>error.message.endsWith(path+' due to access control checks.')))return;
+  errors.push(error.message);
+ });
+ page.on('response',r=>{
+  const path=new URL(r.url()).pathname;
+  if(signingOut&&[401,502].includes(r.status())&&/\/api\/(?:cloud\/events|updates)$/.test(path))return;
+  if(signingOut&&revokedReads.has(r.request())&&[401,502].includes(r.status())&&/\/api\/(?:auth|display-preferences)$/.test(path))return;
+  if(r.status()>=400&&path!='/favicon.ico'){const item={status:r.status(),path,document:new URL(page.url()).pathname,departing:departingEvents.slice(),signingOut};bad.push(item);r.text().then(body=>{item.body=body;},error=>{item.readError=error.message;});}
+ });
  await login(page);
  const links=await page.locator('#gateways a').evaluateAll(nodes=>nodes.map(n=>n.getAttribute('href')));
  await page.goto(links[0]);await expect(page.locator('#app')).toBeVisible({timeout:40000});await expect(page.locator('#bootstrap-status')).toBeHidden();
@@ -145,7 +163,10 @@ test('account login, live desktop assets, previews, computer storage and logout'
  await page.evaluate(()=>{const preview=BridgeHtmlPreview.create({text:'<h1>Cloud preview</h1>'});document.body.append(preview.element);});
  await expect(page.frameLocator('iframe[title="HTML 预览"]').locator('h1')).toHaveText('Cloud preview');
  expect(await page.evaluate(async()=>{const lib=await import(BridgeRelayBase+'/vendor/pdfjs/pdf.min.mjs');return !!lib.getDocument;})).toBe(true);
-	 const same=await context.newPage();await same.goto(links[0]);await expect(same.locator('#app')).toBeVisible({timeout:40000});
+ await waitForDocument();
+ const same=await context.newPage();
+ const otherTab=observeDocument(same);
+ await same.goto(links[0]);await expect(same.locator('#app')).toBeVisible({timeout:40000});
 	 await same.evaluate(()=>{window.fixtureEvents=[];window.addEventListener('storage',event=>fixtureEvents.push(event.key));});
 	 await page.evaluate(()=>localStorage.setItem('fixture-sync','same computer'));
 	 await expect.poll(()=>same.evaluate(()=>fixtureEvents.includes('fixture-sync'))).toBe(true);
@@ -157,19 +178,14 @@ test('account login, live desktop assets, previews, computer storage and logout'
  expect(await page.evaluate(()=>localStorage.getItem('fixture-draft'))).toBe('first computer');
 	 await page.evaluate(()=>localStorage.setItem('fixture-barrier','same computer'));
 	 await expect.poll(()=>same.evaluate(()=>fixtureEvents.includes('fixture-barrier'))).toBe(true);
-	 expect(await same.evaluate(()=>fixtureEvents.includes('fixture-cross'))).toBe(false);await same.close();
+	 expect(await same.evaluate(()=>fixtureEvents.includes('fixture-cross'))).toBe(false);
+ await waitForDocument();
+ await same.close();
  await testInfo.attach('cloud-web',{body:await page.screenshot(),contentType:'image/png'});
  // Closing the other tab can trigger a focus refresh while the update stream
  // reconnects. Check the final document in one sample, including the reads
  // scheduled after subscription changes. Keep every unexpected response fatal.
- const root=new URL(page.url()).pathname;
- const required=['sessions','clients','display-preferences'].map(name=>root+'api/'+name);
- await expect.poll(()=>({
-  missing:required.filter(path=>!completedReads.has(path)),
-  pending:Array.from(pending,request=>({method:request.method(),path:new URL(request.url()).pathname})),
-  streaming:eventStreams.size>0,
-  settled:Date.now()-lastReadActivity>=400,
- }),{timeout:40000}).toEqual({missing:[],pending:[],streaming:true,settled:true});
+ await waitForDocument();
  const logout=page.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/api/logout'));
  // A periodic read can begin after the idle check; revocation may reject only
  // those already pending GETs, never a new post-logout request or active error.

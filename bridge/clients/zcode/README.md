@@ -19,25 +19,7 @@ macOS、Windows 和 Linux 网关扫描已安装的 ZCode 桌面应用。Windows 
 
 ## 手动入口
 
-在仓库 `.tmp/zcode-state/binding.json` 保存本机配置，不提交 Git：
-
-```json
-{
-  "application": "/Applications/ZCode.app",
-  "port": 17742,
-  "workspace": "/absolute/path/to/test-project",
-  "sessionId": "sess_existing-native-test-session"
-}
-```
-
-```sh
-python3 -B scripts/zcode-prototype.py --state .tmp/zcode-state attach
-python3 -B scripts/zcode-prototype.py --state .tmp/zcode-state detail
-python3 -B scripts/zcode-prototype.py --state .tmp/zcode-state send < .tmp/send.json
-python3 -B scripts/zcode-prototype.py --state .tmp/zcode-state receipt < .tmp/receipt.json
-python3 -B scripts/zcode-prototype.py --state .tmp/zcode-state detach
-```
-
+Windows 原版客户端面板提供显式官方登录与连接。账号、设备与 Relay 的授权边界见 [ZCode 官方远控](../../../.agents/notes/proposed/architecture/2026-12-21-rust-tauri-zcode-official-remote.md)。以下字段仅供历史原型行为核对。
 `send.json` 包含 UUID `id`、`text`，可选 `projectFiles` 为项目内相对文件路径列表。它复用现有文件访问边界，并通过原生附件上传协议提交，不生成文件提示词。最多 10 个文件、总计 20 MiB。手机选择器可选择项目外的普通文件，需先确认会发送完整文件内容。网关在发送时重新核验文件，原型入口的 projectFiles 仍只接受项目内相对路径。
 
 `stop` 的 JSON 为 `{ "id": "UUID", "executionId": "当前 control.activeWorks 中的标识" }`。
@@ -51,9 +33,9 @@ python3 -B scripts/zcode-prototype.py --state .tmp/zcode-state detach
 ## 针对性检查
 
 ```sh
-node --test tests/zcode-prototype.test.mjs
-python3 -B -m unittest discover -s tests -p test_zcode_prototype.py -v
-python3 -B scripts/check-boundaries.py
+cargo test --locked -p bridge-zcode
+cargo test --locked -p bridge-gateway zcode
+npm run test:boundaries
 ```
 
 ## Mac Test 手机入口

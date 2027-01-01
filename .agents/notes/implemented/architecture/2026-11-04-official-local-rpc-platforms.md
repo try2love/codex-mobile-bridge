@@ -8,6 +8,8 @@ Status: implemented
 
 Linux 成品检查进一步复现：登录钥匙串锁定时，同步 `safeStorage.isEncryptionAvailable()` 在 `app.ready` 之后阻塞，控制器尚未建立 IPC、主窗口也未创建；未配置官方登录的用户同样受影响。`status()` 重复同步探测还会让保存、断开和退出再次受阻，因此只调整窗口创建顺序不足以解决问题。
 
+本文只描述迁移期旧 Electron/Python consumer 的本机控制边界；它不要求新 Tauri 客户端复刻或连接这些 IPC。Rust/Tauri 官方远控的替代方案仍处于[提案](../../proposed/architecture/2026-12-21-rust-tauri-zcode-official-remote.md)阶段，不会在功能对等与旧 consumer 退役验收前移除本文所述旧路径。
+
 ## 决策
 
 macOS/Linux 继续使用原 Unix socket、0700 临时目录和 0600 发现记录。Windows 使用随网关打包的 Python `local-service-host`，由 Electron 通过匿名 stdio 持有；不安装额外软件，不开放 TCP，不复制官方账号或聊天业务。业务仍只由 `OfficialRemote.handle` 执行。

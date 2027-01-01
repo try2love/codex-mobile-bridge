@@ -81,14 +81,21 @@ class ChatHistoryCache {
         namespaceClear.onsuccess=()=>{
           // The comparison shares the write transaction with put, including
           // other tabs. Same-millisecond writes conservatively miss the cache.
-          if(savedAt<=Math.max(globalClear.result??-1,scopeClear.result??-1,namespaceClear.result??-1)||savedAt>this.now()||this.now()-savedAt>=this.ttl)return;
+          const now=this.now();
+          if(savedAt<=Math.max(globalClear.result??-1,scopeClear.result??-1,namespaceClear.result??-1)||savedAt>now||now-savedAt>=this.ttl)return;
           store.put({id:JSON.stringify([scope,slot]),scope,savedAt,bytes,value});written=true;
-          store.index('budget').openKeyCursor(null,'prev').onsuccess=event=>{
-            const cursor=event.target.result;if(!cursor)return;
-            const [recordTime]=cursor.key,expired=this.now()-recordTime>=this.ttl||recordTime>this.now();
-            if(expired)store.delete(cursor.primaryKey);
-            cursor.continue();
-          };
+          // The existing compound key is [savedAt, bytes]. Skip the entire live interval.
+          const index=store.index('budget');
+          const expired=IDBKeyRange.upperBound([now-this.ttl,Infinity]);
+          const future=IDBKeyRange.lowerBound([now,Infinity],true);
+          for(const range of [expired,future]){
+            index.openKeyCursor(range).onsuccess=event=>{
+              const cursor=event.target.result;
+              if(!cursor)return;
+              store.delete(cursor.primaryKey);
+              cursor.continue();
+            };
+          }
         };
       }catch{resolve(false);}
     });

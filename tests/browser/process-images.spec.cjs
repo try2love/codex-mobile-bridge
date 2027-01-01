@@ -1,22 +1,17 @@
 'use strict';
-const {test,expect}=require('@playwright/test');
-const {spawn}=require('node:child_process');
-const {createInterface}=require('node:readline');
-const path=require('node:path');
+const {transferTest,expect}=require('./transfer-gateway.cjs');
 
-for(const legacy of [false,true])test(`${legacy?'timeline':'sync'} process detail images obey screenshot settings and survive cached repaint`,async({page,context},info)=>{
-  const root=path.resolve(__dirname,'../..');
-  const server=spawn(process.platform==='win32'?'python':'python3',['-B','tests/browser/process-images-http-fixture.py',...(legacy?['--legacy']:[])],{cwd:root});
-  const lines=createInterface({input:server.stdout});
-  try{
-    const origin=await new Promise((resolve,reject)=>{lines.once('line',resolve);server.once('error',reject);server.once('exit',code=>reject(Error('Fixture exited '+code)));});
+for(const legacy of [false,true]){
+  const test=transferTest({images:true,legacy});
+  test(`${legacy?'timeline':'sync'} process detail images obey screenshot settings and survive cached repaint`,async({page,context,transfer},info)=>{
+    const {origin}=transfer;
     await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
     await page.addInitScript(()=>localStorage.setItem('bridge-appearance',JSON.stringify({showToolImages:false})));
     const imageReads=[],details=[],processDetailKeys=new Set();
     const processDetail=url=>{
       const key=url.searchParams.get('key')||'';
       return (legacy?url.pathname.endsWith('/detail'):url.searchParams.get('mode')==='body')&&
-        processDetailKeys.has(legacy?key.slice(key.indexOf('.')+1):key);
+        processDetailKeys.has(key);
     };
     page.on('request',request=>{if(new URL(request.url()).pathname.includes('/desktop-images/'))imageReads.push(request.url());});
     page.on('response',response=>{
@@ -36,14 +31,14 @@ for(const legacy of [false,true])test(`${legacy?'timeline':'sync'} process detai
     const uploaded=page.locator('.message.user .timeline-attachments img');
     await expect(uploaded).toHaveCount(1);await expect.poll(()=>uploaded.evaluate(image=>image.complete&&image.naturalWidth>0)).toBe(true);
     const baseline=imageReads.length;
-    const completion=page.locator('#messages').getByRole('button',{name:'已完成',exact:true}).last();
+    const completion=page.locator('#messages').getByRole('button',{name:/^已完成(?:，用时 \d+ 秒)?$/}).last();
     if(await completion.getAttribute('aria-expanded')!=='true')await completion.click();
     const native=page.locator('.timeline-row').filter({has:page.locator('summary').filter({hasText:'图片预览'})});
     const tool=page.locator('.timeline-row').filter({has:page.locator('summary').filter({hasText:'fixture_screenshot'})});
     const nativeKey=await native.getAttribute('data-key');
     for(const row of [native,tool]){
       const key=await row.getAttribute('data-key');
-      processDetailKeys.add(await page.evaluate(key=>chatTimeline.sync?chatTimeline.rows.get(key).row.detailCursor:key,key));
+      processDetailKeys.add(await page.evaluate(key=>chatTimeline.rows.get(key).row.detailCursor,key));
     }
     async function openGroups(){
       if(!await page.evaluate(()=>chatTimeline.compact))return;
@@ -115,8 +110,7 @@ for(const legacy of [false,true])test(`${legacy?'timeline':'sync'} process detai
     try{
       await selected.click();await expect(page.locator('#messages')).toContainText('Answer 89');
       expect(await page.evaluate(()=>chatTimeline.cached)).toBe(true);
-      const cachedCompletion=page.locator('#messages').getByRole('button',{name:'已完成',exact:true}).last();
-      if(await cachedCompletion.getAttribute('aria-expanded')!=='true')await cachedCompletion.click();
+      if(await completion.getAttribute('aria-expanded')!=='true')await completion.click();
     }finally{releaseRecent();}
     await expect.poll(()=>page.evaluate(()=>chatTimeline.cached)).toBe(false);
     await expect(completion).toHaveAttribute('aria-expanded','true');
@@ -133,5 +127,5 @@ for(const legacy of [false,true])test(`${legacy?'timeline':'sync'} process detai
     await info.attach('process-image-contract',{contentType:'application/json',body:JSON.stringify({legacy,detailTypes:bodies.map(body=>body.attachments[0].type),initialImageReads:baseline,detailReads:details.length,imageReads:imageReads.length})});
     await native.evaluate(node=>node.scrollIntoView({block:'start'}));
     await page.screenshot({path:info.outputPath('process-previews.png')});
-  }finally{lines.close();server.kill('SIGINT');if(server.exitCode===null&&server.signalCode===null)await new Promise(resolve=>server.once('exit',resolve));}
-});
+  });
+}

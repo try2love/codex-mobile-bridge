@@ -2,7 +2,14 @@
 // Shared account snapshots for native clients; only the desktop host can enroll them.
 class DesktopClientAccountsPanel {
   constructor({root,provider,read,request,readModels=null,resetUpdates=null,openResetLink=null,desktop=false,toolbar=null,visible=null,onChanged=()=>{},onUpdate=()=>{}}){
-    Object.assign(this,{root,provider,read,request,readModels,desktop,toolbar,onChanged,onUpdate});
+    Object.assign(this,{root,provider,read,readModels,desktop,toolbar,onChanged,onUpdate});
+    this.request=value=>{
+      const revision=this.value?.apiArchiveRevision;
+      if(!this.desktop||!revision)return request(value);
+      const nativeRequestId=this.value?.nativeRequestId;
+      if(nativeRequestId&&['switch','import-current','recover'].includes(value.action))return request({...value,expectedRevision:revision,nativeRequestId});
+      return request({...value,expectedRevision:revision});
+    };
     this.visible=visible||(()=>!document.hidden&&!root.closest('[hidden]')&&(!root.closest('dialog')||root.closest('dialog').open));
     this.value=null;this.generation=0;this.checkedAt=0;this.busy=false;this.loading=false;this.queryingId=null;this.error='';this.models=null;this.modelsOpen=false;this.modelsRevision=0;this.syncLocalCliIds=new Set();
     this.languageListener=()=>{BridgeI18n.apply(this.root);this.render();this.resetCard?.render();};this.visibilityListener=()=>this.resume();
@@ -34,7 +41,15 @@ class DesktopClientAccountsPanel {
     }else this.root.append(this.hint);
   }
   setManagementAction(value){
-    this.managementAction=value;this.managementSlot.hidden=!value;
+    this.managementAction=value;
+    this.renderManagementAction();
+  }
+  renderManagementAction(){
+    let value=this.managementAction;
+    if(this.desktop&&this.value?.canRecover===true&&this.value.nativeRequestId&&this.value.apiArchiveRevision){
+      value={label:'核对上次切换',onClick:()=>this.recoverSwitch()};
+    }
+    this.managementSlot.hidden=!value;
     if(!value)return;
     if(value.client){
       this.managementDescription.hidden=this.managementButton.hidden=true;
@@ -45,6 +60,13 @@ class DesktopClientAccountsPanel {
     this.managementDescription.textContent=this.text(value.description||'');this.managementDescription.hidden=!value.description;
     this.managementButton.textContent=this.text(value.label);this.managementButton.disabled=!!value.disabled||this.busy||this.loading;
     this.managementButton.onclick=()=>{if(!this.managementButton.disabled)return value.onClick?.();};
+  }
+  recoverSwitch(){
+    if(!this.desktop||this.disposed||this.busy||this.loading||!this.value?.canRecover)return;
+    const prompt=this.provider==='claude'
+      ?'核对上次切换？如果只写入了部分配置，将恢复切换前的配置。'
+      :'核对上次切换？将读取 Harness 当前接入并记录结果。';
+    if(window.confirm(this.text(prompt)))return this.perform({action:'recover'});
   }
   buildEditor(){
     this.apiDetails=ApiAccessEditor.section(this.management,this.node.bind(this),this.provider==='deepseek'?'添加 DeepSeek 官方 API':'添加 API 接入');
@@ -110,7 +132,7 @@ class DesktopClientAccountsPanel {
   activeIds(value=this.value){return new Set(value?.activeIds||[value?.activeId].filter(Boolean));}
   accept(value,notifyChange=true){
     if(!value||!Array.isArray(value.accounts))throw Error(this.text('账号信息暂不可用'));
-    if(value.readOnly===true)this.closeEditor();
+    if(value.readOnly===true||this.value?.apiArchiveRevision&&this.value.apiArchiveRevision!==value.apiArchiveRevision)this.closeEditor();
     const previous=this.value,changed=this.value&&(JSON.stringify([...this.activeIds()].sort())!==JSON.stringify([...this.activeIds(value)].sort())||(this.value.modelCatalogIdentity||'')!==(value.modelCatalogIdentity||''));this.value=value;
     if(changed){this.modelsRevision++;this.modelsLoading=false;this.models=null;this.modelsOpen=false;if(notifyChange)this.onChanged(value,previous);}this.onUpdate(value);this.render();
   }
@@ -135,15 +157,25 @@ class DesktopClientAccountsPanel {
   }
   async importCurrent(kind){
     if(!this.desktop||this.busy||this.loading)return;
-    if(this.provider==='claude'&&!window.confirm(this.text('保存当前账号会短暂重启应用；运行中的任务会阻止操作。')+'\n\n'+this.text('重新启动 Claude Desktop 后，初始化连接需要电脑处于解锁状态。是否确认退出？')))return;
+    if(this.value?.canImport===false||!kind&&this.value?.capabilities?.importAccount===false)return;
+    if(this.provider==='claude'){
+      const prompt=this.value?.nativeRequestId&&this.value.capabilities?.switchRequiresStopped
+        ?this.text('将 Claude Desktop 当前 API 接入保存到本机档案？')
+        :this.text('保存当前账号会短暂重启应用；运行中的任务会阻止操作。')+'\n\n'+this.text('重新启动 Claude Desktop 后，初始化连接需要电脑处于解锁状态。是否确认退出？');
+      if(!window.confirm(prompt))return;
+    }
     const name=(this.nameInput?.value||'').trim();
     if(await this.perform({action:'import-current',...(kind?{kind}:{}),...(name?{name}:{})})){this.nameInput.value='';await this.refresh(false);}
   }
   choose(row){
     if(this.busy||this.loading||this.value?.canSwitch!==true||row.canSwitch===false||this.activeIds().has(row.id))return;
-    const prompt=this.text(this.value.switchConfirmation||(this.value.capabilities?.switchRequiresStopped?'请先停用手机接入并正常退出原 App，再应用已保存的接入配置。API 配置保留官方登录，重新启动后请在聊天中选择对应模型。确认应用？':'切换会重启对应桌面应用。未发送草稿按账号保留，待发附件需重新添加。请先结束任务并保存工作，确认切换？'))+(this.provider==='claude'?'\n\n'+this.text('重新启动 Claude Desktop 后，初始化连接需要电脑处于解锁状态。是否确认退出？'):'');
-    if(window.confirm(prompt))return this.perform({action:'switch',id:row.id,
-      ...(this.provider==='claude'&&this.value.canSyncLocalCli!==false&&this.syncLocalCliIds.has(row.id)?{syncLocalCli:true}:{})});
+    const restart=this.provider==='claude'&&!(this.value.nativeRequestId&&this.value.capabilities?.switchRequiresStopped);
+    const prompt=this.text(this.value.switchConfirmation||(this.value.capabilities?.switchRequiresStopped?'请先停用手机接入并正常退出原 App，再应用已保存的接入配置。API 配置保留官方登录，重新启动后请在聊天中选择对应模型。确认应用？':'切换会重启对应桌面应用。未发送草稿按账号保留，待发附件需重新添加。请先结束任务并保存工作，确认切换？'))+(restart?'\n\n'+this.text('重新启动 Claude Desktop 后，初始化连接需要电脑处于解锁状态。是否确认退出？'):'');
+    const syncLocalCli=this.provider==='claude'&&row.kind==='api'&&this.value.canSyncLocalCli!==false&&this.syncLocalCliIds.has(row.id);
+    const syncPrompt=syncLocalCli&&this.value.nativeRequestId?'\n\n'+this.text('同时应用到本机 CLI。若 CLI 核验失败，保留桌面切换结果。'):'';
+    if(!window.confirm(prompt+syncPrompt))return;
+    if(this.value.nativeRequestId)this.syncLocalCliIds.delete(row.id);
+    return this.perform({action:'switch',id:row.id,...(syncLocalCli?{syncLocalCli:true}:{})});
   }
   duration(minutes){return !minutes?'额度窗口':minutes%1440===0?minutes/1440+this.text(' 天'):minutes%60===0?minutes/60+this.text(' 小时'):minutes+this.text(' 分钟');}
   queryTime(seconds){const date=new Date(seconds*1000),pad=value=>String(value).padStart(2,'0');return `${date.getFullYear()}-${pad(date.getMonth()+1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;}
@@ -178,14 +210,21 @@ class DesktopClientAccountsPanel {
     box.append(results);
   }
   async toggleModels(){
+    if(!this.readModels||this.value?.capabilities?.models===false)return;
     this.modelsOpen=!this.modelsOpen;if(!this.modelsOpen){this.render();return;}
     if(!this.value?.modelCatalogIdentity)this.models=null;
     return this.loadModels();
   }
   async loadModels(refresh=false){
+    if(!this.readModels||this.value?.capabilities?.models===false)return;
     const focused=refresh&&document.activeElement===this.modelsRefreshButton,generation=this.generation,revision=++this.modelsRevision,identity=this.value?.modelCatalogIdentity||'';this.modelsError='';this.modelsLoading=true;this.render();
     try{const value=await this.readModels(refresh);if(generation!==this.generation||revision!==this.modelsRevision)return;if(identity&&value.cache?.identity!==identity){this.models=null;throw Error(this.text('账号已切换，请重新打开模型设置'));}this.models=value;}
-    catch(error){if(generation===this.generation&&revision===this.modelsRevision)this.modelsError=error.message;}
+    catch(error){
+      if(generation===this.generation&&revision===this.modelsRevision){
+        if(this.value?.apiArchiveRevision)this.models=null;
+        this.modelsError=error.message;
+      }
+    }
     finally{if(generation===this.generation&&revision===this.modelsRevision){this.modelsLoading=false;this.render();if(focused&&this.modelsRefreshButton.isConnected&&(document.activeElement===document.body||document.activeElement===this.modelsRefreshButton)&&!this.modelsTouching)this.modelsRefreshButton.focus({preventScroll:true});}}
   }
   renderModels(box){
@@ -232,8 +271,9 @@ class DesktopClientAccountsPanel {
     else this.modelFallback.append(this.modelsButton,this.modelsBox);
   }
   render(){
-    const value=this.value;this.refreshButton.disabled=this.busy||this.loading;if(this.managementAction)this.setManagementAction(this.managementAction);
+    const value=this.value;this.refreshButton.disabled=this.busy||this.loading;this.renderManagementAction();
     for(const control of [this.apiDetails,this.scanDetails])if(control)control.hidden=value?.readOnly===true;
+    if(this.scanDetails&&value?.apiArchiveRevision&&value.canImport===false)this.scanDetails.hidden=true;
     if(this.heading)this.heading.textContent=this.text(value?.readOnly?'当前接入':'已保存的接入');
     if(this.desktop)(value?.readOnly?this.root:this.scanDetails).append(this.hint);
     if(this.apiDetails){
@@ -246,7 +286,7 @@ class DesktopClientAccountsPanel {
     if(value?.cliSync?.status==='verified')this.current.textContent+=' · '+this.text('本机 CLI 已核验');
     else if(value?.cliSync?.status==='failed')this.current.textContent+=' · '+this.text('本机 CLI 同步失败：')+this.text(value.cliSync.error||'请检查接入');
     this.hint.textContent=this.text(value?.enrollmentHint|| (value?.readOnly?'账号和 API 请在已绑定的第三方客户端中管理':this.desktop?'官方账号请先在对应桌面应用登录，再保存当前接入。API 可在此添加；保存后选择切换才会应用。':'添加账号或 API，请在电脑端完成。'))+(this.provider==='deepseek'?' '+this.text('现有会话继续使用各自选择的模型接入。'):'');
-    this.modelsButton.hidden=!this.readModels;this.modelsButton.textContent=this.text(this.modelsOpen?'收起模型':'查看可用模型');this.modelsButton.disabled=this.busy||this.modelsLoading;this.modelsBox.hidden=!this.modelsOpen;
+    this.modelsButton.hidden=!this.readModels||value?.capabilities?.models===false;this.modelsButton.textContent=this.text(this.modelsOpen?'收起模型':'查看可用模型');this.modelsButton.disabled=this.busy||this.modelsLoading;this.modelsBox.hidden=this.modelsButton.hidden||!this.modelsOpen;
     if(this.modelsOpen){
       const key=JSON.stringify([this.models,this.modelsError,this.modelsLoading&&!this.models,BridgeI18n.locale()]);
       if(this.modelsRenderKey!==key){this.modelsRenderKey=key;this.renderModels(this.modelsContent);}
@@ -254,6 +294,7 @@ class DesktopClientAccountsPanel {
     }else if(this.modelsRenderKey){this.modelsRenderKey=null;this.modelsContent.replaceChildren();this.modelsUpdated.textContent='';}
     if(this.nameInput)this.nameInput.disabled=this.busy||this.loading;
     for(const button of [this.importButton,this.importApiButton])if(button)button.disabled=this.busy||this.loading||!value||value.canImport===false;
+    if(this.importButton)this.importButton.hidden=value?.capabilities?.importAccount===false;
     if(this.editor){
       for(const control of [this.addApiButton,this.editSubmit,this.editCancel,this.editName.input,this.editUrl.input,this.editKey.input,this.editAuth,this.editApiFormat,this.editModels.input])control.disabled=this.busy||this.loading;this.apiEditor.busy=this.busy||this.loading;this.apiEditor.fetchModels.disabled=this.apiEditor.busy||!!this.apiEditor.draftLoading;this.editSubmit.disabled=this.apiEditor.busy||!!this.apiEditor.draftLoading;this.editSubmit.textContent=this.text(this.editing&&!this.editing.api?'保存名称':'保存 API 接入');
       this.editHint.textContent=this.text(this.editing?.api?(value?.capabilities?.apiFormats?.length?'选择上游支持的协议并填写模型 ID。配置仅保存于此电脑；保存不会调用模型，也不会立即应用到原 App。':this.provider==='claude'?'上游需兼容 Anthropic Messages API，填写其支持的 Claude 模型 ID。凭据仅保存于此电脑；保存不会立即切换。':'仅配置 DeepSeek 官方 API Key；自定义上游请在 Harness 中配置。保存不会立即切换。'):'此处修改已保存接入的名称；登录凭据请在原桌面应用中更新后重新保存。');

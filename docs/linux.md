@@ -1,5 +1,7 @@
 # Linux Desktop Support (Experimental)
 
+The current [Linux build and runtime guide](linux-rust.md) covers Rust/Tauri and the standalone CLI. The platform notes below describe earlier releases.
+
 v1.3.0 adds experimental Linux integration and native x64/ARM64 packages.
 Native CI validates package installation, GUI startup and isolated gateway behavior.
 Compatibility with a particular Codex desktop version still requires real-device IPC testing.
@@ -49,62 +51,20 @@ currently supports macOS and Windows only; Linux reports that limitation.
 
 ## CLI access in v2.1.0
 
-Use Codex CLI and Claude Code locally or through configured SSH hosts. Read saved history, resume closed sessions, create chats in known projects and send replies. Codex supports model/effort, Skills, permissions and Goal controls on compatible native runtimes. Claude Code supports models, permissions, Skills, file uploads, approvals and interrupt.
+This section records the historical Python/Electron release behavior, not current Python Gateway support. The Python Gateway retains saved Codex CLI history as read-only; local/SSH/WSL Direct Codex resume, creation, send, approval, stop, catalog and Goal actions are retired. Rust/Tauri Direct Codex features are tracked separately in [linux-rust.md](linux-rust.md) and are not implied by the legacy package matrix. Claude Code remains a separate integration; its capabilities are not affected by Direct Codex retirement.
 
-Each CLI has its own account section for API profiles, model listing and connectivity checks. Optional local synchronization reports its result separately from Desktop; remote hosts retain their own configuration. Live or unverifiable Claude writers are protected from takeover.
+Account/profile management and saved history do not imply a CLI session connection. Live or unverifiable Claude writers remain protected from takeover.
 
 Claude Desktop Console auto-connection remains available on macOS and Windows only; Claude Code CLI is a separate Linux integration. See the [CLI guide](codex-cli.md) for usage and [verification](../VERIFICATION.md) for development records.
 
-## Build on the Target Architecture
-
-Use Ubuntu 22.04 or a compatible build environment, Node.js 24, Python 3.9+
-(CI uses 3.13), npm, and the project's pinned desktop requirements. Build the
-Python runtime and Electron app on the same OS and architecture. An ARM64
-Electron shell cannot run an x64 Python runtime.
+## Build on the target architecture
 
 ```sh
-python3 -m venv .venv
-. .venv/bin/activate
-python -m pip install -r requirements-desktop.txt
-npm ci
-python scripts/build-desktop.py
+bash scripts/cargo-linux.sh package-linux cli
+bash scripts/cargo-linux.sh package-linux desktop
 ```
 
-On an x64 host:
-
-```sh
-npm run build:linux -- --x64
-```
-
-On an ARM64 host:
-
-```sh
-npm run build:linux -- --arm64
-```
-
-The build hook rejects missing or mismatched gateway metadata. Outputs go to
-`dist/desktop/Codex-Mobile-Bridge-<version>-Linux-<arch>.deb` and `.AppImage`.
-For x64, electron-builder uses `amd64` in .deb filenames and `x86_64` in
-AppImage filenames. Both ARM64 package formats use `arm64`.
-The existing release workflow collects both architectures and includes these
-files in `SHA256SUMS.txt`. Linux is deliberately excluded from the macOS/Windows
-signed in-app update manifest until a Linux update/recovery strategy is tested.
-
-To test the local build without installing it over an existing package:
-
-```sh
-./start-linux.sh
-```
-
-This opens the compiled desktop with separate preferences and login credentials
-in `.local/linux-preview`; its controller log is `desktop.log` in that directory.
-The directory persists across restarts. Set `CMB_DATA_DIR` to choose another
-location. Start/stop the HTTP gateway using the desktop controls. Its default
-port is 8787; change it in Network settings if another gateway uses that port.
-The original Codex/ChatGPT data remains at its existing location.
-
-The terminal tests use zsh when installed and otherwise exercise Bash with an
-isolated startup file. A minimal Ubuntu desktop does not need zsh for testing.
+Build on a native Linux filesystem and use the matching architecture. See [Linux packaging](linux-rust.md) for the build cache, package location, remote helper and smoke tests.
 
 ## Install and Launch
 
@@ -135,28 +95,9 @@ In-app updates are disabled for Linux. Stop the gateway and exit the controller
 before installing a newer .deb or replacing the AppImage. Keep the user data
 directory. Do not use the macOS/Windows directory-swap updater for Linux.
 
-## Source Mode and Desktop IPC
+## Current source launchers
 
-Source mode needs Python 3.9+ but not npm or Electron:
-
-```sh
-python3 run.py --lan --codex-bin /usr/lib/chatgpt/resources/codex
-```
-
-Run this in the logged-in desktop session. A headless SSH session may lack the
-display/session bus needed by `xdg-open`. The default Unix socket is
-`${CODEX_HOME:-$HOME/.codex}/ipc/ipc.sock`; set `--ipc-path` or the Advanced
-setting if the installed App uses another endpoint. Verify the socket instead
-of assuming its location:
-
-```sh
-ls -l "${CODEX_HOME:-$HOME/.codex}/ipc/"
-xdg-mime query default x-scheme-handler/codex
-/usr/lib/chatgpt/resources/codex --version
-```
-
-Do not expose the desktop Unix socket over TCP. The HTTP gateway provides its
-own authentication; LAN and tunnel options do not disable login protection.
+After verifying and extracting the matching archive under `dist/rust-linux/`, run `./start-linux.sh` for the desktop or `./start-linux.sh --cli` for the gateway. The foreground console detaches with Ctrl+C. Reopen the console and press S then Y to stop the service.
 
 ## VMware and Phone Access
 
@@ -200,3 +141,4 @@ Before promoting Linux support, validate actual IPC connection, read-only
 session listing, desktop links, and an explicitly approved test conversation
 on the Ubuntu VM and on ARM64. Also check native Wayland/XWayland, restart,
 package upgrades, and phone access using the chosen VMware networking mode.
+For current builds use `npm run build:linux` and the [Linux Rust validation steps](linux-rust.md).

@@ -31,7 +31,9 @@ DSH 的调用事件、ZCode 的工具行和 Antigravity 的单个工具调用有
 
 共享层在同一轮的历史页拼齐后，按原生调用标识配对编辑和回执，核对来源、路径与成功状态。证据不足、回执截断、同一标识对应多个调用或路径冲突时跳过该项。文件按首次出现排序，重复编辑保留各段内容。公开消息剥离工具入参和内部回执，摘要只给路径与增删数。可以展示已核实的单次编辑，同时保留整轮完成状态未知。
 
-Codex 读取原生文件变更。Claude 优先使用 `structuredPatch`，成功回执确认的单次原文替换可显示局部内容。桌面连接组件修订号 17 只传递编辑复核需要的回执字段。DeepSeek 使用工具结果 `meta.diffs`。ZCode 分别从成功工具显示和已完成历史记录读取 `file_diff` 与 `filediff`。Antigravity 以已完成编辑步骤或成功工具记录为准。共用层不扫描磁盘补全历史。
+Linux CLI 的 Rust `history_sync` 将已完成回合的[Codex 原生文件审阅](../feature/2026-12-29-rust-codex-recorded-file-review.md)扩展到本机 Claude Code、DeepSeek Harness、Antigravity 和 ZCode 已保存历史。Claude Code 只接受相同调用标识与目标的 `toolUseResult`，逐段检查 `structuredPatch` 的增删数。DeepSeek 采用 `tool/result` 的 `meta.diffs`。Antigravity 采用标记 `DONE` 的完整编辑参数。ZCode 已保存工具状态要求 `completed` 与 `metadata.filediff`。Claude Desktop 文件连接器另按[修订 21](../simplification/2026-12-28-current-ai-protocols.md)核验，受管 Claude 助手只传原有文本和命令行。
+
+本机记录与已验证的编辑前全文相符时，`fileContext=1` 按缺省行的顺序读取，每页至多 20 行和 16,000 个 Unicode 码点。文件序号、题头、补丁和省略行共同决定版本。上下文和补丁只保留在当前有界读取中，路径仅用于显示和比对。旧版本、路径参数、重复调用标识和失败回执均不能取得内容。同一路径出现多次编辑时保留各段记录，只为能核实的单次编辑提供全文。
 
 ### 请求卡片
 

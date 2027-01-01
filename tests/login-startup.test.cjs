@@ -42,8 +42,8 @@ test('Windows development login restores absolute data and interpreter paths',()
   const root=temporary();let settings={launchItems:[]};
   try{
     const app={isPackaged:false,getLoginItemSettings:()=>settings,setLoginItemSettings:value=>{settings={launchItems:[{name:value.name,scope:'user',enabled:value.openAtLogin}]};}};
-    createLoginStartup(app,{platform:'win32',root,cwd:'D:\\Project',env:{CMB_DATA_DIR:'.local/data',CMB_PYTHON:'.venv/python.exe'}}).set(true);
+    createLoginStartup(app,{platform:'win32',root,cwd:'D:\\Project',env:{CMB_DATA_DIR:'.local/data'}}).set(true);
     const env={};restoreDevelopmentEnvironment(app,['--login-startup'],env,'win32',root);
-    assert.equal(env.CMB_DATA_DIR,'D:\\Project\\.local\\data');assert.equal(env.CMB_PYTHON,'D:\\Project\\.venv\\python.exe');
+    assert.equal(env.CMB_DATA_DIR,'D:\\Project\\.local\\data');
   }finally{fs.rmSync(root,{recursive:true,force:true});}
 });

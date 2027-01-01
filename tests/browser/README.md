@@ -12,9 +12,13 @@
 
 Markdown 与公式检查也由此入口执行：先加载生产聊天与公式资源，再运行 `markdown.browser.js` 的 15 项检查和 `math.browser.js` 的 13 项检查，覆盖无空行块公式、TeX 原文、代码、链接安全、流式片段及窄屏滚动。可用 `npm run test:browser -- --grep 'Markdown, literal code and math rendering'` 单独运行这四组浏览器与视口组合；不代表手机 WebView 真机验收。
 
+## 显示偏好同步
+
+`npm run test:browser -- display-preferences.spec.cjs` 通过 Cargo 启动 `bridge-gateway` 测试目标中的三个回环端口。直连与模拟云入口共用显示设置、显示 ID 和更新源，各自签发合成登录。第三个端口使用独立资料。测试直接调用生产路由，检查 Cookie、Origin 与 CSRF 隔离、跨地址保存、订阅刷新和不同网关的设置隔离。测试进程从标准流读取一次性就绪信息，关闭输入后释放监听和临时资料。
+
 ## 启动恢复检查
 
-运行 `python3 -B tests/browser/bootstrap-fixture.py`，在一个测试标签页访问它打印的 loopback 地址。用 `?case=success` 等参数选择场景，完整清单见夹具文件头。夹具提供生产 Web 资源与合成认证，不连接真实网关；每次导航重置故障计数，不能多页同时操作。
+运行 `cargo run --locked -p bridge-tools --bin bootstrap-fixture`，在一个测试标签页访问它打印的 loopback 地址。用 `?case=success` 等参数选择场景，故障注入条件见 `rust/tools/src/bin/bootstrap-fixture.rs`。夹具提供生产 Web 资源与合成认证，不连接真实网关；每次导航重置故障计数，不能多页同时操作。
 
 等待当前页面的 `window.__startupTest.scenario` 与所选场景一致，并等待启动区域隐藏或进入 `data-state="failed"`。把 `/__checks.js` 作为外部脚本加载后，调用并等待 `runBootstrapBrowserChecks()`；仅加载该脚本不会执行断言。`bootstrap-missing` 场景需等待兜底提示可见；`pair-unknown` 使用 `#pair=synthetic-test-token`，约 30 秒后检查只提交了一次合成配对。正常场景还检查执行顺序、脚本不重复执行和原生 load 时刻的剪贴板定义，`fast` 与 `slow` 分别检查遮罩不闪现及延迟显示。
 
@@ -39,13 +43,13 @@ Markdown 与公式检查也由此入口执行：先加载生产聊天与公式�
 - `mermaid.browser.js` 在加载 Markdown 与图表卡片模块的页面中直接运行，使用替代渲染器核验围栏识别、原文复制、流式更新、源码选择、缓存复用与清理；通过这些断言不等于真实 Mermaid 图像已生成。
 - `mermaid-viewer.browser.js` 需调用并等待 `runMermaidViewerTests()`，以合成 SVG 检查全屏、缩放、拖动、源码切换与关闭。它不能替代真实渲染器或手机输入事件验收。
 - 打包验收应从实际安装的网关加载生产资源，确认中文 SVG 的 `naturalWidth > 0`，再检查源码、全屏、流式及缓存。保留完整页面 DOM，避免破坏 App 异步初始化；CDP 驱动需等待主框架导航完成并选用其默认执行上下文。iOS 必须使用带生产导航策略的完整 App，并验证失败基线与修复后的实际图像。
-- `tests/test_mermaid_renderer_security.py` 覆盖固定资源、鉴权、CSP 与中继路径；`python3 scripts/test-ios-mermaid-navigation.py` 在有 Xcode/Swift 的 macOS 上编译真实 URL 判断，验证直连及中继精确路径与导航限制。后者只验证导航规则，不代替完整 App 的显示检查。
+- `tests/test_mermaid_renderer_security.py` 覆盖固定资源、鉴权、CSP 与中继路径；`cargo run --locked -p bridge-tools --bin test-ios-mermaid-navigation` 在有 Xcode/Swift 的 macOS 上编译真实 URL 判断，验证直连及中继精确路径与导航限制。后者只验证导航规则，不代替完整 App 的显示检查。
 
 已完成的本轮检查见 [Mermaid 跨平台验收](../../VERIFICATION.md#mermaid-preview-acceptance)。
 
 ## 历史分页
 
-在 `bootstrap-fixture.py` 的 `?case=success` 页面启动完成后，加载
+在 `bootstrap-fixture` 的 `?case=success` 页面启动完成后，加载
 `desktop-history.browser.js` 并调用、等待 `runDesktopHistoryBrowserChecks()`。
 它创建独立界面，所有历史与 workspace 请求均为合成只读结果；不访问真实会话。
 分别在宽屏与 390 px 下验证首屏、旧页追加、滚动位置、文件引用、当前状态及草稿保留。
@@ -84,19 +88,19 @@ Codex 的环境路由、目录登记和创建回执由 `codex-entries.browser.js
 
 ## 输入区引用布局
 
-`composer-quotes.browser.js` 在 `bootstrap-fixture.py` 完整启动生产页面后运行。
+`composer-quotes.browser.js` 在 `bootstrap-fixture` 完整启动生产页面后运行。
 调用并等待 `runComposerQuoteLayoutChecks()`，分别在实际 390、844、1440 px 视口执行；调整窗口后先等待 `innerWidth` 匹配目标宽度。
 它复制已初始化的完整 Codex / Claude 输入区（包括自定义工具栏、权限与上下文）。核验选区按钮采用独立紧凑行、分区宽度变化后仍可引用、引用预览单行省略与展开完整文本，以及选区点击和已有草稿保留。夹具仅操作本地界面。布局依据实际输入区宽度，不能用全窗口宽度代替分屏宽度。
 
 ## Codex 多标签页发送协调
 
-在隔离 `bootstrap-fixture.py?case=success` 页面加载 `composer-send.browser.js` 后，调用并等待 `runComposerSendCoordinationChecks()`。它使用两个独立同源文档、实际 IndexedDB 事务与专属合成 localStorage 键，验证同 ID 并发登记、拒绝顺序、未知结果保留和全部明确拒绝后允许改为排队；不请求发送 API。顶层标签页的同源共享行为需由浏览器驱动另行核验。
+在隔离 `bootstrap-fixture?case=success` 页面加载 `composer-send.browser.js` 后，调用并等待 `runComposerSendCoordinationChecks()`。它使用两个独立同源文档、实际 IndexedDB 事务与专属合成 localStorage 键，验证同 ID 并发登记、拒绝顺序、未知结果保留和全部明确拒绝后允许改为排队；不请求发送 API。顶层标签页的同源共享行为需由浏览器驱动另行核验。
 
 `persistent-drafts.browser.js` 的 `runPersistentDraftTests()` 使用真实提交处理器和合成网络结果，补充账号切换、页面导航及等待回执期间的新草稿保护。两类检查不得在真实会话页面执行。
 
 ## 聊天列表优先启动
 
-`python3 -B tests/browser/list-first-fixture.py` 启动隔离 loopback 服务，使用生产页面、版本化资源和合成账号／列表，拒绝聊天写入。
+`cargo run --locked -p bridge-tools --bin list-first-fixture` 启动隔离 loopback 服务，使用生产页面、版本化资源和合成账号／列表，拒绝聊天写入。
 `?case=first` 获取列表后，打开 `?case=cached`：同一身份缓存应先显示，5 秒后刷新为新标题；`?case=identity` 使用另一缓存身份，旧列表不能提前出现。
 `?case=blocked` 对公式、终端和文件预览资源返回 503，列表仍应正常显示且不请求这些组件；实际渲染公式后应保留源码和重试按钮，不进入全屏启动错误。
 `?case=slow` 为脚本响应额外增加 300 ms；结合浏览器单页网络限速验证冷启动。`window.__listProbe` 记录首个列表／缓存更新时刻和运行时异常。仅在夹具中使用，禁止对真实网关注入测试数据。
@@ -109,7 +113,7 @@ Codex 的环境路由、目录登记和创建回执由 `codex-entries.browser.js
 
 ## 共享客户端会话控件
 
-在隔离 `bootstrap-fixture.py` 的成功页面中注入 `desktop-parity.browser.js`，调用并等待 `runDesktopParityChecks({language:'zh'})`。检查三客户端底栏同排、原生上下文占比、共享引用入口，以及长文件名图片预览按钮不换行；所有数据和请求均为合成，不发送模型消息。覆盖 320/390 像素中英文、横屏和宽屏。`keepOpen:true` 保留图片预览供截图；会话菜单 ID 复制另由 `session-menu.browser.js` 验证。
+在隔离 `bootstrap-fixture` 的成功页面中注入 `desktop-parity.browser.js`，调用并等待 `runDesktopParityChecks({language:'zh'})`。检查三客户端底栏同排、原生上下文占比、共享引用入口，以及长文件名图片预览按钮不换行；所有数据和请求均为合成，不发送模型消息。覆盖 320/390 像素中英文、横屏和宽屏。`keepOpen:true` 保留图片预览供截图；会话菜单 ID 复制另由 `session-menu.browser.js` 验证。
 
 ## visualize 回归
 

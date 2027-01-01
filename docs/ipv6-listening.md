@@ -1,20 +1,8 @@
-# IPv6 源码网关监听
+# IPv6 监听的历史边界
 
-源码入口可用 `--listen-ipv6 ADDRESS` 增加 IPv6 监听。可重复指定，地址规范化后去重；原 IPv4 回环监听继续保留，IPv6 socket 只处理 IPv6。桌面配置页目前没有 IPv6 开关，地址不会自动加入手机信道发现。
+本页记录旧网关的 IPv6 监听约束。当前 Linux CLI 从本机 IPv4 回环启动，并由控制台选择局域网接口。可用的配置和验收入口见 [Linux Rust 说明](linux-rust.md)。
 
-本机回环示例：
-
-```sh
-python3 -B run.py --listen-ipv6 ::1
-```
-
-网关会允许 `http://[::1]:8787` 的精确 Host/Origin；替换端口时使用 `--port`。访问控制中的“允许本机访问”关闭后，IPv6 回环也被拒绝。
-
-需要 IPv6 上游的自管 HTTPS 反代可使用：
-
-```sh
-python3 -B run.py --listen-ipv6 :: --origin https://bridge.example.com
-```
+旧网关支持额外的 IPv6 监听地址，同一地址规范化后去重。IP 规则、精确 Host 与 Origin、密码和 CSRF 校验仍适用。
 
 必须保持网关密码验证，并将示例域名替换为自己的 HTTPS 入口。该参数只创建 HTTP 监听，不申请证书、不配置防火墙或反代。反代需保留入口 Host 与 Origin；不要把 `http://[::]` 作为手机地址。仅本机反代可优先绑定 `::1`，需要指定接口时使用其明确 IPv6 地址。
 

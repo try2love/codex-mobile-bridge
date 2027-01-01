@@ -354,18 +354,18 @@ function DesktopUpdates({ $, api, t, feedback, refresh, read, visible, hideBanne
     return selectUpdateVersion();
   };
   $('update-versions-refresh').onclick = () => loadUpdateVersions(true);
-  $('update-versions-download').onclick = async () => {
+  async function downloadUpdateCandidate(candidateId) {
     if (
       updateCacheBusy() ||
       updateCacheState.deleting ||
-      !updateVersionsState.candidateId ||
-      updateVersionsState.candidateId !== read()?.update?.candidateId
+      !candidateId ||
+      candidateId !== read()?.update?.candidateId
     )
       return;
     updateBusy = true;
     renderUpdate();
     try {
-      await api.downloadUpdate({ candidateId: updateVersionsState.candidateId });
+      await api.downloadUpdate({ candidateId });
       await refresh();
     } catch (error) {
       feedback(error.message, true);
@@ -374,7 +374,8 @@ function DesktopUpdates({ $, api, t, feedback, refresh, read, visible, hideBanne
       updateCacheState.stale = true;
       renderUpdate();
     }
-  };
+  }
+  $('update-versions-download').onclick = () => downloadUpdateCandidate(updateVersionsState.candidateId);
   $('update-versions-install').onclick = () => {
     if (updateVersionsState.candidateId && updateVersionsState.candidateId === read()?.update?.candidateId)
       return $('install-update').onclick();
@@ -474,7 +475,12 @@ function DesktopUpdates({ $, api, t, feedback, refresh, read, visible, hideBanne
     }
   };
   $('install-update').onclick = async () => {
-    if (updateCacheBusy() || updateCacheState.deleting || read()?.update?.canInstall === false) return;
+    const update = read()?.update;
+    if (updateCacheBusy() || updateCacheState.deleting) return;
+    if (update?.canInstall === false) {
+      if (canDownloadChannel(update)) await downloadUpdateCandidate(update.candidateId);
+      return;
+    }
     const blocked = installBlocker();
     if (blocked) {
       feedback(blocked, true);
@@ -512,7 +518,13 @@ function DesktopUpdates({ $, api, t, feedback, refresh, read, visible, hideBanne
   };
 }
 
+function canDownloadChannel(value) {
+  return value.canInstall === false && value.canDownload === true && value.manualInstall === true &&
+    !value.selected && !!value.candidateId && ['available', 'error'].includes(value.state);
+}
+
 function installLabel(value) {
+  if (canDownloadChannel(value)) return '下载所选版本';
   if (value.manualRelease) return '打开官方发布页';
   if (value.manualInstall) return value.path ? '打开安装包' : '下载并打开安装包';
   if (value.selected) return '切换版本并重启';
@@ -558,7 +570,8 @@ function renderMaintenanceUpdate($, t, value, channel, busy, size) {
   $('skip-update').hidden = !available || value.skipped === true || !!selected;
   $('skip-update').disabled = locked;
   const install = $('install-update');
-  install.hidden = value.canInstall === false || !version || !['available', 'downloaded', 'error'].includes(state);
+  install.hidden = (value.canInstall === false && !canDownloadChannel(value)) ||
+    !version || !['available', 'downloaded', 'error'].includes(state);
   install.disabled = locked;
   install.textContent = t(installLabel(value));
   if (state === 'downloading') {

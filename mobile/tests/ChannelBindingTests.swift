@@ -1,4 +1,4 @@
-// Production handoff methods are injected by test-ios-channel-binding.py.
+// Production handoff methods are injected by bridge-tools test-ios-channel-binding.
 import Foundation
 import UIKit
 @preconcurrency import WebKit

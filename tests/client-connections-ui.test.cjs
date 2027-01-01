@@ -30,6 +30,76 @@ test('Codex gateway initialization uses the same account transaction and has no 
   if(accepted){assert.equal(calls[0].action,'initializeDesktopRuntime');assert.match(calls[0].requestId,/^[0-9a-f-]{36}$/);}
  }
 });
+test('Antigravity saved history opens on demand without querying native controls',async()=>{
+  const ui=fixture(),client={id:'antigravity',name:'Antigravity',kind:'desktop-profile',readOnly:true,enabled:false,installed:false,capabilities:{management:true}};
+  ui.panel.clients=[client];
+  ui.setHandler(async body=>{
+    assert.equal(body.action,'antigravity-management');
+    assert.equal(body.operation,'list');
+    return {readOnly:true,enabled:false,surfaces:['app','ide','cli'].map(id=>({id,name:id,connected:false,historyAvailable:true,sessions:[{id:id+'-session',title:id}]}))};
+  });
+  ui.panel.renderClients();assert.equal(ui.calls.length,0);
+  await ui.panel.manageClient(client);await new Promise(setImmediate);
+  const root=ui.pages.get('antigravity').querySelector('[data-antigravity-management]');
+  const [source,session]=root.querySelectorAll('select');
+  assert.equal(session.value,'app-session');
+  source.value='cli';await source.onchange();
+  assert.equal(session.value,'cli-session');
+  for(const label of ['应用模型','应用审批方式']){
+    const button=root.querySelectorAll('button').find(b=>b.textContent===label);
+    assert.equal(button.parent.hidden,true);assert.equal(button.disabled,true);
+  }
+  assert.equal(ui.calls.length,1);
+});
+
+test('Antigravity read-only management scopes the native catalog without enabling writes',async()=>{
+  const ui=fixture(),client={id:'antigravity',name:'Antigravity',readOnly:true,enabled:false,capabilities:{management:true}};
+  ui.panel.clients=[client];
+  const surfaces=['app','cli'].map(id=>({id,name:id,connected:id==='app',historyAvailable:true,sessions:[{id:id+'-session',title:id}]}));
+  ui.setHandler(async body=>{
+    if(body.operation==='list')return {readOnly:true,enabled:false,surfaces};
+    assert.equal(body.operation,'catalog');assert.equal(body.surface,'app');assert.equal(body.sessionId,'app-session');
+    return {models:[{id:'app-only',name:'Native'}],cache:{identity:'account-a'},capabilities:{models:true}};
+  });
+  await ui.panel.manageClient(client);await new Promise(setImmediate);
+  const root=ui.pages.get('antigravity').querySelector('[data-antigravity-management]');
+  const model=root.querySelector('[aria-label="模型"]'),source=root.querySelector('[aria-label="会话来源"]');
+  assert.ok(model.querySelectorAll('option').some(o=>o.value==='app-only'));
+  model.value='app-only';model.onchange();
+  for(const button of root.querySelectorAll('button').filter(b=>b.textContent.startsWith('应用'))){
+    assert.equal(button.disabled,true);assert.equal(button.parent.hidden,true);await button.onclick();
+  }
+  source.value='cli';await source.onchange();
+  assert.equal(model.querySelectorAll('option').some(o=>o.value==='app-only'),false);
+  assert.deepEqual(ui.calls.map(call=>call.operation),['list','catalog']);
+});
+
+test('Tauri saves a verified local model without granting history or permission writes',async()=>{
+  const ui=fixture(),client={id:'antigravity',name:'Antigravity',readOnly:true,enabled:false,capabilities:{management:true,localModelSettings:true}};
+  ui.panel.clients=[client];
+  let saved='',failed=false;
+  ui.setHandler(async body=>{
+    if(body.operation==='list')return {readOnly:true,enabled:false,surfaces:[{id:'app',name:'App',connected:true,historyAvailable:true,sessions:[{id:'app-session',title:'Fixture',archived:false}]}]};
+    if(body.operation==='settings'){
+      assert.equal(body.modelCatalogIdentity,'verified');assert.equal(body.surface,'app');assert.equal(body.sessionId,'app-session');
+      saved=body.model;return {status:'accepted'};
+    }
+    assert.equal(body.operation,'catalog');
+    if(failed)throw Error('offline');
+    return {models:[{id:'a',name:'First'},{id:'b',name:'Second'}],currentModel:saved,cache:{identity:'verified'},capabilities:{models:true,localModelSettings:true}};
+  });
+  await ui.panel.manageClient(client);await new Promise(setImmediate);
+  const root=ui.pages.get('antigravity').querySelector('[data-antigravity-management]');
+  const model=root.querySelector('[aria-label="模型"]'),button=name=>root.querySelectorAll('button').find(b=>b.textContent===name);
+  const save=button('应用模型');
+  assert.equal(button('应用审批方式').hidden,true);assert.equal(save.parent.hidden,false);
+  model.value='a';model.onchange();assert.equal(save.disabled,false);
+  await save.onclick();assert.equal(saved,'a');assert.equal(model.value,'a');assert.equal(save.disabled,true);
+  model.value='b';model.onchange();assert.equal(save.disabled,false);
+  failed=true;await button('刷新模型').onclick();assert.equal(save.disabled,true);await save.onclick();
+  assert.equal(ui.calls.filter(body=>body.operation==='settings').length,1);
+});
+
 test('Antigravity management edits only the selected source session without claiming accounts support',async()=>{
   const ui=fixture(),client={id:'antigravity',name:'Antigravity',enabled:true,installed:true,capabilities:{accounts:false,management:true}};ui.panel.clients=[client];
   const sources=['app','cli','ide'].map(id=>({id,name:id.toUpperCase(),historyAvailable:true,connected:id==='cli',sessions:[{id:id+'-session',title:id,model:'',permissionMode:'desktop'}]}));
@@ -97,6 +167,24 @@ test('English Claude preparation stays translated and initialization keeps the f
   for(const child of [...dialog.children,...buttons])assert.doesNotMatch(child.textContent,/[\u4e00-\u9fff]/);
   ui.setInitializeChoice(false);buttons[3].onclick();await Promise.resolve();
   assert.deepEqual(ui.initializations,['claude']);assert.equal(ui.calls.some(call=>call.action==='connect-claude'),false);
+});
+
+test('local Claude initialization uses the original trust dialog and confirmation with the gateway off',async()=>{
+  const ui=fixture(),client={id:'claude',installed:true,enabled:true,connected:false,localDesktop:true,setupStatus:'needs-initialization'};
+  ui.panel.clients=[client];ui.panel.gatewayRunning=false;ui.panel.connectionValue={claudeWorkspace:'/fixture'};
+  let developerMode=false;
+  ui.setHandler(async()=>({supported:true,platform:'win32',workspace:'/fixture',gatewayRunning:false,localDesktop:true,developerMode}));
+  const row=ui.panel.homeClientView(client);
+  assert.equal(row.actions[0].id,'setup-claude');
+  await row.actions[0].run();
+  const buttons=ui.document.body.children[0].children.at(-1).children;
+  assert.equal(buttons[3].disabled,true);
+  developerMode=true;await buttons[2].onclick();assert.equal(buttons[3].disabled,false);
+  ui.setInitializeChoice(false);buttons[3].onclick();await Promise.resolve();
+  assert.deepEqual(ui.initializations,['claude']);
+  assert.equal(ui.calls.some(call=>call.action==='connect-claude'),false);
+  assert.equal(ui.panel.homeClientView({...client,localDesktop:false}).actions.length,0);
+  assert.equal(ui.panel.homeClientView({...client,connected:true}).status,'已连接');
 });
 
 test('connected and unsupported Claude do not interrupt startup with a setup dialog',async()=>{
@@ -860,6 +948,76 @@ test('ZCode management shares its mode picker and refreshes official state only 
  assert.equal(input.value,'https://zcode.z.ai/pair?fixture=edited');assert.match(text(),/已修改，尚未保存/);assert.equal(section.querySelector('[data-official-action="connect"]').disabled,true);
 });
 
+test('Tauri opens only the selected ZCode history, pins older messages and discards late replies',async()=>{
+  const ui=fixture(),client={id:'zcode',name:'ZCode',installed:true,configured:true,connectionMode:'official-remote',connectionModes};
+  ui.panel.api.desktopServiceMode='cli-only';
+  ui.panel.clients=[client];
+  let connected=false,generation='one',late;
+  const state=()=>({configured:true,connected,relayGeneration:connected?generation:null,link:'https://zcode.z.ai/remote/v4?sid=s&mid=m'});
+  const page=(text,hasMore)=>({
+    sessionId:'session',projectId:'project',readOnly:true,messages:[{role:'assistant',text}],
+    history:{relayGeneration:generation,hasMore,beforeRowId:hasMore?6:undefined,revision:4,logEpoch:'log'}
+  });
+  ui.setHandler(async request=>{
+    switch(request.action){
+      case 'clients':return {clients:[client]};
+      case 'zcode-official-state':return state();
+      case 'zcode-official-connect':connected=true;return state();
+      case 'zcode-official-disconnect':connected=false;return state();
+      case 'zcode-official-browse':return {connected,readOnly:true,relayGeneration:generation,
+        projects:[{id:'project',name:'Project'}],sessions:[{id:'session',projectId:'project',title:'<chat>'}]};
+      case 'zcode-official-history':
+        if(late)return new Promise(resolve=>{late=resolve;});
+        return request.beforeRowId?page('older',false):page('newest',true);
+      default:throw Error('unexpected write');
+    }
+  });
+  await ui.panel.manageClient(client);
+  const section=ui.pages.get('zcode').querySelector('[data-zcode-official]');
+  const button=action=>section.querySelector('[data-official-action="'+action+'"]');
+  assert.deepEqual(ui.calls.map(request=>request.action),['zcode-official-state']);
+  await button('connect').onclick();
+  assert.deepEqual(ui.calls.slice(-3).map(request=>request.action),['zcode-official-connect','zcode-official-state','zcode-official-browse']);
+  const row=section.querySelector('.account-compact');
+  assert.equal(row.querySelector('summary').textContent,'Project · <chat>');
+  row.open=true;
+  await row.ontoggle();
+  assert.deepEqual({...ui.calls.at(-1)},{action:'zcode-official-history',relayGeneration:'one',sessionId:'session',projectId:'project'});
+  const older=row.querySelector('button');
+  await older.onclick();
+  assert.equal(older.hidden,true);
+  assert.deepEqual(row.querySelectorAll('.mono').map(node=>node.textContent),['older','newest']);
+  assert.deepEqual({...ui.calls.at(-1)},{action:'zcode-official-history',relayGeneration:'one',sessionId:'session',projectId:'project',beforeRowId:6,revision:4,logEpoch:'log'});
+  row.open=false;
+  await row.ontoggle();
+  late=true;
+  row.open=true;
+  const pending=row.ontoggle(),old=page('late',false);
+  await button('disconnect').onclick();
+  assert.equal(section.querySelector('.account-compact'),null);
+  generation='two';
+  await button('connect').onclick();
+  late(old);
+  await pending;
+  assert.equal(row.querySelector('.mono'),null);
+  assert.equal(section.querySelector('.mono'),null);
+  const requestsBeforeKick=ui.calls.length;
+  ui.panel.zcodeOfficial.disconnected('one');
+  assert.ok(section.querySelector('.account-compact'));
+  assert.equal(button('connect').disabled,true);
+  ui.panel.zcodeOfficial.disconnected('two');
+  assert.equal(section.querySelector('.account-compact'),null);
+  assert.equal(button('connect').disabled,false);
+  assert.equal(button('disconnect').disabled,true);
+  assert.equal(ui.calls.length,requestsBeforeKick);
+  const refreshing=ui.panel.zcodeOfficial.refresh();
+  ui.panel.zcodeOfficial.disconnected('two');
+  await refreshing;
+  assert.equal(section.querySelector('.account-compact'),null);
+  assert.equal(ui.calls.at(-1).action,'zcode-official-state');
+  assert.ok(!ui.calls.some(request=>request.action==='toggle-client'));
+});
+
 test('official settings save independently and connect through the shared client mode action',async()=>{
  const ui=fixture(),client={id:'zcode',name:'ZCode',installed:true,configured:true,connectionMode:'private-pipe',connectionModes};ui.panel.clients=[client];
  const state={configured:false,connected:false,selected:false,link:''};
@@ -941,6 +1099,26 @@ test('independent client removal confirms scope and does not quit or erase nativ
   assert.equal(ui.panel.removalControls.has(id),false);assert.equal(ui.selected.at(-1),null);assert.ok(!ui.calls.some(row=>['stop','quit','initialize'].includes(row.action)));
  }
  const ui=fixture();await ui.panel.manageClient({id:'codex',name:'Codex'});assert.equal(ui.panel.removalControls.size,0);
+});
+
+test('Tauri exposes removal only for explicit registrations and keeps it scoped to the selected client',async()=>{
+  const ui=fixture();
+  ui.panel.api.desktopServiceMode='cli-only';
+  const defaults={id:'codex',kind:'codex-local',capabilities:{accounts:false}};
+  const registered={...defaults,id:'codex:'+'c'.repeat(32),family:'codex',name:'Work',capabilities:{remove:true}};
+  ui.panel.clients=[defaults,registered];
+  await ui.panel.manageClient(defaults);
+  assert.equal(ui.panel.removalControls.size,0);
+  await ui.panel.manageClient(registered);
+  const control=ui.panel.removalControls.get(registered.id);
+  assert.equal(control.hidden,false);
+  await ui.panel.manageClient(defaults);
+  assert.equal(control.hidden,true);
+  await ui.panel.manageClient(registered);
+  ui.setHandler(async body=>body.action==='clients'?{clients:[defaults]}:{removed:registered.id});
+  await control.querySelector('button').onclick();
+  assert.deepEqual(JSON.parse(JSON.stringify(ui.calls[0])),{action:'client-profiles',operation:'remove',family:'codex',entry:registered.id,confirmed:true});
+  assert.equal(ui.panel.removalControls.size,0);
 });
 
 test('failed removal preserves the independent management page for retry',async()=>{

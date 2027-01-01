@@ -187,7 +187,7 @@ class GitPanel {
       if (this.actionError) this.tab.body.append(this.node('p', 'wb-status error', this.actionError));
       if (this.mode === 'branches') { this.branches(result); return; }
       if(this.untrackedPath)this.tab.body.append(this.button(BridgeI18n.t('返回项目变更'),()=>this.openUntracked('')),this.workbench.raw(this.node('p','wb-status',this.untrackedPath)));
-      if(result.nextOffset!=null||this.offset||this.untrackedPath||result.entries.some(e=>e.directory))this.tab.body.append(this.node('p','wb-status',BridgeI18n.t('全部暂存、取消暂存和提交作用于整个项目')));
+      if(!result.readOnly&&(result.nextOffset!=null||this.offset||this.untrackedPath||result.entries.some(e=>e.directory)))this.tab.body.append(this.node('p','wb-status',BridgeI18n.t('全部暂存、取消暂存和提交作用于整个项目')));
       const actions = this.node('div', 'wb-git-actions wb-git-changes');
       const stage = this.button(BridgeI18n.t('全部暂存'), () => this.execute({action:'stage-all'}).catch(()=>{}));
       const unstage = this.button(BridgeI18n.t('全部取消暂存'), () => this.execute({action:'unstage-all'}).catch(()=>{}));
@@ -196,6 +196,7 @@ class GitPanel {
       commit.disabled = (!counts.staged && result.operation !== 'merge') || result.scope !== '.' || counts.conflict>0 || result.branch === '(detached)';
       actions.append(stage, unstage, commit);
       if (result.operation === 'merge') actions.append(this.button(BridgeI18n.t('中止合并'), () => this.confirm(BridgeI18n.t('中止本次合并'), BridgeI18n.t('将恢复合并前的状态，本次合并中的冲突处理也会被撤销。'), {action:'abort-merge'}, BridgeI18n.t('中止合并'))));
+      if (result.readOnly) for (const button of actions.children) button.disabled = true;
       const layout = this.node('div', 'wb-git-layout'); this.list = this.node('div', 'wb-git-list'); this.list.setAttribute("data-i18n-aria-label",'Git 变更文件');this.list.setAttribute('aria-label', BridgeI18n.t('Git 变更文件'));
       this.layoutHost = layout; layout.classList.add('wb-float-host');
       layout.append(this.list); this.tab.body.append(layout);
@@ -220,7 +221,9 @@ class GitPanel {
           const rowGroup = this.node('div', 'wb-git-row'), action = entry.directory
             ?this.button(BridgeI18n.t('展开'),()=>this.openUntracked(entry.path),BridgeI18n.t('展开未跟踪目录')+' '+entry.path)
             :this.button(section === 'staged' ? '−' : '＋', () => this.execute({action:section === 'staged' ? 'unstage' : 'stage', path:entry.path}).catch(()=>{}), (section === 'staged' ? BridgeI18n.t('取消暂存 ') : BridgeI18n.t('暂存 ')) + entry.path);
-          action.className = 'wb-git-row-action' + (entry.directory ? ' wb-git-folder-action' : ''); action.disabled = !!entry.submodule; rowGroup.append(row, action); group.append(rowGroup);
+          action.className = 'wb-git-row-action' + (entry.directory ? ' wb-git-folder-action' : '');
+          action.disabled = !!entry.submodule || (!entry.directory && result.readOnly === true);
+          rowGroup.append(row, action); group.append(rowGroup);
           if (!entry.directory&&this.selected === section + ':' + entry.path) restored = [entry, section, row];
         }
         this.list.append(group);
@@ -347,6 +350,7 @@ class GitPanel {
     return page;
   }
   async execute(params, version = this.state.version) {
+    if (this.state.readOnly) return;
     const controller=this.tab.controller;
     const current=()=>this.session.files?.includes(this.tab)&&controller===this.tab.controller&&!controller?.signal.aborted;
     if(this.deferred)throw Error(BridgeI18n.t('仓库已发生变化，请刷新并核对后继续查看'));
@@ -515,7 +519,8 @@ class GitPanel {
       const version = this.state.version;
       this.dialog(BridgeI18n.t('创建并切换分支'), BridgeI18n.t('新分支从当前提交开始。'), BridgeI18n.t('创建并切换'), () => this.execute({action:'create-branch', branch:name.value.trim()}, version), [name]);
     });
-    create.disabled = this.state.scope !== '.' || !!this.state.operation; toolbar.append(create); this.tab.body.append(toolbar);
+    const locked = this.state.readOnly === true || this.state.scope !== '.' || !!this.state.operation;
+    create.disabled = locked; toolbar.append(create); this.tab.body.append(toolbar);
     const list=this.node('div','wb-branch-list');this.tab.body.append(list);
     for (const branch of result.branches) {
       const card = this.node('div', 'wb-branch-card'), name = this.node('div');
@@ -524,7 +529,7 @@ class GitPanel {
       if (!branch.current) {
         const change = this.button(BridgeI18n.t('切换'), () => this.confirm(BridgeI18n.t('切换分支'), BridgeI18n.t('从 ') + this.state.branch + BridgeI18n.t(' 切换到 ') + branch.name + BridgeI18n.t('。工作区文件会更新为目标分支的内容。'), {action:'switch-branch', branch:branch.name}, BridgeI18n.t('确认切换')));
         const merge = this.button(BridgeI18n.t('合并到当前分支'), () => this.confirm(BridgeI18n.t('合并分支'), BridgeI18n.t('将 ') + branch.name + BridgeI18n.t(' 合并到 ') + this.state.branch + BridgeI18n.t('。可能产生合并提交或需要处理冲突。'), {action:'merge', branch:branch.name}, BridgeI18n.t('开始合并')));
-        change.disabled = merge.disabled = this.state.scope !== '.' || !!this.state.operation; actions.append(change, merge);
+        change.disabled = merge.disabled = locked; actions.append(change, merge);
       }
       card.append(name, actions); list.append(card);
     }

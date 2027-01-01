@@ -2,7 +2,7 @@
 // Replace one reviewed, published Preview 4 in place. Product builds stay frozen.
 const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process');
 const assert=require('node:assert/strict'),{createHash}=require('node:crypto');
-const {releaseAssetNames,verifyRelease}=require('./release-assets.cjs');
+const {releaseAssetNames,verifyRelease}=require('./preview-release-assets.cjs');
 const {Updater}=require('../desktop/features/updates/updater.cjs');
 const ROOT='.tmp/preview4-release',REPO='try2love/codex-mobile-bridge',TAG='v2.2.3-preview.4';
 const names=()=>[...releaseAssetNames(TAG.slice(1)),'SHA256SUMS.txt'].sort();

@@ -1,5 +1,19 @@
 # 桌面版本发布与更新
 
+## Rust/Tauri 桌面
+
+在原版「应用与维护 → 更新」页手动检查渠道，或从历史版本中选择与本机系统和架构匹配的归档。下载完成后页面显示校验过的文件路径。删除缓存需在本机窗口再次确认。若官方目录没有匹配的 Rust 版本，页面显示该渠道暂无安装包。桌面预览按原版手动下载模式运行，安装和回滚见 [Windows 预览事务](windows-rust.md#安装预览)。
+
+发布者在独立的发布环境中准备经审核的桌面归档及各自的 `.sha256`，使用现有发布密钥环境变量 `CMB_UPDATE_SIGNING_KEY` 执行 `node scripts/sign-rust-update.cjs <归档目录> <发布说明文件>`。命令核对仓库公钥、重新校验归档，生成独立的 `bridge-rust-update.json`。此步骤只生成下载签名，不上传文件。普通候选构建只生成未签名的 `rust-update-candidate.json`。
+
+客户端只读取固定 GitHub 仓库，按发布标签、平台和架构匹配归档。验签后还要核对产品标识、版本、文件名、长度和 SHA-256。已通过 Setup 安装的 Windows x64 Rust 桌面还会核对安装登记和独立的安装授权。发布者使用 `node scripts/sign-rust-update.cjs <归档目录> --windows-install` 签署同版 ZIP 和 Setup，生成 `bridge-rust-windows-install.json`。下载签名只授权下载。
+
+两份签名和当前安装均通过检查时，可在原版更新页选择“下载并打开安装包”。请在本机对话框确认版本和文件名，等安装器打开后保存工作并退出桌面应用，再在安装器确认升级。交接后取消、恢复和回滚见 [Windows 安装器](windows-rust.md#安装器升级和恢复)。
+
+## 旧 Electron/Python 桌面
+
+以下操作与发布流程使用 `bridge-update.json`、Gateway 交接和旧版安装器。
+
 ## 用户操作
 
 从 v0.2.0-beta.5 起，桌面 App 启动后及每 6 小时检查一次 GitHub Release。

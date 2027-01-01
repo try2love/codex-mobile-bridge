@@ -10,7 +10,9 @@ Status: implemented
 
 `file_archive.supported` 只读取所选配置目录的私有 `bridge-capabilities/file-archive.json`。凭据绑定主机、用户、配置路径及设备/inode、平台、原生程序路径及文件代际、动态 SHA-256 和验证器修订。程序替换、主机或配置变化、验收项缺失、记录非私有或经过符号链接均使能力不可用。没有记录时不执行 CLI、不添加记录、不影响普通聊天和历史读取。远端 worker 显式使用选中的配置目录，不误用 SSH shell 的默认目录。
 
-`scripts/verify-claude-archive.py` 是显式验收入口。它创建独立 HOME、Claude 配置、项目和随机命名的合成会话，先验证网络及隔离目录外文件被操作系统阻断，再启动原生 `--resume` 选择器。归档前、归档后和恢复后三个阶段都检查当前项目与全部项目；当前项目保留控制会话，另一个项目保留独立控制会话，防止把空白界面或未切换列表当成成功。检查读取重绘后的 VT 屏幕，不在累计输出中寻找已消失的旧标题。最后核对原 JSONL 字节及原生程序身份。
+[Rust 验证器](../process/2026-12-24-native-helper-and-plugin-tools.md)创建独立 HOME、Claude 配置、项目和随机命名的合成会话，先验证网络及隔离目录外文件被操作系统阻断，再启动原生 `--resume` 选择器。归档前、归档后和恢复后三个阶段都检查当前项目与全部项目。当前项目和另一个项目各保留独立控制会话，防止把空白界面或未切换列表当成成功。检查以重绘后的 VT 屏幕为准。标题、当前控制会话与退出提示需同时可见，加载中继续等待。最后核对原 JSONL 字节及原生程序身份。
+
+Linux 的 bubblewrap 将所有工具和测试目录映射到 `/run/bridge-archive`。沿用宿主绝对路径会在隔离环境重建可列出的主目录，使隔离预检失效。程序代际中的修改和状态变化时间使用自 Unix 纪元起的完整纳秒数。只保存秒内纳秒会漏掉相差整数秒的变化，旧读取器也会拒绝回执。
 
 原生进程只接收切换项目视图和取消键，不选择会话、不输入提示词。macOS 使用系统 sandbox-exec，Linux/WSL 使用已安装的 bubblewrap 和独立用户、进程、网络及文件挂载命名空间；缺少隔离工具或探测失败时停止，不回退到非隔离运行。Windows 没有验证器，不自动开放。测试子进程有独立生命周期，清理仅针对本次创建的进程，不清查或结束真实任务。
 
@@ -18,10 +20,10 @@ Status: implemented
 
 ## 使用与迁移
 
-在目标主机的源码根目录，用已选择的实际原生程序和配置目录运行：
+在 Linux 源码根目录指定实际原生程序和配置目录。macOS 沙箱的 Rust 入口待原生复验，现有 `scripts/verify-claude-archive.py` 保留给该平台。
 
 ```sh
-python3 -B scripts/verify-claude-archive.py \
+cargo run --locked -p bridge-tools --bin verify-claude-archive -- \
   --binary /absolute/path/to/claude \
   --work-dir .tmp/claude-archive-acceptance \
   --config-dir /absolute/path/to/selected/claude-config --record
@@ -35,7 +37,7 @@ python3 -B scripts/verify-claude-archive.py \
 
 本机已安装的 Claude 2.1.292 在真实操作系统沙箱下通过三个阶段的六个选择器检查：当前/全部项目可见、隐藏、恢复，合成记录原字节一致；真实主目录和隔离目录外哨兵无法读取，父进程监听的网络端口不可达。生成的凭据只安装在项目 `.tmp/connector-fingerprints-20261209/claude-receipt-fixture`，实际产品配置未改动。消费者随后接受该凭据。
 
-凭据回归覆盖修改或替换二进制、不同主机/平台/配置、验证器变化、畸形/非私有/符号链接记录、不完整验收及被动读取不启动 CLI。验证器回归覆盖 VT 重绘、隔离失败、选择器失败和 Linux 缺少工具时拒绝降级。本轮没有在 Linux/WSL 实际运行原生选择器；提供的入口在目标机通过前不产生能力。也未运行 Windows 原生归档。
+WSL Debian x64 的 Claude Code 2.1.358 在 bubblewrap 中通过三阶段、六个原生选择器检查，连同隔离和字节保真共八项。旧版 `file_archive.supported` 在同一临时配置中接受 Rust 的 `--record` 回执。凭据验证覆盖程序替换、不同主机与配置、验证器修订、非私有及符号链接记录。Windows 归档写入仍关闭。
 
 Claude 套件 544 项中 535 项通过、7 项按既有条件跳过，另有 2 项 `test_claude_zero_turn` 的连接初始化失败。针对修改前 `8a6c2549` 的隔离源码对照，两项同样在 `desktop.connected` 断言失败；本轮没有修改该连接逻辑。归档与能力凭据 47 项、验证器 4 项及远端用例定向回归通过，资源清单与模块边界检查通过。未将存在既有失败的套件描述为全绿。
 

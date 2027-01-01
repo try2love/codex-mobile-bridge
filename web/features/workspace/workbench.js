@@ -483,8 +483,15 @@ class Workbench {
     return window.BridgeRelayURL?.(path)||path;
   }
   url(session, operation = '', path = '', scope = 'host') {
+    const fileOperation=['','info','preview','download','upload','rename'].includes(operation);
+    if(fileOperation && session.access?.workspaceScope==='project') {
+      const root=(session.project || session.cwd || '').replaceAll('\\','/').replace(/\/+$/,'');
+      const full=path.replaceAll('\\','/');
+      if(root && (full===root || full.startsWith(root+'/')))path=full.slice(root.length+1);
+      return this.endpoint(session,'workspace'+(operation?'/'+operation:''))+'&path='+encodeURIComponent(path)+'&scope=project';
+    }
     return this.endpoint(session,'workspace'+(operation?'/'+operation:''))+'&path='+encodeURIComponent(path)+
-      (scope==='host'&&['','info','preview','download','upload','rename'].includes(operation)?'&scope=host':'');
+      (scope==='host'&&fileOperation?'&scope=host':'');
   }
   rememberScroll() {
     const timeline=this.chat.querySelector('.timeline'),session=this.current;
@@ -647,13 +654,14 @@ class Workbench {
     if(session!==this.current)return;
     this.cancelLocate();
     const generation=this.locateGeneration;
-    if(!/^(?:[a-z]:[\\/]|\/)/i.test(path)){
+    const projectOnly=session.access?.workspaceScope==='project';
+    if(projectOnly||!/^(?:[a-z]:[\\/]|\/)/i.test(path)){
       const info=await this.reads.read(session,this.url(session,'info',path));
       if(session!==this.current||generation!==this.locateGeneration)return;
-      path=info.absolutePath;
+      path=projectOnly?info.projectPath:info.absolutePath;
     }
     path=path.replaceAll('\\','/');
-    const slash=path.lastIndexOf('/'),directory=path.slice(0,slash)||(path.startsWith('/')?'/':'');
+    const slash=path.lastIndexOf('/'),directory=slash<0?'':path.slice(0,slash)||(path.startsWith('/')?'/':'');
     const parent=/^[a-z]:$/i.test(directory)?directory+'/':directory;
     let tab=session.files.find(t=>t.id==='files');
     const loadedRow=tab?.list&&Array.from(tab.list.children).find(row=>row.dataset.path===path);
@@ -715,7 +723,9 @@ class Workbench {
       const [label,action]=entries[id],b=this.button('',()=>{dialog.close();action();},label);b.dataset.workspaceTool=id;b.append(window.BridgeUIIcons.create(id),this.node('strong','',BridgeI18n.t(label)));
       const capability=id==='terminal'?'terminal':id==='sideChat'?'sideChat':null;
       const unavailable=this.current.provider&&(id==='sideChat'&&this.current.capabilities?.sideChat!==true||id==='agents'&&this.current.capabilities?.tasks!==true)
-        ||this.current.access?.canUseSideChat===false&&['sideChat','agents'].includes(id)
+        ||this.current.access?.gateway==='rust'&&['files','git'].includes(id)&&this.current.access.workspaceScope!=='project'
+        ||id==='sideChat'&&this.current.access?.canUseSideChat===false
+        ||id==='agents'&&(this.current.access?.canReadSubagents??this.current.access?.canUseSideChat)===false
         ||capability&&this.current.capabilities?.[capability]===false;
       if(unavailable){b.disabled=true;b.title=BridgeI18n.t('当前客户端尚未提供此能力');}choices.append(b);
     }
@@ -931,7 +941,8 @@ class Workbench {
         const refresh=this.button('刷新目录',()=>this.directory(session,tab,session.directory));
         refresh.disabled=tab.loading;
         const items=[refresh];
-        if(session.project&&session.directory!==session.project)items.push(this.button('返回项目文件夹',()=>jump(session.project)));
+        const project=session.access?.workspaceScope==='project'?'':session.project;
+        if(project!=null&&session.directory!==project)items.push(this.button('返回项目文件夹',()=>jump(project)));
         const hidden=this.button('显示隐藏文件',()=>{
           session.hidden=!session.hidden;
           this.directory(session,tab,session.directory);
@@ -974,7 +985,7 @@ class Workbench {
       session.project=result.project;session.directory=result.path;
       if(!path)tab.initialDirectory=result.path;
       if(locateState)locateState.directory=result.path;
-      tab.parentPath=result.parentPath;tab.projectPath=result.projectPath;tab.upload.disabled=false;
+      tab.parentPath=result.parentPath;tab.projectPath=result.projectPath;tab.upload.disabled=result.canUpload===false;
       tab.tools.location(result.path,result.parentPath);
       summary(result);
       tab.body.querySelector('.wb-load-more')?.remove();
@@ -1204,10 +1215,12 @@ class Workbench {
         title.querySelector('small')?.replaceWith(refresh);
       };
       this.reads.observe(session,tab,result.workspaceWatch);
-      const download=this.node('a','wb-download','下载');
-      download.href=pdf&&result.size>result.clickDownloadMiB*1024*1024?downloadUrl+'&explicit=1':downloadUrl;
-      download.download=result.name;download.dataset.i18nAriaLabel='下载文件';
-      download.setAttribute('aria-label',BridgeI18n.t('下载文件'));head.append(download);
+      if (result.downloadable !== false) {
+        const download=this.node('a','wb-download','下载');
+        download.href=pdf&&result.size>result.clickDownloadMiB*1024*1024?downloadUrl+'&explicit=1':downloadUrl;
+        download.download=result.name;download.dataset.i18nAriaLabel='下载文件';
+        download.setAttribute('aria-label',BridgeI18n.t('下载文件'));head.append(download);
+      }
       const content = this.node('div', 'wb-preview-content');
       let modes = null, copyAction = null;
       if (result.kind === 'pdf') {

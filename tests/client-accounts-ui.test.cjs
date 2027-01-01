@@ -13,6 +13,158 @@ function fixture({desktop=false,provider='deepseek',toolbar=false}={}){
 }
 const row=(id,kind='account',usage)=>({id,name:id,kind,usage});
 const snapshot=(accounts,activeIds=['current'])=>({accounts,activeId:activeIds[0],activeIds,current:{name:'Current desktop access'},canSwitch:true});
+test('desktop API archive forms bind edits, model reads and deletes to the displayed revision',async()=>{
+  for(const provider of ['claude','deepseek']){
+    const ui=fixture({desktop:true,provider});
+    const entry={id:'one',name:'Client',kind:'api',saved:true,canSwitch:false};
+    const state={accounts:[entry],apiArchiveRevision:'old',canSwitch:false,canSyncLocalCli:false,canImport:false,capabilities:{quota:false,addApi:true}};
+    ui.panel.accept(state);
+    assert.equal(ui.panel.apiDetails.hidden,false);
+    assert.equal(ui.panel.scanDetails.hidden,true);
+    const requests=[];
+    ui.setHandler(async request=>{
+      requests.push({...request});
+      if(request.action==='edit')return {...entry,api:{hasKey:true,baseUrl:'https://fixture.invalid',models:['fixture'],authScheme:'x-api-key'}};
+      if(request.action==='models-draft')return {models:['fixture']};
+      return {...state,apiArchiveRevision:'new'};
+    });
+    await ui.panel.editAccount(entry);
+    assert.equal(ui.panel.editKey.input.value,'');
+    await ui.panel.apiEditor.fetchModels.onclick();
+    await ui.panel.saveEditor();
+    await ui.panel.removeAccount(entry);
+    assert.deepEqual(requests.map(row=>[row.action,row.expectedRevision]),[
+      ['edit','old'],['models-draft','old'],['save-api','old'],['remove','new'],
+    ]);
+    ui.panel.addApiButton.onclick();
+    ui.panel.editKey.input.value='unsaved';
+    ui.panel.accept({...state,apiArchiveRevision:'external'});
+    assert.equal(ui.panel.editor.hidden,true);
+    assert.equal(ui.panel.editKey.input.value,'');
+  }
+});
+test('Harness API import and confirmed switch use only the currently displayed native review',async()=>{
+  const ui=fixture({desktop:true});
+  const saved={id:'work',name:'Work',kind:'api',saved:true,canSwitch:true};
+  const state={...snapshot([saved],[]),apiArchiveRevision:'draft',nativeRequestId:'first',canImport:true,
+    switchConfirmation:'请先正常退出 Harness。',capabilities:{quota:false,importAccount:false}};
+  ui.panel.accept(state);
+  assert.equal(ui.panel.importButton.hidden,true);
+  assert.equal(ui.panel.importApiButton.disabled,false);
+  await ui.panel.importCurrent();
+  ui.confirm(false);
+  await ui.panel.choose(saved);
+  assert.equal(ui.calls.length,0);
+  assert.equal(ui.prompts[0],state.switchConfirmation);
+  ui.setHandler(async()=>({...state,nativeRequestId:'second'}));
+  ui.confirm(true);
+  await ui.panel.choose(saved);
+  await ui.panel.importCurrent('api');
+  assert.deepEqual(ui.calls.slice(0,2).map(call=>({...call})),[
+    {action:'switch',id:'work',expectedRevision:'draft',nativeRequestId:'first'},
+    {action:'import-current',kind:'api',expectedRevision:'draft',nativeRequestId:'second'},
+  ]);
+});
+test('stopped Claude API confirmation uses the displayed review without a CLI or restart request',async()=>{
+  const ui=fixture({desktop:true,provider:'claude'});
+  const saved={id:'work',name:'Work',kind:'api',saved:true,canSwitch:true};
+  const state={...snapshot([saved],[]),apiArchiveRevision:'draft',nativeRequestId:'first',canImport:true,
+    canSyncLocalCli:false,switchConfirmation:'请先正常退出 Claude Desktop。',capabilities:{quota:false,importAccount:true,switchRequiresStopped:true}};
+  ui.panel.accept(state);
+  assert.equal(ui.panel.importButton.hidden,false);
+  ui.confirm(false);
+  await ui.panel.importCurrent();
+  await ui.panel.choose(saved);
+  assert.equal(ui.calls.length,0);
+  assert.match(ui.prompts[0],/当前 API/);
+  assert.equal(ui.prompts[1],state.switchConfirmation);
+  ui.setHandler(async()=>({...state,nativeRequestId:'second'}));
+  ui.confirm(true);
+  await ui.panel.choose(saved);
+  await ui.panel.importCurrent();
+  assert.deepEqual(ui.calls.slice(0,2).map(call=>({...call})),[
+    {action:'switch',id:'work',expectedRevision:'draft',nativeRequestId:'first'},
+    {action:'import-current',expectedRevision:'draft',nativeRequestId:'second'},
+  ]);
+});
+test('Claude desktop confirms one reviewed CLI sync and shows the independent result',async()=>{
+  const ui=fixture({desktop:true,provider:'claude'}),saved=row('work','api');
+  const state={...snapshot([saved],[]),apiArchiveRevision:'draft',nativeRequestId:'first',
+    canSyncLocalCli:true,capabilities:{quota:false,switchRequiresStopped:true}};
+  ui.panel.accept(state);
+  const checkbox=ui.all().find(node=>node.tag==='input'&&node.type==='checkbox');
+  checkbox.checked=true;
+  checkbox.onchange();
+  ui.confirm(false);
+  await ui.panel.choose(saved);
+  assert.equal(ui.calls.length,0);
+  assert.match(ui.prompts[0],/同时应用到本机 CLI/);
+  ui.setHandler(async()=>({...state,activeId:'work',activeIds:['work'],nativeRequestId:'second',
+    cliSync:{status:'failed',desktopStatus:'verified',error:'请在本机 Claude Code 接入页核对当前状态'}}));
+  ui.confirm(true);
+  await ui.panel.choose(saved);
+  assert.deepEqual({...ui.calls[0]},{action:'switch',id:'work',syncLocalCli:true,expectedRevision:'draft',nativeRequestId:'first'});
+  assert.match(ui.panel.current.textContent,/本机 CLI 同步失败/);
+  assert.equal(ui.panel.syncLocalCliIds.has('work'),false);
+  ui.panel.accept({...state,cliSync:{status:'verified'}});
+  assert.match(ui.panel.current.textContent,/本机 CLI 已核验/);
+  ui.english();
+  assert.match(ui.panel.current.textContent,/CLI verified/i);
+});
+test('recovery needs a desktop ticket and explicit confirmation even without a switchable row',async()=>{
+  const state={accounts:[],apiArchiveRevision:'before',nativeRequestId:'ticket',canRecover:true,canSwitch:false,canImport:false};
+  for(const provider of ['claude','deepseek']){
+    const ui=fixture({desktop:true,provider});
+    ui.panel.setManagementAction({label:'连接方式'});
+    const button=ui.panel.managementButton;
+    ui.setValue(state);
+    await ui.panel.refresh();
+    assert.equal(button.textContent,'核对上次切换');
+    assert.equal(ui.calls.length,1);
+    ui.confirm(false);
+    await button.onclick();
+    assert.match(ui.prompts[0],provider==='claude'?/恢复切换前/:/Harness/);
+    assert.equal(ui.calls.length,1);
+    ui.confirm(true);
+    ui.setHandler(async()=>{
+      assert.equal(button.disabled,true);
+      await button.onclick();
+      return {...state,canRecover:false,nativeRequestId:'new'};
+    });
+    await button.onclick();
+    assert.deepEqual(ui.calls.map(value=>({...value})),[
+      {action:'list'}, {action:'recover',expectedRevision:'before',nativeRequestId:'ticket'},
+    ]);
+    assert.equal(button.textContent,'连接方式');
+    assert.equal(button.disabled,false);
+  }
+  const web=fixture({provider:'claude'});
+  web.panel.accept(state);
+  assert.equal(web.panel.managementSlot.hidden,true);
+});
+test('desktop current catalog respects provider capability and clears results after identity loss',async()=>{
+  const ui=fixture({desktop:true,provider:'claude'});
+  const state={accounts:[],apiArchiveRevision:'old',canImport:false,capabilities:{models:true}};
+  ui.panel.accept(state);
+  let count=0;
+  ui.setHandler(async()=>{
+    count++;
+    if(count===1)return {models:[{id:'native-only'}]};
+    throw Error('账号已切换，请重新打开模型设置');
+  });
+  await ui.panel.toggleModels();
+  assert.match(ui.text(),/native-only/);
+  await ui.panel.loadModels(true);
+  assert.doesNotMatch(ui.text(),/native-only/);
+  assert.match(ui.text(),/账号已切换/);
+  ui.panel.accept({...state,capabilities:{models:false,addApi:true}});
+  assert.equal(ui.panel.modelsButton.hidden,true);
+  assert.equal(ui.panel.modelsBox.hidden,true);
+  await ui.panel.toggleModels();
+  await ui.panel.loadModels(true);
+  assert.equal(count,2);
+  assert.equal(ui.panel.apiDetails.hidden,false);
+});
 test('native read-only accounts keep login guidance visible and do not imply saved copies',()=>{
   const ui=fixture({desktop:true,provider:'antigravity'});
   ui.panel.accept({...snapshot([{id:'app',name:'APP · Fixture',kind:'official',saved:false}],['app']),readOnly:true,canSwitch:false,canImport:false,capabilities:{quota:false,addApi:false},enrollmentHint:'在对应原客户端登录后刷新。'});

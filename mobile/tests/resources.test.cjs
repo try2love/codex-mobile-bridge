@@ -57,9 +57,9 @@ test('iOS target packages each shared script exactly once and compiles its resou
     assert.equal(fs.readFileSync(path.resolve(root, 'mobile/ios', field(matches[0], 'path')), 'utf8'), read('mobile/shared/web/' + name));
   }
   assert.equal(files('PBXSourcesBuildPhase').filter(body => field(body, 'path') === 'WebScripts.swift').length, 1);
-  const ordinary = read('scripts/build-mobile-android.py'), push = read('mobile/android-push/build.gradle');
-  const shellPhase = phases.find(body => field(body, 'isa') === 'PBXShellScriptBuildPhase' && body.includes('build-offline-shell.py'));
-  for (const build of [shellPhase, ordinary, push]) assert.match(build, /build-offline-shell\.py/);
+  const ordinary = read('rust/tools/src/bin/build-mobile-android.rs'), push = read('mobile/android-push/build.gradle');
+  const shellPhase = phases.find(body => field(body, 'isa') === 'PBXShellScriptBuildPhase' && body.includes('build-offline-shell'));
+  for (const build of [shellPhase, ordinary, push]) assert.match(build, /build-offline-shell/);
 });
 
 test('packaged offline routes load the gateway shell and its public chat components', t => {
@@ -67,8 +67,8 @@ test('packaged offline routes load the gateway shell and its public chat compone
   fs.mkdirSync(scratch, {recursive:true});
   const output = fs.mkdtempSync(path.join(scratch, 'offline-shell-test-'));
   t.after(() => fs.rmSync(output, {recursive:true, force:true}));
-  require('node:child_process').execFileSync(process.platform === 'win32' ? 'python' : 'python3',
-    ['-B', 'scripts/build-offline-shell.py', output], {cwd:root});
+  require('node:child_process').execFileSync('cargo',
+    ['run', '--locked', '--quiet', '-p', 'bridge-tools', '--bin', 'build-offline-shell', '--', output], {cwd:root});
   const manifest = JSON.parse(fs.readFileSync(path.join(output, 'manifest.json')));
   const asset = url => fs.readFileSync(path.join(output, manifest[url]), 'utf8');
   assert.equal(manifest['/offline-reader.html'], manifest['/']);
@@ -90,13 +90,13 @@ test('ordinary APK and push Gradle package the same scripts without overlapping 
   const gradle = read('mobile/android-push/build.gradle');
   const gradleDirs = [...gradle.match(/assets\.srcDirs = \[([^\]]+)\]/)[1].matchAll(/'([^']+)'/g)]
     .map(([, value]) => path.resolve(root, 'mobile/android-push', value));
-  const builder = read('scripts/build-mobile-android.py');
+  const builder = read('rust/tools/src/bin/build-mobile-android.rs');
   // Read only the asset inputs; never import a build script with compiler side effects.
-  const sources = builder.match(/for directory in \(([^\n]+)\):/);
+  const sources = builder.match(/const ASSET_JS_DIRS: &\[&str\] = &\[([\s\S]*?)\];/);
   assert.ok(sources);
-  assert.match(builder, /archive\.write\(asset,'assets\/'\+asset\.name\)/);
-  const buildDirs = [...sources[1].matchAll(/(ROOT|source)\/'([^']+)'/g)]
-    .map(([, base, value]) => path.resolve(root, base === 'ROOT' ? '' : 'mobile/android', value));
+  assert.match(builder, /fs::copy\(&path, assets_out\.join\(path\.file_name\(\)\.unwrap\(\)\)\)/);
+  const buildDirs = [...sources[1].matchAll(/"([^"]+)"/g)]
+    .map(([, value]) => path.resolve(root, value));
   assert.deepEqual(buildDirs, gradleDirs);
   for (const directories of [buildDirs, gradleDirs]) {
     const names = directories.flatMap(directory => fs.readdirSync(directory).filter(name => name.endsWith('.js')));
@@ -132,8 +132,11 @@ test('iOS missing resources stop connection visibly before replacing the current
 test('native apps package client icons from the shared web source',()=>{
  const objects=xcodeObjects(),resources=[...objects.values()].find(body=>field(body,'isa')==='PBXResourcesBuildPhase'&&field(body,'files')?.includes('A00000000000000000000054'));
  const paths=ids(field(resources,'files')).map(id=>field(objects.get(field(objects.get(id),'fileRef')),'path'));
- const build=read('scripts/build-mobile-android.py'),gradle=read('mobile/android-push/build.gradle');
- for(const provider of ['codex','claude','deepseek','zcode','antigravity'])assert.ok(paths.includes('../../web/client-icons/'+provider+'.png'));
- assert.match(build,/archive.write\(ROOT\/'web\/client-icons'\/f'\{provider\}.png', 'assets\/'\+provider\+'.png'\)/);
+ const build=read('rust/tools/src/bin/build-mobile-android.rs'),gradle=read('mobile/android-push/build.gradle');
+ for(const provider of ['codex','claude','deepseek','zcode','antigravity']){
+   assert.ok(paths.includes('../../web/client-icons/'+provider+'.png'));
+   assert.ok(build.includes('"'+provider+'"'));
+ }
+ assert.match(build,/root\.join\("web\/client-icons"\)\.join\(&icon\)/);
  assert.ok(gradle.includes('../../web/client-icons'));
 });

@@ -1,26 +1,33 @@
 {
   "name": "codex-mobile-bridge-desktop",
   "desktopName": "codex-mobile-bridge.desktop",
-  "version": "2.2.5",
+  "version": "2.2.6",
   "description": "Codex App 手机网关桌面启动器",
   "author": "try2love",
   "license": "AGPL-3.0-only",
   "private": true,
-  "main": "desktop/main.cjs",
   "scripts": {
-    "desktop": "electron .",
+    "desktop": "cargo run --locked -p bridge-desktop",
+    "desktop:rust": "cargo run --locked -p bridge-desktop",
     "test:desktop": "node scripts/test-frontend.cjs",
-    "test:windows-app": "node scripts/smoke-windows.cjs",
+    "test:windows-app": "%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-rust-windows.ps1",
+    "test:windows-packaging-entrypoint": "node --test tests/windows-packaging-entrypoint.test.cjs",
     "icons:desktop": "electron scripts/build-icons.cjs",
-    "pack:desktop": "electron-builder --dir --publish never",
-    "build:mac": "electron-builder --mac dmg zip --publish never",
-    "build:windows": "electron-builder --win nsis zip --x64 --publish never",
-    "build:linux": "electron-builder --linux AppImage deb --publish never",
-    "test:linux-app": "node scripts/smoke-linux.cjs",
-    "test:pairing": "electron scripts/smoke-pairing.cjs",
-    "test:updater": "node --test tests/updater.test.cjs tests/update-handoff.test.cjs tests/update-controller.test.cjs",
-    "test:update-controller": "node scripts/smoke-update-controller.cjs",
-    "test:boundaries": "python3 -B scripts/check-boundaries.py",
+    "pack:desktop": "node scripts/pack-desktop.cjs",
+    "pack:dsh": "cargo run --locked --quiet -p bridge-tools --bin package-dsh-plugin --",
+    "build:mac": "npm run build:mac:rust",
+    "build:mac:rust": "bash scripts/package-rust-macos.sh",
+    "build:windows": "npm run build:windows:rust",
+    "build:windows:rust:installer": "npm run build:windows:rust -- -Installer",
+    "build:windows:rust": "%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/package-rust-windows.ps1",
+    "build:linux": "npm run build:linux:rust",
+    "build:linux:rust": "bash scripts/cargo-linux.sh package-linux desktop",
+    "build:cli:linux": "bash scripts/cargo-linux.sh package-linux cli",
+    "build:relay:linux": "bash scripts/cargo-linux.sh package-linux relay",
+    "test:linux-app": "bash scripts/smoke-rust-linux.sh",
+    "test:pairing": "bash scripts/smoke-rust-pairing.sh",
+    "test:updater": "node --test tests/rust-update-manifest.test.cjs tests/release-assets.test.cjs",
+    "test:boundaries": "node scripts/check-rust-boundaries.cjs",
     "test:browser": "playwright test -c tests/browser/playwright.config.cjs",
     "verify-notes": "npx --yes tsx .agents/skills/write-notes-like-deepseek/scripts/verify-agent-note-tree.ts && npx --yes tsx .agents/skills/write-notes-like-deepseek/scripts/verify-agent-note-format.ts && npx --yes tsx .agents/skills/write-notes-like-deepseek/scripts/verify-archived-agent-notes.ts"
   },
@@ -34,12 +41,6 @@
   "build": {
     "appId": "io.github.try2love.codexmobilebridge",
     "productName": "Codex Mobile Bridge",
-    "beforePack": "./scripts/verify-build.cjs",
-    "afterPack": "./scripts/finalize-desktop-package.cjs",
-    "afterSign": "./scripts/sign-zcode-launcher.cjs",
-    "directories": {
-      "output": "dist/desktop"
-    },
     "files": [
       "desktop/**",
       "web/shared/i18n.js",
@@ -64,68 +65,8 @@
       "NOTICE",
       "web/features/workspace/file-actions.js"
     ],
-    "extraResources": [
-      {
-        "from": "dist/gateway",
-        "to": "gateway"
-      },
-      {
-        "from": "dist/update-version.json",
-        "to": "update-version.json"
-      }
-    ],
-    "mac": {
-      "minimumSystemVersion": "13.0",
-      "target": [
-        "dmg",
-        "zip"
-      ],
-      "icon": "desktop/assets/icon.png",
-      "category": "public.app-category.developer-tools",
-      "identity": "-",
-      "artifactName": "Codex-Mobile-Bridge-${version}-macOS-${arch}.${ext}"
-    },
     "win": {
-      "electronLanguages": [
-        "en-GB",
-        "en-US",
-        "zh-CN",
-        "zh-TW"
-      ],
-      "icon": "desktop/assets/icon.ico",
-      "target": [
-        "nsis",
-        "zip"
-      ],
-      "artifactName": "Codex-Mobile-Bridge-${version}-Windows-${arch}.${ext}"
-    },
-    "linux": {
-      "target": [
-        "AppImage",
-        "deb"
-      ],
-      "icon": "desktop/assets/icon.png",
-      "category": "Development",
-      "executableName": "codex-mobile-bridge",
-      "syncDesktopName": true,
-      "artifactName": "Codex-Mobile-Bridge-${version}-Linux-${arch}.${ext}",
-      "maintainer": "try2love <try2love@users.noreply.github.com>"
-    },
-    "deb": {
-      "depends": [
-        "libgtk-3-0",
-        "libnotify4",
-        "libnss3",
-        "libxss1",
-        "libxtst6",
-        "xdg-utils",
-        "libatspi2.0-0",
-        "libuuid1",
-        "libsecret-1-0",
-        "libgbm1",
-        "libasound2",
-        "iproute2"
-      ]
+      "icon": "desktop/assets/icon.ico"
     },
     "nsis": {
       "artifactName": "Codex-Mobile-Bridge-${version}-Windows-${arch}-Setup.${ext}",
@@ -133,7 +74,6 @@
       "perMachine": false,
       "allowElevation": false,
       "allowToChangeInstallationDirectory": true,
-      "include": "desktop/installer.nsh",
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "deleteAppDataOnUninstall": false

@@ -2,6 +2,8 @@
 
 Status: implemented
 
+Rust/Tauri Windows 的默认目录账号切换沿用本篇的原生退出协议、锁和同代记录。见[共享服务正常退出](2026-12-28-windows-codex-account-drain.md)。
+
 ## 问题
 
 Windows 原生 daemon 的 `stop` 和 `restart` 先请求排空，到达期限后可能调用 `TerminateProcess`。原账号跟随在 Windows 缺少只等待正常退出的通路；仅凭连接断开或 socket 消失也不能确认共享会话的写入者已退出。

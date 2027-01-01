@@ -154,7 +154,7 @@ window.BridgeFileActions = (() => {
   function menu(workbench,session,entry){
     if(session!==workbench.current)return;
     const {box}=fileSheet(workbench,entry),url=workbench.url(session,'download',entry.path)+'&explicit=1'+(entry.kind==='directory'?'&archive=1':'');
-    download(box,url,entry.name+(entry.kind==='directory'?'.zip':''));
+    if(entry.downloadable!==false)download(box,url,entry.name+(entry.kind==='directory'?'.zip':''));
     if(entry.renameVersion){
       const rename=node('button',t('重命名'),'plain');
       rename.type='button';rename.prepend(window.BridgeUIIcons.create('edit'));
@@ -179,7 +179,7 @@ window.BridgeFileActions = (() => {
         finally{quote.disabled=workbench.composer.disabled||workbench.composer.readOnly;}
       };box.append(quote);
     }
-    if(entry.kind==='directory')box.append(node('p',t('文件夹将打包为 ZIP，准备完成后显示下载总量。'),'muted'));
+    if(entry.kind==='directory'&&entry.downloadable!==false)box.append(node('p',t('文件夹将打包为 ZIP，准备完成后显示下载总量。'),'muted'));
     box.showModal();
   }
   function bindRow(row,workbench,session,entry){
@@ -221,7 +221,8 @@ window.BridgeFileActions = (() => {
       }
       if(locatable)choice('定位并打开所在文件夹','files',()=>workbench.locate(session,info.path));
       if(info.kind!=='directory'){
-        if(info.size<=info.clickDownloadMiB*1024*1024)download(box,anchor.href,info.name);
+        if(info.downloadable===false)box.append(node('p',t('此文件暂不可下载。'),'muted'));
+        else if(info.size<=info.clickDownloadMiB*1024*1024)download(box,anchor.href,info.name);
         else box.append(node('p',t('文件超过点击下载阈值，请在文件标签页中定位后长按下载。'),'muted'));
       }
       if(!locatable)box.append(node('p',t('此文件位于聊天项目之外，无法在当前文件标签页中定位。'),'muted'));

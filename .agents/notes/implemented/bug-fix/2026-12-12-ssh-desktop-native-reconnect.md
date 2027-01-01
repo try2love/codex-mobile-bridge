@@ -2,6 +2,8 @@
 
 Status: implemented
 
+上游发布线的 Linux 原生代理依赖旧 Direct CLI 控制器。[Rust/Tauri 分支同步决定](../process/2026-12-28-upstream-preview4-rust-tauri.md)沿用原 Desktop owner 检查，受管 SSH 由 Rust 只读助手提供历史。下文原生代理与验收脚本仅对应上游发布线。
+
 ## Problem
 
 Windows Codex 不再提供旧公开 IPC 时，Bridge 的 SSH Desktop 会话仍使用创建时复制的本机 IPC 路径。SSH 与原生 daemon 在线、历史可读，显式重连却等待二十秒并返回 409。本机 hosted stdio 仅承载 local，不能路由远程聊天。

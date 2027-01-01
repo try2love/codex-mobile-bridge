@@ -218,6 +218,325 @@ test('external Magpie management disables configuration replacement on both surf
   if(desktop){assert.equal(ui.panel.recover.disabled,true);assert.equal(ui.panel.managementMode.value,'auto');}
  }
 });
+test('Tauri readonly account snapshots disable writes while retaining supported details reads',async()=>{
+ const ui=fixture(true),saved={id:'codex-readonly-'+'a'.repeat(64),kind:'external',name:'API · Magpie',profile:'magpie',provider:'magpie',model:'routed',readOnly:true};
+ const row={...saved,details:{models:{status:'ready',models:[{id:'routed'}]}}};
+ ui.setValue({...ui.value(),readOnlySnapshot:true,readOnlyDetails:['models'],canSwitch:false,canManageDesktop:false,management:{mode:'auto',external:false},accounts:[row],activeId:row.id,current:{status:'ready',kind:'external',id:row.id,provider:'magpie'},managementRevision:row.id});
+ await ui.panel.refresh();
+ assert.equal(ui.panel.managementMode.disabled,true);
+ for(const label of ['当前接入','修改','重命名','删除','扫描配置','保存配置','继续']){const button=ui.all().find(node=>node.textContent===label);if(button)assert.equal(button.disabled,true,label+' should be disabled');}
+ assert.equal(ui.panel.scanSource.input.disabled,true);assert.equal(ui.panel.name.input.disabled,true);
+ assert.equal(ui.all().find(node=>node.textContent==='查看可用模型').disabled,false);
+ assert.equal(await ui.panel.perform({action:'management',mode:'external'}),false);
+ assert.equal(await ui.panel.perform({action:'switch',id:saved.id}),false);
+ assert.equal(await ui.panel.perform({action:'delete',id:saved.id}),false);
+ assert.equal(ui.requests.length,0);
+ assert.equal(await ui.panel.perform({action:'details',id:row.id,section:'models'}),true);
+ assert.deepEqual(ui.requests,[{action:'details',id:row.id,section:'models'}]);
+ assert.equal(ui.panel.supportsDetails('usage',row.id),false);
+ assert.equal(ui.panel.supportsDetails('models','codex-readonly-'+'b'.repeat(64)),false);
+ assert.equal(ui.panel.supportsDetails('models',undefined),false);
+});
+test('Tauri runtime release is separate from readonly account writes and unavailable initialization',async()=>{
+ const data={readOnlySnapshot:true,accounts:[],current:{status:'unknown'},canManageDesktop:false,
+   desktopRuntime:{supported:true,localDesktop:true,canManage:true,configured:true,disabled:false,
+     initializationSupported:false,releaseSupported:true,statusText:'本次 Codex 已加载原生连接组件。',preparation:{state:'ready'}}};
+ const ui=fixture(true);ui.setValue(data);await ui.panel.refresh();
+ assert.equal(ui.panel.desktopRuntime.hidden,false);
+ assert.equal(ui.panel.runtimeStatus.textContent,data.desktopRuntime.statusText);
+ assert.equal(ui.panel.initializeRuntime.hidden,true);assert.equal(ui.panel.forceInitializeRuntime.hidden,true);
+ assert.equal(ui.panel.releaseRuntime.hidden,false);assert.equal(ui.panel.releaseRuntime.disabled,false);
+ assert.equal(await ui.panel.perform({action:'initializeDesktopRuntime',confirmed:true,tasksConfirmed:true,requestId:'11111111-1111-4111-8111-111111111111'}),false);
+ assert.equal(await ui.panel.perform({action:'management',mode:'external'}),false);
+ assert.equal(await ui.panel.perform({action:'releaseDesktopRuntime',confirmed:true,home:'C:/other'}),false);
+ assert.equal(await ui.panel.perform({action:'releaseDesktopRuntime',confirmed:false}),false);
+ assert.equal(ui.requests.length,0);
+ assert.equal(await ui.panel.perform({action:'releaseDesktopRuntime',confirmed:true}),true);
+ assert.deepEqual(ui.requests,[{action:'releaseDesktopRuntime',confirmed:true}]);
+ for(const override of [{scope:'profile'},{desktopRuntime:{...data.desktopRuntime,canManage:false}},
+   {desktopRuntime:{...data.desktopRuntime,disabled:true}},{desktopRuntime:{...data.desktopRuntime,localDesktop:false}}]){
+   ui.setValue({...data,...override});await ui.panel.refresh();
+   assert.equal(await ui.panel.perform({action:'releaseDesktopRuntime',confirmed:true}),false);
+ }
+ const web=fixture();web.setValue(data);await web.panel.refresh();
+ assert.equal(web.panel.releaseRuntime.disabled,true);
+ assert.equal(await web.panel.perform({action:'releaseDesktopRuntime',confirmed:true}),false);
+});
+test('Tauri cold initialization uses the existing confirmation without granting account or remote writes',async()=>{
+ const data={readOnlySnapshot:true,accounts:[],current:{status:'unknown'},canManageDesktop:false,
+   desktopRuntime:{supported:true,localDesktop:true,canManage:true,configured:false,
+     initializationSupported:true,releaseSupported:false,preparation:{state:'idle'}}};
+ const ui=fixture(true);ui.setValue(data);await ui.panel.refresh();
+ assert.equal(ui.panel.initializeRuntime.hidden,false);assert.equal(ui.panel.initializeRuntime.disabled,false);
+ const initialize={action:'initializeDesktopRuntime',requestId:'11111111-1111-4111-8111-111111111111',confirmed:true,tasksConfirmed:true};
+ for(const override of [{home:'C:/other'},{entry:'remote'},{application:'C:/Codex.exe'},
+   {expectedRevision:'foreign'},{acknowledgeUnavailable:true},{confirmed:false},{tasksConfirmed:false},
+   {requestId:'00000000-0000-0000-0000-000000000000'},{requestId:'11111111-1111-4111-8111-11111111111A'}]){
+   assert.equal(await ui.panel.perform({...initialize,...override}),false);
+ }
+ assert.equal(await ui.panel.perform({action:'management',mode:'external'}),false);
+ assert.equal(ui.requests.length,0);
+ ui.confirm(true);await ui.panel.initializeRuntime.onclick();
+ assert.equal(ui.requests.length,1);assert.equal(ui.requests[0].action,initialize.action);
+ assert.equal(ui.requests[0].confirmed,true);assert.equal(ui.requests[0].tasksConfirmed,true);
+ assert.match(ui.requests[0].requestId,/^[0-9a-f-]{36}$/);
+ for(const override of [{scope:'profile'}, {desktopRuntime:{...data.desktopRuntime,localDesktop:false}},
+   {desktopRuntime:{...data.desktopRuntime,canManage:false}},{desktopRuntime:{...data.desktopRuntime,initializationSupported:false}}]){
+   ui.setValue({...data,...override});await ui.panel.refresh();assert.equal(await ui.panel.perform(initialize),false);
+ }
+ const web=fixture();web.setValue(data);await web.panel.refresh();
+ assert.equal(web.panel.initializeRuntime.disabled,true);assert.equal(await web.panel.perform(initialize),false);
+});
+test('Tauri initialization review binds both identifiers and cancellation only revokes the review',async()=>{
+ const requestId='11111111-1111-4111-8111-111111111111',token='22222222-2222-4222-8222-222222222222';
+ const data={readOnlySnapshot:true,accounts:[],current:{status:'unknown'},canManageDesktop:false,
+   desktopRuntime:{supported:true,localDesktop:true,canManage:true,configured:false,initializationSupported:true,
+     preparation:{state:'waiting',taskStateUnavailable:true},
+     initializationConfirmation:{requestId,token,reason:'当前 App 全部任务无法核验，请检查并保存工作。'}}};
+ const ui=fixture(true);ui.setValue(data);await ui.panel.refresh();
+ assert.equal(ui.panel.forceInitializeRuntime.hidden,false);assert.equal(ui.panel.forceInitializeRuntime.disabled,false);
+ const confirm={action:'initializeDesktopRuntime',requestId,confirmed:true,tasksConfirmed:true,acknowledgeUnavailable:true,quitConfirmation:token};
+ for(const change of [{quitConfirmation:requestId},{requestId:token},{acknowledgeUnavailable:false},{home:'C:/other'},{endpoint:'foreign'}]){
+   assert.equal(await ui.panel.perform({...confirm,...change}),false);
+ }
+ ui.confirm(false);await ui.panel.forceInitializeRuntime.onclick();
+ assert.deepEqual(ui.requests.map(value=>({...value})),[{action:'cancelDesktopRuntimeInitialization',requestId,quitConfirmation:token}]);
+ ui.requests.length=0;
+ ui.confirm(true);await ui.panel.forceInitializeRuntime.onclick();assert.deepEqual(ui.requests.map(value=>({...value})),[confirm]);
+ assert.match(ui.prompts.at(-1),/全部任务无法核验/);
+ const web=fixture(false);web.setValue(data);await web.panel.refresh();assert.equal(await web.panel.perform(confirm),false);
+ ui.setValue({...data,desktopRuntime:{...data.desktopRuntime,initializationConfirmation:null}});await ui.panel.refresh();
+ assert.equal(ui.panel.forceInitializeRuntime.hidden,true);assert.equal(await ui.panel.perform(confirm),false);
+});
+test('Windows native account selection uses a current desktop ticket and rejects unreviewed legacy rows and web writes',async()=>{
+ const legacy={id:'a'.repeat(32),name:'Legacy',kind:'api',readOnly:true};
+ const api={id:'b'.repeat(32),name:'Private API',kind:'api',apiArchive:true,readOnly:false,model:'test'};
+ const original={id:'c'.repeat(32),name:'Native',kind:'native',nativeAccount:true,readOnly:true};
+ const ticket='22222222-2222-4222-8222-222222222222',revision='1'.repeat(64);
+ const data={nativeCodexFiles:true,nativeRequestId:ticket,apiArchiveRevision:revision,readOnlySnapshot:true,
+   canSwitch:false,current:{status:'unknown'},accounts:[legacy,api],activeId:null};
+ const ui=fixture(true);
+ ui.setValue(data);
+ await ui.panel.refresh();
+ const button=row=>ui.all(ui.panel.rows.children.find(card=>card.accountRowId===row.id)).find(n=>n.textContent==='切换到此接入');
+ assert.equal(button(legacy).disabled,true);
+ assert.equal(button(api).disabled,false);
+ assert.equal(await ui.panel.perform({action:'switch',id:legacy.id}),false);
+ ui.confirm(false);
+ await button(api).onclick();
+ assert.equal(ui.requests.length,0);
+ ui.confirm(true);
+ const active={...data,accounts:[legacy,api,original],activeId:api.id,nativeRequestId:'33333333-3333-4333-8333-333333333333'};
+ ui.setRequest(async()=>active);
+ await button(api).onclick();
+ assert.deepEqual(structuredClone(ui.requests[0]),{action:'switch',id:api.id,requestId:ticket,expectedRevision:revision,
+   confirmed:true,tasksConfirmed:true,syncLocalCli:true,sharedDaemonConfirmed:true});
+ assert.match((ui.panel.currentLabel||ui.panel.current).textContent,/Private API/);
+ assert.equal(button(original).disabled,false);
+ assert.equal(await ui.panel.perform({action:'switch',id:api.id}),false);
+ ui.panel.accept({...active,scope:'profile',switch:{phase:'interrupted',operation:'codexFiles'}});
+ assert.equal(button(original).disabled,true);
+ assert.ok(ui.panel.recover.isConnected&&!ui.panel.recover.hidden&&!ui.panel.recover.disabled);
+ await ui.panel.recover.onclick();
+ assert.deepEqual(structuredClone(ui.requests[1]),{action:'recover',confirmed:true,tasksConfirmed:true,requestId:active.nativeRequestId,expectedRevision:revision});
+ ui.panel.accept({apiArchiveOnly:true,accounts:[api],apiArchiveRevision:'2'.repeat(64)});
+ assert.equal(button(original).disabled,true);
+ ui.panel.accept({...data,nativeSwitchBlocker:'Busy'});
+ assert.equal(button(api).disabled,true);
+ const web=fixture();
+ web.panel.accept(data);
+ assert.equal(await web.panel.perform({action:'switch',id:api.id}),false);
+ assert.equal(web.requests.length,0);
+});
+test('only the desktop ticket can enable a reviewed saved login or API and neither becomes editable',async()=>{
+ const ui=fixture(true),web=fixture();
+ const accounts=['chatgpt','api'].map((kind,index)=>({id:String(index+1).repeat(32),kind,name:'Saved '+kind,
+   saved:true,readOnly:true,savedSelectable:true,credentialState:'verified'}));
+ const state={accounts,activeId:null,current:{status:'unknown'},readOnlySnapshot:true,nativeCodexFiles:true,
+   nativeRequestId:'33333333-3333-4333-8333-333333333333',apiArchiveRevision:'1'.repeat(64)};
+ ui.setValue(state);
+ await ui.panel.refresh();
+ const button=(row,label)=>ui.all(ui.panel.rows.children.find(card=>card.accountRowId===row.id)).find(n=>n.textContent===label);
+ for(const row of accounts){
+   assert.equal(button(row,'切换到此接入').disabled,false);
+   assert.equal(button(row,'重命名').disabled,true);
+   assert.equal(button(row,'删除').disabled,true);
+   assert.equal(ui.panel.canSelectNative({...row,credentialState:'unavailable'}),false);
+   assert.equal(await ui.panel.perform({action:'delete',id:row.id}),false);
+ }
+ ui.confirm(false);
+ await button(accounts[0],'切换到此接入').onclick();
+ assert.equal(ui.requests.length,0);
+ ui.confirm(true);
+ await button(accounts[1],'切换到此接入').onclick();
+ assert.deepEqual({...ui.requests[0]},{action:'switch',id:accounts[1].id,requestId:state.nativeRequestId,
+   expectedRevision:state.apiArchiveRevision,confirmed:true,tasksConfirmed:true,syncLocalCli:true,sharedDaemonConfirmed:true});
+ for(const invalid of [{scope:'profile'},{management:{external:true}},{nativeRequestId:null},{nativeSwitchBlocker:'Busy'}]){
+   ui.panel.accept({...state,...invalid});
+   assert.equal(ui.panel.canSelectNative(accounts[0]),false);
+ }
+ web.panel.accept(state);
+ assert.equal(await web.panel.perform({action:'switch',id:accounts[0].id}),false);
+ assert.equal(web.requests.length,0);
+});
+test('same-route API changes require the original shared daemon shutdown confirmation',async()=>{
+ const ui=fixture(true);
+ const api={id:'a'.repeat(32),name:'Current',kind:'api',apiArchive:true,readOnly:false,nativeSelected:true};
+ const other={...api,id:'b'.repeat(32),name:'Other',nativeSelected:false};
+ const target={...other,id:'c'.repeat(32),name:'Same route',nativeDrainTarget:true};
+ const data={nativeCodexFiles:true,nativeLiveApi:true,nativeRequestId:'44444444-4444-4444-8444-444444444444',
+   apiArchiveRevision:'1'.repeat(64),readOnlySnapshot:true,canSwitch:false,current:{status:'ready',kind:'external'},accounts:[api,other,target]};
+ ui.setValue(data);
+ await ui.panel.refresh();
+ assert.match((ui.panel.currentLabel||ui.panel.current).textContent,/Current/);
+ assert.equal(ui.panel.canSelectNative(api),false);
+ assert.equal(ui.panel.canSelectNative(other),false);
+ assert.equal(ui.panel.canSelectNative({...target,nativeDrainTarget:false,nativeLiveTarget:true}),false);
+ assert.equal(ui.panel.canSelectNative(target),true);
+ ui.confirm(false);
+ await ui.panel.choose(target);
+ assert.equal(ui.requests.length,0);
+ ui.confirm(true);
+ await ui.panel.choose(target);
+ assert.equal(ui.requests.length,1);
+ assert.equal(ui.requests[0].id,target.id);
+ assert.equal(ui.requests[0].sharedDaemonConfirmed,true);
+ assert.equal(ui.requests[0].requestId,data.nativeRequestId);
+ assert.match(ui.prompts[0],/正常退出.*共享 CLI 服务.*断开/);
+ assert.equal(ui.requests[0].drainConfirmed,true);
+});
+test('changing the route requires the original desktop prompt to disclose and confirm shared CLI shutdown',async()=>{
+ const ui=fixture(true);
+ const row={id:'a'.repeat(32),name:'Saved official',kind:'chatgpt',savedSelectable:true,readOnly:true,credentialState:'verified',nativeDrainTarget:true};
+ const data={nativeCodexFiles:true,nativeLiveApi:true,nativeRequestId:'44444444-4444-4444-8444-444444444444',
+   apiArchiveRevision:'1'.repeat(64),readOnlySnapshot:true,canSwitch:false,current:{status:'ready',kind:'external'},accounts:[row]};
+ ui.setValue(data);
+ await ui.panel.refresh();
+ assert.equal(ui.panel.canSelectNative(row),true);
+ assert.equal(ui.panel.canSelectNative({...row,nativeSelected:true}),false);
+ assert.equal(ui.panel.canSelectNative({...row,credentialState:'unavailable'}),false);
+ ui.confirm(false);
+ await ui.panel.choose(row);
+ assert.equal(ui.requests.length,0);
+ assert.match(ui.prompts[0],/正常退出.*共享 CLI 服务.*断开/);
+ ui.confirm(true);
+ await ui.panel.choose(row);
+ assert.equal(ui.requests.length,1);
+ assert.equal(ui.requests[0].drainConfirmed,true);
+ assert.equal(ui.requests[0].requestId,data.nativeRequestId);
+ const web=fixture(false);
+ web.panel.accept(data);
+ assert.equal(web.panel.canSelectNative(row),false);
+ await web.panel.choose(row);
+ assert.equal(web.requests.length,0);
+});
+test('Tauri private API archive allows offline CRUD and explicit model checks without enabling switch or legacy edits',async()=>{
+ const rev0='0'.repeat(64),rev1='1'.repeat(64),rev2='2'.repeat(64),rev3='3'.repeat(64);
+ const legacy={id:'a'.repeat(32),kind:'api',name:'Legacy API',model:'legacy-m',saved:true,readOnly:true,credentialState:'verified'};
+ const archiveId='b'.repeat(32);
+ const ui=fixture(true);
+ ui.setValue({
+  readOnlySnapshot:true,readOnlyDetails:[],apiArchiveRevision:rev0,
+  current:{status:'unknown'},activeId:null,loginAccount:null,
+  canSwitch:false,canManageDesktop:false,managementRevision:null,
+  accounts:[legacy]
+ });
+ await ui.panel.refresh();
+ assert.match((ui.panel.currentLabel||ui.panel.current).textContent,/暂未识别/);
+ // Form is enabled for API archive while ChatGPT login option and legacy controls stay disabled.
+ assert.equal(ui.panel.kind.value,'api');
+ assert.equal(ui.panel.kind.disabled,true);
+ assert.equal(ui.panel.name.input.disabled,false);
+ assert.equal(ui.panel.url.input.disabled,false);
+ assert.equal(ui.panel.key.input.disabled,false);
+ assert.equal(ui.panel.model.input.disabled,false);
+ assert.equal(ui.panel.modelsButton.disabled,false);
+ assert.equal(ui.panel.submit.disabled,false);
+ assert.equal(ui.panel.scanButton.disabled,true);
+ assert.equal(ui.panel.managementMode.disabled,true);
+ const legacyCard=ui.panel.rows.children[0];
+ for(const label of ['切换到此接入','修改','重命名','删除','查看可用模型']){
+  const btn=ui.all(legacyCard).find(node=>node.textContent===label);
+  assert.ok(btn,label);assert.equal(btn.disabled,true,label+' on legacy row must stay disabled');
+ }
+ assert.equal(await ui.panel.perform({action:'delete',id:legacy.id}),false);
+ assert.equal(ui.requests.length,0);
+
+ // Draft model discovery binds expectedRevision and scrubs apiKey after settling.
+ ui.panel.name.input.value='Private API';
+ ui.panel.url.input.value='https://api.example.test/v1';
+ ui.panel.key.input.value='draft-secret';
+ ui.setRequest(async()=>({models:['route/m1','route/m2']}));
+ await ui.panel.modelsButton.onclick();
+ assert.deepEqual({...ui.requests[0]},{action:'models',baseUrl:'https://api.example.test/v1',apiKey:'',expectedRevision:rev0});
+ assert.equal(ui.panel.model.input.value,'route/m1');
+
+ // Save new API archive row via original form and merge apiArchiveOnly response without losing legacy row.
+ const savedRow={id:archiveId,name:'Private API',kind:'api',baseUrl:'https://api.example.test/v1',model:'route/m1',apiArchive:true,saved:true,readOnly:false};
+ ui.setRequest(async()=>({apiArchiveOnly:true,apiArchiveRevision:rev1,accounts:[savedRow]}));
+ await ui.panel.form.onsubmit({preventDefault(){}});
+ assert.deepEqual({...ui.requests[1]},{
+  action:'addApi',name:'Private API',baseUrl:'https://api.example.test/v1',
+  apiKey:'',model:'route/m1',expectedRevision:rev0
+ });
+ assert.equal(ui.panel.value.accounts.length,2);
+ assert.equal(ui.panel.value.apiArchiveRevision,rev1);
+
+ const archiveCard=ui.panel.rows.children[1];
+ assert.equal(ui.all(archiveCard).find(n=>n.textContent==='切换到此接入').disabled,true);
+ assert.equal(ui.all(archiveCard).find(n=>n.textContent==='修改').disabled,false);
+ assert.equal(ui.all(archiveCard).find(n=>n.textContent==='重命名').disabled,false);
+ assert.equal(ui.all(archiveCard).find(n=>n.textContent==='删除').disabled,false);
+ assert.equal(ui.all(archiveCard).find(n=>n.textContent==='查看可用模型').disabled,false);
+
+ // Explicit model details query on archive row binds expectedRevision and preserves legacy row.
+ ui.setRequest(async()=>({
+  apiArchiveOnly:true,apiArchiveRevision:rev1,
+  accounts:[{...savedRow,details:{models:{status:'ready',models:[{id:'route/m1',name:'Route M1'}],cache:{updatedAt:1000}}}}]
+ }));
+ await ui.all(archiveCard).find(n=>n.textContent==='查看可用模型').onclick();
+ assert.deepEqual({...ui.requests[2]},{action:'details',id:archiveId,section:'models',expectedRevision:rev1});
+ assert.match(ui.text(),/Route M1 · route\/m1/);
+
+ // Rename and delete bind advancing expectedRevision; stale draft model replies are ignored when revision changes.
+ ui.all(archiveCard).find(n=>n.textContent==='修改').onclick();
+ assert.equal(ui.panel.editId,archiveId);
+ let finishStaleModels;
+ ui.setRequest(()=>new Promise(r=>finishStaleModels=r));
+ const staleDraft=ui.panel.modelsButton.onclick();
+ ui.panel.accept({apiArchiveOnly:true,apiArchiveRevision:rev2,accounts:[{...savedRow,name:'Updated externally'}]});
+ finishStaleModels({models:['stale-model']});
+ await staleDraft;
+ assert.equal(ui.panel.modelOptions.hidden,true);
+
+ ui.all(ui.panel.rows.children[1]).find(n=>n.textContent==='重命名').onclick();
+ ui.panel.renameName.input.value='Renamed Private API';
+ ui.setRequest(async()=>({apiArchiveOnly:true,apiArchiveRevision:rev3,accounts:[{...savedRow,name:'Renamed Private API'}]}));
+ await ui.panel.renameForm.onsubmit({preventDefault(){}});
+ assert.deepEqual({...ui.requests.at(-1)},{action:'rename',id:archiveId,name:'Renamed Private API',expectedRevision:rev2});
+
+ ui.setRequest(async()=>({apiArchiveOnly:true,apiArchiveRevision:'4'.repeat(64),accounts:[]}));
+ await ui.all(ui.panel.rows.children[1]).find(n=>n.textContent==='删除').onclick();
+ assert.deepEqual({...ui.requests.at(-1)},{action:'delete',id:archiveId,expectedRevision:rev3});
+ assert.equal(ui.panel.value.accounts.length,1);
+ assert.equal(ui.panel.value.accounts[0].id,legacy.id);
+});
+test('Gateway readonly account snapshots do not request unavailable quota or model details',async()=>{
+ const ui=fixture(true),saved={id:'current',kind:'chatgpt',name:'ChatGPT',email:'person@example.test'};
+ ui.setValue({...ui.value(),readOnlySnapshot:true,readOnlyDetails:['models','usage'],canSwitch:false,canManageDesktop:false,accounts:[saved],loginAccount:{...saved,accountKey:'c'.repeat(64),details:{}},activeId:saved.id,management:{mode:'auto',external:false}});
+ await ui.panel.refresh();
+ assert.equal(ui.requests.length,1);
+ assert.equal(ui.requests[0].action,'details');assert.equal(ui.requests[0].id,saved.id);assert.equal(ui.requests[0].section,'usage');
+ assert.equal(ui.all().find(node=>node.textContent==='查看可用模型').disabled,false);
+ assert.equal(ui.all().find(node=>node.className==='accounts-usage-refresh').disabled,false);
+ assert.equal(ui.panel.supportsDetails('usage',saved.id),true);
+ assert.equal(ui.panel.supportsDetails('models',saved.id),true);
+ assert.equal(ui.panel.supportsDetails('usage','archived'),false);
+ assert.equal(ui.panel.supportsDetails('models','archived'),false);
+ assert.equal(await ui.panel.perform({action:'details',id:'archived',section:'usage'}),false);
+ assert.equal(await ui.panel.perform({action:'details',id:'archived',section:'models'}),false);
+ assert.equal(ui.requests.length,1);
+});
 test('switch phases disable repeat actions and recovery only exists on desktop',async()=>{
  const ui=fixture(true);ui.setValue({...ui.value(),switch:{phase:'verifying'}});await ui.panel.refresh();
  assert.equal(ui.all().find(n=>n.textContent==='切换到此接入').disabled,true);assert.equal(ui.panel.submit.disabled,true);assert.equal(ui.panel.recover.disabled,true);
@@ -301,6 +620,47 @@ test('desktop scanner imports official logins without displaying credentials',as
  await ui.all().find(n=>n.textContent==='导入账号').onclick();assert.equal(ui.requests[0].action,'import');assert.equal(ui.requests[0].candidateId,'official');
  assert.equal(ui.requests[0].apiKey,undefined);
 });
+test('Tauri scan uses only the current candidate and archive revision for API discovery and import',async()=>{
+ const ui=fixture(true),rev='a'.repeat(64),next='b'.repeat(64);
+ const legacy={id:'old',name:'Legacy',kind:'api',saved:true,readOnly:true};
+ const snapshot={readOnlySnapshot:true,apiArchiveRevision:rev,apiArchiveScan:true,canSwitch:false,accounts:[legacy]};
+ ui.setValue(snapshot);
+ await ui.panel.refresh();
+ assert.equal(ui.panel.scanButton.disabled,false);
+ assert.equal(ui.panel.scanDesktop.disabled,true);
+ const row={id:'candidate',name:'Local API',kind:'api',baseUrl:'https://example.test/v1',model:'',canImport:true};
+ const discovery={source:'/fixture',candidates:[row]};
+ const scanned={apiArchiveOnly:true,apiArchiveRevision:rev,discovery,accounts:[]};
+ ui.setRequest(async()=>scanned);
+ await ui.panel.scanButton.onclick();
+ assert.deepEqual({...ui.requests[0]},{action:'scan',source:'',expectedRevision:rev});
+ assert.equal(ui.panel.saveScanButton.disabled,false);
+ assert.equal(ui.panel.importCandidate({...row,id:'other'}),false);
+ assert.equal(await ui.panel.perform({action:'import',candidateId:'old'}),false);
+ await ui.panel.saveScanButton.onclick();
+ assert.equal(ui.panel.key.input.disabled,true);
+ assert.equal(ui.panel.url.input.disabled,true);
+ ui.setRequest(async()=>({models:['model-one']}));
+ await ui.panel.modelsButton.onclick();
+ assert.deepEqual({...ui.requests[1]},{action:'models',candidateId:'candidate',expectedRevision:rev});
+ const saved={...row,id:'archived',apiArchive:true,saved:true,readOnly:false,model:'model-one'};
+ ui.setRequest(async()=>({...scanned,apiArchiveRevision:next,accounts:[saved],discovery:{candidates:[{...row,id:'new',imported:true}]}}));
+ await ui.panel.form.onsubmit({preventDefault(){}});
+ assert.deepEqual({...ui.requests[2]},{action:'import',candidateId:'candidate',expectedRevision:rev,name:'Local API',model:'model-one'});
+ assert.equal(ui.panel.value.accounts[0].id,'old');
+ assert.equal(ui.panel.value.accounts[1].id,'archived');
+ assert.equal(ui.panel.value.canSwitch,false);
+ assert.equal(ui.panel.saveScanButton.disabled,true);
+ assert.equal(ui.panel.importId,null);
+ ui.panel.accept({...snapshot,apiArchiveRevision:next,discovery});
+ ui.panel.importCandidate(row);
+ assert.equal(ui.panel.importId,'candidate');
+ ui.panel.scanSource.input.value='/fixture/other';
+ ui.panel.scanSource.input.oninput();
+ assert.equal(ui.panel.importId,null);
+ assert.equal(ui.panel.importCandidate(row),false);
+ assert.equal(ui.panel.saveScanButton.disabled,true);
+});
 test('scanned APIs fetch models using opaque candidate IDs and import the selected model',async()=>{
  const ui=fixture(true);await ui.panel.refresh();ui.panel.importCandidate({id:'candidate',kind:'api',name:'Local API',baseUrl:'https://example.test/v1',model:''});
  assert.equal(ui.panel.key.input.disabled,true);assert.equal(ui.panel.key.input.value,'');
@@ -341,7 +701,7 @@ test('LAN HTTP switching works without crypto.randomUUID and reports failures',a
 });
 test('actual current account is named and cannot be selected again',async()=>{
  const ui=fixture();ui.setValue({...ui.value(),activeId:'a',current:{status:'ready',id:'a',kind:'api',name:'Imported current'}});await ui.panel.refresh();
- assert.match(ui.panel.current.textContent,/Imported current/);assert.equal(ui.all().find(n=>n.textContent==='当前接入').disabled,true);
+ assert.match((ui.panel.currentLabel||ui.panel.current).textContent,/Imported current/);assert.equal(ui.all().find(n=>n.textContent==='当前接入').disabled,true);
 });
 test('official rows show compact quota and reset count, while API rows only offer models',async()=>{
  const ui=fixture();ui.setValue({...ui.value(),accounts:[...ui.value().accounts,{id:'official',kind:'chatgpt',name:'Official',details:{usage:{status:'ready',checkedAt:Date.now()/1000,limits:[{name:'Codex',windows:[{remainingPercent:75,windowDurationMins:300}]}],resetCredits:{availableCount:2}},models:{status:'ready',models:[{id:'model-1',name:'Model one'}]}}}]});
@@ -399,6 +759,21 @@ for(const desktop of [false,true])test(`${desktop?'desktop':'web'} groups reset 
  assert.equal(ui.all().find(n=>n.attributes['aria-label']==='订阅日期说明').textContent,'订阅周期至 12月31日');
  const updated=nodes.find(n=>n.className==='account-updated account-muted'),refresh=nodes.find(n=>n.attributes['aria-label']==='查看剩余额度');assert.equal(updated.textContent,new Date(now*1000).toLocaleString('zh-CN',{hour:'2-digit',minute:'2-digit'})+' 更新');assert.equal(updated.parent,refresh.parent);assert.equal(updated.parent.parent.className,'accounts-card-footer');assert.equal(updated.parent.children.at(-1),refresh);assert.equal(updated.title,new Date(now*1000).toLocaleString('zh-CN'));
  ui.language();assert.match(ui.text(),/Usage resets · 2 available/);assert.match(ui.text(),/Subscription period ends:/);
+});
+
+for(const desktop of [false,true])test((desktop?'desktop':'web')+' subscription date includes the year only across New Year',()=>{
+ const ui=fixture(desktop);
+ ui.advance(new Date(2026,11,31,12).getTime()-ui.now());
+ const expiry=new Date(2027,0,1,12);
+ const subscription={periodEndsAt:expiry.getTime()/1000,source:'online'};
+ const usage={status:'ready',updatedAt:ui.now()/1000,limits:[],subscription};
+ ui.panel.accept({...ui.value(),accounts:[{id:'official',kind:'chatgpt',name:'Official',details:{usage}}]});
+ const info=()=>ui.all().find(node=>node.attributes['aria-label']==='订阅日期说明');
+ assert.equal(info().textContent,'订阅周期至 2027年1月1日');
+ assert.ok(info().title.includes(expiry.toLocaleString('zh-CN')));
+ subscription.periodEndsAt=ui.now()/1000+3600;
+ ui.panel.render();
+ assert.equal(info().textContent,'订阅周期至 12月31日');
 });
 
 test('official credits retain zero and unlimited balances and omit missing values',()=>{
@@ -641,6 +1016,23 @@ test('reset outlook follows the shared feature switch on web and desktop',()=>{
   ui.panel.accept({...base,resetDynamicEnabled:true,globalReset:forecast});assert.equal(ui.panel.globalReset.hidden,false);assert.match(ui.text(),/24 小时内\n25%/);
   ui.panel.accept({...base,resetDynamicEnabled:false,globalReset:null});assert.equal(ui.panel.globalReset.hidden,true);
  }
+});
+
+test('a read-only identity permits only the enabled public reset card and its own reminder pair',async()=>{
+ const ui=fixture(),base={...ui.value(),readOnlySnapshot:true,canSwitch:false,canManageDesktop:false};
+ const reminder={action:'reminders',preferences:{globalReset:true,globalResetSignal:true}};
+ ui.panel.accept({...base,resetDynamicEnabled:false});
+ assert.equal(await ui.panel.perform(reminder),false);
+ let forced=false;
+ const state={...base,resetDynamicEnabled:true,globalReset:{state:'ready',probabilities:{},updatedAt:ui.now()/1000}};
+ ui.setValue(state);ui.panel.accept(state);
+ ui.setRead(async force=>{forced=force;return state;});
+ await ui.panel.refreshGlobalReset();
+ assert.equal(forced,true);
+ assert.equal(await ui.panel.perform({...reminder,preferences:{...reminder.preferences,autoContinue:true}}),false);
+ assert.equal(await ui.panel.perform({action:'switch',id:'other'}),false);
+ assert.equal(await ui.panel.perform(reminder),true);
+ assert.deepEqual(ui.requests,[reminder]);
 });
 
 test('manual reset refresh tracks async completion and cooldown',async()=>{

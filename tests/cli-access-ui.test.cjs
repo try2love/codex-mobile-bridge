@@ -127,6 +127,51 @@ test('a failed CLI join remains visible through later history renders and clears
   ctx.renderState({...view,connected:true,access:{...access,readOnly:false,canSend:true}});
   assert.equal(ctx.reconnectFailure,null);assert.equal($('notice').hidden,true);
 });
+test('Rust reconnect refreshes the current timeline and preserves the draft',async()=>{
+  const {ctx,$}=fixture(),calls=[];
+  const view={host:'local',access:{...cli,gateway:'rust',canReconnect:true},connected:false,status:'notLoaded',requests:[]};
+  ctx.renderState(view);$('message').value='draft';
+  ctx.sessionUrl=(id,action,host)=>[host,id,action].join('/');
+  ctx.api=async(url,body)=>calls.push([url,body.activate]);
+  ctx.chatTimeline.refreshMeta=async()=>{
+    calls.push('refresh');
+    ctx.renderState({...view,connected:true,status:'idle',access:{...view.access,readOnly:false,canSend:true}});
+  };
+  vm.runInContext(reconnectCode,ctx);
+  await $('reconnect').onclick();
+  assert.deepEqual(calls,[['local/a/reconnect',true],'refresh']);
+  assert.equal($('send').disabled,false);
+  assert.equal($('attach-button').disabled,true);
+  assert.equal($('message').value,'draft');
+});
+test('late Rust reconnect responses cannot update a different host or a reopened conversation',async()=>{
+  for(const change of ['host','id','timeline']){
+    const {ctx,$}=fixture();let refreshes=0,finish;
+    ctx.state={access:{...cli,gateway:'rust',canReconnect:true}};
+    ctx.chatTimeline.refreshMeta=()=>refreshes++;
+    ctx.sessionUrl=()=>'/reconnect';ctx.api=()=>new Promise(resolve=>finish=resolve);
+    vm.runInContext(reconnectCode,ctx);
+    const pending=$('reconnect').onclick();
+    if(change==='host')ctx.currentHost='other';
+    if(change==='id')ctx.currentId='b';
+    if(change==='timeline')ctx.chatTimeline={...ctx.chatTimeline};
+    finish();await pending;
+    assert.equal(refreshes,0,change);
+    assert.equal($('reconnect').disabled,true,'the new timeline owns its button');
+  }
+});
+test('Rust stop binds the visible turn, while legacy stop keeps its empty request',async()=>{
+  const {ctx,$}=fixture(),calls=[];
+  ctx.sessionUrl=(id,action,host)=>[host,id,action].join('/');
+  ctx.api=async(url,body)=>{calls.push([url,{...body}]);return {status:'accepted'};};
+  ctx.state={access:{...cli,gateway:'rust',readOnly:false,canInterrupt:true}};
+  vm.runInContext(extract("$('stop').onclick=", "$('reconnect').onclick="),ctx);
+  await $('stop').onclick();
+  assert.equal(calls.length,0);
+  ctx.state.activeTurnId='turn-1';await $('stop').onclick();
+  ctx.state.access={source:'desktop',canInterrupt:true};await $('stop').onclick();
+  assert.deepEqual(calls,[['local/a/stop',{expectedTurnId:'turn-1'}],['local/a/stop',{}]]);
+});
 test('connection diagnostics is secondary to settings and keeps the original export route',()=>{
   assert.doesNotMatch(html,/<a id="session-diagnostics"/);
   assert.match(html,/<button id="open-session-diagnostics"[^>]*data-i18n="SSH 连接诊断"/);

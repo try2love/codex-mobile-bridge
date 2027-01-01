@@ -8,6 +8,38 @@ test('chat readiness follows fresh content rendering and excludes pending, cache
  ui.apply(page);assert.equal(ready,0);page.meta={loadingHistory:false};ui.apply(page);assert.equal(ready,1);
  ui.apply(page,false,false,true);ui.apply(page,false,true);ui.abort.abort();ui.apply(page);assert.equal(ready,1);
 });
+test('refreshMeta reads live connection state without replacing timeline rows',async()=>{
+ const context=vm.createContext({window:{},BridgeI18n:{t:value=>value}});
+ vm.runInContext(fs.readFileSync('web/features/chat/timeline.js','utf8'),context);
+ const Type=vm.runInContext('ChatTimeline',context),files=new Map([['file',{id:'file'}]]),calls=[],rendered=[];let actionRefreshes=0;
+ const timeline=Object.assign(Object.create(Type.prototype),{
+  abort:new AbortController(),active:()=>true,files,cached:false,meta:{status:'notLoaded'},rows:new Map([['row',{row:{key:'row'}}]]),
+  read:async(action,params)=>{calls.push([action,params]);return {meta:{connected:true,status:'active',activeTurnId:'turn-current',requests:[{id:'request'}]}};},
+  renderMeta:value=>rendered.push(value),refreshActions:()=>actionRefreshes++
+ });
+ assert.equal(await timeline.refreshMeta(),true);
+ assert.equal(calls.length,1);
+ assert.equal(calls[0][0],'timeline');
+ assert.equal(calls[0][1].limit,1);
+ assert.equal(timeline.meta.activeTurnId,'turn-current');
+ assert.equal(timeline.pendingRequests,true);
+ assert.deepEqual([...timeline.rows.keys()],['row']);
+ assert.equal(rendered[0].files[0].id,'file');
+ assert.equal(actionRefreshes,1);
+});
+test('metadata probes discard replies after disposal, a new snapshot or a live reset',async()=>{
+ for(const change of ['abort','snapshot','reset','inactive']){
+  const {ui,pending}=fixture();
+  ui.renderMeta=()=>assert.fail('stale metadata was rendered');
+  const done=ui.refreshMeta();
+  if(change==='abort')ui.abort.abort();
+  if(change==='snapshot')ui.meta={status:'idle'};
+  if(change==='reset')ui.generation++;
+  if(change==='inactive')ui.active=()=>false;
+  pending.shift().resolve({meta:{status:'active',connected:true}});
+  assert.equal(await done,false,change);
+ }
+});
 function fixture(){
  const ctx=vm.createContext({window:{},AbortController,URLSearchParams,BridgeI18n:{t:s=>s}});vm.runInContext(fs.readFileSync('web/features/chat/activity.js','utf8'),ctx);for(const file of ['web/shared/process-icons.js','web/features/chat/activity-icons.js','web/features/chat/turn-presentation.js'])vm.runInContext(fs.readFileSync(file,'utf8'),ctx);vm.runInContext(fs.readFileSync('web/features/chat/timeline.js','utf8'),ctx);
  const type=vm.runInContext('ChatTimeline',ctx),pending=[],rows=new Map([['recent',{row:{key:'recent'}}]]);
@@ -19,7 +51,7 @@ function fixture(){
  });
  return {ui,pending};
 }
-const page=(epoch,key,role='assistant',more=true)=>({epoch,rows:[{key,role}],before:epoch+'.'+key,hasMore:more});
+const page=(epoch,key,role='assistant',more=true)=>({epoch,rows:[{key,role}],before:more?epoch+'.'+key:null,hasMore:more});
 const tick=()=>new Promise(r=>setImmediate(r));
 function scrollFixture(){
  let resize;
@@ -147,9 +179,31 @@ test('an on-demand page containing only hidden activity continues to an older re
  assert.equal(pending.length,1,'hidden rows cannot strand a reader at scroll top');
  pending.shift().resolve(page('a','reply','assistant',false));await done;assert.ok(ui.rows.has('reply'));
 });
+test('an empty page with a forward cursor continues to older dialogue',async()=>{
+ const {ui,pending}=fixture(),done=ui.loadOlder(100);
+ pending.shift().resolve({epoch:'a',rows:[],before:'a.window-1',hasMore:true});await tick();
+ assert.equal(pending.length,1,'an empty bounded window still advances history');
+ assert.equal(pending[0].params.before,'a.window-1');
+ pending.shift().resolve(page('a','reply','assistant',false));await done;assert.ok(ui.rows.has('reply'));
+});
+test('four empty advancing pages commit the last cursor for the next gesture',async()=>{
+ const {ui,pending}=fixture(),done=ui.loadOlder(100);
+ for(let index=1;index<=4;index++){
+  pending.shift().resolve({epoch:'a',rows:[],before:`a.window-${index}`,hasMore:true});
+  if(index<4)await tick();
+ }
+ await done;assert.equal(ui.before,'a.window-4');assert.equal(ui.hasMore,true);assert.equal(ui.retryCount,0);
+ const next=ui.loadOlder(100);assert.equal(pending[0].params.before,'a.window-4');pending.shift().resolve(page('a','reply','assistant',false));await next;
+ assert.ok(ui.rows.has('reply'));
+});
 test('empty page with more history does not lose the current cursor or loop forever',async()=>{
  const {ui,pending}=fixture(),done=ui.loadOlder(100);
  pending.shift().resolve({epoch:'a',rows:[],before:null,hasMore:true});await done;
+ assert.equal(ui.before,'a.recent');assert.equal(ui.retryCount,100);assert.equal(pending.length,0);
+});
+test('an empty page that repeats an earlier cursor is stalled',async()=>{
+ const {ui,pending}=fixture(),done=ui.loadOlder(100);
+ pending.shift().resolve({epoch:'a',rows:[],before:'a.recent',hasMore:true});await done;
  assert.equal(ui.before,'a.recent');assert.equal(ui.retryCount,100);assert.equal(pending.length,0);
 });
 

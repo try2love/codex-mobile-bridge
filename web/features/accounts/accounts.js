@@ -224,7 +224,13 @@ class AccountsPanel {
       const prompt=this.resumeRuntime?'优先恢复当前连接，不中断任务。若没有可复用的连接，仅在确认桌面空闲后正常重启 Codex。是否继续？':'确认所有 Codex 桌面任务已结束，并初始化原生连接？正在运行的 App 会正常退出并重新启动；账号和聊天记录保持不变。';
       if(window.confirm(this.text(prompt)))return this.perform({action:'initializeDesktopRuntime',requestId:this.requestId(),confirmed:true,tasksConfirmed:true});
     });
-    this.forceInitializeRuntime=this.button('强制继续初始化',()=>{if(window.confirm(this.text('部分任务状态无法核验。继续会正常重启 Codex App，可能中断这些任务或待确认操作；聊天记录保留，可稍后继续。是否继续？')))return this.perform({action:'initializeDesktopRuntime',requestId:this.requestId(),confirmed:true,tasksConfirmed:true,acknowledgeUnavailable:true});});this.forceInitializeRuntime.hidden=true;
+    this.forceInitializeRuntime=this.button('强制继续初始化',()=>{
+      const runtime=this.value?.desktopRuntime,review=runtime?.initializationConfirmation,local=runtime?.localDesktop===true;
+      if(local&&(!review?.token||!review?.requestId))return;
+      const prompt=local?review.reason:'部分任务状态无法核验。继续会正常重启 Codex App，可能中断这些任务或待确认操作；聊天记录保留，可稍后继续。是否继续？';
+      if(local&&!window.confirm(this.text(prompt)))return this.perform({action:'cancelDesktopRuntimeInitialization',requestId:review.requestId,quitConfirmation:review.token});
+      if(local||window.confirm(this.text(prompt)))return this.perform({action:'initializeDesktopRuntime',requestId:local?review.requestId:this.requestId(),confirmed:true,tasksConfirmed:true,acknowledgeUnavailable:true,...(local?{quitConfirmation:review.token}:{})});
+    });this.forceInitializeRuntime.hidden=true;
     this.releaseRuntime=this.button('解除桌面 App 接管',()=>{if(window.confirm(this.text('解除 Codex 桌面 App 接管并停止自动准备？当前桌面任务继续运行；完全退出并重开 Codex 后恢复普通启动。')))return this.perform({action:'releaseDesktopRuntime',confirmed:true});});this.releaseRuntime.hidden=true;
     for(const button of [this.initializeRuntime,this.forceInitializeRuntime])button.classList.add('accounts-runtime-setup');
     this.desktopRuntime.append(this.node('h3','Codex 原生会话连接'),this.runtimeStatus,this.runtimeRegistration,this.initializeRuntime,this.forceInitializeRuntime,this.releaseRuntime);this.root.insertBefore(this.desktopRuntime,this.root.children[0]||null);
@@ -236,10 +242,19 @@ class AccountsPanel {
     this.current.append(this.currentLabel,this.saveCurrent);
     const scanDetails=this.node('details');scanDetails.append(this.node('summary','扫描本机配置'));
     this.scanSource=this.field('Codex 配置目录');this.scanSource.input.placeholder=this.configurationPlaceholder||this.text('留空使用当前 Codex 数据目录');
-    this.scanSource.input.oninput=()=>{this.scannedSource=null;this.scanSelection='';this.render();};
+    this.scanSource.input.oninput=()=>{this.clearScan();this.render();};
     this.scanChoice=document.createElement('select');this.scanChoice.setAttribute('aria-label',this.text('选择要保存的配置'));this.scanChoice.hidden=true;
     this.scanChoice.onchange=()=>{this.scanSelection=this.scanChoice.value;this.render();};
-    this.scanButton=this.button('扫描配置',async()=>{const source=this.scanSource.input.value;if(await this.perform({action:'scan',source})){this.scannedSource=source;const rows=this.scanCandidates();this.scanSelection=rows.length===1?rows[0].id:'';this.render();}});
+    this.scanButton=this.button('扫描配置',async()=>{
+      const source=this.scanSource.input.value;
+      this.clearScan();
+      if(await this.perform({action:'scan',source})){
+        this.scannedSource=source;
+        const rows=this.scanCandidates();
+        this.scanSelection=rows.length===1?rows[0].id:'';
+        this.render();
+      }
+    });
     this.saveScanButton=this.button('保存配置',()=>{const row=this.scanCandidates().find(value=>value.id===this.scanSelection);if(row)return this.importCandidate(row);});
     const scanActions=this.node('div',undefined,'account-actions');scanActions.append(this.scanButton,this.saveScanButton);
     this.scanRows=this.node('div');scanDetails.append(this.scanSource.wrap,this.scanChoice,scanActions,this.scanRows);this.management.append(scanDetails);
@@ -263,8 +278,12 @@ class AccountsPanel {
     const panel=this,asField=value=>({label:value.wrap,input:value.input});
     this.apiEditor={t:this.text.bind(this),node:this.node.bind(this),get busy(){return panel.busy;},draftRevision:0,draftModelMode:'legacy',draftManualToggle:false,
       model:asField(this.model),baseUrl:asField(this.url),key:asField(this.key),save:this.submit,modelSelect:this.modelOptions,modelCaption:this.model.wrap,modelFeedback:this.modelMessage,fetchModels:this.modelsButton,manualModel:this.button('手动填写',()=>{}),request:payload=>this.request(payload),
-      draftModelContext:()=>JSON.stringify([this.generation,this.importId,this.editId,this.kind.value,this.url.input.value,this.key.input.value]),
-      draftModelRequest:()=>this.importId?{action:'models',candidateId:this.importId}:{action:'models',id:this.editId,baseUrl:this.url.input.value,apiKey:this.key.input.value},
+      draftModelContext:()=>JSON.stringify([this.generation,this.value?.apiArchiveRevision||null,this.importId,this.editId,this.kind.value,this.url.input.value,this.key.input.value]),
+      draftModelRequest:()=>{
+        const revision=this.hasApiArchive()?{expectedRevision:this.value.apiArchiveRevision}:{};
+        if(this.importId)return {action:'models',candidateId:this.importId,...revision};
+        return {action:'models',...(this.editId?{id:this.editId}:{}),baseUrl:this.url.input.value,apiKey:this.key.input.value,...revision};
+      },
       onDraftStart:()=>{this.operationError=false;this.error.textContent='';},onDraftError:error=>{this.operationError=true;this.error.textContent=this.text(String(error.message).replace(/^Error invoking remote method '[^']+': (?:Error: )?/,''));},
       draftModelSuccess:'请选择支持 Responses API 的对话模型。'};
     const clearModels=()=>ApiAccessEditor.clear(this.apiEditor);
@@ -275,7 +294,7 @@ class AccountsPanel {
     this.form.onsubmit=async event=>{
       event.preventDefault();const payload={name:this.name.input.value};
       if(this.importId)Object.assign(payload,{action:'import',candidateId:this.importId,model:this.model.input.value});
-      else if(this.kind.value==='api')Object.assign(payload,{action:'addApi',id:this.editId,baseUrl:this.url.input.value,apiKey:this.key.input.value,model:this.model.input.value});
+      else if(this.kind.value==='api')Object.assign(payload,{action:'addApi',...(this.editId?{id:this.editId}:{}),baseUrl:this.url.input.value,apiKey:this.key.input.value,model:this.model.input.value});
       else Object.assign(payload,{action:'login',replaceId:this.editId});
       if(await this.perform(payload)){this.resetForm();fields();}
     };
@@ -286,12 +305,49 @@ class AccountsPanel {
     this.scanDesktop=this.button('扫描桌面程序',()=>this.perform({action:'scanDesktop'}));
     this.desktopSettings=settings;
     const desktopActions=this.node('div',undefined,'account-actions');
-    desktopActions.append(this.scanDesktop,this.button('保存程序路径',()=>this.perform({action:'configure',desktopExecutable:this.executable.input.value})));
-    this.recover=this.button('恢复原接入',()=>{if(window.confirm(this.text('确认恢复原接入并重启 Codex 桌面应用？')))this.perform({action:'recover',confirmed:true});});
+    this.saveDesktop=this.button('保存程序路径',()=>this.perform({action:'configure',desktopExecutable:this.executable.input.value}));
+    desktopActions.append(this.scanDesktop,this.saveDesktop);
+    this.recover=this.button('恢复原接入',()=>{
+      if(this.canRecoverNative()){
+        const prompt=this.value.nativeLiveApi?'确认所有任务已结束？共享服务仍在运行时，只核对未派发的操作；已派发的操作需先正常退出服务。':'确认所有任务已结束，核对已写入的接入并恢复未完成的更改？';
+        if(window.confirm(this.text(prompt)))return this.perform({action:'recover',confirmed:true,tasksConfirmed:true});
+        return;
+      }
+      if(window.confirm(this.text('确认恢复原接入并重启 Codex 桌面应用？')))return this.perform({action:'recover',confirmed:true});
+    });
     desktopActions.append(this.recover);settings.append(this.executable.wrap,desktopActions);this.management.append(settings);
   }
-  resetForm(){this.editId=null;this.importId=null;this.form.reset();this.key.input.value='';this.kind.disabled=false;this.url.input.disabled=false;this.key.input.disabled=false;this.clearModels();}
+  resetForm(){this.editId=null;this.importId=null;this.form.reset();if(this.hasApiArchive())this.kind.value='api';this.key.input.value='';this.kind.disabled=this.hasApiArchive();this.url.input.disabled=false;this.key.input.disabled=false;if(this.kind.onchange)this.kind.onchange();else this.clearModels();}
+  hasApiArchive(snapshot=this.value){return this.desktop&&typeof snapshot?.apiArchiveRevision==='string'&&snapshot.apiArchiveRevision.length===64;}
+  isEditableArchiveRow(row,snapshot=this.value){return Boolean(row&&row.apiArchive===true&&row.readOnly===false&&this.hasApiArchive(snapshot));}
+  archiveRow(id,snapshot=this.value){return this.hasApiArchive(snapshot)?(snapshot?.accounts||[]).find(row=>row.id===id&&row.apiArchive===true&&row.readOnly===false)||null:null;}
+  hasArchiveScan(){return this.hasApiArchive()&&this.value.apiArchiveScan===true;}
+  hasNativeTicket(){
+    const value=this.value;
+    return this.hasApiArchive()&&value.readOnlySnapshot===true&&value.nativeCodexFiles===true&&
+      !!value.nativeRequestId&&!value.management?.external&&!value.nativeSwitchBlocker;
+  }
+  canSelectNative(row){
+    if(this.value?.nativeLiveApi){
+      const drain=row?.nativeDrainTarget===true&&this.value.scope!=='profile';
+      if(row?.nativeSelected||!drain)return false;
+    }
+    return this.hasNativeTicket()&&!this.value.switch&&!!row&&row.id!==this.value.activeId&&
+      (this.isEditableArchiveRow(row)||row.nativeAccount===true||
+        (this.value.scope!=='profile'&&row.savedSelectable===true&&row.readOnly===true&&row.credentialState==='verified'));
+  }
+  canRecoverNative(){
+    return this.hasNativeTicket()&&this.value.switch?.operation==='codexFiles'&&this.value.switch.phase==='interrupted';
+  }
+  clearScan(){
+    this.scannedSource=null;this.scanSelection='';
+    if(this.hasArchiveScan()){
+      if(this.importId)this.resetForm();
+      this.value={...this.value,discovery:null};
+    }
+  }
   scanCandidates(){return this.scannedSource===this.scanSource.input.value?(this.value?.discovery?.candidates||[]).filter(row=>row.canImport&&!row.imported):[];}
+  archiveCandidate(id){return this.hasArchiveScan()&&this.scanCandidates().find(row=>row.kind==='api'&&row.id===id);}
   async importCurrent(login=null){
     const button=login?this.saveLogin:this.saveCurrent;
     if(!this.value||button.hidden||button.disabled||this.addDetails.open)return;
@@ -306,18 +362,55 @@ class AccountsPanel {
       return this.importCandidate(rows[0]);
   }
   importCandidate(row){
+    if(this.value?.readOnlySnapshot===true){
+      row=this.archiveCandidate(row.id);
+      if(!row)return false;
+    }
     if(row.kind==='chatgpt')return this.perform({action:'import',candidateId:row.id});
     this.resetForm();this.importId=row.id;this.addDetails.open=true;this.name.input.value=row.name;this.kind.value='api';this.kind.disabled=true;this.kind.onchange();
     this.url.input.value=row.baseUrl;this.model.input.value=row.model||'';this.url.input.disabled=true;this.key.input.disabled=true;this.model.input.focus();
   }
+  canRefreshReset(){
+    return this.value?.readOnlySnapshot!==true||this.value?.resetDynamicEnabled===true;
+  }
+  canToggleResetReminder(payload){
+    if(payload?.action!=='reminders'||this.value?.resetDynamicEnabled!==true)return false;
+    const fields=payload.preferences;
+    return typeof fields?.globalReset==='boolean'&&fields.globalReset===fields.globalResetSignal&&
+      Object.keys(fields).length===2&&Object.keys(payload).length===2;
+  }
+  canManageRuntime(payload){
+    const runtime=this.value?.desktopRuntime;
+    if(!this.desktop||this.value?.scope==='profile'||runtime?.supported!==true||runtime.localDesktop!==true||runtime.canManage!==true)return false;
+    if(payload?.action==='cancelDesktopRuntimeInitialization')return Object.keys(payload).length===3&&typeof payload.quitConfirmation==='string'&&
+      payload.quitConfirmation===runtime.initializationConfirmation?.token&&payload.requestId===runtime.initializationConfirmation?.requestId;
+    if(payload?.action==='releaseDesktopRuntime')return runtime.releaseSupported===true&&runtime.configured===true&&runtime.disabled!==true&&
+      payload.confirmed===true&&Object.keys(payload).length===2;
+    return payload?.action==='initializeDesktopRuntime'&&runtime.initializationSupported===true&&
+      payload.confirmed===true&&payload.tasksConfirmed===true&&typeof payload.requestId==='string'&&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(payload.requestId)&&
+      payload.requestId!=='00000000-0000-0000-0000-000000000000'&&(Object.keys(payload).length===4||
+        Object.keys(payload).length===6&&payload.acknowledgeUnavailable===true&&
+        typeof payload.quitConfirmation==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(payload.quitConfirmation)&&
+        payload.quitConfirmation===runtime.initializationConfirmation?.token&&payload.requestId===runtime.initializationConfirmation?.requestId);
+  }
   async perform(payload){
+    const archiveMutation=this.hasApiArchive()&&(payload?.action==='addApi'&&(!payload.id||!!this.archiveRow(payload.id))||(payload?.action==='rename'||payload?.action==='delete')&&!!this.archiveRow(payload.id));
+    const archiveDetails=this.hasApiArchive()&&payload?.action==='details'&&payload.section==='models'&&!!this.archiveRow(payload.id);
+    const archiveScan=this.hasArchiveScan()&&(payload?.action==='scan'||(payload?.action==='import'&&this.archiveCandidate(payload.candidateId)));
+    const selection=payload?.action==='switch'&&this.canSelectNative(this.value?.accounts?.find(row=>row.id===payload.id));
+    if(selection||payload?.action==='recover'&&this.canRecoverNative()){
+      payload={...payload,requestId:this.value.nativeRequestId,expectedRevision:this.value.apiArchiveRevision};
+    }else if(archiveMutation||archiveDetails||archiveScan)payload={...payload,expectedRevision:this.value.apiArchiveRevision};
+    else if(this.value?.readOnlySnapshot===true&&!this.canToggleResetReminder(payload)&&!this.canManageRuntime(payload)&&(payload?.action!=='details'||!this.supportsDetails(payload.section,payload.id)))return false;
     if(this.busy)return false;const focused=[...this.modelBoxes.values()].find(box=>box.refresh===document.activeElement);clearTimeout(this.timer);this.generation++;this.loading=false;this.busy=true;this.operationError=false;this.error.textContent='';this.render();const generation=this.generation;
     try{const value=await this.request(payload);if(generation===this.generation){if(!this.desktop&&this.value?.canManageDesktop===false)value.canManageDesktop=false;this.accept(value);return true;}return false;}
     catch(error){if(generation===this.generation){this.operationError=true;this.error.textContent=this.text(String(error.message).replace(/^Error invoking remote method '[^']+': (?:Error: )?/,''));}return false;}
-    finally{if(generation===this.generation){this.busy=false;this.render();if(this.resumePending&&this.visible()){this.resumePending=false;this.refresh();}else this.schedule();if(focused?.refresh.isConnected&&(document.activeElement===document.body||document.activeElement===focused.refresh)&&!focused.touching)focused.refresh.focus({preventScroll:true});}}
+    finally{if(Object.hasOwn(payload,'apiKey'))payload.apiKey='';if(generation===this.generation){this.busy=false;this.render();if(this.resumePending&&this.visible()){this.resumePending=false;this.refresh();}else this.schedule();if(focused?.refresh.isConnected&&(document.activeElement===document.body||document.activeElement===focused.refresh)&&!focused.touching)focused.refresh.focus({preventScroll:true});}}
   }
   async refresh(forceReset=false){
     if(this.visible()!==this.lastVisible)return this.resume();
+    if(forceReset&&!this.canRefreshReset())return;
     clearTimeout(this.timer);if(this.loading||this.busy)return;this.loading=true;const generation=this.generation,visit=this.visit;
     try{const value=await this.read(forceReset);if(generation===this.generation&&visit===this.visit){this.readFailed=false;if(forceReset)this.finishGlobalResetRefresh(value.globalReset,true);if(!this.operationError)this.error.textContent='';this.accept(value);await this.loadUsage(generation);}}
     catch(error){if(generation===this.generation&&visit===this.visit){this.readFailed=true;if(this.globalResetRefreshIntent){this.globalResetRefreshIntent=null;this.notify(this.text('连接失败，请稍后重试'));}this.error.textContent=this.text(String(error.message).replace(/^Error invoking remote method '[^']+': (?:Error: )?/,''));}}
@@ -338,6 +431,13 @@ class AccountsPanel {
     if(visible){if(this.loading||this.busy)this.resumePending=true;else return this.refresh();}
   }
   accountRows(){const login=this.value?.loginAccount,rows=this.value?.accounts||[];return login?[login,...rows.filter(row=>row.id!==login.id)]:rows;}
+  supportsDetails(section,id){
+    const snapshot=this.value;
+    if(snapshot?.readOnlySnapshot!==true)return true;
+    if(section==='models'&&this.archiveRow(id,snapshot))return true;
+    if(!id||id!==snapshot.activeId||!Array.isArray(snapshot.readOnlyDetails)||!snapshot.readOnlyDetails.includes(section))return false;
+    return section==='models'||(section==='usage'&&id===snapshot.loginAccount?.id&&snapshot.loginAccount.kind==='chatgpt');
+  }
   async loadUsage(generation){
     if(!this.visible())return;
     if(!['idle','complete','restored','failed'].includes(this.value?.switch?.phase||'idle'))return;
@@ -345,7 +445,7 @@ class AccountsPanel {
     for(const row of this.accountRows()){
       if(!current())return;
       const usage=row.details?.usage;
-      if(row.kind!=='chatgpt'||usage?.status==='loading'||(usage&&Date.now()/1000-(usage.checkedAt||0)<300))continue;
+      if(row.kind!=='chatgpt'||!this.supportsDetails('usage',row.id)||usage?.status==='loading'||(usage&&Date.now()/1000-(usage.checkedAt||0)<300))continue;
       const value=await this.request({action:'details',id:row.id,section:'usage'});
       if(!current())return;
       this.accept(value);
@@ -398,11 +498,11 @@ class AccountsPanel {
     if(expiry){const time=this.node('time',this.shortTime(expiry));time.title=new Date(expiry*1000).toLocaleString(BridgeI18n.locale());time.dateTime=new Date(expiry*1000).toISOString();const line=this.node('div',undefined,'accounts-reset-expiry account-muted');line.append(this.node('span','最近到期：'),time);info.append(line);}
     else if(count>0)info.append(this.node('div','未提供到期时间','accounts-reset-expiry account-muted'));
     summary.append(info);
-    const reset=this.button('使用重置卡',()=>this.openReset(row));reset.className='accounts-reset';reset.disabled=this.busy||switching;reset.setAttribute('aria-label',this.text('查看并使用所选账号的重置卡'));summary.append(reset);
+    const reset=this.button('使用重置卡',()=>this.openReset(row));reset.className='accounts-reset';reset.disabled=this.busy||switching||this.value?.readOnlySnapshot===true;reset.setAttribute('aria-label',this.text('查看并使用所选账号的重置卡'));summary.append(reset);
     card.append(summary);
   }
   async openReset(row){
-    if(this.resetDialog?.open)return;
+    if(this.value?.readOnlySnapshot===true||this.resetDialog?.open)return;
     const dialog=this.node('dialog',undefined,'picker account-reset-dialog'),heading=this.node('h2',this.text('重置卡')+' · '+row.name);
     const close=this.button('关闭',()=>dialog.close()),content=this.node('div'),button=this.node('button');
     const header=this.node('div',undefined,'picker-head');header.append(heading,close);dialog.append(header,content);
@@ -421,11 +521,18 @@ class AccountsPanel {
   }
   accountActions(card,row,footer){
     const models=row.details?.models,opened=this.expandedModels.has(row.id);
-    {const show=this.button(opened?'收起模型':'查看可用模型',()=>{if(opened){this.expandedModels.delete(row.id);this.render();}else{this.expandedModels.add(row.id);this.perform({action:'details',id:row.id,section:'models'});}});show.disabled=this.busy;footer.append(show);}
+    const show=this.button(opened?'收起模型':'查看可用模型',async()=>{
+      if(opened){this.expandedModels.delete(row.id);this.render();return;}
+      this.expandedModels.add(row.id);
+      const loaded=await this.perform({action:'details',id:row.id,section:'models'});
+      if(!loaded&&this.value?.readOnlySnapshot&&this.operationError&&!models){this.expandedModels.delete(row.id);this.render();}
+    });
+    show.disabled=this.busy||!this.supportsDetails('models',row.id);
+    footer.append(show);
     if(opened){const identity=row.accountKey||JSON.stringify([row.kind,row.baseUrl,row.model,row.email]);let box=this.modelBoxes.get(row.id);
       if(box?.identity!==identity){this.modelBoxes.delete(row.id);box=null;}
       if(!box){box=this.node('div',undefined,'accounts-models');box.identity=identity;box.ontouchstart=()=>{box.touching=true;};box.ontouchend=box.ontouchcancel=()=>{box.touching=false;};box.controls=this.node('div',undefined,'accounts-model-controls');box.refresh=this.button('刷新模型',()=>this.perform({action:'details',id:row.id,section:'models',refresh:true}));box.updated=this.node('small',undefined,'account-muted');box.content=this.node('div');box.controls.append(box.refresh,box.updated);box.append(box.controls,box.content);this.modelBoxes.set(row.id,box);}
-      box.refresh.disabled=this.busy||models?.status==='loading';
+      box.refresh.disabled=this.busy||models?.status==='loading'||!this.supportsDetails('models',row.id);
       const updated=models?.cache?.updatedAt;box.updated.hidden=!(Number.isFinite(updated)&&updated>0);box.updated.textContent=box.updated.hidden?'':this.text('更新于：')+this.shortTime(updated);
       const key=JSON.stringify([models?.status,models?.error,models?.models,BridgeI18n.locale()]);
       if(box.modelKey!==key){box.modelKey=key;box.content.replaceChildren();
@@ -441,11 +548,71 @@ class AccountsPanel {
     const refresh=this.button('',()=>this.perform({action:'details',id:row.id,section:'usage',refresh:true}));refresh.className='accounts-usage-refresh';
     refresh.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 12a8 8 0 1 1-2.34-5.66L20 8M20 3v5h-5"/></svg>';
     refresh.title=this.text('查看剩余额度');refresh.setAttribute('aria-label',refresh.title);
-    refresh.disabled=this.busy||usage?.status==='loading';
+    refresh.disabled=this.busy||usage?.status==='loading'||!this.supportsDetails('usage',row.id);
     if(usage?.updatedAt){const updated=this.node('small',this.text('{time} 更新').replace('{time}',this.shortTime(usage.updatedAt,true))+(usage.status==='loading'?' · '+this.text('查询中…'):''),'account-updated account-muted');updated.title=new Date(usage.updatedAt*1000).toLocaleString(BridgeI18n.locale());controls.append(updated);}
     controls.append(refresh);return controls;
   }
-  accept(value){const old=this.value;if(!this.desktop&&old?.canSwitch===false&&value.canSwitch===undefined)value={...value,canSwitch:false};this.value=value;if(!value.resetDynamicEnabled)this.globalResetRefreshIntent=null;this.finishGlobalResetRefresh(value.globalReset);if(old&&(old.activeId!==value.activeId||old.current?.kind!==value.current?.kind||old.current?.name!==value.current?.name||old.switch?.phase!==value.switch?.phase))this.onChanged(value);this.onUpdate(value);this.render();}
+  accept(value){
+    const old=this.value;
+    if(value?.apiArchiveOnly===true&&old){
+      const previousArchive=new Map((old.accounts||[]).filter(row=>row.apiArchive===true).map(row=>[row.id,row]));
+      const nextArchive=(value.accounts||[]).map(row=>{
+        const prev=previousArchive.get(row.id);
+        if(!row.details?.models&&prev?.details?.models&&prev.baseUrl===row.baseUrl&&prev.model===row.model){
+          return {...row,details:{...row.details,models:prev.details.models}};
+        }
+        return row;
+      });
+      const nonArchive=(old.accounts||[]).filter(row=>row.apiArchive!==true);
+      value={...old,discovery:value.discovery,apiArchiveRevision:value.apiArchiveRevision,accounts:[...nonArchive,...nextArchive]};
+      if(old.nativeCodexFiles&&old.apiArchiveRevision!==value.apiArchiveRevision){
+        delete value.nativeRequestId;
+        this.resumePending=true;
+      }
+    }else if(!this.desktop&&old?.canSwitch===false&&value.canSwitch===undefined)value={...value,canSwitch:false};
+    if(this.hasArchiveScan()&&value.apiArchiveScan===true&&old.apiArchiveRevision===value.apiArchiveRevision&&!value.discovery){
+      value={...value,discovery:old.discovery};
+    }
+    if(value.readOnlySnapshot===true){
+      const previous=old?.loginAccount,login=value.loginAccount;
+      const sameLogin=old?.readOnlySnapshot===true&&login?.accountKey&&previous?.accountKey===login.accountKey
+        &&login.id===value.activeId&&old.activeId===value.activeId&&old.managementRevision===value.managementRevision;
+      if(sameLogin){
+        // Each read-only response supplies one section. A quota refresh must
+        // keep an open catalog, and reading models must keep the quota bars.
+        const details={...login.details};
+        for(const section of ['usage','models']){
+          if(!details[section]&&value.readOnlyDetails?.includes(section)&&previous.details?.[section])details[section]=previous.details[section];
+        }
+        value={...value,loginAccount:{...login,details}};
+      }
+      if(old?.accounts?.length&&Array.isArray(value.accounts)){
+        const previousArchive=new Map(old.accounts.filter(row=>row.apiArchive===true&&row.details?.models).map(row=>[row.id,row]));
+        if(previousArchive.size&&old.apiArchiveRevision===value.apiArchiveRevision){
+          value={...value,accounts:value.accounts.map(row=>{
+            const prev=previousArchive.get(row.id);
+            return prev&&!row.details?.models&&prev.baseUrl===row.baseUrl&&prev.model===row.model?{...row,details:{...row.details,models:prev.details.models}}:row;
+          })};
+        }
+      }
+      const nextArchiveIds=new Set((value.accounts||[]).filter(row=>row.apiArchive===true).map(row=>row.id));
+      if(old?.activeId!==value.activeId||previous?.accountKey!==login?.accountKey){
+        for(const id of [...this.expandedModels])if(!nextArchiveIds.has(id))this.expandedModels.delete(id);
+      }else if(!login&&this.expandedModels.has(value.activeId)&&!value.accounts?.find(row=>row.id===value.activeId)?.details?.models&&!this.busy)this.expandedModels.delete(value.activeId);
+      for(const id of [...this.expandedModels])if(id!==value.activeId&&!nextArchiveIds.has(id))this.expandedModels.delete(id);
+    }
+    const previousRevision=old?.apiArchiveRevision;
+    this.value=value;
+    if(old?.apiArchiveScan&&this.importId&&!this.archiveCandidate(this.importId))this.resetForm();
+    if(this.hasApiArchive(value)&&this.kind.value!=='api'&&!this.importId){this.kind.value='api';this.kind.onchange?.();}
+    if(this.editId&&!this.archiveRow(this.editId,value)&&value.readOnlySnapshot===true)this.resetForm();
+    else if(previousRevision&&value.apiArchiveRevision&&previousRevision!==value.apiArchiveRevision&&this.apiEditor?.draftLoading)this.clearModels?.();
+    if(this.renameId&&!this.renameForm.hidden&&value.readOnlySnapshot===true&&!this.archiveRow(this.renameId,value))this.renameForm.hidden=true;
+    if(!value.resetDynamicEnabled)this.globalResetRefreshIntent=null;
+    this.finishGlobalResetRefresh(value.globalReset);
+    if(old&&(old.activeId!==value.activeId||old.current?.kind!==value.current?.kind||old.current?.name!==value.current?.name||old.switch?.phase!==value.switch?.phase))this.onChanged(value);
+    this.onUpdate(value);this.render();
+  }
   clear(){clearTimeout(this.resetMidnightTimer);this.resetMidnightTimer=null;this.globalResetRefreshIntent=null;this.globalResetMessage='';this.globalResetKey=null;this.globalReset.hidden=true;this.resetDialog?.close();clearTimeout(this.timer);this.generation++;this.clearModels?.();this.value=null;this.scannedSource=null;this.scanSelection='';this.loading=false;this.busy=false;this.readFailed=false;this.resumePending=false;this.operationError=false;this.modelBoxes.clear();this.error.textContent='';this.rows.replaceChildren();this.sshHosts.replaceChildren();this.sshHosts.hidden=true;this.desktopRuntime.hidden=true;}
   requestId(){
     if(typeof crypto.randomUUID==='function')return crypto.randomUUID();
@@ -453,6 +620,18 @@ class AccountsPanel {
     const h=[...bytes].map(x=>x.toString(16).padStart(2,'0')).join('');return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);
   }
   async choose(row){
+    if(this.value?.nativeCodexFiles){
+      if(!this.canSelectNative(row))return;
+      const prompt=this.value.scope==='profile'?'确认此配置的所有任务已结束，并切换此配置的 Codex 接入？':'确认所有任务已结束，并切换此电脑的 Codex Desktop 与 CLI 共用接入？';
+      const drain=this.value.nativeLiveApi&&row.nativeDrainTarget===true;
+      let caution='切换完成前请保持 Codex 关闭。';
+      if(drain)caution='将正常退出空闲的共享 CLI 服务，连接会断开。请等切换完成后再打开 Codex。';
+      if(!window.confirm(this.text(prompt)+'\n'+this.text(caution)+'\n'+row.name))return;
+      const request={action:'switch',id:row.id,confirmed:true,tasksConfirmed:true,syncLocalCli:true,sharedDaemonConfirmed:true};
+      if(drain)request.drainConfirmed=true;
+      if(!await this.perform(request))await this.refresh();
+      return;
+    }
     const receipt=this.value?.switch;
     if(receipt?.operation==='cliAuth'&&receipt.phase==='authUnknown'&&receipt.targetId===row.id){
       await this.perform({action:'switch',id:row.id,requestId:receipt.requestId,confirmed:true,tasksConfirmed:true});this.refresh();return;
@@ -469,7 +648,7 @@ class AccountsPanel {
     this.reminders.append(this.node('p','额度提醒通过已启用的手机和第三方通知发送。','account-muted'));
     const labels={globalReset:'重置动态提醒',lowQuota:'额度不足 10% 时提醒',quotaReset:'确认额度恢复后提醒',quotaDetails:'在锁屏和第三方通知中显示账号别名与额度明细',resetExpiry:'重置卡到期前 24 小时提醒',subscriptionExpiry:'订阅周期截止前 7／3／1 天提醒',desktopUpdate:'Codex Desktop 新版本提醒'};
     for(const [key,label] of Object.entries(labels)){if(value.scope==='profile'&&key==='desktopUpdate')continue;
-      const wrap=this.node('label',undefined,'account-reminder'),input=document.createElement('input');input.type='checkbox';input.checked=!!value.reminders?.[key];input.disabled=this.busy;
+      const wrap=this.node('label',undefined,'account-reminder'),input=document.createElement('input');input.type='checkbox';input.checked=!!value.reminders?.[key];input.disabled=this.busy||value.readOnlySnapshot===true;
       input.onchange=()=>this.perform({action:'reminders',preferences:{[key]:input.checked}});wrap.append(input,this.node('span',label));
       (key==='desktopUpdate'&&this.desktopUpdateReminder||this.reminders).append(wrap);
     }
@@ -481,7 +660,7 @@ class AccountsPanel {
     if(update.installation?.state==='verified'){const installed=this.node('p',undefined,'account-muted');installed.textContent=this.text('已核验电脑端安装版本已更新')+' · '+update.installation.previousBuild+' → '+update.installation.currentBuild;this.updates.append(installed);}
     if(update.message)this.updates.append(this.node('p',update.message,'account-muted'));
     if(update.checkedAt)this.updates.append(this.node('small',this.text('检查于：')+new Date(update.checkedAt*1000).toLocaleString(BridgeI18n.locale()),'account-muted'));
-    const checking=['checking','requesting'].includes(update.state),denied=!this.desktop&&(value.canManageDesktop??value.canSwitch)===false;
+    const checking=['checking','requesting'].includes(update.state),denied=value.readOnlySnapshot===true||!this.desktop&&(value.canManageDesktop??value.canSwitch)===false;
     const updateActions=this.node('div',undefined,'account-actions');this.updates.append(updateActions);
     const check=this.button('查看 Codex 新版本',()=>this.perform({action:'checkDesktopUpdate'}));check.disabled=this.busy||checking||denied;updateActions.append(check);
     if(update.canRequest&&update.currentBuild){const request=this.button('打开电脑端更新窗口',()=>{
@@ -506,7 +685,7 @@ class AccountsPanel {
   }
   notify(message){this.globalResetMessage=message;this.globalResetKey=null;this.renderGlobalReset();}
   refreshGlobalReset(){
-    if(this.busy||this.loading||this.globalResetRefreshIntent||this.value?.globalReset?.refresh?.checking)return;
+    if(!this.canRefreshReset()||this.busy||this.loading||this.globalResetRefreshIntent||this.value?.globalReset?.refresh?.checking)return;
     this.globalResetMessage='';this.globalResetRefreshIntent={baseline:this.value?.globalReset?.refresh?.id||0,id:null,instanceId:this.value?.globalReset?.refresh?.instanceId};
     this.globalResetKey=null;this.renderGlobalReset();return this.refresh(true);
   }
@@ -604,22 +783,26 @@ class AccountsPanel {
     const value=this.value;if(!value)return;
     this.renderGlobalReset();
     this.renderSshHosts();
-    const external=value.management?.external===true;
+    const external=value.management?.external===true,readOnlySnapshot=value.readOnlySnapshot===true;
     this.switchHint.hidden=external;
     this.switchHint.textContent=this.text(value.scope==='profile'?'此配置的账号与默认 Codex 独立；切换仅作用于此配置。':'此电脑的 Codex Desktop 与 CLI 共用接入；桌面运行时切换会重启桌面应用。');
+    if(value.nativeCodexFiles){
+      const hint=value.nativeLiveApi?'切换前需确认正常退出空闲的共享 CLI 服务，连接会断开。':'切换完成前请保持 Codex 关闭。';
+      this.switchHint.textContent=this.text(value.nativeSwitchBlocker||hint);
+    }
     this.toolsTitle.textContent=this.text(value.scope==='profile'?'账号提醒':'提醒与 Codex Desktop 更新');
     this.updates.hidden=value.scope==='profile';
     if(this.desktopSettings)this.desktopSettings.hidden=value.scope==='profile';
-    if(this.recover)this.recover.hidden=value.scope==='profile'||external||value.switch?.phase!=='interrupted';
+    if(this.recover)this.recover.hidden=external||(!this.canRecoverNative()&&(value.scope==='profile'||value.switch?.phase!=='interrupted'));
     this.tools.hidden=value.scope==='wsl';
     this.managementNotice.textContent=[value.scopeLabel,value.scope==='profile'?value.codexHome:'',this.text(value.management?.reason||'')].filter(Boolean).join(' · ');this.managementNotice.hidden=!external&&value.scope!=='profile';
-    if(this.managementMode){this.managementMode.value=value.management?.mode||'auto';this.managementMode.disabled=this.busy;}
+    if(this.managementMode){this.managementMode.value=value.management?.mode||'auto';this.managementMode.disabled=this.busy||readOnlySnapshot;}
     const phase=value.switch?.phase||'idle',labels={idle:'请选择已保存的接入',preparing:'正在准备账号',stopping:'正在退出 Codex 桌面应用',applying:'正在应用接入配置',starting:'正在启动 Codex 桌面应用',verifying:'正在核验账号与桌面连接',authUnknown:'账号同步结果待核验',complete:'切换完成',restoring:'正在恢复原接入',restored:'已恢复原接入',failed:'切换未完成',interrupted:'需要在桌面端恢复原接入'};
     const switching=!['idle','complete','restored','failed'].includes(phase);
     const runtime=value.desktopRuntime||{};this.desktopRuntime.hidden=runtime.supported!==true||value.scope==='profile';
     const preparation=runtime.preparation||{};
     this.resumeRuntime=runtime.disabled===true&&runtime.liveRestore===true;
-    this.runtimeStatus.textContent=this.text(runtime.error||(runtime.disabled?'桌面 App 接管已解除，不会自动重新准备连接。完全退出并重开 Codex 后生效。':({ready:'原生侧聊连接已准备好',checking:'正在自动检查原生侧聊连接',preparing:'正在自动准备原生侧聊连接',waiting:'等待桌面空闲后自动准备；现有聊天可继续使用',failed:'自动准备未完成，请重新准备连接'}[preparation.state])||(runtime.configured?'已保存原生连接设置；由网关启动 App 时生效。':'网关启动时会自动准备原生侧聊连接。')))+(preparation.reason?' · '+this.text(preparation.reason):'');
+    this.runtimeStatus.textContent=this.text(runtime.error||runtime.statusText||(runtime.disabled?'桌面 App 接管已解除，不会自动重新准备连接。完全退出并重开 Codex 后生效。':({ready:'原生侧聊连接已准备好',checking:'正在自动检查原生侧聊连接',preparing:'正在自动准备原生侧聊连接',waiting:'等待桌面空闲后自动准备；现有聊天可继续使用',failed:'自动准备未完成，请重新准备连接'}[preparation.state])||(runtime.configured?'已保存原生连接设置；由网关启动 App 时生效。':'网关启动时会自动准备原生侧聊连接。')))+(preparation.reason?' · '+this.text(preparation.reason):'');
     const missingLauncher=preparation.launcherMissing===true&&!runtime.disabled&&!runtime.error;
     if(missingLauncher)this.runtimeStatus.textContent=this.text('本次 Codex 未加载接入组件，请核对桌面任务后初始化连接。')+
       (preparation.reason?' '+this.text(preparation.reason):'');
@@ -635,12 +818,13 @@ class AccountsPanel {
       const loaded=({loaded:'本次 Codex 已加载接入组件。','not-loaded':'接入组件尚未加载；下次启动 Codex 时生效。',starting:'正在加载 Codex 接入组件。',unavailable:'本次 Codex 接入尚未核验，请检查连接状态。'})[runtime.currentLaunch.state];
       if(loaded){this.runtimeRegistration.hidden=false;this.runtimeRegistration.textContent+=' '+this.text(loaded);}
     }
-    const blocked=this.busy||switching||(!this.desktop&&value.canManageDesktop===false);
+    const blocked=this.busy||switching||(runtime.localDesktop===true?!this.desktop||runtime.canManage!==true:readOnlySnapshot||(!this.desktop&&value.canManageDesktop===false));
     const repair=registrationError||registration?.state==='failed'||runtime.currentLaunch?.state==='not-loaded';
     this.initializeRuntime.textContent=this.text(runtime.disabled?'重新启用原生连接':repair&&preparation.state==='ready'?'修复自动接入':'重新准备连接');
-    this.initializeRuntime.hidden=!runtime.disabled&&!runtime.error&&preparation.state==='ready'&&!repair;
+    this.initializeRuntime.hidden=runtime.initializationSupported===false||!runtime.disabled&&!runtime.error&&preparation.state==='ready'&&!repair;
     this.initializeRuntime.disabled=blocked||this.initializeRuntime.hidden||(!runtime.disabled&&['preparing','checking','waiting'].includes(preparation.state));
-    this.forceInitializeRuntime.hidden=runtime.disabled===true||preparation.state==='ready'||!(value.switch?.operation==='desktopRuntime'&&phase==='failed'&&value.switch?.taskStateUnavailable===true||preparation.state==='waiting'&&preparation.taskStateUnavailable===true);
+    this.forceInitializeRuntime.hidden=runtime.initializationSupported===false||(runtime.localDesktop===true?!runtime.initializationConfirmation?.token:runtime.disabled===true||preparation.state==='ready'||!(value.switch?.operation==='desktopRuntime'&&phase==='failed'&&value.switch?.taskStateUnavailable===true||preparation.state==='waiting'&&preparation.taskStateUnavailable===true));
+    this.forceInitializeRuntime.textContent=this.text(runtime.localDesktop===true?'确认正常退出并初始化':'强制继续初始化');
     this.forceInitializeRuntime.disabled=blocked||this.forceInitializeRuntime.hidden;
     this.releaseRuntime.hidden=runtime.releaseSupported!==true||runtime.disabled===true||runtime.configured!==true;
     this.releaseRuntime.disabled=blocked;
@@ -655,49 +839,57 @@ class AccountsPanel {
     else if(value.switch?.cliSync?.status==='failed')this.status.textContent+=' · '+this.text('桌面已切换；本机 CLI 核验失败：')+this.text(value.switch.cliSync.error||'请检查接入');
     else if(value.switch?.cliSync?.status==='shared-config-unverified')this.status.textContent+=' · '+this.text('共享配置已变更，本机 CLI 尚未核验');
     this.status.hidden=!value.switch?.error&&(['complete','restored'].includes(phase)||(phase==='idle'&&value.current?.status==='ready'));
-    const current=value.current;
-    (this.currentLabel||this.current).textContent=this.text('当前接入：')+(current?.status==='ready'?(current.kind==='signedOut'?this.text('Codex 未登录'):current.name+(current.id||current.kind==='external'?'':this.text('（未保存到列表）'))):this.text(current?.status==='checking'?'正在识别…':'暂未识别'));
+    const current=value.current;(this.currentLabel||this.current).textContent=this.text('当前接入：')+(current?.status==='ready'?(current.kind==='signedOut'?this.text('Codex 未登录'):current.name+(current.id||current.kind==='external'?'':this.text('（未保存到列表）'))):this.text(current?.status==='checking'?'正在识别…':'暂未识别'));
+    const configured=this.hasNativeTicket()&&(value.nativeLiveApi?value.accounts.find(row=>row.nativeSelected):this.archiveRow(value.activeId));
+    if(configured)(this.currentLabel||this.current).textContent=this.text('当前配置：')+configured.name;
     if(this.saveCurrent){
-      const canSave=!external&&!value.readOnly&&!!value.managementRevision&&current?.status==='ready';
+      const canSave=!external&&!value.readOnly&&!readOnlySnapshot&&!!value.managementRevision&&current?.status==='ready';
       this.saveCurrent.hidden=!canSave||!['api','chatgpt'].includes(current.kind)||!!current.id||!!value.activeId;
       this.saveLogin.hidden=!canSave||current.kind!=='api'||!value.loginAccount?.transient||!value.loginAccount.accountKey;
       this.saveLogin.disabled=this.saveCurrent.disabled=this.busy||switching||['starting','waiting'].includes(value.enrollment?.phase);
     }
-    this.currentReset.hidden=!this.onReset||current?.kind!=='chatgpt'||!!value.activeId;this.currentReset.disabled=this.busy||switching;
+    this.currentReset.hidden=!this.onReset||current?.kind!=='chatgpt'||!!value.activeId;this.currentReset.disabled=this.busy||switching||readOnlySnapshot;
     this.blocked.replaceChildren();for(const row of value.blockers||[]){const line=this.node('p');line.textContent=this.text(({approval:'待确认',running:'运行中',queued:'排队中',unknown:'发送结果未确认'})[row.reason]||'运行中')+' · '+row.title;if(row.reason==='unknown'&&row.submissionId){
       const ignore=this.button('忽略',()=>{if(window.confirm(this.text('忽略只会移除未确认提示，不会撤回或重发消息。请先检查聊天记录。')))return this.perform({action:'ignoreSubmission',threadId:row.id,submissionId:row.submissionId,host:row.host||'local'});});
-      ignore.disabled=this.busy||switching;line.append(ignore);
+      ignore.disabled=this.busy||switching||readOnlySnapshot;line.append(ignore);
     }this.blocked.append(line);}
     this.refreshButton.disabled=this.loading;this.renderTools();const cards=[];
     if(!this.accountRows().length&&!external)cards.push(this.node('p','尚未添加账号。请在电脑端添加官方账号或自定义 API。'));
     for(const row of [...this.accountRows()].sort((a,b)=>Number(b.id===value.loginAccount?.id)-Number(a.id===value.loginAccount?.id)||Number(b.id===value.activeId)-Number(a.id===value.activeId))){
-      const card=this.node('section',undefined,'account-bucket'),active=value.activeId===row.id;card.accountRowId=row.id;
+      const card=this.node('section',undefined,'account-bucket'),active=value.nativeLiveApi?row.nativeSelected===true:value.activeId===row.id;card.accountRowId=row.id;
       if(active)card.classList.add('is-current');
       const actions=this.node('div',undefined,'accounts-card-footer');
       const identity=this.node('div',undefined,'accounts-identity'),name=this.node('div',undefined,'accounts-name');
-      const heading=this.node('h3');heading.textContent=row.name;const title=this.node('div',undefined,'accounts-name-heading');title.append(heading);
+      const heading=this.node('h3');heading.textContent=row.nativeAccount?this.text(row.name):row.name;const title=this.node('div',undefined,'accounts-name-heading');title.append(heading);
       if(row.quotaNumber)title.append(this.node('span',QuotaDisplay.accountNumber(row),'accounts-plan'));
       if(row.id===value.loginAccount?.id)title.append(this.node('span','已登录','accounts-plan'));
       if(row.kind==='chatgpt'){
         identity.classList.add('accounts-official');
         if(row.details?.usage?.planType||row.planType)title.append(this.node('span',row.details?.usage?.planType||row.planType,'accounts-plan'));
       }
-      name.append(title,this.node('p',row.kind==='chatgpt'?(row.email||this.text('官方 ChatGPT 账号')):(row.baseUrl+' · '+row.model),'account-muted'));
+      const detail=row.kind==='chatgpt'?(row.email||this.text('官方 ChatGPT 账号')):[row.baseUrl||row.provider,row.model].filter(Boolean).join(' · ');
+      name.append(title,this.node('p',detail,'account-muted'));
       if(row.kind==='chatgpt')this.accountSubscription(name,row);
       identity.append(name);this.accountUsage(identity,row,title);card.append(identity);
       if(row.kind==='chatgpt')this.accountReset(card,row,switching);
-      if(this.desktop&&row.transient&&!this.saveLogin.hidden&&row.id===value.loginAccount.id)actions.append(this.saveLogin);
-      if(!row.transient){const verifyAuth=value.switch?.operation==='cliAuth'&&phase==='authUnknown'&&value.switch.targetId===row.id;const choose=this.button(verifyAuth?'核验账号同步':active?'当前接入':'切换到此接入',()=>this.choose(row));choose.disabled=this.busy||switching&&!verifyAuth||active||external||(!this.desktop&&value.canSwitch===false);actions.append(choose);}
+      if(this.desktop&&row.transient&&this.saveLogin&&!this.saveLogin.hidden&&row.id===value.loginAccount.id)actions.append(this.saveLogin);
+      if(!row.transient){
+        const verifyAuth=value.switch?.operation==='cliAuth'&&phase==='authUnknown'&&value.switch.targetId===row.id;
+        const choose=this.button(verifyAuth?'核验账号同步':active?'当前接入':'切换到此接入',()=>this.choose(row));
+        choose.disabled=this.busy||switching&&!verifyAuth||active||external||(readOnlySnapshot&&!this.canSelectNative(row))||(!this.desktop&&value.canSwitch===false);
+        actions.append(choose);
+      }
 
       if(this.cliAccess&&row.kind==='api'&&!row.transient){
-        if(!active){const edit=this.button('修改',()=>{this.apiDetails.open=true;this.cliAccess.edit('codex',row);});edit.disabled=this.busy||switching||this.cliAccess.busy;actions.append(edit);}
-        for(const [label,action] of [['查看上游模型','models'],['测试模型接口','test']]){const probe=this.button(label,()=>{this.apiDetails.open=true;return this.cliAccess.probe(row,action);});probe.disabled=this.busy||switching||this.cliAccess.busy;actions.append(probe);}
+        if(!active){const edit=this.button('修改',()=>{this.apiDetails.open=true;this.cliAccess.edit('codex',row);});edit.disabled=this.busy||switching||readOnlySnapshot||this.cliAccess.busy;actions.append(edit);}
+        for(const [label,action] of [['查看上游模型','models'],['测试模型接口','test']]){const probe=this.button(label,()=>{this.apiDetails.open=true;return this.cliAccess.probe(row,action);});probe.disabled=this.busy||switching||readOnlySnapshot||this.cliAccess.busy;actions.append(probe);}
       }
       if(this.desktop&&!row.transient){
+        const rowWritable=!readOnlySnapshot||this.isEditableArchiveRow(row,value);
         const edit=this.button(row.kind==='chatgpt'?'重新登录':'修改',()=>{this.resetForm();this.editId=row.id;this.addDetails.open=true;this.name.input.value=row.name;this.kind.value=row.kind;this.kind.disabled=true;this.kind.onchange();this.url.input.value=row.baseUrl||'';this.model.input.value=row.model||'';this.key.input.value='';this.name.input.focus();});
-        edit.hidden=active||row.kind==='api'&&!!this.cliAccess;edit.disabled=this.busy||switching||active;
-        const rename=this.button('重命名',()=>{this.renameId=row.id;this.renameName.input.value=row.name;this.renameForm.hidden=false;this.renameName.input.focus();});rename.disabled=this.busy||switching;
-        const remove=this.button('删除',()=>{if(window.confirm(this.text('删除此账号档案？')+'\n'+row.name))this.perform({action:'delete',id:row.id});});remove.hidden=active;remove.disabled=this.busy||switching||active;
+        edit.hidden=active||row.kind==='api'&&!!this.cliAccess;edit.disabled=this.busy||switching||active||!rowWritable;
+        const rename=this.button('重命名',()=>{this.renameId=row.id;this.renameName.input.value=row.name;this.renameForm.hidden=false;this.renameName.input.focus();});rename.disabled=this.busy||switching||!rowWritable;
+        const remove=this.button('删除',()=>{if(window.confirm(this.text('删除此账号档案？')+'\n'+row.name))return this.perform({action:'delete',id:row.id});});remove.hidden=active;remove.disabled=this.busy||switching||active||!rowWritable;
         actions.append(edit,rename,remove);
       }
       card.append(actions);this.accountActions(card,row,actions);
@@ -708,15 +900,24 @@ class AccountsPanel {
       }));
       cards.push(card);
     }
-    if(!this.desktop&&value.canSwitch===false&&!external)cards.push(this.node('p','免密访问不能切换账号，请在桌面端操作'));
+    if(!this.desktop&&!readOnlySnapshot&&value.canSwitch===false&&!external)cards.push(this.node('p','免密访问不能切换账号，请在桌面端操作'));
     this.reconcileRows(cards);
     if(this.quotaNotice&&value)QuotaDisplay.revealNotice(this,this.accountRows());
     if(this.desktop){
-      this.scanDesktop.disabled=this.busy||switching;this.renameSave.disabled=this.busy||switching;this.scanButton.disabled=this.busy||switching;this.modelsButton.disabled=this.busy||switching||!!this.apiEditor?.draftLoading;this.submit.disabled=this.busy||switching||!!this.apiEditor?.draftLoading;
+      const apiArchiveEditable=this.hasApiArchive(value),formReadOnly=readOnlySnapshot&&!apiArchiveEditable;
+      const renameReadOnly=readOnlySnapshot&&!(apiArchiveEditable&&this.archiveRow(this.renameId,value));
+      for(const option of this.kind.options||[])if(option.value==='chatgpt')option.disabled=readOnlySnapshot&&apiArchiveEditable;
+      if(readOnlySnapshot&&apiArchiveEditable&&this.kind.value!=='api'){this.kind.value='api';this.kind.onchange?.();}
+      const scanDisabled=this.busy||switching||(readOnlySnapshot&&!this.hasArchiveScan());
+      if(this.desktopProgram)this.desktopProgram.update();
+      else this.scanDesktop.disabled=this.saveDesktop.disabled=this.executable.input.disabled=this.busy||switching||readOnlySnapshot;
+      this.renameSave.disabled=this.busy||switching||renameReadOnly;this.scanButton.disabled=scanDisabled;this.modelsButton.disabled=this.busy||switching||formReadOnly||!!this.apiEditor?.draftLoading;this.submit.disabled=this.busy||switching||formReadOnly||!!this.apiEditor?.draftLoading;
+      this.scanSource.input.disabled=scanDisabled;this.scanChoice.disabled=scanDisabled;this.renameName.input.disabled=renameReadOnly;
+      this.name.input.disabled=formReadOnly;this.kind.disabled=formReadOnly||(readOnlySnapshot&&apiArchiveEditable)||!!this.importId||this.editId!==null;this.url.input.disabled=formReadOnly||!!this.importId;this.key.input.disabled=formReadOnly||!!this.importId;this.model.input.disabled=formReadOnly;
       const candidates=this.scanCandidates();this.scanChoice.replaceChildren();this.scanChoice.hidden=candidates.length<2;
       const choose=this.node('option','选择要保存的配置');choose.value='';this.scanChoice.append(choose);
       for(const row of candidates){const option=this.node('option');option.value=row.id;option.textContent=row.name;this.scanChoice.append(option);}this.scanChoice.value=this.scanSelection||'';
-      this.saveScanButton.disabled=this.busy||switching||!candidates.some(row=>row.id===this.scanSelection);
+      this.saveScanButton.disabled=scanDisabled||!candidates.some(row=>row.id===this.scanSelection);
       this.scanSource.input.placeholder=value.codexHome||this.configurationPlaceholder||this.text('留空使用当前 Codex 数据目录');this.scanRows.replaceChildren();
       if(value.discovery){const scan=value.discovery;const source=this.node('p',undefined,'account-muted');source.textContent=scan.source||'';this.scanRows.append(source);
         if(scan.notice)this.scanRows.append(this.node('p',scan.notice,'account-muted'));
@@ -724,11 +925,14 @@ class AccountsPanel {
         for(const row of scan.candidates){const card=this.node('section',undefined,'account-bucket'),heading=this.node('h3');heading.textContent=row.name;
           const detail=this.node('p',undefined,'account-muted');detail.textContent=row.email||[row.baseUrl,row.model].filter(Boolean).join(' · ');card.append(heading,detail);
           if(row.reason)card.append(this.node('p',row.reason,'account-muted'));
-          const button=this.button(row.imported?'已导入':row.kind==='api'?'选择并导入':'导入账号',()=>this.importCandidate(row));button.disabled=this.busy||switching||row.imported||!row.canImport;
+          const button=this.button(row.imported?'已导入':row.kind==='api'?'选择并导入':'导入账号',()=>this.importCandidate(row));button.disabled=scanDisabled||row.imported||!row.canImport||(readOnlySnapshot&&row.kind!=='api');
           card.append(button);this.scanRows.append(card);}
       }
-      if(document.activeElement!==this.executable.input&&!this.executable.input.value)this.executable.input.value=value.desktopExecutable||'';
-      this.recover.disabled=this.busy||external||phase!=='interrupted';this.submit.disabled=this.busy||switching||['starting','waiting'].includes(value.enrollment?.phase);
+      if(!this.desktopProgram&&document.activeElement!==this.executable.input&&!this.executable.input.value)this.executable.input.value=value.desktopExecutable||'';
+      const nativeRecovery=this.canRecoverNative();
+      this.recover.disabled=this.busy||external||(readOnlySnapshot&&!nativeRecovery)||phase!=='interrupted';
+      this.recover.textContent=this.text(nativeRecovery?'核对上次切换':'恢复原接入');
+      this.submit.disabled=this.busy||switching||formReadOnly||!!this.apiEditor?.draftLoading||['starting','waiting'].includes(value.enrollment?.phase);
       this.loginBox.replaceChildren();const login=value.enrollment;
       if(login){
         this.loginBox.append(this.node('p',({starting:'正在准备登录',waiting:'请在此电脑的浏览器完成官方登录',complete:'账号已添加',failed:'登录未完成，请重新添加'})[login.phase]||''));

@@ -5,7 +5,7 @@ const copy=value=>JSON.parse(JSON.stringify(value));
 const grant={required:true,active:true,expires_at:'2030-06-01T00:00:00Z',server_time:'2030-05-01T00:00:00Z'};
 const account={configured:true,enabled:true,origin:'https://relay.example.test',account_id:'account-original',gateway_id:'gateway-original',login:'original-user',entitlement:grant,entitlement_error:'',runtime:{state:'connected'},bindings:[],web_access:{allowed:false,revision:0,error:''}};
 
-function fixture(){
+function fixture(readOnlyProfiles=false){
   const events=new Map(),timers=[],calls=[],responses={};
   let document,now=Date.parse('2030-05-01T00:00:00Z'),status={configured:false,enabled:false,entitlement:null,runtime:{state:'stopped'},bindings:[]};
   // Parse just the production panel's markup; no browser, Electron or live IPC runs.
@@ -78,6 +78,7 @@ function fixture(){
   let request=respond;
   class Clock extends Date{static now(){return now;}}
   const context=vm.createContext({document,Date:Clock,URL,TextEncoder,CustomEvent:class{constructor(type){this.type=type;}},localStorage:{getItem(){return null;},setItem(){}},setTimeout:fn=>{timers.push(fn);return timers.length;},clearTimeout:id=>{if(id)timers[id-1]=null;},window:{confirm:()=>false,bridgeDesktop:{cloud:async payload=>{calls.push(copy(payload));const scope=copy(status.profiles?.find(row=>row.profile_id===payload.profile_id)||status);const value=await request(payload);return payload.action==='devices'?{origin:scope.origin,account_id:scope.account_id,gateway_id:scope.gateway_id,connection_generation:scope.connection_generation,...value}:value;}}}});
+  context.window.bridgeDesktop.cloudProfilesReadOnly=readOnlyProfiles;
   for(const file of ['web/shared/i18n.js','desktop/features/connections/cloud.js'])vm.runInContext(fs.readFileSync(path.join(root,file),'utf8'),context,{filename:file});
   const node=key=>document.querySelector('[data-cloud-'+key+']');
   const flush=()=>new Promise(resolve=>setImmediate(resolve));
@@ -674,8 +675,8 @@ test('a replaced device row cannot change permission after switching cloud accou
   assert.deepEqual(ui.calls.filter(call=>call.action!=='devices'),[]);
 });
 
-function multipleAccounts(){
-  const ui=fixture(),a={...copy(account),profile_id:'a'.repeat(64),connection_generation:1};
+function multipleAccounts(readOnlyProfiles=false){
+  const ui=fixture(readOnlyProfiles),a={...copy(account),profile_id:'a'.repeat(64),connection_generation:1};
   const b={...copy(a),profile_id:'b'.repeat(64),account_id:'second-account',login:'second-user'};
   const c={...copy(a),profile_id:'c'.repeat(64),origin:'https://custom.example.test',login:'custom-user'};
   let profiles=[a,b,c],generation=1;
@@ -705,6 +706,24 @@ function multipleAccounts(){
     async toggle(id,enabled){const node=selector('profile-enabled',id);node.checked=enabled;await node.onchange();await ui.flush();}
   };
 }
+
+test('native cloud requests bind the selected account generation and keep manual expiry retries explicit',async()=>{
+  const {ui,a,b,open,toggle}=multipleAccounts();
+  ui.context.window.bridgeDesktop.cloudGenerationBound=true;
+  await open(a.profile_id);
+  ui.calls.length=0;
+  await ui.node('refresh-entitlement').onclick();await ui.flush();
+  const expiry=ui.calls.find(call=>call.action==='entitlement');
+  assert.equal(expiry.profile_id,a.profile_id);
+  assert.equal(expiry.connection_generation,1);
+  assert.equal(expiry.manual,true);
+  await toggle(b.profile_id,false);
+  const change=ui.calls.find(call=>call.action==='set-enabled');
+  assert.equal(change.profile_id,b.profile_id);
+  assert.equal(change.connection_generation,1);
+  assert.equal(change.enabled,false);
+  assert.equal(a.connection_generation,1);
+});
 
 test('only a fresh live pairing notice opens the verified account once, without writing permissions',async()=>{
   const {ui,a,b,c,aggregate}=multipleAccounts();
@@ -854,6 +873,23 @@ test('a failed cloud toggle restores the switch and leaves other account control
   assert.equal(selector('profile-enabled',b.profile_id).disabled,false);
   assert.match(selector('profile',a.profile_id).textContent,/network_or_certificate_error/);
   assert.equal(ui.calls.filter(call=>call.action!=='devices').length,1);
+});
+
+test('Tauri scopes automatic and manual expiry checks without offering gateway writes',async()=>{
+  const {ui,a,aggregate,open,selector}=multipleAccounts(true);
+  a.enabled=false;
+  a.connection_generation=7;
+  delete a.web_access;
+  ui.update(aggregate(),'/synthetic/gateway');
+  ui.calls.length=0;
+  await open(a.profile_id);
+  assert.equal(selector('profile-enabled',a.profile_id).disabled,true);
+  assert.equal(ui.node('logout').hidden,true);
+  assert.equal(ui.node('web-state').hidden,true);
+  assert.equal(ui.node('state').textContent,'Cloud connection off on this computer');
+  await ui.node('refresh-entitlement').onclick();
+  assert.deepEqual(ui.calls,[false,true].map(manual=>({action:'entitlement',profile_id:a.profile_id,
+    dataDir:'/synthetic/gateway',connection_generation:7,manual})));
 });
 
 test('opening a disabled connection checks only its expiry and explains the local switch',async()=>{

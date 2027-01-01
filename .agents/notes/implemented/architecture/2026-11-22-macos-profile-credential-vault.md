@@ -26,6 +26,8 @@ macOS 将 SSH 密码、私钥口令、隧道令牌和 ZCode 官方登录保存�
 - [ZCode 连接选择与 API](../feature/2026-11-04-zcode-connection-choice-and-api.md)：部分替代 Mac 官方登录的 safeStorage 保存；独立链接和连接模式保持原契约。
 - Claude 手动额度与 Antigravity 原生账户的受保护数据属于原客户端，手机绑定存储属于手机原生宿主；这些记录与本网关凭据存储不同，没有被本决定取代。
 
+Rust/Tauri 的[Mac ZCode 资料容器](2026-12-29-rust-macos-zcode-profile-vault.md)复用这里的密钥格式和用途绑定，使用独立的 Rust 资料根与 SQLite 登录行；不自动读取或迁移 Electron 资料。
+
 ## 备选方案
 
 稳定签名与钥匙串 ACL 可保留更强的同用户应用隔离，但本地 Test 重编译仍可能需要逐次授权，也依赖签名分发条件。按用户选择，采用独立于应用签名的资料目录密钥。明文 JSON 更简单，但会直接暴露单独备份的凭据文件，因此仍采用认证加密。自动首次迁移可减少手动点击，却会在更新后的启动中再次弹授权，改为明确入口。

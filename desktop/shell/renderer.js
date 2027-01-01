@@ -1,5 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id),api=window.bridgeDesktop,t=BridgeI18n.t;
+const gatewayActionsAvailable=api.capabilities?.gateway??api.desktopServiceMode!=='cli-only';
+const quotaContinuationAvailable=api.desktopServiceMode!=='cli-only';
 // Tie all account operations to the profile actually displayed by the renderer.
 const clientApi={
   ...api,
@@ -9,6 +11,7 @@ const clientApi={
 };
 const quotaContinuationSetting=$('quota-continue-setting');
 let activeClientConfig=null;
+if(!quotaContinuationAvailable&&$('quota-continue-enabled'))$('quota-continue-enabled').disabled=true;
 const quotaContinuationToggle=quotaContinuationSetting?new QuotaContinuationToggle({
   input:$('quota-continue-enabled'),error:$('quota-continue-error'),status:$('quota-continue-status'),
   tasks:$('quota-continue-tasks'),exclude:(threadId,excluded)=>clientApi.accounts({action:'quotaContinuation',threadId,excluded}),
@@ -16,7 +19,7 @@ const quotaContinuationToggle=quotaContinuationSetting?new QuotaContinuationTogg
   visible:()=>!document.hidden&&activeTab==='accounts'&&activeClientConfig==='codex'
 }):null;
 if(quotaContinuationToggle){
-  const refreshQuota=()=>quotaContinuationToggle.refresh();
+  const refreshQuota=()=>quotaContinuationAvailable?quotaContinuationToggle.refresh():undefined;
   window.addEventListener('focus',refreshQuota);
   document.addEventListener('visibilitychange',refreshQuota);
   document.addEventListener('bridge-client-config',event=>{
@@ -24,7 +27,7 @@ if(quotaContinuationToggle){
     quotaContinuationSetting.hidden=activeClientConfig!=='codex';
     refreshQuota();
   });
-  setInterval(refreshQuota,10000);
+  if(quotaContinuationAvailable)setInterval(refreshQuota,10000);
 }
 let appearanceRevision=0,appearanceTheme='system';
 const appearanceButtons=[...document.querySelectorAll('[data-set-theme]')];
@@ -225,7 +228,7 @@ function updateDirty(){
   devicePage?.sync();
   refreshConnectionControls();
   renderCredentialMigration();
-  $('choose-data').disabled=saving||cloudflaredBusy||credentialMigrationBusy;
+  $('choose-data').disabled=!gatewayActionsAvailable||saving||cloudflaredBusy||credentialMigrationBusy;
 }
 function renderSaveBar(){
   const bar=$('save-bar'),hidden=!dirty||activeTab==='network';
@@ -344,7 +347,7 @@ function tab(name,deviceId){const requested=name,previous=activeTab;name=moduleN
     if(requested==='advanced'&&snapshot)void maintenance.transfer();
     window.scrollTo?.(0,0);
   }
-  if(name==='accounts')quotaContinuationToggle?.refresh();
+  if(name==='accounts'&&quotaContinuationAvailable)quotaContinuationToggle?.refresh();
   if(name==='overview')desktopOverview.refreshClients();
   desktopOverview.widgets.syncVisibility();
   if(snapshot&&name==='notifications')renderNotificationStatus(snapshot);
@@ -389,11 +392,11 @@ function renderGatewayActions(){
   }
   const running=!!snapshot?.runtime.running,starting=!running&&(startPending||Date.now()<startingUntil);
   const blocked=networkApplying||saving||cloudflaredBusy||stopPending;
-  $('start').disabled=blocked||!snapshot||running||starting;
+  $('start').disabled=!gatewayActionsAvailable||blocked||!snapshot||running||starting;
   $('start').setAttribute('aria-busy',String(starting));
-  $('stop').disabled=saving||networkApplying||!running||startPending||stopPending;
+  $('stop').disabled=!gatewayActionsAvailable||saving||networkApplying||!running||startPending||stopPending;
   $('stop').setAttribute('aria-busy',String(stopPending));
-  $('overview-workbench').disabled=!running||!snapshot.urls?.length;
+  $('overview-workbench').disabled=!gatewayActionsAvailable||!running||!snapshot.urls?.length;
   if(!snapshot)return;
   if(gatewayStartFailure&&(running||gatewayStartFailure.dataDir!==snapshot.dataDir||gatewayStartFailure.port!==snapshot.preferences.port)){
     gatewayStartFailure=null;
@@ -402,6 +405,7 @@ function renderGatewayActions(){
   const failure=running||starting?null:(gatewayStartFailure?.portOccupied?gatewayStartFailure:portFailure||gatewayStartFailure)
     ||(startingUntil?{message:'网关启动超时，请查看运行日志。'}:null);
   desktopOverview.render(snapshot,{starting,stopping:stopPending,failure,blocked});
+  if(!gatewayActionsAvailable){$('hero-port-chip').disabled=true;$('hero-fix-port').hidden=true;}
 }
 function renderNotificationStatus(value){
   const running=value.runtime.running;
@@ -541,7 +545,8 @@ $('settings').onsubmit=async event=>{
   snapshotEvent++;
   try{
     const directory=snapshot.dataDir;
-    const value=unwrapValidation(await api.save(collect(),directory));
+    const value=await confirmRestart(payload=>api.save(payload,directory),collect());
+    if(value===false)return;
     if(snapshot.dataDir!==directory)return;
     savedFields={...submitted};
     updateDirty();applySnapshot(value);
@@ -630,7 +635,7 @@ function canRetryPassword(value) {
 }
 
 async function startGateway(){
-  if(!snapshot||networkApplying||saving||cloudflaredBusy||startPending||stopPending||snapshot.runtime.running||Date.now()<startingUntil)return;
+  if(!gatewayActionsAvailable||!snapshot||networkApplying||saving||cloudflaredBusy||startPending||stopPending||snapshot.runtime.running||Date.now()<startingUntil)return;
   const dataDir=snapshot.dataDir,port=snapshot.preferences.port;
   const retry=canRetryPassword(snapshot)?passwordRetry:null;
   if(dirty&&!retry){feedback(t('请先保存配置，再启动网关。'),true);return;}
@@ -653,16 +658,17 @@ async function startGateway(){
     clearTimeout(startingTimer);
     const message=error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'');
     gatewayStartFailure={dataDir,port,message,portOccupied:error.validation?.field==='port'};
+    await refresh(true);
   }finally{
     startPending=false;
     renderGatewayActions();
   }
 }
-async function stopGateway(){if(saving||networkApplying||startPending||stopPending||!snapshot?.runtime.running)return;stopPending=true;renderGatewayActions();try{await api.stop();startingUntil=0;await refresh();}catch(e){feedback(e.message,true);}finally{stopPending=false;renderGatewayActions();}}
+async function stopGateway(){if(!gatewayActionsAvailable||saving||networkApplying||startPending||stopPending||!snapshot?.runtime.running)return;stopPending=true;renderGatewayActions();try{await api.stop();startingUntil=0;await refresh();}catch(e){feedback(e.message,true);}finally{stopPending=false;renderGatewayActions();}}
 $('start').onclick=startGateway;
 $('stop').onclick=stopGateway;
 $('overview-workbench').onclick=()=>{
-  if(!snapshot?.runtime.running)return;
+  if(!gatewayActionsAvailable||!snapshot?.runtime.running)return;
   const urls=snapshot.urls?.filter(url=>!snapshot.lanUrls?.includes(url));
   const url=urls?.find(url=>url.startsWith('https:'))||urls?.[0];
   if(!url&&snapshot.lanUrls?.length)return openNetworkPairing(snapshot.lanUrls[0]);
@@ -745,7 +751,7 @@ function renderCloudflared(){
   $('cloudflared-progress').textContent=progress?.message?t(progress.message)+(progress.total?' '+Math.floor(100*progress.received/progress.total)+'%':''):'';
   $('install-cloudflared').disabled=cloudflaredBusy||!!snapshot?.runtime.running;
   $('check-cloudflared').disabled=cloudflaredBusy;
-  $('choose-data').disabled=saving||cloudflaredBusy||credentialMigrationBusy;
+  $('choose-data').disabled=!gatewayActionsAvailable||saving||cloudflaredBusy||credentialMigrationBusy;
   renderQuickTunnelStatus();
   renderGatewayActions();
 }
@@ -776,6 +782,7 @@ $('cloudflared').oninput=()=>{renderCloudflared();updateDirty();};
 for(const id of ['ntfy-token','bark-key','pushplus-token'])secretControl($(id));
 const offEvents=api.onEvents?.(event=>{
   if(event.directory)window.CloudPanel?.directoryChanged();
+  if(event.zcodeDisconnected)desktopConnections?.zcodeOfficial?.disconnected(event.zcodeDisconnected);
   if(event.pairing){
     cloudPairingPending=true;
     if(!document.hidden){openCloudPanel();refreshCloudStatus();}
@@ -806,10 +813,12 @@ const languageButtons=[...document.querySelectorAll('[data-set-language]')];
 function syncLanguageButtons(){
   for(const button of languageButtons)button.setAttribute('aria-pressed',String(button.dataset.setLanguage===BridgeI18n.language()));
 }
+function syncNativeTitle(){if(typeof api.setTitle==='function')void api.setTitle(document.title).catch(()=>{});}
 function applyLanguage(value){
   BridgeI18n.setLanguage(value==='en'?'en':'zh');BridgeI18n.apply();if(typeof accountsPanel!=="undefined")accountsPanel?.render();
   syncLanguageButtons();
   document.title=t('Codex 手机网关');
+  syncNativeTitle();
   if(snapshot){const pending=dirty;dirty=true;render(snapshot);dirty=pending;renderConnections();if(editedConnection)renderConnectionEditor(editedConnection);else updateDirty();}
   if(lastFeedback)feedback(...lastFeedback);
   tab(activeTab==='advanced'?maintenanceView:activeTab);
@@ -824,6 +833,7 @@ for(const button of languageButtons)button.onclick=async()=>{
 };
 syncLanguageButtons();
 BridgeI18n.apply();
+syncNativeTitle();
 bindNetworkSettings();
 bindNetworkPairing();
 
@@ -844,6 +854,7 @@ const devicePage =
         $,
         t,
         feedback,
+        availableOnHost: gatewayActionsAvailable,
         formatSize: updates.formatSize,
         request: (payload) => api.devices(payload, snapshot?.dataDir),
         setWriting(writing) {
@@ -854,7 +865,7 @@ const devicePage =
         navigate: pageHeader,
         login: {
           read: () => ({
-            saved: snapshot && savedLogin(snapshot),
+            saved: gatewayActionsAvailable && snapshot && savedLogin(snapshot),
             saving,
             funnel: snapshot?.preferences.connections?.some(
               (c) => c.enabled && c.accessMode === 'tailscale' && c.tailscaleMode === 'funnel',
@@ -886,7 +897,7 @@ const devicePage =
         },
       });
 
-const claudeCliAccessPanel=typeof CliAccessPanel==='undefined'?null:new CliAccessPanel({root:$('cli-access-claude-content'),provider:'claude',read:()=>clientApi.cliAccess({action:'list'}),request:value=>clientApi.cliAccess(value)});
+const claudeCliAccessPanel=typeof CliAccessPanel==='undefined'?null:new CliAccessPanel({root:$('cli-access-claude-content'),provider:'claude',archiveOnly:!gatewayActionsAvailable,read:()=>clientApi.cliAccess({action:'list'}),request:value=>clientApi.cliAccess(value)});
 document.addEventListener('bridge-client-config',event=>{if(event.detail==='deepseek')harnessPanel?.refresh();claudeCliAccessPanel?.clear();if(event.detail==='claude'&&!$('cli-access-claude-content').hidden)claudeCliAccessPanel?.refresh();});
 let codexAccountEntry='desktop';
 document.addEventListener('bridge-client-config',event=>{const next=event.detail?.startsWith('codex:')?event.detail:'desktop';if(codexAccountEntry!==next){codexAccountEntry=next;accountsPanel?.clear();accountsPanel?.resetForm();}if(event.detail==='codex'||next!=='desktop')accountsPanel?.refresh();});
@@ -896,7 +907,7 @@ const accountsPanel=typeof AccountsPanel==='undefined'?null:new AccountsPanel({
   request:value=>clientApi.accounts({...value,entry:codexAccountEntry}),
   onUpdate:()=>{if(activeClientConfig==='codex'&&window.GatewayLayout?.settings?.cliOnly)desktopConnections?.renderClientHeader?.();},
 });
-window.GatewayLayout?.settings?.mountCodex(accountsPanel,quotaContinuationSetting);
+window.GatewayLayout?.settings?.mountCodex(accountsPanel,quotaContinuationSetting,desktopConnections);
 window.GatewayLayout?.settings?.mountClaudeCli(claudeCliAccessPanel);
 
 let wslAccountsLoading;

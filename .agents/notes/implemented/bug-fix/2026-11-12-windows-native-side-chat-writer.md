@@ -2,7 +2,7 @@
 
 Status: implemented
 
-utility host 进程拓扑及新增控制端点见[宿主进程与旧 IPC 并存](2026-11-21-hosted-codex-desktop.md)；旧版的本篇路径保持，新版 Windows 成品仍需单独实测。
+utility host 进程拓扑及控制端点见[宿主进程与旧 IPC 并存](2026-11-21-hosted-codex-desktop.md)。本机 hosted-only 连接现行规则见[移除旧本机 Codex Desktop IPC 兼容](../simplification/2026-12-17-codex-desktop-retire-legacy-local-ipc.md)：旧版 `codex-ipc` 不再作为该 writer 的替代入口；新版 Windows 成品仍需单独实测。
 
 ## 问题
 

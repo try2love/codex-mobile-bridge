@@ -80,6 +80,24 @@ test('opaque provider IDs and archive capability stay isolated',async()=>{
  await menu.archive();assert.equal(ui.requests[0].body.sessionId,chat.id);assert.equal(ui.requests[0].url,'/api/desktop-sessions/deepseek/archive');
  assert.equal(ui.context.sessionMenuContext({...chat,capabilities:{}},'claude').archive,undefined);
 });
+test('Harness archive and restore require the current detail revision',async()=>{
+ const ui=fixture(),chat={...ui.row('harness',1),access:{gateway:'rust'}};
+ const sessions=ui.context.desktopSessions;
+ Object.assign(sessions,{provider:'deepseek',sid:chat.id,backToList(){},
+   state:{controlRevision:'bound',capabilities:{archive:true}}});
+ const menu=ui.context.sessionMenuContext(chat,'deepseek');
+ sessions.state.controlRevision='changed';
+ await assert.rejects(menu.archive(),/聊天已变化/);
+ assert.equal(ui.requests.length,0);
+ await ui.context.sessionMenuContext(chat,'deepseek').archive();
+ assert.equal(ui.requests[0].body.expectedState,'changed');
+ assert.equal(ui.requests[0].body.disconnect,true);
+ sessions.state={archived:true,controlRevision:'archived',capabilities:{unarchive:true}};
+ await ui.context.sessionMenuContext(chat,'deepseek').archive();
+ assert.equal(ui.requests[1].body.expectedState,'archived');
+ assert.equal(ui.requests[1].body.archived,false);
+ assert.equal(ui.requests[1].body.disconnect,undefined);
+});
 test('restoring an archived session never requests disconnect',async()=>{
  const ui=fixture();await ui.context.sessionMenuContext({...ui.row('a',1),archived:true}).archive();
  assert.equal(ui.requests[0].body.archived,false);assert.equal(ui.requests[0].body.disconnect,undefined);
@@ -90,24 +108,23 @@ test('account change invalidates a captured menu; read-only sources omit rename 
  ui.context.sessionAccess=()=>({canConfigure:false,canEditMessages:false});
  const restricted=ui.context.sessionMenuContext(ui.row('a',1));assert.equal(restricted.rename,undefined);assert.equal(restricted.fork,undefined);
 });
-test('CLI network handler preserves local home request fields and never opens SSH account recovery',async()=>{
- for(const host of ['local','codex:'+ 'a'.repeat(32)]){
-  const ui=fixture(),chat={...ui.row('cli-native',1),host,access:{source:'cli'}};
-  const menu=ui.context.sessionMenuContext(chat),body={action:'force',confirmed:true,generation:'verified',operationId:null,requestId:'new-request'};
-  await menu.cliNetwork(body);assert.equal(ui.requests[0].url,`/${host}/cli-native/cli-network`);assert.equal(ui.requests[0].body,body);assert.equal(ui.requests.length,1);
+test('Codex CLI and IDE menus preserve the release target without offering retired recovery',()=>{
+ for(const host of ['local','codex:'+'a'.repeat(32),'ssh:fixture']){
+  for(const source of ['cli','ide']){
+   const ui=fixture(),chat={...ui.row('native',1),host,access:{source,gateway:'rust'}};
+   const menu=ui.context.sessionMenuContext(chat);
+   assert.equal(menu.cliNetwork,undefined);
+   assert.equal(ui.requests.length,0);
+   menu.releaseCli();
+   assert.equal(ui.requests.length,1);
+   assert.equal(ui.requests[0].action,'cli-connections-open');
+   assert.deepEqual({...ui.requests[0].target},{provider:'codex',sessionId:'native',host});
+  }
  }
- const ui=fixture();assert.equal(ui.context.sessionMenuContext({...ui.row('remote-cli',1),host:'ssh:fixture',access:{source:'cli'}}).cliNetwork,undefined);
 });
 test('CLI release settings capture the active Agent and session entry preserves its exact host and identity',()=>{
  const ui=fixture();ui.context.clientNavigation.provider='claude';ui.$('cli-connections-button').onclick();assert.equal(ui.requests[0].currentClient,'claude');assert.equal(ui.requests[0].target,undefined);
  const provider='claude:'+ 'a'.repeat(32),chat={...ui.row('same-session',1),host:'ssh:server',backend:'cli'};ui.context.sessionMenuContext(chat,provider).releaseCli();assert.equal(ui.requests[1].target.provider,provider);assert.equal(ui.requests[1].target.sessionId,'same-session');assert.equal(ui.requests[1].target.host,'ssh:server');
-});
-test('CLI network handler rejects changed authentication or navigation before and after a pending request',async()=>{
- for(const change of [c=>c.csrf='other',c=>c.listIdentity='other',c=>c.currentId='other',c=>c.currentHost='other',c=>c.clientNavigation.provider='claude']){
-  const ui=fixture(),chat={...ui.row('cli-native',1),access:{source:'cli'}},menu=ui.context.sessionMenuContext(chat);let finish;
-  ui.context.api=async(url,body,_signal,current)=>{ui.requests.push({url,body});assert.equal(current(),true);return new Promise(resolve=>finish=resolve);};
-  const pending=menu.cliNetwork();change(ui.context);finish({canRecover:true,generation:'old'});await assert.rejects(pending,/连接或聊天已变化/);await assert.rejects(()=>menu.cliNetwork({confirmed:true,generation:'old'}),/连接或聊天已变化/);assert.equal(ui.requests.length,1);
- }
 });
 test('rename response for another active chat never replaces the current header',async()=>{
  const ui=fixture(),chat=ui.row('a',1);ui.context.currentId='b';ui.context.state={title:'Other'};ui.$('chat-title').textContent='Other';

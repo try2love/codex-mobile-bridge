@@ -35,7 +35,7 @@
       "entry": "mobile/android/src/io/github/try2love/codexbridge/MainActivity.java",
       "scripts": "mobile/android/src/io/github/try2love/codexbridge/MobileWebScripts.java",
       "session": "mobile/android/assets/mobile-session.js",
-      "resources": "scripts/build-mobile-android.py"
+      "resources": "rust/tools/src/bin/build-mobile-android.rs"
     },
     "androidPush": {
       "resources": "mobile/android-push/build.gradle"

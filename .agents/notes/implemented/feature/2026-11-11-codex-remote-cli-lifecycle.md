@@ -2,6 +2,8 @@
 
 Status: implemented
 
+本文记录的 Python `LinuxCliControl` SSH/WSL 生命周期接线已由 [Python Direct Codex Gateway 退役](../simplification/2026-12-18-python-direct-codex-gateway-retirement.md)一并移除；以下实现、验收与取舍是历史依据，不代表当前 Python Gateway 提供 Direct Codex 连接或生命周期控制。
+
 ## 问题
 
 SSH 的 `codex app-server proxy` 与 WSL 字节 relay 连接的是目标 home 的共享 daemon。退出代理或取消订阅不能证明 writer 已释放。Windows 网关还不能用本机路径、信号或版本门槛解释 Linux 目标。此前目标 Linux worker 已验证原生身份与单次回执，但尚未接入共享范围操作。
@@ -12,7 +14,7 @@ SSH 的 `codex app-server proxy` 与 WSL 字节 relay 连接的是目标 home �
 
 现有 `CliScope` 注入 SSH/WSL 的目标身份、只读 probe 与退出操作，沿用 `CliConnections` 的范围选择、确认、等待、取消和历史回执，不增加另一套队列或轮询器。稳定 scope 仍按 Codex、注册 host、真实目标 home、UID/user 分组；配置、进程代次与连接 token 进入单独确认摘要。
 
-`LinuxCliControl` 通过既有严格 SSH reader 或所选发行版/用户的 WSL reader，原样加载 [Linux worker](2026-11-11-linux-codex-lifecycle-worker.md)、既有身份 reader 和共享 WebSocket framing。目标端先 inspect，连接同一 canonical socket 并核验 SO_PEERCRED，只读 initialize，再 inspect 确认代次未变。返回实际 home/user/PID/出生时间/映像/socket 与该代的原生版本；配置与认证文件只返回变更摘要。initialize 不可用时，正常退出能力保持未核验，已证明的 force 身份仍可用；版本读取失败不改变物理进程身份，不阻挡新的明确 force。
+当时的 `LinuxCliControl` 通过严格 SSH reader 或所选发行版/用户的 WSL reader，原样加载 [Linux worker](2026-11-11-linux-codex-lifecycle-worker.md)、身份 reader 和共享 WebSocket framing。目标端先 inspect，连接同一 canonical socket 并核验 SO_PEERCRED，只读 initialize，再 inspect 确认代次未变。返回实际 home/user/PID/出生时间/映像/socket 与该代的原生版本；配置与认证文件只返回变更摘要。initialize 不可用时，正常退出能力保持未核验，已证明的 force 身份仍可用；版本读取失败不改变物理进程身份，不阻挡新的明确 force。该 Python 接线现已随[Direct Codex Gateway 退役](../simplification/2026-12-18-python-direct-codex-gateway-retirement.md)删除。
 
 列表只投影已有缓存，不执行目标扫描或启动 daemon。缓存刷新由明确连接或预览触发。单条及全部范围预览都展示整个 home 的影响，确认前重新核验身份、配置与连接。正常释放复用完整原生闲态检查，以显式 Linux 目标平台和 POSIX home 语义执行；停止/答复原任务仍可使用，新输入不能在等待释放期间静默派发。
 

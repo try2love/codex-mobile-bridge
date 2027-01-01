@@ -5,15 +5,17 @@ recorded separately, not a guarantee of signed push delivery. Direct LAN/HTTPS, 
 shared-relay access remain independent. No real coding-client session is created,
 resumed, or switched by cloud notification observation.
 
+> **Legacy runtime note:** The setup and IPC details below describe the Python/Electron
+> client that is retained only as migration reference. The Rust/Tauri desktop does not
+> start a separate local management worker, host an HTTP Gateway, or create a Bridge
+> named pipe or Unix socket. On Linux, only `bridge-cli` keeps a service process after its
+> interactive console exits, using a private lock/status file and pidfd rather than a
+> management socket. See [Rust client boundaries](codex-cli.md) and [Linux Rust guide](linux-rust.md)
+> for the current runtime.
+
 ## Desktop setup and approval
 
-Source desktop runs require the Python dependencies in `requirements-desktop.txt`,
-including `aiohttp`, `noiseprotocol` (imported as `noise`) and `keyring`. Install
-them in the interpreter used by `CMB_PYTHON` or the desktop's `python` executable,
-then restart the gateway. Desktop builds include these dependencies and fail
-early if they are missing in the build environment. A `cloud_dependencies_missing`
-status means the local connector could not import its runtime dependencies, not
-that the official cloud endpoint failed.
+For the Rust gateway, use the [Linux CLI](linux-rust.md) and its [account Web controls](cloud-web.md). The following desktop workflow documents the earlier release and its mobile authorization contract.
 
 After cloud IPC or Python-controller source updates, restart both the desktop
 application and gateway. Reloading only the renderer does not replace cached
@@ -313,15 +315,12 @@ full common/asms deinitialization. Ordinary direct functionality stays available
 
 ## Local validation
 
-Use an isolated Python environment containing `requirements-desktop.txt` (including
-`requirements-relay.txt`), never a production data directory. The test runner does
-not install missing dependencies; cloud encryption tests need `noiseprotocol`.
+Use a dedicated loopback fixture for the [account Web matrix](cloud-web.md).
 
 ```sh
-python -B scripts/test-backend.py --source-only -p 'test_cloud_*.py'
-python -B scripts/test-backend.py --source-only -p 'test_mobile_push.py'
+cargo test --locked -p bridge-gateway -p bridge-relay
 node --test tests/cloud-desktop.test.cjs tests/cloud-i18n.test.cjs tests/cloud-panel-ui.test.cjs
-python -B scripts/test-backend.py --source-only
+node tests/browser/cloud-transport.cjs
 npm run test:desktop
 ```
 

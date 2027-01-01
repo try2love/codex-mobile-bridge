@@ -43,6 +43,8 @@ function browser() {
     const proof = request.headers.get('X-CMB-Device');
     if (!proof) return new Response(null);
     assert.equal(request.mode, 'same-origin');
+    assert.equal(request.referrer, origin + '/');
+    assert.equal(request.referrerPolicy, 'strict-origin');
     assert.equal(request.redirect, 'error');
     const stamp = Number(proof.split('.')[2]);
     const headers = {'X-CMB-Clock':String(challenge.clock), 'X-CMB-Instance':challenge.instance};

@@ -2,13 +2,15 @@
 
 Status: implemented
 
+该 Python SSH/WSL Direct Codex worker 已由 [Python Direct Codex Gateway 退役](../simplification/2026-12-18-python-direct-codex-gateway-retirement.md)物理删除。本文保留历史身份、回执与失败模式依据，不表示当前 Gateway 仍支持此 worker。
+
 ## 问题
 
 SSH 和 WSL Codex 连接控制同一 home 的共享原生 daemon。取消订阅、关闭代理和断开传输之后，原生 writer 可能仍在。网关当前操作系统的 PID 和信号接口不能直接控制目标 Linux；传输超时也不能证明目标没有收到退出动作。已有本机身份与信号实现需要在目标端复用，同时保存可以跨 worker 进程核对的操作回执。
 
 ## 决策
 
-`bridge/platforms/linux/codex_cli_control.py` 提供 `inspect`、`dispatch` 和 `check`。目标侧原样复用 `linux/codex_daemon_env.py` 的身份 reader，额外核验 managed-daemon 角色、目标 home、executable 与 socket 的设备/inode、同用户 SO_PEERCRED。适配器负责把同一运行时已核验的版本传给 worker；正常 SIGHUP 目前限于既有 POSIX 已核验表中的 0.164.0 和 0.167.0。force 依靠已核验进程身份与明确操作模式，任务或认证配置不可读不改变其原生身份检查。
+此前 `bridge/platforms/linux/codex_cli_control.py` 提供 `inspect`、`dispatch` 和 `check`。目标侧原样复用 `linux/codex_daemon_env.py` 的身份 reader，额外核验 managed-daemon 角色、目标 home、executable 与 socket 的设备/inode、同用户 SO_PEERCRED。适配器把同一运行时已核验的版本传给 worker；正常 SIGHUP 限于既有 POSIX 已核验表中的 0.164.0 和 0.167.0。force 依靠已核验进程身份与明确操作模式，任务或认证配置不可读不改变其原生身份检查。代码与专属测试已按[Python Direct Codex Gateway 退役](../simplification/2026-12-18-python-direct-codex-gateway-retirement.md)删除。
 
 worker 在 home 下 `bridge-cli-maintenance/linux` 保存私有回执，持跨进程 flock。一次派发同时取得原生 daemon.lock，持 pidfd 再次核验原代，原子替换并 fsync 意图文件后才发一次 SIGHUP 或明确 SIGKILL。回执尚未更新就断连时保持 unknown，同 requestId 或同进程同模式的新 ID 只核对既有动作。正常排空与明确 force 有不同请求 ID，允许用户在原正常意图仍未知时另行明确 force。原 force 已存在时，后续普通意图观察该动作。
 
@@ -38,4 +40,4 @@ worker 在 home 下 `bridge-cli-maintenance/linux` 保存私有回执，持跨�
 
 ## 影响
 
-本单点提供 Linux 目标控制原语和至多一次回执。SSH / WSL adapter、作用域 UI、共享业务与账号恢复接口保持当前实现，后续独立接线。回执永久保留未知意图；身份、权限或持久化失败会保留可核对错误，不能据此默认进程空闲。真实 WSL 验收覆盖目标 Linux worker 和原生控制，尚未验证 SSH 传输或网关 adapter 的释放全链路。
+该实现当时提供 Linux 目标控制原语和至多一次回执；SSH / WSL adapter、作用域 UI、共享业务与账号恢复接口后来另行接线，并已随 Python Direct Codex 退役。历史回执设计保留未知意图，身份、权限或持久化失败不默认进程空闲。真实 WSL 验收只证明当时的目标 worker 与原生控制，不证明当前 Gateway 支持此路径。

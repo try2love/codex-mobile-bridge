@@ -61,7 +61,10 @@
     headers.set('X-CMB-Device', await sign(url, request.method));
     // Browser-created no-cors requests filter custom headers. Restrict the
     // signed request to this exact origin and reject all redirects.
-    const options = {headers, mode:'same-origin', redirect:'error', cache:'no-store'};
+    // WebKit otherwise serializes Origin as null on same-origin POST under
+    // the page's no-referrer policy. Only send the bare origin to this host.
+    const options = {headers, mode:'same-origin', redirect:'error', cache:'no-store',
+      referrer:location.origin + '/', referrerPolicy:'strict-origin'};
     const response = await network(request, options);
     const epoch = response.headers.get('X-CMB-Instance');
     const clock = Number(response.headers.get('X-CMB-Clock'));

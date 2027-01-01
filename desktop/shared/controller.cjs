@@ -15,9 +15,10 @@ function runWorker({executable,prefix=[],dataDir},action,payload){
     child.stdin.on('error',()=>{});child.stdin.end(payload===undefined?'':JSON.stringify(payload));
   });
 }
-function workerFor({packaged,resources,root,dataDir}){
-  return packaged?{executable:path.join(resources,'gateway',process.platform==='win32'?'codex-mobile-gateway.exe':'codex-mobile-gateway'),dataDir}:
-    {executable:process.env.CMB_PYTHON||(process.platform==='win32'?'python':'python3'),prefix:['-B',path.join(root,'desktop.py')],dataDir};
+// Only the historical packaged upgrade harness supplies this executable.
+function workerFor({packaged,resources,dataDir}){
+  if(!packaged)throw Error('Use the Rust desktop entrypoint.');
+  return {executable:path.join(resources,'gateway',process.platform==='win32'?'codex-mobile-gateway.exe':'codex-mobile-gateway'),dataDir};
 }
 // Match replies by operation because the gateway can return them out of order.
 function createSnapshotWorker({launch=spawn,timeout=25000}={}){
@@ -83,7 +84,7 @@ function createManagementWorker({launch=spawn,timeout=150000}={}){
   function retire(current){
     if(!current||current.retiring)return;
     current.retiring=true;
-    // Ending stdin lets Python finish its accepted operation and close local
+    // Ending stdin lets the worker finish its accepted operation and close local
     // services. Its process exit, not the UI timeout, releases ownership.
     current.child.stdin.end();
   }

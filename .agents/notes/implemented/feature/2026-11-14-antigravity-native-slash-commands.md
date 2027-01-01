@@ -25,6 +25,12 @@ Antigravity 原生客户端（Language Server）通过 `GetSlashCommands` 提供
    - `web/features/clients/desktop-sessions.js` 按当前作用域缓存原生目录，`/plan` 和 `/goal` 只在目录提供时显示。`/compact` 还需符合上下文压缩条件。仅在 `capabilities.multiSkills === true` 时允许多选。
    - 在 `relay/protocol.py` 将 Antigravity 的 `compact`、`goal` POST 动作加入 shared relay 白名单，并在 `web/shared/i18n.js` 补齐对应中英翻译。
 
+## Rust 网关
+
+[原生接入](2026-11-10-antigravity-native-integration.md)绑定当前登录和会话后，原版指令菜单与 Skill 选择器可读该会话的真实指令。目录请求使用原生会话 ID、已知项目 URI 和当前模型枚举。页面只获得名称、说明、类型与可选标识。网关在发送时重新读取目录，按名称、类型还原原生信息。重复名称会让原生指令归属不明，整次读取失败。过期 Skill、已缺失的系统指令和伪造字段都不能降级成普通消息。
+
+普通文本无需额外读取指令。斜杠前缀保留参数前的空白，同名 Skill 只发送一次。工作模式随原版输入区的本次请求传递，计划与目标使用原服务声明的系统指令，压缩按钮也走同一发送回执。原生工作流路径只在服务端使用。Windows 与 Debian 的合成服务回归核对高档位枚举同时进入查询与发送，并覆盖指令在两次请求间消失、目标与 Skill 冲突、计划消息和多级路径。独立工作模式跨设备持久化、Hook 排队以及真实客户端仍待验证。
+
 ## 备选方案
 
 - **仅在前端硬编码 `/teamwork` 等指令清单**：无法覆盖动态加载的工作流与个人/项目 Skills，且缺乏原生所需的 `slashCommand.info` 元数据（如 `type` / `workflowPath`）。改为实时读取 `GetSlashCommands` 并以 `['plan', 'goal', 'compact']` 作为未拉取完成时的菜单兜底。

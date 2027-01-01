@@ -622,7 +622,8 @@ async function readChatHistoryBatch(read,before,{known=new Set(),current=()=>tru
     try{page=await read(cursor);}catch(error){return current()?{pages,error}:{pages:[],cancelled:true};}
     if(!current())return {pages:[],cancelled:true};
     if(page.reset||pages.length&&page.epoch!==pages[0].epoch)return {pages:[],reset:page};
-    if(page.hasMore&&(!page.before||seen.has(page.before)))return {pages,stalled:true};
+    // A bounded rollout window may contain no visible rows. Only cursor progress matters.
+    if(page.hasMore&&(page.before==null||page.before===''||seen.has(page.before)))return {pages,stalled:true};
     pages.push(page);seen.add(page.before);
     if(!page.hasMore||page.rows.some(row=>!known.has(row.key??row.id)&&!chatActivityKind(row)))break;
     cursor=page.before;

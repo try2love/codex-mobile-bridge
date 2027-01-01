@@ -22,4 +22,4 @@ discovery (Bridge supplies each node's assigned identity). Application QUIC
 continues to validate the group-derived certificate fingerprint and its signature.
 
 Build: `cargo build --release --locked`. Synchronize both consumers with
-`python3 scripts/sync-vnt.py` from the desktop repository; `--check` verifies digests.
+`cargo run --locked -p bridge-tools --bin sync-vnt` from the desktop repository; `-- --check` verifies digests.

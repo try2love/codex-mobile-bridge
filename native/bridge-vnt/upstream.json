@@ -78,6 +78,7 @@
     "revision": "84bbe73e8e3d7bb7875bbbc746f1331a6103d10f",
     "sha256": {
       "aarch64-apple-darwin": "d5b48ec6089616fb6c8c356dad695d02585de25fb03bbf8dd45b2911922d1f40",
+      "x86_64-pc-windows-msvc": "0f773e22dd2caeff6e9515c56459c7ce28f4f18e0b774e07691ebcff20f9c207",
       "x86_64-unknown-linux-musl": "a62e00373e40044cc9f6ed63502962c0009a32ad3b29c48bd1df4b493bec7998"
     }
   }

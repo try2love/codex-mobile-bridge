@@ -7,7 +7,7 @@
 在仓库根目录执行：
 
 ```sh
-python3 -m http.server 8936 --bind 127.0.0.1 --directory tests/fixtures/codex-conversation-prototype
+npx http-server tests/fixtures/codex-conversation-prototype -a 127.0.0.1 -p 8936 -c-1
 ```
 
 打开 <http://127.0.0.1:8936/>。`?view=compact` 固定为窄屏预览，`?view=wide` 使用可用的窗口宽度；小于 900 px 时仍自动采用单列，避免把桌面布局挤进手机。控制栏不属于产品 UI。

@@ -19,9 +19,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.source_ref || github.sha }}
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -29,12 +26,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - uses: dtolnay/rust-toolchain@stable
       - name: Verify Harmony source contracts
         run: |
           node --test mobile/tests/resources.test.cjs tests/harmony*.test.cjs
-          python -B -m unittest discover -s tests -p test_mobile_harmony_build.py -v
+          cargo test --locked -p bridge-tools --bin build-mobile-harmony --bin ci-harmony-build --bin prepare-harmony
       - name: Build with the pinned official SDK and inspect the payload
-        run: python3 scripts/ci-harmony-build.py
+        run: cargo run --locked -p bridge-tools --bin ci-harmony-build
       - uses: actions/upload-artifact@v4
         with:
           name: mobile-HarmonyOS

@@ -1,0 +1,32 @@
+[package]
+name = "bridge-storage"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bridge-domain.workspace = true
+bridge-app.workspace = true
+anyhow.workspace = true
+base64.workspace = true
+hex.workspace = true
+hmac.workspace = true
+rand.workspace = true
+pbkdf2.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+rusqlite.workspace = true
+tempfile.workspace = true
+time = { version = "0.3", features = ["parsing"] }
+uuid.workspace = true
+url.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+aws-lc-rs = { version = "1", default-features = false, features = ["non-fips"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Storage_FileSystem"] }

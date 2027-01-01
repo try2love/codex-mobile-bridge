@@ -1,8 +1,5 @@
 'use strict';
-const {test,expect}=require('@playwright/test');
-const {spawn}=require('node:child_process');
-const {createInterface}=require('node:readline');
-const path=require('node:path');
+const {test,expect,transferTest}=require('./transfer-gateway.cjs');
 
 test.beforeEach(async({context})=>{
   // Cold/committed-cache byte comparisons disable background warming. The
@@ -32,8 +29,16 @@ function sessionSubscriptions(page){
   page.on('websocket',socket=>{
     if(new URL(socket.url()).pathname!=='/api/updates')return;
     const stream={sessions:[],closed:false,received:false};streams.push(stream);
-    socket.on('framesent',({payload})=>{if(typeof payload==='string')stream.sessions=JSON.parse(payload).specs.filter(spec=>spec.kind==='session').map(spec=>spec.id);});
-    socket.on('framereceived',()=>stream.received=true);
+    socket.on('framesent',({payload})=>{
+      if(typeof payload==='string'){
+        stream.specs=JSON.parse(payload).specs;
+        stream.sessions=stream.specs.filter(spec=>spec.kind==='session').map(spec=>spec.id);
+      }
+    });
+    socket.on('framereceived',({payload})=>{
+      const frame=JSON.parse(payload);
+      if(frame.changed?.some(index=>stream.specs?.[index]?.kind==='session'))stream.received=true;
+    });
     socket.on('close',()=>stream.closed=true);
   });
   page.on('request',request=>{if(new URL(request.url()).searchParams.get('mode')==='watch')polls.push(request.url());});
@@ -76,12 +81,8 @@ async function readCommittedSession(page,provider,id,deterministic=false){
   },{provider,id,deterministic});
 }
 
-test('a slow IndexedDB lookup falls back twice before storage resumes and preserves committed bytes',async({page,context},info)=>{
-  const root=path.resolve(__dirname,'../..');
-  const server=spawn(process.platform==='win32'?'python':'python3',['-B','tests/browser/session-transfer-http-fixture.py'],{cwd:root});
-  const lines=createInterface({input:server.stdout});
-  try{
-    const origin=await new Promise((resolve,reject)=>{lines.once('line',resolve);server.once('error',reject);});
+test('a slow IndexedDB lookup falls back twice before storage resumes and preserves committed bytes',async({page,context,transfer},info)=>{
+  const {origin}=transfer;
     await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
     await page.goto(origin);await page.locator('#username').fill('fixture');await page.locator('#password').fill('session-transfer-test-only');await page.locator('#login-button').click();
     const entry=page.locator('#sessions .session').filter({hasText:'Transfer HTTP fixture'});
@@ -132,16 +133,11 @@ test('a slow IndexedDB lookup falls back twice before storage resumes and preser
     }
     expect(evidence.committedRowsUnchanged).toBe(true);
     await info.attach('slow-indexeddb-budget',{contentType:'application/json',body:JSON.stringify(evidence)});
-  }finally{lines.close();server.kill('SIGINT');if(server.exitCode===null&&server.signalCode===null)await new Promise(resolve=>server.once('exit',resolve));}
 });
 
-test('an Android foreground chat recovers a changed process cursor without reloading the page',async({page,context})=>{
-  const root=path.resolve(__dirname,'../..');
+test('an Android foreground chat recovers a changed process cursor without reloading the page',async({page,context,transfer})=>{
+  const {origin}=transfer;
   const updates=sessionSubscriptions(page);
-  const server=spawn(process.platform==='win32'?'python':'python3',['-B','tests/browser/session-transfer-http-fixture.py'],{cwd:root});
-  const lines=createInterface({input:server.stdout});
-  try{
-    const origin=await new Promise((resolve,reject)=>{lines.once('line',resolve);server.once('error',reject);server.once('exit',code=>reject(Error('Fixture exited '+code)));});
     await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
     await page.addInitScript(()=>{
       Object.defineProperty(navigator,'userAgent',{value:navigator.userAgent+' BridgeMobile/0.1-Android'});
@@ -175,19 +171,15 @@ test('an Android foreground chat recovers a changed process cursor without reloa
     await expect.poll(updates.selected).toEqual([selected]);
     // Android can publish repeated foreground=true storage/network facts. They
     // must not continually restart recent reads or abort the current watch.
+    await page.waitForFunction(()=>!chatTimeline.sync.reading&&!chatTimeline.sync.starting);
     const before=recentReads;
     await page.evaluate(()=>{for(let i=0;i<5;i++)window.dispatchEvent(new CustomEvent('bridge-chat-foreground',{detail:{foreground:true}}));});
     await page.waitForTimeout(600);expect(recentReads).toBe(before);
     expect(updates.selected()).toEqual([selected]);
-  }finally{lines.close();server.kill();}
 });
 
-test('process metadata remains visible and native read-only status stays below chat tabs',async({page,context},info)=>{
-  const root=path.resolve(__dirname,'../..');
-  const server=spawn(process.platform==='win32'?'python':'python3',['-B','tests/browser/session-transfer-http-fixture.py'],{cwd:root});
-  const lines=createInterface({input:server.stdout});
-  try{
-    const origin=await new Promise((resolve,reject)=>{lines.once('line',resolve);server.once('error',reject);});
+test('process metadata remains visible and native read-only status stays below chat tabs',async({page,context,transfer},info)=>{
+  const {origin}=transfer;
     await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
     await page.addInitScript(()=>{
       Object.defineProperty(navigator,'userAgent',{value:navigator.userAgent+' BridgeMobile/0.1-Android'});
@@ -231,22 +223,16 @@ test('process metadata remains visible and native read-only status stays below c
     await expect(notice).toBeHidden();expect(await page.evaluate(()=>OfflineChatReader.enabled)).toBe(true);
     await page.evaluate(()=>{document.getElementById('notice-text').textContent='连接状态已变化';document.getElementById('notice').hidden=false;});
     await expect(notice).toBeVisible();
-  }finally{lines.close();server.kill();}
 });
 
-test('opening a native chat with an earlier cache cleanup loads without returning to latest',async({page,context},info)=>{
-  const root=path.resolve(__dirname,'../..');
-  const server=spawn(process.platform==='win32'?'python':'python3',['-B','tests/browser/session-transfer-http-fixture.py'],{cwd:root});
-  const lines=createInterface({input:server.stdout});
-  try{
-    const origin=await new Promise((resolve,reject)=>{
-      lines.once('line',resolve);server.once('error',reject);
-      server.once('exit',code=>reject(Error('Fixture exited '+code)));
-    });
+test('opening a native chat with an earlier cache cleanup loads without returning to latest',async({page,context,transfer},info)=>{
+  const {origin}=transfer;
     await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
     await page.goto(origin);
     await page.locator('#username').fill('fixture');await page.locator('#password').fill('session-transfer-test-only');
+    const login=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/login');
     await page.locator('#login-button').click();
+    expect((await login).status()).toBe(200);
     const entry=page.locator('#sessions .session').filter({hasText:'Transfer HTTP fixture'});
     await expect(entry).toBeVisible();
     await page.evaluate(()=>{
@@ -272,29 +258,375 @@ test('opening a native chat with an earlier cache cleanup loads without returnin
     await expect(page.locator('#status')).toHaveText(/已连接|历史记录/);
     await page.locator('#chat-details-button').click();
     await expect(page.locator('dialog.session-menu')).toBeVisible();
-  }finally{lines.close();server.kill();}
+});
+
+const harnessTest=transferTest({provider:'deepseek-control'});
+// Each native projection includes the filesystem checks before and after the
+// plugin call. A write can also have one older sync already in flight.
+const expectHarness=expect.configure({timeout:15000});
+
+async function selectHarness(page,context,transfer){
+  const {origin}=transfer;
+  await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+  const writes=[];
+  page.on('request',request=>{
+    if(request.method()==='POST'&&request.url().includes('/desktop-sessions/deepseek/')){
+      writes.push(new URL(request.url()).pathname.split('/').pop());
+    }
+  });
+  await page.goto(origin);
+  await page.locator('#username').fill('fixture');
+  await page.locator('#password').fill('session-transfer-test-only');
+  await page.locator('#login-button').click();
+  await page.waitForFunction(()=>typeof clientNavigation!=='undefined'&&clientNavigation.managementClients().some(row=>row.id==='deepseek'));
+  await page.evaluate(()=>clientNavigation.choose('deepseek',{activate:false}));
+  await expectHarness(page.locator('.ds-list .sessions .session').filter({hasText:'Transfer HTTP fixture'})).toBeVisible();
+  return writes;
+}
+
+harnessTest('Harness native creation opens one blank chat without granting control',async({page,context,transfer})=>{
+  harnessTest.slow();
+  const writes=await selectHarness(page,context,transfer);
+  await page.locator('#new-chat').click();
+  const picker=page.locator('dialog.project-picker[open]');
+  await expectHarness(picker.getByLabel('项目',{exact:true})).toContainText('Fixture workspace');
+  await expect(picker.getByRole('button',{name:'选择目录'})).toBeHidden();
+  await picker.getByLabel('聊天名称',{exact:true}).fill('New Harness chat');
+  await expectHarness(picker.getByLabel('模型',{exact:true})).toHaveValue('deepseek-account/fixture');
+  await picker.getByLabel('思考强度',{exact:true}).selectOption('high');
+  const response=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/deepseek/create'));
+  await picker.getByRole('button',{name:'创建并打开'}).click();
+  const result=await response;
+  expect(result.status(),await result.text()).toBe(200);
+  expect((await result.json()).status).toBe('ready');
+  await expectHarness(page.locator('.ds-conversation').getByRole('button',{name:'继续会话',exact:true})).toBeVisible();
+  expect(writes).toEqual(['create']);
+});
+
+async function openHarness(page,context,transfer){
+  const writes=await selectHarness(page,context,transfer);
+  await page.locator('.ds-list .sessions .session').filter({hasText:'Transfer HTTP fixture'}).click();
+  const chat=page.locator('.ds-conversation');
+  const action=async(button,operation)=>{
+    const response=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/deepseek/'+operation));
+    await button.click();
+    const result=await response;
+    expect(result.status(),await result.text()).toBe(200);
+  };
+  const resume=chat.getByRole('button',{name:'继续会话',exact:true});
+  await expectHarness(resume).toBeVisible();
+  await expectHarness(chat.locator('.message.assistant').last()).toContainText('Answer 89');
+  expect(writes).toEqual([]);
+  await action(resume,'resume');
+  const composer=chat.locator('.ds-composer');
+  await page.waitForFunction(()=>desktopSessions.canMutate()&&desktopSessions.state?.capabilities?.rename===true,null,{timeout:12000});
+  await expect(composer.locator('textarea')).toBeEnabled({timeout:12000});
+  return {chat,composer,action,writes};
+}
+
+harnessTest('Harness fork uses a completed answer and opens the child without a writer',async({page,context,transfer})=>{
+  harnessTest.slow();
+  const {chat,action,writes}=await openHarness(page,context,transfer);
+  const answer=chat.locator('.message.assistant').filter({hasText:'Answer 89'}).last();
+  const button=answer.getByRole('button',{name:'从这里分支',exact:true});
+  await expectHarness(button).toBeEnabled();
+  await action(button,'fork');
+  await expectHarness(chat.locator('.ds-title:visible')).toHaveText('Harness branch');
+  await expectHarness(chat.getByRole('button',{name:'继续会话',exact:true})).toBeVisible();
+  expect(writes).toEqual(['resume','fork']);
+});
+
+harnessTest('Harness native control needs explicit Continue and a current turn',async({page,context,transfer})=>{
+  // Each native write reads back the verified plugin on the real filesystem.
+  harnessTest.slow();
+  const {chat,composer,action,writes}=await openHarness(page,context,transfer);
+  await chat.locator('.ds-model').click();
+  const dialog=page.locator('.ds-model-dialog');
+  await dialog.locator('.model-choice').filter({hasText:'Fixture Model'}).click();
+  await dialog.locator('.effort-choice').filter({hasText:'高'}).click();
+  await action(dialog.getByRole('button',{name:'应用到此聊天'}),'settings');
+  await expect(chat.locator('.ds-model-effort')).toContainText('high',{timeout:12000});
+  const more=chat.locator('.toolbar-more:visible');
+  const prediction=page.locator('.toolbar-menu[open] .toolbar-prediction');
+  const input=composer.locator('textarea');
+  await input.fill('Keep my draft');
+  await more.click();
+  await expect(prediction).toHaveCount(0);
+  await page.locator('.toolbar-menu[open] button[aria-label="关闭"]').click();
+  await input.fill('');
+  await more.click();
+  await expect(prediction).toContainText('生成输入建议');
+  expect(writes).toEqual(['resume','settings']);
+  await action(prediction,'prediction');
+  await expect(input).toHaveAttribute('placeholder','Check the last change');
+  await more.click();
+  await expect(prediction).toContainText('采用建议');
+  await prediction.click();
+  await expect(input).toHaveValue('Check the last change');
+  await input.fill('');
+  expect(writes).toEqual(['resume','settings','prediction']);
+  await composer.locator('.attach-button').click();
+  await page.locator('.attachment-menu[open]').getByRole('button',{name:'Skill',exact:true}).click();
+  const picker=page.locator('dialog.ds-picker[open]');
+  const skill=name=>picker.locator('.skill-option').filter({hasText:name}).locator('input');
+  await expect(skill('Fixture plugin')).toBeDisabled({timeout:12000});
+  await expect(skill('internal')).toBeDisabled();
+  await skill('review').check();
+  await picker.locator('.picker-head button').click();
+  await expect(composer.locator('.skill-pill')).toContainText('review');
+  await composer.locator('.attach-button').click();
+  await page.getByRole('button',{name:'引用宿主机文件',exact:true}).click();
+  await page.locator('.host-file-picker .wb-file').filter({hasText:'report.md'}).click();
+  await expect(composer.getByRole('button',{name:'移除附件 report.md'})).toBeVisible();
+  const thumb=page.waitForResponse(r=>r.url().includes('/deepseek/uploads/')&&r.headers()['x-preview-variant']==='thumb');
+  const png=Buffer.from(transfer.source.png,'base64');
+  await composer.locator('input[type=file]').setInputFiles({name:'picture.png',mimeType:'image/png',buffer:png});
+  expect((await thumb).status()).toBe(200);
+  await expect(composer.getByRole('button',{name:'图片附件 picture.png'})).toBeVisible();
+  await composer.locator('textarea').fill('Fixture Harness follow up');
+  const sent=page.waitForRequest(request=>request.url().includes('/deepseek/send'));
+  await action(composer.locator('button[type="submit"]'),'send');
+  expect((await sent).postDataJSON().plugins).toEqual(['review']);
+  const card=chat.locator('.approval').filter({hasText:'fixture-tool'});
+  await expect(card).toBeVisible({timeout:12000});
+  await action(card.getByRole('button',{name:'拒绝',exact:true}),'respond');
+  await expect(card).toHaveCount(0,{timeout:12000});
+  const question=chat.locator('.approval').filter({hasText:'Choose color'});
+  await question.getByLabel('Choose color').selectOption({label:'Red'});
+  await question.locator('fieldset').filter({hasText:'Explain the choice'}).locator('textarea').fill('because');
+  await action(question.getByRole('button',{name:'发送',exact:true}),'respond');
+  await expect(question).toHaveCount(0,{timeout:12000});
+  const stop=chat.getByRole('button',{name:/停止/});
+  await action(stop,'stop');
+  await expect(stop).toBeHidden({timeout:12000});
+  await expect(composer.locator('textarea')).toBeEnabled();
+  expect(writes).toEqual(['resume','settings','prediction','uploads','thumb','send','respond','respond','stop']);
+});
+
+harnessTest('Harness native control uses the active session for permissions and goals',async({page,context,transfer})=>{
+  harnessTest.slow();
+  const {chat,composer,action,writes}=await openHarness(page,context,transfer);
+  const permissions=chat.locator('.ds-permissions');
+  await expectHarness(permissions).toHaveText('工作区内修改');
+  await permissions.click();
+  await page.locator('dialog .permission-option').filter({hasText:'完全访问'}).click();
+  const confirm=page.getByRole('button',{name:'确认启用'});
+  await expect(confirm).toBeDisabled();
+  expect(writes).toEqual(['resume']);
+  await page.locator('dialog[open] input[type=checkbox]').check();
+  await action(confirm,'access');
+  await expectHarness(permissions).toHaveText('完全访问');
+  await expectHarness(permissions).toBeEnabled();
+  await permissions.click();
+  await action(page.locator('dialog .permission-option').filter({hasText:'工作区内修改'}),'access');
+  await expectHarness(permissions).toHaveText('工作区内修改');
+  const input=composer.locator('textarea');
+  const more=chat.locator('.toolbar-more:visible');
+  const sendInMode=async(mode,text)=>{
+    await input.fill(text);
+    const tool=composer.locator('[data-composer-tool="'+mode+'"]:visible');
+    if(await tool.count())await tool.first().click();
+    else {
+      await more.click();
+      await page.locator('.toolbar-menu[open] .toolbar-menu-tool').filter({hasText:mode==='plan'?'计划模式':'目标模式'}).click();
+    }
+    await expect(chat.locator('.work-mode-select')).toHaveValue(mode);
+    await action(composer.locator('button[type="submit"]'),'send');
+    await expect(input).toHaveValue('');
+  };
+  await sendInMode('plan','complete immediately');
+  await expectHarness(chat.locator('.message.assistant').last()).toContainText('private reply');
+  await sendInMode('goal','Harness objective');
+  const goal=chat.locator('.goal-card');
+  await expectHarness(goal).toContainText('Harness objective');
+  await action(goal.locator('.goal-status.secondary'),'goal');
+  await goal.locator('.goal-edit').click();
+  await goal.locator('.goal-editor').fill('Revised objective');
+  await action(goal.locator('.goal-save'),'goal');
+  await expectHarness(goal).toContainText('Revised objective');
+  await action(goal.locator('.goal-status.primary'),'goal');
+  await expectHarness(goal.locator('.goal-status.secondary')).toBeVisible();
+  await action(goal.locator('.goal-cancel'),'goal');
+  await expectHarness(goal).toBeHidden();
+  expect(writes).toEqual(['resume','access','access','send','send','goal','goal','goal','goal']);
+});
+
+harnessTest('Harness native control verifies rename, compact and independent task stops',async({page,context,transfer})=>{
+  harnessTest.slow();
+  const {chat,composer,action,writes}=await openHarness(page,context,transfer);
+  await chat.locator('.ds-title:visible').click();
+  const edit=page.getByRole('button',{name:'修改聊天名称',exact:true});
+  await expect(edit).toBeVisible();
+  await edit.click();
+  await page.locator('.sm-form input:visible').fill('Harness 项目');
+  await action(page.locator('.sm-form button[type=submit]:visible'),'rename');
+  await page.locator('.sm-head button[aria-label="关闭"]:visible').click();
+  await expect(chat.locator('.ds-title:visible')).toHaveText('Harness 项目');
+  await composer.locator('.context-usage:visible').click();
+  const usage=page.getByRole('dialog',{name:'上下文使用量'});
+  await expect(usage).toContainText('12.5%');
+  await action(usage.getByRole('button',{name:'压缩上下文',exact:true}),'compact');
+  await expect(usage).toBeHidden();
+  await composer.locator('.context-usage:visible').click();
+  await expect(usage.locator('p').filter({hasText:'已用 Token'}).locator('strong')).toHaveText('128');
+  await usage.getByRole('button',{name:'关闭',exact:true}).click();
+  await page.getByRole('button',{name:'工作区',exact:true}).click();
+  await page.locator('dialog[open] [data-workspace-tool="agents"]').click();
+  const panel=page.locator('.wb-agents:visible');
+  const job=title=>panel.locator('.wb-agent-card').filter({hasText:title});
+  await expect(job('Other job')).toHaveCount(0);
+  await action(job('Build').getByRole('button',{name:'停止此任务'}),'stop-task');
+  await expectHarness(job('Build')).toContainText('已停止');
+  await action(job('Review').getByRole('button',{name:'停止此任务'}),'stop-task');
+  await expectHarness(job('Review')).toContainText('空闲');
+  await expect(job('Index')).toContainText('运行中');
+  expect(writes).toEqual(['resume','rename','compact','stop-task','stop-task']);
+});
+
+if(['win32','linux'].includes(process.platform)){
+  transferTest({provider:'antigravity-control'})('Antigravity native control requires Continue and rechecks approvals and stop',async({page,context,transfer})=>{
+    // This flow includes the initial approval, uploads, queue edits and a
+    // separate native conversation. Each UI step retains its own assertion.
+    test.slow();
+    const {origin}=transfer;
+    await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+    const writes=[];
+    page.on('request',request=>{
+      if(request.method()==='POST'&&request.url().includes('/desktop-sessions/antigravity/'))writes.push(new URL(request.url()).pathname.split('/').pop());
+    });
+    await page.goto(origin);
+    await page.locator('#username').fill('fixture');
+    await page.locator('#password').fill('session-transfer-test-only');
+    await page.locator('#login-button').click();
+    await page.waitForFunction(()=>typeof clientNavigation!=='undefined'&&clientNavigation.managementClients().some(row=>row.id==='antigravity'));
+    await page.evaluate(()=>clientNavigation.choose('antigravity',{activate:false}));
+    await page.locator('#accounts-button').click();
+    const panel=page.locator('dialog[open] .provider-account');
+    await expect(panel.locator('.accounts-client-card')).toContainText('Fixture Account');
+    await expect(panel.getByRole('button',{name:/添加 API|删除|切换到此接入/})).toHaveCount(0);
+    await panel.getByRole('button',{name:'查看可用模型'}).click();
+    await expect(panel.locator('.accounts-model-row')).toContainText('25%');
+    await page.keyboard.press('Escape');
+    await page.locator('.ds-list .sessions .session').filter({hasText:'Fixture'}).click();
+    const chat=page.locator('.ds-conversation');
+    const resume=chat.getByRole('button',{name:'继续会话',exact:true});
+    await expect(resume).toBeVisible();
+    expect(writes).toEqual([]);
+    const action=async(button,operation)=>{
+      const response=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/antigravity/'+operation));
+      await button.click();
+      const result=await response;
+      expect(result.status(),operation).toBe(200);
+    };
+    await action(resume,'resume');
+    const card=chat.locator('.approval');
+    await expect(card).toContainText('fixture-command',{timeout:12000});
+    await action(card.getByRole('button',{name:'拒绝',exact:true}),'respond');
+    await expect(card).toHaveCount(0,{timeout:12000});
+    const stop=chat.getByRole('button',{name:/停止/});
+    await action(stop,'stop');
+    await expect(stop).toBeHidden({timeout:12000});
+    await chat.locator('.ds-model').click();
+    const dialog=page.locator('.ds-model-dialog');
+    await dialog.locator('.model-choice').filter({hasText:'Fixture Model'}).click();
+    await dialog.locator('.effort-choice').filter({hasText:'高'}).click();
+    await action(dialog.getByRole('button',{name:'应用到此聊天'}),'settings');
+    await expect(chat.locator('.ds-model-effort')).toContainText('high');
+    const form=chat.locator('.ds-composer');
+    await form.locator('.attach-button').click();
+    await page.getByRole('button',{name:'引用宿主机文件',exact:true}).click();
+    await page.locator('.host-file-picker .wb-file').filter({hasText:'report.md'}).click();
+    await expect(form.getByRole('button',{name:'移除附件 report.md'})).toBeVisible();
+    const thumb=page.waitForResponse(r=>r.url().includes('/antigravity/uploads/')&&r.headers()['x-preview-variant']==='thumb');
+    const png=Buffer.from(transfer.source.png,'base64');
+    await form.locator('input[type=file]').setInputFiles([
+      {name:'picture.png',mimeType:'image/png',buffer:png},
+      {name:'document.txt',mimeType:'text/plain',buffer:Buffer.from('fixture document')},
+    ]);
+    expect((await thumb).status()).toBe(200);
+    const image=form.getByRole('button',{name:'图片附件 picture.png'});
+    await expect(image).toBeVisible();
+    await image.click();
+    const save=page.getByRole('link',{name:'保存到本地',exact:true});
+    await expect(save).toBeVisible();
+    const original=await context.request.get(await save.getAttribute('href'));
+    expect(original.headers()['x-preview-variant']).toBe('original');
+    expect(original.headers()['content-disposition']).toMatch(/^attachment/);
+    expect(await original.body()).toEqual(png);
+    await page.keyboard.press('Escape');
+    await expect(form.getByText(/已上传/)).toHaveCount(2);
+    await chat.locator('.ds-composer textarea').fill('Fixture follow up');
+    await action(chat.locator('.ds-composer button[type="submit"]'),'send');
+    await expect(form.locator('.attachment-remove')).toHaveCount(0);
+    await expect(stop).toBeVisible({timeout:12000});
+    const permissions=chat.locator('.ds-permissions');
+    await expect(permissions).toHaveText('电脑端处理');
+    await permissions.click();
+    await action(page.locator('dialog .permission-option').filter({hasText:'手机端审批'}),'access');
+    await expect(permissions).toHaveText('手机端审批');
+    const composer=chat.locator('.ds-composer textarea');
+    await composer.fill('/compact');
+    await chat.locator('.ds-composer button[type="submit"]').click();
+    await expect(composer).toHaveValue('/compact');
+    await composer.fill('Waiting for a native hook');
+    await action(chat.locator('.ds-composer button[type="submit"]'),'send');
+    const manage=chat.getByRole('button',{name:'管理队列',exact:true});
+    await expect(manage).toBeVisible({timeout:12000});
+    await manage.click();
+    const row=page.locator('dialog .message-management-row').filter({hasText:'Waiting for a native hook'});
+    await action(row.getByRole('button',{name:'改为插话'}),'queue-action');
+    await expect(row.getByRole('button',{name:'改为排队'})).toBeVisible();
+    await action(row.getByRole('button',{name:'编辑',exact:true}),'queue-action');
+    await expect(composer).toHaveValue('Waiting for a native hook');
+    await expect(manage).toBeHidden();
+    await composer.fill('/btw Separate question');
+    await action(chat.locator('.ds-composer button[type="submit"]'),'create-side-chat');
+    await expect(chat).toContainText('Separate question',{timeout:12000});
+    await expect(resume).toBeVisible();
+    expect(writes).toEqual(['resume','respond','stop','settings','uploads','thumb','uploads','send','access','send','queue-action','queue-action','create-side-chat']);
+  });
+}
+
+transferTest({review:true})('production HTTP opens saved native file reviews and continues only the selected patch',async({page,context,transfer})=>{
+  const {origin}=transfer,reads=[],errors=[];
+  await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+  page.on('pageerror',error=>errors.push(error.message));
+  page.on('request',request=>{
+    const url=new URL(request.url());
+    if(url.pathname.endsWith('/sync')&&url.searchParams.has('fileIndex'))reads.push(Object.fromEntries(url.searchParams));
+  });
+  await page.goto(origin);await page.locator('#username').fill('fixture');await page.locator('#password').fill('session-transfer-test-only');
+  const login=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/login');
+  await page.locator('#login-button').click();expect((await login).status()).toBe(200);
+  const recent=syncResponse(page,'recent');
+  await page.locator('#sessions .session').filter({hasText:'Transfer HTTP fixture'}).click();
+  expect((await recent).status()).toBe(200);
+  await expect(page.locator('#messages')).toContainText('Review fixture ready');
+  await page.locator('.edited-files-label').click();
+  const files=page.locator('button.edited-files-path');await expect(files).toHaveCount(3);expect(reads).toHaveLength(0);
+  await files.first().click();const cards=page.locator('.chat-diff-file');
+  await expect(cards.first()).toContainText('recorded-line-0');
+  await expect(cards.first()).not.toContainText('review-tail-verified');
+  await cards.first().getByRole('button',{name:'加载后续补丁',exact:true}).click();
+  await expect(cards.first()).toContainText('review-tail-verified');
+  await cards.nth(1).locator(':scope > summary').click();
+  await expect(cards.nth(1).locator('.chat-diff-line.removed')).toContainText('saved deleted content');
+  await cards.last().locator(':scope > summary').click();
+  await expect(cards.last().locator('.chat-review-state')).toHaveText('此记录未保存补丁');
+  expect(reads.map(row=>[row.fileIndex,row.offset])).toEqual([['0','0'],['0','16000'],['1','0'],['2','0']]);
+  expect(reads.every(row=>row.key&&row.version&&!row.path)).toBe(true);expect(errors).toEqual([]);
 });
 
 for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-codex','legacy-claude']){
   const legacy=name.startsWith('legacy-'),provider=name.replace(/^legacy-/,'');
   const title=legacy?'normal '+provider+' history opens when the gateway does not advertise sync':
     'production HTTP reuses '+provider+' history from committed IndexedDB records with deterministic cache latency';
-  test(title,async({page,context},info)=>{
-    const root=path.resolve(__dirname,'../..');
-    const args=['-B','tests/browser/session-transfer-http-fixture.py','--provider',provider];
-    if(legacy)args.push('--legacy');
-    const env={...process.env};
-    if(legacy&&env.CMB_LEGACY_GATEWAY_SOURCE)env.CMB_FIXTURE_GATEWAY_SOURCE=env.CMB_LEGACY_GATEWAY_SOURCE;
-    const server=spawn(process.platform==='win32'?'python':'python3',args,{cwd:root,env});
-    let error='';
-    server.stderr.setEncoding('utf8');server.stderr.on('data',chunk=>{error+=chunk;});
-    const lines=createInterface({input:server.stdout});
-    try{
-      const origin=await new Promise((resolve,reject)=>{
-        lines.once('line',resolve);
-        server.once('error',reject);
-        server.once('exit',code=>reject(Error('Gateway fixture exited '+code+' '+error)));
-      });
+  transferTest({provider,legacy})(title,async({page,context,transfer},info)=>{
+    // This scenario includes cold native reads as well as cached rendering.
+    // Windows path verification can exceed the suite's default total budget;
+    // the cache latency and zero-retransmission assertions below stay fixed.
+    if(provider==='deepseek'&&process.platform==='win32')info.setTimeout(180000);
+    const {origin}=transfer;
       await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
       const pages=[];
       const updates=sessionSubscriptions(page);
@@ -305,7 +637,9 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
       await page.goto(origin);
       await page.locator('#username').fill('fixture');
       await page.locator('#password').fill('session-transfer-test-only');
+      const login=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/login');
       await page.locator('#login-button').click();
+      expect((await login).status()).toBe(200);
       const codex=provider==='codex';
       const listSelector=codex?'#sessions':'.ds-list .sessions';
       const chatSelector=codex?'#messages':'.ds-conversation .ds-messages';
@@ -317,6 +651,15 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
       };
       await selectProvider();
       await expect(entry).toBeVisible();
+      if(provider==='deepseek'){
+        await page.locator('#accounts-button').click();
+        const panel=page.locator('dialog[open] .provider-account');
+        await expect(panel.locator('.accounts-client-card')).toContainText('Selected account');
+        await expect(panel.getByRole('button',{name:/添加 API|删除|切换到此接入/})).toHaveCount(0);
+        await panel.getByRole('button',{name:'查看可用模型'}).click();
+        await expect(panel.locator('.accounts-model-row')).toContainText('Fixture Model');
+        await page.keyboard.press('Escape');
+      }
       const chat=page.locator(chatSelector);
       if(legacy){
         const legacyRoute=response=>new URL(response.url()).pathname.endsWith(codex?'/timeline':'/detail');
@@ -346,20 +689,32 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
       async function recent(){
         await contentTime();
         const response=syncResponse(page,'recent');await entry.click();
+        // A cold native read can outlast the render assertion's budget.
+        // Keep timing from the click, but validate HTTP before checking paint.
+        const result=await payload(await response);
         await expect(chat.locator('.message.assistant').last()).toContainText('Answer 89');
-        return {page:await payload(await response),visibleMs:await page.evaluate(()=>window.transferContentTime)};
+        return {page:result,visibleMs:await page.evaluate(()=>window.transferContentTime)};
       }
       async function older(){
         const response=syncResponse(page,'older');await page.locator(codex?'#older':'.ds-history-older').evaluate(button=>button.click());
+        const result=await payload(await response);
         await expect(chat.locator('.message.user').first()).toContainText('Question 30');
-        return payload(await response);
+        return result;
       }
       async function processPages(){
-        const completion=chat.getByRole('button',{name:'已完成',exact:true}).last();
-        if(await completion.getAttribute('aria-expanded')!=='true')await completion.click();
+        const completion=chat.getByRole('button',{name:/^已完成(?:，用时 \d+ 秒)?$/}).last();
+        if(await completion.getAttribute('aria-expanded')!=='true'){
+          const response=syncResponse(page,'process');
+          await completion.click();
+          await payload(await response);
+        }
         const next=chat.getByRole('button',{name:'加载后续过程',exact:true});
         await expect.poll(async()=>await loadedSteps.count()===24||await next.isVisible()).toBe(true);
-        if(await loadedSteps.count()<24)await next.click();
+        if(await loadedSteps.count()<24){
+          const response=syncResponse(page,'process');
+          await next.click();
+          await payload(await response);
+        }
         await expect(loadedSteps).toHaveCount(24);
         if(await page.evaluate(codex=>codex?chatTimeline.compact:desktopSessions.compact,codex)){
           const toggle=chat.locator('.chat-process-group:not(.is-prose) .chat-process-group-toggle').last();
@@ -389,7 +744,9 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
         await anchor.click();
         const dialog=page.locator('dialog[open]');
         await expect(dialog.getByRole('button',{name:'定位并打开所在文件夹',exact:true})).toBeEnabled();
+        const preview=page.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/workspace/preview'));
         await dialog.getByRole('button',{name:'预览文件',exact:true}).click();
+        expect((await preview).status()).toBe(200);
         await expect(page.getByText('Fixture file preview',{exact:true})).toBeVisible();
         await page.evaluate(codex=>(codex?workbench:desktopSessions.workbench).select('chat'),codex);
         await anchor.click();
@@ -405,6 +762,26 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
       }
       const cold=await recent();
       expect(cold.page.rows.filter(row=>['user','assistant'].includes(row.role))).toHaveLength(20);
+      if(provider==='antigravity'){
+        const image=chat.getByRole('img',{name:'fixture.png',exact:true});
+        // A fresh page may replace the preview node while the reply expands.
+        // Scroll the current node atomically, then check the loaded image.
+        await image.evaluate(node=>node.scrollIntoView({block:'center'}));
+        await expect(image).toHaveJSProperty('naturalWidth',1);
+        await expect(image).toHaveAttribute('src',/\/antigravity\/images\/[0-9a-f]{64}\?sessionId=/);
+        await page.getByRole('button',{name:'工作区',exact:true}).click();
+        await page.locator('dialog[open] [data-workspace-tool="agents"]').click();
+        const panel=page.locator('.wb-agents:visible');
+        await panel.getByRole('button',{name:/Review board/}).click();
+        await expect(panel.locator('.wb-agent-detail')).toContainText('Verify the project');
+        await expect(panel.locator('.wb-agent-detail')).toContainText('Checked the report');
+        await panel.getByRole('button',{name:'关闭详情'}).click();
+        await panel.getByRole('button',{name:/Review worker/}).click();
+        await expect(panel.locator('.wb-agent-detail')).toContainText('Review complete');
+        await expect(panel.getByRole('button',{name:'停止此任务'})).toHaveCount(0);
+        await panel.getByRole('button',{name:'关闭详情'}).click();
+        await page.getByRole('tab',{name:'聊天',exact:true}).click();
+      }
       await expect.poll(updates.selected).toEqual([await entry.getAttribute('data-id')]);
       // Let the earlier automatic reply finish before clicking a later link.
       // Its growing height can otherwise move that link between pointer events.
@@ -486,20 +863,11 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
         await page.locator('#newer').click();
         await expect(chat.locator('.message.assistant').last()).toContainText('Answer 89');
       }
-    }finally{
-      lines.close();
-      server.kill('SIGINT');
-      if(server.exitCode===null&&server.signalCode===null)await new Promise(resolve=>server.once('exit',resolve));
-    }
   });
 }
 
-test('device usage is requested on open and signed-out users can clear selected local turns',async({page,context})=>{
-  const root=path.resolve(__dirname,'../..');
-  const server=spawn(process.platform==='win32'?'python':'python3',['-B','tests/browser/session-transfer-http-fixture.py'],{cwd:root});
-  const lines=createInterface({input:server.stdout});
-  try{
-    const origin=await new Promise((resolve,reject)=>{lines.once('line',resolve);server.once('error',reject);server.once('exit',c=>reject(Error('fixture exit '+c)));});
+test('device usage is requested on open and signed-out users can clear selected local turns',async({page,context,transfer})=>{
+  const {origin}=transfer;
     await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
     let summaries=0;page.on('request',request=>{if(new URL(request.url()).pathname==='/api/session-transfers')summaries++;});
     await page.goto(origin);
@@ -529,21 +897,12 @@ test('device usage is requested on open and signed-out users can clear selected 
     await expect(dialog).not.toBeVisible();await page.locator('#logged-out-cache').click();
     await expect(dialog.locator('[data-clear]')).toContainText(/暂无|No turns/);
     expect(summaries).toBe(1);
-  }finally{lines.close();server.kill();}
 });
 
-test('the foreground session subscribes to external rollout turns without polling other sessions',async({page,context},info)=>{
-  const root=path.resolve(__dirname,'../..');
+transferTest({watch:true})('the foreground session subscribes to external rollout turns without polling other sessions',async({page,context,transfer},info)=>{
+  const {origin,source}=transfer;
   const {appendFile}=require('node:fs/promises'),{pathToFileURL}=require('node:url');
-  const server=spawn(process.platform==='win32'?'python':'python3',['-B','tests/browser/session-transfer-http-fixture.py','--live-watch'],{cwd:root});
-  const lines=createInterface({input:server.stdout});
   const main='12345678-1234-4234-9234-123456789012',other='22345678-1234-4234-9234-123456789012';
-  try{
-    const [origin,source]=await new Promise((resolve,reject)=>{
-      const output=[];
-      lines.on('line',line=>{output.push(line);if(output.length===2)resolve([output[0],JSON.parse(output[1])]);});
-      server.once('error',reject);server.once('exit',code=>reject(Error('Fixture exited '+code)));
-    });
     await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
     const subscriptions=[],polls=[];
     page.on('websocket',socket=>{
@@ -658,17 +1017,12 @@ test('the foreground session subscribes to external rollout turns without pollin
     expect(await page.evaluate(()=>OfflineChatReader.enabled)).toBe(true);
 
     await info.attach('external-write-to-readable-ms',{contentType:'application/json',body:JSON.stringify(samples)});
-  }finally{
-    lines.close();
-    server.kill('SIGINT');
-    if(server.exitCode===null&&server.signalCode===null)await new Promise(resolve=>server.once('exit',resolve));
-  }
 });
 
-test('a reopened running turn reuses 100 committed steps with deterministic cache latency across a larger gap',async({page,context},info)=>{
-  const root=path.resolve(__dirname,'../..'),{appendFile}=require('node:fs/promises');
-  const server=spawn(process.platform==='win32'?'python':'python3',['-B','tests/browser/session-transfer-http-fixture.py','--live-watch'],{cwd:root});
-  const lines=createInterface({input:server.stdout}),payloads=[];
+transferTest({watch:true})('a reopened running turn reuses 100 committed steps with deterministic cache latency across a larger gap',async({page,context,transfer},info)=>{
+  const {origin,source}=transfer;
+  const {appendFile}=require('node:fs/promises');
+  const payloads=[];
   const step=number=>'Step '+String(number).padStart(3,'0');
   const steps=(first,last)=>Array.from({length:last-first+1},(_,offset)=>step(first+offset));
   const turn='step-transfer';
@@ -677,12 +1031,6 @@ test('a reopened running turn reuses 100 committed steps with deterministic cach
   const usage=used=>({type:'event_msg',payload:{type:'token_count',info:{last_token_usage:{total_tokens:used},model_context_window:2048}}});
   const message=(role,text,phase,offset)=>({type:'response_item',...(offset===undefined?{}:{timestamp:stamp(offset)}),payload:{type:'message',role,phase,content:[{type:'text',text}]}});
 
-  try{
-    const [origin,source]=await new Promise((resolve,reject)=>{
-      const output=[];
-      lines.on('line',line=>{output.push(line);if(output.length===2)resolve([output[0],JSON.parse(output[1])]);});
-      server.once('error',reject);server.once('exit',code=>reject(Error('Fixture exited '+code)));
-    });
     const append=records=>appendFile(source.rollout,records.map(record=>JSON.stringify(record)+'\n').join(''));
     const appendSteps=(first,last)=>steps(first,last).map(text=>message('assistant',text,'commentary'));
     await append([event('task_started',0),message('user','Read this process'),usage(512),...appendSteps(1,100)]);
@@ -951,8 +1299,4 @@ test('a reopened running turn reuses 100 committed steps with deterministic cach
       cachedSteps:diskCount,adjacentNewBodies:bodyText.length,oldBodyBytes,largeGapNewBodies:acrossGap.length,
       anchorDeltaPx
     })});
-  }finally{
-    lines.close();server.kill('SIGINT');
-    if(server.exitCode===null&&server.signalCode===null)await new Promise(resolve=>server.once('exit',resolve));
-  }
 });

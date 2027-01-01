@@ -2,6 +2,8 @@
 
 (() => {
   const officialOrigin='https://bridge.apijr.xyz';
+  const readOnlyProfiles=window.bridgeDesktop.cloudProfilesReadOnly===true;
+  let loginProfile=null;
   const api=window.bridgeDesktop,t=BridgeI18n.t,root=document.createElement('section'),dialog=document.createElement('dialog'),sponsorDialog=document.createElement('dialog');
   const renewalDialog=document.createElement('dialog'),deviceDialog=document.createElement('dialog'),webQRDialog=document.createElement('dialog'),accountDialog=document.createElement('dialog');
   root.id='cloud-account';root.className='network-section';root.setAttribute('aria-labelledby','cloud-connections-title');
@@ -259,10 +261,15 @@
   const pairingSince=window.performance?.timeOrigin||Date.now(),shownPairings=new Map();
   let pairingRead=false,pairingAgain=false,pairingExpiry;
   function cloudRequest(payload){
+    if(api.cloudGenerationBound===true&&payload.profile_id&&payload.connection_generation===undefined){
+      const profile=profiles?.find(item=>item.profile_id===payload.profile_id)||(state.profile_id===payload.profile_id?state:null);
+      if(profile)payload={...payload,connection_generation:profile.connection_generation};
+    }
     return api.cloud({...payload,...(profileDirectory?{dataDir:profileDirectory}:{})});
   }
   function accountScope(value=state){return value.configured?[profileDirectory,value.origin,value.account_id,value.gateway_id,value.connection_generation||0].join('\0'):'';}
-  function scopedPayload(action,extra={},value=state){return {action,...(value.profile_id?{profile_id:value.profile_id}:{}),...extra};}
+  function scopedPayload(action,extra={},value=state){return {action,...(value.profile_id?{profile_id:value.profile_id,
+    ...(api.cloudGenerationBound===true?{connection_generation:value.connection_generation}:{})}:{}),...extra};}
   function selectedOrigin(){return $('server').value==='official'?officialOrigin:$('origin').value.trim();}
   function authAction(){return authView==='register'?'signup-verify':authView==='password'?'register':authView;}
   function emailCodeScope(){return selectedOrigin()+'\0'+$('login').value.trim().toLowerCase();}
@@ -388,10 +395,11 @@
   function profileRuntime(value){
     if(value.credentials_migration_required)return t('Cloud sign-in migration needed');
     if(!value.enabled)return t(runtimeMessages.disabled);
+    if(readOnlyProfiles)return t('Cloud connection managed by the gateway');
     const runtime=value.runtime||{};
     return t(runtimeMessages[runtime.state]||runtimeMessages.stopped)+(runtime.code?' · '+codeText(runtime.code):'');
   }
-  const needsLogin=profile=>profile.enabled&&['login_required','authentication_required','access_denied'].includes(profile.runtime?.code);
+  const needsLogin=profile=>profile.login_required===true||profile.enabled&&['login_required','authentication_required','access_denied'].includes(profile.runtime?.code);
   function createProfileRow(profile){
     const id=profile.profile_id,row=document.createElement('div');
     row.className='gateway-setting-row network-row cloud-profile-row';row.setAttribute('data-cloud-profile',id);
@@ -432,7 +440,7 @@
       entry.reauth.disabled=busy||profilePending.has(id);entry.reauth.textContent=t('Sign in again');
       entry.gear.disabled=busy||profilePending.has(id);
       entry.gear.title=t('Settings');entry.gear.setAttribute('aria-label',(profile.login||profile.origin)+' · '+t('Settings'));
-      entry.toggle.checked=profile.enabled===true;entry.toggle.disabled=busy||profilePending.has(id);
+      entry.toggle.checked=profile.enabled===true;entry.toggle.disabled=readOnlyProfiles||busy||profilePending.has(id);
       entry.toggle.setAttribute('aria-label',format('Enable cloud connection for {name}',{name:profile.login||profile.origin}));
       return entry.row;
     });
@@ -442,7 +450,7 @@
         const empty=document.createElement('p');empty.className='hint cloud-empty';empty.setAttribute('data-cloud-empty','');
         container.replaceChildren(empty);
       }
-      container.querySelector('[data-cloud-empty]').textContent=t('Add an account to connect through a cloud service.');
+      container.querySelector('[data-cloud-empty]').textContent=t(readOnlyProfiles?'No saved cloud accounts':'Add an account to connect through a cloud service.');
     }else if(rows.length!==container.children.length||rows.some((row,index)=>row!==container.children[index]))container.replaceChildren(...rows);
     $('profile-title').textContent=state.login||state.account_id||t('Cloud Relay');
     $('profile-origin').textContent=state.origin||'';
@@ -466,7 +474,7 @@
   function canRefreshEntitlement(){
     return state.configured&&state.profile_id&&!needsLogin(state)&&!state.credentials_migration_required&&entitlement?.required!==false;
   }
-  async function refreshEntitlement(){
+  async function refreshEntitlement(manual=false){
     if(busy||entitlementRead||!accountDialog.open||!canRefreshEntitlement())return;
     const profile=state,scope=accountScope();
     const read=entitlementRead={};
@@ -474,7 +482,8 @@
     entitlementFailed=false;
     render();
     try{
-      const result=await cloudRequest(scopedPayload('entitlement',{},profile));
+      const scopeFields=readOnlyProfiles||api.cloudGenerationBound===true?{connection_generation:profile.connection_generation,manual}:{};
+      const result=await cloudRequest(scopedPayload('entitlement',scopeFields,profile));
       if(!current())return;
       if(result?.profile_id!==profile.profile_id||result.connection_generation!==profile.connection_generation||
         typeof result.required!=='boolean'||typeof result.active!=='boolean'||!Number.isFinite(Date.parse(result.server_time))||
@@ -495,7 +504,7 @@
     const runtimeState=state.runtime?.state||'stopped';
     const runtimeText=state.enabled&&runtimeState==='stopped'?runtimeMessages.automatic:state.enabled&&runtimeState==='disabled'?runtimeMessages.connecting:Object.hasOwn(runtimeMessages,runtimeState)?runtimeMessages[runtimeState]:runtimeState;
     const disabled=value.configured&&value.enabled===false&&!!value.profile_id;
-    $('state').textContent=value.credentials_migration_required?t('Cloud sign-in migration needed'):
+    $('state').textContent=readOnlyProfiles?profileRuntime(value):value.credentials_migration_required?t('Cloud sign-in migration needed'):
       disabled?t('Cloud connection off on this computer. Turn it on in the account list.'):t(runtimeText)+(state.runtime?.code?' / '+codeText(state.runtime.code):'');
     const date=entitlement?.expires_at;
     const expiry=!value.configured?'':needsLogin(value)?t(errors.service_status_unavailable):entitlementRead?t('Checking service expiry…'):entitlementFailed?t(errors.service_status_unavailable):
@@ -507,7 +516,7 @@
     $('profile-reauth').hidden=!needsLogin(value);
     $('refresh-entitlement').hidden=!canRefreshEntitlement();
     $('refresh-entitlement').disabled=busy||!!entitlementRead;
-    $('credential-migration').hidden=!value.configured||!value.credentials_migration_required;
+    $('credential-migration').hidden=readOnlyProfiles||!value.configured||!value.credentials_migration_required;
     all('[data-cloud-action="redeem"]').forEach(button=>button.disabled=busy||!!value.credentials_migration_required);
     $('server').disabled=busy;$('login').disabled=busy;
     const custom=$('server').value==='custom';
@@ -515,20 +524,20 @@
     $('sponsor').hidden=!value.configured||value.origin!==officialOrigin;
     if($('sponsor').hidden&&sponsorDialog.open)sponsorDialog.close();
     renderSponsorQR();
-    $('open-login').hidden=profiles===null&&!!value.configured;
+    $('open-login').hidden=readOnlyProfiles||profiles===null&&!!value.configured;
     $('open-login').textContent=t(profiles===null?'Sign In to Cloud':'Add cloud service');
     $('open-login').setAttribute('data-i18n',profiles===null?'Sign In to Cloud':'Add cloud service');
-    $('logout').hidden=!value.configured;
+    $('logout').hidden=readOnlyProfiles||!value.configured;
     $('redeem').hidden=!(value.configured&&entitlement?.required===true);
-    $('open-renewal').hidden=$('sponsor').hidden&&$('redeem').hidden;
+    $('open-renewal').hidden=readOnlyProfiles||$('sponsor').hidden&&$('redeem').hidden;
     if($('open-renewal').hidden&&renewalDialog.open)renewalDialog.close();
     $('code').disabled=busy;
     const web=value.web_access;
     $('web-allow').hidden=!value.configured;
     $('web-allow').checked=web?.allowed===true&&!web.error;
-    $('web-allow').disabled=busy||!value.configured||value.enabled===false||!web||!!web.error;
+    $('web-allow').disabled=readOnlyProfiles||busy||!value.configured||value.enabled===false||!web||!!web.error;
     $('web-disable').hidden=!value.configured||web?.error!=='web_access_storage_error';
-    const webStatus=!value.configured||disabled&&web?.error!=='web_access_storage_error'?'':!web?t('Restart the updated gateway to manage web access.'):
+    const webStatus=!value.configured||(readOnlyProfiles||disabled)&&web?.error!=='web_access_storage_error'?'':!web?t('Restart the updated gateway to manage web access.'):
       web.error?codeText(web.error):web.allowed?'':t('Web access off');
     $('web-state').textContent=webStatus;$('web-state').hidden=!webStatus;
     renderWebAddress();
@@ -756,6 +765,7 @@
     if(success&&deviceDialog.open)focusAvailable($('device-done'));
   }
   async function refreshDirectory(){
+    if(readOnlyProfiles)return;
     if(!directoryDirty||busy||directoryReading||!state.configured||state.enabled===false||needsLogin(state)||state.credentials_migration_required||document.hidden)return;
     if(!selectedDevice?.incoming&&(root.closest('[hidden]')||profiles&&!accountDialog.open))return;
     const expected=accountScope(),revision=directoryRevision;directoryReading=true;directoryDirty=false;
@@ -803,6 +813,7 @@
     try{
       const origin=selectedOrigin();
       const payload={action,...extra};
+      if(action==='login'&&api.cloudGenerationBound===true&&loginProfile)Object.assign(payload,{profile_id:loginProfile.profile_id,connection_generation:loginProfile.connection_generation});
       if(!['login','register','signup-code','signup-verify','forgot'].includes(action)&&expectedState.profile_id)payload.profile_id=expectedState.profile_id;
       if(['login','register','signup-code','signup-verify','forgot'].includes(action))payload.origin=origin;
       if(['login','register','signup-code','signup-verify','forgot'].includes(action))payload.login=$('login').value.trim();
@@ -1174,6 +1185,7 @@
   function openLogin(profile){
     if(busy||dialog.open||profiles===null&&state.configured)return;
     clearRegistration();originEdited=true;authView='login';
+    loginProfile=profile||null;
     if(profiles){
       draftOrigin=profile?.origin||officialOrigin;
       $('server').value=draftOrigin===officialOrigin?'official':'custom';
@@ -1184,7 +1196,7 @@
   }
   $('open-login').onclick=()=>openLogin();
   $('profile-reauth').onclick=()=>{if(!busy&&needsLogin(state)){accountDialog.close();openLogin(state);}};
-  $('refresh-entitlement').onclick=refreshEntitlement;
+  $('refresh-entitlement').onclick=()=>refreshEntitlement(true);
   $('close-profile').onclick=()=>{if(!busy)accountDialog.close();};
   accountDialog.addEventListener('cancel',event=>{if(busy)event.preventDefault();});
   accountDialog.addEventListener('close',()=>{

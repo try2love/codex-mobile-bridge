@@ -1,18 +1,18 @@
 # 实现说明
 
-代码目录、修改入口及平台边界见 [开发架构与修改导航](docs/architecture/README.md)。本文继续记录运行机制和安全约束。
+代码目录、修改入口及平台边界见 [开发架构与修改导航](docs/architecture/README.md)。本文包含迁移前 Python 实现的机制记录，不应视为其仍在提供服务的声明：Python Gateway 的 Direct Codex CLI/SSH/WSL 只读展示本机已保存历史，连接、恢复、创建和写入均已退役。新 Rust Gateway 的当前能力以平台预览文档与实际验证为准。
 
 ## 目标与执行边界
 
-手机网页控制 Codex App 聊天，并可在已保存项目中新建空聊天。Codex 页面内的 WSL 接入支持直接创建及恢复原生线程；明确创建或继续时可用已安装 Codex 的原生 daemon start 启动共享服务。网关不替换已有执行器或聊天。APP 来源聊天的执行与审批操作绑定 `hostId + conversationId + ownerClientId`，由 App 中相应 owner 执行；CLI 来源直接使用所选主机和配置的原生 CLI。重命名是独立的元数据操作，使用所选主机的短期官方运行时调用 `thread/name/set`，不加载执行任务、不调用 `turn/start`，也不改变 provider、认证或审批策略。
+Python Gateway 控制 Codex App 聊天，并可在已保存项目中新建空聊天。原 Python WSL/SSH/本机 Direct Codex CLI 创建、恢复、连接和写入现已退役；CLI 历史只读。APP 来源聊天的执行与审批操作绑定 `hostId + conversationId + ownerClientId`，由 App 中相应 owner 执行。重命名是独立的元数据操作，使用所选主机的短期官方运行时调用 `thread/name/set`，不加载执行任务、不调用 `turn/start`，也不改变 provider、认证或审批策略。新 Rust Direct Codex 范围见[预览文档](docs/windows-rust.md)。
 
 默认继承已有会话的设置。显式选择模型时更新 `model`、`effort` 或速度档位。账号切换是独立的全局操作：仅桌面端添加凭据，双端选择已保存接入，退出官方桌面后替换本机认证及默认 provider，再启动核验。已有聊天的 provider 和审批策略不直接迁移；详情见 [账号与接入](docs/account-switching.md)。
 
-本机新版 Codex Desktop 若由 utility host 启动运行时，原生连接准备后使用 App 持有的透明 stdio 接入；旧版继续使用原 IPC。新路径按进程身份和实际运行记录选择，不依赖 App 版本号。状态读取不恢复线程，发送与审批仍使用同一原生执行连接，详见[宿主进程接入边界](.agents/notes/implemented/bug-fix/2026-11-21-hosted-codex-desktop.md)。
+本机 Codex Desktop 只支持已准备且身份核验的 hosted utility-host stdio 接入；旧版 `codex-ipc`、旧 owner 和手动 IPC 地址不再作为兼容通路。缺少 hosted 记录或 hosted owner 明确不存在时失败关闭，不切换到第二套本机连接。SSH/WSL 执行路由与本机 Desktop IPC 独立。此前的双路由决定见[旧宿主接入记录](.agents/notes/implemented/bug-fix/2026-11-21-hosted-codex-desktop.md)，当前收窄见[移除旧本机 Codex 连接兼容](.agents/notes/implemented/simplification/2026-12-17-codex-desktop-retire-legacy-local-ipc.md)。
 
 ## 原生 Goal 控制
 
-App 执行的本地聊天，其 Goal 元数据通过受限的官方运行时连接读写，只允许 `initialize` 和 `thread/goal/get/set/clear`；该连接不加载或恢复聊天，不调用 `turn/start`，也不修改 provider、认证或审批设置。原桌面 owner 继续拥有实际执行和审批。已连接原生 CLI 的本地或 SSH 聊天通过其同一 daemon 读写 Goal，能力经原生接口探测；两条路径共用操作 ID 与结果确认规则。当前 follower IPC 没有 Goal 写接口，因此 SSH 上由 App owner 执行的聊天仍不支持 Goal 控制；不能把此通路当作任意 App Server RPC 代理。
+App 执行的本地聊天，其 Goal 元数据通过受限的官方运行时连接读写，只允许 `initialize` 和 `thread/goal/get/set/clear`；该连接不加载或恢复聊天，不调用 `turn/start`，也不修改 provider、认证或审批设置。原桌面 owner 继续拥有实际执行和审批。Direct Codex CLI 会话的 Goal 写入随 Python Gateway 会话连接一起退役；新 Rust 客户端仅按其公开能力字段开放已实现操作。SSH 上由 App owner 执行的聊天仍不支持 Goal 控制；不能把受限通路当作任意 App Server RPC 代理。
 
 创建和每一次恢复有独立的持久化操作 ID；该操作的重试沿用 ID 和启动消息，后续恢复不能复用历史启动 ID。写入断连、超时和重启遗留的 sent/pending 均作为结果未知处理，只依据可确认的原生状态核验，不自动重放写入。手机提交所见目标的身份和状态，拒绝对已经变化的目标执行新操作；原生接口尚无原子条件更新，桌面与手机同时修改仍应避免。
 
@@ -20,7 +20,7 @@ App 执行的本地聊天，其 Goal 元数据通过受限的官方运行时连�
 
 ## 会话发现
 
-Windows 可在应用管理的 Codex 组内显式扫描并启用 WSL 接入，详见 [WSL 说明](docs/wsl-codex.md)。默认 Codex 列表按全部 / CLI / APP / WSL 分类；独立 Codex 配置以独立接入 ID 展示，账号、项目和会话按配置隔离。共享管理页面和导航契约见[客户端外壳](.agents/notes/implemented/architecture/2026-11-02-shared-client-shell.md)。WSL 保留 `source=cli / runtime=wsl`，不将展示分类作为执行能力。原生 APP / CLI 与各 WSL 子项分别启停，顶层状态聚合；只有 WSL 可用时也可列出环境。应用 ID 沿用 `wsl:<摘要>` 作为内部路由和缓存身份，原 IPC owner、账号、cwd、连接世代及操作回执继续隔离。列表与历史读取不恢复线程。WSL 账号由原工具或 Magpie 管理，不回退到 Windows 账号；HTTP 沿用登录、Origin、CSRF 和文件边界。WSL 停用与写入共用门锁，旧请求在停用后不能继续写文件或创建聊天，关闭接入不退出原 CLI。
+Windows 应用管理中的 WSL 扫描和登记与会话接入分离，详见 [WSL 说明](docs/wsl-codex.md)。旧 Python Gateway 对本机 CLI 来源可按来源筛选并只读历史；SSH/WSL/独立 Codex Direct 会话路由已退役。新的 Rust Windows 预览另提供其已实现的 WSL 只读 helper 路由，不能据此推断写能力。HTTP 沿用登录、Origin、CSRF 和文件边界；停用应用入口不退出原 CLI。
 
 本地通过只读 SQLite 连接读取 `$CODEX_HOME/state_*.sqlite`，筛选桌面聊天并排除子代理。尚无 IPC 快照时，可读取原始会话记录作为历史展示。WAL 模式且 `-wal` 缺失时，先复制到私有临时目录，并核对复制前后主文件的身份、大小和修改时间以及 WAL 仍不存在，再读取副本；并发变化时丢弃副本并等待重试。已有 WAL 时直接只读查询，保留最新提交。发现与历史读取不直接写入原数据库或会话文件；用户新建聊天时由官方运行时持久化新记录。
 
@@ -30,13 +30,13 @@ HTTP 阅读请求先返回，保存历史和实时连接在后台加载，通过
 
 网页点击或打开 APP 来源会话时，并行读取渐进历史并通过带 CSRF 的重连接口自动连接原生 owner。首屏不等待激活完成，切换会话取消旧页面请求，首次历史读取失败会自动重试。后台阅读、轮询和通知监听本身只订阅状态。打开会话、发送、处理授权或点击“重新连接”时，优先等待后台订阅；仍无 owner 才通过已有 `codex://threads/…` 链接让原 App 加载聊天，最多等待约 20 秒。该兜底可能切换桌面当前聊天，不调用第二个 app-server，不改 provider。连接失败时操作尚未发送，草稿保留。原 App 因 provider 缺失等配置问题无法恢复的聊天，网关也不会擅自迁移。
 
-APP 来源使用原 App owner，CLI 来源直接使用所选主机及 CODEX_HOME 的原生 CLI daemon；CLI 不探测或复用 App owner，只在显式继续或确认恢复后连接或冷恢复。CLI 原生接入失败时保持失败，不切换到 App。IDE 保留先核验原 VS Code owner、确认缺席后才允许显式原生接续的边界。原生 writer 锁仍由官方运行时维护，网关不清锁、不终止持有者，也不保证 App 与 CLI 可同时写同一聊天。详情见 [CLI 接入说明](docs/codex-cli.md)及[来源路由决定](.agents/notes/implemented/bug-fix/2026-11-11-codex-source-execution-routing.md)。
+APP 来源使用原 App owner；Python Gateway 对 CLI 来源只读已保存历史，不探测或连接 CLI daemon。IDE 保留先核验原 VS Code owner、确认缺席后才允许其既有显式原生接续边界，不回退到 Direct CLI。Rust Gateway 的 Direct Codex owner/连接规则见[CLI 接入说明](docs/codex-cli.md)。
 
-在支持的本机 Codex CLI 版本中，用户确认的恢复可在现有维护事务中等待同一 home 的所有任务结束。查看状态不会启动等待，取消在首次原生写入或退出派发前有效。恢复绑定原主机、home、配置及已核验的进程代次；完成后仅继续发起恢复的会话，未知操作不重放。默认仅正常排空，不调用原生 restart 或强制终止。参见[等待恢复决定](.agents/notes/implemented/feature/2026-11-11-cli-recovery-waits-for-idle.md)。
+以下等待恢复内容是旧 Python Direct CLI 实现的历史记录，不是当前 Python Gateway 功能。该连接路径已整体退役，见[退役决定](.agents/notes/implemented/simplification/2026-12-18-python-direct-codex-gateway-retirement.md)。
 
-macOS/Linux 本机 CLI 显式继续时核验同一 home 的原生认证和接入；缓存已经更新就直接使用，仍需重建时沿用上述待闲事务。既有任务控制保留，未发送消息不重放。独立配置只使用自己的认证，SSH/WSL 不从本机取账号。0.167 的不同 provider ID 保持原生只读原因；同 ID 的账号或端点变化可接续。参见[原生账号跟随决定](.agents/notes/implemented/feature/2026-11-11-cli-follows-native-account.md)。
+此前 Python CLI 账号跟随与冷恢复行为仅供历史排查；其会话连接入口已删除。账号/配置管理是否可用与 CLI 会话接续是两个独立能力。
 
-模型、权限、Skill 与工作模式使用独立能力字段，不借用会同时开放重命名等操作的 `canConfigure`。APP 与已连接原 VS Code owner 的聊天使用各自既有通路；CLI 的目录、设置、Skill、计划请求和本机/SSH Goal 使用同一原生 daemon。读取目录不激活会话，显式设置只更新所选模型/推理强度或经策略检查的权限字段，不替换 provider、认证或 cwd。原生 CLI 权限以 resume 的实际配置与 thread/settings/updated 事件为准，不把请求值投影为已生效；权限策略读取来自执行端，不依赖网关电脑的桌面开关。
+模型、权限、Skill 与工作模式使用独立能力字段，不借用会同时开放重命名等操作的 `canConfigure`。APP 与已连接原 VS Code owner 的聊天使用各自既有通路；Python Gateway 不再为 Direct CLI 提供目录、设置、Skill、Goal 或权限操作。Rust Gateway 的能力按实际实现和会话 owner 核验结果决定。
 
 项目与 SSH 主机映射优先从 App 的 `.codex-global-state.sqlite` 以只读连接读取全局设置，数据库不存在时兼容 `.codex-global-state.json`；显式项目归属可以解除多个项目共用目录的歧义。远端只读取 App 已保存且有关联项目/会话的 SSH 别名；只读辅助脚本使用 `ssh` 和远端 Python，不向远端安装文件。
 
@@ -54,17 +54,19 @@ Codex 列表下拉刷新使用浮层提示与按动画帧更新的位移，不�
 
 登录后的 `GET /api/projects` 返回 App 已保存的本机及 SSH 项目；`POST /api/sessions` 接受项目键、名称和请求 UUID。服务端重新解析已保存项目，创建线程接口不接受客户端任意目录、主机、程序路径或配置覆盖。用户先用 POST /api/projects/browse 的目录浏览器选择目录或在当前目录中新建，再使用带登录、Origin 和 CSRF 校验的 POST /api/projects 明确登记：主机必须已登记，在目标系统验证绝对路径、可读写性并规范化；勾选创建时仅在已存在的父目录下创建最后一层。网关自己的 projects.json 保存 canonical cwd 与目录身份，创建前再次核对；此登记只保存目录选择。显式创建 Codex App 项目聊天时，才通过原生项目接口创建或复用项目并关联新线程，不直接改写 App 全局项目配置文件。创建接口沿用 Host、Origin、登录和 CSRF 校验。
 
-`bridge/features/sessions/create.py` 使用所选主机的官方运行时完成 `initialize → thread/start → thread/name/set → thread/read(includeTurns=true)`，随后关闭 stdio 并等待进程退出。本机新目录先通过仅含 path 的 `codex://threads/new` 让原 App 完成原生项目登记并打开独立的空白输入区，不携带 prompt 或消息。确认 App 的 local-projects 已保存该目录后才创建线程；没有确认时不会报告成功。登记与线程创建阶段分别落盘：登记结果未知时仅重新读取原生记录，不重复打开登记链接；线程创建开始后结果未知则不再创建。支持原生项目归属的运行时先分页读取 `project/list`，匹配已登记项目，再把原生 `projectId` 传给 `thread/start`，并核对 start 与持久化 read 返回的归属；不会单独创建原生侧栏不可见的 app-server 项目。旧运行时保留已登记项目的 cwd 创建通路。项目列表按主机与规范目录去重，不重新分配已有线程。尚未核验 SSH 新目录的原生侧栏登记通路，因此这类请求在创建聊天前提示先在 App 添加项目；已有 SSH 项目和 CLI 创建沿用原通路。读取完整空历史是必需步骤：仅设置名称会留下目录元数据，却未必落盘可恢复的 rollout。整个辅助进程不调用 `turn/start`，不会发送模型任务。新线程使用该主机、工作目录的运行时默认配置；不克隆已有聊天的临时设置。
+`bridge/features/sessions/create.py` 的 Python Direct Codex CLI 本机、SSH 和 WSL 新建路径已退役；当前只保留 Codex App 空聊天创建。Rust/Tauri 的本机 App 项目/线程创建单独记录在 Rust 架构与平台文档中，不能套用本节历史 Python 实现。
 
-创建结果按 UUID 写入网关自己的 `creations.json`，重试复用同一聊天；请求可能提交但结果未知时不自动重放。辅助进程退出后，通过 `codex://threads/<id>?hostId=...` 打开原桌面 App，桌面接管后才允许发送和审批。此步骤会切换桌面当前页面；打开失败保留已创建 ID。SSH 创建借助已有非交互 SSH 通道执行相同辅助代码，不在远端安装网关。
+本节此前关于 Python SSH/CLI 新建、重试和接管的说明为历史实现，不代表当前 Direct Codex 功能；退役边界见[Python Direct Codex Gateway 退役](.agents/notes/implemented/simplification/2026-12-18-python-direct-codex-gateway-retirement.md)。
 
 DSH 项目聊天通过原生 workspace registry 的 `resolveByPath/create` 复用或登记工作区，再以 `workspaceId` 调用 `sessionController.create`。单独传入 cwd 不产生原生项目成员关系，因此不用于新建项目聊天。Claude Desktop Code 准确匹配已核验的原生 start 工作区信任拒绝时，标记为已阻止创建，界面保留目录、名称和首条消息，引导用户在 Desktop Code 亲自确认工作区信任后显式重试；网关不调用信任写接口。只有准确匹配的原生 start 信任拒绝可以解除该请求的未确认写入标记；断连、超时和其他错误仍保持结果未知，不自动重放。
 
 新建入口与原生 IPC 均受 App/运行时版本影响。Mac 空聊天创建和实际 App 接管已验证；本次新增原生项目接口及归属检查已通过安装版本的只读协议核验与合成回归，尚未执行真实项目创建或核验原生侧边栏刷新。Windows 及 SSH 创建目前只有模拟路径检查，不能视为实机通过。
 
-## 原生 IPC
+## 旧 Python 原生 IPC 参考
 
-macOS 使用 `$CODEX_HOME/ipc/ipc.sock`，Windows 使用 `\\.\pipe\codex-ipc`，两者均为 4 字节小端长度前缀，后接 UTF-8 JSON 帧。`--ipc-path` 可覆盖地址。
+以下 `codex-ipc` 协议仅作为旧 Python 网关的远端 HostId 路由与历史实现参考；当前本机 Codex Desktop 不拨号此旧端点，也不允许从 hosted 接入回退。新 Rust Gateway 的本机连接使用已存在的 app-server 控制 socket，见[Rust Codex 被动运行时观察](.agents/notes/implemented/architecture/2026-12-16-rust-codex-passive-observation.md)。本机旧 IPC 的退役决定见[移除旧本机 Codex 连接兼容](.agents/notes/implemented/simplification/2026-12-17-codex-desktop-retire-legacy-local-ipc.md)。
+
+macOS 使用 `$CODEX_HOME/ipc/ipc.sock`，Windows 使用 `\\.\pipe\codex-ipc`，两者均为 4 字节小端长度前缀，后接 UTF-8 JSON 帧。当前产品不再提供 `--ipc-path` 覆盖。
 
 Windows 使用 CPython 标准库 `_winapi` 的 overlapped I/O 读取原始字节流，不使用 multiprocessing 的消息封装。关闭时先取消未完成 I/O，等待其结束后再释放 handle；发送有超时，空闲读取可被停止操作唤醒。不会另起 agent 替代桌面 owner。
 
@@ -126,7 +128,15 @@ HTTP 监听队列显式设为 128，以容纳 HTTPS 代理将首屏资源集中�
 
 聊天内容、事件流、长轮询和附件接口均需要登录。文件访问仅允许当前聊天引用的本地工作目录或 visualizations 文件，并校验解析后的真实路径及大小。远端文件不映射到 本机文件系统。
 
-## 模块
+## Rust/Tauri 宿主生命周期
+
+当前 Rust 客户端将 Gateway 服务限制在 Linux `bridge-cli`。Windows、macOS 和 Linux 的 Tauri 桌面不是服务宿主：不链接或启动 `RunningGateway`、不绑定 HTTP、不使用 Bridge 自己的 Windows 命名管道或 Unix 套接字管理通道。Windows Tauri 另可按受管 HostId 运行 typed SSH helper，只读远端列表、历史分页和 observe；首次部署/升级需 UI 明确确认，不创建常驻远端服务。桌面快照以 `desktopServiceMode=cli-only` 声明服务不可用，服务专属控制项明确拒绝；关闭主窗口、托盘“退出应用”或系统退出请求直接结束整个桌面进程，不留下可被下一次启动接管的桌面后台服务。
+
+Linux 的 `bridge-cli` 是唯一允许脱离交互界面继续运行 Gateway 服务的入口。它用 Ratatui 提供交互控制台，首次启动或再次打开时通过固定 `cli-service.lock`、状态文件和 Linux `pidfd` 观察或停止脱离终端运行的服务；没有 `serve` 子命令，也不建立本机管理 socket。Ctrl+C、Q 或终端关闭只结束 CLI 交互界面，只有在交互界面确认停止时才终止服务。Tauri 不共享 Gateway 进程或 HTTP 服务，只通过本机命令以及受限的出站 SSH helper 调用其已迁移能力。
+
+详细决定与验证证据见[Tauri 桌面仅作本机命令宿主](.agents/notes/implemented/architecture/2026-12-20-rust-desktop-command-host.md)、[Tauri SSH helper 读取架构](.agents/notes/implemented/architecture/2026-12-21-tauri-managed-ssh-helper.md)和[桌面退出与无套接字 CLI 服务控制](.agents/notes/implemented/architecture/2026-12-19-rust-desktop-exit-and-socketless-cli-service.md)。以下模块说明保留旧 Python/Electron 实现的历史导航，不代表当前 Rust 桌面仍采用这些进程或 IPC 机制。
+
+## 迁移前 Python/Electron 模块（历史导航）
 
 桌面控制器通过白名单 Electron IPC 调用 `desktop.py` 的独立 JSON 工作进程；网关启停、更新和访问范围配置不监听网络。网络恢复布尔开关独立保存在 network-adaptation.json，通过本地控制通道及已登录且启用密码保护的 /api/network-adaptation 修改；写入沿用 Host、Origin、CSRF 校验，不提供网卡或域名范围修改。PushPlus 全局配置与测试允许通过手机 HTTP 操作，必须经过 Host、Origin、登录及写入 CSRF 校验，仅接受 PushPlus 字段，不返回 Token。该配置影响整个网关的关注聊天，不按登录设备隔离。打包版本执行随包提供的 PyInstaller 运行时，网关以独立后台进程运行，退出控制器不会停止网关。Windows 使用 NSIS 安装包或完整 ZIP 目录，避免临时自解压目录随控制器退出被删除而破坏后台运行时。
 
@@ -202,6 +212,6 @@ Codex 时间线首屏返回最近 20 条，展示投影初始只整理最近 40 
 
 网页在内存中最多保留 8 份最近 20 条的展示缓存，按已认证网关身份、主机与会话隔离；退出登录、网关身份变化或已确认的账号切换清理缓存。缓存先画正文，实时读取随后替换；审批、权限、草稿与发送状态不从缓存恢复。完整历史仍只在请求旧页或展开正文时传输。
 
-全会话通知策略保存在 `notification-policies.json`，请求处理默认开启、运行完毕默认关闭，通道本身仍默认关闭。已有显式 watches 保留其选择，每个聊天可对两种事件独立继承或覆盖。通知通过只读列表发现聊天：APP/IDE 沿用原 owner 跟随，CLI 仅从已运行服务读取已加载线程状态，不依赖 App IPC 在线。网关不直接读取 rollout、不启动或激活聊天，观察状态不授予写权限；取消、释放或停用后丢弃迟到回包。首次实时状态作为完成通知边界，不补发旧完成事件。网页关闭后网关继续监听；依赖对应原生服务及 SSH 主机可用。CLI 状态提醒和验证边界见[只读通知记录](.agents/notes/implemented/feature/2026-11-11-codex-cli-passive-notifications.md)。
+全会话通知策略保存在 `notification-policies.json`。APP/IDE 通知沿用已核验的原 owner。Python Gateway 不为 Direct CLI 建立通知 observer；保存历史只读不会产生实时通知。Rust Gateway 是否提供特定来源的订阅以其实现和验收文档为准。
 
 主页快捷入口属于浏览器显示偏好。最近排序在发送或回复被接受后立即更新，并通过活动查询中的数据库时间校准；仅阅读不更新交互时间。计划意见非空时只允许继续规划，避免执行按钮忽略意见。

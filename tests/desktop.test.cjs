@@ -94,8 +94,8 @@ test('named Webhook edits reach the worker through the IPC allowlist',async()=>{
   assert.deepEqual(result,{action:'webhook-endpoint',payload});
 });
 test('unknown IPC action cannot become a command',async()=>{await assert.rejects(runWorker({executable:'unused',dataDir:'unused'},'shell'),/未知操作/);});
-test('development launch keeps script as its own argument',()=>{
-  const result=workerFor({packaged:false,root:'/source path',dataDir:'/data'});assert.deepEqual(result.prefix,['-B',path.join('/source path','desktop.py')]);
+test('development cannot launch a separate desktop worker',()=>{
+  assert.throws(()=>workerFor({packaged:false,root:'/source path',dataDir:'/data'}),/Rust desktop/);
 });
 
 function editorNodes(ui){return descendants(ui.nodes.get('connection-editor-host'));}
@@ -104,7 +104,7 @@ function descendants(node){return [node,...(node.children||[]).flatMap(descendan
 
 // Exercise the real renderer's start and polling handlers with a controlled
 // backend and clock. DOM layout and input editing are outside these checks.
-async function renderer(initialLanguage='zh-CN',{autoStart=false,hidden=false,loginStartup,AccountsPanel,DesktopConnectionsPanel,platform='darwin'}={}){
+async function renderer(initialLanguage='zh-CN',{autoStart=false,hidden=false,loginStartup,AccountsPanel,DesktopConnectionsPanel,platform='darwin',desktopServiceMode}={}){
   const fs=require('node:fs'),vm=require('node:vm');
   const nodes=new Map();
   function node(){return {cloneNode:()=>node(),parentNode:{insertBefore(){}},showModal(){this.open=true;},close(){this.open=false;this.onclose?.();},getAnimations(){return [];},animate(){},scrollIntoView(){},focus(){},addEventListener(){},closest(selector){return selector==='label'?node():null;},querySelector(){return null;},value:'',checked:false,hidden:false,textContent:'',dataset:{},
@@ -122,9 +122,9 @@ async function renderer(initialLanguage='zh-CN',{autoStart=false,hidden=false,lo
     auth:{mode:'password',username:'admin'},notifications:{enabled:false,server:'https://ntfy.sh',topic:'',webhookTemplates:{generic:'{"event":"{{event}}"}',feishu:JSON.stringify({msg_type:'text',content:{text:'{{title}}\n{{body}}\n{{url}}'}}),dingtalk:'{"msgtype":"text"}',discord:'{"content":"{{body}}"}',telegram:'{"chat_id":"","text":"{{body}}"}'}},
     notificationStatus:{},origins:[],urls:[],dataDir:'/test',credentialsAvailable:false};
   let now=1000,subscriber,gateway;
-  const calls=[];
-  const api={platform,account:async()=>({visible:false}),language:async()=>initialLanguage,setLanguage:async value=>value,snapshot:async()=>{calls.push('snapshot');return structuredClone(value);},start:async()=>{calls.push('start');return {started:true,message:'正在启动网关'};},
-    save:async payload=>{value.preferences={...value.preferences,...payload.preferences};value.auth={...value.auth,...payload.auth};return structuredClone(value);},logs:async()=>({text:''}),onEvents:callback=>{subscriber=callback;}};
+  const calls=[],nativeTitles=[];
+  const api={platform,desktopServiceMode,setTitle:async title=>{nativeTitles.push(title);},account:async()=>({visible:false}),language:async()=>initialLanguage,setLanguage:async value=>value,snapshot:async()=>{calls.push('snapshot');return structuredClone(value);},start:async()=>{calls.push('start');return {started:true,message:'正在启动网关'};},
+    save:async payload=>{value.preferences={...value.preferences,...payload.preferences};value.auth={...value.auth,...payload.auth};return structuredClone(value);},logs:async()=>({text:''}),notificationWatches:async()=>({watches:[]}),onEvents:callback=>{subscriber=callback;}};
   api.startupSettings=async changes=>{
     value.preferences.autoStart=changes.autoStart;
     if('loginStartup' in changes)value.loginStartup.enabled=changes.loginStartup;
@@ -135,7 +135,7 @@ async function renderer(initialLanguage='zh-CN',{autoStart=false,hidden=false,lo
     widgets={syncVisibility(){}};
     refreshClients(){}
     renderAddressStatus(){}
-    render(snapshot,actions){gateway={running:snapshot.runtime.running,...actions};}
+    render(snapshot,actions){gateway={running:snapshot.runtime.running,...actions};nodes.get('hero-port-chip').disabled=false;}
   };
   const context=vm.createContext({window:{bridgeDesktop:api,addEventListener(){}},AccountsPanel,DesktopConnectionsPanel,DesktopOverview,Option:function(text,value){return Object.assign(node(),{textContent:text,value});},
     localStorage:{getItem(){return null;},setItem(){}},document:{body:node(),head:{append(script){script.onload?.();}},hidden,addEventListener(name,fn){this[name]=fn;},documentElement:{},getElementById:id=>nodes.get(id),createElement:node,querySelector:()=>node(),querySelectorAll:selector=>selector==='[data-set-language]'?languageButtons:[]},
@@ -143,8 +143,15 @@ async function renderer(initialLanguage='zh-CN',{autoStart=false,hidden=false,lo
   for(const name of ['web/shared/i18n.js','desktop/shared/secret-fields.js','desktop/shared/controls.js','desktop/features/connections/tailscale-editor.js','desktop/features/connections/credentials.js','desktop/features/connections/connection-editor.js','desktop/features/connections/network-settings.js','desktop/features/connections/connections.js','desktop/features/connections/pairing.js','web/features/accounts/account.js','desktop/features/notifications/watches.js','desktop/features/notifications/notifications.js','web/features/accounts/wsl-accounts.js','web/shared/quota-continuation.js','desktop/features/maintenance/updates.js','desktop/features/maintenance/maintenance.js','desktop/shell/renderer.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'..',name),'utf8'),context);
   await new Promise(setImmediate);
   const run=code=>vm.runInContext(code,context);
-  return {nodes,value,context,api,calls,run,languageButtons,get gateway(){return gateway;},publish:event=>subscriber(structuredClone(event)),poll:()=>run('refresh()'),advance:ms=>{now+=ms;},start:()=>nodes.get('start').onclick()};
+  return {nodes,value,context,api,calls,nativeTitles,run,languageButtons,get gateway(){return gateway;},publish:event=>subscriber(structuredClone(event)),poll:()=>run('refresh()'),advance:ms=>{now+=ms;},start:()=>nodes.get('start').onclick()};
 }
+
+test('localized page title remains synchronized with the native desktop title',async()=>{
+  const ui=await renderer();
+  assert.equal(ui.nativeTitles.at(-1),'Codex 手机网关');
+  await ui.languageButtons.find(button=>button.dataset.setLanguage==='en').click();
+  assert.equal(ui.nativeTitles.at(-1),'Codex Mobile Bridge');
+});
 
 test('a new desktop event supersedes an older pending snapshot without refetching',async()=>{
   const ui=await renderer();let resolve;
@@ -195,6 +202,18 @@ test('desktop tab transitions update visibility before Codex account polling res
   events.length=0;
   ui.run("tab('accounts')");ui.run("tab('overview')");ui.run("tab('accounts')");
   assert.deepEqual(events,[['refresh',false],['resume',true],['refresh',false]]);
+});
+
+test('Tauri keeps the original quota setting visible but never calls the unavailable continuation action',async()=>{
+  const ui=await renderer('zh-CN',{desktopServiceMode:'cli-only'}),requests=[];
+  ui.api.accounts=async value=>{requests.push(value);return {enabled:false,tasks:[]};};
+  const setting=ui.nodes.get('quota-continue-setting'),input=ui.nodes.get('quota-continue-enabled');
+  await ui.context.document['bridge-client-config']({detail:'codex'});
+  ui.run("tab('accounts')");
+  assert.equal(setting.hidden,false);
+  assert.equal(input.disabled,true);
+  assert.equal(ui.nodes.get('quota-continue-error').textContent,'');
+  assert.deepEqual(requests,[]);
 });
 
 test('maintenance discards startup, transfer and log replies from a previous profile',async()=>{
@@ -520,6 +539,56 @@ test('automatic gateway startup works without a Documents permission API',async(
   assert.equal(ui.gateway.starting,true);
 });
 
+test('Tauri preserves the original layout while disabling Gateway-only actions',async()=>{
+  const ui=await renderer('zh-CN',{desktopServiceMode:'cli-only'});
+  await ui.poll();
+  assert.equal(ui.nodes.get('hero-card').hidden,false);
+  assert.equal(ui.nodes.get('clients-title').hidden,false);
+  assert.equal(ui.nodes.get('entrances-title').hidden,false);
+  assert.equal(ui.nodes.get('start').disabled,true);
+  assert.equal(ui.nodes.get('hero-port-chip').disabled,true);
+  assert.equal(ui.nodes.get('overview-workbench').disabled,true);
+  await ui.start();
+  assert.deepEqual(ui.calls,['snapshot','snapshot']);
+});
+
+test('Tauri maintenance uses only the native login startup setting',async()=>{
+  const ui=await renderer('zh-CN',{desktopServiceMode:'cli-only',loginStartup:{supported:true,enabled:false}});
+  const calls=[];
+  ui.api.startupSettings=async(value,directory)=>{
+    calls.push([structuredClone(value),directory]);
+    return {autoStart:false,loginStartup:{supported:true,enabled:value.loginStartup}};
+  };
+  ui.api.transferSettings=()=>assert.fail('unexpected Gateway policy call');
+  assert.equal(ui.nodes.get('row-file-limit').disabled,true);
+  assert.equal(ui.nodes.get('choose-data').disabled,true);
+  assert.equal(ui.nodes.get('auto-start').disabled,true);
+  await ui.nodes.get('auto-start').onchange();
+  await ui.run('maintenance.transfer()');
+  const login=ui.nodes.get('login-startup');
+  assert.equal(login.disabled,false);
+  login.checked=true;
+  await login.onchange();
+  assert.deepEqual(calls,[[{loginStartup:true},'/test']]);
+  assert.equal(login.checked,true);
+  assert.equal(ui.nodes.get('auto-start').checked,false);
+});
+
+test('Tauri keeps the original device card and treats the Gateway inventory as empty',async()=>{
+  const fs=require('node:fs'),vm=require('node:vm');
+  const context=vm.createContext({});
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../desktop/features/overview/widgets.js'),'utf8'),context);
+  const OverviewWidgets=vm.runInContext('OverviewWidgets',context);
+  const widget=Object.create(OverviewWidgets.prototype),data={};let reads=0,rendered=0;
+  widget.api={desktopServiceMode:'cli-only',devices:async()=>{reads++;return {sessions:[{}]};}};
+  widget.data=data;widget.renderDevices=()=>{rendered++;};widget.renderActivity=()=>{};
+  await widget.readDevices(data);
+  assert.equal(reads,0);
+  assert.equal(data.sessions.length,0);
+  assert.equal(data.devicesError,false);
+  assert.equal(rendered,1);
+});
+
 test('shared gateway controls keep pending operations guarded across pages',async()=>{
   const ui=await renderer();let started,stopped,starts=0,stops=0;
   ui.api.start=()=>{starts++;return new Promise(resolve=>started=resolve);};
@@ -745,6 +814,21 @@ test('an occupied port ends the pending startup indication',async()=>{
   assert.equal(ui.gateway.failure.portOccupied,true);
 });
 
+test('a rejected start refreshes port conflicts and permits one explicit retry',async()=>{
+  const ui=await renderer();let starts=0;
+  ui.api.start=async()=>{starts++;ui.value.runtime.portOccupied=true;throw Error('Address in use');};
+  await ui.start();
+  assert.equal(starts,1);
+  assert.equal(ui.gateway.starting,false);
+  assert.equal(ui.gateway.failure.portOccupied,true);
+  assert.equal(ui.nodes.get('start').disabled,false);
+  ui.api.start=async()=>{starts++;ui.value.runtime={running:true,portOccupied:false};return {started:true};};
+  await ui.start();
+  assert.equal(starts,2);
+  assert.equal(ui.gateway.running,true);
+  assert.equal(ui.gateway.failure,null);
+});
+
 test('runtime polling preserves a newer save notification',async()=>{
   const ui=await renderer();await ui.start();
   await ui.nodes.get('settings').onsubmit({preventDefault(){}});
@@ -804,14 +888,13 @@ test('QR PNG decodes to the exact one-time fragment URL without exposing it in m
 });
 
 const cloudflared=require('../desktop/features/connections/cloudflared.cjs');
-test('Linux CI artifact selectors match electron-builder architecture names',()=>{
-  const fs=require('node:fs'),yaml=require('js-yaml'),{Arch,getArtifactArchName}=require('builder-util');
-  const job=yaml.load(fs.readFileSync(path.join(__dirname,'../.github/workflows/desktop.yml'),'utf8')).jobs.linux;
-  for(const row of job.strategy.matrix.include){
-    for(const [stepName,extension] of [['Install and verify the Debian package','deb'],['Extract and launch the AppImage payload','AppImage']]){
-      const script=job.steps.find(step=>step.name===stepName).run.replace(/\$\{\{ matrix\.([\w-]+) \}\}/g,(_,key)=>row[key]);
-      assert.ok(script.includes(`*-Linux-${getArtifactArchName(Arch[row.arch],extension)}.${extension}`),`${row.arch} ${extension} selector`);
-    }
+test('Linux CI exports one desktop and one CLI package for each native architecture',()=>{
+  const fs=require('node:fs'),yaml=require('js-yaml');
+  const job=yaml.load(fs.readFileSync(path.join(__dirname,'../.github/workflows/desktop.yml'),'utf8')).jobs['rust-linux'];
+  assert.deepEqual(job.strategy.matrix.include.map(row=>row.arch),['x64','arm64']);
+  const artifacts=job.steps.find(step=>step.with?.name?.startsWith('bridge-desktop-linux-')).with.path;
+  for(const app of ['desktop','cli']){
+    assert.ok(artifacts.includes('bridge-'+app+'-linux-${{ matrix.arch }}.tar.gz'));
   }
 });
 test('Linux smoke cleanup does not stop an already stopped gateway',async()=>{
@@ -1017,6 +1100,51 @@ test('desktop update selector only queries and explicit install passes the displ
   assert.equal(checked.channel,'preview');assert.equal(installed,undefined);assert.match(ui.nodes.get('install-update').textContent,/安装预览版/);
   await ui.nodes.get('install-update').onclick();assert.equal(installed.candidateId,'checked');
   ui.value.update={...ui.value.update,intent:'return-stable',version:'2.2.1'};await ui.poll();assert.match(ui.nodes.get('install-update').textContent,/返回稳定版/);
+});
+test('verified Tauri channel candidate downloads from the original update button without authorizing install',async()=>{
+  const ui=await renderer();
+  const downloads=[];
+  let installs=0;
+  ui.api.installUpdate=async()=>{installs++;};
+  ui.api.downloadUpdate=async request=>{
+    downloads.push({...request});
+    ui.value.update={...ui.value.update,state:'downloaded',path:'/cache/release.zip'};
+  };
+  const checked={current:'2.2.2',version:'2.2.3',state:'available',candidateId:'reviewed',canInstall:false,manualInstall:true};
+  ui.value.update=checked;
+  await ui.poll();
+  const button=ui.nodes.get('install-update');
+  assert.equal(button.hidden,true);
+  await button.onclick();
+  ui.value.update={...checked,canDownload:true};
+  await ui.poll();
+  assert.equal(button.hidden,false);
+  assert.equal(button.textContent,'下载所选版本');
+  assert.deepEqual(downloads,[]);
+  await button.onclick();
+  assert.deepEqual(downloads,[{candidateId:'reviewed'}]);
+  assert.equal(button.hidden,true);
+  assert.match(ui.nodes.get('update-state').textContent,/release[.]zip/);
+  assert.equal(installs,0);
+});
+test('the signed Windows installer uses the current candidate and the original handoff status',async()=>{
+  const ui=await renderer('zh-CN',{platform:'win32'});
+  const submitted=[];
+  const installerName='Codex-Mobile-Bridge-2.3.0-Windows-x64-Setup.exe';
+  ui.value.update={current:'2.2.3',version:'2.3.0',state:'available',candidateId:'verified',
+    installerName,canInstall:true,canDownload:true,manualInstall:true};
+  ui.api.installUpdate=async request=>{
+    submitted.push({...request});
+    ui.value.update={...ui.value.update,state:'installer-handoff',candidateId:null,path:'/cache/'+installerName};
+  };
+  await ui.poll();
+  const button=ui.nodes.get('install-update');
+  assert.equal(button.hidden,false);
+  assert.equal(button.textContent,'下载并打开安装包');
+  await button.onclick();
+  assert.deepEqual(submitted,[{candidateId:'verified'}]);
+  assert.equal(button.hidden,true);
+  assert.match(ui.nodes.get('update-state').textContent,/当前版本仍在运行/);
 });
 test('Linux handoff UI keeps running-version truth and manual fallback avoids a restart promise',async()=>{
   const ui=await renderer('zh-CN',{platform:'linux'});
@@ -1493,7 +1621,7 @@ test('Windows login registration uses matching executable and arguments and read
   app.isPackaged=false;
   const fs=require('node:fs'),os=require('node:os');
   const devRoot=fs.mkdtempSync(path.join(__dirname,'../.tmp/bridge startup '));
-  const env={CMB_DATA_DIR:'D:/Project space/dev data',CMB_PYTHON:'D:/Project space/.venv/python.exe'};
+  const env={CMB_DATA_DIR:'D:/Project space/dev data'};
   const dev=createLoginStartup(app,{platform:'win32',executable:'D:/Project space/electron.exe',root:devRoot,env});
   assert.equal(dev.status().supported,true);dev.set(true);
   assert.deepEqual(writeOptions.args,[devRoot,'--login-startup']);
@@ -1503,7 +1631,7 @@ test('Windows login registration uses matching executable and arguments and read
 
   const {restoreDevelopmentEnvironment}=require('../desktop/login-startup.cjs');
   const restored={};restoreDevelopmentEnvironment(app,writeOptions.args,restored,'win32',devRoot);
-  assert.deepEqual(restored,{...env,PYTHONUTF8:'1'});
+  assert.deepEqual(restored,env);
   const manual={};restoreDevelopmentEnvironment(app,['D:/Project space'],manual,'win32');assert.deepEqual(manual,{});
   dev.set(false);assert.equal(dev.status().enabled,false);
   fs.rmSync(devRoot,{recursive:true,force:true});

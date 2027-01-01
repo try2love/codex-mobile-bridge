@@ -25,6 +25,7 @@ Status: implemented
 - [各传输统一交由 HTTP 处理器判断业务权限](2026-11-10-http-forwarding-without-route-policy.md)：部分取代。共享中继取消操作表的决定由本篇取代；Noise/P2P 与账号 Web 的通用转发、原有授权和未知写入规则继续有效，保留原理由并互链。
 - [已批准原生手机的独立业务路由策略](2026-11-10-native-mobile-business-policy.md)：部分重叠。其手机接口表决定仍由通用转发笔记取代；账号 ID 和 `managementRevision` 继续由该篇持有，不恢复 `mobile_policy.py`，互链当前共享中继规则。
 - [合并上游 v2.2.0 并保留云访问边界](../process/2026-11-08-upstream-v2.2.0-integration.md)：部分重叠。普通合并、按上游处理交集的原则继续成立；其 Windows v2.2.0 安装证据不代表本版本已安装，互链职责分离的说明。
+- [自建共享中继迁移为独立无 GUI Rust 服务](2026-12-24-rust-shared-relay-service.md)：部分重叠。该篇将共享中继服务、`relay.protocol.validate` 与 `relay.http_framing` 迁移到独立 `rust/relay`（`bridge-relay`），继续保留两套校验分离的契约。
 
 没有完全吸收的记录或过时提案，不归档或删除以上笔记。平台模拟夹具的宿主隔离事实同步到[跨平台发布回归](../bug-fix/2026-11-13-cross-platform-ci-contracts.md)，不另建测试方案笔记。
 

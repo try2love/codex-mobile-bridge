@@ -3,9 +3,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const {webcrypto, createHmac} = require('node:crypto');
-const config = {cwd:'D:/fixture', request:'request.json', response:'response.json', token:'test', generation:'run', reconnect:true,connectorRevision:5};
+const config = {cwd:'D:/fixture', request:'request.json', response:'response.json', token:'test', generation:'run', reconnect:true,connectorRevision:21};
 const pack = value => {
-  const payload = JSON.stringify({generation:'run', ...value});
+  const payload = JSON.stringify({connectorRevision:config.connectorRevision, generation:'run', ...value});
   return JSON.stringify({payload,signature:createHmac('sha256','test').update(payload).digest('hex')});
 };
 let request = pack({seq:0,type:'idle'}), response, calls = [];
@@ -17,11 +17,16 @@ const api = {
   async readFileAtCwd() { return {contents:request}; },
   async writeSessionFile(sid,path,text) { if(failWrites>0){failWrites--;throw Error('temporary write failure');}response=JSON.parse(JSON.parse(text).payload); return {hash:'ok'}; },
   async getAll() { if(catalogHung)return new Promise(()=>{});return [{sessionId:'local_test',cwd:'D:/fixture',title:'Codex Bridge Connector',oauthToken:'SECRET'}]; },
-  async getSupportedCommands(options) {assert.ok(options && typeof options==='object' && !Array.isArray(options));return options;},
+  async getSupportedCommands(options) {
+    assert.deepEqual({...options},{sessionId:'local_test'});
+    return [{name:'review',description:'Review',userInvocable:true}];
+  },
   async getContextUsageSummary() {usageCalls.push('summary');return {totalTokens:42000,rawMaxTokens:200000,categories:[],private:'SECRET'};},
   async getContextUsage() {usageCalls.push('full');return null;},
   async getSession(id) { return {sessionId:id, oauthToken:'SECRET',promptSuggestion:'continue this task'}; },
   async sendMessage(...args) { calls.push(args); },
+  async getTranscriptTail() {return {messages:await this.getTranscript(),hasMore:false}},
+  async getTranscriptPage() {throw Error('unexpected history request')},
   async getTranscript() {return [
     {type:'user',isSynthetic:true,uuid:'retry',message:{role:'user',content:[{type:'text',text:'internal retry'}]}},
     {type:'assistant',uuid:'answer',message:{role:'assistant',model:'fixture-model',usage:{input_tokens:10,cache_creation_input_tokens:20,cache_read_input_tokens:30,output_tokens:999,secret:'PRIVATE_USAGE'},content:[{type:'thinking',thinking:'PRIVATE_THINKING'},{type:'text',text:'visible'}]}},
@@ -106,9 +111,11 @@ const waitFor = async predicate => {
   request=pack({type:'idle',seq:0});
   await new Promise(r=>setTimeout(r,80));assert.equal(response.generation,'next','old generations cannot return');
   let seq=1;
-  for(const surface of ['code','cowork'])for(const args of [[],['local_test'],[{sessionId:'local_test',cwd:'D:/fixture'}]]){
+  for(const surface of ['code','cowork'])for(const args of [[],['local_test'],[{}],[{sessionId:'local_test',cwd:'D:/fixture'}],[{sessionId:'local_test'}]]){
     const current=++seq;request=pack({generation:'next',type:'request',seq:current,surface,method:'getSupportedCommands',args,expires:Date.now()/1000+10});
-    await waitFor(()=>response.seq===current && response.done);assert.equal(response.error,undefined);assert.equal(response.result.sessionId,args.length?'local_test':undefined);
+    await waitFor(()=>response.seq===current && response.done);
+    if(args[0]?.sessionId&&!args[0].cwd)assert.deepEqual(response.result,[{name:'review',description:'Review',userInvocable:true}]);
+    else assert.match(response.error,/会话标识/);
   }
   request=pack({generation:'next',type:'request',seq:++seq,surface:'code',method:'mobileDetail',args:['local_test'],expires:Date.now()/1000+10});
   await waitFor(()=>response.seq===seq&&response.done);
@@ -128,13 +135,13 @@ const waitFor = async predicate => {
     api.getContextUsage=async id=>{assert.equal(id,'local_test');usageCalls.push('full');return {totalTokens:76543,rawMaxTokens:200000,categories:[{name:'PRIVATE'},{name:'Skills',tokens:1200,items:['PRIVATE']}],token:'SECRET'};};
     request=pack({generation:'next',type:'request',seq:++seq,surface:'code',method:'mobileDetail',args:['local_test'],expires:Date.now()/1000+10});
     await waitFor(()=>response.seq===seq&&response.done);
-    assert.deepEqual(response.result.contextUsage,{usedTokens:76543,contextWindow:200000,skillTokens:1200});
-    assert.equal(response.result.contextUsageStatus,'available');
-    assert.deepEqual(usageCalls,['summary','full']);
-    assert.ok(!JSON.stringify(response.result.contextUsage).includes('PRIVATE')&&!JSON.stringify(response).includes('SECRET'));
+    assert.equal(response.result.contextUsage,null);
+    assert.equal(response.result.contextUsageStatus,'unavailable');
+    assert.deepEqual(usageCalls,['summary']);
+    assert.ok(!response.surfaces.code.includes('getContextUsage'));
   }
   for(const usage of [null,{totalTokens:12,rawMaxTokens:0},{totalTokens:-1,rawMaxTokens:200000},{totalTokens:12,rawMaxTokens:Infinity}]){
-    api.getContextUsageSummary=async()=>null;api.getContextUsage=async()=>usage;
+    api.getContextUsageSummary=async()=>usage;
     request=pack({generation:'next',type:'request',seq:++seq,surface:'code',method:'mobileDetail',args:['local_test'],expires:Date.now()/1000+10});
     await waitFor(()=>response.seq===seq&&response.done);
     assert.equal(response.result.contextUsage,null);assert.equal(response.result.contextUsageStatus,'unavailable');

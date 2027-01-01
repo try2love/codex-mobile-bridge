@@ -7,7 +7,7 @@ module.exports=async context=>{
   const metadata=JSON.parse(fs.readFileSync(path.join(root,'dist/update-version.json'),'utf8'));
   const arch=Arch[context.arch],platform=context.electronPlatformName;
   if(metadata.platform!==platform||metadata.arch!==arch||metadata.version!==context.packager.appInfo.version){
-    throw Error(`Gateway does not match ${platform}/${arch}/${context.packager.appInfo.version}. Run scripts/build-desktop.py on the target OS and architecture first.`);
+    throw Error(`Gateway does not match ${platform}/${arch}/${context.packager.appInfo.version}. Expected a historical package for the selected target.`);
   }
   if(metadata.dataFormat!=='bridge-data-v1')throw Error('Gateway data format is missing or unsupported; rebuild the gateway.');
   const executable=path.join(root,'dist/gateway',platform==='win32'?'codex-mobile-gateway.exe':'codex-mobile-gateway');

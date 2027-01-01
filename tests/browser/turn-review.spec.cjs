@@ -1,34 +1,50 @@
 'use strict';
 const {test,expect}=require('@playwright/test');
 
-for(const provider of ['claude','deepseek','zcode','antigravity'])test(provider+' opens applied edits from the desktop chat footer',async({page,context,baseURL})=>{
-  await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
-  const errors=[],reads=[];
-  page.on('pageerror',e=>errors.push(e.message));
+const {transferTest}=require('./transfer-gateway.cjs');
+
+async function openRecordedEdits(page,context,transfer,provider,contextOnly=false){
+  const {origin}=transfer,errors=[],reads=[];
+  await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+  page.on('pageerror',error=>errors.push(error.message));
   page.on('request',request=>{
     const url=new URL(request.url());
-    if(url.pathname==='/__turn_review/'+provider&&url.searchParams.get('mode')==='body')reads.push(Object.fromEntries(url.searchParams));
+    const params=url.searchParams;
+    if(url.pathname.endsWith('/sync')&&params.has('fileIndex')&&(!contextOnly||params.has('fileContext'))){
+      reads.push(Object.fromEntries(params));
+    }
   });
-  await page.goto('/?case=success');
-  await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);
-  await page.evaluate(async provider=>{
-    await BridgeFeatures.load('chat');BridgeUpdates.suspend();
-    const root=document.createElement('div');root.className='app';root.dataset.reviewAgent='';
-    root.style.cssText='position:fixed;inset:0;background:var(--page);z-index:20';document.body.append(root);
-    const view=new DesktopSessionsView({root,select:document.createElement('select'),notify(){},onSelect(){},csrf:()=>'',onUnauthorized(){},
-      request:async()=>({sessions:[],connected:true})});
-    view.setClientStates([{id:provider,name:provider,enabled:true,connected:true,historyAvailable:true}]);
-    await view.choose(provider);view.prepareChat('fixture');
-    await BridgeChatSyncCache.bind({sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)},listCacheIdentity:'edit-fixture'});
-    const target={scope:BridgeChatSync.scope(provider,'local','fixture'),provider,url:'/__turn_review/'+provider,
-      offline:true,request:async url=>(await fetch(url)).json()};
-    const initial={promise:BridgeChatSync.read(target,'recent').then(page=>({page})),valid:()=>true,close(){},cancel(){}};
-    await view.startHistorySync(target,initial,()=>true,view.generation,view.detailRevision);
-  },provider);
-  const root=page.locator('[data-review-agent]');
+  await page.goto(origin);
+  await page.locator('#username').fill('fixture');
+  await page.locator('#password').fill('session-transfer-test-only');
+  const login=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/login');
+  await page.locator('#login-button').click();
+  expect((await login).status()).toBe(200);
+  const codex=provider==='codex';
+  if(!codex){
+    await page.waitForFunction(id=>clientNavigation.managementClients().some(row=>row.id===id),provider);
+    await page.evaluate(id=>clientNavigation.choose(id,{activate:false}),provider);
+  }
+  const entry=page.locator(codex?'#sessions .session':'.ds-list .sessions .session').filter({hasText:'Transfer HTTP fixture'});
+  const result=page.waitForResponse(response=>{
+    const url=new URL(response.url());
+    return url.pathname.endsWith('/sync')&&url.searchParams.get('mode')==='recent'&&!url.searchParams.has('turnLimit');
+  });
+  await entry.click();
+  const response=await result;
+  expect(response.status()).toBe(200);
+  const recent=await response.json();
+  expect(JSON.stringify(recent)).not.toMatch(/structuredPatch|originalFile|unapplied|new_title|changed 26/);
+  const root=page.locator(codex?'#messages':'.ds-conversation');
+  await expect(root.locator('.edited-files-label')).toBeVisible();
+  return {errors,reads,recent,root};
+}
+
+for(const provider of ['claude','deepseek','zcode','antigravity'])transferTest({provider,review:'edits'})(provider+' opens applied edits from the desktop chat footer',async({page,context,transfer})=>{
+  const {root,errors,reads}=await openRecordedEdits(page,context,transfer,provider);
   await root.locator('.edited-files-label').click();
   const button=root.locator('button.edited-files-path');
-  await expect(button).toContainText('名字.py');
+  await expect(button).toContainText('名字.rs');
   expect(reads).toHaveLength(0);
   await button.click();
   await expect(root.locator('.chat-diff-line.removed')).toContainText('before');
@@ -42,32 +58,24 @@ for(const provider of ['claude','deepseek','zcode','antigravity'])test(provider+
   expect(errors).toEqual([]);
 });
 
-test('edited files fetch only the selected native patch through session sync',async({page,context,baseURL},testInfo)=>{
-  await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
-  const reads=[];
-  page.on('request',request=>{
-    const url=new URL(request.url());
-    if(url.pathname==='/__turn_review'&&url.searchParams.get('mode')==='body')reads.push(Object.fromEntries(url.searchParams));
-  });
-  await page.goto('/?case=success');await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);
-  const refreshed=await page.evaluate(async()=>{
-    await BridgeFeatures.load('chat');BridgeUpdates.suspend();
-    document.getElementById('login').hidden=true;document.getElementById('app').hidden=false;
-    document.getElementById('welcome').hidden=true;document.getElementById('chat').hidden=false;document.getElementById('app').classList.add('chat-open');
-    workbench.open('review-fixture','local',{cwd:'/fixture'});
-    await BridgeChatSyncCache.bind({sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)},listCacheIdentity:'review-fixture'});
-    const target={scope:BridgeChatSync.scope('codex','local','review-fixture'),url:'/__turn_review',request:async url=>(await fetch(url)).json()};
-    const timeline=new ChatTimeline({url:()=>target.url,request:target.request,syncTarget:target,renderMeta(){},status(){},renderText:renderMarkdown,
-      onFile:(path,row,index,reader)=>workbench.reviewTurn({row,index,readPatch:(...args)=>reader.readPatch(...args)})});
-    const legacy=await target.request('/__turn_review_legacy?mode=recent');
-    await BridgeChatSyncCache.write(target.scope,'recent',{},legacy);
-    timeline.sync.accept(legacy,{cached:true});
-    const old=legacy.rows.find(row=>row.fileSummary);
-    const recent=await timeline.sync.read('recent');
-    timeline.sync.accept(recent);
-    const current=recent.rows.find(row=>row.fileSummary);
-    return current.key===old.key&&current.version!==old.version;
-  });
+transferTest({review:'edits'})('edited files fetch only the selected native patch through session sync',async({page,context,transfer},testInfo)=>{
+  const {reads,recent}=await openRecordedEdits(page,context,transfer,'codex');
+  // Prefetch can satisfy known rows. The current index still carries their summaries.
+  const initial=recent.index.find(row=>row.fileSummary);
+  expect(initial).toBeTruthy();
+  // A correction to the same saved activity must invalidate its cached summary.
+  const {readFile,writeFile}=require('node:fs/promises');
+  const rollout=transfer.source.rollout;
+  const saved=await readFile(rollout,'utf8');
+  expect(saved).toContain('+new_title');
+  await writeFile(rollout,saved.replace('+new_title','+new_title_corrected'));
+  const refreshed=await page.evaluate(async prior=>{
+    const reader=chatTimeline.sync;
+    const current=await reader.read('recent');
+    reader.accept(current);
+    const updated=current.index.find(row=>row.fileSummary);
+    return updated?.key===prior.key&&updated.version!==prior.version;
+  },initial);
   expect(refreshed).toBe(true);
   await page.locator('.edited-files-label').click();
   const files=page.locator('button.edited-files-path');
@@ -75,11 +83,11 @@ test('edited files fetch only the selected native patch through session sync',as
   expect(reads).toHaveLength(0);
   await files.nth(1).click();
   const cards=page.locator('.chat-diff-file');
-  await expect(cards.nth(1).locator('.chat-diff-line.removed')).toContainText('ready = False');
-  await expect(cards.nth(1).locator('.chat-diff-line.added')).toContainText('ready = True');
+  await expect(cards.nth(1).locator('.chat-diff-line.removed')).toContainText('ready = false');
+  await expect(cards.nth(1).locator('.chat-diff-line.added')).toContainText('ready = true');
   await expect(page.locator('.chat-diff-line')).toHaveCount(2);
   await cards.first().locator('summary').first().click();
-  await expect(cards.first().locator('.chat-diff-line.added')).toContainText('new_title');
+  await expect(cards.first().locator('.chat-diff-line.added')).toContainText('new_title_corrected');
   await expect.poll(()=>cards.first().evaluate(node=>node.getAnimations().length)).toBe(0);
   await expect(cards.first().locator('.chat-diff-line.added')).toBeVisible();
   await expect(page.locator('.chat-review-state')).toHaveCount(0);
@@ -90,25 +98,8 @@ test('edited files fetch only the selected native patch through session sync',as
   expect(reads.every(r=>r.key&&r.version&&r.offset==='0'&&!r.path)).toBe(true);
 });
 
-test('turn context expands in both directions and shows only the historical file',async({page,context,baseURL},testInfo)=>{
-  const errors=[],reads=[];
-  page.on('pageerror',error=>errors.push(error.message));
-  await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
-  page.on('request',request=>{
-    const url=new URL(request.url());
-    if(url.pathname==='/__turn_context'&&url.searchParams.has('fileContext'))reads.push(Object.fromEntries(url.searchParams));
-  });
-  await page.goto('/?case=success');await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);
-  await page.evaluate(async()=>{
-    await BridgeFeatures.load('chat');BridgeUpdates.suspend();
-    document.getElementById('login').hidden=true;document.getElementById('app').hidden=false;
-    document.getElementById('welcome').hidden=true;document.getElementById('chat').hidden=false;document.getElementById('app').classList.add('chat-open');
-    workbench.open('context-fixture','local',{cwd:'/fixture'});
-    const target={url:'/__turn_context',request:async url=>(await fetch(url)).json()};
-    const timeline=new ChatTimeline({url:()=>target.url,request:target.request,syncTarget:target,renderMeta(){},status(){},renderText:renderMarkdown,
-      onFile:(path,row,index,reader)=>workbench.reviewTurn({row,index,readPatch:(...args)=>reader.readPatch(...args)})});
-    timeline.sync.accept(await timeline.sync.read('recent'));
-  });
+transferTest({provider:'claude',review:'context'})('turn context expands in both directions and shows only the historical file',async({page,context,transfer},testInfo)=>{
+  const {errors,reads}=await openRecordedEdits(page,context,transfer,'claude',true);
   await page.locator('.edited-files-label').click();
   await page.locator('button.edited-files-path').click();
   const root=page.locator('.chat-diff-file[open]');

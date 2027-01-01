@@ -384,18 +384,7 @@ async fn serve(
         if req.method() != Method::GET {
             return Ok(failure(405, "Unsupported method"));
         }
-        let data = if path == "/cmb-cloud-host.js" {
-            Some((
-                "application/javascript",
-                include_bytes!("host.js").as_slice(),
-            ))
-        } else {
-            asset(path)
-        };
-        return Ok(match data {
-            Some((mime, data)) => bytes(200, mime, Bytes::from_static(data)),
-            None => failure(404, "Not found"),
-        });
+        return Ok(direct_asset(path, &origin));
     }
     if req
         .headers()

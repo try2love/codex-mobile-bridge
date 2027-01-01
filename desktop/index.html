@@ -368,7 +368,7 @@
       <div class="ui-card squircle">
         <label class="entity-row" id="login-startup-setting" hidden>
           <span class="row-text">
-            <span class="row-title" data-i18n="登录电脑后自动启动网关">登录电脑后自动启动网关</span>
+            <span class="row-title" id="login-startup-label" data-i18n="登录电脑后自动启动网关">登录电脑后自动启动网关</span>
             <span class="row-caption" id="login-startup-hint"></span>
           </span>
           <input id="login-startup" aria-describedby="login-startup-hint" class="ui-switch" type="checkbox" role="switch">
@@ -419,7 +419,7 @@
 <article><div class="client-auto-setup" data-client-pane="connection"><p data-i18n="使用 Claude Desktop 的 Code 与 Cowork 会话，沿用客户端已有登录。">使用 Claude Desktop 的 Code 与 Cowork 会话，沿用客户端已有登录。</p><p class="hint" data-i18n="普通 Chat 暂不支持。">普通 Chat 暂不支持。</p><p data-desktop-status="claude" role="status" data-i18n="正在检查接入…">正在检查接入…</p><div class="actions"><button data-desktop-action="setup-claude" type="button" data-i18n="Claude 接入准备">Claude 接入准备</button><button class="primary" data-desktop-action="scan" type="button" data-i18n="重新扫描">重新扫描</button></div></div><section data-client-pane="connection"><h3 data-i18n="连接诊断">连接诊断</h3><p class="hint" data-i18n="网关通信目录">网关通信目录</p><pre data-claude-workspace></pre><p class="hint" data-i18n="此目录用于网关与 Claude 通信。">此目录用于网关与 Claude 通信。</p><div data-claude-data hidden><p class="hint" data-i18n="Claude 数据目录">Claude 数据目录</p><pre data-claude-home></pre></div></section><div id="cli-access-claude-content" data-client-pane="cli"></div></article>
 </section>
 <section data-panel="harness" id="harness-panel" data-client-pane="web" hidden><article>
-<p class="hint" data-i18n="使用官方 Web 界面，通过网关在手机上继续。Harness 需要单独安装，按需启动。">使用官方 Web 界面，通过网关在手机上继续。Harness 需要单独安装，按需启动。</p>
+<h2>DeepSeek Harness</h2><p class="hint" data-harness-local="扫描本机 dsh，保存配置后启动官方 Web。" data-i18n="使用官方 Web 界面，通过网关在手机上继续。Harness 需要单独安装，按需启动。">使用官方 Web 界面，通过网关在手机上继续。Harness 需要单独安装，按需启动。</p>
 <p data-harness-state role="status"></p>
 <div class="actions"><button type="button" class="primary" data-harness-action="start" data-i18n="启动 Harness">启动 Harness</button><button type="button" data-harness-action="stop" data-i18n="停止 Harness">停止 Harness</button><button type="button" data-harness-action="open" data-i18n="打开 Harness">打开 Harness</button><button type="button" data-harness-action="status" data-i18n="刷新状态">刷新状态</button></div>
 <form><label><span data-i18n="Harness 程序">Harness 程序</span><input name="executable" required spellcheck="false"></label><div class="actions"><button type="button" data-harness-choose="executable" data-i18n="选择程序">选择程序</button><button type="button" data-harness-action="detect" data-i18n="扫描本机 Harness">扫描本机 Harness</button></div>
@@ -428,7 +428,7 @@
 <label><span data-i18n="Harness 数据目录">Harness 数据目录</span><input name="home" required spellcheck="false"></label><button type="button" data-harness-choose="home" data-i18n="选择数据目录">选择数据目录</button>
 <p class="hint" data-i18n="模型、凭据和聊天记录保存在此目录。请勿让其他 Harness 实例同时使用。">模型、凭据和聊天记录保存在此目录。请勿让其他 Harness 实例同时使用。</p>
 <button type="submit" data-i18n="保存 Harness 配置">保存 Harness 配置</button></form>
-<p class="hint" data-i18n="停止 Harness 或网关会中断 Harness 中正在运行的任务。">停止 Harness 或网关会中断 Harness 中正在运行的任务。</p><section><h3 data-i18n="运行日志">运行日志</h3><pre></pre></section>
+<p class="hint" data-harness-local="停止 Harness 或退出 Bridge 会结束此实例的任务。" data-i18n="停止 Harness 或网关会中断 Harness 中正在运行的任务。">停止 Harness 或网关会中断 Harness 中正在运行的任务。</p><section><h3 data-i18n="运行日志">运行日志</h3><pre></pre></section>
 </article></section>
 <section id="maintenance-updates" data-panel="updates" class="maintenance ui-scope ui-stack" hidden>
     <div class="ui-card squircle">

@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict');
 const {createHash}=require('node:crypto');
-const {releaseAssetNames}=require('../scripts/release-assets.cjs');
+const {releaseAssetNames}=require('../scripts/preview-release-assets.cjs');
 const {validateExisting,replaceAssets,stagedName,backupName,bodyHash}=require('../scripts/publish-preview-hotfix.cjs');
 const hash=text=>createHash('sha256').update(text).digest('hex');
 function fixture(){

@@ -451,6 +451,13 @@ class OverviewWidgets {
 
   async readDevices(data) {
     if (data.devicesReading) return;
+    if (this.api.capabilities?.devices === false || (this.api.capabilities?.devices !== true && this.api.desktopServiceMode === 'cli-only')) {
+      data.sessions = [];
+      data.devicesError = false;
+      this.renderDevices();
+      this.renderActivity();
+      return;
+    }
     data.devicesReading = true;
     try {
       const {sessions} = await this.api.devices({action: 'list'}, this.gateway.dataDir);

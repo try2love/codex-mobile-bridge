@@ -38,11 +38,11 @@
 
 [![桌面网关：客户端与接入（演示数据）](site/assets/v2-clients.png)](https://try2love.github.io/codex-mobile-bridge/?lang=zh)
 
-从手机 App 或浏览器继续电脑上的 **Codex、Claude Code / Cowork、DeepSeek Harness、ZCode** 会话。四个客户端保留独立聊天列表、账号和工作区；在当前应用下创建会话、查看回复、发送附件、切换可用模型与推理强度、处理权限请求。
+本分支的桌面控制台由 Rust/Tauri 加载原版界面。需要从手机或浏览器访问时，在 Linux 上启动 `bridge-cli`。Codex、Claude、DeepSeek Harness、Antigravity 与 ZCode 按各自来源显示会话、账号和工作区。[Windows 桌面](docs/windows-rust.md) · [Linux 网关](docs/linux-rust.md) · [macOS 桌面](docs/macos-rust.md)
 
-任务继续在原电脑执行，Codex 的 SSH 任务继续在原服务器执行。网关复用原客户端的会话、认证和执行环境，不让手机重新运行一套 Agent。手机无需登录相同的模型账号，使用网关登录或可撤销的扫码配对即可接入。
+查看保存历史不会启动聊天。执行操作前，Bridge 重新核验会话的原主机、账号、工作目录和原生能力。手机通过网关登录或可撤销的扫码配对接入。AI 工具只使用[当前原生协议](.agents/notes/implemented/simplification/2026-12-28-current-ai-protocols.md)。
 
-通过 [云账号 Web 入口](docs/cloud-web.md) 登录桌面的云账号，可访问自己在线电脑的现有网站，无需逐浏览器批准。官方使用 `https://bridge.apijr.xyz`，自建可配置独立 Web 地址。网页由桌面实时提供，更新桌面即可更新云访问页面；Web 内容由云端代理处理。
+需要云端网页访问时，在 Linux CLI 控制台管理账号授权。网页使用对应电脑的网关资源，注销会撤销该入口的访问。官方入口为 `https://bridge.apijr.xyz`，自建环境可使用独立 Web 地址。[云账号网页访问](.agents/notes/implemented/architecture/2026-12-31-rust-linux-cloud-web.md)
 
 当前云连接统一使用 VNT 应用通道，自动选择直连或 VNTS 中继；手机保留 Noise 加密与桌面批准，云网页使用独立传输作用域。服务端、桌面和手机须同步升级，旧云协议返回升级提示。远程桌面目前只预留默认关闭的接口，尚未提供画面或控制功能。实现与迁移边界见 [VNT 架构记录](.agents/notes/implemented/architecture/2026-12-02-vnt-cloud-transport.md)。
 
@@ -51,7 +51,7 @@
 - **ZCode 加入工作台**：继续原生聊天、发送附件、回答问题与审批，选择模型和 Skill，管理 API 与客户端提供的额度。macOS、Windows、Linux 正式包提供本地连接，也支持已配置的官方远控接入。
 - **一台电脑，多种信道**：局域网、固定 HTTPS、临时 HTTPS 合并到一张电脑卡片；查看延迟、手动选择或自动切换，保留聊天、草稿和阅读位置。
 - **原生会话管理**：Codex 侧边聊天归入主会话子标签，关闭标签保留原生聊天；受支持的本机会话可在确认范围、核验任务后永久删除。
-- **模型与独立客户端**：新建聊天前选择模型和思考强度；登记独立 Codex 配置、VS Code 环境，实验性支持独立 Claude/DSH 配置；网关持有的 CLI 连接可等待任务结束后释放。
+- **模型与独立客户端**　新建聊天前选择模型和思考强度，登记独立 Codex 配置、VS Code 环境。独立 Claude 和 Harness 配置为实验功能。当前接入范围见 [CLI 接入说明](docs/codex-cli.md)。
 - **手机交互**：支持的 Codex 问题可逐题跳过，保留其他答案；Android 不同事件的通知分别保留，可按电脑配置 UU 远程入口。
 - **恢复与能耗**：改善 Tailscale 入口恢复、客户端初始化、第三方思考内容显示和 Unicode 模型 ID 支持；减少空闲轮询，保留长内容阅读位置。
 
@@ -77,7 +77,7 @@
 
 ## v2.1.5 更新
 
-- **WSL CLI**：接入原环境中的 Codex / Claude Code，保留账号、历史、工作目录、草稿与原生控制能力；按需发现和显式恢复，不因浏览历史启动已停止的发行版。[WSL 接入](docs/wsl-codex.md)
+- **WSL CLI**　Windows 控制台可以使用已登记的 WSL 目标。Codex 和 Claude Code 分别核验原生来源及操作权限。[WSL 接入](docs/wsl-codex.md)
 - **跨客户端新建项目**：统一运行环境与目录选择，可选已有项目、其他目录或新建文件夹；Claude 明确使用“创建并发送”。[项目聊天](docs/project-chats.md)
 - **回复阅读与操作**：代码审查卡、后续操作按钮、Codex / Claude 消息及选中引用、图片添加到附件、文件引用与分页修改摘要位置链接。后续操作先进入草稿；Desktop 审查链接保留原目标。[操作说明](docs/output-interactions.md)
 - **消息管理**：撤回未发送消息、原位编辑、调整实际队列顺序、核对或忽略未确认记录；修复明确发送拒绝后的残留及多个页面互相干扰。[消息管理](docs/message-management.md)
@@ -121,7 +121,7 @@
 
 ### v2.1.0 更新
 
-- **CLI 与文件阅读**：从手机或 Web 阅读、显式恢复 Codex / Claude Code CLI 会话；源码、PDF 和自包含 HTML 有专门的阅读预览。
+- **CLI 与文件阅读**　从手机或 Web 阅读已保存的 Codex CLI 历史。源码、PDF 和自包含 HTML 有专门的阅读预览。[CLI 接入说明](docs/codex-cli.md)
 - **连接与列表**：接入已有 HTTPS 穿透或反向代理；Codex 列表逐主机呈现，Claude 混合列表按日期排序，来源标签持续可见。
 - **跨平台体验**：改善 Windows 连续终端与 Claude 初始化、DSH 主机识别、iOS Safari 输入时的视区和滑动布局；所有客户端停用后仍可管理网关。
 
@@ -145,15 +145,15 @@
 
 PDF 在线阅读最大 **20 MiB**，且不超过当前普通点击下载限额；源码和 HTML 为 **512 KiB 以内的 UTF-8 文本**。超限或不支持的文件可下载后打开。完整使用本轮改进需配套更新网关与手机 App；浏览器用户更新网关后刷新即可。
 
-## CLI 会话（v2.1.0 正式版）
+## CLI 会话
 
-现有 CLI 会话可在手机和 Web 中发现、阅读；点击“继续会话”后可接入或恢复原 CLI 会话，原终端无需保持打开。若 Codex App 已接续该聊天，网关会复用经核验的现有执行连接；未发现该连接时，仅会在显式操作时接入或启动已安装的原生托管 daemon。连接后支持模型与推理强度、Skill、普通/计划模式、权限切换，以及兼容本机/SSH 原生 CLI 运行时的 Goal 操作。设置中的“SSH 连接诊断”可查看本机与远端状态、复制摘要或导出脱敏文件；旧版手机 App 需更新后才能导出。详见 [CLI 接入说明](docs/codex-cli.md)。
+Windows 原版桌面通过本机命令接入当前 Codex 执行者。Linux 的 `bridge-cli` 提供手机与 Web 工作台。已保存的历史可以独立读取，继续、发送和审批都要在原执行者上确认权限。桌面退出后，Linux 的服务仍由其控制台管理。[CLI 接入说明](docs/codex-cli.md) · [Windows 命令边界](docs/windows-rust.md)
 
-Codex 与 Claude CLI 接入分别在各自账号管理中配置；本机 CLI 同步需主动启用，并分别显示桌面与 CLI 核验结果，SSH 保留各服务器配置。Claude 可从已有本机或 SSH 项目创建 CLI 聊天，保留所选配置与工作目录。来源标签始终显示；多种会话类型可筛选；Claude 已知上下文容量显示蓝色用量圆环，未知容量显示中性环。
+Claude CLI 接入和 Claude 本机/SSH 项目聊天保持独立；Codex 账号管理、应用管理与 WSL 发行版扫描不等于 Direct Codex 会话连接。来源标签仍显示已保存的会话来源；Claude 已知上下文容量显示蓝色用量圆环，未知容量显示中性环。
 
 ### 平台与接入
 
-桌面安装包覆盖 macOS、Windows 和实验性 Linux x64/ARM64；Codex 与 Claude Code CLI 支持本机及已配置的 SSH 执行端。Linux 的 Claude Code CLI 与 Claude Desktop 是独立通路，Desktop 自动连接适用于 macOS / Windows。详见 [CLI 接入说明](docs/codex-cli.md)和 [Linux 文档](docs/linux.md)。
+桌面构建覆盖 Windows x64、macOS 和 Linux x64/ARM64。Claude Desktop 与 Claude Code CLI 分别管理。Linux CLI 默认展示已保存的历史，启用本机控制后才能显式继续或新建聊天。[Linux 使用说明](docs/linux-rust.md)
 
 ## v2 工作台
 
@@ -166,7 +166,7 @@ Codex 与 Claude CLI 接入分别在各自账号管理中配置；本机 CLI 同
 
 | 客户端 | 接入范围 | 需要注意 |
 | --- | --- | --- |
-| Codex | 本机及已配置 SSH 会话；原生会话操作和工作台 | 依赖安装版本提供的 IPC 与能力 |
+| Codex | Windows Hosted App、CLI 与 IDE，Linux CLI 网关的已核验来源 | 按已登记的主机和原始执行者核验操作范围 |
 | Claude Desktop | macOS / Windows 的 Code、Cowork | 普通 Chat 不支持；首次连接或重新初始化可能需解锁、辅助功能、开发者模式及目录信任；Linux 自动接入暂不支持 |
 | DeepSeek Harness | 桌面会话、本地接入插件、模型与账号能力 | 插件更新可能需结束任务后重启；能力以对应 Harness 版本为准 |
 | ZCode | 原生聊天、项目、附件、审批、模型、API 与额度 | macOS / Windows / Linux 本地连接或已配置的官方远控；依赖兼容的 ZCode 版本 |
@@ -287,13 +287,13 @@ v2.0.0 在线查询订阅周期日期，显示剩余时间和具体日期；接�
 
 本地完整性签名可以检查包是否完整，不能证明发布者身份，也不等于 Apple 已检查应用。手动放行仅适用于你确认信任的下载。参见 [Apple：安全地打开 Mac 上的 App](https://support.apple.com/102445)。
 
-## 桌面 App 使用说明
+## 桌面 App 使用说明（legacy Electron/Python）
 
-直接使用上方 Release 安装包即可。桌面 App 管理网关与各客户端接入，任务执行和模型认证仍由相应的原桌面客户端管理。
+下方旧版安装说明供已发布版本对照。当前分支的本机控制台和手机网关分别使用 [Rust/Tauri 桌面](docs/windows-rust.md) 和 [Linux CLI](docs/linux-rust.md)。
 
 ### 使用桌面 App
 
-下载方式见上方快速开始。开发构建可从 GitHub Actions → **Desktop builds** 获取，也可按下文在本机构建。
+历史发行包见上方 Release。当前分支的 **GitHub Actions → Desktop builds** 按平台构建 Rust 桌面包和 Linux CLI 包。
 
 打开后可设置：
 
@@ -304,9 +304,9 @@ v2.0.0 在线查询订阅周期日期，显示剩余时间和具体日期；接�
 - **消息通知**：Bark、ntfy、PushPlus、手机收件箱、已关注会话与通知测试。
 - **应用与维护**：启动与数据目录、传输阈值、网关应用更新、运行日志和高级连接诊断。
 
-已有命令行部署时，在“应用与维护”选择原来的 `.local` 目录，可识别并管理已经运行的网关。运行期间端口、网络和程序路径不可修改；停止后才能调整。关闭 App 窗口会保留网关进程，点击“停止”才会停止手机访问。密码变更在下次启动生效；新版网关会自动读取通知配置变更。
+Rust/Tauri 桌面版是本机命令宿主，不运行 Gateway、不启动独立 `bridge-gatewayd`，也不使用 Bridge 自己的命名管道或 Unix socket。窗口右上角的 X、托盘“退出应用”和系统退出请求都会结束整个桌面程序；不会把网关留在后台。手机、Web 和通知服务仅由 Linux `bridge-cli` 提供。
 
-Windows 关闭窗口会收起到系统托盘；双击托盘或再次启动 App 可恢复同一窗口。托盘可打开或复制手机地址（优先 HTTPS，其次局域网），也可选择“停止网关并退出”或“退出控制面板（保留网关）”。默认数据保存在当前用户的 App 数据目录，卸载不自动删除配置与凭据。手动更新、移动解压版或卸载前，请先停止网关并退出控制面板，避免后台运行时仍占用程序文件。“打开 App 自动启动”不等于 Windows 开机启动。
+Windows 关闭窗口会退出整个 Rust/Tauri 桌面程序；托盘仅提供显示和“退出应用”，不承担后台驻留。需要在退出终端后继续提供 HTTP 服务时，使用 Linux `bridge-cli`；它是唯一的服务化入口，Ctrl+C/Q 只离开交互界面，必须在界面内确认才会停止网关。默认数据保存在当前用户的 App 数据目录，卸载不自动删除配置与凭据。手动更新或移动解压版前，请先退出 Bridge，避免程序文件被占用。“打开 App 自动启动”不等于 Windows 开机启动。
 
 右上角可切换 **简体中文 / English**，与 Mac 新界面位置一致。首次启动按系统语言选择（英文系统使用英文，其他语言回退简体中文），之后记住手动选择，并保留旧 Windows 版已保存的语言偏好。切换立即更新桌面页面、连接配置、状态提示和 Windows 托盘，不重启网关、不丢弃未保存配置。桌面偏好保存在 App 用户目录的 `language.json`。手机网页使用同一翻译表，但语言可独立选择并记忆；原始运行日志和聊天内容不翻译，未知系统错误保留原始诊断信息。
 
@@ -405,32 +405,24 @@ v2.1.3 支持配置多个 **Webhook** 接收目标：每个机器人可分别命
 
 ### 从源码运行与打包
 
-开发环境需要 Node.js 与 Python；只有构建时需要 Electron、electron-builder 和 PyInstaller。Windows 与 Mac 应分别在目标系统上构建，Python、Node.js 与安装包的 CPU 架构必须一致。
-
-macOS 在构建网关运行时后执行 `npm run build:mac -- --arm64`（M 系列）或 `npm run build:mac -- --x64`（Intel），在 `dist/desktop/` 生成对应架构的 DMG 和 ZIP。DMG 用于拖入“应用程序”安装；ZIP 用于应用内更新。切换架构时须先用对应架构的 Python 重新执行 `scripts/build-desktop.py`。CI 分别使用 Apple Silicon 和 Intel Mac 构建并验证完整安装包。
+Windows 用 `npm run desktop` 启动原版界面的 Rust/Tauri 桌面。macOS 在原生文件系统中用 `npm run build:mac` 构建 `.app` ZIP。需要网关的手机或浏览器通过 Linux `bridge-cli` 连接。
 
 ```bash
-git switch main
-python -m pip install -r requirements-desktop.txt
 npm ci
 npm run desktop
 ```
 
-源码桌面运行先在同一 Python 环境安装上述依赖，其中包含云中继所需的 `aiohttp`、`noiseprotocol` 和系统凭据库 `keyring`；仅安装 Node 依赖不够。使用 `CMB_PYTHON` 时请指向安装了这些依赖的解释器。修改环境后需重启网关；刷新窗口不会替换正在运行的 Python 进程。桌面打包会提前检查并显式收集这些模块，安装版用户无需自行安装 Python 依赖。
+关闭窗口即退出桌面程序。本机配置和客户端操作通过 Tauri 命令执行。
 
-构建步骤（在当前项目的 Python 虚拟环境中执行）：
+Windows Rust/Tauri 本地预览打包（默认 Windows 打包入口）：
 
-macOS 构建目标为 13.0。请使用支持该系统版本的 CPython 3.13 创建虚拟环境，例如 Python.org 通用构建或 Python Build Standalone；不要使用 Xcode 附带的 Python。Mac 构建还需要 Go 1.27.3，从已锁定的 Cloudflare 源码生成兼容旧系统的隧道程序。构建会检查 Python，成品验收会逐一检查原生助手和依赖的最低系统版本；仅设置环境变量不能降低已有二进制的系统要求。
-
-```bash
-python -m pip install -r requirements-desktop.txt
-python scripts/build-desktop.py
-npm run pack:desktop
+```powershell
+npm run build:windows
 ```
 
-Windows 可再执行 `npm run build:windows` 生成安装包与 ZIP；文件位于 `dist/desktop/`。随后执行 `npm run test:windows-app` 验证实际打包窗口、内置运行时、托盘恢复与启停。此检查使用临时端口和合成数据，不发送模型请求或真实通知，需要可显示窗口的 Windows 会话和 Node.js 24。开发测试可用 `CMB_DATA_DIR` 指定独立数据目录，`CMB_PYTHON` 指定开发用 Python；打包后的 App 使用内置运行时。运行 `python -B -m unittest discover -s tests -v` 和 `npm run test:desktop` 进行自动检查。[图标源文件与导出方法](assets/README.md)适用于桌面、网页、互动演示和原生手机壳。macOS 打包时会从桌面 PNG 生成系统图标。
+Windows 打包前先按 [Linux 助手说明](docs/linux-rust.md) 导出同版本、同架构的远端助手和清单。`npm run build:windows:rust:installer` 同时生成安装器，事务与回滚见 [Windows 打包说明](docs/windows-rust.md)。发布工作流使用同一套 Rust 构建入口。
 
-App 设置界面通过本机进程通信管理网关；网关启停、更新及访问范围配置不对局域网或隧道开放；默认关闭的网络恢复开关允许已认证的直连客户端修改，并校验 CSRF。直连网关的网页登录用户可以修改 Bark、ntfy、PushPlus 及通用通知配置，沿用 Host、Origin、登录与 CSRF 校验；共享中继不开放这些配置入口。配置、通知密钥、凭据和投递记录位于网关数据目录，三个推送通道默认关闭；打包与提交不包含 `.local`、`.tmp` 或个人配置。
+Rust/Tauri Desktop 设置界面通过本机 Tauri 命令读取配置和 Codex 身份，不运行 Gateway、不使用 Bridge 自己的命名管道或 Unix socket。手机、Web、网络入口、通知和服务启停只由 Linux `bridge-cli` Gateway 提供；桌面退出就是整个程序退出。配置、凭据和本机状态位于 Rust 资料目录，打包与提交不包含 `.local`、`.tmp` 或个人配置。
 
 ## Codex 会话功能
 
@@ -464,147 +456,17 @@ App 设置界面通过本机进程通信管理网关；网关启停、更新及�
 
 实时同步通过增量长轮询传递变化，不重复传输整段聊天。桌面重新提供不同历史快照或网关重启时，过期游标会触发重新同步最近内容。电脑端仍保留完整会话上下文。
 
-## 运行要求
+## 从源码启动 Rust 桌面和 Linux 网关
 
-- macOS、Windows 10/11 或实验性 Ubuntu；安装需要使用的桌面客户端并完成配置。Claude 自动接入仅支持 macOS/Windows。
-- 使用发布的桌面 App 时无需安装 Python 或 Node.js，网关运行时已内置。
-- 仅从源码或命令行运行时需要 Python 3.9.2+。远程访问和局域网直连还需要加密组件，启动前在项目目录执行 `python3 -m pip install -r requirements-relay.txt`（Windows 使用 `py -3 -m pip install -r requirements-relay.txt`）。无需 WSL。桌面 App 的开发与打包另需 Node.js 及构建依赖。
-- 电脑保持唤醒、联网，网关进程保持运行。
-- 使用 SSH 聊天时：App 中已配置该主机，电脑上相应 SSH 别名可非交互连接，远端有 Python 3。Windows 需要 PATH 中可用的 OpenSSH `ssh.exe`。模型/Skill 目录还需要远端可用的 Codex 运行时。
-- 外网隧道：桌面构建内置 `cloudflared`，源码运行可自行安装；二进制在构建时按锁定版本和 SHA-256 获取，不提交到仓库。源码使用新 SSH 配置或系统凭据存储时，需安装 `requirements-desktop.txt` 中相应依赖。
+Windows 双击 `start.cmd`，macOS 使用 `启动手机网关.command`。两个入口都在仓库根目录执行 `cargo run --locked -p bridge-desktop`，需要 Rust 和 Tauri 2 的平台依赖。关闭主窗口即可退出。桌面只处理本机命令。
 
-## 命令行启动：局域网（进阶）
+Linux 先按[打包和校验说明](docs/linux-rust.md)将对应架构的包解压到 `dist/rust-linux/`。运行 `./start-linux.sh` 打开桌面，或在交互终端运行 `./start-linux.sh --cli` 打开网关控制台。需要手机接入时在控制台选择私网地址并设置密码。按 `Q` 离开后网关继续服务，再次运行同一程序，按 `S` 再按 `Y` 停服。
 
-已下载桌面 App 的用户无需执行本节命令。以下适用于希望从源码启动网关的用户。
+## 手机与网页接入
 
-### Windows
+首次启动 `bridge-cli` 时设置登录密码，并按需选择局域网网卡。在控制台按 **D** 管理设备和一次性配对。按 **C** 登记云账号，核对服务、账号及电脑身份后按 **W** 和 **Y** 开启网页访问。详见[云账号网页接入](docs/cloud-web.md)。
 
-在 PowerShell 中执行：
-
-```powershell
-git clone https://github.com/try2love/codex-mobile-bridge.git
-cd codex-mobile-bridge
-py -3 -B .\run.py --lan
-```
-
-也可以双击 `start.cmd`。如果没有 Python Launcher，将 `py -3` 换成 `python`；双击脚本会自动尝试这两种入口。保持启动窗口打开，手机连接同一局域网后访问终端显示的 IP 地址。
-
-停止时按 `Ctrl+C`，或在另一个终端运行 `py -3 -B .\stop.py`，也可以双击 `stop.cmd`。网关收到停止请求后会清理连接及隧道，不会按旧 PID 强制终止其他进程。使用自定义 `--config` 时，停止命令须传入同一个配置路径。
-
-默认读取 `%USERPROFILE%\.codex`（或 `CODEX_HOME`），使用本机命名管道 `\\.\pipe\codex-ipc`。网关与 App 应使用同一个 Windows 用户运行。自定义数据目录可通过 `--codex-home` 指定；命名管道名不随该目录改变。
-
-模型/Skill 目录会查找 `%LOCALAPPDATA%\OpenAI\Codex\bin` 下的运行时、常见安装路径、当前用户的 MSIX 包及 PATH 中的 `codex.exe`。自定义安装或同时安装多个版本时，可明确指定 App 对应的程序：
-
-```powershell
-py -3 -B .\run.py --lan --codex-bin 'C:\path\to\codex.exe'
-```
-
-`--ipc-path` 可覆盖本机命名管道地址。它不是 TCP 入口，不能用于连接其他电脑。
-
-Windows 防火墙若弹出提示，仅按需要允许专用网络访问。凭据、发送记录均以 UTF-8 保存在 `.local/`；Windows 文件访问权限继承目录 ACL，请使用自己的用户目录或限制项目目录访问权限，POSIX `chmod` 不会替代 Windows ACL。
-
-### macOS
-
-```sh
-git clone https://github.com/try2love/codex-mobile-bridge.git
-cd codex-mobile-bridge
-python3 -B "$PWD/run.py" --lan
-```
-
-也可以双击 `启动手机网关.command`。
-
-1. 打开电脑上的 Codex App。
-2. 启动网关，记下终端显示的局域网 HTTPS 地址。
-3. 在另一个终端运行 `python3 -B run.py --pair-lan https://192.168.1.10:8787`，将示例地址换成刚才的地址。在同一局域网的 Bridge App 内粘贴完整的一次性链接。链接五分钟内有效，请勿转发或保存在日志里。旧手机显示六位确认码时，运行 `python3 -B run.py --confirm-phone` 并按提示输入即可。Windows 把 `python3` 换成 `py -3`。使用自定义配置时，带上与网关相同的 `--config`。
-4. 使用受信任的 HTTPS 域名时，也可在浏览器中登录。初始账号为 `admin`，首次生成的随机密码保存在项目内 `.local/首次登录.txt`。
-5. 选择聊天，看到 **已连接** 后即可发送消息。
-
-打开聊天时先显示保存的历史，同时在后台连接桌面；“连接桌面中”不影响阅读历史。列表兼容旧版 App 的来源标记和来源为空的旧桌面记录，并继续排除子代理。
-
-如果 Desktop 聊天只显示历史记录，请先在电脑 App 打开该聊天，再点击手机页面的“重新连接”；网关不会另建执行实例替代原桌面 owner。v2.1.0 的 CLI 聊天可点击“继续会话”显式接入或恢复，原终端无需保持打开；被动阅读不会启动运行时。看到“桌面读取超时”表示实时状态尚未取得，不代表已经发送消息；只有发送操作结果不明时才会提示“操作可能已提交”，此时请先查看聊天，避免重复发送。
-
-不加 `--lan` 时，仅监听本机 `127.0.0.1`。前台运行时按 `Ctrl+C` 停止；也可以运行 `python3 -B stop.py`，或双击 `停止手机网关.command`。从旧版本升级后，首次请在旧服务窗口按 `Ctrl+C` 停止，再启用新的停止控制机制。
-
-网关不安装开机启动服务。使用同一数据目录重启时，仍有效的登录与可信手机绑定会保留。
-
-## 外网访问：临时 HTTPS 隧道
-
-适合没有公网 IP、没有域名，或手机无法接入校园/公司 VPN 的情况。电脑主动向隧道服务建立出站连接，手机访问生成的 HTTPS 地址。
-
-### 安装 cloudflared
-
-**桌面 App（推荐）**：已内置程序，无需额外下载。
-
-1. 在“网络访问”添加并启用“临时 HTTPS · Cloudflare”，保存配置。
-2. 返回“概览”启动网关，等待临时 HTTPS 就绪。
-3. 用手机打开地址或扫码登录。需要长期不变的地址时，使用[Cloudflare 固定域名教程](docs/fixed-domain.md)。
-
-仅当组件缺失、需要自定义程序或源码运行时，展开“应用与维护 → Cloudflare 组件 → 高级：自定义程序与故障修复”。这里保留程序路径、检测和修复安装。下载会核对 Cloudflare 官方 Release 的 SHA-256，安装在网关数据目录，不需要管理员权限；更换路径后请保存。网络或校验失败不会覆盖已有程序。隧道失败时可查看“运行日志”，局域网仍可独立使用。
-
-**源码 / 命令行部署**：
-
-使用 Homebrew：
-
-```sh
-brew install cloudflared
-```
-
-也可以从 [Cloudflare 官方下载页](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/) 获取对应 macOS 或 Windows 程序。
-
-Windows 将 `cloudflared.exe` 放在 `.local\bin\cloudflared.exe` 或 PATH 中，然后双击 `start-tunnel.cmd`；也可以指定完整路径：
-
-```powershell
-py -3 -B .\run.py --lan --tunnel --cloudflared 'C:\tools\cloudflared.exe'
-```
-
-macOS 启动命令如下。
-
-### 启动
-
-先停止已经占用同一端口的网关，再运行：
-
-```sh
-python3 -B "$PWD/run.py" --lan --tunnel --cloudflared "$(command -v cloudflared)"
-```
-
-终端会打印随机的 `https://…trycloudflare.com` 地址，同时写入 `.local/外网地址.txt`。手机使用同一套网关账号密码登录，无需登录 Cloudflare。
-
-如果希望使用 `启动外网手机网关.command`，请把可执行的 `cloudflared` 放到 `.local/bin/cloudflared`。Homebrew 安装后也可以创建链接：
-
-```sh
-mkdir -p .local/bin
-ln -s "$(command -v cloudflared)" .local/bin/cloudflared
-```
-
-上述链接命令适用于该目标尚不存在的情况。
-
-临时隧道的使用边界：
-
-- 地址在重启后会变化；停止网关也会停止隧道。
-- 流量经过 Cloudflare；它是临时入口，没有持续可用性保证。
-- Quick Tunnel 不支持 SSE。本项目网页在局域网与外网均使用经登录校验的增量长轮询。
-- 当前隧道使用 HTTP/2，网络需要允许向 Cloudflare 的 TCP 7844 出站连接。
-- 如果代理下打不开、直连可以访问，请检查客户端代理规则。
-
-## 自有 HTTPS 入口
-
-将自己的隧道或反向代理指向 `http://127.0.0.1:8787`，保留外部 `Host`，然后启动：
-
-```sh
-python3 -B "$PWD/run.py" --origin https://codex.try2love.com
-```
-
-可与 `--lan` 一起使用。允许多个入口时重复传入 `--origin`，或者写入 `.local/config.json` 的 `origins` 数组。值必须是完整 HTTPS 源，不带路径和末尾 `/`。
-
-反向代理读取超时建议不少于 300 秒。网页使用最长等待 12 秒的增量长轮询；旧版 SSE 接口保留，接入该接口时需关闭 SSE 缓冲。HTTPS 入口的登录 Cookie 带 `Secure` 属性。
-
-## NAS / Docker 公网访问
-
-已有家用 NAS、域名和 HTTPS 反向代理时，可以直接将反代上游指向电脑的局域网网关地址，无需 Cloudflare。也提供 [Docker Compose 入口与完整配置教程](deploy/nas/README.md)。
-
-链路是：**手机 → NAS 的 HTTPS 入口 → 电脑网关 → Codex App**。Docker 容器负责代理入口；Codex App 和网关继续运行在原 Mac / Windows 电脑上，不能仅把项目装在 NAS 就远程接管另一台电脑的 App。NAS 必须能访问电脑 IP；如果电脑在校园网、NAS 在家中，仍需先建立两者之间的网络连接。
-
-电脑端开启局域网访问，将固定 HTTPS 域名加入允许的源，并在可信代理中添加直接连接网关的 NAS 地址。NAS 保留外部 Host 和 `X-CMB-Device`，正确追加或覆盖 `X-Forwarded-For`，关闭缓存，读取超时设为 300 秒。手机使用原网关账号密码；手机通知的跳转地址也可以填写固定域名。
+按 **Ctrl+C** 离开控制台，后台网关继续服务。再次启动同一份 CLI 即可接管，按 **S** 和 **Y** 确认停服。
 
 ## 手机上的操作
 
@@ -612,7 +474,7 @@ python3 -B "$PWD/run.py" --origin https://codex.try2love.com
 
 点击列表上方 **“＋ 新建”**，选择电脑 App 已保存的项目（标签显示本机或 SSH 主机），填写聊天名称，再点击 **“创建并打开”**。电脑 App 会打开新聊天；手机显示“已连接”后即可输入任务、选择模型与 Skill。
 
-创建时沿用所选主机与项目目录的 Codex 默认配置，不复制某条旧聊天临时改过的模型设置。网关短暂启动官方 `app-server` 创建并持久化空聊天，不提交模型任务；退出该进程后，通过桌面深链接让原 App 接管。后续执行、授权和消息同步继续使用原 App IPC。创建过程中会切换桌面当前页面。
+创建时沿用所选主机与项目目录的 Codex 默认配置，不复制某条旧聊天临时改过的模型设置。Rust/Tauri 通过本机 Tauri 命令连接经 owner 核验的 Codex `app-server`，创建并持久化空聊天，不提交模型任务；桌面不运行任何 Bridge Gateway（无论是否独立 worker），也不把 Codex 原生 app-server 端点当作 Bridge 管理 IPC。后续执行、授权和消息同步继续由原 Codex owner 负责，创建失败时关闭而不回退到旧 Python 路径。创建过程中可能切换桌面当前页面。
 
 超时后先刷新列表检查，重复提交同一创建请求不会再次创建。若提示“已创建，但需要在电脑打开”，请在 App 打开对应聊天后点手机“重新连接”。当前只支持已有项目的直接目录，不包含新建项目、无项目聊天或自动创建 Git worktree。新建入口仍依赖 App 内部协议与运行时版本，平台实测范围见[验证记录](VERIFICATION.md)。
 
@@ -640,7 +502,7 @@ Fast 会增加额度消耗，具体以[官方速度说明](https://learn.chatgpt
 
 - **普通模式**：直接处理任务。
 - **计划模式**：先讨论并制定计划。计划完成后，可在网页展开全文、点击 **按照当前规划结果执行计划**，或填写修改意见后点击 **按照修改意见继续规划**。有修改意见时强调继续规划，并禁用直接执行，避免忽略意见。执行计划会切回普通模式，继续规划保留计划模式。
-- **目标模式**：输入要完成的目标。本机 App 聊天通过原生 Goal 接口设置目标，再由原桌面 owner 执行；兼容的本机/SSH CLI 聊天通过其同一原生 daemon 设置和执行目标。网页显示目标内容、状态和 Token 用量；操作结果未确认时保留请求标识，不自动重发。
+- **目标模式**　输入要完成的目标，由已接入的原生执行者执行。网页显示目标内容、状态和 Token 用量。操作结果待核对时保留请求标识，避免重复提交。
 
 目标栏右侧的 **×** 可隐藏该栏，目标继续运行。隐藏后，点击发送键旁的 **目标进度** 恢复显示；窄屏下显示为目标图标。同一目标在当前浏览器标签页刷新后保持隐藏，新目标默认显示。
 
@@ -670,36 +532,15 @@ Fast 会增加额度消耗，具体以[官方速度说明](https://learn.chatgpt
 
 支持 `Ctrl/Cmd + Enter` 发送。手机可把网页添加到主屏幕；没有离线缓存聊天的 Service Worker。
 
-## 账号密码与免密
+## 登录与设备
 
-登录账号与 Codex 模型认证相互独立，不需要把模型 API key 放到手机。
-
-### 修改密码
-
-停止网关后执行：
-
-```sh
-python3 -B run.py --set-password
-python3 -B "$PWD/run.py" --lan
-```
-
-密码至少 12 位。账号名可修改 `.local/config.json` 中的 `auth.username`。
-
-### 显式免密
-
-```sh
-python3 -B "$PWD/run.py" --lan --no-auth
-```
-
-也可将配置中的 `auth.mode` 设置为 `none`。本机免密页面仍需点击连接，以建立会话和 CSRF 令牌。远程直连仍需电脑签发的配对码和设备密钥。请只在信任这台电脑上所有本机用户时启用。
-
-默认密码以独立随机 salt 和 PBKDF2-HMAC-SHA256 保存，登录有效期可按类型设置。普通网页和手机 App 从登录时起算，“记住登录”按闲置时长计算。HTTP API、SSE 和长轮询都需要登录，并校验 Host、Origin；写操作另校验 CSRF。该网关面向个人使用，没有多用户角色隔离，不应共享账号。
+首次设置在 Linux 交互控制台完成。控制台中的 **D** 可查看当前登录、撤销设备、检查 IP 规则和管理局域网配对。云网页按账号单独授权。
 
 ## 实现原理
 
 ```mermaid
 flowchart TD
-    Phone[手机浏览器] -->|HTTP / HTTPS + 登录|Gateway[电脑上的 Python 网关]
+    Phone[手机浏览器] -->|HTTP / HTTPS + 登录|Gateway[Linux bridge-cli 上的 Rust Gateway]
     Gateway -->|只读发现|Records[本机和 SSH 会话记录]
     Gateway -->|原生 IPC 订阅和操作|App[现有 Codex App 会话 owner]
     App --> Local[电脑上的原会话]
@@ -707,7 +548,7 @@ flowchart TD
 ```
 
 - **发现与历史**：只读查询 Codex 的 SQLite 和会话记录；SSH 主机通过已有别名执行只读脚本。
-- **实时状态**：通过 macOS Unix socket 或 Windows 命名管道连接 App，订阅快照与增量更新；SSH 会话从携带 `hostId` 的订阅快照识别 owner。
+- **实时状态**：Linux `bridge-cli` Gateway 提供服务订阅；Tauri 桌面只执行本机命令。连接 Codex App 时仍遵循 Codex 原生 app-server 端点，不把该原生端点当作 Bridge 管理 IPC。SSH 会话从携带 `hostId` 的订阅快照识别 owner。
 - **执行与授权**：消息、模型设置、停止与审批回应都路由到原 owner，保留会话 ID、工作目录、provider 和权限上下文。
 - **模型/Skill 目录**：使用短时 `app-server` 元数据辅助进程，仅调用初始化、`model/list` 和 `skills/list`；它不恢复会话或执行任务。
 
@@ -717,7 +558,7 @@ flowchart TD
 
 ## 数据保存
 
-所有运行数据默认保存在项目的 `.local/` 中：
+下表是迁移前 Python/Electron 客户端的 `.local/` 数据布局，仅用于旧版本资料识别与行为对照。Rust/Tauri 桌面使用系统 App 数据目录下的 `rust-gateway` profile；Linux `bridge-cli` 使用 `$XDG_DATA_HOME/bridge-cli-preview`，服务控制仅保留固定锁文件、状态文件和 pidfd，不建立本机管理 socket。
 
 | 文件 | 用途 |
 | --- | --- |
@@ -740,9 +581,9 @@ flowchart TD
 
 ## 已知限制
 
-- macOS 与 Windows 的真实验证范围分别记录在 [验证记录](VERIFICATION.md)；Linux 原生安装与网关检查由 CI 覆盖，实际桌面 IPC、Wayland/FUSE 和不同发行版仍需实机验证。
-- 内部 IPC 不是稳定的公开 API；Codex App 更新后可能出现不兼容。
-- 尚未加载的 Desktop 聊天可查看保存历史，发送前可能需要在 App 中打开一次；CLI 聊天使用“继续会话”显式恢复。
+- macOS 与 Windows 的真实验证范围分别记录在 [验证记录](VERIFICATION.md)；Linux 原生安装与网关检查由 CI 覆盖，Tauri GUI、Wayland/FUSE 和不同发行版仍需实机验证。
+- Codex 原生 app-server 端点不是稳定的公开 API，Codex App 更新后可能出现不兼容；Bridge 桌面管理不依赖本机命名管道或 Unix socket。
+- 未加载的 Desktop 聊天可查看保存历史。发送前需要原 App 已加载该线程，并由当前原生连接确认写入能力。
 - 桌面自有服务器入口支持密码、私钥及主机指纹交互；Codex 远端聊天仍复用其已有非交互 SSH 配置，未新增 MFA 或跳板机部署支持。
 - 云聊天、SSH 文件下载尚未接入。
 - 本地文件只允许访问聊天引用的工作目录及 Codex visualizations 内文件；目录外附件只显示描述。
@@ -770,8 +611,8 @@ flowchart TD
 | --- | --- |
 | 部署主机 | 在运行 Codex App 的 电脑 上部署网关；SSH 服务器保留原有 Codex 执行环境 |
 | 安装目录 | 使用用户指定目录；已有仓库先检查版本与本地修改，保留 `.local/` 内的账号、去重和队列记录 |
-| 系统与运行时 | 检查 macOS/Windows、App 是否运行，以及 App 内置 Codex 运行时版本；仅源码运行时检查 Python 3.9+，不要给安装包用户额外安装 Python；不要因版本不同就宣称兼容 |
-| 数据目录 | 按实际 `--codex-home`、`CODEX_HOME` 或默认 `~/.codex` 定位；检查会话数据库和 macOS 的 `ipc/ipc.sock` 或 Windows 的 `\\.\pipe\codex-ipc`，保留已有认证配置 |
+| 系统与运行时 | 确认平台、安装包和实际运行的客户端。源码构建使用 Rust 和 Node.js。按当前原生握手与能力核验协议。 |
+| 数据目录 | 按实际 `--codex-home`、`CODEX_HOME` 或默认 `~/.codex` 定位；检查会话数据库与新 Rust 客户端所需的 `app-server-control/app-server-control.sock`，保留已有认证配置 |
 | 端口与进程 | 检查计划使用的端口及本项目 `gateway.pid`；已有可用服务优先复用，停止或重启前核对进程归属 |
 | 登录 | 默认账号密码；仅在用户明确选择免密时启用 `--no-auth`；不要求用户提供模型 API key |
 | 局域网 | 用户在同一网络使用时启动 `--lan`，交付手机能访问的实际局域网 IP |
@@ -784,74 +625,7 @@ flowchart TD
 
 ### 2. 准备并启动服务
 
-1. 优先使用已发布的桌面 App，按快速开始配置并启动。只有源码部署才需要准备仓库并在仓库根目录运行自动测试；测试不需要真实模型账号。受限工具环境若禁止临时 TCP、Unix socket 或 Windows 命名管道，应按该环境的权限流程处理并如实记录。
-2. 只有选择隧道时才准备 `cloudflared`。复用已有可执行文件，核对路径；缺少时按用户授权使用官方安装来源。
-3. App 用户在“网络访问”添加并启用所需连接，可同时保留局域网、临时隧道和固定入口。命令行用户组合所需参数：局域网 `--lan`；临时外网追加 `--tunnel --cloudflared <实际路径>`；已有自有入口追加 `--origin <实际 HTTPS 源>`。
-4. 沿用已有数据目录与端口。源码启动时使用 `run.py` 的绝对路径，让 `stop.py` 可以验证进程，默认使用项目内 `.local/` 配置；用户要求换端口时统一更新检查命令和交付地址。
-5. 为用户保留可以持续运行的进程，并记录启动方式、PID、日志和停止方式。
-
-以下终端方式仅用于源码部署，App 用户直接使用界面启停。
-
-**前台方式：** 在用户可以保留的终端中执行前面的启动命令。交付时说明该终端需要保持运行，以及如何用 `Ctrl+C` 停止。
-
-**Windows 前台方式：** 使用 `start.cmd` 或 PowerShell 中的 `py -3 -B .\run.py`，按已选方案追加参数。下方 shell heredoc 示例适用于 macOS；不要直接粘贴到 PowerShell。
-
-**后台方式（macOS）：** 若 Agent 的执行环境允许保留子进程，确认没有已有实例占用目标端口后，可在仓库根目录使用以下 Python 3.9+ 示例。先按已选方案修改 `serve_args`；示例默认只启用局域网和账号密码。
-
-```sh
-python3 -B - <<'PY'
-import os
-import subprocess
-import sys
-from pathlib import Path
-
-root = Path.cwd().resolve()
-assert (root / "run.py").is_file(), "请在仓库根目录执行"
-serve_args = ["--lan"]
-# 临时外网：改为 ["--lan", "--tunnel", "--cloudflared", "已核对的绝对路径"]
-# 自有入口：改为 ["--origin", "用户的实际 HTTPS 源"]
-os.umask(0o077)
-data_dir = root / ".local"
-data_dir.mkdir(mode=0o700, exist_ok=True)
-with (data_dir / "gateway.log").open("ab") as log:
-    process = subprocess.Popen(
-        [sys.executable, "-B", str(root / "run.py"), *serve_args],
-        cwd=str(root),
-        stdin=subprocess.DEVNULL,
-        stdout=log,
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
-    )
-print("启动请求已提交，PID:", process.pid)
-print("日志:", data_dir / "gateway.log")
-PY
-```
-
-PID 只表示子进程已创建。**启动工具调用返回之后，再用独立的一次检查确认进程存活、HTTP 就绪、App 会话可连接。** 工具环境可能回收后台进程；若不能持续保留，改用用户终端等允许的运行方式并说明剩余操作。该示例不配置开机启动，也不保证 电脑 睡眠后继续在线。
-
-默认端口可先做以下无凭据检查；使用其他端口时替换 `8787`：
-
-```sh
-python3 -B - <<'PY'
-import json
-import urllib.error
-import urllib.request
-
-opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-base = "http://127.0.0.1:8787"
-with opener.open(base + "/api/auth", timeout=5) as response:
-    print("认证状态:", json.load(response))
-try:
-    opener.open(base + "/api/sessions", timeout=5)
-except urllib.error.HTTPError as error:
-    assert error.code == 401, "聊天接口返回非预期状态"
-    print("未登录读取聊天: 401，符合预期")
-else:
-    raise RuntimeError("未登录即可读取聊天，请先检查认证")
-PY
-```
-
-临时隧道建立时可能需要等待一段时间。结合本次进程、最新启动日志和当前 `.local/外网地址.txt` 判断状态，并实际请求该 HTTPS 地址；隧道失败时网关仍可能提供本地服务，应分别记录两个结果。
+先按[Linux CLI 说明](docs/linux-rust.md)校验压缩包并解压，在交互终端运行 `./bridge-cli`。检查本机监听地址、启用的局域网网卡和密码登录。用控制台 **D** 查看设备和配对，云网页在 **C** 中核对并启用。SSH 目标需用户确认对应版本的助手。
 
 ### 3. 按用户需求验收真实链路
 
@@ -880,7 +654,7 @@ PY
 | 端口已占用或进程退出 | 核对该端口服务、PID 和本次日志；复用已有网关，或按授权停止本项目旧实例，不终止不明进程 |
 | 找不到聊天数据库或 IPC | 核对实际 Codex 数据目录、App 运行状态和文件访问权限 |
 | 只有历史记录，不能发送 | 核对 App 连接与协议版本；冷聊天可能需在桌面打开一次。SSH 普通 owner 查询失败不等于聊天未打开，应检查本项目的订阅发现路径 |
-| SSH 列表为空或主机不可达 | 核对 App 主机/项目映射、已有 SSH 认证、远端 Python 与数据目录；不会显示在本地数据库中的远端记录需通过 SSH 读取 |
+| SSH 列表为空或主机不可达 | 核对目标主机、项目映射、SSH 认证、远端助手版本及资料目录。 |
 | 模型或 Skill 目录读取失败 | 核对对应主机的 Codex 运行时路径、会话 cwd 和目录错误；不要替换原会话 provider 来绕过问题 |
 | 本机可用，局域网不可用 | 核对 `--lan`、实际 IP、同网访问条件及系统防火墙；网络地址变化后按需重启网关 |
 | HTTPS 不可用，本地正常 | 检查当前隧道进程、最新地址、TCP 7844 出站条件和代理路径；直连检查不能证明所有用户网络都可达 |
@@ -943,10 +717,13 @@ PY
 项目图文介绍页位于 `site/`，使用 GitHub Pages 托管。修改 `site/` 并推送到 `main` 后，**Product website** 工作流自动发布；无需额外构建步骤。
 
 ```sh
-python3 -B -m unittest discover -s tests -v
+cargo test --locked --workspace --all-targets --no-fail-fast
+npm run test:desktop
+npm run test:boundaries
+npm run verify-notes
 ```
 
-测试使用项目 `.tmp/` 下的合成数据和本机临时 TCP/Unix socket，不需要真实账号、运行中的 Codex App 或模型请求。请在仓库根目录执行。
+从仓库根目录运行。需要真实客户端、独立服务、系统权限或打包产物的专项见[验证入口](tests/README.md)。
 
 前端为原生 HTML/CSS/JavaScript，无构建步骤。修改后刷新页面即可；修改后端需重启网关。
 
@@ -990,7 +767,7 @@ Preview 3 感谢 [@heiqiu47](https://github.com/heiqiu47) 的 [PR #301](https://
 
 感谢 [@heiqiu47](https://github.com/heiqiu47) 的 PR [#85](https://github.com/try2love/codex-mobile-bridge/pull/85)、[#86](https://github.com/try2love/codex-mobile-bridge/pull/86)、[#92](https://github.com/try2love/codex-mobile-bridge/pull/92)、[#95](https://github.com/try2love/codex-mobile-bridge/pull/95)，[@mc373906408（waken）](https://github.com/mc373906408) 的 [#88](https://github.com/try2love/codex-mobile-bridge/pull/88)，以及 [@littltstream](https://github.com/littltstream) 的 [#96](https://github.com/try2love/codex-mobile-bridge/pull/96)。原作者提交完整保留，各项贡献见 [v2.1.7 发布说明](RELEASE_NOTES.md#v217)。
 
-感谢 [@we-worker](https://github.com/we-worker) 在 [PR #64](https://github.com/try2love/codex-mobile-bridge/pull/64) 中贡献 Windows WSL Codex 接入、Magpie 兼容与项目目录能力。v2.1.5 保留全部 8 个原始提交，统一界面及跨接入新建项目的调整另行提交。
+历史记录：感谢 [@we-worker](https://github.com/we-worker) 在 [PR #64](https://github.com/try2love/codex-mobile-bridge/pull/64) 中贡献最初的 Windows WSL Codex 接入、Magpie 兼容与项目目录能力。Python Gateway 的 WSL Direct Codex 会话接入现已退役；当前范围见 [WSL 接入说明](docs/wsl-codex.md)。
 
 感谢 [@qybgh（Luoran Yau）](https://github.com/qybgh) 在 [PR #8](https://github.com/try2love/codex-mobile-bridge/pull/8) 中对移动端计划、目标模式、附件预览和界面体验的贡献。v1.3.1 在该贡献基础上完成目标控制、通知和交互优化。
 

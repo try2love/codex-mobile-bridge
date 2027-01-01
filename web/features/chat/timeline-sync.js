@@ -317,6 +317,18 @@ class ChatTimelineSync {
   async mergeRecent(page,source,verifiedEdit=false){
     const write=this.writeRevision;
     const index=page.index||[],recent=this.recent||[];
+    const generation=page.meta?.historyGeneration,previous=this.value?.meta?.historyGeneration;
+    // A Codex revert replaces the tail, possibly outside the page. Ordinary
+    // appends change sourceVersion but keep the same history generation.
+    if(generation&&previous&&generation!==previous){
+      this.clearRevision++;
+      this.previewBodies.clear();
+      this.clearWindow();
+      this.deferred=null;this.value=null;
+      this.accept(page,{reset:true});
+      this.recent=index;this.recentRange=page.range;
+      return;
+    }
     const keys=new Set(index.map(row=>row.key));
     const changedAccount=this.value&&this.value.draftAccountIdentity!==page.draftAccountIdentity;
     const fresh=this.host.cached&&(index.length||!(page.session||page.meta)?.loadingHistory);
@@ -475,7 +487,8 @@ class ChatTimelineSync {
       if(this.recheck)void this.reconcile();
     }
   }
-  accept(page,{cached=false,history=false,range=false,joined=false,openProcesses,batch=false,controlsOnly=false}={}){
+  accept(page,{cached=false,history=false,range=false,joined=false,openProcesses,reset=false,batch=false,controlsOnly=false}={}){
+    if(history&&page.meta?.historyGeneration&&this.value?.meta?.historyGeneration!==page.meta.historyGeneration)return;
     const offer=this.tips?.get(page);
     const tip=offer&&offer.current()&&chatTipRow(page)?.version===offer.version?offer:null;
     if(offer)this.tips.delete(page);
@@ -565,7 +578,7 @@ class ChatTimelineSync {
     if(batch){
       this.replyDirty=true;this.paintProcess();
     }else{
-      this.paint({cached:cached||!!pending&&!!this.host.cached,history});
+      this.paint({cached:cached||!!pending&&!!this.host.cached,history,reset});
       if(!history)window.BridgeReadDiagnostics?.record(cached?'preview':pending?'pending':page.index?.length?'render':'empty');
     }
     this.host.readFeedback?.contentChanged();

@@ -39,10 +39,13 @@ Claude Code Desktop 对已验证运行子树使用既有原生中断，轮询新
 
 Bridge 持有的 Claude CLI/SSH/WSL 执行器确认原生中断后，等待结果/待处理请求结清，关闭 stdin 并等待进程退出，再执行既有配置、版本、注册表和可执行进程清查。不使用 terminate/kill 回退。已安装 CLI 2.1.292 在确认用户中断后发出最终 `error_during_execution` 结果，并以代码 1 退出；接受这一特定活跃停止退出，超时、信号退出或其他异常退出阻止归档。文件级归档和恢复保持可逆，保留原生 ID 及字节。远程归档状态读取可报告不安全而不停止任何内容；远程修改仍要求全部原写入者检查。
 
-DSH 使用原生 `workspace/session-stop` 提供者停止选定会话的轮次、后代、作业和计划，再验证 `workspace/session-activity`、当前运行状态及待回答问题，最后原生 `archiveSession(sid,{})`。已安装注册表的 `stopActivity:true` 先持久归档再请求停止，并吞掉停止失败，因此不符合先停止后归档契约。原生默认准入仍保护最终写入。Bridge 修订 7 将此契约与此前已加载的仅空闲实现区分。经验证的修订 6 LF/CRLF 源码哈希仍被识别：发现复用原传输、源码位置、凭据和回执，不重写活跃插件；升级原生插件仍需既有显式重启和即时任务状态检查。未知源码哈希仍拒绝。重新连接或在旧 DSH 宿主运行时启动网关，只记录需要重启，不退出宿主或更新其加载源码。只有显式重启操作才可使用即时空闲检查并替换源码。该边界修正了旧重新连接路径，否则 Test 启动期间会升级并重启运行中的宿主。
+Harness 的[当前插件](../simplification/2026-12-28-current-ai-protocols.md)用 `workspace/session-stop` 的 `sessionIds: [sid]` 让原生提供者停止指定会话的轮次、后代、作业和计划。`workspace/session-activity` 仍以单个 `sessionId` 查询。插件等到活动为空、原会话停止且没有待回答问题，再核对目录、成员状态并调用 `archiveSession(sid, {})`。原生默认准入负责最后一次活动检查。`stopActivity: true` 会先持久归档再请求停止，停止失败后也可能已改变成员关系，无法兑现确认框的顺序。旧安装的来源核验与停机升级遵循[安装登记](../architecture/2026-12-09-dsh-installation-provenance.md)。
+
+Linux 网关要求回环管理权限、当前登录的[显式继续](2026-10-28-dsh-generic-plugin-binding.md)、状态版本及 `disconnect: true`。归档可能已停止原执行者，即使响应丢失也必须撤销同一会话的旧绑定。恢复只调用 `unarchiveSession`，回读原账号、目录及成员关系后返回确认。恢复后的会话仍需显式继续。只读列表和归档历史不能授予写权限。
 
 ## 验证与限制
 
+- Windows、Debian 的 `deepseek_archive_stops_only_the_bound_target_and_restores_without_a_writer` 检查未连接、缺少确认、过期页面、重复提交、丢失回执和恢复后撤权。Node 的 `native-archive-providers.test.cjs` 检查停止失败、原生参数和旧修订拒绝。Debian x64 从 CLI 发行包以 `smoke-rust-web.cjs --packaged --harness-web` 连接 Harness 0.4.0-rc.2，实测改名、归档、恢复和重新继续。
 - 发布跨平台验证将真实 POSIX 归档存储测试与可移植进程/派发契约分开。Windows 原生 Claude 归档仍禁用，并有明确否定测试；POSIX fsync/归属往返在 Mac/Linux 运行，不模拟 Windows 归档成功。合成进程清查夹具显式提供 getuid，并独立于运行器比较路径组件。独立远程工作程序夹具从临时文件执行精确生成载荷，避免 Windows 命令行长度上限，同时仍不导入 Bridge。
 
 - DSH 迁移后续：51 项定向 Python 和 6 项原生 provider Node 测试通过。随后禁止隐式重启的修正通过全部 54 项 DSH 迁移/恢复测试。WSL 专属生命周期夹具显式提供两份 Windows 注册表，默认 macOS 夹具仍不初始化 WSL；151 项生命周期/迁移/恢复测试全部通过。发布准备运行 2,671 项后端源码测试，47 项有记录的平台/原生夹具跳过，无失败；前端 1,206 通过、1 项平台跳过。已安装修订 6 连接器只读识别，不写配置；显式升级夹具保留原凭据、回执和注入内容。

@@ -8,7 +8,11 @@ Status: implemented
 
 ## 决策
 
-将 Codex App 和 Codex CLI 暴露为明确的聊天类型。CLI 目录选项来自选定本地或 SSH 主机上的已保存 CLI 来源聊天元数据；列出选项只读取元数据。CLI 创建请求以类型、主机、目录和请求 ID 为键。只有用户提交表单后才连接既有原生 CLI 守护进程，按选定 cwd 和 CLI 来源创建持久线程，再命名和读取线程。不启动轮次或打开桌面 App。原生 CLI 连接使用独立身份 `codex-mobile-bridge-cli`；网关重启后，该精确 originator 被分类为 CLI。已安装 0.162.1 守护进程接受 `threadSource: cli`，却持久化 `source: vscode`，因此发现需要 originator。既有 `codex-mobile-bridge` 行不归类为 CLI。运行时为选定 cwd 选择 provider 和认证。
+将 Codex App 和 Codex CLI 暴露为明确的聊天类型。CLI 目录选项来自选定本地或 SSH 主机上的已保存 CLI 来源聊天元数据；列出选项只读取元数据。CLI 创建请求以类型、主机、目录和请求 ID 为键。只有用户提交表单后才连接既有原生 CLI 守护进程，按选定 cwd 和 CLI 来源创建持久线程，再命名和读取线程。不启动轮次或打开桌面 App。原生 CLI 连接使用独立身份 `codex-mobile-bridge-cli`；旧索引缺少 `thread_source` 时按该精确 originator 分类。已安装 0.162.1 守护进程接受 `threadSource: cli`，却持久化 `source: vscode`，因此发现需要 originator。既有 `codex-mobile-bridge` 行不归类为 CLI。运行时为选定 cwd 选择 provider 和认证。
+
+Rust 从同一守护进程创建 App 与 CLI 线程时，`source` 都可能为 `vscode`，`originator` 又可能继承首个连接者。对 `codex-mobile-bridge-rust` 和 `codex-mobile-bridge-cli` 这两种来源，存在 `thread_source` 列时按行判断，`cli` 对应 CLI，NULL 对应 App，未知值归入其他来源。子代理优先单列。缺列与列值为空保留不同语义。`daemon_first_client_does_not_override_the_thread_source` 锁定两种先后顺序和旧表兼容。
+
+[桌面命令](2026-12-20-rust-tauri-codex-session-create.md)和[Linux 网关](../architecture/2026-12-17-rust-codex-independent-app-creation.md)共用空历史及索引核验。网关回环管理入口还可单独登记本机 CLI 目录。SSH 新建只由桌面显式调用，[Linux CLI 的 SSH 权限](../architecture/2026-12-23-rust-linux-cli-ssh-readonly-helper.md)限于读取。
 
 ## 验证
 

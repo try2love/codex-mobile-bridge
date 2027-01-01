@@ -1,5 +1,5 @@
 'use strict';
-function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSize, login}) {
+function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSize, login, availableOnHost = true}) {
   const devices = DesktopDeviceState({request, feedback, setWriting, redraw: draw});
   const {load, change, editPolicy} = devices;
   const root = $('device-content'),
@@ -226,7 +226,7 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
     }
     const access = dirty ? 'dirty' : blocked && available ? 'blocked' : '';
     const method = saved ? t(saved.auth.mode === 'none' ? '免密访问' : '账号密码') : '—';
-    const refresh = busy ? t('正在读取…') : button('refresh', '刷新', 'btn is-pill is-surface');
+    const refresh = !availableOnHost ? '' : busy ? t('正在读取…') : button('refresh', '刷新', 'btn is-pill is-surface');
     const empty = error
       ? esc(t(error)) + '<small>' + t('设备列表读取失败') + '</small>'
       : t(busy ? '正在读取…' : '暂无有效登录记录。');
@@ -813,7 +813,7 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
   root.onclick = (event) => {
     const action = event.target.closest('[data-act]')?.dataset.act,
       state = devices.state();
-    if (!action || state.busy) return;
+    if (!availableOnHost || !action || state.busy) return;
     if (action === 'refresh') return load();
     if (Object.hasOwn(pages, action)) return go(action);
     pages[current.screen].act?.(action, state);
@@ -829,7 +829,7 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
     $('device-only').focus();
   };
   return {
-    refresh: load,
+    refresh: () => availableOnHost && load(),
     hasDraft: () => devices.state().dirty,
     home: clearNavigation,
     sync() {
@@ -839,7 +839,7 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
     enter(deviceId) {
       visible = true;
       pendingDevice = deviceId;
-      if (devices.state().busy) draw();
+      if (!availableOnHost || devices.state().busy) draw();
       else void load();
     },
     leave() {

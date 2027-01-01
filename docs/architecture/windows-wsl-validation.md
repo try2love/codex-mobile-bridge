@@ -38,7 +38,7 @@
 
 ## 隔离的真实运行时检查
 
-`scripts/smoke-wsl-shared-server.py --codex <明确指定的 Linux Codex 程序>` 使用全新的私有 `CODEX_HOME`、独立 app-server 和 localhost 模拟模型，不使用真实 Magpie 或账号。
+目前的助手验收入口为 `rust/transport/src/wsl_smoke.rs`，通过明确指定的 WSL 发行版、用户名和已打包的 Linux 助手确认握手与摘要检查。
 
 确认以下行为：
 

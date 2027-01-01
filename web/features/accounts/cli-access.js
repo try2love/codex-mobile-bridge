@@ -1,9 +1,11 @@
 'use strict';
 class CliAccessPanel {
-  constructor({root,provider,read,request,formOnly=false,onChanged=()=>{}}){
+  constructor({root,provider,read,request,formOnly=false,archiveOnly=false,onChanged=()=>{}}){
     if(!['codex','claude'].includes(provider))throw Error('Invalid CLI provider');
     Object.assign(this,{root,provider,read,request,formOnly,onChanged});this.value=null;this.busy=false;this.generation=0;this.draftRevision=0;this.apiResults=new Map();this.switchRequests=new Map();
+    this.archiveOnly=archiveOnly;
     this.build();
+    if(archiveOnly)this.setBusy(false);
   }
   t(key){return BridgeI18n.t(key);}
   node(tag,key,className=''){
@@ -42,13 +44,20 @@ class CliAccessPanel {
       this.baseUrl.input.placeholder='https://api.example.com/v1';
       this.baseUrl.input.oninput=this.key.input.oninput=()=>this.clearDraftModels();
     }else this.form.append(this.name.label,this.model.label,modelHint,this.baseUrl.label,this.key.label,this.schemeRow,actions);
-    this.native=this.button('保存当前原生接入',()=>this.perform({provider:this.provider,action:'importCurrent',name:this.t('本机原生接入')}));
+    this.native=this.button('保存当前原生接入',()=>this.saveNative());
     this.root.append(...(this.formOnly?[this.status,this.error,this.form]:[heading,refresh,this.status,this.error,this.rows,this.form,this.native]));
     this.onLanguage=()=>this.render();document.addEventListener('bridge-language',this.onLanguage);
   }
   setBusy(busy){
     this.busy=busy;
     this.root.querySelectorAll('button,input,select').forEach(control=>{control.disabled=busy;});
+    if(this.archiveOnly){
+      const data=this.value?.[this.provider];
+      const available=!!data?.apiArchiveRevision;
+      this.native.disabled=busy||!available||!data.nativeRequestId||!(data.canImport||data.canRecover);
+      this.native.textContent=this.t(data?.canRecover?'核对上次切换':'保存当前原生接入');
+      this.form.querySelectorAll('button,input,select').forEach(control=>{control.disabled=busy||!available||!!data.canRecover;});
+    }
     if(this.fetchModels){this.fetchModels.disabled=busy||!!this.draftLoading;this.save.disabled=busy||!!this.draftLoading;}
   }
   modelSelection(selected){return ApiAccessEditor.selection(this,selected);}
@@ -73,12 +82,45 @@ class CliAccessPanel {
     if(this.busy)return;
     const generation=++this.generation;
     this.setBusy(true);this.status.textContent=this.t('正在读取…');this.error.textContent='';
-    try{const value=await this.read();if(generation===this.generation){this.value=value;const receipt=value?.codex?.switch;if(['complete','failed','restored'].includes(receipt?.phase))this.switchRequests.delete(receipt.targetId);for(const row of value?.[this.provider]?.accounts||[])if(!row.modelCatalogIdentity)this.apiResults.delete(row.id);this.render();}}
+    try{
+      const value=await this.read();
+      if(generation!==this.generation)return;
+      const previous=this.value?.[this.provider]?.apiArchiveRevision;
+      this.value=value;
+      if(previous&&previous!==value?.[this.provider]?.apiArchiveRevision){
+        this.apiResults.clear();
+        this.resetForm();
+      }
+      const receipt=value?.codex?.switch;
+      if(['complete','failed','restored'].includes(receipt?.phase))this.switchRequests.delete(receipt.targetId);
+      for(const row of value?.[this.provider]?.accounts||[])if(!row.modelCatalogIdentity)this.apiResults.delete(row.id);
+      this.render();
+    }
     catch(error){if(generation===this.generation){this.error.textContent=this.t(error.message);this.status.textContent='';}}
     finally{if(generation===this.generation)this.setBusy(false);}
   }
+  saveNative(){
+    const provider=this.provider;
+    if(this.archiveOnly&&this.value?.[provider]?.canRecover){
+      if(window.confirm(this.t('核对上次切换？如果只写入了部分配置，将恢复切换前的配置。'))){
+        return this.perform({provider,action:'recover',confirmed:true});
+      }
+      return;
+    }
+    return this.perform({provider,action:'importCurrent',name:this.t('本机原生接入')});
+  }
   async perform(value){
     if(this.busy)return;
+    if(this.archiveOnly){
+      const data=this.value?.[this.provider];
+      if(!data?.apiArchiveRevision||value.provider!==this.provider)return;
+      const permission={importCurrent:'canImport',switch:'canSwitch',recover:'canRecover'}[value.action];
+      if(permission){
+        if(!data.nativeRequestId||data[permission]!==true)return;
+        value.nativeRequestId=data.nativeRequestId;
+      }else if(data.canRecover||!['saveApi','rename','delete'].includes(value.action))return;
+      value.expectedRevision=data.apiArchiveRevision;
+    }
     const generation=++this.generation;
     this.setBusy(true);this.error.textContent='';this.status.textContent=this.t('正在保存…');
     try{const result=await this.request(value);if(generation===this.generation){this.value=result;const receipt=result?.codex?.switch;if(['complete','failed','restored'].includes(receipt?.phase))this.switchRequests.delete(receipt.targetId);this.apiResults.clear();this.resetForm();this.onChanged();}}
@@ -86,12 +128,15 @@ class CliAccessPanel {
     finally{if(value.apiKey)value.apiKey='';if(generation===this.generation)this.setBusy(false);}
   }
   async probe(row,action,refresh=false){
-    if(this.busy)return;
+    if(this.busy||row.readOnly)return;
+    const revision=this.value?.[this.provider]?.apiArchiveRevision;
+    if(this.archiveOnly&&!revision)return;
     const generation=++this.generation;
     const scope=JSON.stringify([row.id,row.baseUrl,row.model,row.modelCatalogIdentity||'']),saved=this.apiResults.get(row.id),previous=row.modelCatalogIdentity&&saved?.scope===scope?saved:null;this.setBusy(true);this.error.textContent='';this.apiResults.set(row.id,action==='models'&&previous?.models?{...previous,loading:true}:{scope,message:this.t('正在检查模型接口…')});this.render();
     try{
-      const result=await this.request({provider:this.provider,action,id:row.id,...(refresh?{refresh:true}:{})});
+      const result=await this.request({provider:this.provider,action,id:row.id,...(refresh?{refresh:true}:{}),...(revision?{expectedRevision:revision}:{})});
       if(generation!==this.generation)return;
+      if(revision&&revision!==result[this.provider]?.apiArchiveRevision)throw Error('API 档案已变化，请刷新后再操作');
       if(result.probe?.id!==row.id||result.probe?.provider!==this.provider||result.probe?.status!=='reachable'||result.probe?.scope!=='models')throw Error('模型接口返回了其他接入的结果');
       const current=result[this.provider]?.accounts?.find(account=>account.id===row.id);
       if(current&&JSON.stringify([current.id,current.baseUrl,current.model,current.modelCatalogIdentity||''])!==scope)throw Error('模型接口返回了其他接入的结果');
@@ -108,7 +153,7 @@ class CliAccessPanel {
     if(this.modelSelect){this.name.input.placeholder=this.t('例如：我的 API');this.key.input.placeholder=this.t(this.editId?'留空以保留现有 Key':'请输入 API Key');this.model.input.placeholder=this.t('获取后自动填入，或手动输入');}
     this.schemeRow.hidden=provider!=='claude'||this.editKind==='rename';for(const field of [this.baseUrl,this.model,this.key])field.label.hidden=this.editKind==='rename';this.save.textContent=this.t(this.editKind==='rename'?'保存名称':'保存 API 接入');this.rows.replaceChildren();
     if(!data){this.status.textContent='';return;}
-    this.status.textContent=provider==='codex'?(this.formOnly?'':this.t('Codex CLI 与 Desktop 共用本机接入配置。')):this.t('Claude Code CLI 使用所选配置目录。');
+    this.status.textContent=provider==='codex'?(this.formOnly?'':this.t('Codex CLI 与 Desktop 共用本机接入配置。')):this.t(data.available===false?'Claude Code 配置目录不可用':'Claude Code CLI 使用所选配置目录。');
     if(provider==='claude'&&data.verification?.status==='configured')this.status.textContent+=' '+this.t((data.accounts||[]).find(row=>row.id===data.activeId)?.kind==='api'?'API 配置已核对；未验证 Key 的远端有效性。':'原生配置已核对。');
     if(data.cliSwitch?.phase==='pending')this.rows.append(this.node('p','正在切换接入…','account-muted'));
     if(data.cliSwitch?.phase==='failed'){const error=this.node('p',null,'error');error.textContent=this.t(data.cliSwitch.error);this.rows.append(error);}
@@ -124,9 +169,16 @@ class CliAccessPanel {
       const card=this.node('section',null,'cli-access-row'),title=this.node('strong');title.textContent=row.name;
       const detail=this.node('small');detail.textContent=[row.kind==='api'?this.t('API 接入'):this.t('原生登录'),row.baseUrl,row.model].filter(Boolean).join(' · ');
       const actions=this.node('div',null,'cli-access-actions');
-      if(row.id===data.activeId){actions.append(this.node('span','当前接入'),this.button('重命名',()=>this.edit(provider,row,true)));}
+      if(row.readOnly||this.archiveOnly&&data.canRecover){
+        actions.append(this.node('span','只读'));
+        card.append(title,detail,actions);
+        this.rows.append(card);
+        continue;
+      }
+      if(row.id===data.activeId||data.activeIds?.includes(row.id)){actions.append(this.node('span','当前接入'),this.button('重命名',()=>this.edit(provider,row,true)));}
       else{
-        const switchButton=this.button('切换到此接入',()=>this.switchTo(provider,row.id,data));actions.append(switchButton);
+        const canSwitch=this.archiveOnly?data.canSwitch===true&&data.nativeRequestId:data.canSwitch!==false;
+        if(canSwitch)actions.append(this.button('切换到此接入',()=>this.switchTo(provider,row.id,data)));
         const edit=this.button(row.kind==='api'?'编辑':'重命名',()=>this.edit(provider,row,row.kind!=='api'));actions.append(edit);
         const remove=this.button('删除',()=>this.perform({provider,action:'delete',id:row.id}));actions.append(remove);
       }
@@ -157,6 +209,15 @@ class CliAccessPanel {
     const h=[...bytes].map(x=>x.toString(16).padStart(2,'0')).join('');return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);
   }
   switchTo(provider,id,data){
+    if(this.busy||data.canSwitch===false)return;
+    if(this.archiveOnly){
+      if(data!==this.value?.[provider]||!data.canSwitch||!data.nativeRequestId)return;
+      const row=data.accounts.find(item=>item.id===id);
+      if(!row||row.readOnly||data.activeId===id||data.activeIds?.includes(id))return;
+      const prompt=this.t('将修改本机 Claude Code 设置并关闭空闲的受管会话。确认切换？');
+      if(window.confirm(row.name+'\n'+prompt))return this.perform({provider,action:'switch',id,confirmed:true});
+      return;
+    }
     if(provider==='codex'&&data.sharedWithDesktop){
       const confirm=this.node('div',null,'cli-access-confirm');
       confirm.append(this.node('p','此接入同时用于本机 Codex CLI。切换会同步共享认证；仅在需要时重启 Codex Desktop。'));

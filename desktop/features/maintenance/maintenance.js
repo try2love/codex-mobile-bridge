@@ -1,6 +1,7 @@
 'use strict';
 
 function DesktopMaintenance({ $, api, t, feedback, read, startupSaved, chooseDirectory }) {
+  const gateway = api.capabilities?.gateway ?? api.desktopServiceMode !== 'cli-only';
   let generation = 0,
     transferRevision = 0,
     logRevision = 0,
@@ -20,6 +21,9 @@ function DesktopMaintenance({ $, api, t, feedback, read, startupSaved, chooseDir
   });
   form.append(block);
   const { save, cancel, error } = DesktopUI.formActions(form, '保存', '取消');
+  if (!gateway) {
+    $('row-file-limit').disabled = $('choose-data').disabled = app.disabled = true;
+  }
   for (const dialog of document.querySelectorAll('.maintenance-dialog')) {
     dialog.querySelector('.dialog-close').onclick = () => dialog.close();
   }
@@ -32,21 +36,22 @@ function DesktopMaintenance({ $, api, t, feedback, read, startupSaved, chooseDir
     $('login-startup-hint').textContent = status?.requiresApproval ? t('请在系统设置的登录项中允许此应用。') : '';
     if (!writing) {
       login.checked = !!(status?.supported && (status.enabled || status.requiresApproval));
-      app.checked = login.checked || value.preferences.autoStart;
+      app.checked = gateway && (login.checked || value.preferences.autoStart);
     }
-    login.disabled = writing;
-    app.disabled = writing || login.checked;
+    login.disabled = !status?.supported || writing;
+    app.disabled = !gateway || writing || login.checked;
+    if (!gateway) $('login-startup-label').textContent = t('登录电脑后启动此应用');
     $('directory-path').textContent = $('data-dir').textContent = value.dataDir;
   }
 
   async function startup(system) {
-    if (writing || !read()) return;
+    if (writing || !read() || (!gateway && (!system || !read().loginStartup?.supported))) return;
     const revision = generation;
-    if (login.checked) app.checked = true;
+    if (gateway && login.checked) app.checked = true;
     writing = true;
     render();
     try {
-      const changes = { autoStart: app.checked };
+      const changes = gateway ? { autoStart: app.checked } : {};
       if (system) changes.loginStartup = login.checked;
       const result = await api.startupSettings(changes, read().dataDir);
       if (generation === revision) startupSaved(result);
@@ -68,12 +73,13 @@ function DesktopMaintenance({ $, api, t, feedback, read, startupSaved, chooseDir
     return api.open('data').catch((e) => feedback(e.message, true));
   };
   $('choose-data').onclick = () => {
+    if (!gateway) return;
     directory.close();
     return chooseDirectory();
   };
 
   async function transfer(changes) {
-    if (transferSaving || !read()) return;
+    if (!gateway || transferSaving || !read()) return;
     const revision = ++transferRevision;
     transferSaving = !!changes;
     input.disabled = save.disabled = true;
@@ -98,6 +104,7 @@ function DesktopMaintenance({ $, api, t, feedback, read, startupSaved, chooseDir
     }
   }
   $('row-file-limit').onclick = () => {
+    if (!gateway) return;
     caption.textContent = t('上限（MiB）');
     save.textContent = t('保存');
     cancel.textContent = t('取消');

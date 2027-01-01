@@ -38,9 +38,9 @@
 
 [![Desktop gateway: clients and access, with demo data](site/assets/v2-clients.png)](https://try2love.github.io/codex-mobile-bridge/?lang=en)
 
-Continue **Codex, Claude Code / Cowork, DeepSeek Harness and ZCode** sessions from a phone app or browser. Each client keeps its own chats, accounts and workspaces. Create chats within the selected client, read replies, send attachments, select available models/reasoning and respond to approval requests.
+The Rust/Tauri desktop loads the original console. For mobile and browser access, start `bridge-cli` on Linux. Codex, Claude, DeepSeek Harness, Antigravity and ZCode keep separate chats, accounts and workspaces. [Windows desktop](docs/windows-rust.md) · [Linux gateway](docs/linux-rust.md) · [macOS desktop](docs/macos-rust.md)
 
-Tasks run on the original computer, or the original SSH host for Codex remote sessions. Bridge reuses the desktop session, authentication and execution environment. Your phone does not need the same model-service account: use gateway login or revocable QR pairing.
+Saved history opens without starting a chat. Before sending or managing a task, Bridge checks its original host, account, working directory and native capabilities. Connect a phone through gateway login or revocable QR pairing. AI integrations use the [current native protocols](.agents/notes/implemented/simplification/2026-12-28-current-ai-protocols.md).
 
 Cloud connections use VNT application channels with automatic direct or VNTS relay routing. Phones retain Noise encryption and desktop approval; cloud Web access has a separate transport scope. Upgrade the server, desktop and mobile app together: older cloud protocols require an upgrade. Remote desktop interfaces are reserved and disabled; screen streaming and input control are not implemented. See the [VNT architecture record](.agents/notes/implemented/architecture/2026-12-02-vnt-cloud-transport.md).
 
@@ -49,7 +49,7 @@ Cloud connections use VNT application channels with automatic direct or VNTS rel
 - **ZCode joins the workbench:** continue native chats, send attachments, answer questions and approvals, select models and Skills, and manage API connections and reported quota. Local connections are included on macOS, Windows and Linux; configured official remote access is also supported.
 - **Multiple routes, one computer:** group LAN, fixed HTTPS and temporary HTTPS addresses in one computer card. Inspect latency, select a route or switch automatically while keeping chats, drafts and reading position.
 - **Native chat management:** open Codex side chats under their parent; closing a tab keeps the native chat. Supported local Codex sessions offer permanent deletion with explicit scope confirmation and task checks.
-- **Models and independent clients:** choose a model and reasoning level before creating a chat. Register independent Codex configurations and VS Code environments; independent Claude/DSH profiles remain experimental. Release gateway-owned CLI connections after tasks finish.
+- **Models and independent clients** — Choose the model and reasoning level before creating a chat. Register independent Codex configurations and VS Code environments. Independent Claude and Harness profiles are experimental. [CLI guide](docs/codex-cli.md)
 - **Mobile experience:** skip individual supported Codex questions without losing other answers; retain separate Android notifications for separate events and configure per-computer UU remote shortcuts.
 - **Recovery and efficiency:** improve Tailscale route recovery, client initialization, reasoning-only responses and Unicode model IDs; reduce idle polling and preserve reading position.
 
@@ -75,7 +75,7 @@ Desktop/mobile version: **2.1.6**, Android/iOS build **39**. Some Codex App-owne
 
 ## v2.1.5 updates
 
-- **WSL CLI:** connect native Codex / Claude Code with their original accounts, history, workspaces, drafts and controls. Discover and resume explicitly; browsing history does not wake stopped distributions. [WSL guide](docs/wsl-codex.md)
+- **WSL CLI** — Windows uses registered WSL targets. Codex and Claude Code each verify the original profile and allowed operations. [WSL guide](docs/wsl-codex.md)
 - **New project chats:** share an environment and directory picker across supported clients, browse other paths and create folders. Claude explicitly uses **Create and send**. [Project guide](docs/project-chats.md)
 - **Reply interactions:** review cards, follow-up draft actions, Codex/Claude message and selection quotes, image attachments, file citations and paged edited-file location links. Desktop review links preserve their original targets. [Interaction guide](docs/output-interactions.md)
 - **Message management:** withdraw unsent messages, edit in place, persist dispatch order, and reconcile or dismiss unconfirmed records. Fix explicit-send-rejection leftovers and interference between open pages. [Message guide](docs/message-management.md)
@@ -119,7 +119,7 @@ Desktop and mobile apps use version **2.1.3**, with Android/iOS build **35**. Se
 
 ### What's new in v2.1.0
 
-- **CLI and file reading:** read and explicitly resume Codex/Claude Code CLI chats from mobile or Web; dedicated previews for source, PDF and self-contained HTML.
+- **CLI and file reading** — Read saved Codex CLI history on mobile and web. Source files, PDFs and self-contained HTML have dedicated previews. [CLI guide](docs/codex-cli.md)
 - **Connections and lists:** configure an existing HTTPS tunnel or reverse proxy; progressively show Codex chats by host, sort mixed Claude chats by recency and keep source labels visible.
 - **Cross-platform experience:** improve Windows persistent terminals and Claude setup, DSH host detection, the iOS Safari viewport during input and stable client swipes. The gateway remains manageable with every client disabled.
 
@@ -143,17 +143,17 @@ Desktop and mobile apps use version **2.1.3**, with Android/iOS build **35**. Se
 
 PDF previews are capped at **20 MiB** and the configured ordinary-download limit, whichever is lower. HTML and source previews accept **UTF-8 text up to 512 KiB**. Download larger or unsupported files to open elsewhere. Update both the gateway and mobile app for the complete feature set; browser users reload after updating the gateway.
 
-## CLI chats (v2.1.0)
+## CLI chats
 
-Saved local and configured SSH CLI chats are readable without starting a runtime. Source badges remain visible above dates; chat-type filters appear when multiple origins are present. If Codex App already owns a chat, Bridge verifies and follows that connection. Otherwise, select **Continue chat** to connect to or resume the original native CLI chat, even if its terminal has closed. This explicit action may start the already installed managed daemon; Bridge does not install CLI or accept new SSH host keys.
+On Windows, local Tauri commands connect to the verified Codex owner. Linux `bridge-cli` serves the phone and web workbench. History reads are independent of live control. Resume, send and approval actions require authority on the original runtime. [CLI guide](docs/codex-cli.md) · [Windows command boundaries](docs/windows-rust.md)
 
-Open **SSH diagnostics** in Settings to inspect local and remote status and counts, copy a sanitized summary, or export a file. Older mobile apps can read and copy but need an update to export. After connection, supported controls include model/effort, Skills, default/plan modes, permissions and Goals on compatible local/SSH native CLI runtimes. See the [CLI guide](docs/codex-cli.md) for limits.
+Claude CLI access and Claude local/SSH project chats remain separate from Direct Codex. Codex account and application management, including WSL distribution discovery, does not grant CLI session connection. Saved source labels remain visible; see the [WSL guide](docs/wsl-codex.md) for current scope.
 
 Codex and Claude CLI access are configured in their own account sections. Local CLI sync is opt-in, with separate Desktop and CLI verification results; SSH hosts retain their own configuration. Claude can create CLI chats from existing local or SSH projects with the selected profile and directory. Source labels are always visible; type filters appear when multiple origins are present. Claude uses a blue context ring for known capacity and a neutral ring otherwise.
 
 ### Platforms and access
 
-Desktop packages cover macOS, Windows and experimental Linux x64/ARM64. Codex and Claude Code CLI run locally or on configured SSH hosts. Linux Claude Code CLI is separate from Claude Desktop; automatic Desktop connection is available on macOS and Windows. See the [CLI guide](docs/codex-cli.md) and [Linux guide](docs/linux.md).
+Desktop builds target Windows x64 and both x64 and ARM64 on macOS and Linux. Claude Desktop and Claude Code CLI have separate controls. The Linux gateway reads saved Claude history by default. Enable local control to explicitly continue or start a conversation. [Linux guide](docs/linux-rust.md)
 
 ## The v2 workbench
 
@@ -166,7 +166,7 @@ Desktop packages cover macOS, Windows and experimental Linux x64/ARM64. Codex an
 
 | Client | Scope | Requirements and limits |
 | --- | --- | --- |
-| Codex | Local and configured SSH sessions; native actions and workbench | Requires compatible IPC/capabilities in the installed client |
+| Codex | Windows Hosted App, CLI and IDE, plus verified Linux gateway sources | The registered host and original runtime determine available actions |
 | Claude Desktop | Code and Cowork on macOS/Windows | Regular Chat is excluded; initialization may need an unlocked desktop, accessibility, developer mode and directory trust; no Linux automatic connection |
 | DeepSeek Harness | Desktop sessions, local integration plugin, account/model capabilities | Plugin updates may require an idle restart; features depend on the Harness version |
 | ZCode | Native chats, projects, attachments, approvals, models, API setup and quota | Local connections on macOS/Windows/Linux or configured official remote access; requires a compatible ZCode version |
@@ -279,17 +279,17 @@ The Mac build has an **ad-hoc integrity signature**, but **no Apple Developer ID
 
 An ad-hoc signature checks bundle integrity; it does not identify the publisher or mean Apple has checked the app. Only allow downloads you trust. See [Apple: Safely open apps on your Mac](https://support.apple.com/102445).
 
-## Desktop App guide
+## Desktop App guide (legacy Electron/Python)
 
-Use a Release package above for everyday use. The desktop app manages the gateway and client connections; each original desktop client retains execution and model authentication.
+The installation instructions below refer to earlier releases. This branch uses the [Rust/Tauri desktop](docs/windows-rust.md) for local control and [Linux CLI](docs/linux-rust.md) for phone and web service.
 
 ### Install and use the App
 
-Download links are in the quick start above. Development artifacts are available from successful **GitHub Actions → Desktop builds** runs, or you can build locally as described below.
+See the release links above for older packages. The **Desktop builds** workflow on this branch builds Rust desktop packages and the Linux CLI.
 
-On Windows, closing the window hides it to the tray; launching again restores it. The tray offers separate actions to stop the gateway and quit, or quit only the controller. Stop the gateway and exit before manually upgrading or moving the app. Select Chinese or English at the top right; existing Windows language preferences are retained, and tray labels follow the selection. Phone language is independent. Uninstalling does not automatically remove gateway settings or credentials.
+The Rust/Tauri desktop is a local command host: it does not link or start a Gateway, bind HTTP, or use a Bridge management named pipe/Unix socket. On Windows, closing the window or choosing **Quit Bridge** exits the entire desktop process; it leaves no background service. Phone, Web, and service-style access are provided only by the Linux `bridge-cli`: Ctrl+C/Q leaves its Ratatui console while the service continues, and stopping requires confirmation inside the console. Select Chinese or English at the top right; existing Windows language preferences are retained, and tray labels follow the selection. Phone language is independent. Uninstalling does not automatically remove local settings or credentials.
 
-The App provides:
+The legacy Electron/Python App provides:
 
 - **Overview:** start/stop the gateway, inspect entries, copy/open URLs and generate QR sign-in.
 - **Clients and access:** scan and configure Codex, Claude and DSH; manage lifecycle, accounts, quota and models, or start/stop the gateway.
@@ -433,77 +433,17 @@ This switch is independent of chat notifications, defaults to on for new configu
 
 Large history pages also have a byte budget, so a large reply may require multiple pages. Incremental long polling updates changed records without retransmitting the entire chat. Stale cursors after a gateway restart or replaced desktop snapshot trigger a fresh synchronization. Full model context stays on the computer.
 
-## Requirements
+## Rust desktop and Linux gateway launchers
 
-- macOS, Windows 10/11 or experimental Ubuntu, with the desktop clients you need installed and configured. Claude automatic connection supports macOS/Windows only.
-- Release packages include the gateway runtime; no Python or Node.js installation is needed.
-- For command-line deployment, use native Python 3.9.2 or later. LAN and remote access need the crypto dependencies. Run `python3 -m pip install -r requirements-relay.txt` first. On Windows use `py -3 -m pip install -r requirements-relay.txt`.
-- Desktop App development and packaging additionally require Node.js and the build dependencies below.
-- Keep the computer awake, network reachable and gateway running.
-- For SSH chats: the host is configured in the App, the SSH alias works non-interactively, and remote Python 3 is available. Model/Skill discovery also needs the remote Codex runtime. On Windows, OpenSSH `ssh.exe` must be on PATH.
-- Desktop builds include cloudflared. Source runs install it separately; new SSH profiles and native credential storage also require the relevant dependencies from `requirements-desktop.txt`.
+Use `start.cmd` on Windows or `启动手机网关.command` on macOS. Both run `cargo run --locked -p bridge-desktop` from the repository root and require Rust and the Tauri 2 platform dependencies. The desktop runs local commands and exits when its main window closes.
 
-## Command-line LAN setup (advanced)
+On Linux, verify and extract the matching packages under `dist/rust-linux/`. Use `./start-linux.sh` for the desktop or `./start-linux.sh --cli` for the gateway console. Press `Q` to leave the gateway running. Reopen the same CLI and press `S` followed by `Y` to stop it. [Linux instructions](docs/linux-rust.md)
 
-Skip this section if you downloaded the desktop App. These commands are for running the gateway from source.
+## Phone and Web access
 
-### Windows PowerShell
+Set the login password in the Linux `bridge-cli` terminal. Select a LAN interface if needed. Press **D** to manage logins and one-time pairing links. Press **C** to enroll a cloud account, then review the service and gateway identity before enabling Web access with **W** and **Y**. See [account Web](docs/cloud-web.md).
 
-```powershell
-git clone https://github.com/try2love/codex-mobile-bridge.git
-cd codex-mobile-bridge
-py -3 -B .\run.py --lan
-```
-
-You can also double-click `start.cmd`; it tries `py -3`, then `python`. Keep the terminal open. Stop with `Ctrl+C`, `py -3 -B .\stop.py`, or `stop.cmd`. With a custom `--config`, pass the same path to the stop command.
-
-The gateway reads `%USERPROFILE%\.codex` or `CODEX_HOME` and uses the local `\\.\pipe\codex-ipc` named pipe. Run it as the same Windows user as the App. `--codex-home` changes the data directory, not the pipe name. `--ipc-path` is a local endpoint override, not a way to connect to another computer.
-
-Runtime discovery includes `%LOCALAPPDATA%\OpenAI\Codex\bin`, common installation directories, the current user's MSIX package and PATH. For custom installations:
-
-```powershell
-py -3 -B .\run.py --lan --codex-bin 'C:\path\to\codex.exe'
-```
-
-If Windows Firewall prompts, allow only the network scope you need. Files use UTF-8. Restrict access with Windows directory ACLs; POSIX chmod does not replace them.
-
-### macOS
-
-```sh
-git clone https://github.com/try2love/codex-mobile-bridge.git
-cd codex-mobile-bridge
-python3 -B "$PWD/run.py" --lan
-```
-
-Alternatively, double-click `启动手机网关.command`. Stop with `Ctrl+C`, `python3 -B stop.py`, or `停止手机网关.command`.
-
-For a LAN connection, use the HTTPS address printed at startup in a second terminal. Run `python3 -B run.py --pair-lan https://192.168.1.10:8787` with your actual address. Paste the full one-time link into the Bridge app on the same LAN within five minutes. Keep it private. For an existing phone showing a six-digit code, run `python3 -B run.py --confirm-phone` and enter the code at the prompt. On Windows substitute `py -3` for `python3`. Use the same `--config` as the running gateway.
-
-For browser access use a trusted HTTPS domain. The initial username is `admin` and the generated password is in `.local/首次登录.txt`. Select a chat and wait for **Connected** before sending.
-
-Without `--lan`, the gateway listens only on `127.0.0.1`. It does not install a system login service. Restarting with the same data directory preserves valid sign-ins and trusted phone bindings. If a Desktop chat shows saved history only, open it in the desktop App and reconnect on the phone; the gateway does not replace its original execution owner. Use **Continue chat** to explicitly connect or resume a CLI chat after its terminal closes. Reading history does not start a runtime.
-
-## Temporary HTTPS and existing proxies
-
-**Desktop App:** add a Temporary HTTPS · Cloudflare connection, save and start. The matching program is bundled. For source runs or repair, expand **App and maintenance → Cloudflare component → Advanced: custom program and repair** to find Download and install. The App downloads the matching official GitHub Release, verifies its SHA-256 digest, installs it in the gateway data directory and checks `--version`. It needs no admin privileges, does not change system PATH and does not start a tunnel during installation.
-
-The detected path is filled in as an unsaved change. Save settings, then start the gateway from the overview. Temporary HTTPS has a separate status; its URL and login QR code appear when connected. An existing executable can be selected and checked instead. Supported installer targets: macOS arm64 / x64 and Windows x64 / x86. Other architectures use the linked official guide. Downloads time out after 3 minutes; failed verification, missing digests or network failures leave existing binaries and settings unchanged. The App includes manual steps and an official download link. If a running gateway’s tunnel fails, LAN access remains available; see the Cloudflare section in Runtime logs.
-
-**Source / CLI:** Install cloudflared from the [official download instructions](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/). Then, using the same configuration and port as your existing gateway:
-
-```sh
-python3 -B run.py --lan --tunnel --cloudflared /path/to/cloudflared
-```
-
-On Windows, use `py -3 -B .\run.py` and the path to `cloudflared.exe`. Quick Tunnel URLs are temporary, require no purchased domain and may change after restart. The computer must be able to make outbound connections to the tunnel service. The initial tunnel handshake runs in the background so LAN access can become ready independently.
-
-For an already configured HTTPS reverse proxy:
-
-```sh
-python3 -B run.py --lan --origin https://codex.try2love.com
-```
-
-Preserve the external Host header, Origin, cookies and CSRF header; disable proxy caching/buffering and allow long requests. Use a dedicated hostname root, not `/codex/`. The proxy must reach the computer. TLS termination and DNS are configured on your own infrastructure. The App's profile export is the guided route for own-server SSH and NAS deployments.
+**Ctrl+C** detaches the console. Run the same CLI again and press **S**, then **Y**, to stop the service.
 
 ## Phone operations
 
@@ -520,31 +460,25 @@ Preserve the external Host header, Origin, cookies and CSRF header; disable prox
 - **Confirmations:** respond to supported command, file, permission and question requests. Unsupported requests should be handled in the desktop App.
 - **Unknown result:** inspect chat history before trying again. The gateway does not automatically replay an uncertain submission.
 
-Work mode follows the chat unless manually selected. Default and Plan messages can be queued; steering retains the running turn's mode. Modes preserve the original host, model, provider and permissions. After a goal request is accepted, subsequent messages return to ordinary input without cancelling the goal. Compatible local App chats and local/SSH native CLI chats support pausing, resuming, editing and closing goals from the browser. SSH chats executed by an App owner do not support these controls. Pause before editing. Saving replaces the objective and resets usage while retaining the token budget and paused state; resume to continue. Pausing or closing a goal does not interrupt an active reply; use Stop for that. Manage budgets with existing Codex controls. These features require support from the actual execution runtime; see [verification scope](VERIFICATION.md).
+Work mode follows the chat unless manually selected. Default and Plan messages can be queued; steering retains the running turn's mode. Modes preserve the original host, model, provider and permissions. After a goal request is accepted, subsequent messages return to ordinary input without cancelling the goal. Compatible local App chats support pausing, resuming, editing and closing goals from the browser. SSH chats executed by an App owner do not support these controls. Pause before editing. Saving replaces the objective and resets usage while retaining the token budget and paused state; resume to continue. Pausing or closing a goal does not interrupt an active reply; use Stop for that. Manage budgets with existing Codex controls. These features require support from the actual execution runtime; see [verification scope](VERIFICATION.md).
 
 ## Login settings
 
-The default is independent username/password authentication. To change the password from the CLI:
-
-```sh
-python3 -B run.py --set-password
-```
-
-Use `py -3 -B .\run.py --set-password` on Windows. Passwords must contain at least 12 characters. Restart the gateway for login changes to take effect. Enabling passwordless access in the App or with `--no-auth` allows local access without a password. Direct remote access still requires a pairing code and a device key.
+Use the Linux console to review signed-in devices and IP rules. Local pairing and account Web each require their own authorization.
 
 ## Architecture and stored data
 
-The bridge reads desktop chat metadata/history and forwards actions through the App's original IPC owner. It does not need a matching mobile OpenAI login. Explicit account management stores and switches credentials locally; it never sends them to the phone. Empty-chat creation uses a short-lived official app-server helper and then hands ownership to the App. See [architecture](ARCHITECTURE.md).
+The bridge reads desktop chat metadata/history and forwards actions through the App's original owner. It does not need a matching mobile OpenAI login. Explicit account management stores and switches credentials locally; it never sends them to the phone. Rust/Tauri creates and persists an empty chat through guarded local Tauri commands connected to the verified official Codex `app-server`; it submits no model task. The desktop runs no Bridge Gateway, embedded or as a separate worker, and does not treat the Codex endpoint as Bridge management IPC. See [architecture](ARCHITECTURE.md).
 
-Gateway data stays in its configured directory, normally `.local`. It includes login hashes, desktop preferences, notification settings/tokens, watched chats, submission/creation deduplication records, caches, process control records and logs. Each SSH connection has separate status/log files. Do not publish this directory or `.tmp`. Keep backups private and use the App's directory selector to adopt an existing installation.
+The table below describes the legacy Python/Electron `.local` layout for migration and behavior comparison. Rust/Tauri uses the system App data directory for its `rust-gateway` profile; Linux `bridge-cli` uses `$XDG_DATA_HOME/bridge-cli-preview` and only fixed lock/status files plus pidfd for service control. Neither path creates a Bridge management socket. Do not publish these directories or `.tmp`; keep backups private.
 
 Uploaded files are retained in `uploads/` or `hosts/<host hash>/uploads/` inside gateway data, separated by chat. Remote copies are stored under that host's `$CODEX_HOME/mobile-bridge/uploads/` (default `~/.codex/mobile-bridge/uploads/`). Removing a draft attachment does not delete uploaded files, and automatic cleanup is not provided. Manually deleting a file can break historical or queued references to it.
 
-The local desktop management interface uses guarded Electron IPC and a private stdio worker. Gateway start/stop, updates and access-scope configuration are not exposed through the phone HTTP API. The default-off network-recovery switch is available to authenticated direct clients with CSRF validation. Signed-in clients connected directly to the gateway can change Bark, ntfy, PushPlus and common notification settings; shared-relay connections do not expose these configuration routes. Public HTTP access remains constrained by authentication, allowed Host/Origin checks and CSRF validation.
+The Rust/Tauri desktop management interface uses guarded local Tauri commands; it runs no Bridge Gateway, binds no HTTP listener, and creates no Bridge management named pipe or Unix socket. Gateway start/stop, access-scope configuration, phone pairing, and notifications are Linux `bridge-cli` capabilities, not desktop capabilities. The shared Web UI remains served by the Linux CLI Gateway and retains its authentication, Host/Origin, and CSRF boundaries.
 
 ## Known limits
 
-- Internal Codex App IPC is version-sensitive. Revalidate after App updates.
+- The Codex App's native app-server endpoint is version-sensitive; Bridge desktop management itself does not depend on a local named pipe or Unix socket. Revalidate after App updates.
 - The computer, original App and relevant SSH owner must remain available. A NAS container alone cannot replace the desktop App.
 - macOS and Windows have automated checks; real GUI, phone delivery and server deployments have separate verification scopes.
 - File preview is limited to supported local chat references. Complex approval types may need the desktop.
@@ -567,7 +501,7 @@ Choose connections based on actual reachability: LAN, temporary tunnel, an exist
 
 ### 2. Prepare and start
 
-Use the packaged App for the guided workflow, or the OS-specific CLI commands above. Keep default password authentication unless the user explicitly chooses otherwise. Preserve the current port. Use an independent temporary directory for tests, and never commit it.
+Launch the desktop for local controls. Run the Linux CLI for phone or Web access, verify the selected interfaces and test password login.
 
 For SSH server entries, export or copy the manual setup reference. The user must perform all administrative server operations manually; Agents may explain and review the configuration. NAS entries retain their deployment ZIP and Agent instructions. Inspect existing sites and ports before applying configuration. If server access is unavailable, deliver the configuration and explain what remains unconfigured. Do not claim a service is deployed solely because the files were generated.
 
@@ -591,7 +525,7 @@ Keep the process running using the user's chosen launcher or an authorized proce
 | HTTP 502/504 | Proxy upstream, SSH connection and remote loopback port |
 | Host/Origin rejection | Exact allowed HTTPS origin and preserved external Host header |
 | Login keeps resetting | HTTPS throughout the external path, cookies preserved, caching disabled |
-| Only saved history | Desktop: open the chat in its original App and confirm owner connectivity. CLI: choose **Continue chat** to connect or resume |
+| Only saved history | Open the thread in its original App and verify ownership and live input capability. |
 | Tunnel fails but LAN works | Outbound network restrictions, executable path and tunnel logs |
 | QR login shows `CERTIFICATE_VERIFY_FAILED` | Update to beta.4 or later, which bundles trusted CA roots. If it persists, check system time, HTTPS interception and the domain's certificate chain; keep verification enabled. Restart the gateway for ntfy to use the updated TLS implementation |
 | ntfy receives but chat link fails | Notification click URL, gateway availability and phone network reachability |
@@ -620,39 +554,33 @@ See the [icon sources and export instructions](assets/README.md) for desktop, we
 
 The product website lives in `site/` and is hosted on GitHub Pages. Pushing changes under `site/` to `main` automatically publishes them through the **Product website** workflow; no separate build step is required.
 
-This section requires Node.js and Python on the target OS, matching the package's CPU architecture. Release users do not need these tools.
-
-On macOS, after building the gateway runtime, run `npm run build:mac -- --arm64` for Apple Silicon or `npm run build:mac -- --x64` for Intel. Both produce a DMG for drag-to-Applications installation and a ZIP for in-app updates under `dist/desktop/`. When switching architectures, first rerun `scripts/build-desktop.py` with Python for the target architecture. CI builds and verifies the complete packages on separate Apple Silicon and Intel runners.
+Windows uses the original interface in a Rust/Tauri host. On macOS, run `npm run build:mac` on a native filesystem to build the `.app` ZIP.
 
 ```sh
-git switch main
-python -m pip install -r requirements-desktop.txt
 npm ci
 npm run desktop
 ```
 
-Install the Python dependencies in the same environment used by the source
-desktop runtime. Cloud access requires `aiohttp`, `noiseprotocol` and the native
-credential vault package `keyring`; Node dependencies alone are insufficient.
-If using `CMB_PYTHON`, point it at that interpreter. Restart the gateway after
-changing its environment; refreshing the window does not replace the running
-Python process. Desktop builds check and explicitly collect these modules, so
-packaged users do not install Python dependencies themselves.
+`npm run desktop` launches the Rust/Tauri console. Closing its window exits the
+whole program; it does not listen on a port or create a Bridge named pipe or Unix
+socket. Use `bridge-cli` on Linux when a phone/Web service is required.
 
-For packaging, use a project-local Python environment on the target OS:
+Build the local Windows Rust/Tauri preview (the default Windows packaging entrypoint) with:
 
-macOS builds target 13.0. Create the environment with a compatible CPython 3.13 distribution, such as a Python.org universal build or Python Build Standalone, rather than the Python bundled with Xcode. Mac builds also require Go 1.27.3 to compile the locked Cloudflare source for older systems. The build checks Python's deployment target, and package verification checks every native helper and dependency. An environment variable alone cannot lower an existing binary's OS requirement.
-
-```sh
-python -m pip install -r requirements-desktop.txt
-python scripts/build-desktop.py
-npm run pack:desktop
+```powershell
+npm run build:windows
 ```
 
-On Windows, `npm run build:windows` produces a Setup installer and a full ZIP under `dist/desktop/`. Development can use `CMB_DATA_DIR` for isolated gateway data and `CMB_PYTHON` for the Python executable. Packaged builds use their bundled runtime.
+`build:windows:rust` is the explicit alias for the same Rust/Tauri preview ZIP
+under `dist/rust-windows`. Before packaging, export the matching Linux x64
+helper and manifest as described in [`docs/linux-rust.md`](docs/linux-rust.md);
+then follow [`docs/windows-rust.md`](docs/windows-rust.md) for transaction-based
+installation and verification. The desktop workflow packages Rust builds for each target. Signing, installation and rollback have separate acceptance checks.
 
 ```sh
-python -B -m unittest discover -s tests -v
+cargo test --locked --workspace --all-targets --no-fail-fast
+npm run test:boundaries
+npm run verify-notes
 npm run test:desktop
 ```
 
@@ -712,7 +640,7 @@ Thanks to [@tiancai123123](https://github.com/tiancai123123) for diagnosing and 
 
 Thanks to [@tiancai123123](https://github.com/tiancai123123) for the third-party Codex reasoning-content and streaming fix in [PR #130](https://github.com/try2love/codex-mobile-bridge/pull/130), addressing [Issue #110](https://github.com/try2love/codex-mobile-bridge/issues/110), with Windows and Android validation. The original commit is preserved.
 
-Thanks to [@we-worker](https://github.com/we-worker) for Windows WSL Codex support, Magpie compatibility and project-directory capabilities in [PR #64](https://github.com/try2love/codex-mobile-bridge/pull/64). v2.1.5 retains all eight original commits; unified UI and project creation across connection types are separate follow-up changes.
+Historical: thanks to [@we-worker](https://github.com/we-worker) for the original Windows WSL Codex support, Magpie compatibility and project-directory capabilities in [PR #64](https://github.com/try2love/codex-mobile-bridge/pull/64). Python Gateway WSL Direct Codex session access has since been retired; current scope is in the [WSL guide](docs/wsl-codex.md).
 
 ## License and references
 

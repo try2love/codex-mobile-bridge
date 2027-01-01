@@ -1,18 +1,49 @@
 'use strict';
 const {test,expect}=require('@playwright/test');
 const {spawn}=require('node:child_process');
-const fs=require('node:fs'),path=require('node:path');
+const {createInterface}=require('node:readline');
+const path=require('node:path');
 
 let fixture,proof;
-test.beforeAll(async({},info)=>{
-  const receipt=info.outputPath('display-fixture.json');fs.mkdirSync(path.dirname(receipt),{recursive:true});
-  fixture=spawn(process.env.CMB_TEST_PYTHON||'python3',['-B',path.join(__dirname,'display-preferences-fixture.py'),'--receipt',receipt]);
-  let errors='';fixture.stderr.on('data',data=>errors+=data);
-  await expect.poll(()=>{if(fixture.exitCode!==null)throw Error(errors);return fs.existsSync(receipt);}).toBe(true);
-  proof=JSON.parse(fs.readFileSync(receipt));
+test.beforeAll(async()=>{
+  test.setTimeout(300000);
+  fixture=spawn('cargo',['test','--locked','--quiet','-p','bridge-gateway','--lib','--',
+    '--ignored','--exact','api::tests::display_browser::serve','--nocapture'],{
+    cwd:path.resolve(__dirname,'../..'),windowsHide:true,
+    env:{...process.env,CMB_BROWSER_FIXTURE:'display-preferences'},
+  });
+  fixture.stdin.on('error',()=>{});
+  let errors='';
+  fixture.stderr.on('data',data=>errors+=data);
+  proof=await new Promise((resolve,reject)=>{
+    const lines=createInterface({input:fixture.stdout});
+    fixture.once('error',reject);
+    fixture.once('exit',code=>reject(Error('Display fixture exited before readiness ('+code+'). '+errors)));
+    lines.on('line',line=>{
+      if(!line.startsWith('CMB_DISPLAY_READY '))return;
+      try{resolve(JSON.parse(line.slice('CMB_DISPLAY_READY '.length)));}catch(error){reject(error);}
+    });
+  });
 });
 test.afterAll(async()=>{
-  if(fixture&&fixture.exitCode===null){const exited=new Promise(resolve=>fixture.once('exit',resolve));fixture.kill('SIGTERM');await exited;}
+  if(!fixture?.pid)return;
+  const exited=fixture.exitCode===null&&fixture.signalCode===null
+    ?new Promise(resolve=>fixture.once('exit',resolve)):fixture.exitCode;
+  fixture.stdin.end();
+  expect(await exited).toBe(0);
+});
+
+test('display preferences share a display identity while isolating login and CSRF',async({request})=>{
+  const {direct,cloud,other}=proof;
+  expect(cloud.gatewayId).toBe(direct.gatewayId);
+  expect(other.gatewayId).not.toBe(direct.gatewayId);
+  const url=cloud.origin+'/api/display-preferences';
+  const cookie=entry=>entry.cookie.name+'='+entry.cookie.value;
+  expect((await request.get(url,{headers:{cookie:cookie(direct)}})).status()).toBe(401);
+  const headers={cookie:cookie(cloud),origin:cloud.origin,'X-CSRF-Token':direct.csrf};
+  const data={key:'appearance',value:{fontSize:18}};
+  expect((await request.post(url,{headers,data})).status()).toBe(403);
+  expect((await request.post(url,{headers:{...headers,origin:direct.origin,'X-CSRF-Token':cloud.csrf},data})).status()).toBe(403);
 });
 
 async function open(page,connection,legacy){

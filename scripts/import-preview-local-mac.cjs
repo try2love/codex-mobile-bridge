@@ -49,9 +49,8 @@ function main(){
   };
   const bytes=download('preview4-local-mac-receipt.json',plan.receipt);
   const key=fs.readFileSync('desktop/features/updates/update-public-key.pem','utf8'),receipt=verifyReceipt(bytes,key);
-  const check="import importlib.util,subprocess,sys; s=importlib.util.spec_from_file_location('p','scripts/prepare-upgrade-acceptance.py'); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); c=set(subprocess.check_output(['git','diff','--name-only',sys.argv[1],sys.argv[2]],text=True).splitlines()); assert not c-m.ACCEPTANCE_FILES, sorted(c-m.ACCEPTANCE_FILES)";
   for(const origin of [receipt.source,receipt.acceptanceSource]){
-    execFileSync('git',['merge-base','--is-ancestor',origin,source]);execFileSync('python3',['-c',check,origin,source]);
+    execFileSync('git',['merge-base','--is-ancestor',origin,source]);execFileSync('cargo',['run','--quiet','--locked','-p','bridge-tools','--bin','prepare-upgrade-acceptance','--','diff',origin,source]);
   }
   for(const asset of receipt.assets)download(asset.name,asset);
   fs.writeFileSync(path.join(root,'verified-receipt.json'),JSON.stringify(receipt,null,2)+'\n');

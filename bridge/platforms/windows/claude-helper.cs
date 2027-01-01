@@ -106,10 +106,13 @@ class ClaudeKeyboard {
         Thread.Sleep(300);
         CheckForeground();
     }
+    static readonly string expectedStart=Environment.GetEnvironmentVariable("CMB_CLAUDE_MAIN_FILETIME");
     static bool Owned(int pid) {
         try {
             using(var p=Process.GetProcessById(pid))
-                return p.SessionId==session && p.ProcessName.Equals("Claude",StringComparison.OrdinalIgnoreCase) && identity.Matches(p);
+                return p.SessionId==session && p.ProcessName.Equals("Claude",StringComparison.OrdinalIgnoreCase)
+                    && identity.Matches(p)
+                    && (expectedStart==null || p.StartTime.ToFileTimeUtc().ToString(System.Globalization.CultureInfo.InvariantCulture)==expectedStart);
         }
         catch { return false; }
     }

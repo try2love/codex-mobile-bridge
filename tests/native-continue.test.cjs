@@ -45,15 +45,24 @@ test('one explicit click sends only id and original turn and preserves edits mad
   assert.equal(ui.nodes.message.value,'new draft');assert.equal(ui.context.attachments.rows.length,1);
 });
 
-test('missing target is visible and an older full snapshot still works',async()=>{
+test('only the explicit native continuation target authorizes the action',async()=>{
   const ui=fixture();
   delete ui.context.state.resumeTurnId;
+  ui.context.state.turns=[{id:'original'}];
   await ui.resume();
   assert.equal(ui.calls.length,0);
   assert.match(ui.nodes['send-error'].textContent,/刷新/);
-  ui.context.state.turns=[{id:'original'}];
+});
+
+test('systemError continuation keeps normal send disabled and obeys read-only access',async()=>{
+  const ui=fixture();
+  ui.context.state.status='systemError';
+  ui.context.currentAccess=()=>({canSend:false,canResumeTask:true,readOnly:true});
   await ui.resume();
-  assert.equal(ui.calls[0].body.turnId,'original');
+  assert.equal(ui.calls.length,0);
+  ui.context.currentAccess=()=>({canSend:false,canResumeTask:true,readOnly:false});
+  await ui.resume();
+  assert.equal(ui.calls[0].body.turnId,'stopped');
 });
 
 test('unknown acknowledgement retains one operation id across reload and explicit retry',async()=>{

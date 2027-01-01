@@ -11,18 +11,40 @@ class WslAccountsPanel {
   clear(){this.generation++;this.value=null;this.models.clear();this.busy=false;this.entry='';this.error='';this.editRow=null;this.sources=null;if(this.key)this.key.value='';this.render();}
   dispose(){this.clear();document.removeEventListener('bridge-language',this.onLanguage);}
   select(entry){this.clear();this.entry=entry||'';this.root.hidden=!this.entry;if(this.entry)return this.refresh();}
-  async refresh(){if(!this.entry||this.busy)return;const generation=++this.generation,entry=this.entry;this.busy=true;this.error='';this.render(true);try{const value=await this.read(entry);if(generation!==this.generation)return;if(value.entry!==entry||value.provider!==this.provider)throw Error('WSL 账号结果与所选环境不一致');if(value.restartPending)this.error=value.restartError||'账号配置已应用，共享服务尚未恢复；请检查并恢复，不要重复切换账号';else if(value.continuationPending)this.error=value.continuationError||'账号配置已切换，原会话续接尚未核验；请刷新检查，不要重复提交切换';else if(Array.isArray(value.draftContinuations))this.onSwitched?.(value);if(this.desktop&&this.value?.identity!==value.identity)this.editRow=null;this.value=value;}catch(error){if(generation===this.generation)this.error=error.message;}finally{if(generation===this.generation){this.busy=false;this.render(true);}}}
+  async refresh(){if(!this.entry||this.busy)return;const generation=++this.generation,entry=this.entry;this.busy=true;this.error='';this.render(true);try{const value=await this.read(entry);if(generation!==this.generation)return;if(value.entry!==entry||value.provider!==this.provider)throw Error('WSL 账号结果与所选环境不一致');if(value.restartPending)this.error=value.restartError||'账号配置已应用，共享服务尚未恢复；请检查并恢复，不要重复切换账号';else if(value.continuationPending)this.error=value.continuationError||'账号配置已切换，原会话续接尚未核验；请刷新检查，不要重复提交切换';else if(Array.isArray(value.draftContinuations))this.onSwitched?.(value);
+      if(this.value?.storeRevision!==value.storeRevision||!value.available){
+        this.models.clear();
+        this.editRow=null;
+        this.sources=null;
+      }
+      this.value=value;}catch(error){if(generation===this.generation)this.error=error.message;}finally{if(generation===this.generation){this.busy=false;this.render(true);}}}
   async perform(action,fields={}){
     if(this.busy||!this.entry||(!this.value?.available&&!(action==='connect'&&this.value?.capabilities?.connect)))return;
     const generation=++this.generation,entry=this.entry,payload={provider:this.provider,entry,action,...(['switch','recover-restart'].includes(action)?{expectedIdentity:this.value.identity}:{}),...fields};this.busy=true;this.error='';if(this.key)this.key.value='';this.render();
+    if(this.value.storeRevision&&['save-api','rename','delete','switch','import-current','models','import-sources','import-api'].includes(action)){
+      payload.expectedRevision=this.value.storeRevision;
+      if(action==='import-current')payload.expectedIdentity=this.value.identity;
+    }
     try{const result=await this.request(payload);if(generation!==this.generation)return;
       if(result.entry&&result.entry!==entry||result.provider&&result.provider!==this.provider)throw Error('WSL 账号结果与所选环境不一致');
       if(action==='switch'||action==='recover-restart'){if(result.restartPending)this.error=result.restartError||'账号配置已应用，共享服务尚未恢复；请检查并恢复，不要重复切换账号';else if(result.continuationPending)this.error=result.continuationError||'账号配置已切换，原会话续接尚未核验；请刷新检查，不要重复提交切换';else this.onSwitched?.(result);}
-      if(action==='models'){this.models.set(fields.id,result);}
+      if(action==='models'){
+        if(result.identityChanged||(result.storeRevision&&result.storeRevision!==this.value.storeRevision)){
+          this.models.clear();
+          throw Error('模型接入已变化，请刷新账号列表后再读取');
+        }
+        this.models.set(fields.id,result);
+        if(result.modelError&&result.models?.length)this.error=result.modelError;
+      }
       else if(action==='import-sources'){this.sources=result.sources||[];}
-      else if(Array.isArray(result.accounts)){this.value=result;this.models.clear();this.editRow=null;}
+      else if(Array.isArray(result.accounts)){this.value=result;this.models.clear();this.editRow=null;this.sources=null;}
       else {this.busy=false;await this.refresh();}
-    }catch(error){if(generation===this.generation)this.error=error.message;}
+    }catch(error){
+      if(generation===this.generation){
+        if(action==='models')this.models.delete(fields.id);
+        this.error=error.message;
+      }
+    }
     finally{payload.apiKey='';if(generation===this.generation){this.busy=false;this.render();}}
   }
   field(form,key,type='text',value=''){const label=this.node('label'),input=this.node('input');input.type=type;input.value=value;input.disabled=this.busy;label.append(this.node('span',this.t(key)),input);form.append(label);return input;}

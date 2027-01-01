@@ -6,6 +6,10 @@ Status: implemented
 
 会话菜单原先用一次检查和 `window.confirm` 发起本机 CLI 恢复，只显示最终提示。后端已经提供待闲状态、取消、明确强制预览和未知接续后的保存状态连接，但界面无法在当前面板查看这些真实阶段，也没有完整展示强制影响范围。
 
+## 当前适用范围
+
+[旧 Direct API 退役](../simplification/2026-12-18-python-direct-codex-remove-legacy-api-response.md)后，Rust 工作台通过“继续会话”显式核验加入权限，通过[释放 CLI 连接](2026-12-29-rust-codex-cli-release.md)处理已有订阅。原版会话菜单已移除 `/cli-network` 的入口、轮询、强制恢复提交和专属翻译。下文保留当时的操作范围与安全取舍。
+
 ## 决策
 
 `SessionMenu` 使用同一个 dialog 的 `cli-network` 子视图显示检查结果，不为每个 Agent 复制恢复界面。`app.js` 的原会话回调只透传现有 `cli-network` 请求，并绑定打开时的 CSRF、列表身份、客户端和当前会话 / 主机选择。检查不激活聊天；入口仅保留本机和已登记本机 Codex home，不提供 SSH 账号恢复。

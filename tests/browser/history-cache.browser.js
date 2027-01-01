@@ -23,7 +23,14 @@ async function runHistoryCacheBrowserChecks(){
     });
     await test('TTL expiry and future timestamps are not displayed and expired pages are pruned on write',async()=>{
       cache.ttl=100;await cache.write('ttl','recent',value('expires'));clock.now+=99;check(await cache.read('ttl'),'page expired early');clock.now++;equal(await cache.read('ttl'),null,'page remained at its TTL boundary');
-      clock.now++;await cache.write('fresh','recent',value('fresh'));check(!(await records()).some(row=>row.scope==='ttl'),'expired record was retained');clock.now--;equal(await cache.read('fresh'),null,'future timestamp was displayed');
+      await cache.write('boundary','recent',value('same time'));
+      check(!(await records()).some(row=>row.scope==='ttl'),'expired record was retained at its TTL boundary');
+      clock.now++;await cache.write('fresh','recent',value('fresh'));clock.now--;
+      equal(await cache.read('fresh'),null,'future timestamp was displayed');
+      await cache.write('after-rollback','recent',value('current'));
+      const remaining=await records();
+      check(!remaining.some(row=>row.scope==='fresh'),'future page was retained after clock rollback');
+      check(remaining.some(row=>row.scope==='boundary'),'valid page at the current timestamp was pruned');
       cache.ttl=7*24*60*60*1000;
     });
     await test('many valid pages and a page larger than the old limit survive unrelated writes',async()=>{
