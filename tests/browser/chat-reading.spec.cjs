@@ -46,6 +46,31 @@ async function mount(page,{cached=true,long=false,savedBody=false,native=false}=
   },{cached,long,savedBody,native});
 }
 
+test('reopening the retained Codex view prepares the visible voice again without replaying it',async({page})=>{
+  await mount(page,{cached:false});
+  await page.evaluate(async()=>{
+    const f=readingFixture;
+    f.openings=[];
+    const voice='pack:user:'+'a'.repeat(32);
+    window.BridgeReaderVoices={...BridgeReaderVoices,resolve:()=>voice};
+    window.BridgeDeviceReading={prime:(_,text)=>f.openings.push(text),play:()=>f.openings.push('played')};
+    f.release();await f.start;
+    currentId='reading-fixture';currentHost='local';chatTimeline=f.timeline;clientNavigation.provider='codex';
+    state={id:currentId,connected:true,status:'idle',requests:[],access:{source:'desktop',canSend:true}};
+  });
+  const openings=()=>page.evaluate(()=>readingFixture.openings);
+  await expect.poll(openings).toEqual(['缓存里的完整回答。']);
+  await page.evaluate(async()=>{
+    const f=readingFixture;
+    f.reads=f.calls.length;
+    $('app').classList.remove('chat-open');
+    await openChat(currentId,currentHost,{fromList:true});
+  });
+  await expect.poll(openings,{timeout:3000}).toEqual(['缓存里的完整回答。','缓存里的完整回答。']);
+  expect(await page.evaluate(()=>readingFixture.calls.length-readingFixture.reads)).toBe(0);
+  await expect(page.locator('#message')).toHaveValue('保留这份未发送草稿');
+});
+
 test('only a local send receipt returns Codex to the latest progress, once',async({page})=>{
   await mount(page,{cached:false});
   await page.evaluate(async()=>{

@@ -1508,6 +1508,7 @@ async function openChat(id,host="local",{fromList=false}={}){
     // Resume the retained listener before layout and read receipts. The
     // class observer will see the same selection and reuse its subscription.
     window.BridgeUpdates?.sync?.();
+    window.BridgeReadAloud?.reopen?.(chatTimeline.container);
     renderChatTitle();window.BridgePresentation?.openChat();browserNavigation.sync();reportVisibleChat();return;
   }
   // The generation already blocks stale renders. Keep the subscription

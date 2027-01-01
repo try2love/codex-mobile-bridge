@@ -632,19 +632,27 @@ const BridgeReadAloud = (() => {
 
   // Only the current, settled reply. Never fetch a body, scan history, start
   // playback or wake a reader for someone using the system voice.
-  function prepareOpening(root, row, snapshot) {
-    if (!window.BridgeDeviceReading?.prime || !row.text) return;
+  function prepareOpening(root, snapshot) {
+    if (!window.BridgeDeviceReading?.prime || active || !snapshot?.opening?.text) return;
     const voice = window.BridgeReaderVoices?.resolve?.(root);
     if (!voice?.startsWith('pack:user:')) return;
-    setTimeout(() => {
-      if (histories.get(root)?.opening !== snapshot.opening || active || !visible(root) ||
+    const opening = snapshot.opening;
+    clearTimeout(opening.timer);
+    opening.timer = setTimeout(() => {
+      if (histories.get(root)?.opening !== opening || active || !visible(root) ||
           window.BridgeReaderVoices?.isOpen() || window.BridgeReaderVoices?.resolve(root) !== voice) return;
       const message = root.querySelector('.message.assistant[data-key="' + CSS.escape(String(snapshot.id)) + '"]');
       const box = message?.getBoundingClientRect();
       if (!box || box.bottom <= 0 || box.top >= innerHeight) return;
-      const first = ReadAloudText.split(row.text.slice(0, 512), true)[0];
+      const first = ReadAloudText.split(opening.text, true)[0];
       if (first) window.BridgeDeviceReading.prime(voice, first.text);
     }, 450);
+  }
+
+  // Returning to a retained timeline need not deliver a fresh page.
+  function reopen(container) {
+    const root = container?.closest?.('.timeline') || container;
+    prepareOpening(root, histories.get(root));
   }
 
   function fresh(container, rows, scope, state, read) {
@@ -663,11 +671,13 @@ const BridgeReadAloud = (() => {
     // playback baseline or announce a new answer on the next connection.
     const next = {scope, user, id, turn, running, observed:state?.connected !== false};
     histories.set(root, next);
-    if (id && !running && !active && (!latest.turnStatus || ['completed','success'].includes(latest.turnStatus))) {
-      if (id === prior?.id && prior.opening) next.opening = prior.opening;
+    if (id && !running && latest.text && window.BridgeDeviceReading?.prime &&
+        (!latest.turnStatus || ['completed','success'].includes(latest.turnStatus))) {
+      const text = latest.text.slice(0,512);
+      if (id === prior?.id && prior.opening?.text === text) next.opening = prior.opening;
       else {
-        next.opening = {};
-        prepareOpening(root, latest, next);
+        next.opening = {text};
+        prepareOpening(root, next);
       }
     }
     if (!next.observed || !automatic || !prior?.observed || window.BridgeReaderVoices?.isOpen()) return;
@@ -713,7 +723,7 @@ const BridgeReadAloud = (() => {
   document.addEventListener('visibilitychange', suspend);
   for (const name of ['bridge-chat-foreground', 'bridge-page-read-state']) window.addEventListener(name, suspend);
   for (const name of ['pagehide', 'offline']) window.addEventListener(name, () => reset());
-  return {reply, fresh, reset, preview, rates, get speed() { return rate; },
+  return {reply, fresh, reopen, reset, preview, rates, get speed() { return rate; },
     saveRate(value) { if (rates.includes(value)) { rate = value; set('rate', rate); } },
     read: (node, row, read) => play(node.closest('.timeline'), key(row), read, false)};
 })();
