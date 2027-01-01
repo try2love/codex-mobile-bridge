@@ -17,6 +17,10 @@
 - 真实客户端操作、构建、安装、推送、版本号及发布按本次用户授权范围执行。源码整理不隐含这些授权。
 - `.tmp/` 放临时测试文件；`.local/` 放本机运行数据与本地归档；二者均不提交。不要提交凭据、聊天数据、安装包或测试截图。
 
+## Code Review Rules
+
+- 在 GitHub 上审查 PR 时（包括自动审查），请用简体中文撰写审查摘要、问题标题、行内评论和修复建议。代码、标识符、文件路径、错误原文和优先级标记保持原样。
+
 ## 项目级 Agent Skills
 
 团队共用的 Skill 固定在 `.agents/skills/`，以仓库内快照作为共同版本。开始任务时读取适用的 `SKILL.md`：非平凡改动遵循 `write-notes-like-deepseek`；涉及 Apple 平台或跨平台界面设计、评审时使用 `apple-design`。来源提交与更新方式见[项目 Skills 清单](.agents/skills/README.md)。
