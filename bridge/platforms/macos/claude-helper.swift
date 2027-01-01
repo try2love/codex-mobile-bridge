@@ -111,6 +111,19 @@ func devToolsWindow(role: String, title: String, owner: pid_t, expectedOwner: pi
         ["Developer Tools", "DevTools", "开发者工具"].contains(where: { title == $0 || title.hasPrefix($0 + " - ") })
 }
 func contents(_ element: AXUIElement) -> String { text(element, kAXValueAttribute).trimmingCharacters(in: .newlines) }
+func connectorDraft(_ value: String, source: String) -> Bool {
+    // Chromium exposes only the viewport slice of a long single-line Console
+    // value, so a leftover connector script usually does not start with its
+    // header. Accept the draft only when it carries connector-specific
+    // ownership evidence and matches the script about to be injected; a short
+    // ordinary command that happens to occur in the source must be preserved.
+    let draft = value.trimmingCharacters(in: .newlines)
+    if draft.isEmpty || draft.hasPrefix("/* codex bridge connector */") { return true }
+    guard draft.utf16.count >= 16, source.contains(draft) else { return false }
+    let evidence = ["__claudeMobileBridge", "__codingRemoteInjectionError", "BRIDGE_OWNER_",
+                    "connectorRevision", "inspectionMarker", "claude.web"]
+    return evidence.contains(where: { draft.contains($0) })
+}
 func focusedWithin<Element>(_ expected: Element, focused: Element?, parent: (Element) -> Element?, equal: (Element, Element) -> Bool) -> Bool {
     var cursor = focused
     for _ in 0..<5 {
@@ -288,8 +301,8 @@ final class Connector {
         guard let window = child(prompt, kAXWindowAttribute) else { try fail("needs-attention", "无法确认 Claude Console 输入焦点") }
         try checkWindow(window)
         let old = contents(prompt)
-        guard old.isEmpty || old.hasPrefix("/* codex bridge connector */") else {
-            try fail("needs-attention", "Console 中已有未提交内容，已保留，请处理后重试连接")
+        guard connectorDraft(old, source: source) else {
+            try fail("needs-attention", "Console 中已有未提交内容，已保留；请打开 Claude 开发者工具，清空 Console 输入框后重试连接")
         }
         try checkWindow(window)
         AXUIElementSetAttributeValue(prompt, kAXFocusedAttribute as CFString, kCFBooleanTrue)
@@ -400,6 +413,20 @@ do {
               !consoleTab(role: "AXRadioButton", identifier: "", description: "Elements", title: ""),
               !consoleTab(role: "AXButton", identifier: "", description: "Message Claude", title: "") else {
             throw SetupError(state: "error", reason: "Console tab selector self-check failed")
+        }
+        let script = "/* codex bridge connector */(async () => { const config = {\"generation\":\"a\"}; const bridge = window.__claudeMobileBridge; const rows = await api.LocalSessions.getAll(); const body = 1; })()"
+        let stale = "/* codex bridge connector */(async () => { const config = {\"generation\":\"b\"}; const bridge = window.__claudeMobileBridge; const rows = await api.LocalSessions.getAll(); const body = 1; })()"
+        let slice = "const bridge = window.__claudeMobileBridge; const rows = await api.LocalSessions.getAll(); const body = 1; })()"
+        guard connectorDraft("", source: script), connectorDraft(script, source: script),
+              connectorDraft(slice, source: script),
+              connectorDraft(slice, source: stale),
+              connectorDraft("/* codex bridge connector */", source: script),
+              !connectorDraft("window", source: script),
+              !connectorDraft("null", source: script),
+              !connectorDraft("await api.LocalSessions.getAll()", source: script),
+              !connectorDraft("console.log('user input')", source: script),
+              !connectorDraft("const body = 2; })()", source: script) else {
+            throw SetupError(state: "error", reason: "Console draft recognition self-check failed")
         }
         guard submissionAccepted(""), submissionAccepted("\n"),
               !submissionAccepted(nil), !submissionAccepted(" "), !submissionAccepted("/* codex bridge connector */script"),
