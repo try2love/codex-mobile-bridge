@@ -363,6 +363,14 @@ struct GitQuery {
     #[serde(rename = "ref")]
     reference: Option<String>,
     revision: String,
+    #[serde(rename = "view")]
+    _view: Option<String>,
+    #[serde(rename = "includeBranches")]
+    _include_branches: Option<bool>,
+    #[serde(rename = "versioned")]
+    _versioned: Option<bool>,
+    #[serde(rename = "firstDiff")]
+    _first_diff: Option<bool>,
 }
 
 async fn git_read(

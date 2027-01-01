@@ -12,6 +12,8 @@ Rust Gateway 提供受本机管理权限及已核验 Codex 项目 `cwd` 限定�
 
 ## 当前 Gateway 下载与预览
 
+Unix 项目目录列表从已核验根目录以 `openat`/`O_NOFOLLOW` 逐层取得目录描述符；枚举与子项 `fstatat(AT_SYMLINK_NOFOLLOW)` 使用同一保留句柄。请求期间路径被改名或替换成项目外符号链接时，不重新按字符串路径读取目标。符号链接和特殊文件只显示为 blocked，不打开设备或跟随目标。目录列表完成后继续复核项目根身份。
+
 Linux CLI 在同一项目边界内支持 PNG、JPEG、GIF、WebP 预览及本机普通文件的有界下载。下载从单独的临时快照提供 ETag、Range 和 If-Range，响应结束或断开才释放槽位。普通点击与预览下载核对[当前文件传输阈值](2026-11-30-bounded-directory-upload-policy.md)。Tauri 的本机文件命令范围见[桌面工作区](2026-12-20-rust-tauri-local-workspace-commands.md)。
 
 ## Alternatives considered

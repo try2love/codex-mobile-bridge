@@ -7077,16 +7077,16 @@ mod tests {
         seed_git_session(&fixture, thread, &project);
         let base = format!("/api/sessions/{thread}/workspace");
         let url = format!(
-            "{base}/git-status?host=local&path=&limit=200&offset=0&collapseUntracked=true&section=all"
+            "{base}/git-status?host=local&path=&limit=200&offset=0&collapseUntracked=true&section=all&view=1&includeBranches=true"
         );
         let (status, state) = api_request(&fixture, Method::GET, &url, Value::Null).await;
         assert_eq!(status, StatusCode::OK, "{state}");
         assert_eq!(state["readOnly"], true);
         let revision = state["commit"].as_str().unwrap();
         for query in [
-            "git-diff?host=local&path=tracked.txt&section=unstaged".to_string(),
-            "git-history?host=local&path=&limit=40&ref=all".to_string(),
-            format!("git-commit?host=local&path=&revision={revision}"),
+            "git-diff?host=local&path=tracked.txt&section=unstaged&versioned=true".to_string(),
+            "git-history?host=local&path=&limit=40&ref=all&view=1".to_string(),
+            format!("git-commit?host=local&path=&revision={revision}&firstDiff=true"),
             format!("git-history-diff?host=local&path=tracked.txt&revision={revision}"),
             "git-branches?host=local&path=".to_string(),
         ] {

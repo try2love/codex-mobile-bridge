@@ -204,13 +204,13 @@ pub fn diff(root: &Path, path: &str, section: &str) -> Result<Value, String> {
             text_or_binary(base, &bytes, true)
         };
     }
-    // A deletion has no working-tree file. Git reads its old contents from the index.
+    // Cached diffs use HEAD and index objects, independently of the working tree.
     let change = if section == "staged" {
         &entry["index"]
     } else {
         &entry["worktree"]
     };
-    if change != "D" {
+    if section == "unstaged" && change != "D" {
         resolve_regular_file(root, &relative)?;
     }
     let args = if section == "staged" {
@@ -218,6 +218,7 @@ pub fn diff(root: &Path, path: &str, section: &str) -> Result<Value, String> {
             "diff",
             "--cached",
             "--no-ext-diff",
+            "--no-textconv",
             "--no-color",
             "--unified=3",
             "--",
@@ -227,6 +228,7 @@ pub fn diff(root: &Path, path: &str, section: &str) -> Result<Value, String> {
         vec![
             "diff",
             "--no-ext-diff",
+            "--no-textconv",
             "--no-color",
             "--unified=3",
             "--",
@@ -348,6 +350,7 @@ pub fn commit_detail(root: &Path, revision: &str) -> Result<Value, String> {
         "-r",
         "-M",
         "--no-ext-diff",
+        "--no-textconv",
         "--no-textconv",
     ];
     if parents.is_empty() {
@@ -656,6 +659,7 @@ fn historical_text_diff(
             "diff".into(),
             "--no-index".into(),
             "--no-ext-diff".into(),
+            "--no-textconv".into(),
             "--no-textconv".into(),
             "--no-color".into(),
             "--no-prefix".into(),
@@ -1059,9 +1063,48 @@ fn run_git_bounded(
     max_stdout: usize,
     max_stderr: usize,
 ) -> Result<BoundedOutput, String> {
+    let mut config = git_command(root);
+    config.args([
+        "config",
+        "--null",
+        "--name-only",
+        "--get-regexp",
+        r"^filter\..*\.(clean|process|required)$",
+    ]);
+    let filters = run_command_bounded(config, MAX_GIT_STDERR, MAX_GIT_STDERR)?;
+    if !matches!(filters.status.code(), Some(0 | 1))
+        || filters.stdout_truncated
+        || filters.stderr_truncated
+    {
+        return Err("Git 过滤器配置不可安全读取".into());
+    }
     let mut command = git_command(root);
+    for name in filters
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+    {
+        let name = std::str::from_utf8(name).map_err(|_| "Git 过滤器配置编码无效".to_owned())?;
+        if name.contains(['=', '\0', '\n', '\r']) {
+            return Err("Git 过滤器配置无效".into());
+        }
+        let value = if name.ends_with(".required") {
+            "false"
+        } else {
+            ""
+        };
+        command.args(["-c", &format!("{name}={value}")]);
+    }
+    command.args(args);
+    run_command_bounded(command, max_stdout, max_stderr)
+}
+
+fn run_command_bounded(
+    mut command: Command,
+    max_stdout: usize,
+    max_stderr: usize,
+) -> Result<BoundedOutput, String> {
     command
-        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1207,6 +1250,65 @@ mod tests {
             .output()?;
         anyhow::ensure!(output.status.success(), "could not resolve fixture commit");
         Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+    }
+
+    #[test]
+    fn cached_diff_survives_a_deleted_worktree_file() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("project");
+        init_repo(&root)?;
+        fs::write(root.join("tracked.txt"), "before\n")?;
+        commit_all(&root, "initial")?;
+        fs::write(root.join("tracked.txt"), "staged\n")?;
+        git(&root, &["add", "tracked.txt"])?;
+        fs::remove_file(root.join("tracked.txt"))?;
+        let patch = diff(&root, "tracked.txt", "staged").map_err(anyhow::Error::msg)?;
+        let text = patch["text"].as_str().unwrap();
+        assert!(text.contains("-before") && text.contains("+staged"));
+        assert!(!root.join("tracked.txt").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn readonly_git_never_runs_clean_process_or_textconv_filters() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("project");
+        init_repo(&root)?;
+        fs::write(root.join("tracked.txt"), "one\n")?;
+        fs::write(
+            root.join(".gitattributes"),
+            "*.txt filter=fixture diff=fixture\n",
+        )?;
+        let revision = commit_all(&root, "initial")?;
+        for (key, command) in [
+            ("filter.fixture.clean", "echo ran > clean-marker"),
+            ("filter.fixture.process", "echo ran > process-marker"),
+            ("filter.fixture.required", "true"),
+            ("diff.fixture.textconv", "echo ran > textconv-marker"),
+        ] {
+            git(&root, &["config", key, command])?;
+        }
+        fs::write(root.join("tracked.txt"), "two\n")?;
+        let state = status(
+            &root,
+            StatusOptions {
+                section: "all".into(),
+                ..Default::default()
+            },
+        )
+        .map_err(anyhow::Error::msg)?;
+        assert_eq!(state["available"], true);
+        assert_eq!(state["counts"]["unstaged"], 1);
+        let patch = diff(&root, "tracked.txt", "unstaged").map_err(anyhow::Error::msg)?;
+        assert!(patch["text"].as_str().unwrap().contains("+two"));
+        historical_diff(&root, &revision, "tracked.txt").map_err(anyhow::Error::msg)?;
+        for marker in ["clean-marker", "process-marker", "textconv-marker"] {
+            assert!(
+                !root.join(marker).exists(),
+                "read-only Git executed {marker}"
+            );
+        }
+        Ok(())
     }
 
     #[test]

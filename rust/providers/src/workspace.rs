@@ -53,16 +53,9 @@ pub fn list(
     }
     let (canonical_root, identity) = inspect_root(root)?;
     let relative = parse_relative_path(path, true)?;
-    let directory = resolve_path(&canonical_root, &relative, true)?;
     let mut entries = Vec::new();
-    for entry in fs::read_dir(&directory).map_err(|_| "无法读取项目目录".to_owned())? {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(_) => continue,
-        };
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
+    for entry in listing_entries(&canonical_root, &relative)? {
+        let name = entry.name;
         if name.is_empty()
             || name.starts_with(".bridge-upload-")
             || (!hidden && name.starts_with('.'))
@@ -80,26 +73,12 @@ pub fn list(
         if parse_relative_path(&row_path, false).is_err() {
             continue;
         }
-        let metadata = match fs::symlink_metadata(entry.path()) {
-            Ok(metadata) => metadata,
-            Err(_) => continue,
-        };
-        let reparse = is_link_or_reparse(&metadata);
-        let kind = if reparse {
-            "blocked"
-        } else if metadata.is_dir() {
-            "directory"
-        } else if metadata.is_file() {
-            "file"
-        } else {
-            "blocked"
-        };
         entries.push(json!({
             "name":name,
             "path":row_path,
-            "kind":kind,
-            "size":if kind == "file" { Some(metadata.len()) } else { None },
-            "modified":metadata.modified().ok().and_then(|value| value.duration_since(UNIX_EPOCH).ok()).map(|value| value.as_secs_f64())
+            "kind":entry.kind,
+            "size":entry.size,
+            "modified":entry.modified
         }));
     }
     sort_entries(&mut entries, sort);
@@ -124,6 +103,80 @@ pub fn list(
         "nextOffset":if offset.saturating_add(PAGE_SIZE) < total { Some(offset + PAGE_SIZE) } else { None },
         "sort":sort
     }))
+}
+
+struct ListingEntry {
+    name: String,
+    kind: &'static str,
+    size: Option<u64>,
+    modified: Option<f64>,
+}
+
+#[cfg(unix)]
+fn listing_entries(root: &Path, parts: &[String]) -> Result<Vec<ListingEntry>, String> {
+    use bridge_platform::secure_fs::{
+        directory_entries_nofollow, open_absolute_directory_nofollow, open_directory_at,
+    };
+    let mut directory =
+        open_absolute_directory_nofollow(root).map_err(|_| "无法读取项目目录".to_owned())?;
+    for part in parts {
+        directory = open_directory_at(&directory, std::ffi::OsStr::new(part))
+            .map_err(|_| "项目目录不可用或为符号链接".to_owned())?;
+    }
+    let entries =
+        directory_entries_nofollow(&directory).map_err(|_| "无法读取项目目录".to_owned())?;
+    Ok(entries
+        .into_iter()
+        .filter_map(|entry| {
+            Some(ListingEntry {
+                name: entry.name.into_string().ok()?,
+                kind: if entry.directory {
+                    "directory"
+                } else if entry.file {
+                    "file"
+                } else {
+                    "blocked"
+                },
+                size: entry.size,
+                modified: entry
+                    .modified
+                    .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
+                    .map(|value| value.as_secs_f64()),
+            })
+        })
+        .collect())
+}
+
+#[cfg(not(unix))]
+fn listing_entries(root: &Path, parts: &[String]) -> Result<Vec<ListingEntry>, String> {
+    let directory = resolve_path(root, parts, true)?;
+    let entries = fs::read_dir(directory).map_err(|_| "无法读取项目目录".to_owned())?;
+    Ok(entries
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let name = entry.file_name().into_string().ok()?;
+            let metadata = fs::symlink_metadata(entry.path()).ok()?;
+            let kind = if is_link_or_reparse(&metadata) {
+                "blocked"
+            } else if metadata.is_dir() {
+                "directory"
+            } else if metadata.is_file() {
+                "file"
+            } else {
+                "blocked"
+            };
+            Some(ListingEntry {
+                name,
+                kind,
+                size: (kind == "file").then_some(metadata.len()),
+                modified: metadata
+                    .modified()
+                    .ok()
+                    .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
+                    .map(|value| value.as_secs_f64()),
+            })
+        })
+        .collect())
 }
 
 /// Translate a displayed project path without resolving a caller-supplied

@@ -196,6 +196,20 @@ async fn signed_app_native_writer_send_stop_approval_and_menu_exit() -> Result<(
 }
 
 async fn signed_app_acceptance(require_window: bool) -> Result<()> {
+    if require_window {
+        let console = timeout(
+            LIMIT,
+            Command::new("/usr/sbin/ioreg")
+                .args(["-n", "Root", "-d1"])
+                .output(),
+        )
+        .await??;
+        ensure!(console.status.success() && console.stdout.len() <= 1024 * 1024);
+        ensure!(
+            String::from_utf8(console.stdout)?.contains("\"IOConsoleLocked\" = No"),
+            "visible App acceptance requires an unlocked Mac GUI"
+        );
+    }
     let copy = PathBuf::from(env::var_os("CMB_TEST_CODEX_APP_COPY").context("App copy required")?)
         .canonicalize()?;
     let app = Application::open(&copy)?;

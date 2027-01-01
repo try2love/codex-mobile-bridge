@@ -111,6 +111,59 @@ pub fn directory_names(directory: &File) -> io::Result<Vec<OsString>> {
     Ok(names)
 }
 
+pub struct DirectoryEntry {
+    pub name: OsString,
+    pub directory: bool,
+    pub file: bool,
+    pub size: Option<u64>,
+    pub modified: Option<std::time::SystemTime>,
+}
+
+/// Enumerate and stat children relative to one retained directory descriptor.
+pub fn directory_entries_nofollow(directory: &File) -> io::Result<Vec<DirectoryEntry>> {
+    let mut entries = Vec::new();
+    for name in directory_names(directory)? {
+        let component = CString::new(name.as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "NUL in directory entry"))?;
+        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: directory and component are live; fstatat initializes stat on success.
+        if unsafe {
+            libc::fstatat(
+                directory.as_raw_fd(),
+                component.as_ptr(),
+                stat.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } != 0
+        {
+            if io::Error::last_os_error().kind() == io::ErrorKind::NotFound {
+                continue;
+            }
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: successful fstatat initialized the complete metadata.
+        let stat = unsafe { stat.assume_init() };
+        let kind = stat.st_mode & libc::S_IFMT;
+        let modified = u64::try_from(stat.st_mtime).ok().and_then(|seconds| {
+            let nanos = u32::try_from(stat.st_mtime_nsec).ok()?;
+            if nanos >= 1_000_000_000 {
+                return None;
+            }
+            std::time::UNIX_EPOCH.checked_add(std::time::Duration::new(seconds, nanos))
+        });
+        entries.push(DirectoryEntry {
+            name,
+            directory: kind == libc::S_IFDIR,
+            file: kind == libc::S_IFREG,
+            size: (kind == libc::S_IFREG)
+                .then(|| u64::try_from(stat.st_size).ok())
+                .flatten(),
+            modified,
+        });
+    }
+    Ok(entries)
+}
+
 pub fn effective_uid() -> u32 {
     unsafe { libc::geteuid() }
 }
@@ -276,6 +329,40 @@ mod tests {
             .unwrap(),
             "safe"
         );
+    }
+
+    #[test]
+    fn retained_listing_cannot_follow_a_replaced_parent_or_child() {
+        let root = tempdir().unwrap();
+        let source = root.path().join("source");
+        let outside = root.path().join("outside");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(source.join("safe.txt"), "safe").unwrap();
+        fs::write(outside.join("secret.txt"), "private").unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.txt"), source.join("linked")).unwrap();
+        let directory = open_absolute_directory_nofollow(&source).unwrap();
+        fs::rename(&source, root.path().join("retained")).unwrap();
+        std::os::unix::fs::symlink(&outside, &source).unwrap();
+        let entries = directory_entries_nofollow(&directory).unwrap();
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.name == OsStr::new("safe.txt")
+                    && entry.file
+                    && entry.size == Some(4))
+        );
+        assert!(
+            !entries
+                .iter()
+                .any(|entry| entry.name == OsStr::new("secret.txt"))
+        );
+        let linked = entries
+            .iter()
+            .find(|entry| entry.name == OsStr::new("linked"))
+            .unwrap();
+        assert!(!linked.directory && !linked.file && linked.size.is_none());
+        assert!(open_absolute_directory_nofollow(&source).is_err());
     }
 
     #[test]
