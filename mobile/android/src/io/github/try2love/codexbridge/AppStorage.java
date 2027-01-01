@@ -12,7 +12,7 @@ import java.io.File;
 final class AppStorage {
  private enum Part {
   ARCHIVE("离线数据库"), JOURNAL("数据库日志"), WEB("网页数据"), SETTINGS("云服务与显示设置"),
-  UPDATE("更新文件"), OTHER("其他数据"), WEB_CACHE("网页缓存"), DOWNLOAD("临时下载"),
+  VOICES("朗读音色包"), UPDATE("更新文件"), OTHER("其他数据"), WEB_CACHE("网页缓存"), DOWNLOAD("临时下载"),
   CODE("代码缓存"), OTHER_CACHE("其他缓存");
   final String label;
   Part(String label){this.label=label;}
@@ -36,7 +36,7 @@ final class AppStorage {
    owner.runOnUiThread(()->{
     if(!page.isShowing()||owner.isDestroyed()||owner.isFinishing())return;
     content.removeAllViews();
-    usage.section(ui,content,"本机数据",Part.ARCHIVE,Part.JOURNAL,Part.WEB,Part.SETTINGS,Part.UPDATE,Part.OTHER);
+    usage.section(ui,content,"本机数据",Part.ARCHIVE,Part.JOURNAL,Part.WEB,Part.SETTINGS,Part.VOICES,Part.UPDATE,Part.OTHER);
     LinearLayout cache=usage.section(ui,content,"缓存",Part.WEB_CACHE,Part.DOWNLOAD,Part.CODE,Part.OTHER_CACHE);
     if(usage.bytes[Part.WEB_CACHE.ordinal()]>0){
      ui.action(cache,"清理网页缓存","",()->new android.app.AlertDialog.Builder(ui.context)
@@ -78,6 +78,7 @@ final class AppStorage {
    return Part.OTHER_CACHE;
   }
   if("no_backup".equals(parent)){
+   if(name.equals("voice-v1"))return Part.VOICES;
    if(name.equals("offline-archive.db"))return Part.ARCHIVE;
    if(name.startsWith("offline-archive.db-"))return Part.JOURNAL;
    if(name.equals("display-cache")||name.startsWith("cloud-"))return Part.SETTINGS;

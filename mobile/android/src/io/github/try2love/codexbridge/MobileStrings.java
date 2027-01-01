@@ -56,6 +56,7 @@ final class MobileStrings {
   values.put("离线数据库","Offline database");values.put("数据库日志","Database journals");
   values.put("网页数据","Web data");values.put("云服务与显示设置","Cloud and display settings");
   values.put("更新文件","Update files");values.put("其他数据","Other data");
+  values.put("朗读音色包","Reading voice packs");
   values.put("网页缓存","Web cache");values.put("临时下载","Temporary downloads");
   values.put("代码缓存","Code cache");values.put("其他缓存","Other cache");
   values.put("暂无保留的离线记录","No retained offline history");

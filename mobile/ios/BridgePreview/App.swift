@@ -5669,6 +5669,7 @@ enum MobileStrings {
         "本机数据": "Local data", "缓存": "Cache", "合计": "Total",
         "离线数据库": "Offline database", "数据库日志": "Database journals",
         "网页数据": "Website data", "云服务与显示设置": "Cloud and display settings", "其他数据": "Other data",
+        "朗读音色包": "Reading voice packs",
         "网页缓存": "Web cache", "附件预览": "Attachment previews", "临时下载": "Temporary downloads", "其他缓存": "Other cache",
         "清除网页缓存": "Clear web cache", "清除网页缓存？": "Clear web cache?",
         "仅清除网页加载缓存。保留登录、配对、草稿和离线记录。": "Only cached web resources will be cleared. Sign-ins, pairings, drafts and offline history will be kept.",

@@ -4,10 +4,10 @@ import Foundation
 struct AppStorage {
     enum Part: String {
         case archive = "离线数据库", journal = "数据库日志", web = "网页数据"
-        case settings = "云服务与显示设置", other = "其他数据"
+        case settings = "云服务与显示设置", voices = "朗读音色包", other = "其他数据"
         case webCache = "网页缓存", attachments = "附件预览", downloads = "临时下载", otherCache = "其他缓存"
     }
-    static let data: [Part] = [.archive, .journal, .web, .settings, .other]
+    static let data: [Part] = [.archive, .journal, .web, .settings, .voices, .other]
     static let cache: [Part] = [.webCache, .attachments, .downloads, .otherCache]
     private var bytes: [Part: Int64] = [:]
 
@@ -34,6 +34,7 @@ struct AppStorage {
 
     private static func classify(_ path: String) -> Part? {
         let support = "Library/Application Support/"
+        if path.hasPrefix(support + "voice-v1/") { return .voices }
         let database = support + "OfflineArchive/history.sqlite"
         if path == database { return .archive }
         if path.hasPrefix(database + "-") { return .journal }

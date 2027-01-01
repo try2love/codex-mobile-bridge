@@ -19,7 +19,7 @@ export struct StoragePage {
   aboutToAppear(): void { this.measure(); }
   aboutToDisappear(): void { this.revision++; clearTimeout(this.timer); }
 
-  private async bytes(path: string, revision: number): Promise<number> {
+  private async bytes(path: string, revision: number, voices?: number[]): Promise<number> {
     let total = 0;
     for (const item of await fs.listFile(path)) {
       if (revision !== this.revision) { break; }
@@ -27,7 +27,11 @@ export struct StoragePage {
       try {
         const stat = await fs.lstat(file);
         if (stat.isFile()) { total += stat.size; }
-        else if (stat.isDirectory()) { total += await this.bytes(file, revision); }
+        else if (stat.isDirectory()) {
+          const size = await this.bytes(file, revision);
+          if (voices && item === 'voice-v1') { voices[0] = size; }
+          else { total += size; }
+        }
       } catch {} // Web caches can evict entries during enumeration.
     }
     return total;
@@ -37,10 +41,13 @@ export struct StoragePage {
     const ctx = getContext(this) as common.UIAbilityContext;
     this.sizes = [];
     const result: number[] = [];
+    const voices: number[] = [0];
     for (const path of [ctx.databaseDir, ctx.filesDir, ctx.preferencesDir, ctx.cacheDir]) {
       if (revision !== this.revision) { return; }
-      try { result.push(await this.bytes(path, revision)); } catch { result.push(-1); }
+      try { result.push(await this.bytes(path, revision, path === ctx.filesDir ? voices : undefined)); }
+      catch { result.push(-1); }
     }
+    result.push(result[1] < 0 ? -1 : voices[0]);
     if (revision === this.revision) { this.sizes = result; }
   }
   private formatBytes(value: number): string {
@@ -86,6 +93,8 @@ export struct StoragePage {
               this.row('数据库', 0)
               PhoneDivider()
               this.row('应用文件', 1)
+              PhoneDivider()
+              this.row('朗读音色包', 4)
               PhoneDivider()
               this.row('设置', 2)
             }.borderRadius(12).clip(true)
