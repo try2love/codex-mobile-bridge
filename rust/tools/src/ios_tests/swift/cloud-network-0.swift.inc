@@ -42,6 +42,9 @@ final class Controller {
     var transferPath: PATH_TYPE?
     var networkEpoch = UUID().uuidString
     var cloudNetworkRecovery: DispatchWorkItem?
+    var entryRecovery: DispatchWorkItem?
+    var channelTicket = 0
+    let origin = "https://fixture.invalid"
     var offlineForeground = true, offlineWiFi = false, channelWiFi = false, readerSawUnavailable = false
     var readerAddress: String? = "fixture"
     var offlineReader: Reader? = Reader()
@@ -56,6 +59,8 @@ final class Controller {
         networkHint = online; hints += 1
     }
     func checkComputers() {}
+    func recoverFailedEntry() {}
+    func offlineList(_ address: String, automatic: Bool) {}
     @discardableResult func checkChannels(failure: Bool, reason: String) -> Bool { true }
     METHOD
 }

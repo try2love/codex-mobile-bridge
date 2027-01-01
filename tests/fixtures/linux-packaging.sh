@@ -46,6 +46,16 @@ TOOL
 cat > "$tools/cargo" <<'TOOL'
 #!/bin/bash
 set -euo pipefail
+if [[ $1 == run ]]; then
+  [[ $* == 'run --locked --release -p bridge-tools --bin build-vnt' ]]
+  mkdir -p dist/vnt
+  printf '#!/bin/sh\necho "VNT fixture"\n' > dist/vnt/bridge-vnt
+  chmod 755 dist/vnt/bridge-vnt
+  printf 'VNT license\n' > dist/vnt/VNT-Apache-2.0.txt
+  printf 'Bridge license\n' > dist/vnt/Bridge-VNT-LICENSE.txt
+  tar -czf dist/vnt/bridge-vnt-source.tar.gz Cargo.toml
+  exit 0
+fi
 printf '%s\n' "$@" > "$CMB_FIXTURE_CARGO_LOG"
 target='' target_directory='' package=''
 while (($#)); do
@@ -150,7 +160,15 @@ for architecture in x86_64 aarch64; do
     fi
     tar -xzf "$archive" -C "$root/dist/rust-linux"
     args=()
-    if [[ $variant == cli ]]; then args=(--cli --version); fi
+    if [[ $variant == cli ]]; then
+      args=(--cli --version)
+      vnt="$unpacked/$binary-linux-$archive_arch/resources/vnt"
+      [[ -x $vnt/bridge-vnt ]]
+      for file in bridge-vnt VNT-Apache-2.0.txt Bridge-VNT-LICENSE.txt bridge-vnt-source.tar.gz; do
+        cmp "$vnt/$file" "$root/dist/vnt/$file"
+      done
+      [[ $(sha256sum "$vnt/bridge-vnt" | cut -d' ' -f1) == "$(cat "$vnt/bridge-vnt.sha256")" ]]
+    fi
     launched=$("${base[@]}" "CMB_FIXTURE_ARCH=$architecture" sh "$root/start-linux.sh" "${args[@]}")
     [[ $launched == "$binary fixture $target" ]]
     expect_failure 'Usage:' sh "$root/start-linux.sh" --lan

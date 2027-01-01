@@ -40,6 +40,8 @@ Status: implemented
 
 ## Verification
 
+- `test-ios-cloud-network` 提取的 `receiveNetworkPath` 也会处理尚未完成的入口恢复。控制器夹具提供恢复任务、通道代次和当前地址，并声明重试与离线列表回调，使 Swift 编译器可以核对完整的生产方法。`--generate-only` 验证源码生成，编译和执行由 macOS 作业核验。
+
 - `cargo test --offline --locked -p bridge-tools --bin test-ios-binding-recovery`：4 项单元测试通过，覆盖全部 14 个工具的生产 Swift 夹具生成、CLI 参数解析与拒绝、以及 `binding-recovery` / `cloud` / `downloads` / `events` / `reachability` 五个回环 HTTP 服务器的认证、Range、SSE、重定向与超时契约。
 - 对全部 14 个 `test-ios-*` 二进制逐一运行 `cargo clippy --offline --locked -p bridge-tools --bin <bin> -- -D warnings` 与 `cargo build --offline --locked -p bridge-tools --bin <bin>`：全部零警告编译通过。
 - 在隔离受控的假 `xcrun` / `swiftc` 工具链下，对原 14 个 Python 脚本与新 14 个 Rust 二进制执行 18 个场景（含 `channel-binding --compile-only`、`channel-binding --focus ownership`、`cloud-network --generate-only`、`cloud-network --baseline-ref 6b245a2e78d2a153f8fea89c1470f405d8da7a47`、`events` 的 `BRIDGE_IOS_CLOUD_ONLY=1`）对拍：生成的 Swift 夹具、`Info.plist` 键值、子进程命令序列与回环服务器验收全部一致。

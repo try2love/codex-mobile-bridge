@@ -23,6 +23,7 @@ fn run() -> Result<()> {
     let android_src = root.join("mobile/android/src/io/github/try2love/codexbridge");
     let tests = root.join("mobile/tests");
     let sources = vec![
+        tests.join("DirectTransportFixture.java"),
         android_src.join("GatewayURL.java"),
         android_src.join("MobileRelease.java"),
         android_src.join("ArtifactDownload.java"),

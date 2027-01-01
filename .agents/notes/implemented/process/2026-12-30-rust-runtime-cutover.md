@@ -32,6 +32,8 @@ Status: implemented
 
 ## Verification
 
+2027-01-01 在 Windows x64 从 `710645d7` 构建 2.2.5 未签名安装候选。Setup 的 SHA-256 为 `f92e91e0f05cbb374791e8a6f5ff39935a11afdf7c82a1ea4e51d615ee2c21dd`。安装器内八个文件逐一核验通过，同批载荷连续两轮启动和关闭原版 WebView2 窗口，网关操作禁用，进程无监听且退出码均为零。独立产品登记下复验安装、升级、重复升级拒绝、回滚、卸载及无关文件保留。官方 2.2.3 签名 ZIP 和原始安装器的 951 个条目核对通过，迁移中断后能从首次重命名处恢复，改动过的备份会被拒绝。
+
 `cargo test --locked --offline --workspace --all-targets --no-fail-fast -- --test-threads=4` 在每个平台都运行了 103 个顶层目标。按无过滤的顶层汇总统计，Windows x64 通过 1,505 项、忽略 41 项，Debian x64 通过 1,463 项、忽略 26 项，ARM64 Mac 通过 1,406 项、忽略 12 项。三端均无失败，严格 Clippy 与格式检查通过。Windows 与 Debian 全量日志位于 `.tmp/rust-release-validation/s59-{win,deb}-full.log`，Mac 的快照、归档与窗口证据见 [Mac 原生构建](2026-12-23-rust-macos-formal-build-job.md)。
 
 Windows x64 的 `2.2.4` 候选包核验了 NSIS 中全部八个载荷文件。原版 WebView2 窗口启动和关闭两轮，网关操作禁用，无监听，退出码均为零。独立安装目录和随机登记通过了已签名 2.2.3 原始制品迁移、安装、中断恢复、重复升级拒绝、回滚、卸载与无关文件保留。官方 Codex App 独立副本另以合成身份和回环模型验证建会话、发送、中断、重连审批、重复回应拒绝及解除后原生执行者存续。[Hosted 验证](../../proposed/architecture/2026-12-30-rust-codex-hosted-stdio.md)

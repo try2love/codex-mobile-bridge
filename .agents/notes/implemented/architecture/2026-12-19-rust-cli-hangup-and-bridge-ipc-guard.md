@@ -35,6 +35,8 @@ pidfd 控制服务，因此不需要该通道。
 
 ## Verification
 
+- Linux 的挂断验收向伪终端内的 `bridge-cli` 发送 `SIGHUP`。`script` 是父进程，各版 util-linux 对转发信号的处理有差异。测试记录 shell 在 `exec` 前的 PID，打开 pidfd 并核对 `/proc/<pid>/exe` 指向本次测试程序，再用该句柄发信号。Debian x64 上五项交互测试通过，包括原网关实例继续监听、第二个控制台接管与确认停服。
+
 - `rustfmt --edition 2024 --check rust/cli/src/console.rs` 通过。
 - 定向 `cargo test --offline --locked -p bridge-cli -p bridge-desktop` 通过；CLI
   PTY 覆盖 `Q`、`Ctrl+C`、`SIGHUP`/终端挂断、第二控制台接管和 `S`+`Y` 停止，桌面

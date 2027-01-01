@@ -34,6 +34,8 @@ Rust 二进制保留原有真实编译和执行路径：从生产 Java/Swift 源
 
 ## Verification
 
+- `test-mobile-downloads` 在同一次 `javac` 调用中编译 `DirectTransportFixture.java` 和生产 `ArtifactDownload.java`。下载任务现在通过 `DirectTransport` 打开连接，JDK 夹具把回环请求交给原有测试处理器。真机局域网路由和签名归属由直连专项验证。
+
 - 对 14 个目标 `--bin` 逐个执行 `cargo build --offline --locked -p bridge-tools`、`cargo clippy --offline --locked -p bridge-tools -- -D warnings` 与 `cargo test --offline --locked -p bridge-tools`：全部通过；覆盖 SHA-256/HMAC 向量、JSON 转义、源码片段提取、换行归一化和回环证明服务器合同。全 `--bins` 构建另受并行无关的 `android_checks` 源文件影响，不在本任务范围。
 - 用隔离的假工具链对比修复前原 Python 14 个脚本与 Rust 二进制的生成文件、命令序列和退出码：17 个场景（含 `--baseline`、`--android-only`）全部匹配，证明夹具与调用参数等价（渠道绑定仅规范化随机端口）。该假 JDK 仅用于夹具差异对比，验证后删除；随后为 `test-mobile-session` 补上 `CloudDiagnostics` 隔离桩。
 - 使用现有 OpenJDK 21 运行真实 Java 测试：`channel-handoff` 31 项、`cloud-diagnostics`、`cloud-recovery`、`connection-entry`、`downloads` 6 组、`events`、`releases`、`session`、`notification-permissions --android-only`、`urls --android-only` 均通过；`cloud-notification-routing`、`computer-order`、`discovery` 的 Java 部分输出 PASS，随后因本机无 `xcrun` 停于 Swift 阶段。`channel-binding` 的 `ChannelBindingTests` 与真实 Java `DelayedProbe` 对本 Rust 证明服务器的延迟/伪造/损坏挑战检查通过（用受控假 `xcrun` 越过前置 Swift 编译以观察后续 Java 探针阶段）；真实 Swift 探针仍需 macOS 执行。`connection-entry --baseline` 与原脚本一致复现 HEAD 上已不存在的旧缺陷并失败，非迁移回归。

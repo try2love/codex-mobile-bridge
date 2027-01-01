@@ -14,6 +14,8 @@ Status: implemented
 
 ## Verification
 
+`tests/fixtures/linux-packaging.sh` 按打包器使用的命令生成隔离的 VNT 测试文件。CLI 解包后逐项比较助手、两份许可证和源码归档，并重算助手摘要。Debian x64 上的四项入口测试通过，覆盖模拟 x64 与 ARM64 的目标选择、错误架构拒绝和归档内容。
+
 Linux 与 macOS 桌面打包器共用 `scripts/package-rust-product.sh`，按根产品版本和标识覆盖 Tauri 配置。Windows 从同一个产品文件取值。三个打包器均在暂存时运行桌面 `--version`，要求实际 Tauri Context、构建期产品元数据与本次打包输入匹配。该路径在创建资料、窗口和网络服务之前返回。仅检查清单会放过旧程序与新清单混装。CLI 和远端助手使用独立版本。详见[产品身份](../../proposed/architecture/2026-12-22-rust-tauri-product-identity-profile-transition.md)。
 
 Debian x64 的打包夹具覆盖两种架构和身份错配。2026-12-29 的真实 x64 桌面归档通过摘要和产品身份回读，并从该归档解包后，在隔离 Xvfb/D-Bus 中两次启动、关闭主窗口和等待零码退出。两次均无 Gateway listener 或日志。归档 SHA-256 为 `ea68516a5094913035fad3f1b3d759a3a1b3e949b57e534354c659e0c5418094`，取回 Windows 工作树后的摘要相同。Mac 原生包及正常退出证据另见 [Mac 验证](2026-12-23-rust-macos-formal-build-job.md)。

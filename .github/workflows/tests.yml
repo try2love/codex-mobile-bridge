@@ -110,6 +110,10 @@ jobs:
         if: needs.change-scope.outputs.backend == 'true'
         with:
           node-version: '24'
+      - name: Use canonical macOS temporary directory
+        if: needs.change-scope.outputs.backend == 'true' && runner.os == 'macOS'
+        shell: bash
+        run: echo 'TMPDIR=/private/tmp' >> "$GITHUB_ENV"
       - name: Install native desktop and terminal dependencies
         if: needs.change-scope.outputs.backend == 'true' && runner.os == 'Linux'
         run: |

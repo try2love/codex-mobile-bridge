@@ -12,7 +12,7 @@ Status: implemented
 
 [Rust 运行链切换](2026-12-30-rust-runtime-cutover.md)采用两个 macOS 架构的 Rust ZIP，旧 DMG 与 Electron 构建已从正式工作流移除。
 
-`desktop.yml` 与 `rust-client.yml` 的 macOS 检查使用规范短路径 `TMPDIR=/private/tmp`，避免默认 `/var` 链接触发目录身份拒绝。回执夹具显式建立 `0700` 缓存和状态目录，不依赖执行用户的 umask；公开权限反例要求拒绝后权限与内容不变，数据库链接反例要求确实到达文件类型检查。原生目录、owner 和文件边界不因测试环境改变。助手安装的 macOS 命令约束见[版本化调用](../architecture/2026-12-17-rust-ssh-helper-versioned-invocation.md)。
+`desktop.yml`、`rust-client.yml` 与 `tests.yml` 的 macOS 检查使用规范短路径 `TMPDIR=/private/tmp`，避免默认 `/var` 链接触发目录身份拒绝。回执夹具显式建立 `0700` 缓存和状态目录，不依赖执行用户的 umask；公开权限反例要求拒绝后权限与内容不变，数据库链接反例要求确实到达文件类型检查。原生目录、owner 和文件边界不因测试环境改变。助手安装的 macOS 命令约束见[版本化调用](../architecture/2026-12-17-rust-ssh-helper-versioned-invocation.md)。
 
 `scripts/smoke-rust-macos.sh` 用 `CFFIXED_USER_HOME` 隔离 Foundation 的主目录、资料与缓存。每轮只针对自己启动并核验过映像的应用进程。默认运行两次正常退出。辅助功能预检通过后另测主窗关闭按钮，允许事件投递时再测 ⌘W。夹具核对按钮所属 PID，发送快捷键前核对前台进程和焦点窗口并使用 `CGEvent.postToPid`。每轮等待进程实际退出，并在已设置网关自启的合成资料中检查 TCP 监听与日志。
 

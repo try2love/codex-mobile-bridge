@@ -84,7 +84,8 @@ fn launch_binary(
     data_home: &std::path::Path,
     binary: &std::path::Path,
 ) -> Result<(Child, ChildStdin, Receiver<Vec<u8>>)> {
-    let command = r#"stty cols 120 rows 40 && exec "$TEST_CLI""#;
+    // The shell keeps its PID across exec. util-linux script is only the PTY parent.
+    let command = r#"stty cols 120 rows 40 && echo "$$" > "$HOME/console.pid" && exec "$TEST_CLI""#;
     let mut child = Command::new("script")
         .args(["-q", "-e", "-f", "-c", command, "/dev/null"])
         .env("TEST_CLI", binary)
@@ -513,9 +514,18 @@ fn cli_service_survives_terminal_hangup_and_stops_from_a_later_console() -> Resu
         let (instance, _, url) = read_service_status(&profile_root)?;
         wait_for_listener(&url, true)?;
 
-        let console_pid = rustix::process::Pid::from_raw(first.id() as i32)
-            .context("console process PID is invalid")?;
-        rustix::process::kill_process(console_pid, rustix::process::Signal::HUP)?;
+        let pid: i32 = std::fs::read_to_string(temp.path().join("console.pid"))?
+            .trim()
+            .parse()?;
+        let console_pid =
+            rustix::process::Pid::from_raw(pid).context("console process PID is invalid")?;
+        let pidfd = rustix::process::pidfd_open(console_pid, rustix::process::PidfdFlags::empty())?;
+        ensure!(
+            std::fs::read_link(format!("/proc/{pid}/exe"))?
+                == std::fs::canonicalize(env!("CARGO_BIN_EXE_bridge-cli"))?,
+            "terminal process is not the test CLI"
+        );
+        rustix::process::pidfd_send_signal(&pidfd, rustix::process::Signal::HUP)?;
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             if first.try_wait()?.is_some() {
