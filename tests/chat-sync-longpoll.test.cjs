@@ -4,7 +4,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 async function fixture(){
  const stored=new Map(),context=vm.createContext({window:{addEventListener(){},removeEventListener(){},dispatchEvent(){}},document:{hidden:false},navigator:{onLine:true},
    sessionStorage:{getItem:key=>stored.get(key)||null,setItem:(key,value)=>stored.set(key,value),removeItem:key=>stored.delete(key)},
-   setTimeout,clearTimeout,CustomEvent:class{constructor(type,options){this.type=type;this.detail=options?.detail;}},URLSearchParams,TextEncoder,crypto:require('node:crypto').webcrypto,BridgeI18n:{t:value=>value}});
+   setTimeout,clearTimeout,AbortController,timelineText:value=>value,CustomEvent:class{constructor(type,options){this.type=type;this.detail=options?.detail;}},URLSearchParams,TextEncoder,crypto:require('node:crypto').webcrypto,BridgeI18n:{t:value=>value}});
  for(const file of ['sync-cache.js','sync-transport.js','timeline-sync.js'])vm.runInContext(fs.readFileSync('web/features/chat/'+file,'utf8'),context);
  const cache=context.window.BridgeChatSyncCache;
  await cache.bind({sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)},listCacheIdentity:'fixture'});

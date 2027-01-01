@@ -926,7 +926,6 @@ class ChatTimelineSync {
           if(write!==this.writeRevision)continue;
           if(this.matchesCursor(update?.cursor)){
             if(await this.recoverConnection()===false)return false;
-            if(this.enabled&&this.waitPoll!==false)this.dirty=true;
             continue;
           }
           let deferHistory=false;
