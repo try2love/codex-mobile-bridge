@@ -88,7 +88,7 @@ $package = (Resolve-Path $unpacked).Path
 
 ## 安装预览
 
-默认目标为 `%LOCALAPPDATA%\Programs\Codex Mobile Bridge`。窗口右上角的 X 与托盘“退出应用”都会结束 Bridge 桌面程序；桌面退出前会取消待处理的 Tauri 命令、清理 Bridge 自己启动的 Codex proxy 与 Claude CLI，并等待本机 Tokio runtime 结束，不依赖进程析构完成异步关闭。清理不会按进程名或 PID 结束用户已有的 Codex App、CLI 或会话。桌面版不运行 Gateway、不监听端口、也没有 Bridge 管理 IPC。需要手机或 Web 服务时请使用 Linux `bridge-cli`。安装前可从任一入口退出，并确认安装路径中的 Bridge 已退出；较早的预览包可能另有 Gateway worker，也须确认其已退出。不要为了替换而停止 Codex App、CLI 或真实会话。安装脚本不会结束任何进程，并会再次核验目标路径无 Bridge 进程。脚本核验包清单与文件摘要，将替换前文件备份到当前工作树 `.local\windows-preview\<ID>` 下，并保存包含备份位置及来源的回滚记录。  
+默认目标为 `%LOCALAPPDATA%\Programs\Codex Mobile Bridge`。窗口右上角的 X 与托盘“退出应用”都会结束 Bridge 桌面程序；桌面退出前会取消待处理的 Tauri 命令、清理 Bridge 自己启动的 Codex proxy 与 Claude CLI，并等待本机 Tokio runtime 结束，不依赖进程析构完成异步关闭。清理不会按进程名或 PID 结束用户已有的 Codex App、CLI 或会话。桌面版不运行 Gateway、不监听端口、也没有 Bridge 管理 IPC。需要手机或 Web 服务时请使用 Linux `bridge-cli`。安装前可从任一入口退出，并确认安装路径中的 Bridge 已退出；较早的预览包可能另有 Gateway worker，也须确认其已退出。不要为了替换而停止 Codex App、CLI 或真实会话。安装脚本不会结束任何进程，并会再次核验目标路径无 Bridge 进程。脚本核验包清单与文件摘要，将替换前文件备份到当前工作树 `.local\windows-preview\<ID>` 下，并保存包含备份位置及来源的回滚记录。
 
 ```powershell
 $package = (Resolve-Path '.\path\to\unpacked-package').Path

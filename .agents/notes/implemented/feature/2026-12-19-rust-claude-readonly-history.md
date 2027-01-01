@@ -55,4 +55,3 @@ Linux CLI 网关在登录后沿用 Claude 的三个读取入口。
 1. 将 Claude 伪装成 `bridge_domain::Session`：拒绝，因 `Source` 只表示 Codex Desktop/CLI/IDE，且 UUID/owner 语义错误。
 2. 在 gateway 中复制 Python `DesktopSessions` 大类：拒绝，重新制造跨 provider 巨型管理器。
 3. 让 Tauri 直接解析 JSONL：拒绝，桌面层会承担存储、游标和安全边界；provider 适配应留在 Rust backend。
-

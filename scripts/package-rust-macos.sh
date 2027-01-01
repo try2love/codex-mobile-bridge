@@ -79,4 +79,3 @@ done
   mv -f "$archive" "$archive.sha256" "$output/"
 )
 printf 'macOS Rust candidate: %s/%s\nSHA-256: %s\n' "$output" "$archive" "$(cut -d ' ' -f 1 "$output/$archive.sha256")"
-

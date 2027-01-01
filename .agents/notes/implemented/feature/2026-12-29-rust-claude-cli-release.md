@@ -27,4 +27,3 @@ Windows x64 上的 `isolated_claude_release` 与 Debian x64 的独立 CLI 网关
 ## Consequences
 
 原版面板可同时管理 [Codex 订阅](2026-12-29-rust-codex-cli-release.md)和 Claude Code 进程，按客户端分别提交。关闭标准输入后，进程可能仍在写历史和清理登记。释放操作等候真实退出，超时或出现新登记时保留未确认结果，后续核对仅观察原执行者。
-
