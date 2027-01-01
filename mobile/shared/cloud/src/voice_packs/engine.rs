@@ -31,7 +31,7 @@ struct Reader {
     prepared: Option<Prepared>,
     handle: *mut c_void,
     key: PathBuf,
-    reference: Option<(Reference, CString)>,
+    reference: Option<(Reference, CString, super::spoken::Lexicon)>,
     last_use: Instant,
 }
 
@@ -94,7 +94,8 @@ impl Reader {
                 bank.flush()?;
                 ensure!(bank.metadata()?.len() == super::SPEAKERS.len() as u64 * bytes.len() as u64);
             } else {
-                reference = Some((profile::wave(&bytes)?, CString::new(p.words)?));
+                let words = super::spoken::Lexicon::open(&dir.join("lexicon-en-us.txt"))?;
+                reference = Some((profile::wave(&bytes)?, CString::new(words.expand(&p.words))?, words));
             }
         }
         let (kind, model, dictionaries, rules) = match base {
@@ -122,9 +123,16 @@ impl Reader {
         let mut samples = vec![0i16; 24000*36];
         let mut rate = 0;
         let (pcm, n, hz, words) = match &self.reference {
-            Some((clip, words)) => (clip.samples.as_ptr(), clip.samples.len() as i32, clip.rate, words.as_ptr()),
+            Some((clip, words, _)) => (clip.samples.as_ptr(), clip.samples.len() as i32, clip.rate, words.as_ptr()),
             None => (std::ptr::null(), 0, 0, std::ptr::null()),
         };
+        let spoken = self.reference.as_ref().map(|(_, _, lexicon)| {
+            let mut phrase = lexicon.expand(text);
+            // Leave a release at abrupt phrase boundaries, e.g. a bare ID.
+            if phrase.ends_with(char::is_alphanumeric) { phrase.push('。'); }
+            phrase
+        });
+        let text = spoken.as_deref().unwrap_or(text);
         let len = unsafe {
             cmb_reader_phrase(self.handle, CString::new(text)?.as_ptr(), speaker, pcm, n, hz, words,
                 samples.as_mut_ptr(), samples.len() as i32, &mut rate)

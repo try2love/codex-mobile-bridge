@@ -1,0 +1,181 @@
+//! ZipVoice only speaks tokens present in its two pronunciation dictionaries.
+//! Expand at the engine boundary so storage, captions and highlighting keep
+//! the original text and other engines keep their own normalization rules.
+use std::{collections::HashSet, fs::File, io::{self, BufRead, BufReader}, path::Path};
+
+// Reuse the verified bilingual dictionary. Only keep word hashes, not a
+// second copy of pronunciations or one allocation per word.
+pub(super) struct Lexicon(HashSet<u64>);
+
+fn word_id(word: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut key = DefaultHasher::new();
+    word.hash(&mut key);
+    key.finish()
+}
+
+impl Lexicon {
+    pub(super) fn open(path: &Path) -> io::Result<Self> {
+        let mut words = HashSet::new();
+        for line in BufReader::new(File::open(path)?).lines() {
+            if let Some((word, _)) = line?.split_once(" || ") {
+                if word.bytes().all(|c| c.is_ascii_lowercase()) {
+                    words.insert(word_id(word));
+                }
+            }
+        }
+        Ok(Self(words))
+    }
+
+    fn english(&self, word: &str) -> String {
+        let lower = word.to_ascii_lowercase();
+        if word.len() <= 4 && word.bytes().all(|b| b.is_ascii_uppercase()) {
+            return lower.chars().map(|c| c.to_string()).collect::<Vec<_>>().join(" ");
+        }
+        if self.0.contains(&word_id(&lower)) { return lower; }
+        // Split camelCase and acronyms at case boundaries. For a word
+        // the installed dictionary cannot say, read the letters instead.
+        let bytes = word.as_bytes();
+        for i in 1..bytes.len() {
+            if bytes[i].is_ascii_uppercase() && (bytes[i-1].is_ascii_lowercase()
+                || bytes.get(i+1).is_some_and(u8::is_ascii_lowercase)) {
+                return format!("{} {}", self.english(&word[..i]), self.english(&word[i..]));
+            }
+        }
+        lower.chars().map(|c| c.to_string()).collect::<Vec<_>>().join(" ")
+    }
+
+    pub(super) fn expand(&self, input: &str) -> String {
+        let zh = input.chars().any(|c| matches!(c, '\u{3400}'..='\u{9fff}'))
+            || !input.bytes().any(|c| c.is_ascii_alphabetic());
+        let mut text = String::new();
+        let input = input.chars().map(|c| match c {
+            '０'..='９' => char::from(b'0' + (c as u32 - '０' as u32) as u8),
+            '％' => '%', '．' => '.', _ => c
+        }).collect::<String>();
+        let mut rest = input.as_str();
+        while let Some(c) = rest.chars().next() {
+            if c.is_ascii_alphabetic() {
+                let end = rest.find(|c:char| !c.is_ascii_alphabetic()).unwrap_or(rest.len());
+                if !text.ends_with(char::is_whitespace) { text.push(' '); }
+                text.push_str(&self.english(&rest[..end]));
+                rest = &rest[end..];
+                if rest.starts_with(char::is_alphanumeric) { text.push(' '); }
+            } else if c.is_ascii_digit() {
+                if zh && let Some((hour, minute, tail)) = time_of_day(rest) {
+                    text.push_str(&chinese(hour));
+                    text.push('点');
+                    if minute > 0 {
+                        if minute < 10 { text.push('零'); }
+                        text.push_str(&chinese(minute));
+                        text.push('分');
+                    }
+                    rest = tail;
+                    continue;
+                }
+                let mut end = 1;
+                let bytes = rest.as_bytes();
+                while end < bytes.len() {
+                    if bytes[end].is_ascii_digit() { end += 1; }
+                    else if bytes[end] == b'.' && bytes.get(end + 1).is_some_and(u8::is_ascii_digit) { end += 1; }
+                    else if bytes[end] == b',' && bytes.get(end + 1..end + 4).is_some_and(|d| d.iter().all(u8::is_ascii_digit))
+                          && !bytes.get(end + 4).is_some_and(u8::is_ascii_digit) { end += 4; }
+                    else { break; }
+                }
+                let number = rest[..end].replace(',', "");
+                rest = &rest[end..];
+                let percent = rest.starts_with('%');
+                if percent { rest = &rest[1..]; }
+                if !zh || text.ends_with(|c:char| c.is_ascii_alphabetic()) { text.push(' '); }
+                if percent && zh { text.push_str("百分之"); }
+                let version = number.matches('.').count() > 1;
+                for (i, digits) in number.split('.').enumerate() {
+                    if i > 0 { text.push_str(if zh { "点" } else { " point " }); }
+                    if i > 0 || version || digits.len() > 4 || digits.starts_with('0') || rest.starts_with('年') {
+                        let units = if zh { &ZH } else { &EN };
+                        // Separate repeated leading zeros from the rest of an ID.
+                        let zeros = digits.len() - digits.trim_start_matches('0').len();
+                        for (k, digit) in digits.bytes().enumerate() {
+                            if zh && k == zeros && zeros > 1 && i == 0 { text.push('，'); }
+                            if k != 0 && !zh { text.push(' '); }
+                            text.push_str(units[(digit - b'0') as usize]);
+                        }
+                    } else {
+                        let value = digits.parse::<usize>().unwrap();
+                        text.push_str(&if zh {chinese(value)} else {english(value)});
+                    }
+                }
+                if percent && !zh { text.push_str(" percent"); }
+                if !zh || rest.starts_with(|c:char| c.is_ascii_alphabetic()) { text.push(' '); }
+            } else if (c == '-' || c == '−') && rest[c.len_utf8()..].starts_with(|c:char| c.is_ascii_digit())
+                    && !input[..input.len()-rest.len()].ends_with(|c:char| c.is_ascii_alphanumeric()) {
+                text.push_str(if zh { "负" } else { " minus " });
+                rest = &rest[c.len_utf8()..];
+            } else {
+                text.push(c);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+}
+
+fn time_of_day(input: &str) -> Option<(usize, usize, &str)> {
+    let (hours, rest) = input.split_once([':', '：'])?;
+    if hours.len() > 2 { return None; }
+    let hour: usize = hours.parse().ok()?;
+    let minutes = rest.get(..2)?;
+    if !minutes.bytes().all(|b| b.is_ascii_digit()) || rest[2..].starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    let minute: usize = minutes.parse().ok()?;
+    (hour < 24 && minute < 60).then_some((hour, minute, &rest[2..]))
+}
+
+const ZH: [&str;10] = ["零","一","二","三","四","五","六","七","八","九"];
+const EN: [&str;10] = ["zero","one","two","three","four","five","six","seven","eight","nine"];
+
+fn chinese(n: usize) -> String {
+    if n == 0 { return ZH[0].into(); }
+    let mut result = String::new();
+    let mut zero = false;
+    for (power,suffix) in [(1000,"千"),(100,"百"),(10,"十"),(1,"")] {
+        let digit = n / power % 10;
+        if digit == 0 { zero = !result.is_empty(); continue; }
+        if zero { result.push('零'); zero = false; }
+        if !(digit == 1 && power == 10 && result.is_empty()) { result.push_str(ZH[digit]); }
+        result.push_str(suffix);
+    }
+    result
+}
+
+fn english(n:usize) -> String {
+    match n {
+        0..=9 => EN[n].into(),
+        10..=19 => ["ten","eleven","twelve","thirteen","fourteen","fifteen","sixteen","seventeen","eighteen","nineteen"][n-10].into(),
+        _ => {
+            let (prefix,rem) = if n>=1000 { (format!("{} thousand", EN[n/1000]), n%1000) }
+                else if n>=100 { (format!("{} hundred",EN[n/100]),n%100) }
+                else { (["twenty","thirty","forty","fifty","sixty","seventy","eighty","ninety"][n/10-2].into(),n%10) };
+            if rem==0 {prefix} else {format!("{} {}",prefix,english(rem))}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn speak_mixed_text_without_swallowing_unknown_words_or_numbers() {
+        let words = Lexicon(["open", "ai", "api", "hello", "v"].map(word_id).into());
+        assert_eq!(words.expand("完成８０％，35.60 元"),"完成百分之八十，三十五点六零 元");
+        assert_eq!(words.expand("2027年10月，1,008条"),"二零二七年十月，一千零八条");
+        assert_eq!(words.expand("OpenAI API 2027"), "open a i a p i two thousand twenty seven");
+        assert_eq!(words.expand("请在12:30或0：05查看"),"请在十二点三十分或零点零五分查看");
+        assert_eq!(words.expand("Hello, 25.5% XYZ"),"hello, twenty five point five percent x y z");
+        assert_eq!(words.expand("v1.02.4"),"v one point zero two point four");
+        assert_eq!(words.expand("−0.25"), "负零点二五");
+        assert_eq!(words.expand("编号 0086，123456"), "编号 零零，八六，一二三四五六");
+        assert_eq!(words.expand("5,001,002"), "五零零一零零二");
+    }
+}

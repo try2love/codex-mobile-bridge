@@ -5,6 +5,8 @@ mod collection;
 #[cfg(cmb_tts)]
 mod engine;
 mod profile;
+#[cfg(any(test, cmb_tts))]
+mod spoken;
 mod tempo;
 mod transfer;
 
