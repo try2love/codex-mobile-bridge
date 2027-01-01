@@ -194,7 +194,7 @@ fn resolve(root: &Path, id: &str) -> Result<(PathBuf, String, i32, Option<Profil
     Ok((key,base,sid,profile))
 }
 
-// One speculative sentence per playing phrase. Do not load or switch models
+// Prepare one phrase per call. Do not load or switch models
 // in the background. Only matching text and speaker can consume this audio.
 pub(super) fn prepare(root: &Path, id: &str, text: &str) -> Result<()> {
     let digest=phrase_id(id,text)?;

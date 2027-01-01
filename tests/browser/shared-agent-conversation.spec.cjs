@@ -1569,8 +1569,8 @@ test('reading retries only a rejected offline phrase locally and then returns to
   await page.evaluate(voice=>{
     window.attempts=[];
     window.BridgeReaderVoices={...BridgeReaderVoices,selected:()=>({voice})};
-    window.BridgeDeviceReading={play(text,lang,rate,done,clock,offset,chosen){
-      attempts.push([text,chosen]);
+    window.BridgeDeviceReading={play(text,lang,rate,done,clock,offset,chosen,next,after){
+      attempts.push([text,chosen,next,after]);
       done(text==='こんにちは。' && chosen?'noVoice':'end');
       return Object.assign(()=>{},{waiting:true});
     }};
@@ -1580,7 +1580,8 @@ test('reading retries only a rejected offline phrase locally and then returns to
   },voice);
   await page.locator('[data-agent-fixture] .message-speak').last().click();
   await expect.poll(()=>page.evaluate(()=>attempts)).toEqual([
-    ['开始。',voice],['こんにちは。',voice],['こんにちは。',''],['继续。',voice]
+    ['开始。',voice,'こんにちは。','继续。'],['こんにちは。',voice,'继续。',''],
+    ['こんにちは。','','',''],['继续。',voice,'','']
   ]);
   await expect(page.locator('.reading-strip')).toHaveCount(0);
 });

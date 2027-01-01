@@ -673,12 +673,12 @@
       if (!pending && !document.hidden && voice.startsWith('pack:user:') && text)
         command({op:'prime', id:String(++serial), voice, text});
     },
-    play(text, lang, rate, finish, clock, offset = 0, voice = '', next = '') {
+    play(text, lang, rate, finish, clock, offset = 0, voice = '', next = '', after = '') {
       const id = String(++serial);
       const timed = typeof clock === 'function';
       pending = {id, finish, clock};
       const result = command({op:'play', id, text, lang, rate, ...(timed && {clock:true, offset}),
-        ...(voice && {voice,next})});
+        ...(voice && {voice,next,after})});
       if (result !== 'queued' && result !== 'timed') {
         pending = null;
         throw Error('unavailable');

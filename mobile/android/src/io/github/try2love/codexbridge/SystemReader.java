@@ -35,7 +35,7 @@ final class SystemReader {
     private boolean queuedReady;
     private FileInputStream sample;
     private float rate;
-    private String pack, following;
+    private String pack, following, after;
     private static final java.util.concurrent.Executor RENDER = java.util.concurrent.Executors.newSingleThreadExecutor();
     private double offset;
     private boolean timed, prepared, paused;
@@ -60,7 +60,7 @@ final class SystemReader {
                 if (current != null || !voice.startsWith("pack:user:") || phrase.length() > 280) return null;
                 long ticket = ++sequence;
                 RENDER.execute(() -> {
-                    if (ticket == sequence) prime(voice, phrase);
+                    if (ticket == sequence) prepare("prime", voice, phrase);
                 });
                 return "queued";
             }
@@ -106,6 +106,7 @@ final class SystemReader {
             rate = (float)speed;
             pack = voice;
             following = args.optString("next");
+            after = args.optString("after");
             if (resume) {
                 player = queued;
                 queued = null;
@@ -265,6 +266,7 @@ final class SystemReader {
     private void render(String voice, String phrase, boolean ahead) {
         long ticket = ++sequence;
         String id = current;
+        String extra = ahead && voice.startsWith("pack:user:") ? after : "";
         RENDER.execute(() -> {
             if (ticket != sequence) return;
             File file = null;
@@ -284,14 +286,16 @@ final class SystemReader {
                     }
                     preparePlayer(input, ahead);
                 });
+                // The next player can start on the main thread while the worker fills one more phrase.
+                if (ticket == sequence && !extra.isEmpty() && extra.length() <= 280) prepare("prepare", voice, extra);
             } catch (Exception | LinkageError failure) {
                 if (!ahead) main.post(() -> { if (ticket == sequence) complete(id,"noVoice"); });
             } finally { if (file != null) file.delete(); }
         });
     }
 
-    private void prime(String voice, String phrase) {
-        try { VoiceModel.call(context, new JSONObject().put("op","prime")
+    private void prepare(String op, String voice, String phrase) {
+        try { VoiceModel.call(context, new JSONObject().put("op",op)
                 .put("voice",voice).put("text",phrase)); }
         catch (Exception | LinkageError ignored) {}
     }
@@ -411,6 +415,7 @@ final class SystemReader {
         sequence++;
         cancel();
         dropQueued();
+        pack = following = after = null;
         main.removeCallbacks(idle);
         ready = false;
         selectedLanguage = null;

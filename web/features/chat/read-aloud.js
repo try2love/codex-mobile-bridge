@@ -146,10 +146,10 @@ const BridgeReadAloud = (() => {
     return grouped;
   }
 
-  function speak(part, done, clock, offset, speed = rate, next = '') {
+  function speak(part, done, clock, offset, speed = rate, next = '', after = '') {
     const lang = part.lang || language(part.text);
     const device = window.BridgeOfflineReading || window.BridgeDeviceReading;
-    if (device) return device.play(part.text, lang, speed, done, clock, offset, part.voice || '', next);
+    if (device) return device.play(part.text, lang, speed, done, clock, offset, part.voice || '', next, after);
     const synth = window.speechSynthesis;
     if (!synth || !window.SpeechSynthesisUtterance) { done('noVoice'); return; }
     let utterance, timer, stopped = false;
@@ -572,8 +572,10 @@ const BridgeReadAloud = (() => {
       try {
         const next = this.parts[this.index+1];
         const spoken = localFallback ? {...part,voice:''} : part;
+        const following = spoken.voice && spoken.voice === next?.voice ? next.text : '';
+        const after = this.parts[this.index+2];
         this.cancelSpeech = speak(spoken, result => queueMicrotask(() => finish(result)), clock, this.offset,
-          rate, spoken.voice && spoken.voice === next?.voice ? next.text : '');
+          rate, following, following && spoken.voice.startsWith('pack:user:') && spoken.voice === after?.voice ? after.text : '');
         this.waiting = this.cancelSpeech?.waiting;
         if (this.waiting) this.progress();
         if (this.cancelSpeech?.control) {

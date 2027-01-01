@@ -36,7 +36,7 @@
     const send=command=>selected?host('reading',{sessionId:selected,command}):Promise.reject(Error('No session'));
     window.BridgeOfflineReading={
       library:system=>send({op:'library',system}),
-      play(text,lang,rate,finish,clock,offset,voice,next){
+      play(text,lang,rate,finish,clock,offset,voice,next,after){
         const id=String(++serial);
         playback={id,finish,clock};
         const cancel=()=>{
@@ -45,7 +45,7 @@
           void send({op:'cancel',id}).catch(()=>{});
         };
         cancel.waiting=!!clock;
-        send({op:'play',id,text,lang,rate,voice,next,clock:!!clock,offset}).then(result=>{
+        send({op:'play',id,text,lang,rate,voice,next,after,clock:!!clock,offset}).then(result=>{
           if(playback?.id!==id)return;
           if(result.status==='timed'){
             cancel.control=(op,value)=>{
